@@ -522,6 +522,18 @@ This is a claim boundary, not a new release gate. Source: [Epic 25 retrospective
 > (off-host operator) is closed with its offline-verify leg `claim.hole2.operator`. **With SSO off the loopback door's principal
 > is still the shared `single-bearer`** (the lift of B1 is for a Host with SSO configured; the off-host door cannot be opened
 > without SSO). Row 23-2.a is rewritten to the loopback door; row 35-9.a below is what stays.
+>
+> **Epic 35 exit (35.10)**: OKR-1 holes 1 to 5 are closed, each with its offline-verify leg (`claim.hole1.outbound`,
+> `claim.hole2.operator`, `claim.hole3.metering`, `claim.hole4.publisher_pin`, `claim.hole5.launch_parity`); the failure-mode
+> table (`docs/controls/failure-modes.toml`) lists each as `closed` with its witness, and the exit journey
+> `claims_hold_35` reads `maos verify --offline` back against it. Holes 6 and 7 (task-acceptance idempotency) stay `open`
+> with owner E43 and are not claimed. The rows that stay are 35-3.a, 35-4.a, 35-5.a, 35-6.a, 35-7.a, 35-8.a and 35-9.a
+> below; hole 3 counts closed with `budget_refusal = refuse` witnessed, and the v1.2.0 default `warn` is row 35-4.a. The
+> shared TLS endpoint also has an async driver, proven by a fixture face only: **no face but the operator door is mounted
+> on the shared endpoint before E39 (the MCP face)**. The A2A listener is not on it: it keeps its own TLS accept loop and
+> its own `[host.a2a].bind`, which may be a non-loopback address. A budgeted CLI Worker's live
+> start in both launch orders, and a real Worker process's over-budget provider call, have not run on a provisioned T3
+> substrate (`_bmad-output/initiative-maos/deferred-work.md`).
 
 | # | Boundary | What the release may NOT claim | Successor |
 |---|---|---|---|

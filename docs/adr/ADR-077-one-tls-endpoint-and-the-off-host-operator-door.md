@@ -75,8 +75,50 @@ the shared `single-bearer`.
 
 ## Consequences
 
-- The async driver (story 10) and E39's MCP face add a driver and a handler to `tls_listener.rs`; they inherit the permit,
-  deadline and audience rules.
+- The async driver (story 35.10, below) is built; E39's MCP face adds a handler to it and inherits the permit, deadline and
+  audience rules.
 - `maos-control/src/lib.rs`, `tls_listener.rs`, `operator_wiring.rs` and `maosctl`'s `door_client.rs` are trust-boundary paths
   (`docs/testing/trust-boundary-paths.txt`): later changes owe the other-family review.
 - No `BREAKING.md` entry: the table and `MAOS_OPERATOR_CA_FILE` are additive, and a Host without the table behaves as before.
+
+## Amendment — Epic 35, story 35.10 (the async driver)
+
+Amended 2026-12-22 by `pch/35.10` (E35 C-5, AD-21; operator rulings D-35.10-01 to -12 at their recommended options), in the same
+change as the code it governs. Story 35.9's decision above stands; this records what the second driver adds.
+
+- **The async driver (D-35.10-02 C).** `tls_listener.rs` gains `AsyncDriver::start(&EndpointConfig, AsyncHandler)`, the async
+  counterpart of `SyncDriver::start` with the same shape: one `EndpointConfig`, the one server configuration
+  (`door_server_config`: ring, TLS 1.3 and 1.2, ALPN `http/1.1`, no client authentication), the one permit type, the same
+  `Counters`. A face is a handler: `Handler` (`Fn(TlsConn, &Counters)`) on the sync driver, `AsyncHandler`
+  (`Fn(AsyncConn, Arc<Counters>) -> future`, built with `async_face`) on the async one, where `AsyncConn` is a guard around
+  `tokio_rustls::server::TlsStream<tokio::net::TcpStream>` behind a guard (below). The driver returns an `AsyncTlsServer` (`local_addr`, `counters`,
+  `connections`, `exited`, `shutdown`). It exists only in an `online-adapters` build (`dep:tokio-rustls` and `tokio/net` join that
+  feature; `Cargo.lock` gains no package). No face but the door is mounted on the shared endpoint in E35 (the A2A listener has its own accept loop and its own `[host.a2a].bind`); E39's MCP face is the next consumer.
+- **The deadline (D-35.10-01 A).** The driver, not the face, enforces `request_secs`: it runs the face's future under
+  `timeout_at(handshake completion + request_secs)` and drops it at the deadline, which closes the stream and frees the permit,
+  whatever progress the client makes. A face cannot forget it. A face whose responses outlive `request_secs` (E39's streaming
+  replies) is an E39 discovery and is not served by this deadline as written.
+- **Over the cap (D-35.10-03 A).** The accept loop takes the permit with one atomic add before any handshake work; an over-cap
+  connection is closed unserved and counted (`over_cap`), on both drivers. A stalled or failed handshake is counted
+  (`handshake_timeout`, `handshake_failed`) and frees its permit. A fatal `accept` error ends the loop and resolves `exited()`; a
+  stop the root asked for does not. Stopping the async driver drops every open connection.
+- **Audiences (D-35.10-02 C).** `AudienceRegistry` gains `Face::Mounted(&'static str)` for a face other than the door and A2A.
+  Two different faces claiming equal audiences (a trailing `/` ignored) refuse the boot with the same `host_config_a2a` code,
+  before either binds; the door-against-A2A pair keeps its message.
+- **A2A stays where it is (D-35.10-04 A).** The A2A listener keeps `A2aServer` (optional client certificates for pinned peers, its
+  own limits); only `load_pem` is shared. It is the one other TLS accept loop, and the endpoint has no client-authentication
+  mode. Moving it onto the shared endpoint is not decided here.
+- **The failure-mode row (D-35.10-05 A).** `remote_operator_door` carries the async driver's tests; its marker sits on
+  `AsyncDriver::start`. The new bind is a `listener` entry in `xtask/outbound-sites.toml`.
+- **The proof.** `tls_async_35_10.rs` mounts a fixture face that uses only the public API and drives a real rustls client:
+  handshake and terms, plaintext and stalled handshakes, the cap and the freed permit, the absolute deadline against an idle and a
+  one-byte-at-a-time client, the stop, the registry, and the accept-error rule. It proves the driver; no production face runs on it.
+- **The connection is the driver's, not the handler's (review patch).** A face may move its `AsyncConn` into a task of its own and
+  return, so the deadline cannot be "the handler future ends". `AsyncConn` is a guard (`tls()` reaches the rustls stream): its
+  reads, writes, flushes and shutdown fail with `TimedOut` once the connection's absolute deadline passes or the driver stops,
+  and the connection's permit stays held until the guard is dropped or that deadline, whichever comes first, so a moved
+  connection can neither outlive the deadline or the stop nor let a new one exceed the cap. A moved connection that never does
+  I/O keeps its socket open until it is dropped (its permit is freed at the deadline); the driver cannot close a stream it no
+  longer holds.
+- **`shutdown()` keeps its handle until the task has finished,** so a shutdown future dropped part-way does not detach the accept
+  task; the next call waits for it, and `Drop` aborts.

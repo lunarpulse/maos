@@ -3,8 +3,21 @@
 //! Story 35.9 (AD-21, D-35.9-02, -03, -09, -12) — the ONE TLS endpoint design.
 //!
 //! This module is the only place the off-host face's server configuration, certificate loading,
-//! connection permits, handshake deadline, refusal counters and audience registry live. Story 10
-//! adds an async driver beside [`SyncDriver`]; E39's MCP face mounts on the same endpoint.
+//! connection permits, handshake deadline, refusal counters and audience registry live. Story 35.10
+//! adds [`AsyncDriver`] beside [`SyncDriver`]; E39's MCP face mounts on the same endpoint.
+//!
+//! * **Mounting a face.** A face is a connection handler plus an audience claim. The sync driver
+//!   takes a [`Handler`] (`Fn(TlsConn, &Counters)`); the async driver takes the same shape as an
+//!   [`AsyncHandler`] (`Fn(AsyncConn, Arc<Counters>) -> future`, built with [`async_face`]). Both
+//!   start from one [`EndpointConfig`] and are stopped through a [`TlsServer`] or an
+//!   [`AsyncTlsServer`]; the face's audience is claimed in the [`AudienceRegistry`] before either
+//!   driver binds (D-35.10-02 C).
+//! * **The async driver** hands the face a guarded `tokio_rustls::server::TlsStream<TcpStream>`
+//!   ([`AsyncConn`], a guard whose I/O ends at the deadline or the stop) after the handshake. It takes a permit before any handshake work and closes an
+//!   over-cap connection unserved (D-35.10-03 A), runs the handshake under `handshake_secs`, and
+//!   runs the face's future under one absolute deadline, handshake completion plus `request_secs`
+//!   (D-35.10-01 A): a face cannot forget it and a slow-drip client cannot extend it. Stopping the
+//!   driver drops every open connection and frees its permit.
 //!
 //! * **Server configuration.** [`door_server_config`]: the `ring` provider, TLS 1.3 and 1.2, ALPN
 //!   `http/1.1`, no client authentication (the credential is the request's assertion, not a
@@ -28,14 +41,18 @@ use maos_control::{DoorHandler, DoorMode, DoorRefusal, DoorStream, SandboxReport
 use rustls::pki_types::pem::PemObject as _;
 use rustls::pki_types::{CertificateDer, PrivateKeyDer};
 use rustls::{ServerConfig, ServerConnection, StreamOwned};
+use std::future::Future;
 use std::io::{self, Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
+use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 use tokio::sync::Notify;
+use tokio::task::{JoinHandle as TaskHandle, JoinSet};
+use tokio_rustls::TlsAcceptor;
 
 /// The longest one blocking read, write or handshake step lasts before the stop flag and the
 /// deadline are looked at again.
@@ -124,10 +141,28 @@ pub enum Face {
     Door,
     /// The A2A listener: its effective audiences.
     A2a,
+    /// Any other face mounted on the endpoint (E39's MCP face), by its own name.
+    Mounted(&'static str),
 }
 
-/// Refuses two faces that would accept the same audience (a trailing `/` is ignored). An A2A
-/// audience involved keeps the `host_config_a2a` code the A2A listener always gave (D-35.9-09 A).
+impl Face {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Door => "operator door",
+            Self::A2a => "A2A listener",
+            Self::Mounted(name) => name,
+        }
+    }
+}
+
+/// An audience compared the way [`crate::host_a2a::refuse_door_audience`] compares: trimmed, with a
+/// trailing `/` ignored.
+fn same_audience(left: &str, right: &str) -> bool {
+    left.trim().trim_end_matches('/') == right.trim().trim_end_matches('/')
+}
+
+/// Refuses two faces that would accept the same audience (a trailing `/` is ignored). Every
+/// refusal keeps the `host_config_a2a` code the A2A listener always gave (D-35.9-09 A).
 #[derive(Debug, Default)]
 pub struct AudienceRegistry {
     claimed: Vec<(Face, String)>,
@@ -147,12 +182,26 @@ impl AudienceRegistry {
                 if *other == face {
                     continue;
                 }
-                let (a2a, door) = match (face, *other) {
-                    (Face::A2a, Face::Door) => (audience.as_str(), held.as_str()),
-                    (Face::Door, Face::A2a) => (held.as_str(), audience.as_str()),
-                    _ => continue,
-                };
-                crate::host_a2a::refuse_door_audience(Some(a2a), Some(door))?;
+                match (face, *other) {
+                    (Face::A2a, Face::Door) => {
+                        crate::host_a2a::refuse_door_audience(Some(&audience), Some(held))?;
+                    }
+                    (Face::Door, Face::A2a) => {
+                        crate::host_a2a::refuse_door_audience(Some(held), Some(&audience))?;
+                    }
+                    _ if same_audience(&audience, held) => {
+                        return Err(refuse(
+                            HostConfigKind::A2a,
+                            format!(
+                                "the {} audience equals the {} audience: a credential for one \
+                                 would authenticate at the other; configure a distinct audience",
+                                face.name(),
+                                other.name()
+                            ),
+                        ));
+                    }
+                    _ => {}
+                }
             }
             self.claimed.push((face, audience));
         }
@@ -285,6 +334,119 @@ pub fn serve_door<S: SandboxReportSource>(handler: Arc<DoorHandler<S>>, mode: Do
             counters.record(refusal);
         });
     })
+}
+
+/// A completed TLS connection as the async driver hands it to a face: the `rustls` stream behind
+/// a guard the driver controls. Its reads and writes fail once the connection's one absolute
+/// deadline passes or the driver stops, and the connection's permit is held until the guard is
+/// dropped or that deadline, whichever comes first, so a face that moves it into a task of its own
+/// can neither outlive the deadline or the stop nor let a new connection exceed the cap.
+pub struct AsyncConn {
+    tls: tokio_rustls::server::TlsStream<tokio::net::TcpStream>,
+    ended: Pin<Box<tokio_util::sync::WaitForCancellationFutureOwned>>,
+    gone: Arc<Notify>,
+}
+
+impl AsyncConn {
+    /// The TLS stream, for session details (ALPN, version, certificates).
+    #[must_use]
+    pub fn tls(&self) -> &tokio_rustls::server::TlsStream<tokio::net::TcpStream> {
+        &self.tls
+    }
+
+    fn ended(&mut self, cx: &mut std::task::Context<'_>) -> Option<io::Error> {
+        self.ended.as_mut().poll(cx).is_ready().then(|| {
+            io::Error::new(
+                io::ErrorKind::TimedOut,
+                "the connection's deadline passed or the endpoint stopped",
+            )
+        })
+    }
+}
+
+impl Drop for AsyncConn {
+    fn drop(&mut self) {
+        self.gone.notify_one();
+    }
+}
+
+impl tokio::io::AsyncRead for AsyncConn {
+    fn poll_read(
+        mut self: Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+        buf: &mut tokio::io::ReadBuf<'_>,
+    ) -> std::task::Poll<io::Result<()>> {
+        if let Some(error) = self.ended(cx) {
+            return std::task::Poll::Ready(Err(error));
+        }
+        Pin::new(&mut self.tls).poll_read(cx, buf)
+    }
+}
+
+impl tokio::io::AsyncWrite for AsyncConn {
+    fn poll_write(
+        mut self: Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+        buf: &[u8],
+    ) -> std::task::Poll<io::Result<usize>> {
+        if let Some(error) = self.ended(cx) {
+            return std::task::Poll::Ready(Err(error));
+        }
+        Pin::new(&mut self.tls).poll_write(cx, buf)
+    }
+
+    fn poll_flush(
+        mut self: Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<io::Result<()>> {
+        if let Some(error) = self.ended(cx) {
+            return std::task::Poll::Ready(Err(error));
+        }
+        Pin::new(&mut self.tls).poll_flush(cx)
+    }
+
+    fn poll_shutdown(
+        mut self: Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<io::Result<()>> {
+        if let Some(error) = self.ended(cx) {
+            return std::task::Poll::Ready(Err(error));
+        }
+        Pin::new(&mut self.tls).poll_shutdown(cx)
+    }
+}
+
+/// Ends a connection when its task ends or is aborted: fails the guard's I/O and frees the permit.
+struct Release {
+    slot: Arc<Mutex<Option<Permit>>>,
+    end: tokio_util::sync::CancellationToken,
+}
+
+impl Drop for Release {
+    fn drop(&mut self) {
+        self.end.cancel();
+        match self.slot.lock() {
+            Ok(mut slot) => drop(slot.take()),
+            Err(poisoned) => drop(poisoned.into_inner().take()),
+        }
+    }
+}
+
+/// What an async face's handler returns: its serving of one connection.
+pub type FaceFuture = Pin<Box<dyn Future<Output = ()> + Send>>;
+
+/// One connection's async handler: the sync [`Handler`]'s shape, with the connection and the
+/// counters owned so the future can outlive the call.
+pub type AsyncHandler = Arc<dyn Fn(AsyncConn, Arc<Counters>) -> FaceFuture + Send + Sync>;
+
+/// An [`AsyncHandler`] from an async closure.
+#[must_use]
+pub fn async_face<F, Fut>(face: F) -> AsyncHandler
+where
+    F: Fn(AsyncConn, Arc<Counters>) -> Fut + Send + Sync + 'static,
+    Fut: Future<Output = ()> + Send + 'static,
+{
+    Arc::new(move |conn, counters| Box::pin(face(conn, counters)))
 }
 
 /// Where the private key comes from: a path read now, or PEM bytes already validated by the
@@ -494,6 +656,41 @@ fn handshake(
 /// One accept: a stream, or the error that decides whether the loop goes on.
 pub type AcceptFn = Box<dyn FnMut() -> io::Result<TcpStream> + Send>;
 
+/// What an accept loop does with an `accept` error. Both drivers decide through
+/// [`accept_failure`].
+enum AcceptFailure {
+    /// A connection that went away before it was accepted: try again.
+    Retry,
+    /// The process is out of descriptors or memory: back off, then try again.
+    Backoff,
+    /// The listener is broken: the loop ends and `exited()` resolves.
+    Fatal,
+}
+
+fn accept_failure(error: &io::Error) -> AcceptFailure {
+    if matches!(
+        error.kind(),
+        io::ErrorKind::Interrupted | io::ErrorKind::ConnectionAborted
+    ) {
+        AcceptFailure::Retry
+    } else if error
+        .raw_os_error()
+        .is_some_and(|code| EXHAUSTION_ERRNOS.contains(&code))
+    {
+        AcceptFailure::Backoff
+    } else {
+        AcceptFailure::Fatal
+    }
+}
+
+/// The TLS terms every driver offers, built from the endpoint's certificate and key.
+fn endpoint_tls(config: &EndpointConfig) -> Result<Arc<ServerConfig>, HostConfigError> {
+    let (chain, key) = load_identity(&config.cert, &config.key)
+        .map_err(|detail| refuse(HostConfigKind::RemoteDoor, detail))?;
+    door_server_config(chain, key)
+        .map_err(|e| refuse(HostConfigKind::RemoteDoor, format!("tls: {e}")))
+}
+
 #[cfg(target_os = "linux")]
 const EXHAUSTION_ERRNOS: &[i32] = &[12, 23, 24, 105]; // ENOMEM, ENFILE, EMFILE, ENOBUFS
 #[cfg(not(target_os = "linux"))]
@@ -533,10 +730,7 @@ impl SyncDriver {
     /// A typed `host_config_remote_door` refusal: bad TLS material or an address that cannot be
     /// bound. Nothing is left running on an error.
     pub fn start(config: &EndpointConfig, handler: Handler) -> Result<TlsServer, HostConfigError> {
-        let refuse_door = |detail: String| refuse(HostConfigKind::RemoteDoor, detail);
-        let (chain, key) = load_identity(&config.cert, &config.key).map_err(refuse_door)?;
-        let tls = door_server_config(chain, key)
-            .map_err(|e| refuse(HostConfigKind::RemoteDoor, format!("tls: {e}")))?;
+        let tls = endpoint_tls(config)?;
         // maos-control: remote_operator_door
         let listener = TcpListener::bind(config.bind).map_err(|e| {
             refuse(
@@ -639,27 +833,23 @@ impl SyncDriver {
                     Err(error) if matches!(error.kind(), io::ErrorKind::WouldBlock) => {
                         thread::sleep(IDLE_POLL);
                     }
-                    Err(error)
-                        if matches!(
-                            error.kind(),
-                            io::ErrorKind::Interrupted | io::ErrorKind::ConnectionAborted
-                        ) => {}
-                    Err(error)
-                        if error
-                            .raw_os_error()
-                            .is_some_and(|code| EXHAUSTION_ERRNOS.contains(&code)) =>
-                    {
-                        eprintln!(
-                            "maos: remote door accept: out of resources (backing off): {error}"
-                        );
-                        thread::sleep(EXHAUSTION_BACKOFF);
-                    }
-                    Err(error) => {
-                        // Fatal: the loop ends and `exited()` resolves, so the Host's serving
-                        // loop ends rather than running on with no off-host door (INV-5).
-                        eprintln!("maos: remote door accept failed, stopping the door: {error}");
-                        break;
-                    }
+                    Err(error) => match accept_failure(&error) {
+                        AcceptFailure::Retry => {}
+                        AcceptFailure::Backoff => {
+                            eprintln!(
+                                "maos: remote door accept: out of resources (backing off): {error}"
+                            );
+                            thread::sleep(EXHAUSTION_BACKOFF);
+                        }
+                        AcceptFailure::Fatal => {
+                            // The loop ends and `exited()` resolves, so the Host's serving
+                            // loop ends rather than running on with no off-host door (INV-5).
+                            eprintln!(
+                                "maos: remote door accept failed, stopping the door: {error}"
+                            );
+                            break;
+                        }
+                    },
                 }
             }
         });
@@ -714,5 +904,226 @@ impl TlsServer {
 impl Drop for TlsServer {
     fn drop(&mut self) {
         self.shutdown();
+    }
+}
+
+// ------------------------------------------------------------------------------- async driver
+
+/// One async accept: a stream, or the error that decides whether the loop goes on.
+pub type AsyncAcceptFn = Box<
+    dyn FnMut() -> Pin<Box<dyn Future<Output = io::Result<tokio::net::TcpStream>> + Send>> + Send,
+>;
+
+/// The running async endpoint, owned by the composition root (story 35.10).
+pub struct AsyncTlsServer {
+    local_addr: SocketAddr,
+    counters: Arc<Counters>,
+    active: Arc<AtomicUsize>,
+    stop: Arc<AtomicBool>,
+    wake: Arc<Notify>,
+    exited: Arc<Notify>,
+    accept: Option<TaskHandle<()>>,
+}
+
+/// The async driver: one task per connection, bounded by the permit count, on the caller's runtime.
+pub struct AsyncDriver;
+
+impl AsyncDriver {
+    /// Bind `config.bind` and serve every connection through `handler`. Call from inside the
+    /// runtime the faces run on.
+    ///
+    /// # Errors
+    /// A typed `host_config_remote_door` refusal: bad TLS material or an address that cannot be
+    /// bound. Nothing is left running on an error.
+    pub async fn start(
+        config: &EndpointConfig,
+        handler: AsyncHandler,
+    ) -> Result<AsyncTlsServer, HostConfigError> {
+        let tls = endpoint_tls(config)?;
+        // maos-control: remote_operator_door
+        let listener = tokio::net::TcpListener::bind(config.bind)
+            .await
+            .map_err(|e| {
+                refuse(
+                    HostConfigKind::RemoteDoor,
+                    format!("bind {}: {e}", config.bind),
+                )
+            })?;
+        let local_addr = listener
+            .local_addr()
+            .map_err(|e| refuse(HostConfigKind::RemoteDoor, format!("listener: {e}")))?;
+        let listener = Arc::new(listener);
+        let accept: AsyncAcceptFn = Box::new(move || {
+            let listener = Arc::clone(&listener);
+            Box::pin(async move { listener.accept().await.map(|(stream, _)| stream) })
+        });
+        Ok(Self::start_with_acceptor(
+            tls,
+            local_addr,
+            config.limits,
+            handler,
+            accept,
+        ))
+    }
+
+    /// [`Self::start`] over an injected accept function (a test seam, as the sync driver's).
+    #[doc(hidden)]
+    pub fn start_with_acceptor(
+        tls: Arc<ServerConfig>,
+        local_addr: SocketAddr,
+        limits: RemoteDoorLimits,
+        handler: AsyncHandler,
+        mut accept: AsyncAcceptFn,
+    ) -> AsyncTlsServer {
+        let counters = Arc::new(Counters::default());
+        let active = Arc::new(AtomicUsize::new(0));
+        let stop = Arc::new(AtomicBool::new(false));
+        let wake = Arc::new(Notify::new());
+        let exited = Arc::new(Notify::new());
+        let max = limits.connections as usize;
+        let handshake_budget = Duration::from_secs(limits.handshake_secs);
+        let request_budget = Duration::from_secs(limits.request_secs);
+        let acceptor = TlsAcceptor::from(tls);
+        let loop_state = (
+            Arc::clone(&counters),
+            Arc::clone(&active),
+            Arc::clone(&stop),
+            Arc::clone(&wake),
+            Arc::clone(&exited),
+        );
+        let task = tokio::spawn(async move {
+            let (counters, active, stop, wake, exited) = loop_state;
+            let _guard = ExitGuard {
+                stop: Arc::clone(&stop),
+                exited,
+            };
+            let mut connections: JoinSet<()> = JoinSet::new();
+            while !stop.load(Ordering::Acquire) {
+                tokio::select! {
+                    () = wake.notified() => {}
+                    Some(_) = connections.join_next(), if !connections.is_empty() => {}
+                    accepted = accept() => match accepted {
+                        Ok(stream) => {
+                            // The permit comes before any handshake work: an over-cap stream is
+                            // dropped here, unserved, having cost one `fetch_add`.
+                            let Some(permit) = Permit::take(&active, max) else {
+                                counters.bump(&counters.over_cap);
+                                drop(stream);
+                                continue;
+                            };
+                            let acceptor = acceptor.clone();
+                            let handler = Arc::clone(&handler);
+                            let counters = Arc::clone(&counters);
+                            connections.spawn(async move {
+                                let end = tokio_util::sync::CancellationToken::new();
+                                let _release = Release {
+                                    slot: Arc::new(Mutex::new(Some(permit))),
+                                    end: end.clone(),
+                                };
+                                match tokio::time::timeout(handshake_budget, acceptor.accept(stream))
+                                    .await
+                                {
+                                    Ok(Ok(tls)) => {
+                                        // One absolute deadline, from handshake completion.
+                                        let deadline = tokio::time::Instant::now() + request_budget;
+                                        let gone = Arc::new(Notify::new());
+                                        let conn = AsyncConn {
+                                            tls,
+                                            ended: Box::pin(end.cancelled_owned()),
+                                            gone: Arc::clone(&gone),
+                                        };
+                                        let _ = tokio::time::timeout_at(
+                                            deadline,
+                                            handler(conn, counters),
+                                        )
+                                        .await;
+                                        // A face may have moved the connection into a task of its
+                                        // own: the permit stays until it drops or the deadline.
+                                        tokio::select! {
+                                            () = tokio::time::sleep_until(deadline) => {}
+                                            () = gone.notified() => {}
+                                        }
+                                    }
+                                    Ok(Err(_)) => counters.bump(&counters.handshake_failed),
+                                    Err(_) => counters.bump(&counters.handshake_timeout),
+                                }
+                            });
+                        }
+                        Err(error) => match accept_failure(&error) {
+                            AcceptFailure::Retry => {}
+                            AcceptFailure::Backoff => {
+                                eprintln!(
+                                    "maos: TLS endpoint accept: out of resources (backing off): {error}"
+                                );
+                                tokio::time::sleep(EXHAUSTION_BACKOFF).await;
+                            }
+                            AcceptFailure::Fatal => {
+                                eprintln!(
+                                    "maos: TLS endpoint accept failed, stopping the endpoint: {error}"
+                                );
+                                break;
+                            }
+                        },
+                    },
+                }
+            }
+            // Dropping a connection's future closes its stream and frees its permit.
+            connections.shutdown().await;
+        });
+        AsyncTlsServer {
+            local_addr,
+            counters,
+            active,
+            stop,
+            wake,
+            exited,
+            accept: Some(task),
+        }
+    }
+}
+
+impl AsyncTlsServer {
+    #[must_use]
+    pub fn local_addr(&self) -> SocketAddr {
+        self.local_addr
+    }
+
+    #[must_use]
+    pub fn counters(&self) -> &Arc<Counters> {
+        &self.counters
+    }
+
+    /// The connections holding a permit now (handshaking or being served).
+    #[must_use]
+    pub fn connections(&self) -> usize {
+        self.active.load(Ordering::Acquire)
+    }
+
+    /// Resolves when the accept loop ended without being asked to.
+    pub async fn exited(&self) {
+        self.exited.notified().await;
+    }
+
+    /// Stop accepting, drop every open connection and return once their permits are free.
+    pub async fn shutdown(&mut self) {
+        self.stop.store(true, Ordering::Release);
+        self.wake.notify_one();
+        // The handle stays until the task has finished: a shutdown future dropped part-way leaves
+        // it for the next call (or for `Drop`, which aborts).
+        if let Some(task) = self.accept.as_mut() {
+            let _ = task.await;
+            self.accept = None;
+        }
+    }
+}
+
+impl Drop for AsyncTlsServer {
+    /// A server dropped without [`Self::shutdown`] aborts its accept task, whose connection set
+    /// aborts every open connection.
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Release);
+        if let Some(task) = self.accept.take() {
+            task.abort();
+        }
     }
 }

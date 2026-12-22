@@ -16,11 +16,14 @@
 //! - a closed hole has no witness function, or its `verify_leg` is not an `id` of `SPECS` in
 //!   `verify_exercises.rs` or names another hole;
 //! - a production string literal that starts with a family prefix and is shaped like a code is in no row's
-//!   `codes` and not in the family's `ignore` list, or is in a file lacking the marker of the row listing it.
+//!   `codes` and not in the family's `ignore` list, or is in a file lacking the marker of the row listing it;
+//! - a row's `external_sites` file is unreadable, lies inside the scan, or holds none of the row's `codes`.
 //!
-//! The scan covers `crates/*/src` and `spirits/*/src` except `maos-kernel-core`, which is frozen and carries
-//! no markers. `#[cfg(test)]` items (including out-of-line `#[cfg(test)] mod x;` files) and attributes are
-//! not production code.
+//! The scan covers `crates/*/src` and `spirits/*/src` except `maos-kernel-core`, which carries no markers
+//! (a marker there would move the kernel's pinned physical-line count). A code site in that crate is
+//! accounted by the owning row's `external_sites` (story 35.10, D-35.10-08 A): the check reads each named
+//! file for one of the row's codes and needs no marker. `#[cfg(test)]` items (including out-of-line
+//! `#[cfg(test)] mod x;` files) and attributes are not production code.
 
 use crate::fs_walk;
 use serde::{Deserialize, Serialize};
@@ -61,6 +64,10 @@ struct Control {
     switch: Option<Switch>,
     #[serde(default)]
     codes: Vec<String>,
+    /// Code sites outside the scan (the kernel crate), each a repo path whose file must hold one of
+    /// `codes` as a string literal.
+    #[serde(default)]
+    external_sites: Vec<String>,
     #[serde(default)]
     tests: Vec<String>,
     #[serde(default)]
@@ -545,7 +552,57 @@ fn controls(root: &Path, table: &Table, out: &mut Vec<Finding>) {
         for reference in &c.fault_injection {
             test_ref(root, reference, &at, "fault-injection-missing", out);
         }
+        for site in &c.external_sites {
+            external_site(root, c, site, &at, out);
+        }
     }
+}
+
+/// One `external_sites` entry: a file outside the scan that holds one of the row's codes.
+fn external_site(root: &Path, c: &Control, site: &str, at: &str, out: &mut Vec<Finding>) {
+    if scanned(site) {
+        find(
+            out,
+            "external-site-scanned",
+            at,
+            format!(
+                "{site} is inside the scan: give it a `{MARKER} {}` marker instead",
+                c.id
+            ),
+        );
+        return;
+    }
+    let Ok(text) = std::fs::read_to_string(root.join(site)) else {
+        find(
+            out,
+            "external-site-unreadable",
+            at,
+            format!("{site} is unreadable"),
+        );
+        return;
+    };
+    let holds_a_code = syn::parse_file(&text).is_ok_and(|file| {
+        let mut visitor = Literals::default();
+        visitor.visit_file(&file);
+        c.codes.iter().any(|code| visitor.found.contains(code))
+    });
+    if !holds_a_code {
+        find(
+            out,
+            "external-site-code-missing",
+            at,
+            format!("{site} holds none of the row's codes as a production literal"),
+        );
+    }
+}
+
+/// Whether `site` (a repo path) is a source the code scan reads.
+fn scanned(site: &str) -> bool {
+    let parts: Vec<&str> = site.split('/').collect();
+    matches!(
+        parts.as_slice(),
+        [group @ ("crates" | "spirits"), member, "src", ..] if !(*group == "crates" && *member == FROZEN_CRATE)
+    )
 }
 
 fn holes(root: &Path, table: &Table, out: &mut Vec<Finding>) {
@@ -932,6 +989,51 @@ ignore = ["budget_ms"]
             "fn g() -> &'static str { \"budget_refused\" }\n",
         );
         assert_eq!(tree.rules(), ["code-site-unmarked"]);
+    }
+
+    fn with_external_site(tree: &Tree, site: &str) {
+        tree.table(|t| {
+            t.replacen(
+                "codes = [\"budget_refused\"]",
+                &format!("codes = [\"budget_refused\"]\nexternal_sites = [\"{site}\"]"),
+                1,
+            )
+        });
+    }
+
+    #[test]
+    fn a_code_site_outside_the_scan_is_accounted_by_its_row_and_needs_no_marker() {
+        let tree = Tree::new();
+        tree.put(
+            "crates/maos-kernel-core/src/io.rs",
+            "fn refuse() -> &'static str { \"budget_refused\" }\n",
+        );
+        with_external_site(&tree, "crates/maos-kernel-core/src/io.rs");
+        assert_eq!(tree.rules(), Vec::<&str>::new());
+    }
+
+    #[test]
+    fn an_external_site_that_is_gone_or_holds_no_code_of_the_row_fails() {
+        let tree = Tree::new();
+        with_external_site(&tree, "crates/maos-kernel-core/src/io.rs");
+        assert_eq!(tree.rules(), ["external-site-unreadable"]);
+        tree.put(
+            "crates/maos-kernel-core/src/io.rs",
+            "fn refuse() -> &'static str { \"something_else\" }\n// \"budget_refused\"\n",
+        );
+        assert_eq!(tree.rules(), ["external-site-code-missing"]);
+        tree.put(
+            "crates/maos-kernel-core/src/io.rs",
+            "#[cfg(test)]\nmod t { fn x() { let _ = \"budget_refused\"; } }\n",
+        );
+        assert_eq!(tree.rules(), ["external-site-code-missing"]);
+    }
+
+    #[test]
+    fn an_external_site_inside_the_scan_is_refused_so_the_marker_rule_stays_the_only_way_in() {
+        let tree = Tree::new();
+        with_external_site(&tree, "crates/c/src/lib.rs");
+        assert_eq!(tree.rules(), ["external-site-scanned"]);
     }
 
     #[test]

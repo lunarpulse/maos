@@ -350,7 +350,14 @@ fn boot(journey: &Journey, host_file: &Path, members: &[&str]) -> (Option<i32>, 
         journey.launch_rows().len() >= before + members.len() || daemon.has_exited()
     });
     assert!(landed, "boot did not finish: {}", daemon.stderr());
-    let code = if daemon.has_exited() {
+    // A refusing boot writes its launch row and then exits 78: the row can be seen a moment before
+    // the exit, so give the exit a bounded moment before calling the Host one that stays up
+    // (story 35.10, D-35.10-12 A: a race in this helper, seen once on the final-tree rerun).
+    let exited = daemon.has_exited()
+        || wait_until(3, "a refusing boot exits after its launch rows", || {
+            daemon.has_exited()
+        });
+    let code = if exited {
         Some(daemon.wait_exit(30, "serve exit").code().unwrap_or(-1))
     } else {
         let _ = daemon.terminate(60, "serve stop");

@@ -2,7 +2,7 @@
 //!
 //! The test reads the tracked contract's runnable block (it never invokes Cargo) and compares
 //! its *executable* selections — full package, target, verb, arguments and scope — against the
-//! required E24–E28 inventory. Commentary, a package-only stand-in for a named target, an extra
+//! required E24–E28 and E35 inventory. Commentary, a package-only stand-in for a named target, an extra
 //! flag (`--ignored`, `--allow-skip`, a filter) or a non-replay inference mode is not the
 //! required selection and is reported by name.
 //!
@@ -32,6 +32,8 @@ enum Selection {
     /// `[env -u CI] cargo test --locked --offline -p PACKAGE --no-default-features --features F
     /// --test TARGET` (a posture run under an explicit feature profile).
     TargetFeatures(String, String, String),
+    /// `cargo run --locked --offline -p xtask -- GATE` (a source gate; story 35.10, D-35.10-10 A).
+    Xtask(String),
 }
 
 impl Selection {
@@ -49,6 +51,7 @@ impl Selection {
             Self::EvalReplay(v, c) => {
                 format!("MAOS_INFERENCE_MODE=replay maos eval {v} --class {c}")
             }
+            Self::Xtask(gate) => format!("cargo xtask {gate}"),
         }
     }
 }
@@ -87,6 +90,17 @@ fn required() -> BTreeSet<Selection> {
             "airgap_posture_23_6".into(),
             "network,wasm-host".into(),
         ),
+        // Story 35.10 (D-35.10-10 A): the E35 exit journey, each closed hole's witness target, the
+        // async TLS driver, and the two table-to-code gates.
+        target("maos-journey-test", "claims_hold_35"),
+        target("maos-bin", "outbound_streams_35_3"),
+        target("maos-bin", "remote_door_35_9"),
+        target("maos-bin", "egress_budget_35_5"),
+        target("maos-bin", "wasm_form_residuals_22_9"),
+        target("maos-bin", "launch_parity_35_7"),
+        target("maos-bin", "tls_async_35_10"),
+        Selection::Xtask("check-failure-modes".into()),
+        Selection::Xtask("check-outbound-sites".into()),
     ]
     .into_iter()
     .collect()
@@ -266,6 +280,14 @@ fn unresolved(selections: &BTreeSet<Selection>, _doc: &str) -> Vec<String> {
     for selection in selections {
         let (package, target) = match selection {
             Selection::Package(p) => (p.as_str(), None),
+            Selection::Xtask(gate) => {
+                let main = std::fs::read_to_string(repo_root().join("xtask/src/main.rs"))
+                    .unwrap_or_default();
+                if !main.contains(&format!("name = \"{gate}\"")) {
+                    out.push(format!("xtask has no subcommand `{gate}`"));
+                }
+                continue;
+            }
             Selection::Target(p, t) => (p.as_str(), Some(t.as_str())),
             Selection::TargetFeatures(p, t, f) => {
                 out.extend(missing_features(p, f));
@@ -378,6 +400,11 @@ fn parse(lines: &[String]) -> (BTreeSet<Selection>, Vec<String>) {
             }
             ["cargo", "test", "--locked", "--offline", "-p", package, "--test", target] => {
                 Some(Selection::Target((*package).into(), (*target).into()))
+            }
+            ["cargo", "run", "--locked", "--offline", "-p", "xtask", "--", gate]
+                if gate.starts_with("check-") =>
+            {
+                Some(Selection::Xtask((*gate).into()))
             }
             ["maos", "verify", "--offline"] => Some(Selection::VerifyOffline),
             ["MAOS_INFERENCE_MODE=replay", "maos", "eval", verb, "--class", class] => {

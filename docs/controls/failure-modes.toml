@@ -30,6 +30,9 @@ codes = [
   "outbound_unbound_refused",
   "outbound_url_invalid",
 ]
+# Code sites outside the scan (the kernel crate carries no markers: one would move its pinned physical-line
+# count). The gate reads each file for one of this row's codes as a production literal (story 35.10, D-35.10-08 A).
+external_sites = ["crates/maos-kernel-core/src/io/mod.rs"]
 tests = [
   "crates/maos-domain/tests/outbound_policy_23_0.rs::a_private_host_is_refused_unless_private_is_allowed",
   "crates/maos-domain/tests/outbound_declaration_35_2.rs::a_declaration_differing_in_port_scheme_host_or_class_admits_nothing",
@@ -109,7 +112,7 @@ owner = "E35"
 [[control]]
 id = "remote_operator_door"
 title = "Remote operator door"
-guards = "The off-host operator door (`[host.remote_door]`, tls_listener.rs and the RemoteAssertion mode of the one door handler in maos-control): TLS only, SSO required at boot, a permit taken before any handshake work, a handshake and a request deadline; the per-request operator assertion is the only credential, verified through OperatorCommandPort::authenticate_remote, which can yield only a verified SSO principal and takes no BearerAdmission; any Authorization header is refused before a credential is read. The per-verb Cedar decision on the asserted principal is the loopback door's, unchanged. The table is opt-in: absent, no off-host listener is bound and no TLS file is read (`HOST_TABLES` declares the absent class `closed`; a table has no scalar switch key)."
+guards = "The off-host operator door (`[host.remote_door]`, tls_listener.rs, whose async driver (story 35.10) holds the same handshake deadline, connection cap and absolute request deadline for a face that mounts on it, and the RemoteAssertion mode of the one door handler in maos-control): TLS only, SSO required at boot, a permit taken before any handshake work, a handshake and a request deadline; the per-request operator assertion is the only credential, verified through OperatorCommandPort::authenticate_remote, which can yield only a verified SSO principal and takes no BearerAdmission; any Authorization header is refused before a credential is read. The per-verb Cedar decision on the asserted principal is the loopback door's, unchanged. The table is opt-in: absent, no off-host listener is bound and no TLS file is read (`HOST_TABLES` declares the absent class `closed`; a table has no scalar switch key)."
 failure_mode = "closed"
 undecidable = "A request with any Authorization header is refused 400 (operator_bearer_offhost), one with no assertion 401 (operator_assertion_required), one whose assertion is invalid or expired 401, one whose verifier cannot be consulted (key set unhealthy, identity provider unreachable, no admission installed) 503; a handshake that fails or stalls, a connection over the cap and a request that outlives its deadline are closed before any route runs; a table without SSO refuses the boot (host_config_remote_door_sso), a malformed table or unreadable TLS material refuses it (host_config_remote_door), and a build without online adapters refuses the table (remote_door_unsupported_build)."
 codes = [
@@ -129,6 +132,11 @@ tests = [
   "crates/maos-bin/tests/host_remote_door_35_9.rs::the_table_without_sso_refuses_host_config_remote_door_sso",
   "crates/maos-bin/tests/tls_listener_35_9.rs::the_cap_closes_the_extra_connection_before_handshake_and_a_drop_frees_the_permit",
   "crates/maos-bin/tests/tls_listener_35_9.rs::pre_authentication_refusals_count_and_write_no_log_row",
+  "crates/maos-bin/tests/tls_async_35_10.rs::a_stalled_handshake_is_dropped_at_handshake_secs_and_its_permit_is_freed",
+  "crates/maos-bin/tests/tls_async_35_10.rs::a_connection_over_the_cap_is_closed_unserved_and_counted",
+  "crates/maos-bin/tests/tls_async_35_10.rs::each_connection_has_one_absolute_deadline_whatever_progress_its_client_makes",
+  "crates/maos-bin/tests/tls_async_35_10.rs::a_plaintext_client_never_reaches_the_face_and_its_permit_is_freed",
+  "crates/maos-bin/tests/tls_async_35_10.rs::a_face_with_the_doors_audience_refuses_with_the_duplicate_audience_code",
   "crates/maos-bin/tests/remote_door_35_9.rs::a_bearer_and_no_assertion_is_refused_400",
   "crates/maos-bin/tests/remote_door_35_9.rs::a_missing_assertion_is_401_required_and_a_bad_one_is_401_unauthorized",
   "crates/maos-bin/tests/remote_door_35_9.rs::a_plaintext_request_never_reaches_a_route_and_submits_nothing",
@@ -309,7 +317,7 @@ owner = "E43"
 
 # Refusal-code families. A production string literal of lower snake case that starts with a prefix must be in
 # a row's `codes` (and in a file carrying that row's marker), or in the family's `ignore` list (not a code).
-# `maos-kernel-core` is frozen and outside the scan.
+# `maos-kernel-core` carries no markers and is outside the scan; its code sites are a row's `external_sites`.
 
 [[family]]
 prefix = "outbound_"

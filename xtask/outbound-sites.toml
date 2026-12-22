@@ -91,6 +91,13 @@ kind = "listener"
 reason = "the remote operator door's TLS endpoint (inbound, Story 35.9); not an outbound connect"
 
 [[site]]
+path = "crates/maos-bin/src/tls_listener.rs"
+function = "AsyncDriver::start"
+api = "TcpListener::bind"
+kind = "listener"
+reason = "the shared TLS endpoint's async driver, on which a face other than the door mounts (inbound, Story 35.10); not an outbound connect"
+
+[[site]]
 path = "crates/maos-bin/src/bounded_resolver.rs"
 function = "BoundedResolver::os"
 api = ".to_socket_addrs"
