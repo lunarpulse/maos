@@ -1353,10 +1353,9 @@ fn configure_siem_from_lookup(
         SiemBootRefusal::ClientCertInvalid,
     )?;
     let allow_private = get("MAOS_SIEM_ALLOW_PRIVATE").is_some_and(|value| {
-        value.to_str().is_some_and(|value| {
-            let value = value.trim();
-            value == "1" || value.eq_ignore_ascii_case("true")
-        })
+        value
+            .to_str()
+            .is_some_and(crate::outbound_io::allow_private_flag)
     });
     let client_key_in_env = get("MAOS_SIEM_CLIENT_KEY")
         .is_some_and(|value| value.to_str().is_none_or(|value| !value.trim().is_empty()));
@@ -1806,7 +1805,7 @@ pub fn configure_kms_from_env(
     let endpoint = var("MAOS_KMS_ENDPOINT");
     let master_key = var("MAOS_KMS_MASTER_KEY");
     let allow_private = var("MAOS_KMS_ALLOW_PRIVATE")
-        .is_some_and(|value| matches!(value.trim().to_ascii_lowercase().as_str(), "1" | "true"));
+        .is_some_and(|value| crate::outbound_io::allow_private_flag(&value));
     configure_kms(
         &KmsEnv {
             endpoint: endpoint.as_deref(),
@@ -1904,13 +1903,7 @@ fn external_kms(
     // Strict unless `MAOS_KMS_ALLOW_PRIVATE`, which admits what it always did (private and
     // loopback answers, plain `http` to a literal loopback address). Without it, plain `http` and
     // private or loopback answers need a `kms=` declaration (D-35.2-07 A).
-    let flags = if allow_private {
-        OutboundPolicy::strict()
-            .allow_private()
-            .allow_loopback_http()
-    } else {
-        OutboundPolicy::strict()
-    };
+    let flags = crate::outbound_io::flag_policy(allow_private);
     let vetted = Allowance::new(flags, declarations.for_class(OutboundClass::Kms))
         .vet_url(endpoint.trim(), &resolver)
         .map_err(|refusal| KmsBootRefusal::EndpointRefused(refusal.code()))?;

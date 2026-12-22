@@ -382,53 +382,8 @@ pub fn evaluate(member: &Member, deps: &Deps<'_>) -> Evaluation {
     // engine, and the held component matches the signed receipt.
     let artifact = launch_artifact(&mut run, deps, name, &gated, held);
 
-    // Gates 5 to 8 — the early admission gates, each judged even when an earlier one failed.
-    if let Err(refusal) = crate::admission::check_gated_pins(&gated, deps.providers) {
-        run.refuse(Gate::ProviderPins, &refusal);
-    }
-    if let Err(refusal) = crate::admission::check_declared_skills(&gated, deps.log) {
-        run.refuse(Gate::DeclaredSkills, &refusal);
-    }
-    if let Err(refusal) = crate::admission::check_consent_recipients(&gated, deps.known_recipient) {
-        run.refuse(Gate::ConsentRecipients, &refusal);
-    }
-    if gated.intent_promotion_set.is_some() && !deps.promotion_bus {
-        run.refuse(
-            Gate::PromotionBus,
-            &AdmissionRefusal::Admission {
-                detail: "intent promotion bus unavailable".into(),
-            },
-        );
-    }
-
-    // Gate 9 — FR11: a cross-major successor of an archived predecessor declares a migrator.
-    if let Err(refusal) = crate::admission::refuse_without_migrator(deps.archive_root, &gated) {
-        run.refuse(Gate::ArchivedPredecessorMigrator, &refusal);
-    }
-
-    // Gate 10 — model provenance; the row boot journals comes back as an effect.
-    match crate::admission::check_model_provenance(&gated) {
-        Ok(Some(record)) => run.effects.push(Effect::ModelProvenance(record)),
-        Ok(None) => {}
-        Err(refusal) => run.refuse(Gate::ModelProvenance, &refusal),
-    }
-
-    // Gate 11 — budget standing.
-    match deps.budget.standing(&gated.spirit_id) {
-        crate::budget_gate::Standing::Budgeted => {}
-        crate::budget_gate::Standing::Unbudgeted => {
-            run.warn(WARNING_UNBUDGETED);
-            run.effects.push(Effect::Unbudgeted {
-                subject: gated.spirit_id.clone(),
-            });
-        }
-        crate::budget_gate::Standing::Refused => run.refuse(
-            Gate::BudgetStanding,
-            &AdmissionRefusal::BudgetAbsent {
-                subject: gated.spirit_id.clone(),
-            },
-        ),
-    }
+    // Gates 5 to 11 — the admission gates that need no signed package.
+    admission_gates(&mut run, deps, &gated);
 
     // Gate 12 — what the Host has recorded about the identity: a revocation list, a recorded
     // yank, an active hold.
@@ -452,6 +407,101 @@ pub fn evaluate(member: &Member, deps: &Deps<'_>) -> Evaluation {
         }),
         None,
     )
+}
+
+/// The gates a manifest cast member (a path, not an installed package) meets before a pid, in list
+/// order: the manifest, then gates 5 to 11 ([`admission_gates`]). The verification, publisher-pin,
+/// launch-artifact, yank and compile gates need a signed package or a held component and do not
+/// apply; boot judges a manifest member with these same functions (story 35.8, D-35.8-19 A).
+#[must_use]
+pub fn evaluate_manifest(manifest_toml: &str, deps: &Deps<'_>) -> Evaluation {
+    let mut run = Run {
+        failures: Vec::new(),
+        skipped: Vec::new(),
+        warnings: Vec::new(),
+        effects: Vec::new(),
+        held: false,
+    };
+    let known_class = |name: &str| crate::admission::KNOWN_CLASS_NAMES.contains(&name);
+    let gated = match crate::admission::gate_manifest(manifest_toml, &known_class) {
+        Ok(gated) => gated,
+        Err(refusal) => {
+            run.refuse(Gate::GateManifest, &refusal);
+            run.skip(&[
+                Gate::ProviderPins,
+                Gate::DeclaredSkills,
+                Gate::ConsentRecipients,
+                Gate::PromotionBus,
+                Gate::ArchivedPredecessorMigrator,
+                Gate::ModelProvenance,
+                Gate::BudgetStanding,
+            ]);
+            return run.finish(None, Some(manifest_toml.to_owned()));
+        }
+    };
+    admission_gates(&mut run, deps, &gated);
+    run.finish(
+        Some(Launch {
+            gated,
+            manifest_toml: manifest_toml.to_owned(),
+            artifact: None,
+        }),
+        None,
+    )
+}
+
+/// Gates 5 to 11: provider pins, declared skills, consent recipients, the promotion bus, the
+/// archived-predecessor migrator, model provenance and budget standing. Each calls the function
+/// boot calls and needs only the gated manifest, so a manifest cast member (no signed package) is
+/// judged by these and an installed member by these after its package gates.
+fn admission_gates(run: &mut Run, deps: &Deps<'_>, gated: &GatedManifest) {
+    // Gates 5 to 8 — the early admission gates, each judged even when an earlier one failed.
+    if let Err(refusal) = crate::admission::check_gated_pins(gated, deps.providers) {
+        run.refuse(Gate::ProviderPins, &refusal);
+    }
+    if let Err(refusal) = crate::admission::check_declared_skills(gated, deps.log) {
+        run.refuse(Gate::DeclaredSkills, &refusal);
+    }
+    if let Err(refusal) = crate::admission::check_consent_recipients(gated, deps.known_recipient) {
+        run.refuse(Gate::ConsentRecipients, &refusal);
+    }
+    if gated.intent_promotion_set.is_some() && !deps.promotion_bus {
+        run.refuse(
+            Gate::PromotionBus,
+            &AdmissionRefusal::Admission {
+                detail: "intent promotion bus unavailable".into(),
+            },
+        );
+    }
+
+    // Gate 9 — FR11: a cross-major successor of an archived predecessor declares a migrator.
+    if let Err(refusal) = crate::admission::refuse_without_migrator(deps.archive_root, gated) {
+        run.refuse(Gate::ArchivedPredecessorMigrator, &refusal);
+    }
+
+    // Gate 10 — model provenance; the row boot journals comes back as an effect.
+    match crate::admission::check_model_provenance(gated) {
+        Ok(Some(record)) => run.effects.push(Effect::ModelProvenance(record)),
+        Ok(None) => {}
+        Err(refusal) => run.refuse(Gate::ModelProvenance, &refusal),
+    }
+
+    // Gate 11 — budget standing.
+    match deps.budget.standing(&gated.spirit_id) {
+        crate::budget_gate::Standing::Budgeted => {}
+        crate::budget_gate::Standing::Unbudgeted => {
+            run.warn(WARNING_UNBUDGETED);
+            run.effects.push(Effect::Unbudgeted {
+                subject: gated.spirit_id.clone(),
+            });
+        }
+        crate::budget_gate::Standing::Refused => run.refuse(
+            Gate::BudgetStanding,
+            &AdmissionRefusal::BudgetAbsent {
+                subject: gated.spirit_id.clone(),
+            },
+        ),
+    }
 }
 
 #[cfg(feature = "wasm-host")]

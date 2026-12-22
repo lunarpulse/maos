@@ -78,3 +78,27 @@ file. The claim is the Host file's cast at the time preflight ran, never that a 
 - A gate E38 or E41 adds joins `launch_preflight::evaluate` and the corpus, and boot gains it with no second edit.
 - `BREAKING.md` records the earlier compile refusal and the CRL boot order.
 - `maos preflight --upgrade` (story 35.8) runs this list over the whole cast.
+
+## Amendment — story 35.8 (`maos preflight --upgrade`)
+
+Amended 2026-12-21 by `pch/35.8`, in the same change as the code it governs. It supersedes the last Consequences line above
+(`--upgrade` is built) and adds one mode to the verb; the gate list, the `maos.preflight.v1` document and the exit rule of the
+verb without `--upgrade` are unchanged.
+
+- **`--upgrade` (D-35.8-17 A).** `maos preflight --config <host.toml> --upgrade` reads the Host file through the same
+  `host_config::resolve_for_serve` and prints one document, `maos.preflight-upgrade.v1` (D-35.8-11 A): `members`, `endpoints`,
+  `workers`, `subjects` and `findings` `{section, subject, code, severity, fix}`. With `--installed` or `--package` it is a
+  usage error (exit 2): one question per run.
+- **One rule per question.** An installed member's disposition is `launch_preflight::evaluate`; a manifest member's
+  (D-35.8-19 A) is `launch_preflight::evaluate_manifest`, the manifest gate and gates 5 to 11 through the same
+  `admission_gates` function, with no signed package; a configured endpoint is judged by `outbound_io::Judge`, which builds the
+  allowance boot builds for the class (the flag rule of each class is one library function, `flag_policy`,
+  `registry_flags`, `allow_private_flag`, `otlp_allow_private`, and the boot builders call them: the OTLP rule moved out of the
+  binary-only `otel_wiring`) and resolves names with the class's own resolver (D-35.8-03 A, -04 A); a Worker's bindings come
+  from `worker_spawn::worker_view`, built from the readers launch uses (`take_worker_section`, `parse_worker_config`,
+  `grant_signing_key`, `bound_models`, `unbound_providers`) (D-35.8-07 A).
+- **Exit rule (D-35.8-02 B).** Story 7's: 1 when a member is held or refused or an endpoint or source fails, 0 with warnings
+  only, 2 for an input it cannot read, 78 for a Host file `serve` refuses. A source the report cannot read is a failure, never a
+  clean report.
+- **Authority.** The report decides nothing: boot's own decision stays authoritative, and the document says so. The control
+  row is `upgrade_report` (`closed`, D-35.8-12 B); what the report does not claim is `RELEASE-HOLDS.md` row 35-8.a.

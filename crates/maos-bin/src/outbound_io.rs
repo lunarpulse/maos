@@ -250,17 +250,287 @@ pub fn registry_port(
     security: &maos_registry::security::RegistrySecurityConfig,
     resolver: impl maos_domain::outbound::ResolveHost + 'static,
 ) -> Result<maos_domain::outbound::PolicedPort, maos_domain::ports::io_subsystem::IoError> {
-    use maos_domain::outbound::{Allowance, OutboundPolicy, PolicedIo, PolicedPort};
+    use maos_domain::outbound::{Allowance, PolicedIo, PolicedPort};
     let inner = maos_registry::http::RegistryHttp::new(uri, security.clone())?;
-    let flags = if security.development_http {
-        OutboundPolicy::strict().allow_loopback_http()
-    } else {
-        OutboundPolicy::strict()
-    };
+    let flags = registry_flags(security.development_http);
     let allowance = Allowance::new(flags, declarations.for_class(OutboundClass::Registry));
     let policed =
         PolicedIo::new(inner, resolver, allowance).expect("RegistryHttp never follows a redirect");
     Ok(PolicedPort::new(policed))
+}
+
+/// What an "allow private" flag admits for an HTTP class: private ranges and loopback answers, and
+/// plain `http` to a literal loopback address; strict without it. The one rule the KMS, OTLP, A2A
+/// and static MCP builders apply, and the upgrade report judges those classes by (story 35.8,
+/// D-35.8-03 A).
+#[cfg(feature = "network")]
+#[must_use]
+pub fn flag_policy(allow_private: bool) -> maos_domain::outbound::OutboundPolicy {
+    if allow_private {
+        maos_domain::outbound::OutboundPolicy::strict()
+            .allow_loopback_http()
+            .allow_private()
+    } else {
+        maos_domain::outbound::OutboundPolicy::strict()
+    }
+}
+
+/// The registry's base policy: `development_http` admits plain `http` to a literal loopback
+/// address and nothing more.
+#[cfg(feature = "network")]
+#[must_use]
+pub fn registry_flags(development_http: bool) -> maos_domain::outbound::OutboundPolicy {
+    if development_http {
+        maos_domain::outbound::OutboundPolicy::strict().allow_loopback_http()
+    } else {
+        maos_domain::outbound::OutboundPolicy::strict()
+    }
+}
+
+/// `MAOS_KMS_ALLOW_PRIVATE` and `MAOS_SIEM_ALLOW_PRIVATE`: `1` or `true` (any case), after trimming.
+#[must_use]
+pub fn allow_private_flag(value: &str) -> bool {
+    let value = value.trim();
+    value == "1" || value.eq_ignore_ascii_case("true")
+}
+
+/// `MAOS_OTLP_ALLOW_PRIVATE`: exactly `1`. The rule the OTLP wiring applies at boot, kept here so
+/// the upgrade report applies the same one (story 35.8, D-35.8-03 A).
+#[must_use]
+pub fn otlp_allow_private(value: Option<&std::ffi::OsStr>) -> bool {
+    value.is_some_and(|flag| flag == "1")
+}
+
+/// What the Host reads to build a class's allowance and resolver: the effective settings, the
+/// operator's declarations, the `[host.a2a] outbound_allow_private` flag and the registry's
+/// `development_http`. Story 35.8's upgrade report judges every configured endpoint by it
+/// (D-35.8-03 A, D-35.8-04 A).
+#[cfg(feature = "network")]
+pub struct Judge<'a> {
+    pub settings: &'a crate::effective_settings::EffectiveSettings,
+    pub declarations: &'a Declarations,
+    pub a2a_allow_private: bool,
+    pub registry_development_http: bool,
+    /// Replaces every class's own resolver when set: for tests, so no name is looked up.
+    pub resolver: Option<std::sync::Arc<dyn maos_domain::outbound::ResolveHost>>,
+}
+
+/// One MCP endpoint and the server that names it.
+#[cfg(feature = "network")]
+#[derive(Debug, Clone)]
+pub struct McpEndpoint {
+    pub server: maos_domain::ports::McpServer,
+    pub endpoint: String,
+    /// The server's OAuth issuer rather than its resource URI.
+    pub oauth_issuer: bool,
+}
+
+#[cfg(feature = "network")]
+impl Judge<'_> {
+    /// The base flags boot builds for `class`'s endpoint `endpoint`: the class's per-endpoint flag
+    /// (KMS, OTLP, SIEM, A2A, the MCP server that names the endpoint, the registry), else strict.
+    #[must_use]
+    pub fn flags(
+        &self,
+        class: OutboundClass,
+        endpoint: &str,
+    ) -> maos_domain::outbound::OutboundPolicy {
+        use maos_domain::outbound::OutboundPolicy;
+        let set = |name: &str| self.settings.get(name).is_some_and(allow_private_flag);
+        match class {
+            OutboundClass::Kms => flag_policy(set("MAOS_KMS_ALLOW_PRIVATE")),
+            OutboundClass::Otlp => flag_policy(otlp_allow_private(
+                self.settings
+                    .get("MAOS_OTLP_ALLOW_PRIVATE")
+                    .map(std::ffi::OsStr::new),
+            )),
+            OutboundClass::Siem if set("MAOS_SIEM_ALLOW_PRIVATE") => {
+                OutboundPolicy::strict().allow_private()
+            }
+            OutboundClass::A2a => flag_policy(self.a2a_allow_private),
+            OutboundClass::Registry => registry_flags(self.registry_development_http),
+            OutboundClass::Mcp => self.mcp_flags(endpoint),
+            _ => OutboundPolicy::strict(),
+        }
+    }
+
+    /// Every MCP endpoint the settings name, one row per server and field (`MAOS_MCP_<S>_URI`,
+    /// `MAOS_MCP_<S>_OAUTH_ISSUER`), so two servers that share a URL stay two rows.
+    #[must_use]
+    pub fn mcp_endpoints(&self) -> Vec<McpEndpoint> {
+        use maos_domain::ports::McpServer;
+        let mut rows = Vec::new();
+        for server in [
+            McpServer::Calendar,
+            McpServer::Slack,
+            McpServer::Linear,
+            McpServer::Figma,
+            McpServer::Web,
+            McpServer::Arxiv,
+            McpServer::Github,
+            McpServer::CitationGraph,
+        ] {
+            let stem = server.env_stem();
+            for (suffix, oauth_issuer) in [("URI", false), ("OAUTH_ISSUER", true)] {
+                if let Some(endpoint) = self
+                    .settings
+                    .get(&format!("MAOS_MCP_{stem}_{suffix}"))
+                    .map(str::trim)
+                    .filter(|value| !value.is_empty())
+                {
+                    rows.push(McpEndpoint {
+                        server,
+                        endpoint: endpoint.to_owned(),
+                        oauth_issuer,
+                    });
+                }
+            }
+        }
+        rows
+    }
+
+    /// The flags of one MCP server's endpoint, through the function boot builds that server's
+    /// policy with.
+    fn mcp_flags_of(&self, row: &McpEndpoint) -> maos_domain::outbound::OutboundPolicy {
+        use crate::mcp_oauth::{server_policy, EnvReader, SecretEnv};
+        let read = |name: &str| self.settings.get(name).map(std::ffi::OsString::from);
+        let uri = self
+            .settings
+            .get(&format!("MAOS_MCP_{}_URI", row.server.env_stem()))
+            .map_or(row.endpoint.as_str(), str::trim);
+        let env = EnvReader {
+            read: &read,
+            // The client secret is not read here: a server without one is refused at boot
+            // for that reason, which is not an endpoint question.
+            secret: SecretEnv::Absent,
+        };
+        match server_policy(row.server, uri, env, self.declarations) {
+            Ok(policy) if row.oauth_issuer => policy.oauth.unwrap_or(policy.resource),
+            Ok(policy) => policy.resource,
+            Err(_) => maos_domain::outbound::OutboundPolicy::strict(),
+        }
+    }
+
+    /// The flags of the first MCP server that names `endpoint` (strict when none does).
+    fn mcp_flags(&self, endpoint: &str) -> maos_domain::outbound::OutboundPolicy {
+        self.mcp_endpoints()
+            .iter()
+            .find(|row| row.endpoint == endpoint)
+            .map_or_else(maos_domain::outbound::OutboundPolicy::strict, |row| {
+                self.mcp_flags_of(row)
+            })
+    }
+
+    /// Judge one MCP endpoint by its own server's policy.
+    ///
+    /// # Errors
+    /// The refusal the endpoint would meet.
+    pub fn vet_mcp(&self, row: &McpEndpoint) -> Result<(), maos_domain::outbound::OutboundRefusal> {
+        maos_domain::outbound::Allowance::new(
+            self.mcp_flags_of(row),
+            self.declarations.for_class(OutboundClass::Mcp),
+        )
+        .vet_url(
+            &row.endpoint,
+            self.resolver_for(OutboundClass::Mcp).as_ref(),
+        )
+        .map(|_| ())
+    }
+
+    /// The resolver `class` resolves names with at boot or first use.
+    fn resolver_for(
+        &self,
+        class: OutboundClass,
+    ) -> std::sync::Arc<dyn maos_domain::outbound::ResolveHost> {
+        if let Some(resolver) = &self.resolver {
+            return std::sync::Arc::clone(resolver);
+        }
+        match class {
+            OutboundClass::Registry => std::sync::Arc::new(maos_registry::http::RegistryResolver),
+            _ => std::sync::Arc::new(crate::bounded_resolver::system()),
+        }
+    }
+
+    /// Judge `endpoint` of `class` the way boot or first use does: the class's flags plus its
+    /// declarations, names resolved by the class's own resolver.
+    ///
+    /// # Errors
+    /// The refusal the endpoint would meet.
+    pub fn vet(
+        &self,
+        class: OutboundClass,
+        endpoint: &str,
+    ) -> Result<(), maos_domain::outbound::OutboundRefusal> {
+        use maos_domain::outbound::{Allowance, OutboundRefusal, StreamPolicy};
+        use maos_domain::outbound_declaration::Scheme;
+        let stream = match class {
+            OutboundClass::Siem => Some(Scheme::Tls),
+            OutboundClass::Cohort => Some(Scheme::Tls),
+            OutboundClass::Postgres => Some(Scheme::Tcp),
+            OutboundClass::WorkerEgress => Some(Scheme::Https),
+            _ => None,
+        };
+        let Some(scheme) = stream else {
+            return Allowance::new(
+                self.flags(class, endpoint),
+                self.declarations.for_class(class),
+            )
+            .vet_url(endpoint, self.resolver_for(class).as_ref())
+            .map(|_| ());
+        };
+        let (host, port) = split_stream_endpoint(endpoint).ok_or(OutboundRefusal::UrlInvalid)?;
+        // The stream classes boot builds through their own policy functions (strict, or the SIEM
+        // flag, plus the class's declarations); only the resolver is replaced when one is injected.
+        let policy: StreamPolicy = match class {
+            OutboundClass::Cohort => cohort_policy(self.declarations),
+            OutboundClass::Postgres => postgres_policy(self.declarations),
+            OutboundClass::WorkerEgress => worker_policy(self.declarations),
+            _ => StreamPolicy::new(
+                Allowance::new(
+                    self.flags(class, endpoint),
+                    self.declarations.for_class(class),
+                ),
+                self.resolver_for(class),
+            ),
+        };
+        let policy = match &self.resolver {
+            Some(resolver) => {
+                StreamPolicy::new(policy.allowance().clone(), std::sync::Arc::clone(resolver))
+            }
+            None => policy,
+        };
+        // The endpoint text of a Worker grant names `http` for a literal loopback address and
+        // `https` otherwise; the declaration scheme is the one the proxy uses (D-35.3-03 A).
+        let scheme = if class == OutboundClass::WorkerEgress {
+            if endpoint.starts_with("http://") {
+                Scheme::Http
+            } else {
+                Scheme::Https
+            }
+        } else {
+            scheme
+        };
+        policy.vet(scheme, &host, port).map(|_| ())
+    }
+}
+
+#[cfg(all(feature = "network", unix))]
+fn worker_policy(declarations: &Declarations) -> maos_domain::outbound::StreamPolicy {
+    crate::egress::worker_outbound(declarations)
+}
+
+#[cfg(all(feature = "network", not(unix)))]
+fn worker_policy(declarations: &Declarations) -> maos_domain::outbound::StreamPolicy {
+    postgres_policy(declarations)
+}
+
+/// Host and port of a `<scheme>://host:port` stream endpoint (an IPv6 literal keeps no brackets).
+#[cfg(feature = "network")]
+fn split_stream_endpoint(endpoint: &str) -> Option<(String, u16)> {
+    let (_, rest) = endpoint.split_once("://")?;
+    let (host, port) = rest.rsplit_once(':')?;
+    let host = host.trim_start_matches('[').trim_end_matches(']');
+    Some((host.to_owned(), port.parse().ok()?))
 }
 
 /// Everything the Host is configured to reach, one `(class, endpoint)` per configured endpoint, in
@@ -278,6 +548,11 @@ pub fn registry_port(
 /// `MAOS_COHORT_DAEMON_CONFIG` file names (its `tls://` endpoint), and each of `worker_grants`
 /// that is a literal loopback or private address (a granted name is not classifiable without
 /// resolving it; its answer is vetted when a request is made).
+///
+/// Story 35.8 (D-35.8-06 A): every granted destination is listed, names and public literals
+/// included, so the upgrade report classifies each by resolving it with the Worker resolver.
+/// The Ollama default is not listed unless declared (D-35.8-01 B): the report adds the
+/// code-default finding with boot's own rule ([`ollama_default_declared`]).
 #[cfg(feature = "network")]
 #[cfg_attr(not(feature = "online-adapters"), allow(unused_variables))]
 #[must_use]
@@ -358,15 +633,13 @@ pub fn configured_endpoints(
     // The endpoint text is a `worker_egress` declaration's right-hand side: the scheme the proxy
     // will use for the destination (`http` for a literal loopback IPv4, `https` otherwise;
     // D-35.3-03 A), host and port.
-    found.extend(worker_grants.iter().filter_map(|grant| {
-        let ip = grant.host.parse::<std::net::Ipv4Addr>().ok()?;
-        let class = maos_domain::outbound::classify_ip(ip.into());
-        let scheme = match class {
-            maos_domain::outbound::IpClass::Loopback => "http",
-            maos_domain::outbound::IpClass::Private => "https",
-            _ => return None,
-        };
-        Some((OutboundClass::WorkerEgress, format!("{scheme}://{grant}")))
+    found.extend(worker_grants.iter().map(|grant| {
+        let loopback = grant.host.parse::<std::net::Ipv4Addr>().is_ok_and(|ip| {
+            maos_domain::outbound::classify_ip(ip.into())
+                == maos_domain::outbound::IpClass::Loopback
+        });
+        let scheme = if loopback { "http" } else { "https" };
+        (OutboundClass::WorkerEgress, format!("{scheme}://{grant}"))
     }));
     #[cfg(feature = "online-adapters")]
     if let Some(a2a) = host.and_then(crate::host_config::HostConfig::a2a) {
@@ -421,23 +694,39 @@ fn postgres_endpoint(connection: &str) -> Option<String> {
 }
 
 /// The `endpoint` of every `[[peers]]` table of the cohort daemon config at `path`; nothing when
-/// the file cannot be read or parsed (the upgrade report reports that file itself).
+/// the file cannot be read or parsed (the upgrade report reports that file itself, through
+/// [`cohort_config`]).
 #[cfg(feature = "network")]
 fn cohort_peer_endpoints(path: impl AsRef<std::path::Path>) -> Vec<String> {
-    let Ok(text) = std::fs::read_to_string(path) else {
-        return Vec::new();
-    };
-    let Ok(value) = toml::from_str::<toml::Value>(&text) else {
-        return Vec::new();
-    };
-    value
+    cohort_config(path)
+        .map(|(peers, _)| peers)
+        .unwrap_or_default()
+}
+
+/// The cohort daemon config at `path`: its `[[peers]]` endpoints and its `worker_manifest` path
+/// (a relative path is the daemon's working directory's, as the daemon reads it).
+///
+/// # Errors
+/// A fixed reason: the file cannot be read, or is not TOML.
+#[cfg(feature = "network")]
+pub fn cohort_config(
+    path: impl AsRef<std::path::Path>,
+) -> Result<(Vec<String>, Option<std::path::PathBuf>), &'static str> {
+    let text = std::fs::read_to_string(path).map_err(|_| "the file cannot be read")?;
+    let value = toml::from_str::<toml::Value>(&text).map_err(|_| "the file does not parse")?;
+    let peers = value
         .get("peers")
         .and_then(toml::Value::as_array)
         .into_iter()
         .flatten()
         .filter_map(|peer| peer.get("endpoint").and_then(toml::Value::as_str))
         .map(str::to_owned)
-        .collect()
+        .collect();
+    let worker_manifest = value
+        .get("worker_manifest")
+        .and_then(toml::Value::as_str)
+        .map(std::path::PathBuf::from);
+    Ok((peers, worker_manifest))
 }
 
 /// The environment (`MAOS_OUTBOUND_PRIVATE`, or nothing) that declares, in class `cohort`, every

@@ -244,10 +244,7 @@ pub fn server_policy(
             });
         }
     }
-    let mut policy = OutboundPolicy::strict();
-    if static_allow_private(&env, server)? {
-        policy = policy.allow_private().allow_loopback_http();
-    }
+    let policy = crate::outbound_io::flag_policy(static_allow_private(&env, server)?);
     Allowance::new(policy, declarations.for_class(OutboundClass::Mcp))
         .vet_url(uri, &NamesVettedPerCall)
         .map_err(|refusal| PolicyRefusal {

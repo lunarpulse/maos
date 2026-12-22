@@ -224,6 +224,8 @@ pub mod spirit_session;
 pub mod supervision;
 #[cfg(feature = "network")]
 pub mod tenant_map;
+#[cfg(feature = "network")]
+pub mod upgrade_report; // Story 35.8 — `maos preflight --upgrade`: every refusal v1.2.0 will give, with its fix (AD-23)
 /// Story 25.1 — `maos verify`: the signed account of what this installation checked.
 pub mod verify;
 /// Story 25.1 — the installed escape-corpus and I9-record assets behind `maos verify`.

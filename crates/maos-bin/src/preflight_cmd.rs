@@ -44,7 +44,7 @@ pub const EXIT_UNREADABLE: i32 = 2;
 /// The Host file (or a setting it feeds) is refused, as `maos serve` refuses it.
 pub const EXIT_HOST_FILE: i32 = 78;
 
-pub const USAGE: &str = "usage: maos preflight --config <host.toml> [--installed <name> | --package <signed-package.json>]";
+pub const USAGE: &str = "usage: maos preflight --config <host.toml> [--installed <name> | --package <signed-package.json> | --upgrade]";
 
 /// Parsed arguments.
 #[derive(Debug, PartialEq, Eq)]
@@ -52,15 +52,18 @@ pub struct Args {
     pub config: PathBuf,
     pub installed: Option<String>,
     pub package: Option<PathBuf>,
+    /// `--upgrade` (story 35.8): the upgrade report over the whole Host file.
+    pub upgrade: bool,
 }
 
 /// Parse argv after the verb.
 ///
 /// # Errors
-/// An unknown or repeated argument, a missing value, no `--config`, or both `--installed` and
-/// `--package`.
+/// An unknown or repeated argument, a missing value, no `--config`, both `--installed` and
+/// `--package`, or `--upgrade` with either (D-35.8-17 A: one question per run).
 pub fn parse_args(args: &[String]) -> Result<Args, String> {
     let (mut config, mut installed, mut package) = (None, None, None);
+    let mut upgrade = false;
     let mut it = args.iter();
     while let Some(arg) = it.next() {
         let (flag, inline) = match arg.split_once('=') {
@@ -84,6 +87,7 @@ pub fn parse_args(args: &[String]) -> Result<Args, String> {
             "--package" => package
                 .replace(PathBuf::from(value("a signed package file")?))
                 .is_some(),
+            "--upgrade" if inline.is_none() => std::mem::replace(&mut upgrade, true),
             other => return Err(format!("unknown argument '{other}'")),
         };
         if taken {
@@ -93,10 +97,16 @@ pub fn parse_args(args: &[String]) -> Result<Args, String> {
     if installed.is_some() && package.is_some() {
         return Err("--installed and --package name one member each: give one".into());
     }
+    if upgrade && (installed.is_some() || package.is_some()) {
+        return Err(
+            "--upgrade reports the whole Host: it takes neither --installed nor --package".into(),
+        );
+    }
     Ok(Args {
         config: config.ok_or("--config <host.toml> is required")?,
         installed,
         package,
+        upgrade,
     })
 }
 
@@ -109,14 +119,18 @@ pub enum Source {
     Installed,
     /// The `--package` (alone, or in the place of the cast member it names).
     Package,
+    /// A manifest cast member (a path, not an installed package), upgrade report only.
+    Manifest,
 }
 
 impl Source {
-    const fn as_str(self) -> &'static str {
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
         match self {
             Self::Cast => "cast",
             Self::Installed => "installed",
             Self::Package => "package",
+            Self::Manifest => "manifest",
         }
     }
 }
@@ -130,6 +144,37 @@ pub struct MemberReport {
     pub source: Source,
     pub requested: bool,
     pub disposition: Disposition,
+    /// What the gated manifest says, for the upgrade report's fix lines; `None` when the member
+    /// did not get as far as a manifest.
+    pub facts: Option<LaunchFacts>,
+}
+
+/// The parts of a gated manifest the upgrade report's fix lines read.
+#[derive(Debug, Clone)]
+pub struct LaunchFacts {
+    /// The signed package's publisher key (installed members).
+    pub publisher: Option<[u8; 32]>,
+    /// The Spirit id its budget is kept under.
+    pub spirit_id: String,
+    /// `(provider id, provider_endpoint_pin)` of the primary and fallback providers.
+    pub provider_pins: Vec<(String, Option<String>)>,
+}
+
+impl LaunchFacts {
+    pub(crate) fn of(gated: &crate::admission::GatedManifest) -> Self {
+        Self {
+            publisher: gated.publisher,
+            spirit_id: gated.spirit_id.clone(),
+            provider_pins: gated
+                .providers
+                .iter()
+                .flat_map(|providers| {
+                    std::iter::once(&providers.primary).chain(&providers.fallback)
+                })
+                .map(|config| (config.id.clone(), config.provider_endpoint_pin.clone()))
+                .collect(),
+        }
+    }
 }
 
 /// What the run evaluated, in boot order.
@@ -221,14 +266,21 @@ pub fn run_main(args: &[String]) -> i32 {
     let worker = std::thread::Builder::new()
         .name("maos-preflight".into())
         .stack_size(16 * 1024 * 1024)
-        .spawn(move || match run(&args) {
-            Ok(report) => {
-                println!("{}", report.document());
-                report.exit_code()
-            }
-            Err(failure) => {
-                eprintln!("maos preflight: {}", failure.message);
-                failure.exit
+        .spawn(move || {
+            let outcome = if args.upgrade {
+                run_upgrade(&args, None).map(|report| (report.document(), report.exit_code()))
+            } else {
+                run(&args).map(|report| (report.document(), report.exit_code()))
+            };
+            match outcome {
+                Ok((document, code)) => {
+                    println!("{document}");
+                    code
+                }
+                Err(failure) => {
+                    eprintln!("maos preflight: {}", failure.message);
+                    failure.exit
+                }
             }
         });
     match worker.map(|handle| handle.join()) {
@@ -240,14 +292,26 @@ pub fn run_main(args: &[String]) -> i32 {
     }
 }
 
-/// Evaluate the cast (and the requested member) of `args`' Host file.
-///
-/// # Errors
-/// A [`Failure`] naming the exit code and the line to print.
-pub fn run(args: &Args) -> Result<Report, Failure> {
-    let resolved = crate::host_config::resolve_for_serve(&args.config)
+/// What one Host file resolves to and the read-only handles every gate list reads: built once per
+/// run, by the same functions `maos serve` builds them with.
+pub struct HostRun<'a> {
+    pub resolved: &'a crate::host_config::ResolvedHost,
+    pub deps: &'a Deps<'a>,
+    pub budget: &'a crate::budget_gate::BudgetGate,
+    pub declarations: &'a maos_domain::outbound_declaration::Declarations,
+    package: Option<maos_domain::ports::registry::SignedPackage>,
+}
+
+/// Resolve the Host file and build the gate list's dependencies the way boot does, then run `f`
+/// over them. Nothing here writes: every store is opened read-only.
+fn with_host<T>(
+    config: &Path,
+    package: Option<&Path>,
+    f: impl FnOnce(&HostRun<'_>) -> Result<T, Failure>,
+) -> Result<T, Failure> {
+    let resolved = crate::host_config::resolve_for_serve(config)
         .map_err(|error| setting(error.to_string()))?;
-    let package = args.package.as_deref().map(read_package).transpose()?;
+    let package = package.map(read_package).transpose()?;
 
     // Everything below is resolved once, the way boot resolves it, after the Host file's overlay.
     let home = maos_domain::operator_door::maos_home()
@@ -318,11 +382,54 @@ pub fn run(args: &Args) -> Result<Report, Failure> {
         revocations: &revocations,
         compile: &*compile,
     };
+    f(&HostRun {
+        resolved: &resolved,
+        deps: &deps,
+        budget: &budget,
+        declarations: &declarations,
+        package,
+    })
+}
 
+/// Evaluate the cast (and the requested member) of `args`' Host file.
+///
+/// # Errors
+/// A [`Failure`] naming the exit code and the line to print.
+pub fn run(args: &Args) -> Result<Report, Failure> {
+    with_host(&args.config, args.package.as_deref(), |host| {
+        evaluate_members(args, host)
+    })
+}
+
+/// The upgrade report over `args`' Host file (story 35.8): the cast's members, every configured
+/// endpoint, Worker price rows and unbudgeted subjects. `resolver` replaces every class's own
+/// name resolver (tests); `None` resolves names the way boot does.
+///
+/// # Errors
+/// A [`Failure`] naming the exit code and the line to print.
+pub fn run_upgrade(
+    args: &Args,
+    resolver: Option<Arc<dyn maos_domain::outbound::ResolveHost>>,
+) -> Result<crate::upgrade_report::UpgradeReport, Failure> {
+    with_host(&args.config, None, |host| {
+        let report = evaluate_members(args, host)?;
+        Ok(crate::upgrade_report::build(
+            crate::upgrade_report::Inputs {
+                host,
+                host_file: &args.config,
+                installed: report,
+                resolver,
+            },
+        ))
+    })
+}
+
+fn evaluate_members(args: &Args, host: &HostRun<'_>) -> Result<Report, Failure> {
+    let (resolved, deps) = (host.resolved, host.deps);
     // The members, in boot order: the cast's installed members (the package in the place of the
     // member it names), then a requested installed Spirit outside the cast, then a package that
     // names no cast member.
-    let scratch = match &package {
+    let scratch = match &host.package {
         Some(package) => Some(install_scratch(package)?),
         None => None,
     };
@@ -374,13 +481,17 @@ pub fn run(args: &Args) -> Result<Report, Failure> {
                     name: name.clone(),
                     manifest,
                 },
-                &deps,
+                deps,
             );
             MemberReport {
                 version: evaluation
                     .launch
                     .as_ref()
                     .map(|launch| launch.gated.class_section.version.clone()),
+                facts: evaluation
+                    .launch
+                    .as_ref()
+                    .map(|launch| LaunchFacts::of(&launch.gated)),
                 name,
                 source,
                 requested,

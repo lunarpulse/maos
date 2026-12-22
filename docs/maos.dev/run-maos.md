@@ -542,6 +542,48 @@ with `maosctl load`, a file that changes before boot and the live runtime's own 
 35-7.a). The compile gate runs `maos-wasm-runner --compile-check` in a sandboxed child, so the runner must be installed beside
 `maos`. `maos-spirit` finds `maos` through `MAOS_BIN_PATH`, then its own directory, never `PATH`.
 
+### See every upgrade refusal before switching binaries (`maos preflight --upgrade`)
+
+Run `maos preflight --config <host.toml> --upgrade` with the **new** release's `maos` before you switch a Host to it. It
+reads the Host file as `maos serve` does and lists, with the line that fixes each, what the new release will refuse or warn
+about for that Host. It writes nothing and opens no connection; the only network traffic is name resolution, through each
+outbound class's own resolver. It takes neither `--installed` nor `--package` (exit 2: one question per run).
+
+```sh
+maos preflight --config /srv/maos/host.toml --upgrade
+```
+
+The document is `maos.preflight-upgrade.v1`: `members` (each cast member's launch disposition, in boot order: installed
+members by the launch gate list above, members named by a manifest path by the gates that need no signed package),
+`endpoints` (every endpoint the Host is configured to reach, admitted or refused), `workers` (each budgeted Worker's bound
+models and whether their price rows exist and carry `max_output_tokens`), `subjects` (every subject the Host starts and
+whether the budget policy names it) and `findings`. A finding is `{section, subject, code, severity, fix}`; `severity` is
+`failure` (the new release refuses it), `held` or `warning`.
+
+| Finding | Code | Fix line |
+|---|---|---|
+| A configured endpoint answers a private or loopback address no flag or declaration admits | `outbound_private_refused`, `outbound_loopback_refused`, `outbound_http_refused` | the one `outbound_private` element `<class>=<scheme>://<host>:<port>` that admits exactly that endpoint |
+| An endpoint no declaration can admit: plain `http` to a name (`MAOS_OLLAMA_URL=http://localhost:11434`) or a link-local or reserved answer | `outbound_http_refused`, `outbound_link_local_refused`, `outbound_reserved_refused` | what to change: the literal loopback address, or another endpoint |
+| A name that does not resolve from this machine | `outbound_unresolved` | fix resolution or the endpoint; boot resolves again |
+| The Ollama default is not declared (`MAOS_OLLAMA_URL` unset) | `provider_endpoint_undeclared` | `provider=http://127.0.0.1:11434` |
+| An installed Spirit no publisher pin anchors | `installed_publisher_unanchored` | the `publisher_pins_file` entry for the key of the installed package (confirm the key with its publisher first) |
+| A `provider_endpoint_pin` computed over `http://localhost:11434` | `endpoint_pin_mismatch` | the pin over `http://127.0.0.1:11434` |
+| A budgeted Worker's grant binds no model for a provider it reaches | `budget_model_unbound` (warning) | bind one in `[grant.egress_models]` of the host grants file |
+| A bound model with no price row | `budget_unpriced` (warning) | add the price row to the budget policy file |
+| A price row without `max_output_tokens` | `budget_output_cap_unbounded` (warning) | add that field to the row |
+| A subject with no budget entry | `unbudgeted` (warning under `budget_refusal = warn`), `budget_absent` (failure under `refuse`) | add a `budgets` entry for the subject |
+| A file the report reads and cannot read (`MAOS_COHORT_DAEMON_CONFIG`, `MAOS_HOST_GRANTS`, the operator registry configuration, a Worker manifest) | `report_source_unreadable`, `worker_manifest_unusable` | make it readable: an unreadable source is never a clean report |
+
+Exit codes: **0** warnings only (or nothing); **1** a member is held or refused, or an endpoint or source fails; **2** an
+input cannot be read or the arguments are wrong; **78** the Host file or a setting it feeds is refused, as `maos serve`
+refuses it. The four hosted vendors are always configured endpoints, so a machine with no name resolution reports
+`outbound_unresolved` for them: that describes the machine running the report.
+
+The report observes; **boot stays authoritative.** Names are resolved when the report runs and again at boot, the files may
+change in between, and a Worker launched later through `maosctl load` or a delegation the Host file does not name is not
+judged (`RELEASE-HOLDS.md` row 35-8.a). Do not switch a Host to v1.2.0 until this report is clean or its findings are ones you
+accept.
+
 ### Anchor an installed Spirit's publisher
 
 An installed Spirit boots only against a publisher key you anchor in the publisher pins file. The file lives

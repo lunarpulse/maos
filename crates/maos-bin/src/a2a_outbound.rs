@@ -37,7 +37,7 @@ use maos_a2a_http::{
     parse_strict_json, valid_id as peer_valid_id, verify_card_json, JwsError, TaskState, TrustedKey,
 };
 use maos_control::OperatorOutcome;
-use maos_domain::outbound::{OutboundPolicy, OutboundRefusal, PolicedPort};
+use maos_domain::outbound::{OutboundRefusal, PolicedPort};
 use maos_domain::ports::io_subsystem::{HttpExchange, IoError, IoSubsystemPort};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
@@ -287,13 +287,7 @@ pub fn outbound_port(
     allow_private: bool,
     declarations: &maos_domain::outbound_declaration::Declarations,
 ) -> PolicedPort {
-    let flags = if allow_private {
-        OutboundPolicy::strict()
-            .allow_loopback_http()
-            .allow_private()
-    } else {
-        OutboundPolicy::strict()
-    };
+    let flags = crate::outbound_io::flag_policy(allow_private);
     crate::outbound_io::for_class(
         maos_domain::outbound_declaration::OutboundClass::A2a,
         declarations,

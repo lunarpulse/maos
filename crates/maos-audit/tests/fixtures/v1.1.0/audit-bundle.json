@@ -1,0 +1,127 @@
+{
+  "schema_version": "maos.audit-bundle.v1",
+  "entries": [
+    {
+      "frame_id": "01a29af207a647115727176d8df5f424",
+      "timestamp_ns": 1797895882662673117,
+      "spirit_pid": 0,
+      "boot_nonce": 5959509778326546690,
+      "kind": "telemetry.event",
+      "intent": "crypto.provider.selected",
+      "payload": "{\"provider\":\"ring\",\"version\":\"0.17.14\",\"source\":\"default\"}"
+    },
+    {
+      "frame_id": "01a29af236d44b6581d277726b13a383",
+      "timestamp_ns": 1797895894740490057,
+      "spirit_pid": 0,
+      "boot_nonce": 4713530959753103954,
+      "kind": "telemetry.event",
+      "intent": "crypto.provider.selected",
+      "payload": "{\"provider\":\"ring\",\"version\":\"0.17.14\",\"source\":\"default\"}"
+    },
+    {
+      "frame_id": "01a29af236eb535cb770edcc9af38e88",
+      "timestamp_ns": 1797895894763182351,
+      "spirit_pid": 0,
+      "boot_nonce": 4713530959753103954,
+      "kind": "governance.event",
+      "intent": "governance:manifest-declaration",
+      "payload": "{\"recorded_at_ns\":1797895894763151353,\"effective_at_ns\":1797895894763151353,\"event\":{\"governance_type\":\"ManifestDeclaration\",\"spirit_id\":\"orchestrator\",\"attempt_id\":\"01MADF4DQBSREQFNPKA9YF4JPX\",\"outcome\":\"declared\",\"version\":\"0.8.0\",\"manifest_sha256\":\"55d7:2f96:05f4:658f:90e6:49fe:e1a8:ae7e:7a48:fab0:0765:a6a1:c156:ca94:f2cc:42a1\",\"publisher\":null,\"declared\":[],\"skill_ids\":[]}}"
+    },
+    {
+      "frame_id": "01a29af236f285b77e56d73ded14d389",
+      "timestamp_ns": 1797895894770075322,
+      "spirit_pid": 1,
+      "boot_nonce": 4713530959753103954,
+      "kind": "capability.invocation",
+      "intent": "lifecycle.admit",
+      "payload": "{\"spirit_id\":\"orchestrator\"}"
+    },
+    {
+      "frame_id": "01a29af236f7708636ebfa53ab28d683",
+      "timestamp_ns": 1797895894775334520,
+      "spirit_pid": 1,
+      "boot_nonce": 4713530959753103954,
+      "kind": "capability.invocation",
+      "intent": "lifecycle.load",
+      "payload": "{\"lifecycle_event\":\"Load\",\"spirit_id\":\"orchestrator\",\"spirit_pid\":1}"
+    },
+    {
+      "frame_id": "01a29af236fcec6b11e36fdcadf5de92",
+      "timestamp_ns": 1797895894780469195,
+      "spirit_pid": 0,
+      "boot_nonce": 4713530959753103954,
+      "kind": "governance.event",
+      "intent": "governance:vetter-key-admission",
+      "payload": "{\"recorded_at_ns\":1797895894780456501,\"effective_at_ns\":1797895894780456501,\"event\":{\"governance_type\":\"VetterKey\",\"spirit_id\":\"orchestrator\",\"version\":\"0.8.0\",\"admitted\":true,\"effective_tier\":\"SandboxTier(2)\",\"journal_note\":\"admission granted\"}}"
+    },
+    {
+      "frame_id": "01a29af23701ad49576eaaaf32258f04",
+      "timestamp_ns": 1797895894785473095,
+      "spirit_pid": 0,
+      "boot_nonce": 4713530959753103954,
+      "kind": "telemetry.event",
+      "intent": "governance:manifest-declaration-outcome",
+      "payload": "{\"attempt_id\":\"01MADF4DQBSREQFNPKA9YF4JPX\",\"outcome\":\"admitted\"}"
+    },
+    {
+      "frame_id": "01a29af2371f0451aeceaabf4e61f55a",
+      "timestamp_ns": 1797895894815125356,
+      "spirit_pid": 1,
+      "boot_nonce": 4713530959753103954,
+      "kind": "capability.invocation",
+      "intent": "lifecycle.start",
+      "payload": "{\"lifecycle_event\":\"Start\",\"spirit_pid\":1}"
+    },
+    {
+      "frame_id": "01a29af2372ad0e902985674fe0749e4",
+      "timestamp_ns": 1797895894826582826,
+      "spirit_pid": 1,
+      "boot_nonce": 4713530959753103954,
+      "kind": "capability.invocation",
+      "intent": "lifecycle.unload",
+      "payload": "{\"lifecycle_event\":\"Unload\",\"spirit_pid\":1}"
+    },
+    {
+      "frame_id": "01a29af2372f0eddd48ebb160541324b",
+      "timestamp_ns": 1797895894831683948,
+      "spirit_pid": 1,
+      "boot_nonce": 4713530959753103954,
+      "kind": "epistemic.halt",
+      "intent": "planned_unload"
+    },
+    {
+      "frame_id": "01a29af23734f4f1969de920aaad6313",
+      "timestamp_ns": 1797895894836795780,
+      "spirit_pid": 1,
+      "boot_nonce": 4713530959753103954,
+      "kind": "epistemic.halt",
+      "intent": "planned_unload",
+      "payload": "{\"halt_id\":\"term-orchestrator-1-1797895894831677266\",\"timestamp_ns\":1797895894831677266,\"spirit_pid\":1,\"boot_nonce\":4713530959753103954,\"frame_id\":[1,162,154,242,55,47,14,221,212,142,187,22,5,65,50,75],\"terminal_state\":\"Terminated\",\"resolution_kind\":\"planned_unload\",\"resolution_timestamp_ns\":1797895894831677266}"
+    },
+    {
+      "frame_id": "01a29af23739693dea94b2baff69c238",
+      "timestamp_ns": 1797895894841951164,
+      "spirit_pid": 1,
+      "boot_nonce": 4713530959753103954,
+      "capability_token": "0000000000000000000000000000000000000000000000000000000000000000",
+      "kind": "capability.invocation",
+      "intent": "cap.revoke"
+    }
+  ],
+  "i12_digest_refs": [],
+  "i11_distilled_content": [],
+  "freshness": {
+    "export_timestamp_ns": 1797895894907931039,
+    "covered_window": {
+      "since_ns": 1797895882662673117,
+      "until_ns": 1797895894841951164
+    },
+    "export_seq": 1797895894907931039
+  },
+  "signature_block": {
+    "algorithm": "Ed25519",
+    "attester_pubkey": "745113402a1398ddfe27a1542426c796432094e71494d4ba2f0937b0c9371550",
+    "signature": "2b1fc4b262e3ad12371b73833cc2c1fd5e5a9db5ca48079f1a45b07b012605f32a189b2f354c6a5868d5f635b7dc3d736f24d09ba4f8fb0e45e2eef8f3b3bb03"
+  }
+}

@@ -520,6 +520,14 @@ impl A2aHostConfig {
         self.outbound.iter().map(|entry| entry.card_url.as_str())
     }
 
+    /// `outbound_allow_private`: whether every outbound peer is admitted over private ranges and
+    /// plain http to a literal loopback address (the flag the A2A outbound port is built with).
+    #[cfg(feature = "online-adapters")]
+    #[must_use]
+    pub fn outbound_allow_private(&self) -> bool {
+        self.outbound_allow_private
+    }
+
     /// The issuers the A2A listener discovers keys from: a bearer peer's issuer with no static
     /// JWKS file (what `a2a_listener::build_verifiers` fetches over HTTP).
     #[cfg(feature = "online-adapters")]

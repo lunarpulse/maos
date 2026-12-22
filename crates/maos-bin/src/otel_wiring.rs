@@ -51,7 +51,9 @@ impl Endpoint {
     ) -> Result<Self, BootError> {
         Self::vet(
             raw,
-            std::env::var_os("MAOS_OTLP_ALLOW_PRIVATE").is_some_and(|flag| flag == "1"),
+            maos_bin::outbound_io::otlp_allow_private(
+                std::env::var_os("MAOS_OTLP_ALLOW_PRIVATE").as_deref(),
+            ),
             declarations,
             &maos_bin::bounded_resolver::system,
         )
@@ -64,7 +66,7 @@ impl Endpoint {
         declarations: &maos_domain::outbound_declaration::Declarations,
         resolver: &impl Fn() -> R,
     ) -> Result<Self, BootError> {
-        use maos_domain::outbound::{Allowance, OutboundPolicy};
+        use maos_domain::outbound::Allowance;
         use maos_domain::outbound_declaration::OutboundClass;
 
         let url = raw
@@ -82,13 +84,7 @@ impl Endpoint {
         }
         // The flag keeps what it admitted (private ranges, plain http to a loopback literal);
         // without it the class is strict and a declaration admits its exact endpoint.
-        let flags = if allow_private {
-            OutboundPolicy::strict()
-                .allow_loopback_http()
-                .allow_private()
-        } else {
-            OutboundPolicy::strict()
-        };
+        let flags = maos_bin::outbound_io::flag_policy(allow_private);
         let vetted = Allowance::new(flags, declarations.for_class(OutboundClass::Otlp))
             .vet_url(url.as_str(), &resolver())
             .map_err(|error| BootError::Refused(error.code()))?;

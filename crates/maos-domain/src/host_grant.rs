@@ -120,6 +120,11 @@ impl StaticHostGrantAllowlist {
         self.grants.push(grant);
         self
     }
+
+    /// Every grant, in the order they were added (the Host's upgrade report lists their egress).
+    pub fn grants(&self) -> &[HostGrant] {
+        &self.grants
+    }
 }
 
 impl HostGrantAllowlist for StaticHostGrantAllowlist {

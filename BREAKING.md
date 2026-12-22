@@ -82,7 +82,7 @@ hosted tool. `ABI_VERSION` (`1`), the guest wire (`wit/`), the manifest schema a
 `budget_unpriced` or `budget_liability` as the body, and the Transparency Log holds a `sandbox.block.egress.<destination>`
 row with the code as its reason. A Worker spawned with a budget and no bound model for a provider it can reach prints one
 `maos: warn: Worker class ... binds no model` line. A budgeted Worker with no budget controller bound does not start.
-`maos preflight --upgrade` (story 35.8) lists price rows without `max_output_tokens`.
+`maos preflight --config <host.toml> --upgrade` lists each budgeted Worker's missing model binding (`budget_model_unbound`), unpriced bound model (`budget_unpriced`) and price row without `max_output_tokens` (`budget_output_cap_unbounded`), with the line that fixes it.
 
 **Migration:** For each budgeted Worker class name: bind its model in the operator's `MAOS_HOST_GRANTS` file with
 `[grant.egress_models]` (`anthropic = "claude-…"`, the exact string the CLI sends, one model per provider); add a price row for
@@ -112,8 +112,9 @@ manifest schema are unchanged.
 
 **Detection.** The cohort route is refused before any socket with a typed `outbound_*` refusal; a Worker request is refused
 `unsafe-upstream-resolution`; the SIEM delivery fails with the `outbound_*` code; `maos serve` with a refused store stops at
-schema init (`maos: loom-lite schema init failed: ... outbound_private_refused`). `maos preflight --upgrade` (story 35.8) lists
-each undeclared endpoint from `outbound_io::configured_endpoints`.
+schema init (`maos: loom-lite schema init failed: ... outbound_private_refused`). `maos preflight --config <host.toml> --upgrade` lists
+each undeclared endpoint (every pair `outbound_io::configured_endpoints` returns, Worker grants included) with the one
+`outbound_private` element that admits it.
 
 **Migration:** Add one `outbound_private` element per private or loopback stream endpoint, in the Host file or in
 `MAOS_OUTBOUND_PRIVATE` (comma-joined): `cohort=tls://10.0.1.7:9443` for each cohort peer address and port,
@@ -152,7 +153,7 @@ and the KMS and OTLP endpoint refusals); an undeclared Ollama default is not reg
 `registry`, `mcp`, `kms`, `push`, `otlp`, `a2a`, `oidc`; the port is mandatory, `http` only to a literal loopback
 address, `localhost` is a name). Replace an explicit `MAOS_OLLAMA_URL=http://localhost:11434` with
 `http://127.0.0.1:11434` and recompute any `provider_endpoint_pin` with
-`printf %s 'http://127.0.0.1:11434' | sha256sum`. Story 8's `maos preflight --upgrade` will list each undeclared endpoint.
+`printf %s 'http://127.0.0.1:11434' | sha256sum`. `maos preflight --config <host.toml> --upgrade` lists each undeclared endpoint, and the pin over the old default.
 
 ## 2026-11-26 — `[consent]` requires manifest schema 9 (Story 22-9, `22-9-manifest-schema-9`, ships in `v1.1.0`)
 

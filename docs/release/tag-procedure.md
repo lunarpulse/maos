@@ -329,6 +329,15 @@ Run these checks against the exact commit that will be tagged:
 7. Re-read `candidate_sha` after the dispatch. If `main` moved, restart this
    checklist for the new tip.
 
+8. **v1.2.0 only (Epic 35, row 35-8.a of `RELEASE-HOLDS.md`).** Confirm the candidate's `maos` has the
+   `maos preflight --config <host.toml> --upgrade` verb and that the release notes name it as the command to run
+   before switching a Host to v1.2.0: that release ships refusals (undeclared private endpoints, unanchored installed
+   Spirits, the old Ollama default pin) that arrive with no warning release, and it is not tagged without the report.
+
+   ```bash
+   "$(git rev-parse --show-toplevel)/target/release/maos" preflight --help 2>&1 | grep -q -- --upgrade
+   ```
+
 ## Cut the tag
 
 Do not regenerate artifacts or edit files after the checklist. Tag the checked

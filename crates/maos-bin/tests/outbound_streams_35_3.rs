@@ -159,7 +159,8 @@ async fn every_stream_class_refuses_an_undeclared_loopback_destination_before_an
     assert!(fixture.accepted() >= 1, "the declared store was reached");
 }
 
-/// AC14: the upgrade report's input lists each stream endpoint, and none for an unconfigured class.
+/// AC14: the upgrade report's input lists each stream endpoint (every Worker grant, story 35.8
+/// D-35.8-06 A), and none for an unconfigured class.
 #[test]
 fn configured_endpoints_lists_the_stream_endpoints_and_none_for_an_unconfigured_class() {
     let streams = |found: &[(OutboundClass, String)]| -> Vec<(OutboundClass, String)> {
@@ -222,6 +223,16 @@ fn configured_endpoints_lists_the_stream_endpoints_and_none_for_an_unconfigured_
             (
                 OutboundClass::WorkerEgress,
                 "https://10.1.1.1:443".to_owned()
+            ),
+            // Story 35.8 (D-35.8-06 A): every granted destination is listed, names and public
+            // literals included; the upgrade report classifies each.
+            (
+                OutboundClass::WorkerEgress,
+                "https://api.example.com:443".to_owned()
+            ),
+            (
+                OutboundClass::WorkerEgress,
+                "https://93.184.216.34:443".to_owned()
             ),
         ]
     );

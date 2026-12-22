@@ -177,6 +177,35 @@ fault_injection = []
 holds = ["K5", "35-7.a"]
 owner = "E35"
 
+[[control]]
+id = "upgrade_report"
+title = "Upgrade report"
+guards = "maos preflight --config <host.toml> --upgrade (upgrade_report.rs, AD-23): before the binaries are switched, every refusal v1.2.0 will give the Host is listed with its fix: each cast member's launch disposition (installed members by the launch gate list, manifest members by the gates that need no signed package), every configured outbound endpoint judged by the allowance and resolver boot builds for its class (outbound_io::Judge), a budgeted Worker's bound model and price row (worker_spawn::worker_view, the readers launch uses), every unbudgeted subject, and the Ollama default boot leaves unregistered. The report writes nothing and opens no connection (name resolution through each class's own resolver is its only traffic); boot's own decision stays authoritative."
+failure_mode = "closed"
+undecidable = "A source the report cannot read (the cohort daemon config, the host grants file, the operator registry configuration, a Worker manifest the Host file names) is a failure in the report and exit 1, never a clean report; an endpoint whose name does not resolve is a failure (outbound_unresolved); a Host file or setting serve refuses is refused with serve's host_config_* code and exit 78."
+codes = [
+  "report_source_unreadable",
+  "worker_manifest_unusable",
+  "provider_endpoint_undeclared",
+  "budget_absent",
+  "budget_model_unbound",
+  "budget_unpriced",
+  "budget_output_cap_unbounded",
+]
+tests = [
+  "crates/maos-bin/tests/preflight_upgrade_35_8.rs::the_fixture_host_gets_each_finding_then_a_clean_report_and_boot_agrees",
+  "crates/maos-bin/tests/preflight_upgrade_35_8.rs::an_endpoint_boot_would_refuse_is_a_failure_and_one_it_would_admit_is_not",
+  "crates/maos-bin/tests/preflight_upgrade_35_8.rs::an_unreadable_source_is_a_failure_and_worker_grants_are_judged",
+  "crates/maos-bin/tests/preflight_upgrade_35_8.rs::a_budgeted_workers_binding_and_price_row_are_checked",
+  "crates/maos-bin/tests/preflight_upgrade_35_8.rs::every_unbudgeted_subject_is_listed_as_the_switch_rules",
+  "crates/maos-bin/tests/preflight_upgrade_35_8.rs::a_manifest_member_with_the_old_default_pin_gets_the_recomputed_pin",
+  "crates/maos-bin/tests/preflight_upgrade_35_8.rs::the_report_writes_nothing_under_the_data_root_or_registry_root",
+  "crates/maos-bin/tests/outbound_judge_35_8.rs::an_mcp_endpoint_gets_the_decision_boots_server_policy_gives",
+]
+fault_injection = []
+holds = ["35-8.a"]
+owner = "E35"
+
 [[hole]]
 id = 1
 name = "outbound"

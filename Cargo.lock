@@ -2979,6 +2979,7 @@ version = "1.1.0"
 dependencies = [
  "base64",
  "butler",
+ "hex",
  "maos-a2a-http",
  "maos-audit",
  "maos-bin",
@@ -2986,7 +2987,9 @@ dependencies = [
  "maos-domain",
  "maos-kernel-core",
  "maos-mcp",
+ "maos-registry",
  "maos-secrets",
+ "maos-spirit-cli",
  "parking_lot",
  "portable-pty",
  "rcgen",
@@ -2998,6 +3001,7 @@ dependencies = [
  "sha2 0.10.9",
  "tempfile",
  "tokio",
+ "toml 0.8.23",
  "ulid",
  "vt100",
 ]

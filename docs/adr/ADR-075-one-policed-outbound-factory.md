@@ -82,3 +82,26 @@ this record is its amendment.
   keeps what stays (`RELEASE-HOLDS.md`). The collective store's and Worker egress's former raw connects were the last
   `pending_connector` entries. A new stream refusal has no warning release (E35-Q1): see `BREAKING.md` 2026-12-21.
 
+
+## Amendment — story 35.8 (the upgrade report reads the factory's rules)
+
+Amended 2026-12-21 by `pch/35.8`, in the same change as the code it governs. It corrects the signature of
+`configured_endpoints` and the two rules that decided what it lists; `contract.yaml` stays as written and this record is its
+amendment.
+
+- **Signature (D-35.8-18 A).** `outbound_io::configured_endpoints(settings, host, registry_uri, worker_grants)` takes four
+  parameters; the three-parameter form above predates story 35.3.
+- **The Ollama default (D-35.8-01 B).** `configured_endpoints` lists the Ollama endpoint only when it is registered
+  (`MAOS_OLLAMA_URL`, or the default once `provider=http://127.0.0.1:11434` is declared), as story 35.2 built it. The
+  upgrade report adds the undeclared default itself, by boot's own rule (`ollama_default_declared`), as a failure
+  `provider_endpoint_undeclared` whose fix is that declaration.
+- **Worker grants (D-35.8-05 A, -06 A).** `worker_grants` is every grant of the Host (the built-in grants and every
+  `[[grant]]` of `MAOS_HOST_GRANTS`), and every granted destination is listed, a name or a public address included, as
+  `http://host:port` for a literal loopback address and `https://host:port` otherwise. The report resolves a granted name with
+  the Worker's resolver (10 s) and classifies the answer; a private or loopback answer needs a `worker_egress` declaration.
+- **The judge (D-35.8-03 A, -04 A).** `outbound_io::Judge::vet(class, endpoint)` returns the refusal an endpoint would meet:
+  the class's flags (`flag_policy` for KMS, OTLP, A2A and a static MCP server, `registry_flags`, the SIEM flag) plus its
+  declarations, and the class's own resolver (`bounded_resolver::system`, `RegistryResolver`, literal-only for `cohort`,
+  the Worker egress's 10 s resolver). The boot builders call the same flag functions.
+- **An unreadable cohort config.** `cohort_peer_endpoints` still returns nothing for a file it cannot read; the report reads
+  it through `cohort_config` and lists the file as a failure naming `MAOS_COHORT_DAEMON_CONFIG`.
