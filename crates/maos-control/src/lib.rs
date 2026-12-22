@@ -1134,6 +1134,8 @@ pub enum DoorRefusal {
     BearerOffHost,
     /// 401: the assertion was absent, repeated, malformed or rejected by the verifier.
     Unauthenticated,
+    /// The request head or its framing was refused before authentication (400, 408, 411, 413).
+    MalformedHead,
 }
 
 /// What one served connection answered.
@@ -1183,6 +1185,22 @@ impl<S: SandboxReportSource> DoorHandler<S> {
         mode: &DoorMode,
         overloaded: bool,
     ) -> Result<DoorServed, std::io::Error> {
+        self.serve_reporting(stream, mode, overloaded, &mut |_| {})
+    }
+
+    /// [`Self::serve`] that hands every pre-authentication refusal of the remote face to `report`
+    /// BEFORE the reply is written, so a client that resets without reading the reply is still
+    /// counted.
+    ///
+    /// # Errors
+    /// The response could not be written (`report` has already run).
+    pub fn serve_reporting<St: DoorStream>(
+        &self,
+        stream: St,
+        mode: &DoorMode,
+        overloaded: bool,
+        report: &mut dyn FnMut(DoorRefusal),
+    ) -> Result<DoorServed, std::io::Error> {
         let routes = Routes {
             source: self.source.as_ref(),
             rotation: self.rotation.as_deref(),
@@ -1191,7 +1209,7 @@ impl<S: SandboxReportSource> DoorHandler<S> {
             commands: self.commands.as_deref(),
             principal: None,
         };
-        serve_connection(stream, &routes, mode, overloaded)
+        serve_connection(stream, &routes, mode, overloaded, report)
     }
 }
 
@@ -1583,6 +1601,7 @@ fn serve_connection<S: SandboxReportSource, St: DoorStream>(
     routes: &Routes<'_, S>,
     mode: &DoorMode,
     overloaded: bool,
+    report: &mut dyn FnMut(DoorRefusal),
 ) -> Result<DoorServed, std::io::Error> {
     let request_budget = match mode {
         DoorMode::LoopbackBearer { .. } => REQUEST_READ_DEADLINE,
@@ -1621,8 +1640,16 @@ fn serve_connection<S: SandboxReportSource, St: DoorStream>(
                 response
             }
         },
-        Err(response) => response,
+        Err(mut response) => {
+            if matches!(mode, DoorMode::RemoteAssertion { .. }) && response.refusal.is_none() {
+                response.refusal = Some(DoorRefusal::MalformedHead);
+            }
+            response
+        }
     };
+    if let Some(refusal) = response.refusal {
+        report(refusal);
+    }
     if let DoorMode::RemoteAssertion { request } = mode {
         // The response write is bounded by its own `request` (D-35.9-03 A).
         let _ = stream.set_write_timeout(Some(*request));

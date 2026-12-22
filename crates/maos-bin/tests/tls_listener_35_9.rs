@@ -12,11 +12,11 @@ use maos_bin::host_config::HostConfigKind;
 use maos_bin::host_remote_door::RemoteDoorLimits;
 use maos_bin::tls_listener::{
     door_server_config, load_pem, serve_door, AudienceRegistry, Counters, EndpointConfig, Face,
-    Handler, RefusalReporter, SyncDriver, TlsConn, TlsServer,
+    Handler, KeySource, RefusalReporter, SyncDriver, TlsConn, TlsServer,
 };
 use maos_control::{DoorHandler, DoorMode, DoorStream, SandboxReportSource};
 use maos_domain::sandbox::SandboxInspectReport;
-use std::io::{Read, Write};
+use std::io::{self, Read, Write};
 use std::net::{SocketAddr, TcpStream};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
@@ -42,7 +42,7 @@ fn start(
         &EndpointConfig {
             bind: "127.0.0.1:0".parse().unwrap(),
             cert,
-            key,
+            key: KeySource::Path(key),
             limits,
         },
         handler,
@@ -459,4 +459,118 @@ fn read_slices_honour_the_per_request_deadline_and_shutdown_is_prompt() {
         .expect("second read");
     assert_eq!(result, Err(std::io::ErrorKind::ConnectionAborted));
     drop(client);
+}
+
+/// D-35.9-03 A: the reply write has ONE absolute bound from its first write, across every write
+/// and the flush. A reader that drains slowly enough that each write call makes progress inside
+/// the bound still loses the connection at the bound, not never.
+#[test]
+fn a_slowly_drained_reply_is_cut_at_one_absolute_write_deadline() {
+    let (tx, rx) = mpsc::channel::<(io::Result<()>, Duration)>();
+    let tx = Mutex::new(tx);
+    let handler: Handler = Arc::new(move |mut conn: TlsConn, _| {
+        conn.set_write_timeout(Some(Duration::from_secs(1)))
+            .unwrap();
+        let started = Instant::now();
+        let reply = vec![b'x'; 24 * 1024 * 1024];
+        let outcome = conn.write_all(&reply).and_then(|()| conn.flush());
+        let _ = tx.lock().unwrap().send((outcome, started.elapsed()));
+        conn.close();
+    });
+    let identity = Identity::new();
+    let (server, _dir) = start(&identity, limits(4, 5), handler);
+    let mut tls = connect(server.local_addr(), &identity);
+    // ~80 KB/s: every write call makes progress, none stalls for the old per-call second, and
+    // the 24 MiB reply could not finish for minutes.
+    let reader = std::thread::spawn(move || {
+        let until = Instant::now() + Duration::from_secs(8);
+        let mut chunk = [0_u8; 4096];
+        while Instant::now() < until {
+            match tls.read(&mut chunk) {
+                Ok(0) | Err(_) => break,
+                Ok(_) => std::thread::sleep(Duration::from_millis(50)),
+            }
+        }
+    });
+    let (outcome, elapsed) = rx
+        .recv_timeout(Duration::from_secs(20))
+        .expect("the write ended");
+    assert_eq!(
+        outcome
+            .expect_err("a reply nobody drains in time is cut")
+            .kind(),
+        io::ErrorKind::TimedOut
+    );
+    assert!(
+        elapsed < Duration::from_secs(4),
+        "cut at the absolute deadline, not after per-call restarts: {elapsed:?}"
+    );
+    reader.join().unwrap();
+}
+
+/// AC8: the key the listener loads is the one admitted; the path is never read again.
+#[test]
+fn an_admitted_key_is_loaded_from_its_bytes_not_from_the_path() {
+    let identity = Identity::new();
+    let dir = tempfile::tempdir().unwrap();
+    let (cert, key_path) = identity.write(dir.path());
+    let admitted = std::fs::read(&key_path).unwrap();
+    // The path is replaced after admission: by garbage, then removed.
+    std::fs::write(
+        &key_path,
+        b"-----BEGIN PRIVATE KEY-----\nAAAA\n-----END PRIVATE KEY-----\n",
+    )
+    .unwrap();
+    std::fs::remove_file(&key_path).unwrap();
+    let source = KeySource::Pem(admitted.into());
+    let (server, _) = {
+        let server = SyncDriver::start(
+            &EndpointConfig {
+                bind: "127.0.0.1:0".parse().unwrap(),
+                cert,
+                key: source,
+                limits: limits(2, 5),
+            },
+            hello(),
+        )
+        .expect("starts from the admitted bytes with the key file gone");
+        (server, ())
+    };
+    let mut tls = connect(server.local_addr(), &identity);
+    let mut seen = String::new();
+    let _ = tls.read_to_string(&mut seen);
+    assert_eq!(seen, "hello");
+}
+
+/// A pre-authentication refusal is counted although the client never reads the reply.
+#[test]
+fn a_refusal_is_counted_although_the_client_resets_without_reading() {
+    let door = Arc::new(DoorHandler::new(
+        Arc::new(NoSandbox),
+        None,
+        None,
+        None,
+        None,
+    ));
+    let handler = serve_door(
+        door,
+        DoorMode::RemoteAssertion {
+            request: Duration::from_secs(5),
+        },
+    );
+    let identity = Identity::new();
+    let (server, _dir) = start(&identity, limits(4, 5), handler);
+    for request in [
+        tls_door::get("/v1/daemon", &["Authorization: Bearer anything"]),
+        b"GET /v1/daemon HTTP/1.1\r\n\xff\xfe: x\r\n\r\n".to_vec(),
+    ] {
+        let mut tls = connect(server.local_addr(), &identity);
+        tls.write_all(&request).unwrap();
+        tls.flush().unwrap();
+        drop(tls); // closes without reading the reply
+    }
+    wait_until("both refusals counted", || {
+        let snapshot = server.counters().snapshot();
+        snapshot.refused_bearer == 1 && snapshot.refused_malformed == 1
+    });
 }

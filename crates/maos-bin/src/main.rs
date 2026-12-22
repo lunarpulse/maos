@@ -11435,6 +11435,39 @@ description = "smoke test spirit successor"
         .spawn(cancel.child_token());
     eprintln!("maos: SilentFailureDetector spawned (Story 5.3)");
 
+    // Story 35.9 (D-35.9-09 A) — the audience registry: the operator door's `sso_audience` is
+    // claimed first, then every effective A2A audience, BEFORE either listener binds, so two
+    // faces that would accept the same audience refuse the boot (`host_config_a2a`, exit 78)
+    // with nothing yet listening. An absent `[host.remote_door]` leaves the A2A listener's own
+    // check (the same registry, one face) as the only one.
+    #[cfg(feature = "online-adapters")]
+    if host_boot
+        .as_ref()
+        .is_some_and(|(host, _)| host.remote_door().is_some())
+    {
+        let mut audiences = maos_bin::tls_listener::AudienceRegistry::default();
+        let claimed = audiences
+            .claim(
+                maos_bin::tls_listener::Face::Door,
+                maos_bin::enterprise_identity::SsoEnv::from_process().audience,
+            )
+            .and_then(|()| {
+                match host_boot
+                    .as_ref()
+                    .and_then(|(host, _)| host.a2a())
+                    .filter(|a2a| a2a.listens())
+                {
+                    Some(a2a) => audiences
+                        .claim(maos_bin::tls_listener::Face::A2a, a2a.effective_audiences()),
+                    None => Ok(()),
+                }
+            });
+        if let Err(error) = claimed {
+            eprintln!("maos serve: {error}");
+            std::process::exit(78)
+        }
+    }
+
     // Story 23-5 (D-23-5-16 A) — the A2A v1.0 listener, started only for a present
     // `[host.a2a]` table and only here, after every cast member registered its runner, so
     // an exposed Spirit is directable. An absent table leaves no thread, socket or file.
@@ -11494,6 +11527,53 @@ description = "smoke test spirit successor"
             }
         }
     };
+    // Story 35.9 (Q2, D-35.9-07 A) — the remote operator door, started only for a present
+    // `[host.remote_door]` table and only here: after `operator_wiring::install` (the door port
+    // carries its admission; a port without one answers every remote request 503) and after
+    // every cast member registered. SSO configured but down at boot still binds: each request
+    // answers 503 until the verifier is healthy. An absent table binds nothing and reads no TLS
+    // file. The handler's `Arc`s live inside the server and are released by its `shutdown`.
+    #[cfg(feature = "online-adapters")]
+    let mut remote_door = match host_boot.as_ref().and_then(|(host, _)| host.remote_door()) {
+        None => None,
+        Some(table) => {
+            let handler = Arc::new(maos_control::DoorHandler::new(
+                Arc::clone(&scheduler),
+                rotation_windows.clone(),
+                peer_versions.clone(),
+                self_identity.clone(),
+                operator_door_port
+                    .clone()
+                    .map(|door| door as Arc<dyn maos_control::OperatorCommandPort>),
+            ));
+            let limits = table.limits();
+            let mode = maos_control::DoorMode::RemoteAssertion {
+                request: std::time::Duration::from_secs(limits.request_secs),
+            };
+            let endpoint = maos_bin::tls_listener::EndpointConfig {
+                bind: table.bind(),
+                cert: table.tls_cert().to_path_buf(),
+                key: maos_bin::tls_listener::KeySource::Pem(table.tls_key_pem()),
+                limits,
+            };
+            match maos_bin::tls_listener::SyncDriver::start(
+                &endpoint,
+                maos_bin::tls_listener::serve_door(handler, mode),
+            ) {
+                Ok(server) => {
+                    eprintln!(
+                        "maos: remote operator door serving on {} (TLS, assertion only)",
+                        server.local_addr()
+                    );
+                    Some(server)
+                }
+                Err(error) => {
+                    eprintln!("maos serve: {error}");
+                    std::process::exit(78)
+                }
+            }
+        }
+    };
     // A listener that ends on its own ends the Host's serving loop: the Host never keeps
     // serving as if the door it was configured to open were still open.
     #[cfg(feature = "online-adapters")]
@@ -11505,6 +11585,15 @@ description = "smoke test spirit successor"
     };
     #[cfg(not(feature = "online-adapters"))]
     let a2a_exited = std::future::pending::<()>();
+    #[cfg(feature = "online-adapters")]
+    let remote_door_exited = async {
+        match remote_door.as_ref() {
+            Some(server) => server.exited().await,
+            None => std::future::pending::<()>().await,
+        }
+    };
+    #[cfg(not(feature = "online-adapters"))]
+    let remote_door_exited = std::future::pending::<()>();
     // Story 16-3 (D-16-3-H/M) — the serving loop also wakes on the root
     // listener's `root_shutdown`. It cannot wait for a SECOND signal: tokio's
     // delivery is a `watch` broadcast and a registration never restores the
@@ -11524,6 +11613,7 @@ description = "smoke test spirit successor"
             }
         } => "root-supervision-shutdown",
         _ = a2a_exited => "a2a-listener-exited",
+        _ = remote_door_exited => "remote-door-exited",
     };
     // Signal yank poller to exit gracefully.
     yank_poller_task.shutdown().await;
@@ -11549,6 +11639,13 @@ description = "smoke test spirit successor"
     #[cfg(feature = "online-adapters")]
     if let Some(listener) = a2a_listener.take() {
         listener.shutdown().await;
+    }
+    // Story 35.9 — the remote door stops right after the A2A listener and before the registry is
+    // quiesced: it joins its accept thread and every worker, and releases the handler (and the
+    // door port, scheduler and audit sender behind it) before the audit drain (Trap 16).
+    #[cfg(feature = "online-adapters")]
+    if let Some(mut server) = remote_door.take() {
+        server.shutdown();
     }
     if let Some(tasks) = directed_tasks.as_ref() {
         tasks.quiesce();

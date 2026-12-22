@@ -240,3 +240,29 @@ fn a_loopback_bind_is_admitted_and_so_is_a_wildcard() {
         assert_eq!(config.remote_door().unwrap().bind(), bind.parse().unwrap());
     }
 }
+
+/// AC8: the key admitted is the key loaded. The table carries the bytes read from the descriptor
+/// that passed the private-file rule; a swap at the path afterwards (another file, a symlink, a
+/// world-readable copy) changes nothing the listener will load.
+#[test]
+fn a_swap_at_the_key_path_after_admission_does_not_change_the_admitted_key() {
+    let scratch = Scratch::new();
+    let config = load(&scratch, SSO_FILE_KEYS, VALID_TABLE).expect("valid");
+    let door = config.remote_door().expect("table");
+    assert_eq!(door.tls_key_pem().bytes(), b"key-material-never-echoed");
+    let key = scratch.path().join("door.key");
+    std::fs::remove_file(&key).unwrap();
+    std::fs::write(&key, b"attacker-key").unwrap();
+    assert_eq!(door.tls_key_pem().bytes(), b"key-material-never-echoed");
+    std::fs::remove_file(&key).unwrap();
+    std::os::unix::fs::symlink(scratch.path().join("jwks.json"), &key).unwrap();
+    assert_eq!(door.tls_key_pem().bytes(), b"key-material-never-echoed");
+    assert!(
+        !format!("{door:?}").contains("key-material"),
+        "the key bytes never print"
+    );
+    // A new admission of the swapped path is refused by the open itself.
+    let error = load(&scratch, SSO_FILE_KEYS, VALID_TABLE).expect_err("a symlink is refused");
+    assert_eq!(error.kind, HostConfigKind::RemoteDoor, "{error}");
+    assert!(error.detail.contains("symlink"), "{error}");
+}

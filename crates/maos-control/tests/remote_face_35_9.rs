@@ -496,5 +496,71 @@ fn the_remote_face_runs_the_same_routes_and_bounds_as_the_loopback_door() {
     let (status, body, refusal, _) = serve_remote(dynamic(), framed.as_bytes());
     assert_eq!(status, 400);
     assert!(body.contains("bad_request"), "{body}");
-    assert_eq!(refusal, None);
+    assert_eq!(refusal, Some(DoorRefusal::MalformedHead));
+}
+
+/// A stream whose reply cannot be written: the client reset before reading it.
+struct BrokenReply(MemStream);
+
+impl Read for BrokenReply {
+    fn read(&mut self, into: &mut [u8]) -> std::io::Result<usize> {
+        self.0.read(into)
+    }
+}
+
+impl Write for BrokenReply {
+    fn write(&mut self, _bytes: &[u8]) -> std::io::Result<usize> {
+        Err(std::io::Error::from(std::io::ErrorKind::BrokenPipe))
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Err(std::io::Error::from(std::io::ErrorKind::BrokenPipe))
+    }
+}
+
+impl DoorStream for BrokenReply {
+    fn set_read_timeout(&mut self, timeout: Option<Duration>) -> std::io::Result<()> {
+        self.0.set_read_timeout(timeout)
+    }
+
+    fn set_write_timeout(&mut self, timeout: Option<Duration>) -> std::io::Result<()> {
+        self.0.set_write_timeout(timeout)
+    }
+
+    fn close(&mut self) {
+        self.0.close();
+    }
+}
+
+/// D-35.9-12 A: a refusal is counted when it is decided, whether or not the reply is ever read,
+/// and a malformed head is a pre-authentication refusal too.
+#[test]
+fn every_pre_authentication_refusal_is_reported_even_when_the_reply_cannot_be_written() {
+    let cases: [(&[u8], DoorRefusal); 4] = [
+        (
+            &get("/v1/daemon", &["Authorization: Bearer remote-face-token"]),
+            DoorRefusal::BearerOffHost,
+        ),
+        (&get("/v1/daemon", &[]), DoorRefusal::Unauthenticated),
+        (
+            b"GET /v1/daemon HTTP/1.1\r\n\xff\xfe: x\r\n\r\n",
+            DoorRefusal::MalformedHead,
+        ),
+        (
+            b"GET /v1/daemon HTTP/1.1\r\nX-Maos-Operator-Assertion: aaa.bbb.ccc\r\nContent-Length: 1\r\nContent-Length: 2\r\n\r\n",
+            DoorRefusal::MalformedHead,
+        ),
+    ];
+    for (request, expected) in cases {
+        let (stream, _) = MemStream::new(request);
+        let mut reported = Vec::new();
+        let result = handler(Some(
+            CountingPort::new(Ok(())) as Arc<dyn OperatorCommandPort>
+        ))
+        .serve_reporting(BrokenReply(stream), &remote(), false, &mut |refusal| {
+            reported.push(refusal);
+        });
+        assert!(result.is_err(), "the reply write failed: {request:?}");
+        assert_eq!(reported, vec![expected], "{request:?}");
+    }
 }

@@ -584,6 +584,56 @@ change in between, and a Worker launched later through `maosctl load` or a deleg
 judged (`RELEASE-HOLDS.md` row 35-8.a). Do not switch a Host to v1.2.0 until this report is clean or its findings are ones you
 accept.
 
+### Direct the Host from another machine (`[host.remote_door]`)
+
+The operator door listens on loopback only. To direct a Host from another machine, serve the door over TLS with
+`[host.remote_door]` in the Host file. It is off by default: with no table nothing listens and no TLS file is read.
+
+```toml
+[host]
+sso_issuers = ["https://idp.example"]
+sso_audience = "https://door.example"   # must differ from every [host.a2a] audience
+sso_jwks_file = "jwks.json"
+
+[host.remote_door]
+bind = "0.0.0.0:7601"             # any ip:port with a nonzero port
+tls_cert = "tls/door.pem"         # relative to this file
+tls_key = "tls/door.key"          # a private regular file: not a symlink, mode 0600
+# [host.remote_door.limits]       # every key optional
+# connections = 16                # 1..=1000 open connections
+# handshake_secs = 5              # 1..=60
+# request_secs = 5                # 1..=60
+```
+
+- **SSO is required.** A table with no `sso_*` key and no `MAOS_SSO_*` name refuses the boot `host_config_remote_door_sso`
+  (exit 78). If SSO is configured but its identity provider or key set is down, the door still binds and answers 503
+  `operator_unavailable` until it recovers.
+- **The assertion is the only credential.** Each request carries `X-Maos-Operator-Assertion`. Any `Authorization` header is
+  refused 400 `operator_bearer_offhost`; no assertion is 401 `operator_assertion_required`; an assertion that does not verify is
+  401. The same per-verb Cedar decision as on loopback applies to the asserted principal. The door bearer never travels off-host.
+- **Other refusals at boot** (exit 78): a malformed table or unreadable certificate or key, or a key file that is a symlink or
+  readable by group or others (`host_config_remote_door`); a build without online adapters (`remote_door_unsupported_build`);
+  a door `sso_audience` equal to an A2A audience (`host_config_a2a`).
+- **Client.** `maosctl` reaches it with an https endpoint, the CA that signed the server certificate and an assertion; no
+  bearer is read or sent, and a set `MAOS_OPERATOR_BEARER_TOKEN` is a configuration error:
+
+  ```sh
+  export MAOS_OPERATOR_HTTP_ENDPOINT=https://host.example:7601
+  export MAOS_OPERATOR_CA_FILE=/etc/maos/door-ca.pem
+  export MAOS_OPERATOR_ASSERTION_FILE=$HOME/.maos/assertion.jwt   # mode 0600
+  maosctl status
+  ```
+
+  A certificate that does not chain to the CA fails the handshake before any request byte; an unreachable door exits 69 and
+  never falls back to the local home. The host in the URL may be a DNS name or an IP address and must be named in the
+  certificate.
+- **What this does not claim** (`RELEASE-HOLDS.md` row 35-9.a): an assertion is valid for anyone who holds it until it expires;
+  a certificate or key change needs a restart; refused handshakes and requests are counters and a rate-limited stderr line, not
+  log rows; the door binds after the cast has registered; with SSO off the loopback door's principal is still the shared
+  `single-bearer`.
+- `maos verify --offline` leg `claim.hole2.operator` re-derives the refusals (bearer 400, no assertion 401) over a loopback
+  scratch listener.
+
 ### Anchor an installed Spirit's publisher
 
 An installed Spirit boots only against a publisher key you anchor in the publisher pins file. The file lives

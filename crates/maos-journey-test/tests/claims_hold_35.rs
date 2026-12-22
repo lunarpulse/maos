@@ -18,6 +18,11 @@
 //! 5. **The offline report.** `maos verify --offline --config <host.toml>` over the Host file: the
 //!    holes with a `claim.hole<N>.*` leg at `PASS` are exactly the `closed` rows of
 //!    `docs/controls/failure-modes.toml`, and the hole 3 leg names the Host's `budget_refusal`.
+//! 6. **Hole 2 (off-host operator), story 35.9.** A Host serving `[host.remote_door]` over TLS with a
+//!    static-JWKS SSO fixture: `maosctl` with an https endpoint, a CA file and an assertion gets a
+//!    permitted verb's result; the same door refuses a request that carries a bearer instead of an
+//!    assertion with 400 and a request with neither with 401; `maosctl` itself refuses to send a
+//!    bearer to an https endpoint. Leg 5 then finds hole 2's leg at `PASS` with the table.
 //!
 //! Not here: a budgeted Worker's over-budget provider call made by a real Worker process through
 //! its proxy (story 35.8 AC19, D-35.8-14 A). No Worker CLI fixture makes a provider call
@@ -30,6 +35,8 @@
 //! Prerequisites are PREBUILT, never built here: `maos`, `maos-spirit` and `maos-wasm-runner` in
 //! the selected `target/debug` (`cargo build -p maos-bin -p maos-cli -p maos-spirit-cli`).
 
+#[path = "support/a2a_fixture.rs"]
+mod a2a;
 #[path = "support/binaries.rs"]
 mod binaries;
 #[path = "../../maos-bin/tests/support/launch_host_35_7.rs"]
@@ -577,6 +584,9 @@ fn wave_1_claims_hold_together_over_one_home() {
         );
     }
 
+    // ── Leg 6 — hole 2: a remote operator over TLS with a per-request assertion.
+    off_host_leg(&journey);
+
     // ── Leg 5 — the offline report names exactly the closed holes.
     let mut vars = journey.world();
     vars.push((
@@ -624,6 +634,136 @@ fn wave_1_claims_hold_together_over_one_home() {
         "the hole 3 leg names the Host's budget_refusal: {}",
         metering.2
     );
+}
+
+/// Hole 2 through real processes: a booted Host serving `[host.remote_door]`, `maosctl` over https.
+fn off_host_leg(journey: &Journey) {
+    const AUDIENCE: &str = "https://door.journey.example/operator";
+    const ISSUER: &str = "https://idp.journey.example";
+    let identity = a2a::Identity::new(&["localhost", "127.0.0.1"]);
+    let issuer = a2a::Issuer::new("journey-door-key");
+    let door_dir = journey.work("remote-door");
+    std::fs::create_dir_all(&door_dir).unwrap();
+    let ca = door_dir.join("ca.pem");
+    std::fs::write(&ca, &identity.cert_pem).unwrap();
+    std::fs::write(door_dir.join("door.pem"), &identity.cert_pem).unwrap();
+    let key = door_dir.join("door.key");
+    std::fs::write(&key, &identity.key_pem).unwrap();
+    std::fs::set_permissions(&key, std::fs::Permissions::from_mode(0o600)).unwrap();
+    let port = TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    let host_file = door_dir.join("host.toml");
+    std::fs::write(
+        &host_file,
+        format!(
+            "[host]\ninference_mode = 'replay'\n\n[[host.spirits]]\nmanifest = '{}'\n\n\
+             [host.remote_door]\nbind = '127.0.0.1:{port}'\ntls_cert = '{}'\ntls_key = '{}'\n",
+            root().join("spirits/nash/manifest.toml").display(),
+            door_dir.join("door.pem").display(),
+            key.display(),
+        ),
+    )
+    .unwrap();
+    let token = |subject: &str| {
+        issuer.token(
+            &issuer.kid,
+            &json!({"iss": ISSUER, "sub": subject, "aud": AUDIENCE, "exp": 4_000_000_000u64, "iat": 1_700_000_000u64}),
+        )
+    };
+    let assertion = journey.write_private("alice.jwt", &token("alice"));
+
+    let mut vars = journey.world();
+    vars.extend(env(&[
+        ("MAOS_SSO_JWKS", &issuer.jwks()),
+        ("MAOS_SSO_ISSUERS", ISSUER),
+        ("MAOS_SSO_AUDIENCE", AUDIENCE),
+        ("MAOS_SSO_ALGS", "ES256"),
+    ]));
+    let mut daemon = journey.home.spawn(
+        &maos(),
+        &["serve", "--config", host_file.to_str().unwrap()],
+        &vars,
+    );
+    let served = wait_until(240, "the remote door serves", || {
+        daemon.stderr().contains("remote operator door serving on") || daemon.has_exited()
+    });
+    assert!(
+        served && !daemon.has_exited(),
+        "the remote door did not come up: {}",
+        daemon.stderr()
+    );
+
+    let maosctl = binaries::resolve("maosctl", option_env!("CARGO_BIN_EXE_maosctl"));
+    let endpoint = format!("https://127.0.0.1:{port}");
+    let mut client = journey.world();
+    client.extend(env(&[
+        ("MAOS_OPERATOR_HTTP_ENDPOINT", &endpoint),
+        ("MAOS_OPERATOR_CA_FILE", ca.to_str().unwrap()),
+        ("MAOS_OPERATOR_ASSERTION_FILE", assertion.to_str().unwrap()),
+    ]));
+    let run = journey.home.run(
+        &maosctl,
+        &["pause", "nash"],
+        &client,
+        60,
+        "maosctl pause over https",
+    );
+    assert_eq!(
+        run.code,
+        Some(0),
+        "a permitted verb over TLS with an assertion: {}{}",
+        run.stdout,
+        run.stderr
+    );
+    assert!(
+        run.stderr.contains("operator:") && run.stderr.contains("alice"),
+        "the reply names the asserted principal: {}",
+        run.stderr
+    );
+    assert!(!run.stderr.contains("single-bearer"), "{}", run.stderr);
+
+    // The shared bearer never goes off-host: maosctl refuses to send it, and the door refuses it.
+    let mut with_bearer = client.clone();
+    with_bearer.push((
+        "MAOS_OPERATOR_BEARER_TOKEN".to_owned(),
+        "0123456789abcdef0123456789abcdef".to_owned(),
+    ));
+    let refused = journey.home.run(
+        &maosctl,
+        &["pause", "nash"],
+        &with_bearer,
+        60,
+        "maosctl with a bearer",
+    );
+    assert_eq!(
+        refused.code,
+        Some(78),
+        "{}{}",
+        refused.stdout,
+        refused.stderr
+    );
+    let addr = format!("127.0.0.1:{port}").parse().unwrap();
+    let mut conn = a2a::Conn::open(addr, &identity, None);
+    let bearer_only = conn
+        .exchange(&a2a::http_request(
+            "GET",
+            "/v1/daemon",
+            &[("Authorization", "Bearer 0123456789abcdef0123456789abcdef")],
+            b"",
+        ))
+        .expect("the door answers a bearer");
+    assert_eq!(bearer_only.status, 400, "{}", bearer_only.text());
+    assert!(bearer_only.text().contains("operator_bearer_offhost"));
+    let mut conn = a2a::Conn::open(addr, &identity, None);
+    let neither = conn
+        .exchange(&a2a::http_request("GET", "/v1/daemon", &[], b""))
+        .expect("the door answers an unauthenticated request");
+    assert_eq!(neither.status, 401, "{}", neither.text());
+
+    let _ = daemon.terminate(60, "remote door host stop");
 }
 
 /// `(verdict, leg id, evidence line)` of every leg row `maos verify` printed.

@@ -47,7 +47,7 @@ pub struct Spec {
 }
 
 /// The one inventory: stdout, the signed report and the tests all read this list.
-pub const SPECS: [Spec; 17] = [
+pub const SPECS: [Spec; 18] = [
     Spec {
         id: "invariant.i1",
         invariant: "I1",
@@ -185,6 +185,14 @@ pub const SPECS: [Spec; 17] = [
         adapter: "launch_preflight::evaluate and InstalledSpirits::boot over a scratch kernel and scratch registry root, with the production runner compile child where it can run, else the runner's own compile_check",
         limit: "scratch kernel, registry root and pins; the compile gate is the production sandboxed runner child when maos-wasm-runner sits beside this executable and can start, otherwise the runner's compile_check in this process (the evidence says which; the gate itself is witnessed by launch_compile_35_7 and launch_parity_35_7); the accepted witness boots without session dependencies and reads spawned_surface_unsupported as accepted, so it never reaches the scheduler admission of admit_launched (launch_parity_35_7 covers real admission); the Host's own packages are never judged; without the network and wasm-host features the leg judges the order of the pin and budget gates only",
         produce: hole5,
+    },
+    Spec {
+        id: "claim.hole2.operator",
+        invariant: "hole 2",
+        meaning: "an off-host operator reaches the Host only with a verified per-request assertion: a request carrying a bearer is refused 400 and one carrying no assertion is refused 401, over TLS",
+        adapter: "HostConfig::load_with for [host.remote_door], and the production tls_listener SyncDriver with the DoorHandler in RemoteAssertion mode over a scratch certificate and a scripted verifier",
+        limit: "loopback listener, scratch certificate and scripted verifier; the Host's own table and certificate are never read, only its SSO state is reported; a build without online adapters reports the loader's remote_door_unsupported_build refusal instead of a TLS exchange",
+        produce: crate::verify_hole2::hole2,
     },
 ];
 

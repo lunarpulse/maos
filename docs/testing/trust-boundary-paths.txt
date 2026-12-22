@@ -24,3 +24,7 @@ crates/maos-audit/**
 crates/maos-registry/**
 crates/maos-compliance/src/vetting/**
 crates/maos-spirit-cli/src/vet.rs
+crates/maos-control/src/lib.rs
+crates/maos-bin/src/tls_listener.rs
+crates/maos-bin/src/operator_wiring.rs
+crates/maos-cli/src/door_client.rs

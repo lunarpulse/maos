@@ -963,7 +963,12 @@ pub const MAOS_ENV_REGISTRY: &[EnvVar] = &[
     },
     EnvVar {
         name: "MAOS_OPERATOR_HTTP_ENDPOINT",
-        purpose: "maosctl endpoint override for the loopback operator door; valid only together with MAOS_OPERATOR_BEARER_TOKEN (Story 16-1)",
+        purpose: "maosctl endpoint override for the operator door; a loopback endpoint is valid only together with MAOS_OPERATOR_BEARER_TOKEN (Story 16-1); an https://<host>:<port> endpoint is valid alone, needs MAOS_OPERATOR_CA_FILE and an assertion, and refuses a set MAOS_OPERATOR_BEARER_TOKEN (Story 35.9)",
+        stability: EnvStability::UserFacing,
+    },
+    EnvVar {
+        name: "MAOS_OPERATOR_CA_FILE",
+        purpose: "maosctl: PEM file of the certificate authority that must sign the https operator door's server certificate; required with an https MAOS_OPERATOR_HTTP_ENDPOINT, otherwise unused; no bearer is ever sent to an https endpoint (Story 35.9)",
         stability: EnvStability::UserFacing,
     },
     EnvVar {

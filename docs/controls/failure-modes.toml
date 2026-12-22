@@ -107,6 +107,41 @@ holds = ["B1", "B2"]
 owner = "E35"
 
 [[control]]
+id = "remote_operator_door"
+title = "Remote operator door"
+guards = "The off-host operator door (`[host.remote_door]`, tls_listener.rs and the RemoteAssertion mode of the one door handler in maos-control): TLS only, SSO required at boot, a permit taken before any handshake work, a handshake and a request deadline; the per-request operator assertion is the only credential, verified through OperatorCommandPort::authenticate_remote, which can yield only a verified SSO principal and takes no BearerAdmission; any Authorization header is refused before a credential is read. The per-verb Cedar decision on the asserted principal is the loopback door's, unchanged. The table is opt-in: absent, no off-host listener is bound and no TLS file is read (`HOST_TABLES` declares the absent class `closed`; a table has no scalar switch key)."
+failure_mode = "closed"
+undecidable = "A request with any Authorization header is refused 400 (operator_bearer_offhost), one with no assertion 401 (operator_assertion_required), one whose assertion is invalid or expired 401, one whose verifier cannot be consulted (key set unhealthy, identity provider unreachable, no admission installed) 503; a handshake that fails or stalls, a connection over the cap and a request that outlives its deadline are closed before any route runs; a table without SSO refuses the boot (host_config_remote_door_sso), a malformed table or unreadable TLS material refuses it (host_config_remote_door), and a build without online adapters refuses the table (remote_door_unsupported_build)."
+codes = [
+  "operator_assertion_required",
+  "operator_bearer_offhost",
+  "host_config_remote_door",
+  "host_config_remote_door_sso",
+  "remote_door_unsupported_build",
+]
+tests = [
+  "crates/maos-control/tests/remote_face_35_9.rs::any_authorization_header_is_400_before_a_verifier_is_consulted",
+  "crates/maos-control/tests/remote_face_35_9.rs::a_missing_assertion_is_401_required_and_a_bad_one_is_401_unauthorized_with_no_route",
+  "crates/maos-control/tests/remote_face_35_9.rs::the_verifier_decides_between_401_and_503_and_no_port_is_503",
+  "crates/maos-control/tests/remote_face_35_9.rs::the_remote_mode_never_calls_the_bearer_authenticate",
+  "crates/maos-bin/tests/operator_remote_auth_35_9.rs::with_sso_off_the_remote_face_never_yields_single_bearer_while_the_loopback_one_does",
+  "crates/maos-bin/tests/host_remote_door_35_9.rs::a_malformed_table_is_refused_host_config_remote_door_before_any_store",
+  "crates/maos-bin/tests/host_remote_door_35_9.rs::the_table_without_sso_refuses_host_config_remote_door_sso",
+  "crates/maos-bin/tests/tls_listener_35_9.rs::the_cap_closes_the_extra_connection_before_handshake_and_a_drop_frees_the_permit",
+  "crates/maos-bin/tests/tls_listener_35_9.rs::pre_authentication_refusals_count_and_write_no_log_row",
+  "crates/maos-bin/tests/remote_door_35_9.rs::a_bearer_and_no_assertion_is_refused_400",
+  "crates/maos-bin/tests/remote_door_35_9.rs::a_missing_assertion_is_401_required_and_a_bad_one_is_401_unauthorized",
+  "crates/maos-bin/tests/remote_door_35_9.rs::a_plaintext_request_never_reaches_a_route_and_submits_nothing",
+  "crates/maos-bin/tests/remote_door_35_9.rs::a_valid_assertion_gets_the_same_cedar_decision_on_its_principal",
+  "crates/maos-bin/tests/remote_door_35_9.rs::a_build_without_online_adapters_refuses_the_table_remote_door_unsupported_build",
+  "crates/maos-bin/src/verify_hole2.rs::the_judge_fails_a_door_that_accepts_a_bearer_or_an_unauthenticated_request",
+  "crates/maos-cli/tests/door_https_35_9.rs::a_trusted_door_gets_the_assertion_and_never_an_authorization_header",
+]
+fault_injection = []
+holds = ["35-9.a"]
+owner = "E35"
+
+[[control]]
 id = "installed_publisher_pin"
 title = "Installed publisher pin"
 guards = "Installed-Spirit boot: the verified package's publisher must be a key the operator's publisher pins file anchors for that Spirit name (maos_domain::publisher_trust, anchored_pin). The registry-root ledger is not read at boot."
@@ -219,9 +254,11 @@ owner = "E35"
 [[hole]]
 id = 2
 name = "operator"
-controls = ["door_authentication"]
-status = "open"
-holds = ["23-2.a", "B1", "B2"]
+controls = ["door_authentication", "remote_operator_door"]
+status = "closed"
+witness = "crates/maos-bin/tests/remote_door_35_9.rs::a_bearer_and_no_assertion_is_refused_400"
+verify_leg = "claim.hole2.operator"
+holds = ["23-2.a", "B1", "B2", "35-9.a"]
 owner = "E35"
 
 [[hole]]
@@ -298,3 +335,11 @@ ignore = ["publisher_pins_file"]
 prefix = "launch_"
 # Not a refusal code: the name of the launch-artifact gate in the disposition document.
 ignore = ["launch_artifact"]
+
+[[family]]
+prefix = "remote_door_"
+ignore = []
+
+[[family]]
+prefix = "host_config_remote_door_"
+ignore = []

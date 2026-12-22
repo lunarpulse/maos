@@ -156,6 +156,27 @@ kind = "operator_tool"
 reason = "`maosctl` talks to the local operator door on a loopback address; an operator tool, not a Host request"
 
 [[site]]
+path = "crates/maos-cli/src/door_client.rs"
+function = "connect_any"
+api = "TcpStream::connect_timeout"
+kind = "operator_tool"
+reason = "`maosctl` walks the addresses of the https operator door the operator named, each attempt and the whole walk bounded; an operator tool outside the Host claim, not a Host request"
+
+[[site]]
+path = "crates/maos-cli/src/door_client.rs"
+function = "resolve_remote_host"
+api = ".to_socket_addrs"
+kind = "operator_tool"
+reason = "`maosctl` resolves the DNS name of an https operator door the operator named in MAOS_OPERATOR_HTTP_ENDPOINT; an operator tool outside the Host claim, not a Host request"
+
+[[site]]
+path = "crates/maos-cli/src/door_client.rs"
+function = "tls_stream"
+api = "ClientConnection::new"
+kind = "operator_tool"
+reason = "`maosctl` opens verified TLS (the operator's CA file, no client bearer) to the https operator door the operator named; an operator tool outside the Host claim, not a Host request"
+
+[[site]]
 path = "crates/maos-cli/src/subcommands.rs"
 function = "dispatch_migrate"
 api = "tokio_postgres::connect"
@@ -190,6 +211,20 @@ function = "fixture::policed_with"
 api = "PolicedIo::new"
 kind = "fixture"
 reason = "the `#[doc(hidden)]` test helper wraps a mock port in `PolicedIo`; this gate fails any production use of `outbound::fixture`"
+
+[[site]]
+path = "crates/maos-bin/src/verify_hole2.rs"
+function = "online::tls_request"
+api = "TcpStream::connect_timeout"
+kind = "fixture"
+reason = "the `claim.hole2.operator` leg's own TLS client of its own loopback scratch listener (`maos verify --offline`); it dials only the address of the listener it started, never a Host peer"
+
+[[site]]
+path = "crates/maos-bin/src/verify_hole2.rs"
+function = "online::tls_request"
+api = "ClientConnection::new"
+kind = "fixture"
+reason = "the `claim.hole2.operator` leg's TLS session to its own loopback scratch listener, trusting only its own scratch certificate"
 
 [[site]]
 path = "crates/maos-domain/src/outbound.rs"

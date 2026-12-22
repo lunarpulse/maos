@@ -68,12 +68,37 @@ impl Default for RemoteDoorLimits {
     }
 }
 
+/// The private key's PEM bytes, read once from the descriptor that passed the private-file rule.
+/// `Debug` never prints them.
+#[derive(Clone, PartialEq, Eq)]
+pub struct KeyPem(std::sync::Arc<[u8]>);
+
+impl KeyPem {
+    #[must_use]
+    pub fn bytes(&self) -> &[u8] {
+        &self.0
+    }
+}
+
+impl From<Vec<u8>> for KeyPem {
+    fn from(bytes: Vec<u8>) -> Self {
+        Self(bytes.into())
+    }
+}
+
+impl std::fmt::Debug for KeyPem {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("KeyPem(<redacted>)")
+    }
+}
+
 /// The validated `[host.remote_door]` table.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RemoteDoorHostConfig {
     bind: SocketAddr,
     tls_cert: PathBuf,
     tls_key: PathBuf,
+    tls_key_pem: KeyPem,
     limits: RemoteDoorLimits,
 }
 
@@ -95,6 +120,13 @@ impl RemoteDoorHostConfig {
     #[must_use]
     pub fn tls_key(&self) -> &Path {
         &self.tls_key
+    }
+
+    /// The key's PEM bytes as they were when the private-file rule passed: the listener loads
+    /// these, never the path again.
+    #[must_use]
+    pub fn tls_key_pem(&self) -> KeyPem {
+        self.tls_key_pem.clone()
     }
 
     #[must_use]
@@ -124,12 +156,13 @@ impl RemoteDoorHostConfig {
             return Err(refuse_door("bind: port 0 is not a configured listener"));
         }
         let tls_cert = admit_cert(base, raw_cert)?;
-        let tls_key = admit_key(base, raw_key)?;
+        let (tls_key, tls_key_pem) = admit_key(base, raw_key)?;
         let limits = admit_limits(&section.limits.unwrap_or_default())?;
         Ok(Self {
             bind,
             tls_cert,
             tls_key,
+            tls_key_pem,
             limits,
         })
     }
@@ -162,40 +195,74 @@ fn admit_cert(base: &Path, value: &str) -> Result<PathBuf, HostConfigError> {
     }
 }
 
-/// The private key (D-35.9-10 B): a regular file that is not a symlink and has no group or other
-/// mode bit. The check runs on the path and again on the opened handle, so a swap between check
-/// and open is caught. It never reads the content; a refusal names the key and the path.
-fn admit_key(base: &Path, value: &str) -> Result<PathBuf, HostConfigError> {
+/// The longest key file read.
+const MAX_KEY_BYTES: u64 = 64 * 1024;
+
+/// The private key (D-35.9-10 B): opened once without following a symlink (`O_NOFOLLOW`,
+/// `O_CLOEXEC`), then judged on that descriptor: a regular file, owned by the effective user, no
+/// group or other mode bit, at most [`MAX_KEY_BYTES`]. Its bytes are read from the same
+/// descriptor and carried to the listener, so nothing replaced at the path afterwards is loaded.
+/// A refusal names the key and the path, never the content.
+fn admit_key(base: &Path, value: &str) -> Result<(PathBuf, KeyPem), HostConfigError> {
     let path = resolve(base, "tls_key", value)?;
-    let refuse_key = |why: String| refuse_door(format!("tls_key = {}: {why}", path.display()));
-    let meta = std::fs::symlink_metadata(&path)
-        .map_err(|e| refuse_key(format!("not a readable file ({})", e.kind())))?;
-    if !meta.is_file() {
-        return Err(refuse_key(
-            "not a regular file (a symlink or a directory is refused)".into(),
-        ));
+    let bytes = read_private_key(&path)
+        .map_err(|why| refuse_door(format!("tls_key = {}: {why}", path.display())))?;
+    Ok((path, KeyPem::from(bytes)))
+}
+
+/// See [`admit_key`]. The reason never carries file content.
+pub(crate) fn read_private_key(path: &Path) -> Result<Vec<u8>, String> {
+    use std::io::Read as _;
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        options.custom_flags(
+            (rustix::fs::OFlags::NOFOLLOW
+                | rustix::fs::OFlags::CLOEXEC
+                | rustix::fs::OFlags::NONBLOCK)
+                .bits() as i32,
+        );
     }
-    let file = std::fs::File::open(&path)
-        .map_err(|e| refuse_key(format!("not a readable file ({})", e.kind())))?;
-    let opened = file
+    let file = options.open(path).map_err(|e| {
+        if e.raw_os_error() == Some(rustix::io::Errno::LOOP.raw_os_error()) {
+            "not a regular file (a symlink is refused)".to_owned()
+        } else {
+            format!("not a readable file ({})", e.kind())
+        }
+    })?;
+    let meta = file
         .metadata()
-        .map_err(|e| refuse_key(format!("not a readable file ({})", e.kind())))?;
-    if !opened.is_file() {
-        return Err(refuse_key("not a regular file".into()));
+        .map_err(|e| format!("not a readable file ({})", e.kind()))?;
+    if !meta.is_file() {
+        return Err("not a regular file (a symlink or a directory is refused)".to_owned());
     }
     #[cfg(unix)]
     {
-        use std::os::unix::fs::PermissionsExt as _;
-        for mode in [meta.permissions().mode(), opened.permissions().mode()] {
-            if mode & 0o077 != 0 {
-                return Err(refuse_key(format!(
-                    "mode {:o} lets others read it; expected 0600",
-                    mode & 0o777
-                )));
-            }
+        use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
+        let mode = meta.permissions().mode();
+        if mode & 0o077 != 0 {
+            return Err(format!(
+                "mode {:o} lets others read it; expected 0600",
+                mode & 0o777
+            ));
+        }
+        if meta.uid() != rustix::process::geteuid().as_raw() {
+            return Err("not owned by the user running the Host".to_owned());
         }
     }
-    Ok(path)
+    if meta.len() > MAX_KEY_BYTES {
+        return Err(format!("larger than {MAX_KEY_BYTES} bytes"));
+    }
+    let mut bytes = Vec::new();
+    file.take(MAX_KEY_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|e| format!("not a readable file ({})", e.kind()))?;
+    if bytes.len() as u64 > MAX_KEY_BYTES {
+        return Err(format!("larger than {MAX_KEY_BYTES} bytes"));
+    }
+    Ok(bytes)
 }
 
 fn admit_limits(entry: &LimitsEntry) -> Result<RemoteDoorLimits, HostConfigError> {

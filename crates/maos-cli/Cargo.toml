@@ -17,7 +17,7 @@ path = "src/lib.rs"
 
 [features]
 default = ["tls"]
-tls = ["maos-registry/tls"]
+tls = ["maos-registry/tls", "dep:rustls"]
 
 [dependencies]
 chrono = "0.4"    # Story 9.3b — calendar-safe month-range parsing
@@ -46,6 +46,8 @@ tokio-postgres = "0.7"  # Story 10.4a — Postgres client for migration target
 # transitive dependency is not importable.
 maos-cohort = { path = "../maos-cohort" }
 ed25519-dalek = { version = "3", features = ["alloc"] }
+# Story 35.9 (D-35.9-20 A) — the https operator-door client; optional, so a build without `tls` refuses an https endpoint.
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"], optional = true }
 
 [target.'cfg(unix)'.dependencies]
 # Story 16-1 D-16-1-D — the momentary exclusive home-lock probe behind
@@ -59,4 +61,6 @@ rustix = { version = "1.1", features = ["fs"] }
 # workspace via `maos-audit`, so `Cargo.lock` may grow by maos-iac's transitive deps.
 rusqlite = { version = "0.31", features = ["bundled"] }
 tempfile = "3"
+rcgen = "0.13"    # Story 35.9 — scratch CA and server certificate for the https door client fixture
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 tar = { version = "0.4", default-features = false }

@@ -67,6 +67,36 @@ pub fn load_pem(
     Ok((chain, key))
 }
 
+/// [`load_pem`] with the key from a [`KeySource`]: validated bytes are parsed, never re-opened.
+///
+/// # Errors
+/// The reason, naming the file and never its content.
+pub fn load_identity(
+    cert: &Path,
+    key: &KeySource,
+) -> Result<(Vec<CertificateDer<'static>>, PrivateKeyDer<'static>), String> {
+    match key {
+        KeySource::Path(path) => load_pem(cert, path),
+        KeySource::Pem(pem) => {
+            let (chain, _) = load_cert_only(cert)?;
+            let key =
+                PrivateKeyDer::from_pem_slice(pem.bytes()).map_err(|e| format!("tls_key: {e}"))?;
+            Ok((chain, key))
+        }
+    }
+}
+
+fn load_cert_only(cert: &Path) -> Result<(Vec<CertificateDer<'static>>, ()), String> {
+    let chain: Vec<CertificateDer<'static>> = CertificateDer::pem_file_iter(cert)
+        .map_err(|e| format!("tls_cert {}: {e}", cert.display()))?
+        .collect::<Result<_, _>>()
+        .map_err(|e| format!("tls_cert {}: {e}", cert.display()))?;
+    if chain.is_empty() {
+        return Err(format!("tls_cert {}: no certificate", cert.display()));
+    }
+    Ok((chain, ()))
+}
+
 /// The remote door's server configuration: `ring`, TLS 1.3 and 1.2, ALPN `http/1.1`, no client
 /// authentication.
 ///
@@ -140,6 +170,7 @@ pub struct CounterSnapshot {
     pub over_cap: u64,
     pub refused_bearer: u64,
     pub refused_unauthenticated: u64,
+    pub refused_malformed: u64,
 }
 
 impl CounterSnapshot {
@@ -148,12 +179,13 @@ impl CounterSnapshot {
     pub fn line(&self) -> String {
         format!(
             "maos: remote door refusals (cumulative): handshake_failed={} handshake_timeout={} \
-             over_cap={} refused_bearer={} refused_unauthenticated={}",
+             over_cap={} refused_bearer={} refused_unauthenticated={} refused_malformed={}",
             self.handshake_failed,
             self.handshake_timeout,
             self.over_cap,
             self.refused_bearer,
-            self.refused_unauthenticated
+            self.refused_unauthenticated,
+            self.refused_malformed
         )
     }
 }
@@ -192,6 +224,7 @@ pub struct Counters {
     over_cap: AtomicU64,
     refused_bearer: AtomicU64,
     refused_unauthenticated: AtomicU64,
+    refused_malformed: AtomicU64,
     reporter: Mutex<RefusalReporter>,
 }
 
@@ -204,6 +237,7 @@ impl Counters {
             over_cap: self.over_cap.load(Ordering::Relaxed),
             refused_bearer: self.refused_bearer.load(Ordering::Relaxed),
             refused_unauthenticated: self.refused_unauthenticated.load(Ordering::Relaxed),
+            refused_malformed: self.refused_malformed.load(Ordering::Relaxed),
         }
     }
 
@@ -212,6 +246,7 @@ impl Counters {
         let counter = match refusal {
             DoorRefusal::BearerOffHost => &self.refused_bearer,
             DoorRefusal::Unauthenticated => &self.refused_unauthenticated,
+            DoorRefusal::MalformedHead => &self.refused_malformed,
         };
         counter.fetch_add(1, Ordering::Relaxed);
         self.report();
@@ -244,12 +279,20 @@ pub type Handler = Arc<dyn Fn(TlsConn, &Counters) + Send + Sync>;
 #[must_use]
 pub fn serve_door<S: SandboxReportSource>(handler: Arc<DoorHandler<S>>, mode: DoorMode) -> Handler {
     Arc::new(move |conn, counters| {
-        if let Ok(served) = handler.serve(conn, &mode, false) {
-            if let Some(refusal) = served.refusal {
-                counters.record(refusal);
-            }
-        }
+        // Counted when decided, before the reply is written: a client that resets without
+        // reading it is still a refusal.
+        let _ = handler.serve_reporting(conn, &mode, false, &mut |refusal| {
+            counters.record(refusal);
+        });
     })
+}
+
+/// Where the private key comes from: a path read now, or PEM bytes already validated by the
+/// private-file rule (what `maos serve` passes, so a file swapped after admission is never read).
+#[derive(Debug, Clone)]
+pub enum KeySource {
+    Path(PathBuf),
+    Pem(crate::host_remote_door::KeyPem),
 }
 
 /// Where the endpoint listens and with which identity.
@@ -257,7 +300,7 @@ pub fn serve_door<S: SandboxReportSource>(handler: Arc<DoorHandler<S>>, mode: Do
 pub struct EndpointConfig {
     pub bind: SocketAddr,
     pub cert: PathBuf,
-    pub key: PathBuf,
+    pub key: KeySource,
     pub limits: RemoteDoorLimits,
 }
 
@@ -288,6 +331,9 @@ pub struct TlsConn {
     stop: Arc<AtomicBool>,
     read_timeout: Option<Duration>,
     write_timeout: Option<Duration>,
+    /// The one absolute bound of the reply: set by the first write or flush after
+    /// `set_write_timeout`, shared by every later write and flush of that reply (D-35.9-03 A).
+    write_deadline: Option<Instant>,
 }
 
 /// The next blocking slice under an optional total bound that began at `started`.
@@ -319,6 +365,25 @@ fn shutting_down() -> io::Error {
     )
 }
 
+impl TlsConn {
+    /// The next blocking write slice under the reply's one absolute deadline, which starts at the
+    /// first write or flush after `set_write_timeout`.
+    fn write_slice(&mut self) -> io::Result<Duration> {
+        let Some(total) = self.write_timeout else {
+            return Ok(SLICE);
+        };
+        let deadline = *self
+            .write_deadline
+            .get_or_insert_with(|| Instant::now() + total);
+        let left = deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            Err(io::Error::from(io::ErrorKind::TimedOut))
+        } else {
+            Ok(left.min(SLICE))
+        }
+    }
+}
+
 impl Read for TlsConn {
     fn read(&mut self, into: &mut [u8]) -> io::Result<usize> {
         let started = Instant::now();
@@ -339,14 +404,12 @@ impl Read for TlsConn {
 
 impl Write for TlsConn {
     fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-        let started = Instant::now();
         loop {
             if self.stop.load(Ordering::Acquire) {
                 return Err(shutting_down());
             }
-            self.tls
-                .sock
-                .set_write_timeout(Some(slice_of(self.write_timeout, started)?))?;
+            let slice = self.write_slice()?;
+            self.tls.sock.set_write_timeout(Some(slice))?;
             match self.tls.write(bytes) {
                 Err(error) if is_timeout(&error) => {}
                 other => return other,
@@ -355,14 +418,12 @@ impl Write for TlsConn {
     }
 
     fn flush(&mut self) -> io::Result<()> {
-        let started = Instant::now();
         loop {
             if self.stop.load(Ordering::Acquire) {
                 return Err(shutting_down());
             }
-            self.tls
-                .sock
-                .set_write_timeout(Some(slice_of(self.write_timeout, started)?))?;
+            let slice = self.write_slice()?;
+            self.tls.sock.set_write_timeout(Some(slice))?;
             match self.tls.flush() {
                 Err(error) if is_timeout(&error) => {}
                 other => return other,
@@ -379,6 +440,7 @@ impl DoorStream for TlsConn {
 
     fn set_write_timeout(&mut self, timeout: Option<Duration>) -> io::Result<()> {
         self.write_timeout = timeout;
+        self.write_deadline = None;
         Ok(())
     }
 
@@ -472,7 +534,7 @@ impl SyncDriver {
     /// bound. Nothing is left running on an error.
     pub fn start(config: &EndpointConfig, handler: Handler) -> Result<TlsServer, HostConfigError> {
         let refuse_door = |detail: String| refuse(HostConfigKind::RemoteDoor, detail);
-        let (chain, key) = load_pem(&config.cert, &config.key).map_err(refuse_door)?;
+        let (chain, key) = load_identity(&config.cert, &config.key).map_err(refuse_door)?;
         let tls = door_server_config(chain, key)
             .map_err(|e| refuse(HostConfigKind::RemoteDoor, format!("tls: {e}")))?;
         // maos-control: remote_operator_door
@@ -553,6 +615,7 @@ impl SyncDriver {
                                             stop,
                                             read_timeout: None,
                                             write_timeout: None,
+                                            write_deadline: None,
                                         },
                                         &counters,
                                     ),

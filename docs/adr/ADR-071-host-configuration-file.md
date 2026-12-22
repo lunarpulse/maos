@@ -345,3 +345,25 @@ change as the code it governs.
   first refused member refuses the Host `host_config_installed_refused`, naming that member's code, and preflight reports every
   member so the whole cast can be fixed in one pass.
 - **Unchanged.** Every existing `MAOS_*` name keeps its meaning; a set variable beats its key.
+
+## Amendment — Epic 35, story 35.9 (`[host.remote_door]`)
+
+Amended 2026-12-22 by `pch/35.9` (E35 C-2 and C-5, AD-21; [ADR-077](ADR-077-one-tls-endpoint-and-the-off-host-operator-door.md)), in
+the same change as the code it governs.
+
+- **One new table, no scalar key.** `[host.remote_door]` opens the operator door off-host over TLS: `bind` (`ip:port`, nonzero
+  port, loopback allowed), `tls_cert`, `tls_key` (relative paths resolve from the Host file's directory) and optional
+  `[host.remote_door.limits]` (`connections` 16, `handshake_secs` 5, `request_secs` 5; bounds 1..=1,000 and 1..=60). It is
+  `serve`-only; `maos run` opens no off-host door. No `MAOS_*` Host name is added (a table carries none).
+- **Absent class `closed`.** Absent, nothing listens and no TLS file is read. The declaration is `HOST_TABLES` in
+  `host_config.rs` (with `[host.a2a]`), and a unit test fails when it changes.
+- **Refusal codes, exit 78, before any store.** A malformed table, an unreadable certificate or key, or a `tls_key` that is a
+  symlink, not a regular file, or readable by group or others: `host_config_remote_door` (the message names the key and the path,
+  never the content). SSO required: no `sso_*` key in the file and no `MAOS_SSO_*` name in the environment is
+  `host_config_remote_door_sso`; SSO configured but down binds and answers 503. A build without online adapters:
+  `remote_door_unsupported_build`.
+- **Audiences.** The door's `sso_audience` must differ from every effective A2A audience (a trailing `/` ignored); an equal pair
+  refuses the boot `host_config_a2a`, through the shared audience registry in `tls_listener.rs`.
+- **Unchanged.** Every existing `MAOS_*` name keeps its meaning; a set variable beats its key. The loopback door's bind rule is
+  unchanged.
+
