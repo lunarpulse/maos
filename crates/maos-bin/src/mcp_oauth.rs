@@ -181,7 +181,10 @@ impl ResolveHost for NamesVettedPerCall {
 
 /// The static-server `MAOS_MCP_<S>_ALLOW_PRIVATE` flag: absent is `false`, `1`/`true` and
 /// `0`/`false` parse, anything else refuses.
-fn static_allow_private(env: &EnvReader<'_>, server: McpServer) -> Result<bool, PolicyRefusal> {
+pub(crate) fn static_allow_private(
+    env: &EnvReader<'_>,
+    server: McpServer,
+) -> Result<bool, PolicyRefusal> {
     let name = static_allow_private_name(server);
     let invalid = |name: String| PolicyRefusal {
         code: STATIC_ALLOW_PRIVATE_INVALID,

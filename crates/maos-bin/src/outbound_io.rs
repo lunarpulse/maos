@@ -330,6 +330,15 @@ pub struct McpEndpoint {
     pub oauth_issuer: bool,
 }
 
+/// Why an MCP endpoint is refused: its server's configuration (boot's own code and setting) or
+/// the endpoint itself.
+#[cfg(feature = "network")]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum McpRefusal {
+    Server(crate::mcp_oauth::PolicyRefusal),
+    Endpoint(maos_domain::outbound::OutboundRefusal),
+}
+
 #[cfg(feature = "network")]
 impl Judge<'_> {
     /// The base flags boot builds for `class`'s endpoint `endpoint`: the class's per-endpoint flag
@@ -394,25 +403,38 @@ impl Judge<'_> {
         rows
     }
 
-    /// The flags of one MCP server's endpoint, through the function boot builds that server's
-    /// policy with.
-    fn mcp_flags_of(&self, row: &McpEndpoint) -> maos_domain::outbound::OutboundPolicy {
-        use crate::mcp_oauth::{server_policy, EnvReader, SecretEnv};
+    /// The policy of one MCP server's endpoint, through the function boot builds that server's
+    /// policy with. A server whose configuration boot refuses is the refusal itself
+    /// ([`McpRefusal::Server`], boot's own code and setting), never a stricter policy in its
+    /// place; the refusal of the URI is the endpoint's to report, so its policy is the flag the
+    /// server's own settings give.
+    fn mcp_policy_of(
+        &self,
+        row: &McpEndpoint,
+    ) -> Result<maos_domain::outbound::OutboundPolicy, crate::mcp_oauth::PolicyRefusal> {
+        use crate::mcp_oauth::{server_policy, EnvReader, SecretEnv, STATIC_URI_REFUSED};
         let read = |name: &str| self.settings.get(name).map(std::ffi::OsString::from);
-        let uri = self
+        let uri_setting = self
             .settings
-            .get(&format!("MAOS_MCP_{}_URI", row.server.env_stem()))
-            .map_or(row.endpoint.as_str(), str::trim);
-        let env = EnvReader {
+            .get(&format!("MAOS_MCP_{}_URI", row.server.env_stem()));
+        let uri = uri_setting.map_or(row.endpoint.as_str(), str::trim);
+        let env = || EnvReader {
             read: &read,
             // The client secret is not read here: a server without one is refused at boot
             // for that reason, which is not an endpoint question.
             secret: SecretEnv::Absent,
         };
-        match server_policy(row.server, uri, env, self.declarations) {
-            Ok(policy) if row.oauth_issuer => policy.oauth.unwrap_or(policy.resource),
-            Ok(policy) => policy.resource,
-            Err(_) => maos_domain::outbound::OutboundPolicy::strict(),
+        match server_policy(row.server, uri, env(), self.declarations) {
+            Ok(policy) if row.oauth_issuer => Ok(policy.oauth.unwrap_or(policy.resource)),
+            Ok(policy) => Ok(policy.resource),
+            Err(refusal) if refusal.code == STATIC_URI_REFUSED => {
+                crate::mcp_oauth::static_allow_private(&env(), row.server).map(flag_policy)
+            }
+            // Boot reads a server's policy only when its URI is set.
+            Err(_) if uri_setting.map_or(true, |value| value.trim().is_empty()) => {
+                Ok(maos_domain::outbound::OutboundPolicy::strict())
+            }
+            Err(refusal) => Err(refusal),
         }
     }
 
@@ -421,18 +443,19 @@ impl Judge<'_> {
         self.mcp_endpoints()
             .iter()
             .find(|row| row.endpoint == endpoint)
-            .map_or_else(maos_domain::outbound::OutboundPolicy::strict, |row| {
-                self.mcp_flags_of(row)
-            })
+            .and_then(|row| self.mcp_policy_of(row).ok())
+            .unwrap_or_else(maos_domain::outbound::OutboundPolicy::strict)
     }
 
     /// Judge one MCP endpoint by its own server's policy.
     ///
     /// # Errors
-    /// The refusal the endpoint would meet.
-    pub fn vet_mcp(&self, row: &McpEndpoint) -> Result<(), maos_domain::outbound::OutboundRefusal> {
+    /// The refusal of the server's configuration boot gives, or the refusal the endpoint would
+    /// meet.
+    pub fn vet_mcp(&self, row: &McpEndpoint) -> Result<(), McpRefusal> {
+        let flags = self.mcp_policy_of(row).map_err(McpRefusal::Server)?;
         maos_domain::outbound::Allowance::new(
-            self.mcp_flags_of(row),
+            flags,
             self.declarations.for_class(OutboundClass::Mcp),
         )
         .vet_url(
@@ -440,6 +463,7 @@ impl Judge<'_> {
             self.resolver_for(OutboundClass::Mcp).as_ref(),
         )
         .map(|_| ())
+        .map_err(McpRefusal::Endpoint)
     }
 
     /// The resolver `class` resolves names with at boot or first use.
@@ -483,7 +507,15 @@ impl Judge<'_> {
             .vet_url(endpoint, self.resolver_for(class).as_ref())
             .map(|_| ());
         };
-        let (host, port) = split_stream_endpoint(endpoint).ok_or(OutboundRefusal::UrlInvalid)?;
+        // A cohort peer is dialed by the transport's own parser (`tls://<ip>:<port>`, a literal
+        // socket address); what it rejects is refused here too.
+        let (host, port) = if class == OutboundClass::Cohort {
+            let addr = maos_a2a_tcp::peer_endpoint_addr(endpoint)
+                .map_err(|_| OutboundRefusal::UrlInvalid)?;
+            (addr.ip().to_string(), addr.port())
+        } else {
+            split_stream_endpoint(endpoint).ok_or(OutboundRefusal::UrlInvalid)?
+        };
         // The stream classes boot builds through their own policy functions (strict, or the SIEM
         // flag, plus the class's declarations); only the resolver is replaced when one is injected.
         let policy: StreamPolicy = match class {
@@ -622,11 +654,20 @@ pub fn configured_endpoints(
             found.push((class, value.to_owned()));
         }
     }
-    if let Some(endpoint) = non_empty(settings, "MAOS_SIEM_ENDPOINT").and_then(siem_endpoint) {
-        found.push((OutboundClass::Siem, endpoint));
+    if let Some(raw) = non_empty(settings, "MAOS_SIEM_ENDPOINT") {
+        found.push((
+            OutboundClass::Siem,
+            siem_endpoint(raw).unwrap_or_else(|| UNPARSABLE_ENDPOINT.to_owned()),
+        ));
     }
-    if let Some(endpoint) = non_empty(settings, "MAOS_LOOM_POSTGRES").and_then(postgres_endpoint) {
-        found.push((OutboundClass::Postgres, endpoint));
+    if let Some(raw) = non_empty(settings, "MAOS_LOOM_POSTGRES") {
+        // A Unix-socket host is not an outbound endpoint; a string the parser refuses is a setting
+        // boot cannot use, which the report must show.
+        match postgres_endpoint(raw) {
+            Ok(Some(endpoint)) => found.push((OutboundClass::Postgres, endpoint)),
+            Ok(None) => {}
+            Err(()) => found.push((OutboundClass::Postgres, UNPARSABLE_ENDPOINT.to_owned())),
+        }
     }
     if let Some(path) = non_empty(settings, "MAOS_COHORT_DAEMON_CONFIG") {
         found.extend(
@@ -662,40 +703,32 @@ pub fn configured_endpoints(
     found
 }
 
-/// `tls://host:port` for a `MAOS_SIEM_ENDPOINT` value (`host`, `host:port` or `[v6]:port`, default
-/// port 6514); `None` when the host does not parse.
+/// `tls://host:port` for a `MAOS_SIEM_ENDPOINT` value, parsed by the function boot reads the
+/// setting with; `None` when boot refuses it.
 #[cfg(feature = "network")]
 fn siem_endpoint(raw: &str) -> Option<String> {
     use maos_domain::outbound_declaration::{Endpoint, Scheme};
-    const DEFAULT_PORT: u16 = 6514;
-    let raw = raw.trim();
-    let (host, port) = if let Some(inner) = raw.strip_prefix('[') {
-        let (host, rest) = inner.split_once(']')?;
-        let port = match rest.strip_prefix(':') {
-            Some(port) => port.parse().ok()?,
-            None if rest.is_empty() => DEFAULT_PORT,
-            None => return None,
-        };
-        (host, port)
-    } else {
-        match raw.rsplit_once(':') {
-            Some((host, port)) if !host.contains(':') => (host, port.parse().ok()?),
-            _ => (raw, DEFAULT_PORT),
-        }
-    };
-    Endpoint::of_host_port(Scheme::Tls, host, port).map(|endpoint| endpoint.to_string())
+    let (host, port) = crate::enterprise_identity::parse_siem_endpoint(raw).ok()?;
+    Endpoint::of_host_port(Scheme::Tls, &host, port).map(|endpoint| endpoint.to_string())
 }
 
-/// `tcp://host:port` for a TCP collective-store host; `None` for a Unix socket or an unparsable
-/// connection string.
+/// What [`configured_endpoints`] lists for a setting that is set but that boot cannot read as an
+/// endpoint (never the setting's text: a connection string may carry a credential). Every class
+/// judges it `outbound_url_invalid`.
+pub const UNPARSABLE_ENDPOINT: &str = "(unparsable)";
+
+/// `tcp://host:port` for a TCP collective-store host; `Ok(None)` for a Unix socket; `Err` for a
+/// connection string the store's own parser (`backend_identity`) refuses.
 #[cfg(feature = "network")]
-fn postgres_endpoint(connection: &str) -> Option<String> {
+fn postgres_endpoint(connection: &str) -> Result<Option<String>, ()> {
     use maos_domain::outbound_declaration::{Endpoint, Scheme};
-    let (host, port, _) = maos_loom_lite::store::backend_identity(connection).ok()?;
+    let (host, port, _) = maos_loom_lite::store::backend_identity(connection).map_err(|_| ())?;
     if host.starts_with('/') {
-        return None;
+        return Ok(None);
     }
-    Endpoint::of_host_port(Scheme::Tcp, &host, port).map(|endpoint| endpoint.to_string())
+    Endpoint::of_host_port(Scheme::Tcp, &host, port)
+        .map(|endpoint| Some(endpoint.to_string()))
+        .ok_or(())
 }
 
 /// The `endpoint` of every `[[peers]]` table of the cohort daemon config at `path`; nothing when
@@ -762,7 +795,7 @@ pub fn declaration_env(
         .collect();
     declared.extend(
         postgres
-            .and_then(postgres_endpoint)
+            .and_then(|connection| postgres_endpoint(connection).ok().flatten())
             .map(|endpoint| format!("postgres={endpoint}")),
     );
     if declared.is_empty() {

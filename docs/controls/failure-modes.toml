@@ -234,6 +234,10 @@ codes = [
   "budget_model_unbound",
   "budget_unpriced",
   "budget_output_cap_unbounded",
+  "registry_configuration_refused",
+  "report_secrets_backend_unread",
+  "secrets_backend_requires_kms",
+  "inference_live_provider_unavailable",
 ]
 tests = [
   "crates/maos-bin/tests/preflight_upgrade_35_8.rs::the_fixture_host_gets_each_finding_then_a_clean_report_and_boot_agrees",
@@ -244,6 +248,16 @@ tests = [
   "crates/maos-bin/tests/preflight_upgrade_35_8.rs::a_manifest_member_with_the_old_default_pin_gets_the_recomputed_pin",
   "crates/maos-bin/tests/preflight_upgrade_35_8.rs::the_report_writes_nothing_under_the_data_root_or_registry_root",
   "crates/maos-bin/tests/outbound_judge_35_8.rs::an_mcp_endpoint_gets_the_decision_boots_server_policy_gives",
+  "crates/maos-bin/tests/outbound_judge_35_8.rs::an_mcp_server_setting_boot_refuses_is_reported_as_boots_refusal",
+  "crates/maos-bin/tests/outbound_judge_35_8.rs::a_cohort_peer_the_transport_cannot_dial_is_refused",
+  "crates/maos-bin/tests/outbound_judge_35_8.rs::a_siem_or_postgres_setting_boot_cannot_parse_is_listed_and_never_echoed",
+  "crates/maos-bin/tests/preflight_upgrade_35_8.rs::a_malformed_operator_file_is_never_echoed_by_the_report_or_by_boot",
+  "crates/maos-bin/tests/preflight_upgrade_35_8.rs::a_malformed_host_file_is_never_echoed",
+  "crates/maos-bin/tests/preflight_upgrade_35_8.rs::a_wrong_typed_a2a_or_remote_door_value_is_never_echoed",
+  "crates/maos-bin/tests/preflight_upgrade_35_8.rs::a_declared_loopback_registry_needs_the_development_opt_in_and_serve_agrees",
+  "crates/maos-bin/tests/preflight_upgrade_35_8.rs::the_encrypted_file_backend_does_not_hide_the_kms_finding",
+  "crates/maos-bin/tests/preflight_upgrade_35_8.rs::the_undeclared_ollama_default_is_a_failure_only_where_ollama_is_used",
+  "crates/maos-bin/tests/remote_door_35_9.rs::the_upgrade_report_refuses_equal_audiences_as_boot_does",
 ]
 fault_injection = []
 holds = ["35-8.a"]

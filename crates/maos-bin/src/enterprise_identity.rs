@@ -1422,9 +1422,10 @@ fn network_siem(
     })
 }
 
-/// `host:port`, an IPv6 literal in brackets, port default 6514 (RFC 5425 §4.1).
-#[cfg(feature = "online-adapters")]
-fn parse_siem_endpoint(raw: &str) -> Result<(String, u16), SiemBootRefusal> {
+/// `host:port`, an IPv6 literal in brackets, port default 6514 (RFC 5425 §4.1). The one parser
+/// boot reads `MAOS_SIEM_ENDPOINT` with; the upgrade report judges the setting through it.
+#[cfg(feature = "network")]
+pub(crate) fn parse_siem_endpoint(raw: &str) -> Result<(String, u16), SiemBootRefusal> {
     const INVALID: SiemBootRefusal = SiemBootRefusal::EndpointRefused("endpoint_invalid");
     const DEFAULT_PORT: u16 = 6514;
     let raw = raw.trim();

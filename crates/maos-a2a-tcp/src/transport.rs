@@ -163,6 +163,20 @@ impl ResolveHost for LiteralOnly {
     }
 }
 
+/// The dial address of a peer's `tls://<ip>:<port>` endpoint: the one parser the transport dials
+/// with, so a check made before boot (`maos preflight --upgrade`) admits exactly what a dial does.
+///
+/// # Errors
+/// [`TcpTransportError::Config`] when the scheme is not `tls://` or the rest is not a socket
+/// address (a host name is not one).
+pub fn peer_endpoint_addr(endpoint: &str) -> Result<SocketAddr, TcpTransportError> {
+    let rest = endpoint
+        .strip_prefix("tls://")
+        .ok_or_else(|| TcpTransportError::Config(format!("endpoint must be tls://: {endpoint}")))?;
+    rest.parse::<SocketAddr>()
+        .map_err(|e| TcpTransportError::Config(format!("bad endpoint addr '{rest}': {e}")))
+}
+
 /// The dial policy of the `cohort` class: `base` (strict in production) widened by the
 /// operator's `cohort=tls://addr:port` declarations.
 #[must_use]
@@ -1052,12 +1066,7 @@ impl TcpA2ATransport {
     /// the `cohort` allowance: no socket exists before this returns, and the dial goes only to
     /// the returned vetted addresses.
     fn dial_addr(&self, cfg: &A2APeerConfig) -> DialTarget {
-        let rest = cfg.endpoint.strip_prefix("tls://").ok_or_else(|| {
-            TcpTransportError::Config(format!("endpoint must be tls://: {}", cfg.endpoint))
-        })?;
-        let addr = rest
-            .parse::<SocketAddr>()
-            .map_err(|e| TcpTransportError::Config(format!("bad endpoint addr '{rest}': {e}")))?;
+        let addr = peer_endpoint_addr(&cfg.endpoint)?;
         let vetted = self
             .outbound
             .vet(Scheme::Tls, &addr.ip().to_string(), addr.port())

@@ -296,7 +296,7 @@ impl A2aHostConfig {
     pub(crate) fn admit(table: toml::Value, base: &Path) -> Result<Self, HostConfigError> {
         let section: A2aSection = table
             .try_into()
-            .map_err(|e| refuse_a2a(format!("[host.a2a]: {e}")))?;
+            .map_err(|e| refuse_a2a(format!("[host.a2a]: {}", crate::toml_reason::value(&e))))?;
 
         #[cfg(feature = "online-adapters")]
         let has_outbound = !section.outbound.is_empty();

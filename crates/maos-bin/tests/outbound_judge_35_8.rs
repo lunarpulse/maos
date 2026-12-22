@@ -10,7 +10,10 @@ use std::sync::Arc;
 
 use maos_bin::effective_settings::EffectiveSettings;
 use maos_bin::mcp_oauth::{server_policy, EnvReader, SecretEnv};
-use maos_bin::outbound_io::{allow_private_flag, otlp_allow_private, Judge};
+use maos_bin::outbound_io::{
+    allow_private_flag, configured_endpoints, otlp_allow_private, Judge, McpRefusal,
+    UNPARSABLE_ENDPOINT,
+};
 use maos_domain::outbound::{ResolveFailed, ResolveHost};
 use maos_domain::outbound_declaration::{Declarations, OutboundClass};
 use maos_domain::ports::McpServer;
@@ -276,4 +279,165 @@ fn an_mcp_endpoint_gets_the_decision_boots_server_policy_gives() {
             "the report and boot disagree: {all:?} {declared}"
         );
     }
+}
+
+fn judge<'a>(settings: &'a EffectiveSettings, declarations: &'a Declarations) -> Judge<'a> {
+    Judge {
+        settings,
+        declarations,
+        a2a_allow_private: false,
+        registry_development_http: false,
+        resolver: Some(Arc::new(Fixed("93.184.216.34".parse().unwrap()))),
+    }
+}
+
+/// R3 — a server configuration boot refuses is reported as boot's own refusal (its code and its
+/// setting), not replaced by a strict policy that judges the endpoint instead.
+#[test]
+fn an_mcp_server_setting_boot_refuses_is_reported_as_boots_refusal() {
+    for vars in [
+        // The static server's allow-private flag is neither 1/true nor 0/false.
+        vec![
+            ("MAOS_MCP_WEB_URI", "https://mcp.corp:8443"),
+            ("MAOS_MCP_WEB_ALLOW_PRIVATE", "maybe"),
+        ],
+        // An OAuth variable without its issuer.
+        vec![
+            ("MAOS_MCP_WEB_URI", "https://mcp.corp:8443"),
+            ("MAOS_MCP_WEB_OAUTH_CLIENT_ID", "client"),
+        ],
+    ] {
+        let settings = settings(&vars);
+        let declarations = Declarations::default();
+        let lookup = |name: &str| {
+            vars.iter()
+                .find(|(n, _)| *n == name)
+                .map(|(_, value)| std::ffi::OsString::from(value))
+        };
+        let boot = server_policy(
+            McpServer::Web,
+            "https://mcp.corp:8443",
+            EnvReader {
+                read: &lookup,
+                secret: SecretEnv::Absent,
+            },
+            &declarations,
+        )
+        .expect_err("boot refuses the configuration");
+        let judge = judge(&settings, &declarations);
+        let row = judge
+            .mcp_endpoints()
+            .into_iter()
+            .find(|row| !row.oauth_issuer)
+            .unwrap();
+        assert_eq!(
+            judge.vet_mcp(&row),
+            Err(McpRefusal::Server(boot)),
+            "{vars:?}"
+        );
+    }
+}
+
+/// R4 — a cohort peer is judged with the transport's own parser: what it cannot dial is refused,
+/// whatever the allowance would say of its host and port.
+#[test]
+fn a_cohort_peer_the_transport_cannot_dial_is_refused() {
+    let cohort = OutboundClass::Cohort;
+    for endpoint in [
+        "tls://peer.corp:9443",
+        "tcp://127.0.0.1:9443",
+        "127.0.0.1:9443",
+        "tls://127.0.0.1",
+    ] {
+        assert!(
+            maos_a2a_tcp::peer_endpoint_addr(endpoint).is_err(),
+            "the transport dials {endpoint}"
+        );
+        assert_eq!(
+            vet(
+                cohort,
+                endpoint,
+                &[],
+                "cohort=tls://127.0.0.1:9443",
+                "93.184.216.34"
+            ),
+            Err("outbound_url_invalid"),
+            "{endpoint}"
+        );
+    }
+    assert!(maos_a2a_tcp::peer_endpoint_addr("tls://127.0.0.1:9443").is_ok());
+    assert_eq!(
+        vet(
+            cohort,
+            "tls://127.0.0.1:9443",
+            &[],
+            "cohort=tls://127.0.0.1:9443",
+            "93.184.216.34"
+        ),
+        Ok(())
+    );
+}
+
+/// R5 — a SIEM or collective-store setting boot cannot parse is listed (as an endpoint every class
+/// refuses, never with its text), and only an unset setting or a Unix socket lists nothing.
+#[test]
+fn a_siem_or_postgres_setting_boot_cannot_parse_is_listed_and_never_echoed() {
+    let configured = |vars: &[(&str, &str)]| {
+        configured_endpoints(&settings(vars), None, None, &[])
+            .into_iter()
+            .filter(|(class, _)| matches!(class, OutboundClass::Siem | OutboundClass::Postgres))
+            .collect::<Vec<_>>()
+    };
+    let bad = [
+        ("MAOS_SIEM_ENDPOINT", "bad host:6514"),
+        (
+            "MAOS_LOOM_POSTGRES",
+            "host=db.corp port=notaport password=CANARY-pw dbname=loom",
+        ),
+    ];
+    let listed = configured(&bad);
+    assert_eq!(
+        listed,
+        [
+            (OutboundClass::Siem, UNPARSABLE_ENDPOINT.to_owned()),
+            (OutboundClass::Postgres, UNPARSABLE_ENDPOINT.to_owned()),
+        ]
+    );
+    for (class, endpoint) in &listed {
+        assert_eq!(
+            vet(*class, endpoint, &[], "", "93.184.216.34"),
+            Err("outbound_url_invalid")
+        );
+    }
+    // Boot refuses the same SIEM value.
+    #[cfg(feature = "online-adapters")]
+    {
+        use maos_bin::enterprise_identity::{configure_siem, SiemEnv};
+        let refusal = configure_siem(
+            &SiemEnv {
+                endpoint: Some("bad host:6514"),
+                ca_file: Some("ca.pem"),
+                ..SiemEnv::default()
+            },
+            Arc::new(Fixed("93.184.216.34".parse().unwrap())),
+        )
+        .err()
+        .expect("boot refuses the endpoint");
+        assert_eq!(refusal.code(), "siem_endpoint_refused");
+    }
+    // Unset, and a Unix socket, list nothing; a good value lists its endpoint.
+    assert!(configured(&[]).is_empty());
+    assert!(
+        configured(&[("MAOS_LOOM_POSTGRES", "host=/var/run/postgresql dbname=loom")]).is_empty()
+    );
+    assert_eq!(
+        configured(&[
+            ("MAOS_SIEM_ENDPOINT", "collector.corp"),
+            ("MAOS_LOOM_POSTGRES", "host=db.corp dbname=loom"),
+        ]),
+        [
+            (OutboundClass::Siem, "tls://collector.corp:6514".to_owned()),
+            (OutboundClass::Postgres, "tcp://db.corp:5432".to_owned()),
+        ]
+    );
 }

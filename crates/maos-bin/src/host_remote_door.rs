@@ -136,9 +136,12 @@ impl RemoteDoorHostConfig {
 
     /// Parse and validate the table. `base` resolves relative TLS paths.
     pub(crate) fn admit(table: toml::Value, base: &Path) -> Result<Self, HostConfigError> {
-        let section: RemoteDoorSection = table
-            .try_into()
-            .map_err(|e| refuse_door(format!("[host.remote_door]: {e}")))?;
+        let section: RemoteDoorSection = table.try_into().map_err(|e| {
+            refuse_door(format!(
+                "[host.remote_door]: {}",
+                crate::toml_reason::value(&e)
+            ))
+        })?;
         let missing = |key: &str| refuse_door(format!("[host.remote_door]: missing field `{key}`"));
         let raw_bind = section.bind.as_deref().ok_or_else(|| missing("bind"))?;
         let raw_cert = section

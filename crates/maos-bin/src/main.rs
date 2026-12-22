@@ -11441,28 +11441,11 @@ description = "smoke test spirit successor"
     // with nothing yet listening. An absent `[host.remote_door]` leaves the A2A listener's own
     // check (the same registry, one face) as the only one.
     #[cfg(feature = "online-adapters")]
-    if host_boot
-        .as_ref()
-        .is_some_and(|(host, _)| host.remote_door().is_some())
-    {
-        let mut audiences = maos_bin::tls_listener::AudienceRegistry::default();
-        let claimed = audiences
-            .claim(
-                maos_bin::tls_listener::Face::Door,
-                maos_bin::enterprise_identity::SsoEnv::from_process().audience,
-            )
-            .and_then(|()| {
-                match host_boot
-                    .as_ref()
-                    .and_then(|(host, _)| host.a2a())
-                    .filter(|a2a| a2a.listens())
-                {
-                    Some(a2a) => audiences
-                        .claim(maos_bin::tls_listener::Face::A2a, a2a.effective_audiences()),
-                    None => Ok(()),
-                }
-            });
-        if let Err(error) = claimed {
+    if let Some((host, _)) = host_boot.as_ref() {
+        if let Err(error) = maos_bin::tls_listener::claim_face_audiences(
+            host,
+            maos_bin::enterprise_identity::SsoEnv::from_process().audience,
+        ) {
             eprintln!("maos serve: {error}");
             std::process::exit(78)
         }
@@ -14261,8 +14244,12 @@ fn load_cohort_daemon_bootstrap(
 ) -> Result<CohortDaemonBootstrap, Box<dyn std::error::Error>> {
     let config_text = std::fs::read_to_string(config_path)
         .map_err(|error| format!("read cohort daemon config {config_path}: {error}"))?;
-    let file: CohortDaemonFileConfig = toml::from_str(&config_text)
-        .map_err(|error| format!("parse cohort daemon config {config_path}: {error}"))?;
+    let file: CohortDaemonFileConfig = toml::from_str(&config_text).map_err(|error| {
+        format!(
+            "parse cohort daemon config {config_path}: {}",
+            maos_bin::toml_reason::of(&config_text, &error)
+        )
+    })?;
     let manifest_toml = std::fs::read_to_string(&file.manifest_path).map_err(|error| {
         format!(
             "read cohort manifest {}: {error}",
@@ -14683,8 +14670,9 @@ fn host_b_worker_context(
     })?;
     let manifest_root: toml::Value = toml::from_str(&text).map_err(|error| {
         format!(
-            "cohort daemon: worker_manifest {} does not parse: {error}",
-            path.display()
+            "cohort daemon: worker_manifest {} does not parse: {}",
+            path.display(),
+            maos_bin::toml_reason::of(&text, &error)
         )
     })?;
     if manifest_root.get("cli_wrapper").is_none() {

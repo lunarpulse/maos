@@ -86,7 +86,7 @@ Cites are measured at HEAD `daf32b56` (stories 35.1 to 35.6 built; story 35.7 in
 10. **The undeclared Ollama default is reported as boot treats it** (R8; D-35.8-01)
     **Given** a Host with `MAOS_OLLAMA_URL` unset and no `provider=http://127.0.0.1:11434` declaration
     **When** the report runs
-    **Then** it reports a failure `provider_endpoint_undeclared` whose fix line is `provider=http://127.0.0.1:11434`, by the means D-35.8-01 rules
+    **Then** it reports `provider_endpoint_undeclared` whose fix line is `provider=http://127.0.0.1:11434`, by the means D-35.8-01 rules; the severity is `warning`, and `failure` only when something on the Host uses Ollama (a cast member naming the provider, a setting that selects it, or live inference mode with no other provider; operator ruling R9, 2026-12-22)
     Cites: `crates/maos-bin/src/outbound_io.rs:116-120` (`ollama_default_declared`), `:124-149` (`write_provider_endpoint_undeclared`, the boot row and its fix text), `:302-317` (the default is listed only when declared); `crates/maos-bin/src/main.rs:4711-4726` (boot does not register it); `contract.yaml:124` (`boot_rows`).
 
 11. **A stream source the report cannot read is a failure, not a clean report** (R8; INV-5)

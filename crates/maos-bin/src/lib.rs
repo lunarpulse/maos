@@ -231,6 +231,8 @@ pub mod tenant_map;
 /// permits, handshake deadline, audience registry and the sync driver the remote door runs on.
 #[cfg(feature = "online-adapters")]
 pub mod tls_listener;
+/// A TOML parse failure as a fixed reason and a position: never the parser's quoted source line.
+pub mod toml_reason;
 #[cfg(feature = "network")]
 pub mod upgrade_report; // Story 35.8 — `maos preflight --upgrade`: every refusal v1.2.0 will give, with its fix (AD-23)
 /// Story 25.1 — `maos verify`: the signed account of what this installation checked.

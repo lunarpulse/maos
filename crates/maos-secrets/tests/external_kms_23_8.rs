@@ -518,7 +518,9 @@ fn a_redirect_is_logged_as_a_redirect_with_its_status() {
     let (kms, notices) = with_notices(adapter(&fixture.url(), None, &clock));
     assert!(kms.probe());
     fixture.set_mode(Mode::Redirect);
-    let error = kms.wrap_data_key(&[1u8; 32]).expect_err("a 3xx is a refusal");
+    let error = kms
+        .wrap_data_key(&[1u8; 32])
+        .expect_err("a 3xx is a refusal");
     assert!(
         matches!(&error, KmsError::Unavailable(text) if text.contains("status 30")),
         "{error:?}"
@@ -529,7 +531,9 @@ fn a_redirect_is_logged_as_a_redirect_with_its_status() {
         "{notices:?}"
     );
     assert!(
-        !notices.iter().any(|line| line.contains("could not be reached")),
+        !notices
+            .iter()
+            .any(|line| line.contains("could not be reached")),
         "{notices:?}"
     );
 }

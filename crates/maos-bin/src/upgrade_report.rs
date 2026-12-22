@@ -35,7 +35,7 @@ use crate::host_config::CastSpirit;
 use crate::launch_preflight::{
     evaluate_manifest, Gate, GateFailure, Outcome, CODE_HELD, WARNING_UNBUDGETED,
 };
-use crate::outbound_io::Judge;
+use crate::outbound_io::{Judge, McpRefusal};
 use crate::preflight_cmd::{
     HostRun, LaunchFacts, MemberReport, Report, Source, EXIT_ACCEPTED, EXIT_NOT_ACCEPTED,
 };
@@ -54,6 +54,15 @@ pub const SOURCE_UNREADABLE: &str = "report_source_unreadable";
 pub const WORKER_UNUSABLE: &str = "worker_manifest_unusable";
 /// The code of the Ollama default boot leaves unregistered because it is not declared.
 pub const OLLAMA_UNDECLARED: &str = "provider_endpoint_undeclared";
+/// The code of an encrypted-file backend with no KMS configured (boot exits 78).
+pub const SECRETS_KMS_MISSING: &str = "secrets_backend_requires_kms";
+/// The failure of a secrets backend the report cannot read: what depends on provider credentials
+/// was not judged.
+pub const SECRETS_UNREAD: &str = "report_secrets_backend_unread";
+/// The code of live inference mode with no provider to answer it (boot refuses it).
+pub const LIVE_PROVIDER_UNAVAILABLE: &str = "inference_live_provider_unavailable";
+/// The code of a registry configuration the Host's registry adapter refuses at boot.
+pub const REGISTRY_REFUSED: &str = "registry_configuration_refused";
 /// The warning of a budgeted Worker whose bound model's price row has no `max_output_tokens`.
 pub const OUTPUT_CAP_UNBOUNDED: &str = "budget_output_cap_unbounded";
 /// The warning of a granted provider no model of the Worker's grant is bound to.
@@ -386,17 +395,21 @@ pub fn build(inputs: Inputs<'_>) -> UpgradeReport {
             )),
         }
     }
-    let (registry_uri, registry_development_http) = match maos_registry::install::operator_config()
-    {
-        Ok(config) => (Some(config.uri), config.security.development_http),
-        Err(error) => {
-            findings.push(unreadable(
-                "operator registry configuration",
-                format!("the operator registry configuration is unusable ({error})"),
-            ));
-            (None, false)
-        }
-    };
+    let (registry_uri, registry_development_http, registry_config) =
+        match maos_registry::install::operator_config() {
+            Ok(config) => (
+                Some(config.uri.clone()),
+                config.security.development_http,
+                Some(config),
+            ),
+            Err(error) => {
+                findings.push(unreadable(
+                    "operator registry configuration",
+                    format!("the operator registry configuration is unusable ({error})"),
+                ));
+                (None, false, None)
+            }
+        };
 
     // Endpoints: every configured pair, judged by the class's own allowance and resolver.
     let a2a_allow_private = a2a_allow_private(host);
@@ -410,18 +423,32 @@ pub fn build(inputs: Inputs<'_>) -> UpgradeReport {
     let mut endpoints = Vec::new();
     // An MCP endpoint is judged by the server that names it: two servers may share a URL and
     // differ in their private-access flag.
+    let mut mcp_reported: Vec<(&'static str, String)> = Vec::new();
     for row in judge.mcp_endpoints() {
         let refused = judge.vet_mcp(&row).err();
         let stem = row.server.env_stem();
-        if let Some(refusal) = refused {
-            let mut finding = endpoint_finding(OutboundClass::Mcp, &row.endpoint, refusal);
-            finding.subject = format!("{} (MCP server {stem})", finding.subject);
-            findings.push(finding);
-        }
+        let code = match refused {
+            Some(McpRefusal::Endpoint(refusal)) => {
+                let mut finding = endpoint_finding(OutboundClass::Mcp, &row.endpoint, refusal);
+                finding.subject = format!("{} (MCP server {stem})", finding.subject);
+                findings.push(finding);
+                Some(refusal.code())
+            }
+            // The refusal boot gives the server's configuration, once per server and setting.
+            Some(McpRefusal::Server(refusal)) => {
+                let key = (refusal.code, refusal.setting.clone());
+                if !mcp_reported.contains(&key) {
+                    findings.push(mcp_server_finding(&refusal, stem));
+                    mcp_reported.push(key);
+                }
+                Some(refusal.code)
+            }
+            None => None,
+        };
         endpoints.push(EndpointRow {
             class: OutboundClass::Mcp,
             endpoint: format!("{} (MCP server {stem})", shown(&row.endpoint)),
-            refused: refused.map(OutboundRefusal::code),
+            refused: code,
         });
     }
     for (class, endpoint) in crate::outbound_io::configured_endpoints(
@@ -444,22 +471,104 @@ pub fn build(inputs: Inputs<'_>) -> UpgradeReport {
         });
     }
     // D-35.8-01 B: boot does not register an undeclared Ollama default and writes a row; the
-    // report names it as a failure with boot's code and its own rule.
+    // report names it with boot's code and its own rule. It is a failure only when something on
+    // this Host uses Ollama (operator ruling R9): otherwise boot merely logs it.
+    let mut ollama_reported = false;
     if settings.get("MAOS_OLLAMA_URL").is_none()
         && !crate::outbound_io::ollama_default_declared(host.declarations)
     {
+        let used = ollama_use(host, &settings, &members);
+        ollama_reported = true;
         findings.push(Finding {
             section: "endpoints",
             subject: format!("provider {}", crate::outbound_io::OLLAMA_DEFAULT),
             code: OLLAMA_UNDECLARED,
-            severity: Severity::Failure,
+            severity: if used.is_some() {
+                Severity::Failure
+            } else {
+                Severity::Warning
+            },
             fix: format!(
                 "provider={}: add this element to outbound_private ({}) to register the Ollama \
-                 provider, or set MAOS_OLLAMA_URL=skip to switch it off",
+                 provider, or set MAOS_OLLAMA_URL=skip to switch it off; {}",
                 crate::outbound_io::OLLAMA_DEFAULT,
-                crate::outbound_io::DECLARATIONS_ENV
+                crate::outbound_io::DECLARATIONS_ENV,
+                match used {
+                    Some(why) => format!("this Host uses Ollama ({why}), so it needs the provider"),
+                    None => "nothing on this Host uses Ollama, so serve only logs that the \
+                             provider is not registered"
+                        .to_owned(),
+                }
             ),
         });
+    }
+
+    // Live inference with no provider at all is a refusal of its own when Ollama is not the way out.
+    if host.live_unavailable && !ollama_reported {
+        findings.push(Finding {
+            section: "host_config",
+            subject: "MAOS_INFERENCE_MODE".to_owned(),
+            code: LIVE_PROVIDER_UNAVAILABLE,
+            severity: Severity::Failure,
+            fix: "MAOS_INFERENCE_MODE=live requires an explicitly configured inference provider: \
+                  serve refuses to start without one; export a provider key, point \
+                  MAOS_OLLAMA_URL at an Ollama endpoint (and declare it), or choose another \
+                  inference_mode"
+                .to_owned(),
+        });
+    }
+
+    // The checks boot runs over the Host file's faces and the operator's registry.
+    #[cfg(feature = "online-adapters")]
+    if let Err(error) = crate::tls_listener::claim_face_audiences(
+        &host.resolved.config,
+        crate::enterprise_identity::SsoEnv::from_process().audience,
+    ) {
+        findings.push(Finding {
+            section: "host_config",
+            subject: "[host.remote_door] and [host.a2a]".to_owned(),
+            code: error.kind.as_str(),
+            severity: Severity::Failure,
+            fix: format!(
+                "{}: serve refuses to start (exit 78); give the operator door (sso_audience) and \
+                 the A2A listener ([host.a2a] audience) different audiences",
+                error.detail
+            ),
+        });
+    }
+    if let Some(reason) = host.secrets_unread {
+        // Boot refuses an encrypted-file backend with no KMS configured (exit 78).
+        let kms_set = ["MAOS_KMS_MASTER_KEY", "MAOS_KMS_ENDPOINT"]
+            .iter()
+            .any(|name| settings.get(name).is_some_and(|v| !v.trim().is_empty()));
+        if !kms_set {
+            findings.push(Finding {
+                section: "sources",
+                subject: "MAOS_SECRETS_BACKEND".to_owned(),
+                code: SECRETS_KMS_MISSING,
+                severity: Severity::Failure,
+                fix:
+                    "MAOS_SECRETS_BACKEND=encrypted-file requires a healthy configured KMS: serve \
+                      refuses to start (exit 78) without one; set MAOS_KMS_MASTER_KEY or \
+                      MAOS_KMS_ENDPOINT (and declare a private endpoint in outbound_private)"
+                        .to_owned(),
+            });
+        }
+        // A verdict that depends on credentials cannot be given: never a clean report.
+        findings.push(Finding {
+            section: "sources",
+            subject: "MAOS_SECRETS_BACKEND".to_owned(),
+            code: SECRETS_UNREAD,
+            severity: Severity::Failure,
+            fix: format!(
+                "{reason}; to judge them, run the report with MAOS_SECRETS_BACKEND=env and the \
+                 provider keys exported, or confirm the provider registration lines of a booted \
+                 Host"
+            ),
+        });
+    }
+    if let Some(finding) = registry_finding(host, registry_config.as_ref()) {
+        findings.push(finding);
     }
 
     // Members.
@@ -621,6 +730,20 @@ fn endpoint_finding(class: OutboundClass, endpoint: &str, refusal: OutboundRefus
             "the name of {shown} does not resolve from this host: fix name resolution or point \
              the {class} endpoint at another endpoint (boot resolves it again)"
         ),
+        OutboundRefusal::UrlInvalid
+            if endpoint == crate::outbound_io::UNPARSABLE_ENDPOINT
+                && matches!(class, OutboundClass::Siem | OutboundClass::Postgres) =>
+        {
+            let setting = if class == OutboundClass::Siem {
+                "MAOS_SIEM_ENDPOINT (host[:port], an IPv6 literal in brackets)"
+            } else {
+                "MAOS_LOOM_POSTGRES (a connection string with a host and a database)"
+            };
+            format!(
+                "{setting} is set but boot cannot read it as an endpoint: correct it, or unset it \
+                 (its value is not shown)"
+            )
+        }
         OutboundRefusal::UrlInvalid | OutboundRefusal::Redirect | OutboundRefusal::Unbound => {
             format!("{shown} is not a usable {class} endpoint: correct the setting that names it")
         }
@@ -632,6 +755,112 @@ fn endpoint_finding(class: OutboundClass, endpoint: &str, refusal: OutboundRefus
         severity: Severity::Failure,
         fix,
     }
+}
+
+/// A refusal boot gives an MCP server's configuration: the static server's flag or URI fails the
+/// boot; an OAuth refusal leaves only that server unconfigured (`mcp_live`).
+fn mcp_server_finding(refusal: &crate::mcp_oauth::PolicyRefusal, stem: &str) -> Finding {
+    use crate::mcp_oauth::STATIC_ALLOW_PRIVATE_INVALID;
+    let (severity, fix) = if refusal.code == STATIC_ALLOW_PRIVATE_INVALID {
+        (
+            Severity::Failure,
+            format!(
+                "{setting} must be 1, true, 0 or false: serve refuses to start ({code}) with any \
+                 other value; correct it or unset it",
+                setting = refusal.setting,
+                code = refusal.code
+            ),
+        )
+    } else {
+        (
+            Severity::Warning,
+            format!(
+                "{setting}: boot leaves the {stem} MCP server unconfigured for the run ({code}); \
+                 correct the server's MAOS_MCP_{stem}_OAUTH_* settings, or unset them",
+                setting = refusal.setting,
+                code = refusal.code
+            ),
+        )
+    };
+    Finding {
+        section: "endpoints",
+        subject: format!("{} (MCP server {stem})", refusal.setting),
+        code: refusal.code,
+        severity,
+        fix,
+    }
+}
+
+/// Why something on this Host uses the Ollama provider, when something does: a cast member names
+/// it, `MAOS_DEFAULT_PROVIDER` selects it, or live inference has no other provider to answer.
+fn ollama_use(
+    host: &HostRun<'_>,
+    settings: &crate::effective_settings::EffectiveSettings,
+    members: &[MemberReport],
+) -> Option<&'static str> {
+    if members.iter().any(|member| {
+        member.facts.as_ref().is_some_and(|facts| {
+            facts
+                .provider_pins
+                .iter()
+                .any(|(provider, _)| provider == "ollama")
+        })
+    }) {
+        return Some("a cast member names the ollama provider");
+    }
+    if settings.get("MAOS_DEFAULT_PROVIDER").map(str::trim) == Some("ollama") {
+        return Some("MAOS_DEFAULT_PROVIDER selects it");
+    }
+    // Keys behind an unread backend may register another provider: the report cannot say none does.
+    let live = settings.get("MAOS_INFERENCE_MODE").map(str::trim) == Some("live");
+    let other_provider = host.secrets_unread.is_some()
+        || host.deps.providers.is_some_and(|catalog| {
+            catalog
+                .iter()
+                .any(|(id, provider)| id.as_str() != "ollama" && provider.registered)
+        });
+    ((live && !other_provider) || host.live_unavailable)
+        .then_some("live inference mode has no other provider")
+}
+
+/// The refusal of the Host's registry adapter, built the way boot builds it
+/// (`outbound_io::registry_port`: URI, development opt-in, key binding, CA), for the registry
+/// boot reaches over http(s).
+fn registry_finding(
+    host: &HostRun<'_>,
+    config: Option<&maos_registry::client::RegistryClientConfig>,
+) -> Option<Finding> {
+    let config = config?;
+    let uri = config.uri.as_str();
+    if uri.is_empty() || uri == "stub" || uri.starts_with("file://") {
+        return None;
+    }
+    let error = crate::outbound_io::registry_port(
+        host.declarations,
+        uri,
+        &config.security,
+        maos_registry::http::RegistryResolver,
+    )
+    .err()?;
+    let fix = if uri.starts_with("http://") && !config.security.development_http {
+        "add `development_http = true` to the [registry] table of operator.toml \
+         (~/.config/maos/operator.toml): plain http is admitted only to a literal loopback address \
+         with that opt-in, even when the endpoint is declared in outbound_private, or use an \
+         https registry URI"
+            .to_owned()
+    } else {
+        format!(
+            "correct the registry URI, signing key or CA in operator.toml [registry] \
+             (MAOS_REGISTRY_URI): serve refuses to start with it ({error})"
+        )
+    };
+    Some(Finding {
+        section: "endpoints",
+        subject: format!("registry {}", shown(uri)),
+        code: REGISTRY_REFUSED,
+        severity: Severity::Failure,
+        fix,
+    })
 }
 
 fn unbudgeted_fix(subject: &str, refuse: bool) -> String {

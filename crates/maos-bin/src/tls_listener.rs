@@ -209,6 +209,30 @@ impl AudienceRegistry {
     }
 }
 
+/// The audience claims boot makes before either listener binds (D-35.9-09 A): with a
+/// `[host.remote_door]` table, the operator door's `door_audience` (`sso_audience`) is claimed
+/// first, then every effective audience of a listening `[host.a2a]` table, so two faces that
+/// would accept the same audience refuse the boot (`host_config_a2a`, exit 78). Without a remote
+/// door the A2A listener's own check is the only one and nothing is claimed here. `maos serve`
+/// and `maos preflight --upgrade` both call it.
+///
+/// # Errors
+/// The typed `host_config_a2a` refusal.
+pub fn claim_face_audiences(
+    host: &crate::host_config::HostConfig,
+    door_audience: Option<String>,
+) -> Result<(), HostConfigError> {
+    if host.remote_door().is_none() {
+        return Ok(());
+    }
+    let mut audiences = AudienceRegistry::default();
+    audiences.claim(Face::Door, door_audience)?;
+    match host.a2a().filter(|a2a| a2a.listens()) {
+        Some(a2a) => audiences.claim(Face::A2a, a2a.effective_audiences()),
+        None => Ok(()),
+    }
+}
+
 // -------------------------------------------------------------------------------------- counters
 
 /// A copy of the counters at one instant.

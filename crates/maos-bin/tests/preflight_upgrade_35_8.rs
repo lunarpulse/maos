@@ -462,11 +462,12 @@ fn the_fixture_host_gets_each_finding_then_a_clean_report_and_boot_agrees() {
     assert!(doc["authority"].as_str().unwrap().contains("authoritative"));
     assert!(doc["authority"].as_str().unwrap().contains("resolution"));
     let expected = vec![
+        // Nothing on this Host uses Ollama: boot only logs the missing registration (R9).
         row(
             "endpoints",
             "provider http://127.0.0.1:11434",
             "provider_endpoint_undeclared",
-            "failure",
+            "warning",
         ),
         row(
             "members",
@@ -986,5 +987,413 @@ fn an_unbudgeted_worker_that_launch_would_refuse_is_reported_unusable() {
             doc["findings"]
         );
         assert_exit(&output, 1);
+    }
+}
+
+// ─────────────────────────────────────────────────────────────────────────────────────────────
+// Epic 35 retrospective fixes: nothing from an operator file is echoed (S1) and the report agrees
+// with boot (R1–R7, R9).
+// ─────────────────────────────────────────────────────────────────────────────────────────────
+
+fn finding<'a>(doc: &'a serde_json::Value, code: &str) -> &'a serde_json::Value {
+    doc["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|finding| finding["code"] == code)
+        .unwrap_or_else(|| panic!("no finding {code} in {}", doc["findings"]))
+}
+
+fn severity_of(doc: &serde_json::Value, code: &str) -> String {
+    finding(doc, code)["severity"].as_str().unwrap().to_owned()
+}
+
+/// `maos init`, then `maos serve --config <host_file>` until it exits (killed after the bound):
+/// the exit status and what it wrote to stderr.
+fn serve_to_exit(s: &Scratch, host_file: &Path) -> (Option<i32>, String) {
+    let stderr_path = s.path("serve-exit.stderr");
+    let mut serve = s
+        .command("serve", false)
+        .arg("--config")
+        .arg(host_file)
+        .stdout(Stdio::null())
+        .stderr(std::fs::File::create(&stderr_path).unwrap())
+        .spawn()
+        .expect("maos serve");
+    let until = Instant::now() + Duration::from_secs(240);
+    let status = loop {
+        if let Some(status) = serve.try_wait().unwrap() {
+            break status.code();
+        }
+        if Instant::now() >= until {
+            let _ = serve.kill();
+            let _ = serve.wait();
+            panic!(
+                "serve did not exit:\n{}",
+                std::fs::read_to_string(&stderr_path).unwrap_or_default()
+            );
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    };
+    (status, std::fs::read_to_string(&stderr_path).unwrap())
+}
+
+fn init(s: &Scratch) {
+    let init = s.command("init", false).arg("--plain").output().unwrap();
+    assert!(
+        init.status.success(),
+        "{}",
+        String::from_utf8_lossy(&init.stderr)
+    );
+}
+
+fn assert_no_canary(output: &Output, canary: &str) {
+    for (name, bytes) in [("stdout", &output.stdout), ("stderr", &output.stderr)] {
+        assert!(
+            !String::from_utf8_lossy(bytes).contains(canary),
+            "{name} carries {canary}: {}",
+            String::from_utf8_lossy(bytes)
+        );
+    }
+}
+
+/// S1 — a malformed operator file is reported as a fixed reason and a position. The line holds a
+/// credential in a registry URI; neither the report nor boot's stderr carries it.
+#[test]
+fn a_malformed_operator_file_is_never_echoed_by_the_report_or_by_boot() {
+    let s = Scratch::new();
+    init(&s);
+    std::fs::write(
+        s.path("home/.config/maos/operator.toml"),
+        "[registry]\nuri = \"https://user:CANARY-s3cret@reg.example/mcp\" trailing\n",
+    )
+    .unwrap();
+    let host_file = s.host_file(&[], &[]);
+    let output = s.upgrade(&host_file);
+    assert_no_canary(&output, "CANARY");
+    assert_no_canary(&output, "s3cret");
+    let doc = document(&output);
+    let unusable = finding(&doc, "report_source_unreadable");
+    assert_eq!(unusable["subject"], "operator registry configuration");
+    let fix = unusable["fix"].as_str().unwrap();
+    assert!(fix.contains("not valid TOML at line 2, column"), "{fix}");
+    assert_exit(&output, 1);
+
+    // Boot reads the same file with the same function and gives the same fixed reason.
+    let (status, stderr) = serve_to_exit(&s, &host_file);
+    assert_ne!(status, Some(0), "{stderr}");
+    assert!(
+        !stderr.contains("CANARY") && !stderr.contains("s3cret"),
+        "{stderr}"
+    );
+    assert!(stderr.contains("not valid TOML at line 2"), "{stderr}");
+
+    // A value of the wrong type is a fixed reason too, never the value.
+    std::fs::write(
+        s.path("home/.config/maos/operator.toml"),
+        "[registry]\nuri = 'https://reg.example/mcp'\ndevelopment_http = \"CANARY-s3cret\"\n",
+    )
+    .unwrap();
+    let output = s.upgrade(&host_file);
+    assert_no_canary(&output, "CANARY");
+    assert!(
+        finding(&document(&output), "report_source_unreadable")["fix"]
+            .as_str()
+            .unwrap()
+            .contains("wrong type")
+    );
+}
+
+/// S1 — the Host file's own parse failure is a fixed reason and a position as well.
+#[test]
+fn a_malformed_host_file_is_never_echoed() {
+    let s = Scratch::new();
+    let path = s.path("host.toml");
+    std::fs::write(
+        &path,
+        "[host]\noutbound_private = \"provider=https://user:CANARY-s3cret@x.example\" junk\n",
+    )
+    .unwrap();
+    let output = s.upgrade(&path);
+    assert_eq!(output.status.code(), Some(78));
+    assert_no_canary(&output, "CANARY");
+    assert!(
+        String::from_utf8_lossy(&output.stderr).contains("host_config_parse"),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+/// R1 — a declared loopback registry without `[registry] development_http` is a finding with the
+/// fix, and `serve` refuses it (exit 1).
+#[test]
+fn a_declared_loopback_registry_needs_the_development_opt_in_and_serve_agrees() {
+    let mut s = Scratch::new();
+    s.set("MAOS_OLLAMA_URL", "skip");
+    s.set("MAOS_REGISTRY_URI", "http://127.0.0.1:8080/mcp");
+    s.set("MAOS_OUTBOUND_PRIVATE", "registry=http://127.0.0.1:8080");
+    std::fs::write(
+        s.path("home/.config/maos/operator.toml"),
+        "[registry]\nallow_unsigned_local = true\n",
+    )
+    .unwrap();
+    init(&s);
+    let host_file = s.host_file(&[], &[]);
+    let output = s.upgrade(&host_file);
+    let doc = document(&output);
+    assert_eq!(
+        severity_of(&doc, "registry_configuration_refused"),
+        "failure"
+    );
+    let line = fix(&doc, "registry_configuration_refused");
+    assert!(line.contains("development_http = true"), "{line}");
+    assert_exit(&output, 1);
+    let (status, stderr) = serve_to_exit(&s, &host_file);
+    assert_eq!(status, Some(1), "{stderr}");
+    assert!(
+        stderr.contains("HTTP requires explicit development opt-in"),
+        "{stderr}"
+    );
+
+    // The fix clears the finding.
+    std::fs::write(
+        s.path("home/.config/maos/operator.toml"),
+        "[registry]\ndevelopment_http = true\n",
+    )
+    .unwrap();
+    let doc = document(&s.upgrade(&host_file));
+    assert!(
+        !codes(&doc).contains(&"registry_configuration_refused".to_owned()),
+        "{}",
+        doc["findings"]
+    );
+}
+
+/// R3 — a static MCP server's invalid allow-private flag is reported with boot's refusal code and
+/// the setting, as a failure (boot fails the run on it), not replaced by a strict policy.
+#[test]
+fn an_invalid_mcp_policy_flag_is_reported_with_boots_code_and_setting() {
+    let mut s = Scratch::new();
+    s.set("MAOS_OLLAMA_URL", "skip");
+    s.set("MAOS_MCP_WEB_URI", "https://mcp.example:8443");
+    s.set("MAOS_MCP_WEB_ALLOW_PRIVATE", "maybe");
+    let output = s.upgrade(&s.host_file(&[], &[]));
+    let doc = document(&output);
+    let found = finding(&doc, "mcp_static_allow_private_invalid");
+    assert_eq!(found["severity"], "failure");
+    assert_eq!(
+        found["subject"],
+        "MAOS_MCP_WEB_ALLOW_PRIVATE (MCP server WEB)"
+    );
+    assert!(found["fix"]
+        .as_str()
+        .unwrap()
+        .contains("1, true, 0 or false"));
+    assert_exit(&output, 1);
+}
+
+/// R4 — a cohort peer the transport cannot dial (a name, not a socket address) is a finding.
+#[test]
+fn a_cohort_peer_that_is_a_name_is_refused_as_the_transport_refuses_it() {
+    let s = Scratch::new();
+    let config = s.path("cohort-peers.toml");
+    std::fs::write(
+        &config,
+        "[[peers]]\nendpoint = \"tls://peer.example:7443\"\n",
+    )
+    .unwrap();
+    let mut s = s;
+    s.set("MAOS_OLLAMA_URL", "skip");
+    s.set("MAOS_COHORT_DAEMON_CONFIG", config.display().to_string());
+    let output = s.upgrade(&s.host_file(&[], &[]));
+    let doc = document(&output);
+    let found = finding(&doc, "outbound_url_invalid");
+    assert_eq!(found["severity"], "failure");
+    assert!(found["subject"].as_str().unwrap().starts_with("cohort"));
+    assert_exit(&output, 1);
+}
+
+/// R5 — a malformed SIEM or collective-store setting is a finding; the credential in the
+/// connection string is not printed.
+#[test]
+fn a_malformed_siem_or_postgres_setting_is_a_finding_and_never_echoed() {
+    let mut s = Scratch::new();
+    s.set("MAOS_OLLAMA_URL", "skip");
+    s.set("MAOS_SIEM_ENDPOINT", "bad host:6514");
+    s.set(
+        "MAOS_LOOM_POSTGRES",
+        "host=db.example port=notaport password=CANARY-pw dbname=loom",
+    );
+    let output = s.upgrade(&s.host_file(&[], &[]));
+    assert_no_canary(&output, "CANARY");
+    let doc = document(&output);
+    let subjects: Vec<String> = findings(&doc)
+        .into_iter()
+        .filter(|(_, _, code, _)| code == "outbound_url_invalid")
+        .map(|(_, subject, _, _)| subject)
+        .collect();
+    assert_eq!(subjects.len(), 2, "{}", doc["findings"]);
+    assert!(subjects.iter().any(|subject| subject.starts_with("siem")));
+    assert!(subjects
+        .iter()
+        .any(|subject| subject.starts_with("postgres")));
+    assert_exit(&output, 1);
+}
+
+/// R7 — with the encrypted-file secrets backend and an undeclared KMS endpoint, `--upgrade`
+/// reports the KMS finding with its fix and goes on; `maos preflight` without `--upgrade` still
+/// refuses the backend.
+#[test]
+fn the_encrypted_file_backend_does_not_hide_the_kms_finding() {
+    let mut s = Scratch::new();
+    s.set("MAOS_OLLAMA_URL", "skip");
+    s.set("MAOS_SECRETS_BACKEND", "encrypted-file");
+    s.set("MAOS_KMS_ENDPOINT", "https://10.0.0.9:8443");
+    let host_file = s.host_file(&[], &[]);
+    let output = s.upgrade(&host_file);
+    let doc = document(&output);
+    assert!(
+        fix(&doc, "outbound_private_refused").starts_with("kms=https://10.0.0.9:8443"),
+        "{}",
+        doc["findings"]
+    );
+    // Boot reads no environment key beside the encrypted store: the credential-dependent verdicts
+    // are not given, as a failure, so the exit is never a clean 0.
+    assert_eq!(
+        severity_of(&doc, "report_secrets_backend_unread"),
+        "failure"
+    );
+    assert!(!fix(&doc, "report_secrets_backend_unread").contains("plain preflight"));
+    assert!(!codes(&doc).contains(&"secrets_backend_requires_kms".to_owned()));
+    assert_exit(&output, 1);
+
+    // No KMS at all: boot exits 78; the report says so as a failure with the fix.
+    let mut bare = Scratch::new();
+    bare.set("MAOS_OLLAMA_URL", "skip");
+    bare.set("MAOS_SECRETS_BACKEND", "encrypted-file");
+    let output = bare.upgrade(&bare.host_file(&[], &[]));
+    let doc = document(&output);
+    assert_eq!(severity_of(&doc, "secrets_backend_requires_kms"), "failure");
+    assert!(fix(&doc, "secrets_backend_requires_kms").contains("MAOS_KMS_MASTER_KEY"));
+    assert_exit(&output, 1);
+
+    // An environment key is not counted: live mode is not claimed to fail, nor to pass.
+    let mut live = Scratch::new();
+    live.set("MAOS_SECRETS_BACKEND", "encrypted-file");
+    live.set("MAOS_KMS_ENDPOINT", "https://10.0.0.9:8443");
+    let host = live.path("live-host.toml");
+    std::fs::write(&host, "[host]\ninference_mode = 'live'\n").unwrap();
+    let output = live.upgrade(&host);
+    let doc = document(&output);
+    assert!(!codes(&doc).contains(&"inference_live_provider_unavailable".to_owned()));
+    assert_eq!(
+        severity_of(&doc, "report_secrets_backend_unread"),
+        "failure"
+    );
+    assert_exit(&output, 1);
+
+    let plain = s
+        .command("preflight", true)
+        .arg("--config")
+        .arg(&host_file)
+        .output()
+        .unwrap();
+    assert_exit(&plain, 2);
+}
+
+/// R9 — the undeclared Ollama default is a warning, and a failure only when something on this Host
+/// uses Ollama: a cast member naming it, a setting selecting it, or live inference with no other
+/// provider. Boot is unchanged (it logs the row either way).
+#[test]
+fn the_undeclared_ollama_default_is_a_failure_only_where_ollama_is_used() {
+    const CODE: &str = "provider_endpoint_undeclared";
+    // Nothing uses it.
+    let s = Scratch::new();
+    let output = s.upgrade(&s.host_file(&[], &[]));
+    let doc = document(&output);
+    assert_eq!(severity_of(&doc, CODE), "warning");
+    assert!(fix(&doc, CODE).contains("nothing on this Host uses Ollama"));
+
+    // A cast member names the ollama provider.
+    let mut s = Scratch::new();
+    let manifest = s.path("ollama-member.toml");
+    std::fs::write(
+        &manifest,
+        host::manifest(
+            "ollama-member",
+            "[capabilities.required.provider]\ncomplete = [\"ollama\"]\n\
+             [providers.primary]\nid = \"ollama\"\n",
+        ),
+    )
+    .unwrap();
+    s.policy(&["ollama-member"], &[]);
+    let doc = document(&s.upgrade(&s.host_file(&[], &[&manifest])));
+    assert_eq!(severity_of(&doc, CODE), "failure");
+    assert!(fix(&doc, CODE).contains("a cast member names the ollama provider"));
+
+    // A setting selects it.
+    let mut s = Scratch::new();
+    s.set("MAOS_DEFAULT_PROVIDER", "ollama");
+    let output = s.upgrade(&s.host_file(&[], &[]));
+    let doc = document(&output);
+    assert_eq!(severity_of(&doc, CODE), "failure");
+    assert!(fix(&doc, CODE).contains("MAOS_DEFAULT_PROVIDER"));
+    assert_exit(&output, 1);
+
+    // Live inference with no other provider: boot would refuse the live mode.
+    let s = Scratch::new();
+    let live = s.path("live-host.toml");
+    std::fs::write(&live, "[host]\ninference_mode = 'live'\n").unwrap();
+    let output = s.upgrade(&live);
+    let doc = document(&output);
+    assert_eq!(severity_of(&doc, CODE), "failure");
+    assert!(fix(&doc, CODE).contains("live inference mode has no other provider"));
+    assert_exit(&output, 1);
+
+    // The same live Host with Ollama switched off is boot's own refusal, named as such.
+    let mut s = Scratch::new();
+    s.set("MAOS_OLLAMA_URL", "skip");
+    let live = s.path("live-host.toml");
+    std::fs::write(&live, "[host]\ninference_mode = 'live'\n").unwrap();
+    let doc = document(&s.upgrade(&live));
+    assert_eq!(
+        severity_of(&doc, "inference_live_provider_unavailable"),
+        "failure"
+    );
+    assert!(!codes(&doc).contains(&CODE.to_owned()));
+}
+
+/// A wrong-typed value in `[host.a2a]` or `[host.remote_door]` (a credential pasted into the
+/// wrong key) is refused by name, never quoted, in the report's stderr and in boot's.
+#[test]
+fn a_wrong_typed_a2a_or_remote_door_value_is_never_echoed() {
+    for (label, table) in [
+        (
+            "a2a",
+            "[host.a2a]\noutbound_allow_private = \"CANARY-s3cret\"\n",
+        ),
+        (
+            "door",
+            "[host.remote_door]\nbind = '127.0.0.1:1'\ntls_cert = 'c'\ntls_key = 'k'\n\
+             [host.remote_door.limits]\nconnections = \"CANARY-s3cret\"\n",
+        ),
+    ] {
+        let s = Scratch::new();
+        let host_file = s.path("host.toml");
+        std::fs::write(
+            &host_file,
+            format!("[host]\ninference_mode = 'replay'\n\n{table}"),
+        )
+        .unwrap();
+        let output = s.upgrade(&host_file);
+        assert_eq!(output.status.code(), Some(78), "{label}");
+        assert_no_canary(&output, "CANARY");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(stderr.contains("host_config_"), "{label}: {stderr}");
+        // Boot reads the same file with the same function.
+        init(&s);
+        let (status, stderr) = serve_to_exit(&s, &host_file);
+        assert_eq!(status, Some(78), "{label}: {stderr}");
+        assert!(!stderr.contains("CANARY"), "{label}: {stderr}");
     }
 }

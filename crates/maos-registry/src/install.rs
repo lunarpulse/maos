@@ -601,13 +601,27 @@ fn verify_installed_inner<'a>(
     Ok((pkg, file))
 }
 
+/// A parse failure of the operator file as a fixed reason and a position: the parser's own text
+/// quotes the offending source line, which may carry a credential (a registry URI's userinfo).
+fn toml_reason(text: &str, error: &toml::de::Error) -> String {
+    match error.span() {
+        Some(span) => {
+            let before = &text.as_bytes()[..span.start.min(text.len())];
+            let line = before.iter().filter(|&&b| b == b'\n').count() + 1;
+            let column = before.iter().rev().take_while(|&&b| b != b'\n').count() + 1;
+            format!("operator.toml is not valid TOML at line {line}, column {column}")
+        }
+        None => "operator.toml is not valid TOML".to_owned(),
+    }
+}
+
 /// Same [registry] keys and env precedence as the daemon, with fail-closed parsing.
 pub fn operator_config() -> Result<RegistryClientConfig, Error> {
     let path = std::env::var_os("HOME")
         .filter(|home| !home.is_empty())
         .map(|home| std::path::PathBuf::from(home).join(".config/maos/operator.toml"));
     let disk: toml::Value = match path.map(std::fs::read_to_string).transpose() {
-        Ok(Some(text)) => toml::from_str(&text)?,
+        Ok(Some(text)) => toml::from_str(&text).map_err(|error| toml_reason(&text, &error))?,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
             toml::Value::Table(Default::default())
         }

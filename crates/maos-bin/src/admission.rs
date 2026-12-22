@@ -873,7 +873,7 @@ pub fn first_unkept_swap_invariant(preserve: &[String], successor: &str) -> Opti
 pub fn manifest_identity(text: &str) -> Result<ClassSection, AdmissionRefusal> {
     let root: toml::Value =
         toml::from_str(text).map_err(|error| AdmissionRefusal::ManifestParse {
-            detail: error.to_string(),
+            detail: crate::toml_reason::position(text, &error).unwrap_or_default(),
         })?;
     class_identity(&root)
 }
@@ -922,7 +922,7 @@ pub fn gate_manifest(
 ) -> Result<GatedManifest, AdmissionRefusal> {
     let root: toml::Value =
         toml::from_str(manifest_toml).map_err(|error| AdmissionRefusal::ManifestParse {
-            detail: error.to_string(),
+            detail: crate::toml_reason::position(manifest_toml, &error).unwrap_or_default(),
         })?;
 
     // Gate 3 — the `[cli_wrapper]` fork, BEFORE `[class]` is extracted.
@@ -1344,7 +1344,7 @@ pub fn check_staged_pins(
 ) -> Result<(), AdmissionRefusal> {
     let root: toml::Value =
         toml::from_str(text).map_err(|error| AdmissionRefusal::ManifestParse {
-            detail: error.to_string(),
+            detail: crate::toml_reason::position(text, &error).unwrap_or_default(),
         })?;
     let providers = optional_section(
         &root,
@@ -2081,8 +2081,8 @@ pub fn refuse_without_migrator(root: &Path, gated: &GatedManifest) -> Result<(),
     let unparseable = |detail: String| AdmissionRefusal::ManifestParse {
         detail: format!("archived predecessor record {}: {detail}", path.display()),
     };
-    let archived: toml::Value =
-        toml::from_str(&text).map_err(|error| unparseable(error.to_string()))?;
+    let archived: toml::Value = toml::from_str(&text)
+        .map_err(|error| unparseable(crate::toml_reason::of(&text, &error)))?;
     class_identity(&archived).map_err(|refusal| unparseable(refusal.to_string()))?;
     let predecessor =
         optional_section(&archived, "hot_swap", HotSwapManifestSection::from_toml_str)

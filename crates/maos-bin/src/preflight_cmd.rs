@@ -299,6 +299,12 @@ pub struct HostRun<'a> {
     pub deps: &'a Deps<'a>,
     pub budget: &'a crate::budget_gate::BudgetGate,
     pub declarations: &'a maos_domain::outbound_declaration::Declarations,
+    /// Set when provider credentials were judged from the environment only because the configured
+    /// secrets backend cannot be read without a connection (`--upgrade` with `encrypted-file`).
+    pub secrets_unread: Option<&'static str>,
+    /// Set under `--upgrade` when `MAOS_INFERENCE_MODE=live` finds no provider to answer: boot
+    /// refuses that, and the report names it as a finding instead of stopping.
+    pub live_unavailable: bool,
     package: Option<maos_domain::ports::registry::SignedPackage>,
 }
 
@@ -307,6 +313,7 @@ pub struct HostRun<'a> {
 fn with_host<T>(
     config: &Path,
     package: Option<&Path>,
+    upgrade: bool,
     f: impl FnOnce(&HostRun<'_>) -> Result<T, Failure>,
 ) -> Result<T, Failure> {
     let resolved = crate::host_config::resolve_for_serve(config)
@@ -328,7 +335,8 @@ fn with_host<T>(
         .map_err(|why| setting_error(why.to_string()))?;
     let declarations = crate::outbound_io::declarations_from_env()
         .map_err(|why| setting_error(why.to_string()))?;
-    let catalog = provider_catalog(&declarations, home.as_deref())?;
+    let (catalog, secrets_unread, live_unavailable) =
+        provider_catalog(&declarations, home.as_deref(), upgrade)?;
     crate::admission::declare_manifest_ids(
         resolved
             .config
@@ -338,7 +346,11 @@ fn with_host<T>(
     );
 
     let log_path = crate::host_paths::transparency_log_path().map_err(unreadable)?;
-    let log = if log_path.exists() {
+    // An unreadable path is an error, never an empty log: its recorded yanks would vanish.
+    let log_present = log_path
+        .try_exists()
+        .map_err(|error| unreadable(format!("{}: {error}", log_path.display())))?;
+    let log = if log_present {
         maos_kernel_core::iac::TransparencyLogAdapter::open_read_only(&log_path)
             .map_err(|error| unreadable(format!("{}: {error}", log_path.display())))?
     } else {
@@ -387,6 +399,8 @@ fn with_host<T>(
         deps: &deps,
         budget: &budget,
         declarations: &declarations,
+        secrets_unread,
+        live_unavailable,
         package,
     })
 }
@@ -396,7 +410,7 @@ fn with_host<T>(
 /// # Errors
 /// A [`Failure`] naming the exit code and the line to print.
 pub fn run(args: &Args) -> Result<Report, Failure> {
-    with_host(&args.config, args.package.as_deref(), |host| {
+    with_host(&args.config, args.package.as_deref(), false, |host| {
         evaluate_members(args, host)
     })
 }
@@ -411,7 +425,7 @@ pub fn run_upgrade(
     args: &Args,
     resolver: Option<Arc<dyn maos_domain::outbound::ResolveHost>>,
 ) -> Result<crate::upgrade_report::UpgradeReport, Failure> {
-    with_host(&args.config, None, |host| {
+    with_host(&args.config, None, true, |host| {
         let report = evaluate_members(args, host)?;
         Ok(crate::upgrade_report::build(
             crate::upgrade_report::Inputs {
@@ -531,8 +545,16 @@ fn runner_compile() -> (bool, Box<dyn CompileCheck>) {
 fn provider_catalog(
     declarations: &maos_domain::outbound_declaration::Declarations,
     home: Option<&Path>,
-) -> Result<crate::admission::ProviderCatalog, Failure> {
-    let secrets = read_only_secrets(home)?;
+    upgrade: bool,
+) -> Result<
+    (
+        crate::admission::ProviderCatalog,
+        Option<&'static str>,
+        bool,
+    ),
+    Failure,
+> {
+    let (secrets, unread) = read_only_secrets(home, upgrade)?;
     let built = crate::provider_catalog::build(
         declarations,
         &secrets,
@@ -552,14 +574,23 @@ fn provider_catalog(
         })?),
         None => None,
     };
-    let resolved = crate::inference_mode::ResolvedInferenceMode::resolve(
+    let mut live_unavailable = false;
+    let resolved = match crate::inference_mode::ResolvedInferenceMode::resolve(
         mode.as_deref(),
         std::env::var_os("MAOS_REPLAY_CASSETTE").map(PathBuf::from),
         std::env::var("MAOS_REPLAY_STRICT").as_deref() == Ok("1"),
         false,
-        built.live_available,
-    )
-    .map_err(|error| setting(error.to_string()))?;
+        // Keys behind the encrypted store are unknown: the report never claims live mode fails.
+        built.live_available || unread.is_some(),
+    ) {
+        Ok(resolved) => resolved,
+        // The report lists boot's refusals instead of stopping at the first one.
+        Err(crate::inference_mode::InferenceModeError::LiveProviderUnavailable) if upgrade => {
+            live_unavailable = true;
+            crate::inference_mode::ResolvedInferenceMode::Deterministic
+        }
+        Err(error) => return Err(setting(error.to_string())),
+    };
     if matches!(
         resolved,
         crate::inference_mode::ResolvedInferenceMode::Replay { explicit: true, .. }
@@ -571,16 +602,30 @@ fn provider_catalog(
         );
     }
     for (id, config) in &mut catalog {
-        config.registered = registered.contains(id);
+        // Unknown credentials are not an unregistered provider: nothing is refused for them here.
+        config.registered = unread.is_some() || registered.contains(id);
     }
-    Ok(catalog)
+    Ok((catalog, unread, live_unavailable))
 }
+
+/// Why `--upgrade` read provider keys from the environment only (encrypted-file backend).
+pub const ENCRYPTED_FILE_UNREAD: &str = "MAOS_SECRETS_BACKEND=encrypted-file keeps provider keys \
+behind the KMS, which the report does not unlock (it opens no connection), and boot reads no \
+environment key beside it: which providers register, and the credential-dependent member checks, \
+were not judged";
 
 /// The credential store `maos serve` reads provider keys through, without its writes: the
 /// environment, and on unix the OS keyring in front of it (the boot's promotion of an
 /// environment credential into the keyring is a write and is not repeated). The encrypted-file
 /// backend needs the configured KMS to unlock and is refused rather than guessed.
-fn read_only_secrets(home: Option<&Path>) -> Result<Arc<dyn SecretStore>, Failure> {
+///
+/// With `upgrade`, the encrypted-file backend does not end the report: the report's job is to list
+/// every refusal, including the KMS endpoint's, so it continues over the environment's keys and
+/// returns the reason they are the only ones read.
+fn read_only_secrets(
+    home: Option<&Path>,
+    upgrade: bool,
+) -> Result<(Arc<dyn SecretStore>, Option<&'static str>), Failure> {
     let env: Arc<dyn SecretStore> = Arc::new(maos_secrets::EnvSecretStore::new(
         maos_domain::ports::SecretKey::ALL
             .into_iter()
@@ -596,7 +641,12 @@ fn read_only_secrets(home: Option<&Path>) -> Result<Arc<dyn SecretStore>, Failur
         .parse::<maos_secrets::Backend>()
         .map_err(|error| setting(format!("invalid MAOS_SECRETS_BACKEND: {error}")))?;
     match backend {
-        maos_secrets::Backend::Env => Ok(env),
+        maos_secrets::Backend::Env => Ok((env, None)),
+        // Boot's encrypted store has no environment fallback: no environment key is counted.
+        maos_secrets::Backend::EncryptedFile if upgrade => Ok((
+            Arc::new(maos_secrets::EnvSecretStore::new(std::iter::empty())),
+            Some(ENCRYPTED_FILE_UNREAD),
+        )),
         maos_secrets::Backend::EncryptedFile => Err(unreadable(
             "MAOS_SECRETS_BACKEND=encrypted-file needs the configured KMS to unlock; \
              `maos preflight` cannot read provider keys through it",
@@ -604,16 +654,17 @@ fn read_only_secrets(home: Option<&Path>) -> Result<Arc<dyn SecretStore>, Failur
         #[cfg(unix)]
         maos_secrets::Backend::Keyring => {
             let Some(home) = home else {
-                return Ok(env);
+                return Ok((env, None));
             };
             let keyring = Arc::new(maos_secrets::KeyringSecretStore::for_home(home));
             if SecretStore::is_healthy(keyring.as_ref()) {
                 let ignore: maos_secrets::FallbackObserver = Arc::new(|_, _| {});
-                Ok(Arc::new(maos_secrets::FallbackSecretStore::new(
-                    keyring, env, ignore,
-                )))
+                Ok((
+                    Arc::new(maos_secrets::FallbackSecretStore::new(keyring, env, ignore)),
+                    None,
+                ))
             } else {
-                Ok(env)
+                Ok((env, None))
             }
         }
         #[cfg(not(unix))]

@@ -395,8 +395,12 @@ impl HostConfig {
     ) -> Result<Self, HostConfigError> {
         let text = std::fs::read_to_string(path)
             .map_err(|e| refuse(HostConfigKind::Missing, format!("{}: {e}", path.display())))?;
-        let file: HostFile = toml::from_str(&text)
-            .map_err(|e| refuse(HostConfigKind::Parse, format!("{}: {e}", path.display())))?;
+        let file: HostFile = toml::from_str(&text).map_err(|e| {
+            refuse(
+                HostConfigKind::Parse,
+                format!("{}: {}", path.display(), crate::toml_reason::of(&text, &e)),
+            )
+        })?;
         let section = file.host;
         // Absolute, without resolving symlinks: the protected readers refuse a relative path and
         // check symlinks themselves.
@@ -914,8 +918,13 @@ fn admit_entry(
         .map_err(|e| bad(format!("cannot resolve manifest {manifest}: {e}")))?;
     let text = std::fs::read_to_string(&path)
         .map_err(|e| bad(format!("cannot read manifest {}: {e}", path.display())))?;
-    let root: toml::Value = toml::from_str(&text)
-        .map_err(|e| bad(format!("manifest {} does not parse: {e}", path.display())))?;
+    let root: toml::Value = toml::from_str(&text).map_err(|e| {
+        bad(format!(
+            "manifest {} does not parse: {}",
+            path.display(),
+            crate::toml_reason::of(&text, &e)
+        ))
+    })?;
     if root.get("topology").is_some() {
         return Err(bad(format!(
             "{} is a [topology] manifest; list its Spirits in the Host file",

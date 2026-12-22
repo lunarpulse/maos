@@ -558,14 +558,21 @@ members by the launch gate list above, members named by a manifest path by the g
 `endpoints` (every endpoint the Host is configured to reach, admitted or refused), `workers` (each budgeted Worker's bound
 models and whether their price rows exist and carry `max_output_tokens`), `subjects` (every subject the Host starts and
 whether the budget policy names it) and `findings`. A finding is `{section, subject, code, severity, fix}`; `severity` is
-`failure` (the new release refuses it), `held` or `warning`.
+`failure` (the new release refuses it), `held` or `warning`. A parse failure of an operator file (`operator.toml`, the
+Host file) is reported as a fixed reason and a line and column, never the line itself: it may hold a credential.
 
 | Finding | Code | Fix line |
 |---|---|---|
 | A configured endpoint answers a private or loopback address no flag or declaration admits | `outbound_private_refused`, `outbound_loopback_refused`, `outbound_http_refused` | the one `outbound_private` element `<class>=<scheme>://<host>:<port>` that admits exactly that endpoint |
 | An endpoint no declaration can admit: plain `http` to a name (`MAOS_OLLAMA_URL=http://localhost:11434`) or a link-local or reserved answer | `outbound_http_refused`, `outbound_link_local_refused`, `outbound_reserved_refused` | what to change: the literal loopback address, or another endpoint |
 | A name that does not resolve from this machine | `outbound_unresolved` | fix resolution or the endpoint; boot resolves again |
-| The Ollama default is not declared (`MAOS_OLLAMA_URL` unset) | `provider_endpoint_undeclared` | `provider=http://127.0.0.1:11434` |
+| The Ollama default is not declared (`MAOS_OLLAMA_URL` unset) | `provider_endpoint_undeclared` (warning; failure when a cast member names the `ollama` provider, `MAOS_DEFAULT_PROVIDER=ollama` selects it, or live inference mode has no other provider) | `provider=http://127.0.0.1:11434`, or `MAOS_OLLAMA_URL=skip` |
+| The operator's registry is plain `http` to a loopback address without `[registry] development_http = true` (a declaration alone does not admit it) | `registry_configuration_refused` | add `development_http = true` to `[registry]` in `operator.toml`, or use an `https` registry |
+| `[host.remote_door]` and `[host.a2a]` accept the same audience | `host_config_a2a` | give the door (`sso_audience`) and the A2A listener (`[host.a2a] audience`) different audiences |
+| An MCP server's `MAOS_MCP_<S>_ALLOW_PRIVATE` is not `1`, `true`, `0` or `false` | `mcp_static_allow_private_invalid` (failure); an incomplete or invalid `MAOS_MCP_<S>_OAUTH_*` set gives `oauth_config_incomplete` or `oauth_config_invalid` (warning: the server is left unconfigured) | correct or unset the named setting |
+| A cohort peer endpoint that is not `tls://<ip>:<port>`, or a `MAOS_SIEM_ENDPOINT` or `MAOS_LOOM_POSTGRES` boot cannot parse | `outbound_url_invalid` | correct the setting (its value is never printed) |
+| `MAOS_SECRETS_BACKEND=encrypted-file` | `report_secrets_backend_unread` (failure: boot reads provider keys only through the encrypted store, which the report does not unlock, so provider registration and credential-dependent member checks are not judged); `secrets_backend_requires_kms` (failure) when neither `MAOS_KMS_MASTER_KEY` nor `MAOS_KMS_ENDPOINT` is set | judge with `MAOS_SECRETS_BACKEND=env` and the keys exported, or set a KMS source |
+| `MAOS_INFERENCE_MODE=live` with no provider to answer it and Ollama switched off | `inference_live_provider_unavailable` | export a provider key or configure Ollama |
 | An installed Spirit no publisher pin anchors | `installed_publisher_unanchored` | the `publisher_pins_file` entry for the key of the installed package (confirm the key with its publisher first) |
 | A `provider_endpoint_pin` computed over `http://localhost:11434` | `endpoint_pin_mismatch` | the pin over `http://127.0.0.1:11434` |
 | A budgeted Worker's grant binds no model for a provider it reaches | `budget_model_unbound` (warning) | bind one in `[grant.egress_models]` of the host grants file |

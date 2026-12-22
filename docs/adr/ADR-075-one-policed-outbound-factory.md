@@ -93,8 +93,10 @@ amendment.
   parameters; the three-parameter form above predates story 35.3.
 - **The Ollama default (D-35.8-01 B).** `configured_endpoints` lists the Ollama endpoint only when it is registered
   (`MAOS_OLLAMA_URL`, or the default once `provider=http://127.0.0.1:11434` is declared), as story 35.2 built it. The
-  upgrade report adds the undeclared default itself, by boot's own rule (`ollama_default_declared`), as a failure
-  `provider_endpoint_undeclared` whose fix is that declaration.
+  upgrade report adds the undeclared default itself, by boot's own rule (`ollama_default_declared`), as
+  `provider_endpoint_undeclared` whose fix is that declaration. Its severity follows boot, which only logs the row
+  (operator ruling R9, 2026-12-22): a `warning` unless something on this Host uses Ollama (a cast member naming the
+  `ollama` provider, `MAOS_DEFAULT_PROVIDER=ollama`, or live inference mode with no other provider), then a `failure`.
 - **Worker grants (D-35.8-05 A, -06 A).** `worker_grants` is every grant of the Host (the built-in grants and every
   `[[grant]]` of `MAOS_HOST_GRANTS`), and every granted destination is listed, a name or a public address included, as
   `http://host:port` for a literal loopback address and `https://host:port` otherwise. The report resolves a granted name with

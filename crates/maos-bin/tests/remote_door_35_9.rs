@@ -302,9 +302,14 @@ impl World {
     }
 
     fn serve_command(&self) -> Command {
+        self.verb_command("serve")
+    }
+
+    /// `maos <verb> --config <host.toml>` in the environment `serve` runs in.
+    fn verb_command(&self, verb: &str) -> Command {
         let mut command = self.command(maos());
         command
-            .args(["serve", "--config"])
+            .args([verb, "--config"])
             .arg(&self.config)
             .env("MAOS_REPLAY_CASSETTE", CASSETTE)
             .env("MAOS_SSO_JWKS", self.idp.jwks())
@@ -1175,6 +1180,55 @@ fn equal_audiences_refuse_the_boot_exit_78_before_either_listener_binds() {
             "nothing listens on {port}"
         );
     }
+}
+
+/// The upgrade report runs the check boot runs (`tls_listener::claim_face_audiences`): the same
+/// Host file that exits 78 `host_config_a2a` under `serve` is a failure with that code in the
+/// report, and the report's fix names the way out.
+#[cfg(feature = "online-adapters")]
+#[test]
+fn the_upgrade_report_refuses_equal_audiences_as_boot_does() {
+    let a2a_port = free_port();
+    let tail = format!(
+        "\n[host.a2a]\nbind = '127.0.0.1:{a2a_port}'\npublic_url = 'https://127.0.0.1:{a2a_port}'\n\
+         tls_cert = 'door.pem'\ntls_key = 'door.key'\naudience = '{AUD}/'\n\n\
+         [[host.a2a.expose]]\nspirit = 'nash'\nalias = 'nash'\n\n\
+         [[host.a2a.peer]]\nname = 'partner'\ncert_fingerprint = 'sha256:{}'\n\
+         intents = {{ nash = ['a2a-task:send'] }}\n",
+        "0".repeat(64)
+    );
+    let mut spec = Spec::new();
+    spec.tail = tail;
+    let world = World::new("audience-report", spec);
+    let report = world
+        .verb_command("preflight")
+        .arg("--upgrade")
+        .output()
+        .expect("maos preflight --upgrade");
+    let doc: serde_json::Value = serde_json::from_slice(&report.stdout).unwrap_or_else(|error| {
+        panic!(
+            "no document ({error}): {}",
+            String::from_utf8_lossy(&report.stderr)
+        )
+    });
+    let finding = doc["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|finding| finding["code"] == "host_config_a2a")
+        .unwrap_or_else(|| panic!("no host_config_a2a finding: {}", doc["findings"]));
+    assert_eq!(finding["severity"], "failure");
+    assert!(
+        finding["fix"]
+            .as_str()
+            .unwrap()
+            .contains("audience equals the operator door's SSO audience"),
+        "{finding}"
+    );
+    assert_eq!(report.status.code(), Some(1));
+    let (status, stderr) = world.serve_to_exit();
+    assert_eq!(status.code(), Some(78), "{stderr}");
+    assert!(stderr.contains("host_config_a2a"), "{stderr}");
 }
 
 // ═════════════════════════════════════════════════════════════════════════════════════════════

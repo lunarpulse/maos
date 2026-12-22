@@ -956,9 +956,9 @@ fn composition_root_does_not_seed_manifest_scopes() {
     // `collective_read_port.rs` join it.
     // Story 28.4 — 77 → 78: `spirit_eval.rs` joins it (its `spirit_eval/collect.rs` submodule is,
     // like `worker_workspace/quota.rs`, not a top-level file and is not counted).
-    // Epic 35 — 83 → 98: fifteen new files join the roster (listed at its end).
+    // Epic 35 — 83 → 99: sixteen new files join the roster (listed at its end).
     // Ring the doorbell, do not widen the wall.
-    const SCANNED_SOURCE_FILES: [(&str, &str); 98] = [
+    const SCANNED_SOURCE_FILES: [(&str, &str); 99] = [
         ("main.rs", include_str!("../src/main.rs")),
         ("workflow.rs", include_str!("../src/workflow.rs")),
         ("invocation.rs", include_str!("../src/invocation.rs")),
@@ -1271,19 +1271,41 @@ fn composition_root_does_not_seed_manifest_scopes() {
         // Epic 35 — 83 → 98: every file below was checked to hold no `manifest_scopes`; none
         // seeds or consumes the manifest-derived policy table.
         ("budget_gate.rs", include_str!("../src/budget_gate.rs")),
-        ("effective_settings.rs", include_str!("../src/effective_settings.rs")),
+        (
+            "effective_settings.rs",
+            include_str!("../src/effective_settings.rs"),
+        ),
         ("egress_budget.rs", include_str!("../src/egress_budget.rs")),
         ("host_paths.rs", include_str!("../src/host_paths.rs")),
-        ("host_remote_door.rs", include_str!("../src/host_remote_door.rs")),
-        ("launch_compile.rs", include_str!("../src/launch_compile.rs")),
-        ("launch_preflight.rs", include_str!("../src/launch_preflight.rs")),
+        (
+            "host_remote_door.rs",
+            include_str!("../src/host_remote_door.rs"),
+        ),
+        (
+            "launch_compile.rs",
+            include_str!("../src/launch_compile.rs"),
+        ),
+        (
+            "launch_preflight.rs",
+            include_str!("../src/launch_preflight.rs"),
+        ),
         ("mcp_live.rs", include_str!("../src/mcp_live.rs")),
         ("outbound_io.rs", include_str!("../src/outbound_io.rs")),
         ("preflight_cmd.rs", include_str!("../src/preflight_cmd.rs")),
-        ("provider_catalog.rs", include_str!("../src/provider_catalog.rs")),
-        ("publisher_trust.rs", include_str!("../src/publisher_trust.rs")),
+        (
+            "provider_catalog.rs",
+            include_str!("../src/provider_catalog.rs"),
+        ),
+        (
+            "publisher_trust.rs",
+            include_str!("../src/publisher_trust.rs"),
+        ),
         ("tls_listener.rs", include_str!("../src/tls_listener.rs")),
-        ("upgrade_report.rs", include_str!("../src/upgrade_report.rs")),
+        ("toml_reason.rs", include_str!("../src/toml_reason.rs")),
+        (
+            "upgrade_report.rs",
+            include_str!("../src/upgrade_report.rs"),
+        ),
         ("verify_hole2.rs", include_str!("../src/verify_hole2.rs")),
     ];
     let source_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
