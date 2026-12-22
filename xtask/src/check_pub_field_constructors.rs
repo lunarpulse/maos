@@ -6,9 +6,9 @@
 //! attribute pattern on pub fields and asserts a matching `impl Type { pub fn new(...) }`
 //! exists somewhere in the workspace.
 //!
-//! v0.3-β implementation: regex-based (not syn-based) for simplicity.  Catches the
-//! common `#[doc = "..."]` and `/// ...` patterns.  Does NOT handle pathological
-//! token-stream shapes (macro-generated structs, nested modules inside macros, etc.).
+//! Fields are found by a line scan (the common `#[doc = "..."]` and `/// ...`
+//! patterns); constructors are read from the parsed syntax tree, so an impl block
+//! is judged by its own items only. Macro-generated structs and impls are not seen.
 
 use std::collections::HashSet;
 use std::fs;
@@ -28,11 +28,6 @@ fn field_re() -> &'static regex::Regex {
 fn construct_doc_re() -> &'static regex::Regex {
     static RE: OnceLock<regex::Regex> = OnceLock::new();
     RE.get_or_init(|| regex::Regex::new(r#"Construct\s+via\s+`?\[?`?\w+`?\]?::new"#).unwrap())
-}
-
-fn new_impl_re() -> &'static regex::Regex {
-    static RE: OnceLock<regex::Regex> = OnceLock::new();
-    RE.get_or_init(|| regex::Regex::new(r"impl\s+(?:<[^>]+>\s+)?(?:[\w:]+\s+for\s+)?([A-Z][A-Za-z0-9_]*)\s*\{[\s\S]*?pub\s+fn\s+new\b").unwrap())
 }
 
 #[derive(Debug)]
@@ -152,26 +147,51 @@ fn scan_file(path: &Path) -> Vec<(String, String)> {
     results
 }
 
+/// Add the name of every type whose inherent impl in `items` declares `pub fn new`.
+fn collect_new_impls(items: &[syn::Item], types: &mut HashSet<String>) {
+    for item in items {
+        match item {
+            syn::Item::Mod(module) => {
+                if let Some((_, nested)) = &module.content {
+                    collect_new_impls(nested, types);
+                }
+            }
+            syn::Item::Impl(block) if block.trait_.is_none() => {
+                let has_new = block.items.iter().any(|member| {
+                    matches!(member, syn::ImplItem::Fn(f)
+                        if f.sig.ident == "new" && matches!(f.vis, syn::Visibility::Public(_)))
+                });
+                if let (true, syn::Type::Path(ty)) = (has_new, block.self_ty.as_ref()) {
+                    if let Some(segment) = ty.path.segments.last() {
+                        types.insert(segment.ident.to_string());
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
 /// Gather every `pub fn new` impl in the workspace.
-fn gather_new_impls(workspace_root: &Path) -> HashSet<String> {
+fn gather_new_impls(workspace_root: &Path) -> Result<HashSet<String>, String> {
     let mut types = HashSet::new();
     for crate_dir in &["crates/maos-domain/src", "crates/maos-kernel-core/src"] {
         let dir = workspace_root.join(crate_dir);
         for path in find_rs_files(&dir) {
-            if let Ok(content) = fs::read_to_string(&path) {
-                for cap in new_impl_re().captures_iter(&content) {
-                    types.insert(cap[1].to_string());
-                }
-            }
+            let content = fs::read_to_string(&path)
+                .map_err(|e| format!("cannot read {}: {e}", path.display()))?;
+            let file = syn::parse_file(&content)
+                .map_err(|e| format!("cannot parse {}: {e}", path.display()))?;
+            collect_new_impls(&file.items, &mut types);
         }
     }
-    types
+    Ok(types)
 }
 
 pub fn run(json: bool) -> Result<(), String> {
     let workspace_root =
         std::env::current_dir().map_err(|e| format!("failed to get current dir: {e}"))?;
-    let new_impls = gather_new_impls(&workspace_root);
+    let new_impls = gather_new_impls(&workspace_root)?;
     let allowlist = load_allowlist("xtask/pub-field-constructor-allowlist.toml");
 
     let mut violations: Vec<String> = Vec::new();
@@ -217,5 +237,27 @@ pub fn run(json: bool) -> Result<(), String> {
         Ok(())
     } else {
         Err("pub-field-constructor violations found".to_string())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_constructor_counts_only_for_the_impl_block_that_declares_it() {
+        let file = syn::parse_file(
+            "impl Without { pub fn as_str(&self) {} }
+             impl With { pub fn new() -> Self { With } }
+             impl Private { fn new() -> Self { Private } }
+             impl Default for FromTrait { fn default() -> Self { Self::new() } }
+             mod nested { impl<T> Deep<T> { pub fn new() {} } }",
+        )
+        .expect("fixture parses");
+        let mut types = HashSet::new();
+        collect_new_impls(&file.items, &mut types);
+        let mut types: Vec<_> = types.into_iter().collect();
+        types.sort();
+        assert_eq!(types, ["Deep", "With"]);
     }
 }
