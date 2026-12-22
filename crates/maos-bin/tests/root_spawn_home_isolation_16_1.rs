@@ -86,6 +86,14 @@ const ALLOWED: &[(&str, &str)] = &[
          `XDG_DATA_HOME`, so nothing is inherited from the developer.",
     ),
     (
+        "crates/maos-journey-test/tests/claims_hold_35.rs",
+        "Every process (`init`, `serve`, `maos-spirit validate`, `verify`, `maosctl`) is started \
+         through `DaemonHome::run` or `DaemonHome::spawn` in \
+         crates/maos-journey-test/src/lib.rs, which `env_clear`s the child and sets a scratch \
+         `HOME`, `MAOS_HOME` and `XDG_DATA_HOME`; this file builds no `Command` of its own and \
+         only passes the binary path (`MAOS_BIN_PATH`) and per-run variables.",
+    ),
+    (
         "crates/maos-journey-test/tests/journey_always_on.rs",
         "Boots its roots through `maos_journey_test::host::Host` \
          (crates/maos-journey-test/src/host.rs), whose commands carry a \

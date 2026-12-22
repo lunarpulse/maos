@@ -118,6 +118,11 @@ pub fn ollama_default_declared(declarations: &Declarations) -> bool {
         .is_ok_and(|endpoint| declarations.declares(OutboundClass::Provider, &endpoint))
 }
 
+/// The intent of the Host-level boot row `write_provider_endpoint_undeclared` writes. Like
+/// `crypto.provider.selected` it is infrastructure about the Host, never Spirit history.
+pub const PROVIDER_ENDPOINT_UNDECLARED_INTENT: &str =
+    "provider.ollama:provider_endpoint_undeclared";
+
 /// The boot row of D-35.2-06: the default Ollama endpoint is not declared, so the driver is not
 /// registered and no request to it is made. One transparency-log row (ids and the fix only) and
 /// one stderr line naming the declaration that registers it.
@@ -136,7 +141,7 @@ pub fn write_provider_endpoint_undeclared(
         maos_kernel_core::iac::transparency_log::FrameKind::TelemetryEvent,
         0,
         None,
-        "provider.ollama:provider_endpoint_undeclared",
+        PROVIDER_ENDPOINT_UNDECLARED_INTENT,
         payload.to_string().as_bytes(),
         maos_domain::invariants::i3::FrameOrigin::Kernel,
     );

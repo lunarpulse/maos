@@ -564,7 +564,9 @@ fn a_redirect_answer_is_refused_and_not_followed() {
     let result = io.http_post_exchange("https://1.1.1.1/token", b"x", &[], "location");
     assert_eq!(
         result,
-        Err(IoError::Transport("outbound_redirect_refused".to_owned()))
+        Err(IoError::Transport(
+            "outbound_redirect_refused status 302".to_owned()
+        ))
     );
     let text = format!("{result:?}");
     assert!(
@@ -637,7 +639,9 @@ fn a_redirect_is_refused_on_post_and_a_failing_get_is_not_passed_as_bytes() {
         let io = PolicedIo::new(&inner, FakeResolver::none(), OutboundPolicy::strict()).unwrap();
         assert_eq!(
             io.http_post("https://1.1.1.1/", b"", &[]),
-            Err(IoError::Transport("outbound_redirect_refused".to_owned())),
+            Err(IoError::Transport(format!(
+                "outbound_redirect_refused status {status}"
+            ))),
             "{status}"
         );
     }
@@ -859,7 +863,9 @@ fn a_redirect_on_the_bound_path_is_refused_with_no_location_and_no_body() {
         let result = io.http_post_exchange("https://api.example/token", b"x", &[], "location");
         assert_eq!(
             result,
-            Err(IoError::Transport("outbound_redirect_refused".to_owned())),
+            Err(IoError::Transport(format!(
+                "outbound_redirect_refused status {status}"
+            ))),
             "{status}"
         );
         let text = format!("{result:?}");
@@ -874,7 +880,9 @@ fn a_redirect_on_the_bound_path_is_refused_with_no_location_and_no_body() {
         );
         assert_eq!(
             io.http_post("https://api.example/token", b"", &[]),
-            Err(IoError::Transport("outbound_redirect_refused".to_owned()))
+            Err(IoError::Transport(format!(
+                "outbound_redirect_refused status {status}"
+            )))
         );
     }
 }
@@ -979,5 +987,27 @@ fn a_failing_bound_get_reaches_the_caller_as_the_same_error_never_as_bytes() {
             vec!["bound-get https://api.example/x".to_owned()],
             "exactly one bound call and no raw-string call"
         );
+    }
+}
+
+#[test]
+fn a_refused_redirect_text_round_trips_its_status() {
+    use maos_domain::outbound::{redirect_refusal_text, redirect_status};
+    assert_eq!(
+        redirect_status(&redirect_refusal_text(307)),
+        Some(Some(307))
+    );
+    assert_eq!(redirect_status("outbound_redirect_refused"), Some(None));
+    assert_eq!(redirect_status("status 302"), Some(Some(302)));
+    for other in [
+        "status 200",
+        "status 30",
+        "status 3000",
+        "status x",
+        "outbound_redirect_refused status 200",
+        "outbound_private_refused",
+        "",
+    ] {
+        assert_eq!(redirect_status(other), None, "{other}");
     }
 }

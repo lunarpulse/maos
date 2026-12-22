@@ -509,6 +509,31 @@ fn a_redirect_is_a_refusal_and_is_never_followed() {
     );
 }
 
+/// The policed port refuses a 3xx; the operator is still told it was a redirect, with its status,
+/// not that the peer was unreachable.
+#[test]
+fn a_redirect_is_logged_as_a_redirect_with_its_status() {
+    let fixture = KmsFixture::start();
+    let clock = FakeClock::new();
+    let (kms, notices) = with_notices(adapter(&fixture.url(), None, &clock));
+    assert!(kms.probe());
+    fixture.set_mode(Mode::Redirect);
+    let error = kms.wrap_data_key(&[1u8; 32]).expect_err("a 3xx is a refusal");
+    assert!(
+        matches!(&error, KmsError::Unavailable(text) if text.contains("status 30")),
+        "{error:?}"
+    );
+    let notices = notices.lock().unwrap();
+    assert!(
+        notices.iter().any(|line| line.contains("HTTP redirect")),
+        "{notices:?}"
+    );
+    assert!(
+        !notices.iter().any(|line| line.contains("could not be reached")),
+        "{notices:?}"
+    );
+}
+
 #[test]
 fn a_peer_that_never_answers_makes_wrap_unavailable() {
     let fixture = KmsFixture::start();

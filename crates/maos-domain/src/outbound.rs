@@ -130,6 +130,32 @@ impl OutboundRefusal {
     }
 }
 
+/// The transport text of a refused 3xx answer: the redirect code and the status the destination
+/// answered with, so a consumer keeps the status without ever receiving the answer (no location,
+/// no body). [`redirect_status`] reads it back.
+#[must_use]
+pub fn redirect_refusal_text(status: u16) -> String {
+    format!("{} status {status}", OutboundRefusal::Redirect.code())
+}
+
+/// Whether an [`IoError::Transport`](crate::ports::io_subsystem::IoError::Transport) text is a
+/// refused redirect, and which status it carries. `Some(Some(status))`: the policed port's
+/// [`redirect_refusal_text`], or an adapter's own `status 3XX`; `Some(None)`: the bare redirect
+/// code (no status known); `None`: any other text.
+#[must_use]
+pub fn redirect_status(text: &str) -> Option<Option<u16>> {
+    let code = OutboundRefusal::Redirect.code();
+    if text == code {
+        return Some(None);
+    }
+    let digits = text
+        .strip_prefix(code)
+        .and_then(|rest| rest.strip_prefix(" status "))
+        .or_else(|| text.strip_prefix("status "))?;
+    let status = digits.parse::<u16>().ok().filter(|_| digits.len() == 3)?;
+    (300..400).contains(&status).then_some(Some(status))
+}
+
 impl fmt::Display for OutboundRefusal {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(self.code())
@@ -667,9 +693,7 @@ impl<P: IoSubsystemPort, R: ResolveHost> IoSubsystemPort for PolicedIo<P, R> {
             port.http_post_exchange(url, body, headers, response_header)
         })?;
         if (300..400).contains(&exchange.status) {
-            return Err(IoError::Transport(
-                OutboundRefusal::Redirect.code().to_owned(),
-            ));
+            return Err(IoError::Transport(redirect_refusal_text(exchange.status)));
         }
         Ok(exchange)
     }
@@ -692,9 +716,7 @@ impl<P: IoSubsystemPort, R: ResolveHost> IoSubsystemPort for PolicedIo<P, R> {
             )
         })?;
         if (300..400).contains(&exchange.status) {
-            return Err(IoError::Transport(
-                OutboundRefusal::Redirect.code().to_owned(),
-            ));
+            return Err(IoError::Transport(redirect_refusal_text(exchange.status)));
         }
         Ok(exchange)
     }

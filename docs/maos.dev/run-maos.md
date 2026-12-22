@@ -1039,8 +1039,10 @@ answered 502. The proxy never rewrites a request.
 - **After a breach.** When a reconciliation tick finds a subject's spend above its limit, its
   Workers' calls are refused `budget_halted` at the proxy; no kernel deny is published for a
   Worker subject. A limit edit takes effect at the next boot.
-- **Where it does not apply.** A Worker the policy does not name, a non-`POST` request, a
-  destination that is not a metered provider, and a provider the daemon did not bind. See
+- **Where it does not apply.** Worker CLI egress is not budget-enforced for a Worker the policy
+  does not name (under `budget_refusal = warn`) or for a schema-1 Worker: its spend is metered
+  and reported, never held. Nor for a non-`POST` request, a destination that is not a metered
+  provider, or a provider the daemon did not bind. See
   `RELEASE-HOLDS.md` row 35-5.a. `maos verify --offline` leg `claim.hole3.metering` re-derives
   the refusals; on a Host left on `warn` its evidence says so.
 

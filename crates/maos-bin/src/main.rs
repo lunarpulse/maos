@@ -13301,17 +13301,19 @@ async fn run_uninstall_cascade_inner(
             .iter()
             .all(|category| matches!(category.status, Status::VerifiedEmpty))
     {
-        // Kernel selection frames are infrastructure across all boots. A Spirit
-        // frame with the same intent remains evidence and must not be ignored.
+        // Kernel Host-level boot frames (crypto selection, the undeclared-Ollama row) are
+        // infrastructure across all boots. A Spirit frame with the same intent remains evidence
+        // and must not be ignored.
         let conn = maos_audit::open_tenant_artifact_readonly(audit_db_path)?
             .ok_or("opened transparency log disappeared")?;
         let prior_frames: bool = conn.query_row(
             "SELECT EXISTS(SELECT 1 FROM transparency_log WHERE NOT \
-             (spirit_pid = 0 AND kind = ?1 AND intent = ?2 AND origin = ?3))",
+             (spirit_pid = 0 AND kind = ?1 AND intent IN (?2, ?4) AND origin = ?3))",
             rusqlite::params![
                 maos_kernel_core::iac::transparency_log::FrameKind::TelemetryEvent as i64,
                 "crypto.provider.selected",
                 maos_domain::invariants::i3::FrameOrigin::Kernel as i64,
+                maos_bin::outbound_io::PROVIDER_ENDPOINT_UNDECLARED_INTENT,
             ],
             |row| row.get(0),
         )?;

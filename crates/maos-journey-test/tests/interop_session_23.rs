@@ -607,6 +607,14 @@ fn one_home_one_log_acp_oauth_mcp_and_a2a_in_one_session() {
         ok_key = inline_jwk(&pinned.public_jwk()),
     );
     world.host.write_config(&tail);
+    // The fixture peers are loopback: the outbound policy reaches them only as declared `a2a`
+    // endpoints (story 35.2, D-35.2-07).
+    world.host.set_boot_env(
+        "MAOS_OUTBOUND_PRIVATE",
+        &[&outbound_peer, &forged_peer, &message_peer]
+            .map(|fixture| maos_journey_test::loopback_declaration_in("a2a", &fixture.card_url()))
+            .join(","),
+    );
     world.host.boot();
     world.host.await_cast();
     assert!(

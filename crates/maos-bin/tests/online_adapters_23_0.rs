@@ -65,7 +65,10 @@ fn the_umbrella_is_in_default_and_enables_network() {
             "maos-siem/tls-sink",
             "dep:maos-a2a-http",
             "dep:rustls",
-            "dep:base64"
+            "dep:base64",
+            // Story 35.10: the shared TLS endpoint's async driver.
+            "dep:tokio-rustls",
+            "tokio/net"
         ],
         "{UMBRELLA} enables the approved online adapters only"
     );

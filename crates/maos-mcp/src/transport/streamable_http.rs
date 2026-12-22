@@ -17,7 +17,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Instant;
 
 use maos_domain::outbound::PolicedPort;
-use maos_domain::ports::io_subsystem::{HttpExchange, IoSubsystemPort};
+use maos_domain::ports::io_subsystem::{HttpExchange, IoError, IoSubsystemPort};
 use maos_domain::ports::mcp::{
     AuditState, CallScope, McpCallResponse, McpError, McpRequest, McpResponse, McpTransportId,
     NotDispatchedReason, UnknownDetail, WritePermit,
@@ -297,6 +297,13 @@ impl StreamableHttpTransport {
             ),
         };
         response.map_err(|error| {
+            // The policed port refuses a 3xx without following it and keeps its status, as the
+            // adapter's own 3xx answer is classified.
+            if let IoError::Transport(text) = &error {
+                if let Some(Some(status)) = maos_domain::outbound::redirect_status(text) {
+                    return McpTransportError::HttpStatus { status, body: None };
+                }
+            }
             let message = if self.declares_oauth() {
                 "OAuth MCP exchange failed".into()
             } else {

@@ -237,11 +237,9 @@ fn policy_code(error: &IoError) -> Option<&'static str> {
     {
         return Some(code);
     }
-    // `TimedHttp` hands a 3xx back as `status 3xx`: a redirect, never followed.
-    if text
-        .strip_prefix("status 3")
-        .is_some_and(|rest| rest.len() == 2)
-    {
+    // The policed port's `outbound_redirect_refused status 3xx` and `TimedHttp`'s `status 3xx`
+    // are a redirect, never followed.
+    if maos_domain::outbound::redirect_status(text).is_some() {
         return Some(OutboundRefusal::Redirect.code());
     }
     None

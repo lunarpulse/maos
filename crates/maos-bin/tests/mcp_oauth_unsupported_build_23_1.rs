@@ -5,13 +5,14 @@
 //! server unconfigured with the typed code `oauth_unsupported_build`, and the static bearer
 //! path still works. The OAuth client is not compiled into this build.
 
-use std::sync::Arc;
-
 use maos_bin::mcp_oauth::{env_name, wire, EnvReader, SecretEnv};
-use maos_domain::ports::{IoSubsystemPort, McpServer};
+use maos_domain::outbound_declaration::Declarations;
+use maos_domain::ports::McpServer;
 
 fn wired(vars: &[(&str, &str)], has_bearer: bool) -> Result<bool, &'static str> {
-    let io: Arc<dyn IoSubsystemPort> = Arc::new(maos_kernel_core::api::IoSubsystemAdapter::new());
+    let io = maos_domain::outbound::fixture::policed(std::sync::Arc::new(
+        maos_kernel_core::api::IoSubsystemAdapter::new(),
+    ));
     let secrets = maos_secrets::EnvSecretStore::new([]);
     wire(
         &io,
@@ -40,6 +41,7 @@ fn wired(vars: &[(&str, &str)], has_bearer: bool) -> Result<bool, &'static str> 
                     }
                 }),
         },
+        &Declarations::default(),
     )
     .map(|transport| transport.is_some())
 }

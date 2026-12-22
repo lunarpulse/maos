@@ -182,6 +182,9 @@ struct Spec {
     limits: &'static str,
     /// Extra `[[host.a2a.outbound]]` tables, verbatim.
     outbound: String,
+    /// `MAOS_OUTBOUND_PRIVATE` for the Host (empty: nothing declared). A loopback fixture peer is
+    /// reached only when declared (story 35.2, D-35.2-07).
+    private: String,
 }
 
 struct World {
@@ -226,6 +229,9 @@ impl World {
         .unwrap();
         let assertion_file = host.dir.join("operator-assertion");
         std::fs::write(&assertion_file, SSO_ASSERTION).unwrap();
+        if !spec.private.is_empty() {
+            host.set_boot_env("MAOS_OUTBOUND_PRIVATE", &spec.private);
+        }
         host.set_boot_env(
             "MAOS_OPERATOR_ASSERTION_FILE",
             &assertion_file.to_string_lossy(),
@@ -1620,6 +1626,9 @@ fn ac3_the_door_sends_only_after_the_peers_card_verifies() {
     outbound.push_str(&entry("private", "https://10.0.0.5/card.json"));
     let world = World::start(Spec {
         outbound,
+        // The loopback fixture peer serves every card and the A2A call; the policy admits it only
+        // as a declared `a2a` endpoint.
+        private: maos_journey_test::loopback_declaration_in("a2a", &peer.card_url("hold")),
         ..Spec::default()
     });
     let send = |name: &str| {

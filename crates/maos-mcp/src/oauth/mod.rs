@@ -877,7 +877,7 @@ fn coarse(error: &IoError) -> OAuthError {
         IoError::InvalidUrl(_) => OAuthError::UrlRefused,
         IoError::Decode(_) => OAuthError::ResponseMalformed,
         IoError::Timeout => OAuthError::TokenUnavailable,
-        IoError::Transport(text) if text == OutboundRefusal::Redirect.code() => {
+        IoError::Transport(text) if maos_domain::outbound::redirect_status(text).is_some() => {
             OAuthError::RedirectRefused
         }
         IoError::Transport(_) => match status_of(error) {

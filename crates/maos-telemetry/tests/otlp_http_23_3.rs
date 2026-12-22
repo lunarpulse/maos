@@ -194,13 +194,11 @@ fn projected_span_wire_shape_is_exact() {
 #[test]
 fn acknowledgement_rules_and_error_counting() {
     let cases: Vec<(Result<HttpExchange, IoError>, OtlpExportError)> = vec![
-        // The port is policed (story 35.2): its policy refuses a 3xx as `outbound_redirect_refused`
-        // before the exporter sees the status, so the refusal carries no status number.
         (
             Ok(status(301, "SECRET-RESPONSE-BODY")),
-            OtlpExportError::Redirect(None),
+            OtlpExportError::Redirect(Some(301)),
         ),
-        (Ok(status(307, "")), OtlpExportError::Redirect(None)),
+        (Ok(status(307, "")), OtlpExportError::Redirect(Some(307))),
         (
             Ok(status(500, "SECRET-RESPONSE-BODY")),
             OtlpExportError::HttpStatus(500),
@@ -519,12 +517,16 @@ fn a_partial_rejection_followed_by_a_transport_failure_is_parked_and_never_resen
 
 #[test]
 fn a_redirect_answer_from_the_policed_transport_is_refused_not_retried() {
-    // The policed transport refuses a 3xx exchange as `outbound_redirect_refused` (no status);
-    // an inner port that folds statuses reports `status 3XX`.
+    // A bare `outbound_redirect_refused` carries no status; the policed transport's refusal of a
+    // 3xx exchange and an inner port that folds statuses carry it.
     for (reply, expected) in [
         (
             OutboundRefusal::Redirect.code().to_owned(),
             OtlpExportError::Redirect(None),
+        ),
+        (
+            maos_domain::outbound::redirect_refusal_text(308),
+            OtlpExportError::Redirect(Some(308)),
         ),
         (
             "status 302".to_owned(),

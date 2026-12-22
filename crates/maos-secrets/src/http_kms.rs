@@ -23,6 +23,7 @@
 //! a call can outlast them (it stays fail-closed: health goes stale).
 
 use maos_domain::outbound::PolicedPort;
+use maos_domain::ports::io_subsystem::IoError;
 use maos_domain::ports::{IoSubsystemPort, KeyManagementPort, KmsError};
 use std::fmt;
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -445,6 +446,19 @@ impl HttpKms {
             .http_post_exchange(&url, body.as_bytes(), &headers, "")
         {
             Ok(exchange) => exchange,
+            // The policed port refuses a 3xx without following it; the status is kept.
+            Err(IoError::Transport(text))
+                if maos_domain::outbound::redirect_status(&text).is_some() =>
+            {
+                self.mark_down();
+                self.note_failure(Failure::Redirect);
+                return Err(KmsError::Unavailable(
+                    match maos_domain::outbound::redirect_status(&text) {
+                        Some(Some(status)) => format!("KMS endpoint answered status {status}"),
+                        _ => "KMS endpoint answered a redirect".to_owned(),
+                    },
+                ));
+            }
             Err(_) => {
                 self.mark_down();
                 self.note_failure(Failure::Transport);

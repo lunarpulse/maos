@@ -215,6 +215,16 @@ pub fn server_policy(
     env: EnvReader<'_>,
     declarations: &Declarations,
 ) -> Result<ServerPolicy, PolicyRefusal> {
+    // Without `online-adapters` any OAuth variable, complete or not, is the unsupported build:
+    // the same verdict `wire` gives, before an incomplete set is judged as a configuration.
+    #[cfg(not(feature = "online-adapters"))]
+    if oauth_variable_set(server, &env) {
+        return Err(PolicyRefusal {
+            code: UNSUPPORTED_BUILD,
+            setting: env_name(server, "ISSUER"),
+            outbound: None,
+        });
+    }
     let oauth_env = EnvReader {
         read: env.read,
         secret: env.secret,
@@ -259,6 +269,15 @@ pub fn server_policy(
     })
 }
 
+/// Whether any `MAOS_MCP_<S>_OAUTH_*` variable of `server` is set (the secret by presence only).
+#[cfg(not(feature = "online-adapters"))]
+fn oauth_variable_set(server: McpServer, env: &EnvReader<'_>) -> bool {
+    !matches!(env.secret, SecretEnv::Absent)
+        || ["ISSUER", "CLIENT_ID", "ALLOW_PRIVATE"]
+            .iter()
+            .any(|field| env.get(server, field).is_some())
+}
+
 /// Without `online-adapters`: OAuth is unsupported, so any OAuth variable refuses the server.
 ///
 /// # Errors
@@ -273,11 +292,7 @@ pub fn wire(
     env: EnvReader<'_>,
     _declarations: &Declarations,
 ) -> Result<Option<StreamableHttpTransport>, &'static str> {
-    let set = !matches!(env.secret, SecretEnv::Absent)
-        || ["ISSUER", "CLIENT_ID", "ALLOW_PRIVATE"]
-            .iter()
-            .any(|field| env.get(server, field).is_some());
-    match set {
+    match oauth_variable_set(server, &env) {
         true => Err(UNSUPPORTED_BUILD),
         false => Ok(None),
     }

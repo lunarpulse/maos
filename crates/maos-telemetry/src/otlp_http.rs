@@ -40,7 +40,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use maos_domain::outbound::{OutboundRefusal, PolicedPort};
+use maos_domain::outbound::PolicedPort;
 use maos_domain::ports::io_subsystem::{HttpExchange, IoError, IoSubsystemPort};
 use opentelemetry::trace::{SpanId, SpanKind as OtelSpanKind, Status};
 use opentelemetry::Value;
@@ -192,9 +192,9 @@ pub enum OtlpExportError {
     /// The port reported a transport/decode/URL failure.
     Transport,
     /// A redirect, never followed and not retryable: the batch is parked as
-    /// `redirect_refused`. `Some(status)` for a 3xx answer or a `status 3XX` transport error;
-    /// `None` when the policed transport refused the redirect without reporting its status
-    /// (`outbound_redirect_refused`).
+    /// `redirect_refused`. `Some(status)` for a 3xx answer, the policed
+    /// transport's `outbound_redirect_refused status 3XX` refusal or a `status 3XX` transport
+    /// error; `None` when only the bare `outbound_redirect_refused` code is known.
     Redirect(Option<u16>),
     /// A non-2xx, non-3xx answer.
     HttpStatus(u16),
@@ -664,8 +664,8 @@ impl OtlpHttpSpanExporter {
                 .http_post_exchange(&self.inner.traces_url, body.as_bytes(), &headers, "")
                 .map_err(|err| match err {
                     // A redirect is never followed: the policed transport refuses a 3xx as
-                    // `outbound_redirect_refused` (status not reported); an inner port may
-                    // fold it as `status 3XX`.
+                    // `outbound_redirect_refused` carrying its status; an inner port may fold
+                    // it as `status 3XX`.
                     IoError::Transport(text) => redirect_of(&text)
                         .map_or(OtlpExportError::Transport, OtlpExportError::Redirect),
                     // The transport reads a 2xx body itself; one it cannot decode (over its
@@ -708,18 +708,11 @@ impl OtlpHttpSpanExporter {
     }
 }
 
-/// Whether an `IoError::Transport` text is a refused redirect. `Some(None)`: the policed
-/// transport's refusal text, `OutboundRefusal::Redirect.code()` (status not reported);
-/// `Some(Some(status))`: exactly `status 3XX`, the same textual match as the outbound policy
-/// classifier; `None`: any other transport failure.
+/// Whether an `IoError::Transport` text is a refused redirect (the policed port's refusal text
+/// carries the status; an inner port may fold it as `status 3XX`): see
+/// [`maos_domain::outbound::redirect_status`].
 fn redirect_of(text: &str) -> Option<Option<u16>> {
-    if text == OutboundRefusal::Redirect.code() {
-        return Some(None);
-    }
-    let rest = text
-        .strip_prefix("status 3")
-        .filter(|rest| rest.len() == 2)?;
-    rest.parse::<u16>().ok().map(|n| Some(300 + n))
+    maos_domain::outbound::redirect_status(text)
 }
 
 enum LiveVal<'a> {
