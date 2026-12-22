@@ -178,8 +178,15 @@ Commits `6b52bf4f` (A1–A4) and `2c21c60d` (A5, A6, ruling R9).
 
 **Re-judged: accepted with open items** (operator, 2026-12-22, after A1–A6 and R9). The operator ordered A7–A10 fixed on this branch. The rejection above is the verdict on `90aa80eb`.
 
+**A7–A10**, commit `b90a6bff`:
+
+- **A7, A8.** The three fix texts clear their findings. The unanchored-publisher refusal names `publisher_pins_file`. OTLP and KMS refusals name scheme, host and port, and `outbound_private`. The hole-5 evidence says which runner answered.
+- **A9.** CI runs the remote-door witnesses without online adapters and without default features. `check-failure-modes` rejects a witness that cannot run.
+- **A10.** `contract.yaml` and epic R5 and R8 match the code. The plans record the plants and reviews the session transcripts show. Not evidenced, and left open: the 35.4 `budget_absent`, 35.6 always-admit pin, 35.7 compile-case-and-leg and 35.10 handshake-timeout plants, and separate other-family reviews for 35.3 and 35.10.
+- **Review.** `gpt-6.1-terra` found four defects (a `\` path shown as part of an endpoint host, two witness-detection errors, a wrong mixed-runner evidence line). All four were patched. The patches had no second review.
+- **Verification.** 7,720 tests in the affected crates, 68 failed, none new against the base. Nine gates pass. The new CI steps were run locally only.
+- **Still open:** the deferred findings (R10, R12, R13, R15, R16, M3, V4, V5, duplication, growth).
+
 ## Open questions
 
-- Is a provider redirect that loses its status acceptable under the LTS commitments (T2)?
-- Should an undeclared Ollama default stay a `failure` (R9)?
 - Should the 21 provider and bench failures that appear only in a combined build be fixed now? They predate the epic.
