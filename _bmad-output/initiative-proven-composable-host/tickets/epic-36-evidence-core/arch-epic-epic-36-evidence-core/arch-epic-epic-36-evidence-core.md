@@ -385,7 +385,7 @@ Proposed spine edits: AD-2 (key id, evidence subkey, dual-write); AD-10 (witness
 | **36.2-A** | **Dormant infrastructure**: `maos-tlog`, table definitions, cycle code, signer trait, the opener (not wired) | Nothing is created in a Host; a log stays exactly as before | 36.0, 35.1: needs the fixture bytes to reproduce and the E35 table |
 | **36.2-B** | **Scrub hooks**: receipts and chain, epoch, sealed protocol and recovery, `VACUUM INTO`, `secure_delete` via the opener and its gate, WAL truncate rule | Behave as today while the store is dormant, maintain it when active; REQ-34, 92, 93 | 36.2-A: needs the tables and the trait; before activation so no head can exist without them |
 | **36.2-B2** | **Expiry hooks**: state machine, archive and whole-range verification against a signed root, tiles, receipts, sealed-id delete, durability check | Same behaviour rule; REQ-38, 39 | 36.2-A and 36.2-B: same file (`rotation.rs`), same tables; before activation |
-| **36.2-C** | One signature object | AD-2 type, manifest dual-write, Rust verifier checks; `verify-segments` slice after OD-5 | 36.0, 35.1: independent of A and B (different files) |
+| **36.2-C** | One signature object | AD-2 type, manifest dual-write, Rust verifier checks; `verify-segments` slice follows decided OD-5 | 36.0, 35.1: independent of A and B (different files) |
 | **36.2-D** | **Activation**: signer state, backfill and receipt, the cycle task, interlock triggers, continuity detection, `new-origin`, host keys, `checkpoint_coverage` row, paired benchmark | A running Host signs a head | 36.2-A, B, B2, C: switching on signing only when the hooks and the signature object are in |
 | **36.3** | Real run verified off-Host | Export with the publication lock, trust file, journey, claim row | 36.1, 36.2-D: needs the verifier and a signing Host |
 | **36.4** | Extends last month | `--consistent-with`, tiles, `evidence_since_unavailable` | 36.3 |
@@ -518,22 +518,22 @@ Round 1 resolutions stand as recorded in v1.1.0 except where the tables above su
 | E36-OQ-7 | PRD OD-2 to OD-5, OD-9 |
 | E36-OQ-9, -10, -12 | PRD OD-10; OD-7, OD-8; OD-11 |
 
-**Operator decisions left.**
+**Operator decision register.** OD-1 to OD-4, OD-11 and OD-12 remain open. OD-10 is an assumption, not a ruling; the operator started 36.0 on 2026-12-23 with the development workstation assumption stated and can change it. Decided rows below were decided by the operator, 2026-12-23.
 
-| Id | Decision | Recommendation | Waits |
+| Id | Decision | Recommendation or ruling | Affected story |
 |---|---|---|---|
 | OD-1 | Disk at capacity | A, conditional bound | 36.5 |
 | OD-2 | Floor | 184 days | 36.5 |
 | OD-3, OD-4 | Unset; below-floor upgrade | keep; refuse at boot | 36.5 |
-| OD-5 | `verify-segments` with no key | A, non-zero | 36.2-C |
-| OD-6 | Default policy | Ed25519, 1, written by `trust-file` | 36.1 |
-| OD-7, OD-8 | SLSA level; signing | L1 offline; release key | 36.7 |
-| OD-9 | Erasure inside the floor | A | 36.2-B, 36.5 |
-| OD-10 | Baseline machine | A named workstation | 36.0 |
+| OD-5 | `verify-segments` with no key | Decided by the operator, 2026-12-23: A, non-zero and signatures not checked | 36.2-C |
+| OD-6 | Default policy | Decided by the operator, 2026-12-23: A, Ed25519 and one valid signature, written by `trust-file` and used for absent Host keys | 36.1 |
+| OD-7, OD-8 | SLSA level; signing | Decided by the operator, 2026-12-23: A, offline Build L1; A, SBOM and provenance in `SHA256SUMS` signed by the release key. Hosted attestation and L2 are a separate later decision | 36.7 |
+| OD-9 | Erasure inside the floor | Decided by the operator, 2026-12-23: A, scrub with a signed receipt | 36.2-B, 36.5 |
+| OD-10 | Baseline machine | Assumed, not decided: development workstation; changeable by the operator | 36.0 |
 | OD-11 | Spirit | `hello-spirit` | 36.3 |
 | OD-12 | Export during open erasure | A, refuse | 36.3 |
-| **OD-13** | Live scrub with no audit key | **Proceed**, unreceipted and a non-pass (sealed scrubs refuse up front, as today). Alternative: refuse the live scrub | 36.2-B |
-| **OD-14** | `principal_id` in kind-11 markers | **Change new markers to carry the forget intent id** if 36.2-B's grep finds no consumer of the field, else accept and disclose. Alternative: accept and disclose | 36.2-B |
+| **OD-13** | Live scrub with no audit key | Decided by the operator, 2026-12-23: A, proceed unreceipted with non-pass `scrub_unreceipted`; sealed scrubs refuse up front | 36.2-B |
+| **OD-14** | `principal_id` in kind-11 markers | Decided by the operator, 2026-12-23: A, change new markers to the forget intent id if 36.2-B's search finds no consumer; else B, keep and disclose | 36.2-B |
 
 ## Assumptions
 

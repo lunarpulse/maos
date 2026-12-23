@@ -38,7 +38,6 @@ context = ["_bmad-output/initiative-proven-composable-host/tickets/epic-36-evide
 after = [0, "35.1"]
 hitl = false
 risk = "high"
-unknown = "The operator has not ruled on OD-6, the Host signature policy when the operator sets none (Ed25519 with one valid signature, or refuse to verify until a policy is set); the story is held until the ruling is recorded as a dated Decision."
 references = [
   "architecture — _bmad-output/initiative-proven-composable-host/tickets/epic-36-evidence-core/arch-epic-epic-36-evidence-core/arch-epic-epic-36-evidence-core.md#c-5--the-standalone-verifier-ad-29 (C-5, AD-29)",
   "architecture — _bmad-output/initiative-proven-composable-host/tickets/epic-36-evidence-core/arch-epic-epic-36-evidence-core/arch-epic-epic-36-evidence-core.md#c-3--the-note-the-evidence-subkey-key-ids-the-trust-file-and-the-policy-ad-27 (C-3, AD-27)",
@@ -47,7 +46,7 @@ references = [
   "architecture — _bmad-output/initiative-proven-composable-host/tickets/epic-36-evidence-core/arch-epic-epic-36-evidence-core/contract.yaml (verifier, verifier_trust_file, fixture)",
   "prd — _bmad-output/initiative-proven-composable-host/tickets/epic-36-evidence-core/prd-epic-epic-36-evidence-core/prd-epic-epic-36-evidence-core.md#chunky-story-slice-map (story map and requirement ownership)",
 ]
-notes = ["Name in the PRD and the design: story 36.1."]
+notes = ["Name in the PRD and the design: story 36.1.", "Decision (operator, 2026-12-23): OD-6 A: Ed25519 and one valid signature; trust-file writes this policy and absent Host keys mean it."]
 refine = true
 plan_checkpoint = true
 
@@ -79,7 +78,7 @@ refine = true
 id = "2B"
 type = "story"
 title = "A scrub leaves a signed receipt and never changes the tree"
-description = "Scrubs and their recovery follow one lock order: an erasure signs chained scrub receipts, records the payload commitment once, shreds the salt and leaves every leaf and head alone. Live-scrub behaviour without a key follows the recorded OD-13 ruling; a sealed scrub is refused up front without the key, keeps a durable record and resumes by phase at boot. It also moves every existing log and segment connection onto the one opener and removes the gate's exemptions."
+description = "Scrubs and their recovery follow one lock order: an erasure signs chained scrub receipts when the evidence key is available, records the payload commitment once, shreds the salt and leaves every leaf and head alone. Without the evidence key a live scrub proceeds unreceipted with non-pass `scrub_unreceipted`, while a sealed scrub is refused up front. A started sealed scrub keeps a durable record and resumes by phase at boot. It also moves every existing log and segment connection onto the one opener and removes the gate's exemptions."
 verify = "A deterministic interleaving test races a scrub against a checkpoint window for an unleafed and a leafed row; a kill before and after each sealed-scrub phase and between the two renames recovers to the exact receipted replacement; `cargo xtask check-log-openers` passes with no exemption once every existing log and segment connection is migrated onto the one opener, and fails an unlisted open; a raw byte scan finds no scrubbed payload or salt after a post-upgrade scrub; each lock holder killed in turn leaves no hung waiter."
 covers = ["E36-REQ-34", "E36-REQ-92", "E36-REQ-93", "E36-REQ-94", "E36-REQ-126", "E36-REQ-127", "E36-REQ-139", "E36-REQ-140", "E36-REQ-150", "E36-REQ-151", "E36-REQ-152", "E36-REQ-153", "E36-REQ-154", "E36-REQ-155", "E36-REQ-156", "E36-REQ-157", "E36-REQ-186", "E36-REQ-192", "E36-REQ-193", "E36-REQ-195", "E36-REQ-198", "E36-REQ-199"]
 invariants = ["INV-1", "INV-4", "INV-5", "INV-6", "INV-11"]
@@ -87,7 +86,6 @@ context = ["_bmad-output/initiative-proven-composable-host/tickets/epic-36-evide
 after = ["2A"]
 hitl = false
 risk = "high"
-unknown = "The operator has not ruled on OD-13, a live scrub when the evidence key is unavailable (proceed unreceipted, or refuse); OD-14, whether the scrub marker row carries a `principal_id` (carry the forget intent id instead, or keep it and disclose it); OD-9, erasure inside the retention floor (scrub younger rows with a signed receipt, or let the floor win and defer the erasure); the story is held until each ruling is recorded as a dated Decision."
 references = [
   "architecture — _bmad-output/initiative-proven-composable-host/tickets/epic-36-evidence-core/arch-epic-epic-36-evidence-core/arch-epic-epic-36-evidence-core.md#c-1--what-a-leaf-commits-to-ad-25 (C-1, AD-25)",
   "architecture — _bmad-output/initiative-proven-composable-host/tickets/epic-36-evidence-core/arch-epic-epic-36-evidence-core/arch-epic-epic-36-evidence-core.md#c-10--mutation-protocol-erasure-hardening-and-publication-ad-35 (C-10, AD-35)",
@@ -96,7 +94,7 @@ references = [
   "architecture — _bmad-output/initiative-proven-composable-host/tickets/epic-36-evidence-core/arch-epic-epic-36-evidence-core/contract.yaml (receipts, writer_interlock, leaf_and_tree.scrub)",
   "prd — _bmad-output/initiative-proven-composable-host/tickets/epic-36-evidence-core/prd-epic-epic-36-evidence-core/prd-epic-epic-36-evidence-core.md#chunky-story-slice-map (story map and requirement ownership)",
 ]
-notes = ["Name in the PRD and the design: story 36.2-B."]
+notes = ["Name in the PRD and the design: story 36.2-B.", "Decision (operator, 2026-12-23): OD-9 A: erasure overrides the retention floor with a signed scrub receipt. OD-13 A: a keyless live scrub proceeds unreceipted and reads scrub_unreceipted (non-pass); a keyless sealed scrub is refused up front. OD-14: A if 36.2-B's search finds no consumer of principal_id in kind-11 markers, else B, keep it and disclose it in the export warning."]
 refine = true
 plan_checkpoint = true
 
@@ -129,14 +127,13 @@ id = "2C"
 type = "story"
 title = "One signature object signs notes, receipts, manifests and the index"
 description = "The signature-list type, the derived evidence key, the Rust verifier algorithm checks and the `verify-segments` no-key exit land, and the Rust key loader rejects bad keys. Manifests are dual-written so an old reader still verifies them."
-verify = "A dual-written manifest verifies under an old reader; stripping `signatures` cannot raise a signature count and an empty list is `format`; `maosctl audit verify-segments` with no key behaves as the recorded OD-5 ruling says (exit non-zero and say signatures were not checked is the recommendation); the Rust loader rejects a key whose y is not below p; the evidence key differs from the manifest key."
+verify = "A dual-written manifest verifies under an old reader; stripping `signatures` cannot raise a signature count and an empty list is `format`; `maosctl audit verify-segments` with no key exits non-zero and says signatures were not checked (OD-5); the Rust loader rejects a key whose y is not below p; the evidence key differs from the manifest key."
 covers = ["E36-REQ-08", "E36-REQ-62", "E36-REQ-63", "E36-REQ-70", "E36-REQ-111", "E36-REQ-162"]
 invariants = ["INV-4", "INV-5", "INV-10"]
 context = ["_bmad-output/initiative-proven-composable-host/tickets/epic-36-evidence-core/arch-epic-epic-36-evidence-core/contract.yaml", "_bmad-output/initiative-proven-composable-host/tickets/epic-36-evidence-core/arch-epic-epic-36-evidence-core/arch-epic-epic-36-evidence-core.md", "_bmad-output/initiative-proven-composable-host/tickets/epic-36-evidence-core/prd-epic-epic-36-evidence-core/prd-epic-epic-36-evidence-core.md", "crates/maos-audit/src/segment.rs"]
 after = [0, "35.1"]
 hitl = false
 risk = "medium"
-unknown = "The operator has not ruled on OD-5, `maosctl audit verify-segments` with no key to check signatures (exit non-zero, exit zero with a warning, or an explicit unchecked flag); OD-6, the Host signature policy when the operator sets none (Ed25519 with one valid signature, or refuse to verify until a policy is set); the story is held until each ruling is recorded as a dated Decision."
 references = [
   "architecture — _bmad-output/initiative-proven-composable-host/tickets/epic-36-evidence-core/arch-epic-epic-36-evidence-core/arch-epic-epic-36-evidence-core.md#c-3--the-note-the-evidence-subkey-key-ids-the-trust-file-and-the-policy-ad-27 (C-3, AD-27)",
   "architecture — _bmad-output/initiative-proven-composable-host/tickets/epic-36-evidence-core/arch-epic-epic-36-evidence-core/arch-epic-epic-36-evidence-core.md#story-acceptance (per-story acceptance table)",
@@ -144,7 +141,7 @@ references = [
   "architecture — _bmad-output/initiative-proven-composable-host/tickets/epic-36-evidence-core/arch-epic-epic-36-evidence-core/contract.yaml (evidence_subkey, signature_list, verifier_trust_file)",
   "prd — _bmad-output/initiative-proven-composable-host/tickets/epic-36-evidence-core/prd-epic-epic-36-evidence-core/prd-epic-epic-36-evidence-core.md#chunky-story-slice-map (story map and requirement ownership)",
 ]
-notes = ["Name in the PRD and the design: story 36.2-C."]
+notes = ["Name in the PRD and the design: story 36.2-C.", "Decision (operator, 2026-12-23): OD-5 A: no key exits non-zero and says signatures were not checked. OD-6 A: Ed25519 and one valid signature; trust-file writes this policy and absent Host keys mean it."]
 refine = true
 
 [[entry]]
@@ -228,7 +225,7 @@ refine = true
 id = 5
 type = "story"
 title = "Erasure, expiry and the retention floor never break the audit"
-description = "Scrub records and expired ranges stay covered, erasure inside the floor follows the recorded OD-9 ruling, and a value below the floor follows the recorded OD-4 ruling at boot and in `preflight --upgrade`. Audit status reports its figures and reads degraded with its cause; this story also runs the epic's exit checks on the final tree."
+description = "Scrub records and expired ranges stay covered, erasure overrides the retention floor with a signed scrub receipt (OD-9), and a value below the floor follows the recorded OD-4 ruling at boot and in `preflight --upgrade`. Audit status reports its figures and reads degraded with its cause; this story also runs the epic's exit checks on the final tree."
 verify = "A simulated-clock test shows nothing expires at the recorded OD-2 floor plus one day under a 365-day setting, an eligible whole segment expires after 365 days, a held segment stays, and a hole in the middle still verifies; a value below the floor is handled as the recorded OD-4 ruling says (refuse at boot and name it in `maos preflight --upgrade` is the recommendation); the full `discipline` workflow is green with no skipped job on the reviewed revision."
 covers = ["E36-REQ-36", "E36-REQ-37", "E36-REQ-40", "E36-REQ-41", "E36-REQ-42", "E36-REQ-43", "E36-REQ-54", "E36-REQ-55", "E36-REQ-56", "E36-REQ-57", "E36-REQ-59", "E36-REQ-60", "E36-REQ-67", "E36-REQ-76", "E36-REQ-79", "E36-REQ-80", "E36-REQ-128", "E36-REQ-205", "E36-REQ-206"]
 invariants = ["INV-1", "INV-5", "INV-6", "INV-7", "INV-9", "INV-10", "INV-11"]
@@ -236,7 +233,7 @@ context = ["_bmad-output/initiative-proven-composable-host/tickets/epic-36-evide
 after = ["2B2", 3, 4, 6, 7]
 hitl = false
 risk = "high"
-unknown = "The operator has not ruled on OD-1, disk guarantee against mandatory retention (a measured bound under stated conditions plus a degraded status, an additive size cap, or refusing appends at the cap); OD-2, the retention floor value (180 days, 184 days or calendar months); OD-3, the default when `audit_keep_days` is unset (keep forever, floor plus margin, or one year); OD-4, the upgrade of a Host configured below the floor (refuse to boot, clamp with a warning, or keep the old value); OD-9, erasure inside the retention floor (scrub younger rows with a receipt, or let the floor win); the story is held until each ruling is recorded as a dated Decision."
+unknown = "The operator has not ruled on OD-1, disk guarantee against mandatory retention (a measured bound under stated conditions plus a degraded status, an additive size cap, or refusing appends at the cap); OD-2, the retention floor value (180 days, 184 days or calendar months); OD-3, the default when `audit_keep_days` is unset (keep forever, floor plus margin, or one year); OD-4, the upgrade of a Host configured below the floor (refuse to boot, clamp with a warning, or keep the old value); the story is held until each ruling is recorded as a dated Decision."
 references = [
   "architecture — _bmad-output/initiative-proven-composable-host/tickets/epic-36-evidence-core/arch-epic-epic-36-evidence-core/arch-epic-epic-36-evidence-core.md#c-6--retention-expiry-and-the-disk-bound-ad-30 (C-6, AD-30)",
   "architecture — _bmad-output/initiative-proven-composable-host/tickets/epic-36-evidence-core/arch-epic-epic-36-evidence-core/arch-epic-epic-36-evidence-core.md#c-8--control-rows-ad-31 (C-8, AD-31)",
@@ -246,7 +243,7 @@ references = [
   "architecture — _bmad-output/initiative-proven-composable-host/tickets/epic-36-evidence-core/arch-epic-epic-36-evidence-core/contract.yaml (retention, epic_exit, control_rows)",
   "prd — _bmad-output/initiative-proven-composable-host/tickets/epic-36-evidence-core/prd-epic-epic-36-evidence-core/prd-epic-epic-36-evidence-core.md#chunky-story-slice-map (story map and requirement ownership)",
 ]
-notes = ["Name in the PRD and the design: story 36.5."]
+notes = ["Name in the PRD and the design: story 36.5.", "Decision (operator, 2026-12-23): OD-9 A: erasure overrides the retention floor with a signed scrub receipt."]
 refine = true
 plan_checkpoint = true
 
@@ -283,12 +280,11 @@ context = ["_bmad-output/initiative-proven-composable-host/tickets/epic-36-evide
 after = ["35.1"]
 hitl = false
 risk = "medium"
-unknown = "The operator has not ruled on OD-7, the SLSA build level to claim (Build L1 offline layer, or also the hosted attestation for Build L2); OD-8, how SBOM and provenance are signed (listed in the release-key-signed `SHA256SUMS`, keyless, or both); the story is held until each ruling is recorded as a dated Decision."
 references = [
   "architecture — _bmad-output/initiative-proven-composable-host/tickets/epic-36-evidence-core/arch-epic-epic-36-evidence-core/arch-epic-epic-36-evidence-core.md#c-9--release-evidence-ad-33 (C-9, AD-33)",
   "architecture — _bmad-output/initiative-proven-composable-host/tickets/epic-36-evidence-core/arch-epic-epic-36-evidence-core/arch-epic-epic-36-evidence-core.md#story-acceptance (per-story acceptance table)",
   "architecture — _bmad-output/initiative-proven-composable-host/tickets/epic-36-evidence-core/arch-epic-epic-36-evidence-core/contract.yaml (release_evidence)",
   "prd — _bmad-output/initiative-proven-composable-host/tickets/epic-36-evidence-core/prd-epic-epic-36-evidence-core/prd-epic-epic-36-evidence-core.md#chunky-story-slice-map (story map and requirement ownership)",
 ]
-notes = ["Name in the PRD and the design: story 36.7."]
+notes = ["Name in the PRD and the design: story 36.7.", "Decision (operator, 2026-12-23): OD-7 A: the offline layer claims SLSA Build L1; hosted attestation and L2 are a separate later decision. OD-8 A: SBOM and provenance are listed in SHA256SUMS signed by the release key."]
 refine = true

@@ -83,7 +83,7 @@ leaf_and_tree:                  # C-1, AD-25
     sealed: "refused up front without sealer or key; else one first transaction (shred, receipts, epoch, tlog_op), then the phased reseal of C-10"
     receipt_chain: "scrub_seq contiguous from 1; each receipt carries pc (none while never leafed, else the tlog_shred value, restated), replacement_sha256 and prev_replacement_sha256 (none for seq 1); a series may start with pc none and later carry a pc; the verifier uses the highest scrub_seq"
     pc_recorded: "by the first scrub that finds a salt (tlog_shred insert if absent)"
-    no_key_live: "scrub proceeds; no receipt; row added to tlog_unreceipted; export ships unreceipted.jsonl (unsigned hint that can only add a failure); verdict failed:scrub_unreceipted (OD-13 recommendation: proceed)"
+    no_key_live: "scrub proceeds; no receipt; row added to tlog_unreceipted; export ships unreceipted.jsonl (unsigned hint that can only add a failure); verdict failed:scrub_unreceipted (OD-13 A, decided by the operator 2026-12-23)"
     no_key_sealed: "refused before any change (as rotation.rs:1399 today)"
     unleafed_row: "receipt pc=none; the cycle later leafs the replacement with a fresh salt; payload_state replaced"
   payload_states: {original: "leafed after the first checkpoint, no receipt", held_at_backfill: "index below leaf_count_at_backfill, salt present, no receipt: held as at backfill, possibly a pre-upgrade redaction", replaced: "receipt pc none, payload hashes to the receipt", erased: "receipt with pc, pc-only record"}
@@ -177,7 +177,7 @@ signature_list:                 # AD-27, AD-2
     stripping_signatures: "cannot raise a count"
     requires: "one valid signature from a manifest-use key"
   audit_bundle_and_trajectory: {changed_in_E36: false}
-  rust_verifiers: {refuse: "an algorithm outside the accepted list", no_key: "exit non-zero (PRD OD-5; slice held until ruled)"}
+  rust_verifiers: {refuse: "an algorithm outside the accepted list", no_key: "exit non-zero and say signatures were not checked (OD-5 A, decided by the operator 2026-12-23)"}
   signer: "maos_iac trait: sign(purpose, message) -> Result<signature, String>, installed by maos-cli; maos-iac does not depend on maos-audit"
   host_keys:
     - {key: audit_accept_algorithms, env: MAOS_AUDIT_ACCEPT_ALGORITHMS, type: list, absent: "default(Ed25519)"}
@@ -511,19 +511,19 @@ epic_exit:                      # C-11
   kernel_tokei_delta_per_story: 0
 
 operator_decisions:
-  prd_register: {OD-1: "disk at capacity", OD-2: "floor 180 or 184", OD-3: "unset default", OD-4: "upgrade below floor", OD-5: "verify-segments no key", OD-6: "default policy", OD-7: "SLSA level", OD-8: "signing of SBOM and provenance", OD-9: "erasure inside floor", OD-10: "baseline machine", OD-11: "first-party Spirit", OD-12: "export during open erasure"}
+  prd_register: {OD-1: "open: disk at capacity", OD-2: "open: floor 180 or 184", OD-3: "open: unset default", OD-4: "open: upgrade below floor", OD-5: "Decided by the operator, 2026-12-23: A, non-zero and signatures not checked", OD-6: "Decided by the operator, 2026-12-23: A, Ed25519 and one valid signature; trust-file writes it and absent Host keys mean it", OD-7: "Decided by the operator, 2026-12-23: A, offline SLSA Build L1; hosted attestation and L2 are a separate later decision", OD-8: "Decided by the operator, 2026-12-23: A, SBOM and provenance listed in SHA256SUMS signed by the release key", OD-9: "Decided by the operator, 2026-12-23: A, erasure overrides the floor with a signed scrub receipt", OD-10: "assumption, not a ruling: operator started 36.0 on 2026-12-23 with the development workstation assumption stated; changeable by the operator", OD-11: "open: first-party Spirit", OD-12: "open: export during open erasure"}
   new_here:
-    OD-13: {question: "a live scrub with no audit key", options: ["proceed, row is scrub_unreceipted (non-pass)", "refuse the scrub"], recommended: "proceed", waits: "36.2-B"}
-    OD-14: {question: "kind-11 marker rows carry principal_id and ship in every bundle", options: ["A: new markers carry the forget intent id instead (if 36.2-B's grep finds no consumer of the field)", "B: keep principal_id and disclose it in the export warning"], recommended: "A if no consumer, else B", waits: "36.2-B"}
+    OD-13: {question: "a live scrub with no audit key", options: ["proceed, row is scrub_unreceipted (non-pass)", "refuse the scrub"], decision: "Decided by the operator, 2026-12-23: A, proceed unreceipted and non-pass; sealed scrub is refused up front", story: "36.2-B"}
+    OD-14: {question: "kind-11 marker rows carry principal_id and ship in every bundle", options: ["A: new markers carry the forget intent id instead (if 36.2-B's grep finds no consumer of the field)", "B: keep principal_id and disclose it in the export warning"], decision: "Decided by the operator, 2026-12-23: A if 36.2-B finds no consumer, else B", story: "36.2-B"}
 
 lanes:
   order:
     - {story: "36.0", after: [], new_in_prd: true, includes: ["baseline", "fixture", "append-cost spike", "column-writer grep"]}
     - {story: "36.1", after: ["36.0"]}
     - {story: "36.2-A", after: ["36.0", "35.1"], dormant: true, scope: "maos-tlog crate, table definitions, cycle code, signer trait, the one connection opener: none wired into the Host; no tlog_state, no task, no head, no triggers", reason: "needs the fixture bytes to reproduce and E35's table"}
-    - {story: "36.2-B", after: ["36.2-A"], scope: "scrub hooks: scrub receipts and chain, epoch, sealed protocol and recovery (tlog_op), VACUUM INTO, secure_delete through the opener and its gate, WAL truncate rule; behaves as today while the store is dormant, maintains it when active", requirements: ["E36-REQ-34", "E36-REQ-92", "E36-REQ-93"], waits_on: ["OD-13", "OD-14"], reason: "needs the tables and the signer trait; lands before activation so no head can exist without the hooks"}
+    - {story: "36.2-B", after: ["36.2-A"], scope: "scrub hooks: scrub receipts and chain, epoch, sealed protocol and recovery (tlog_op), VACUUM INTO, secure_delete through the opener and its gate, WAL truncate rule; behaves as today while the store is dormant, maintains it when active", requirements: ["E36-REQ-34", "E36-REQ-92", "E36-REQ-93"], decisions: ["OD-13", "OD-14"], reason: "needs the tables and the signer trait; lands before activation so no head can exist without the hooks"}
     - {story: "36.2-B2", after: ["36.2-A", "36.2-B"], scope: "expiry hooks: state machine, archive and whole-range verification against a signed root, tiles, receipts, sealed-id delete, durability check, audit_retention row", requirements: ["E36-REQ-38", "E36-REQ-39"], reason: "same file as B (rotation.rs) so it follows B; needs the same tables; lands before activation"}
-    - {story: "36.2-C", after: ["36.0", "35.1"], scope: "AD-2 type, manifest dual-write, Rust algorithm and policy checks", verify_segments_slice: "held until PRD OD-5 is ruled", reason: "independent of A and B (different files)"}
+    - {story: "36.2-C", after: ["36.0", "35.1"], scope: "AD-2 type, manifest dual-write, Rust algorithm and policy checks", verify_segments_slice: "OD-5 A: no key exits non-zero and says signatures were not checked", reason: "independent of A and B (different files)"}
     - {story: "36.2-D", after: ["36.2-A", "36.2-B", "36.2-B2", "36.2-C"], scope: "activation: signer state, backfill and its one receipt, cycle task, triggers and function, continuity detection, new-origin, host keys, checkpoint_coverage row, paired benchmark", reason: "signing switches on only when the hooks and the signature object are in; every earlier story leaves a log with no head and no claim"}
     - {story: "36.3", after: ["36.1", "36.2-D"], reason: "needs the verifier and a signing Host"}
     - {story: "36.4", after: ["36.3"]}

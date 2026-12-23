@@ -22,7 +22,7 @@ Adds a committed subject inventory, an SBOM and SLSA provenance for each primary
 
 - **E36-REQ-47 — SBOM per subject:** The release process shall publish one SBOM in one named format for each primary subject, including the standalone verifier.
 - **E36-REQ-48 — Provenance per subject (OD-7):** The release process shall publish SLSA provenance naming source revision, builder and build inputs for each primary subject, claimed as Build L1.
-- **E36-REQ-49 — Signed (OD-8):** The release process shall list each SBOM and provenance file in `SHA256SUMS` and sign it by the method OD-8 settles.
+- **E36-REQ-49 — Signed (OD-8):** The release process shall list each SBOM and provenance file in `SHA256SUMS` and sign `SHA256SUMS` with the release key.
 - **E36-REQ-50 — Mismatch stops the release:** IF an SBOM or provenance statement names a digest other than its subject's, THEN the release job shall fail before publishing.
 - **E36-REQ-51 — SBOM matches the build inventory:** IF a dependency in a subject's locked build inventory is missing from its SBOM, THEN the release job shall fail.
 - **E36-REQ-52 — Offline verification:** The release verification script shall check the signature, digests and bindings of SBOM and provenance files with no network.
@@ -35,7 +35,7 @@ Adds a committed subject inventory, an SBOM and SLSA provenance for each primary
 - The inventory shall classify every release subject as a binary, package, script or recipe, and an unclassified subject shall fail the dry run.
 - A binary shall carry an SBOM and provenance, a package an SBOM of its payload binaries by digest plus provenance, a script an SBOM with zero third-party components plus provenance, and a recipe provenance only.
 - Each SBOM shall be CycloneDX 1.5 JSON generated from `Cargo.lock` and `cargo metadata --locked`, with a second derivation through `cargo tree` that fails on a missing crate.
-- Each provenance file shall be an in-toto Statement v1 with the SLSA provenance v1 predicate, claimed at the build level the recorded OD-7 ruling sets (Build L1 offline is the recommendation).
+- Each provenance file shall be an in-toto Statement v1 with the SLSA provenance v1 predicate, claimed as Build L1 for the offline layer (OD-7).
 - `packaging/verify-release.py` shall check the sums signature, subject digests, that each companion is listed, the statement subject digests, and that every subject has its companions.
 - `packaging/verify-release.py` shall print `evidence: none` for a release without evidence and fail under `--require-evidence`.
 - The container image shall carry no offline evidence, and `RELEASE-HOLDS.md` records that as a claim boundary.
@@ -44,7 +44,7 @@ Adds a committed subject inventory, an SBOM and SLSA provenance for each primary
 
 - Binding invariants: `INV-4` (verifiable offline), `INV-5` (fail closed), `INV-6` (no gaps in implementation)
 - Must not change: Publishing: the dry run publishes nothing; hosted CI, signing secrets and the release itself stay operator approvals.
-- Must not change: The claimed build level follows the recorded OD-7 ruling; Build L1 offline is the recommendation.
+- Must not change: The offline layer claims Build L1 (OD-7); hosted attestation and Build L2 remain a separate later decision.
 - Must not change: Companions are not subjects: SBOM and provenance companions are listed in `SHA256SUMS`; `SHA256SUMS` and its detached signature are envelope files, not subjects and not entries in their own sums file. None carries evidence of its own.
 
 ## Verification
@@ -53,8 +53,8 @@ Adds a committed subject inventory, an SBOM and SLSA provenance for each primary
 | --- | --- | --- | --- |
 | E36-REQ-87, E36-REQ-88 | Dry run with an empty inventory, an unclassified subject, a primary subject with no SBOM or provenance | The release job fails before publishing for each | `release-dry-run --evidence` negative runs |
 | E36-REQ-47, E36-REQ-51 | Remove one crate from a subject's SBOM | The release job fails; the verifier script's SBOM lists zero third-party components | SBOM check against the locked inventory |
-| E36-REQ-48 | Read each provenance statement | Names source revision, builder and build inputs; claims the build level the recorded OD-7 ruling sets | Statement inspection in the dry run |
-| E36-REQ-49, E36-REQ-52 | Offline run of `packaging/verify-release.py` with no network | Sums signature, digests and companion bindings verify by the method OD-8 settles (recommended: listed in `SHA256SUMS`, signed by the release key) | Offline run in a `--network=none` container |
+| E36-REQ-48 | Read each provenance statement | Names source revision, builder and build inputs; claims Build L1 for the offline layer | Statement inspection in the dry run |
+| E36-REQ-49, E36-REQ-52 | Offline run of `packaging/verify-release.py` with no network | Sums signature, digests and companion bindings verify; SBOM and provenance are listed in `SHA256SUMS` signed by the release key | Offline run in a `--network=none` container |
 | E36-REQ-50 | Plant an SBOM or provenance naming another digest | The release job fails before publishing | Planted-mismatch run |
 | E36-REQ-53 | Run the release dry run | Evidence generated and verified for every primary subject; nothing published | `release-dry-run --evidence` |
 
@@ -71,7 +71,6 @@ Verify: Run `release-dry-run --evidence` and see an SBOM and provenance generate
 ## Notes
 
 - Name in the PRD and the design: story 36.7.
-- Waiting: the register lists OD-7 and OD-8 against this story. John's recommendation for OD-7 is option A here (Build L1), with option B (hosted attestation, Build L2) decided separately and not blocking the offline layer; the entry stays held until the operator records a ruling for both.
+- Decision (operator, 2026-12-23): OD-7 A: claim the offline layer as SLSA Build L1; hosted attestation and Build L2 remain a separate later decision. OD-8 A: list SBOM and provenance in `SHA256SUMS` signed by the release key.
 - Dependency for acceptance: the standalone verifier script (`maos-verify-evidence.py`) is a primary subject, so its SBOM and provenance step needs the artifact from story 36.1. Per the design this story needs only 35.1 to start and closes after 36.1 has landed.
 - Assumption: the committed subject inventory derives from the `files:` publish list in `release.yml` (E36-REQ-87); the design does not fix its location, so the builder picks it and names it in the plan.
-- Unknown: The operator has not ruled on OD-7, the SLSA build level to claim (Build L1 offline layer, or also the hosted attestation for Build L2); OD-8, how SBOM and provenance are signed (listed in the release-key-signed `SHA256SUMS`, keyless, or both); the story is held until each ruling is recorded as a dated Decision.
