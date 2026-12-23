@@ -145,21 +145,60 @@ pub fn text(output: &std::process::Output) -> String {
 
 /// Each `(id, manifest)` installed at `1.0.0` from the prebuilt `fixture` component (the
 /// manifest names it `dist/<fixture>`), then the shell root booted over them and waited on until
-/// every one is `Running`. Returns the shell and each package directory (manifest + artifact
-/// copy, where a successor manifest can sit).
+/// every one is `Running`. Every component is anchored to the fixture publisher in the publisher
+/// pins file the shell boots with (Story 35.6). Returns the shell and each package directory
+/// (manifest + artifact copy, where a successor manifest can sit).
 pub fn boot_installed(components: &[(&str, String)], fixture: &str) -> (Shell, Vec<PathBuf>) {
-    boot_installed_pinned(components, fixture, &[])
+    boot_installed_with(components, fixture, &Options::default())
 }
 
-/// What happens to a component's durable publisher pin between its install and the boot: a
-/// different publisher (`Some`), or the pin absent as for an install made before pins (`None`).
-pub fn edit_pins(scratch: &Scratch, edits: &[(&str, Option<[u8; 32]>)]) {
+/// What the publisher pins file says about one component.
+pub enum Anchor<'a> {
+    /// The fixture publisher's key (the default for a component not listed).
+    Fixture,
+    /// These keys (hex), in this order: a rotation entry, or a key the package is not signed by.
+    Keys(&'a [&'a str]),
+    /// No entry at all.
+    Unanchored,
+}
+
+impl Anchor<'_> {
+    /// Whether a package signed by the publisher `signer` (hex) boots under this anchor.
+    fn boots(&self, signer: &str) -> bool {
+        match self {
+            Self::Fixture => signer == crate::support::FIXTURE_PUBLISHER_HEX,
+            Self::Keys(keys) => keys.contains(&signer),
+            Self::Unanchored => false,
+        }
+    }
+}
+
+/// How [`boot_installed_with`] differs from [`boot_installed`].
+#[derive(Default)]
+pub struct Options<'a> {
+    /// Rewrites of the registry-root ledger between install and boot.
+    pub ledger_edits: &'a [(&'a str, Option<[u8; 32]>)],
+    /// Pins-file entries other than the signer's own key, by component id.
+    pub anchors: &'a [(&'a str, Anchor<'a>)],
+    /// The byte repeated 32 times as the publisher's seed: `0x53` (default, the fixture publisher)
+    /// or `0x54` (the second rotation key).
+    pub signing_seed: Option<u8>,
+    /// A pins file to boot with as it is, instead of one written from `anchors`.
+    pub pins_file: Option<&'a Path>,
+}
+
+/// What happens to a component's registry-root ledger entry between its install and the boot: a
+/// different publisher (`Some`), or the entry deleted as for an install made before the ledger
+/// (`None`). Boot reads the ledger no longer (Story 35.6): this is the rewrite a writer to the
+/// registry root can make.
+pub fn edit_ledger(scratch: &Scratch, edits: &[(&str, Option<[u8; 32]>)]) {
     if edits.is_empty() {
         return;
     }
     let path = scratch.0.join("home/.maos/registry/installed-pins.json");
     let mut pins: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(&path).expect("the install wrote its pins")).unwrap();
+        serde_json::from_slice(&std::fs::read(&path).expect("the install wrote its ledger"))
+            .unwrap();
     for (id, publisher) in edits {
         match publisher {
             Some(publisher) => pins[*id]["publisher"] = serde_json::json!(publisher.to_vec()),
@@ -169,20 +208,27 @@ pub fn edit_pins(scratch: &Scratch, edits: &[(&str, Option<[u8; 32]>)]) {
     std::fs::write(&path, serde_json::to_vec(&pins).unwrap()).unwrap();
 }
 
-/// [`boot_installed`] with `pin_edits` applied to the durable pins before the shell boots. A
-/// component whose pin was edited is not waited for: its boot may be refused.
-pub fn boot_installed_pinned(
+/// [`boot_installed`] under `options`. A component whose pins-file entry does not hold its
+/// signer's key is not waited for: its boot is refused.
+pub fn boot_installed_with(
     components: &[(&str, String)],
     fixture: &str,
-    pin_edits: &[(&str, Option<[u8; 32]>)],
+    options: &Options<'_>,
 ) -> (Shell, Vec<PathBuf>) {
+    let (ledger_edits, anchors) = (options.ledger_edits, options.anchors);
+    let seed = options.signing_seed.unwrap_or(0x53);
+    let signer = match seed {
+        0x53 => crate::support::FIXTURE_PUBLISHER_HEX,
+        0x54 => crate::support::SECOND_PUBLISHER_HEX,
+        other => panic!("no public key recorded for seed {other:#x}"),
+    };
     let scratch = Scratch::new();
     let server = InProcessServer::start(&scratch);
     let artifact = sibling(fixture);
     let key = scratch.0.join("publisher.key");
     {
         use std::os::unix::fs::PermissionsExt;
-        std::fs::write(&key, "53".repeat(32)).unwrap();
+        std::fs::write(&key, format!("{seed:02x}").repeat(32)).unwrap();
         std::fs::set_permissions(&key, std::fs::Permissions::from_mode(0o600)).unwrap();
     }
     let mut packages = Vec::new();
@@ -223,7 +269,26 @@ pub fn boot_installed_pinned(
         assert!(install.status.success(), "install {id}: {}", text(&install));
         packages.push(package);
     }
-    edit_pins(&scratch, pin_edits);
+    edit_ledger(&scratch, ledger_edits);
+    let anchor_of = |id: &str| {
+        anchors
+            .iter()
+            .find(|(named, _)| *named == id)
+            .map_or(&Anchor::Fixture, |(_, anchor)| anchor)
+    };
+    let signer_keys = [signer];
+    let entries: Vec<(&str, &[&str])> = components
+        .iter()
+        .filter_map(|(id, _)| match anchor_of(id) {
+            Anchor::Fixture => Some((*id, &signer_keys[..])),
+            Anchor::Keys(keys) => Some((*id, *keys)),
+            Anchor::Unanchored => None,
+        })
+        .collect();
+    let pins_file = options.pins_file.map_or_else(
+        || crate::support::write_pins(&scratch, &entries),
+        Path::to_path_buf,
+    );
     let maos = Path::new(env!("CARGO_BIN_EXE_maos"));
     let _ = sibling("maos-wasm-runner");
     let init = scratch
@@ -245,6 +310,7 @@ pub fn boot_installed_pinned(
             root().join("crates/maos-journey-test/cassettes/j-butler/on-idle-halt.json"),
         )
         .env("MAOS_NOTIFY_DISABLE", "1")
+        .env("MAOS_PUBLISHER_PINS_FILE", &pins_file)
         .env(
             "MAOS_OPERATOR_POLICY_FILE",
             concat!(
@@ -270,7 +336,7 @@ pub fn boot_installed_pinned(
     let until = Instant::now() + Duration::from_secs(90);
     for (id, _) in components
         .iter()
-        .filter(|(id, _)| !pin_edits.iter().any(|(edited, _)| edited == id))
+        .filter(|(id, _)| options.pins_file.is_some() || anchor_of(id).boots(signer))
     {
         while shell.field(id, "lifecycle_state").as_deref() != Some("Running") {
             assert!(

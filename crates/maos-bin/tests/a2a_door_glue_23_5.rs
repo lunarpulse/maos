@@ -16,7 +16,7 @@
 mod shell_world;
 
 use maos_a2a_http::CardSigner;
-use maos_bin::a2a_outbound::{production_io, A2aOutbound, OutboundPeer};
+use maos_bin::a2a_outbound::{outbound_port, A2aOutbound, OutboundPeer};
 use maos_bin::operator_door::{A2aCardVerdict, A2aOutboundPort, OperatorDoor};
 use maos_control::{
     OperatorCommandPort, OperatorHttpConfig, OperatorHttpServer, SandboxReportSource,
@@ -228,6 +228,17 @@ fn signer() -> CardSigner {
     CardSigner::from_pkcs8(&CardSigner::generate_pkcs8().unwrap()).unwrap()
 }
 
+/// The fixture's origin (`http://127.0.0.1:<port>`) as an `a2a` declaration: plain http to a
+/// literal loopback address needs one.
+fn declared_origin(card_url: &str) -> maos_domain::outbound_declaration::Declarations {
+    let origin: String = card_url
+        .splitn(4, '/')
+        .take(3)
+        .collect::<Vec<_>>()
+        .join("/");
+    maos_domain::outbound_declaration::Declarations::parse(&format!("a2a={origin}")).unwrap()
+}
+
 // ── the real door ────────────────────────────────────────────────────────────────────────────
 
 /// A real scheduler, Transparency Log and `OperatorDoor` behind a real `OperatorHttpServer`;
@@ -268,7 +279,7 @@ impl Rig {
             .unwrap();
             let client = A2aOutbound::new(
                 vec![peer],
-                production_io(false).unwrap(),
+                outbound_port(false, &declared_origin(card_url)),
                 door.a2a_verdict_sink(),
             )
             .unwrap();

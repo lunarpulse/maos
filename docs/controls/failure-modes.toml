@@ -1,0 +1,367 @@
+# The failure-mode table (E35 C-1, AD-16): one row per control, saying how it fails, and one row per claim hole.
+#
+# `cargo xtask check-failure-modes` holds this file to the code. Each enforcement site carries a
+# `// maos-control: <id>` marker; a row without a marker, a marker without a row, a test that does not exist,
+# a closed hole without a witness and a `verify_exercises::SPECS` leg, and a refusal code of a family below that
+# no row lists (or that sits in a file without its row's marker) all fail the check. It never runs a test.
+#
+# failure_mode: `closed` (refuses when it cannot decide), `open_hole` (open today in a recorded way; names an
+# open hole), `unwitnessed_continue` (only the control `witness`; needs a ruling).
+# Rows for later controls are added by the story that adds the control; a story that closes a hole flips its
+# own hole row to `closed` in the same change, with a witness and a `claim.hole<N>.<name>` leg.
+
+schema = "maos.failure-modes.v1"
+
+[[control]]
+id = "outbound_policy"
+title = "Outbound policy"
+guards = "Every HTTP request the Host makes (provider, registry, MCP, KMS, push, OTLP, A2A, OAuth and OIDC) is built only by `outbound_io::for_class`, which returns the policed port `maos_domain::outbound::PolicedPort`: https to a public address only, no redirect, host name bound to the vetted answers. Every raw stream (Worker egress upstream, the SIEM sink, the cohort dial, the collective Postgres pool) connects only through `maos_domain::outbound::VettedAddrs`, which vetting alone constructs, which exposes no address and whose two connect methods hold the Host's only raw connects. A private or loopback endpoint is admitted only for the exact scheme, host and port declared in `outbound_private` in that endpoint's class (or an existing per-endpoint flag), a link-local or reserved answer never, and `cargo xtask check-outbound-sites` fails any connect site not in `xtask/outbound-sites.toml`."
+failure_mode = "closed"
+undecidable = "A URL that cannot be classified or resolved is refused with a typed outbound_* code."
+switch = { key = "outbound_private", absent = "closed", ruling = "operator E35-Q1, 2026-12-18: absent means no private or loopback endpoint is admitted; an undeclared private or loopback provider, registry, MCP, cohort, SIEM, Worker egress or collective-store endpoint (the stream classes siem, cohort, worker_egress and postgres included) is refused at upgrade with no warning release" }
+codes = [
+  "outbound_http_refused",
+  "outbound_loopback_refused",
+  "outbound_link_local_refused",
+  "outbound_private_refused",
+  "outbound_reserved_refused",
+  "outbound_redirect_refused",
+  "outbound_unresolved",
+  "outbound_unbound_refused",
+  "outbound_url_invalid",
+]
+# Code sites outside the scan (the kernel crate carries no markers: one would move its pinned physical-line
+# count). The gate reads each file for one of this row's codes as a production literal (story 35.10, D-35.10-08 A).
+external_sites = ["crates/maos-kernel-core/src/io/mod.rs"]
+tests = [
+  "crates/maos-domain/tests/outbound_policy_23_0.rs::a_private_host_is_refused_unless_private_is_allowed",
+  "crates/maos-domain/tests/outbound_declaration_35_2.rs::a_declaration_differing_in_port_scheme_host_or_class_admits_nothing",
+  "crates/maos-bin/tests/outbound_provider_35_2.rs::a_hosted_provider_refuses_an_undeclared_loopback_answer_and_reaches_a_declared_one",
+  "crates/maos-bin/tests/outbound_mcp_35_2.rs::a_researcher_server_at_an_undeclared_loopback_or_private_uri_is_refused_before_any_byte",
+  "crates/maos-bin/tests/outbound_classes_35_2.rs::registry_undeclared_private_loopback_and_link_local_answers_are_refused_before_any_byte",
+  "crates/maos-bin/tests/outbound_classes_35_2.rs::undeclared_private_or_loopback_endpoints_are_refused_at_boot_before_any_byte",
+  "crates/maos-bin/tests/outbound_classes_35_2.rs::undeclared_loopback_and_private_gateways_are_refused_before_any_byte",
+  "crates/maos-bin/tests/otel_wiring_23_3.rs::undeclared_loopback_collector_is_refused_before_any_byte",
+  "crates/maos-bin/tests/outbound_online_35_2.rs::an_undeclared_loopback_peer_is_refused_before_any_byte",
+  "crates/maos-bin/tests/outbound_online_35_2.rs::listener_undeclared_loopback_issuer_is_refused_before_any_byte",
+  "crates/maos-domain/tests/vetted_addrs_35_3.rs::an_undeclared_private_or_loopback_stream_destination_is_refused_and_a_declared_one_is_admitted",
+  "crates/maos-egress/tests/upstream_vetting_35_3.rs::a_literal_loopback_upstream_needs_a_declaration",
+  "crates/maos-siem/tests/tls_sink_23_4.rs::a_siem_declaration_alone_admits_exactly_its_collector",
+  "crates/maos-a2a-tcp/tests/outbound_cohort_35_3.rs::an_undeclared_loopback_peer_is_refused_before_any_socket",
+  "crates/maos-loom-lite/tests/store_outbound_35_3.rs::an_undeclared_loopback_or_private_endpoint_is_refused_at_schema_init_before_any_byte",
+  "crates/maos-bin/tests/outbound_streams_35_3.rs::every_stream_class_refuses_an_undeclared_loopback_destination_before_any_byte",
+]
+fault_injection = []
+holds = ["23-0.b", "23-0b.a", "35-3.a"]
+owner = "E35"
+
+[[control]]
+id = "budget_spend_guard"
+title = "Budget spend guard"
+guards = "Spirit start paths, router provider attempts and a CLI Worker's provider POST at the egress proxy: a Spirit or CLI Worker with no budget entry is refused budget_absent at start and at a router attempt when budget_refusal is refuse (v1.2.0 default warn: it starts with a logged row, and a warn-unbudgeted Worker's spend is metered, never held); a zero limit refuses every router attempt and every Worker attempt (budget_zero); a budgeted Spirit's attempts reserve before dispatch and are refused past the limit; a budgeted Worker's POST to a daemon-bound provider is judged and reserved by the Worker meter under the router's own window, halt, fence, epoch and count rules before the upstream connect, so a breached subject's Worker call is answered 503 with the code as the body and no upstream byte."
+failure_mode = "closed"
+undecidable = "A budgeted Spirit or Worker whose ledger or price cannot be read is refused (budget_unavailable, budget_unpriced); a Worker request whose model is not the one the grant binds, whose route is unpriced, whose body cannot be read as one JSON object or whose liability is unbounded or above the attempt limit is refused (budget_model_unbound, budget_route_unpriced, budget_liability); an unbudgeted Spirit is refused budget_absent under refuse and starts with a warning row under warn."
+ruling = "operator SQ-4, 2026-12-18: v1.2.0 ships one release of warning; the release after v1.2.0 refuses by default"
+switch = { key = "budget_refusal", absent = "warn", ruling = "operator SQ-4, 2026-12-18: absent means warn in v1.2.0 only; the release after v1.2.0 makes the absent class closed" }
+codes = [
+  "budget_absent",
+  "budget_zero",
+  "budget_unavailable",
+  "budget_window_regressed",
+  "budget_price_book",
+  "budget_subject_mismatch",
+  "budget_unpriced",
+  "budget_model_unbound",
+  "budget_route_unpriced",
+  "budget_liability",
+  "budget_halted",
+  "budget_epoch_closed",
+  "budget_admissions",
+  "budget_outstanding",
+  "budget_enforcement_pending",
+  "budget_halt_not_found",
+  "budget_halt_resolved",
+  "budget_version_stale",
+  "budget_not_a_raise",
+  "budget_uncertain",
+]
+tests = [
+  "crates/maos-bin/tests/operator_plane_24/budgets_24_6.rs::ac1_a_priced_breach_denies_mints_and_dispatch_and_opens_one_halt",
+  "crates/maos-bin/tests/budget_start_gate_35_4.rs::refuse_refuses_an_unbudgeted_spirit_before_a_pid_and_warn_starts_it_with_one_row",
+  "crates/maos-bin/tests/egress_budget_35_5.rs::after_a_breach_a_worker_call_is_refused_503_with_no_upstream_byte",
+  "crates/maos-bin/tests/egress_budget_35_5.rs::a_request_the_meter_cannot_price_is_refused_before_any_connection_or_row",
+  "crates/maos-bin/tests/worker_budget_subject_35_5.rs::two_budgeted_workers_charge_their_own_class_name_in_either_launch_order",
+  "crates/maos-bin/tests/claim_hole3_metering_35_5.rs::the_leg_is_listed_and_passes_with_or_without_a_policy_file",
+]
+fault_injection = []
+holds = ["35-4.a", "35-5.a"]
+owner = "E35"
+
+[[control]]
+id = "door_authentication"
+title = "Operator door authentication"
+guards = "The loopback operator door: a constant-time bearer match before any route runs."
+failure_mode = "closed"
+undecidable = "A missing, duplicated or malformed credential is answered 401 before the route is read."
+codes = ["unauthorized"]
+tests = ["crates/maos-control/tests/ask_route_22_4.rs::no_or_wrong_bearer_is_401_before_the_route_and_nothing_is_submitted"]
+fault_injection = []
+holds = ["B1", "B2"]
+owner = "E35"
+
+[[control]]
+id = "remote_operator_door"
+title = "Remote operator door"
+guards = "The off-host operator door (`[host.remote_door]`, tls_listener.rs, whose async driver (story 35.10) holds the same handshake deadline, connection cap and absolute request deadline for a face that mounts on it, and the RemoteAssertion mode of the one door handler in maos-control): TLS only, SSO required at boot, a permit taken before any handshake work, a handshake and a request deadline; the per-request operator assertion is the only credential, verified through OperatorCommandPort::authenticate_remote, which can yield only a verified SSO principal and takes no BearerAdmission; any Authorization header is refused before a credential is read. The per-verb Cedar decision on the asserted principal is the loopback door's, unchanged. The table is opt-in: absent, no off-host listener is bound and no TLS file is read (`HOST_TABLES` declares the absent class `closed`; a table has no scalar switch key)."
+failure_mode = "closed"
+undecidable = "A request with any Authorization header is refused 400 (operator_bearer_offhost), one with no assertion 401 (operator_assertion_required), one whose assertion is invalid or expired 401, one whose verifier cannot be consulted (key set unhealthy, identity provider unreachable, no admission installed) 503; a handshake that fails or stalls, a connection over the cap and a request that outlives its deadline are closed before any route runs; a table without SSO refuses the boot (host_config_remote_door_sso), a malformed table or unreadable TLS material refuses it (host_config_remote_door), and a build without online adapters refuses the table (remote_door_unsupported_build)."
+codes = [
+  "operator_assertion_required",
+  "operator_bearer_offhost",
+  "host_config_remote_door",
+  "host_config_remote_door_sso",
+  "remote_door_unsupported_build",
+]
+tests = [
+  "crates/maos-control/tests/remote_face_35_9.rs::any_authorization_header_is_400_before_a_verifier_is_consulted",
+  "crates/maos-control/tests/remote_face_35_9.rs::a_missing_assertion_is_401_required_and_a_bad_one_is_401_unauthorized_with_no_route",
+  "crates/maos-control/tests/remote_face_35_9.rs::the_verifier_decides_between_401_and_503_and_no_port_is_503",
+  "crates/maos-control/tests/remote_face_35_9.rs::the_remote_mode_never_calls_the_bearer_authenticate",
+  "crates/maos-bin/tests/operator_remote_auth_35_9.rs::with_sso_off_the_remote_face_never_yields_single_bearer_while_the_loopback_one_does",
+  "crates/maos-bin/tests/host_remote_door_35_9.rs::a_malformed_table_is_refused_host_config_remote_door_before_any_store",
+  "crates/maos-bin/tests/host_remote_door_35_9.rs::the_table_without_sso_refuses_host_config_remote_door_sso",
+  "crates/maos-bin/tests/tls_listener_35_9.rs::the_cap_closes_the_extra_connection_before_handshake_and_a_drop_frees_the_permit",
+  "crates/maos-bin/tests/tls_listener_35_9.rs::pre_authentication_refusals_count_and_write_no_log_row",
+  "crates/maos-bin/tests/tls_async_35_10.rs::a_stalled_handshake_is_dropped_at_handshake_secs_and_its_permit_is_freed",
+  "crates/maos-bin/tests/tls_async_35_10.rs::a_connection_over_the_cap_is_closed_unserved_and_counted",
+  "crates/maos-bin/tests/tls_async_35_10.rs::each_connection_has_one_absolute_deadline_whatever_progress_its_client_makes",
+  "crates/maos-bin/tests/tls_async_35_10.rs::a_plaintext_client_never_reaches_the_face_and_its_permit_is_freed",
+  "crates/maos-bin/tests/tls_async_35_10.rs::a_face_with_the_doors_audience_refuses_with_the_duplicate_audience_code",
+  "crates/maos-bin/tests/remote_door_35_9.rs::a_bearer_and_no_assertion_is_refused_400",
+  "crates/maos-bin/tests/remote_door_35_9.rs::a_missing_assertion_is_401_required_and_a_bad_one_is_401_unauthorized",
+  "crates/maos-bin/tests/remote_door_35_9.rs::a_plaintext_request_never_reaches_a_route_and_submits_nothing",
+  "crates/maos-bin/tests/remote_door_35_9.rs::a_valid_assertion_gets_the_same_cedar_decision_on_its_principal",
+  "crates/maos-bin/tests/remote_door_35_9.rs::a_build_without_online_adapters_refuses_the_table_remote_door_unsupported_build",
+  "crates/maos-bin/src/verify_hole2.rs::the_judge_fails_a_door_that_accepts_a_bearer_or_an_unauthenticated_request",
+  "crates/maos-cli/tests/door_https_35_9.rs::a_trusted_door_gets_the_assertion_and_never_an_authorization_header",
+]
+fault_injection = []
+holds = ["35-9.a"]
+owner = "E35"
+
+[[control]]
+id = "installed_publisher_pin"
+title = "Installed publisher pin"
+guards = "Installed-Spirit boot: the verified package's publisher must be a key the operator's publisher pins file anchors for that Spirit name (maos_domain::publisher_trust, anchored_pin). The registry-root ledger is not read at boot."
+failure_mode = "closed"
+undecidable = "A Spirit with no entry in the pins file, or with no pins file configured, is refused (installed_publisher_unanchored); a package signed by a key outside its entry is refused (installed_publisher_mismatch); a pins file that is unprotected, over the bound, missing, unreadable or invalid refuses the boot (publisher_pins_unprotected, publisher_pins_invalid)."
+switch = { key = "publisher_pins_file", absent = "closed", ruling = "operator E35-Q1, 2026-12-18: no warning release; absent, every installed Spirit is refused installed_publisher_unanchored" }
+codes = [
+  "installed_publisher_mismatch",
+  "installed_publisher_unanchored",
+  "publisher_pins_unprotected",
+  "publisher_pins_invalid",
+]
+tests = [
+  "crates/maos-bin/tests/wasm_form_residuals_22_9.rs::a_package_and_ledger_rewritten_to_another_publisher_are_refused_at_boot",
+  "crates/maos-bin/tests/wasm_form_residuals_22_9.rs::an_installed_spirit_with_no_anchor_is_refused_and_the_others_boot",
+  "crates/maos-bin/tests/wasm_form_residuals_22_9.rs::the_registry_root_ledger_is_not_read_at_boot",
+  "crates/maos-bin/tests/wasm_form_residuals_22_9.rs::both_keys_of_a_rotation_entry_boot",
+  "crates/maos-bin/tests/host_config_22_1.rs::a_bad_pins_file_refuses_serve_and_shell_before_any_store",
+  "crates/maos-bin/tests/publisher_pins_35_6.rs::serve_refuses_a_host_whose_installed_spirit_is_unanchored",
+]
+fault_injection = []
+holds = ["17", "22-9.f", "35-6.a"]
+owner = "E35"
+
+[[control]]
+id = "a2a_pin_store"
+title = "A2A pin store fence"
+guards = "The durable peer pin file: a narrowing change is fenced before it applies."
+failure_mode = "closed"
+undecidable = "Durable guarantee: a narrowing is fenced in the durable file before it applies, and a failed write fences the file so a restart refuses to revive the older snapshot. Residual: if the pre-fence or the fallback fence itself fails, the store degrades, the narrowing still applies in memory, and the older, wider pins can be recoverable at restart."
+codes = []
+tests = ["crates/maos-a2a-core/tests/durable_pins_21_3.rs::a_narrowing_write_failure_fences_the_durable_file_and_a_widening_one_does_not"]
+fault_injection = []
+holds = []
+owner = "E35"
+
+[[control]]
+id = "launch_preflight"
+title = "Launch gate list"
+guards = "Installed-Spirit launch (launch_preflight.rs, AD-23): one ordered gate list, each gate the function boot calls, evaluated without a side effect and returning one disposition (accepted, held or refused) to installed boot and to maos preflight."
+failure_mode = "closed"
+undecidable = "A gate that cannot be evaluated (an unreadable hold store, yank record or revocation list, a revocation list present with no trust anchor or that does not verify, a compile check that could not run) refuses the member (launch_gate_unavailable); it never admits."
+codes = [
+  "launch_compile_failed",
+  "launch_gate_unavailable",
+  "launch_held",
+  "launch_revoked",
+]
+tests = [
+  "crates/maos-bin/tests/launch_preflight_35_7.rs::two_independent_failures_are_both_listed_in_list_order_and_the_first_gives_the_code",
+  "crates/maos-bin/tests/launch_preflight_35_7.rs::an_active_hold_is_held_and_a_held_member_that_does_not_compile_is_refused",
+  "crates/maos-bin/tests/launch_preflight_35_7.rs::a_recorded_yank_warns_or_revokes_and_an_unreadable_record_refuses",
+  "crates/maos-bin/tests/launch_preflight_35_7.rs::a_revocation_the_host_would_apply_refuses_and_an_unverifiable_list_does_not_admit",
+  "crates/maos-bin/tests/launch_preflight_35_7.rs::yank_rows_the_runtime_wrote_are_read_back_latest_wins",
+  "crates/maos-bin/tests/launch_preflight_35_7.rs::evaluating_a_member_writes_nothing_under_the_host_roots",
+  "crates/maos-bin/tests/launch_compile_35_7.rs::a_component_the_engine_refuses_is_launch_compile_failed",
+  "crates/maos-bin/tests/launch_compile_35_7.rs::a_missing_runner_is_launch_gate_unavailable",
+  "crates/maos-bin/tests/installed_launch_35_7.rs::an_uncompilable_component_is_refused_before_a_pid_and_journaled_once",
+  "crates/maos-bin/tests/installed_launch_35_7.rs::a_revocation_list_refuses_before_a_pid_and_an_unverifiable_one_refuses_every_member",
+  "crates/maos-bin/tests/preflight_35_7.rs::a_hold_a_revocation_and_a_compile_failure_give_their_dispositions",
+  "crates/maos-bin/tests/preflight_35_7.rs::preflight_leaves_the_data_root_and_registry_root_byte_identical",
+  "crates/maos-bin/tests/launch_parity_35_7.rs::every_refusing_gate_gives_preflight_and_boot_the_same_verdict",
+  "crates/maos-bin/tests/launch_parity_35_7.rs::a_component_that_does_not_compile_and_a_held_one_get_the_same_verdict",
+  "crates/maos-bin/tests/launch_parity_35_7.rs::the_runners_own_compile_of_the_same_bytes_agrees_with_the_compile_gate",
+  "crates/maos-bin/tests/verify_25_1.rs::skip_policy",
+]
+fault_injection = []
+holds = ["K5", "35-7.a"]
+owner = "E35"
+
+[[control]]
+id = "upgrade_report"
+title = "Upgrade report"
+guards = "maos preflight --config <host.toml> --upgrade (upgrade_report.rs, AD-23): before the binaries are switched, every refusal v1.2.0 will give the Host is listed with its fix: each cast member's launch disposition (installed members by the launch gate list, manifest members by the gates that need no signed package), every configured outbound endpoint judged by the allowance and resolver boot builds for its class (outbound_io::Judge), a budgeted Worker's bound model and price row (worker_spawn::worker_view, the readers launch uses), every unbudgeted subject, and the Ollama default boot leaves unregistered. The report writes nothing and opens no connection (name resolution through each class's own resolver is its only traffic); boot's own decision stays authoritative."
+failure_mode = "closed"
+undecidable = "A source the report cannot read (the cohort daemon config, the host grants file, the operator registry configuration, a Worker manifest the Host file names) is a failure in the report and exit 1, never a clean report; an endpoint whose name does not resolve is a failure (outbound_unresolved); a Host file or setting serve refuses is refused with serve's host_config_* code and exit 78."
+codes = [
+  "report_source_unreadable",
+  "worker_manifest_unusable",
+  "provider_endpoint_undeclared",
+  "budget_absent",
+  "budget_model_unbound",
+  "budget_unpriced",
+  "budget_output_cap_unbounded",
+  "registry_configuration_refused",
+  "report_secrets_backend_unread",
+  "secrets_backend_requires_kms",
+  "inference_live_provider_unavailable",
+]
+tests = [
+  "crates/maos-bin/tests/preflight_upgrade_35_8.rs::the_fixture_host_gets_each_finding_then_a_clean_report_and_boot_agrees",
+  "crates/maos-bin/tests/preflight_upgrade_35_8.rs::an_endpoint_boot_would_refuse_is_a_failure_and_one_it_would_admit_is_not",
+  "crates/maos-bin/tests/preflight_upgrade_35_8.rs::an_unreadable_source_is_a_failure_and_worker_grants_are_judged",
+  "crates/maos-bin/tests/preflight_upgrade_35_8.rs::a_budgeted_workers_binding_and_price_row_are_checked",
+  "crates/maos-bin/tests/preflight_upgrade_35_8.rs::every_unbudgeted_subject_is_listed_as_the_switch_rules",
+  "crates/maos-bin/tests/preflight_upgrade_35_8.rs::a_manifest_member_with_the_old_default_pin_gets_the_recomputed_pin",
+  "crates/maos-bin/tests/preflight_upgrade_35_8.rs::the_report_writes_nothing_under_the_data_root_or_registry_root",
+  "crates/maos-bin/tests/outbound_judge_35_8.rs::an_mcp_endpoint_gets_the_decision_boots_server_policy_gives",
+  "crates/maos-bin/tests/outbound_judge_35_8.rs::an_mcp_server_setting_boot_refuses_is_reported_as_boots_refusal",
+  "crates/maos-bin/tests/outbound_judge_35_8.rs::a_cohort_peer_the_transport_cannot_dial_is_refused",
+  "crates/maos-bin/tests/outbound_judge_35_8.rs::a_siem_or_postgres_setting_boot_cannot_parse_is_listed_and_never_echoed",
+  "crates/maos-bin/tests/preflight_upgrade_35_8.rs::a_malformed_operator_file_is_never_echoed_by_the_report_or_by_boot",
+  "crates/maos-bin/tests/preflight_upgrade_35_8.rs::a_malformed_host_file_is_never_echoed",
+  "crates/maos-bin/tests/preflight_upgrade_35_8.rs::a_wrong_typed_a2a_or_remote_door_value_is_never_echoed",
+  "crates/maos-bin/tests/preflight_upgrade_35_8.rs::a_declared_loopback_registry_needs_the_development_opt_in_and_serve_agrees",
+  "crates/maos-bin/tests/preflight_upgrade_35_8.rs::the_encrypted_file_backend_does_not_hide_the_kms_finding",
+  "crates/maos-bin/tests/preflight_upgrade_35_8.rs::the_undeclared_ollama_default_is_a_failure_only_where_ollama_is_used",
+  "crates/maos-bin/tests/remote_door_35_9.rs::the_upgrade_report_refuses_equal_audiences_as_boot_does",
+]
+fault_injection = []
+holds = ["35-8.a"]
+owner = "E35"
+
+[[hole]]
+id = 1
+name = "outbound"
+controls = ["outbound_policy"]
+status = "closed"
+witness = "crates/maos-bin/tests/outbound_streams_35_3.rs::every_stream_class_refuses_an_undeclared_loopback_destination_before_any_byte"
+verify_leg = "claim.hole1.outbound"
+holds = ["23-0.b", "23-0b.a", "35-3.a"]
+owner = "E35"
+
+[[hole]]
+id = 2
+name = "operator"
+controls = ["door_authentication", "remote_operator_door"]
+status = "closed"
+witness = "crates/maos-bin/tests/remote_door_35_9.rs::a_bearer_and_no_assertion_is_refused_400"
+verify_leg = "claim.hole2.operator"
+holds = ["23-2.a", "B1", "B2", "35-9.a"]
+owner = "E35"
+
+[[hole]]
+id = 3
+name = "metering"
+controls = ["budget_spend_guard"]
+status = "closed"
+witness = "crates/maos-bin/tests/egress_budget_35_5.rs::after_a_breach_a_worker_call_is_refused_503_with_no_upstream_byte"
+verify_leg = "claim.hole3.metering"
+holds = ["35-4.a", "35-5.a"]
+owner = "E35"
+
+[[hole]]
+id = 4
+name = "publisher_pin"
+controls = ["installed_publisher_pin"]
+status = "closed"
+witness = "crates/maos-bin/tests/wasm_form_residuals_22_9.rs::a_package_and_ledger_rewritten_to_another_publisher_are_refused_at_boot"
+verify_leg = "claim.hole4.publisher_pin"
+holds = ["17", "22-9.f", "35-6.a"]
+owner = "E35"
+
+[[hole]]
+id = 5
+name = "launch_parity"
+controls = ["launch_preflight"]
+status = "closed"
+witness = "crates/maos-bin/tests/launch_parity_35_7.rs::every_refusing_gate_gives_preflight_and_boot_the_same_verdict"
+verify_leg = "claim.hole5.launch_parity"
+holds = ["K5", "35-7.a"]
+owner = "E35"
+
+[[hole]]
+id = 6
+name = "atomic_accept"
+controls = []
+status = "open"
+holds = []
+owner = "E43"
+
+[[hole]]
+id = 7
+name = "a2a_message_id"
+controls = []
+status = "open"
+holds = []
+owner = "E43"
+
+# Refusal-code families. A production string literal of lower snake case that starts with a prefix must be in
+# a row's `codes` (and in a file carrying that row's marker), or in the family's `ignore` list (not a code).
+# `maos-kernel-core` carries no markers and is outside the scan; its code sites are a row's `external_sites`.
+
+[[family]]
+prefix = "outbound_"
+# Not a refusal code: the Host file key that declares private endpoints.
+ignore = ["outbound_private"]
+
+[[family]]
+prefix = "budget_"
+# Not refusal codes: a latency JSON key, the two budget frame-kind names, the Host file keys and the
+# budget gate's name in the launch disposition document.
+ignore = ["budget_ms", "budget_warning", "budget_exceeded", "budget_policy_file", "budget_refusal", "budget_standing"]
+
+[[family]]
+prefix = "installed_publisher_"
+ignore = []
+
+[[family]]
+prefix = "publisher_pins_"
+# Not a refusal code: the Host file key that names the pins file.
+ignore = ["publisher_pins_file"]
+
+[[family]]
+prefix = "launch_"
+# Not a refusal code: the name of the launch-artifact gate in the disposition document.
+ignore = ["launch_artifact"]
+
+[[family]]
+prefix = "remote_door_"
+ignore = []
+
+[[family]]
+prefix = "host_config_remote_door_"
+ignore = []

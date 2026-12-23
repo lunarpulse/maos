@@ -10,17 +10,26 @@ pub(crate) enum BootError {
     #[cfg(feature = "online-adapters")]
     #[error("otlp_endpoint_refused: {0}")]
     Refused(&'static str),
+    /// The endpoint, as shown (scheme, host and port; never userinfo, path or query), and why.
+    #[cfg(feature = "online-adapters")]
+    #[error("otlp_endpoint_refused: {0}")]
+    EndpointRefused(String),
 }
 
 pub(crate) struct Endpoint {
     #[cfg(feature = "online-adapters")]
     base_url: String,
+    /// What `MAOS_OTLP_ALLOW_PRIVATE` admits for the class (strict without it).
     #[cfg(feature = "online-adapters")]
-    policy: maos_domain::outbound::OutboundPolicy,
+    flags: maos_domain::outbound::OutboundPolicy,
+    #[cfg(feature = "online-adapters")]
+    declarations: maos_domain::outbound_declaration::Declarations,
 }
 
 impl Endpoint {
-    pub(crate) fn from_env() -> Result<Option<Self>, BootError> {
+    pub(crate) fn from_env(
+        declarations: &maos_domain::outbound_declaration::Declarations,
+    ) -> Result<Option<Self>, BootError> {
         let Some(raw) = std::env::var_os("MAOS_OTLP_ENDPOINT") else {
             return Ok(None);
         };
@@ -28,19 +37,28 @@ impl Endpoint {
         if raw.to_str().is_some_and(|value| value.trim().is_empty()) {
             return Ok(None);
         }
-        Self::configured(&raw).map(Some)
+        Self::configured(&raw, declarations).map(Some)
     }
 
     #[cfg(not(feature = "online-adapters"))]
-    fn configured(_: &OsStr) -> Result<Self, BootError> {
+    fn configured(
+        _: &OsStr,
+        _: &maos_domain::outbound_declaration::Declarations,
+    ) -> Result<Self, BootError> {
         Err(BootError::Unsupported)
     }
 
     #[cfg(feature = "online-adapters")]
-    fn configured(raw: &OsStr) -> Result<Self, BootError> {
+    fn configured(
+        raw: &OsStr,
+        declarations: &maos_domain::outbound_declaration::Declarations,
+    ) -> Result<Self, BootError> {
         Self::vet(
             raw,
-            std::env::var_os("MAOS_OTLP_ALLOW_PRIVATE").is_some_and(|flag| flag == "1"),
+            maos_bin::outbound_io::otlp_allow_private(
+                std::env::var_os("MAOS_OTLP_ALLOW_PRIVATE").as_deref(),
+            ),
+            declarations,
             &maos_bin::bounded_resolver::system,
         )
     }
@@ -49,33 +67,42 @@ impl Endpoint {
     fn vet<R: maos_domain::outbound::ResolveHost>(
         raw: &OsStr,
         allow_private: bool,
+        declarations: &maos_domain::outbound_declaration::Declarations,
         resolver: &impl Fn() -> R,
     ) -> Result<Self, BootError> {
-        use maos_domain::outbound::OutboundPolicy;
+        use maos_domain::outbound::Allowance;
+        use maos_domain::outbound_declaration::OutboundClass;
 
-        let url = raw
-            .to_str()
-            .and_then(|value| url::Url::parse(value.trim()).ok())
+        let raw_text = raw.to_str().unwrap_or_default();
+        let url = url::Url::parse(raw_text.trim())
+            .ok()
             .ok_or(BootError::Refused("invalid endpoint URL"))?;
         if !url.username().is_empty()
             || url.password().is_some()
             || url.query().is_some()
             || url.fragment().is_some()
         {
-            return Err(BootError::Refused(
-                "endpoint cannot contain userinfo, query or fragment",
-            ));
+            return Err(BootError::EndpointRefused(format!(
+                "{}: the endpoint cannot contain userinfo, query or fragment",
+                maos_bin::outbound_io::shown_endpoint(raw_text)
+            )));
         }
-        let mut policy = OutboundPolicy::strict().allow_loopback_http();
-        if allow_private {
-            policy = policy.allow_private();
-        }
-        let vetted = policy
+        // The flag keeps what it admitted (private ranges, plain http to a loopback literal);
+        // without it the class is strict and a declaration admits its exact endpoint.
+        let flags = maos_bin::outbound_io::flag_policy(allow_private);
+        let vetted = Allowance::new(flags, declarations.for_class(OutboundClass::Otlp))
             .vet_url(url.as_str(), &resolver())
-            .map_err(|error| BootError::Refused(error.code()))?;
+            .map_err(|refusal| {
+                BootError::EndpointRefused(maos_bin::outbound_io::refusal_text(
+                    OutboundClass::Otlp,
+                    raw_text,
+                    refusal,
+                ))
+            })?;
         Ok(Self {
             base_url: vetted.as_str().to_owned(),
-            policy,
+            flags,
+            declarations: declarations.clone(),
         })
     }
 
@@ -450,7 +477,6 @@ pub(crate) fn install(
     floor: maos_bin::audit_rotation::RotationFloor,
     cancel: tokio_util::sync::CancellationToken,
 ) -> Result<ExporterGuard, BootError> {
-    use maos_domain::outbound::PolicedIo;
     use std::sync::Arc;
     use std::time::{Duration, Instant};
 
@@ -477,14 +503,14 @@ pub(crate) fn install(
             .with_bearer(bearer.trim_matches(|c: char| c.is_ascii_whitespace()))
             .map_err(|_| BootError::Refused("invalid collector credential"))?;
     }
-    let transport = PolicedIo::new(
-        maos_secrets::http_kms::TimedHttp::default(),
+    let transport = maos_bin::outbound_io::for_class(
+        maos_domain::outbound_declaration::OutboundClass::Otlp,
+        &endpoint.declarations,
         maos_bin::bounded_resolver::system(),
-        endpoint.policy,
-    )
-    .map_err(|_| BootError::Refused("collector transport unavailable"))?;
-    let exporter = OtlpHttpSpanExporter::new(Arc::new(transport), config)
-        .map_err(|_| BootError::Refused("collector transport unavailable"))?;
+        endpoint.flags,
+        maos_bin::outbound_io::Inner::TimedHttp(maos_secrets::timed_http::Timeouts::default()),
+    );
+    let exporter = OtlpHttpSpanExporter::new(transport, config);
     let source = IacAuditSource::new(
         Arc::clone(&log),
         Arc::new(move |spirit| pids.read().ok()?.get(spirit).copied()),
@@ -582,6 +608,7 @@ pub(crate) fn install(
 mod tests {
     use super::*;
     use maos_domain::outbound::{ResolveFailed, ResolveHost};
+    use maos_domain::outbound_declaration::Declarations;
     use std::net::IpAddr;
 
     struct LiteralOnly;
@@ -594,11 +621,27 @@ mod tests {
 
     #[test]
     fn otlp_endpoint_policy_separates_local_http_from_opted_in_private_https() {
-        let vet = |url, allow| Endpoint::vet(OsStr::new(url), allow, &|| LiteralOnly);
+        let none = Declarations::default();
+        let vet = |url, allow| Endpoint::vet(OsStr::new(url), allow, &none, &|| LiteralOnly);
+        // Plain http to a loopback literal needs the flag or a declaration (Q3 A).
+        assert!(vet("http://127.0.0.1:4318", false).is_err());
         assert_eq!(
-            vet("http://127.0.0.1:4318", false).unwrap().base_url(),
+            vet("http://127.0.0.1:4318", true).unwrap().base_url(),
             "http://127.0.0.1:4318/"
         );
+        let declared = Declarations::parse("otlp=http://127.0.0.1:4318").unwrap();
+        let by_declaration =
+            |url| Endpoint::vet(OsStr::new(url), false, &declared, &|| LiteralOnly).is_ok();
+        assert!(by_declaration("http://127.0.0.1:4318"));
+        assert!(!by_declaration("http://127.0.0.1:4319"));
+        let other_class = Declarations::parse("kms=http://127.0.0.1:4318").unwrap();
+        assert!(Endpoint::vet(
+            OsStr::new("http://127.0.0.1:4318"),
+            false,
+            &other_class,
+            &|| LiteralOnly
+        )
+        .is_err());
         assert!(vet("https://192.168.1.9:4318", false).is_err());
         assert!(vet("https://192.168.1.9:4318", true).is_ok());
         assert!(vet("http://192.168.1.9:4318", true).is_err());
@@ -611,8 +654,13 @@ mod tests {
 
     #[test]
     fn public_https_endpoint_is_admitted_without_name_resolution() {
-        let endpoint = Endpoint::vet(OsStr::new("https://8.8.8.8:4318"), false, &|| LiteralOnly)
-            .expect("a public literal https collector is admitted");
+        let endpoint = Endpoint::vet(
+            OsStr::new("https://8.8.8.8:4318"),
+            false,
+            &Declarations::default(),
+            &|| LiteralOnly,
+        )
+        .expect("a public literal https collector is admitted");
         assert_eq!(endpoint.base_url(), "https://8.8.8.8:4318/");
     }
 

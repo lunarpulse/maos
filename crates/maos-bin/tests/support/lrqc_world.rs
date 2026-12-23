@@ -118,6 +118,7 @@ impl World {
     pub async fn admit_loaded(&self, gate: Option<&QuarantineGate>) -> u32 {
         load_admit_start(
             &AdmissionDeps {
+                budget: &maos_bin::budget_gate::UNCONFIGURED,
                 providers: None,
                 iac: Some(&self.iac),
                 quarantine: gate,

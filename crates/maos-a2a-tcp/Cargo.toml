@@ -13,7 +13,7 @@ description = "MAOS A2A TCP — live cross-Host JSON-RPC-over-mTLS/TCP transport
 # maos-domain types (IacFrame/HostId) ride through maos-a2a-core re-exports.
 # (AC-T12(a) grep-asserts the kernel crate name is absent from this manifest.)
 maos-a2a-core = { path = "../maos-a2a-core" }
-maos-domain = { path = "../maos-domain" }
+maos-domain = { path = "../maos-domain", features = ["tokio"] }
 maos-spirit-abi = { path = "../maos-spirit-abi" }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"

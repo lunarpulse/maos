@@ -17,6 +17,6 @@ pub use bearer::{Allowlist, BearerTable};
 pub use forwarder::Forwarder;
 #[cfg(all(unix, feature = "daemon"))]
 pub use proxy::{
-    Attempt, Credential, Limits, ProxyConfig, ProxyGuard, Refusal, RefusalSink, StreamEnd,
-    UsageObserver, UsageSink,
+    Attempt, BeginOutcome, Credential, JournalError, Limits, ProxyConfig, ProxyGuard, Refusal,
+    RefusalSink, StreamEnd, UsageObserver, UsageSink,
 };

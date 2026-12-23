@@ -186,3 +186,7 @@ Decided by the operator on 2026-11-24 (D-23-0-03 A). The egress proxy's private 
 ## Amendment — Story 23-0b (3fff::/20; 2026-11-25)
 
 Decided by the operator on 2026-11-25. The shared classifier refuses `3fff::/20` (RFC 9637 documentation) as `Reserved`. The old `public_ip` admitted it, so the "bit for bit" sentence above holds with this one intended difference, recorded in the `maos-domain` equivalence test; Worker egress now refuses a granted name that resolves into that block (`vet_resolved` unit test in `maos-egress`). More destinations are refused; none is newly admitted.
+
+## Amendment — Story 35.5 (budget enforcement at the proxy; 2026-12-21)
+
+A Worker whose class name has an entry in the budget policy is held to that budget at its egress proxy: the proxy asks the Worker meter before the upstream connect, and a budget refusal is HTTP 503 with its code as the body, no upstream connection and a confirmed `sandbox.block.egress.<destination>` row. The proxy's authorization, body deadline, vetting, connect and credential rules are unchanged; it never rewrites a Worker's request. The decision is [ADR-074](ADR-074-budget-precondition-to-start.md), Amendment — Story 35.5.

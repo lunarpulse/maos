@@ -6,6 +6,7 @@ use std::process::{Output, Stdio};
 use support::*;
 
 fn shell(scratch: &Scratch) -> Output {
+    let pins = anchor_fixture(scratch, &["example-spirit-ts"]);
     let mut child = scratch
         .command(std::path::Path::new(env!("CARGO_BIN_EXE_maos")))
         .args(["shell", "--plain"])
@@ -15,6 +16,7 @@ fn shell(scratch: &Scratch) -> Output {
             root().join("crates/maos-journey-test/cassettes/j-butler/on-idle-halt.json"),
         )
         .env("MAOS_NOTIFY_DISABLE", "1")
+        .env("MAOS_PUBLISHER_PINS_FILE", &pins)
         .env(
             "MAOS_OPERATOR_POLICY_FILE",
             concat!(

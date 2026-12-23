@@ -182,6 +182,9 @@ async fn a_failed_reverse_push_is_survivable_isolated_and_visible_in_the_service
             },
         )
         .await
+        .map(|transport| {
+            transport.with_outbound(maos_domain::outbound::fixture::private_stream_policy())
+        })
         .expect("the daemon's transport binds"),
     );
     state
@@ -391,6 +394,9 @@ async fn a_sending_daemons_digest_reply_is_admitted_at_a_current_requester_over_
             TransportOptions::default(),
         )
         .await
+        .map(|transport| {
+            transport.with_outbound(maos_domain::outbound::fixture::private_stream_policy())
+        })
         .expect("R binds"),
     );
     relay_r.point_at(r_transport.local_addr().expect("R listens").port());

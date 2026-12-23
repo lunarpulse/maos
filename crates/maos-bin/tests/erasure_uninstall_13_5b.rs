@@ -712,6 +712,61 @@ fn empty_transparency_log_is_not_found_even_for_unknown_spirit() {
     assert_eq!(regular_files(&fixture.proof_dir()), 0);
 }
 
+/// Story 35.2 boot writes a Host-level `provider.ollama:provider_endpoint_undeclared` row on every
+/// default Host. Like the crypto selection row it is not Spirit history: an unknown Spirit is
+/// `not_found`, while the same intent from a Spirit-origin frame stays evidence.
+#[test]
+fn prior_boot_undeclared_ollama_row_is_not_spirit_history() {
+    let intent = maos_bin::outbound_io::PROVIDER_ENDPOINT_UNDECLARED_INTENT;
+    let fixture = Fixture::new();
+    std::fs::create_dir_all(fixture.audit_db().parent().unwrap()).unwrap();
+    drop(SharedMemoryStore::open(&fixture.audit_db()).unwrap());
+    let log = TransparencyLogAdapter::open_with_global_legal_holds(
+        &fixture.audit_db(),
+        &fixture.audit_db(),
+        1,
+    )
+    .unwrap();
+    maos_bin::outbound_io::write_provider_endpoint_undeclared(
+        &log,
+        maos_bin::outbound_io::OLLAMA_DEFAULT,
+    );
+    drop(log);
+    let output = fixture
+        .command()
+        .env("MAOS_SPIRIT_ID", "ghost-spirit")
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(4));
+    assert_eq!(terminal(&output)["outcome"], "not_found");
+
+    let fixture = Fixture::new();
+    std::fs::create_dir_all(fixture.audit_db().parent().unwrap()).unwrap();
+    drop(SharedMemoryStore::open(&fixture.audit_db()).unwrap());
+    let log = TransparencyLogAdapter::open_with_global_legal_holds(
+        &fixture.audit_db(),
+        &fixture.audit_db(),
+        2,
+    )
+    .unwrap();
+    log.insert_frame_event(
+        maos_kernel_core::iac::transparency_log::FrameKind::TelemetryEvent,
+        17,
+        None,
+        intent,
+        b"{}",
+        maos_domain::invariants::i3::FrameOrigin::SpiritAuto,
+    );
+    drop(log);
+    let output = fixture
+        .command()
+        .env("MAOS_SPIRIT_ID", "ghost-spirit")
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(5));
+    assert_eq!(terminal(&output)["outcome"], "failed");
+}
+
 #[test]
 fn prior_boot_provider_selection_is_not_spirit_history() {
     let fixture = Fixture::new();

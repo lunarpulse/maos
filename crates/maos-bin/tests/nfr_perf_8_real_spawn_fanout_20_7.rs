@@ -260,6 +260,7 @@ async fn fan_out_child(profile: Profile, pool: std::path::PathBuf) {
                     supervisor.as_ref(),
                     WorkerTask::TopologyEntry { index: task_index },
                     &maos_kernel_core::security::crypto::RingCryptoProvider,
+                    &maos_bin::budget_gate::UNCONFIGURED,
                     None,
                 )
                 .map_err(|error| error.to_string())

@@ -107,7 +107,10 @@ material. Set `MAOS_SECRETS_BACKEND=env` for headless CI, or
 `MAOS_SECRETS_BACKEND=encrypted-file` with `MAOS_KMS_MASTER_KEY` (or, for a KMS or
 HSM you run, `MAOS_KMS_ENDPOINT` pointing at a `maos.kms.v1` sidecar and the
 optional `MAOS_KMS_BEARER`; Story 23-8) for the sealed
-file vault. Keys are resolved when providers are constructed; just-in-time
+file vault. A sidecar on a private or loopback address, including plain `http` to
+a literal loopback address, needs `kms=<scheme>://<host>:<port>` in `outbound_private`
+or `MAOS_KMS_ALLOW_PRIVATE=1`. A refused endpoint stops the boot with `kms_endpoint_refused`, which names the
+endpoint (scheme, host and port only, never userinfo, path or query) and the `outbound_private` element that would admit it. Keys are resolved when providers are constructed; just-in-time
 materialization and bounded in-memory lifetime remain open.
 
 When the keyring is healthy and the named entry is absent, MAOS promotes the
@@ -135,9 +138,13 @@ Explicit replay registers all five ids without credentials or network traffic.
 ### OpenTelemetry traces
 
 Set `MAOS_OTLP_ENDPOINT` to a trusted OTLP collector base URL to enable traces.
-Use HTTPS, or HTTP on a literal loopback IP. Set `MAOS_OTLP_ALLOW_PRIVATE=1`
-only for a private collector. Supply optional `MAOS_OTLP_BEARER` through the
-SecretStore (`otlp-bearer`). Unset the endpoint to disable all OTLP export;
+Use HTTPS, or HTTP on a literal loopback IP that is declared
+(`outbound_private = ["otlp=http://127.0.0.1:4318"]`, or `MAOS_OUTBOUND_PRIVATE`) or
+admitted by `MAOS_OTLP_ALLOW_PRIVATE=1`. Set `MAOS_OTLP_ALLOW_PRIVATE=1` (or declare the
+exact endpoint) only for a private collector. Supply optional `MAOS_OTLP_BEARER` through the
+SecretStore (`otlp-bearer`). A refused endpoint stops the boot with `otlp_endpoint_refused`, which names the
+endpoint (scheme, host and port only, never userinfo, path or query) and the `outbound_private` element that would
+admit it. Unset the endpoint to disable all OTLP export;
 standard `OTEL_*` variables are not read.
 
 ### Per-Spirit provider selection and endpoint pins
@@ -174,6 +181,10 @@ is limited to a 512-byte source prefix with control characters removed.
 Compute a pin with `printf %s 'http://127.0.0.1:11434' | sha256sum` and use the
 digest as `provider_endpoint_pin`. Admission checks SHA-256 of the **exact configured
 base-URL bytes**, without normalising scheme, case, port, path or trailing slash.
+The Ollama default is `http://127.0.0.1:11434` (it was `http://localhost:11434`: a name over plain `http` is
+never admitted). It is reached only when declared (`outbound_private = ["provider=http://127.0.0.1:11434"]`, or
+`MAOS_OUTBOUND_PRIVATE`); undeclared, Ollama is not registered and the boot logs `provider_endpoint_undeclared`.
+A pin computed from the old default no longer matches: recompute it.
 `MAOS_OLLAMA_URL` is captured once at boot; a different URL refuses admission with
 `endpoint_pin_mismatch`, before token issuance. Pins have the same meaning in
 keyless replay as live mode. This locks configuration, **not network identity**:
@@ -227,11 +238,13 @@ speaks MCP 2026-07-28 first and falls back to the `initialize` handshake and
 `Mcp-Session-Id` of a 2025-11-25 server. `maos purge` removes the bearer entries
 with the provider keys.
 
-**Butler's calendar, Slack, Linear and Figma servers (breaking change).** Every call to these
-four servers goes out under a strict outbound policy: `https` to a public address, or `http` to
-a literal loopback address. A name or literal that resolves to a private range (RFC 1918,
-`fc00::/7`) is refused unless `MAOS_MCP_<S>_ALLOW_PRIVATE` is `true` or `1` (distinct from the
-OAuth setting below; it does not switch OAuth on). Plain `http` to anything but a literal
+**Every MCP server, Researcher and Butler alike (breaking change).** Every call to these
+servers goes out under a strict outbound policy: `https` to a public address. A private or
+loopback address, and plain `http` to a literal loopback address, needs the exact endpoint in
+`outbound_private` (`mcp=http://127.0.0.1:8123`, `MAOS_OUTBOUND_PRIVATE`) or
+`MAOS_MCP_<S>_ALLOW_PRIVATE` set to `true` or `1` (distinct from the OAuth setting below; it does
+not switch OAuth on). The Researcher's servers (`web`, `arxiv`, `github`, `citation-graph`) were
+not policed before this change and are now. Plain `http` to anything but a literal
 loopback address, link-local and reserved ranges are always refused. A refused
 `MAOS_MCP_<S>_URI` (or an invalid `MAOS_MCP_<S>_ALLOW_PRIVATE`) fails the boot with a typed code
 (`mcp_static_uri_refused`, `mcp_static_allow_private_invalid`) naming the setting, never a value.
@@ -261,8 +274,9 @@ unconfigured for the run with a typed warning (`oauth_bearer_conflict`,
 and a build without `online-adapters` refuses it as `oauth_unsupported_build`. A failed call
 carries a code only (`oauth_token_unavailable`, `oauth_token_rejected`,
 `oauth_insufficient_scope`, `oauth_issuer_mismatch`, and the others of `maos_mcp::oauth`); no
-URL, token, secret or response body is in it. Every OAuth request is policed: https only
-(plain http only when the MCP URI and the issuer are both literal loopback addresses), no
+URL, token, secret or response body is in it. Every OAuth request is policed (class `mcp`): https only
+(plain http only when the MCP URI and the issuer are both literal loopback addresses and the
+server's `_OAUTH_ALLOW_PRIVATE` flag or an `mcp=` declaration admits them), no
 redirect is followed, and the connection goes only to the addresses the policy vetted.
 `https` trusts the bundled root set only, so an authorization server behind a private CA fails.
 
@@ -417,6 +431,16 @@ inference_mode = "replay"          # MAOS_INFERENCE_MODE: live, record or replay
 audit_rotate_bytes = 268435456     # MAOS_AUDIT_ROTATE_BYTES (default 256 MiB)
 audit_rotate_days = 30             # MAOS_AUDIT_ROTATE_DAYS (default 30)
 # audit_keep_days = 365            # MAOS_AUDIT_KEEP_DAYS (default unset; at least 90)
+# budget_policy_file = "/etc/maos/budget.json"          # MAOS_BUDGET_POLICY_FILE
+# budget_refusal = "refuse"                             # MAOS_BUDGET_REFUSAL: warn (absent) or refuse
+# publisher_pins_file = "/etc/maos/publisher-pins.json" # MAOS_PUBLISHER_PINS_FILE
+# outbound_private = ["provider=http://127.0.0.1:11434", "mcp=https://mcp.corp.example:8443"]  # MAOS_OUTBOUND_PRIVATE
+# Raw streams declare in their own scheme: "siem=tls://10.0.0.5:6514", "cohort=tls://10.0.1.7:9443",
+# "postgres=tcp://10.0.2.9:5432", "worker_egress=http://127.0.0.1:8080" (or https://host:port)
+# sso_issuers = ["https://idp.example"]                 # MAOS_SSO_ISSUERS (a list)
+# sso_audience = "maos-door"                            # MAOS_SSO_AUDIENCE
+# sso_jwks_file = "jwks.json"                           # its JSON becomes MAOS_SSO_JWKS
+# sso_discovery_issuer = "https://idp.example"          # MAOS_SSO_DISCOVERY_ISSUER (instead of sso_jwks_file)
 
 [[host.spirits]]
 manifest = "spirits/butler/manifest.toml"   # relative to this file; `path` is an alias
@@ -435,6 +459,32 @@ installed = "researcher"                    # a registry-installed Spirit
 | `audit_rotate_bytes` | `MAOS_AUDIT_ROTATE_BYTES` | Positive whole number of bytes; default 268435456 (256 MiB). When the live Transparency Log holds this many bytes, its oldest rows are sealed into a signed segment. |
 | `audit_rotate_days` | `MAOS_AUDIT_ROTATE_DAYS` | Positive whole number of days; default 30. Live rows older than this are sealed into a signed segment. |
 | `audit_keep_days` | `MAOS_AUDIT_KEEP_DAYS` | Positive whole number of days, **at least 90** (a lower value refuses the boot with `host_config_setting`, exit 78). Default unset: MAOS deletes no audit record. |
+| `budget_policy_file` | `MAOS_BUDGET_POLICY_FILE` | Path of the budget policy JSON (relative to this file). Absent: no policy, so no Spirit has a budget entry. An empty path refuses the boot. The file is still read through the protected installer-file reader: owned by root (the invoking user in a debug build), no symlink, not group- or world-writable, at most 256 KiB. |
+| `budget_refusal` | `MAOS_BUDGET_REFUSAL` | `warn` or `refuse`; absent class `warn` in v1.2.0 (the one key that is not `closed` or `default`). Under `warn` a Spirit or CLI Worker with no entry in the budget policy starts, with one `budget.<subject>:unbudgeted` log row and one stderr line, and its router calls are forwarded unmetered. Under `refuse` it is refused `budget_absent` at start (before a pid exists, or before a Worker is bound) and at a router attempt. The release after v1.2.0 refuses by default. A Worker is budgeted by its `[cli_wrapper] class_name`; a schema-1 Worker has none and is unbudgeted. `refuse` needs `budget_policy_file`; an invalid or empty value refuses the boot (`host_config_setting`, exit 78). A zero `limit_micro_usd` is a budget: every router attempt of that Spirit is refused `budget_zero`. |
+| `publisher_pins_file` | `MAOS_PUBLISHER_PINS_FILE` | Path of the publisher pins file (relative to this file); absent class `closed`. An installed Spirit boots only when this root-owned file anchors its publisher key. Absent, or with no entry for the Spirit's name: that Spirit is refused `installed_publisher_unanchored` (under `maos serve` the Host is refused `host_config_installed_refused`, exit 78). A key outside the entry's list: `installed_publisher_mismatch`. A file that is not protected (owned by root, the invoking user in a debug build; no symlink; not group- or world-writable; at most 256 KiB) refuses the boot `publisher_pins_unprotected`; a file that is missing, unreadable or invalid refuses it `publisher_pins_invalid` (under `maos serve`: `host_config_setting`, exit 78). An empty path refuses the boot. The registry-root ledger `installed-pins.json` is not read at boot. See "Anchor an installed Spirit's publisher" below. |
+| `outbound_private` | `MAOS_OUTBOUND_PRIVATE` | A TOML array of `<class>=<scheme>://<host>:<port>` endpoints that may answer a private or loopback address; joined with `,` into the name, and a set variable wins. Absent class `closed`: nothing is declared, so every outbound HTTP client and raw stream admits public destinations only. Classes: `provider`, `registry`, `mcp`, `kms`, `push`, `otlp`, `a2a`, `oidc`, `siem`, `cohort`, `worker_egress`, `postgres`. The raw-stream classes use their own scheme: `siem=tls://host:port`, `cohort=tls://addr:port`, `postgres=tcp://host:port` (the collective store's TCP host; a Unix-socket host needs none), and `worker_egress` keeps `http`/`https` (`worker_egress=http://127.0.0.1:8080` for a Worker granted a literal loopback address). A declaration admits exactly that scheme, host and port in that class (a declaration for another port, scheme, host or class admits nothing); a link-local or reserved answer stays refused even when declared. The port is mandatory (`https://host:443`, not `https://host`); a path, query, userinfo or fragment, a scheme other than `http` or `https`, an unknown class, an empty element, and `http` to anything but a literal loopback address (`127.0.0.1`, `[::1]`; `localhost` is a name, so write `http://127.0.0.1:11434`) each refuse the boot (`host_config_setting`, exit 78; under `maos run`, an error naming `MAOS_OUTBOUND_PRIVATE`) before any store opens. The refusal names the element's position and the rule, never the element. An existing per-endpoint flag (`MAOS_MCP_<S>_ALLOW_PRIVATE`, `MAOS_OTLP_ALLOW_PRIVATE`, `MAOS_KMS_ALLOW_PRIVATE`, `[host.a2a] outbound_allow_private`) keeps what it admits, and a flag together with a declaration admits both. |
+| `sso_issuers` | `MAOS_SSO_ISSUERS` | A TOML array of issuer URLs; joined with `,` into the name. An element containing `,` refuses the boot. |
+| `sso_audience` | `MAOS_SSO_AUDIENCE` | The audience the operator door expects in an assertion. |
+| `sso_jwks_file` | `MAOS_SSO_JWKS` | Path of a JWKS file (relative to this file), at most 64 KiB and valid JSON; its JSON is placed in `MAOS_SSO_JWKS`. A set `MAOS_SSO_JWKS` wins. |
+| `sso_discovery_issuer` | `MAOS_SSO_DISCOVERY_ISSUER` | The OIDC issuer whose discovery document and keys the verifier follows (needs the online-adapters build). Exclusive with `sso_jwks_file`. |
+| `sso_algs` | `MAOS_SSO_ALGS` | A TOML array of `RS256` and `ES256`. Absent: `RS256,ES256`. |
+| `sso_jwks_ttl_secs` | `MAOS_SSO_JWKS_TTL_SECS` | Whole seconds a discovered key set is trusted; discovery only. Absent: the existing default. |
+| `sso_jwks_min_refresh_secs` | `MAOS_SSO_JWKS_MIN_REFRESH_SECS` | Whole seconds between discovery refreshes; discovery only. Absent: the existing default. |
+
+**SSO modes.** No `sso_*` key set means SSO is off. Otherwise the effective configuration must be exactly *static*
+(`sso_jwks_file`, `sso_issuers`, `sso_audience`) or *discovery* (`sso_discovery_issuer`, `sso_issuers`,
+`sso_audience`); a tuning knob is for discovery only. Any other combination refuses the boot with
+`host_config_setting`. A set variable counts as the key it stands for.
+
+**What an absent key means.** Each key has one class in `host_config::HOST_SETTINGS`: `closed` (absent leaves the
+guarded capability off or refusing: `door_bind`, `budget_policy_file`, `publisher_pins_file`, `outbound_private`, `sso_issuers`, `sso_audience`,
+`sso_jwks_file`, `sso_discovery_issuer`), `default` (a documented default that opens no control: the rest) or
+`warn` (only `budget_refusal`: absent, an unbudgeted Spirit starts with a logged warning; v1.2.0 only).
+
+`maos verify --offline --config <host.toml>` resolves the same settings the way `maos serve` does (a set variable
+over the key) and hands them, read-only, to every leg. Without `--config` the legs see the environment alone. A
+Host file that fails loading (a missing file, a TOML error, an invalid setting) is refused with exit 78; the
+older-file reconciliation (`operator.toml`, `<home>/config.toml`) runs only at `serve` boot.
 
 A set environment variable overrides its key for the process; a key fills only a name that is unset. The
 environment never stands in for a missing or invalid file. The cast is exactly the `[[host.spirits]]` list:
@@ -448,6 +498,174 @@ older file that disagrees with a key the Host file sets (`operator.toml` `[regio
 `host_config_parse`, `host_config_cast_entry`, `host_config_cast_host_key`, `host_config_setting`,
 `host_config_older_file_disagrees`, `host_config_installed_missing`, `host_config_installed_refused` or
 `host_config_a2a_peer`.
+
+### Check that a cast will launch (`maos preflight`)
+
+`maos preflight --config <host.toml>` evaluates the launch gate list that installed boot runs, over the Host file's
+installed members, and prints the verdict without starting anything ([ADR-076](../adr/ADR-076-validation-and-launch-run-one-gate-list.md)).
+It resolves the file the way `maos serve` does (a bad file exits 78 with the same `host_config_*` kind), opens every store
+read-only (a running Host is not disturbed: no lock, no row, no file written), opens no connection and resolves no name. It
+is a verb of the network build only.
+
+```sh
+maos preflight --config /srv/maos/host.toml                      # every installed member, in boot order
+maos preflight --config host.toml --installed researcher         # judge this installed Spirit (last, if it is not in the cast)
+maos preflight --config host.toml --package researcher.json      # a signed package, in its member's place or last
+```
+
+`--package` takes a `SignedPackage` JSON (`maos-spirit publish --dry-run --output <file>` writes one). It is installed
+offline into a scratch registry root seeded from the Host's own, evaluated, and removed; the Host's registry root is not
+touched. `maos-spirit validate --host <host.toml> --package <file>` runs exactly this and prints its JSON and exit code.
+
+A `public-vetted` package is installed offline through the same install-time admission as `maosctl spirit install` and is refused (exit 2) without an attestation, even if the identical installed generation holds a valid `vetting.json` (`RELEASE-HOLDS.md` row 35-7.a (12)); preflight says unavailable, never accepted. The package file is read up to 128 MiB, its Spirit id must be one safe path segment, and the seed copy of the Host registry follows no symbolic link.
+
+The document is `maos.preflight.v1`:
+
+```json
+{ "schema": "maos.preflight.v1", "host_file": "/srv/maos/host.toml",
+  "members": [ { "name": "researcher", "version": "1.0.0", "source": "cast", "requested": false,
+                 "outcome": "refused", "code": "installed_publisher_unanchored", "warnings": ["unbudgeted"],
+                 "failures": [ { "gate": "publisher_pin", "code": "installed_publisher_unanchored" },
+                               { "gate": "runner_compile", "code": "launch_compile_failed" } ],
+                 "skipped": [] } ] }
+```
+
+`outcome` is `accepted`, `held` (an active quarantine hold: boot loads it fenced) or `refused`; `code` is the first failing
+gate's code (`launch_held` for a hold); `failures` lists every failing gate in list order; `skipped` names gates that need a
+manifest that did not pass. Warnings are `yanked` (a recorded `warn` yank outcome) and `unbudgeted`. The codes the list adds
+are `launch_compile_failed`, `launch_revoked`, `launch_gate_unavailable` (a gate that cannot be evaluated refuses) and
+`launch_held`.
+
+Exit codes: **0** every requested member (every member, when none is requested) is accepted; **1** one is held or refused;
+**2** an input cannot be read (a package, an unknown `--installed` name, the log, the encrypted-file credential store); **78**
+the Host file or a setting it feeds is refused, as `maos serve` refuses it.
+
+The guarantee is the Host file's cast at the time preflight ran: a yank the Host has not yet polled, a Spirit loaded later
+with `maosctl load`, a file that changes before boot and the live runtime's own start are not judged (`RELEASE-HOLDS.md` row
+35-7.a). The compile gate runs `maos-wasm-runner --compile-check` in a sandboxed child, so the runner must be installed beside
+`maos`. `maos-spirit` finds `maos` through `MAOS_BIN_PATH`, then its own directory, never `PATH`.
+
+### See every upgrade refusal before switching binaries (`maos preflight --upgrade`)
+
+Run `maos preflight --config <host.toml> --upgrade` with the **new** release's `maos` before you switch a Host to it. It
+reads the Host file as `maos serve` does and lists, with the line that fixes each, what the new release will refuse or warn
+about for that Host. It writes nothing and opens no connection; the only network traffic is name resolution, through each
+outbound class's own resolver. It takes neither `--installed` nor `--package` (exit 2: one question per run).
+
+```sh
+maos preflight --config /srv/maos/host.toml --upgrade
+```
+
+The document is `maos.preflight-upgrade.v1`: `members` (each cast member's launch disposition, in boot order: installed
+members by the launch gate list above, members named by a manifest path by the gates that need no signed package),
+`endpoints` (every endpoint the Host is configured to reach, admitted or refused), `workers` (each budgeted Worker's bound
+models and whether their price rows exist and carry `max_output_tokens`), `subjects` (every subject the Host starts and
+whether the budget policy names it) and `findings`. A finding is `{section, subject, code, severity, fix}`; `severity` is
+`failure` (the new release refuses it), `held` or `warning`. A parse failure of an operator file (`operator.toml`, the
+Host file) is reported as a fixed reason and a line and column, never the line itself: it may hold a credential.
+
+| Finding | Code | Fix line |
+|---|---|---|
+| A configured endpoint answers a private or loopback address no flag or declaration admits | `outbound_private_refused`, `outbound_loopback_refused`, `outbound_http_refused` | the one `outbound_private` element `<class>=<scheme>://<host>:<port>` that admits exactly that endpoint |
+| An endpoint no declaration can admit: plain `http` to a name (`MAOS_OLLAMA_URL=http://localhost:11434`) or a link-local or reserved answer | `outbound_http_refused`, `outbound_link_local_refused`, `outbound_reserved_refused` | what to change: the literal loopback address, or another endpoint |
+| A name that does not resolve from this machine | `outbound_unresolved` | fix resolution or the endpoint; boot resolves again |
+| The Ollama default is not declared (`MAOS_OLLAMA_URL` unset) | `provider_endpoint_undeclared` (warning; failure when a cast member names the `ollama` provider, `MAOS_DEFAULT_PROVIDER=ollama` selects it, or live inference mode has no other provider) | `provider=http://127.0.0.1:11434`, or `MAOS_OLLAMA_URL=skip` |
+| The operator's registry is plain `http` to a loopback address without `[registry] development_http = true` (a declaration alone does not admit it) | `registry_configuration_refused` | add `development_http = true` to `[registry]` in `operator.toml`, or use an `https` registry |
+| `[host.remote_door]` and `[host.a2a]` accept the same audience | `host_config_a2a` | give the door (`sso_audience`) and the A2A listener (`[host.a2a] audience`) different audiences |
+| An MCP server's `MAOS_MCP_<S>_ALLOW_PRIVATE` is not `1`, `true`, `0` or `false` | `mcp_static_allow_private_invalid` (failure); an incomplete or invalid `MAOS_MCP_<S>_OAUTH_*` set gives `oauth_config_incomplete` or `oauth_config_invalid` (warning: the server is left unconfigured) | correct or unset the named setting |
+| A cohort peer endpoint that is not `tls://<ip>:<port>`, or a `MAOS_SIEM_ENDPOINT` or `MAOS_LOOM_POSTGRES` boot cannot parse | `outbound_url_invalid` | correct the setting (its value is never printed) |
+| `MAOS_SECRETS_BACKEND=encrypted-file` | `report_secrets_backend_unread` (failure: boot reads provider keys only through the encrypted store, which the report does not unlock, so provider registration and credential-dependent member checks are not judged); `secrets_backend_requires_kms` (failure) when neither `MAOS_KMS_MASTER_KEY` nor `MAOS_KMS_ENDPOINT` is set | judge with `MAOS_SECRETS_BACKEND=env` and the keys exported, or set a KMS source |
+| `MAOS_INFERENCE_MODE=live` with no provider to answer it and Ollama switched off | `inference_live_provider_unavailable` | export a provider key or configure Ollama |
+| An installed Spirit no publisher pin anchors | `installed_publisher_unanchored` | the `publisher_pins_file` entry for the key of the installed package (confirm the key with its publisher first) |
+| A `provider_endpoint_pin` computed over `http://localhost:11434` | `endpoint_pin_mismatch` | the pin over the endpoint this Host registers: `http://127.0.0.1:11434`, or with an explicit `MAOS_OLLAMA_URL` the SHA-256 of that exact value (the value is not printed) |
+| A budgeted Worker's grant binds no model for a provider it reaches | `budget_model_unbound` (warning) | bind one in `[grant.egress_models]` of the host grants file |
+| A bound model with no price row | `budget_unpriced` (warning) | add the price row to the budget policy file |
+| A price row without `max_output_tokens` | `budget_output_cap_unbounded` (warning) | add that field to the row |
+| A subject with no budget entry | `unbudgeted` (warning under `budget_refusal = warn`), `budget_absent` (failure under `refuse`) | add a `budgets` entry for the subject; a schema-1 Worker (`cli_wrapper.schema1`) has no identity and is never matched by an entry, so move its manifest to `manifest_schema_version = 2` with a `class_name` and budget that name (or, under `refuse`, set `budget_refusal = "warn"`) |
+| A file the report reads and cannot read (`MAOS_COHORT_DAEMON_CONFIG`, `MAOS_HOST_GRANTS`, the operator registry configuration, a Worker manifest) | `report_source_unreadable`, `worker_manifest_unusable` | make it readable: an unreadable source is never a clean report |
+
+Exit codes: **0** warnings only (or nothing); **1** a member is held or refused, or an endpoint or source fails; **2** an
+input cannot be read or the arguments are wrong; **78** the Host file or a setting it feeds is refused, as `maos serve`
+refuses it. The four hosted vendors are always configured endpoints, so a machine with no name resolution reports
+`outbound_unresolved` for them: that describes the machine running the report.
+
+The report observes; **boot stays authoritative.** Names are resolved when the report runs and again at boot, the files may
+change in between, and a Worker launched later through `maosctl load` or a delegation the Host file does not name is not
+judged (`RELEASE-HOLDS.md` row 35-8.a). Do not switch a Host to v1.2.0 until this report is clean or its findings are ones you
+accept.
+
+### Direct the Host from another machine (`[host.remote_door]`)
+
+The operator door listens on loopback only. To direct a Host from another machine, serve the door over TLS with
+`[host.remote_door]` in the Host file. It is off by default: with no table nothing listens and no TLS file is read.
+
+```toml
+[host]
+sso_issuers = ["https://idp.example"]
+sso_audience = "https://door.example"   # must differ from every [host.a2a] audience
+sso_jwks_file = "jwks.json"
+
+[host.remote_door]
+bind = "0.0.0.0:7601"             # any ip:port with a nonzero port
+tls_cert = "tls/door.pem"         # relative to this file
+tls_key = "tls/door.key"          # a private regular file: not a symlink, mode 0600
+# [host.remote_door.limits]       # every key optional
+# connections = 16                # 1..=1000 open connections
+# handshake_secs = 5              # 1..=60
+# request_secs = 5                # 1..=60
+```
+
+- **SSO is required.** A table with no `sso_*` key and no `MAOS_SSO_*` name refuses the boot `host_config_remote_door_sso`
+  (exit 78). If SSO is configured but its identity provider or key set is down, the door still binds and answers 503
+  `operator_unavailable` until it recovers.
+- **The assertion is the only credential.** Each request carries `X-Maos-Operator-Assertion`. Any `Authorization` header is
+  refused 400 `operator_bearer_offhost`; no assertion is 401 `operator_assertion_required`; an assertion that does not verify is
+  401. The same per-verb Cedar decision as on loopback applies to the asserted principal. The door bearer never travels off-host.
+- **Other refusals at boot** (exit 78): a malformed table or unreadable certificate or key, or a key file that is a symlink or
+  readable by group or others (`host_config_remote_door`); a build without online adapters (`remote_door_unsupported_build`);
+  a door `sso_audience` equal to an A2A audience (`host_config_a2a`).
+- **Client.** `maosctl` reaches it with an https endpoint, the CA that signed the server certificate and an assertion; no
+  bearer is read or sent, and a set `MAOS_OPERATOR_BEARER_TOKEN` is a configuration error:
+
+  ```sh
+  export MAOS_OPERATOR_HTTP_ENDPOINT=https://host.example:7601
+  export MAOS_OPERATOR_CA_FILE=/etc/maos/door-ca.pem
+  export MAOS_OPERATOR_ASSERTION_FILE=$HOME/.maos/assertion.jwt   # mode 0600
+  maosctl status
+  ```
+
+  A certificate that does not chain to the CA fails the handshake before any request byte; an unreachable door exits 69 and
+  never falls back to the local home. The host in the URL may be a DNS name or an IP address and must be named in the
+  certificate.
+- **What this does not claim** (`RELEASE-HOLDS.md` row 35-9.a): an assertion is valid for anyone who holds it until it expires;
+  a certificate or key change needs a restart; refused handshakes and requests are counters and a rate-limited stderr line, not
+  log rows; the door binds after the cast has registered; with SSO off the loopback door's principal is still the shared
+  `single-bearer`.
+- `maos verify --offline` leg `claim.hole2.operator` re-derives the refusals (bearer 400, no assertion 401) over a loopback
+  scratch listener.
+
+### Anchor an installed Spirit's publisher
+
+An installed Spirit boots only against a publisher key you anchor in the publisher pins file. The file lives
+outside the registry root and is read once at boot through the protected installer-file reader, so a writer to
+the registry root cannot move the anchor. `maosctl spirit install <name>@<version>` prints the entry to add
+(`publisher_pin`, in its JSON summary); it writes nothing outside the registry root.
+
+```json
+{
+  "version": 1,
+  "pins": [
+    { "kind": "spirit", "name": "researcher",
+      "keys": [ { "algorithm": "ed25519", "public_key": "<64 hex digits>" } ] }
+  ]
+}
+```
+
+`kind` is `spirit`, `algorithm` is `ed25519`, `public_key` is 32 bytes of hex; unknown fields, a repeated entry or
+key and an entry with no key are refused. To rotate a publisher key: add the new key to the entry, run
+`maos-registry-server release-pin <name>`, reinstall the new version. Before upgrading, anchor every installed
+Spirit: an installed Spirit with no entry is refused. A writer with root or installer authority, and a debug
+build (which trusts the invoking user), are outside this guarantee.
 
 ### Let cast members hand each other evidence
 
@@ -753,6 +971,7 @@ amd64 image size <= 140,022,361 B and the default cast's idle memory <= 50,000,0
 `memory.current`, 60 s after `maosctl status` = 0). Each run prints what it measured; the bounds are the
 measurement plus 10 % and live in `tests/integration/image-size-limit` and `tests/integration/idle-memory-limit`.
 The image-size bound was raised on 2026-12-20 from 140,022,361 B to 154,360,178 B (measured 140,327,435 B plus 10 %): the final-scope code growth of the MAOS initiative added about 305 KB; operator-approved.
+It was raised again on 2026-12-23 to 179,721,549 B (measured 163,383,227 B plus 10 %): `maos verify --offline` now links the WebAssembly compiler into `maos` for its launch-parity exercise, plus the other epic-35 growth; operator-approved. The attribution is in `docs/release/binary-size-attribution.md`.
 
 **T3 Workers are not supported in a container or pod.** They need a rootless container runtime (the detector
 probes `/usr/bin/podman`), which neither provides by default; neither deployment mounts a container socket or
@@ -775,8 +994,69 @@ not an invoice. Provider usage returned to a Worker through its egress proxy is
 recorded per Worker (by PID and task) as raw token counts, priced at read time. When a
 reply's usage cannot be read (missing, invalid, compressed, too large, interrupted or
 refused by the provider) the row shows a `usage_unknown` count instead of tokens: that
-spend is unknown, not zero, and is not in the totals. The report does not enforce a
-budget on Worker CLI egress.
+spend is unknown, not zero, and is not in the totals. The report itself enforces nothing:
+a Worker's budget is enforced at its egress proxy, as described next.
+
+### Budgets on a CLI Worker
+
+A CLI Worker is budgeted by its `[cli_wrapper] class_name`: when the budget policy has an
+entry for that name (any limit, zero included), the Worker's proxy holds its provider spend to
+that entry. A Worker with no entry (under the default `budget_refusal = warn`) and every
+schema-1 Worker are metered as before and never held; under `refuse` a Worker with no entry
+does not start. Enforcement covers `POST` requests to the provider endpoints the daemon meters
+(`api.anthropic.com` and `api.openai.com` by default).
+
+For each such request the proxy checks, before it connects to the provider: the route is a
+priced inference route (`/v1/messages`, `/v1/chat/completions` or `/v1/responses`;
+Anthropic's `/v1/messages/count_tokens` passes free), the request's `model` is exactly the
+model the Worker's grant binds for that provider, the policy has a price row for it, the body
+fits the row's `max_input_tokens`, the request carries an output cap (`max_tokens`,
+`max_completion_tokens` or `max_output_tokens`, by route) or the row pins one, it asks for one
+completion (`n` at most 1), and the worst case `price(max_input_tokens, cap)` is within
+`max_attempt_micro_usd`. The attempt is then reserved in the same ledger, window and limits as
+a router call. A refused request is answered **HTTP 503 with the code as the body**, no byte
+reaches the provider, and a `sandbox.block.egress.<destination>` row records the code
+(`budget_route_unpriced`, `budget_model_unbound`, `budget_unpriced`, `budget_liability`,
+`budget_zero`, `budget_halted`, `budget_epoch_closed`, `budget_admissions`,
+`budget_outstanding`, `budget_unavailable` and the other router codes); a journal failure is
+answered 502. The proxy never rewrites a request.
+
+- **`max_output_tokens`.** A price row may carry `"max_output_tokens": N` (1 to 100,000,000).
+  A Worker request with no output cap is reserved at that ceiling and forwarded unchanged; a
+  request with no cap and a row without the field is refused `budget_liability`. The field
+  bounds new reservations only: it is not part of the price book identity, so adding it
+  mid-month does not refuse the current window, and the router never reads it. Pin it at or
+  above the provider's own default so a request with no cap cannot settle above its reservation.
+- **`[grant.egress_models]` is required for a budgeted Worker.** The Worker's grant must bind
+  its model for each provider it calls (one model per provider, and exactly one grant naming the
+  Worker's command), and its requests must send exactly that model string: an alias or dated id
+  differs, and a CLI that calls a second (for example a smaller) model has that call refused.
+  Without a binding every call to that provider is refused `budget_model_unbound`, and the Host
+  prints one `maos: warn:` line at the Worker's spawn naming the class and the provider.
+- **Refused as unpriceable.** The reservation assumes the body bounds the input the provider
+  bills, so a request is refused `budget_route_unpriced` when it names input the provider reads
+  itself or a feature the provider runs and bills apart: `previous_response_id`, `conversation`,
+  `file_id`, `file_url`, `container`, `mcp_servers`, `web_search_options`, Gemini `fileData`,
+  `file_uri` and `fileUri`, an `image_url` that is not an inline `data:` URI, a `source` of
+  `"type":"url"`, a stored-prompt object under `prompt`, and any entry of the top-level `tools`
+  array that is not a plain function tool (OpenAI chat `function`; OpenAI responses `function`
+  or `custom`; Anthropic no `type` or `custom`). These keys are refused at any depth outside
+  `tools`, so a tool call's own arguments that happen to use such a key name are refused too.
+  Inline base64 images and files are bounded by the body and stay allowed. A Worker that sends
+  remote image URLs, chains by response id, or enables hosted web search or code execution is
+  refused until it stops; a request that repeats any top-level key is refused `budget_liability`.
+- **Settlement.** A completed call is settled at the usage its reply reports (Anthropic cache
+  creation and cache read input at the row's input rate). A reply whose usage cannot be read
+  stays charged at its reservation. Carry the dearest rate that can apply in the price row.
+- **After a breach.** When a reconciliation tick finds a subject's spend above its limit, its
+  Workers' calls are refused `budget_halted` at the proxy; no kernel deny is published for a
+  Worker subject. A limit edit takes effect at the next boot.
+- **Where it does not apply.** Worker CLI egress is not budget-enforced for a Worker the policy
+  does not name (under `budget_refusal = warn`) or for a schema-1 Worker: its spend is metered
+  and reported, never held. Nor for a non-`POST` request, a destination that is not a metered
+  provider, or a provider the daemon did not bind. See
+  `RELEASE-HOLDS.md` row 35-5.a. `maos verify --offline` leg `claim.hole3.metering` re-derives
+  the refusals; on a Host left on `warn` its evidence says so.
 
 `session_principal` means an operator-bound boot session principal, not an
 authenticated end user; `write_target_proxy` is a pid-keyed, lifetime-cumulative

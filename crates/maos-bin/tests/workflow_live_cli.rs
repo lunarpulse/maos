@@ -277,7 +277,9 @@ fn replay(mut cmd: Command) -> Command {
 fn live(dir: &Path, fake: &Fake, args: &[&str], max: Option<&str>) -> Command {
     let mut cmd = maos(dir, args);
     cmd.env("MAOS_INFERENCE_MODE", "live")
-        .env("MAOS_OLLAMA_URL", &fake.url);
+        .env("MAOS_OLLAMA_URL", &fake.url)
+        // Story 35.2: plain http to a loopback fake needs the operator's declaration.
+        .env("MAOS_OUTBOUND_PRIVATE", format!("provider={}", fake.url));
     if let Some(max) = max {
         cmd.env(MAX_CALLS, max);
     }

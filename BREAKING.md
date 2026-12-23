@@ -16,6 +16,145 @@ The ABI Stability Triple and the compatibility window live in
 [`STABILITY.md`](./STABILITY.md) (generated from workspace state). This file is
 the human-authored change ledger that complements it.
 
+## 2026-12-21 — Installed boot runs one launch gate list: a component that cannot compile is refused before a pid, and a revocation list is read before boot (Story 35.7, `pch/35.7`, ships in `v1.2.0`)
+
+**What changed.** Installed boot now evaluates one ordered gate list per cast member before it loads anything
+([ADR-076](docs/adr/ADR-076-validation-and-launch-run-one-gate-list.md)), the same list `maos preflight --config <host.toml>`
+and `maos-spirit validate --host <host.toml> --package <package>` evaluate, and OKR-1 hole 5 (validation guarantees launch)
+is closed. Four things an operator can see differ from `v1.1.0` and the earlier `v1.2.0` builds:
+
+1. A component the runner cannot compile (the engine refuses it, or it imports an unsupported `maos:spirit` major) is
+   refused **before a pid exists** with the code `launch_compile_failed`. It used to start and fail inside the runner
+   session. The check runs `maos-wasm-runner --compile-check` in a short sandboxed child, so each installed member is
+   compiled twice per boot; a runner that cannot be started refuses the member `launch_gate_unavailable`.
+2. Boot reads the revocation list file (`latest.signed.json` in the CRL directory, `MAOS_CRL_PATH`) **before** installed boot.
+   A signed list that matches an installed member's class and version refuses it `launch_revoked` (the poller started after
+   installed boot and applied it to the kernel only). A list file that is present and does not verify (signed by another key, or
+   `MAOS_CRL_TRUST_ANCHOR_PUB_HEX` unset) refuses **every** installed member `launch_gate_unavailable`; the poller used to log
+   it and boot anyway. A recorded `auto-revoke` yank outcome refuses its member `launch_revoked`, a recorded `warn` outcome boots
+   it with the warning `yanked`.
+3. A member refused at boot now writes one `launch.<name>:refused` telemetry row (and one `launch.<name>:accepted` or `:held`
+   row per member that boots), carrying the member, the outcome, the code and the warnings, ids and codes only, plus the
+   vetter-key row `admission rejected: <code>` for a `launch_*` refusal. The stderr line, the first refusal's existing
+   code and `host_config_installed_refused` (exit 78 under `serve`) are unchanged.
+4. A member that fails more than one gate has every failing gate evaluated, and `maos preflight` lists all of them, but boot
+   journals only the first, as before.
+
+**Who is affected.** Operators whose cast holds an installed component the runner cannot compile, whose CRL directory holds a
+stale, foreign-signed or anchor-less `latest.signed.json`, or whose scripts read the old late session failure. `ABI_VERSION`
+(`1`), the guest wire (`wit/`), the manifest schema and every Host key are unchanged; no key was added and there is no warning
+release.
+
+**Detection.** `maos preflight --config <host.toml>` prints the disposition of every installed member before the Host
+boots; at boot the stderr line `maos: installed spirit '<name>' refused at boot: <code>` and the `launch.<name>:refused` row
+name it.
+
+**Migration:** Run `maos preflight --config <host.toml>` (and `maos-spirit validate --host <host.toml> --package <package>`
+before publishing) and fix what it lists: rebuild or replace a component whose code is `launch_compile_failed`; for a CRL
+file that is present and unverifiable, remove it, replace it with a list signed by the trust anchor, or set
+`MAOS_CRL_TRUST_ANCHOR_PUB_HEX`; make `maos-wasm-runner` available beside `maos` where `launch_gate_unavailable` names the
+compile child. Scripts that expected the late runner-session failure should read the refusal at boot instead. Re-run the Host;
+no other change is needed.
+
+## 2026-12-21 — A budgeted CLI Worker is refused unless its grant binds the model, a price row prices it and its requests carry a cap (Story 35.5, `pch/35.5`, ships in `v1.2.0`)
+
+**What changed.** A CLI Worker whose `[cli_wrapper] class_name` has an entry in the budget policy now has its provider spend
+held at its egress proxy ([ADR-074](docs/adr/ADR-074-budget-precondition-to-start.md), amended), and OKR-1 hole 3 (metering)
+is closed. `v1.1.0` and the earlier `v1.2.0` builds metered such a Worker and never refused it. Its `POST` to a provider the
+daemon meters is now refused (HTTP 503, the code as the body, no upstream byte) unless the request's `model` is the model its
+grant binds (`[grant.egress_models]`, exactly one grant naming its command), the policy has a price row for that model, the
+route is `/v1/messages`, `/v1/chat/completions` or `/v1/responses`, and the request carries an output cap or the price row
+pins the new optional `max_output_tokens` (1 to 100,000,000). The proxy also refuses (`budget_route_unpriced`) a request
+whose input the body does not bound or whose features the provider bills apart: a remote image URL or file reference
+(`image_url` not an inline `data:` URI, `file_id`, `file_url`, a `source` of `"type":"url"`), `previous_response_id`,
+`conversation`, `container`, a stored `prompt` object, `web_search_options`, `mcp_servers`, and any `tools` entry that is
+not a plain function (or, on the responses route, custom) tool, so hosted web search, code execution, file search and
+computer use are refused; a request repeating any top-level key is refused `budget_liability`. A Worker with no policy entry, a schema-1 Worker and a Host on
+the default `budget_refusal = warn` are unchanged.
+
+**Who is affected.** Operators whose budget policy names a Worker class name: a Worker whose grant binds no model for a
+provider, whose CLI calls a second model, whose requests carry no output cap against a price row without `max_output_tokens`,
+or whose bound model has no price row, or that sends remote image URLs, chains by `previous_response_id` or enables a
+hosted tool. `ABI_VERSION` (`1`), the guest wire (`wit/`), the manifest schema and the policy
+`version` (1) are unchanged.
+
+**Detection.** The Worker's provider calls fail with HTTP 503 and one of `budget_model_unbound`, `budget_route_unpriced`,
+`budget_unpriced` or `budget_liability` as the body, and the Transparency Log holds a `sandbox.block.egress.<destination>`
+row with the code as its reason. A Worker spawned with a budget and no bound model for a provider it can reach prints one
+`maos: warn: Worker class ... binds no model` line. A budgeted Worker with no budget controller bound does not start.
+`maos preflight --config <host.toml> --upgrade` lists each budgeted Worker's missing model binding (`budget_model_unbound`), unpriced bound model (`budget_unpriced`) and price row without `max_output_tokens` (`budget_output_cap_unbounded`), with the line that fixes it.
+
+**Migration:** For each budgeted Worker class name: bind its model in the operator's `MAOS_HOST_GRANTS` file with
+`[grant.egress_models]` (`anthropic = "claude-…"`, the exact string the CLI sends, one model per provider); add a price row for
+that provider and model to the budget policy; and add `"max_output_tokens": N` to the row (at or above the CLI's own default
+output cap) so a request with no cap is reserved at that ceiling. Make the Worker send images inline (base64 `data:`),
+resend its history instead of `previous_response_id` or `conversation`, and use only its own function tools; a Worker that
+needs a remote URL, a stored conversation or a hosted tool cannot be budgeted. To keep a Worker unheld, remove its entry from the budget
+policy (it is then metered only, under `warn`). Re-run the Host; no other change is needed.
+
+## 2026-12-21 — A private or loopback raw-stream endpoint needs an `outbound_private` declaration (Story 35.3, `pch/35.3`, ships in `v1.2.0`)
+
+**What changed.** The raw streams the Host opens now connect only through `maos_domain::outbound::VettedAddrs`
+([ADR-075](docs/adr/ADR-075-one-policed-outbound-factory.md), amended), and OKR-1 hole 1 (outbound) is closed. A cohort
+peer, a Worker's upstream, the SIEM collector and the collective Postgres store (`MAOS_LOOM_POSTGRES`, a TCP host) that
+answers a private or loopback address is reachable only when `outbound_private` declares the exact endpoint in its class
+(`cohort=tls://addr:port`, `worker_egress=http://127.0.0.1:port` or `https://host:port`, `siem=tls://host:port`,
+`postgres=tcp://host:port`), or, for the SIEM sink, when `MAOS_SIEM_ALLOW_PRIVATE` is set as before. `v1.1.0` dialed a
+cohort peer at any address, admitted a literal loopback Worker upstream by code, and connected the store to whatever its
+connection string named; there is no warning release for this change (operator ruling E35-Q1, 2026-12-18). A link-local or
+reserved answer is refused whatever is declared. A public endpoint behaves as before, and a Unix-socket Postgres host is
+unchanged.
+
+**Who is affected.** Operators whose cohort peers, Worker destinations, SIEM collector or collective store sit on private
+or loopback addresses (an in-enclave cohort, a lab Worker proxy to a local fixture, a Postgres on the same host or
+network). Hosts that reach only public addresses are unaffected. `ABI_VERSION` (`1`), the guest wire (`wit/`) and the
+manifest schema are unchanged.
+
+**Detection.** The cohort route is refused before any socket with a typed `outbound_*` refusal; a Worker request is refused
+`unsafe-upstream-resolution`; the SIEM delivery fails with the `outbound_*` code; `maos serve` with a refused store stops at
+schema init (`maos: loom-lite schema init failed: ... outbound_private_refused`). `maos preflight --config <host.toml> --upgrade` lists
+each undeclared endpoint (every pair `outbound_io::configured_endpoints` returns, Worker grants included) with the one
+`outbound_private` element that admits it.
+
+**Migration:** Add one `outbound_private` element per private or loopback stream endpoint, in the Host file or in
+`MAOS_OUTBOUND_PRIVATE` (comma-joined): `cohort=tls://10.0.1.7:9443` for each cohort peer address and port,
+`worker_egress=http://127.0.0.1:8080` (or `https://host:port` for a granted name that resolves privately) for each such
+Worker destination, `siem=tls://10.0.0.5:6514` for the collector (or keep `MAOS_SIEM_ALLOW_PRIVATE=1`), and
+`postgres=tcp://10.0.2.9:5432` for the store's host and port. Re-run the Host; no other change is needed.
+
+## 2026-12-21 — A private or loopback endpoint needs an `outbound_private` declaration (Story 35.2, `pch/35.2`, ships in `v1.2.0`)
+
+**What changed.** Every HTTP request the Host makes (provider, registry, MCP, KMS, OTLP, A2A, OAuth and OIDC) now goes
+through one policed factory ([ADR-075](docs/adr/ADR-075-one-policed-outbound-factory.md)). A private or loopback
+endpoint, and plain `http` to a literal loopback address, is reachable only when the exact `class=scheme://host:port`
+is declared in the new Host key `outbound_private` (`MAOS_OUTBOUND_PRIVATE`, absent means none) or an existing
+per-endpoint flag admits it (`MAOS_MCP_<S>_ALLOW_PRIVATE`, `MAOS_MCP_<S>_OAUTH_ALLOW_PRIVATE`, `MAOS_OTLP_ALLOW_PRIVATE`,
+`MAOS_KMS_ALLOW_PRIVATE`, `[host.a2a] outbound_allow_private`, the registry's `development_http`). `v1.1.0` admitted
+literal-loopback `http` for KMS, OTLP, A2A and OAuth-MCP without a flag, left the Researcher's MCP servers unpoliced, and
+admitted any provider and registry endpoint; there is no warning release for this change (operator ruling E35-Q1,
+2026-12-18). The default Ollama endpoint is now `http://127.0.0.1:11434` (it was `http://localhost:11434`; a name over
+plain `http` is never admitted), so a Spirit pinned with `provider_endpoint_pin` to the old default is refused
+`endpoint_pin_mismatch` and needs the new pin. Raw-stream connectors (Worker egress upstream, SIEM sink, cohort TCP)
+are unchanged here; hole 1 stays open until story 3.
+
+**Who is affected.** Operators whose Host reaches a provider, registry, MCP server, KMS sidecar, OTLP collector, A2A peer
+or OIDC issuer on a private or loopback address, an in-host Ollama at the default endpoint, or a Researcher MCP server on a
+private address. Hosts that reach only public `https` endpoints are unaffected. `ABI_VERSION` (`1`), the guest wire
+(`wit/`) and the manifest schema are unchanged.
+
+**Detection.** The request is refused with `outbound_private_refused`, `outbound_loopback_refused` or
+`outbound_http_refused`; a static MCP URI or a KMS or OTLP endpoint refuses the boot (`mcp_static_uri_refused`, exit 78,
+and the KMS and OTLP endpoint refusals); an undeclared Ollama default is not registered and one
+`provider_endpoint_undeclared` log row names the declaration to add.
+
+**Migration:** For each private or loopback endpoint the Host uses, add `<class>=<scheme>://<host>:<port>` to
+`outbound_private` in the Host file, or join the elements with `,` in `MAOS_OUTBOUND_PRIVATE`, for example
+`outbound_private = ["provider=http://127.0.0.1:11434", "mcp=https://mcp.corp.example:8443"]` (classes: `provider`,
+`registry`, `mcp`, `kms`, `push`, `otlp`, `a2a`, `oidc`; the port is mandatory, `http` only to a literal loopback
+address, `localhost` is a name). Replace an explicit `MAOS_OLLAMA_URL=http://localhost:11434` with
+`http://127.0.0.1:11434` and recompute any `provider_endpoint_pin` with
+`printf %s 'http://127.0.0.1:11434' | sha256sum`. `maos preflight --config <host.toml> --upgrade` lists each undeclared endpoint, and the pin over the old default.
+
 ## 2026-11-26 — `[consent]` requires manifest schema 9 (Story 22-9, `22-9-manifest-schema-9`, ships in `v1.1.0`)
 
 **What changed.** `MANIFEST_SCHEMA_VERSION` is now 9 (the supported window is `1..=9`; schemas 1 to 8 still load). A

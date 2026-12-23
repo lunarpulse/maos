@@ -16,7 +16,8 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 #[cfg(feature = "oauth")]
 use std::time::Instant;
 
-use maos_domain::ports::io_subsystem::{HttpExchange, IoSubsystemPort};
+use maos_domain::outbound::PolicedPort;
+use maos_domain::ports::io_subsystem::{HttpExchange, IoError, IoSubsystemPort};
 use maos_domain::ports::mcp::{
     AuditState, CallScope, McpCallResponse, McpError, McpRequest, McpResponse, McpTransportId,
     NotDispatchedReason, UnknownDetail, WritePermit,
@@ -129,7 +130,7 @@ impl View {
 /// Streamable HTTP transport — DEFAULT at v0.5-α. Deliberately not `Debug`:
 /// it holds the bearer (or the OAuth client, which holds the client secret and the token).
 pub struct StreamableHttpTransport {
-    transport_inner: Arc<dyn IoSubsystemPort>,
+    transport_inner: PolicedPort,
     endpoint_url: String,
     bearer: Option<Arc<str>>,
     /// CR-1 era cache and the OAuth client, shared by every scoped view of this transport.
@@ -142,11 +143,7 @@ impl StreamableHttpTransport {
     /// `bearer`, when present, is sent as `Authorization: Bearer` on every
     /// request (CR-5); absent, no `Authorization` header is sent. Surrounding
     /// ASCII whitespace (a pasted or file-read `\r\n`) is trimmed (review BH-1).
-    pub fn new(
-        transport_inner: Arc<dyn IoSubsystemPort>,
-        endpoint_url: String,
-        bearer: Option<String>,
-    ) -> Self {
+    pub fn new(transport_inner: PolicedPort, endpoint_url: String, bearer: Option<String>) -> Self {
         Self::with_shared(
             transport_inner,
             endpoint_url,
@@ -160,7 +157,7 @@ impl StreamableHttpTransport {
     }
 
     fn with_shared(
-        transport_inner: Arc<dyn IoSubsystemPort>,
+        transport_inner: PolicedPort,
         endpoint_url: String,
         bearer: Option<Arc<str>>,
         shared: Shared,
@@ -182,7 +179,7 @@ impl StreamableHttpTransport {
     /// A port that may redirect is refused: it could forward a token to another resource.
     #[cfg(feature = "oauth")]
     pub fn with_oauth(
-        transport_inner: Arc<dyn IoSubsystemPort>,
+        transport_inner: PolicedPort,
         oauth: crate::oauth::OAuthClient,
     ) -> Result<Self, crate::oauth::OAuthError> {
         if !transport_inner.never_follows_redirects() {
@@ -203,7 +200,7 @@ impl StreamableHttpTransport {
     /// This transport again: the same shared state, the same view of one call.
     fn duplicate(&self) -> Self {
         Self {
-            transport_inner: Arc::clone(&self.transport_inner),
+            transport_inner: self.transport_inner.clone(),
             endpoint_url: self.endpoint_url.clone(),
             bearer: self.bearer.clone(),
             shared: Arc::clone(&self.shared),
@@ -300,6 +297,13 @@ impl StreamableHttpTransport {
             ),
         };
         response.map_err(|error| {
+            // The policed port refuses a 3xx without following it and keeps its status, as the
+            // adapter's own 3xx answer is classified.
+            if let IoError::Transport(text) = &error {
+                if let Some(Some(status)) = maos_domain::outbound::redirect_status(text) {
+                    return McpTransportError::HttpStatus { status, body: None };
+                }
+            }
             let message = if self.declares_oauth() {
                 "OAuth MCP exchange failed".into()
             } else {
@@ -1067,14 +1071,14 @@ impl McpTransport for StreamableHttpTransport {
                 if !view.resource.never_follows_redirects() {
                     return None;
                 }
-                Some(base.with_io(Arc::clone(io)))
+                Some(base.with_io(io.clone()))
             }
             // An OAuth server without a scoped OAuth view has no scoped transport.
             (Some(_), None) => return None,
             (None, _) => None,
         };
         Some(Arc::new(Self {
-            transport_inner: Arc::clone(&view.resource),
+            transport_inner: view.resource.clone(),
             endpoint_url: self.endpoint_url.clone(),
             bearer: self.bearer.clone(),
             shared: Arc::clone(&self.shared),

@@ -971,6 +971,7 @@ async fn start_after_retiring_authored_path(
     let bound = Arc::clone(&core);
     let admitted = maos_bin::admission::load_admit_start_unarchived(
         &maos_bin::admission::AdmissionDeps {
+            budget: &maos_bin::budget_gate::UNCONFIGURED,
             providers: None,
             iac: Some(&world.iac),
             scheduler: &world.scheduler,

@@ -28,7 +28,7 @@ fn complete(
     });
     if gemini {
         GeminiProvider::with_api_key(
-            io,
+            maos_domain::outbound::fixture::policed(io),
             "https://test.invalid".into(),
             "gemini-3.5-flash-lite".into(),
             "key".into(),
@@ -38,7 +38,7 @@ fn complete(
         OpenAiProvider::compatible(
             "kimi",
             SecretKey::KimiApiKey,
-            io,
+            maos_domain::outbound::fixture::policed(io),
             "https://test.invalid".into(),
             "kimi-k3.1-pro".into(),
             Some(Arc::new(Store(SecretKey::KimiApiKey, "key".into()))),
@@ -99,7 +99,7 @@ fn model_override_cannot_escape_admitted_pin_f1() -> TestResult {
         status: 200,
     });
     let driver = GeminiProvider::with_api_key(
-        io.clone(),
+        maos_domain::outbound::fixture::policed(io.clone()),
         "https://test.invalid".into(),
         "gemini-3.5-flash-lite".into(),
         "key".into(),
@@ -130,7 +130,7 @@ fn invalid_configured_model_refuses_f1() {
     });
     assert!(matches!(
         GeminiProvider::with_api_key(
-            io,
+            maos_domain::outbound::fixture::policed(io),
             "https://test.invalid".into(),
             "model?query".into(),
             "key".into()
@@ -239,7 +239,7 @@ fn vendor_errors_and_display_are_bounded_f5() -> TestResult {
         status: 429,
     });
     let driver = GeminiProvider::with_api_key(
-        io,
+        maos_domain::outbound::fixture::policed(io),
         "https://test.invalid".into(),
         "gemini-3.5-flash-lite".into(),
         "gemini-test-key-0123456789".into(),
@@ -271,7 +271,7 @@ fn vendor_errors_and_display_are_bounded_f5() -> TestResult {
         assert!(!text.chars().any(char::is_control));
     }
     let driver = OpenAiProvider::with_api_key(
-        Arc::new(ErrorTransport),
+        maos_domain::outbound::fixture::policed(Arc::new(ErrorTransport)),
         "https://test.invalid".into(),
         "gpt-4o-mini".into(),
         "key".into(),
@@ -335,7 +335,7 @@ fn compatible_transport_errors_are_bounded_f5() -> TestResult {
         let driver = OpenAiProvider::compatible(
             id,
             key,
-            Arc::new(ErrorTransport),
+            maos_domain::outbound::fixture::policed(Arc::new(ErrorTransport)),
             "https://test.invalid".into(),
             model.into(),
             Some(Arc::new(Store(key, "key".into()))),

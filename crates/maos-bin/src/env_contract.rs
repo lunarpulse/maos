@@ -963,12 +963,32 @@ pub const MAOS_ENV_REGISTRY: &[EnvVar] = &[
     },
     EnvVar {
         name: "MAOS_OPERATOR_HTTP_ENDPOINT",
-        purpose: "maosctl endpoint override for the loopback operator door; valid only together with MAOS_OPERATOR_BEARER_TOKEN (Story 16-1)",
+        purpose: "maosctl endpoint override for the operator door; a loopback endpoint is valid only together with MAOS_OPERATOR_BEARER_TOKEN (Story 16-1); an https://<host>:<port> endpoint is valid alone, needs MAOS_OPERATOR_CA_FILE and an assertion, and refuses a set MAOS_OPERATOR_BEARER_TOKEN (Story 35.9)",
+        stability: EnvStability::UserFacing,
+    },
+    EnvVar {
+        name: "MAOS_OPERATOR_CA_FILE",
+        purpose: "maosctl: PEM file of the certificate authority that must sign the https operator door's server certificate; required with an https MAOS_OPERATOR_HTTP_ENDPOINT, otherwise unused; no bearer is ever sent to an https endpoint (Story 35.9)",
         stability: EnvStability::UserFacing,
     },
     EnvVar {
         name: "MAOS_BUDGET_POLICY_FILE",
         purpose: "daemon: JSON file declaring per-Spirit monthly inference budgets, the pinned price book and the admission bound (Story 24.6); unset means no budgets, invalid refuses the boot",
+        stability: EnvStability::UserFacing,
+    },
+    EnvVar {
+        name: "MAOS_BUDGET_REFUSAL",
+        purpose: "daemon and maos run: warn or refuse; what a Spirit or Worker with no budget policy entry meets at start and at a router attempt (refuse: budget_absent; unset means warn in v1.2.0: it starts with a logged warning); refuse needs MAOS_BUDGET_POLICY_FILE, an invalid or empty value refuses the boot (Story 35.4)",
+        stability: EnvStability::UserFacing,
+    },
+    EnvVar {
+        name: "MAOS_PUBLISHER_PINS_FILE",
+        purpose: "daemon: JSON file (version 1) anchoring, per installed Spirit name, the publisher keys allowed to run it; read once at boot through the protected installer-file reader (root-owned, no symlink, not group- or world-writable, at most 256 KiB). Unset means no Spirit is anchored, so every installed Spirit is refused installed_publisher_unanchored; a file that is unprotected, unreadable or invalid refuses the boot (publisher_pins_unprotected, publisher_pins_invalid) (Story 35.6)",
+        stability: EnvStability::UserFacing,
+    },
+    EnvVar {
+        name: "MAOS_OUTBOUND_PRIVATE",
+        purpose: "daemon and maos run: comma-separated `<class>=<scheme>://<host>:<port>` endpoints that may answer a private or loopback address, each for exactly that scheme, host and port in that class (classes: provider, registry, mcp, kms, push, otlp, a2a, oidc, worker_egress, in http or https, and the raw-stream classes siem and cohort in tls and postgres in tcp; an explicit port; no path, query, userinfo or fragment; http only to a literal loopback address, localhost excluded); link-local and reserved answers stay refused; unset declares nothing, an empty or invalid value refuses the boot (Host key `outbound_private`; Stories 35.2, 35.3)",
         stability: EnvStability::UserFacing,
     },
     EnvVar {
@@ -1108,8 +1128,8 @@ pub const MAOS_ENV_REGISTRY: &[EnvVar] = &[
     },
     EnvVar {
         name: "MAOS_BIN_PATH",
-        purpose: "Explicit maos binary path maosctl launches, ahead of the sibling executable and PATH",
-        stability: EnvStability::HarnessOnly,
+        purpose: "The maos binary maosctl launches (ahead of the sibling executable, then PATH) and maos-spirit validate --host relays maos preflight through (ahead of the sibling executable; never PATH)",
+        stability: EnvStability::UserFacing,
     },
     EnvVar {
         name: "MAOS_REPO_ROOT",

@@ -88,6 +88,8 @@ pub enum WorkerFailureReason {
     StateDirectory,
     BridgeSpawn,
     SpawnReport,
+    /// Story 35.4 — refused `budget_absent`: no budget entry for this Worker's class name.
+    BudgetAbsent,
     Other,
 }
 
@@ -102,6 +104,7 @@ impl WorkerFailureReason {
             Self::StateDirectory => "state_directory",
             Self::BridgeSpawn => "bridge_spawn",
             Self::SpawnReport => "spawn_report",
+            Self::BudgetAbsent => crate::budget_gate::CODE_ABSENT,
             Self::Other => "other",
         }
     }
@@ -503,7 +506,9 @@ pub fn parse_host_grants_toml(
             .ok_or_else(|| format!("grant[{i}]: missing signing_key_id"))?
             .to_string();
         let permitted_tier = match g.get("permitted_tier").and_then(|v| v.as_str()) {
-            Some(s) => parse_sandbox_tier(s)?,
+            // The location only: the refused value may be anything the operator typed.
+            Some(s) => parse_sandbox_tier(s)
+                .map_err(|_| format!("grant[{i}].permitted_tier: not a sandbox tier"))?,
             None => maos_domain::invariants::i9::SandboxTier::T3,
         };
         let mut permitted_egress_destinations = Vec::new();
@@ -571,6 +576,52 @@ fn read_bounded_grants(path: &std::path::Path) -> std::io::Result<String> {
     Ok(text)
 }
 
+/// A `MAOS_HOST_GRANTS` file that could not be used: what failed, the path, and why.
+#[cfg(feature = "network")]
+#[derive(Debug)]
+pub struct GrantsProblem {
+    /// `parse error` or `unreadable`.
+    pub what: &'static str,
+    pub display: String,
+    pub detail: String,
+}
+
+/// The grants and the exact text they were parsed from (`Some` only when it parsed), from ONE read
+/// of `MAOS_HOST_GRANTS`; the built-in grants when the variable is unset.
+///
+/// # Errors
+/// The file is unreadable, over the cap or does not parse.
+#[cfg(feature = "network")]
+pub fn try_read_host_grants() -> Result<
+    (
+        maos_domain::host_grant::StaticHostGrantAllowlist,
+        Option<String>,
+    ),
+    GrantsProblem,
+> {
+    let mut grants = vec![builtin_fixture_grant(), builtin_probe_grant()];
+    let mut parsed_text = None;
+    if let Some(path) = std::env::var_os("MAOS_HOST_GRANTS") {
+        let display = std::path::Path::new(&path).display().to_string();
+        let text = read_bounded_grants(std::path::Path::new(&path)).map_err(|e| GrantsProblem {
+            what: "unreadable",
+            display: display.clone(),
+            detail: e.to_string(),
+        })?;
+        let mut extra = parse_host_grants_toml(&text).map_err(|detail| GrantsProblem {
+            what: "parse error",
+            display,
+            detail,
+        })?;
+        grants.append(&mut extra);
+        parsed_text = Some(text);
+    }
+    Ok((
+        maos_domain::host_grant::StaticHostGrantAllowlist::new(grants),
+        parsed_text,
+    ))
+}
+
 /// The grants and the exact text they were parsed from (`Some` only when it parsed), from ONE read
 /// of `MAOS_HOST_GRANTS`: a model binding is taken from the same bytes as its grant.
 #[cfg(feature = "network")]
@@ -578,31 +629,20 @@ pub fn read_host_grants() -> (
     maos_domain::host_grant::StaticHostGrantAllowlist,
     Option<String>,
 ) {
-    let mut grants = vec![builtin_fixture_grant(), builtin_probe_grant()];
-    let mut parsed_text = None;
-    if let Some(path) = std::env::var_os("MAOS_HOST_GRANTS") {
-        let display = std::path::Path::new(&path).display().to_string();
-        match read_bounded_grants(std::path::Path::new(&path)) {
-            Ok(text) => match parse_host_grants_toml(&text) {
-                Ok(mut extra) => {
-                    grants.append(&mut extra);
-                    parsed_text = Some(text);
-                }
-                Err(e) => eprintln!(
-                    "maos run: MAOS_HOST_GRANTS parse error ({display}): {e}; \
-                     using built-in grants only (real agent CLIs will fail closed)"
-                ),
-            },
-            Err(e) => eprintln!(
-                "maos run: MAOS_HOST_GRANTS unreadable ({display}): {e}; \
-                 using built-in grants only (real agent CLIs will fail closed)"
-            ),
-        }
-    }
-    (
-        maos_domain::host_grant::StaticHostGrantAllowlist::new(grants),
-        parsed_text,
-    )
+    try_read_host_grants().unwrap_or_else(|problem| {
+        eprintln!(
+            "maos run: MAOS_HOST_GRANTS {} ({}): {}; \
+             using built-in grants only (real agent CLIs will fail closed)",
+            problem.what, problem.display, problem.detail
+        );
+        (
+            maos_domain::host_grant::StaticHostGrantAllowlist::new(vec![
+                builtin_fixture_grant(),
+                builtin_probe_grant(),
+            ]),
+            None,
+        )
+    })
 }
 
 /// The provider/model bindings of the admitted grant, from `grants_text` (the text the grants were
@@ -642,6 +682,170 @@ pub fn bound_models(
                 .resolve(attested_image, signing_key_id)
         })
         .unwrap_or_default()
+}
+
+/// The providers a budgeted Worker can reach whose model its grant does not bind: every call to
+/// one is refused `budget_model_unbound` (Story 35.5). Empty for an unbudgeted Worker.
+#[cfg(all(feature = "network", unix))]
+pub fn unbound_providers(
+    subject: Option<&str>,
+    requested: &[maos_domain::host_grant::EgressDestination],
+    granted: &[maos_domain::host_grant::EgressDestination],
+    models: &[(crate::egress_usage::ProviderKind, String)],
+) -> Vec<&'static str> {
+    if subject.is_none() {
+        return Vec::new();
+    }
+    crate::egress_usage::default_providers()
+        .into_iter()
+        .filter(|(destination, _)| requested.contains(destination) && granted.contains(destination))
+        .filter(|(_, kind)| !models.iter().any(|(bound, _)| bound == kind))
+        .map(|(_, kind)| kind.name())
+        .collect()
+}
+
+/// The `[cli_wrapper]` section of a Worker manifest with its schema version and, for a schema-2
+/// Worker, its `(class_name, version)` identity taken out (the strict config parse needs both
+/// gone). One function for launch and for the upgrade report.
+///
+/// # Errors
+/// A message without the `maos run:` prefix.
+#[cfg(feature = "network")]
+pub fn take_worker_section(
+    manifest_root: &toml::Value,
+) -> Result<(toml::Value, Option<(String, String)>), String> {
+    use maos_kernel_core::security::manifest::CliWrapperConfig;
+    let mut section = manifest_root
+        .get("cli_wrapper")
+        .ok_or("missing [cli_wrapper] section")?
+        .clone();
+    let schema = CliWrapperConfig::take_schema_version(&mut section).map_err(|e| e.to_string())?;
+    // D-LRQC-04 A: the schema-2 Worker identity a CRL can name (removed before the strict parse).
+    let identity =
+        CliWrapperConfig::take_worker_identity(&mut section, schema).map_err(|e| e.to_string())?;
+    Ok((section, identity))
+}
+
+/// The strict `[cli_wrapper]` parse of a section [`take_worker_section`] returned.
+///
+/// # Errors
+/// A message without the `maos run:` prefix.
+#[cfg(feature = "network")]
+pub fn parse_worker_config(
+    section: &toml::Value,
+) -> Result<maos_kernel_core::security::manifest::CliWrapperConfig, String> {
+    let text = toml::to_string(section).map_err(|e| format!("serialize [cli_wrapper]: {e}"))?;
+    maos_kernel_core::security::manifest::CliWrapperConfig::from_toml_str(&text)
+        .map_err(|e| format!("[cli_wrapper] parse: {e}"))
+}
+
+/// The signing-key identity a host grant is keyed by: the manifest's `author.name` (a manifest
+/// supplies only the request; the allowlist is host-managed).
+#[cfg(feature = "network")]
+#[must_use]
+pub fn grant_signing_key(manifest_root: &toml::Value) -> String {
+    manifest_root
+        .get("author")
+        .and_then(|a| a.get("name"))
+        .and_then(|n| n.as_str())
+        .unwrap_or("unknown")
+        .to_string()
+}
+
+/// What a Worker manifest gets from the Host's grants: the subject it is budgeted under, the
+/// providers it asks for and is granted, and the models its grant binds.
+#[cfg(all(feature = "network", unix))]
+#[derive(Debug)]
+pub struct WorkerView {
+    /// The schema-2 class name; `None` for a schema-1 Worker (no identity, never budgeted).
+    pub subject: Option<String>,
+    pub requested: Vec<maos_domain::host_grant::EgressDestination>,
+    pub granted: Vec<maos_domain::host_grant::EgressDestination>,
+    pub models: Vec<(crate::egress_usage::ProviderKind, String)>,
+}
+
+/// Why a Worker manifest cannot be launched, as a fixed reason: never a parser's own text, which
+/// can quote a value from the manifest.
+#[cfg(all(feature = "network", unix))]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum WorkerProblem {
+    /// No `[cli_wrapper]` section, or its schema version or identity is refused.
+    Section,
+    /// The strict `[cli_wrapper]` parse refuses it.
+    Config,
+    /// The command resolves to no executable.
+    CommandNotFound,
+    /// The command is not a supported worker CLI.
+    Unsupported,
+}
+
+#[cfg(all(feature = "network", unix))]
+impl std::fmt::Display for WorkerProblem {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Section => "its [cli_wrapper] section or schema version is refused",
+            Self::Config => "its [cli_wrapper] section does not parse",
+            Self::CommandNotFound => "its command resolves to no executable",
+            Self::Unsupported => "its command is not a supported worker CLI",
+        })
+    }
+}
+
+/// The view launch builds of a Worker manifest (identity, grant lookup, CLI resolution,
+/// [`bound_models`]), without starting anything: the upgrade report's reader of Worker price rows
+/// (story 35.8, D-35.8-07 A).
+///
+/// # Errors
+/// The manifest does not parse, or its command cannot be resolved to a supported worker CLI.
+#[cfg(all(feature = "network", unix))]
+pub fn worker_view(
+    manifest_root: &toml::Value,
+    allowlist: &maos_domain::host_grant::StaticHostGrantAllowlist,
+    grants_text: Option<&str>,
+) -> Result<WorkerView, WorkerProblem> {
+    use maos_domain::host_grant::HostGrantAllowlist as _;
+    let (section, identity) =
+        take_worker_section(manifest_root).map_err(|_| WorkerProblem::Section)?;
+    let config = parse_worker_config(&section).map_err(|_| WorkerProblem::Config)?;
+    let attested_image = config.command.clone();
+    let signing_key_id = grant_signing_key(manifest_root);
+    let granted = allowlist
+        .lookup(&attested_image, &signing_key_id)
+        .map(|g| g.permitted_egress_destinations.clone())
+        .unwrap_or_default();
+    let resolved =
+        resolve_cli_binary(&config.command).map_err(|_| WorkerProblem::CommandNotFound)?;
+    let worker_cli = worker_cli::select_worker_cli(&resolved).ok_or(WorkerProblem::Unsupported)?;
+    let models = bound_models(
+        allowlist,
+        grants_text,
+        &attested_image,
+        &signing_key_id,
+        worker_cli.name(),
+    );
+    Ok(WorkerView {
+        subject: identity.map(|(name, _)| name),
+        requested: config.egress.clone(),
+        granted,
+        models,
+    })
+}
+
+/// One stderr line per such provider (Story 35.5, Question 5 B): no row, no code, no Host key.
+#[cfg(all(feature = "network", unix))]
+fn warn_unbound_models(
+    subject: Option<&str>,
+    requested: &[maos_domain::host_grant::EgressDestination],
+    granted: &[maos_domain::host_grant::EgressDestination],
+    models: &[(crate::egress_usage::ProviderKind, String)],
+) {
+    for provider in unbound_providers(subject, requested, granted, models) {
+        eprintln!(
+            "maos: warn: Worker class '{}' has a budget but its grant binds no model for {provider}: \
+             every {provider} call will be refused (budget_model_unbound); bind one in [grant.egress_models]",
+            subject.unwrap_or_default()
+        );
+    }
 }
 
 #[cfg(feature = "network")]
@@ -1006,6 +1210,52 @@ fn resolve_worker_caps(
     Ok(maos_manifest::resolve_caps(&manifest_caps, operator_caps))
 }
 
+/// The budget start gate of one CLI Worker. The subject is the schema-2 `[cli_wrapper] class_name`
+/// (never the launch ordinal `bind` assigns later); a schema-1 Worker has no identity and is the
+/// fixed subject `cli_wrapper.schema1`. A refusal leaves the vetter-key rejection row every other
+/// admission refusal leaves, keyed by class name and version.
+///
+/// Returns the budget subject the Worker's egress proxy is bound to (Story 35.5): the class name
+/// of a schema-2 Worker that has a budget entry, `None` for a `warn`-unbudgeted Worker and for
+/// every schema-1 Worker (their provider spend is metered, never held).
+#[cfg(feature = "network")]
+fn gate_cli_worker(
+    budget: &crate::budget_gate::BudgetGate,
+    identity: Option<&(String, String)>,
+    log: &maos_kernel_core::iac::transparency_log::TransparencyLogAdapter,
+) -> Result<Option<String>, ClassifiedWorkerError> {
+    use crate::budget_gate::{warn_unbudgeted, Standing, CODE_ABSENT, SCHEMA1_WORKER_SUBJECT};
+    let subject = identity.map_or(SCHEMA1_WORKER_SUBJECT, |(name, _)| name.as_str());
+    // A schema-1 Worker never consults the policy: an entry that happens to be named
+    // `cli_wrapper.schema1` does not budget it.
+    let standing = match identity {
+        Some(_) => budget.standing(subject),
+        None => budget.without_entry(),
+    };
+    match standing {
+        // `without_entry` never answers `Budgeted`, so a `Some(identity)` is the schema-2 case.
+        Standing::Budgeted => Ok(identity.map(|(name, _)| name.clone())),
+        Standing::Unbudgeted => {
+            warn_unbudgeted(log, subject);
+            Ok(None)
+        }
+        Standing::Refused => {
+            crate::admission::emit_vetter_key_event(
+                log,
+                subject,
+                identity.map_or("N/A", |(_, version)| version.as_str()),
+                false,
+                "N/A",
+                &format!("admission rejected: {CODE_ABSENT}"),
+            );
+            Err(classified(
+                WorkerFailureReason::BudgetAbsent,
+                format!("maos run: {CODE_ABSENT}: Worker '{subject}' has no budget entry"),
+            ))
+        }
+    }
+}
+
 /// j1-crosshost-1a AC1.6 — `DEFAULT_WORKER_TASK` and the `MAOS_WORKER_TASK` read
 /// are DELETED. The Worker's task is frame-borne: `delegated_task` carries the
 /// `goal` drained from the delegation `task.assign` payload, and `None` means
@@ -1049,6 +1299,7 @@ pub fn run_cli_wrapper_manifest(
     supervision: &dyn crate::supervision::WorkerSupervision,
     task: crate::supervision::WorkerTask,
     crypto: &dyn maos_domain::ports::CryptoProvider,
+    budget: &crate::budget_gate::BudgetGate,
     #[cfg(unix)] egress: Option<&crate::egress::EgressHandle>,
 ) -> Result<WorkerRun, Box<dyn std::error::Error>> {
     use maos_domain::host_grant::HostGrantAllowlist;
@@ -1057,27 +1308,20 @@ pub fn run_cli_wrapper_manifest(
         admit_cli_wrapper_journaled, argv_prefix_hash, reject_respawn_with_context,
         resolve_cli_wrapper_tier, spawn_and_bridge, Backpressure, BridgeSpawnSpec,
     };
-    use maos_kernel_core::security::manifest::CliWrapperConfig;
     // Story 20-5 — a Worker manifest's schema version is read and checked FIRST, before
     // any other parse, so a manifest from a newer schema is refused as too new rather
     // than as an unknown key in whichever section it extended.
-    let mut cw_section = manifest_root
-        .get("cli_wrapper")
-        .ok_or("maos run: missing [cli_wrapper] section")?
-        .clone();
-    let schema = CliWrapperConfig::take_schema_version(&mut cw_section)
-        .map_err(|e| format!("maos run: {e}"))?;
-    // D-LRQC-04 A: the schema-2 Worker identity a CRL can name (removed before the strict parse).
-    let worker_identity = CliWrapperConfig::take_worker_identity(&mut cw_section, schema)
-        .map_err(|e| format!("maos run: {e}"))?;
+    let (cw_section, worker_identity) =
+        take_worker_section(manifest_root).map_err(|e| format!("maos run: {e}"))?;
+    // Story 35.4 (AD-19) — the budget start gate, keyed by class name before anything loads: a
+    // refused Worker has no control block, no `lifecycle.load` row and no child.
+    #[cfg_attr(not(unix), allow(unused_variables))]
+    let budget_subject = gate_cli_worker(budget, worker_identity.as_ref(), &transparency_log)?;
     // Parse and resolve resources before probes, host binding, or token minting.
     let resolved_caps = resolve_worker_caps(manifest_root, policy.as_ref())?;
 
     // 1. Parse [cli_wrapper].
-    let cw_toml = toml::to_string(&cw_section)
-        .map_err(|e| format!("maos run: serialize [cli_wrapper]: {e}"))?;
-    let mut config = CliWrapperConfig::from_toml_str(&cw_toml)
-        .map_err(|e| format!("maos run: [cli_wrapper] parse: {e}"))?;
+    let mut config = parse_worker_config(&cw_section).map_err(|e| format!("maos run: {e}"))?;
 
     // 1b. Story 16-3 (D-16-3-D) — `[on_crash]` (FR50) and `[supervision]`
     //     (the ProgressWatchdog's threshold) are parsed HERE, at pid 0, with
@@ -1149,12 +1393,7 @@ pub fn run_cli_wrapper_manifest(
     //    `resolve_cli_wrapper_tier` (ECliWrapperTierNotGranted) — the artifact
     //    can no longer decide its own tier.
     let attested_image = config.command.clone();
-    let signing_key_id = manifest_root
-        .get("author")
-        .and_then(|a| a.get("name"))
-        .and_then(|n| n.as_str())
-        .unwrap_or("unknown")
-        .to_string();
+    let signing_key_id = grant_signing_key(manifest_root);
     let (allowlist, grants_text) = read_host_grants();
     let granted_tier =
         resolve_cli_wrapper_tier(requested_tier, &attested_image, &signing_key_id, &allowlist)
@@ -1429,6 +1668,12 @@ pub fn run_cli_wrapper_manifest(
             } else {
                 maos_egress::Credential::None
             };
+            warn_unbound_models(
+                budget_subject.as_deref(),
+                &config.egress,
+                &permitted_egress,
+                &egress_models,
+            );
             let lease = handle
                 .spawn(
                     spirit_pid,
@@ -1439,6 +1684,7 @@ pub fn run_cli_wrapper_manifest(
                     ttl,
                     Some(task.record_ids(&worker_spirit_id).0),
                     egress_models,
+                    budget_subject,
                 )
                 .map_err(|error| format!("maos run: Worker egress: {error}"))?;
             egress_socket = Some(lease.socket_path().to_owned());
@@ -2063,5 +2309,90 @@ mod resource_policy_tests {
             },
             "each launch must read the latest policy snapshot rather than a frozen boot value"
         );
+    }
+}
+
+#[cfg(all(test, feature = "network", unix))]
+mod budget_subject_tests {
+    use super::{gate_cli_worker, unbound_providers};
+    use crate::budget_gate::{BudgetGate, RefusalMode, UNCONFIGURED};
+    use crate::budget_policy::BudgetPolicy;
+    use crate::egress_usage::ProviderKind;
+    use maos_domain::host_grant::EgressDestination;
+    use maos_kernel_core::iac::transparency_log::TransparencyLogAdapter;
+    use std::sync::Arc;
+
+    fn gate(mode: RefusalMode) -> BudgetGate {
+        let policy = BudgetPolicy::parse(
+            &serde_json::json!({
+                "version": 1, "delta_ms": 1000, "max_admissions": 10, "max_outstanding": 10,
+                "max_attempt_micro_usd": 100,
+                "prices": [{"provider": "anthropic", "model": "m", "in_micro_per_1k": 1,
+                            "out_micro_per_1k": 1, "max_input_tokens": 1000, "default": true}],
+                "budgets": [{"spirit": "reviewer-cli", "limit_micro_usd": 5}],
+            })
+            .to_string(),
+        )
+        .unwrap();
+        BudgetGate::new(Some(Arc::new(policy)), mode)
+    }
+
+    fn identity(name: &str) -> (String, String) {
+        (name.to_owned(), "1.0.0".to_owned())
+    }
+
+    /// AC2: only a schema-2 Worker whose class name has an entry carries a budget subject.
+    #[test]
+    fn the_gate_returns_the_subject_only_for_a_budgeted_schema_2_worker() {
+        let log = TransparencyLogAdapter::open_in_memory(0x3557);
+        let refuse = gate(RefusalMode::Refuse);
+        assert_eq!(
+            gate_cli_worker(&refuse, Some(&identity("reviewer-cli")), &log).unwrap(),
+            Some("reviewer-cli".to_owned())
+        );
+        let warn = gate(RefusalMode::Warn);
+        assert_eq!(
+            gate_cli_worker(&warn, Some(&identity("unlisted-cli")), &log).unwrap(),
+            None,
+            "a warn-unbudgeted Worker has no subject"
+        );
+        assert_eq!(gate_cli_worker(&warn, None, &log).unwrap(), None);
+        assert_eq!(gate_cli_worker(&UNCONFIGURED, None, &log).unwrap(), None);
+        assert!(
+            gate_cli_worker(&refuse, Some(&identity("unlisted-cli")), &log).is_err(),
+            "a refusal is still a refusal"
+        );
+        // A schema-1 Worker never consults the policy, even for an entry spelled like its subject.
+        assert_eq!(gate_cli_worker(&refuse, None, &log).ok().flatten(), None);
+    }
+
+    fn destination(host: &str) -> EgressDestination {
+        format!("{host}:443").try_into().unwrap()
+    }
+
+    /// Question 5 B: a budgeted Worker is warned about each reachable provider its grant binds no
+    /// model for; an unbudgeted Worker, an unreachable provider and a bound one are not.
+    #[test]
+    fn a_budgeted_worker_is_warned_about_a_reachable_provider_with_no_bound_model() {
+        let both = [
+            destination("api.anthropic.com"),
+            destination("api.openai.com"),
+        ];
+        let anthropic_only = [destination("api.anthropic.com")];
+        let bound = vec![(ProviderKind::Anthropic, "m".to_owned())];
+        assert_eq!(
+            unbound_providers(Some("reviewer-cli"), &both, &both, &bound),
+            ["openai"]
+        );
+        assert_eq!(
+            unbound_providers(Some("reviewer-cli"), &both, &both, &[]),
+            ["anthropic", "openai"]
+        );
+        assert!(unbound_providers(Some("reviewer-cli"), &anthropic_only, &both, &bound).is_empty());
+        assert!(
+            unbound_providers(Some("reviewer-cli"), &both, &anthropic_only, &bound).is_empty(),
+            "a destination the grant does not permit is unreachable"
+        );
+        assert!(unbound_providers(None, &both, &both, &[]).is_empty());
     }
 }

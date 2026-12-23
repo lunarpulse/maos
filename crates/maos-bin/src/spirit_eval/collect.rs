@@ -9,9 +9,9 @@ use maos_bench::spirit_replay::CollectionReceipt;
 use maos_domain::ports::{SecretKey, SecretStore};
 use maos_providers::Provider;
 
-// The factory's collaborators; `drivers` (also compiled by the 29.1 witnesses)
-// reaches them through `super::`.
-use crate::{admitted_driver, ANTHROPIC_ENDPOINT, GEMINI_ENDPOINT, KIMI_ENDPOINT, OPENAI_ENDPOINT};
+// The factory's collaborator; `drivers` (also compiled by the 29.1 witnesses) reaches it
+// through `super::`.
+use maos_bin::provider_catalog::admitted_driver;
 
 mod drivers;
 
@@ -107,7 +107,10 @@ fn drivers(
     } else {
         None
     };
-    drivers::build(ids, orchestrator, &secrets, ollama)
+    // D-35.2-12: the collector has no Host file; its declarations come from the environment.
+    let declarations =
+        maos_bin::outbound_io::declarations_from_env().map_err(|error| error.to_string())?;
+    drivers::build(ids, orchestrator, &secrets, ollama, &declarations)
 }
 
 fn record(args: Args<'_>) -> Result<CollectionReceipt, String> {

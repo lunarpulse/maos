@@ -26,7 +26,7 @@ fn io(status: u16, body: &str) -> Arc<MockTransport> {
 
 fn anthropic(io: Arc<dyn IoSubsystemPort>) -> AnthropicProvider {
     AnthropicProvider::with_api_key(
-        io,
+        maos_domain::outbound::fixture::policed(io),
         "https://test.invalid".into(),
         "claude-haiku-4-5".into(),
         SECRET.into(),
@@ -113,7 +113,7 @@ fn a_wire_failure_stays_a_transport_error() {
 fn openai_400_surfaces_the_api_error_body() {
     let body = r#"{"error":{"message":"max_tokens is too large","type":"invalid_request_error"}}"#;
     let driver = OpenAiProvider::with_api_key(
-        io(400, body),
+        maos_domain::outbound::fixture::policed(io(400, body)),
         "https://test.invalid".into(),
         "gpt-4o-mini".into(),
         SECRET.into(),
@@ -128,8 +128,11 @@ fn openai_400_surfaces_the_api_error_body() {
 #[test]
 fn ollama_404_surfaces_the_model_not_found_body() {
     let driver = OllamaProvider::new(
-        io(404, r#"{"error":"model 'llama3.1:8b' not found"}"#),
-        "http://localhost:11434".into(),
+        maos_domain::outbound::fixture::policed(io(
+            404,
+            r#"{"error":"model 'llama3.1:8b' not found"}"#,
+        )),
+        "http://127.0.0.1:11434".into(),
         "llama3.1:8b".into(),
     )
     .expect("construct ollama provider");
@@ -143,7 +146,7 @@ const RESPONSES_CREDENTIAL: &str = "sk-proj-RESPONSES-KEY-MUST-NEVER-APPEAR-0123
 
 fn responses_driver(model: &str, io: Arc<dyn IoSubsystemPort>) -> OpenAiProvider {
     OpenAiProvider::with_api_key(
-        io,
+        maos_domain::outbound::fixture::policed(io),
         "https://test.invalid".into(),
         model.into(),
         RESPONSES_CREDENTIAL.into(),

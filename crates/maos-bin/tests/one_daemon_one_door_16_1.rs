@@ -2329,6 +2329,7 @@ async fn admitted_class_bundle(
         .unwrap_or_else(|refusal| panic!("class manifest: {refusal}"));
     let admitted = maos_bin::admission::load_admit_start(
         &maos_bin::admission::AdmissionDeps {
+            budget: &maos_bin::budget_gate::UNCONFIGURED,
             providers: None,
             iac: None,
             quarantine: None,

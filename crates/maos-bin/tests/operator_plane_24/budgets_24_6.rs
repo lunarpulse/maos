@@ -44,6 +44,7 @@ use std::sync::Mutex as StdMutex;
 
 use maos_bin::budget_control::{guard_providers, BudgetControl, Resolver};
 use maos_bin::budget_deny::DenyPublisher;
+use maos_bin::budget_gate::RefusalMode;
 use maos_bin::budget_policy::BudgetPolicy;
 use maos_domain::approval_hold::HoldClock;
 use maos_domain::invariants::i1::{CapabilityToken, IntentClass, Scope};
@@ -1319,7 +1320,7 @@ fn a_locally_refused_reasoning_intent_is_not_spend_but_a_malformed_reply_is() {
     let h = Bud::with_driver(Plane::sso(override_permit(&alice())), &policy, move |_| {
         Arc::new(
             maos_providers::AnthropicProvider::with_api_key(
-                transport,
+                maos_domain::outbound::fixture::policed(transport),
                 "https://api.anthropic.com".into(),
                 "claude-fable-5".into(),
                 "fake-key".into(),
@@ -1410,7 +1411,7 @@ fn a_request_the_sent_api_version_cannot_serve_is_refused_before_a_reservation()
     let h = Bud::with_driver(Plane::sso(override_permit(&alice())), &policy, move |_| {
         Arc::new(
             maos_providers::AnthropicProvider::with_api_key(
-                transport,
+                maos_domain::outbound::fixture::policed(transport),
                 "https://api.anthropic.com".into(),
                 "claude-fable-5".into(),
                 "fake-key".into(),
@@ -1743,7 +1744,7 @@ fn a_continuation_the_driver_refuses_is_refused_before_a_reservation() {
         |transport| {
             Arc::new(
                 maos_providers::AnthropicProvider::with_api_key(
-                    transport,
+                    maos_domain::outbound::fixture::policed(transport),
                     "https://api.anthropic.com".into(),
                     "claude-haiku-5-5".into(),
                     "fake-key".into(),
@@ -1766,7 +1767,7 @@ fn a_continuation_the_driver_refuses_is_refused_before_a_reservation_for_openai_
         |transport| {
             Arc::new(
                 maos_providers::OpenAiProvider::with_api_key(
-                    transport,
+                    maos_domain::outbound::fixture::policed(transport),
                     "https://api.openai.com".into(),
                     "gpt-6-sol".into(),
                     "sk-fake-key-0123456789".into(),
@@ -1789,7 +1790,7 @@ fn a_continuation_the_driver_refuses_is_refused_before_a_reservation_for_gemini_
         |transport| {
             Arc::new(
                 maos_providers::GeminiProvider::with_api_key(
-                    transport,
+                    maos_domain::outbound::fixture::policed(transport),
                     "https://generativelanguage.googleapis.com".into(),
                     "gemini-3.5-flash-lite".into(),
                     "AIza-fake-key-0123456789".into(),
@@ -1838,7 +1839,7 @@ fn a_continuation_the_driver_refuses_is_refused_before_a_reservation_for_kimi_me
                 maos_providers::OpenAiProvider::compatible(
                     "kimi",
                     maos_domain::ports::SecretKey::KimiApiKey,
-                    transport,
+                    maos_domain::outbound::fixture::policed(transport),
                     "https://api.moonshot.ai".into(),
                     "kimi-k3.1-pro".into(),
                     Some(Arc::new(Store)),
@@ -1902,7 +1903,7 @@ fn a_cassette_provider_refuses_a_continuation_before_a_reservation() {
                 Box::new(move |_| {
                     let inner = Arc::new(
                         maos_providers::AnthropicProvider::with_api_key(
-                            transport,
+                            maos_domain::outbound::fixture::policed(transport),
                             "https://api.anthropic.com".into(),
                             "claude-haiku-5-5".into(),
                             "fake-key".into(),
@@ -2167,7 +2168,7 @@ fn a_recording_provider_refuses_the_drivers_intent_before_a_reservation() {
     let h = Bud::with_driver(Plane::sso(override_permit(&alice())), &policy, move |_| {
         let inner = Arc::new(
             maos_providers::AnthropicProvider::with_api_key(
-                transport,
+                maos_domain::outbound::fixture::policed(transport),
                 "https://api.anthropic.com".into(),
                 "claude-fable-5".into(),
                 "fake-key".into(),
@@ -2246,7 +2247,7 @@ fn a_request_the_responses_dialect_cannot_carry_is_refused_before_a_reservation(
     let h = Bud::with_driver(Plane::sso(override_permit(&alice())), &policy, move |_| {
         Arc::new(
             maos_providers::OpenAiProvider::with_api_key(
-                transport,
+                maos_domain::outbound::fixture::policed(transport),
                 "https://api.openai.com".into(),
                 "gpt-6.1-sol".into(),
                 "fake-key".into(),
@@ -2364,7 +2365,7 @@ fn responses_exchange(
     let h = Bud::with_driver(Plane::sso(override_permit(&alice())), &policy, move |_| {
         Arc::new(
             maos_providers::OpenAiProvider::with_api_key(
-                transport,
+                maos_domain::outbound::fixture::policed(transport),
                 "https://api.openai.com".into(),
                 "gpt-6.1-sol".into(),
                 "fake-key".into(),
@@ -2504,7 +2505,7 @@ fn kimi_refused_usage_is_visible_to_the_host_and_settles_at_its_actual_cost() {
                 maos_providers::OpenAiProvider::compatible(
                     "kimi",
                     maos_domain::ports::SecretKey::KimiApiKey,
-                    transport,
+                    maos_domain::outbound::fixture::policed(transport),
                     "https://api.moonshot.ai".into(),
                     "kimi-k3.1-pro".into(),
                     Some(Arc::new(KimiKey("fake-kimi-key-0123456789"))),
@@ -2604,7 +2605,7 @@ fn kimi_refused_usage_each_dispatch_settles_on_its_own_observation() {
             maos_providers::OpenAiProvider::compatible(
                 "kimi",
                 maos_domain::ports::SecretKey::KimiApiKey,
-                transport,
+                maos_domain::outbound::fixture::policed(transport),
                 "https://api.moonshot.ai".into(),
                 "kimi-k3.1-pro".into(),
                 Some(Arc::new(KimiKey("fake-kimi-key-0123456789"))),
@@ -2733,7 +2734,7 @@ fn kimi_refused_usage_a_pin_equal_to_the_credential_is_refused_before_a_reservat
             maos_providers::OpenAiProvider::compatible(
                 "kimi",
                 maos_domain::ports::SecretKey::KimiApiKey,
-                transport,
+                maos_domain::outbound::fixture::policed(transport),
                 "https://api.moonshot.ai".into(),
                 "kimi-k3.1-pro".into(),
                 Some(Arc::new(KimiKey("kimi-k3.2-pro"))),
@@ -3082,7 +3083,7 @@ fn anthropic_effort_truth_a_level_the_wire_cannot_carry_is_refused_before_a_rese
         let h = Bud::with_driver(Plane::sso(override_permit(&alice())), &policy, move |_| {
             let inner = Arc::new(
                 maos_providers::AnthropicProvider::with_api_key(
-                    transport,
+                    maos_domain::outbound::fixture::policed(transport),
                     "https://api.anthropic.com".into(),
                     "claude-haiku-4-5".into(),
                     "fake-key".into(),
@@ -3198,7 +3199,9 @@ fn anthropic_effort_truth_a_drifted_replay_request_is_refused_before_a_reservati
     // The recording is made through the real driver, off the guard.
     {
         let driver = maos_providers::AnthropicProvider::with_api_key(
-            Arc::clone(&wire) as Arc<dyn maos_domain::ports::IoSubsystemPort>,
+            maos_domain::outbound::fixture::policed(
+                Arc::clone(&wire) as Arc<dyn maos_domain::ports::IoSubsystemPort>
+            ),
             "https://api.anthropic.com".into(),
             model.into(),
             "fake-key".into(),
@@ -3334,7 +3337,9 @@ fn anthropic_effort_truth_replay_two_matching_requests_on_one_entry_both_reserve
     };
     {
         let driver = maos_providers::AnthropicProvider::with_api_key(
-            Arc::clone(&wire) as Arc<dyn maos_domain::ports::IoSubsystemPort>,
+            maos_domain::outbound::fixture::policed(
+                Arc::clone(&wire) as Arc<dyn maos_domain::ports::IoSubsystemPort>
+            ),
             "https://api.anthropic.com".into(),
             model.into(),
             "fake-key".into(),
@@ -3378,4 +3383,156 @@ fn anthropic_effort_truth_replay_two_matching_requests_on_one_entry_both_reserve
         h.attempts().into_iter().map(|(_, r, s)| (r, s)).collect();
     attempts.sort();
     assert_eq!(attempts, vec![(103_000, None), (103_000, Some(900))]);
+}
+
+// ═════════════════════════════════════════════════════════════════════════════════════════════
+// Story 35.4 — the router guard follows `budget_refusal`; a zero limit is a budget
+// ═════════════════════════════════════════════════════════════════════════════════════════════
+
+fn limit_rows(h: &Bud) -> i64 {
+    h.p.db()
+        .query_row("SELECT COUNT(*) FROM budget_limit", [], |row| row.get(0))
+        .unwrap()
+}
+
+/// A policy with the rig's price book and a budget for `spirit` only.
+fn policy_for(spirit: &str, limit: u64) -> Arc<BudgetPolicy> {
+    let mut value: serde_json::Value =
+        serde_json::from_str(&policy_json(limit, 2, 2, 1000, 100, 300)).unwrap();
+    value["budgets"][0]["spirit"] = spirit.into();
+    Arc::new(BudgetPolicy::parse(&value.to_string()).unwrap())
+}
+
+/// A second controller over the rig's ledger and clock, as a restart with an edited policy.
+fn reopened(h: &Bud, policy: Arc<BudgetPolicy>, refusal: RefusalMode) -> Arc<BudgetControl> {
+    let ctl = BudgetControl::open_with_refusal(
+        policy,
+        Arc::clone(&h.p.world.transparency_log),
+        h.time.clone(),
+        BOOT + 1,
+        Arc::clone(&h.p.world.policy),
+        Arc::new(DenyPublisher::default()),
+        refusal,
+    )
+    .unwrap();
+    Bud::bind(&ctl, &h.p);
+    ctl.tick().unwrap();
+    ctl
+}
+
+/// AC16 — a running Spirit with no policy entry: `refuse` refuses its router attempt
+/// `budget_absent` before anything is reserved; `warn` forwards it unmetered, as before.
+#[test]
+fn the_router_guard_follows_the_budget_refusal_switch_for_a_spirit_with_no_entry() {
+    let h = Bud::new(
+        Plane::sso(override_permit(&alice())),
+        &policy_json(1000, 2, 2, 1000, 100, 300),
+    );
+    let others = policy_for("someone-else", 1000);
+    let refusing = reopened(&h, Arc::clone(&others), RefusalMode::Refuse);
+    assert_eq!(
+        code_of(refusing.admit("local", &probe_request(&h))),
+        "budget_absent"
+    );
+    let warning = reopened(&h, others, RefusalMode::Warn);
+    assert!(
+        warning
+            .admit("local", &probe_request(&h))
+            .unwrap()
+            .is_none(),
+        "under warn the attempt is forwarded unmetered"
+    );
+    assert!(h.attempts().is_empty(), "nothing was reserved either way");
+}
+
+/// AC18 and AC19 — a zero limit refuses every router attempt `budget_zero` on the configured
+/// figure: no window row, no reservation, no halt episode, and neither the tick nor an override
+/// seeds one.
+#[test]
+fn a_zero_budget_refuses_every_attempt_before_the_ledger_and_is_never_seeded_or_ticked() {
+    let h = Bud::new(
+        Plane::sso(override_permit(&alice())),
+        &policy_json(0, 2, 2, 1000, 100, 300),
+    );
+    h.ctl.tick().unwrap();
+    h.refused_with(h.call(10, &[]), "budget_zero");
+    h.refused_with(h.call(10, &[]), "budget_zero");
+    assert_eq!(h.local.count(), 0, "the driver is never reached");
+    assert!(
+        h.attempts().is_empty(),
+        "no budget_reserve or budget_attempt row"
+    );
+    assert_eq!(limit_rows(&h), 0, "no budget_limit window row");
+    h.ctl.tick().unwrap();
+    assert!(h.ctl.pending().unwrap().is_empty(), "no halt episode");
+    assert!(h
+        .ctl
+        .override_limit("alice", SPIRIT, "bh-none", 5, 1, "raise a zero budget")
+        .is_err());
+    assert_eq!(limit_rows(&h), 0, "an override never seeds a zero subject");
+}
+
+/// AC20 — a limit edit takes effect at the next boot under the window's recorded limit: positive
+/// then zero refuses despite the seeded window; zero then positive admits; positive, zero, then a
+/// different positive resumes under the first recorded limit and its spend.
+#[test]
+fn limit_edits_apply_at_the_next_boot_and_a_seeded_window_keeps_its_limit_and_spend() {
+    let h = Bud::new(
+        Plane::sso(override_permit(&alice())),
+        &policy_json(1000, 2, 2, 1000, 100, 300),
+    );
+    h.ctl.tick().unwrap();
+    h.call(10, &[]).expect("the budgeted attempt is admitted");
+    assert_eq!(h.limit_row().0, 1000);
+    let spent = h.attempts().len();
+
+    let zero = reopened(&h, policy_for(SPIRIT, 0), RefusalMode::Warn);
+    assert_eq!(
+        code_of(zero.admit("local", &probe_request(&h))),
+        "budget_zero",
+        "a seeded window does not keep a zeroed subject admitted"
+    );
+    let raised = reopened(&h, policy_for(SPIRIT, 7777), RefusalMode::Warn);
+    assert!(raised.admit("local", &probe_request(&h)).unwrap().is_some());
+    assert_eq!(h.limit_row().0, 1000, "the first recorded limit stands");
+    assert_eq!(h.attempts().len(), spent + 1, "spend resumes, not resets");
+
+    let fresh = Bud::new(
+        Plane::sso(override_permit(&alice())),
+        &policy_json(0, 2, 2, 1000, 100, 300),
+    );
+    fresh.ctl.tick().unwrap();
+    let positive = reopened(&fresh, policy_for(SPIRIT, 1000), RefusalMode::Warn);
+    assert!(positive
+        .admit("local", &probe_request(&fresh))
+        .unwrap()
+        .is_some());
+    assert_eq!(
+        fresh.limit_row().0,
+        1000,
+        "zero then positive seeds the new limit"
+    );
+}
+
+/// AC19/AC20 — a subject halted under a positive limit whose policy limit is now zero (an edit and
+/// a restart) cannot be overridden: the override is refused before the ledger, so the pending
+/// episode stays pending, the recorded limit is not raised and no approval is written.
+#[test]
+fn an_override_for_a_subject_whose_limit_is_now_zero_is_refused_before_the_ledger() {
+    let h = Bud::new(
+        Plane::sso(override_permit(&alice())),
+        &policy_json(1000, 2, 2, 1000, 100, 300),
+    );
+    let halt = h.breach();
+    let zero = reopened(&h, policy_for(SPIRIT, 0), RefusalMode::Warn);
+    assert!(zero
+        .override_limit("alice", SPIRIT, &halt, 5000, 1, "raise a zeroed budget")
+        .is_err());
+    assert_eq!(
+        h.ctl.pending().unwrap().len(),
+        1,
+        "the episode is still pending"
+    );
+    assert_eq!(h.limit_row(), (1000, 1), "the recorded limit is not raised");
+    assert!(h.approvals().is_empty(), "no approval row");
 }

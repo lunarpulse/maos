@@ -207,17 +207,40 @@ impl Env {
         self
     }
 
-    /// A static-bearer server: its URI and bearer. D-23-9-22 A: the static policy is `strict()`
-    /// plus loopback `http` LITERALS, so a loopback fixture needs no
-    /// `MAOS_MCP_<S>_ALLOW_PRIVATE` (observed; see the policy tests below).
+    /// Declares the loopback fixture at `url` in class `mcp` (`MAOS_OUTBOUND_PRIVATE`, Story
+    /// 35.2): the static policy is `strict()`, and a loopback endpoint answers only when declared
+    /// or when `MAOS_MCP_<S>_ALLOW_PRIVATE` is set.
+    fn declare(self, url: &str) -> Self {
+        self.declare_element(maos_journey_test::loopback_declaration(url))
+    }
+
+    fn declare_element(mut self, element: String) -> Self {
+        match self
+            .0
+            .iter_mut()
+            .find(|(name, _)| name == "MAOS_OUTBOUND_PRIVATE")
+        {
+            Some((_, value)) => {
+                value.push(',');
+                value.push_str(&element);
+            }
+            None => self.0.push(("MAOS_OUTBOUND_PRIVATE".to_owned(), element)),
+        }
+        self
+    }
+
+    /// A static-bearer server: its URI and bearer (the loopback fixture is declared).
     fn static_server(self, stem: &str, url: &str, bearer: &str) -> Self {
-        self.set(&format!("MAOS_MCP_{stem}_URI"), url)
+        self.declare(url)
+            .set(&format!("MAOS_MCP_{stem}_URI"), url)
             .set(&format!("MAOS_MCP_{stem}_BEARER"), bearer)
     }
 
     /// An OAuth server of 23.1 (`MAOS_MCP_<S>_OAUTH_*`).
     fn oauth_server(self, stem: &str, url: &str, issuer: &str) -> Self {
-        self.set(&format!("MAOS_MCP_{stem}_URI"), url)
+        self.declare(url)
+            .declare(issuer)
+            .set(&format!("MAOS_MCP_{stem}_URI"), url)
             .set(&format!("MAOS_MCP_{stem}_OAUTH_ISSUER"), issuer)
             .set(&format!("MAOS_MCP_{stem}_OAUTH_CLIENT_ID"), OAUTH_CLIENT_ID)
             .set(
@@ -228,7 +251,11 @@ impl Env {
 
     /// The fake Ollama of `model`.
     fn model(self, model: &Model) -> Self {
-        self.set("MAOS_OLLAMA_URL", model.ollama.url())
+        self.declare_element(maos_journey_test::loopback_declaration_in(
+            "provider",
+            model.ollama.url(),
+        ))
+        .set("MAOS_OLLAMA_URL", model.ollama.url())
     }
 }
 
@@ -652,7 +679,14 @@ fn ac6g_static_calendar_held_after_its_handler_still_overlaps_the_static_slack_r
 /// value), before any request and with no credential on any surface.
 fn refused_boot(slack_env: &[(&str, &str)], url: Option<&str>) -> (String, ConformantMcp) {
     let slack = static_server("list_messages", messages(), SLACK_BEARER);
-    let mut env = Env::default().static_server("SLACK", url.unwrap_or(slack.url()), SLACK_BEARER);
+    // An explicit `url` is the refused one: it is set, never declared (a declaration of a
+    // non-loopback `http` endpoint is itself refused).
+    let mut env = match url {
+        Some(url) => Env::default()
+            .set("MAOS_MCP_SLACK_URI", url)
+            .set("MAOS_MCP_SLACK_BEARER", SLACK_BEARER),
+        None => Env::default().static_server("SLACK", slack.url(), SLACK_BEARER),
+    };
     for (name, value) in slack_env {
         env = env.set(name, value);
     }

@@ -6,10 +6,12 @@
 //! use the real `TimedHttp` against a thread-served fixture on `127.0.0.1`.
 
 use maos_a2a_http::CardSigner;
-use maos_bin::a2a_outbound::{production_io, A2aOutbound, OutboundConfigError, OutboundPeer};
+use maos_bin::a2a_outbound::{outbound_port, A2aOutbound, OutboundConfigError, OutboundPeer};
 use maos_bin::operator_door::{A2aCardVerdict, A2aOutboundPort, A2aVerdictSink};
 use maos_control::OperatorOutcome;
-use maos_domain::outbound::{OutboundPolicy, PolicedIo, ResolveFailed, ResolveHost};
+use maos_domain::outbound::fixture::policed;
+use maos_domain::outbound::{OutboundPolicy, PolicedIo, PolicedPort, ResolveFailed, ResolveHost};
+use maos_domain::outbound_declaration::Declarations;
 use maos_domain::ports::io_subsystem::{HttpExchange, IoError, IoSubsystemPort};
 use serde_json::{json, Value};
 use std::io::{Read, Write};
@@ -143,12 +145,7 @@ struct Rig {
     verdicts: Arc<Mutex<Vec<A2aCardVerdict>>>,
 }
 
-fn rig(
-    io: Arc<dyn IoSubsystemPort>,
-    pinned: &CardSigner,
-    card_url: &str,
-    bearer: Option<&str>,
-) -> Rig {
+fn rig(io: PolicedPort, pinned: &CardSigner, card_url: &str, bearer: Option<&str>) -> Rig {
     let verdicts = Arc::new(Mutex::new(Vec::new()));
     let sink_log = Arc::clone(&verdicts);
     let sink: A2aVerdictSink = Arc::new(move |v: &A2aCardVerdict| {
@@ -183,7 +180,7 @@ fn a_verified_card_leads_to_exactly_one_send_message() {
         send_reply(task("TASK_STATE_SUBMITTED", None)),
     );
     let rig = rig(
-        Arc::new(Io(Arc::clone(&mock))),
+        policed(Io(Arc::clone(&mock))),
         &s,
         CARD_URL,
         Some("sekret-bearer"),
@@ -283,7 +280,7 @@ fn a_refused_card_sends_nothing() {
             Ok(bytes(&served)),
             send_reply(task("TASK_STATE_SUBMITTED", None)),
         );
-        let rig = rig(Arc::new(Io(Arc::clone(&mock))), &pinned, CARD_URL, None);
+        let rig = rig(policed(Io(Arc::clone(&mock))), &pinned, CARD_URL, None);
         let outcome = rig.outbound.send("partner", "hi");
         assert_eq!(conflict_code(&outcome), code, "{name}");
         assert_eq!(
@@ -308,7 +305,7 @@ fn garbage_and_oversize_cards_are_refused() {
     let s = signer();
     for served in [b"not json".to_vec(), vec![b' '; 70 * 1024]] {
         let mock = Mock::new(Ok(served), send_reply(task("TASK_STATE_SUBMITTED", None)));
-        let rig = rig(Arc::new(Io(Arc::clone(&mock))), &s, CARD_URL, None);
+        let rig = rig(policed(Io(Arc::clone(&mock))), &s, CARD_URL, None);
         let outcome = rig.outbound.send("partner", "hi");
         assert!(matches!(
             conflict_code(&outcome),
@@ -330,7 +327,7 @@ fn a_transport_policy_refusal_is_typed_and_nothing_is_sent() {
             Err(IoError::InvalidUrl(code.into())),
             send_reply(task("TASK_STATE_SUBMITTED", None)),
         );
-        let rig = rig(Arc::new(Io(Arc::clone(&mock))), &s, CARD_URL, None);
+        let rig = rig(policed(Io(Arc::clone(&mock))), &s, CARD_URL, None);
         let outcome = rig.outbound.send("partner", "hi");
         assert_eq!(conflict_code(&outcome), format!("a2a_{code}"));
         assert_eq!(mock.posts(), 0);
@@ -341,7 +338,7 @@ fn a_transport_policy_refusal_is_typed_and_nothing_is_sent() {
         Err(IoError::Transport("status 302".into())),
         send_reply(task("TASK_STATE_SUBMITTED", None)),
     );
-    let rig = rig(Arc::new(Io(Arc::clone(&mock))), &s, CARD_URL, None);
+    let rig = rig(policed(Io(Arc::clone(&mock))), &s, CARD_URL, None);
     assert_eq!(
         conflict_code(&rig.outbound.send("partner", "hi")),
         "a2a_outbound_redirect_refused"
@@ -371,8 +368,8 @@ fn the_policy_vets_the_card_url_before_the_transport_sees_it() {
             Ok(signed.clone()),
             send_reply(task("TASK_STATE_SUBMITTED", None)),
         );
-        let policed = PolicedIo::new(Io(Arc::clone(&mock)), Fixed, policy()).unwrap();
-        let rig = rig(Arc::new(policed), &s, url, None);
+        let wrapped = PolicedIo::new(Io(Arc::clone(&mock)), Fixed, policy()).unwrap();
+        let rig = rig(PolicedPort::new(wrapped), &s, url, None);
         let outcome = rig.outbound.send("partner", "hi");
         assert_eq!(conflict_code(&outcome), code, "{url}");
         assert!(
@@ -396,13 +393,18 @@ fn a_redirect_from_the_interface_is_refused() {
             header: None,
         }),
     );
-    let policed = PolicedIo::new(
+    let wrapped = PolicedIo::new(
         Io(Arc::clone(&mock)),
         Fixed,
         OutboundPolicy::strict().allow_loopback_http(),
     )
     .unwrap();
-    let rig = rig(Arc::new(policed), &s, "http://127.0.0.1:9/card.json", None);
+    let rig = rig(
+        PolicedPort::new(wrapped),
+        &s,
+        "http://127.0.0.1:9/card.json",
+        None,
+    );
     assert_eq!(
         conflict_code(&rig.outbound.send("partner", "hi")),
         "a2a_outbound_redirect_refused"
@@ -422,7 +424,7 @@ fn unknown_peers_bad_text_and_peer_errors_are_typed_and_sanitized() {
         rpc(json!({ "jsonrpc": "2.0", "id": 1,
                     "error": { "code": -32001, "message": "CANARY-peer-text /etc/shadow" } })),
     );
-    let rig = rig(Arc::new(Io(Arc::clone(&mock))), &s, CARD_URL, None);
+    let rig = rig(policed(Io(Arc::clone(&mock))), &s, CARD_URL, None);
 
     assert!(matches!(
         rig.outbound.send("nobody", "hi"),
@@ -478,7 +480,7 @@ fn poll_verifies_the_card_again_then_reads_a_sanitized_task() {
             Some("done\u{1b}[31m red\r\nline2\u{0}"),
         )),
     );
-    let rig = rig(Arc::new(Io(Arc::clone(&mock))), &s, CARD_URL, None);
+    let rig = rig(policed(Io(Arc::clone(&mock))), &s, CARD_URL, None);
     let OperatorOutcome::Completed(report) = rig.outbound.poll("partner", "t-1") else {
         panic!()
     };
@@ -523,7 +525,7 @@ fn a_send_message_reply_is_exactly_one_of_task_or_message() {
         Ok(bytes(&s.sign_card(card(INTERFACE)).unwrap())),
         rpc(json!(null)),
     );
-    let rig = rig(Arc::new(Io(Arc::clone(&mock))), &s, CARD_URL, None);
+    let rig = rig(policed(Io(Arc::clone(&mock))), &s, CARD_URL, None);
     let message = |role: &str, parts: Value| {
         json!({ "jsonrpc": "2.0", "id": 1,
                 "result": { "message": { "messageId": "m-1", "role": role, "parts": parts } } })
@@ -599,7 +601,7 @@ fn configuration_is_validated() {
 
     let dup = || OutboundPeer::new("p", CARD_URL, &jwk, None).unwrap();
     let sink: A2aVerdictSink = Arc::new(|_| true);
-    let io: Arc<dyn IoSubsystemPort> = Arc::new(Io(Mock::new(
+    let io = policed(Io(Mock::new(
         Err(IoError::Decode(String::new())),
         Err(IoError::Decode(String::new())),
     )));
@@ -607,7 +609,13 @@ fn configuration_is_validated() {
         A2aOutbound::new(vec![dup(), dup()], io, sink),
         Err(OutboundConfigError::DuplicatePeer)
     ));
-    assert!(production_io(false).is_ok());
+}
+
+/// The production port with the fixture's origin declared (plain http to a literal loopback
+/// address needs a declaration, or `outbound_allow_private`).
+fn loopback_port(port: u16) -> PolicedPort {
+    let declarations = Declarations::parse(&format!("a2a=http://127.0.0.1:{port}")).unwrap();
+    outbound_port(false, &declarations)
 }
 
 // ── loopback: the real TimedHttp under the real policy ───────────────────────────────────────
@@ -723,7 +731,7 @@ fn loopback_verified_card_then_send_message_and_get_task() {
         seen
     });
     let card_url = format!("http://127.0.0.1:{port}/.well-known/agent-card.json");
-    let rig = rig(production_io(false).unwrap(), &s, &card_url, None);
+    let rig = rig(loopback_port(port), &s, &card_url, None);
     let OperatorOutcome::Completed(report) = rig.outbound.send("partner", "ping") else {
         panic!()
     };
@@ -763,7 +771,7 @@ fn loopback_a_redirecting_card_url_is_never_followed() {
         )
     })]);
     let card_url = format!("http://127.0.0.1:{port}/card.json");
-    let rig = rig(production_io(false).unwrap(), &s, &card_url, None);
+    let rig = rig(loopback_port(port), &s, &card_url, None);
     let outcome = rig.outbound.send("partner", "ping");
     assert_eq!(conflict_code(&outcome), "a2a_outbound_redirect_refused");
     let seen = server.join().unwrap();
@@ -793,7 +801,7 @@ fn raw_reply(body: &str) -> Result<HttpExchange, IoError> {
 fn signed_rig(reply: Result<HttpExchange, IoError>) -> (Rig, Arc<Mock>) {
     let s = signer();
     let mock = Mock::new(Ok(bytes(&s.sign_card(card(INTERFACE)).unwrap())), reply);
-    let rig = rig(Arc::new(Io(Arc::clone(&mock))), &s, CARD_URL, None);
+    let rig = rig(policed(Io(Arc::clone(&mock))), &s, CARD_URL, None);
     (rig, mock)
 }
 
@@ -1028,7 +1036,7 @@ fn a_card_with_a_non_thumbprint_kid_verifies_under_the_pinned_key() {
         Ok(bytes(&signed)),
         send_reply(task("TASK_STATE_SUBMITTED", None)),
     );
-    let rig = rig(Arc::new(Io(Arc::clone(&mock))), &s, CARD_URL, None);
+    let rig = rig(policed(Io(Arc::clone(&mock))), &s, CARD_URL, None);
 
     let OperatorOutcome::Completed(report) = rig.outbound.send("partner", "hello") else {
         panic!("a card signed by the pinned key under any `kid` must verify");
@@ -1066,12 +1074,7 @@ fn a_verdict_sink_that_cannot_record_refuses_and_sends_nothing() {
         false
     });
     let peer = OutboundPeer::new("partner", CARD_URL, &s.public_jwk(), None).unwrap();
-    let outbound = A2aOutbound::new(
-        vec![peer],
-        Arc::new(Io(Arc::clone(&mock))) as Arc<dyn IoSubsystemPort>,
-        sink,
-    )
-    .unwrap();
+    let outbound = A2aOutbound::new(vec![peer], policed(Io(Arc::clone(&mock))), sink).unwrap();
 
     for outcome in [
         outbound.send("partner", "hi"),
@@ -1147,7 +1150,7 @@ fn every_in_flight_slot_taken_refuses_the_next_operation_as_busy() {
         inner: Io(Arc::clone(&mock)),
         gate: Arc::clone(&gate),
     };
-    let outbound = rig(Arc::new(io), &s, CARD_URL, None).outbound;
+    let outbound = rig(policed(io), &s, CARD_URL, None).outbound;
     let slots = maos_bin::a2a_outbound::MAX_IN_FLIGHT;
 
     let (all_in, busy, results) = std::thread::scope(|scope| {

@@ -40,7 +40,7 @@ fn bearer_from_secret_store() -> Option<String> {
 
 fn client(server: &ConformantMcp, bearer: Option<String>) -> StreamableHttpTransport {
     StreamableHttpTransport::new(
-        Arc::new(IoSubsystemAdapter::new()),
+        maos_domain::outbound::fixture::policed(IoSubsystemAdapter::new()),
         server.url().to_string(),
         bearer,
     )

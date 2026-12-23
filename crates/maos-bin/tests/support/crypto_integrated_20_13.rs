@@ -91,6 +91,7 @@ async fn crypto_provider_one_boot_reaches_all_four_surfaces() {
     .unwrap();
     let pids = Arc::new(std::sync::RwLock::new(BTreeMap::new()));
     let deps = maos_bin::admission::AdmissionDeps {
+        budget: &maos_bin::budget_gate::UNCONFIGURED,
         scheduler: &scheduler,
         security: &security,
         transparency_log: &world.transparency_log,
@@ -105,10 +106,17 @@ async fn crypto_provider_one_boot_reaches_all_four_surfaces() {
     let _installed = maos_bin::installed_spirits::InstalledSpirits::boot(
         vec![("crypto-integrated".into(), installed.join("manifest.toml"))],
         &deps,
+        &maos_bin::publisher_trust::PublisherPins::unconfigured(),
         &selected,
         DAEMON_BOOT_NONCE,
         false,
         None,
+        &maos_bin::launch_preflight::CrlFile::read(
+            &fixture.home.join("no-crl"),
+            None,
+            selected.provider.as_ref(),
+        ),
+        &maos_bin::launch_preflight::NoRunner,
         #[cfg(feature = "wasm-host")]
         None,
         #[cfg(feature = "wasm-host")]

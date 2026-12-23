@@ -173,6 +173,7 @@ async fn real_cohort_daemon_shares_provider_across_crl_token_and_seal() {
     );
     command
         .env("MAOS_ONE_SHOT", "cohort-a2a-daemon")
+        .envs(maos_bin::outbound_io::cohort_declaration_env(&config_path))
         .env("MAOS_COHORT_DAEMON_CONFIG", &config_path)
         .env("MAOS_KMS_MASTER_KEY", "42".repeat(32))
         .stdin(Stdio::null())

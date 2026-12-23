@@ -22,6 +22,7 @@ const AUDIT_MANIFEST: &str = "crates/maos-audit/Cargo.toml";
 const ROUTER_RS: &str = "crates/maos-a2a-core/src/router.rs";
 const COHORT_RS: &str = "crates/maos-a2a-core/src/cohort.rs";
 const TRANSPORT_RS: &str = "crates/maos-a2a-tcp/src/transport.rs";
+const OUTBOUND_RS: &str = "crates/maos-domain/src/outbound.rs";
 const A2A_TCP_MANIFEST: &str = "crates/maos-a2a-tcp/Cargo.toml";
 const COHORT_STATE_RS: &str = "crates/maos-cohort/src/state.rs";
 const REDACTION_RS: &str = "crates/maos-iac/src/adapter/redaction.rs";
@@ -150,9 +151,19 @@ impl DigestReadPort for CohortManifestState {
 }
 ";
 
+const GOOD_OUTBOUND: &str = "\
+impl VettedAddrs {
+    pub async fn connect_tokio(&self, deadline: Instant) -> std::io::Result<tokio::net::TcpStream> {
+        for address in &self.addrs {
+            let attempt = tokio::time::timeout_at(deadline, tokio::net::TcpStream::connect(address)).await;
+        }
+    }
+}
+";
+
 const GOOD_TRANSPORT: &str = "\
     async fn dial_once(&self) {
-        let connect = TcpStream::connect(addr);
+        let connect = vetted.connect_tokio(Instant::now() + partition);
                 let result = send.start_send(|| {
                     Ok(connect.as_mut().poll(cx))
                 });
@@ -348,6 +359,7 @@ fn lay_green(root: &Path) {
     write_file(root, COHORT_RS, GOOD_COHORT);
     write_file(root, COHORT_STATE_RS, GOOD_COHORT_STATE);
     write_file(root, TRANSPORT_RS, GOOD_TRANSPORT);
+    write_file(root, OUTBOUND_RS, GOOD_OUTBOUND);
     write_file(root, A2A_TCP_MANIFEST, GOOD_A2A_TCP_MANIFEST);
     write_file(root, REDACTION_RS, GOOD_REDACTION);
     write_file(root, DEMO_J1_RS, GOOD_DEMO_J1);
@@ -717,6 +729,61 @@ fn unbounding_either_operation_reds() {
             &verdict,
             "is absent from live code",
             &format!("unbounded {needle}"),
+        );
+    }
+}
+
+/// Story 35.3 — the connect future now comes from the vetted addresses. Starting it anywhere but
+/// under the send authorization (a bare raw connect, or an await where it is built) reds.
+#[test]
+fn a_connect_started_outside_the_send_authorization_reds() {
+    for (from, to) in [
+        (
+            "let connect = vetted.connect_tokio(Instant::now() + partition);",
+            "let connect = TcpStream::connect(addr);",
+        ),
+        (
+            "let connect = vetted.connect_tokio(Instant::now() + partition);",
+            "let connect = vetted.connect_tokio(Instant::now() + partition);\n        let early = connect_tokio(deadline).await;",
+        ),
+        (
+            "let connect = vetted.connect_tokio(Instant::now() + partition);",
+            "let connect = vetted.connect_tokio(Instant::now() + partition);\n        let early = connect.await;",
+        ),
+    ] {
+        let verdict = run_gate(|root| {
+            write_file(root, TRANSPORT_RS, &GOOD_TRANSPORT.replace(from, to));
+        });
+        assert_red(
+            &verdict,
+            "must be started under the send authorization",
+            &format!("connect outside authorization: {to}"),
+        );
+    }
+}
+
+/// The transport trusts `connect_tokio` to only build a future. A plain `fn`, a spawn or a blocking
+/// std connect there would start the socket before the guarded first poll.
+#[test]
+fn an_eager_connector_reds() {
+    for (from, to) in [
+        ("pub async fn connect_tokio(", "pub fn connect_tokio("),
+        (
+            "for address in &self.addrs {",
+            "for address in &self.addrs {\n            tokio::spawn(connect_now(address));",
+        ),
+        (
+            "for address in &self.addrs {",
+            "for address in &self.addrs {\n            let early = std::net::TcpStream::connect(address);",
+        ),
+    ] {
+        let verdict = run_gate(|root| {
+            write_file(root, OUTBOUND_RS, &GOOD_OUTBOUND.replace(from, to));
+        });
+        assert_red(
+            &verdict,
+            "must be started under the send authorization",
+            &format!("eager connector: {to}"),
         );
     }
 }
@@ -1111,6 +1178,7 @@ fn a_missing_governed_file_is_a_finding_not_a_skip() {
         ROUTER_RS,
         COHORT_RS,
         TRANSPORT_RS,
+        OUTBOUND_RS,
         A2A_TCP_MANIFEST,
         COHORT_STATE_RS,
         REDACTION_RS,

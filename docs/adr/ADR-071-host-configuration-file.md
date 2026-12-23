@@ -143,3 +143,227 @@ values are refused at boot with `host_config_a2a`), except where a row says othe
 
 A value outside its bound, or `peer_queued` above `host_queued`, is refused at boot with
 `host_config_a2a`, naming the key and never a secret.
+
+## Amendment — Epic 35, story 35.1 (the shape)
+
+Amended 2026-12-20 by `pch/35.1` (E35 C-2, AD-17), in the same change as the code it governs.
+
+- **Every setting declares what its absence means.** `HOST_SETTINGS` rows are `(key, env name, absent class)`.
+  The classes are `closed` (a security setting whose absence leaves the guarded capability off or refusing),
+  `default(<value>)` (an operational setting with a documented default that opens no control) and `warn`. `warn`
+  is allowed only for `budget_refusal` (the v1.2.0 budget exception, added by the story that adds that key).
+  A unit test in `host_config.rs` fails when a key has no class, when any key other than `budget_refusal` is
+  `warn`, and when a key named by a `switch` in `docs/controls/failure-modes.toml` is neither `closed` nor
+  `budget_refusal`. Existing keys: `home`, `region`, `crypto_provider`, `inference_mode` and the three
+  `audit_*` keys are `default`; `door_bind` is `closed` (absent, the door takes its loopback default).
+- **List values** are TOML arrays of strings. An element containing `,` (the environment form splits on commas)
+  is refused at load with `host_config_setting`, as are an empty array and an empty element; the array is then
+  joined with `,` into its environment name. Tables carry no environment name and apply to `maos serve` only.
+- **One effective view.** `HostConfig::effective_settings` resolves every `MAOS_*` name once: a set variable,
+  else the key. `maos serve` applies the overlay it is built from; `maos verify --offline --config <host.toml>`
+  hands the view, read-only, to the legs. `maos verify` without `--config` sees the environment alone. A Host
+  file that fails `HostConfig::load` is refused there with exit 78; the older-file reconciliation
+  (`reconcile_older_files`) runs only at `serve` boot.
+- **`budget_policy_file`** (path, `closed`) → `MAOS_BUDGET_POLICY_FILE`. Absent: no policy, so no Spirit has a
+  budget entry. An empty path is refused at load. The policy stays a JSON file read through
+  `read_installer_file`, so its protection (trusted owner, no symlink, no group or world write, size bound) is
+  unchanged; a relative path resolves from the Host file's directory.
+- **`sso_issuers`** (list, `closed`) → `MAOS_SSO_ISSUERS`; **`sso_audience`** (`closed`) → `MAOS_SSO_AUDIENCE`.
+  Required whenever any `sso_*` key is set.
+- **`sso_jwks_file`** (path, `closed`) → `MAOS_SSO_JWKS`. The file is read at load (at most 64 KiB, UTF-8, valid
+  JSON) and its JSON is placed in `MAOS_SSO_JWKS`; a set `MAOS_SSO_JWKS` wins. The verifier's own rules stay
+  the authority on the key set.
+- **`sso_discovery_issuer`** (`closed`) → `MAOS_SSO_DISCOVERY_ISSUER`. Exclusive with `sso_jwks_file`.
+- **`sso_algs`** (list, `default(RS256,ES256)`) → `MAOS_SSO_ALGS`.
+- **`sso_jwks_ttl_secs`** and **`sso_jwks_min_refresh_secs`** (`default`: the verifier's existing values) →
+  `MAOS_SSO_JWKS_TTL_SECS` and `MAOS_SSO_JWKS_MIN_REFRESH_SECS`; whole seconds, discovery only.
+- **SSO modes.** No `sso_*` key set: SSO is off and the Host file says nothing about it. Otherwise, over the
+  effective values (a set variable counts as its key), exactly one of static (`sso_jwks_file`, issuers,
+  audience) or discovery (`sso_discovery_issuer`, issuers, audience); a tuning knob without discovery, both
+  key sources, or a missing issuers/audience/key source refuses the boot with `host_config_setting`, exit 78,
+  before any store opens.
+- **Unchanged.** Every existing `MAOS_*` name keeps its meaning; `maos run` reads no Host file; a set variable
+  beats its key.
+
+## Amendment — Epic 35, story 35.4 (`budget_refusal`)
+
+Amended 2026-12-21 by `pch/35.4` (E35 C-2, C-4, SQ-4), in the same change as the code it governs.
+
+- **`budget_refusal`** (`warn` or `refuse`; absent class `warn`) → `MAOS_BUDGET_REFUSAL`. It is the one setting whose
+  absence means `warn` (the exception AD-17 reserves for it): in v1.2.0 a Spirit or Worker with no budget policy
+  entry starts with one `budget.<subject>:unbudgeted` log row and one stderr line; the release after v1.2.0 makes the
+  absent class `closed` (refuse by default) and re-pins the unit test in `host_config.rs` that holds `warn` as the
+  v1.2.0 default. `refuse` makes the same Spirit or Worker refused `budget_absent` at start and at a router
+  attempt. [ADR-074](ADR-074-budget-precondition-to-start.md) carries the decision.
+- **Refusals at boot.** A value other than `warn` or `refuse`, an empty string (key or variable), or `refuse` with
+  no budget policy file refuses `maos serve` with `host_config_setting`, exit 78, before any store opens. `maos run`
+  reads no Host file: it reaches the switch through `MAOS_BUDGET_REFUSAL` and refuses the same values before any
+  Spirit starts. A set variable beats the key.
+
+## Amendment — Epic 35, story 35.6 (`publisher_pins_file`)
+
+Amended 2026-12-21 by `pch/35.6` (E35 C-2, C-6, AD-22), in the same change as the code it governs.
+
+- **`publisher_pins_file`** (path, `closed`) → `MAOS_PUBLISHER_PINS_FILE`. Absent: no installed Spirit is
+  anchored, so each is refused `installed_publisher_unanchored` at boot. An empty path is refused at load with
+  `host_config_setting`; a relative path resolves from the Host file's directory; a set variable beats the key.
+  `failure-modes.toml` carries it as the `switch` of the `installed_publisher_pin` row.
+- **Reader and protection.** The file is read once per boot, before any store or installed Spirit, through
+  `operator_trust::read_installer_file` with a 262,144-byte bound (trusted owner and ancestors, no symlink, no
+  group or world write). `maos serve` and `maos shell` resolve it in the same place as the budget gate.
+- **Codes.** `publisher_pins_unprotected` (not protected, or over the bound) and `publisher_pins_invalid` (missing,
+  unreadable, bad JSON, an unknown field, `version` other than 1, `kind` other than `spirit`, `algorithm` other
+  than `ed25519`, a `public_key` that is not 32 bytes of hex, a repeated entry or key, an entry with no key). Under
+  `maos serve` the refusal is `host_config_setting`, exit 78, the `publisher_pins_*` code first in the text; under
+  `maos shell` the boot error carries the same code. Per Spirit: `installed_publisher_unanchored` (no entry) and
+  `installed_publisher_mismatch` (key not in the entry); under `serve` a refused cast member refuses the Host
+  (`host_config_installed_refused`).
+- **Port.** `maos_domain::publisher_trust::PublisherTrustPort` (`keys`, `check`); `maos-bin/src/publisher_trust.rs`
+  implements it from the file. The registry-root ledger `installed-pins.json` keeps its install-time role and is no
+  longer read at boot.
+- **Unchanged.** Every existing `MAOS_*` name keeps its meaning; `maos run` boots no installed Spirit.
+
+## Amendment — Epic 35, story 35.2 (`outbound_private`)
+
+Amended 2026-12-21 by `pch/35.2` (E35 C-2, C-3, AD-18), in the same change as the code it governs.
+
+- **`outbound_private`** (list, `closed`) → `MAOS_OUTBOUND_PRIVATE`. Each element is
+  `<class>=<scheme>://<host>:<port>` and declares that this one endpoint of this one class may answer a private or
+  loopback address. Absent: nothing is declared and every outbound HTTP class admits public https only. A set
+  variable beats the key (the environment form is the same elements joined with `,`).
+- **Form.** The class is one of `provider`, `registry`, `mcp`, `kms`, `push`, `otlp`, `a2a`, `oidc`, `siem`,
+  `cohort`, `worker_egress`. The scheme is `http` or `https`; the port is explicit (a scheme default written out
+  counts); a path, query, userinfo or fragment is refused. `http` is declarable only to a literal loopback address
+  (`127.0.0.1`, `[::1]`); `localhost` is a name, so `http://localhost:11434` is refused and
+  `http://127.0.0.1:11434` is the form. A repeated element is one declaration.
+- **What it admits.** Exactly that scheme, host and port in exactly that class: private and loopback answers (a
+  mixed public-and-private answer included) and, for a loopback literal, plain `http`. A declaration for another
+  port, scheme, host or class admits nothing. A link-local or reserved answer stays refused when declared. The
+  `siem`, `cohort` and `worker_egress` declarations parse now and take effect when story 35.3 moves those raw
+  streams under the same policy.
+- **Equivalent flags.** `MAOS_MCP_<S>_ALLOW_PRIVATE`, `MAOS_MCP_<S>_OAUTH_ALLOW_PRIVATE`, `MAOS_OTLP_ALLOW_PRIVATE`,
+  `MAOS_KMS_ALLOW_PRIVATE`, `[host.a2a] outbound_allow_private` and the registry's `development_http` keep what
+  they admit. A flag and a declaration add up; neither narrows the other.
+- **Refusals at boot.** An unknown class, a missing port, a path, query, userinfo or fragment, another scheme,
+  `http` to a name or a non-loopback address, an empty element, or an empty value refuses `maos serve` with
+  `host_config_setting`, exit 78, before any store opens, in the Host file (`outbound_private: element N: <rule>`)
+  and in `MAOS_OUTBOUND_PRIVATE` alike. `maos run` reads no Host file: it reaches the declarations through the
+  variable and refuses the same values with an error naming `MAOS_OUTBOUND_PRIVATE` before any Spirit starts. The
+  text names the element's position and the rule and never the element, because a URL may carry credentials.
+- **Resolved once.** The declarations are read once per boot, in the place the budget gate and the publisher pins
+  are, and handed to the outbound factory (`crates/maos-bin/src/outbound_io.rs`).
+- **Providers.** Every provider request (Anthropic, OpenAI, Gemini, Kimi, Ollama) goes through the factory in class
+  `provider`; a private or loopback provider endpoint answers only when declared. **The Ollama default changes from
+  `http://localhost:11434` to `http://127.0.0.1:11434`** (a name over plain `http` is never admitted). It is reachable
+  only with `provider=http://127.0.0.1:11434` declared; undeclared, the default Ollama driver is not registered and
+  the boot writes one `provider_endpoint_undeclared` row and one stderr line naming the declaration. An explicit
+  `MAOS_OLLAMA_URL` is registered as before and judged per request (`http://localhost:11434` is refused
+  `outbound_http_refused`). A `provider_endpoint_pin` is the SHA-256 of the exact base-URL bytes, so a pin computed
+  from the old default no longer matches (`endpoint_pin_mismatch`); recompute it from the new URL.
+  `maos eval collect` builds its providers through the same factory and reads `MAOS_OUTBOUND_PRIVATE`: its Ollama
+  endpoint must be declared as well as equal to the literal default.
+- **MCP.** Every MCP server's HTTP goes through the factory in class `mcp`, the Researcher's servers (`web`,
+  `arxiv`, `github`, `citation-graph`) as well as Butler's (`calendar`, `slack`, `linear`, `figma`). **The
+  Researcher's servers were not policed before: a private or loopback address literal in `MAOS_MCP_<S>_URI` now
+  refuses the boot (`mcp_static_uri_refused`), and a name that resolves to one is refused on each request
+  (`outbound_private_refused`, `outbound_loopback_refused`), unless the endpoint is declared** (`mcp=<scheme>://<host>:<port>`)
+  **or `MAOS_MCP_<S>_ALLOW_PRIVATE=1` is set.** An OAuth server's issuer, its resource-metadata document and its token endpoint are class `mcp` too, each
+  judged on its own endpoint. **Plain `http` to a loopback literal is no longer admitted without the flag or a
+  declaration** (it was, for a static server's resource and for an OAuth pair of loopback literals, whatever was
+  set); with `MAOS_MCP_<S>_ALLOW_PRIVATE` or `MAOS_MCP_<S>_OAUTH_ALLOW_PRIVATE` set the same endpoints answer as before.
+  The OAuth endpoints and `MAOS_MCP_<S>_URI` values are listed by `configured_endpoints`.
+- **Registry.** The Host's registry client (`MAOS_REGISTRY_URI`, the yank poller) goes through the factory in class
+  `registry`, on the registry's own adapter (its operator CA, 64 MiB responses and signed, nonce-bound replies
+  unchanged). **A registry URI that answers a private or loopback address is refused on each request
+  (`outbound_private_refused`, `outbound_loopback_refused`) unless `registry=<scheme>://<host>:<port>` is declared**;
+  a host name is bound to the addresses it was vetted against, and link-local or reserved answers stay refused when
+  declared. `development_http` keeps what it admitted: plain `http` to a literal loopback with the development
+  opt-in, and nothing else (a declaration never lifts the adapter's own rule that `http` needs `development_http`).
+  The operator verbs (`maosctl spirit install`, publish, yank) are not the Host: they build the same client in the
+  registry crate (an `operator_tool`), with the operator's own URI and key, and refuse link-local and reserved
+  answers.
+- **KMS.** The external KMS adapter (`MAOS_KMS_ENDPOINT`) goes through the factory in class `kms`; its URL is vetted
+  at boot (`kms_endpoint_refused`, the `outbound_*` code) and every request is vetted again. **Plain `http` to a
+  loopback literal is no longer admitted without `MAOS_KMS_ALLOW_PRIVATE` or `kms=<scheme>://<host>:<port>`**; with
+  the flag the endpoint answers as before.
+- **Push.** `maos-notify-push` posts through a factory port (class `push`) and no longer carries its own HTTP client.
+  No Host composition builds a push channel at this commit, so `configured_endpoints` has no push pair; a
+  composition that adds one takes `for_class(Push, ..)`, the 2 s bound `DEFAULT_TIMEOUT` and the same declarations.
+- **OTLP.** The exporter (`MAOS_OTLP_ENDPOINT`) takes a factory port in class `otlp` (`OtlpHttpSpanExporter::new`
+  accepts nothing else); the URL is vetted at boot (`otlp_endpoint_refused`, the `outbound_*` code). **Plain `http` to
+  a loopback literal is no longer admitted without `MAOS_OTLP_ALLOW_PRIVATE` or `otlp=<scheme>://<host>:<port>`**;
+  with the flag the endpoint answers as before. A 3xx answer now reaches the exporter as the policy's
+  `outbound_redirect_refused` (counted as a refused redirect, without the status number).
+- **A2A.** The outbound client (`[[host.a2a.outbound]]` peers) takes a factory port in class `a2a`
+  (`a2a_outbound::outbound_port`). **Plain `http` to a loopback literal, and private answers, need
+  `a2a=<scheme>://<host>:<port>` for the peer's card origin, or `outbound_allow_private`** (which admits what it
+  admitted before, for every peer). The peers' card URLs are `configured_endpoints` pairs of class `a2a`.
+- **OIDC.** Key discovery for the operator door's SSO verifier (kernel adapter) and for the A2A listener's issuers
+  (`TimedHttp`) goes through the factory in class `oidc`; each keeps its adapter. Both stay strict (public https, no
+  redirect), and an `oidc=https://<issuer-host>:<port>` declaration admits exactly that issuer's endpoint; there is
+  no flag for this class.
+- **Unchanged.** Every existing `MAOS_*` name keeps its meaning; a set variable beats its key.
+
+## Amendment — Epic 35, story 35.3 (`outbound_private` for raw streams)
+
+Amended 2026-12-21 by `pch/35.3` (E35 C-3, AD-18), in the same change as the code it governs.
+
+- **The twelfth class and the stream schemes.** `outbound_private` takes one more class, `postgres` (the collective
+  store's pool, `MAOS_LOOM_POSTGRES`), and the raw-stream classes declare in their own scheme: `siem=tls://host:port`,
+  `cohort=tls://addr:port`, `postgres=tcp://host:port`. `worker_egress` keeps `http` and `https`
+  (`worker_egress=http://127.0.0.1:8080`, `worker_egress=https://api.corp.example:8443`). A scheme the class does not take is
+  refused at boot like any other bad element (`outbound_private: element N: the scheme must be the class's own`), in the
+  Host file and in `MAOS_OUTBOUND_PRIVATE` alike. The grammar is otherwise story 35.2's, and a name over plain `http` is
+  still refused.
+- **What they take effect on.** The declarations no longer only parse (35.2 said they would take effect in story 35.3):
+  a cohort peer whose `tls://` endpoint is a private or loopback address is dialed only when `cohort=tls://addr:port` is
+  declared; the SIEM sink connects to a private or loopback collector only with `siem=tls://host:port` or
+  `MAOS_SIEM_ALLOW_PRIVATE` (a declaration alone suffices, the flag alone keeps its meaning); a Worker's literal loopback
+  upstream (`127.0.0.1:<port>` in its grant) needs `worker_egress=http://127.0.0.1:<port>`, and a granted name whose answer
+  is private needs `worker_egress=https://<host>:<port>` (the grant authorizes the destination, only the declaration admits
+  a private answer); a TCP `MAOS_LOOM_POSTGRES` host that answers a private or loopback address needs
+  `postgres=tcp://host:port`. A Unix-socket Postgres host is unchanged. A link-local or reserved answer is refused whatever
+  is declared. **Add these lines to the Host file when an endpoint above is private or loopback**; there is no warning
+  release.
+- **Unchanged.** Every existing `MAOS_*` name keeps its meaning; a set variable beats its key.
+
+
+## Amendment — Epic 35, story 35.7 (`maos preflight --config`)
+
+Amended 2026-12-21 by `pch/35.7` (E35 C-7, AD-23; [ADR-076](ADR-076-validation-and-launch-run-one-gate-list.md)), in the same
+change as the code it governs.
+
+- **A second read-only reader of the Host file.** `maos preflight --config <host.toml>` resolves the file the way `maos serve`
+  does: `host_config::resolve_for_serve` holds what `boot_host_config` held (load, environment overlay, the `operator.toml` and
+  `config.toml` reconciliation, the installed inventory and `select_installed`), and `boot_host_config` calls it, so `serve`
+  and `preflight` cannot resolve a file differently. A bad file is refused with the same `host_config_*` kind and exit 78. Like
+  `verify --config` (35.1) it only reads: it takes no store lock, writes no row and starts no cast member.
+- **No key is added** and no absent class changes. Preflight reads the keys that already decide a launch (`publisher_pins_file`,
+  `budget_policy_file`, `budget_refusal`, `outbound_private`, the provider and inference-mode settings) through the same
+  resolvers boot uses.
+- **Cast order is the boot order.** The cast's installed members are evaluated in `select_installed` order; under `serve` the
+  first refused member refuses the Host `host_config_installed_refused`, naming that member's code, and preflight reports every
+  member so the whole cast can be fixed in one pass.
+- **Unchanged.** Every existing `MAOS_*` name keeps its meaning; a set variable beats its key.
+
+## Amendment — Epic 35, story 35.9 (`[host.remote_door]`)
+
+Amended 2026-12-22 by `pch/35.9` (E35 C-2 and C-5, AD-21; [ADR-077](ADR-077-one-tls-endpoint-and-the-off-host-operator-door.md)), in
+the same change as the code it governs.
+
+- **One new table, no scalar key.** `[host.remote_door]` opens the operator door off-host over TLS: `bind` (`ip:port`, nonzero
+  port, loopback allowed), `tls_cert`, `tls_key` (relative paths resolve from the Host file's directory) and optional
+  `[host.remote_door.limits]` (`connections` 16, `handshake_secs` 5, `request_secs` 5; bounds 1..=1,000 and 1..=60). It is
+  `serve`-only; `maos run` opens no off-host door. No `MAOS_*` Host name is added (a table carries none).
+- **Absent class `closed`.** Absent, nothing listens and no TLS file is read. The declaration is `HOST_TABLES` in
+  `host_config.rs` (with `[host.a2a]`), and a unit test fails when it changes.
+- **Refusal codes, exit 78, before any store.** A malformed table, an unreadable certificate or key, or a `tls_key` that is a
+  symlink, not a regular file, or readable by group or others: `host_config_remote_door` (the message names the key and the path,
+  never the content). SSO required: no `sso_*` key in the file and no `MAOS_SSO_*` name in the environment is
+  `host_config_remote_door_sso`; SSO configured but down binds and answers 503. A build without online adapters:
+  `remote_door_unsupported_build`.
+- **Audiences.** The door's `sso_audience` must differ from every effective A2A audience (a trailing `/` ignored); an equal pair
+  refuses the boot `host_config_a2a`, through the shared audience registry in `tls_listener.rs`.
+- **Unchanged.** Every existing `MAOS_*` name keeps its meaning; a set variable beats its key. The loopback door's bind rule is
+  unchanged.
+

@@ -68,6 +68,7 @@ pub enum VerbName {
     Workflow,
     Serve,
     Verify,
+    Preflight,
 }
 
 /// One row of the verb table.
@@ -160,6 +161,12 @@ pub const VERBS: &[Verb] = &[
         argv: "verify",
         builds: &[Build::AirGap, Build::Network],
         summary: "Check this installation and write a signed report (verify --offline)",
+    },
+    Verb {
+        name: VerbName::Preflight,
+        argv: "preflight",
+        builds: &[Build::Network],
+        summary: "Give the verdict boot gives each cast member (preflight --config <host.toml>)",
     },
 ];
 

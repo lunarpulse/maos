@@ -251,7 +251,7 @@ fn every_key_maps_to_one_registered_env_name_and_one_documented_key() {
         .expect("run-maos.md");
     let mut seen_keys = std::collections::BTreeSet::new();
     let mut seen_envs = std::collections::BTreeSet::new();
-    for (key, env) in HOST_SETTINGS {
+    for (key, env, _) in HOST_SETTINGS {
         assert!(
             seen_keys.insert(*key) && seen_envs.insert(*env),
             "one key per name: {key}"
@@ -653,4 +653,769 @@ fn serve_brings_the_declared_cast_back_after_sigterm_and_after_sigkill() {
     host.boot();
     assert_eq!(host.await_cast(), first, "the same cast after a SIGKILL");
     host.stop("-TERM");
+}
+
+// ── E35 A0 (R6-3..6, R7-1): lists, SSO modes, the budget policy key, one effective view ─────────
+
+mod e35_settings {
+    use super::*;
+    use maos_bin::budget_policy::BudgetPolicy;
+    use maos_bin::effective_settings::EffectiveSettings;
+    use maos_bin::enterprise_identity::{build_sso_identity, SsoDownReason, SsoEnv};
+    use std::ffi::OsString;
+    use std::os::unix::fs::{symlink, PermissionsExt};
+
+    /// ES256 fixture (P-256, `kid` k1) the existing SSO tests use.
+    const JWKS: &str = r#"{"keys":[{"kty":"EC","crv":"P-256","kid":"k1","alg":"ES256","use":"sig","x":"ST8AiSRibQ2P4pD20pTvInCuo0kq20KbfcxSquutngk","y":"qQ6YLd3Wq-QnErsX4PAyl_3-UH134w7pm9UetwzHR6M"}]}"#;
+    const ISSUER: &str = "https://idp.example";
+
+    fn env_of<'a>(pairs: &'a [(&'a str, &'a str)]) -> impl Fn(&str) -> Option<String> + 'a {
+        move |name| {
+            pairs
+                .iter()
+                .find(|(key, _)| *key == name)
+                .map(|(_, value)| (*value).to_string())
+        }
+    }
+
+    fn load(dir: &Path, body: &str, env: &[(&str, &str)]) -> Result<HostConfig, HostConfigKind> {
+        let path = write_config(dir, body);
+        HostConfig::load_with(&path, &env_of(env)).map_err(|error| error.kind)
+    }
+
+    fn refusal(
+        dir: &Path,
+        body: &str,
+        env: &[(&str, &str)],
+    ) -> maos_bin::host_config::HostConfigError {
+        let path = write_config(dir, body);
+        HostConfig::load_with(&path, &env_of(env)).expect_err("the file is refused")
+    }
+
+    fn view(config: &HostConfig, env: &[(&str, &str)]) -> EffectiveSettings {
+        config.effective_settings(EffectiveSettings::from_vars(
+            env.iter()
+                .map(|(k, v)| ((*k).to_string(), (*v).to_string())),
+        ))
+    }
+
+    fn sso_env(view: &EffectiveSettings) -> SsoEnv {
+        SsoEnv::from_lookup(|name| view.get(name).map(OsString::from))
+    }
+
+    fn build_ok(env: &SsoEnv) {
+        build_sso_identity(env, &|| {
+            Err(SsoDownReason::Outbound("no discovery in this test"))
+        })
+        .map(|_| ())
+        .expect("the verifier builds");
+    }
+
+    /// R6-3: every key carries one class, `warn` appears nowhere yet, and the new keys are `closed`
+    /// or `default` as the C-2 table says (the exhaustive table is the unit test in `host_config`).
+    #[test]
+    fn r6_3_absent_classes_cover_every_key() {
+        use maos_bin::host_config::Absent;
+        let class_of = |key: &str| HOST_SETTINGS.iter().find(|s| s.0 == key).map(|s| s.2);
+        for key in [
+            "door_bind",
+            "budget_policy_file",
+            "sso_issuers",
+            "sso_audience",
+            "sso_jwks_file",
+            "sso_discovery_issuer",
+        ] {
+            assert_eq!(class_of(key), Some(Absent::Closed), "{key}");
+        }
+        assert_eq!(class_of("sso_algs"), Some(Absent::Default("RS256,ES256")));
+        // Story 35.4: `budget_refusal` is the one `warn` key (SQ-4).
+        assert_eq!(class_of("budget_refusal"), Some(Absent::Warn));
+        assert!(HOST_SETTINGS
+            .iter()
+            .all(|s| s.2 != Absent::Warn || s.0 == "budget_refusal"));
+    }
+
+    /// AC1 and AC2 (load): the key reaches `MAOS_BUDGET_REFUSAL`, a set variable wins, and a value
+    /// other than `warn` or `refuse`, or an empty one, is refused as `host_config_setting`.
+    #[test]
+    fn budget_refusal_reaches_its_name_the_variable_wins_and_a_bad_value_is_refused() {
+        let dir = scratch("refusal-key");
+        let body = "[host]\nbudget_refusal = 'refuse'\n";
+        let config = load(&dir, body, &[]).unwrap();
+        assert_eq!(
+            view(&config, &[]).get("MAOS_BUDGET_REFUSAL"),
+            Some("refuse")
+        );
+        let env = [("MAOS_BUDGET_REFUSAL", "warn")];
+        assert_eq!(
+            view(&load(&dir, body, &env).unwrap(), &env).get("MAOS_BUDGET_REFUSAL"),
+            Some("warn"),
+            "the variable beats the key"
+        );
+        for bad in ["", "Refuse", "off", "warn "] {
+            assert_eq!(
+                load(&dir, &format!("[host]\nbudget_refusal = {bad:?}\n"), &[]).unwrap_err(),
+                HostConfigKind::Setting,
+                "{bad:?}"
+            );
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// AC2 and AC12 (boot): an invalid or empty `MAOS_BUDGET_REFUSAL`, and `refuse` with no budget
+    /// policy file (key and variable both absent), refuse `maos serve` with a typed 78 before any
+    /// store opens; under `maos run` the same invalid value refuses the run.
+    #[test]
+    fn an_invalid_switch_or_refuse_without_a_policy_refuses_the_boot_before_any_store() {
+        let dir = scratch("refusal-boot");
+        let plain = write_config(&dir, "[host]\n");
+        let refuse = write_config(&dir, "[host]\nbudget_refusal = 'refuse'\n");
+        let serve = |config: &Path, var: Option<&str>| {
+            let mut command = Command::new(maos());
+            command
+                .args(["serve", "--config"])
+                .arg(config)
+                .env("HOME", &dir)
+                .env("MAOS_HOME", dir.join("home"))
+                .env_remove("MAOS_BUDGET_POLICY_FILE");
+            match var {
+                Some(value) => command.env("MAOS_BUDGET_REFUSAL", value),
+                None => command.env_remove("MAOS_BUDGET_REFUSAL"),
+            };
+            command.output().expect("run maos serve")
+        };
+        for (config, var) in [(&plain, Some("bogus")), (&plain, Some("")), (&refuse, None)] {
+            let out = serve(config, var);
+            let stderr = String::from_utf8_lossy(&out.stderr);
+            assert_eq!(out.status.code(), Some(78), "{var:?}: {stderr}");
+            assert!(stderr.contains("host_config_setting"), "{var:?}: {stderr}");
+            assert!(!dir.join("home").exists(), "{var:?}: no store opened");
+        }
+        let out = Command::new(maos())
+            .arg("run")
+            .arg(workspace_root().join(BUTLER_MANIFEST))
+            .env("HOME", &dir)
+            .env("MAOS_HOME", dir.join("home"))
+            .env_remove("MAOS_BUDGET_POLICY_FILE")
+            .env("MAOS_BUDGET_REFUSAL", "bogus")
+            .output()
+            .expect("run maos run");
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(!out.status.success(), "{stderr}");
+        assert!(stderr.contains("MAOS_BUDGET_REFUSAL"), "{stderr}");
+        assert!(!dir.join("home").exists(), "maos run opened no store");
+        let out = Command::new(maos())
+            .arg("run")
+            .arg(workspace_root().join(BUTLER_MANIFEST))
+            .env("HOME", &dir)
+            .env("MAOS_HOME", dir.join("home"))
+            .env_remove("MAOS_BUDGET_POLICY_FILE")
+            .env("MAOS_BUDGET_REFUSAL", "refuse")
+            .output()
+            .expect("run maos run");
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(!out.status.success(), "{stderr}");
+        assert!(stderr.contains("MAOS_BUDGET_POLICY_FILE"), "{stderr}");
+        assert!(
+            !dir.join("home").exists(),
+            "refuse without a policy opened no store"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// R6-4: a list reaches its name joined with `,` in order; a comma element, an empty array,
+    /// an empty element and a bare string are each refused with `host_config_setting`.
+    #[test]
+    fn r6_4_a_list_key_is_joined_in_order_and_a_comma_element_is_refused() {
+        let dir = scratch("list");
+        let body = format!(
+            "[host]\nsso_issuers = ['{ISSUER}', 'https://b.example']\nsso_audience = 'a'\nsso_jwks_file = 'jwks.json'\n"
+        );
+        std::fs::write(dir.join("jwks.json"), JWKS).unwrap();
+        let config = load(&dir, &body, &[]).expect("loads");
+        let overlay = config.env_overlay(&|_| false);
+        let issuers = overlay.iter().find(|(name, _)| *name == "MAOS_SSO_ISSUERS");
+        assert_eq!(
+            issuers.map(|(_, value)| value.as_str()),
+            Some("https://idp.example,https://b.example")
+        );
+        for bad in [
+            "sso_issuers = ['a,b']",
+            "sso_issuers = []",
+            "sso_issuers = ['']",
+            "sso_issuers = 'a'",
+            "sso_algs = 'RS256'",
+            "audit_keep_days = ['90']",
+        ] {
+            let body = format!("[host]\n{bad}\nsso_audience = 'a'\nsso_jwks_file = 'jwks.json'\n");
+            assert_eq!(
+                load(&dir, &body, &[]).unwrap_err(),
+                HostConfigKind::Setting,
+                "{bad}"
+            );
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// R6-5: disabled, static, discovery; the effective verifier configuration equals the one
+    /// the `MAOS_SSO_*` names give, and the environment wins.
+    #[test]
+    fn r6_5_the_effective_sso_configuration_equals_the_environment_driven_one() {
+        let dir = scratch("sso");
+        std::fs::write(dir.join("jwks.json"), JWKS).unwrap();
+
+        // disabled: no sso_* key; nothing reaches an SSO name, and an env-only setup is untouched.
+        let none = load(
+            &dir,
+            "[host]\nregion = 'eu-west'\n",
+            &[("MAOS_SSO_ISSUERS", ISSUER)],
+        )
+        .expect("a file with no sso_* key never judges the SSO environment");
+        assert!(view(&none, &[]).get("MAOS_SSO_ISSUERS").is_none());
+
+        // static: file keys against the same values given as environment names.
+        let body = format!(
+            "[host]\nsso_issuers = ['{ISSUER}']\nsso_audience = 'maos'\nsso_jwks_file = 'jwks.json'\n"
+        );
+        let from_file = view(&load(&dir, &body, &[]).unwrap(), &[]);
+        let from_env = EffectiveSettings::from_vars([
+            ("MAOS_SSO_ISSUERS".to_string(), ISSUER.to_string()),
+            ("MAOS_SSO_AUDIENCE".to_string(), "maos".to_string()),
+            ("MAOS_SSO_JWKS".to_string(), JWKS.to_string()),
+        ]);
+        let (file_sso, env_sso) = (sso_env(&from_file), sso_env(&from_env));
+        assert_eq!(format!("{file_sso:?}"), format!("{env_sso:?}"));
+        assert!(
+            file_sso.algs.is_none(),
+            "absent algs: the verifier's RS256,ES256"
+        );
+        build_ok(&file_sso);
+        build_ok(&env_sso);
+
+        // discovery: the tuning knobs reach their names; the verifier is not started here.
+        let body = format!(
+            "[host]\nsso_issuers = ['{ISSUER}']\nsso_audience = 'maos'\nsso_discovery_issuer = '{ISSUER}'\nsso_jwks_ttl_secs = 600\nsso_algs = ['ES256']\n"
+        );
+        let from_file = view(&load(&dir, &body, &[]).unwrap(), &[]);
+        let from_env = EffectiveSettings::from_vars([
+            ("MAOS_SSO_ISSUERS".to_string(), ISSUER.to_string()),
+            ("MAOS_SSO_AUDIENCE".to_string(), "maos".to_string()),
+            ("MAOS_SSO_DISCOVERY_ISSUER".to_string(), ISSUER.to_string()),
+            ("MAOS_SSO_JWKS_TTL_SECS".to_string(), "600".to_string()),
+            ("MAOS_SSO_ALGS".to_string(), "ES256".to_string()),
+        ]);
+        assert_eq!(
+            format!("{:?}", sso_env(&from_file)),
+            format!("{:?}", sso_env(&from_env))
+        );
+
+        // a set variable beats its key, and fills what the file leaves out.
+        let body = "[host]\nsso_issuers = ['https://file.example']\nsso_audience = 'file'\nsso_jwks_file = 'jwks.json'\n";
+        let env = [("MAOS_SSO_AUDIENCE", "env"), ("MAOS_SSO_ISSUERS", ISSUER)];
+        let config = load(&dir, body, &env).unwrap();
+        let effective = view(&config, &env);
+        assert_eq!(effective.get("MAOS_SSO_AUDIENCE"), Some("env"));
+        assert_eq!(effective.get("MAOS_SSO_ISSUERS"), Some(ISSUER));
+        assert_eq!(effective.get("MAOS_SSO_JWKS"), Some(JWKS));
+        let partial = "[host]\nsso_audience = 'maos'\nsso_jwks_file = 'jwks.json'\n";
+        load(&dir, partial, &[("MAOS_SSO_ISSUERS", ISSUER)]).expect("env supplies the issuers");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// R6-5 (refusals): every other combination, a JWKS file that is too large, not JSON or
+    /// missing, and an empty or non-numeric value each refuse with `host_config_setting`.
+    #[test]
+    fn r6_5_invalid_sso_combinations_and_jwks_files_refuse_the_boot() {
+        let dir = scratch("sso-bad");
+        std::fs::write(dir.join("jwks.json"), JWKS).unwrap();
+        std::fs::write(dir.join("notjson.json"), "not json").unwrap();
+        let pad = "x".repeat(64 * 1024 + 1);
+        std::fs::write(
+            dir.join("big.json"),
+            format!("{{\"keys\":[],\"pad\":\"{pad}\"}}"),
+        )
+        .unwrap();
+        let issuers = format!("sso_issuers = ['{ISSUER}']");
+        let jwks = "sso_jwks_file = 'jwks.json'";
+        let discovery = format!("sso_discovery_issuer = '{ISSUER}'");
+        for (body, expect, why) in [
+            (issuers.clone(), "MAOS_SSO_JWKS absent", "issuers only"),
+            (
+                "sso_audience = 'a'".to_string(),
+                "MAOS_SSO_JWKS absent",
+                "audience only",
+            ),
+            (
+                format!("{issuers}\nsso_audience = 'a'"),
+                "MAOS_SSO_JWKS absent",
+                "no key source",
+            ),
+            (
+                format!("{issuers}\nsso_audience = 'a'\n{jwks}\n{discovery}"),
+                "sso_key_sources_exclusive",
+                "both key sources",
+            ),
+            (
+                format!("{issuers}\nsso_audience = 'a'\n{jwks}\nsso_jwks_ttl_secs = 60"),
+                "sso_tuning_without_discovery",
+                "tuning without discovery",
+            ),
+            (
+                format!("sso_audience = 'a'\n{jwks}"),
+                "MAOS_SSO_ISSUERS absent",
+                "no issuers",
+            ),
+            (
+                format!("{issuers}\n{jwks}"),
+                "MAOS_SSO_AUDIENCE absent",
+                "no audience",
+            ),
+            (
+                format!("{issuers}\nsso_audience = 'a'\nsso_jwks_file = 'big.json'"),
+                "larger than",
+                "jwks over 64 KiB",
+            ),
+            (
+                format!("{issuers}\nsso_audience = 'a'\nsso_jwks_file = 'notjson.json'"),
+                "not JSON",
+                "jwks not json",
+            ),
+            (
+                format!("{issuers}\nsso_audience = 'a'\nsso_jwks_file = 'absent.json'"),
+                "cannot read",
+                "jwks missing",
+            ),
+            (
+                format!("{issuers}\nsso_audience = ''\n{jwks}"),
+                "must not be empty",
+                "empty audience",
+            ),
+            (
+                format!("sso_audience = 'a'\n{issuers}\n{discovery}\nsso_jwks_ttl_secs = 'soon'"),
+                "whole number of seconds",
+                "non-numeric tuning",
+            ),
+        ] {
+            let error = refusal(&dir, &format!("[host]\n{body}\n"), &[]);
+            assert_eq!(error.kind, HostConfigKind::Setting, "{why}");
+            assert!(error.detail.contains(expect), "{why}: {}", error.detail);
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// R6-6: the key gives `MAOS_BUDGET_POLICY_FILE` the same value, the set name wins, an empty
+    /// path is refused at load, and the protections of the one reader still apply to what it names.
+    #[test]
+    fn r6_6_budget_policy_file_reaches_its_name_and_keeps_the_reader_protections() {
+        let dir = scratch("budget");
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let policy = dir.join("budget.json");
+        std::fs::write(
+            &policy,
+            serde_json::json!({
+                "version": 1, "delta_ms": 1000, "max_admissions": 2, "max_outstanding": 1,
+                "max_attempt_micro_usd": 1000,
+                "prices": [{"provider":"local","model":"m","in_micro_per_1k":7,"out_micro_per_1k":13,"max_input_tokens":1000,"default":true}],
+                "budgets": [{"spirit":"s1","limit_micro_usd":100}],
+            })
+            .to_string(),
+        )
+        .unwrap();
+        std::fs::set_permissions(&policy, std::fs::Permissions::from_mode(0o600)).unwrap();
+
+        let config = load(&dir, "[host]\nbudget_policy_file = 'budget.json'\n", &[]).unwrap();
+        let effective = view(&config, &[]);
+        let named = effective.get("MAOS_BUDGET_POLICY_FILE").expect("filled");
+        assert_eq!(
+            Path::new(named),
+            policy,
+            "a relative path resolves from the Host file"
+        );
+        let read = |value: &str| BudgetPolicy::from_var(Some(OsString::from(value)));
+        assert!(read(named).expect("protected").is_some());
+
+        // The same file named by the variable reads the same policy.
+        let env = [("MAOS_BUDGET_POLICY_FILE", "/nonexistent/policy.json")];
+        let over = view(
+            &load(&dir, "[host]\nbudget_policy_file = 'budget.json'\n", &env).unwrap(),
+            &env,
+        );
+        assert_eq!(
+            over.get("MAOS_BUDGET_POLICY_FILE"),
+            Some("/nonexistent/policy.json")
+        );
+        assert!(
+            load(&dir, "[host]\nbudget_policy_file = 'budget.json'\n", &env)
+                .unwrap()
+                .env_overlay(&|name| name == "MAOS_BUDGET_POLICY_FILE")
+                .is_empty()
+        );
+
+        assert_eq!(
+            load(&dir, "[host]\nbudget_policy_file = ''\n", &[]).unwrap_err(),
+            HostConfigKind::Setting
+        );
+        assert_eq!(
+            load(&dir, "[host]\nbudget_policy_file = ['a']\n", &[]).unwrap_err(),
+            HostConfigKind::Parse
+        );
+
+        std::fs::set_permissions(&policy, std::fs::Permissions::from_mode(0o666)).unwrap();
+        assert!(read(named).is_err(), "world-writable");
+        std::fs::set_permissions(&policy, std::fs::Permissions::from_mode(0o660)).unwrap();
+        assert!(read(named).is_err(), "group-writable");
+        std::fs::set_permissions(&policy, std::fs::Permissions::from_mode(0o600)).unwrap();
+        let link = dir.join("link.json");
+        symlink(&policy, &link).unwrap();
+        assert!(read(link.to_str().unwrap()).is_err(), "symlink");
+        let big = dir.join("big.json");
+        std::fs::write(&big, vec![b' '; 256 * 1024 + 1]).unwrap();
+        std::fs::set_permissions(&big, std::fs::Permissions::from_mode(0o600)).unwrap();
+        assert!(read(big.to_str().unwrap()).is_err(), "oversize");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// R7-1 (view): the view a leg receives is the process environment with the boot overlay
+    /// applied: applying the overlay to a map of the environment gives exactly the view.
+    #[test]
+    fn r7_1_the_effective_view_equals_the_environment_after_the_boot_overlay() {
+        let dir = scratch("view");
+        let config = load(
+            &dir,
+            "[host]\nhome = '/srv/maos'\nregion = 'eu-west'\ninference_mode = 'replay'\n",
+            &[],
+        )
+        .unwrap();
+        let env = [
+            ("MAOS_REGION_HOME", "us-east"),
+            ("MAOS_OTHER_SET", "1"),
+            ("PATH", "/bin"),
+        ];
+        let mut applied: std::collections::BTreeMap<String, String> = env
+            .iter()
+            .filter(|(name, _)| name.starts_with("MAOS_"))
+            .map(|(k, v)| ((*k).to_string(), (*v).to_string()))
+            .collect();
+        for (name, value) in config.env_overlay(&|name| applied.contains_key(name)) {
+            applied.insert(name.to_string(), value);
+        }
+        assert_eq!(view(&config, &env), EffectiveSettings::from_vars(applied));
+        assert_eq!(view(&config, &env).get("MAOS_REGION_HOME"), Some("us-east"));
+        assert_eq!(view(&config, &env).get("MAOS_HOME"), Some("/srv/maos"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Every sso key: the file value alone reaches its `MAOS_SSO_*` name, and a set variable wins.
+    #[test]
+    fn r6_5_every_sso_key_reaches_its_name_and_a_set_variable_wins() {
+        let dir = scratch("sso-keys");
+        std::fs::write(dir.join("jwks.json"), JWKS).unwrap();
+        let static_body = format!(
+            "[host]\nsso_issuers = ['{ISSUER}']\nsso_audience = 'maos'\nsso_jwks_file = 'jwks.json'\nsso_algs = ['ES256']\n"
+        );
+        let discovery_body = format!(
+            "[host]\nsso_issuers = ['{ISSUER}']\nsso_audience = 'maos'\nsso_discovery_issuer = '{ISSUER}'\nsso_jwks_ttl_secs = 600\nsso_jwks_min_refresh_secs = 20\n"
+        );
+        for (body, name, from_file) in [
+            (&static_body, "MAOS_SSO_ISSUERS", ISSUER),
+            (&static_body, "MAOS_SSO_AUDIENCE", "maos"),
+            (&static_body, "MAOS_SSO_JWKS", JWKS),
+            (&static_body, "MAOS_SSO_ALGS", "ES256"),
+            (&discovery_body, "MAOS_SSO_DISCOVERY_ISSUER", ISSUER),
+            (&discovery_body, "MAOS_SSO_JWKS_TTL_SECS", "600"),
+            (&discovery_body, "MAOS_SSO_JWKS_MIN_REFRESH_SECS", "20"),
+        ] {
+            let config = load(&dir, body, &[]).unwrap();
+            assert_eq!(
+                view(&config, &[]).get(name),
+                Some(from_file),
+                "{name} from the file"
+            );
+            let env = [(name, "from-env")];
+            let config = load(&dir, body, &env).unwrap();
+            assert_eq!(
+                view(&config, &env).get(name),
+                Some("from-env"),
+                "{name} from the variable"
+            );
+            assert!(config
+                .env_overlay(&|n| n == name)
+                .iter()
+                .all(|(n, _)| *n != name));
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A relative `--config` path still gives the protected readers an absolute path.
+    #[test]
+    fn a_relative_config_path_resolves_path_keys_to_absolute_paths() {
+        let rel = PathBuf::from(format!("e35-rel-{}", std::process::id()));
+        std::fs::create_dir_all(&rel).unwrap();
+        std::fs::write(rel.join("budget.json"), "{}").unwrap();
+        let host = rel.join("host.toml");
+        std::fs::write(&host, "[host]\nbudget_policy_file = 'budget.json'\n").unwrap();
+        let config = HostConfig::load_with(&host, &|_| None).unwrap();
+        let value = view(&config, &[])
+            .get("MAOS_BUDGET_POLICY_FILE")
+            .map(PathBuf::from);
+        let expected = std::env::current_dir()
+            .unwrap()
+            .join(&rel)
+            .join("budget.json");
+        let _ = std::fs::remove_dir_all(&rel);
+        assert_eq!(value, Some(expected));
+    }
+
+    /// A NUL byte in any value would panic `set_var`; it is a `host_config_setting` refusal.
+    #[test]
+    fn a_nul_byte_in_a_value_is_refused() {
+        let dir = scratch("nul");
+        for body in [
+            "home = \"/a\\u0000b\"",
+            "sso_issuers = [\"a\\u0000b\"]\nsso_audience = 'a'\nsso_discovery_issuer = 'x'",
+        ] {
+            assert_eq!(
+                load(&dir, &format!("[host]\n{body}\n"), &[]).unwrap_err(),
+                HostConfigKind::Setting,
+                "{body}"
+            );
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A budget policy that is missing is a typed refusal, exit 78, before any store opens.
+    #[test]
+    fn a_missing_budget_policy_refuses_serve_with_a_typed_78() {
+        let dir = scratch("budget-boot");
+        let path = write_config(&dir, "[host]\nbudget_policy_file = 'absent.json'\n");
+        let out = Command::new(maos())
+            .args(["serve", "--config"])
+            .arg(&path)
+            .env("HOME", &dir)
+            .env("MAOS_HOME", dir.join("home"))
+            .output()
+            .expect("run maos serve");
+        assert_eq!(out.status.code(), Some(78));
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(stderr.contains("host_config_setting"), "{stderr}");
+        assert!(!dir.join("home").exists(), "no store opened");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Story 35.6 AC1: `publisher_pins_file` reaches `MAOS_PUBLISHER_PINS_FILE` (a relative path
+    /// resolved against the Host file's directory), a set variable wins, and an empty path is
+    /// refused `host_config_setting`.
+    #[test]
+    fn publisher_pins_file_reaches_its_name_resolved_the_variable_wins_and_empty_is_refused() {
+        let dir = scratch("pins-key");
+        let body = "[host]\npublisher_pins_file = 'pins/anchors.json'\n";
+        let config = load(&dir, body, &[]).unwrap();
+        let expected = dir.join("pins/anchors.json");
+        assert_eq!(
+            view(&config, &[]).get("MAOS_PUBLISHER_PINS_FILE"),
+            expected.to_str()
+        );
+        let env = [("MAOS_PUBLISHER_PINS_FILE", "/etc/maos/other.json")];
+        assert_eq!(
+            view(&load(&dir, body, &env).unwrap(), &env).get("MAOS_PUBLISHER_PINS_FILE"),
+            Some("/etc/maos/other.json"),
+            "the variable beats the key"
+        );
+        let refused = refusal(&dir, "[host]\npublisher_pins_file = ''\n", &[]);
+        assert_eq!(refused.kind, HostConfigKind::Setting);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Story 35.6 AC2 and AC3: a pins file that is unprotected (group-writable, a symlink) or not
+    /// valid (garbage, missing, unknown field) refuses `maos serve` with a typed 78 before any store
+    /// opens, the `publisher_pins_*` code in the text, and refuses `maos shell` with the same code.
+    #[test]
+    fn a_bad_pins_file_refuses_serve_and_shell_before_any_store() {
+        let dir = scratch("pins-boot");
+        let good = r#"{"version":1,"pins":[]}"#;
+        let write = |name: &str, text: &str, mode: u32| {
+            let path = dir.join(name);
+            std::fs::write(&path, text).unwrap();
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(mode)).unwrap();
+            path
+        };
+        let writable = write("writable.json", good, 0o666);
+        write("target.json", good, 0o600);
+        symlink(dir.join("target.json"), dir.join("link.json")).unwrap();
+        let cases = [
+            (writable, "publisher_pins_unprotected"),
+            (dir.join("link.json"), "publisher_pins_unprotected"),
+            (
+                write("garbage.json", "not json", 0o600),
+                "publisher_pins_invalid",
+            ),
+            (
+                write(
+                    "unknown.json",
+                    r#"{"version":1,"pins":[],"extra":1}"#,
+                    0o600,
+                ),
+                "publisher_pins_invalid",
+            ),
+            (dir.join("absent.json"), "publisher_pins_invalid"),
+        ];
+        for (pins, code) in cases {
+            let config = write_config(
+                &dir,
+                &format!("[host]\npublisher_pins_file = '{}'\n", pins.display()),
+            );
+            let out = Command::new(maos())
+                .args(["serve", "--config"])
+                .arg(&config)
+                .env("HOME", &dir)
+                .env("MAOS_HOME", dir.join("home"))
+                .env_remove("MAOS_PUBLISHER_PINS_FILE")
+                .output()
+                .expect("run maos serve");
+            let stderr = String::from_utf8_lossy(&out.stderr);
+            assert_eq!(out.status.code(), Some(78), "{code}: {stderr}");
+            assert!(
+                stderr.contains(&format!("host_config_setting: {code}")),
+                "{code}: {stderr}"
+            );
+            assert!(!dir.join("home").exists(), "{code}: no store opened");
+            let out = Command::new(maos())
+                .args(["shell", "--plain"])
+                .env("HOME", &dir)
+                .env("MAOS_HOME", dir.join("home"))
+                .env("MAOS_PUBLISHER_PINS_FILE", &pins)
+                .stdin(Stdio::null())
+                .output()
+                .expect("run maos shell");
+            let stderr = String::from_utf8_lossy(&out.stderr);
+            assert!(!out.status.success(), "{code}: {stderr}");
+            assert!(stderr.contains(code), "{code}: {stderr}");
+            assert!(!dir.join("home").exists(), "{code}: shell opened no store");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Story 35.2 AC1 (load): `outbound_private` is a closed list key; it reaches
+    /// `MAOS_OUTBOUND_PRIVATE` joined with `,` in order, a set variable wins over the key, and each
+    /// refused element (class, port, path, userinfo, scheme, `localhost` over http, a comma, an
+    /// empty array, an empty element, a bare string) is `host_config_setting` that never echoes
+    /// the element.
+    #[test]
+    fn outbound_private_reaches_its_name_the_variable_wins_and_a_bad_element_is_refused() {
+        use maos_bin::host_config::Absent;
+        let setting = HOST_SETTINGS
+            .iter()
+            .find(|s| s.0 == "outbound_private")
+            .expect("outbound_private is a Host setting");
+        assert_eq!(
+            (setting.1, setting.2),
+            ("MAOS_OUTBOUND_PRIVATE", Absent::Closed)
+        );
+        let dir = scratch("outbound-key");
+        let body = "[host]\noutbound_private = ['provider=http://127.0.0.1:11434', 'mcp=https://mcp.corp.example:8443']\n";
+        let config = load(&dir, body, &[]).unwrap();
+        assert_eq!(
+            view(&config, &[]).get("MAOS_OUTBOUND_PRIVATE"),
+            Some("provider=http://127.0.0.1:11434,mcp=https://mcp.corp.example:8443")
+        );
+        let env = [("MAOS_OUTBOUND_PRIVATE", "kms=https://kms.example:443")];
+        assert_eq!(
+            view(&load(&dir, body, &env).unwrap(), &env).get("MAOS_OUTBOUND_PRIVATE"),
+            Some("kms=https://kms.example:443"),
+            "the variable beats the key"
+        );
+        assert_eq!(
+            view(&load(&dir, "[host]\n", &[]).unwrap(), &[]).get("MAOS_OUTBOUND_PRIVATE"),
+            None,
+            "absent stays absent: nothing is declared"
+        );
+        for bad in [
+            "['nope=https://a.example:1']",
+            "['mcp=https://a.example']",
+            "['mcp=https://a.example:1/v1']",
+            "['mcp=https://user:s3cret@a.example:1']",
+            "['mcp=ftp://a.example:1']",
+            "['provider=http://localhost:11434']",
+            "['provider=http://10.0.0.5:11434']",
+            "['mcp=https://a.example:1,kms=https://b.example:2']",
+            "['']",
+            "[]",
+            "'mcp=https://a.example:1'",
+        ] {
+            let refused = refusal(&dir, &format!("[host]\noutbound_private = {bad}\n"), &[]);
+            assert_eq!(refused.kind, HostConfigKind::Setting, "{bad}");
+            let text = refused.to_string();
+            assert!(text.contains("outbound_private"), "{bad}: {text}");
+            assert!(
+                !text.contains("s3cret"),
+                "{bad}: the refusal echoes the element: {text}"
+            );
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Story 35.2 AC1 (boot): an invalid or empty `MAOS_OUTBOUND_PRIVATE` refuses `maos serve` with
+    /// a typed 78 before any store opens (naming the setting), an invalid key in the file does the
+    /// same, and under `maos run` the same invalid value is a typed error naming the variable.
+    #[test]
+    fn an_invalid_declaration_refuses_serve_and_run_before_any_store() {
+        let dir = scratch("outbound-boot");
+        let plain = write_config(&dir, "[host]\n");
+        let keyed = write_config(
+            &dir,
+            "[host]\noutbound_private = ['provider=http://localhost:11434']\n",
+        );
+        let hermetic = |command: &mut Command| {
+            command
+                .env("HOME", &dir)
+                .env("MAOS_HOME", dir.join("home"))
+                .env_remove("MAOS_BUDGET_POLICY_FILE")
+                .env_remove("MAOS_BUDGET_REFUSAL")
+                .env_remove("MAOS_PUBLISHER_PINS_FILE")
+                .env_remove("MAOS_OUTBOUND_PRIVATE");
+        };
+        let serve = |config: &Path, var: Option<&str>| {
+            let mut command = Command::new(maos());
+            command.args(["serve", "--config"]).arg(config);
+            hermetic(&mut command);
+            if let Some(value) = var {
+                command.env("MAOS_OUTBOUND_PRIVATE", value);
+            }
+            command.output().expect("run maos serve")
+        };
+        for (config, var, named) in [
+            (
+                &plain,
+                Some("provider=http://localhost:11434"),
+                "outbound_private",
+            ),
+            (&plain, Some("nope=https://a.example:1"), "outbound_private"),
+            (&plain, Some(""), "outbound_private"),
+            (&keyed, None, "outbound_private"),
+        ] {
+            let out = serve(config, var);
+            let stderr = String::from_utf8_lossy(&out.stderr);
+            assert_eq!(out.status.code(), Some(78), "{var:?}: {stderr}");
+            assert!(stderr.contains("host_config_setting"), "{var:?}: {stderr}");
+            assert!(
+                stderr.to_lowercase().contains(named),
+                "{var:?}: the refusal names the setting: {stderr}"
+            );
+            assert!(!dir.join("home").exists(), "{var:?}: no store opened");
+        }
+        let mut command = Command::new(maos());
+        command
+            .arg("run")
+            .arg(workspace_root().join(BUTLER_MANIFEST));
+        hermetic(&mut command);
+        let out = command
+            .env("MAOS_OUTBOUND_PRIVATE", "mcp=https://a.example")
+            .output()
+            .expect("run maos run");
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(!out.status.success(), "{stderr}");
+        assert!(stderr.contains("MAOS_OUTBOUND_PRIVATE"), "{stderr}");
+        assert!(!dir.join("home").exists(), "maos run opened no store");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

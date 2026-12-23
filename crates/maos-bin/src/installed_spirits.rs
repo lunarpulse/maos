@@ -1,5 +1,9 @@
 //! Installed component boot admission and shell name routing (20-1a AC4).
 use crate::admission::{AdmissionDeps, AdmissionRefusal};
+use crate::launch_preflight::{
+    evaluate, CompileCheck, Deps, Disposition, Evaluation, GateFailure, GateHolds, Launch,
+    LogYanks, Member, Outcome, RevocationReader,
+};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
@@ -27,9 +31,30 @@ impl InstalledTurns for InstalledSpirits {
     }
 }
 
+/// What boot decided about one installed member (story 35.7, D-35.7-08): the list's outcome, code
+/// and warnings, or the refusal a later boot step added. Ids and codes only.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MemberOutcome {
+    pub outcome: Outcome,
+    pub code: Option<&'static str>,
+    pub warnings: Vec<&'static str>,
+}
+
+impl MemberOutcome {
+    fn of(disposition: &Disposition) -> Self {
+        Self {
+            outcome: disposition.outcome,
+            code: disposition.code,
+            warnings: disposition.warnings.clone(),
+        }
+    }
+}
+
 #[derive(Default)]
 pub struct InstalledSpirits {
-    refusals: BTreeMap<String, AdmissionRefusal>,
+    /// The stable code of each refused member.
+    refusals: BTreeMap<String, &'static str>,
+    outcomes: BTreeMap<String, MemberOutcome>,
     loaded: BTreeSet<String>,
     #[cfg(feature = "wasm-host")]
     sessions: Vec<tokio::task::JoinHandle<()>>,
@@ -40,70 +65,85 @@ pub struct InstalledSpirits {
 impl InstalledSpirits {
     /// Boot installed roots; a `shell` boot, or a boot under a door that serves directed tasks
     /// (`directed`, Story 22-4), gives each loaded root its turn port and shell-session wrapper.
+    ///
+    /// Story 35.7 (AD-23, D-35.7-01 A) — each member runs the launch gate list once, in cast
+    /// order (`launch_preflight::evaluate`, the list `maos preflight` also runs). A refused member
+    /// is journaled by its first refusal and not loaded; an accepted or held member loads through
+    /// `admit_launched`, which journals what the list returned as data and skips the gates the
+    /// list already ran. Every member's outcome is kept (`dispositions`) and written as one
+    /// `launch.<name>:<outcome>` row.
     pub async fn boot(
         manifests: Vec<(String, PathBuf)>,
         deps: &AdmissionDeps<'_>,
+        pins: &dyn maos_domain::publisher_trust::PublisherTrustPort,
         crypto: &crate::crypto_provider::SelectedCrypto,
         boot_nonce: u64,
         shell: bool,
         directed: Option<&std::sync::Arc<crate::directed_task::DirectedTasks>>,
+        revocations: &dyn RevocationReader,
+        compile: &dyn CompileCheck,
         #[cfg(feature = "wasm-host")] host: Option<&dyn maos_host::SpiritHostPort>,
         #[cfg(feature = "wasm-host")] session_deps: Option<crate::spirit_session::SessionDeps>,
     ) -> Self {
         #[cfg(not(feature = "wasm-host"))]
         let _ = (shell, directed);
         let mut result = Self::default();
+        let archive_root = maos_audit::default_archive_dir();
+        let holds = GateHolds(deps.quarantine);
+        let yanks = LogYanks::read(deps.transparency_log);
+        // Boot's own recipient rule, evaluated at this point in boot order.
+        let known = |id: &str| {
+            crate::admission::host_knows(id, &|loaded| deps.scheduler.resolve_pid(loaded).is_some())
+        };
+        let launch_deps = Deps {
+            crypto,
+            pins,
+            providers: deps.providers,
+            log: deps.transparency_log,
+            known_recipient: &known,
+            promotion_bus: deps.iac.is_some(),
+            #[cfg(feature = "wasm-host")]
+            wasm_engine: host.is_some(),
+            #[cfg(not(feature = "wasm-host"))]
+            wasm_engine: false,
+            archive_root: &archive_root,
+            budget: deps.budget,
+            holds: &holds,
+            yanks: &yanks,
+            revocations,
+            compile,
+        };
         for (name, path) in manifests {
-            let (text, publisher, held) = match maos_registry::install::verify_installed_launch(
-                &name,
-                &path,
-                crypto.provider.as_ref(),
-                crypto.name,
-                &|id| {
-                    deps.providers
-                        .and_then(|catalog| catalog.get(id))
-                        .map(|provider| provider.endpoint.as_str())
-                },
-            ) {
-                Ok(launch) => (launch.manifest_toml, launch.publisher, launch.component),
-                Err(error) => {
-                    crate::admission::emit_vetter_key_event(
-                        deps.transparency_log,
-                        &name,
-                        "unknown",
-                        false,
-                        "N/A",
-                        &format!("installed_package_invalid: {error}"),
-                    );
-                    let refusal = AdmissionRefusal::from_registry_error(&*error);
-                    eprintln!(
-                        "maos: installed spirit '{name}' refused at boot: {} ({refusal})",
-                        refusal.code()
-                    );
-                    result.refusals.insert(name, refusal);
-                    continue;
-                }
+            let member = Member {
+                name: name.clone(),
+                manifest: path.clone(),
             };
-            if let Err(refusal) = check_pin(&name, &publisher, deps.transparency_log) {
+            let evaluation = evaluate(&member, &launch_deps);
+            if let Some(first) = evaluation.disposition.failures.first() {
+                journal_first_refusal(deps, &name, &evaluation, first);
                 eprintln!(
-                    "maos: installed spirit '{name}' refused at boot: {} ({refusal})",
-                    refusal.code()
+                    "maos: installed spirit '{name}' refused at boot: {} ({})",
+                    first.code, first.detail
                 );
-                result.refusals.insert(name, refusal);
+                result.settle(deps, &name, MemberOutcome::of(&evaluation.disposition));
+                result.refusals.insert(name, first.code);
                 continue;
             }
+            let Evaluation {
+                disposition,
+                launch,
+                ..
+            } = evaluation;
+            let launch = launch.expect("a member no gate refused carries its verified launch");
+            let Launch {
+                gated,
+                manifest_toml: text,
+                artifact,
+            } = launch;
             let admission = async {
-                // Registry installs never introduce compiled-in first-party classes.
-                let mut gated = crate::admission::gate_manifest(&text, &|_| false)?;
-                gated.bind_registry_publisher(&publisher);
-                if gated.spirit_id != name {
-                    return Err(AdmissionRefusal::ClassBuild {
-                        detail: "installed name differs from signed manifest".into(),
-                    });
-                }
                 #[cfg(not(feature = "wasm-host"))]
                 {
-                    let _ = (&gated, boot_nonce, &held);
+                    let _ = (&gated, boot_nonce, &artifact, &disposition);
                     Err::<(), _>(AdmissionRefusal::WasmEngineOff)
                 }
                 #[cfg(feature = "wasm-host")]
@@ -117,14 +157,9 @@ impl InstalledSpirits {
                     // The component the verifier compared against the signed bytes travels
                     // open, with its signed digest, through admission into the runner: the
                     // install pathname is never reopened.
-                    let component = held.ok_or_else(|| AdmissionRefusal::ClassBuild {
+                    let artifact = artifact.ok_or_else(|| AdmissionRefusal::ClassBuild {
                         detail: "installed component has no verified held artifact".into(),
                     })?;
-                    let artifact =
-                        crate::spirit_session::LaunchArtifact::from_verified(component, &gated)
-                            .map_err(|e| AdmissionRefusal::ClassBuild {
-                                detail: e.to_string(),
-                            })?;
                     let launch = crate::spirit_session::manifest_launch_held(
                         host,
                         &gated,
@@ -142,13 +177,14 @@ impl InstalledSpirits {
                         .map_err(|e| AdmissionRefusal::ClassBuild {
                             detail: e.to_string(),
                         })?;
-                    let admitted = crate::admission::load_admit_start(
+                    let admitted = crate::admission::admit_launched(
                         deps,
                         &gated,
                         obj,
                         boot_nonce,
                         crate::admission::StartPolicy::StartNow,
                         &mut |pid| core.bind_scheduler_pid(pid),
+                        &disposition,
                     )
                     .await?;
                     let session_deps = session_deps.clone();
@@ -205,6 +241,7 @@ impl InstalledSpirits {
             .await;
             match admission {
                 Ok(()) => {
+                    result.settle(deps, &name, MemberOutcome::of(&disposition));
                     result.loaded.insert(name);
                 }
                 Err(refusal) => {
@@ -217,15 +254,48 @@ impl InstalledSpirits {
                         "maos: installed spirit '{name}' refused at boot: {} ({refusal})",
                         refusal.code()
                     );
-                    result.refusals.insert(name, refusal);
+                    // The list accepted it; boot's own steps after the list refused it.
+                    result.settle(
+                        deps,
+                        &name,
+                        MemberOutcome {
+                            outcome: Outcome::Refused,
+                            code: Some(refusal.code()),
+                            warnings: disposition.warnings.clone(),
+                        },
+                    );
+                    result.refusals.insert(name, refusal.code());
                 }
             }
         }
         result
     }
-    /// The stable admission code that refused `name` at this boot, if it was refused.
+    /// Keep a member's outcome and write its `launch.<name>:<outcome>` row (ids and codes only).
+    fn settle(&mut self, deps: &AdmissionDeps<'_>, name: &str, outcome: MemberOutcome) {
+        let payload = serde_json::json!({
+            "member": name,
+            "outcome": outcome.outcome.as_str(),
+            "code": outcome.code,
+            "warnings": outcome.warnings,
+        });
+        let _ = deps.transparency_log.insert_frame_event(
+            maos_kernel_core::iac::transparency_log::FrameKind::TelemetryEvent,
+            0,
+            None,
+            &format!("launch.{name}:{}", outcome.outcome.as_str()),
+            payload.to_string().as_bytes(),
+            maos_domain::invariants::i3::FrameOrigin::Kernel,
+        );
+        self.outcomes.insert(name.to_owned(), outcome);
+    }
+    /// The stable code that refused `name` at this boot, if it was refused.
     pub fn refusal_code(&self, name: &str) -> Option<&'static str> {
-        self.refusals.get(name).map(AdmissionRefusal::code)
+        self.refusals.get(name).copied()
+    }
+    /// Each member's outcome at this boot, by name: what the list judged, or the refusal a later
+    /// boot step added.
+    pub fn dispositions(&self) -> &BTreeMap<String, MemberOutcome> {
+        &self.outcomes
     }
     /// `None` alone means the name was neither loaded nor refused at this boot. A dispatched
     /// turn returns the Spirit's own answer, or the typed reason it produced none.
@@ -241,8 +311,7 @@ impl InstalledSpirits {
     ) -> Option<Result<String, String>> {
         if let Some(refusal) = self.refusals.get(name) {
             return Some(Err(format!(
-                "maos: spirit '{name}' refused at boot: {}",
-                refusal.code()
+                "maos: spirit '{name}' refused at boot: {refusal}"
             )));
         }
         if !self.loaded.contains(name) {
@@ -304,36 +373,92 @@ impl InstalledSpirits {
     }
 }
 
-/// Story 22-9 (D-22-9-11 A) — the verified package's publisher must be the durable pin's; a
-/// mismatch (or an unreadable pin) refuses this Spirit and journals it, an absent pin (an
-/// install made before pins) admits and says so.
-fn check_pin(
+/// Journal the first refusal of a member the list refused, as boot journaled it before the list
+/// existed: a failed verification and a failed pin write the vetter-key row naming the member
+/// (the manifest is not yet trusted), every later gate writes the structural rejection of the
+/// manifest, and a code the list added (no admission variant) writes the vetter-key row with the
+/// manifest's version.
+fn journal_first_refusal(
+    deps: &AdmissionDeps<'_>,
     name: &str,
-    publisher: &[u8; 32],
-    tl: &maos_kernel_core::iac::TransparencyLogAdapter,
-) -> Result<(), AdmissionRefusal> {
-    let note = |admitted: bool, text: &str| {
-        crate::admission::emit_vetter_key_event(tl, name, "unknown", admitted, "N/A", text)
-    };
-    match maos_registry::storage::LocalFsRegistryStorage::default_installed_publisher(name) {
-        Ok(Some(pin)) if pin == *publisher => Ok(()),
-        Ok(None) => {
-            note(
-                true,
-                "installed_publisher_pin_absent: install predates pins",
-            );
-            Ok(())
-        }
-        outcome => {
-            let detail = match outcome {
-                Err(error) => format!("the durable publisher pin is unreadable: {error}"),
-                _ => "the package publisher differs from the durable pin".to_string(),
+    evaluation: &Evaluation,
+    first: &GateFailure,
+) {
+    use crate::launch_preflight::Gate;
+    let tl = deps.transparency_log;
+    match (first.gate, &first.refusal) {
+        (Gate::VerifyInstalledLaunch, Some(refusal)) => {
+            let detail = match refusal {
+                AdmissionRefusal::Admission { detail }
+                | AdmissionRefusal::WasmTransportUnsupported { detail } => detail.clone(),
+                other => other.to_string(),
             };
-            note(false, &format!("installed_publisher_mismatch: {detail}"));
-            Err(AdmissionRefusal::InstalledPublisherMismatch { detail })
+            crate::admission::emit_vetter_key_event(
+                tl,
+                name,
+                "unknown",
+                false,
+                "N/A",
+                &format!("installed_package_invalid: {detail}"),
+            );
+        }
+        (Gate::PublisherPin, Some(refusal)) => {
+            crate::admission::emit_vetter_key_event(
+                tl,
+                name,
+                "unknown",
+                false,
+                "N/A",
+                &refusal.to_string(),
+            );
+        }
+        (_, Some(refusal)) => {
+            if let Some(text) = evaluation.manifest_toml() {
+                crate::admission::emit_structural_rejection(tl, text, refusal);
+            }
+        }
+        (_, None) => {
+            let version = evaluation.launch.as_ref().map_or("unknown", |launch| {
+                launch.gated.class_section.version.as_str()
+            });
+            crate::admission::emit_vetter_key_event(
+                tl,
+                name,
+                version,
+                false,
+                "N/A",
+                &format!("admission rejected: {}: {}", first.code, first.detail),
+            );
         }
     }
 }
+
+/// Story 35.6 (AD-22, C-6) — the anchored publisher check, the one rule installed boot and the
+/// `claim.hole4.publisher_pin` leg share: the verified package's publisher must be a key the
+/// operator's pins file anchors for this Spirit. No entry refuses `installed_publisher_unanchored`,
+/// a key outside the entry `installed_publisher_mismatch`. The registry-root ledger
+/// (`installed-pins.json`) is not read: it sits beside the packages it would vouch for.
+/// Journals nothing; boot writes the row from the list's first refusal (`journal_first_refusal`).
+// maos-control: installed_publisher_pin
+pub fn anchored_pin(
+    name: &str,
+    publisher: &[u8; 32],
+    pins: &dyn maos_domain::publisher_trust::PublisherTrustPort,
+) -> Result<(), AdmissionRefusal> {
+    use maos_domain::publisher_trust::PinRefusal;
+    crate::publisher_trust::check_publisher(name, publisher, pins).map_err(|why| match why {
+        PinRefusal::Unanchored => AdmissionRefusal::InstalledPublisherUnanchored {
+            detail: "no publisher key is anchored for this Spirit in the publisher pins file: add \
+                     an entry for it to the file publisher_pins_file (MAOS_PUBLISHER_PINS_FILE) \
+                     names, or set it if it is unset"
+                .into(),
+        },
+        PinRefusal::Mismatch => AdmissionRefusal::InstalledPublisherMismatch {
+            detail: "the package publisher is not among the keys anchored for this Spirit".into(),
+        },
+    })
+}
+
 /// An orderly supervisor stop (the shell left) is an end, not a refusal.
 #[cfg(feature = "wasm-host")]
 fn session_end(error: &crate::spirit_session::SessionError) -> &'static str {

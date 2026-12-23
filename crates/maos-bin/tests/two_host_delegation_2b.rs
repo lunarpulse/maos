@@ -345,6 +345,7 @@ fn daemon_command(config: &Path, audit_db: &Path, boot_nonce: u64) -> Command {
         .env_clear()
         .current_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/../.."))
         .env("MAOS_ONE_SHOT", "cohort-a2a-daemon")
+        .envs(maos_bin::outbound_io::cohort_declaration_env(&config))
         .env("MAOS_COHORT_DAEMON_CONFIG", config)
         .env("MAOS_AUDIT_DB", audit_db)
         .env("MAOS_OLLAMA_URL", "skip")
@@ -603,6 +604,7 @@ fn run_host_a(config: &Path, audit_db: &Path) -> std::process::Output {
             "--once",
         ])
         .current_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/../.."))
+        .envs(maos_bin::outbound_io::cohort_declaration_env(&config))
         .env("MAOS_COHORT_DAEMON_CONFIG", config)
         .env("MAOS_AUDIT_DB", audit_db)
         .env("MAOS_OLLAMA_URL", "skip")
@@ -2138,6 +2140,7 @@ fn in_process_context(fixture: &Fixture, log: Arc<TransparencyLogAdapter>) -> Ho
         enterprise_pdp_runtime: None,
         supervision,
         crypto: Arc::new(maos_kernel_core::security::crypto::RingCryptoProvider),
+        budget: maos_bin::budget_gate::UNCONFIGURED.clone(),
         #[cfg(unix)]
         egress: None,
     }
@@ -2185,6 +2188,7 @@ async fn malformed_worker_resources_refuse_before_cli_probe_or_binding() {
         context.supervision.as_ref(),
         maos_bin::supervision::WorkerTask::Standalone,
         context.crypto.as_ref(),
+        &context.budget,
         #[cfg(unix)]
         context.egress.as_ref(),
     )

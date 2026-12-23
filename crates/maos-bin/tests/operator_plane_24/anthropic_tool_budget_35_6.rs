@@ -72,7 +72,7 @@ fn rig_with(bytes: Vec<u8>, key: &str, policy_text: &str) -> (Bud, Arc<Wire>) {
         move |_| {
             Arc::new(
                 maos_providers::AnthropicProvider::with_api_key(
-                    transport,
+                    maos_domain::outbound::fixture::policed(transport),
                     "https://api.anthropic.com".into(),
                     DEFAULT_MODEL.into(),
                     key,
@@ -329,7 +329,7 @@ fn anthropic_malformed_tool_reply_intent_refusals_precede_the_real_guards_reserv
         move |_| {
             Arc::new(
                 maos_providers::AnthropicProvider::with_api_key(
-                    transport,
+                    maos_domain::outbound::fixture::policed(transport),
                     "https://llm.example.test".into(),
                     DEFAULT_MODEL.into(),
                     KEY.into(),
@@ -472,7 +472,7 @@ fn anthropic_malformed_tool_reply_a_recording_refuses_the_turn_before_a_reservat
         move |_| {
             let inner = Arc::new(
                 maos_providers::AnthropicProvider::with_api_key(
-                    transport,
+                    maos_domain::outbound::fixture::policed(transport),
                     "https://api.anthropic.com".into(),
                     "claude-haiku-5-5".into(),
                     KEY.into(),

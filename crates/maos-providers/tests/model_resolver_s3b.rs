@@ -104,7 +104,7 @@ fn complete(
         status: 200,
     });
     let driver = AnthropicProvider::with_api_key(
-        io.clone(),
+        maos_domain::outbound::fixture::policed(io.clone()),
         "https://test.invalid".into(),
         "claude-haiku-4-5".into(),
         "sk-ant-api03-RESOLVER-S3B-KEY".into(),

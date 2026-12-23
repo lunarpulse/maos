@@ -418,6 +418,10 @@ fn terminal_feed_scene(
             dir.path().join("egress-home"),
             Arc::clone(&world.tl),
             cancel.clone(),
+            maos_bin::egress::worker_outbound_over(
+                maos_domain::outbound::OutboundPolicy::strict().allow_loopback_http(),
+                &maos_domain::outbound_declaration::Declarations::default(),
+            ),
         )
         .expect("start the binding's actual proxy owner");
         let lease = egress
@@ -430,6 +434,7 @@ fn terminal_feed_scene(
                 Duration::from_secs(60),
                 None,
                 Vec::new(),
+                None,
             )
             .expect("attach a real lease before observing unavailable facts");
         let lease_socket = lease.socket_path().to_owned();
@@ -504,6 +509,7 @@ fn terminal_feed_scene(
                     Duration::from_secs(60),
                     None,
                     Vec::new(),
+                    None,
                 )
                 .expect("confirmed binding finalization must release the owner's lease");
             replacement.finish(true).unwrap();
@@ -740,6 +746,10 @@ async fn binding_revokes_bearer_before_unconfirmed_stop_and_root_retains_lease()
         egress_home.path().join("home"),
         Arc::clone(&world.tl),
         cancel.clone(),
+        maos_bin::egress::worker_outbound_over(
+            maos_domain::outbound::OutboundPolicy::strict().allow_loopback_http(),
+            &maos_domain::outbound_declaration::Declarations::default(),
+        ),
     )
     .unwrap();
     let lease = egress
@@ -752,6 +762,7 @@ async fn binding_revokes_bearer_before_unconfirmed_stop_and_root_retains_lease()
             Duration::from_secs(60),
             None,
             Vec::new(),
+            None,
         )
         .unwrap();
     let socket_path = lease.socket_path().to_owned();
@@ -823,6 +834,7 @@ async fn binding_revokes_bearer_before_unconfirmed_stop_and_root_retains_lease()
             Duration::from_secs(60),
             None,
             Vec::new(),
+            None,
         )
         .err()
         .expect("a pending CID stop cannot release its egress lease");
@@ -845,6 +857,7 @@ async fn binding_revokes_bearer_before_unconfirmed_stop_and_root_retains_lease()
         Duration::from_secs(60),
         None,
         Vec::new(),
+        None,
     );
     assert_eq!(
         retained_after_finish.err().map(|error| error.kind()),

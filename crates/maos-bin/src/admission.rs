@@ -342,6 +342,9 @@ pub enum AdmissionRefusal {
     },
     /// Gate 8 — model-provenance admission (FR62).
     ModelProvenance { detail: String },
+    /// Story 35.4 (AD-19) — `budget_refusal = "refuse"` and the policy has no entry for this
+    /// subject (a Spirit id).
+    BudgetAbsent { subject: String },
     /// The scheduler already holds this `spirit_id`; this is a state conflict,
     /// not a generic loader failure.
     AlreadyLoaded { spirit_id: String },
@@ -387,6 +390,8 @@ pub enum AdmissionRefusal {
     ConsentRecipientUnknown { recipient: String },
     /// Story 22-9 — an installed package's publisher is not the durable pin's.
     InstalledPublisherMismatch { detail: String },
+    /// Story 35.6 — no operator-anchored publisher key names an installed Spirit.
+    InstalledPublisherUnanchored { detail: String },
 }
 
 impl AdmissionRefusal {
@@ -417,6 +422,7 @@ impl AdmissionRefusal {
             Self::SpawnedSurfaceUnsupported { .. } => "spawned_surface_unsupported",
             Self::SectionParse { .. } => "manifest_section_invalid",
             Self::ModelProvenance { .. } => "model_provenance_refused",
+            Self::BudgetAbsent { .. } => crate::budget_gate::CODE_ABSENT,
             Self::AlreadyLoaded { .. } => "already_loaded",
             Self::ClassBuild { .. } => "class_build_failed",
             Self::EpistemicPortRequired { .. } => "epistemic_port_required",
@@ -433,7 +439,9 @@ impl AdmissionRefusal {
             Self::ScheduleEntryLimit { .. } => "schedule_entry_limit",
             Self::ScheduleDecodedBytesLimit { .. } => "schedule_decoded_bytes_limit",
             Self::ConsentRecipientUnknown { .. } => "consent_recipient_unknown",
+            // maos-control: installed_publisher_pin
             Self::InstalledPublisherMismatch { .. } => "installed_publisher_mismatch",
+            Self::InstalledPublisherUnanchored { .. } => "installed_publisher_unanchored",
         }
     }
 
@@ -513,6 +521,12 @@ impl std::fmt::Display for AdmissionRefusal {
             Self::ModelProvenance { detail } => {
                 write!(f, "model-provenance admission failed: {detail}")
             }
+            Self::BudgetAbsent { subject } => write!(
+                f,
+                "{}: '{}' has no budget entry and budget_refusal is refuse",
+                crate::budget_gate::CODE_ABSENT,
+                echoed(subject)
+            ),
             Self::AlreadyLoaded { spirit_id } => write!(f, "spirit already loaded: {spirit_id}"),
             Self::ClassBuild { detail } => write!(f, "Spirit class construction failed: {detail}"),
             Self::EpistemicPortRequired { detail } => {
@@ -552,6 +566,9 @@ impl std::fmt::Display for AdmissionRefusal {
             ),
             Self::InstalledPublisherMismatch { detail } => {
                 write!(f, "installed_publisher_mismatch: {detail}")
+            }
+            Self::InstalledPublisherUnanchored { detail } => {
+                write!(f, "installed_publisher_unanchored: {detail}")
             }
         }
     }
@@ -856,7 +873,7 @@ pub fn first_unkept_swap_invariant(preserve: &[String], successor: &str) -> Opti
 pub fn manifest_identity(text: &str) -> Result<ClassSection, AdmissionRefusal> {
     let root: toml::Value =
         toml::from_str(text).map_err(|error| AdmissionRefusal::ManifestParse {
-            detail: error.to_string(),
+            detail: crate::toml_reason::position(text, &error).unwrap_or_default(),
         })?;
     class_identity(&root)
 }
@@ -905,7 +922,7 @@ pub fn gate_manifest(
 ) -> Result<GatedManifest, AdmissionRefusal> {
     let root: toml::Value =
         toml::from_str(manifest_toml).map_err(|error| AdmissionRefusal::ManifestParse {
-            detail: error.to_string(),
+            detail: crate::toml_reason::position(manifest_toml, &error).unwrap_or_default(),
         })?;
 
     // Gate 3 — the `[cli_wrapper]` fork, BEFORE `[class]` is extracted.
@@ -1327,7 +1344,7 @@ pub fn check_staged_pins(
 ) -> Result<(), AdmissionRefusal> {
     let root: toml::Value =
         toml::from_str(text).map_err(|error| AdmissionRefusal::ManifestParse {
-            detail: error.to_string(),
+            detail: crate::toml_reason::position(text, &error).unwrap_or_default(),
         })?;
     let providers = optional_section(
         &root,
@@ -1447,6 +1464,9 @@ pub struct AdmissionDeps<'a> {
     pub iac: Option<&'a Arc<maos_iac::adapter::IacBusAdapter>>,
     /// FR13 — re-applies an active quarantine hold of this identity before the SCB can run.
     pub quarantine: Option<&'a crate::quarantine::QuarantineGate>,
+    /// Story 35.4 (AD-19, D4) — the budget policy and the `budget_refusal` switch of this boot.
+    /// Required, so no caller can start a Spirit past the budget gate.
+    pub budget: &'a crate::budget_gate::BudgetGate,
 }
 
 /// Whether the triple runs its third leg.
@@ -1571,6 +1591,43 @@ pub async fn load_admit_start(
         on_loaded,
         &archive_root,
         true,
+        None,
+    )
+    .await
+}
+
+/// [`load_admit_start`] for a member the launch gate list (`launch_preflight::evaluate`) already
+/// judged `accepted` or `held` (story 35.7, D-35.7-01 A): the gates the list ran (pins, skills,
+/// consent recipients, promotion bus, migrator, provenance, budget) are not run a second time.
+/// What the list returned as data (`Disposition::effects`: the provenance row, the `unbudgeted`
+/// row) is journaled here, in the order the old path journaled it, then the load continues from
+/// the manifest declaration on. A refused disposition cannot be passed: the type demands the
+/// disposition and the call refuses a `refused` one.
+pub async fn admit_launched(
+    deps: &AdmissionDeps<'_>,
+    gated: &GatedManifest,
+    spirit_obj: Arc<dyn AnySpiritObj>,
+    boot_nonce: u64,
+    start: StartPolicy,
+    on_loaded: &mut (dyn FnMut(u32) + Send),
+    disposition: &crate::launch_preflight::Disposition,
+) -> Result<Admitted, AdmissionRefusal> {
+    if disposition.outcome == crate::launch_preflight::Outcome::Refused {
+        return Err(AdmissionRefusal::Admission {
+            detail: "the launch gate list refused this member".into(),
+        });
+    }
+    let archive_root = maos_audit::default_archive_dir();
+    admit_inner(
+        deps,
+        gated,
+        spirit_obj,
+        boot_nonce,
+        start,
+        on_loaded,
+        &archive_root,
+        true,
+        Some(disposition),
     )
     .await
 }
@@ -1600,8 +1657,50 @@ pub async fn load_admit_start_unarchived(
         on_loaded,
         archive_root,
         false,
+        None,
     )
     .await
+}
+
+/// The budget start gate of one Spirit start: `Ok` when the Spirit is budgeted, or unbudgeted under
+/// `warn` (one `budget.<id>:unbudgeted` row and one stderr line); `budget_absent` under `refuse`,
+/// with the existing rejection row.
+pub fn gate_budget(
+    budget: &crate::budget_gate::BudgetGate,
+    tl: &maos_kernel_core::iac::TransparencyLogAdapter,
+    spirit_id: &str,
+    manifest_toml: &str,
+) -> Result<(), AdmissionRefusal> {
+    use crate::budget_gate::{warn_unbudgeted, Standing};
+    match budget.standing(spirit_id) {
+        Standing::Budgeted => Ok(()),
+        Standing::Unbudgeted => {
+            warn_unbudgeted(tl, spirit_id);
+            Ok(())
+        }
+        Standing::Refused => {
+            let refusal = AdmissionRefusal::BudgetAbsent {
+                subject: spirit_id.to_owned(),
+            };
+            emit_structural_rejection(tl, manifest_toml, &refusal);
+            Err(refusal)
+        }
+    }
+}
+
+/// Gate 8, pure (story 35.7): judge the manifest's model provenance against the Host's policy.
+/// `Ok(Some(record))` is a record the caller journals (`emit_model_provenance_event`); this
+/// function writes nothing, so the launch gate list can call it and boot journals the result.
+pub fn check_model_provenance(
+    gated: &GatedManifest,
+) -> Result<Option<maos_registry::admission::ModelProvenanceRecord>, AdmissionRefusal> {
+    maos_registry::admission::validate_model_provenance(
+        gated.manifest_toml.as_bytes(),
+        &resolve_model_provenance_policy(),
+    )
+    .map_err(|error| AdmissionRefusal::ModelProvenance {
+        detail: error.to_string(),
+    })
 }
 
 async fn admit_inner(
@@ -1613,47 +1712,70 @@ async fn admit_inner(
     on_loaded: &mut (dyn FnMut(u32) + Send),
     archive_root: &std::path::Path,
     archive_now: bool,
+    launched: Option<&crate::launch_preflight::Disposition>,
 ) -> Result<Admitted, AdmissionRefusal> {
-    let early_gates = (|| {
-        check_gated_pins(gated, deps.providers)?;
-        check_declared_skills(gated, deps.transparency_log)?;
-        check_consent_recipients(gated, &|id| {
-            host_knows(id, &|loaded| deps.scheduler.resolve_pid(loaded).is_some())
-        })?;
-        if gated.intent_promotion_set.is_some() && deps.iac.is_none() {
-            return Err(AdmissionRefusal::Admission {
-                detail: "intent promotion bus unavailable".into(),
-            });
-        }
-        Ok(())
-    })();
-    if let Err(refusal) = early_gates {
-        emit_structural_rejection(deps.transparency_log, &gated.manifest_toml, &refusal);
-        return Err(refusal);
-    }
     let spirit_id = gated.spirit_id.clone();
-    // `archive_root` is the caller's: the FR11 archive of this root, never an ambient global.
+    match launched {
+        None => {
+            let early_gates = (|| {
+                check_gated_pins(gated, deps.providers)?;
+                check_declared_skills(gated, deps.transparency_log)?;
+                check_consent_recipients(gated, &|id| {
+                    host_knows(id, &|loaded| deps.scheduler.resolve_pid(loaded).is_some())
+                })?;
+                if gated.intent_promotion_set.is_some() && deps.iac.is_none() {
+                    return Err(AdmissionRefusal::Admission {
+                        detail: "intent promotion bus unavailable".into(),
+                    });
+                }
+                Ok(())
+            })();
+            if let Err(refusal) = early_gates {
+                emit_structural_rejection(deps.transparency_log, &gated.manifest_toml, &refusal);
+                return Err(refusal);
+            }
+            // `archive_root` is the caller's: the FR11 archive of this root, never an ambient
+            // global.
 
-    // Story 19-5 (D-19-5-05 A) — FR11, BEFORE a pid is allocated: a
-    // cross-major successor of an archived predecessor must declare a
-    // migrator for it.
-    if let Err(refusal) = refuse_without_migrator(archive_root, gated) {
-        emit_structural_rejection(deps.transparency_log, &gated.manifest_toml, &refusal);
-        return Err(refusal);
-    }
+            // Story 19-5 (D-19-5-05 A) — FR11, BEFORE a pid is allocated: a
+            // cross-major successor of an archived predecessor must declare a
+            // migrator for it.
+            if let Err(refusal) = refuse_without_migrator(archive_root, gated) {
+                emit_structural_rejection(deps.transparency_log, &gated.manifest_toml, &refusal);
+                return Err(refusal);
+            }
 
-    // Gate 8 — model provenance, BEFORE a pid is allocated. Refusing after
-    // the load is what the topology arm did, and it meant a provenance-refused
-    // Spirit had already been admitted at a real pid.
-    if let Some(record) = maos_registry::admission::validate_model_provenance(
-        gated.manifest_toml.as_bytes(),
-        &resolve_model_provenance_policy(),
-    )
-    .map_err(|error| AdmissionRefusal::ModelProvenance {
-        detail: error.to_string(),
-    })? {
-        emit_model_provenance_event(deps.transparency_log, &record)
-            .map_err(|detail| AdmissionRefusal::ModelProvenance { detail })?;
+            // Gate 8 — model provenance, BEFORE a pid is allocated. Refusing after
+            // the load is what the topology arm did, and it meant a provenance-refused
+            // Spirit had already been admitted at a real pid.
+            if let Some(record) = check_model_provenance(gated)? {
+                emit_model_provenance_event(deps.transparency_log, &record)
+                    .map_err(|detail| AdmissionRefusal::ModelProvenance { detail })?;
+            }
+            // Story 35.4 (AD-19, D3 A) — the budget start gate, after model provenance and
+            // before the manifest declaration and the load: a refused Spirit never has a pid.
+            gate_budget(
+                deps.budget,
+                deps.transparency_log,
+                &spirit_id,
+                &gated.manifest_toml,
+            )?;
+        }
+        Some(disposition) => {
+            // Story 35.7 — the list ran these gates; what they would have journaled comes back
+            // as data and is written here, in the order the gates above write it.
+            for effect in &disposition.effects {
+                match effect {
+                    crate::launch_preflight::Effect::ModelProvenance(record) => {
+                        emit_model_provenance_event(deps.transparency_log, record)
+                            .map_err(|detail| AdmissionRefusal::ModelProvenance { detail })?;
+                    }
+                    crate::launch_preflight::Effect::Unbudgeted { subject } => {
+                        crate::budget_gate::warn_unbudgeted(deps.transparency_log, subject);
+                    }
+                }
+            }
+        }
     }
     let attempt_id = emit_manifest_declaration_event(deps.transparency_log, gated)
         .map_err(|detail| AdmissionRefusal::Admission { detail })?;
@@ -1918,7 +2040,7 @@ pub(crate) async fn unwind_admitted(deps: &AdmissionDeps<'_>, pid: u32, spirit_i
 /// declared is `run_migrator`'s rule (a `[migrates_from]` pattern matches the
 /// archived version). Fail-closed (CR-1): only "no record" admits — an
 /// unreadable directory or record, or an unparseable one, refuses naming it.
-fn refuse_without_migrator(root: &Path, gated: &GatedManifest) -> Result<(), AdmissionRefusal> {
+pub fn refuse_without_migrator(root: &Path, gated: &GatedManifest) -> Result<(), AdmissionRefusal> {
     let version = &gated.class_section.version;
     if !is_path_component(version) {
         return Err(AdmissionRefusal::ClassSection {
@@ -1959,8 +2081,8 @@ fn refuse_without_migrator(root: &Path, gated: &GatedManifest) -> Result<(), Adm
     let unparseable = |detail: String| AdmissionRefusal::ManifestParse {
         detail: format!("archived predecessor record {}: {detail}", path.display()),
     };
-    let archived: toml::Value =
-        toml::from_str(&text).map_err(|error| unparseable(error.to_string()))?;
+    let archived: toml::Value = toml::from_str(&text)
+        .map_err(|error| unparseable(crate::toml_reason::of(&text, &error)))?;
     class_identity(&archived).map_err(|refusal| unparseable(refusal.to_string()))?;
     let predecessor =
         optional_section(&archived, "hot_swap", HotSwapManifestSection::from_toml_str)

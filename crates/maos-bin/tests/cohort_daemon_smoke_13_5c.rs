@@ -447,6 +447,9 @@ fn transparency_log_files(dir: &Path) -> Vec<PathBuf> {
 fn boot_hermetic_daemon(fixture: &Fixture) -> Result<(Child, u16, String), String> {
     let mut cmd = maos_command(fixture);
     cmd.env("MAOS_ONE_SHOT", "cohort-a2a-daemon")
+        .envs(maos_bin::outbound_io::cohort_declaration_env(
+            &fixture.config_path,
+        ))
         .env("MAOS_COHORT_DAEMON_CONFIG", &fixture.config_path);
     boot_until_listening(cmd)
 }
@@ -596,10 +599,13 @@ fn non_daemon_process_with_config_refuses_unrefreshable() {
     let mut cmd = maos_command(&fixture);
     // Config present, home team + postgres set, but NOT in cohort-a2a-daemon
     // mode → refreshable_source == false → SourceUnrefreshable.
-    cmd.env("MAOS_COHORT_DAEMON_CONFIG", &fixture.config_path)
-        .env("MAOS_LOOM_POSTGRES", "postgresql://unreached")
-        .env("MAOS_LOOM_HOME_TEAM", "team-a")
-        .env_remove("MAOS_ONE_SHOT");
+    cmd.envs(maos_bin::outbound_io::cohort_declaration_env(
+        &fixture.config_path,
+    ))
+    .env("MAOS_COHORT_DAEMON_CONFIG", &fixture.config_path)
+    .env("MAOS_LOOM_POSTGRES", "postgresql://unreached")
+    .env("MAOS_LOOM_HOME_TEAM", "team-a")
+    .env_remove("MAOS_ONE_SHOT");
     let (ok, stderr) = run_to_completion(cmd);
     assert!(
         !ok,
@@ -663,6 +669,7 @@ fn daemon_config_rejects_removed_own_boot_nonce() {
     std::fs::write(&stale_path, stale).unwrap();
     let mut cmd = maos_command(&fixture);
     cmd.env("MAOS_ONE_SHOT", "cohort-a2a-daemon")
+        .envs(maos_bin::outbound_io::cohort_declaration_env(&stale_path))
         .env("MAOS_COHORT_DAEMON_CONFIG", &stale_path);
     let (ok, stderr) = run_to_completion(cmd);
     assert!(
@@ -727,6 +734,10 @@ fn tenant_mode_boots_on_live_substrate() {
     let tenant_audit_db = fixture.dir.join("teams/team-a/transparency.sqlite");
     let mut cmd = maos_command(&fixture);
     cmd.env("MAOS_ONE_SHOT", "cohort-a2a-daemon")
+        .envs(maos_bin::outbound_io::declaration_env(
+            Some(&fixture.config_path),
+            Some(&conn),
+        ))
         .env("MAOS_COHORT_DAEMON_CONFIG", &fixture.config_path)
         .env("MAOS_LOOM_POSTGRES", &conn)
         .env("MAOS_LOOM_HOME_TEAM", "team-a");
@@ -741,6 +752,10 @@ fn tenant_mode_boots_on_live_substrate() {
     let mut route_cmd = maos_command(&fixture);
     route_cmd
         .args(["run", "spirits/researcher/manifest.toml", "--once"])
+        .envs(maos_bin::outbound_io::declaration_env(
+            Some(&fixture.config_path),
+            Some(&conn),
+        ))
         .env("MAOS_COHORT_DAEMON_CONFIG", &fixture.config_path)
         .env("MAOS_LOOM_POSTGRES", &conn)
         .env("MAOS_LOOM_HOME_TEAM", "team-a");
@@ -809,6 +824,10 @@ fn tenant_mode_boots_on_live_substrate() {
     let mut wrong_cmd = maos_command(&fixture);
     wrong_cmd
         .env("MAOS_ONE_SHOT", "cohort-a2a-daemon")
+        .envs(maos_bin::outbound_io::declaration_env(
+            Some(&fixture.config_path),
+            Some(&wrong_conn),
+        ))
         .env("MAOS_COHORT_DAEMON_CONFIG", &fixture.config_path)
         .env("MAOS_LOOM_POSTGRES", wrong_conn)
         .env("MAOS_LOOM_HOME_TEAM", "team-a");
@@ -937,8 +956,9 @@ fn composition_root_does_not_seed_manifest_scopes() {
     // `collective_read_port.rs` join it.
     // Story 28.4 — 77 → 78: `spirit_eval.rs` joins it (its `spirit_eval/collect.rs` submodule is,
     // like `worker_workspace/quota.rs`, not a top-level file and is not counted).
+    // Epic 35 — 83 → 99: sixteen new files join the roster (listed at its end).
     // Ring the doorbell, do not widen the wall.
-    const SCANNED_SOURCE_FILES: [(&str, &str); 83] = [
+    const SCANNED_SOURCE_FILES: [(&str, &str); 99] = [
         ("main.rs", include_str!("../src/main.rs")),
         ("workflow.rs", include_str!("../src/workflow.rs")),
         ("invocation.rs", include_str!("../src/invocation.rs")),
@@ -1248,6 +1268,45 @@ fn composition_root_does_not_seed_manifest_scopes() {
             "model_profiles.rs",
             include_str!("../src/model_profiles.rs"),
         ),
+        // Epic 35 — 83 → 98: every file below was checked to hold no `manifest_scopes`; none
+        // seeds or consumes the manifest-derived policy table.
+        ("budget_gate.rs", include_str!("../src/budget_gate.rs")),
+        (
+            "effective_settings.rs",
+            include_str!("../src/effective_settings.rs"),
+        ),
+        ("egress_budget.rs", include_str!("../src/egress_budget.rs")),
+        ("host_paths.rs", include_str!("../src/host_paths.rs")),
+        (
+            "host_remote_door.rs",
+            include_str!("../src/host_remote_door.rs"),
+        ),
+        (
+            "launch_compile.rs",
+            include_str!("../src/launch_compile.rs"),
+        ),
+        (
+            "launch_preflight.rs",
+            include_str!("../src/launch_preflight.rs"),
+        ),
+        ("mcp_live.rs", include_str!("../src/mcp_live.rs")),
+        ("outbound_io.rs", include_str!("../src/outbound_io.rs")),
+        ("preflight_cmd.rs", include_str!("../src/preflight_cmd.rs")),
+        (
+            "provider_catalog.rs",
+            include_str!("../src/provider_catalog.rs"),
+        ),
+        (
+            "publisher_trust.rs",
+            include_str!("../src/publisher_trust.rs"),
+        ),
+        ("tls_listener.rs", include_str!("../src/tls_listener.rs")),
+        ("toml_reason.rs", include_str!("../src/toml_reason.rs")),
+        (
+            "upgrade_report.rs",
+            include_str!("../src/upgrade_report.rs"),
+        ),
+        ("verify_hole2.rs", include_str!("../src/verify_hole2.rs")),
     ];
     let source_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
     let source_file_count = std::fs::read_dir(&source_dir)

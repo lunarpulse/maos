@@ -672,6 +672,7 @@ async fn dead_store(home_team: &str) -> Arc<LoomLiteStore> {
                     .to_string(),
             home_region: "region-a".to_string(),
             home_team: home_team.to_string(),
+            outbound: Some(maos_domain::outbound::fixture::private_stream_policy()),
             ..StoreConfig::default()
         })
         .await
@@ -1167,6 +1168,7 @@ async fn dead_store_with_consent() -> Arc<LoomLiteStore> {
                     .to_string(),
             home_region: "region-a".to_string(),
             home_team: "team-b".to_string(),
+            outbound: Some(maos_domain::outbound::fixture::private_stream_policy()),
             ..StoreConfig::default()
         })
         .await
@@ -1618,6 +1620,10 @@ fn daemon_command(
     command
         .current_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/../.."))
         .env("MAOS_ONE_SHOT", "cohort-a2a-daemon")
+        .envs(maos_bin::outbound_io::declaration_env(
+            Some(config.as_ref()),
+            Some(postgres),
+        ))
         .env("MAOS_COHORT_DAEMON_CONFIG", config)
         .env("MAOS_LOOM_POSTGRES", postgres)
         .env("MAOS_LOOM_HOME_TEAM", home_team)
@@ -1889,6 +1895,7 @@ async fn live_destination_adapter_applies_and_refuses_expected_shapes() {
             connection_string: pg_conn_team("team-b"),
             home_region: "region-a".to_string(),
             home_team: "team-b".to_string(),
+            outbound: Some(maos_domain::outbound::fixture::private_stream_policy()),
             ..StoreConfig::default()
         })
         .await
@@ -1963,6 +1970,7 @@ async fn live_destination_adapter_applies_and_refuses_expected_shapes() {
         connection_string: pg_conn_team("team-a"),
         home_region: "region-a".to_string(),
         home_team: "team-a".to_string(),
+        outbound: Some(maos_domain::outbound::fixture::private_stream_policy()),
         ..StoreConfig::default()
     })
     .await
@@ -2274,6 +2282,7 @@ fn journey_cli(home: &Path, postgres: &str, home_team: &str) -> Command {
         .env_remove("MAOS_ONE_SHOT")
         .env("MAOS_HOME", home)
         .env_remove("MAOS_AUDIT_DB")
+        .envs(maos_bin::outbound_io::declaration_env(None, Some(postgres)))
         .env("MAOS_LOOM_POSTGRES", postgres)
         .env("MAOS_LOOM_HOME_TEAM", home_team)
         .env("MAOS_REGION_HOME", journey_region(home_team))
@@ -2655,6 +2664,10 @@ async fn reza_three_team_three_region_production_journey() {
         .await
         .expect("clear researcher route");
     let researcher = journey_cli(&home, &conn_a, "team-a")
+        .envs(maos_bin::outbound_io::declaration_env(
+            Some(&config_a),
+            Some(&conn_a),
+        ))
         .env("MAOS_COHORT_DAEMON_CONFIG", &config_a)
         .args(["run", "spirits/researcher/manifest.toml", "--once"])
         .output()
@@ -2706,6 +2719,10 @@ async fn reza_three_team_three_region_production_journey() {
     let mut erase_command = journey_cli(&home, &conn_b, "team-b");
     erase_trust.apply_installed(&mut erase_command);
     let erase = erase_command
+        .envs(maos_bin::outbound_io::declaration_env(
+            Some(&erase_config_b),
+            Some(&conn_b),
+        ))
         .env("MAOS_COHORT_DAEMON_CONFIG", &erase_config_b)
         .env("MAOS_TEST_BOOT_NONCE", JOURNEY_NONCE_B.to_string())
         .env("MAOS_ONE_SHOT", "collective-erase")
@@ -2734,6 +2751,10 @@ async fn reza_three_team_three_region_production_journey() {
 
     // ── PROCESS 6: consented production traceback.
     let traceback = journey_cli(&home, &conn_a, "team-a")
+        .envs(maos_bin::outbound_io::declaration_env(
+            Some(&config_a),
+            Some(&conn_a),
+        ))
         .env("MAOS_COHORT_DAEMON_CONFIG", &config_a)
         .args(["traceback", "--team", "team-b", "--spirit-pid", "0"])
         .output()
@@ -3402,6 +3423,7 @@ async fn cortex_fourteen_institution_isolation_live() {
             connection_string: institution_connection(&base_connection, &target.datname),
             home_region: "region-a".to_string(),
             home_team: target.team.as_str().to_string(),
+            outbound: Some(maos_domain::outbound::fixture::private_stream_policy()),
             ..StoreConfig::default()
         })
         .await

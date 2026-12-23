@@ -97,7 +97,8 @@ fn wait_for(what: &str, mut done: impl FnMut() -> bool) {
 fn a_collector_that_never_answers_never_blocks_delivery_and_overflow_is_counted() {
     let io = BlockingIo::new();
     let cfg = OtlpHttpConfig::new("http://127.0.0.1:4318/", "maos", "host-1").unwrap();
-    let exporter = OtlpHttpSpanExporter::new(io.clone(), cfg).unwrap();
+    let exporter =
+        OtlpHttpSpanExporter::new(maos_domain::outbound::fixture::policed(io.clone()), cfg);
     let (sink, probe) = OtelTraceSink::with_bounded_channel(
         exporter,
         OtelTraceSinkConfig {

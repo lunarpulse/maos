@@ -34,6 +34,8 @@ pub mod bounded_resolver;
 pub mod budget_control;
 /// Story 24.6 (FR73) — budget policy and the source-composing deny publisher.
 pub mod budget_deny;
+/// Story 35.4 (AD-19) — the budget start gate and the `budget_refusal` switch.
+pub mod budget_gate;
 pub mod budget_policy;
 /// Story 23-9 — Butler MCP execution: the per-server lanes, the per-call scoped clients, the
 /// live Butler MCP port and the Director's write chain (`door_pick`). In the library so
@@ -80,8 +82,13 @@ pub mod delegation;
 /// the task records and the Transparency-Log read-back behind `GET /v1/tasks/{id}`. In the
 /// library so `crates/maos-bin/tests/` drives the real registry in-process.
 pub mod directed_task;
+/// E35 A0 — the effective Host settings (env over Host file), shared by `maos serve` and `maos verify`.
+pub mod effective_settings;
 #[cfg(all(feature = "network", unix))]
 pub mod egress;
+/// Story 35.5 — the pure request-body judge of a budgeted CLI Worker's provider POST.
+#[cfg(all(feature = "network", unix))]
+pub mod egress_budget;
 #[cfg(all(feature = "network", unix))]
 pub mod egress_usage;
 #[cfg(feature = "network")]
@@ -116,6 +123,10 @@ pub mod host_a2a;
 /// Story 22-1 — the Host configuration file and the standing cast (`maos serve`).
 #[cfg(feature = "network")]
 pub mod host_config;
+pub mod host_paths; // Story 35.7 — paths the root and `maos preflight` resolve alike
+/// Story 35.9 — the `[host.remote_door]` table: the operator door served off-host over TLS.
+#[cfg(feature = "online-adapters")]
+pub mod host_remote_door;
 /// Story 15-6 — the one authoritative live/record/replay selector. Public so
 /// integration tests execute the production lattice; an in-`src` test module
 /// would be budget-charged and CI-invisible.
@@ -127,10 +138,17 @@ pub mod inference_plan;
 pub mod installed_spirits;
 /// Story 20-9 — one pump dispatch as its spawned session's link sees it (started or dropped).
 pub mod invocation;
+#[cfg(all(feature = "network", feature = "wasm-host"))]
+pub mod launch_compile; // Story 35.7 — the compile gate as a sandboxed runner child (D-35.7-10 B)
+#[cfg(feature = "network")]
+pub mod launch_preflight; // Story 35.7 — the launch gate list installed boot and `maos preflight` share (AD-23)
 /// Story 22-8 — the in-process A2A cast: the Host's router over the declared
 /// `[[topology.a2a_peers]]`, Mira's advisory route and Nash's intake consumer.
 #[cfg(feature = "network")]
 pub mod loopback_cast;
+/// Story 18-8 CR-5, Story 35.2 — one `--live` MCP server's policed client (Butler and Researcher).
+#[cfg(feature = "network")]
+pub mod mcp_live;
 /// Story 23-1 — the composition-root wiring of MCP OAuth (client-credentials) for one server.
 #[cfg(feature = "network")]
 pub mod mcp_oauth;
@@ -161,8 +179,14 @@ pub mod operator_wiring;
 /// pending-halt check and the per-section distillate at the Worker's pid.
 #[cfg(feature = "network")]
 pub mod orchestrator_root;
+pub mod outbound_io; // Story 35.2 — the Host's outbound endpoint declarations and, next, its one HTTP factory (AD-18)
 /// Story 24.4 — policy-driven containment: rules, trusted observation intake, reconciler.
 pub mod policy_containment;
+#[cfg(feature = "network")]
+pub mod preflight_cmd; // Story 35.7 — `maos preflight`: the launch gate list over a Host file's cast (AD-23)
+#[cfg(feature = "network")]
+pub mod provider_catalog; // Story 35.7 — the provider catalog and drivers, built once for serve and preflight (AD-23)
+pub mod publisher_trust; // Story 35.6 — the anchored publisher pins file (AD-22)
 /// Story 16-4 — authoritative MAOS footprint and offline purge implementation.
 pub mod purge;
 /// FR13 — the durable quarantine hold store and the fences it applies (not isolation).
@@ -203,12 +227,21 @@ pub mod spirit_session;
 pub mod supervision;
 #[cfg(feature = "network")]
 pub mod tenant_map;
+/// Story 35.9 (AD-21) — the one TLS endpoint: server configuration, certificates, connection
+/// permits, handshake deadline, audience registry and the sync driver the remote door runs on.
+#[cfg(feature = "online-adapters")]
+pub mod tls_listener;
+/// A TOML parse failure as a fixed reason and a position: never the parser's quoted source line.
+pub mod toml_reason;
+#[cfg(feature = "network")]
+pub mod upgrade_report; // Story 35.8 — `maos preflight --upgrade`: every refusal v1.2.0 will give, with its fix (AD-23)
 /// Story 25.1 — `maos verify`: the signed account of what this installation checked.
 pub mod verify;
 /// Story 25.1 — the installed escape-corpus and I9-record assets behind `maos verify`.
 pub mod verify_corpus;
 /// Story 25.1 — the I1–I14 observation producers behind `maos verify`.
 pub mod verify_exercises;
+pub mod verify_hole2;
 /// The Worker-CLI **adapter** seam (J1 Tier-2 bridge). In the library, not
 /// `main.rs`, so `crates/maos-bin/tests/` can execute it — an in-`src` test
 /// module is budget-charged and CI-invisible. j1-crosshost-2a AC1.1 relocated

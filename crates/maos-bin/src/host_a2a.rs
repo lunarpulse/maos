@@ -296,7 +296,7 @@ impl A2aHostConfig {
     pub(crate) fn admit(table: toml::Value, base: &Path) -> Result<Self, HostConfigError> {
         let section: A2aSection = table
             .try_into()
-            .map_err(|e| refuse_a2a(format!("[host.a2a]: {e}")))?;
+            .map_err(|e| refuse_a2a(format!("[host.a2a]: {}", crate::toml_reason::value(&e))))?;
 
         #[cfg(feature = "online-adapters")]
         let has_outbound = !section.outbound.is_empty();
@@ -514,18 +514,46 @@ impl A2aHostConfig {
         Ok(peers)
     }
 
+    /// The card URL of each `[[host.a2a.outbound]]` peer (the endpoints this Host reaches).
+    #[cfg(feature = "online-adapters")]
+    pub fn outbound_card_urls(&self) -> impl Iterator<Item = &str> {
+        self.outbound.iter().map(|entry| entry.card_url.as_str())
+    }
+
+    /// `outbound_allow_private`: whether every outbound peer is admitted over private ranges and
+    /// plain http to a literal loopback address (the flag the A2A outbound port is built with).
+    #[cfg(feature = "online-adapters")]
+    #[must_use]
+    pub fn outbound_allow_private(&self) -> bool {
+        self.outbound_allow_private
+    }
+
+    /// The issuers the A2A listener discovers keys from: a bearer peer's issuer with no static
+    /// JWKS file (what `a2a_listener::build_verifiers` fetches over HTTP).
+    #[cfg(feature = "online-adapters")]
+    pub fn discovery_issuers(&self) -> std::collections::BTreeSet<&str> {
+        self.peers
+            .iter()
+            .filter_map(|peer| match &peer.credential {
+                A2aCredential::Bearer { issuer, .. } => Some(issuer.as_str()),
+                A2aCredential::Mtls { .. } => None,
+            })
+            .filter(|issuer| !self.issuer_jwks.contains_key(*issuer))
+            .collect()
+    }
+
     #[cfg(feature = "online-adapters")]
     pub fn wire_outbound(
         &self,
         door: &crate::operator_door::OperatorDoor,
+        declarations: &maos_domain::outbound_declaration::Declarations,
     ) -> Result<(), HostConfigError> {
-        use crate::a2a_outbound::{production_io, A2aOutbound};
+        use crate::a2a_outbound::{outbound_port, A2aOutbound};
         if self.outbound.is_empty() {
             return Ok(());
         }
         let peers = self.outbound_peers()?;
-        let io = production_io(self.outbound_allow_private)
-            .map_err(|error| refuse_a2a(error.to_string()))?;
+        let io = outbound_port(self.outbound_allow_private, declarations);
         let client = A2aOutbound::new(peers, io, door.a2a_verdict_sink())
             .map_err(|error| refuse_a2a(error.to_string()))?;
         door.set_a2a_outbound(std::sync::Arc::new(client));

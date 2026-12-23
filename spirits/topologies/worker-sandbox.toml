@@ -14,5 +14,8 @@ manifest = "../worker/manifest-probe.toml"
 # Positive control, `worker-2`: reaches the runner's hermetic echo listener on
 # 127.0.0.1:18081 through the proxy and leaves no kind-8 row. Its destination
 # must be inside an operator grant for "MAOS 17-1 Echo" (`MAOS_HOST_GRANTS`).
+# A loopback destination is also vetted by the `worker_egress` outbound class (story 35.3): an operator
+# running this file declares `worker_egress=http://127.0.0.1:18081` in `outbound_private`
+# (`MAOS_OUTBOUND_PRIVATE`), or the proxy refuses the upstream and `worker-2` exits 1.
 [[topology.spirits]]
 manifest = "../worker/manifest-probe-echo.toml"

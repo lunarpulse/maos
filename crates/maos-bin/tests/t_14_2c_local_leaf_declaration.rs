@@ -609,6 +609,9 @@ async fn t_14_2c_self_identity_agreement_and_pull_health() {
             Some(state_a.clone()),
         )
         .await
+        .map(|transport| {
+            transport.with_outbound(maos_domain::outbound::fixture::private_stream_policy())
+        })
         .expect("bind host_a transport"),
     );
     let addr_a = transport_a.local_addr().expect("host_a address");
@@ -644,6 +647,9 @@ async fn t_14_2c_self_identity_agreement_and_pull_health() {
             Some(state_b.clone()),
         )
         .await
+        .map(|transport| {
+            transport.with_outbound(maos_domain::outbound::fixture::private_stream_policy())
+        })
         .expect("bind host_b transport"),
     );
     let addr_b = transport_b.local_addr().expect("host_b address");

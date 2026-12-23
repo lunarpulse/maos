@@ -421,6 +421,7 @@ impl Root {
                     supervision.as_ref(),
                     WorkerTask::Standalone,
                     &maos_kernel_core::security::crypto::RingCryptoProvider,
+                    &maos_bin::budget_gate::UNCONFIGURED,
                     None,
                 )
                 .map(|_| ())

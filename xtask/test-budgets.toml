@@ -158,6 +158,12 @@ reason = "trybuild compiles every tests/ui compile-fail case"
 owner = "20-12-test-cost-budget-and-review-execution-contract"
 
 [[expensive]]
+binary = "maos-bin::launch_compile_35_7"
+job = "expensive-tests"
+reason = "rustc builds a native blocking stub runner for the compile-gate timeout witness"
+owner = "35-7-maos-spirit-validate-host-gives-the-verdict-boot-gives"
+
+[[expensive]]
 binary = "maos-kernel-core::cgroup_ceiling_smoke"
 job = "cgroup-ceiling-delegated"
 reason = "rustc compiles the native cgroup fixture; needs a delegated cgroup-v2 substrate the job provisions"
@@ -180,3 +186,9 @@ binary = "maos-a2a-tcp::t_11_3_scale_churn"
 job = "check-scale-churn"
 reason = "real N=30 / N=100 meshes (Stories 11.3 / 14.1); the gate provisions and runs them"
 owner = "11-3-scale-envelope-25-30-host-churn"
+
+[[expensive]]
+binary = "maos-notify-push::policed_port_compile_fail_35_2"
+job = "expensive-tests"
+reason = "trybuild compiles the PolicedPort compile-fail cases and their positive control against maos-notify-push"
+owner = "35-2-every-http-request-the-host-makes-goes-through-one-policed-factory"

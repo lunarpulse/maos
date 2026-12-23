@@ -580,8 +580,12 @@ struct Env {
     oauth: bool,
 }
 
-fn port(fake: &Arc<Fake>, scope: &CallScope, channel: Channel) -> Arc<dyn IoSubsystemPort> {
-    Arc::new(Port {
+fn port(
+    fake: &Arc<Fake>,
+    scope: &CallScope,
+    channel: Channel,
+) -> maos_domain::outbound::PolicedPort {
+    maos_domain::outbound::fixture::policed(Port {
         fake: Arc::clone(fake),
         scope: scope.clone(),
         channel,
@@ -601,7 +605,7 @@ impl Env {
         let oauth = cfg.oauth;
         let fake = Fake::new(cfg);
         let clock = Arc::new(ManualClock::default());
-        let dead: Arc<dyn IoSubsystemPort> = Arc::new(Dead);
+        let dead = maos_domain::outbound::fixture::policed(Dead);
         let http = if oauth {
             let client = OAuthClient::new(
                 OAuthConfig::new(
@@ -610,7 +614,7 @@ impl Env {
                     "client-id".into(),
                     "client-secret".into(),
                 ),
-                Arc::clone(&dead),
+                dead.clone(),
                 Arc::clone(&clock) as Arc<dyn Clock>,
                 Duration::from_secs(10),
             )

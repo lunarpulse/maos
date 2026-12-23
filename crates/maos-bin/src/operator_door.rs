@@ -1196,6 +1196,7 @@ impl DoorInner {
         actor: &str,
     ) -> OperatorOutcome {
         use maos_domain::budget::BudgetRefusal;
+        // maos-control: budget_spend_guard
         let Some(control) = self.budget.get() else {
             return OperatorOutcome::Failed {
                 code: "budget_unavailable".into(),
@@ -4230,6 +4231,17 @@ impl OperatorCommandPort for OperatorDoor {
     ) -> Result<OperatorPrincipal, AuthnFailure> {
         match self.0.admission.get() {
             Some(admission) => admission.authenticate(bearer, assertion),
+            None => Err(AuthnFailure::Unavailable),
+        }
+    }
+
+    // maos-control: remote_operator_door
+    fn authenticate_remote(
+        &self,
+        assertion: &maos_control::Assertion,
+    ) -> Result<OperatorPrincipal, AuthnFailure> {
+        match self.0.admission.get() {
+            Some(admission) => admission.authenticate_remote(assertion),
             None => Err(AuthnFailure::Unavailable),
         }
     }

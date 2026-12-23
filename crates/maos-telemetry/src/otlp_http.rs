@@ -21,8 +21,8 @@
 //!
 //! # Safety properties
 //!
-//! - Transport is an injected `Arc<dyn IoSubsystemPort>` that must declare
-//!   `never_follows_redirects()`; a 3xx is an error and is never followed.
+//! - Transport is an injected `PolicedPort` (the outbound policy is in its path, and it never
+//!   follows a redirect); a 3xx is an error and is never followed.
 //! - No raw request or response body, header value, URL or bearer is ever stored in an error,
 //!   counter or `Debug` output: errors are fixed codes.
 //! - Live spans are exported through a closed allow-list ([`LIVE_EXPORT_ALLOW`]): unknown span
@@ -40,7 +40,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use maos_domain::outbound::OutboundRefusal;
+use maos_domain::outbound::PolicedPort;
 use maos_domain::ports::io_subsystem::{HttpExchange, IoError, IoSubsystemPort};
 use opentelemetry::trace::{SpanId, SpanKind as OtelSpanKind, Status};
 use opentelemetry::Value;
@@ -81,8 +81,6 @@ pub enum OtlpConfigError {
     InvalidBearer,
     /// Empty, too long, or containing control characters.
     InvalidServiceId,
-    /// The injected port does not declare `never_follows_redirects()`.
-    RedirectContractMissing,
 }
 
 impl OtlpConfigError {
@@ -92,7 +90,6 @@ impl OtlpConfigError {
             Self::InvalidEndpoint => "otlp_endpoint_invalid",
             Self::InvalidBearer => "otlp_bearer_invalid",
             Self::InvalidServiceId => "otlp_service_id_invalid",
-            Self::RedirectContractMissing => "otlp_io_redirect_contract_missing",
         }
     }
 }
@@ -195,9 +192,9 @@ pub enum OtlpExportError {
     /// The port reported a transport/decode/URL failure.
     Transport,
     /// A redirect, never followed and not retryable: the batch is parked as
-    /// `redirect_refused`. `Some(status)` for a 3xx answer or a `status 3XX` transport error;
-    /// `None` when the policed transport refused the redirect without reporting its status
-    /// (`outbound_redirect_refused`).
+    /// `redirect_refused`. `Some(status)` for a 3xx answer, the policed
+    /// transport's `outbound_redirect_refused status 3XX` refusal or a `status 3XX` transport
+    /// error; `None` when only the bare `outbound_redirect_refused` code is known.
     Redirect(Option<u16>),
     /// A non-2xx, non-3xx answer.
     HttpStatus(u16),
@@ -336,7 +333,7 @@ impl Counters {
 // ---------------------------------------------------------------------------------------------
 
 struct Inner {
-    io: Arc<dyn IoSubsystemPort>,
+    io: PolicedPort,
     traces_url: String,
     /// The full `Authorization` header value, built once. Never printed.
     authorization: Option<String>,
@@ -358,17 +355,9 @@ struct Encoded {
 }
 
 impl OtlpHttpSpanExporter {
-    /// Build an exporter over an injected port.
-    ///
-    /// # Errors
-    /// [`OtlpConfigError::RedirectContractMissing`] unless `io.never_follows_redirects()`.
-    pub fn new(
-        io: Arc<dyn IoSubsystemPort>,
-        config: OtlpHttpConfig,
-    ) -> Result<Self, OtlpConfigError> {
-        if !io.never_follows_redirects() {
-            return Err(OtlpConfigError::RedirectContractMissing);
-        }
+    /// Build an exporter over a policed port.
+    #[must_use]
+    pub fn new(io: PolicedPort, config: OtlpHttpConfig) -> Self {
         let mut resource_json = String::from("{\"attributes\":[");
         push_str_attr(&mut resource_json, "service.name", &config.service_name);
         resource_json.push(',');
@@ -378,7 +367,7 @@ impl OtlpHttpSpanExporter {
             &config.service_instance_id,
         );
         resource_json.push_str("]}");
-        Ok(Self {
+        Self {
             inner: Arc::new(Inner {
                 io,
                 traces_url: config.traces_url,
@@ -386,7 +375,7 @@ impl OtlpHttpSpanExporter {
                 resource_json,
                 counters: Counters::default(),
             }),
-        })
+        }
     }
 
     /// Counter snapshot.
@@ -675,8 +664,8 @@ impl OtlpHttpSpanExporter {
                 .http_post_exchange(&self.inner.traces_url, body.as_bytes(), &headers, "")
                 .map_err(|err| match err {
                     // A redirect is never followed: the policed transport refuses a 3xx as
-                    // `outbound_redirect_refused` (status not reported); an inner port may
-                    // fold it as `status 3XX`.
+                    // `outbound_redirect_refused` carrying its status; an inner port may fold
+                    // it as `status 3XX`.
                     IoError::Transport(text) => redirect_of(&text)
                         .map_or(OtlpExportError::Transport, OtlpExportError::Redirect),
                     // The transport reads a 2xx body itself; one it cannot decode (over its
@@ -719,18 +708,11 @@ impl OtlpHttpSpanExporter {
     }
 }
 
-/// Whether an `IoError::Transport` text is a refused redirect. `Some(None)`: the policed
-/// transport's refusal text, `OutboundRefusal::Redirect.code()` (status not reported);
-/// `Some(Some(status))`: exactly `status 3XX`, the same textual match as the outbound policy
-/// classifier; `None`: any other transport failure.
+/// Whether an `IoError::Transport` text is a refused redirect (the policed port's refusal text
+/// carries the status; an inner port may fold it as `status 3XX`): see
+/// [`maos_domain::outbound::redirect_status`].
 fn redirect_of(text: &str) -> Option<Option<u16>> {
-    if text == OutboundRefusal::Redirect.code() {
-        return Some(None);
-    }
-    let rest = text
-        .strip_prefix("status 3")
-        .filter(|rest| rest.len() == 2)?;
-    rest.parse::<u16>().ok().map(|n| Some(300 + n))
+    maos_domain::outbound::redirect_status(text)
 }
 
 enum LiveVal<'a> {

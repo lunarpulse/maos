@@ -147,6 +147,17 @@ pub(crate) fn error_text(text: &str) -> String {
 }
 
 pub(crate) fn transport_error(error: maos_domain::ports::io_subsystem::IoError) -> ProviderError {
+    // The policed port refuses a 3xx without following it and keeps its status: it is the
+    // vendor's rejection, as the adapter's own 3xx answer is (no body, no `Location`).
+    if let maos_domain::ports::io_subsystem::IoError::Transport(text) = &error {
+        if let Some(Some(status)) = maos_domain::outbound::redirect_status(text) {
+            return ProviderError::ProviderRejected {
+                status,
+                body: String::new(),
+                retry_after_ms: None,
+            };
+        }
+    }
     let text = match error {
         maos_domain::ports::io_subsystem::IoError::Transport(text) => text,
         other => other.to_string(),

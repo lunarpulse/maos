@@ -264,8 +264,9 @@ incomplete usage is an unknown with a reason and no dimensions, priced or not.
 evidence of what the provider billed: a Worker whose provider serves a different model than the
 configured one is priced at the configured rate, and nothing here enforces or verifies that. Neither
 the journal, the observer, recovery nor the report reserves, settles, refunds, halts or rotates a
-price book; the 24.6 guarded driver remains the only budget debit owner, and Worker CLI egress is
-not itself budget-governed. Cache-token dimensions, live pricing and invoice reconciliation remain
+price book; the 24.6 guarded driver is the debit owner of router attempts, and a Worker whose subject
+the daemon bound to a budget has its meter as the debit owner of its own attempts (Amendment —
+Epic 35, story 35.5); an unbudgeted Worker is metered, never held. Cache-token dimensions, live pricing and invoice reconciliation remain
 out of scope.
 
 Example (`MAOS_HOST_GRANTS`, then `maosctl audit cost-reconcile --pricing prices.toml`):
@@ -283,3 +284,11 @@ anthropic = "model-a"          # priced from the book's (anthropic, model-a) ent
 A Worker admitted on that grant reports a row `anthropic/model-a` with its token counts and a price;
 a Worker on a grant without the table reports `anthropic/unavailable` with the count and `UNPRICED`;
 an attempt a dead daemon never finished reports as `unknown` with no tokens and no price.
+
+## Amendment — Epic 35, story 35.4
+
+Amended 2026-12-21 by `pch/35.4`. The enforcement scope above (budgeted Spirits only) changes when `budget_refusal` is `refuse`: a Spirit with no policy entry is then refused at start and at a router attempt (`budget_absent`), and a zero limit is a valid budget that refuses every attempt (`budget_zero`). The decision is [ADR-074](ADR-074-budget-precondition-to-start.md).
+
+## Amendment — Epic 35, story 35.5
+
+Amended 2026-12-21 by `pch/35.5`. The statement above that Worker CLI egress is not budget-governed holds only for a Worker with no budget subject (`warn`-unbudgeted, or schema 1): it is metered and journaled exactly as before. A schema-2 Worker whose class name has a policy entry is bound to that subject at spawn, and its meter reserves, refuses and settles its provider POSTs in the 24.6 ledger before the upstream connect (one debit owner per attempt: `WorkerMeter` for Workers, the guarded driver for router calls). For such a Worker the egress cost frame and the `budget_attempt` row share one attempt id, and settlement also reads the Anthropic cache-creation and cache-read input counts, priced at the row's input rate. The decision is [ADR-074](ADR-074-budget-precondition-to-start.md), Amendment — Story 35.5.

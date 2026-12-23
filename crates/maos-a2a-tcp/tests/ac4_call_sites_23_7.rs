@@ -162,6 +162,9 @@ async fn listener(
         },
     )
     .await
+    .map(|transport| {
+        transport.with_outbound(maos_domain::outbound::fixture::private_stream_policy())
+    })
     .expect("bind the listener");
     let addr = transport.local_addr().expect("listening address");
     Node {

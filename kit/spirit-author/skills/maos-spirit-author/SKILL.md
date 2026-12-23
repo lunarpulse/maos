@@ -29,14 +29,19 @@ source. A component has no inference import: it cannot call a model, the network
    `swap_invariants` manifest sections. Keep `iac.send`, `forms = ["wasm-component"]`, `T2`, schema 7.
 3. `npm install && npm test && npm run build && npm run componentize`.
 4. `maos-spirit validate --manifest manifest.toml --artifact dist/spirit.wasm`. Do not go on until it exits 0.
+   That does not guarantee launch on a Host; for the Host's own verdict on a signed package use
+   `maos-spirit validate --host <host.toml> --package <package.json>` (`publish --dry-run --output` writes the package).
 5. `WORK=$(mktemp -d)`; export `HOME="$WORK/home"`, `XDG_DATA_HOME="$HOME/.local/share"`,
    `XDG_CONFIG_HOME="$HOME/.config"`; `mkdir -p "$XDG_CONFIG_HOME/maos"`;
    `cp "$KIT/operator.toml.example" "$XDG_CONFIG_HOME/maos/operator.toml"`;
    `openssl rand -hex 32 > "$WORK/publisher.key" && chmod 600 "$WORK/publisher.key"`.
 6. `maos-registry-server --dev-http --bind 127.0.0.1:6789 --root "$WORK/registry" > "$WORK/registry.log" 2>&1 &`
 7. `maos-spirit publish --registry-uri http://127.0.0.1:6789/mcp --tier=public_untrusted --manifest manifest.toml --artifact dist/spirit.wasm --signing-key "$WORK/publisher.key"`, then
-   `maosctl spirit install "$NAME@<version>" --registry-uri http://127.0.0.1:6789/mcp`.
-8. `sed "s/NAME/$NAME/" "$KIT/host.toml.example" > "$WORK/host.toml"`; `maos init --plain`.
+   `maosctl spirit install "$NAME@<version>" --registry-uri http://127.0.0.1:6789/mcp | tee "$WORK/install.json"`.
+8. `sed "s/NAME/$NAME/" "$KIT/host.toml.example" > "$WORK/host.toml"`; write the publisher-pins file from the install output
+   (`printf '{"version":1,"pins":[%s]}\n' "$(jq -c .publisher_pin "$WORK/install.json")" > "$WORK/publisher-pins.json"`, then
+   `sudo install -D -m 0644 -o root -g root "$WORK/publisher-pins.json" /etc/maos/publisher-pins.json`: a release `maos` trusts only
+   root-owned pins files); `maos init --plain`.
 9. `systemd-run --user --scope -p Delegate=yes -- maos serve --config "$WORK/host.toml" > "$WORK/serve.log" 2>&1 &`
    The caps in the manifest need a delegated cgroup; without it the launch is refused.
 10. Poll `maosctl agents` (tab-separated: `id`, `pid`, `state`, ...) until your Spirit's state is `Running`.

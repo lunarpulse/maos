@@ -36,9 +36,10 @@ use std::time::Duration;
 
 use maos_audit::AuditError;
 pub use maos_audit::AuditFilter;
-#[cfg(feature = "online-adapters")]
-use maos_domain::outbound::OutboundPolicy;
 use maos_domain::outbound::ResolveHost;
+#[cfg(feature = "online-adapters")]
+use maos_domain::outbound::{Allowance, OutboundPolicy};
+use maos_domain::outbound_declaration::{Declarations, OutboundClass};
 use maos_domain::ports::identity_assertion::KeyFreshness;
 #[cfg(feature = "online-adapters")]
 use maos_domain::ports::KmsError;
@@ -232,11 +233,13 @@ impl EnterpriseRuntime {
         boot_nonce: u64,
         kms: Option<&ConfiguredKms>,
         siem: Option<&ConfiguredSiem>,
+        declarations: &maos_domain::outbound_declaration::Declarations,
     ) -> Result<Self, EnterpriseFailure> {
         #[cfg(feature = "online-adapters")]
-        let discovery = DiscoveryWiring::production;
+        let discovery = || Ok(DiscoveryWiring::production(declarations));
         #[cfg(not(feature = "online-adapters"))]
         let discovery = || -> Result<DiscoveryWiring, SsoDownReason> {
+            let _ = declarations;
             Err(SsoDownReason::DiscoveryUnsupportedBuild)
         };
         Self::from_env_with(
@@ -1173,6 +1176,9 @@ pub struct SiemEnv<'a> {
     pub client_key_in_env: bool,
     /// `MAOS_SIEM_ALLOW_PRIVATE`: admit RFC 1918 / fc00::/7 and loopback endpoints.
     pub allow_private: bool,
+    /// The `siem=tls://host:port` declarations of `MAOS_OUTBOUND_PRIVATE` (Story 35.3): each
+    /// admits private and loopback answers for exactly that collector host and port.
+    pub declared: &'a [maos_domain::outbound_declaration::Endpoint],
 }
 
 /// The SIEM sink the composition root selected (one per Host): built once at boot and handed
@@ -1296,15 +1302,20 @@ pub fn configure_siem(
 ///
 /// # Errors
 /// As [`configure_siem`].
-pub fn configure_siem_from_env() -> Result<Option<ConfiguredSiem>, SiemBootRefusal> {
+pub fn configure_siem_from_env(
+    declarations: &maos_domain::outbound_declaration::Declarations,
+) -> Result<Option<ConfiguredSiem>, SiemBootRefusal> {
+    let declared = declarations.for_class(OutboundClass::Siem);
     configure_siem_from_lookup(
         |name| std::env::var_os(name),
+        &declared,
         Arc::new(crate::bounded_resolver::system()),
     )
 }
 
 fn configure_siem_from_lookup(
     get: impl Fn(&str) -> Option<std::ffi::OsString>,
+    declared: &[maos_domain::outbound_declaration::Endpoint],
     resolver: Arc<dyn ResolveHost>,
 ) -> Result<Option<ConfiguredSiem>, SiemBootRefusal> {
     let endpoint = get("MAOS_SIEM_ENDPOINT")
@@ -1318,6 +1329,7 @@ fn configure_siem_from_lookup(
         return configure_siem(
             &SiemEnv {
                 file: file.as_deref().and_then(std::ffi::OsStr::to_str),
+                declared,
                 ..SiemEnv::default()
             },
             resolver,
@@ -1341,10 +1353,9 @@ fn configure_siem_from_lookup(
         SiemBootRefusal::ClientCertInvalid,
     )?;
     let allow_private = get("MAOS_SIEM_ALLOW_PRIVATE").is_some_and(|value| {
-        value.to_str().is_some_and(|value| {
-            let value = value.trim();
-            value == "1" || value.eq_ignore_ascii_case("true")
-        })
+        value
+            .to_str()
+            .is_some_and(crate::outbound_io::allow_private_flag)
     });
     let client_key_in_env = get("MAOS_SIEM_CLIENT_KEY")
         .is_some_and(|value| value.to_str().is_none_or(|value| !value.trim().is_empty()));
@@ -1356,6 +1367,7 @@ fn configure_siem_from_lookup(
             client_cert_file: client_cert_file.as_deref(),
             client_key_in_env,
             allow_private,
+            declared,
         },
         endpoint,
         resolver,
@@ -1379,6 +1391,7 @@ fn network_siem(
     resolver: Arc<dyn ResolveHost>,
 ) -> Result<ConfiguredSiem, SiemBootRefusal> {
     use maos_domain::outbound::OutboundRefusal;
+    use maos_domain::outbound_declaration::Scheme;
 
     let (host, port) = parse_siem_endpoint(endpoint)?;
     let ca_path = env
@@ -1389,7 +1402,9 @@ fn network_siem(
     if env.allow_private {
         policy = policy.allow_private();
     }
-    match policy.vet_host_port(&host, port, resolver.as_ref()) {
+    // The boot vet and every send use this one allowance: the flag plus the declarations.
+    let allowance = Allowance::new(policy, Arc::from(env.declared));
+    match allowance.vet_host_port(Scheme::Tls, &host, port, resolver.as_ref()) {
         Ok(_) | Err(OutboundRefusal::Unresolved) => {}
         Err(refusal) => return Err(SiemBootRefusal::EndpointRefused(refusal.code())),
     }
@@ -1401,15 +1416,16 @@ fn network_siem(
     if client_cert.is_none() && env.client_key_in_env {
         return Err(SiemBootRefusal::ClientIncomplete);
     }
-    let network = NetworkSiem::new(host, port, policy, ca_pem, client_cert, resolver)?;
+    let network = NetworkSiem::new(host, port, allowance, ca_pem, client_cert, resolver)?;
     Ok(ConfiguredSiem {
         kind: SiemKind::Network(Arc::new(network)),
     })
 }
 
-/// `host:port`, an IPv6 literal in brackets, port default 6514 (RFC 5425 §4.1).
-#[cfg(feature = "online-adapters")]
-fn parse_siem_endpoint(raw: &str) -> Result<(String, u16), SiemBootRefusal> {
+/// `host:port`, an IPv6 literal in brackets, port default 6514 (RFC 5425 §4.1). The one parser
+/// boot reads `MAOS_SIEM_ENDPOINT` with; the upgrade report judges the setting through it.
+#[cfg(feature = "network")]
+pub(crate) fn parse_siem_endpoint(raw: &str) -> Result<(String, u16), SiemBootRefusal> {
     const INVALID: SiemBootRefusal = SiemBootRefusal::EndpointRefused("endpoint_invalid");
     const DEFAULT_PORT: u16 = 6514;
     let raw = raw.trim();
@@ -1456,7 +1472,7 @@ fn parse_siem_endpoint(raw: &str) -> Result<(String, u16), SiemBootRefusal> {
 pub struct NetworkSiem {
     host: String,
     port: u16,
-    policy: OutboundPolicy,
+    allowance: Allowance,
     resolver: Arc<dyn ResolveHost>,
     ca_pem: Vec<u8>,
     client_cert: Option<Vec<u8>>,
@@ -1478,7 +1494,7 @@ impl NetworkSiem {
     fn new(
         host: String,
         port: u16,
-        policy: OutboundPolicy,
+        allowance: Allowance,
         ca_pem: Vec<u8>,
         client_cert: Option<Vec<u8>>,
         resolver: Arc<dyn ResolveHost>,
@@ -1493,7 +1509,7 @@ impl NetworkSiem {
         Ok(Self {
             host,
             port,
-            policy,
+            allowance,
             resolver,
             ca_pem,
             client_cert,
@@ -1546,7 +1562,7 @@ impl NetworkSiem {
             &self.host,
             self.port,
             self.tls.get()?.clone(),
-            self.policy,
+            self.allowance.clone(),
             Arc::clone(&self.resolver),
             maos_siem::tls_sink::Timeouts::default(),
         ))
@@ -1616,14 +1632,16 @@ pub const KMS_PROBE_INTERVAL: Duration = Duration::from_secs(10);
 
 /// Why the KMS configuration is refused at boot (exit 78, Story 23-8). Each
 /// variant names the variables involved and never a value.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum KmsBootRefusal {
     /// Both `MAOS_KMS_ENDPOINT` and `MAOS_KMS_MASTER_KEY` are set (D-23-8-04 A).
     Conflict,
     /// `MAOS_KMS_ENDPOINT` is set in a build without `online-adapters` (D-23-8-09 A).
     UnsupportedBuild,
-    /// The endpoint failed the outbound policy or is not a plain base URL.
-    EndpointRefused(&'static str),
+    /// The endpoint failed the outbound policy or is not a plain base URL: what refused it, with
+    /// the endpoint named as shown (scheme, host and port; never userinfo, path or query) and what
+    /// `outbound_private` can do about it.
+    EndpointRefused(String),
     /// `MAOS_KMS_MASTER_KEY` is not 64 hex characters, or is all zero.
     MasterKeyInvalid,
     /// Some `MAOS_KMS_*` variable is set but no key source is (D-23-8-07 A).
@@ -1632,7 +1650,7 @@ pub enum KmsBootRefusal {
 
 impl KmsBootRefusal {
     #[must_use]
-    pub fn code(self) -> &'static str {
+    pub fn code(&self) -> &'static str {
         match self {
             Self::Conflict => "kms_config_conflict",
             Self::UnsupportedBuild => "kms_endpoint_unsupported_build",
@@ -1756,19 +1774,23 @@ pub struct KmsEnv<'a> {
 /// merely unreachable is not a refusal; its health recovers by probe.
 ///
 /// The endpoint is operator configuration, never a value read from a peer. The
-/// outbound policy vets it here, once; for a host NAME that does not bind the
-/// connection to the vetted addresses (RELEASE-HOLDS 23-0.a), so this makes no
-/// SSRF claim for names.
+/// outbound policy vets it here once, for the boot refusal, and the adapter's port is the
+/// factory's class-`kms` port (story 35.2), so every later request is vetted again and a host
+/// name is bound to the addresses it was vetted against. Plain `http` to a literal loopback
+/// address needs `MAOS_KMS_ALLOW_PRIVATE` or a `kms=` declaration in `MAOS_OUTBOUND_PRIVATE`.
 ///
 /// # Errors
 /// The [`KmsBootRefusal`] of the first check that fails.
 pub fn configure_kms(
     env: &KmsEnv<'_>,
-    resolver: &dyn ResolveHost,
+    declarations: &Declarations,
+    resolver: impl ResolveHost + 'static,
 ) -> Result<Option<ConfiguredKms>, KmsBootRefusal> {
     match (env.endpoint, env.master_key) {
         (Some(_), Some(_)) => Err(KmsBootRefusal::Conflict),
-        (Some(endpoint), None) => external_kms(endpoint, env.allow_private, resolver).map(Some),
+        (Some(endpoint), None) => {
+            external_kms(endpoint, env.allow_private, declarations, resolver).map(Some)
+        }
         (None, Some(key)) => local_kms(key).map(Some),
         (None, None) if env.any_kms_variable => Err(KmsBootRefusal::Incomplete),
         (None, None) => Ok(None),
@@ -1779,12 +1801,14 @@ pub fn configure_kms(
 ///
 /// # Errors
 /// As [`configure_kms`].
-pub fn configure_kms_from_env() -> Result<Option<ConfiguredKms>, KmsBootRefusal> {
+pub fn configure_kms_from_env(
+    declarations: &Declarations,
+) -> Result<Option<ConfiguredKms>, KmsBootRefusal> {
     let var = |name: &str| std::env::var_os(name).map(|value| value.to_string_lossy().into_owned());
     let endpoint = var("MAOS_KMS_ENDPOINT");
     let master_key = var("MAOS_KMS_MASTER_KEY");
     let allow_private = var("MAOS_KMS_ALLOW_PRIVATE")
-        .is_some_and(|value| matches!(value.trim().to_ascii_lowercase().as_str(), "1" | "true"));
+        .is_some_and(|value| crate::outbound_io::allow_private_flag(&value));
     configure_kms(
         &KmsEnv {
             endpoint: endpoint.as_deref(),
@@ -1792,7 +1816,8 @@ pub fn configure_kms_from_env() -> Result<Option<ConfiguredKms>, KmsBootRefusal>
             allow_private,
             any_kms_variable: any_env_with_prefix("MAOS_KMS_"),
         },
-        &crate::bounded_resolver::system(),
+        declarations,
+        crate::bounded_resolver::system(),
     )
 }
 
@@ -1872,28 +1897,43 @@ fn local_kms(raw: &str) -> Result<ConfiguredKms, KmsBootRefusal> {
 fn external_kms(
     endpoint: &str,
     allow_private: bool,
-    resolver: &dyn ResolveHost,
+    declarations: &Declarations,
+    resolver: impl ResolveHost + 'static,
 ) -> Result<ConfiguredKms, KmsBootRefusal> {
-    use maos_secrets::http_kms::{HttpKms, MonotonicClock, TimedHttp};
+    use crate::outbound_io::{for_class, Inner};
+    use maos_secrets::http_kms::{HttpKms, MonotonicClock, Timeouts};
 
-    // `http` only to a literal loopback address; any other host needs `https`.
-    // Private ranges need the operator's explicit `MAOS_KMS_ALLOW_PRIVATE`.
-    let mut policy = OutboundPolicy::strict().allow_loopback_http();
-    if allow_private {
-        policy = policy.allow_private();
-    }
-    let vetted = policy
-        .vet_url(endpoint.trim(), resolver)
-        .map_err(|refusal| KmsBootRefusal::EndpointRefused(refusal.code()))?;
-    let kms = HttpKms::pending_bearer(
-        Arc::new(TimedHttp::default()),
-        vetted.as_str(),
-        Arc::new(MonotonicClock::new()),
-    )
-    .map_err(|error| match error {
-        KmsError::MalformedKey(detail) => KmsBootRefusal::EndpointRefused(detail),
-        _ => KmsBootRefusal::EndpointRefused("endpoint unusable"),
-    })?;
+    // Strict unless `MAOS_KMS_ALLOW_PRIVATE`, which admits what it always did (private and
+    // loopback answers, plain `http` to a literal loopback address). Without it, plain `http` and
+    // private or loopback answers need a `kms=` declaration (D-35.2-07 A).
+    let flags = crate::outbound_io::flag_policy(allow_private);
+    let vetted = Allowance::new(flags, declarations.for_class(OutboundClass::Kms))
+        .vet_url(endpoint.trim(), &resolver)
+        .map_err(|refusal| {
+            KmsBootRefusal::EndpointRefused(crate::outbound_io::refusal_text(
+                OutboundClass::Kms,
+                endpoint,
+                refusal,
+            ))
+        })?;
+    let port = for_class(
+        OutboundClass::Kms,
+        declarations,
+        resolver,
+        flags,
+        Inner::TimedHttp(Timeouts::default()),
+    );
+    let kms = HttpKms::pending_bearer(port, vetted.as_str(), Arc::new(MonotonicClock::new()))
+        .map_err(|error| match error {
+            KmsError::MalformedKey(detail) => KmsBootRefusal::EndpointRefused(format!(
+                "{}: {detail}",
+                crate::outbound_io::shown_endpoint(endpoint)
+            )),
+            _ => KmsBootRefusal::EndpointRefused(format!(
+                "{}: endpoint unusable",
+                crate::outbound_io::shown_endpoint(endpoint)
+            )),
+        })?;
     let kms = Arc::new(kms);
     let probe_target = Arc::clone(&kms);
     Ok(ConfiguredKms {
@@ -1940,7 +1980,8 @@ pub fn probe_outcome(
 fn external_kms(
     _endpoint: &str,
     _allow_private: bool,
-    _resolver: &dyn ResolveHost,
+    _declarations: &Declarations,
+    _resolver: impl ResolveHost + 'static,
 ) -> Result<ConfiguredKms, KmsBootRefusal> {
     Err(KmsBootRefusal::UnsupportedBuild)
 }
@@ -2100,23 +2141,24 @@ impl DiscoveryWiring {
         Self { fetcher, clock }
     }
 
-    /// The kernel HTTP adapter behind the shared outbound policy (strict:
-    /// public https only, no redirect, host names bound to the vetted
-    /// addresses) and the bounded resolver.
+    /// The kernel HTTP adapter behind the shared outbound policy (strict: public https only, no
+    /// redirect, host names bound to the vetted addresses) and the bounded resolver, built by the
+    /// one factory in class `oidc`: an `oidc=` declaration admits exactly its endpoint on top.
     ///
-    /// # Errors
-    /// [`SsoDownReason::Outbound`] when the policy cannot wrap the adapter.
-    pub fn production() -> Result<Self, SsoDownReason> {
-        let policed = maos_domain::outbound::PolicedIo::new(
-            maos_kernel_core::api::IoSubsystemAdapter::new(),
+    /// The door keeps the kernel adapter (D-35.2-08 A).
+    #[must_use]
+    pub fn production(declarations: &maos_domain::outbound_declaration::Declarations) -> Self {
+        let port = crate::outbound_io::for_class(
+            maos_domain::outbound_declaration::OutboundClass::Oidc,
+            declarations,
             crate::bounded_resolver::system(),
             OutboundPolicy::strict(),
-        )
-        .map_err(|refusal| SsoDownReason::Outbound(refusal.code()))?;
-        Ok(Self::new(
-            Arc::new(maos_sso::discovery::IoFetcher::new(policed)),
+            crate::outbound_io::Inner::Kernel,
+        );
+        Self::new(
+            Arc::new(maos_sso::discovery::IoFetcher::new(port)),
             Arc::new(maos_sso::discovery::MonotonicClock::new()),
-        ))
+        )
     }
 }
 
@@ -2995,6 +3037,7 @@ mod available_arm_tests {
                         None
                     }
                 },
+                &[],
                 Arc::new(crate::bounded_resolver::system()),
             )
         };

@@ -64,6 +64,10 @@ fn installed_component_dispatch_reports_typed_boot_refusal() {
         )
         .env("MAOS_NOTIFY_DISABLE", "1")
         .env(
+            "MAOS_PUBLISHER_PINS_FILE",
+            anchor_fixture(&scratch, &["example-spirit-ts"]),
+        )
+        .env(
             "MAOS_OPERATOR_POLICY_FILE",
             concat!(
                 env!("CARGO_MANIFEST_DIR"),
@@ -186,6 +190,10 @@ fn boot_rechecks_manifest_component_publisher_and_claim() {
                 root().join("crates/maos-journey-test/cassettes/j-butler/on-idle-halt.json"),
             )
             .env("MAOS_NOTIFY_DISABLE", "1")
+            .env(
+                "MAOS_PUBLISHER_PINS_FILE",
+                anchor_fixture(&scratch, &["example-spirit-ts"]),
+            )
             .env(
                 "MAOS_OPERATOR_POLICY_FILE",
                 concat!(

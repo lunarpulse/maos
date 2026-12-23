@@ -40,6 +40,9 @@ use maos_kernel_core::capability::cap_policy::PolicyTable;
 use maos_providers::{Provider, ProviderError};
 
 use crate::budget_deny::DenyPublisher;
+use crate::budget_gate::RefusalMode;
+#[cfg(feature = "network")]
+use crate::budget_gate::{CODE_ABSENT, CODE_ZERO};
 #[cfg(feature = "network")]
 use crate::budget_policy::Price;
 use crate::budget_policy::{window_of, BudgetPolicy};
@@ -118,6 +121,27 @@ impl Attempt {
     }
 }
 
+/// One admitted, durably reserved CLI Worker attempt (Story 35.5, AD-20): the handle the Worker
+/// meter holds from [`BudgetControl::reserve_egress`] until it is settled or released. It is
+/// consumed by [`BudgetControl::settle_egress`] or [`BudgetControl::release_egress`], so one
+/// reservation frees its outstanding slot exactly once.
+#[cfg(feature = "network")]
+#[derive(Debug)]
+pub struct EgressReservation {
+    id: String,
+    subject: String,
+    price: Price,
+}
+
+#[cfg(feature = "network")]
+impl EgressReservation {
+    /// The attempt id the reservation was written under (the meter's own id).
+    #[must_use]
+    pub fn id(&self) -> &str {
+        &self.id
+    }
+}
+
 /// The outcome of a committed override.
 #[derive(Debug)]
 pub struct OverrideOutcome {
@@ -139,8 +163,13 @@ pub struct BudgetControl {
     deny: Arc<DenyPublisher>,
     resolver: OnceLock<Resolver>,
     core: Mutex<Core>,
+    /// What a router attempt of a Spirit with no policy entry meets (the switch the start gate
+    /// reads too, resolved once per boot).
+    #[cfg_attr(not(feature = "network"), allow(dead_code))] // read only by provider dispatch
+    refusal: RefusalMode,
 }
 
+// maos-control: budget_spend_guard
 #[cfg(feature = "network")]
 fn refused(code: &str) -> ProviderError {
     ProviderError::ProviderRejected {
@@ -151,12 +180,12 @@ fn refused(code: &str) -> ProviderError {
 }
 
 #[cfg(feature = "network")]
-fn attempt_id() -> Result<String, ProviderError> {
+fn attempt_id() -> Result<String, &'static str> {
     use ring::rand::SecureRandom as _;
     let mut bytes = [0u8; 16];
     ring::rand::SystemRandom::new()
         .fill(&mut bytes)
-        .map_err(|_| refused("budget_unavailable"))?;
+        .map_err(|_| "budget_unavailable")?;
     Ok(format!(
         "at-{}",
         bytes.iter().map(|b| format!("{b:02x}")).collect::<String>()
@@ -177,6 +206,24 @@ impl BudgetControl {
         table: Arc<PolicyTable>,
         deny: Arc<DenyPublisher>,
     ) -> Result<Arc<Self>, AuditError> {
+        Self::open_with_refusal(policy, log, clock, boot_id, table, deny, RefusalMode::Warn)
+    }
+
+    /// [`Self::open`] with the `budget_refusal` switch the boot resolved: under `refuse` a router
+    /// attempt of a Spirit with no policy entry is refused `budget_absent`, under `warn` it is
+    /// forwarded unmetered.
+    ///
+    /// # Errors
+    /// As [`Self::open`].
+    pub fn open_with_refusal(
+        policy: Arc<BudgetPolicy>,
+        log: Arc<TransparencyLogAdapter>,
+        clock: Arc<dyn HoldClock>,
+        boot_id: u64,
+        table: Arc<PolicyTable>,
+        deny: Arc<DenyPublisher>,
+        refusal: RefusalMode,
+    ) -> Result<Arc<Self>, AuditError> {
         log.budget_init()?;
         Ok(Arc::new(Self {
             book: policy.price_book_id(),
@@ -188,6 +235,7 @@ impl BudgetControl {
             deny,
             resolver: OnceLock::new(),
             core: Mutex::default(),
+            refusal,
         }))
     }
 
@@ -206,6 +254,13 @@ impl BudgetControl {
 
     fn window(&self) -> String {
         window_of(self.clock.wall_ns())
+    }
+
+    /// The validated policy this controller enforces: the only price book (Story 35.5; a Worker
+    /// meter prices its requests from it and never from a second source).
+    #[must_use]
+    pub fn policy(&self) -> &Arc<BudgetPolicy> {
+        &self.policy
     }
 
     /// Accept the current window under the pinned price book (under the controller lock).
@@ -280,8 +335,15 @@ impl BudgetControl {
             return Err(refused("budget_unavailable"));
         };
         let Some(&initial) = self.policy.budgets.get(&spirit) else {
-            return Ok(None);
+            return match self.refusal {
+                RefusalMode::Refuse => Err(refused(CODE_ABSENT)),
+                RefusalMode::Warn => Ok(None),
+            };
         };
+        // A zero limit refuses on the configured figure, before any window or ledger access.
+        if initial == 0 {
+            return Err(refused(CODE_ZERO));
+        }
         // The effective model is resolved once and the forwarded request is pinned to it.
         let model = req
             .options
@@ -360,40 +422,118 @@ impl BudgetControl {
             model,
             liability,
         } = prepared;
-        let mut core = self.lock();
-        let window = self.window();
-        self.open_window(&window).map_err(refused)?;
-        if core.fenced.contains(&spirit) || self.log.budget_halted(&spirit, &window).unwrap_or(true)
-        {
-            return Err(refused("budget_halted"));
-        }
-        let epoch = core.epochs.entry(spirit.clone()).or_default();
-        let now = self.clock.mono_ns();
-        match epoch.start {
-            Some(start) if now.saturating_sub(start) < self.policy.delta_ns => {}
-            _ => return Err(refused("budget_epoch_closed")),
-        }
-        if epoch.admitted >= self.policy.max_admissions {
-            return Err(refused("budget_admissions"));
-        }
-        if epoch.outstanding >= self.policy.max_outstanding {
-            return Err(refused("budget_outstanding"));
-        }
-        self.log
-            .budget_limit(&spirit, &window, initial)
-            .map_err(|_| refused("budget_unavailable"))?;
-        let id = attempt_id()?;
-        self.log
-            .budget_reserve(&id, &spirit, &window, pid, self.boot_id, liability)
-            .map_err(|_| refused("budget_unavailable"))?;
-        epoch.admitted += 1;
-        epoch.outstanding += 1;
+        let id = self
+            .admit_locked(&spirit, pid, initial, liability, attempt_id)
+            .map_err(refused)?;
         Ok(Attempt {
             id,
             spirit,
             price,
             model,
         })
+    }
+
+    /// The one admission rule set, shared by a router attempt ([`Self::reserve`]) and a CLI
+    /// Worker attempt ([`Self::reserve_egress`]): under the controller lock, the window and price
+    /// book, the halt and fence, the epoch bound, the admission and outstanding counts, then the
+    /// ledger limit row and the reservation, and only then the counters. `mint` supplies the
+    /// attempt id after every counter gate and the limit row, as the router always did. Returns
+    /// the id the reservation was written under.
+    #[cfg(feature = "network")]
+    fn admit_locked(
+        &self,
+        spirit: &str,
+        pid: u32,
+        initial: u64,
+        liability: u64,
+        mint: impl FnOnce() -> Result<String, &'static str>,
+    ) -> Result<String, &'static str> {
+        let mut core = self.lock();
+        let window = self.window();
+        self.open_window(&window)?;
+        if core.fenced.contains(spirit) || self.log.budget_halted(spirit, &window).unwrap_or(true) {
+            return Err("budget_halted");
+        }
+        let epoch = core.epochs.entry(spirit.to_owned()).or_default();
+        let now = self.clock.mono_ns();
+        match epoch.start {
+            Some(start) if now.saturating_sub(start) < self.policy.delta_ns => {}
+            _ => return Err("budget_epoch_closed"),
+        }
+        if epoch.admitted >= self.policy.max_admissions {
+            return Err("budget_admissions");
+        }
+        if epoch.outstanding >= self.policy.max_outstanding {
+            return Err("budget_outstanding");
+        }
+        self.log
+            .budget_limit(spirit, &window, initial)
+            .map_err(|_| "budget_unavailable")?;
+        let id = mint()?;
+        self.log
+            .budget_reserve(&id, spirit, &window, pid, self.boot_id, liability)
+            .map_err(|_| "budget_unavailable")?;
+        epoch.admitted += 1;
+        epoch.outstanding += 1;
+        Ok(id)
+    }
+
+    /// Reserve one CLI Worker attempt of `subject` (the Worker's class name, bound by the daemon)
+    /// at `liability` (a numerator), under the attempt id `id` the Worker meter minted. A zero
+    /// configured limit refuses `budget_zero` before the lock and before any ledger access; a
+    /// subject with no policy entry is `budget_unavailable` (the meter is only ever bound to a
+    /// budgeted subject). Everything else is [`Self::admit_locked`], so a Worker is refused with
+    /// the router's codes. No epoch recheck follows (the reservation counts in `C`).
+    ///
+    /// # Errors
+    /// A stable refusal code; nothing was reserved, so the request must not be forwarded.
+    #[cfg(feature = "network")]
+    pub fn reserve_egress(
+        &self,
+        id: &str,
+        subject: &str,
+        pid: u32,
+        price: Price,
+        liability: u64,
+    ) -> Result<EgressReservation, &'static str> {
+        let Some(&initial) = self.policy.budgets.get(subject) else {
+            return Err("budget_unavailable");
+        };
+        if initial == 0 {
+            return Err(CODE_ZERO);
+        }
+        self.admit_locked(subject, pid, initial, liability, || Ok(id.to_owned()))?;
+        Ok(EgressReservation {
+            id: id.to_owned(),
+            subject: subject.to_owned(),
+            price,
+        })
+    }
+
+    /// Settle a Worker attempt at the observed usage `(input, output)` priced by its row, or leave
+    /// it charged at its reservation (`None`: usage unknown). Frees the outstanding slot. An
+    /// unwritable settlement leaves the reservation charged; it never fails the caller.
+    #[cfg(feature = "network")]
+    pub fn settle_egress(&self, reservation: EgressReservation, usage: Option<(u32, u32)>) {
+        let EgressReservation { id, subject, price } = reservation;
+        self.settle_row(
+            &id,
+            &subject,
+            &price,
+            usage.map(|(input, output)| (u64::from(input), u64::from(output))),
+        );
+    }
+
+    /// Release a Worker attempt that never wrote a request byte: its slot is freed and its row is
+    /// marked `not_dispatched`, so its reservation no longer counts as spend. `admitted` is never
+    /// decremented (the epoch bound counts attempts admitted, not attempts sent). An unwritable
+    /// release leaves the reservation charged.
+    #[cfg(feature = "network")]
+    pub fn release_egress(&self, reservation: EgressReservation) {
+        if let Some(epoch) = self.lock().epochs.get_mut(&reservation.subject) {
+            epoch.outstanding = epoch.outstanding.saturating_sub(1);
+        }
+        let _ = self.log.budget_not_dispatched(&reservation.id);
     }
 
     /// The last gate, immediately before the driver: the epoch must still be open (the clock may
@@ -433,17 +573,29 @@ impl BudgetControl {
         attempt: Attempt,
         usage: Option<&maos_domain::ports::inference::TokenUsage>,
     ) {
-        if let Some(epoch) = self.lock().epochs.get_mut(&attempt.spirit) {
+        self.settle_row(
+            &attempt.id,
+            &attempt.spirit,
+            &attempt.price,
+            usage.map(|usage| {
+                (
+                    u64::from(usage.input_tokens),
+                    u64::from(usage.output_tokens),
+                )
+            }),
+        );
+    }
+
+    /// Free `subject`'s outstanding slot and settle row `id` at `usage` priced by `price`
+    /// (`None`, or an overflowing figure: the reservation stays charged).
+    #[cfg(feature = "network")]
+    fn settle_row(&self, id: &str, subject: &str, price: &Price, usage: Option<(u64, u64)>) {
+        if let Some(epoch) = self.lock().epochs.get_mut(subject) {
             epoch.outstanding = epoch.outstanding.saturating_sub(1);
         }
-        let actual = usage.and_then(|usage| {
-            attempt.price.numerator(
-                u64::from(usage.input_tokens),
-                u64::from(usage.output_tokens),
-            )
-        });
+        let actual = usage.and_then(|(input, output)| price.numerator(input, output));
         // A settlement that cannot be written leaves the reservation charged.
-        let _ = self.log.budget_settle(&attempt.id, actual);
+        let _ = self.log.budget_settle(id, actual);
     }
 
     /// One reconciliation tick: sum the ledger, open at most one halt per breach episode, publish
@@ -486,6 +638,10 @@ impl BudgetControl {
         let mut failure = None;
         let mut settled: Vec<(&String, bool)> = Vec::new();
         for &(spirit, initial) in subjects {
+            // A zero subject is never seeded, closed or ticked: it refuses on its configured limit.
+            if initial == 0 {
+                continue;
+            }
             let step = (|| -> Result<bool, AuditError> {
                 let (limit, _) = self.log.budget_limit(spirit, &window, initial)?;
                 self.log.budget_close_other_windows(spirit, &window)?;
@@ -584,6 +740,11 @@ impl BudgetControl {
         expected_version: u64,
         intent: &str,
     ) -> Result<OverrideOutcome, BudgetRefusal> {
+        // A subject whose configured limit is zero has no window to raise: refused before the
+        // ledger, the fence or any halt is touched (it is never seeded, ticked or overridden).
+        if self.policy.budgets.get(spirit_id) == Some(&0) {
+            return Err(BudgetRefusal::NotFound);
+        }
         let mut core = self.lock();
         let newly_fenced = core.fenced.insert(spirit_id.to_owned());
         let receipt = match self.log.budget_override(

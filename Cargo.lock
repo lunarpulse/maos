@@ -2741,8 +2741,10 @@ dependencies = [
  "maos-loom-lite",
  "maos-registry",
  "maos-skill",
+ "rcgen",
  "rusqlite",
  "rustix",
+ "rustls",
  "serde",
  "serde_cbor",
  "serde_json",
@@ -2864,6 +2866,7 @@ dependencies = [
  "smallvec",
  "tempfile",
  "thiserror 2.0.18",
+ "tokio",
  "url",
 ]
 
@@ -2978,6 +2981,7 @@ version = "1.1.0"
 dependencies = [
  "base64",
  "butler",
+ "hex",
  "maos-a2a-http",
  "maos-audit",
  "maos-bin",
@@ -2985,7 +2989,9 @@ dependencies = [
  "maos-domain",
  "maos-kernel-core",
  "maos-mcp",
+ "maos-registry",
  "maos-secrets",
+ "maos-spirit-cli",
  "parking_lot",
  "portable-pty",
  "rcgen",
@@ -2997,6 +3003,7 @@ dependencies = [
  "sha2 0.10.9",
  "tempfile",
  "tokio",
+ "toml 0.8.23",
  "ulid",
  "vt100",
 ]
@@ -3065,6 +3072,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2 0.10.9",
+ "socket2",
  "tempfile",
  "thiserror 2.0.18",
  "tokio",
@@ -3105,9 +3113,11 @@ version = "1.1.0"
 dependencies = [
  "maos-director-surface",
  "maos-domain",
+ "maos-kernel-core",
+ "maos-secrets",
  "mira",
  "serde_json",
- "ureq",
+ "trybuild",
 ]
 
 [[package]]

@@ -938,6 +938,18 @@ pub trait OperatorCommandPort: Send + Sync + 'static {
         Err(AuthnFailure::Unavailable)
     }
 
+    /// Story 35.9 (D-35.9-04 A) — authenticate one request of the REMOTE face, where the
+    /// assertion is the only credential. There is no [`BearerAdmission`] parameter, so no
+    /// remote request can yield the shared-bearer principal; the only principal a port can
+    /// answer is a verified SSO one. The default fails closed.
+    // maos-control: remote_operator_door
+    fn authenticate_remote(
+        &self,
+        _assertion: &Assertion,
+    ) -> Result<OperatorPrincipal, AuthnFailure> {
+        Err(AuthnFailure::Unavailable)
+    }
+
     /// Authorize `command` for `principal` and make the decision durable BEFORE anything is
     /// submitted. The default fails closed.
     fn admit(
@@ -1062,6 +1074,145 @@ pub trait OperatorCommandPort: Send + Sync + 'static {
     }
 }
 
+/// Story 35.9 (AD-21) — the byte stream one door connection runs over. `TcpStream` on the
+/// loopback door; the TLS driver's connection type in `maos-bin` on the remote one. The trait is
+/// owned here so this crate takes no TLS dependency.
+///
+/// Timeouts follow `TcpStream`: `None` blocks, `Some(d)` bounds ONE read (or write) call, and a
+/// timed-out call fails with `WouldBlock` or `TimedOut`.
+pub trait DoorStream: Read + Write + Send + 'static {
+    /// Bound each following read.
+    ///
+    /// # Errors
+    /// The transport's refusal to set it.
+    fn set_read_timeout(&mut self, timeout: Option<Duration>) -> std::io::Result<()>;
+    /// Bound each following write.
+    ///
+    /// # Errors
+    /// The transport's refusal to set it.
+    fn set_write_timeout(&mut self, timeout: Option<Duration>) -> std::io::Result<()>;
+    /// Close both directions. Best effort: the connection is finished either way.
+    fn close(&mut self);
+}
+
+impl DoorStream for TcpStream {
+    fn set_read_timeout(&mut self, timeout: Option<Duration>) -> std::io::Result<()> {
+        TcpStream::set_read_timeout(self, timeout)
+    }
+
+    fn set_write_timeout(&mut self, timeout: Option<Duration>) -> std::io::Result<()> {
+        TcpStream::set_write_timeout(self, timeout)
+    }
+
+    fn close(&mut self) {
+        let _ = self.shutdown(std::net::Shutdown::Both);
+    }
+}
+
+/// How a door connection is admitted (Story 35.9).
+///
+/// `LoopbackBearer` is the loopback door's rule, unchanged: exactly one `Authorization: Bearer`
+/// header matching the token in constant time, and an optional assertion beside it.
+/// `RemoteAssertion` is the off-host face's: any `Authorization` header at all is refused 400
+/// before a credential is read, and the assertion is the only credential.
+pub enum DoorMode {
+    LoopbackBearer {
+        token: String,
+    },
+    /// `request` bounds reading the head and body (from when `serve` starts, which the driver
+    /// calls after the handshake) and, separately, the response write.
+    RemoteAssertion {
+        request: Duration,
+    },
+}
+
+/// Why the remote face refused a request before authenticating it (the driver counts these;
+/// a refusal is never a log row, D-35.9-12 A).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DoorRefusal {
+    /// 400 `operator_bearer_offhost`: an `Authorization` header was present.
+    BearerOffHost,
+    /// 401: the assertion was absent, repeated, malformed or rejected by the verifier.
+    Unauthenticated,
+    /// The request head or its framing was refused before authentication (400, 408, 411, 413).
+    MalformedHead,
+}
+
+/// What one served connection answered.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DoorServed {
+    pub status: u16,
+    pub refusal: Option<DoorRefusal>,
+}
+
+/// The door's request handler: the routes, bounds and admission one connection runs, generic
+/// over its stream. The loopback acceptor and the remote TLS driver both call [`Self::serve`].
+pub struct DoorHandler<S: SandboxReportSource> {
+    source: Arc<S>,
+    rotation: Option<Arc<dyn RotationWindowSource>>,
+    convergence: Option<Arc<dyn CohortConvergenceSource>>,
+    self_identity: Option<Arc<dyn CohortSelfIdentitySource>>,
+    commands: Option<Arc<dyn OperatorCommandPort>>,
+}
+
+impl<S: SandboxReportSource> DoorHandler<S> {
+    #[must_use]
+    pub fn new(
+        source: Arc<S>,
+        rotation: Option<Arc<dyn RotationWindowSource>>,
+        convergence: Option<Arc<dyn CohortConvergenceSource>>,
+        self_identity: Option<Arc<dyn CohortSelfIdentitySource>>,
+        commands: Option<Arc<dyn OperatorCommandPort>>,
+    ) -> Self {
+        Self {
+            source,
+            rotation,
+            convergence,
+            self_identity,
+            commands,
+        }
+    }
+
+    /// Serve ONE request on `stream`, answer it and close the stream. `overloaded` answers a
+    /// request that authenticated with 503 `busy` instead of routing it (the loopback pool's
+    /// overflow path).
+    ///
+    /// # Errors
+    /// The response could not be written.
+    pub fn serve<St: DoorStream>(
+        &self,
+        stream: St,
+        mode: &DoorMode,
+        overloaded: bool,
+    ) -> Result<DoorServed, std::io::Error> {
+        self.serve_reporting(stream, mode, overloaded, &mut |_| {})
+    }
+
+    /// [`Self::serve`] that hands every pre-authentication refusal of the remote face to `report`
+    /// BEFORE the reply is written, so a client that resets without reading the reply is still
+    /// counted.
+    ///
+    /// # Errors
+    /// The response could not be written (`report` has already run).
+    pub fn serve_reporting<St: DoorStream>(
+        &self,
+        stream: St,
+        mode: &DoorMode,
+        overloaded: bool,
+        report: &mut dyn FnMut(DoorRefusal),
+    ) -> Result<DoorServed, std::io::Error> {
+        let routes = Routes {
+            source: self.source.as_ref(),
+            rotation: self.rotation.as_deref(),
+            convergence: self.convergence.as_deref(),
+            self_identity: self.self_identity.as_deref(),
+            commands: self.commands.as_deref(),
+            principal: None,
+        };
+        serve_connection(stream, &routes, mode, overloaded, report)
+    }
+}
+
 /// A running server with explicit shutdown for daemon teardown and tests.
 pub struct OperatorHttpServer {
     local_addr: SocketAddr,
@@ -1125,6 +1276,16 @@ impl OperatorHttpServer {
                 "operator HTTP must bind a loopback address",
             ));
         }
+        let handler = Arc::new(DoorHandler::new(
+            source,
+            rotation,
+            convergence,
+            self_identity,
+            commands,
+        ));
+        let mode = Arc::new(DoorMode::LoopbackBearer {
+            token: config.bearer_token.clone(),
+        });
         let listener = TcpListener::bind(config.bind)?;
         listener.set_nonblocking(true)?;
         let local_addr = listener.local_addr()?;
@@ -1134,7 +1295,6 @@ impl OperatorHttpServer {
             let stop = Arc::clone(&stop);
             let workers = Arc::clone(&workers);
             let in_flight = Arc::new(AtomicUsize::new(0));
-            let token = Arc::new(config.bearer_token.clone());
             thread::spawn(move || {
                 while !stop.load(Ordering::Acquire) {
                     match listener.accept() {
@@ -1146,34 +1306,14 @@ impl OperatorHttpServer {
                             let previous = in_flight.fetch_add(1, Ordering::AcqRel);
                             if previous >= MAX_WORKERS {
                                 in_flight.fetch_sub(1, Ordering::AcqRel);
-                                let routes = Routes {
-                                    source: source.as_ref(),
-                                    rotation: rotation.as_deref(),
-                                    convergence: convergence.as_deref(),
-                                    self_identity: self_identity.as_deref(),
-                                    commands: commands.as_deref(),
-                                    principal: None,
-                                };
-                                let _ = serve_connection(stream, &routes, token.as_bytes(), true);
+                                let _ = handler.serve(stream, &mode, true);
                                 continue;
                             }
-                            let source = Arc::clone(&source);
-                            let rotation = rotation.clone();
-                            let convergence = convergence.clone();
-                            let self_identity = self_identity.clone();
-                            let commands = commands.clone();
-                            let token = Arc::clone(&token);
+                            let handler = Arc::clone(&handler);
+                            let mode = Arc::clone(&mode);
                             let in_flight_worker = Arc::clone(&in_flight);
                             let worker = thread::spawn(move || {
-                                let routes = Routes {
-                                    source: source.as_ref(),
-                                    rotation: rotation.as_deref(),
-                                    convergence: convergence.as_deref(),
-                                    self_identity: self_identity.as_deref(),
-                                    commands: commands.as_deref(),
-                                    principal: None,
-                                };
-                                let _ = serve_connection(stream, &routes, token.as_bytes(), false);
+                                let _ = handler.serve(stream, &mode, false);
                                 in_flight_worker.fetch_sub(1, Ordering::AcqRel);
                             });
                             if let Ok(mut workers) = workers.lock() {
@@ -1242,6 +1382,8 @@ struct Response {
     body: Vec<u8>,
     /// The authenticated operator's label, echoed in [`OPERATOR_HEADER`].
     operator: Option<String>,
+    /// Set by the remote face's pre-route refusals, for the driver's counters.
+    refusal: Option<DoorRefusal>,
 }
 
 impl Response {
@@ -1250,7 +1392,18 @@ impl Response {
             status,
             body: body.into(),
             operator: None,
+            refusal: None,
         }
+    }
+
+    fn refused(mut self, refusal: DoorRefusal) -> Self {
+        self.refusal = Some(refusal);
+        self
+    }
+
+    /// The remote face's 401 for an assertion that is repeated, malformed or rejected.
+    fn remote_unauthorized() -> Self {
+        Self::new(401, UNAUTHORIZED_BODY).refused(DoorRefusal::Unauthenticated)
     }
 
     fn value(status: u16, body: serde_json::Value) -> Self {
@@ -1334,7 +1487,7 @@ struct Incoming<'a> {
     headers: Vec<(String, String)>,
     /// The verified request's `X-Maos-Operator-Assertion`, when it carried one.
     assertion: Option<Assertion>,
-    stream: &'a mut TcpStream,
+    stream: &'a mut dyn DoorStream,
     deadline: Instant,
     /// Bytes already read past the header terminator.
     buffered: Vec<u8>,
@@ -1431,18 +1584,31 @@ struct Head {
     buffered: Vec<u8>,
     /// The single `X-Maos-Operator-Assertion` value, unparsed.
     assertion: Option<String>,
-    /// Witness of the constant-time bearer match.
-    bearer: BearerAdmission,
+    /// How the request was admitted.
+    credential: Credential,
 }
 
-fn serve_connection<S: SandboxReportSource>(
-    mut stream: TcpStream,
+/// The credential a head was admitted with.
+enum Credential {
+    /// Witness of the constant-time bearer match (loopback door).
+    Bearer(BearerAdmission),
+    /// No bearer: the assertion is the only credential (remote face).
+    Remote,
+}
+
+fn serve_connection<S: SandboxReportSource, St: DoorStream>(
+    mut stream: St,
     routes: &Routes<'_, S>,
-    expected_token: &[u8],
+    mode: &DoorMode,
     overloaded: bool,
-) -> Result<(), std::io::Error> {
-    let deadline = Instant::now() + REQUEST_READ_DEADLINE;
-    let response = match read_head(&mut stream, deadline, expected_token) {
+    report: &mut dyn FnMut(DoorRefusal),
+) -> Result<DoorServed, std::io::Error> {
+    let request_budget = match mode {
+        DoorMode::LoopbackBearer { .. } => REQUEST_READ_DEADLINE,
+        DoorMode::RemoteAssertion { request } => *request,
+    };
+    let deadline = Instant::now() + request_budget;
+    let response = match read_head(&mut stream, deadline, mode) {
         Ok(_head) if overloaded => Response::new(503, BUSY_BODY),
         Ok(head) => match authenticate(routes, &head) {
             Err(response) => response,
@@ -1474,9 +1640,25 @@ fn serve_connection<S: SandboxReportSource>(
                 response
             }
         },
-        Err(response) => response,
+        Err(mut response) => {
+            if matches!(mode, DoorMode::RemoteAssertion { .. }) && response.refusal.is_none() {
+                response.refusal = Some(DoorRefusal::MalformedHead);
+            }
+            response
+        }
     };
-    respond_and_close(&mut stream, &response)
+    if let Some(refusal) = response.refusal {
+        report(refusal);
+    }
+    if let DoorMode::RemoteAssertion { request } = mode {
+        // The response write is bounded by its own `request` (D-35.9-03 A).
+        let _ = stream.set_write_timeout(Some(*request));
+    }
+    respond_and_close(&mut stream, &response)?;
+    Ok(DoorServed {
+        status: response.status,
+        refusal: response.refusal,
+    })
 }
 
 /// Authenticate EVERY request (reads included) before any route is looked at. With a command
@@ -1490,8 +1672,31 @@ fn authenticate<S: SandboxReportSource>(
         None => None,
         Some(raw) => match Assertion::parse(raw) {
             Some(assertion) => Some(assertion),
+            None if matches!(head.credential, Credential::Remote) => {
+                return Err(Response::remote_unauthorized());
+            }
             None => return Err(Response::new(401, UNAUTHORIZED_BODY)),
         },
+    };
+    let bearer = match head.credential {
+        Credential::Bearer(bearer) => bearer,
+        // maos-control: remote_operator_door
+        Credential::Remote => {
+            let Some(port) = routes.commands else {
+                return Err(Response::code_only(503, "operator_unavailable"));
+            };
+            let Some(presented) = assertion else {
+                return Err(Response::code_only(401, "operator_assertion_required")
+                    .refused(DoorRefusal::Unauthenticated));
+            };
+            return match port.authenticate_remote(&presented) {
+                Ok(principal) => Ok((Some(principal), Some(presented))),
+                Err(AuthnFailure::Invalid) => Err(Response::remote_unauthorized()),
+                Err(AuthnFailure::Unavailable) => {
+                    Err(Response::code_only(503, "operator_unavailable"))
+                }
+            };
+        }
     };
     let Some(port) = routes.commands else {
         return if assertion.is_some() {
@@ -1500,7 +1705,7 @@ fn authenticate<S: SandboxReportSource>(
             Ok((None, None))
         };
     };
-    match port.authenticate(head.bearer, assertion.as_ref()) {
+    match port.authenticate(bearer, assertion.as_ref()) {
         Ok(principal) => Ok((Some(principal), assertion)),
         Err(AuthnFailure::Invalid) => Err(Response::new(401, UNAUTHORIZED_BODY)),
         Err(AuthnFailure::Unavailable) => Err(Response::code_only(503, "operator_unavailable")),
@@ -1525,9 +1730,9 @@ fn operator_label(principal: &OperatorPrincipal) -> Option<String> {
 /// `X-Maos-Operator-Assertion` header are admitted, compared case-insensitively: a repeat is
 /// refused whether or not its copies agree, so no framing trick can pick which copy is read.
 fn read_head(
-    stream: &mut TcpStream,
+    stream: &mut dyn DoorStream,
     deadline: Instant,
-    expected_token: &[u8],
+    mode: &DoorMode,
 ) -> Result<Head, Response> {
     let mut buffer = Vec::with_capacity(2048);
     let head_end = loop {
@@ -1592,20 +1797,44 @@ fn read_head(
         })
         .collect();
 
-    let mut authorizations = headers
-        .iter()
-        .filter(|(key, _)| key.eq_ignore_ascii_case("authorization"));
-    let bearer = match (authorizations.next(), authorizations.next()) {
-        (Some((_, value)), None) => value
-            .strip_prefix("Bearer ")
-            .filter(|presented| {
-                constant_time::verify_slices_are_equal(expected_token, presented.as_bytes()).is_ok()
-            })
-            .map(|_| BearerAdmission::after_constant_time_match()),
-        _ => None,
-    };
-    let Some(bearer) = bearer else {
-        return Err(Response::new(401, UNAUTHORIZED_BODY));
+    let credential = match mode {
+        // maos-control: door_authentication
+        DoorMode::LoopbackBearer { token } => {
+            let mut authorizations = headers
+                .iter()
+                .filter(|(key, _)| key.eq_ignore_ascii_case("authorization"));
+            let bearer = match (authorizations.next(), authorizations.next()) {
+                (Some((_, value)), None) => value
+                    .strip_prefix("Bearer ")
+                    .filter(|presented| {
+                        constant_time::verify_slices_are_equal(
+                            token.as_bytes(),
+                            presented.as_bytes(),
+                        )
+                        .is_ok()
+                    })
+                    .map(|_| BearerAdmission::after_constant_time_match()),
+                _ => None,
+            };
+            let Some(bearer) = bearer else {
+                return Err(Response::new(401, UNAUTHORIZED_BODY));
+            };
+            Credential::Bearer(bearer)
+        }
+        // maos-control: remote_operator_door
+        DoorMode::RemoteAssertion { .. } => {
+            // The shared door secret never travels off-host: ANY `Authorization` header (one or
+            // many, any value) is refused before the assertion is read, so no verifier is
+            // consulted and no bearer is compared.
+            if headers
+                .iter()
+                .any(|(key, _)| key.eq_ignore_ascii_case("authorization"))
+            {
+                return Err(Response::code_only(400, "operator_bearer_offhost")
+                    .refused(DoorRefusal::BearerOffHost));
+            }
+            Credential::Remote
+        }
     };
     let mut assertions = headers
         .iter()
@@ -1613,7 +1842,14 @@ fn read_head(
         .map(|(_, value)| value);
     let assertion = assertions.next().cloned();
     if assertions.next().is_some() {
-        return Err(Response::new(401, UNAUTHORIZED_BODY));
+        return Err(match credential {
+            Credential::Remote => Response::remote_unauthorized(),
+            Credential::Bearer(_) => Response::new(401, UNAUTHORIZED_BODY),
+        });
+    }
+    if matches!(credential, Credential::Remote) && assertion.is_none() {
+        return Err(Response::code_only(401, "operator_assertion_required")
+            .refused(DoorRefusal::Unauthenticated));
     }
     // Framing ambiguity is a property of the HEAD, whatever the method: a duplicate or non-numeric
     // `Content-Length`, or ANY `Transfer-Encoding` (the door implements no transfer coding, so
@@ -1644,7 +1880,7 @@ fn read_head(
         headers,
         buffered: buffer[head_end + 4..].to_vec(),
         assertion,
-        bearer,
+        credential,
     })
 }
 
@@ -1680,7 +1916,7 @@ fn find_head_end(buffer: &[u8]) -> Option<usize> {
 /// One `read` bounded by the WHOLE-request deadline, so a client that keeps
 /// each individual read inside the timeout still cannot hold the connection.
 fn read_within(
-    stream: &mut TcpStream,
+    stream: &mut dyn DoorStream,
     deadline: Instant,
     into: &mut [u8],
 ) -> Result<usize, Response> {
@@ -3224,7 +3460,7 @@ fn collective_digest_read<S: SandboxReportSource>(
 }
 
 fn respond(
-    stream: &mut TcpStream,
+    stream: &mut dyn DoorStream,
     status: u16,
     content_type: &str,
     body: &[u8],
@@ -3271,7 +3507,10 @@ fn respond(
 /// answer most at risk of being lost — the operator would see a closed
 /// connection instead of the reason. Measured: the 17th concurrent request
 /// intermittently read zero bytes before this drain existed.
-fn respond_and_close(stream: &mut TcpStream, response: &Response) -> Result<(), std::io::Error> {
+fn respond_and_close(
+    stream: &mut dyn DoorStream,
+    response: &Response,
+) -> Result<(), std::io::Error> {
     let written = respond(
         stream,
         response.status,
@@ -3291,6 +3530,6 @@ fn respond_and_close(stream: &mut TcpStream, response: &Response) -> Result<(), 
             Ok(_) => continue,
         }
     }
-    let _ = stream.shutdown(std::net::Shutdown::Both);
+    stream.close();
     written
 }

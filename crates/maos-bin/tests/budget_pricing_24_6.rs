@@ -49,7 +49,15 @@ fn a_valid_policy_parses_and_every_malformed_one_is_refused() {
             .unwrap()
             .remove("max_input_tokens");
     });
-    rejects(|v| v["budgets"][0]["limit_micro_usd"] = 0.into());
+    // Story 35.4: zero is a budget (it refuses every attempt, `budget_zero`); only a limit above
+    // the maximum is out of range.
+    let mut zero = base();
+    zero["budgets"][0]["limit_micro_usd"] = 0.into();
+    assert_eq!(
+        BudgetPolicy::parse(&zero.to_string()).unwrap().budgets["s1"],
+        0
+    );
+    rejects(|v| v["budgets"][0]["limit_micro_usd"] = 1_000_000_000_001u64.into());
     rejects(|v| v["budgets"][0]["spirit"] = "a/b".into());
     rejects(|v| v["surprise"] = 1.into());
     rejects(|v| {
@@ -72,6 +80,7 @@ fn spend_is_a_weighted_numerator_with_no_intermediate_rounding() {
         in_per_1k: 7,
         out_per_1k: 13,
         max_input_tokens: 1000,
+        max_output_tokens: None,
     };
     let oracle = |i: u64, o: u64| i as u128 * 7 + o as u128 * 13;
     for (i, o) in [(0, 0), (1, 1), (999, 1), (1000, 1000), (123_456, 7)] {
@@ -102,4 +111,60 @@ fn the_window_is_the_utc_calendar_month_half_open() {
     assert_eq!(window_of(feb29), "2024-02");
     assert_eq!(window_of(feb29 + day), "2024-03");
     assert_eq!(window_of(1_700_000_000 * SEC), "2023-11");
+}
+
+fn with_output_ceiling(value: serde_json::Value) -> serde_json::Value {
+    let mut policy = base();
+    policy["prices"][0]["max_output_tokens"] = value;
+    policy
+}
+
+#[test]
+fn a_price_row_may_pin_an_output_ceiling_within_the_input_bound() {
+    // Absent is accepted and carries no ceiling.
+    let absent = BudgetPolicy::parse(&base().to_string()).expect("absent field");
+    assert_eq!(absent.price("local", "m").unwrap().max_output_tokens, None);
+    for accepted in [1u64, 4096, 100_000_000] {
+        let policy = BudgetPolicy::parse(&with_output_ceiling(accepted.into()).to_string())
+            .expect("ceiling inside 1..=100,000,000");
+        assert_eq!(
+            policy.price("local", "m").unwrap().max_output_tokens,
+            Some(accepted)
+        );
+    }
+    for refused in [
+        serde_json::json!(0),
+        serde_json::json!(100_000_001u64),
+        serde_json::json!(-1),
+        serde_json::json!(1.5),
+        serde_json::json!("4096"),
+    ] {
+        let error = BudgetPolicy::parse(&with_output_ceiling(refused.clone()).to_string());
+        assert!(error.is_err(), "{refused} must refuse the file");
+    }
+    // The refusal text is fixed and echoes no value.
+    let error = BudgetPolicy::parse(&with_output_ceiling(0.into()).to_string()).unwrap_err();
+    assert_eq!(error, "budget policy max_output_tokens is out of range");
+    // `version` stays 1: the field is not a new schema version.
+    assert!(BudgetPolicy::parse(&{
+        let mut v = with_output_ceiling(10.into());
+        v["version"] = 2.into();
+        v.to_string()
+    })
+    .is_err());
+}
+
+#[test]
+fn the_output_ceiling_is_not_part_of_the_price_book_identity() {
+    // Adding or changing the ceiling mid-window must never refuse a window with
+    // `budget_price_book`: the identity is byte-identical.
+    let plain = BudgetPolicy::parse(&base().to_string())
+        .unwrap()
+        .price_book_id();
+    for ceiling in [1u64, 4096, 100_000_000] {
+        let pinned = BudgetPolicy::parse(&with_output_ceiling(ceiling.into()).to_string())
+            .unwrap()
+            .price_book_id();
+        assert_eq!(pinned, plain);
+    }
 }

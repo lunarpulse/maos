@@ -114,7 +114,7 @@ jobs:
   # `v1-0-ship-gate`, `v1-5-ship-gate` and the PR comment can read ONE gate's result, not only the job's.
   xtask-gates:
     runs-on: ubuntu-24.04
-    # 27 gates + 2 xtask test targets, sequential after one cold xtask build (the old jobs summed to about 3,000
+    # 28 gates + 2 xtask test targets, sequential after one cold xtask build (the old jobs summed to about 3,000
     # job-seconds; plan §6). 45 keeps the 30-minute floor with headroom for that build.
     timeout-minutes: 45
     outputs:
@@ -125,6 +125,8 @@ jobs:
       check-skill-schema: ${{ steps.check-skill-schema.outcome }}
       check-coverage-matrix-completeness: ${{ steps.check-coverage-matrix-completeness.outcome }}
       check-ticket-tree: ${{ steps.check-ticket-tree.outcome }}
+      check-failure-modes: ${{ steps.check-failure-modes.outcome }}
+      check-outbound-sites: ${{ steps.check-outbound-sites.outcome }}
       check-test-cost: ${{ steps.check-test-cost.outcome }}
       check-test-cost-vectors: ${{ steps.check-test-cost-vectors.outcome }}
       check-env-contract: ${{ steps.check-env-contract.outcome }}
@@ -196,6 +198,18 @@ jobs:
         id: check-ticket-tree
         if: ${{ !cancelled() && steps.build-xtask.outcome == 'success' }}
         run: cargo run -p xtask -- check-ticket-tree --json
+      # E35 C-1 / AD-16 — the failure-mode table (`docs/controls/failure-modes.toml`) against `// maos-control:` markers,
+      # named tests, hole witnesses and verify legs, and refusal-code families. Hermetic: committed sources only, runs no test.
+      - name: check-failure-modes
+        id: check-failure-modes
+        if: ${{ !cancelled() && steps.build-xtask.outcome == 'success' }}
+        run: cargo run -p xtask -- check-failure-modes --json
+      # E35 C-3 / AD-18 — every connect, listen, resolve and inner-adapter site in the production sources against
+      # `xtask/outbound-sites.toml`, and the crates allowed to depend on a network client crate. Hermetic: parses sources.
+      - name: check-outbound-sites
+        id: check-outbound-sites
+        if: ${{ !cancelled() && steps.build-xtask.outcome == 'success' }}
+        run: cargo run -p xtask -- check-outbound-sites --json
       # Story 20-12 AC2 — no test compiles the tree. A cargo spawn (`Command::new("cargo")`, `env!`/`var`/
       # `var_os("CARGO")`), `rustc` or `trybuild` under any workspace member's tests dir reds here unless the line
       # above says `// expensive: <reason>`, its tests are `#[ignore = "expensive: …"]` and the binary is registered in
@@ -699,6 +713,27 @@ jobs:
           grep -q "test result: ok. 7 passed" "$RUNNER_TEMP/airgap-posture.log"
           grep -q "test every_online_adapter_is_absent_in_the_profile_and_dials_nothing ... ok" "$RUNNER_TEMP/airgap-posture.log"
           cargo test --locked -p maos-bin --test airgap_posture_23_6
+      # Epic 35 retrospective V2 — the remote-door witnesses that exist only without online adapters, and the
+      # operator-door leg of `maos verify` there, never ran in CI: every other job builds the default profile.
+      # Each test is pinned by name and the pass count is exact (the file's other tests are cfg-compiled out), so
+      # a silently compiled-out witness reds this step instead of passing on zero tests.
+      - name: Run the remote-door witnesses and the operator-door verify leg without online adapters (35-9, V2)
+        run: |
+          cargo test --locked -p maos-bin --no-default-features --features network,wasm-host --test remote_door_35_9 2>&1 | tee "$RUNNER_TEMP/remote-door-no-online.log"
+          grep -q "test result: ok. 1 passed" "$RUNNER_TEMP/remote-door-no-online.log"
+          grep -q "test a_build_without_online_adapters_refuses_the_table_remote_door_unsupported_build ... ok" "$RUNNER_TEMP/remote-door-no-online.log"
+          cargo test --locked -p maos-bin --no-default-features --features network,wasm-host --lib verify_hole2 2>&1 | tee "$RUNNER_TEMP/hole2-no-online.log"
+          grep -q "test verify_hole2::tests::a_build_without_online_adapters_must_refuse_the_table_unsupported ... ok" "$RUNNER_TEMP/hole2-no-online.log"
+      # Epic 35 retrospective V2 — `maosctl` built without `tls` refuses an https operator door before any
+      # connection (`door_https_no_tls_35_9` is compiled out of the default build), and `maos verify` in the
+      # network-free build gives the honest verdict: the operator-door leg SKIPPED, never PASS (`verify_25_1`).
+      - name: Run the https door without tls and maos verify in the network-free build (35-9, 25-1, V2)
+        run: |
+          cargo test --locked -p maos-cli --no-default-features --test door_https_no_tls_35_9 2>&1 | tee "$RUNNER_TEMP/door-no-tls.log"
+          grep -q "test a_build_without_tls_refuses_an_https_endpoint_before_connecting ... ok" "$RUNNER_TEMP/door-no-tls.log"
+          cargo test --locked -p maos-bin --no-default-features --test verify_25_1 2>&1 | tee "$RUNNER_TEMP/verify-network-free.log"
+          grep -q "test result: ok. 9 passed" "$RUNNER_TEMP/verify-network-free.log"
+          grep -q "test a_build_without_network_skips_the_operator_door_leg_and_cannot_pass_it ... ok" "$RUNNER_TEMP/verify-network-free.log"
 
   # Story 20-12 AC1 — every test binary in the workspace suite's nextest junit
   # keeps its Σ per-test time under its `xtask/test-budgets.toml` budget
@@ -2664,14 +2699,18 @@ jobs:
           done
           if [ "$ready" -ne 1 ]; then echo "::error::registry readiness failed within 5 s"; cat registry.log; exit 1; fi
           MAOS_SPIRIT_SIGNING_KEY="$(od -An -tx1 -N32 /dev/urandom | tr -d ' \n')" maos-spirit publish --registry-uri http://127.0.0.1:6789/mcp --tier=public_untrusted --manifest examples/example-spirit-ts/manifest.toml --artifact examples/example-spirit-ts/dist/spirit.wasm --signing-key-env MAOS_SPIRIT_SIGNING_KEY
-          maosctl spirit install example-spirit-ts@0.1.0 --registry-uri http://127.0.0.1:6789/mcp
+          # Story 35.6: the installed Spirit boots only against a root-owned publisher pins file; the install
+          # prints the entry for the publisher key that signed it.
+          pin_entry="$(maosctl spirit install example-spirit-ts@0.1.0 --registry-uri http://127.0.0.1:6789/mcp | jq -c .publisher_pin)"
+          printf '{"version":1,"pins":[%s]}\n' "$pin_entry" > "$scratch/publisher-pins.json"
+          sudo install -D -m 0644 -o root -g root "$scratch/publisher-pins.json" /etc/maos/publisher-pins.json
           maos init --plain
           # Story 21-9 / 17-3c: the shell dispatch runs the SIGNED dist/maos (beside its
           # signed sibling runner) under the existing delegated unit; the helper script
           # requires the exact maos-17-3c-proof service cgroup. systemd-run --pipe keeps
           # the unit's stdout and stderr on separate pipes, so they are captured apart.
           shell_rc=0
-          printf '@example-spirit-ts hello\n' | sudo systemd-run --unit=maos-17-3c-proof --wait --pipe --collect --uid="$(id -u)" --gid="$(id -g)" --property=Delegate=yes --property=CPUAccounting=yes --property=MemoryAccounting=yes --property="WorkingDirectory=$PWD" "$PWD/scripts/run_17_3c_delegated.sh" env HOME="$HOME" XDG_DATA_HOME="$XDG_DATA_HOME" XDG_CONFIG_HOME="$XDG_CONFIG_HOME" XDG_RUNTIME_DIR="$XDG_RUNTIME_DIR" MAOS_INFERENCE_MODE=replay MAOS_REPLAY_CASSETTE="$PWD/crates/maos-journey-test/cassettes/j0/shell-intro.json" MAOS_OPERATOR_POLICY_FILE="$PWD/crates/maos-bin/tests/fixtures/operator-permit-all.cedar" "$PWD/dist/maos" shell --plain > shell.out 2> shell.err || shell_rc=$?
+          printf '@example-spirit-ts hello\n' | sudo systemd-run --unit=maos-17-3c-proof --wait --pipe --collect --uid="$(id -u)" --gid="$(id -g)" --property=Delegate=yes --property=CPUAccounting=yes --property=MemoryAccounting=yes --property="WorkingDirectory=$PWD" "$PWD/scripts/run_17_3c_delegated.sh" env HOME="$HOME" XDG_DATA_HOME="$XDG_DATA_HOME" XDG_CONFIG_HOME="$XDG_CONFIG_HOME" XDG_RUNTIME_DIR="$XDG_RUNTIME_DIR" MAOS_INFERENCE_MODE=replay MAOS_PUBLISHER_PINS_FILE=/etc/maos/publisher-pins.json MAOS_REPLAY_CASSETTE="$PWD/crates/maos-journey-test/cassettes/j0/shell-intro.json" MAOS_OPERATOR_POLICY_FILE="$PWD/crates/maos-bin/tests/fixtures/operator-permit-all.cedar" "$PWD/dist/maos" shell --plain > shell.out 2> shell.err || shell_rc=$?
           echo "--- shell stdout ---"; cat shell.out
           echo "--- shell stderr ---"; cat shell.err
           cat shell.out shell.err > shell.log
@@ -3294,6 +3333,11 @@ jobs:
       # a defensive pre-build.)
       - name: Build the maos binary + worker-cli-fixture (debug — journey tests spawn target/debug)
         run: cargo build --locked -p maos-bin --bin maos && cargo build --locked -p maos-cli --bin maosctl && cargo build --locked -p worker --bin worker-cli-fixture
+      # Story 35.7 — `claims_hold_35` spawns `maos`, which boots its installed wasm Spirit only when
+      # `maos-wasm-runner` sits beside it (else `wasm_engine_off`), and runs `maos-spirit validate
+      # --host`. Both are PREBUILT in the same target/debug (a separate package each, like `maosctl`).
+      - name: Build maos-wasm-runner + maos-spirit beside maos (claims_hold_35 prerequisites)
+        run: cargo build --locked -p maos-wasm-host --bin maos-wasm-runner && cargo build --locked -p maos-spirit-cli --bin maos-spirit
       # Includes journey_forget_18_6 (FR45 cascade) and
       # journey_skill_authoring_18_7 (live author/revise, door admission, restart).
       - name: Hermetic journey suite (replay mode — cognitive production paths)
@@ -5528,6 +5572,12 @@ jobs:
         run: |
           set -euo pipefail
           cargo build --locked -p maos-bin --bin maos
+          # Story 35.7 — `claims_hold_35` (maos-journey-test) needs `maos-wasm-runner` (else the daemon
+          # refuses its wasm Spirit, `wasm_engine_off`) and `maos-spirit` beside `maos` in target/debug;
+          # the fixtures above build them release-only (the fault-inject build leaves a debug runner of
+          # the wrong feature set there), so the plain debug pair is rebuilt here.
+          cargo build --locked -p maos-wasm-host --bin maos-wasm-runner
+          cargo build --locked -p maos-spirit-cli --bin maos-spirit
           ./target/debug/maos init
           python3 - <<'PY'
           import json, os, pathlib, socket, subprocess, sys
@@ -5686,9 +5736,16 @@ jobs:
           echo "| xtask-gates (job) | ${{ needs.xtask-gates.result }} | one job, one xtask build, every deterministic gate a named step; the per-gate rows above read its step outputs |"
           echo ""
       - name: Fail if any sub-gate failed or was skipped
-        if: ${{ contains(needs.*.result, 'failure') || contains(needs.*.result, 'skipped') || contains(needs.*.result, 'cancelled') }}
+        env:
+          NEEDS_JSON: ${{ toJSON(needs) }}
         run: |
-          echo "v1.0 ship gate FAILED: one or more sub-gates did not pass."
+          # Every result but `success` is red, `abandoned` (the job never got a runner) included.
+          red=$(jq -r 'to_entries | map(select(.value.result != "success") | "\(.key)=\(.value.result)") | join(" ")' <<< "$NEEDS_JSON")
+          if [ -z "$red" ]; then
+            echo "v1.0 ship gate: every sub-gate passed."
+            exit 0
+          fi
+          echo "v1.0 ship gate FAILED: $red"
           echo "  ccac-n600-ship-gate: ${{ needs.ccac-n600-ship-gate.result }}"
           echo "  nfr-rel-3-hsis-95pct: ${{ needs.nfr-rel-3-hsis-95pct.result }}"
           echo "  check-stability-matrix: ${{ needs.xtask-gates.outputs.check-stability-matrix }}"
@@ -5884,8 +5941,9 @@ jobs:
         env:
           NEEDS_JSON: ${{ toJSON(needs) }}
         run: |
+          # Every result but `success` is red: GitHub reports a job that never got a runner as `abandoned`, not `cancelled`.
           # macos-check is the ONLY skipped-job exemption; its 20-6 disposition step owns applicability.
-          failed=$(jq -r 'to_entries | any(.value.result == "failure" or .value.result == "cancelled" or (.key != "macos-check" and .value.result == "skipped"))' <<< "$NEEDS_JSON")
+          failed=$(jq -r 'to_entries | any(.value.result != "success" and (.key != "macos-check" or .value.result != "skipped"))' <<< "$NEEDS_JSON")
           if [[ "$failed" == "true" ]]; then
             echo "overall=failure" >> $GITHUB_OUTPUT
           else
@@ -5947,6 +6005,8 @@ jobs:
             const cwc = '${{ needs.check-workspace-count.result }}';
             const cpfc = xg('check-pub-field-constructors');
             const ctt = xg('check-ticket-tree');
+            const cfm = xg('check-failure-modes');
+            const cos = xg('check-outbound-sites');
             const ccrc = '${{ needs.check-composition-root-completeness.result }}';
             const casc = xg('check-a2a-sender-completeness');
             const safc = sm('smoke-a2a-fail-closed-8-8');
@@ -6008,6 +6068,8 @@ jobs:
             | check-workspace-count | ${icon(cwc)} ${cwc} |
             | check-pub-field-constructors | ${icon(cpfc)} ${cpfc} |
             | check-ticket-tree | ${icon(ctt)} ${ctt} |
+            | check-failure-modes | ${icon(cfm)} ${cfm} |
+            | check-outbound-sites | ${icon(cos)} ${cos} |
             | check-composition-root-completeness | ${icon(ccrc)} ${ccrc} |
             | check-a2a-sender-completeness | ${icon(casc)} ${casc} |
             | smoke-a2a-fail-closed-8-8 | ${icon(safc)} ${safc} |
@@ -6070,7 +6132,7 @@ jobs:
   # witness, the package and container builds, and the R-set xtask gates (check-stability-matrix, check-breaking-md,
   # ...), which are read per step from `xtask-gates`.
   #
-  # Result rule, as `aggregate`: failure, cancelled and skipped are red (`macos-check` is the one skipped exemption;
+  # Result rule, as `aggregate`: every result but `success` is red (`macos-check` is the one skipped exemption;
   # its applicability is judged as 20-6 AC3 does). `xtask-gates` is read per step output: a red excluded step does
   # NOT red this job, but it is never hidden (job summary plus a warning annotation), and a `xtask-gates` failure that
   # no step output explains is red. The excluded JOBS are neither waited for nor read here; `aggregate` carries them.
@@ -6186,7 +6248,7 @@ jobs:
           # EVERY other step of `xtask-gates` (gates and vector steps, build included): each must be PRESENT in the job
           # outputs and `success`, so a dropped output is a red, never an invisible failure. Pinned by
           # `check-ship-gate-completeness` to (all `xtask-gates` step ids) minus `RELEASE_READY_EXCLUDED`.
-          REQUIRED_XTASK_STEPS: "build-xtask check-stability-matrix check-serde-error-handling check-manifest-schema-version check-skill-schema check-coverage-matrix-completeness check-ticket-tree check-unsafe check-service-boundary check-breaking-md check-pub-field-constructors check-dependency-closure coverage-matrix check-empty-kernel check-loom check-fr47 check-a2a-sender-completeness check-judge-config check-security-md check-security-md-vectors example-spirit-drift corpus-staleness check-pentest-gate check-third-party-trial check-red-team-gate nfr-onb-1-gate"
+          REQUIRED_XTASK_STEPS: "build-xtask check-stability-matrix check-serde-error-handling check-manifest-schema-version check-skill-schema check-coverage-matrix-completeness check-ticket-tree check-failure-modes check-outbound-sites check-unsafe check-service-boundary check-breaking-md check-pub-field-constructors check-dependency-closure coverage-matrix check-empty-kernel check-loom check-fr47 check-a2a-sender-completeness check-judge-config check-security-md check-security-md-vectors example-spirit-drift corpus-staleness check-pentest-gate check-third-party-trial check-red-team-gate nfr-onb-1-gate"
         run: |
           set -euo pipefail
           excluded="$(jq -c -n --arg s "$EXCLUDED_XTASK_GATES" '$s | split(" ") | map(select(length > 0))')"
@@ -6196,7 +6258,7 @@ jobs:
           red_jobs="$(jq -r '
             to_entries
             | map(select(.key != "xtask-gates"))
-            | map(select(.value.result == "failure" or .value.result == "cancelled" or (.key != "macos-check" and .value.result == "skipped")))
+            | map(select(.value.result != "success" and (.key != "macos-check" or .value.result != "skipped")))
             | map("\(.key)=\(.value.result)") | join(" ")' <<< "$NEEDS_JSON")"
           if [ -n "$red_jobs" ]; then red="$red; jobs: $red_jobs"; fi
           # 2. xtask-gates, read per step output. An empty output (step never ran) is not success.
@@ -6296,9 +6358,16 @@ jobs:
           echo ""
           echo "Phase disposition source: xtask/gate-registry.toml [[ship_gate]] entries."
       - name: Fail if any v1.5-blocking gate failed
-        if: ${{ contains(needs.*.result, 'failure') || contains(needs.*.result, 'skipped') || contains(needs.*.result, 'cancelled') }}
+        env:
+          NEEDS_JSON: ${{ toJSON(needs) }}
         run: |
-          echo "v1.5 ship gate FAILED: one or more v1.5-blocking sub-gates did not pass."
+          # Every result but `success` is red, `abandoned` (the job never got a runner) included.
+          red=$(jq -r 'to_entries | map(select(.value.result != "success") | "\(.key)=\(.value.result)") | join(" ")' <<< "$NEEDS_JSON")
+          if [ -z "$red" ]; then
+            echo "v1.5 ship gate: every v1.5-blocking sub-gate passed."
+            exit 0
+          fi
+          echo "v1.5 ship gate FAILED: $red"
           echo "  check-red-team-gate: ${{ needs.xtask-gates.outputs.check-red-team-gate }}"
           echo "  xtask-gates: ${{ needs.xtask-gates.result }}"
           exit 1

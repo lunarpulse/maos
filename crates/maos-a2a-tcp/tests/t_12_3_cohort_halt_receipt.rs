@@ -236,6 +236,9 @@ async fn bind_node(
             observer,
         )
         .await
+        .map(|transport| {
+            transport.with_outbound(maos_domain::outbound::fixture::private_stream_policy())
+        })
         .expect("bind cohort node"),
     )
 }

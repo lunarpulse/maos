@@ -32,6 +32,25 @@ struct HoldFile {
     holds: Vec<Hold>,
 }
 
+/// The holds stored at `path` (absent file or no path: none; unreadable or malformed: an error, so
+/// a damaged hold file stops the boot instead of silently dropping holds). Read-only: nothing is
+/// created, locked or written, so launch preflight reads a live Host's holds through it.
+pub fn read_holds(path: Option<&std::path::Path>) -> io::Result<Vec<Hold>> {
+    match path.map(std::fs::read) {
+        None => Ok(Vec::new()),
+        Some(Ok(bytes)) => match serde_json::from_slice::<HoldFile>(&bytes) {
+            Ok(file) if file.schema_version == 1 => Ok(file.holds),
+            Ok(file) => {
+                let found = file.schema_version;
+                Err(io::Error::other(format!("unsupported hold schema {found}")))
+            }
+            Err(error) => Err(io::Error::new(io::ErrorKind::InvalidData, error)),
+        },
+        Some(Err(error)) if error.kind() == io::ErrorKind::NotFound => Ok(Vec::new()),
+        Some(Err(error)) => Err(error),
+    }
+}
+
 /// The durable hold store plus the fences it applies (capability and sender; the Worker bearer
 /// reads the sender fence). With no `path` (no home resolved) holds live in memory only.
 pub struct QuarantineGate {
@@ -65,19 +84,7 @@ impl QuarantineGate {
         iac: Arc<IacBusAdapter>,
         tl: Arc<TransparencyLogAdapter>,
     ) -> io::Result<Self> {
-        let holds = match path.as_ref().map(std::fs::read) {
-            None => Vec::new(),
-            Some(Ok(bytes)) => match serde_json::from_slice::<HoldFile>(&bytes) {
-                Ok(file) if file.schema_version == 1 => file.holds,
-                Ok(file) => {
-                    let found = file.schema_version;
-                    return Err(io::Error::other(format!("unsupported hold schema {found}")));
-                }
-                Err(error) => return Err(io::Error::new(io::ErrorKind::InvalidData, error)),
-            },
-            Some(Err(error)) if error.kind() == io::ErrorKind::NotFound => Vec::new(),
-            Some(Err(error)) => return Err(error),
-        };
+        let holds = read_holds(path.as_deref())?;
         Ok(Self {
             path,
             holds: Mutex::new(holds),

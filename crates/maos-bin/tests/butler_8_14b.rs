@@ -91,6 +91,8 @@ fn maos_run_butler_live_once_wires_mcp_port() {
         // Story 23-9 (D-23-9-22 A): a static server is dialled under the strict outbound policy,
         // so cleartext http is accepted only for a loopback literal.
         .env("MAOS_MCP_CALENDAR_URI", "http://127.0.0.1:9999")
+        // Story 35.2: a loopback endpoint is dialled only when declared in class `mcp`.
+        .env("MAOS_OUTBOUND_PRIVATE", "mcp=http://127.0.0.1:9999")
         // Story 18-1 review ruling D-18-1-R2: `--live` refuses a boot whose
         // router lacks Butler's declared provider. No key and no Ollama leave
         // the `anthropic` Unconfigured placeholder registered (no network), so
@@ -357,6 +359,13 @@ fn butler_8_14b_mcp_drivers() {
         .env("MAOS_MCP_SLACK_URI", url.clone())
         .env("MAOS_MCP_LINEAR_URI", url.clone())
         .env("MAOS_MCP_FIGMA_URI", url.clone())
+        // Story 35.2: the mock is a loopback endpoint, declared in class `mcp`. Ollama's default
+        // endpoint is declared too, so the router keeps the registered-but-not-live Ollama this
+        // keyless-boot scenario is about (undeclared, it is not registered at all, D-35.2-06).
+        .env(
+            "MAOS_OUTBOUND_PRIVATE",
+            format!("mcp={url},provider=http://127.0.0.1:11434"),
+        )
         .env_remove("MAOS_ANTHROPIC_API_KEY")
         .env_remove("MAOS_OLLAMA_URL")
         .current_dir(workspace_root())
@@ -441,6 +450,7 @@ fn butler_undeclared_tool_returns_capability_denied() {
         ])
         .env("XDG_DATA_HOME", home.path.clone())
         .env("MAOS_HOME", home.path.clone())
+        .env("MAOS_OUTBOUND_PRIVATE", format!("mcp={url}"))
         .env("MAOS_MCP_CALENDAR_URI", url)
         // Story 18-1 review ruling D-18-1-R2 — see `maos_run_butler_live_once_wires_mcp_port`.
         .env("MAOS_OLLAMA_URL", "skip")
@@ -515,6 +525,15 @@ fn butler_live_once(tag: &str, env: &[(&str, &str)]) -> (IsolatedDataHome, Strin
         command
             .env_remove(format!("MAOS_MCP_{server}_URI"))
             .env_remove(format!("MAOS_MCP_{server}_BEARER"));
+    }
+    // Story 35.2: every loopback mock a test names is declared in class `mcp`.
+    let declared: Vec<String> = env
+        .iter()
+        .filter(|(name, _)| name.starts_with("MAOS_MCP_") && name.ends_with("_URI"))
+        .map(|(_, value)| format!("mcp={value}"))
+        .collect();
+    if !declared.is_empty() {
+        command.env("MAOS_OUTBOUND_PRIVATE", declared.join(","));
     }
     for (name, value) in env {
         command.env(name, value);

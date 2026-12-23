@@ -124,6 +124,17 @@ argv.
 - The bearer is still `MAOS_OPERATOR_BEARER_TOKEN` (with `MAOS_OPERATOR_HTTP_ENDPOINT`) or the
   home `control.json`.
 
+### Off-host door (`[host.remote_door]`, story 35.9)
+
+With SSO configured, the Host file's `[host.remote_door]` table serves the door over TLS to other machines
+(`docs/maos.dev/run-maos.md`, "Direct the Host from another machine"). That face takes the assertion as its **only**
+credential: any `Authorization` header is `400 operator_bearer_offhost`, a missing assertion is `401
+operator_assertion_required`, an invalid or expired one is `401`, and a verifier that is down is `503 operator_unavailable`.
+The table is refused without SSO (`host_config_remote_door_sso`). `maosctl` reaches it with
+`MAOS_OPERATOR_HTTP_ENDPOINT=https://<host>:<port>`, `MAOS_OPERATOR_CA_FILE` and the assertion file, and no
+`MAOS_OPERATOR_BEARER_TOKEN`. The loopback door and its bearer are unchanged; with SSO explicitly off the loopback door's
+principal is still `single-bearer`.
+
 ---
 
 ## 3. Offline commands: the installer-owned trust registry

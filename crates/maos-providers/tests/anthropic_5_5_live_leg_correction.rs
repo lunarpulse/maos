@@ -61,7 +61,7 @@ fn request(model: Option<&str>, max_tokens: u32, temperature: Option<f32>) -> In
 
 fn driver(io: Arc<MockTransport>, key: &str) -> AnthropicProvider {
     AnthropicProvider::with_api_key(
-        io,
+        maos_domain::outbound::fixture::policed(io),
         "https://test.invalid".into(),
         "claude-haiku-4-5".into(),
         key.into(),
@@ -763,7 +763,7 @@ fn a_bearer_token_and_its_header_value_are_both_credentials() {
     let escaped = escaped.trim_matches('"');
     let provider = |echo: String| {
         OpenAiProvider::with_api_key(
-            io(401, echo),
+            maos_domain::outbound::fixture::policed(io(401, echo)),
             "https://test.invalid".into(),
             "gpt-4o-mini".into(),
             key.into(),
@@ -826,7 +826,7 @@ fn weak_credentials_withhold_the_excerpt_and_keep_the_status() {
     }
     // The Bearer token is checked as well as the whole header value.
     let driver = OpenAiProvider::with_api_key(
-        io(401, "bad token"),
+        maos_domain::outbound::fixture::policed(io(401, "bad token")),
         "https://test.invalid".into(),
         "gpt-4o-mini".into(),
         "short-token".into(),
@@ -962,7 +962,7 @@ const PROMPT: &str = "PROMPT-TEXT-MARKER";
 
 fn recording_driver(transport: &Arc<Counting>, credential: &str) -> AnthropicProvider {
     AnthropicProvider::with_api_key(
-        transport.clone(),
+        maos_domain::outbound::fixture::policed(transport.clone()),
         "https://test.invalid".into(),
         "claude-haiku-4-5".into(),
         credential.into(),
@@ -1352,7 +1352,7 @@ fn anthropic_version_2026_10_21_thinking_shapes_stay_inside_the_covered_table() 
 fn anthropic_version_2026_10_21_an_unserved_configured_default_is_refused_before_the_wire() {
     let transport = counting("claude-haiku-4-5-20251001");
     let driver = AnthropicProvider::with_api_key(
-        transport.clone(),
+        maos_domain::outbound::fixture::policed(transport.clone()),
         "https://test.invalid".into(),
         "claude-haiku-4-5-20251001".into(),
         KEY.into(),

@@ -71,7 +71,8 @@ pub fn select(home: Option<&Path>) -> Result<SelectedCrypto, String> {
         };
         match std::fs::read_to_string(&path) {
             Ok(text) => {
-                let doc: toml::Value = toml::from_str(&text).map_err(|e| error(format!("{e}")))?;
+                let doc: toml::Value =
+                    toml::from_str(&text).map_err(|e| error(crate::toml_reason::of(&text, &e)))?;
                 match doc.get("crypto") {
                     None => None,
                     Some(table) => Some(

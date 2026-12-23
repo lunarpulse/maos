@@ -174,7 +174,7 @@ fn exchange(
 fn openai(io: Arc<dyn IoSubsystemPort>) -> Arc<dyn Provider> {
     Arc::new(
         OpenAiProvider::with_api_key(
-            io,
+            maos_domain::outbound::fixture::policed(io),
             "https://test.invalid".into(),
             "gpt-4o-mini".into(),
             "fixture-key".into(),
@@ -222,7 +222,7 @@ fn gemini_thought_tokens_are_observed_inside_the_billed_output_once() {
     let driver = |io: Arc<dyn IoSubsystemPort>| -> Arc<dyn Provider> {
         Arc::new(
             GeminiProvider::with_api_key(
-                io,
+                maos_domain::outbound::fixture::policed(io),
                 "https://test.invalid".into(),
                 "gemini-3.5-flash-lite".into(),
                 "fixture-key".into(),
@@ -337,7 +337,7 @@ fn an_anthropic_model_that_rejects_sampling_journals_the_omission_with_its_revie
     let driver = |io: Arc<dyn IoSubsystemPort>| -> Arc<dyn Provider> {
         Arc::new(
             AnthropicProvider::with_api_key(
-                io,
+                maos_domain::outbound::fixture::policed(io),
                 "https://test.invalid".into(),
                 "claude-sonnet-5-5".into(),
                 "fixture-key".into(),
@@ -380,7 +380,7 @@ fn a_thinking_only_reply_cut_off_at_the_cap_is_billed_and_journaled_with_no_text
     let driver = |io: Arc<dyn IoSubsystemPort>| -> Arc<dyn Provider> {
         Arc::new(
             AnthropicProvider::with_api_key(
-                io,
+                maos_domain::outbound::fixture::policed(io),
                 "https://test.invalid".into(),
                 "claude-sonnet-5-5".into(),
                 "fixture-key".into(),

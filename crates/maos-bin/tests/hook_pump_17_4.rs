@@ -177,6 +177,7 @@ impl World {
     ) -> Result<u32, AdmissionRefusal> {
         load_admit_start(
             &AdmissionDeps {
+                budget: &maos_bin::budget_gate::UNCONFIGURED,
                 providers: None,
                 iac: None,
                 quarantine: None,
@@ -2431,6 +2432,7 @@ async fn admission_storage_binding_refusal_is_typed_and_unloads_the_spirit() {
         .expect("real Observer manifest");
     let refused = load_admit_start(
         &AdmissionDeps {
+            budget: &maos_bin::budget_gate::UNCONFIGURED,
             providers: None,
             iac: None,
             quarantine: None,
@@ -2478,6 +2480,7 @@ async fn missing_skill_is_journaled_before_pid() {
     );
     let gated = gate_manifest(&manifest, &|name| KNOWN_CLASS_NAMES.contains(&name)).unwrap();
     let deps = AdmissionDeps {
+        budget: &maos_bin::budget_gate::UNCONFIGURED,
         providers: None,
         iac: Some(&world.iac),
         quarantine: None,
@@ -2516,6 +2519,7 @@ async fn manifest_declaration_precedes_pid_and_refusal_is_distinct() {
     let gated =
         gate_manifest(OBSERVER_MANIFEST, &|name| KNOWN_CLASS_NAMES.contains(&name)).unwrap();
     let deps = AdmissionDeps {
+        budget: &maos_bin::budget_gate::UNCONFIGURED,
         providers: None,
         iac: Some(&world.iac),
         quarantine: None,
@@ -2645,6 +2649,7 @@ async fn declaration_storage_failure_stops_before_pid_issuance() {
         spirit: &gated.spirit_id,
     };
     let deps = AdmissionDeps {
+        budget: &maos_bin::budget_gate::UNCONFIGURED,
         providers: None,
         iac: Some(&world.iac),
         quarantine: None,

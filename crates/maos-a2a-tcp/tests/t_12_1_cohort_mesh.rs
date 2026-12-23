@@ -400,6 +400,9 @@ async fn t_12_1_stale_pull_push_resubmit_real_tcp() {
             Some(state_a.clone()),
         )
         .await
+        .map(|transport| {
+            transport.with_outbound(maos_domain::outbound::fixture::private_stream_policy())
+        })
         .expect("bind authority transport"),
     );
     let addr_a = transport_a.local_addr().expect("authority address");
@@ -429,6 +432,9 @@ async fn t_12_1_stale_pull_push_resubmit_real_tcp() {
             Some(state_b.clone()),
         )
         .await
+        .map(|transport| {
+            transport.with_outbound(maos_domain::outbound::fixture::private_stream_policy())
+        })
         .expect("bind member transport"),
     );
     let addr_b = transport_b.local_addr().expect("member address");

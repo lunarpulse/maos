@@ -169,6 +169,7 @@ impl JourneyWorldBuilder {
         for (key, value) in &self.extra_env {
             env.insert(key.clone(), value.clone());
         }
+        let mut declared: Vec<String> = Vec::new();
         for (server_name, mock) in &mcp {
             let env_key = match server_name.as_str() {
                 "calendar" => "MAOS_MCP_CALENDAR_URI",
@@ -182,6 +183,16 @@ impl JourneyWorldBuilder {
                 _ => continue,
             };
             env.insert(env_key.into(), mock.url().to_string());
+            declared.push(loopback_declaration(mock.url()));
+        }
+        // Story 35.2: the mocks are loopback endpoints; each is declared in class `mcp`.
+        if !declared.is_empty() {
+            env.entry("MAOS_OUTBOUND_PRIVATE".into())
+                .and_modify(|existing| {
+                    existing.push(',');
+                    existing.push_str(&declared.join(","));
+                })
+                .or_insert_with(|| declared.join(","));
         }
 
         JourneyWorld {
@@ -192,6 +203,21 @@ impl JourneyWorldBuilder {
             env,
         }
     }
+}
+
+/// The `MAOS_OUTBOUND_PRIVATE` element (`mcp=scheme://host:port`) that declares the loopback
+/// fixture served at `url` (Story 35.2: an undeclared loopback endpoint is refused).
+#[must_use]
+pub fn loopback_declaration(url: &str) -> String {
+    loopback_declaration_in("mcp", url)
+}
+
+/// [`loopback_declaration`] in outbound class `class` (`provider` for a fake Ollama).
+#[must_use]
+pub fn loopback_declaration_in(class: &str, url: &str) -> String {
+    let (scheme, rest) = url.split_once("://").unwrap_or(("http", url));
+    let authority = rest.split('/').next().unwrap_or(rest);
+    format!("{class}={scheme}://{authority}")
 }
 
 /// A pinned virtual clock (H2 guard: one T0 governs the whole world).

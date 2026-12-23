@@ -31,7 +31,6 @@ struct Req {
 struct FakeIo {
     replies: Mutex<VecDeque<Result<HttpExchange, IoError>>>,
     requests: Mutex<Vec<Req>>,
-    no_follow: bool,
 }
 
 impl FakeIo {
@@ -39,7 +38,6 @@ impl FakeIo {
         Arc::new(Self {
             replies: Mutex::new(replies.into()),
             requests: Mutex::new(Vec::new()),
-            no_follow: true,
         })
     }
     fn requests(&self) -> Vec<Req> {
@@ -75,9 +73,6 @@ impl IoSubsystemPort for FakeIo {
             .pop_front()
             .unwrap_or_else(|| Ok(ok("{}")))
     }
-    fn never_follows_redirects(&self) -> bool {
-        self.no_follow
-    }
 }
 
 fn ok(body: &str) -> HttpExchange {
@@ -97,7 +92,7 @@ fn exporter(io: &Arc<FakeIo>) -> OtlpHttpSpanExporter {
         .unwrap()
         .with_bearer(SECRET)
         .unwrap();
-    OtlpHttpSpanExporter::new(io.clone(), cfg).unwrap()
+    OtlpHttpSpanExporter::new(maos_domain::outbound::fixture::policed(io.clone()), cfg)
 }
 
 fn projected(n: u8) -> ProjectedSpan {
@@ -363,14 +358,6 @@ fn config_and_port_contracts() {
     );
     let shown = format!("{:?}", cfg.with_bearer(SECRET).unwrap());
     assert!(!shown.contains(SECRET));
-
-    let mut io = FakeIo::new(vec![]);
-    Arc::get_mut(&mut io).unwrap().no_follow = false;
-    let cfg = OtlpHttpConfig::new("http://127.0.0.1:1", "maos", "h").unwrap();
-    assert_eq!(
-        OtlpHttpSpanExporter::new(io, cfg).unwrap_err(),
-        OtlpConfigError::RedirectContractMissing
-    );
 }
 
 #[test]
@@ -530,12 +517,16 @@ fn a_partial_rejection_followed_by_a_transport_failure_is_parked_and_never_resen
 
 #[test]
 fn a_redirect_answer_from_the_policed_transport_is_refused_not_retried() {
-    // The policed transport refuses a 3xx exchange as `outbound_redirect_refused` (no status);
-    // an inner port that folds statuses reports `status 3XX`.
+    // A bare `outbound_redirect_refused` carries no status; the policed transport's refusal of a
+    // 3xx exchange and an inner port that folds statuses carry it.
     for (reply, expected) in [
         (
             OutboundRefusal::Redirect.code().to_owned(),
             OtlpExportError::Redirect(None),
+        ),
+        (
+            maos_domain::outbound::redirect_refusal_text(308),
+            OtlpExportError::Redirect(Some(308)),
         ),
         (
             "status 302".to_owned(),

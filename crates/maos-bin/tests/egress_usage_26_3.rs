@@ -164,8 +164,16 @@ impl World {
         std::fs::create_dir_all(db.parent().unwrap()).unwrap();
         let log = Arc::new(TransparencyLogAdapter::open(&db, 0x26_3).unwrap());
         let cancel = CancellationToken::new();
-        let (handle, task) =
-            EgressHandle::start(home.path().join("run"), Arc::clone(&log), cancel.clone()).unwrap();
+        let (handle, task) = EgressHandle::start(
+            home.path().join("run"),
+            Arc::clone(&log),
+            cancel.clone(),
+            maos_bin::egress::worker_outbound_over(
+                maos_domain::outbound::OutboundPolicy::strict().allow_loopback_http(),
+                &maos_domain::outbound_declaration::Declarations::default(),
+            ),
+        )
+        .unwrap();
         Self {
             home,
             log,
@@ -213,6 +221,7 @@ impl World {
                 Duration::from_secs(60),
                 Some(format!("topology:{pid}")),
                 Vec::new(),
+                None,
             )
             .unwrap();
         let out = self.call(&lease, authority, method, route);
@@ -532,6 +541,7 @@ async fn unreadable_usage_is_a_visible_unknown_never_zero_or_missing() {
             Duration::from_secs(60),
             None,
             Vec::new(),
+            None,
         )
         .unwrap();
     assert!(world
@@ -624,6 +634,7 @@ async fn no_credential_or_reply_text_reaches_a_row() {
                 Duration::from_secs(60),
                 None,
                 Vec::new(),
+                None,
             )
             .unwrap();
         bearers.push(lease.bearer().to_owned());
@@ -758,6 +769,7 @@ async fn only_a_configured_provider_endpoint_and_its_routes_are_metered() {
                 Duration::from_secs(60),
                 None,
                 Vec::new(),
+                None,
             )
             .unwrap();
         world.call(&lease, &authority, "POST", route);

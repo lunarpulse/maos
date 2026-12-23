@@ -304,6 +304,7 @@ pub struct PinView {
 /// under the store's `window_lock` (never on a verifier read path), so none may
 /// call back into the store. The manifest methods have defaults, so a port that
 /// predates Story 23-7 compiles unchanged and refuses manifest writes.
+// maos-control: a2a_pin_store
 pub trait PinPersistence: Send + Sync {
     /// The records read and validated when the backing file was opened.
     fn load(&self) -> Vec<PinRecord>;

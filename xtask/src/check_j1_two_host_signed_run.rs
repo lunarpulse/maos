@@ -69,6 +69,7 @@ const SEALED_EXPORT_RS: &str = "crates/maos-audit/src/sealed_export.rs";
 const ROUTER_RS: &str = "crates/maos-a2a-core/src/router.rs";
 const COHORT_RS: &str = "crates/maos-a2a-core/src/cohort.rs";
 const TRANSPORT_RS: &str = "crates/maos-a2a-tcp/src/transport.rs";
+const OUTBOUND_RS: &str = "crates/maos-domain/src/outbound.rs";
 const A2A_TCP_MANIFEST: &str = "crates/maos-a2a-tcp/Cargo.toml";
 const COHORT_STATE_RS: &str = "crates/maos-cohort/src/state.rs";
 const REDACTION_RS: &str = "crates/maos-iac/src/adapter/redaction.rs";
@@ -643,6 +644,44 @@ fn leg_fault_typing(root: &Path, findings: &mut Vec<Finding>) -> LegAudit {
             require(&router, needle, &mut audit, findings, check, why);
         }
     }
+    // The transport relies on `VettedAddrs::connect_tokio` only BUILDING a future: no socket may be
+    // opened before the guarded first poll. An `async fn` is lazy; a plain `fn` (or a spawn, or a
+    // blocking std connect) could start the connection while the future is merely constructed.
+    if let Some(outbound) = read(root, OUTBOUND_RS, findings, check) {
+        audit.entered();
+        let body = outbound
+            .split_once("pub async fn connect_tokio(")
+            .and_then(|(_, rest)| rest.split_once("\n    }\n").map(|(body, _)| body));
+        audit.checked();
+        match body {
+            None => findings.push(Finding {
+                check,
+                detail:
+                    "`pub async fn connect_tokio(` is absent from live code — the connector the \
+                         transport builds its connect future from must be an `async fn`, so that \
+                         building it starts no socket and the connect future must be started under \
+                         the send authorization"
+                        .into(),
+            }),
+            Some(body) => {
+                audit.checked();
+                if let Some(line) = live_lines(body).find(|line| {
+                    line.contains("spawn")
+                        || line.contains("std::net::TcpStream")
+                        || line.contains("block_on")
+                }) {
+                    findings.push(Finding {
+                        check,
+                        detail: format!(
+                            "`{}` in `connect_tokio` can start a socket before the first poll — \
+                             the connect future must be started under the send authorization",
+                            line.trim()
+                        ),
+                    });
+                }
+            }
+        }
+    }
     if let Some(transport) = read(root, TRANSPORT_RS, findings, check) {
         audit.entered();
         let dial = transport
@@ -662,8 +701,9 @@ fn leg_fault_typing(root: &Path, findings: &mut Vec<Finding>) -> LegAudit {
             .unwrap_or("");
         for (needle, why) in [
             (
-                "let connect = TcpStream::connect(addr)",
-                "the connect future must be started under the send authorization",
+                "let connect = vetted.connect_tokio(",
+                "the connect future must be built from the vetted addresses (Story 35.3) and \
+                 started under the send authorization",
             ),
             (
                 "send.start_send(|| framed.start_send_unpin(",
@@ -675,6 +715,25 @@ fn leg_fault_typing(root: &Path, findings: &mut Vec<Finding>) -> LegAudit {
             ),
         ] {
             require(dial, needle, &mut audit, findings, check, why);
+        }
+        // The connect future is only ever driven by the guarded first poll and the bounded
+        // pending wait. A bare connect, or a connect awaited where it is built, starts the
+        // socket outside the send authorization.
+        audit.checked();
+        let mut unguarded = live_lines(dial).filter(|line| {
+            line.contains("TcpStream::connect(")
+                || (line.contains("connect_tokio(") && line.contains(".await"))
+                || line.contains("connect.await")
+        });
+        if let Some(line) = unguarded.next() {
+            findings.push(Finding {
+                check,
+                detail: format!(
+                    "`{}` starts a connect outside the send authorization — the connect future \
+                     must be started under the send authorization",
+                    line.trim()
+                ),
+            });
         }
         require(
             connect_start,

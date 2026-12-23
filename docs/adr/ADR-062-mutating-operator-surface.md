@@ -430,3 +430,25 @@ exclusion above remains unchanged.
 - **Subject and context (D-24-5-02/03 A).** Cedar evaluates a namespaced `Spirit` entity built
   from typed components and `context.origin` / `context.operator`; the kernel mint stays with
   the local control Spirit. Local callers keep the PID entity and an empty context.
+
+## Amendment — Epic 35, off-host operator face (story 35.9)
+
+Amended 2026-12-22 by `pch/35.9` (E35 C-5, AD-21, AD-4 as amended; [ADR-077](ADR-077-one-tls-endpoint-and-the-off-host-operator-door.md)),
+in the same change as the code it governs.
+
+- **A second face of the same door.** A Host that sets `[host.remote_door]` (ADR-071) serves the operator door over TLS
+  off-host. It is the same handler (`DoorHandler`) with the same routes, bounds and per-verb Cedar decision; only the admission
+  mode differs.
+- **The bearer never travels off-host.** The remote face refuses any `Authorization` header with 400 `operator_bearer_offhost`
+  before a credential is read, and takes the `X-Maos-Operator-Assertion` header as the only credential (401
+  `operator_assertion_required` when absent, 401 `{"error":"unauthorized"}` when it does not verify, 503 `operator_unavailable`
+  when the verifier cannot be consulted). `OperatorCommandPort::authenticate_remote` takes no `BearerAdmission` and yields only
+  a verified SSO principal; a remote request can never be `single-bearer` or a `policy:<rule>` actor.
+- **Admission and Cedar are unchanged** (Amendment 24.1): the decision is keyed on the asserted principal and journaled before
+  submit; no face context is added to the query, so a policy cannot keep a verb local-only.
+- **The loopback door is unchanged**: bind rule (loopback only), constant-time bearer check, 401 body, assertion rules and
+  routes. With SSO off its principal is still the shared `single-bearer`; the off-host door cannot be opened without SSO.
+- **`maosctl`** reaches the face with `MAOS_OPERATOR_HTTP_ENDPOINT=https://<host>:<port>`, `MAOS_OPERATOR_CA_FILE` and an
+  assertion, and sends no bearer. Release limits: `RELEASE-HOLDS.md` row 35-9.a; rows B1 and B2 are lifted by this story and
+  story 24.1, and row 23-2.a is rewritten to the loopback door.
+

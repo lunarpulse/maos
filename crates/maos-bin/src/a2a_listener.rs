@@ -88,22 +88,22 @@ pub struct DiscoveryParts {
 }
 
 impl DiscoveryParts {
-    /// The kernel HTTP adapter behind the strict outbound policy and the bounded resolver,
-    /// exactly as the SSO verifier of the door is wired.
-    ///
-    /// # Errors
-    /// The policy's typed code when it cannot wrap the adapter.
-    pub fn production() -> Result<Self, HostConfigError> {
-        let policed = maos_domain::outbound::PolicedIo::new(
-            maos_secrets::http_kms::TimedHttp::default(),
+    /// `TimedHttp` (bounded timeouts, 64 KiB bodies) behind the strict outbound policy and the
+    /// bounded resolver, built by the one factory in class `oidc`; an `oidc=` declaration admits
+    /// exactly its endpoint on top. The listener keeps its own adapter (D-35.2-08 A).
+    #[must_use]
+    pub fn production(declarations: &maos_domain::outbound_declaration::Declarations) -> Self {
+        let port = crate::outbound_io::for_class(
+            maos_domain::outbound_declaration::OutboundClass::Oidc,
+            declarations,
             crate::bounded_resolver::system(),
             maos_domain::outbound::OutboundPolicy::strict(),
-        )
-        .map_err(|refusal| refuse_a2a(format!("outbound policy: {}", refusal.code())))?;
-        Ok(Self {
-            fetcher: Arc::new(maos_sso::discovery::IoFetcher::new(policed)),
+            crate::outbound_io::Inner::TimedHttp(maos_secrets::timed_http::Timeouts::default()),
+        );
+        Self {
+            fetcher: Arc::new(maos_sso::discovery::IoFetcher::new(port)),
             clock: Arc::new(maos_sso::discovery::MonotonicClock::new()),
-        })
+        }
     }
 }
 
@@ -121,6 +121,8 @@ pub struct ListenerDeps {
     /// Key discovery for issuers without a static JWKS; `None` builds the production one on
     /// first need.
     pub discovery: Option<DiscoveryParts>,
+    /// The operator's `outbound_private` declarations (class `oidc` for key discovery).
+    pub declarations: maos_domain::outbound_declaration::Declarations,
     /// The operator door's SSO audience (`MAOS_SSO_AUDIENCE`), read by the caller. A configured
     /// `[host.a2a].audience` equal to it is refused at start (D-23-5-17 A).
     pub door_audience: Option<String>,
@@ -289,6 +291,7 @@ async fn start_inner(
         key_dir,
         card_text,
         discovery,
+        declarations,
         door_audience,
     } = deps;
 
@@ -297,7 +300,11 @@ async fn start_inner(
             "[host.a2a] has outbound entries only: it opens no listener",
         ));
     }
-    config.refuse_door_audience(door_audience.as_deref())?;
+    // The audience registry (AD-21, D-35.9-09 A): the door's `sso_audience` against every
+    // effective A2A audience, refused `host_config_a2a`.
+    let mut audiences = crate::tls_listener::AudienceRegistry::default();
+    audiences.claim(crate::tls_listener::Face::Door, door_audience)?;
+    audiences.claim(crate::tls_listener::Face::A2a, config.effective_audiences())?;
 
     let mut texts = Vec::with_capacity(config.expose.len());
     for entry in &config.expose {
@@ -345,7 +352,7 @@ async fn start_inner(
     let cards = CardSet::new(cards).map_err(|e| refuse_a2a(format!("cards: {e:?}")))?;
 
     let tls = tls_config(&config.tls_cert, &config.tls_key).map_err(refuse_a2a)?;
-    let verifiers = build_verifiers(&config, discovery).map_err(refuse_a2a)?;
+    let verifiers = build_verifiers(&config, discovery, &declarations).map_err(refuse_a2a)?;
     let authority = Arc::new(A2aAuthority::new(Arc::clone(&config), tasks, rupture).await);
 
     let backend = Arc::new(Backend::new(authority, log, wait_override));
@@ -512,17 +519,7 @@ fn read_private(path: &Path) -> Result<Option<Vec<u8>>, String> {
 // ------------------------------------------------------------------------ TLS
 
 fn tls_config(cert: &Path, key: &Path) -> Result<Arc<rustls::ServerConfig>, String> {
-    use rustls::pki_types::pem::PemObject as _;
-    use rustls::pki_types::{CertificateDer, PrivateKeyDer};
-    let chain: Vec<CertificateDer<'static>> = CertificateDer::pem_file_iter(cert)
-        .map_err(|e| format!("tls_cert {}: {e}", cert.display()))?
-        .collect::<Result<_, _>>()
-        .map_err(|e| format!("tls_cert {}: {e}", cert.display()))?;
-    if chain.is_empty() {
-        return Err(format!("tls_cert {}: no certificate", cert.display()));
-    }
-    let key =
-        PrivateKeyDer::from_pem_file(key).map_err(|e| format!("tls_key {}: {e}", key.display()))?;
+    let (chain, key) = crate::tls_listener::load_pem(cert, key)?;
     maos_a2a_http::tls_server_config(chain, key).map_err(|e| format!("tls: {e}"))
 }
 
@@ -534,6 +531,7 @@ type VerifierKey = (String, String);
 fn build_verifiers(
     config: &A2aHostConfig,
     mut discovery: Option<DiscoveryParts>,
+    declarations: &maos_domain::outbound_declaration::Declarations,
 ) -> Result<HashMap<VerifierKey, Arc<dyn IdentityAssertionPort>>, String> {
     let issuers: BTreeSet<&str> = config
         .peers
@@ -558,7 +556,7 @@ fn build_verifiers(
                 }
                 None => {
                     if discovery.is_none() {
-                        discovery = Some(DiscoveryParts::production().map_err(|e| e.to_string())?);
+                        discovery = Some(DiscoveryParts::production(declarations));
                     }
                     let parts = discovery.as_ref().ok_or("no discovery wiring")?;
                     let verifier = maos_sso::discovery::DiscoveringVerifier::start(

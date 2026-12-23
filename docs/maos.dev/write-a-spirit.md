@@ -53,7 +53,8 @@ you, from nothing to a signed, installed Spirit that answers `maosctl ask`, usin
 Node and `cargo-generate`:
 
 - [`kit/spirit-author/AGENTS.md`](../../kit/spirit-author/AGENTS.md): the whole path as one instruction file
-  (scaffold from `templates/spirit-ts`, build, `maos-spirit validate`, publish to a loopback dev registry,
+  (scaffold from `templates/spirit-ts`, build, `maos-spirit validate` (and `maos-spirit validate --host
+  <host.toml> --package <package.json>` for a Host's own verdict on a signed package), publish to a loopback dev registry,
   `maosctl spirit install`, `maos serve` with `[[host.spirits]] installed = "<name>"` under a delegated cgroup,
   `maosctl ask <name> "<text>" --wait`).
 - [`kit/spirit-author/skills/maos-spirit-author/SKILL.md`](../../kit/spirit-author/skills/maos-spirit-author/SKILL.md):

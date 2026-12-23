@@ -196,6 +196,9 @@ async fn bind_host_b_sender(
             Some(state_b.clone()),
         )
         .await
+        .map(|transport| {
+            transport.with_outbound(maos_domain::outbound::fixture::private_stream_policy())
+        })
         .expect("bind alternate host_b transport"),
     );
     let router: Arc<dyn A2APeerRouter> = transport.clone();
@@ -305,6 +308,9 @@ async fn stand_up_live_cohort() -> LiveCohort {
             Some(state_a.clone()),
         )
         .await
+        .map(|transport| {
+            transport.with_outbound(maos_domain::outbound::fixture::private_stream_policy())
+        })
         .expect("bind authority transport"),
     );
     let addr_a = transport_a.local_addr().expect("authority address");
@@ -349,6 +355,9 @@ async fn stand_up_live_cohort() -> LiveCohort {
                 Some(state.clone()),
             )
             .await
+            .map(|transport| {
+                transport.with_outbound(maos_domain::outbound::fixture::private_stream_policy())
+            })
             .expect("bind member transport"),
         );
         let addr = transport.local_addr().expect("member address");

@@ -56,7 +56,7 @@ use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
-use maos_domain::outbound::OutboundRefusal;
+use maos_domain::outbound::{OutboundRefusal, PolicedPort};
 #[cfg(not(feature = "sso-fault-inject"))]
 use maos_domain::ports::identity_assertion::{KeyFreshness, KeyFreshnessIssuer};
 use maos_domain::ports::io_subsystem::{IoError, IoSubsystemPort};
@@ -132,28 +132,28 @@ pub enum FetchError {
 }
 
 /// One HTTP GET. The production adapter is [`IoFetcher`] over a policed,
-/// binding `IoSubsystemPort`.
+/// `PolicedPort`.
 pub trait Fetcher: Send + Sync {
     /// # Errors
     /// [`FetchError`] when no 2xx body was obtained.
     fn get(&self, url: &str) -> Result<Vec<u8>, FetchError>;
 }
 
-/// [`Fetcher`] over an [`IoSubsystemPort`]. The port's error text can carry
+/// [`Fetcher`] over a [`PolicedPort`]. The port's error text can carry
 /// the full URL (userinfo and query included); this adapter keeps only the
 /// outbound-policy class and drops the rest.
-pub struct IoFetcher<P: IoSubsystemPort> {
-    port: P,
+pub struct IoFetcher {
+    port: PolicedPort,
 }
 
-impl<P: IoSubsystemPort> IoFetcher<P> {
+impl IoFetcher {
     #[must_use]
-    pub fn new(port: P) -> Self {
+    pub fn new(port: PolicedPort) -> Self {
         Self { port }
     }
 }
 
-impl<P: IoSubsystemPort> Fetcher for IoFetcher<P> {
+impl Fetcher for IoFetcher {
     fn get(&self, url: &str) -> Result<Vec<u8>, FetchError> {
         self.port.http_get(url).map_err(|error| match error {
             IoError::InvalidUrl(code) => {

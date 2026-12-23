@@ -393,6 +393,9 @@ pub async fn try_bind_endpoint_at(
         None, // consent expiry: real wall clock unless a test pins it
     )
     .await
+    .map(|transport| {
+        transport.with_outbound(maos_domain::outbound::fixture::private_stream_policy())
+    })
 }
 
 /// [`bind_endpoint`] through the debug-only test seam that SKIPS the
@@ -426,6 +429,9 @@ pub async fn bind_endpoint_invalid_own_identity(
         None,
     )
     .await
+    .map(|transport| {
+        transport.with_outbound(maos_domain::outbound::fixture::private_stream_policy())
+    })
     .expect("bind endpoint with a deliberately invalid own identity")
 }
 
@@ -459,6 +465,9 @@ pub async fn bind_endpoint_consent_pinned(cfg: BindEndpointConfig<'_>) -> TcpA2A
         Some(cfg.consent_now_ns),
     )
     .await
+    .map(|transport| {
+        transport.with_outbound(maos_domain::outbound::fixture::private_stream_policy())
+    })
     .expect("bind endpoint (consent-pinned)")
 }
 
@@ -721,6 +730,9 @@ async fn build_mesh_inner(
                 gates[i].clone(),
             )
             .await
+            .map(|transport| {
+                transport.with_outbound(maos_domain::outbound::fixture::private_stream_policy())
+            })
         } else {
             TcpA2ATransport::bind_with_cohort_manifest_gate(
                 tcp,
@@ -733,6 +745,9 @@ async fn build_mesh_inner(
                 gates[i].clone(),
             )
             .await
+            .map(|transport| {
+                transport.with_outbound(maos_domain::outbound::fixture::private_stream_policy())
+            })
         };
         #[cfg(not(feature = "test-unvalidated-own-identity"))]
         let transport = TcpA2ATransport::bind_with_cohort_manifest_gate(
@@ -745,7 +760,10 @@ async fn build_mesh_inner(
             None,
             gates[i].clone(),
         )
-        .await;
+        .await
+        .map(|transport| {
+            transport.with_outbound(maos_domain::outbound::fixture::private_stream_policy())
+        });
         let transport = transport.expect("bind mesh endpoint");
         let addr = transport.local_addr().expect("bound addr (H3/H4)");
         nodes.push(MeshNode {
@@ -845,6 +863,9 @@ pub async fn build_mesh_n_with_digest(
             Some(rupture_sink),
         )
         .await
+        .map(|transport| {
+            transport.with_outbound(maos_domain::outbound::fixture::private_stream_policy())
+        })
         .expect("bind mesh endpoint");
         let addr = transport.local_addr().expect("bound addr (H3/H4)");
         nodes.push(DigestMeshNode {

@@ -30,10 +30,10 @@ pub use rotation_limits::{
 };
 pub use san::{SanPolicy, SanRefusal, TrustDomain};
 pub use transport::{
-    build_client_config, build_server_config, length_delimited_codec, DialGeneration, DialOutcome,
-    DisplacedIdentity, IdentityGeneration, PreparedIdentity, PublishRefusal, RefusalClass,
-    RefusalEvent, RefusalSide, RefusalSink, TcpA2ATransport, TcpTimeouts, TransportOptions,
-    MAX_FRAME_LEN,
+    build_client_config, build_server_config, cohort_outbound, length_delimited_codec,
+    peer_endpoint_addr, DialGeneration, DialOutcome, DisplacedIdentity, IdentityGeneration,
+    PreparedIdentity, PublishRefusal, RefusalClass, RefusalEvent, RefusalSide, RefusalSink,
+    TcpA2ATransport, TcpTimeouts, TransportOptions, MAX_FRAME_LEN,
 };
 pub use verifier::{
     typed_rejection, RejectKind, TlsRejection, TofuPinningVerifier, TrustPosture, VerifyDirection,

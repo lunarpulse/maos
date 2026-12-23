@@ -8,8 +8,20 @@
 //! attempt the daemon never finished (a crash) is finalized at the next daemon start as an
 //! `attempt_unsettled` unknown, never as zero and never by resending. Retained state is two counts
 //! and flags, never reply text: the provider and model of a row are daemon constants, never read
-//! from the reply. Nothing here reserves, settles or refunds a budget: the guarded driver is the
-//! sole debit owner.
+//! from the reply.
+//!
+//! Debit ownership (Story 35.5, AD-20): a Worker whose subject the daemon bound to a budget
+//! ([`WorkerMeter::with_budget`]) has this meter as the sole debit owner of its attempts. Before
+//! the upstream connect it judges the request body, reserves the bounded liability in the budget
+//! ledger under the router's own admission rules and holds the reservation until the first
+//! request byte: a refusal answers HTTP 503 with its code and opens no upstream connection, and
+//! an attempt that ends before the write-ahead step releases the reservation. After that step it
+//! settles at the usage read from the reply, or stays charged at its reservation when usage is
+//! unknown. A Worker with no bound subject (`warn`-unbudgeted, or schema 1) is metered and
+//! journaled exactly as before and never touches the budget ledger; native router attempts are
+//! the guarded driver's and never pass here.
+
+// maos-control: budget_spend_guard
 
 use maos_domain::{
     cost::{
@@ -18,11 +30,14 @@ use maos_domain::{
     },
     host_grant::EgressDestination,
 };
-use maos_egress::{Attempt, StreamEnd, UsageObserver, UsageSink};
+use maos_egress::{Attempt, BeginOutcome, JournalError, StreamEnd, UsageObserver, UsageSink};
 use maos_kernel_core::iac::transparency_log::TransparencyLogAdapter;
 use serde::{de, Deserialize, Deserializer};
 use serde_json::Number;
 use std::{collections::BTreeMap, fmt, io, sync::Arc};
+
+use crate::budget_control::{BudgetControl, EgressReservation};
+use crate::egress_budget::{self, Binding};
 
 /// The bound on one buffered JSON document, one SSE line, or the whitespace before either. A
 /// larger reply is unknown, not partial.
@@ -46,14 +61,14 @@ pub enum ProviderKind {
 
 /// The inference route a request addresses, which fixes the schema its usage is read in.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Route {
+pub(crate) enum Route {
     Messages,
     Chat,
     Responses,
 }
 
 impl ProviderKind {
-    fn name(self) -> &'static str {
+    pub(crate) fn name(self) -> &'static str {
         match self {
             Self::Anthropic => "anthropic",
             Self::OpenAi => "openai",
@@ -68,7 +83,7 @@ impl ProviderKind {
 
     /// The route only if this provider serves it for inference; token counting and the rest are
     /// not inference attempts.
-    fn route(self, path: &str) -> Option<Route> {
+    pub(crate) fn route(self, path: &str) -> Option<Route> {
         match (self, path) {
             (Self::Anthropic, "/v1/messages") => Some(Route::Messages),
             // Anthropic's OpenAI-compatible endpoint is paid Anthropic spend read in the Chat
@@ -201,6 +216,8 @@ pub struct WorkerMeter {
     models: Vec<(ProviderKind, String)>,
     /// The nonce of the root that owns this Worker's proxy: recorded on every pending row.
     root: u32,
+    /// The budget subject and controller of a budgeted Worker; `None` meters without debiting.
+    budget: Option<Binding>,
 }
 
 impl WorkerMeter {
@@ -219,21 +236,30 @@ impl WorkerMeter {
             providers,
             models,
             root,
+            budget: None,
         }
     }
 
-    /// Journal one attempt before dispatch: a durable pending record whose body is the typed
-    /// unknown the attempt becomes if nothing settles it. `Err` means nothing may be dispatched.
-    fn open(&self, kind: ProviderKind) -> io::Result<Ticket> {
+    /// Make this meter the debit owner of its Worker's attempts under `binding`.
+    #[must_use]
+    pub fn with_budget(mut self, binding: Binding) -> Self {
+        self.budget = Some(binding);
+        self
+    }
+
+    /// Mint one attempt's id and ticket. Nothing is journaled or reserved yet: the pending record
+    /// is written by [`Ticket::open`] at the write-ahead step, after the upstream connect, so an
+    /// attempt that never connects leaves no row.
+    fn mint(&self, kind: ProviderKind) -> Result<Ticket, JournalError> {
         let mut raw = [0u8; 16];
-        getrandom::fill(&mut raw).map_err(io::Error::other)?;
+        getrandom::fill(&mut raw).map_err(|_| JournalError)?;
         // Dashes keep every hex run short: a 32-hex run is rewritten by the log's redactor.
         let id = format!(
             "e29-{:02x}{:02x}{:02x}{:02x}-{:02x}{:02x}{:02x}{:02x}-{:02x}{:02x}{:02x}{:02x}-{:02x}{:02x}{:02x}{:02x}",
             raw[0], raw[1], raw[2], raw[3], raw[4], raw[5], raw[6], raw[7], raw[8], raw[9],
             raw[10], raw[11], raw[12], raw[13], raw[14], raw[15]
         );
-        let ticket = Ticket {
+        Ok(Ticket {
             log: Arc::clone(&self.log),
             id,
             root: self.root,
@@ -248,23 +274,65 @@ impl WorkerMeter {
                 .duration_since(std::time::UNIX_EPOCH)
                 .unwrap_or_default()
                 .as_nanos() as u64,
+            opened: false,
+            charge: None,
+        })
+    }
+
+    /// A budgeted Worker's attempt: judge the body, then reserve the liability in the ledger,
+    /// both before the upstream connect and before any row of the egress journal. A refusal is a
+    /// stable code and holds nothing.
+    fn begin_budgeted(
+        &self,
+        binding: &Binding,
+        kind: ProviderKind,
+        attempt: &Attempt<'_>,
+    ) -> Result<BeginOutcome, JournalError> {
+        // Token counting is not an inference attempt: forwarded with no reservation and no row.
+        if kind == ProviderKind::Anthropic && attempt.route == "/v1/messages/count_tokens" {
+            return Ok(BeginOutcome::Unmetered);
+        }
+        let policy = binding.control.policy();
+        let bound = self
+            .models
+            .iter()
+            .find_map(|(bound, model)| (*bound == kind).then_some(model.as_str()));
+        let judged = match egress_budget::judge(
+            kind,
+            attempt.route,
+            bound,
+            |model| policy.price(kind.name(), model),
+            attempt.body,
+            attempt.content_encoded,
+            policy.max_attempt_num,
+        ) {
+            Ok(judged) => judged,
+            Err(code) => return Ok(BeginOutcome::Refused(code)),
         };
-        let body = ticket.frame(Err(UsageUnknownReason::AttemptUnsettled))?;
-        ticket
-            .log
-            .egress_attempt_begin(
-                &ticket.id,
-                ticket.root,
-                ticket.pid,
-                ticket.dispatch_ns,
-                &body,
-            )
-            .map_err(|_| io::Error::other("egress attempt journal write failed"))?;
-        Ok(ticket)
+        // The judge accepted the route, so it is one the provider serves for inference.
+        let Some(route) = kind.route(attempt.route) else {
+            return Ok(BeginOutcome::Refused("budget_route_unpriced"));
+        };
+        let mut ticket = self.mint(kind)?;
+        match binding.control.reserve_egress(
+            &ticket.id,
+            &binding.subject,
+            self.pid,
+            judged.price,
+            judged.liability,
+        ) {
+            Ok(reservation) => {
+                ticket.charge = Some((Arc::clone(&binding.control), reservation));
+            }
+            Err(code) => return Ok(BeginOutcome::Refused(code)),
+        }
+        Ok(BeginOutcome::Metered(Box::new(Reader::new(ticket, route))))
     }
 }
 
-/// One journaled attempt: settled at most once, by consuming it.
+/// One attempt: settled at most once, by consuming it. Its pending record is written at the
+/// write-ahead step ([`Ticket::open`]); a ticket that never reached it journals nothing and, when
+/// budgeted, releases its reservation.
 struct Ticket {
     log: Arc<TransparencyLogAdapter>,
     id: String,
@@ -275,9 +343,39 @@ struct Ticket {
     /// The daemon-bound model; `None` is explicitly unpriced.
     model: Option<String>,
     dispatch_ns: u64,
+    /// The pending record is written: from here the attempt settles and is never released.
+    opened: bool,
+    /// The held budget reservation of a budgeted Worker's attempt, and the controller that owns
+    /// it. Taken by exactly one of settle, release or drop.
+    charge: Option<(Arc<BudgetControl>, EgressReservation)>,
+}
+
+impl Drop for Ticket {
+    /// A ticket that is dropped without being settled never leaks its reservation: before the
+    /// write-ahead step nothing was sent, so it is released; after it, it stays charged at its
+    /// reservation and only its outstanding slot is freed.
+    fn drop(&mut self) {
+        if let Some((control, reservation)) = self.charge.take() {
+            if self.opened {
+                control.settle_egress(reservation, None);
+            } else {
+                control.release_egress(reservation);
+            }
+        }
+    }
 }
 
 impl Ticket {
+    /// Journal the attempt before dispatch: a durable pending record whose body is the typed
+    /// unknown the attempt becomes if nothing settles it. `Err` means nothing may be dispatched.
+    fn open(&mut self) -> io::Result<()> {
+        let body = self.frame(Err(UsageUnknownReason::AttemptUnsettled))?;
+        self.log
+            .egress_attempt_begin(&self.id, self.root, self.pid, self.dispatch_ns, &body)
+            .map_err(|_| io::Error::other("egress attempt journal write failed"))?;
+        self.opened = true;
+        Ok(())
+    }
     fn frame(&self, outcome: Result<(u32, u32), UsageUnknownReason>) -> io::Result<Vec<u8>> {
         let mut dimensions = BTreeMap::new();
         let mut unpriced = false;
@@ -321,20 +419,53 @@ impl Ticket {
 
     /// Settle in one transaction: the cost frame in, the pending record out. A transaction that
     /// fails keeps neither, so the record stays pending for recovery; nothing is resent.
-    fn settle(self, outcome: Result<(u32, u32), UsageUnknownReason>) -> io::Result<()> {
+    ///
+    /// A budgeted attempt then settles its reservation at `budget_usage` (the observed usage as
+    /// the row prices it) or leaves it charged at its reservation (`None`, or when the cost frame
+    /// could not be written).
+    fn settle(
+        mut self,
+        outcome: Result<(u32, u32), UsageUnknownReason>,
+        budget_usage: Option<(u32, u32)>,
+    ) -> io::Result<()> {
         let bytes = self.frame(outcome)?;
         // `false`: recovery already finalized it; the attempt is accounted for exactly once.
-        self.log
+        let written = self
+            .log
             .egress_attempt_settle(&self.id, &bytes)
             .map(|_| ())
-            .map_err(|_| io::Error::other("cost frame write failed"))
+            .map_err(|_| io::Error::other("cost frame write failed"));
+        if let Some((control, reservation)) = self.charge.take() {
+            control.settle_egress(reservation, written.as_ref().ok().and(budget_usage));
+        }
+        written
+    }
+}
+
+impl Ticket {
+    /// Close a journaled attempt that stopped before its first request byte: the pending record
+    /// becomes a typed not-delivered unknown (no tokens, no price) and a budgeted reservation is
+    /// released, as nothing was sent for the provider to bill.
+    fn settle_unsent(mut self) -> io::Result<()> {
+        let written = self
+            .frame(Err(UsageUnknownReason::NotDelivered))
+            .and_then(|bytes| {
+                self.log
+                    .egress_attempt_settle(&self.id, &bytes)
+                    .map(|_| ())
+                    .map_err(|_| io::Error::other("cost frame write failed"))
+            });
+        if let Some((control, reservation)) = self.charge.take() {
+            control.release_egress(reservation);
+        }
+        written
     }
 }
 
 impl UsageSink for WorkerMeter {
-    fn begin(&self, attempt: &Attempt<'_>) -> io::Result<Option<Box<dyn UsageObserver>>> {
+    fn begin(&self, attempt: &Attempt<'_>) -> Result<BeginOutcome, JournalError> {
         if attempt.method != "POST" {
-            return Ok(None);
+            return Ok(BeginOutcome::Unmetered);
         }
         // Only the daemon's provider endpoints, and only the routes that provider serves: a
         // granted destination that merely answers on an inference path is not provider spend.
@@ -343,36 +474,25 @@ impl UsageSink for WorkerMeter {
             .iter()
             .find_map(|(destination, kind)| (destination == attempt.destination).then_some(*kind))
         else {
-            return Ok(None);
+            return Ok(BeginOutcome::Unmetered);
         };
+        if let Some(binding) = &self.budget {
+            return self.begin_budgeted(binding, kind, attempt);
+        }
         let Some(route) = kind.route(attempt.route) else {
             // Token counting is not an inference attempt; any other POST to a bound provider
             // could be paid and unreadable: attributed as unknown, never silently unmetered.
             if kind == ProviderKind::Anthropic && attempt.route == "/v1/messages/count_tokens" {
-                return Ok(None);
+                return Ok(BeginOutcome::Unmetered);
             }
-            return Ok(Some(Box::new(Unmetered {
-                ticket: self.open(kind)?,
+            return Ok(BeginOutcome::Metered(Box::new(Unmetered {
+                ticket: self.mint(kind)?,
             })));
         };
-        Ok(Some(Box::new(Reader {
-            ticket: self.open(kind)?,
+        Ok(BeginOutcome::Metered(Box::new(Reader::new(
+            self.mint(kind)?,
             route,
-            mode: Mode::Undecided,
-            buffer: Vec::new(),
-            skipped: 0,
-            input: None,
-            output: None,
-            counted: false,
-            stage: Stage::Idle,
-            event: Kind::Other,
-            pending: Vec::new(),
-            pending_bytes: 0,
-            done: false,
-            completed: false,
-            invalid: false,
-            oversize: false,
-        })))
+        ))))
     }
 }
 
@@ -382,10 +502,18 @@ struct Unmetered {
 }
 
 impl UsageObserver for Unmetered {
+    fn dispatch(&mut self) -> Result<(), JournalError> {
+        self.ticket.open().map_err(|_| JournalError)
+    }
+
     fn chunk(&mut self, _bytes: &[u8]) {}
 
     fn finish(self: Box<Self>, _end: StreamEnd) -> io::Result<()> {
-        self.ticket.settle(Err(UsageUnknownReason::RouteUnmetered))
+        if !self.ticket.opened {
+            return Ok(());
+        }
+        self.ticket
+            .settle(Err(UsageUnknownReason::RouteUnmetered), None)
     }
 }
 
@@ -408,6 +536,12 @@ struct Reader {
     skipped: usize,
     input: Option<u32>,
     output: Option<u32>,
+    /// Anthropic's cache token counts (the latest the reply stated), read only to settle a
+    /// budgeted attempt: they are billed on top of `input_tokens`. Never part of a cost frame.
+    cache_creation: Option<u32>,
+    cache_read: Option<u32>,
+    /// A cache count was present and not a `u32` count: a budgeted attempt then stays charged.
+    cache_bad: bool,
     /// Both counts of the route's schema arrived together in one usage object.
     counted: bool,
     /// Anthropic stream position; events are only valid in order.
@@ -484,6 +618,55 @@ struct Usage {
     output_tokens: Option<Number>,
     prompt_tokens: Option<Number>,
     completion_tokens: Option<Number>,
+    cache_creation_input_tokens: Option<Cache>,
+    cache_read_input_tokens: Option<Cache>,
+}
+
+/// A cache token count, read leniently: a value that is not a `u32` count is `Bad`, never a parse
+/// failure, so reading the key cannot change whether an unbudgeted reply parses.
+#[derive(Clone, Copy)]
+enum Cache {
+    Count(u32),
+    Bad,
+}
+
+impl<'de> Deserialize<'de> for Cache {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct Visitor;
+        impl<'de> de::Visitor<'de> for Visitor {
+            type Value = Cache;
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("a token count")
+            }
+            fn visit_u64<E: de::Error>(self, value: u64) -> Result<Cache, E> {
+                Ok(u32::try_from(value).map_or(Cache::Bad, Cache::Count))
+            }
+            fn visit_i64<E: de::Error>(self, _: i64) -> Result<Cache, E> {
+                Ok(Cache::Bad)
+            }
+            fn visit_f64<E: de::Error>(self, _: f64) -> Result<Cache, E> {
+                Ok(Cache::Bad)
+            }
+            fn visit_bool<E: de::Error>(self, _: bool) -> Result<Cache, E> {
+                Ok(Cache::Bad)
+            }
+            fn visit_str<E: de::Error>(self, _: &str) -> Result<Cache, E> {
+                Ok(Cache::Bad)
+            }
+            fn visit_seq<A: de::SeqAccess<'de>>(self, mut seq: A) -> Result<Cache, A::Error> {
+                while seq.next_element::<de::IgnoredAny>()?.is_some() {}
+                Ok(Cache::Bad)
+            }
+            fn visit_map<A: de::MapAccess<'de>>(self, mut map: A) -> Result<Cache, A::Error> {
+                while map
+                    .next_entry::<de::IgnoredAny, de::IgnoredAny>()?
+                    .is_some()
+                {}
+                Ok(Cache::Bad)
+            }
+        }
+        deserializer.deserialize_any(Visitor)
+    }
 }
 
 #[derive(Deserialize)]
@@ -524,8 +707,51 @@ impl Usage {
 }
 
 impl Reader {
+    fn new(ticket: Ticket, route: Route) -> Self {
+        Self {
+            ticket,
+            route,
+            mode: Mode::Undecided,
+            buffer: Vec::new(),
+            skipped: 0,
+            input: None,
+            output: None,
+            cache_creation: None,
+            cache_read: None,
+            cache_bad: false,
+            counted: false,
+            stage: Stage::Idle,
+            event: Kind::Other,
+            pending: Vec::new(),
+            pending_bytes: 0,
+            done: false,
+            completed: false,
+            invalid: false,
+            oversize: false,
+        }
+    }
+
+    /// Note the cache counts of an Anthropic usage object (the latest statement wins). Other
+    /// routes' schemas have no such keys, and nothing here touches the cost frame.
+    fn note_cache(&mut self, usage: &Usage) {
+        if self.route != Route::Messages {
+            return;
+        }
+        for (slot, value) in [
+            (&mut self.cache_creation, &usage.cache_creation_input_tokens),
+            (&mut self.cache_read, &usage.cache_read_input_tokens),
+        ] {
+            match value {
+                None => {}
+                Some(Cache::Count(count)) => *slot = Some(*count),
+                Some(Cache::Bad) => self.cache_bad = true,
+            }
+        }
+    }
+
     /// Both counts of one usage object, or nothing: a count never completes another object's.
     fn whole(&mut self, usage: &Usage) {
+        self.note_cache(usage);
         match usage.pair(self.route) {
             // A second complete usage object contradicts the first.
             Ok((Some(_), Some(_))) if self.counted => self.invalid = true,
@@ -576,11 +802,11 @@ impl Reader {
                 self.stage = Stage::Started;
                 // The start's output is a placeholder; only a delta supplies the final. The input
                 // count is the start's own evidence: a later delta never repairs its absence.
-                match doc
-                    .message
-                    .and_then(|message| message.usage)
-                    .map(|usage| usage.pair(self.route))
-                {
+                let start = doc.message.and_then(|message| message.usage);
+                if let Some(usage) = &start {
+                    self.note_cache(usage);
+                }
+                match start.map(|usage| usage.pair(self.route)) {
                     Some(Ok((Some(input), _))) => self.input = Some(input),
                     _ => self.invalid = true,
                 }
@@ -592,6 +818,7 @@ impl Reader {
                 }
                 self.stage = Stage::Delta;
                 if let Some(usage) = &doc.usage {
+                    self.note_cache(usage);
                     match usage.pair(self.route) {
                         Ok((input, output)) => {
                             self.input = input.or(self.input);
@@ -691,6 +918,10 @@ impl Reader {
 }
 
 impl UsageObserver for Reader {
+    fn dispatch(&mut self) -> Result<(), JournalError> {
+        self.ticket.open().map_err(|_| JournalError)
+    }
+
     fn chunk(&mut self, bytes: &[u8]) {
         let mut bytes = bytes;
         if self.mode == Mode::Undecided {
@@ -738,10 +969,21 @@ impl UsageObserver for Reader {
     }
 
     fn finish(mut self: Box<Self>, end: StreamEnd) -> io::Result<()> {
+        // Never dispatched: nothing was journaled or sent, whatever the end. Dropping the ticket
+        // releases a budgeted attempt's reservation.
+        if !self.ticket.opened {
+            return Ok(());
+        }
+        // Journaled but stopped before the first request byte: the pending record is closed as
+        // not delivered and a budgeted reservation is released, never left charged.
+        if end == StreamEnd::NotSent {
+            return self.ticket.settle_unsent();
+        }
         let outcome = match end {
             StreamEnd::Interrupted => Err(UsageUnknownReason::Interrupted),
             StreamEnd::ClientGone => Err(UsageUnknownReason::ClientGone),
-            StreamEnd::NotDelivered => Err(UsageUnknownReason::NotDelivered),
+            // The write-ahead record exists, so the provider may have billed it.
+            StreamEnd::NotDelivered | StreamEnd::NotSent => Err(UsageUnknownReason::NotDelivered),
             StreamEnd::Encoded => Err(UsageUnknownReason::Unsupported),
             StreamEnd::Complete => {
                 match self.mode {
@@ -773,6 +1015,15 @@ impl UsageObserver for Reader {
                 }
             }
         };
-        self.ticket.settle(outcome)
+        // A budgeted attempt settles at the usage as the row prices it (Anthropic's cache counts
+        // at the input rate); a count that cannot be summed or read leaves it charged.
+        let budget_usage = match outcome {
+            Ok((input, output)) if !self.cache_bad => {
+                egress_budget::settled_input_tokens(input, self.cache_creation, self.cache_read)
+                    .map(|input| (input, output))
+            }
+            _ => None,
+        };
+        self.ticket.settle(outcome, budget_usage)
     }
 }

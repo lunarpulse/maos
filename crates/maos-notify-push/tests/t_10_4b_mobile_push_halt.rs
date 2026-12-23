@@ -34,6 +34,19 @@ use mira::{
     DIAGNOSTIC_CONFIDENCE_TAG as MIRA_DIAGNOSTIC_TAG,
 };
 
+/// Every fixture URL is an IP literal: no name is ever resolved.
+struct NoNames;
+
+impl maos_domain::outbound::ResolveHost for NoNames {
+    fn resolve(
+        &self,
+        _host: &str,
+        _port: u16,
+    ) -> Result<Vec<std::net::IpAddr>, maos_domain::outbound::ResolveFailed> {
+        Err(maos_domain::outbound::ResolveFailed)
+    }
+}
+
 #[derive(Debug)]
 struct CapturedRequest {
     method: String,
@@ -138,7 +151,23 @@ fn t_10_4b_mobile_push_fires_on_mira_halt_over_real_transport() {
     let (url, rx) = spawn_one_shot_server();
 
     // The REAL mobile-push HTTP adapter, pointed at the live mock gateway.
-    let push = MobilePushHttp::new(PushConfig::new(url, Some("mira-ops-token".into())));
+    // The production recipe (`TimedHttp` behind the outbound policy) with the loopback fixture
+    // admitted; the Host's factory is `maos-bin`'s `for_class`.
+    let each = maos_notify_push::DEFAULT_TIMEOUT;
+    let port = maos_domain::outbound::PolicedPort::new(
+        maos_domain::outbound::PolicedIo::new(
+            maos_secrets::timed_http::TimedHttp::new(maos_secrets::timed_http::Timeouts {
+                connect: each,
+                io: each,
+                overall: each,
+                probe: each,
+            }),
+            NoNames,
+            maos_domain::outbound::OutboundPolicy::strict().allow_loopback_http(),
+        )
+        .expect("TimedHttp never follows a redirect"),
+    );
+    let push = MobilePushHttp::new(PushConfig::new(url, Some("mira-ops-token".into())), port);
 
     // The REAL NotificationDispatcher fan-out (the same dispatcher the halt
     // flow registers channels against) — now with the REAL push transport, not

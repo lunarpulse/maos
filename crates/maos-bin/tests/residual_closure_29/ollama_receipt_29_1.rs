@@ -14,6 +14,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use maos_domain::invariants::i1::{CapabilityToken, TokenId};
+use maos_domain::outbound_declaration::Declarations;
 use maos_domain::ports::inference::{
     InferenceOptions, InferenceRequest, InferenceResponse, ProviderAttribution, StopReason,
     TokenUsage,
@@ -21,13 +22,8 @@ use maos_domain::ports::inference::{
 use maos_domain::ports::SecretStore;
 use maos_providers::{Provider, ProviderError, RecordedCompletion};
 
-// Collaborators the factory reaches through `super::` (mirrors the binary's
-// `main.rs`; the model admission wrapper is the same shared function).
-const ANTHROPIC_ENDPOINT: &str = "https://api.anthropic.com";
-const OPENAI_ENDPOINT: &str = "https://api.openai.com";
-const GEMINI_ENDPOINT: &str = "https://generativelanguage.googleapis.com";
-const KIMI_ENDPOINT: &str = "https://api.moonshot.ai";
-
+// The collaborator the factory reaches through `super::` (mirrors the binary's `main.rs`; the
+// model admission wrapper is the same shared function).
 fn admitted_driver(
     provider: &str,
     default_model: Option<&str>,
@@ -183,10 +179,19 @@ fn field(name: &str, value: &str) -> Vec<u8> {
 /// The ordinary Ollama driver, from the production dispatch match.
 fn ollama_driver(url: &str) -> Arc<dyn Provider> {
     let secrets: Arc<dyn SecretStore> = Arc::new(maos_secrets::EnvSecretStore::new(Vec::new()));
-    drivers::build(BTreeSet::from(["ollama"]), false, &secrets, Some(url))
-        .unwrap()
-        .remove("ollama")
-        .unwrap()
+    // The collector declares the fixture's loopback endpoint exactly as an operator would (D-35.2-12).
+    let declarations =
+        Declarations::parse(&format!("provider={url}")).expect("a literal loopback http endpoint");
+    drivers::build(
+        BTreeSet::from(["ollama"]),
+        false,
+        &secrets,
+        Some(url),
+        &declarations,
+    )
+    .unwrap()
+    .remove("ollama")
+    .unwrap()
 }
 
 fn request(model: &str) -> InferenceRequest {
@@ -690,12 +695,18 @@ fn openai_collector_uses_dated_orchestrator_override_only_for_that_class() {
     let default = maos_bin::model_profiles::default_model("openai").unwrap();
     assert_eq!(default, "gpt-6-luna");
     for (orchestrator, expected) in [(true, "gpt-4o-mini-2024-07-18"), (false, default)] {
-        let io: Arc<dyn maos_domain::ports::IoSubsystemPort> = wire.clone();
-        let driver =
-            drivers::build_with_io(BTreeSet::from(["openai"]), orchestrator, &secrets, None, io)
-                .unwrap()
-                .remove("openai")
-                .unwrap();
+        let hosted = maos_domain::outbound::fixture::policed(wire.clone());
+        let driver = drivers::build_with_io(
+            BTreeSet::from(["openai"]),
+            orchestrator,
+            &secrets,
+            None,
+            &Declarations::default(),
+            hosted,
+        )
+        .unwrap()
+        .remove("openai")
+        .unwrap();
         let mut unpinned = request(PIN);
         unpinned.provider_id = Some("openai".into());
         unpinned.options.model_id = None;

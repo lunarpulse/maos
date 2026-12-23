@@ -10,7 +10,7 @@
 
 use maos_bin::egress_usage::{default_providers, WorkerMeter, MAX_BUFFERED};
 use maos_domain::cost::UsageFrame;
-use maos_egress::{Attempt, StreamEnd, UsageSink};
+use maos_egress::{Attempt, BeginOutcome, StreamEnd, UsageSink};
 use maos_kernel_core::iac::transparency_log::{FrameFilter, FrameKind, TransparencyLogAdapter};
 use std::sync::Arc;
 
@@ -55,14 +55,19 @@ fn a_huge_irrelevant_array_does_not_inflate_the_parse() {
     assert!(body.len() <= MAX_BUFFERED);
 
     let before = peak_rss();
-    let mut observer = meter
+    let BeginOutcome::Metered(mut observer) = meter
         .begin(&Attempt {
             destination: &destination,
             method: "POST",
             route: "/v1/chat/completions",
+            body: b"{}",
+            content_encoded: false,
         })
         .unwrap()
-        .unwrap();
+    else {
+        panic!("a bound provider inference POST is metered");
+    };
+    observer.dispatch().unwrap();
     for chunk in body.as_bytes().chunks(65_536) {
         observer.chunk(chunk);
     }

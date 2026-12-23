@@ -22,7 +22,7 @@ use maos_bin::verify::{sign, verify_report};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
-const LEGS: [&str; 17] = [
+const LEGS: [&str; 22] = [
     "invariant.i1",
     "invariant.i2",
     "invariant.i3",
@@ -37,6 +37,11 @@ const LEGS: [&str; 17] = [
     "invariant.i12",
     "invariant.i13",
     "invariant.i14",
+    "claim.hole4.publisher_pin",
+    "claim.hole1.outbound",
+    "claim.hole3.metering",
+    "claim.hole5.launch_parity",
+    "claim.hole2.operator",
     "corpus.inventory",
     "corpus.enforcement",
     "audit.bundle",
@@ -239,9 +244,27 @@ fn legs_of(payload: &Value) -> Vec<(String, String)> {
         .collect()
 }
 
-/// This fixture does not install the confined probe.
+/// A build without `network` has no Host file loader and no TLS listener to exercise, so
+/// `claim.hole2.operator` has no evidence there: its honest verdict is SKIPPED, never PASS.
+const NETWORK: bool = cfg!(feature = "network");
+
+/// The verdict `claim.hole2.operator` gives in this build when its skip is allowed.
+fn hole2_allowed_verdict() -> &'static str {
+    if NETWORK {
+        "PASS"
+    } else {
+        "SKIPPED(allowed)"
+    }
+}
+
+/// The skips every run of this fixture allows. The fixture does not install the confined probe;
+/// a build without `network` cannot judge the operator door at all.
 fn allow_enforcement() -> Vec<&'static str> {
-    vec!["--allow-skip", "corpus.enforcement"]
+    let mut allowed = vec!["--allow-skip", "corpus.enforcement"];
+    if !NETWORK {
+        allowed.extend(["--allow-skip", "claim.hole2.operator"]);
+    }
+    allowed
 }
 
 #[test]
@@ -263,6 +286,8 @@ fn signed_inventory() {
         let verdict = run.verdict(id);
         if id == "corpus.enforcement" {
             assert_eq!(verdict, "SKIPPED(allowed)", "{id}");
+        } else if id == "claim.hole2.operator" {
+            assert_eq!(verdict, hole2_allowed_verdict(), "{id}:\n{}", run.stdout);
         } else {
             assert_eq!(verdict, "PASS", "{id}:\n{}", run.stdout);
         }
@@ -285,7 +310,10 @@ fn signed_inventory() {
         assert_eq!(verdict.trim_end_matches("(allowed)"), report_verdict);
     }
     assert_eq!(payload["version"], env!("CARGO_PKG_VERSION"));
-    assert_eq!(payload["posture"]["build"], "network");
+    assert_eq!(
+        payload["posture"]["build"],
+        if NETWORK { "network" } else { "air-gap" }
+    );
     assert_eq!(payload["posture"]["offline"], true);
     assert_eq!(payload["result"], "pass");
     assert_eq!(payload["run_id"], run.run_id());
@@ -327,7 +355,9 @@ fn signed_inventory() {
     let public = install.public();
     let mut edits: Vec<Box<dyn Fn(&mut Value)>> = vec![
         Box::new(|d| d["payload"]["version"] = json!("999.0.0")),
-        Box::new(|d| d["payload"]["posture"]["build"] = json!("air-gap")),
+        Box::new(|d| {
+            d["payload"]["posture"]["build"] = json!(if NETWORK { "air-gap" } else { "network" })
+        }),
         Box::new(|d| d["payload"]["legs"][13]["verdict"] = json!("FAIL")),
         Box::new(|d| d["payload"]["legs"][0]["evidence"] = json!("forged")),
         Box::new(|d| d["payload"]["result"] = json!("fail")),
@@ -358,6 +388,37 @@ fn signed_inventory() {
         verify_report(&foreign, &maos_audit::sealed_export::derive_pubkey(&other)).is_ok(),
         "control: the foreign report verifies under its own key"
     );
+}
+
+/// A build without `network` cannot produce a PASS for the operator door: the leg is SKIPPED with
+/// the reason, the run fails without the allowance, and the allowance clears only that leg.
+#[cfg(not(feature = "network"))]
+#[test]
+fn a_build_without_network_skips_the_operator_door_leg_and_cannot_pass_it() {
+    let install = Install::new("no-network");
+    let strict = install.run(&["--offline", "--allow-skip", "corpus.enforcement"]);
+    assert_eq!(strict.code, 1, "{}{}", strict.stdout, strict.stderr);
+    assert_eq!(strict.verdict("claim.hole2.operator"), "SKIPPED");
+    assert!(
+        strict.stdout.contains(
+            "reason: observation unavailable: no evidence: this build has no Host file loader"
+        ),
+        "{}",
+        strict.stdout
+    );
+    let payload = install.report();
+    assert_eq!(payload["result"], "fail");
+    let leg = legs_of(&payload)
+        .into_iter()
+        .find(|(id, _)| id == "claim.hole2.operator")
+        .unwrap();
+    assert_eq!(leg.1, "SKIPPED");
+
+    let mut args = vec!["--offline"];
+    args.extend(allow_enforcement());
+    let allowed = install.run(&args);
+    assert_eq!(allowed.code, 0, "{}{}", allowed.stdout, allowed.stderr);
+    assert_eq!(allowed.verdict("claim.hole2.operator"), "SKIPPED(allowed)");
 }
 
 #[test]
@@ -495,6 +556,14 @@ fn skip_policy() {
     );
     assert_eq!(install.report()["result"], "fail");
     assert_eq!(failed.verdict("invariant.i14"), "PASS");
+    assert_eq!(failed.verdict("claim.hole4.publisher_pin"), "PASS");
+    assert_eq!(failed.verdict("claim.hole1.outbound"), "PASS");
+    assert_eq!(failed.verdict("claim.hole3.metering"), "PASS");
+    assert_eq!(failed.verdict("claim.hole5.launch_parity"), "PASS");
+    assert_eq!(
+        failed.verdict("claim.hole2.operator"),
+        hole2_allowed_verdict()
+    );
 
     // An id that names no leg is a usage error: nothing runs, nothing is signed.
     let before = std::fs::read(install.report_path()).unwrap();
@@ -770,4 +839,55 @@ fn report_directory_is_not_probed_through_existing_names() {
     let run = install.run(&args);
     assert_eq!(run.code, 0, "{}{}", run.stdout, run.stderr);
     assert_eq!(std::fs::read_to_string(&victim).unwrap(), "keep me");
+}
+
+/// E35 A0 (R7-1): `--config <host.toml>` resolves the Host file the way `maos serve` does and hands
+/// the view to the legs read-only. A file `serve` would refuse is refused with exit 78 before any
+/// leg runs and no report is published; a valid file leaves every existing verdict unchanged.
+#[cfg(feature = "network")]
+#[test]
+fn config_flag_resolves_the_host_file_and_leaves_the_legs_unchanged() {
+    let install = Install::new("config");
+
+    let bad = install.root.join("bad-host.toml");
+    std::fs::write(&bad, "[host]\nregion = 'EU WEST!'\n").unwrap();
+    let refused = install.run(&["--offline", "--config", bad.to_str().unwrap()]);
+    assert_eq!(refused.code, 78, "{}{}", refused.stdout, refused.stderr);
+    assert!(
+        refused.stderr.contains("host_config_setting"),
+        "{}",
+        refused.stderr
+    );
+    assert!(!refused.stdout.contains("maos verify "), "no leg started");
+    assert!(!install.report_path().exists(), "no report is published");
+
+    let missing = install.run(&["--offline", "--config"]);
+    assert_eq!(missing.code, 2, "{}", missing.stderr);
+    let absent = install.run(&["--config", "/nonexistent/host.toml"]);
+    assert_eq!(absent.code, 78, "{}", absent.stderr);
+    assert!(
+        absent.stderr.contains("host_config_missing"),
+        "{}",
+        absent.stderr
+    );
+
+    let good = install.root.join("host.toml");
+    std::fs::write(
+        &good,
+        "[host]\nregion = 'eu-west'\ninference_mode = 'replay'\n",
+    )
+    .unwrap();
+    let mut plain_args = vec!["--offline"];
+    plain_args.extend(allow_enforcement());
+    let plain = install.run(&plain_args);
+    let mut with_args = vec!["--offline", "--config", good.to_str().unwrap()];
+    with_args.extend(allow_enforcement());
+    let with_config = install.run(&with_args);
+    assert_eq!(plain.code, 0, "{}{}", plain.stdout, plain.stderr);
+    assert_eq!(
+        with_config.code, 0,
+        "{}{}",
+        with_config.stdout, with_config.stderr
+    );
+    assert_eq!(plain.rows(), with_config.rows());
 }

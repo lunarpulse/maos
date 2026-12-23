@@ -68,7 +68,7 @@ mod tests {
     fn provider_driver_alias_resolves() {
         let _: Box<dyn ProviderDriver> = Box::new(
             AnthropicProvider::with_api_key(
-                std::sync::Arc::new(MockTransport),
+                maos_domain::outbound::fixture::policed(std::sync::Arc::new(MockTransport)),
                 "http://test".into(),
                 "model".into(),
                 "key".into(),

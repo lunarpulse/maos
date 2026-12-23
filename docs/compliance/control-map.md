@@ -32,7 +32,7 @@ command must run at least one test; "0 tests" is not evidence.
 ## Installed verification (25.1)
 
 On an installed Host, `maos verify --offline` evaluates the legs `invariant.i1`..`invariant.i14`,
-`corpus.inventory`, `corpus.enforcement` and `audit.bundle`, prints one verdict per leg
+`claim.hole4.publisher_pin`, `claim.hole1.outbound`, `claim.hole3.metering`, `claim.hole5.launch_parity`, `claim.hole2.operator`, `corpus.inventory`, `corpus.enforcement` and `audit.bundle`, prints one verdict per leg
 (`PASS`, `FAIL` or `SKIPPED`, where `SKIPPED` is never a pass) and signs the report. It does
 **not** execute the SIEM seal test or the operator-authorization test above, so a passing offline
 run does not substantiate either row; the rows' commands are source-tree commands and need a

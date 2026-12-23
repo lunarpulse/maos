@@ -19,6 +19,13 @@
 //! audit_rotate_bytes = 268435456       # MAOS_AUDIT_ROTATE_BYTES (default 256 MiB)
 //! audit_rotate_days = 30               # MAOS_AUDIT_ROTATE_DAYS (default 30)
 //! audit_keep_days = 365                # MAOS_AUDIT_KEEP_DAYS (default unset; at least 90)
+//! budget_policy_file = "/etc/maos/budget.json"   # MAOS_BUDGET_POLICY_FILE (absent: no budgets)
+//! budget_refusal = "warn"              # MAOS_BUDGET_REFUSAL: warn (absent; v1.2.0) or refuse
+//! publisher_pins_file = "/etc/maos/publisher-pins.json"  # MAOS_PUBLISHER_PINS_FILE (absent: no installed Spirit boots)
+//! outbound_private = ["provider=http://127.0.0.1:11434"]  # MAOS_OUTBOUND_PRIVATE (list; <class>=<scheme>://<host>:<port>; absent: none declared)
+//! sso_issuers = ["https://idp.example"]          # MAOS_SSO_ISSUERS (list; joined with ",")
+//! sso_audience = "maos-door"                     # MAOS_SSO_AUDIENCE
+//! sso_jwks_file = "jwks.json"                    # JSON placed in MAOS_SSO_JWKS (64 KiB bound)
 //!
 //! [[host.spirits]]
 //! manifest = "spirits/butler/manifest.toml"   # a topology entry; `path` is an alias
@@ -47,25 +54,99 @@ const ENV_DOOR_BIND: &str = "MAOS_OPERATOR_HTTP_BIND";
 const ENV_REGION: &str = "MAOS_REGION_HOME";
 const ENV_CRYPTO: &str = "MAOS_CRYPTO_PROVIDER";
 const ENV_INFERENCE: &str = "MAOS_INFERENCE_MODE";
+const ENV_BUDGET_POLICY_FILE: &str = crate::budget_policy::POLICY_FILE_ENV;
+const ENV_BUDGET_REFUSAL: &str = crate::budget_gate::REFUSAL_ENV;
+const ENV_PUBLISHER_PINS_FILE: &str = crate::publisher_trust::FILE_ENV;
+const ENV_OUTBOUND_PRIVATE: &str = crate::outbound_io::DECLARATIONS_ENV;
+const ENV_SSO_ISSUERS: &str = "MAOS_SSO_ISSUERS";
+const ENV_SSO_AUDIENCE: &str = "MAOS_SSO_AUDIENCE";
+const ENV_SSO_JWKS: &str = "MAOS_SSO_JWKS";
+const ENV_SSO_DISCOVERY_ISSUER: &str = "MAOS_SSO_DISCOVERY_ISSUER";
+const ENV_SSO_ALGS: &str = "MAOS_SSO_ALGS";
+const ENV_SSO_JWKS_TTL: &str = "MAOS_SSO_JWKS_TTL_SECS";
+const ENV_SSO_JWKS_MIN_REFRESH: &str = "MAOS_SSO_JWKS_MIN_REFRESH_SECS";
 
-/// Every Host-level setting: its `[host]` key and its registered environment name.
-/// The Host file accepts no other setting key (`deny_unknown_fields`).
-pub const HOST_SETTINGS: &[(&str, &str)] = &[
-    ("home", ENV_HOME),
-    ("door_bind", ENV_DOOR_BIND),
-    ("region", ENV_REGION),
-    ("crypto_provider", ENV_CRYPTO),
-    ("inference_mode", ENV_INFERENCE),
+/// What an absent setting means (E35 AD-17). `Closed`: a security setting whose absence leaves the
+/// guarded capability off or refusing. `Default`: an operational setting with a documented default that
+/// opens no control. `Warn`: allowed only for `budget_refusal` (the SQ-4 exception).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Absent {
+    Closed,
+    Default(&'static str),
+    Warn,
+}
+
+/// Every Host-level setting: its `[host]` key, its registered environment name and its absent class.
+/// The Host file accepts no other setting key (`deny_unknown_fields`). List keys take a TOML array;
+/// an element containing `,` is refused, then the array is joined with `,` into the environment name.
+pub const HOST_SETTINGS: &[(&str, &str, Absent)] = &[
+    (
+        "home",
+        ENV_HOME,
+        Absent::Default("the data-root precedence"),
+    ),
+    ("door_bind", ENV_DOOR_BIND, Absent::Closed),
+    (
+        "region",
+        ENV_REGION,
+        Absent::Default("unset: no region pinning"),
+    ),
+    ("crypto_provider", ENV_CRYPTO, Absent::Default("ring")),
+    (
+        "inference_mode",
+        ENV_INFERENCE,
+        Absent::Default("deterministic unless a cassette selects replay or --live selects live"),
+    ),
     (
         "audit_rotate_bytes",
         maos_cli::audit_rotation::ENV_ROTATE_BYTES,
+        Absent::Default("268435456"),
     ),
     (
         "audit_rotate_days",
         maos_cli::audit_rotation::ENV_ROTATE_DAYS,
+        Absent::Default("30"),
     ),
-    ("audit_keep_days", maos_cli::audit_rotation::ENV_KEEP_DAYS),
+    (
+        "audit_keep_days",
+        maos_cli::audit_rotation::ENV_KEEP_DAYS,
+        Absent::Default("unset: no audit record is deleted"),
+    ),
+    ("budget_policy_file", ENV_BUDGET_POLICY_FILE, Absent::Closed),
+    // The one `warn` (E35 SQ-4): in v1.2.0 an absent switch lets an unbudgeted Spirit start with a
+    // logged warning; the release after v1.2.0 makes it `closed` and re-pins the unit test.
+    ("budget_refusal", ENV_BUDGET_REFUSAL, Absent::Warn),
+    // E35 AD-22: absent, no installed Spirit is anchored, so every one is refused at boot.
+    (
+        "publisher_pins_file",
+        ENV_PUBLISHER_PINS_FILE,
+        Absent::Closed,
+    ),
+    // E35 AD-18: absent, no endpoint is declared, so every outbound class admits public https only.
+    ("outbound_private", ENV_OUTBOUND_PRIVATE, Absent::Closed),
+    ("sso_issuers", ENV_SSO_ISSUERS, Absent::Closed),
+    ("sso_audience", ENV_SSO_AUDIENCE, Absent::Closed),
+    ("sso_jwks_file", ENV_SSO_JWKS, Absent::Closed),
+    (
+        "sso_discovery_issuer",
+        ENV_SSO_DISCOVERY_ISSUER,
+        Absent::Closed,
+    ),
+    ("sso_algs", ENV_SSO_ALGS, Absent::Default("RS256,ES256")),
+    (
+        "sso_jwks_ttl_secs",
+        ENV_SSO_JWKS_TTL,
+        Absent::Default("3600"),
+    ),
+    (
+        "sso_jwks_min_refresh_secs",
+        ENV_SSO_JWKS_MIN_REFRESH,
+        Absent::Default("30"),
+    ),
 ];
+
+/// The most a `sso_jwks_file` may hold.
+const MAX_JWKS_BYTES: u64 = 64 * 1024;
 
 /// The stable error kind of a typed boot refusal.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -81,6 +162,9 @@ pub enum HostConfigKind {
     A2aPeer,
     A2a,
     A2aUnsupportedBuild,
+    RemoteDoor,
+    RemoteDoorSso,
+    RemoteDoorUnsupportedBuild,
 }
 
 impl HostConfigKind {
@@ -97,6 +181,12 @@ impl HostConfigKind {
             Self::A2aPeer => "host_config_a2a_peer",
             Self::A2a => "host_config_a2a",
             Self::A2aUnsupportedBuild => "a2a_unsupported_build",
+            // maos-control: remote_operator_door
+            Self::RemoteDoor => "host_config_remote_door",
+            // maos-control: remote_operator_door
+            Self::RemoteDoorSso => "host_config_remote_door_sso",
+            // maos-control: remote_operator_door
+            Self::RemoteDoorUnsupportedBuild => "remote_door_unsupported_build",
         }
     }
 }
@@ -139,6 +229,17 @@ struct HostSection {
     audit_rotate_bytes: Option<SettingValue>,
     audit_rotate_days: Option<SettingValue>,
     audit_keep_days: Option<SettingValue>,
+    budget_policy_file: Option<String>,
+    budget_refusal: Option<String>,
+    publisher_pins_file: Option<String>,
+    outbound_private: Option<SettingValue>,
+    sso_issuers: Option<SettingValue>,
+    sso_audience: Option<String>,
+    sso_jwks_file: Option<String>,
+    sso_discovery_issuer: Option<String>,
+    sso_algs: Option<SettingValue>,
+    sso_jwks_ttl_secs: Option<SettingValue>,
+    sso_jwks_min_refresh_secs: Option<SettingValue>,
     #[serde(default)]
     spirits: Vec<CastEntry>,
     /// Story 22-8 (D-22-8-07 A) — `[[host.a2a_peers]]`: the operator's ADR-012 consent between
@@ -150,6 +251,10 @@ struct HostSection {
     /// typed `host_config_a2a` refusal. Absent: no listener. A table carries no `MAOS_*` name.
     #[serde(default)]
     a2a: Option<toml::Value>,
+    /// Story 35.9 (D-35.9-01 A, -06 A) — `[host.remote_door]`, parsed as a value so every shape
+    /// error is the typed `host_config_remote_door` refusal. Absent: no off-host door.
+    #[serde(default)]
+    remote_door: Option<toml::Value>,
 }
 
 /// The keys of `[[topology.spirits]]` plus `installed`. `host` is parsed only so its
@@ -173,9 +278,22 @@ pub enum CastSpirit {
 pub struct HostConfig {
     path: PathBuf,
     section: HostSection,
+    /// The keys the file sets, each as its environment name and final text value (lists joined,
+    /// the JWKS file read), in `HOST_SETTINGS` order. One conversion, shared by boot and verify.
+    settings: Vec<(&'static str, String)>,
     cast: Vec<CastSpirit>,
     a2a: Option<crate::host_a2a::A2aHostConfig>,
+    #[cfg(feature = "online-adapters")]
+    remote_door: Option<crate::host_remote_door::RemoteDoorHostConfig>,
 }
+
+/// Story 35.9 (D-35.9-01 A) — every Host TABLE and its absent class. `HOST_SETTINGS` holds scalar
+/// keys that map to an environment name; a table maps to none (ADR-071 §2), so its class is
+/// declared here. An absent table opens nothing.
+pub const HOST_TABLES: &[(&str, Absent)] = &[
+    ("host.a2a", Absent::Closed),
+    ("host.remote_door", Absent::Closed),
+];
 
 /// `maos serve --config <path>` — the only form.
 pub fn parse_serve_args(args: &[String]) -> Result<PathBuf, String> {
@@ -183,6 +301,77 @@ pub fn parse_serve_args(args: &[String]) -> Result<PathBuf, String> {
         [flag, path] if flag == "--config" && !path.starts_with("--") => Ok(PathBuf::from(path)),
         _ => Err("maos serve: expected: serve --config <host.toml>".into()),
     }
+}
+
+/// What [`resolve_for_serve`] resolved from one Host file.
+#[derive(Debug)]
+pub struct ResolvedHost {
+    pub config: HostConfig,
+    /// The cast's installed members, in cast order, with their installed manifest paths.
+    pub installed: Vec<(String, PathBuf)>,
+    /// Every installed package of the registry root (boot's `host_knows` reads the same set).
+    pub inventory: Vec<(String, PathBuf)>,
+}
+
+/// Why [`resolve_for_serve`] refused: the Host file (a typed `host_config_*` refusal) or the
+/// registry inventory it selects the cast from.
+#[derive(Debug)]
+pub enum ResolveError {
+    Host(HostConfigError),
+    Inventory(String),
+}
+
+impl std::fmt::Display for ResolveError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Host(error) => error.fmt(f),
+            Self::Inventory(why) => write!(f, "cannot read the installed inventory: {why}"),
+        }
+    }
+}
+
+impl std::error::Error for ResolveError {}
+
+impl From<HostConfigError> for ResolveError {
+    fn from(error: HostConfigError) -> Self {
+        Self::Host(error)
+    }
+}
+
+/// Read, validate and apply the Host file exactly as `maos serve` does (story 35.7): load it,
+/// apply its overlay to this process's environment (a set variable overrides a key; done before
+/// any worker task reads the environment), reconcile the older files, and pick the cast's
+/// installed members from the registry inventory. `maos serve` and `maos preflight --config` both
+/// call this one function, so a Host file is refused with the same code by both. It reads files
+/// and writes none.
+///
+/// # Errors
+/// The Host file is refused, or the registry inventory cannot be read.
+pub fn resolve_for_serve(path: &Path) -> Result<ResolvedHost, ResolveError> {
+    let config = HostConfig::load(path)?;
+    for (name, value) in config.env_overlay(&|name| std::env::var_os(name).is_some()) {
+        std::env::set_var(name, value);
+    }
+    let operator_toml = std::env::var_os("HOME").and_then(|home| {
+        std::fs::read_to_string(PathBuf::from(home).join(".config/maos/operator.toml")).ok()
+    });
+    let config_toml = match maos_domain::operator_door::maos_home() {
+        Ok(Some(home)) => std::fs::read_to_string(home.join("config.toml")).ok(),
+        _ => None,
+    };
+    config.reconcile_older_files(
+        &|name| std::env::var(name).ok(),
+        operator_toml.as_deref(),
+        config_toml.as_deref(),
+    )?;
+    let inventory = maos_registry::storage::LocalFsRegistryStorage::default_installed_manifests()
+        .map_err(|error| ResolveError::Inventory(error.to_string()))?;
+    let installed = config.select_installed(inventory.clone())?;
+    Ok(ResolvedHost {
+        config,
+        installed,
+        inventory,
+    })
 }
 
 /// The home region that stamps rows: the ONE value the composition root passes to
@@ -195,17 +384,41 @@ pub fn stamped_home_region() -> Option<maos_domain::region::Region> {
 
 impl HostConfig {
     pub fn load(path: &Path) -> Result<Self, HostConfigError> {
+        Self::load_with(path, &|name| std::env::var(name).ok())
+    }
+
+    /// [`Self::load`] over an explicit environment lookup: the SSO mode check reads the names the
+    /// process already holds, since a set variable fills what the file leaves out.
+    pub fn load_with(
+        path: &Path,
+        env: &dyn Fn(&str) -> Option<String>,
+    ) -> Result<Self, HostConfigError> {
         let text = std::fs::read_to_string(path)
             .map_err(|e| refuse(HostConfigKind::Missing, format!("{}: {e}", path.display())))?;
-        let file: HostFile = toml::from_str(&text)
-            .map_err(|e| refuse(HostConfigKind::Parse, format!("{}: {e}", path.display())))?;
+        let file: HostFile = toml::from_str(&text).map_err(|e| {
+            refuse(
+                HostConfigKind::Parse,
+                format!("{}: {}", path.display(), crate::toml_reason::of(&text, &e)),
+            )
+        })?;
         let section = file.host;
-        for (key, _) in HOST_SETTINGS {
-            if let Some(value) = setting(&section, key) {
+        // Absolute, without resolving symlinks: the protected readers refuse a relative path and
+        // check symlinks themselves.
+        let dir = match path.parent() {
+            Some(parent) if !parent.as_os_str().is_empty() => parent,
+            _ => Path::new("."),
+        };
+        let base = std::path::absolute(dir)
+            .map_err(|e| refuse(HostConfigKind::Missing, format!("{}: {e}", path.display())))?;
+        let base = base.as_path();
+        let mut settings = Vec::new();
+        for (key, env_name, _) in HOST_SETTINGS {
+            if let Some(value) = setting(&section, key, base)? {
                 validate_setting(key, &value)?;
+                settings.push((*env_name, value));
             }
         }
-        let base = path.parent().unwrap_or_else(|| Path::new("."));
+        check_sso_modes(&settings, env)?;
         let mut cast = Vec::with_capacity(section.spirits.len());
         for (index, entry) in section.spirits.iter().enumerate() {
             cast.push(admit_entry(index, entry, base)?);
@@ -224,11 +437,32 @@ impl HostConfig {
             .clone()
             .map(|table| crate::host_a2a::A2aHostConfig::admit(table, base))
             .transpose()?;
+        // The off-host door is an online adapter too (TLS): never silently ignored.
+        #[cfg(not(feature = "online-adapters"))]
+        if section.remote_door.is_some() {
+            return Err(refuse(
+                HostConfigKind::RemoteDoorUnsupportedBuild,
+                "[host.remote_door] is configured, but this build has no online adapters (the off-host operator door is unsupported)",
+            ));
+        }
+        #[cfg(feature = "online-adapters")]
+        let remote_door = section
+            .remote_door
+            .clone()
+            .map(|table| crate::host_remote_door::RemoteDoorHostConfig::admit(table, base))
+            .transpose()?;
+        #[cfg(feature = "online-adapters")]
+        if remote_door.is_some() {
+            require_sso(&settings, env)?;
+        }
         let config = Self {
             path: path.to_path_buf(),
             section,
+            settings,
             cast,
             a2a,
+            #[cfg(feature = "online-adapters")]
+            remote_door,
         };
         let topology: toml::Value = toml::from_str(&config.topology_toml())
             .map_err(|e| refuse(HostConfigKind::A2aPeer, e.to_string()))?;
@@ -248,6 +482,12 @@ impl HostConfig {
     /// The validated `[host.a2a]` table; `None` means the Host opens no A2A listener.
     pub fn a2a(&self) -> Option<&crate::host_a2a::A2aHostConfig> {
         self.a2a.as_ref()
+    }
+
+    /// The validated `[host.remote_door]` table; `None` means the Host serves no off-host door.
+    #[cfg(feature = "online-adapters")]
+    pub fn remote_door(&self) -> Option<&crate::host_remote_door::RemoteDoorHostConfig> {
+        self.remote_door.as_ref()
     }
 
     pub fn cast(&self) -> &[CastSpirit] {
@@ -333,13 +573,23 @@ impl HostConfig {
     /// The settings to place in the process environment: a key whose environment name is
     /// not already set. A set variable overrides the key (it is never overwritten).
     pub fn env_overlay(&self, is_set: &dyn Fn(&str) -> bool) -> Vec<(&'static str, String)> {
-        HOST_SETTINGS
+        self.settings
             .iter()
-            .filter_map(|(key, env)| {
-                let value = setting(&self.section, key)?;
-                (!is_set(env)).then(|| (*env, value.into_owned()))
-            })
+            .filter(|(env, _)| !is_set(env))
+            .cloned()
             .collect()
+    }
+
+    /// What the process resolves for every `MAOS_*` name once this file is applied: `env` (the
+    /// process environment as it stands) filled by [`Self::env_overlay`]. `maos serve` applies the
+    /// overlay to the process; `maos verify --config` hands this view to its legs. One resolver, so
+    /// the two agree by construction.
+    pub fn effective_settings(
+        &self,
+        env: crate::effective_settings::EffectiveSettings,
+    ) -> crate::effective_settings::EffectiveSettings {
+        let overlay = self.env_overlay(&|name| env.is_set(name));
+        env.filled_by(overlay)
     }
 
     /// D-22-1-05 A: an older file that disagrees with a key this file sets refuses the boot.
@@ -407,31 +657,184 @@ impl HostConfig {
 enum SettingValue {
     Number(i64),
     Text(String),
+    List(Vec<String>),
 }
 
-fn setting<'a>(section: &'a HostSection, key: &str) -> Option<std::borrow::Cow<'a, str>> {
-    use std::borrow::Cow;
-    let number = |value: &'a Option<SettingValue>| {
-        value.as_ref().map(|value| match value {
-            SettingValue::Number(number) => Cow::Owned(number.to_string()),
-            SettingValue::Text(text) => Cow::Borrowed(text.as_str()),
-        })
+/// The text a key reaches its environment name as: a number or string as written, a list of
+/// comma-free elements joined with `,`, a path resolved against the Host file's directory, and for
+/// `sso_jwks_file` the JSON the file holds. `Ok(None)` when the file leaves the key out.
+fn setting(
+    section: &HostSection,
+    key: &str,
+    base: &Path,
+) -> Result<Option<String>, HostConfigError> {
+    let bad = |why: &str| refuse(HostConfigKind::Setting, format!("{key}: {why}"));
+    let scalar = |value: &Option<SettingValue>| match value {
+        None => Ok(None),
+        Some(SettingValue::Number(number)) => Ok(Some(number.to_string())),
+        Some(SettingValue::Text(text)) => Ok(Some(text.clone())),
+        Some(SettingValue::List(_)) => Err(bad("must be a single value, not an array")),
+    };
+    let list = |value: &Option<SettingValue>| match value {
+        None => Ok(None),
+        Some(SettingValue::List(items)) => {
+            if items.is_empty() {
+                return Err(bad("an array must hold at least one element"));
+            }
+            for item in items {
+                if item.contains(',') {
+                    return Err(bad("an element must not contain ','"));
+                }
+                if item.trim().is_empty() {
+                    return Err(bad("an element must not be empty"));
+                }
+            }
+            Ok(Some(items.join(",")))
+        }
+        Some(_) => Err(bad("must be an array of strings")),
+    };
+    let path = |value: &Option<String>| match value.as_deref() {
+        None => Ok(None),
+        Some("") => Err(bad("the path must not be empty")),
+        Some(text) if Path::new(text).is_absolute() => Ok(Some(text.to_owned())),
+        Some(text) => Ok(Some(base.join(text).to_string_lossy().into_owned())),
     };
     match key {
-        "home" => section.home.as_deref().map(Cow::Borrowed),
-        "door_bind" => section.door_bind.as_deref().map(Cow::Borrowed),
-        "region" => section.region.as_deref().map(Cow::Borrowed),
-        "crypto_provider" => section.crypto_provider.as_deref().map(Cow::Borrowed),
-        "inference_mode" => section.inference_mode.as_deref().map(Cow::Borrowed),
-        "audit_rotate_bytes" => number(&section.audit_rotate_bytes),
-        "audit_rotate_days" => number(&section.audit_rotate_days),
-        "audit_keep_days" => number(&section.audit_keep_days),
-        _ => None,
+        "home" => Ok(section.home.clone()),
+        "door_bind" => Ok(section.door_bind.clone()),
+        "region" => Ok(section.region.clone()),
+        "crypto_provider" => Ok(section.crypto_provider.clone()),
+        "inference_mode" => Ok(section.inference_mode.clone()),
+        "audit_rotate_bytes" => scalar(&section.audit_rotate_bytes),
+        "audit_rotate_days" => scalar(&section.audit_rotate_days),
+        "audit_keep_days" => scalar(&section.audit_keep_days),
+        "budget_policy_file" => path(&section.budget_policy_file),
+        "budget_refusal" => Ok(section.budget_refusal.clone()),
+        "publisher_pins_file" => path(&section.publisher_pins_file),
+        "outbound_private" => list(&section.outbound_private),
+        "sso_issuers" => list(&section.sso_issuers),
+        "sso_audience" => Ok(section.sso_audience.clone()),
+        "sso_jwks_file" => path(&section.sso_jwks_file)?
+            .map(|file| read_jwks(key, &file))
+            .transpose(),
+        "sso_discovery_issuer" => Ok(section.sso_discovery_issuer.clone()),
+        "sso_algs" => list(&section.sso_algs),
+        "sso_jwks_ttl_secs" => scalar(&section.sso_jwks_ttl_secs),
+        "sso_jwks_min_refresh_secs" => scalar(&section.sso_jwks_min_refresh_secs),
+        _ => Ok(None),
     }
+}
+
+/// The JSON a `sso_jwks_file` holds: at most 64 KiB, UTF-8, and it must parse as JSON. The
+/// verifier's own rules (`from_static_jwks`) stay the authority on what the key set may contain.
+fn read_jwks(key: &str, file: &str) -> Result<String, HostConfigError> {
+    use std::io::Read;
+    let bad = |why: String| refuse(HostConfigKind::Setting, format!("{key}: {why}"));
+    let mut bytes = Vec::new();
+    std::fs::File::open(file)
+        .and_then(|opened| opened.take(MAX_JWKS_BYTES + 1).read_to_end(&mut bytes))
+        .map_err(|e| bad(format!("cannot read {file}: {e}")))?;
+    if bytes.len() as u64 > MAX_JWKS_BYTES {
+        return Err(bad(format!("{file} is larger than {MAX_JWKS_BYTES} bytes")));
+    }
+    let text = String::from_utf8(bytes).map_err(|_| bad(format!("{file} is not UTF-8")))?;
+    serde_json::from_str::<serde_json::Value>(&text)
+        .map_err(|_| bad(format!("{file} is not JSON")))?;
+    Ok(text)
+}
+
+/// Every `MAOS_SSO_*` name the Host file's `sso_*` keys map to.
+const SSO_NAMES: &[&str] = &[
+    ENV_SSO_ISSUERS,
+    ENV_SSO_AUDIENCE,
+    ENV_SSO_JWKS,
+    ENV_SSO_DISCOVERY_ISSUER,
+    ENV_SSO_ALGS,
+    ENV_SSO_JWKS_TTL,
+    ENV_SSO_JWKS_MIN_REFRESH,
+];
+
+/// Story 35.9 (D-35.9-07 A) — the off-host door takes the assertion as its only credential, so a
+/// Host with no SSO configured at all (no `sso_*` key in the file and no `MAOS_SSO_*` name in the
+/// environment) is refused `host_config_remote_door_sso`. Configured-but-down is not decided here:
+/// the door binds and answers 503 until the verifier is healthy.
+#[cfg(feature = "online-adapters")]
+fn require_sso(
+    settings: &[(&'static str, String)],
+    env: &dyn Fn(&str) -> Option<String>,
+) -> Result<(), HostConfigError> {
+    let configured = SSO_NAMES
+        .iter()
+        .any(|name| settings.iter().any(|(set, _)| set == name) || env(name).is_some());
+    if configured {
+        return Ok(());
+    }
+    Err(refuse(
+        HostConfigKind::RemoteDoorSso,
+        "[host.remote_door] requires SSO: set the sso_* keys in the Host file or the MAOS_SSO_* names \
+         in the environment; the off-host door accepts only a verified per-request assertion",
+    ))
+}
+
+/// SSO is off when the file sets no `sso_*` key. Once it does, the effective configuration (the
+/// environment fills what the file leaves out) must be exactly static (`sso_jwks_file`, issuers,
+/// audience) or discovery (`sso_discovery_issuer`, issuers, audience); a tuning knob is for
+/// discovery only. Any other combination refuses the boot.
+fn check_sso_modes(
+    settings: &[(&'static str, String)],
+    env: &dyn Fn(&str) -> Option<String>,
+) -> Result<(), HostConfigError> {
+    let in_file = |name: &str| settings.iter().any(|(set, _)| *set == name);
+    if !SSO_NAMES.iter().any(|name| in_file(name)) {
+        return Ok(());
+    }
+    use crate::enterprise_identity::SsoDownReason as Down;
+    let held = |name: &str| in_file(name) || env(name).is_some();
+    // The verifier's own rules, in its order; the refusal text is the verifier's `SsoDownReason`.
+    let reason = |down: Down| {
+        refuse(
+            HostConfigKind::Setting,
+            format!("sso_* keys: {down} (from the Host file and the environment)"),
+        )
+    };
+    let (jwks, discovery) = (held(ENV_SSO_JWKS), held(ENV_SSO_DISCOVERY_ISSUER));
+    if jwks && discovery {
+        return Err(reason(Down::KeySourcesConflict));
+    }
+    if !discovery && (held(ENV_SSO_JWKS_TTL) || held(ENV_SSO_JWKS_MIN_REFRESH)) {
+        return Err(reason(Down::TuningWithoutDiscovery));
+    }
+    if !jwks && !discovery {
+        return Err(reason(Down::Missing(ENV_SSO_JWKS)));
+    }
+    for name in [ENV_SSO_ISSUERS, ENV_SSO_AUDIENCE] {
+        if !held(name) {
+            return Err(reason(Down::Missing(name)));
+        }
+    }
+    Ok(())
 }
 
 fn validate_setting(key: &str, value: &str) -> Result<(), HostConfigError> {
     let bad = |why: &str| refuse(HostConfigKind::Setting, format!("{key} = {value:?}: {why}"));
+    if value.contains('\0') {
+        // A key whose elements may be URLs (an operator can paste credentials into one) never echoes
+        // the value: the refusal names the key and the element's position only.
+        if matches!(
+            key,
+            "outbound_private" | "sso_discovery_issuer" | "sso_issuers"
+        ) {
+            let at = value
+                .split(',')
+                .position(|element| element.contains('\0'))
+                .map_or(1, |index| index + 1);
+            return Err(refuse(
+                HostConfigKind::Setting,
+                format!("{key}: element {at}: must not contain a NUL byte"),
+            ));
+        }
+        return Err(bad("must not contain a NUL byte"));
+    }
     match key {
         "home" if !Path::new(value).is_absolute() => Err(bad("must be an absolute path")),
         "door_bind" => match value.parse::<std::net::SocketAddr>() {
@@ -449,12 +852,28 @@ fn validate_setting(key: &str, value: &str) -> Result<(), HostConfigError> {
         "inference_mode" if !matches!(value, "live" | "record" | "replay") => {
             Err(bad("must be live, record or replay"))
         }
+        "budget_refusal" => crate::budget_gate::RefusalMode::parse(value)
+            .map(|_| ())
+            .map_err(|why| bad(&why)),
+        // Each element goes through the domain grammar. The refusal names the element's position
+        // and the rule, never the element: an operator may have pasted credentials into a URL.
+        "outbound_private" => maos_domain::outbound_declaration::Declarations::parse(value)
+            .map(|_| ())
+            .map_err(|why| refuse(HostConfigKind::Setting, format!("{key}: {why}"))),
+        "sso_audience" | "sso_discovery_issuer" if value.trim().is_empty() => {
+            Err(bad("must not be empty"))
+        }
+        "sso_jwks_ttl_secs" | "sso_jwks_min_refresh_secs"
+            if value.trim().parse::<u64>().is_err() =>
+        {
+            Err(bad("must be a whole number of seconds"))
+        }
         // Story 22-6 (D-22-6-08 A): positive whole numbers; expiry never below 90 days.
         "audit_rotate_bytes" | "audit_rotate_days" | "audit_keep_days" => {
             let env = HOST_SETTINGS
                 .iter()
-                .find(|(name, _)| *name == key)
-                .map_or(key, |(_, env)| *env);
+                .find(|(name, _, _)| *name == key)
+                .map_or(key, |(_, env, _)| *env);
             maos_cli::audit_rotation::RotationPolicy::check(env, value)
                 .map(|_| ())
                 .map_err(|why| refuse(HostConfigKind::Setting, format!("{key}: {why}")))
@@ -499,8 +918,13 @@ fn admit_entry(
         .map_err(|e| bad(format!("cannot resolve manifest {manifest}: {e}")))?;
     let text = std::fs::read_to_string(&path)
         .map_err(|e| bad(format!("cannot read manifest {}: {e}", path.display())))?;
-    let root: toml::Value = toml::from_str(&text)
-        .map_err(|e| bad(format!("manifest {} does not parse: {e}", path.display())))?;
+    let root: toml::Value = toml::from_str(&text).map_err(|e| {
+        bad(format!(
+            "manifest {} does not parse: {}",
+            path.display(),
+            crate::toml_reason::of(&text, &e)
+        ))
+    })?;
     if root.get("topology").is_some() {
         return Err(bad(format!(
             "{} is a [topology] manifest; list its Spirits in the Host file",
@@ -514,4 +938,148 @@ fn admit_entry(
         )));
     }
     Ok(CastSpirit::Manifest(path))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Absent, HOST_SETTINGS, HOST_TABLES};
+
+    /// Story 35.9 (D-35.9-01 A) — the absent class of every Host table. A table that is absent
+    /// opens nothing; changing a class, or adding a table without one, fails here.
+    #[test]
+    fn every_table_has_the_absent_class_the_table_gives_it() {
+        assert_eq!(
+            HOST_TABLES,
+            &[
+                ("host.a2a", Absent::Closed),
+                ("host.remote_door", Absent::Closed),
+            ]
+        );
+    }
+
+    /// AC5 — a build without online adapters refuses the table, and never silently ignores it.
+    #[cfg(not(feature = "online-adapters"))]
+    #[test]
+    fn a_build_without_online_adapters_refuses_the_remote_door_table() {
+        let dir = std::env::temp_dir().join(format!("maos-rd-unsupported-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("host.toml");
+        std::fs::write(
+            &file,
+            "[host.remote_door]\nbind = \"127.0.0.1:7601\"\ntls_cert = \"c\"\ntls_key = \"k\"\n",
+        )
+        .unwrap();
+        let error = super::HostConfig::load_with(&file, &|_| None).unwrap_err();
+        assert_eq!(error.kind.as_str(), "remote_door_unsupported_build");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The C-2 table: every key's absent class, spelled out so a new key must be classed here too.
+    const EXPECTED: &[(&str, Absent)] = &[
+        ("home", Absent::Default("the data-root precedence")),
+        ("door_bind", Absent::Closed),
+        ("region", Absent::Default("unset: no region pinning")),
+        ("crypto_provider", Absent::Default("ring")),
+        (
+            "inference_mode",
+            Absent::Default(
+                "deterministic unless a cassette selects replay or --live selects live",
+            ),
+        ),
+        ("audit_rotate_bytes", Absent::Default("268435456")),
+        ("audit_rotate_days", Absent::Default("30")),
+        (
+            "audit_keep_days",
+            Absent::Default("unset: no audit record is deleted"),
+        ),
+        ("budget_policy_file", Absent::Closed),
+        ("budget_refusal", Absent::Warn),
+        ("publisher_pins_file", Absent::Closed),
+        ("outbound_private", Absent::Closed),
+        ("sso_issuers", Absent::Closed),
+        ("sso_audience", Absent::Closed),
+        ("sso_jwks_file", Absent::Closed),
+        ("sso_discovery_issuer", Absent::Closed),
+        ("sso_algs", Absent::Default("RS256,ES256")),
+        ("sso_jwks_ttl_secs", Absent::Default("3600")),
+        ("sso_jwks_min_refresh_secs", Absent::Default("30")),
+    ];
+
+    #[test]
+    fn a_nul_in_a_url_bearing_setting_never_echoes_the_value() {
+        for key in ["outbound_private", "sso_discovery_issuer", "sso_issuers"] {
+            let value = "provider=https://a.example:443,mcp=https://user:hunter2@b.example:8443\0";
+            let text = super::validate_setting(key, value)
+                .expect_err(key)
+                .to_string();
+            assert!(
+                !text.contains("hunter2") && !text.contains("b.example"),
+                "{text}"
+            );
+            assert!(text.contains(key) && text.contains("element 2"), "{text}");
+        }
+        // Other keys keep their quoted value (a path or a mode is not a secret).
+        let text = super::validate_setting("home", "/a\0b")
+            .unwrap_err()
+            .to_string();
+        assert!(text.contains("home = "), "{text}");
+    }
+
+    #[test]
+    fn every_key_has_the_absent_class_the_table_gives_it() {
+        let declared: Vec<(&str, Absent)> = HOST_SETTINGS
+            .iter()
+            .map(|(key, _, absent)| (*key, *absent))
+            .collect();
+        assert_eq!(declared, EXPECTED);
+    }
+
+    /// v1.2.0 only: an absent `budget_refusal` means `warn`. The release after v1.2.0 flips this
+    /// to `Absent::Closed` and changes this test deliberately (RELEASE-HOLDS row 35-4.a).
+    #[test]
+    fn warn_is_the_v1_2_0_default_of_budget_refusal() {
+        let (_, env, absent) = HOST_SETTINGS
+            .iter()
+            .find(|(key, _, _)| *key == "budget_refusal")
+            .expect("budget_refusal is a Host setting");
+        assert_eq!(*env, "MAOS_BUDGET_REFUSAL");
+        assert_eq!(*absent, Absent::Warn);
+        assert_eq!(
+            crate::budget_gate::BudgetGate::resolve(None, None)
+                .expect("an absent switch resolves")
+                .refusal(),
+            crate::budget_gate::RefusalMode::Warn
+        );
+    }
+
+    #[test]
+    fn only_budget_refusal_may_warn_and_a_switch_key_is_closed_or_budget_refusal() {
+        for (key, _, absent) in HOST_SETTINGS {
+            assert!(
+                *absent != Absent::Warn || *key == "budget_refusal",
+                "{key} may not warn: only budget_refusal is the SQ-4 exception"
+            );
+        }
+        let table = std::fs::read_to_string(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../docs/controls/failure-modes.toml"),
+        )
+        .expect("the failure-mode table");
+        let table: toml::Value = toml::from_str(&table).expect("the table parses");
+        let controls = table["control"].as_array().expect("control rows");
+        for control in controls {
+            let Some(switch) = control.get("switch") else {
+                continue;
+            };
+            let key = switch["key"].as_str().expect("switch key");
+            let setting = HOST_SETTINGS
+                .iter()
+                .find(|(name, _, _)| *name == key)
+                .unwrap_or_else(|| panic!("switch key {key} is not a Host setting"));
+            assert!(
+                setting.2 == Absent::Closed || key == "budget_refusal",
+                "switch key {key} must be closed (or budget_refusal)"
+            );
+        }
+    }
 }

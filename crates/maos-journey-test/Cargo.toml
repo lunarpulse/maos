@@ -46,3 +46,10 @@ ulid = "1.1"
 # own inference-seam test does (workspace path crate and a version already locked).
 researcher = { path = "../../spirits/researcher" }
 sha2 = "0.10"
+
+# Story 35.8 — the wave-1 journey (`claims_hold_35`) signs and installs real packages over one home
+# (`launch_host_35_7` support), runs `maos-spirit validate --host`, and reads the failure-mode table.
+maos-registry = { path = "../maos-registry", default-features = false }
+maos-spirit-cli = { path = "../maos-spirit-cli", default-features = false }
+hex = "0.4"
+toml = "0.8"

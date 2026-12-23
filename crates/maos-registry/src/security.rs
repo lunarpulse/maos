@@ -54,7 +54,10 @@ impl RegistrySecurityConfig {
             .cloned()
             .map(toml::Value::try_into)
             .transpose()
-            .map_err(|e| format!("registry security configuration: {e}"))?
+            // The decoder's text quotes the offending value, which may be a URI with credentials.
+            .map_err(|_| {
+                "registry security configuration has a setting of the wrong type".to_owned()
+            })?
             .unwrap_or_default();
         Ok(Self {
             uri: disk.uri,

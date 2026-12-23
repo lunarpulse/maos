@@ -3,6 +3,7 @@
 //! Layered atop `IoSubsystemPort::http_get` with `Accept: text/event-stream`
 //! per the MCP 2024-11-05 SSE binding.
 
+use maos_domain::outbound::PolicedPort;
 use maos_domain::ports::io_subsystem::IoSubsystemPort;
 use maos_domain::ports::mcp::{McpRequest, McpResponse, McpTransportId};
 
@@ -10,12 +11,12 @@ use super::{McpTransport, McpTransportError};
 
 /// SSE transport — long-lived HTTP connection with SSE event parsing.
 pub struct SseTransport {
-    transport_inner: std::sync::Arc<dyn IoSubsystemPort>,
+    transport_inner: PolicedPort,
     endpoint_url: String,
 }
 
 impl SseTransport {
-    pub fn new(transport_inner: std::sync::Arc<dyn IoSubsystemPort>, endpoint_url: String) -> Self {
+    pub fn new(transport_inner: PolicedPort, endpoint_url: String) -> Self {
         Self {
             transport_inner,
             endpoint_url,

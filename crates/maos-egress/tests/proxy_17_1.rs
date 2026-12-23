@@ -1,5 +1,6 @@
 #![cfg(all(unix, feature = "daemon"))]
 
+mod support;
 use maos_domain::host_grant::EgressDestination;
 use maos_egress::{
     Allowlist, BearerTable, Credential, Limits, ProxyConfig, ProxyGuard, Refusal, RefusalSink,
@@ -61,6 +62,7 @@ fn forbidden_destination_waits_for_confirmed_audit_before_any_response_byte() {
             }),
             usage: None,
             limits: Limits::default(),
+            outbound: support::outbound(),
         },
     )
     .unwrap();
@@ -107,6 +109,7 @@ fn an_unconfirmed_refusal_cannot_emit_a_successfully_audited_response() {
             sink: Arc::new(BrokenJournal),
             usage: None,
             limits: Limits::default(),
+            outbound: support::outbound(),
         },
     )
     .unwrap();

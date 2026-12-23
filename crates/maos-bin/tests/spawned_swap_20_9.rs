@@ -113,6 +113,7 @@ async fn admit(
         .handles
         .admit_spawned(
             &maos_bin::admission::AdmissionDeps {
+                budget: &maos_bin::budget_gate::UNCONFIGURED,
                 providers: None,
                 iac: Some(&world.iac),
                 quarantine: None,

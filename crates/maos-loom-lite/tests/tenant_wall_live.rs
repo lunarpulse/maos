@@ -160,6 +160,7 @@ async fn make_store(
         connection_string,
         home_region: home_region.to_string(),
         home_team: home_team.to_string(),
+        outbound: Some(maos_domain::outbound::fixture::private_stream_policy()),
         ..StoreConfig::default()
     })
     .await
@@ -214,6 +215,7 @@ async fn schema_initialization_is_serialized_across_pool_connections() {
         LoomLiteStore::new(StoreConfig {
             connection_string: team_a_conn(),
             pool_size: 4,
+            outbound: Some(maos_domain::outbound::fixture::private_stream_policy()),
             ..StoreConfig::default()
         })
         .await
@@ -349,6 +351,7 @@ async fn tenant_wall_two_datname_physical_absence_and_assignment_matrix() {
     let mismatch_a = LoomLiteStore::new(StoreConfig {
         connection_string: team_a_conn(),
         home_team: "team-b".to_string(),
+        outbound: Some(maos_domain::outbound::fixture::private_stream_policy()),
         ..StoreConfig::default()
     })
     .await
@@ -361,6 +364,7 @@ async fn tenant_wall_two_datname_physical_absence_and_assignment_matrix() {
     let mismatch_b = LoomLiteStore::new(StoreConfig {
         connection_string: team_b_conn(),
         home_team: "team-a".to_string(),
+        outbound: Some(maos_domain::outbound::fixture::private_stream_policy()),
         ..StoreConfig::default()
     })
     .await
@@ -672,6 +676,7 @@ async fn collective_principal_partition_refuses_write_and_replication_apply() {
     let store = LoomLiteStore::new(StoreConfig {
         connection_string,
         home_region: "region-b".into(),
+        outbound: Some(maos_domain::outbound::fixture::private_stream_policy()),
         ..StoreConfig::default()
     })
     .await
@@ -746,6 +751,7 @@ async fn collective_erase_moves_merkle_triple_and_blocks_stale_replication() {
     let store = LoomLiteStore::new(StoreConfig {
         connection_string,
         home_region: "region-a".into(),
+        outbound: Some(maos_domain::outbound::fixture::private_stream_policy()),
         ..StoreConfig::default()
     })
     .await

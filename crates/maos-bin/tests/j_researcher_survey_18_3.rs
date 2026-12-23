@@ -949,6 +949,7 @@ async fn mcp_response_only_principal_is_purged_without_cached_claim_resurrection
     let gated = gate_manifest(MANIFEST, &|name| KNOWN_CLASS_NAMES.contains(&name)).unwrap();
     let admitted = load_admit_start(
         &AdmissionDeps {
+            budget: &maos_bin::budget_gate::UNCONFIGURED,
             providers: None,
             iac: None,
             quarantine: None,

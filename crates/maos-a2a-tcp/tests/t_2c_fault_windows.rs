@@ -183,13 +183,15 @@ async fn t_2c_window_a_unreachable_peer_does_not_wait_on_the_os_backstop() {
     let ca = mk_ca(&clock, "ca-2c-a2");
     let mira_leaf = valid_leaf(&ca, &clock);
     let nash_leaf = valid_leaf(&ca, &clock);
-    // TEST-NET-1 (RFC 5737) — routable-looking, never answers.
+    // A private address nothing answers (the pair's fixture policy admits private answers). It
+    // was TEST-NET-1 (RFC 5737) before the dial went through `VettedAddrs`: a documentation
+    // address is a reserved class, refused whatever is declared.
     let (mira, _nash) = pair(
         &clock,
         &ca,
         &mira_leaf,
         &nash_leaf,
-        "tls://192.0.2.1:9".to_string(),
+        "tls://10.255.255.1:9".to_string(),
     )
     .await;
 

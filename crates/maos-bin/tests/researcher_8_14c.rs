@@ -201,7 +201,10 @@ fn maos_run_researcher_live_once_wires_mcp_port() {
         ])
         .env("HOME", doorless_home::doorless_home())
         .env("XDG_DATA_HOME", home.path.clone())
-        .env("MAOS_MCP_WEB_URI", "http://localhost:19999")
+        // Story 35.2: the Researcher's servers are policed like Butler's: a name over plain
+        // `http` is refused, a loopback literal answers only when declared in class `mcp`.
+        .env("MAOS_MCP_WEB_URI", "http://127.0.0.1:19999")
+        .env("MAOS_OUTBOUND_PRIVATE", "mcp=http://127.0.0.1:19999")
         .current_dir(workspace_root())
         .output()
         .expect("failed to execute maos run researcher --live --once");
@@ -268,6 +271,12 @@ fn researcher_8_14c_mcp_fanout() {
         .env("MAOS_MCP_ARXIV_URI", &arxiv_url)
         .env("MAOS_MCP_GITHUB_URI", &github_url)
         .env("MAOS_MCP_CITATION_GRAPH_URI", &cit_url)
+        .env(
+            "MAOS_OUTBOUND_PRIVATE",
+            [&web_url, &arxiv_url, &github_url, &cit_url]
+                .map(|url| format!("mcp={url}"))
+                .join(","),
+        )
         .current_dir(workspace_root())
         .output()
         .expect("failed to execute maos run researcher --live --once");
@@ -421,6 +430,15 @@ fn run_researcher_with_bearers(
     for ((_, uri_var, bearer_var, canary), (url, _)) in RESEARCHER_BEARERS.iter().zip(&mocks) {
         command.env(uri_var, url).env(bearer_var, canary);
     }
+    // Story 35.2: the loopback mocks are declared in class `mcp`.
+    command.env(
+        "MAOS_OUTBOUND_PRIVATE",
+        mocks
+            .iter()
+            .map(|(url, _)| format!("mcp={url}"))
+            .collect::<Vec<_>>()
+            .join(","),
+    );
     for (name, value) in extra {
         command.env(name, value);
     }

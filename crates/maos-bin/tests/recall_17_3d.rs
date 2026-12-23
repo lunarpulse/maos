@@ -209,6 +209,7 @@ impl World {
 
     fn admission(&self) -> AdmissionDeps<'_> {
         AdmissionDeps {
+            budget: &maos_bin::budget_gate::UNCONFIGURED,
             providers: None,
             iac: None,
             quarantine: None,

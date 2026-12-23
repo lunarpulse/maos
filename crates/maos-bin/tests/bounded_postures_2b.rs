@@ -316,11 +316,40 @@ fn hostname_config_validates_but_the_live_dial_is_ip_only() {
         "a hostname cannot reach the IP-only live dial path"
     );
 
-    let dial_addr = code_window_after(TCP_SOURCE, "fn dial_addr(&self", 12);
+    // The whole method body and the one parser it calls (`peer_endpoint_addr`, shared with
+    // `maos preflight --upgrade`), comments dropped and whitespace removed, so a formatter's line
+    // breaks cannot change the verdict.
+    let body = |signature: &str, end: &str| -> String {
+        code_window_after(TCP_SOURCE, signature, usize::MAX)
+            .split_once(end)
+            .expect("the body ends at its closing brace")
+            .0
+            .split_whitespace()
+            .collect()
+    };
+    let dial_addr = body("fn dial_addr(&self", "\n    }\n");
     assert!(
-        dial_addr.contains("rest.parse::<SocketAddr>()"),
+        dial_addr.contains("peer_endpoint_addr(&cfg.endpoint)"),
+        "the live dial must parse the endpoint with the shared parser"
+    );
+    let parser = body("pub fn peer_endpoint_addr(", "\n}\n");
+    assert!(
+        parser.contains("rest.parse::<SocketAddr>()"),
         "the live transport must parse the endpoint directly as SocketAddr, not resolve DNS"
     );
+    let dial_addr = format!("{dial_addr}{parser}");
+    for resolver in [
+        "to_socket_addrs",
+        "lookup_host",
+        "getaddrinfo",
+        "resolve",
+        "dns",
+    ] {
+        assert!(
+            !dial_addr.to_ascii_lowercase().contains(resolver),
+            "the live dial path must not resolve names: found {resolver}"
+        );
+    }
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -362,6 +391,9 @@ async fn cross_host_bind_refuses_the_zero_own_boot_nonce() {
         None,
     )
     .await
+    .map(|transport| {
+        transport.with_outbound(maos_domain::outbound::fixture::private_stream_policy())
+    })
     .err()
     .expect("bind must refuse boot_nonce = 0 before any identity work");
     assert!(
@@ -413,6 +445,9 @@ hex = "0000000000000000000000000000000000000000000000000000000000000000"
         None,
     )
     .await
+    .map(|transport| {
+        transport.with_outbound(maos_domain::outbound::fixture::private_stream_policy())
+    })
     .err()
     .expect("bind must refuse a zero-nonce peer pin");
     assert!(

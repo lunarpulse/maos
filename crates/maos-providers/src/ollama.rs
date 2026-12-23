@@ -5,13 +5,11 @@
 //! this module.
 //!
 //! No API key required — Ollama runs locally. Endpoint URL defaults to
-//! `http://localhost:11434`; override via `MAOS_OLLAMA_URL` env var.
+//! `http://127.0.0.1:11434`; override via `MAOS_OLLAMA_URL` env var.
 
 use maos_domain::ports::inference::{
-    InferenceOptions, InferenceRequest, InferenceResponse, ProviderAttribution, StopReason,
-    TokenUsage,
+    InferenceRequest, InferenceResponse, ProviderAttribution, StopReason, TokenUsage,
 };
-use maos_domain::ports::IoSubsystemPort;
 
 use crate::provider::{Provider, ProviderError};
 
@@ -19,16 +17,16 @@ use crate::provider::{Provider, ProviderError};
 pub struct OllamaProvider {
     endpoint_url: String,
     model_id: Option<String>,
-    transport: std::sync::Arc<dyn IoSubsystemPort>,
+    transport: maos_domain::outbound::PolicedPort,
 }
 
 impl OllamaProvider {
     /// Create a new Ollama provider.
     ///
     /// No env-gated credential required. `MAOS_OLLAMA_URL` overrides the
-    /// default `http://localhost:11434` endpoint.
+    /// default `http://127.0.0.1:11434` endpoint.
     pub fn new(
-        transport: std::sync::Arc<dyn IoSubsystemPort>,
+        transport: maos_domain::outbound::PolicedPort,
         endpoint_url: String,
         model_id: String,
     ) -> Result<Self, ProviderError> {
@@ -38,7 +36,7 @@ impl OllamaProvider {
     /// As [`Self::new`], with an optional configured default model: without
     /// one, only a request pinning `options.model_id` is served.
     pub fn new_with_default(
-        transport: std::sync::Arc<dyn IoSubsystemPort>,
+        transport: maos_domain::outbound::PolicedPort,
         endpoint_url: String,
         model_id: Option<String>,
     ) -> Result<Self, ProviderError> {
@@ -80,7 +78,7 @@ impl OllamaProvider {
 
         let url = format!("{}/api/chat", self.endpoint_url);
         let reply = crate::provider::post_exchange(
-            &*self.transport,
+            &self.transport,
             &url,
             &body,
             &[("content-type", "application/json")],
@@ -241,7 +239,9 @@ fn ollama_count(json: &serde_json::Value, key: &str) -> Result<u32, ProviderErro
 #[cfg(test)]
 mod tests {
     use super::*;
+    use maos_domain::ports::inference::InferenceOptions;
     use maos_domain::ports::io_subsystem::IoError;
+    use maos_domain::ports::IoSubsystemPort;
 
     struct MockTransport(Vec<u8>);
 
@@ -385,8 +385,8 @@ mod tests {
         let transport =
             std::sync::Arc::new(MockTransport(serde_json::to_vec(&response_json).unwrap()));
         let provider = OllamaProvider::new(
-            transport,
-            "http://localhost:11434".into(),
+            maos_domain::outbound::fixture::policed(transport),
+            "http://127.0.0.1:11434".into(),
             "llama3.1:8b".into(),
         )
         .unwrap();
@@ -408,8 +408,8 @@ mod tests {
         let transport =
             std::sync::Arc::new(MockTransport(serde_json::to_vec(&response_json).unwrap()));
         let provider = OllamaProvider::new(
-            transport,
-            "http://localhost:11434".into(),
+            maos_domain::outbound::fixture::policed(transport),
+            "http://127.0.0.1:11434".into(),
             "llama3.1:8b".into(),
         )
         .unwrap();
@@ -428,8 +428,8 @@ mod tests {
             &serde_json::json!({"model":"llama3.1:8b","message":{"content":"ok"},"done_reason":"stop","prompt_eval_count":1,"eval_count":1}),
         );
         let provider = OllamaProvider::new(
-            transport.clone(),
-            "http://localhost:11434".into(),
+            maos_domain::outbound::fixture::policed(transport.clone()),
+            "http://127.0.0.1:11434".into(),
             "llama3.1:8b".into(),
         )
         .unwrap();

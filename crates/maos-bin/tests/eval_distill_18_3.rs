@@ -2938,7 +2938,7 @@ fn record_through_the_anthropic_driver(judge: &str) -> (Value, Value, Vec<(Strin
         sent: Default::default(),
     });
     let provider = maos_providers::AnthropicProvider::with_api_key(
-        transport.clone(),
+        maos_domain::outbound::fixture::policed(transport.clone()),
         "https://test.invalid".into(),
         judge.into(),
         "sk-ant-api03-DISTILL-KEY".into(),

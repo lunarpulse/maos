@@ -145,8 +145,8 @@ fn rig(
     });
     let provider = Arc::new(CountingProvider {
         inner: AnthropicProvider::with_api_key(
-            transport.clone(),
-            "http://fake.test".into(),
+            maos_domain::outbound::fixture::policed(transport.clone()),
+            "http://127.0.0.1:9".into(),
             MODEL.into(),
             KEY.into(),
         )

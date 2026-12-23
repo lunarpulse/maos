@@ -628,7 +628,7 @@ fn the_tool_turn_is_admitted_for_exactly_the_ids_the_full_resolver_serves() {
     .owner_of(&token)
     .expect("owner");
     let driver = AnthropicProvider::with_api_key(
-        std::sync::Arc::new(NoWire),
+        maos_domain::outbound::fixture::policed(std::sync::Arc::new(NoWire)),
         "https://api.anthropic.com".into(),
         "claude-haiku-5-5".into(),
         "sk-ant-api03-PARITY-0123456789".into(),

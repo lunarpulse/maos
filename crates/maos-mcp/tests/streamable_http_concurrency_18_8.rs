@@ -42,7 +42,7 @@ impl IoSubsystemPort for Rendezvous {
 fn two_calls_on_one_transport_overlap() {
     let port = Arc::new(Rendezvous::default());
     let transport = Arc::new(StreamableHttpTransport::new(
-        Arc::clone(&port) as Arc<dyn IoSubsystemPort>,
+        maos_domain::outbound::fixture::policed(Arc::clone(&port)),
         "http://127.0.0.1:9/mcp".into(),
         None,
     ));

@@ -24,7 +24,7 @@ fn system_prompt_evidence_refusal_precedes_reservation() {
     let h = Bud::with_driver(Plane::sso(override_permit(&alice())), &policy, move |_| {
         Arc::new(
             maos_providers::OpenAiProvider::with_api_key(
-                transport,
+                maos_domain::outbound::fixture::policed(transport),
                 "https://api.openai.com".into(),
                 "gpt-6-sol".into(),
                 "credential-sentinel".into(),

@@ -700,7 +700,9 @@ fn policed(port: &FakePort) -> Arc<dyn Fetcher> {
     ]));
     let policed = PolicedIo::new(port.clone(), dns, OutboundPolicy::strict())
         .expect("the fake port declares no-follow");
-    Arc::new(IoFetcher::new(policed))
+    Arc::new(IoFetcher::new(maos_domain::outbound::PolicedPort::new(
+        policed,
+    )))
 }
 
 fn ok(body: &str) -> Result<Vec<u8>, IoError> {

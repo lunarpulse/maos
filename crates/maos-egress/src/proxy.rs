@@ -5,13 +5,14 @@ use crate::{
     upstream::{Connection, Response},
 };
 use maos_domain::host_grant::EgressDestination;
-use maos_domain::outbound::{classify_ip, IpClass};
+use maos_domain::outbound::{StreamPolicy, VettedAddrs};
+use maos_domain::outbound_declaration::Scheme;
 use parking_lot::{Condvar, Mutex};
 use std::{
     collections::HashMap,
     fs::{self, DirBuilder},
     io::{self, Read, Write},
-    net::{IpAddr, Ipv4Addr, Shutdown, SocketAddr, TcpStream, ToSocketAddrs},
+    net::{Ipv4Addr, Shutdown, TcpStream},
     os::unix::{
         fs::{DirBuilderExt, MetadataExt, PermissionsExt},
         net::{UnixListener, UnixStream},
@@ -66,6 +67,10 @@ pub struct ProxyConfig {
     /// The Worker-bound usage meter. `None` leaves the proxy unmetered; the daemon always binds one.
     pub usage: Option<Arc<dyn UsageSink>>,
     pub limits: Limits,
+    /// The `worker_egress` class's allowance and the resolver that vets every upstream name
+    /// (Story 35.3): a private or loopback upstream answer is admitted only for a destination the
+    /// operator declared (`worker_egress=<scheme>://host:port`), never in code.
+    pub outbound: StreamPolicy,
 }
 
 pub struct Refusal<'a> {
@@ -93,27 +98,54 @@ pub enum StreamEnd {
     Encoded,
     /// The provider answered with a failure status or no reply head arrived.
     NotDelivered,
+    /// No request byte was written: the attempt ended before dispatch (a refused connect, a
+    /// stopped proxy, or a write-ahead step that failed). Nothing reached the provider.
+    NotSent,
 }
 
 /// One dispatched request, as the daemon (not the Worker) describes it. `route` is the upstream
-/// path without its query, for classification only.
+/// path without its query, for classification only. `body` is the whole request body the proxy
+/// will forward unchanged, and `content_encoded` is whether the request carries a
+/// `Content-Encoding` header: a budgeted meter judges the one and refuses the other, never
+/// rewriting either.
 pub struct Attempt<'a> {
     pub destination: &'a EgressDestination,
     pub method: &'a str,
     pub route: &'a str,
+    pub body: &'a [u8],
+    pub content_encoded: bool,
+}
+
+/// A journal write that could not be confirmed. Opaque: it carries nothing and is never
+/// formatted, because the error behind it may hold request or reply content.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct JournalError;
+
+/// What a meter decided about one request, before the proxy connects upstream.
+pub enum BeginOutcome {
+    /// A provider inference attempt: the observer is finished exactly once.
+    Metered(Box<dyn UsageObserver>),
+    /// A request that is not metered.
+    Unmetered,
+    /// The request is refused with this stable code: the proxy answers 503 with the code as the
+    /// body, after the refusal row is confirmed, and opens no upstream connection.
+    Refused(&'static str),
 }
 
 /// The per-Worker usage meter. It is created with the Worker's identity bound, so neither the
 /// request nor the reply can choose whom an outcome is charged to.
 pub trait UsageSink: Send + Sync {
-    /// `Ok(Some)` only for a provider inference attempt, after its write-ahead record is durably
-    /// confirmed; `Ok(None)` for a request that is not metered. `Err` means the record could not
-    /// be confirmed: nothing may be dispatched. An `Err` is never formatted.
-    fn begin(&self, attempt: &Attempt<'_>) -> io::Result<Option<Box<dyn UsageObserver>>>;
+    /// Decide the attempt before the upstream connect (nothing has been sent or opened yet).
+    /// `Err` means a record could not be confirmed: nothing may be dispatched. It is never
+    /// formatted.
+    fn begin(&self, attempt: &Attempt<'_>) -> Result<BeginOutcome, JournalError>;
 }
 
 /// Observes one attempt's forwarded reply bytes and is finished exactly once.
 pub trait UsageObserver: Send {
+    /// The write-ahead step, called once after the upstream connect and before the first request
+    /// byte. `Err` means nothing may be sent; the attempt then ends [`StreamEnd::NotSent`].
+    fn dispatch(&mut self) -> Result<(), JournalError>;
     fn chunk(&mut self, bytes: &[u8]);
     /// Confirm the outcome durably. An `Err` is never formatted: it may hold reply content.
     fn finish(self: Box<Self>, end: StreamEnd) -> io::Result<()>;
@@ -724,6 +756,19 @@ fn refuse(
     reason: &'static str,
     status: u16,
 ) {
+    refuse_with_body(socket, config, shared, destination, reason, status, "");
+}
+
+/// [`refuse`], answering with `body` (a stable code, never request or upstream text).
+fn refuse_with_body(
+    socket: &mut UnixStream,
+    config: &ProxyConfig,
+    shared: &Shared,
+    destination: Option<&EgressDestination>,
+    reason: &'static str,
+    status: u16,
+    body: &'static str,
+) {
     if shared.stop.load(Ordering::Acquire) {
         return;
     }
@@ -745,12 +790,13 @@ fn refuse(
         return;
     }
     let _ = socket.set_write_timeout(Some(config.limits.io_timeout));
-    // Empty error bodies are also correct for HEAD, and cannot echo an upstream
-    // error, a URL, a Worker token or the vendor credential.
-    let head = format!(
-        "HTTP/1.1 {status} Egress Refused\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+    // Error bodies are empty or one of the daemon's own stable codes, so they cannot echo an
+    // upstream error, a URL, a Worker token or the vendor credential.
+    let response = format!(
+        "HTTP/1.1 {status} Egress Refused\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        body.len()
     );
-    let _ = socket.write_all(head.as_bytes());
+    let _ = socket.write_all(response.as_bytes());
 }
 
 fn handle_connection(
@@ -881,7 +927,7 @@ fn handle_connection(
     if shared.stop.load(Ordering::Acquire) {
         return;
     }
-    let (scheme, addresses) = match vetted_addresses(&head.destination) {
+    let (scheme, addresses) = match vetted_addresses(&head.destination, &config.outbound) {
         Ok(value) => value,
         Err(_) => {
             refuse(
@@ -913,11 +959,45 @@ fn handle_connection(
             return;
         }
     };
+    // The meter decides BEFORE the upstream connect (Story 35.5, D-35.5-01 A): a refusal opens no
+    // upstream connection and sends no byte. `metered` finishes the observer on every exit below,
+    // including an early return, so whatever `begin` reserved is never left held.
     let mut metered = Metered {
         observer: None,
         shared,
     };
+    if let Some(usage) = config.usage.as_ref() {
+        match usage.begin(&Attempt {
+            destination: &head.destination,
+            method: head.method,
+            route: head.path.split('?').next().unwrap_or(head.path),
+            body: &body,
+            content_encoded: head
+                .headers
+                .iter()
+                .any(|(name, _)| name.eq_ignore_ascii_case("content-encoding")),
+        }) {
+            Ok(BeginOutcome::Metered(observer)) => metered.observer = Some(observer),
+            Ok(BeginOutcome::Unmetered) => {}
+            Ok(BeginOutcome::Refused(code)) => {
+                refuse_with_body(socket, config, shared, destination, code, 503, code);
+                return;
+            }
+            Err(JournalError) => {
+                refuse(
+                    socket,
+                    config,
+                    shared,
+                    destination,
+                    "usage-journal-unavailable",
+                    502,
+                );
+                return;
+            }
+        }
+    }
     let unjournaled = std::cell::Cell::new(false);
+    let dispatched = std::cell::Cell::new(false);
     let response = Connection::connect(
         &head.destination.host,
         scheme == "https",
@@ -931,21 +1011,16 @@ fn handle_connection(
         // may bill it, so a failure mid-send (or a crash) is still one outcome. A record that
         // cannot be confirmed dispatches nothing: the request is refused with a closed reason and
         // the next one asks the journal again.
-        if let Some(usage) = config.usage.as_ref() {
-            match usage.begin(&Attempt {
-                destination: &head.destination,
-                method: head.method,
-                route: head.path.split('?').next().unwrap_or(head.path),
-            }) {
-                Ok(observer) => metered.observer = observer,
-                Err(error) => {
-                    unjournaled.set(true);
-                    return Err(error);
-                }
+        if let Some(observer) = metered.observer.as_mut() {
+            if observer.dispatch().is_err() {
+                unjournaled.set(true);
+                return Err(io::Error::other("usage journal write failed"));
             }
         }
-        // The confirmation may have waited: a latch set meanwhile still forbids the first write.
+        // The confirmation may have waited: a latch set meanwhile still forbids the first write, and
+        // an attempt stopped here sent nothing (`NotSent`), whatever was journaled.
         shared.admit()?;
+        dispatched.set(true);
         connection.send(&outgoing, &body)?;
         connection.response(head.method, &config.limits)
     });
@@ -959,7 +1034,13 @@ fn handle_connection(
             } else {
                 "upstream-transport-failed"
             };
-            metered.finish(StreamEnd::NotDelivered);
+            // Until the first write was admitted nothing was sent; from there the provider may
+            // have billed it.
+            metered.finish(if dispatched.get() {
+                StreamEnd::NotDelivered
+            } else {
+                StreamEnd::NotSent
+            });
             refuse(socket, config, shared, destination, reason, 502);
             return;
         }
@@ -1176,82 +1257,65 @@ fn append_parts(bytes: &mut Vec<u8>, parts: &[&[u8]], limit: usize) -> io::Resul
     Ok(())
 }
 
+/// Vet the upstream once (D-35.3-03 A): a literal loopback destination is plain `http`, every
+/// other destination `https`; a declaration matches only the scheme the proxy will use. Names
+/// resolve through the injected resolver (D-35.3-04 C), every answer must pass, and the
+/// connection is made only to what passed.
 fn vetted_addresses(
     destination: &EgressDestination,
-) -> io::Result<(&'static str, Vec<SocketAddr>)> {
-    if let Ok(ip) = destination.host.parse::<Ipv4Addr>() {
-        if ip.is_loopback() {
-            return Ok((
-                "http",
-                vec![SocketAddr::new(IpAddr::V4(ip), destination.port)],
-            ));
-        }
-        if classify_ip(IpAddr::V4(ip)) != IpClass::Public {
-            return Err(invalid("unsafe upstream address"));
-        }
-        return Ok((
-            "https",
-            vec![SocketAddr::new(IpAddr::V4(ip), destination.port)],
-        ));
-    }
-    // Resolve once and pass the vetted addresses directly to the TCP connector.
-    // TLS still verifies the original host; mixed public/private answers fail closed.
-    // getaddrinfo has no deadline of its own, so the call runs on a helper
-    // thread under an absolute timeout; a stalled resolver refuses the
-    // request instead of pinning this worker and stop_and_join. A timed-out
-    // helper thread is abandoned (bounded by the distinct granted hostnames).
-    let addresses = resolve_bounded(&destination.host, destination.port)?;
-    Ok(("https", vet_resolved(addresses)?))
-}
-
-/// Every resolved answer must be public; an empty or mixed answer fails closed.
-fn vet_resolved(addresses: Vec<SocketAddr>) -> io::Result<Vec<SocketAddr>> {
-    if addresses.is_empty()
-        || addresses
-            .iter()
-            .any(|address| classify_ip(address.ip()) != IpClass::Public)
-    {
-        return Err(invalid("unsafe upstream resolution"));
-    }
-    Ok(addresses)
-}
-
-const RESOLVE_TIMEOUT: Duration = Duration::from_secs(10);
-
-fn resolve_bounded(host: &str, port: u16) -> io::Result<Vec<SocketAddr>> {
-    let (sender, receiver) = std::sync::mpsc::channel();
-    let host = host.to_owned();
-    thread::spawn(move || {
-        let resolved: Vec<_> = (host.as_str(), port)
-            .to_socket_addrs()
-            .map_or_else(|_| Vec::new(), |addresses| addresses.collect());
-        let _ = sender.send(resolved);
-    });
-    receiver
-        .recv_timeout(RESOLVE_TIMEOUT)
-        .map_err(|_| invalid("dns resolution deadline exceeded"))
+    outbound: &StreamPolicy,
+) -> io::Result<(&'static str, VettedAddrs)> {
+    let plain = destination
+        .host
+        .parse::<Ipv4Addr>()
+        .is_ok_and(|ip| ip.is_loopback());
+    let (scheme, name) = if plain {
+        (Scheme::Http, "http")
+    } else {
+        (Scheme::Https, "https")
+    };
+    let addresses = outbound
+        .vet(scheme, &destination.host, destination.port)
+        .map_err(|_| invalid("unsafe upstream resolution"))?;
+    Ok((name, addresses))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    struct Answer(Vec<std::net::IpAddr>);
+
+    impl maos_domain::outbound::ResolveHost for Answer {
+        fn resolve(
+            &self,
+            _host: &str,
+            _port: u16,
+        ) -> Result<Vec<std::net::IpAddr>, maos_domain::outbound::ResolveFailed> {
+            Ok(self.0.clone())
+        }
+    }
+
+    fn vet(answers: &[&str]) -> io::Result<(&'static str, VettedAddrs)> {
+        let policy = StreamPolicy::new(
+            maos_domain::outbound::OutboundPolicy::strict(),
+            Arc::new(Answer(answers.iter().map(|a| a.parse().unwrap()).collect())),
+        );
+        let destination: EgressDestination = "api.example.com:443".to_owned().try_into().unwrap();
+        vetted_addresses(&destination, &policy)
+    }
+
     /// 23-0b: a resolved answer in 3fff::/20 (RFC 9637 documentation) is
     /// refused like any other non-public answer; its neighbours are not.
     #[test]
     fn a_resolved_answer_in_the_rfc_9637_block_is_refused() {
-        let answer = |text: &str| vec![SocketAddr::new(text.parse().unwrap(), 443)];
         for refused in ["3fff::1", "3fff:fff:ffff:ffff:ffff:ffff:ffff:ffff"] {
-            assert!(vet_resolved(answer(refused)).is_err(), "{refused}");
+            assert!(vet(&[refused]).is_err(), "{refused}");
         }
         for admitted in ["3fff:1000::1", "3ffe:ffff::1", "2606:4700::1111"] {
-            assert!(vet_resolved(answer(admitted)).is_ok(), "{admitted}");
+            assert!(vet(&[admitted]).is_ok(), "{admitted}");
         }
-        assert!(vet_resolved(vec![]).is_err());
-        assert!(vet_resolved(vec![
-            SocketAddr::new("2606:4700::1111".parse().unwrap(), 443),
-            SocketAddr::new("3fff::1".parse().unwrap(), 443),
-        ])
-        .is_err());
+        assert!(vet(&[]).is_err());
+        assert!(vet(&["2606:4700::1111", "3fff::1"]).is_err());
     }
 }

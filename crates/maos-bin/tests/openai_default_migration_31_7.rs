@@ -464,7 +464,7 @@ impl Rig {
 fn luna_driver(wire: &Arc<Wire>, key: &str) -> Arc<dyn Provider> {
     Arc::new(
         OpenAiProvider::with_api_key(
-            wire.clone(),
+            maos_domain::outbound::fixture::policed(wire.clone()),
             "https://api.openai.com".into(),
             LUNA.into(),
             key.into(),
@@ -875,7 +875,7 @@ fn a_responses_rejection_withholds_the_vendor_body_for_every_status() {
                 (status == 429).then_some("7"),
             );
             let driver = OpenAiProvider::with_api_key(
-                wire.clone(),
+                maos_domain::outbound::fixture::policed(wire.clone()),
                 "https://api.openai.com".into(),
                 model.into(),
                 KEY.into(),

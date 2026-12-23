@@ -9,6 +9,15 @@
 //! non-`tcp://` scheme, a non-loopback endpoint and a malformed token, so
 //! this module maps those typed errors instead of re-implementing the checks.
 //!
+//! Story 35.9 (D-35.9-11 A): `MAOS_OPERATOR_HTTP_ENDPOINT=https://<host>:<port>` ALONE names
+//! an off-host door. It needs `MAOS_OPERATOR_CA_FILE` (the server certificate is verified
+//! against that CA and nothing else) and an operator assertion; the door bearer is never
+//! sent, and a set `MAOS_OPERATOR_BEARER_TOKEN` is a configuration error, all before any
+//! connection. Every failure to reach or trust such a door is [`DoorError::Unresponsive`]
+//! (exit 69) and never [`DoorError::ConnectRefused`], so the local home-lock probe and the
+//! offline child never run for a remote door. `maosctl` is an operator tool outside the Host
+//! claim; the TLS client is behind the `tls` feature.
+//!
 //! NO HTTP CRATE. The wire client is the Story 5.5a hand-rolled
 //! `fetch_live_sandbox_report` generalised to GET + POST with a bearer
 //! header, an optional body and a `Content-Length`. The read deadline is the
@@ -35,6 +44,9 @@ pub const ENV_TOKEN: &str = "MAOS_OPERATOR_BEARER_TOKEN";
 /// Optional protected file holding the operator's identity assertion (a compact JWT). Read
 /// for EVERY door request and sent as the [`ASSERTION_HEADER`]; the value never enters argv.
 pub const ENV_ASSERTION_FILE: &str = "MAOS_OPERATOR_ASSERTION_FILE";
+/// The PEM file of the certificate authority an `https://` door's server certificate must chain
+/// to (Story 35.9). Required with an https endpoint; unused with a loopback one.
+pub const ENV_CA_FILE: &str = "MAOS_OPERATOR_CA_FILE";
 /// The single request header carrying the operator's identity assertion, next to the bearer.
 pub const ASSERTION_HEADER: &str = "X-Maos-Operator-Assertion";
 /// The response header in which the daemon names the authenticated operator.
@@ -59,10 +71,29 @@ const MAX_RESPONSE_BYTES: usize = 1024 * 1024;
 /// A discovered, validated door: where to connect and what to present.
 pub struct DoorConfig {
     pub endpoint: SocketAddr,
+    /// The door bearer. EMPTY for an https door (`tls` is `Some`): the bearer never goes off-host.
     pub token: String,
     /// The operator's identity assertion, sent on every request when present.
     pub assertion: Option<OperatorAssertion>,
+    /// `Some` for an `https://` door: how to verify its certificate (Story 35.9).
+    pub tls: Option<DoorTls>,
 }
+
+/// The verified-TLS half of an https door: the server name checked against the certificate, the
+/// authority as the operator wrote it (the `Host` header), and a client configuration whose only
+/// trust anchors are the operator's CA file.
+#[cfg(feature = "tls")]
+pub struct DoorTls {
+    server_name: rustls::pki_types::ServerName<'static>,
+    authority: String,
+    /// Every address the host resolved to, in the resolver's order; the TLS name stays the host.
+    addrs: Vec<SocketAddr>,
+    config: std::sync::Arc<rustls::ClientConfig>,
+}
+
+/// A build without the `tls` feature has no https door: the type has no value.
+#[cfg(not(feature = "tls"))]
+pub enum DoorTls {}
 
 /// The operator's identity assertion: one bounded compact JWT. A credential — `Debug` prints
 /// `<redacted>`, there is no `Display`, and the only reader is the explicit [`Self::expose`].
@@ -345,6 +376,201 @@ pub fn resolve_door() -> Result<DoorConfig, DoorError> {
 pub fn resolve_door_with(flag: Option<&OperatorAssertion>) -> Result<DoorConfig, DoorError> {
     let mut config = resolve_endpoint()?;
     config.assertion = resolve_assertion(flag)?;
+    if config.tls.is_some() && config.assertion.is_none() {
+        return Err(DoorError::Config(format!(
+            "maos: an https door takes an operator assertion as its only credential; set \
+             {ENV_ASSERTION_FILE} or pass --assertion-file"
+        )));
+    }
+    Ok(config)
+}
+
+/// The https door's refusals that need no TLS library: the bearer rule and the shape of the
+/// endpoint, so the same error text holds with and without the `tls` feature.
+fn https_refusal_before_tls(token_set: bool) -> Result<(), DoorError> {
+    if token_set {
+        return Err(DoorError::Config(format!(
+            "maos: {ENV_TOKEN} is set together with the https endpoint {ENV_ENDPOINT}; the door \
+             bearer is never sent off-host — unset it and authenticate with an operator \
+             assertion ({ENV_ASSERTION_FILE})"
+        )));
+    }
+    Ok(())
+}
+
+/// `https://<host>:<port>` split into host (no brackets) and a nonzero port. No userinfo, path,
+/// query or fragment.
+#[cfg(feature = "tls")]
+fn parse_https_authority(endpoint: &str) -> Result<(String, u16), String> {
+    let authority = endpoint
+        .strip_prefix("https://")
+        .ok_or_else(|| "not an https:// endpoint".to_owned())?;
+    if authority.contains(['/', '@', '?', '#']) {
+        return Err("expected https://<host>:<port> with no userinfo, path or query".to_owned());
+    }
+    let (host, port) = match authority.strip_prefix('[') {
+        Some(rest) => rest
+            .split_once("]:")
+            .ok_or_else(|| "a bracketed host needs a port: https://[<ip>]:<port>".to_owned())?,
+        None => authority
+            .rsplit_once(':')
+            .ok_or_else(|| "the https endpoint needs a port: https://<host>:<port>".to_owned())?,
+    };
+    if host.is_empty() {
+        return Err("the https endpoint names no host".to_owned());
+    }
+    let port: u16 = port
+        .parse()
+        .map_err(|_| "the https endpoint port is not a number".to_owned())?;
+    if port == 0 {
+        return Err("operator door port zero is not connectable".to_owned());
+    }
+    Ok((host.to_owned(), port))
+}
+
+/// The most addresses one https door name is tried at.
+#[cfg(feature = "tls")]
+const MAX_DOOR_ADDRS: usize = 8;
+
+/// The addresses the https door may connect to: an IP literal as written, a name through the
+/// operating system's resolver (every answer, in order, de-duplicated, at most
+/// [`MAX_DOOR_ADDRS`]).
+#[cfg(feature = "tls")]
+fn resolve_remote_host(host: &str, port: u16) -> Result<Vec<SocketAddr>, String> {
+    use std::net::ToSocketAddrs as _;
+    if let Ok(ip) = host.parse::<std::net::IpAddr>() {
+        return Ok(vec![SocketAddr::new(ip, port)]);
+    }
+    let mut addrs: Vec<SocketAddr> = Vec::new();
+    for addr in (host, port)
+        .to_socket_addrs()
+        .map_err(|error| format!("cannot resolve {host:?}: {error}"))?
+    {
+        if !addrs.contains(&addr) && addrs.len() < MAX_DOOR_ADDRS {
+            addrs.push(addr);
+        }
+    }
+    if addrs.is_empty() {
+        return Err(format!("{host:?} resolved to no address"));
+    }
+    Ok(addrs)
+}
+
+/// Connect to the first of `addrs` that answers: each attempt gets at most `per_attempt`, and the
+/// whole walk at most `total`. The error is the last attempt's.
+///
+/// # Errors
+/// No address answered within the budget (or `addrs` is empty).
+pub fn connect_any(
+    addrs: &[SocketAddr],
+    per_attempt: Duration,
+    total: Duration,
+) -> std::io::Result<TcpStream> {
+    let deadline = Instant::now() + total;
+    let mut last = std::io::Error::new(std::io::ErrorKind::NotFound, "no address to connect to");
+    for addr in addrs {
+        let left = deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::TimedOut,
+                "the connect budget is spent",
+            ));
+        }
+        match TcpStream::connect_timeout(addr, per_attempt.min(left)) {
+            Ok(stream) => return Ok(stream),
+            Err(error) => last = error,
+        }
+    }
+    Err(last)
+}
+
+#[cfg(not(feature = "tls"))]
+fn resolve_https(
+    _endpoint: &str,
+    token_set: bool,
+    _ca_file: Option<String>,
+) -> Result<DoorConfig, DoorError> {
+    https_refusal_before_tls(token_set)?;
+    Err(DoorError::Config(format!(
+        "maos: {ENV_ENDPOINT} names an https door, but this build of maosctl has no TLS \
+         support (built without the `tls` feature)"
+    )))
+}
+
+#[cfg(feature = "tls")]
+fn resolve_https(
+    endpoint: &str,
+    token_set: bool,
+    ca_file: Option<String>,
+) -> Result<DoorConfig, DoorError> {
+    https_refusal_before_tls(token_set)?;
+    let refuse = |detail: String| {
+        DoorError::Config(format!("maos: {ENV_ENDPOINT} is {endpoint:?}: {detail}"))
+    };
+    let (host, port) = parse_https_authority(endpoint).map_err(refuse)?;
+    let ca_path = ca_file.ok_or_else(|| {
+        refuse(format!(
+            "an https door needs {ENV_CA_FILE}, the CA its certificate must chain to"
+        ))
+    })?;
+    let config = tls_client_config(std::path::Path::new(&ca_path))
+        .map_err(|reason| DoorError::Config(format!("maos: {ENV_CA_FILE}: {reason}")))?;
+    let server_name = rustls::pki_types::ServerName::try_from(host.clone())
+        .map_err(|_| refuse("the host is neither a DNS name nor an IP address".to_owned()))?;
+    let addrs = resolve_remote_host(&host, port).map_err(refuse)?;
+    Ok(DoorConfig {
+        endpoint: addrs[0],
+        token: String::new(),
+        assertion: None,
+        tls: Some(DoorTls {
+            server_name,
+            authority: endpoint["https://".len()..].to_owned(),
+            addrs,
+            config: std::sync::Arc::new(config),
+        }),
+    })
+}
+
+/// The longest CA file read.
+#[cfg(feature = "tls")]
+const MAX_CA_FILE_BYTES: u64 = 1024 * 1024;
+
+/// A rustls client configuration trusting exactly the certificates in `path`: ring, TLS 1.3 and
+/// 1.2, ALPN `http/1.1`, no client certificate. The error never carries file content.
+#[cfg(feature = "tls")]
+fn tls_client_config(path: &std::path::Path) -> Result<rustls::ClientConfig, String> {
+    use rustls::pki_types::{pem::PemObject as _, CertificateDer};
+    let unreadable =
+        |error: std::io::Error| format!("cannot read {}: {}", path.display(), error.kind());
+    let meta = std::fs::metadata(path).map_err(unreadable)?;
+    if !meta.is_file() || meta.len() > MAX_CA_FILE_BYTES {
+        return Err(format!(
+            "{} is not a regular file of at most {MAX_CA_FILE_BYTES} bytes",
+            path.display()
+        ));
+    }
+    let bytes = std::fs::read(path).map_err(unreadable)?;
+    let mut roots = rustls::RootCertStore::empty();
+    for certificate in CertificateDer::pem_slice_iter(&bytes) {
+        let certificate = certificate
+            .map_err(|_| format!("{} holds a malformed PEM certificate", path.display()))?;
+        roots.add(certificate).map_err(|_| {
+            format!(
+                "{} holds a certificate that is not usable as a CA",
+                path.display()
+            )
+        })?;
+    }
+    if roots.is_empty() {
+        return Err(format!("{} holds no certificate", path.display()));
+    }
+    let provider = std::sync::Arc::new(rustls::crypto::ring::default_provider());
+    let mut config = rustls::ClientConfig::builder_with_provider(provider)
+        .with_protocol_versions(&[&rustls::version::TLS13, &rustls::version::TLS12])
+        .map_err(|error| format!("TLS configuration: {error}"))?
+        .with_root_certificates(roots)
+        .with_no_client_auth();
+    config.alpn_protocols = vec![b"http/1.1".to_vec()];
     Ok(config)
 }
 
@@ -360,6 +586,9 @@ fn resolve_endpoint() -> Result<DoorConfig, DoorError> {
     };
     let endpoint = read_override(ENV_ENDPOINT)?;
     let token = read_override(ENV_TOKEN)?;
+    if let Some(endpoint) = endpoint.as_deref().filter(|e| e.starts_with("https://")) {
+        return resolve_https(endpoint, token.is_some(), read_override(ENV_CA_FILE)?);
+    }
     match (endpoint, token) {
         (Some(endpoint), Some(token)) => {
             let address = parse_loopback_endpoint(&endpoint).map_err(|detail| {
@@ -369,6 +598,7 @@ fn resolve_endpoint() -> Result<DoorConfig, DoorError> {
                 endpoint: address,
                 token,
                 assertion: None,
+                tls: None,
             })
         }
         (Some(_), None) | (None, Some(_)) => Err(DoorError::Config(format!(
@@ -405,6 +635,7 @@ fn from_control_file() -> Result<DoorConfig, DoorError> {
         endpoint,
         token: control.token,
         assertion: None,
+        tls: None,
     })
 }
 
@@ -446,18 +677,39 @@ pub fn exchange(
 ) -> Result<Response, DoorError> {
     let read_budget = budget + Duration::from_secs(5);
     let deadline = Instant::now() + read_budget;
-    let mut stream =
-        TcpStream::connect_timeout(&config.endpoint, Duration::from_secs(2)).map_err(|error| {
-            if error.kind() == std::io::ErrorKind::ConnectionRefused {
-                DoorError::ConnectRefused
-            } else {
-                DoorError::Unresponsive(error.to_string())
-            }
-        })?;
-    let mut request = format!(
-        "{method} {path} HTTP/1.1\r\nHost: {}\r\nAuthorization: Bearer {}\r\n",
-        config.endpoint, config.token,
-    );
+    if config.tls.is_some() && (!config.token.is_empty() || config.assertion.is_none()) {
+        // The https door's only credential is the assertion; a bearer never goes off-host.
+        return Err(DoorError::Config(
+            "maos: an https door takes an operator assertion and no bearer".to_owned(),
+        ));
+    }
+    let stream = match &config.tls {
+        None => TcpStream::connect_timeout(&config.endpoint, Duration::from_secs(2)).map_err(
+            |error| {
+                if error.kind() == std::io::ErrorKind::ConnectionRefused {
+                    DoorError::ConnectRefused
+                } else {
+                    DoorError::Unresponsive(error.to_string())
+                }
+            },
+        )?,
+        Some(tls) => connect_any(
+            tls_addrs(tls),
+            Duration::from_secs(2),
+            REMOTE_CONNECT_BUDGET,
+        )
+        .map_err(|error| DoorError::Unresponsive(format!("remote door unreachable: {error}")))?,
+    };
+    let mut request = match &config.tls {
+        None => format!(
+            "{method} {path} HTTP/1.1\r\nHost: {}\r\nAuthorization: Bearer {}\r\n",
+            config.endpoint, config.token,
+        ),
+        Some(tls) => format!(
+            "{method} {path} HTTP/1.1\r\nHost: {}\r\n",
+            tls_authority(tls)
+        ),
+    };
     if let Some(assertion) = &config.assertion {
         request.push_str(&format!("{ASSERTION_HEADER}: {}\r\n", assertion.expose()));
     }
@@ -477,36 +729,16 @@ pub fn exchange(
     if let Some((_, bytes)) = body {
         wire.extend_from_slice(bytes);
     }
-    stream
-        .write_all(&wire)
-        .map_err(|error| DoorError::Unresponsive(error.to_string()))?;
-    let mut raw = Vec::new();
-    loop {
-        if raw.len() >= MAX_RESPONSE_BYTES {
-            return Err(DoorError::Unresponsive(format!(
-                "response exceeds {MAX_RESPONSE_BYTES} bytes"
-            )));
+    let raw = match &config.tls {
+        None => {
+            let mut stream = stream;
+            round_trip(&mut stream, &wire, deadline, read_budget)?
         }
-        let remaining = deadline.saturating_duration_since(Instant::now());
-        if remaining.is_zero() {
-            return Err(DoorError::Unresponsive(format!(
-                "response deadline exceeded after {} ms",
-                read_budget.as_millis()
-            )));
+        Some(tls) => {
+            let mut stream = tls_stream(tls, stream, deadline)?;
+            round_trip(&mut stream, &wire, deadline, read_budget)?
         }
-        stream
-            .set_read_timeout(Some(remaining))
-            .map_err(|error| DoorError::Unresponsive(error.to_string()))?;
-        let mut chunk = [0_u8; 8192];
-        let chunk_limit = chunk.len().min(MAX_RESPONSE_BYTES - raw.len());
-        let read = stream
-            .read(&mut chunk[..chunk_limit])
-            .map_err(|error| DoorError::Unresponsive(error.to_string()))?;
-        if read == 0 {
-            break;
-        }
-        raw.extend_from_slice(&chunk[..read]);
-    }
+    };
     let mut response = Response::parse(&raw)?;
     // A label that would echo a credential is never shown.
     if let Some(label) = &response.operator {
@@ -524,6 +756,136 @@ pub fn exchange(
         print_operator_label(&response);
     }
     Ok(response)
+}
+
+/// A byte stream the exchange can bound by a read deadline: the loopback socket, or the TLS
+/// session over one.
+trait Wire: Read + Write {
+    fn set_read_deadline(&self, remaining: Duration) -> std::io::Result<()>;
+}
+
+impl Wire for TcpStream {
+    fn set_read_deadline(&self, remaining: Duration) -> std::io::Result<()> {
+        self.set_read_timeout(Some(remaining))
+    }
+}
+
+#[cfg(feature = "tls")]
+type TlsStream = rustls::StreamOwned<rustls::ClientConnection, TcpStream>;
+
+#[cfg(feature = "tls")]
+impl Wire for TlsStream {
+    fn set_read_deadline(&self, remaining: Duration) -> std::io::Result<()> {
+        self.sock.set_read_timeout(Some(remaining))
+    }
+}
+
+/// Without the `tls` feature no `DoorTls` value exists, so these are never called.
+#[cfg(not(feature = "tls"))]
+type TlsStream = TcpStream;
+
+/// The whole walk over an https door's addresses.
+const REMOTE_CONNECT_BUDGET: Duration = Duration::from_secs(6);
+
+#[cfg(not(feature = "tls"))]
+fn tls_addrs(tls: &DoorTls) -> &[SocketAddr] {
+    match *tls {}
+}
+
+#[cfg(feature = "tls")]
+fn tls_addrs(tls: &DoorTls) -> &[SocketAddr] {
+    &tls.addrs
+}
+
+#[cfg(not(feature = "tls"))]
+fn tls_authority(tls: &DoorTls) -> &str {
+    match *tls {}
+}
+
+#[cfg(feature = "tls")]
+fn tls_authority(tls: &DoorTls) -> &str {
+    &tls.authority
+}
+
+#[cfg(not(feature = "tls"))]
+fn tls_stream(
+    tls: &DoorTls,
+    _stream: TcpStream,
+    _deadline: Instant,
+) -> Result<TlsStream, DoorError> {
+    match *tls {}
+}
+
+/// Wrap `tcp` in a TLS session and finish the handshake BEFORE any request byte is written: a
+/// certificate that does not chain to the operator's CA fails here and nothing was sent.
+#[cfg(feature = "tls")]
+fn tls_stream(tls: &DoorTls, tcp: TcpStream, deadline: Instant) -> Result<TlsStream, DoorError> {
+    let unreachable = |detail: String| {
+        DoorError::Unresponsive(format!("remote door TLS handshake failed: {detail}"))
+    };
+    let connection = rustls::ClientConnection::new(tls.config.clone(), tls.server_name.clone())
+        .map_err(|error| unreachable(error.to_string()))?;
+    let mut stream = rustls::StreamOwned::new(connection, tcp);
+    while stream.conn.is_handshaking() {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            return Err(unreachable("deadline exceeded".to_owned()));
+        }
+        stream
+            .sock
+            .set_read_timeout(Some(remaining))
+            .and_then(|()| stream.sock.set_write_timeout(Some(remaining)))
+            .map_err(|error| unreachable(error.to_string()))?;
+        stream
+            .conn
+            .complete_io(&mut stream.sock)
+            .map_err(|error| unreachable(error.to_string()))?;
+    }
+    Ok(stream)
+}
+
+/// Write the request, then read the whole response under one deadline. A TLS peer that closes
+/// without a close-notify ends the read like EOF; `Response::parse` still checks the framing.
+fn round_trip<S: Wire>(
+    stream: &mut S,
+    wire: &[u8],
+    deadline: Instant,
+    read_budget: Duration,
+) -> Result<Vec<u8>, DoorError> {
+    stream
+        .write_all(wire)
+        .and_then(|()| stream.flush())
+        .map_err(|error| DoorError::Unresponsive(error.to_string()))?;
+    let mut raw = Vec::new();
+    loop {
+        if raw.len() >= MAX_RESPONSE_BYTES {
+            return Err(DoorError::Unresponsive(format!(
+                "response exceeds {MAX_RESPONSE_BYTES} bytes"
+            )));
+        }
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            return Err(DoorError::Unresponsive(format!(
+                "response deadline exceeded after {} ms",
+                read_budget.as_millis()
+            )));
+        }
+        stream
+            .set_read_deadline(remaining)
+            .map_err(|error| DoorError::Unresponsive(error.to_string()))?;
+        let mut chunk = [0_u8; 8192];
+        let chunk_limit = chunk.len().min(MAX_RESPONSE_BYTES - raw.len());
+        let read = match stream.read(&mut chunk[..chunk_limit]) {
+            Ok(read) => read,
+            Err(error) if error.kind() == std::io::ErrorKind::UnexpectedEof => 0,
+            Err(error) => return Err(DoorError::Unresponsive(error.to_string())),
+        };
+        if read == 0 {
+            break;
+        }
+        raw.extend_from_slice(&chunk[..read]);
+    }
+    Ok(raw)
 }
 
 /// The momentary liveness probe behind door-class verbs' connect-refused

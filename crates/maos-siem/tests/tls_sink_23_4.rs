@@ -432,6 +432,75 @@ fn the_outbound_policy_gates_the_host_class_and_the_connection_binds_to_what_it_
     assert_eq!(resolver.calls(), 2);
 }
 
+/// Story 35.3 AC6: a `siem=tls://host:port` declaration alone admits a loopback collector (the
+/// flag alone keeps its meaning, see above); it admits exactly that host and port, and an
+/// undeclared collector is refused with the `outbound_*` code before any byte.
+#[test]
+fn a_siem_declaration_alone_admits_exactly_its_collector() {
+    use maos_domain::outbound::Allowance;
+    use maos_domain::outbound_declaration::{Declarations, OutboundClass};
+    let rig = Rig::new();
+    let port = rig.fake.addr.port();
+    let sink = |declared: &str| {
+        let declarations = if declared.is_empty() {
+            Declarations::default()
+        } else {
+            Declarations::parse(declared).unwrap()
+        };
+        TlsSink::new(
+            HOST,
+            port,
+            client_config(rig.ca.pem.as_bytes(), None).unwrap(),
+            Allowance::new(
+                OutboundPolicy::strict(),
+                declarations.for_class(OutboundClass::Siem),
+            ),
+            rig.resolver.clone(),
+            Timeouts::default(),
+        )
+    };
+    // Undeclared, and a declaration for another port, another host or another class: refused.
+    for declared in [
+        String::new(),
+        format!("siem=tls://{HOST}:{}", port.wrapping_add(1)),
+        format!("siem=tls://other.test:{port}"),
+        format!("cohort=tls://{HOST}:{port}"),
+    ] {
+        let failure = sink(&declared)
+            .deliver(&[dummy_frame()])
+            .expect_err("an undeclared loopback collector");
+        assert_eq!(failure.code, "outbound_loopback_refused", "{declared:?}");
+    }
+    assert!(rig.fake.drain().is_empty(), "no connection was attempted");
+    // Declared: the delivery reaches the collector and is acknowledged.
+    sink(&format!("siem=tls://{HOST}:{port}"))
+        .deliver(&[dummy_frame()])
+        .expect("the declared collector");
+    assert!(matches!(rig.fake.next_event(), Event::Acked { .. }));
+}
+
+/// Story 35.3 AC7: a refused connection stays `siem_sink_connect_failed` and no budget is
+/// `siem_sink_timeout`, through `VettedAddrs::connect_std`.
+#[test]
+fn a_refused_connection_keeps_its_code_through_the_vetted_connect() {
+    let rig = Rig::new();
+    let closed = {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.local_addr().unwrap().port()
+    };
+    let failure = TlsSink::new(
+        HOST,
+        closed,
+        client_config(rig.ca.pem.as_bytes(), None).unwrap(),
+        OutboundPolicy::strict().allow_private(),
+        rig.resolver.clone(),
+        Timeouts::default(),
+    )
+    .deliver(&[dummy_frame()])
+    .expect_err("nothing listens");
+    assert_eq!(failure.code, "siem_sink_connect_failed");
+}
+
 #[test]
 fn tls_13_and_tls_12_ecdhe_aes_128_gcm_negotiate() {
     let rig = Rig::new();
@@ -1827,15 +1896,13 @@ fn the_singleton_ceiling_is_inclusive_and_an_oversize_frame_stops_the_cursor() {
 }
 
 /// AC5: the CONNECT phase is bounded by its own budget: an exhausted budget is a typed timeout
-/// and no connection is attempted.
+/// and no connection is attempted (D-35.3-05 B: observed at the collector, not at a connector).
+/// The nonzero-budget bound is proved against a saturated accept queue by
+/// `the_production_connect_deadline_ends_a_connect_that_never_completes`.
 #[test]
 fn the_connect_phase_has_its_own_bound() {
-    // An exhausted budget never reaches the connector.
     let rig = Rig::new();
-    let calls = Arc::new(AtomicU64::new(0));
-    let counter = Arc::clone(&calls);
-    let make = |connect: Duration, seen: Arc<Mutex<Vec<Duration>>>| {
-        let counter = Arc::clone(&counter);
+    let sink = |connect: Duration| {
         TlsSink::new(
             HOST,
             rig.fake.addr.port(),
@@ -1847,37 +1914,19 @@ fn the_connect_phase_has_its_own_bound() {
                 ..Timeouts::default()
             },
         )
-        .with_connector(Arc::new(move |_, bound| {
-            counter.fetch_add(1, Ordering::SeqCst);
-            seen.lock().unwrap().push(bound);
-            // A socket that never completes: the connector is handed the bound and times out.
-            Err(std::io::ErrorKind::TimedOut.into())
-        }))
     };
-    let seen = Arc::new(Mutex::new(Vec::new()));
-    let failure = make(Duration::ZERO, Arc::clone(&seen))
+    let reached = Arc::new(AtomicU64::new(0));
+    let counter = Arc::clone(&reached);
+    let failure = sink(Duration::ZERO)
+        .with_close_hook(Arc::new(move |_, stage| {
+            if stage == CloseStage::BeforeHandshake {
+                counter.fetch_add(1, Ordering::SeqCst);
+            }
+        }))
         .deliver(&[dummy_frame()])
         .expect_err("no connect budget");
     assert_eq!(failure.code, "siem_sink_timeout");
-    assert_eq!(
-        calls.load(Ordering::SeqCst),
-        0,
-        "the connector was never reached"
-    );
-
-    // A NONZERO budget reaches the real connect path with a positive bound no larger than it.
-    let budget = Duration::from_secs(5);
-    let failure = make(budget, Arc::clone(&seen))
-        .deliver(&[dummy_frame()])
-        .expect_err("the connector never completes");
-    assert_eq!(failure.code, "siem_sink_timeout");
-    let bounds = seen.lock().unwrap().clone();
-    assert_eq!(bounds.len(), 1);
-    assert!(
-        !bounds[0].is_zero() && bounds[0] <= budget,
-        "the connect attempt was bounded by the connect budget: {:?}",
-        bounds[0]
-    );
+    assert_eq!(reached.load(Ordering::SeqCst), 0, "no socket was opened");
     assert!(rig.fake.drain().is_empty(), "nothing connected");
 }
 
@@ -1908,15 +1957,16 @@ fn a_collector_that_stops_reading_turns_the_write_phase_into_a_timeout() {
             write: Duration::from_secs(2),
             ..Timeouts::default()
         },
-    )
-    .with_connector(Arc::new(|addr, budget| {
-        let tcp = std::net::TcpStream::connect_timeout(addr, budget)?;
-        socket2::SockRef::from(&tcp).set_send_buffer_size(16 * 1024)?;
-        Ok(tcp)
-    }));
+    );
     let blocked = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let seen = Arc::clone(&blocked);
-    let mut sink = sink.with_close_hook(Arc::new(move |_, stage| {
+    let mut sink = sink.with_close_hook(Arc::new(move |tcp, stage| {
+        // The post-connect hook (D-35.3-05 B): shrink the send window before any byte is written.
+        if stage == CloseStage::BeforeHandshake {
+            socket2::SockRef::from(tcp)
+                .set_send_buffer_size(16 * 1024)
+                .unwrap();
+        }
         if stage == CloseStage::WriteBlocked {
             seen.store(true, Ordering::SeqCst);
         }
@@ -1953,7 +2003,7 @@ fn loopback_listener(backlog: i32, recv_buffer: Option<usize>) -> std::net::TcpL
     socket.into()
 }
 
-/// AC5, the PRODUCTION connect deadline (no injected connector): against a listener whose
+/// AC5, the PRODUCTION connect deadline (no seam): against a listener whose
 /// accept queue is full, the kernel drops our SYN and a plain `connect` hangs for minutes. The
 /// sink's own `connect_timeout` ends it with `siem_sink_timeout`. Linux only (the saturation
 /// behaviour is the kernel's): the test does not exist elsewhere, and on Linux a host that

@@ -1,0 +1,14 @@
+error[E0308]: mismatched types
+ --> tests/ui/fail/raw_kernel_adapter.rs:9:9
+  |
+7 |     let _ = MobilePushHttp::new(
+  |             ------------------- arguments to this function are incorrect
+8 |         PushConfig::new("https://push.example/hook", None),
+9 |         IoSubsystemAdapter::new(),
+  |         ^^^^^^^^^^^^^^^^^^^^^^^^^ expected `PolicedPort`, found `IoSubsystemAdapter`
+  |
+note: associated function defined here
+ --> src/lib.rs
+  |
+  |     pub fn new(config: PushConfig, port: PolicedPort) -> Self {
+  |            ^^^

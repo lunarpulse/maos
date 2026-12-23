@@ -2142,6 +2142,7 @@ mod cohort {
         command
             .current_dir(workspace_root())
             .env("MAOS_ONE_SHOT", "cohort-a2a-daemon")
+            .envs(maos_bin::outbound_io::cohort_declaration_env(&config))
             .env("MAOS_COHORT_DAEMON_CONFIG", config)
             .env("MAOS_AUDIT_DB", audit_db)
             .env("MAOS_OLLAMA_URL", "skip")
@@ -2172,6 +2173,7 @@ mod cohort {
                 "--once",
             ])
             .current_dir(workspace_root())
+            .envs(maos_bin::outbound_io::cohort_declaration_env(&config))
             .env("MAOS_COHORT_DAEMON_CONFIG", config)
             .env("MAOS_AUDIT_DB", audit_db)
             .env("MAOS_OLLAMA_URL", "skip")

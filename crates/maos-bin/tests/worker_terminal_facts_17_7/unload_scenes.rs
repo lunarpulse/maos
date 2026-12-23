@@ -287,6 +287,7 @@ async fn exercise_unload(
             run_supervisor.as_ref(),
             WorkerTask::Standalone,
             &maos_kernel_core::security::crypto::RingCryptoProvider,
+            &maos_bin::budget_gate::UNCONFIGURED,
             None,
         )
         .map_err(|error| diagnostic_tags(&error.to_string()));

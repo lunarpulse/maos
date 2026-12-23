@@ -1014,6 +1014,8 @@ pub struct HostBWorkerContext {
     /// `select!`. A trait object could reach neither.
     pub supervision: Arc<crate::supervision::WorkerSupervisor>,
     pub crypto: Arc<dyn maos_domain::ports::CryptoProvider>,
+    /// Story 35.4 — host B's Workers pass the same budget start gate as `maos run`'s.
+    pub budget: crate::budget_gate::BudgetGate,
     #[cfg(unix)]
     pub egress: Option<crate::egress::EgressHandle>,
 }
@@ -1078,6 +1080,7 @@ pub async fn handle_one_inbound(
     let remote_requested = ctx.remote_requested;
     let supervision = Arc::clone(&ctx.supervision);
     let crypto = Arc::clone(&ctx.crypto);
+    let budget = ctx.budget.clone();
     #[cfg(unix)]
     let egress = ctx.egress.clone();
     let completion = tokio::task::spawn_blocking(move || {
@@ -1095,6 +1098,7 @@ pub async fn handle_one_inbound(
             supervision.as_ref(),
             crate::supervision::WorkerTask::Delegation { frame_id },
             crypto.as_ref(),
+            &budget,
             #[cfg(unix)]
             egress.as_ref(),
         )

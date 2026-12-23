@@ -1,0 +1,14 @@
+error[E0308]: mismatched types
+ --> tests/ui/fail/raw_timed_http.rs:8:9
+  |
+6 |     let _ = MobilePushHttp::new(
+  |             ------------------- arguments to this function are incorrect
+7 |         PushConfig::new("https://push.example/hook", None),
+8 |         TimedHttp::default(),
+  |         ^^^^^^^^^^^^^^^^^^^^ expected `PolicedPort`, found `TimedHttp`
+  |
+note: associated function defined here
+ --> src/lib.rs
+  |
+  |     pub fn new(config: PushConfig, port: PolicedPort) -> Self {
+  |            ^^^

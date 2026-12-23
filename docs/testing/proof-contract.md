@@ -229,6 +229,17 @@ MAOS_INFERENCE_MODE=replay maos eval halt --class orchestrator
 MAOS_INFERENCE_MODE=replay maos eval intro --class hello-spirit
 MAOS_INFERENCE_MODE=replay maos eval extract --class mira
 MAOS_INFERENCE_MODE=replay maos eval phrase --class nash
+# E35 (claims that hold, story 35.10): the exit journey, each closed hole's witness target (holes 1 to 5), the
+# async TLS driver, and the gates that hold the failure-mode table and the outbound sites to the code.
+cargo test --locked --offline -p maos-journey-test --test claims_hold_35
+cargo test --locked --offline -p maos-bin --test outbound_streams_35_3
+cargo test --locked --offline -p maos-bin --test remote_door_35_9
+cargo test --locked --offline -p maos-bin --test egress_budget_35_5
+cargo test --locked --offline -p maos-bin --test wasm_form_residuals_22_9
+cargo test --locked --offline -p maos-bin --test launch_parity_35_7
+cargo test --locked --offline -p maos-bin --test tls_async_35_10
+cargo run --locked --offline -p xtask -- check-failure-modes
+cargo run --locked --offline -p xtask -- check-outbound-sites
 # Air-gap (Story 29.6): the named compile control, then both posture profiles. The control is compile-only;
 # the posture runs are the executed evidence, so a zero-test pass of `air-gap` alone is not a substitute.
 cargo check --locked --offline -p maos-bin --bin maos --no-default-features --features air-gap
@@ -250,6 +261,11 @@ Record executed/ignored/substrate-only counts per command. Limits of a green loc
   `local-record` (operator-run, not authenticated as hosted evidence, not billing proof) and ONE effective independent
   draw (`effective_independent_draws: 1`: the five deterministic repeats are identical); it is neither hosted
   authentication nor a measure of run-to-run variance. The target never reads the local evidence archive.
+- E35 rows (story 35.10): `claims_hold_35` is also inside the package row above (the second run is the named
+  selection, not new evidence). The five hole witnesses run in process and over loopback with scratch
+  certificates; the budgeted-Worker live tests of `worker_budget_subject_35_5` are T3-gated (`MAOS_T3_RUNTIME`),
+  print `SKIP:` without the substrate and are not in this set. The two `xtask` rows read source and the failure-mode
+  table; they run no test and are not a substitute for the witnesses.
 - Green local tests are not hosted, billing or enforcement proof.
 
 ### Known environment-bound reds (not fixed, masked or counted as passes)

@@ -55,6 +55,56 @@ fn offline_install_persists_remote_origin_and_rejects_tampering() {
         b"\0asm\x0d\0\x01\0"
     );
 }
+/// Story 35.6 AC9: a successful install prints, in its summary JSON, the publisher-pins entry the
+/// operator adds for the package's publisher key, and writes nothing outside the registry root.
+#[test]
+fn install_prints_the_pins_entry_for_the_publisher_key_and_writes_nothing_else() {
+    let scratch = Scratch::new();
+    let server = InProcessServer::start(&scratch);
+    let output = publish(
+        &scratch,
+        &sibling("maos-spirit"),
+        &server.addr,
+        &example(&scratch),
+    );
+    assert!(output.status.success());
+    let output = install(&scratch, &server.addr);
+    assert!(
+        output.status.success(),
+        "install: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let summary: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(
+        summary["publisher_pin"],
+        serde_json::json!({
+            "kind": "spirit",
+            "name": "example-spirit-ts",
+            "keys": [{"algorithm": "ed25519", "public_key": FIXTURE_PUBLISHER_HEX}],
+        })
+    );
+    // Only the registry root (and the operator file the scratch seeded) holds anything: the
+    // install wrote no pins file.
+    fn files(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
+        for entry in std::fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                files(&path, out);
+            } else {
+                out.push(path);
+            }
+        }
+    }
+    let mut written = Vec::new();
+    files(&scratch.0.join("home"), &mut written);
+    let registry = scratch.0.join("home/.maos/registry");
+    let operator = scratch.0.join("home/.config/maos/operator.toml");
+    let strays: Vec<_> = written
+        .iter()
+        .filter(|path| !path.starts_with(&registry) && **path != operator)
+        .collect();
+    assert!(strays.is_empty(), "{strays:?}");
+}
 #[test]
 fn install_refuses_registry_rust_inproc_before_persisting() {
     let scratch = Scratch::new();

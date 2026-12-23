@@ -1,0 +1,430 @@
+# The outbound-site allow-list (E35 C-3, AD-18; schema `maos.outbound-sites.v1`), read by
+# `cargo xtask check-outbound-sites`. Every production site that connects, listens, resolves a name, builds an
+# inner HTTP adapter or re-exports one is listed here with a contract kind and a reason. The gate fails an
+# unlisted site, an entry that matches no site, and a crate that depends on a network client crate without
+# an entry in `[[dependent]]`.
+#
+# Kinds:
+#   adapter            an inner HTTP adapter or its re-export (`IoSubsystemAdapter`, `TimedHttp`, `RegistryHttp`)
+#   adapter_factory    `crates/maos-bin/src/outbound_io.rs` only: builds an adapter and returns `PolicedPort`
+#   vetted_connector   `VettedAddrs::connect_std` and `connect_tokio` in `crates/maos-domain/src/outbound.rs` only: the Host's raw stream connects
+#   vetted_client      a client session or pool built over a stream `VettedAddrs` opened; only in a file that also calls `connect_std` or `connect_tokio`
+#   listener           an inbound bind; not an outbound connect
+#   operator_tool      an operator-invoked command that is not a Host request (named target, loopback door)
+#   fixture            test support that never runs in the Host process
+#   resolver           the one operating-system DNS lookup behind the policy
+#   build_generated    an `include!` of build-script output (OUT_DIR): code the scan cannot read, so the include is listed
+#
+# `count` (default 1) is how many times the API occurs in that function; a second connect in a listed function is a
+# new site, so a different count fails the gate. A build script (`build.rs`) is scanned like a source.
+#
+# Editing rule: entries are keyed by file, enclosing function path and API. Add an entry in the same change that
+# adds the site, and change it in the same change that renames or moves the function; keep entries sorted by
+# path. A HTTP request in the Host goes through `outbound_io::for_class`; an entry is not a way around it.
+# The test-support helper `maos_domain::outbound::fixture` is never listable: the gate fails any production use.
+# Raw streams connect only through `VettedAddrs` (story 35.3); the kind `pending_connector` no longer exists.
+
+schema = "maos.outbound-sites.v1"
+
+[network]
+crates = ["ureq", "reqwest", "hyper", "hyper-util", "tokio-postgres", "deadpool-postgres", "socket2"]
+
+[[dependent]]
+crate = "maos-a2a-http"
+dep = "hyper"
+reason = "the A2A HTTP listener's server (features `server`, `http1`); no client builder is used (the scanner finds none)"
+
+[[dependent]]
+crate = "maos-a2a-http"
+dep = "hyper-util"
+reason = "the A2A HTTP listener's server runtime (`tokio` feature); no client builder is used (the scanner finds none)"
+
+[[dependent]]
+crate = "maos-cli"
+dep = "tokio-postgres"
+reason = "`maos migrate` target connection (operator tool)"
+
+[[dependent]]
+crate = "maos-kernel-core"
+dep = "ureq"
+reason = "the frozen kernel inner adapter"
+
+[[dependent]]
+crate = "maos-loom-lite"
+dep = "deadpool-postgres"
+reason = "the collective Postgres store pool; TCP connections come from `VettedAddrs::connect_tokio` through `Manager::from_connect` (`vetted_client`)"
+
+[[dependent]]
+crate = "maos-loom-lite"
+dep = "socket2"
+reason = "keepalive options on the stream `VettedAddrs::connect_tokio` opened (`SockRef` only; it connects nothing)"
+
+[[dependent]]
+crate = "maos-loom-lite"
+dep = "tokio-postgres"
+reason = "the collective Postgres store and the migration engine"
+
+[[dependent]]
+crate = "maos-secrets"
+dep = "ureq"
+reason = "the timed inner adapter (optional, feature `timed-http`)"
+
+[[site]]
+path = "crates/maos-a2a-tcp/src/transport.rs"
+function = "TcpA2ATransport::bind_with_options_inner"
+api = "TcpListener::bind"
+kind = "listener"
+reason = "the cohort A2A listener (inbound); not an outbound connect"
+
+[[site]]
+path = "crates/maos-bin/src/a2a_listener.rs"
+function = "start_inner"
+api = "TcpListener::bind"
+kind = "listener"
+reason = "the A2A HTTP listener (inbound); not an outbound connect"
+
+[[site]]
+path = "crates/maos-bin/src/tls_listener.rs"
+function = "SyncDriver::start"
+api = "TcpListener::bind"
+kind = "listener"
+reason = "the remote operator door's TLS endpoint (inbound, Story 35.9); not an outbound connect"
+
+[[site]]
+path = "crates/maos-bin/src/tls_listener.rs"
+function = "AsyncDriver::start"
+api = "TcpListener::bind"
+kind = "listener"
+reason = "the shared TLS endpoint's async driver, on which a face other than the door mounts (inbound, Story 35.10); not an outbound connect"
+
+[[site]]
+path = "crates/maos-bin/src/bounded_resolver.rs"
+function = "BoundedResolver::os"
+api = ".to_socket_addrs"
+kind = "resolver"
+reason = "the one operating-system DNS lookup behind the policy's `ResolveHost`; every answer is vetted by `PolicedIo`"
+
+[[site]]
+path = "crates/maos-bin/src/outbound_io.rs"
+function = "for_class"
+api = "IoSubsystemAdapter::new"
+kind = "adapter_factory"
+reason = "the factory builds the kernel inner adapter (`Inner::Kernel`)"
+
+[[site]]
+path = "crates/maos-bin/src/outbound_io.rs"
+function = "for_class"
+api = "PolicedIo::new"
+kind = "adapter_factory"
+reason = "the one place an inner adapter is wrapped in the policy and returned as `PolicedPort`"
+count = 4
+
+[[site]]
+path = "crates/maos-bin/src/outbound_io.rs"
+function = "for_class"
+api = "TimedHttp::for_oauth"
+kind = "adapter_factory"
+reason = "the factory builds the OAuth and per-call scoped timed adapters (`Inner::TimedHttpOAuth`, `TimedHttpScoped`)"
+count = 2
+
+[[site]]
+path = "crates/maos-bin/src/outbound_io.rs"
+function = "for_class"
+api = "TimedHttp::new"
+kind = "adapter_factory"
+reason = "the factory builds the timed inner adapter (`Inner::TimedHttp`)"
+
+[[site]]
+path = "crates/maos-bin/src/outbound_io.rs"
+function = "registry_port"
+api = "PolicedIo::new"
+kind = "adapter_factory"
+reason = "wraps the registry adapter in the class-`registry` allowance"
+
+[[site]]
+path = "crates/maos-bin/src/outbound_io.rs"
+function = "registry_port"
+api = "RegistryHttp::new"
+kind = "adapter_factory"
+reason = "the factory builds the registry inner adapter (D-35.2-02); fallible, so its own function"
+
+[[site]]
+path = "crates/maos-bin/src/verify_exercises.rs"
+function = "hole1_http"
+api = "TcpListener::bind"
+kind = "listener"
+reason = "the hole-1 leg's loopback scratch listener (inbound only: it hangs up, nothing is dialed outside the process)"
+
+[[site]]
+path = "crates/maos-cli/src/door_client.rs"
+function = "exchange"
+api = "TcpStream::connect_timeout"
+kind = "operator_tool"
+reason = "`maosctl` talks to the local operator door on a loopback address; an operator tool, not a Host request"
+
+[[site]]
+path = "crates/maos-cli/src/door_client.rs"
+function = "connect_any"
+api = "TcpStream::connect_timeout"
+kind = "operator_tool"
+reason = "`maosctl` walks the addresses of the https operator door the operator named, each attempt and the whole walk bounded; an operator tool outside the Host claim, not a Host request"
+
+[[site]]
+path = "crates/maos-cli/src/door_client.rs"
+function = "resolve_remote_host"
+api = ".to_socket_addrs"
+kind = "operator_tool"
+reason = "`maosctl` resolves the DNS name of an https operator door the operator named in MAOS_OPERATOR_HTTP_ENDPOINT; an operator tool outside the Host claim, not a Host request"
+
+[[site]]
+path = "crates/maos-cli/src/door_client.rs"
+function = "tls_stream"
+api = "ClientConnection::new"
+kind = "operator_tool"
+reason = "`maosctl` opens verified TLS (the operator's CA file, no client bearer) to the https operator door the operator named; an operator tool outside the Host claim, not a Host request"
+
+[[site]]
+path = "crates/maos-cli/src/subcommands.rs"
+function = "dispatch_migrate"
+api = "tokio_postgres::connect"
+kind = "operator_tool"
+reason = "`maos migrate` connects to the operator-named migration target; an operator tool, not a Host request"
+
+[[site]]
+path = "crates/maos-control/src/lib.rs"
+function = "OperatorHttpServer::bind_with_commands"
+api = "TcpListener::bind"
+kind = "listener"
+reason = "the operator HTTP server (inbound)"
+
+[[site]]
+path = "crates/maos-corpus-gen/src/lib.rs"
+function = "<module>"
+api = "include!(OUT_DIR)"
+kind = "build_generated"
+reason = "three SHA-256 pin checks written to OUT_DIR by crates/maos-corpus-gen/build.rs (a pure file hash, no network); the scanner cannot read generated code, so each `include!` of OUT_DIR is listed"
+count = 3
+
+[[site]]
+path = "crates/maos-domain/src/operator_door.rs"
+function = "probe_loopback_endpoint"
+api = "TcpListener::bind"
+kind = "listener"
+reason = "binds a loopback port to test that the door address is free (inbound probe, no connect)"
+
+[[site]]
+path = "crates/maos-domain/src/outbound.rs"
+function = "fixture::policed_with"
+api = "PolicedIo::new"
+kind = "fixture"
+reason = "the `#[doc(hidden)]` test helper wraps a mock port in `PolicedIo`; this gate fails any production use of `outbound::fixture`"
+
+[[site]]
+path = "crates/maos-bin/src/verify_hole2.rs"
+function = "online::tls_request"
+api = "TcpStream::connect_timeout"
+kind = "fixture"
+reason = "the `claim.hole2.operator` leg's own TLS client of its own loopback scratch listener (`maos verify --offline`); it dials only the address of the listener it started, never a Host peer"
+
+[[site]]
+path = "crates/maos-bin/src/verify_hole2.rs"
+function = "online::tls_request"
+api = "ClientConnection::new"
+kind = "fixture"
+reason = "the `claim.hole2.operator` leg's TLS session to its own loopback scratch listener, trusting only its own scratch certificate"
+
+[[site]]
+path = "crates/maos-domain/src/outbound.rs"
+function = "VettedAddrs::connect_std"
+api = "TcpStream::connect_timeout"
+kind = "vetted_connector"
+reason = "the Host's one blocking raw stream connect: only to addresses the vetting admitted, one deadline for every attempt"
+
+[[site]]
+path = "crates/maos-domain/src/outbound.rs"
+function = "VettedAddrs::connect_tokio"
+api = "TcpStream::connect"
+kind = "vetted_connector"
+reason = "the Host's one async raw stream connect (feature `tokio`): the cohort dial and the Postgres pool; only to vetted addresses, one deadline"
+
+[[site]]
+path = "crates/maos-egress/src/forwarder.rs"
+function = "Forwarder::bind"
+api = "TcpListener::bind"
+kind = "listener"
+reason = "the Worker egress forwarder (inbound, a Unix or loopback listener)"
+
+[[site]]
+path = "crates/maos-egress/src/upstream.rs"
+function = "Connection::connect"
+api = "ClientConnection::new"
+kind = "vetted_client"
+reason = "Worker egress upstream TLS over the stream `VettedAddrs::connect_std` opened"
+
+[[site]]
+path = "crates/maos-journey-test/src/lib.rs"
+function = "ConformantMcp::start"
+api = "TcpListener::bind"
+kind = "fixture"
+reason = "journey-test harness crate: a loopback mock server for tests, never in the Host process"
+
+[[site]]
+path = "crates/maos-journey-test/src/lib.rs"
+function = "MockMcp::default"
+api = "TcpListener::bind"
+kind = "fixture"
+reason = "journey-test harness crate: a loopback mock server for tests, never in the Host process"
+
+[[site]]
+path = "crates/maos-journey-test/src/lib.rs"
+function = "MockMcp::from_handler"
+api = "TcpListener::bind"
+kind = "fixture"
+reason = "journey-test harness crate: a loopback mock server for tests, never in the Host process"
+
+[[site]]
+path = "crates/maos-journey-test/src/lib.rs"
+function = "MockMcp::from_responses"
+api = "TcpListener::bind"
+kind = "fixture"
+reason = "journey-test harness crate: a loopback mock server for tests, never in the Host process"
+
+[[site]]
+path = "crates/maos-journey-test/src/lib.rs"
+function = "OAuthFixture::start_at"
+api = "TcpListener::bind"
+kind = "fixture"
+reason = "journey-test harness crate: a loopback OAuth issuer for tests, never in the Host process"
+
+[[site]]
+path = "crates/maos-kernel-core/src/api.rs"
+function = "<module>"
+api = "pub use crate::io::IoSubsystemAdapter"
+kind = "adapter"
+reason = "re-export of the frozen kernel inner adapter type; every construction is gated by this list and `outbound_io.rs`"
+
+[[site]]
+path = "crates/maos-kernel-core/src/io/mod.rs"
+function = "agent_builder"
+api = "ureq::AgentBuilder::new"
+kind = "adapter"
+reason = "the frozen kernel inner adapter's ureq agent (redirects 0, 10 MiB, `bind` to vetted addresses)"
+
+[[site]]
+path = "crates/maos-loom-lite/src/migration.rs"
+function = "migrate_with_conn_str"
+api = "tokio_postgres::connect"
+kind = "operator_tool"
+reason = "the migration engine connects to the operator-named target; reached from `maos migrate` and tests, not a Host request"
+
+[[site]]
+path = "crates/maos-loom-lite/src/store.rs"
+function = "LoomLiteStore::new"
+api = ".create_pool"
+kind = "vetted_client"
+reason = "the pool of a Unix-socket host only (a local socket has no address to vet); a TCP host is built with `Manager::from_connect` over `VettedAddrs::connect_tokio`"
+
+[[site]]
+path = "crates/maos-loom-lite/src/store.rs"
+function = "LoomLiteStore::new"
+api = "deadpool_postgres::Config::new"
+kind = "vetted_client"
+reason = "the collective Postgres store pool configuration (`MAOS_LOOM_POSTGRES`); its TCP connections come only from `VettedConnect`"
+
+[[site]]
+path = "crates/maos-loom-lite/src/store.rs"
+function = "LoomLiteStore::new"
+api = "deadpool_postgres::Pool::builder"
+kind = "vetted_client"
+reason = "the pool builder over `Manager::from_connect`, whose connector is `VettedAddrs::connect_tokio`"
+
+[[site]]
+path = "crates/maos-loom-lite/src/store.rs"
+function = "apply_socket_options"
+api = "socket2::TcpKeepalive::new"
+kind = "vetted_client"
+reason = "keepalive options on the stream `VettedAddrs::connect_tokio` opened (`SockRef` options only; nothing is connected)"
+
+[[site]]
+path = "crates/maos-registry/src/client.rs"
+function = "McpSpiritRegistryClient::http"
+api = "PolicedIo::new"
+kind = "operator_tool"
+reason = "wraps the operator-verb registry adapter in a policy that admits only what the registry adapter already admitted, minus link-local and reserved answers"
+
+[[site]]
+path = "crates/maos-registry/src/client.rs"
+function = "McpSpiritRegistryClient::http"
+api = "RegistryHttp::new"
+kind = "operator_tool"
+reason = "the operator-verb constructor (`maosctl spirit install`, `maos-spirit-cli` publish and yank) cannot reach `maos-bin`; the Host uses `McpSpiritRegistryClient::over_port` from `outbound_io::registry_port`"
+
+[[site]]
+path = "crates/maos-registry/src/http.rs"
+function = "RegistryHttp::http_post_exchange"
+api = "ClientConnection::new"
+kind = "adapter"
+reason = "the registry inner adapter's TLS (operator CA, 64 MiB bodies, signed envelope), over addresses vetted by `bind`"
+
+[[site]]
+path = "crates/maos-registry/src/http.rs"
+function = "connect_addresses"
+api = "TcpStream::connect_timeout"
+kind = "adapter"
+reason = "the registry inner adapter's connect, only to the addresses `bind` vetted"
+
+[[site]]
+path = "crates/maos-registry/src/http.rs"
+function = "resolve_addresses"
+api = ".to_socket_addrs"
+kind = "adapter"
+reason = "the registry inner adapter's name lookup; the policy vets every answer before `bind` accepts it"
+
+[[site]]
+path = "crates/maos-registry/src/server.rs"
+function = "SpiritRegistryServer::run"
+api = "TcpListener::bind"
+kind = "listener"
+reason = "the registry server (inbound)"
+
+[[site]]
+path = "crates/maos-secrets/src/http_kms.rs"
+function = "<module>"
+api = "pub use crate::timed_http::TimedHttp"
+kind = "adapter"
+reason = "re-export of the timed inner adapter type; every construction is gated by this list and `outbound_io.rs`"
+
+[[site]]
+path = "crates/maos-secrets/src/timed_http.rs"
+function = "agent_builder"
+api = "ureq::AgentBuilder::new"
+kind = "adapter"
+reason = "the timed inner adapter's ureq agent (redirects 0, 64 KiB, `bind` to vetted addresses)"
+
+[[site]]
+path = "crates/maos-siem/src/tls_sink.rs"
+function = "TlsSink::send"
+api = "ClientConnection::new"
+kind = "vetted_client"
+reason = "SIEM sink TLS over the stream `VettedAddrs::connect_std` opened"
+
+[[site]]
+path = "spirits/worker/src/bin/worker-probe-fixture.rs"
+function = "check_connect_errno"
+api = "TcpStream::connect_timeout"
+kind = "fixture"
+reason = "sandboxed test binary (`[[bin]] worker-probe-fixture`) probing the egress seal from inside the Worker; never in the Host process (D-35.2-04)"
+
+[[site]]
+path = "spirits/worker/src/bin/worker-probe-fixture.rs"
+function = "check_connect_errno"
+api = ".to_socket_addrs"
+kind = "fixture"
+reason = "the same probe binary resolving its target; never in the Host process"
+
+[[site]]
+path = "spirits/worker/src/bin/worker-probe-fixture.rs"
+function = "request_via_forwarder"
+api = "TcpStream::connect_timeout"
+kind = "fixture"
+reason = "the same probe binary reaching the loopback forwarder; never in the Host process"

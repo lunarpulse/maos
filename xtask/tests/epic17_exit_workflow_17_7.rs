@@ -34,12 +34,15 @@ fn workflow_ignoring_skips() -> Value {
         .find(|step| step["name"].as_str() == Some("Check for failures"))
         .expect("status step");
     let script = step["run"].as_str().expect("status script");
-    let clause = " or (.key != \"macos-check\" and .value.result == \"skipped\")";
+    let rule = ".value.result != \"success\"";
     assert!(
-        script.contains(clause),
-        "skip clause must exist before mutation"
+        script.contains(rule),
+        "success-only rule must exist before mutation"
     );
-    step["run"] = Value::String(script.replace(clause, ""));
+    step["run"] = Value::String(script.replace(
+        rule,
+        ".value.result != \"success\" and .value.result != \"skipped\"",
+    ));
     value
 }
 
@@ -132,7 +135,7 @@ fn aggregate_workflow_executes_non_success_handling_and_failure_step() {
     let failure_if = failure["if"].as_str().expect("failure predicate");
     let failure_run = failure["run"].as_str().expect("failure shell");
 
-    for state in ["skipped", "failure", "cancelled"] {
+    for state in ["skipped", "failure", "cancelled", "abandoned"] {
         let job = "epic-17-exit";
         let mut needs = dependencies.clone();
         needs.insert(job.to_owned(), state.to_owned());

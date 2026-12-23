@@ -721,6 +721,9 @@ mod worker {
         /// Block a spawned session's teardown (given its pid) just before it releases its
         /// mailbox registration and identity, so a vector controls how long it lingers.
         pub before_session_release: Option<Arc<dyn Fn(u32) + Send + Sync>>,
+        /// The Worker egress upstream policy. `None` is the production default: strict, with the
+        /// declarations [`RootSupervision::arm_declared`] was given (none for `arm`).
+        pub egress_outbound: Option<maos_domain::outbound::StreamPolicy>,
     }
 
     impl Default for SupervisorSeams {
@@ -734,6 +737,7 @@ mod worker {
                 hook_cap_override: None,
                 payload_pidfd: true,
                 before_session_release: None,
+                egress_outbound: None,
             }
         }
     }
@@ -3080,6 +3084,37 @@ mod worker {
             >,
             boot_nonce: u64,
         ) -> Self {
+            Self::arm_declared(
+                scheduler,
+                crash_detector,
+                transparency_log,
+                lifecycle_journal,
+                halt_registry,
+                iac,
+                telemetry,
+                notification_dispatcher,
+                boot_nonce,
+                &maos_domain::outbound_declaration::Declarations::default(),
+            )
+        }
+
+        /// [`Self::arm`] with the Host's outbound declarations: Worker egress admits a private or
+        /// loopback upstream only for a `worker_egress` declaration (Story 35.3).
+        #[allow(clippy::too_many_arguments)]
+        pub fn arm_declared(
+            scheduler: Arc<SpiritSchedulerAdapter>,
+            crash_detector: Arc<CrashDetector>,
+            transparency_log: Arc<TransparencyLogAdapter>,
+            lifecycle_journal: Arc<JournalAdapter>,
+            halt_registry: Arc<HaltRegistry>,
+            iac: Arc<maos_kernel_core::iac::IacBusAdapter>,
+            telemetry: Arc<maos_kernel_core::telemetry::iac_rt::IacRtMetrics>,
+            notification_dispatcher: Arc<
+                maos_director_surface::notification::NotificationDispatcher,
+            >,
+            boot_nonce: u64,
+            declarations: &maos_domain::outbound_declaration::Declarations,
+        ) -> Self {
             Self::arm_with_seams(
                 scheduler,
                 crash_detector,
@@ -3090,7 +3125,10 @@ mod worker {
                 telemetry,
                 notification_dispatcher,
                 boot_nonce,
-                SupervisorSeams::default(),
+                SupervisorSeams {
+                    egress_outbound: Some(crate::egress::worker_outbound(declarations)),
+                    ..SupervisorSeams::default()
+                },
             )
         }
 
@@ -3119,6 +3157,11 @@ mod worker {
                     run_dir,
                     Arc::clone(&transparency_log),
                     root_cancel.clone(),
+                    seams.egress_outbound.clone().unwrap_or_else(|| {
+                        crate::egress::worker_outbound(
+                            &maos_domain::outbound_declaration::Declarations::default(),
+                        )
+                    }),
                 ) {
                     Ok(egress) => {
                         let fence = iac.sender_fence();
@@ -3200,6 +3243,18 @@ mod worker {
         #[cfg(unix)]
         pub fn egress_handle(&self) -> Option<&crate::egress::EgressHandle> {
             self.egress.as_ref().map(|(handle, _)| handle)
+        }
+
+        /// Bind the boot's budget controller to this root's Worker egress (Story 35.5): a
+        /// budgeted Worker spawned afterwards has its provider POSTs reserved in that ledger.
+        /// A root with no egress proxy has no Worker spend to hold.
+        pub fn bind_budget(&self, control: &Arc<crate::budget_control::BudgetControl>) {
+            #[cfg(unix)]
+            if let Some(handle) = self.egress_handle() {
+                handle.bind_budget(Arc::clone(control));
+            }
+            #[cfg(not(unix))]
+            let _ = control;
         }
 
         /// Cancelled by the signal listener on the first SIGTERM/SIGINT. Every

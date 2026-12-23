@@ -15,6 +15,11 @@
 //! | id | meaning | source | evidence command |
 //! |---|---|---|---|
 //! | `invariant.i1`..`invariant.i14` (except i9) | the 21-10 predicate over an observation measured from its production adapter | local exercise, isolated state | `maos verify --offline` |
+//! | `claim.hole4.publisher_pin` | a package re-signed by another key, with its registry-root ledger rewritten to match, is refused `installed_publisher_mismatch` by the production boot rule over a scratch registry root; the Host's own pins file is reported, not judged (Story 35.6) | local exercise, scratch registry root and pins | `maos verify --offline` |
+//! | `claim.hole1.outbound` | an undeclared private or loopback answer is refused with an `outbound_*` code on every outbound path: each HTTP class through `outbound_io::for_class` (and `registry_port`), each stream class through `VettedAddrs` vetting, over a fixture resolver defined in the leg, and the same answer is admitted once its exact endpoint is declared; the Host's declarations are counted per class, never judged (Story 35.3). Without `network` the HTTP classes run the domain rule only | local exercise, fixture resolver and scratch declarations; no connection is made | `maos verify --offline` |
+//! | `claim.hole3.metering` | an unbudgeted Spirit under `budget_refusal = refuse` is refused by `BudgetGate::standing`, the router guard refuses a zero budget `budget_zero`, and `WorkerMeter::begin` refuses a Worker attempt of a subject the ledger already halted `budget_halted`, over a scratch ledger and policy; the Host's own policy is named, never judged, and under `warn` (the v1.2.0 default) the evidence says this Host does not refuse unbudgeted Spirits. Without `network` only `BudgetGate::standing` is run (Story 35.5) | local exercise, scratch ledger and policy | `maos verify --offline` |
+//! | `claim.hole5.launch_parity` | the launch gate list that `maos preflight` and `maos-spirit validate --host` run and the one installed boot runs give the same `(outcome, code, warnings)` for an accepted package, an unanchored publisher, a component that does not compile and a package that is both, over a scratch kernel and registry root, with the production runner compile child where one can run beside this executable, else the runner's own `compile_check` in this process (the evidence says which); the Host's own packages are never judged, and the accepted witness stops at boot's supervisor step, so real admission is the corpus' (`launch_parity_35_7`). Without `network` and `wasm-host` only the order of the pin and budget gates is judged (Story 35.7) | local exercise, scratch kernel, registry root and pins | `maos verify --offline` |
+//! | `claim.hole2.operator` | an off-host operator reaches the Host only with a verified per-request assertion: the production loader refuses `[host.remote_door]` without SSO (`host_config_remote_door_sso`), and the production TLS listener with the door handler in `RemoteAssertion` mode refuses a request carrying a bearer 400 `operator_bearer_offhost` (with or without an assertion) and one carrying no assertion 401 `operator_assertion_required`, over a loopback scratch listener, scratch certificate and scripted verifier; the Host's own table is never read, only its SSO state is reported; a build without online adapters reports the loader's `remote_door_unsupported_build` refusal instead (Story 35.9) | local exercise, loopback TLS | `maos verify --offline` |
 //! | `invariant.i9` | kernel-state scan counts | build-time install record (`i9/i9-scan-record.json`, digest pinned in the binary); not re-scanned on the host | `maos verify --offline` |
 //! | `corpus.inventory` | the shipped escape corpus is exactly the pinned 24 executable scenarios plus the named withdrawal | installed assets, digest pinned | same |
 //! | `corpus.enforcement` | each executable scenario is blocked inside verified T3 | confined T3 substrate (runtime, signed image lock, probe asset) | same |
@@ -30,6 +35,7 @@ use std::path::{Path, PathBuf};
 
 use serde_json::{json, Value};
 
+use crate::effective_settings::EffectiveSettings;
 use crate::verify_corpus;
 use crate::verify_exercises::{self as exercises, I9_ID};
 
@@ -42,6 +48,8 @@ pub const EXIT_OK: i32 = 0;
 pub const EXIT_VERDICT: i32 = 1;
 pub const EXIT_USAGE: i32 = 2;
 pub const EXIT_REPORT: i32 = 3;
+/// The Host file named by `--config` was refused (the same exit `maos serve` gives, ADR-071 §4).
+pub const EXIT_CONFIG: i32 = 78;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Verdict {
@@ -183,20 +191,29 @@ const AUDIT_LIMIT: &str = "the configured export only; a missing export is SKIPP
 pub struct Args {
     pub offline: bool,
     pub allow: Vec<String>,
+    /// `--config <host.toml>`: resolve the effective settings the way `maos serve` does for this
+    /// file. Without it the settings are the process environment alone.
+    pub config: Option<PathBuf>,
 }
 
-pub const USAGE: &str =
-    "usage: maos verify [--offline] [--allow-skip <leg-id>]...  (leg ids: see `maos verify --list`)";
+pub const USAGE: &str = "usage: maos verify [--offline] [--config <host.toml>] [--allow-skip <leg-id>]...  (leg ids: see `maos verify --list`)";
 
 /// Parse argv after the verb. `Ok(None)` means `--list` was handled.
 pub fn parse_args(args: &[String]) -> Result<Option<Args>, String> {
     let ids = leg_ids();
-    let (mut offline, mut allow) = (false, Vec::new());
+    let (mut offline, mut allow, mut config) = (false, Vec::new(), None);
     let mut it = args.iter();
     while let Some(arg) = it.next() {
         let value = match arg.as_str() {
             "--offline" => {
                 offline = true;
+                continue;
+            }
+            "--config" => {
+                let path = it
+                    .next()
+                    .ok_or_else(|| "--config requires a Host file path".to_string())?;
+                config = Some(PathBuf::from(path));
                 continue;
             }
             "--list" => {
@@ -211,7 +228,13 @@ pub fn parse_args(args: &[String]) -> Result<Option<Args>, String> {
                 .ok_or_else(|| "--allow-skip requires a leg id".to_string())?,
             other => match other.strip_prefix("--allow-skip=") {
                 Some(value) => value.to_string(),
-                None => return Err(format!("unknown argument '{other}'")),
+                None => match other.strip_prefix("--config=") {
+                    Some(path) => {
+                        config = Some(PathBuf::from(path));
+                        continue;
+                    }
+                    None => return Err(format!("unknown argument '{other}'")),
+                },
             },
         };
         if !ids.contains(&value.as_str()) {
@@ -221,7 +244,33 @@ pub fn parse_args(args: &[String]) -> Result<Option<Args>, String> {
             allow.push(value);
         }
     }
-    Ok(Some(Args { offline, allow }))
+    Ok(Some(Args {
+        offline,
+        allow,
+        config,
+    }))
+}
+
+/// The effective Host settings the legs read: with `--config`, the process environment filled by
+/// the Host file exactly as `maos serve` fills it (`HostConfig::effective_settings`); without it,
+/// the process environment alone. A Host file that fails `HostConfig::load` is refused here too;
+/// `serve`'s older-file reconciliation (`reconcile_older_files`) does not run in `verify`.
+fn resolve_settings(config: Option<&Path>) -> Result<EffectiveSettings, String> {
+    let env = EffectiveSettings::from_process();
+    let Some(path) = config else {
+        return Ok(env);
+    };
+    #[cfg(feature = "network")]
+    {
+        crate::host_config::HostConfig::load(path)
+            .map(|file| file.effective_settings(env))
+            .map_err(|error| error.to_string())
+    }
+    #[cfg(not(feature = "network"))]
+    {
+        let _ = (path, env);
+        Err("--config needs a build with the network feature (this build has no Host file)".into())
+    }
 }
 
 /// Entry for both dispatchers. Runs on a dedicated thread so it never nests a
@@ -235,10 +284,17 @@ pub fn run_main(args: &[String]) -> i32 {
             return EXIT_USAGE;
         }
     };
+    let settings = match resolve_settings(args.config.as_deref()) {
+        Ok(settings) => settings,
+        Err(message) => {
+            eprintln!("maos verify: {message}");
+            return EXIT_CONFIG;
+        }
+    };
     let worker = std::thread::Builder::new()
         .name("maos-verify".into())
         .stack_size(16 * 1024 * 1024)
-        .spawn(move || run(&args));
+        .spawn(move || run(&args, &settings));
     match worker.map(|handle| handle.join()) {
         Ok(Ok(code)) => code,
         _ => {
@@ -248,7 +304,7 @@ pub fn run_main(args: &[String]) -> i32 {
     }
 }
 
-fn run(args: &Args) -> i32 {
+fn run(args: &Args, settings: &EffectiveSettings) -> i32 {
     let home = match maos_domain::operator_door::maos_home() {
         Ok(Some(home)) => home,
         _ => {
@@ -284,7 +340,7 @@ fn run(args: &Args) -> i32 {
         env!("CARGO_PKG_VERSION"),
         if args.offline { "offline" } else { "local" }
     );
-    let legs = evaluate(&scratch, &home, &seed, &args.allow);
+    let legs = evaluate(&scratch, &home, &seed, &args.allow, settings);
     let _ = std::fs::remove_dir_all(&scratch);
     print_legs(&legs);
 
@@ -342,7 +398,13 @@ fn prepare_state_dir(state: &Path) -> std::io::Result<()> {
 }
 
 /// Evaluate every leg to completion, in `leg_ids()` order.
-pub fn evaluate(scratch: &Path, home: &Path, seed: &[u8; 32], allow: &[String]) -> Vec<Leg> {
+pub fn evaluate(
+    scratch: &Path,
+    home: &Path,
+    seed: &[u8; 32],
+    allow: &[String],
+    settings: &EffectiveSettings,
+) -> Vec<Leg> {
     let _ = std::fs::create_dir_all(scratch);
     let previous_hook = std::panic::take_hook();
     std::panic::set_hook(Box::new(|_| {}));
@@ -351,7 +413,7 @@ pub fn evaluate(scratch: &Path, home: &Path, seed: &[u8; 32], allow: &[String]) 
     let mut corpus = None;
     for id in leg_ids() {
         let leg = if let Some(spec) = exercises::SPECS.iter().find(|s| s.id == id) {
-            invariant_leg(spec, scratch)
+            invariant_leg(spec, scratch, settings)
         } else if id == I9_ID {
             verify_corpus::i9_leg(assets.as_deref())
         } else if id == verify_corpus::INVENTORY_ID {
@@ -373,9 +435,10 @@ pub fn evaluate(scratch: &Path, home: &Path, seed: &[u8; 32], allow: &[String]) 
     legs
 }
 
-fn invariant_leg(spec: &exercises::Spec, scratch: &Path) -> Leg {
-    let produced =
-        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| (spec.produce)(scratch)));
+fn invariant_leg(spec: &exercises::Spec, scratch: &Path, settings: &EffectiveSettings) -> Leg {
+    let produced = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        (spec.produce)(scratch, settings)
+    }));
     let source = spec.adapter;
     match produced {
         Ok(Ok(measured)) => match measured.judged {

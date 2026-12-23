@@ -80,9 +80,7 @@ use maos_director_surface::notification::{NotificationDispatcher, TerminalChanne
 #[cfg(feature = "network")]
 use maos_domain::invariants::i1::{IntentClass, Scope};
 #[cfg(feature = "network")]
-use maos_kernel_core::api::{
-    CapabilityRegistryAdapter, IacBusAdapter, IoSubsystemAdapter, TelemetryStreamAdapter,
-};
+use maos_kernel_core::api::{CapabilityRegistryAdapter, IacBusAdapter, TelemetryStreamAdapter};
 #[cfg(feature = "network")]
 use maos_kernel_core::hot_swap::HotSwapCoordinator;
 #[cfg(feature = "network")]
@@ -94,8 +92,6 @@ use maos_kernel_core::inference::InferencePortAdapter;
 #[cfg(feature = "network")]
 use maos_kernel_core::telemetry::iac_rt::IacRtMetrics;
 #[cfg(feature = "network")]
-use maos_providers::AnthropicProvider;
-#[cfg(feature = "network")]
 struct UpgradeSmokeSpirit;
 
 #[cfg(feature = "network")]
@@ -106,20 +102,11 @@ fn worker_thread_count() -> usize {
 }
 
 fn resolved_transparency_log_path() -> std::path::PathBuf {
-    let home_team = std::env::var("MAOS_LOOM_HOME_TEAM").ok();
-    let path = maos_audit::transparency_log_path_for_tenant_mode(
-        std::env::var_os("MAOS_LOOM_POSTGRES").is_some(),
-        home_team.as_deref(),
-    )
-    .unwrap_or_else(|error| {
-        eprintln!("maos: invalid tenant Transparency Log path: {error}");
+    // Story 35.7 — one resolver, shared with `maos preflight`, which opens the same log read-only.
+    maos_bin::host_paths::transparency_log_path().unwrap_or_else(|message| {
+        eprintln!("maos: {message}");
         std::process::exit(2);
-    });
-    maos_audit::validate_transparency_log_path(&path).unwrap_or_else(|error| {
-        eprintln!("maos: unsafe tenant Transparency Log path: {error}");
-        std::process::exit(2);
-    });
-    path
+    })
 }
 
 /// The effect a direct one-shot is admitted for, parsed from its request environment.
@@ -1501,21 +1488,31 @@ fn stop_butler_mcp(slot: &ButlerMcpSlot) {
 /// Story 23-9 — one `--live` Butler server: its long-lived client (era and token state shared
 /// by every call) and the outbound policy of its per-call views. `Ok(None)` when the server is
 /// unconfigured; a **refused configuration** (D-23-9-22 A: a static server's strict policy,
-/// `MAOS_MCP_<S>_ALLOW_PRIVATE`) is `Err` naming the setting, and the boot fails on it.
+/// `MAOS_MCP_<S>_ALLOW_PRIVATE` or an `mcp` declaration, Story 35.2) is `Err` naming the setting,
+/// and the boot fails on it.
 #[cfg(feature = "network")]
 fn butler_endpoint(
-    io: &Arc<dyn maos_domain::ports::IoSubsystemPort>,
+    declarations: &maos_domain::outbound_declaration::Declarations,
     secrets: &dyn maos_domain::ports::SecretStore,
     server: maos_domain::ports::McpServer,
     name: &'static str,
     uri: String,
     oauth_secret: maos_bin::mcp_oauth::SecretEnv,
 ) -> Result<Option<maos_bin::butler_lanes::ServerEndpoint>, String> {
-    let policy_uri = uri.clone();
-    let client = match live_mcp_client(io, secrets, server, uri, oauth_secret) {
-        Ok(Some(client)) => client,
+    let (client, policy) = match maos_bin::mcp_live::live_mcp_client(
+        declarations,
+        secrets,
+        server,
+        uri,
+        oauth_secret,
+        &|name| std::env::var_os(name),
+    ) {
+        Ok(Some(wired)) => wired,
         Ok(None) => return Ok(None),
-        Err(error) => {
+        Err(maos_bin::mcp_live::LiveMcpError::Refused(refusal)) => {
+            return Err(format!("butler {name} MCP server refused: {refusal}"))
+        }
+        Err(maos_bin::mcp_live::LiveMcpError::Build(error)) => {
             eprintln!(
                 "maos run: warning — failed to construct the {name} MCP client for --live: \
                  {error}. Butler will fall back to fixture-replay scenario."
@@ -1523,15 +1520,6 @@ fn butler_endpoint(
             return Ok(None);
         }
     };
-    let policy = maos_bin::mcp_oauth::server_policy(
-        server,
-        &policy_uri,
-        maos_bin::mcp_oauth::EnvReader {
-            read: &|var| std::env::var_os(var),
-            secret: oauth_secret,
-        },
-    )
-    .map_err(|refusal| format!("butler {name} MCP server refused: {refusal}"))?;
     Ok(Some(maos_bin::butler_lanes::ServerEndpoint::new(
         name,
         client,
@@ -1542,80 +1530,6 @@ fn butler_endpoint(
     )))
 }
 
-/// Story 18-8 CR-5 — one `--live` MCP server's client, for Butler and the
-/// Researcher. The JSON-RPC server name and the bearer key both derive from
-/// `server` (review TIA-4: no server is wired under another's name or
-/// bearer). Review ruling D-18-8-R1: a bearer lookup error leaves only THIS
-/// server unconfigured, warned with the error kind — never the value.
-#[cfg(feature = "network")]
-fn live_mcp_client(
-    io: &Arc<dyn maos_domain::ports::IoSubsystemPort>,
-    secrets: &dyn maos_domain::ports::SecretStore,
-    server: maos_domain::ports::McpServer,
-    uri: String,
-    oauth_secret: maos_bin::mcp_oauth::SecretEnv,
-) -> Result<Option<maos_mcp::McpClientImpl>, maos_domain::ports::mcp::McpError> {
-    use maos_domain::ports::{mcp::McpTransportId, SecretKey, SecretStoreError};
-    let key = SecretKey::McpBearer(server);
-    let name = key
-        .as_str()
-        .trim_start_matches("mcp-")
-        .trim_end_matches("-bearer");
-    if uri.is_empty() {
-        return Ok(None);
-    }
-    let bearer = match secrets.get(key) {
-        Ok(bearer) => bearer,
-        Err(error) => {
-            let kind = match error {
-                SecretStoreError::Unavailable(_) => "unavailable",
-                SecretStoreError::Access(_) => "access failed",
-                SecretStoreError::InvalidEncoding => "invalid encoding",
-            };
-            eprintln!(
-                "maos run: warning — the {name} MCP bearer lookup failed (secret store: {kind}); \
-                 {name} is unconfigured for this run"
-            );
-            return Ok(None);
-        }
-    };
-    // Story 23-1 — a server with `MAOS_MCP_<S>_OAUTH_*` set takes its token from its
-    // authorization server (D-23-1-09 A: a static bearer beside it refuses the server).
-    let oauth_env = maos_bin::mcp_oauth::EnvReader {
-        read: &|name| std::env::var_os(name),
-        secret: oauth_secret,
-    };
-    let transport =
-        match maos_bin::mcp_oauth::wire(io, secrets, server, &uri, bearer.is_some(), oauth_env) {
-            Ok(Some(transport)) => transport,
-            Ok(None) => maos_mcp::transport::streamable_http::StreamableHttpTransport::new(
-                Arc::clone(io),
-                uri,
-                bearer,
-            ),
-            Err(code) => {
-                eprintln!(
-                    "maos run: warning — the {name} MCP server is unconfigured for this run \
-                 ({code})"
-                );
-                return Ok(None);
-            }
-        };
-    let entry = maos_mcp::McpServerEntry {
-        name: name.into(),
-        transport: McpTransportId::StreamableHttp,
-        fallback_transport: None,
-    };
-    maos_mcp::McpClientImpl::new(
-        std::collections::BTreeMap::from([(
-            McpTransportId::StreamableHttp,
-            Arc::new(transport) as Arc<dyn maos_mcp::McpTransport>,
-        )]),
-        McpTransportId::StreamableHttp,
-        std::collections::BTreeMap::from([(name.to_owned(), entry)]),
-    )
-    .map(Some)
-}
 /// Story 18-3 (review rulings D-18-3-R1/R2) — the `--live` Researcher MCP
 /// wiring every Researcher of the root takes (boot arm, door `load`, hot-swap
 /// successor): `None` when no `MAOS_MCP_*_URI` names a Researcher server (each
@@ -1625,7 +1539,7 @@ fn live_mcp_client(
 #[cfg(feature = "network")]
 #[allow(clippy::too_many_arguments)]
 fn researcher_mcp_builder(
-    io: &Arc<dyn maos_domain::ports::IoSubsystemPort>,
+    declarations: &maos_domain::outbound_declaration::Declarations,
     secrets: &dyn maos_domain::ports::SecretStore,
     oauth_secrets: &[maos_bin::mcp_oauth::SecretEnv; 8],
     capability: &Arc<CapabilityRegistryAdapter>,
@@ -1670,13 +1584,15 @@ fn researcher_mcp_builder(
 
     // Story 18-8 CR-5 — each server's client and bearer.
     let client = |server, var: &str| {
-        live_mcp_client(
-            io,
+        maos_bin::mcp_live::live_mcp_client(
+            declarations,
             secrets,
             server,
             std::env::var(var).unwrap_or_default(),
             oauth_secrets[server as usize],
+            &|name| std::env::var_os(name),
         )
+        .map(|wired| wired.map(|(client, _policy)| client))
         .map_err(|e| format!("researcher --live MCP client ({var}) failed to build: {e}"))
     };
     let client = ResearcherLiveMcpClient {
@@ -1782,7 +1698,8 @@ fn main() {
             | verbs::VerbName::Traceback
             | verbs::VerbName::Eval
             | verbs::VerbName::Workflow
-            | verbs::VerbName::Serve => unreachable!("network-only verb in the air-gap table"),
+            | verbs::VerbName::Serve
+            | verbs::VerbName::Preflight => unreachable!("network-only verb in the air-gap table"),
         },
     }
 }
@@ -2216,6 +2133,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
             // Story 25.1 — answered before any store, crypto provider or daemon exists.
             verbs::VerbName::Verify => std::process::exit(maos_bin::verify::run_main(&argv[1..])),
+            // Story 35.7 — read-only like `verify`: the Host file is resolved as `serve` resolves
+            // it, and no store, lock or Spirit is opened for writing.
+            verbs::VerbName::Preflight => {
+                std::process::exit(maos_bin::preflight_cmd::run_main(&argv[1..]))
+            }
             verbs::VerbName::Shell => {
                 plain_flag = argv.iter().skip(1).any(|a| a == "--plain");
                 shell_mode = true;
@@ -2303,6 +2225,54 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         cpus
     );
 
+    // Story 35.4 (AD-19) — the budget policy and the `budget_refusal` switch, resolved ONCE per
+    // boot, before any store, lock or Spirit: every start gate and the router guard read this one
+    // value. An invalid or empty switch, an invalid policy, or `refuse` with no policy file refuses
+    // the boot here (`serve`: `host_config_setting`, exit 78, after the Host overlay).
+    let budget_gate = match maos_bin::budget_gate::BudgetGate::from_env() {
+        Ok(gate) => gate,
+        Err(why) if host_boot.is_some() => {
+            eprintln!(
+                "maos serve: {}: {why}",
+                maos_bin::host_config::HostConfigKind::Setting.as_str()
+            );
+            std::process::exit(78);
+        }
+        Err(why) => return Err(why.into()),
+    };
+
+    // Story 35.6 (AD-22) — the publisher pins file, read ONCE per boot (through the protected
+    // installer-file reader) before any store or installed Spirit. An unprotected, unreadable or
+    // invalid file refuses the boot here (`serve`: `host_config_setting`, exit 78, the
+    // `publisher_pins_*` code first in the text); no file leaves every installed Spirit unanchored.
+    let publisher_pins = match maos_bin::publisher_trust::PublisherPins::from_env() {
+        Ok(pins) => pins,
+        Err(why) if host_boot.is_some() => {
+            eprintln!(
+                "maos serve: {}: {why}",
+                maos_bin::host_config::HostConfigKind::Setting.as_str()
+            );
+            std::process::exit(78);
+        }
+        Err(why) => return Err(why.into()),
+    };
+
+    // Story 35.2 (AD-18) — the `outbound_private` declarations, resolved ONCE per boot like the
+    // two values above, before any store: an element the grammar refuses refuses the boot here
+    // (`serve`: `host_config_setting`, exit 78; `maos run`: a typed error naming
+    // `MAOS_OUTBOUND_PRIVATE`). Unset declares nothing: every outbound class stays strict.
+    let outbound_declarations = match maos_bin::outbound_io::declarations_from_env() {
+        Ok(declarations) => declarations,
+        Err(why) if host_boot.is_some() => {
+            eprintln!(
+                "maos serve: {}: {why}",
+                maos_bin::host_config::HostConfigKind::Setting.as_str()
+            );
+            std::process::exit(78);
+        }
+        Err(why) => return Err(why.into()),
+    };
+
     // Story 8.11 / AC1 — parse the `maos run <manifest> [--live] [--once]`
     // production run surface FIRST. The action is dispatched after the full
     // composition root is built (it reuses the root's scheduler/inference/etc.).
@@ -2329,7 +2299,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let otlp_endpoint = if host_boot.is_some()
         || std::env::var("MAOS_ONE_SHOT").as_deref() == Ok("cohort-a2a-daemon")
     {
-        otel_wiring::Endpoint::from_env().unwrap_or_else(|error| {
+        otel_wiring::Endpoint::from_env(&outbound_declarations).unwrap_or_else(|error| {
             eprintln!("maos: {error}");
             std::process::exit(78);
         })
@@ -2531,8 +2501,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     let notification_dispatcher = Arc::new(dispatcher);
 
-    let io = IoSubsystemAdapter::new();
-    let io_arc: Arc<dyn maos_domain::ports::IoSubsystemPort> = Arc::new(io);
     let telemetry_stream = Arc::new(TelemetryStreamAdapter::default());
 
     // FIXME(1b.3): signing key MUST come from OS keyring / maos-secrets.
@@ -2597,7 +2565,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // byte-identical to pre-11.4a (AC1).
     // Story 24.6 — budgets: the validated policy (invalid refuses the boot) and the one deny
     // publisher the PDP reconciler and the budget controller share.
-    let budget_policy = maos_bin::budget_policy::BudgetPolicy::from_env()?.map(Arc::new);
+    // Story 35.4 — the policy of the gate resolved before any store opened.
+    let budget_policy = budget_gate.policy().cloned();
     let deny_publisher = Arc::new(maos_bin::budget_deny::DenyPublisher::default());
     let enterprise_pdp_runtime: Option<enterprise_pdp_runtime::EnterprisePdpRuntime> =
         match enterprise_pdp_runtime::load_policy_text_from_env()? {
@@ -2661,23 +2630,25 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // invalid KMS configuration is a boot refusal; it used to latch
     // `ConfiguredDown` and let the Collective store write plaintext
     // (D-23-8-07 A).
-    let configured_kms = match maos_bin::enterprise_identity::configure_kms_from_env() {
-        Ok(kms) => kms,
-        Err(refusal) => {
-            eprintln!("maos: {refusal}");
-            std::process::exit(78);
-        }
-    };
+    let configured_kms =
+        match maos_bin::enterprise_identity::configure_kms_from_env(&outbound_declarations) {
+            Ok(kms) => kms,
+            Err(refusal) => {
+                eprintln!("maos: {refusal}");
+                std::process::exit(78);
+            }
+        };
     // Story 23-4 (D-23-4-12 A) — the one SIEM sink (`MAOS_SIEM_ENDPOINT` or
     // `MAOS_SIEM_FILE`), selected once. A conflict or an invalid endpoint, CA or client
     // certificate is a boot refusal (exit 78) naming the variables and never a value.
-    let configured_siem = match maos_bin::enterprise_identity::configure_siem_from_env() {
-        Ok(siem) => siem,
-        Err(refusal) => {
-            eprintln!("maos: {refusal}");
-            std::process::exit(78);
-        }
-    };
+    let configured_siem =
+        match maos_bin::enterprise_identity::configure_siem_from_env(&outbound_declarations) {
+            Ok(siem) => siem,
+            Err(refusal) => {
+                eprintln!("maos: {refusal}");
+                std::process::exit(78);
+            }
+        };
     if let Some(siem) = &configured_siem {
         eprintln!("maos: SIEM sink selected: {}", siem.kind_name());
     }
@@ -2688,6 +2659,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             boot_nonce,
             configured_kms.as_ref(),
             configured_siem.as_ref(),
+            &outbound_declarations,
         ) {
             Ok(rt) if !rt.is_noop() => {
                 eprintln!(
@@ -2774,13 +2746,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // wrapped below; the scheduler is bound once it exists.
     let budget_control = match &budget_policy {
         Some(budget) => Some(
-            maos_bin::budget_control::BudgetControl::open(
+            maos_bin::budget_control::BudgetControl::open_with_refusal(
                 Arc::clone(budget),
                 Arc::clone(&transparency_log),
                 Arc::new(maos_bin::approval_hold::SystemHoldClock),
                 boot_nonce,
                 Arc::clone(&policy),
                 Arc::clone(&deny_publisher),
+                budget_gate.refusal(),
             )
             .map_err(|error| format!("maos: budget ledger unavailable: {error}"))?,
         ),
@@ -2906,6 +2879,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 connection_string: conn_str,
                 home_region: home_region_str,
                 home_team: home_team.clone(),
+                outbound: Some(maos_bin::outbound_io::postgres_policy(
+                    &outbound_declarations,
+                )),
                 ..Default::default()
             };
             match maos_loom_lite::store::LoomLiteStore::new(cfg).await {
@@ -3019,6 +2995,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // Real, non-inert wiring: `run_cli_wrapper_manifest` calls
     // `resolve_launch(NativeSubprocess)` on this port at the exact spot
     // `BridgeSpawnSpec.program` is computed (mirrors AC1's Given clause).
+    // Story 35.7 — the runner the launch gate list compiles components with at installed boot.
+    #[cfg(feature = "wasm-host")]
+    let mut launch_runner: Option<std::path::PathBuf> = None;
     #[cfg(feature = "wasm-host")]
     let spirit_host: Option<Arc<dyn maos_host::SpiritHostPort>> = {
         match std::env::current_exe() {
@@ -3027,6 +3006,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 runner_path.pop();
                 runner_path.push("maos-wasm-runner");
                 if runner_path.exists() {
+                    launch_runner = Some(runner_path.clone());
                     let cfg = Arc::new(maos_wasm_host::config::WasmHostConfig::new(
                         runner_path,
                         10_000_000,
@@ -3287,8 +3267,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                     .map_err(|error| {
                         format!("j1 cross-host delegation transport bind failed: {error}")
                     })?
+                    .with_outbound(maos_bin::outbound_io::cohort_policy(&outbound_declarations))
                 } else {
-                    bind_j1_sender(bootstrap, boot_nonce).await?
+                    bind_j1_sender(bootstrap, boot_nonce, &outbound_declarations).await?
                 };
                 // `local_addr` comes from the `A2ATransport` trait, imported locally
                 // so the composition root does not carry a crate-wide `use` for one
@@ -3730,7 +3711,17 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         } else {
             // Registry trust is independent of the general MCP bearer transport.
             // Use the same operator-pinned TLS/envelope leaf as offline install.
-            let registry_client = Arc::new(maos_registry::McpSpiritRegistryClient::http(
+            // Story 35.2: the Host's registry port comes from the one outbound factory; the
+            // operator's `registry=` declarations decide a private or loopback registry.
+            let registry_port = maos_bin::outbound_io::registry_port(
+                &outbound_declarations,
+                &registry_cfg.uri,
+                &registry_cfg.security,
+                maos_registry::http::RegistryResolver,
+            )
+            .map_err(|error| error.to_string())?;
+            let registry_client = Arc::new(maos_registry::McpSpiritRegistryClient::over_port(
+                registry_port,
                 registry_cfg.uri.clone(),
                 registry_cfg.clone(),
             )?);
@@ -4068,6 +4059,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         let schedule_watchdog = new_schedule_watchdog(&scheduler, &transparency_log, &capability);
         schedule_state = Some(Arc::downgrade(&schedule_watchdog));
         let private_ops = Arc::new(BinPrivateOpsImpl {
+            budget_gate: budget_gate.clone(),
             provider_catalog: Arc::clone(&provider_catalog),
             memory: Arc::clone(&memory),
             capability: Arc::clone(&capability),
@@ -4121,7 +4113,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             Arc::clone(&notification_dispatcher),
             Arc::clone(&transparency_log),
             Arc::clone(&crypto_provider),
-            door_crl_trust_anchor,
+            door_crl_trust_anchor.clone(),
             boot_nonce,
             tokio::runtime::Handle::current(),
             private_ops,
@@ -4183,7 +4175,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
         #[cfg(feature = "online-adapters")]
         if let Some(config) = host_boot.as_ref().and_then(|(host, _)| host.a2a()) {
-            if let Err(error) = config.wire_outbound(&door) {
+            if let Err(error) = config.wire_outbound(&door, &outbound_declarations) {
                 eprintln!("maos serve: {error}");
                 std::process::exit(78);
             }
@@ -4593,131 +4585,34 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
     }
 
-    let mut providers_map: std::collections::BTreeMap<String, Arc<dyn maos_providers::Provider>> =
-        std::collections::BTreeMap::new();
-    let mut live_provider_available = false;
-    let mut default_id: Option<String> = None;
-    // Configuration, not credentials: pins mean the same thing in keyless replay.
-    let configured_ollama_url = std::env::var("MAOS_OLLAMA_URL").ok();
-    let ollama_is_explicit = configured_ollama_url
-        .as_deref()
-        .is_some_and(|url| !url.trim().is_empty() && url != "skip");
-    let ollama_url = configured_ollama_url.unwrap_or_else(|| crate::OLLAMA_ENDPOINT.into());
-    let mut configured_providers = match configured_provider_catalog(&ollama_url) {
-        Ok(catalog) => catalog,
-        Err(error) => {
-            eprintln!("maos: embedded provider data is malformed: {error}");
-            std::process::exit(78);
-        }
-    };
-
-    let model = configured_providers["anthropic"].model;
-    match AnthropicProvider::new_with_default(
-        Arc::clone(&io_arc),
-        crate::ANTHROPIC_ENDPOINT.into(),
-        model.map(str::to_owned),
-        Some(Arc::clone(&secret_store)),
-    ) {
-        Ok(provider) => {
-            providers_map.insert(
-                "anthropic".into(),
-                admitted_driver("anthropic", model, provider),
-            );
-            live_provider_available = true;
-            default_id.get_or_insert_with(|| "anthropic".into());
-            eprintln!("maos: Anthropic provider registered");
-        }
-        Err(maos_providers::ProviderError::Unconfigured) => {}
-        Err(error) => {
-            eprintln!("maos: Anthropic provider configuration failed: {error}");
-            std::process::exit(78);
-        }
-    }
-
-    let model = configured_providers["openai"].model;
-    match maos_providers::OpenAiProvider::compatible_with_default(
-        "openai",
-        maos_domain::ports::SecretKey::OpenAiApiKey,
-        Arc::clone(&io_arc),
-        crate::OPENAI_ENDPOINT.into(),
-        model.map(str::to_owned),
-        Some(Arc::clone(&secret_store)),
-    ) {
-        Ok(provider) => {
-            providers_map.insert("openai".into(), admitted_driver("openai", model, provider));
-            live_provider_available = true;
-            default_id.get_or_insert_with(|| "openai".into());
-            eprintln!("maos: OpenAI provider registered");
-        }
-        Err(maos_providers::ProviderError::Unconfigured) => {}
-        Err(error) => {
-            eprintln!("maos: OpenAI provider configuration failed: {error}");
-            std::process::exit(78);
-        }
-    }
-
-    match configured_providers["gemini"]
-        .model
-        .ok_or(maos_providers::ProviderError::Unconfigured)
-        .and_then(|model| {
-            maos_providers::GeminiProvider::new(
-                Arc::clone(&io_arc),
-                crate::GEMINI_ENDPOINT.into(),
-                model.into(),
-                Some(Arc::clone(&secret_store)),
-            )
-            .map(|provider| (model, provider))
-        }) {
-        Ok((model, provider)) => {
-            providers_map.insert(
-                "gemini".into(),
-                admitted_driver("gemini", Some(model), provider),
-            );
-            live_provider_available = true;
-            default_id.get_or_insert_with(|| "gemini".into());
-            eprintln!("maos: Gemini provider registered");
-        }
-        Err(maos_providers::ProviderError::Unconfigured) => {}
-        Err(error) => {
-            eprintln!("maos: Gemini provider configuration failed: {error}");
-            std::process::exit(78);
-        }
-    }
-    let model = configured_providers["kimi"].model;
-    match maos_providers::OpenAiProvider::compatible_with_default(
-        "kimi",
-        maos_domain::ports::SecretKey::KimiApiKey,
-        Arc::clone(&io_arc),
-        crate::KIMI_ENDPOINT.into(),
-        model.map(str::to_owned),
-        Some(Arc::clone(&secret_store)),
-    ) {
-        Ok(provider) => {
-            providers_map.insert("kimi".into(), admitted_driver("kimi", model, provider));
-            live_provider_available = true;
-            default_id.get_or_insert_with(|| "kimi".into());
-            eprintln!("maos: Kimi provider registered");
-        }
-        Err(maos_providers::ProviderError::Unconfigured) => {}
-        Err(error) => {
-            eprintln!("maos: Kimi provider configuration failed: {error}");
-            std::process::exit(78);
-        }
-    }
-
-    if !ollama_url.is_empty() && ollama_url != "skip" {
-        let model = configured_providers["ollama"].model;
-        if let Ok(provider) = maos_providers::OllamaProvider::new_with_default(
-            Arc::clone(&io_arc),
-            ollama_url,
-            model.map(str::to_owned),
-        ) {
-            providers_map.insert("ollama".into(), admitted_driver("ollama", model, provider));
-            live_provider_available |= ollama_is_explicit;
-            default_id.get_or_insert_with(|| "ollama".into());
-            eprintln!("maos: Ollama provider registered");
-        }
-    }
+    // Story 35.7 (D-35.7-09 A) — the catalog and the drivers are built by the one library
+    // function `maos preflight` also calls, so `registered` is decided in one place.
+    let maos_bin::provider_catalog::Built {
+        drivers: mut providers_map,
+        catalog: mut configured_providers,
+        live_available: live_provider_available,
+        default_id: mut default_id,
+    } = maos_bin::provider_catalog::build(
+        &outbound_declarations,
+        &secret_store,
+        maos_bin::bounded_resolver::system(),
+        std::env::var("MAOS_OLLAMA_URL").ok(),
+        &mut |event| match event {
+            maos_bin::provider_catalog::Event::Registered(label) => {
+                eprintln!("maos: {label} provider registered");
+            }
+            maos_bin::provider_catalog::Event::OllamaDefaultUndeclared => {
+                maos_bin::outbound_io::write_provider_endpoint_undeclared(
+                    &transparency_log,
+                    maos_bin::outbound_io::OLLAMA_DEFAULT,
+                );
+            }
+        },
+    )
+    .unwrap_or_else(|message| {
+        eprintln!("maos: {message}");
+        std::process::exit(78);
+    });
     // Live workflow comparison fails closed on a pinned provider outside this set; the
     // `UnconfiguredProvider` placeholder below is not a registered driver.
     let workflow_providers: Vec<String> = providers_map.keys().cloned().collect();
@@ -4863,9 +4758,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
         default_id = Some(selected.into());
     }
-    for (id, config) in &mut configured_providers {
-        config.registered = providers_map.contains_key(id);
-    }
+    maos_bin::provider_catalog::mark_registered(&mut configured_providers, &providers_map);
     provider_catalog
         .set(configured_providers)
         .map_err(|_| "provider catalog already initialized")?;
@@ -5204,7 +5097,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             }),
             mcp: match live {
                 true => researcher_mcp_builder(
-                    &io_arc,
+                    &outbound_declarations,
                     secret_store.as_ref(),
                     &oauth_secrets,
                     &capability,
@@ -5251,6 +5144,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                     pid_by_spirit_id: &pid_by_spirit_id,
                     hooks: None,
                     quarantine: Some(&*quarantine),
+                    budget: &budget_gate,
                 },
                 if let Some(mode) = workflow_mode {
                     Some(Arc::new(maos_bin::workflow::GovernedInference {
@@ -5333,7 +5227,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut installed_supervision: Option<maos_bin::supervision::RootSupervision> = None;
     #[cfg(feature = "wasm-host")]
     if !installed_manifests.is_empty() {
-        installed_supervision = Some(maos_bin::supervision::RootSupervision::arm(
+        installed_supervision = Some(maos_bin::supervision::RootSupervision::arm_declared(
             Arc::clone(&scheduler),
             Arc::clone(&crash_detector),
             Arc::clone(&transparency_log),
@@ -5343,7 +5237,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             Arc::clone(&telemetry),
             Arc::clone(&notification_dispatcher),
             boot_nonce,
+            &outbound_declarations,
         ));
+        if let (Some(root), Some(control)) = (installed_supervision.as_ref(), &budget_control) {
+            root.bind_budget(control);
+        }
     }
     // Story 20-9 — an installed component's root arms the same swap handles `maos run` does,
     // so the door can upgrade it in place (and cold-swap-restore it from its own origin).
@@ -5377,6 +5275,22 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         door.set_directed_tasks(Arc::clone(&tasks));
         directed_tasks = Some(tasks);
     }
+    // Story 35.7 (D-35.7-04 A) — the CRL directory is read before installed boot, so a list that
+    // names a member refuses it before a pid (`launch_revoked`); a list that is present and does
+    // not verify refuses every member (`launch_gate_unavailable`), where the poller only logs it.
+    let launch_revocations = maos_bin::launch_preflight::CrlFile::read(
+        &maos_domain::revocation::default_crl_dir(),
+        door_crl_trust_anchor.as_deref(),
+        selected_crypto.provider.as_ref(),
+    );
+    #[cfg(feature = "wasm-host")]
+    let launch_compile: Box<dyn maos_bin::launch_preflight::CompileCheck> = match launch_runner {
+        Some(runner) => Box::new(maos_bin::launch_compile::RunnerCompile::new(runner)),
+        None => Box::new(maos_bin::launch_preflight::NoRunner),
+    };
+    #[cfg(not(feature = "wasm-host"))]
+    let launch_compile: Box<dyn maos_bin::launch_preflight::CompileCheck> =
+        Box::new(maos_bin::launch_preflight::NoRunner);
     let installed_spirits = Arc::new(
         maos_bin::installed_spirits::InstalledSpirits::boot(
             installed_manifests,
@@ -5391,11 +5305,15 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 pid_by_spirit_id: &pid_by_spirit_id,
                 hooks: Some(&*hook_pump),
                 quarantine: Some(&*quarantine),
+                budget: &budget_gate,
             },
+            &publisher_pins,
             &selected_crypto,
             boot_nonce,
             shell_mode,
             directed_tasks.as_ref(),
+            &launch_revocations,
+            &*launch_compile,
             #[cfg(feature = "wasm-host")]
             spirit_host.as_deref(),
             #[cfg(feature = "wasm-host")]
@@ -5493,6 +5411,15 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 .map_err(|refusal| refusal.to_string())?;
             maos_bin::admission::check_gated_pins(&gated, provider_catalog.get())
                 .map_err(|refusal| refusal.to_string())?;
+            // Story 35.4 (AD-5, D2 A) — the shell's Spirit loads straight into the scheduler,
+            // outside `admit_inner`, so it passes the same budget start gate here, before the load.
+            maos_bin::admission::gate_budget(
+                &budget_gate,
+                &transparency_log,
+                &gated.spirit_id,
+                &gated.manifest_toml,
+            )
+            .map_err(|refusal| refusal.to_string())?;
             let maos_bin::admission::GatedManifest {
                 sandbox_cfg,
                 resource_caps,
@@ -5909,7 +5836,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         // the serving tail), the Worker progress stamper and the signal
         // listener. Every input is already in scope, and `set_crash_detector`
         // — which needs the scheduler's Arc strong count at 1 — is long past.
-        let armed_supervision = maos_bin::supervision::RootSupervision::arm(
+        let armed_supervision = maos_bin::supervision::RootSupervision::arm_declared(
             Arc::clone(&scheduler),
             Arc::clone(&crash_detector),
             Arc::clone(&transparency_log),
@@ -5919,7 +5846,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             Arc::clone(&telemetry),
             Arc::clone(&notification_dispatcher),
             boot_nonce,
+            &outbound_declarations,
         );
+        // Story 35.5 — a budgeted Worker's provider POSTs are reserved in this boot's ledger.
+        if let Some(control) = &budget_control {
+            armed_supervision.bind_budget(control);
+        }
         // The listener's grace exit names the `--once` pass it interrupted.
         if run.once {
             armed_supervision.declare_once_pass();
@@ -6907,6 +6839,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                             let enterprise_pdp_runtime = enterprise_pdp_runtime.clone();
                             let supervision = Arc::clone(&root_worker_supervision);
                             let crypto = Arc::clone(&crypto);
+                            let budget_gate = budget_gate.clone();
                             #[cfg(unix)]
                             let egress = root_supervision
                                 .as_ref()
@@ -6939,6 +6872,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                                     supervision.as_ref(),
                                     maos_bin::supervision::WorkerTask::Delegation { frame_id },
                                     crypto.as_ref(),
+                                    &budget_gate,
                                     #[cfg(unix)]
                                     egress.as_ref(),
                                 );
@@ -7002,6 +6936,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                                 root_worker_supervision.as_ref(),
                                 worker_task,
                                 crypto.as_ref(),
+                                &budget_gate,
                                 #[cfg(unix)]
                                 root_supervision
                                     .as_ref()
@@ -7385,6 +7320,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                             pid_by_spirit_id: &pid_by_spirit_id,
                             hooks: Some(&hook_pump),
                             quarantine: Some(&*quarantine),
+                            budget: &budget_gate,
                         },
                         &gated,
                         spirit_obj,
@@ -7764,6 +7700,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                             root_worker_supervision.as_ref(),
                             maos_bin::supervision::WorkerTask::Standalone,
                             crypto.as_ref(),
+                            &budget_gate,
                             #[cfg(unix)]
                             root_supervision
                                 .as_ref()
@@ -8005,7 +7942,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                         // strict (D-23-9-22 A); a refused configuration fails the boot.
                         if run.live {
                             use maos_domain::ports::McpServer;
-                            let mcp_io = Arc::clone(&io_arc);
                             let mut endpoints = Vec::new();
                             for (server, name, uri_var) in [
                                 (McpServer::Calendar, "calendar", "MAOS_MCP_CALENDAR_URI"),
@@ -8015,7 +7951,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                             ] {
                                 let uri = std::env::var(uri_var).unwrap_or_default();
                                 if let Some(endpoint) = butler_endpoint(
-                                    &mcp_io,
+                                    &outbound_declarations,
                                     secret_store.as_ref(),
                                     server,
                                     name,
@@ -8311,6 +8247,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                     // when its manifest lists it).
                     hooks: Some(&*hook_pump),
                     quarantine: Some(&*quarantine),
+                    budget: &budget_gate,
                 },
                 &gated,
                 spirit_obj,
@@ -10993,7 +10930,7 @@ description = "smoke test spirit successor"
             // root too (host B spawns one per inbound delegation), and at
             // `af96c907` it held neither a scheduler nor a halt registry, so a
             // SIGKILLed host-B Worker reached nothing.
-            let cohort_supervision = maos_bin::supervision::RootSupervision::arm(
+            let cohort_supervision = maos_bin::supervision::RootSupervision::arm_declared(
                 Arc::clone(&scheduler),
                 Arc::clone(&crash_detector),
                 Arc::clone(&transparency_log),
@@ -11003,7 +10940,11 @@ description = "smoke test spirit successor"
                 Arc::clone(&telemetry),
                 Arc::clone(&notification_dispatcher),
                 boot_nonce,
+                &outbound_declarations,
             );
+            if let Some(control) = &budget_control {
+                cohort_supervision.bind_budget(control);
+            }
             let cohort_worker_supervision = Arc::clone(cohort_supervision.supervisor());
             let cohort_stop_after_unload = {
                 let supervisor = Arc::downgrade(&cohort_worker_supervision);
@@ -11037,6 +10978,7 @@ description = "smoke test spirit successor"
                 enterprise_pdp_runtime.clone().map(Arc::new),
                 Arc::clone(&cohort_worker_supervision),
                 Arc::clone(&crypto),
+                budget_gate.clone(),
                 // Story 19-7 — the door's set-once re-pin control; this root
                 // is the only one that installs a pin store into it.
                 operator_door_port.as_ref().map(|door| door.repin_control()),
@@ -11493,6 +11435,22 @@ description = "smoke test spirit successor"
         .spawn(cancel.child_token());
     eprintln!("maos: SilentFailureDetector spawned (Story 5.3)");
 
+    // Story 35.9 (D-35.9-09 A) — the audience registry: the operator door's `sso_audience` is
+    // claimed first, then every effective A2A audience, BEFORE either listener binds, so two
+    // faces that would accept the same audience refuse the boot (`host_config_a2a`, exit 78)
+    // with nothing yet listening. An absent `[host.remote_door]` leaves the A2A listener's own
+    // check (the same registry, one face) as the only one.
+    #[cfg(feature = "online-adapters")]
+    if let Some((host, _)) = host_boot.as_ref() {
+        if let Err(error) = maos_bin::tls_listener::claim_face_audiences(
+            host,
+            maos_bin::enterprise_identity::SsoEnv::from_process().audience,
+        ) {
+            eprintln!("maos serve: {error}");
+            std::process::exit(78)
+        }
+    }
+
     // Story 23-5 (D-23-5-16 A) — the A2A v1.0 listener, started only for a present
     // `[host.a2a]` table and only here, after every cast member registered its runner, so
     // an exposed Spirit is directable. An absent table leaves no thread, socket or file.
@@ -11534,6 +11492,7 @@ description = "smoke test spirit successor"
                     maos_bin::a2a_listener::card_text_of_manifest(&text)
                 }),
                 discovery: None,
+                declarations: outbound_declarations.clone(),
                 door_audience: maos_bin::enterprise_identity::SsoEnv::from_process().audience,
             };
             match maos_bin::a2a_listener::start(deps).await {
@@ -11543,6 +11502,53 @@ description = "smoke test spirit successor"
                         listener.local_addr()
                     );
                     Some(listener)
+                }
+                Err(error) => {
+                    eprintln!("maos serve: {error}");
+                    std::process::exit(78)
+                }
+            }
+        }
+    };
+    // Story 35.9 (Q2, D-35.9-07 A) — the remote operator door, started only for a present
+    // `[host.remote_door]` table and only here: after `operator_wiring::install` (the door port
+    // carries its admission; a port without one answers every remote request 503) and after
+    // every cast member registered. SSO configured but down at boot still binds: each request
+    // answers 503 until the verifier is healthy. An absent table binds nothing and reads no TLS
+    // file. The handler's `Arc`s live inside the server and are released by its `shutdown`.
+    #[cfg(feature = "online-adapters")]
+    let mut remote_door = match host_boot.as_ref().and_then(|(host, _)| host.remote_door()) {
+        None => None,
+        Some(table) => {
+            let handler = Arc::new(maos_control::DoorHandler::new(
+                Arc::clone(&scheduler),
+                rotation_windows.clone(),
+                peer_versions.clone(),
+                self_identity.clone(),
+                operator_door_port
+                    .clone()
+                    .map(|door| door as Arc<dyn maos_control::OperatorCommandPort>),
+            ));
+            let limits = table.limits();
+            let mode = maos_control::DoorMode::RemoteAssertion {
+                request: std::time::Duration::from_secs(limits.request_secs),
+            };
+            let endpoint = maos_bin::tls_listener::EndpointConfig {
+                bind: table.bind(),
+                cert: table.tls_cert().to_path_buf(),
+                key: maos_bin::tls_listener::KeySource::Pem(table.tls_key_pem()),
+                limits,
+            };
+            match maos_bin::tls_listener::SyncDriver::start(
+                &endpoint,
+                maos_bin::tls_listener::serve_door(handler, mode),
+            ) {
+                Ok(server) => {
+                    eprintln!(
+                        "maos: remote operator door serving on {} (TLS, assertion only)",
+                        server.local_addr()
+                    );
+                    Some(server)
                 }
                 Err(error) => {
                     eprintln!("maos serve: {error}");
@@ -11562,6 +11568,15 @@ description = "smoke test spirit successor"
     };
     #[cfg(not(feature = "online-adapters"))]
     let a2a_exited = std::future::pending::<()>();
+    #[cfg(feature = "online-adapters")]
+    let remote_door_exited = async {
+        match remote_door.as_ref() {
+            Some(server) => server.exited().await,
+            None => std::future::pending::<()>().await,
+        }
+    };
+    #[cfg(not(feature = "online-adapters"))]
+    let remote_door_exited = std::future::pending::<()>();
     // Story 16-3 (D-16-3-H/M) — the serving loop also wakes on the root
     // listener's `root_shutdown`. It cannot wait for a SECOND signal: tokio's
     // delivery is a `watch` broadcast and a registration never restores the
@@ -11581,6 +11596,7 @@ description = "smoke test spirit successor"
             }
         } => "root-supervision-shutdown",
         _ = a2a_exited => "a2a-listener-exited",
+        _ = remote_door_exited => "remote-door-exited",
     };
     // Signal yank poller to exit gracefully.
     yank_poller_task.shutdown().await;
@@ -11606,6 +11622,13 @@ description = "smoke test spirit successor"
     #[cfg(feature = "online-adapters")]
     if let Some(listener) = a2a_listener.take() {
         listener.shutdown().await;
+    }
+    // Story 35.9 — the remote door stops right after the A2A listener and before the registry is
+    // quiesced: it joins its accept thread and every worker, and releases the handler (and the
+    // door port, scheduler and audit sender behind it) before the audit drain (Trap 16).
+    #[cfg(feature = "online-adapters")]
+    if let Some(mut server) = remote_door.take() {
+        server.shutdown();
     }
     if let Some(tasks) = directed_tasks.as_ref() {
         tasks.quiesce();
@@ -11875,6 +11898,8 @@ fn record_admitted_manifest(map: &AdmittedManifests, spirit_id: &str, text: &str
 /// `submit` a door into THIS daemon rather than a sibling simulation.
 #[cfg(feature = "network")]
 struct BinPrivateOpsImpl {
+    /// Story 35.4 — the boot's budget gate: a door-loaded Spirit passes the same start gate.
+    budget_gate: maos_bin::budget_gate::BudgetGate,
     provider_catalog: Arc<std::sync::OnceLock<maos_bin::admission::ProviderCatalog>>,
     memory: Arc<maos_kernel_core::memory::MemoryManagerAdapter>,
     capability: Arc<maos_kernel_core::api::CapabilityRegistryAdapter>,
@@ -12243,6 +12268,7 @@ impl maos_bin::operator_door::BinPrivateOps for BinPrivateOpsImpl {
                 pid_by_spirit_id: &self.pid_by_spirit_id,
                 hooks: Some(&self.hooks),
                 quarantine: Some(&*self.quarantine),
+                budget: &self.budget_gate,
             },
             &gated,
             spirit_obj,
@@ -12298,6 +12324,7 @@ impl maos_bin::operator_door::BinPrivateOps for BinPrivateOpsImpl {
                     pid_by_spirit_id: &self.pid_by_spirit_id,
                     hooks: Some(&self.hooks),
                     quarantine: Some(&*self.quarantine),
+                    budget: &self.budget_gate,
                 },
                 self.spirit_build.boot_nonce,
                 &gated,
@@ -13257,17 +13284,19 @@ async fn run_uninstall_cascade_inner(
             .iter()
             .all(|category| matches!(category.status, Status::VerifiedEmpty))
     {
-        // Kernel selection frames are infrastructure across all boots. A Spirit
-        // frame with the same intent remains evidence and must not be ignored.
+        // Kernel Host-level boot frames (crypto selection, the undeclared-Ollama row) are
+        // infrastructure across all boots. A Spirit frame with the same intent remains evidence
+        // and must not be ignored.
         let conn = maos_audit::open_tenant_artifact_readonly(audit_db_path)?
             .ok_or("opened transparency log disappeared")?;
         let prior_frames: bool = conn.query_row(
             "SELECT EXISTS(SELECT 1 FROM transparency_log WHERE NOT \
-             (spirit_pid = 0 AND kind = ?1 AND intent = ?2 AND origin = ?3))",
+             (spirit_pid = 0 AND kind = ?1 AND intent IN (?2, ?4) AND origin = ?3))",
             rusqlite::params![
                 maos_kernel_core::iac::transparency_log::FrameKind::TelemetryEvent as i64,
                 "crypto.provider.selected",
                 maos_domain::invariants::i3::FrameOrigin::Kernel as i64,
+                maos_bin::outbound_io::PROVIDER_ENDPOINT_UNDECLARED_INTENT,
             ],
             |row| row.get(0),
         )?;
@@ -14128,6 +14157,7 @@ fn j1_sender_is_declared_member(bootstrap: &CohortDaemonBootstrap) -> bool {
 async fn bind_j1_sender(
     bootstrap: &CohortDaemonBootstrap,
     boot_nonce: u64,
+    declarations: &maos_domain::outbound_declaration::Declarations,
 ) -> Result<maos_a2a_tcp::TcpA2ATransport, Box<dyn std::error::Error>> {
     debug_assert!(j1_sender_is_declared_member(bootstrap));
     let san = maos_bin::cert_rotation::san_policy(&bootstrap.tcp)?;
@@ -14173,6 +14203,7 @@ async fn bind_j1_sender(
         },
     )
     .await
+    .map(|transport| transport.with_outbound(maos_bin::outbound_io::cohort_policy(declarations)))
     .map_err(|error| format!("j1 cross-host delegation transport bind failed: {error}").into())
 }
 
@@ -14213,8 +14244,12 @@ fn load_cohort_daemon_bootstrap(
 ) -> Result<CohortDaemonBootstrap, Box<dyn std::error::Error>> {
     let config_text = std::fs::read_to_string(config_path)
         .map_err(|error| format!("read cohort daemon config {config_path}: {error}"))?;
-    let file: CohortDaemonFileConfig = toml::from_str(&config_text)
-        .map_err(|error| format!("parse cohort daemon config {config_path}: {error}"))?;
+    let file: CohortDaemonFileConfig = toml::from_str(&config_text).map_err(|error| {
+        format!(
+            "parse cohort daemon config {config_path}: {}",
+            maos_bin::toml_reason::of(&config_text, &error)
+        )
+    })?;
     let manifest_toml = std::fs::read_to_string(&file.manifest_path).map_err(|error| {
         format!(
             "read cohort manifest {}: {error}",
@@ -14621,6 +14656,7 @@ fn host_b_worker_context(
     enterprise_pdp_runtime: Option<Arc<enterprise_pdp_runtime::EnterprisePdpRuntime>>,
     supervision: Arc<maos_bin::supervision::WorkerSupervisor>,
     crypto: Arc<dyn maos_domain::ports::CryptoProvider>,
+    budget: maos_bin::budget_gate::BudgetGate,
     #[cfg(unix)] egress: Option<maos_bin::egress::EgressHandle>,
 ) -> Result<Option<maos_bin::delegation::HostBWorkerContext>, Box<dyn std::error::Error>> {
     let Some(path) = bootstrap.worker_manifest.as_ref() else {
@@ -14634,8 +14670,9 @@ fn host_b_worker_context(
     })?;
     let manifest_root: toml::Value = toml::from_str(&text).map_err(|error| {
         format!(
-            "cohort daemon: worker_manifest {} does not parse: {error}",
-            path.display()
+            "cohort daemon: worker_manifest {} does not parse: {}",
+            path.display(),
+            maos_bin::toml_reason::of(&text, &error)
         )
     })?;
     if manifest_root.get("cli_wrapper").is_none() {
@@ -14684,6 +14721,7 @@ fn host_b_worker_context(
         // SIGKILLed host-B Worker reached nothing at all.
         supervision,
         crypto,
+        budget,
         #[cfg(unix)]
         egress,
     }))
@@ -14725,6 +14763,8 @@ async fn run_cohort_a2a_daemon(
     // `unload_all_loaded`.
     worker_supervision: Arc<maos_bin::supervision::WorkerSupervisor>,
     crypto: Arc<dyn maos_domain::ports::CryptoProvider>,
+    // Story 35.4 — the boot's budget gate, for host B's Workers.
+    budget_gate: maos_bin::budget_gate::BudgetGate,
     // Story 19-7 — `None` only when this root built no door port.
     repin_control: Option<Arc<maos_bin::repin_door::RepinControl>>,
     // Story 24.5 — the door that serves the operator's collective digest read; `None` only
@@ -14845,6 +14885,7 @@ async fn run_cohort_a2a_daemon(
         host_b_enterprise_pdp_runtime,
         Arc::clone(&worker_supervision),
         crypto,
+        budget_gate,
         #[cfg(unix)]
         egress,
     )? {
@@ -14905,6 +14946,9 @@ async fn run_cohort_a2a_daemon(
         Arc::clone(&transparency_log),
         boot_nonce,
         bootstrap,
+        maos_bin::outbound_io::cohort_policy(
+            &maos_bin::outbound_io::declarations_from_env().map_err(|error| error.to_string())?,
+        ),
         enterprise_posture_required,
         enterprise_daemon_governance,
         crossing_port,
@@ -15328,45 +15372,17 @@ fn boot_host_config(
     maos_bin::host_config::HostConfig,
     Vec<(String, std::path::PathBuf)>,
 ) {
-    use maos_bin::host_config::{HostConfig, HostConfigError};
-    fn refuse(error: HostConfigError) -> ! {
-        eprintln!("maos serve: {error}");
-        std::process::exit(78)
-    }
     let path = maos_bin::host_config::parse_serve_args(args).unwrap_or_else(|usage| {
         eprintln!("{usage}");
         std::process::exit(2)
     });
-    let config = HostConfig::load(&path).unwrap_or_else(|error| refuse(error));
-    // The environment overrides a key for this process; a key fills only an unset name.
-    // Done before any worker task reads the environment, while the runtime is idle.
-    for (name, value) in config.env_overlay(&|name| std::env::var_os(name).is_some()) {
-        std::env::set_var(name, value);
-    }
-    let operator_toml = std::env::var_os("HOME").and_then(|home| {
-        std::fs::read_to_string(std::path::PathBuf::from(home).join(".config/maos/operator.toml"))
-            .ok()
+    // Story 35.7 — the one resolver `maos preflight --config` also calls: load, overlay,
+    // older-file reconciliation and cast selection.
+    let resolved = maos_bin::host_config::resolve_for_serve(&path).unwrap_or_else(|error| {
+        eprintln!("maos serve: {error}");
+        std::process::exit(78)
     });
-    let config_toml = match maos_domain::operator_door::maos_home() {
-        Ok(Some(home)) => std::fs::read_to_string(home.join("config.toml")).ok(),
-        _ => None,
-    };
-    config
-        .reconcile_older_files(
-            &|name| std::env::var(name).ok(),
-            operator_toml.as_deref(),
-            config_toml.as_deref(),
-        )
-        .unwrap_or_else(|error| refuse(error));
-    let inventory = maos_registry::storage::LocalFsRegistryStorage::default_installed_manifests()
-        .unwrap_or_else(|error| {
-            eprintln!("maos serve: cannot read the installed inventory: {error}");
-            std::process::exit(78)
-        });
-    let installed = config
-        .select_installed(inventory)
-        .unwrap_or_else(|error| refuse(error));
-    (config, installed)
+    (resolved.config, resolved.installed)
 }
 
 #[cfg(feature = "network")]
@@ -15393,6 +15409,8 @@ async fn build_cohort_a2a_daemon_runtime(
     transparency_log: std::sync::Arc<maos_iac::TransparencyLogAdapter>,
     boot_nonce: u64,
     bootstrap: CohortDaemonBootstrap,
+    // Story 35.3 — the `cohort` class's dial policy (strict plus the operator's declarations).
+    cohort_outbound: maos_domain::outbound::StreamPolicy,
     enterprise_posture_required: bool,
     enterprise_daemon_governance: Option<Arc<EnterpriseDaemonGovernance>>,
     // Story 13.6b — the cross-team crossing applier. `None` installs the
@@ -15510,7 +15528,8 @@ async fn build_cohort_a2a_daemon_runtime(
             transport_options,
         )
         .await
-        .map_err(|error| format!("cohort a2a-tcp daemon bind failed: {error}"))?,
+        .map_err(|error| format!("cohort a2a-tcp daemon bind failed: {error}"))?
+        .with_outbound(cohort_outbound),
     );
     let router: std::sync::Arc<dyn maos_a2a_core::router::A2APeerRouter> = transport.clone();
     let from = maos_domain::frame::FrameAddress {
@@ -15813,6 +15832,9 @@ async fn emit_collective_erase_reconciliation(
         Arc::clone(&transparency_log),
         boot_nonce,
         bootstrap,
+        maos_bin::outbound_io::cohort_policy(
+            &maos_bin::outbound_io::declarations_from_env().map_err(|error| error.to_string())?,
+        ),
         false,
         None,
         None,
@@ -15922,7 +15944,13 @@ async fn build_a2a_tcp_daemon_router(
         None, // production: consent expiry uses the real wall clock (Story 8.9 AC3)
     )
     .await
-    .map_err(|e| format!("a2a-tcp daemon bind failed: {e}"))?;
+    .map_err(|e| format!("a2a-tcp daemon bind failed: {e}"))?
+    // The smoke dials its own literal loopback peers: that base is this command's, not a
+    // Host policy (a Host reads `cohort=` declarations; see `outbound_io::cohort_policy`).
+    .with_outbound(maos_a2a_tcp::cohort_outbound(
+        maos_domain::outbound::OutboundPolicy::strict().allow_loopback_http(),
+        std::sync::Arc::from(Vec::new()),
+    ));
     Ok(std::sync::Arc::new(transport))
 }
 
@@ -18476,6 +18504,7 @@ mod tests {
                 maos_bin::mcp_oauth::ServerPolicy {
                     resource: maos_domain::outbound::OutboundPolicy::strict(),
                     oauth: None,
+                    declarations: maos_domain::outbound_declaration::Declarations::default(),
                 },
                 maos_bin::bounded_resolver::system(),
             )
@@ -19663,6 +19692,10 @@ mod story_13_5a_enterprise_daemon_seam {
             Arc::clone(&transparency_log),
             DAEMON_BOOT_NONCE,
             bootstrap,
+            maos_a2a_tcp::cohort_outbound(
+                maos_domain::outbound::OutboundPolicy::strict().allow_private(),
+                Arc::from(Vec::new()),
+            ),
             true,
             governance,
             None,
@@ -19728,7 +19761,11 @@ mod story_13_5a_enterprise_daemon_seam {
                 None,
             )
             .await
-            .map_err(|error| format!("client transport bind failed: {error}"))?,
+            .map_err(|error| format!("client transport bind failed: {error}"))?
+            .with_outbound(maos_a2a_tcp::cohort_outbound(
+                maos_domain::outbound::OutboundPolicy::strict().allow_private(),
+                Arc::from(Vec::new()),
+            )),
         );
         let client_addr = client_transport
             .local_addr()
@@ -20268,6 +20305,10 @@ mod story_13_5a_enterprise_daemon_seam {
             Arc::clone(&transparency_log),
             boot_nonce,
             bootstrap,
+            maos_a2a_tcp::cohort_outbound(
+                maos_domain::outbound::OutboundPolicy::strict().allow_private(),
+                Arc::from(Vec::new()),
+            ),
             true,
             Some(governance),
             None,
@@ -20352,194 +20393,7 @@ mod story_13_5a_enterprise_daemon_seam {
 
 // Composition-root endpoints. Default models are the reviewed profile's
 // (`maos_bin::model_profiles`), never literals here.
-const ANTHROPIC_ENDPOINT: &str = "https://api.anthropic.com";
-const OPENAI_ENDPOINT: &str = "https://api.openai.com";
-const GEMINI_ENDPOINT: &str = "https://generativelanguage.googleapis.com";
-const KIMI_ENDPOINT: &str = "https://api.moonshot.ai";
-const OLLAMA_ENDPOINT: &str = "http://localhost:11434";
-
-/// S1 (Q6) — `driver` serves its configured default (when the reviewed profile
-/// declares one) and every other model the root admits for `provider`; a
-/// request naming any other model is refused before the wire.
-#[cfg(feature = "network")]
-fn admitted_driver(
-    provider: &str,
-    default_model: Option<&str>,
-    driver: impl maos_providers::Provider + 'static,
-) -> Arc<dyn maos_providers::Provider> {
-    let admitted = maos_bin::admission::admitted_models(provider, default_model);
-    Arc::new(maos_providers::AdmittedModels::new(driver, admitted))
-}
-
-/// The boot catalog: one entry per supported provider, whether or not its
-/// profile declares a default, so a pin is checked even on a keyless host. A
-/// malformed embedded profile or currency table fails the boot.
-#[cfg(feature = "network")]
-fn configured_provider_catalog(
-    ollama_url: &str,
-) -> Result<maos_bin::admission::ProviderCatalog, String> {
-    maos_bin::admission::check_currency_data()?;
-    let profiles = maos_bin::model_profiles::embedded()?;
-    Ok([
-        ("anthropic", ANTHROPIC_ENDPOINT),
-        ("openai", OPENAI_ENDPOINT),
-        ("gemini", GEMINI_ENDPOINT),
-        ("kimi", KIMI_ENDPOINT),
-        ("ollama", ollama_url),
-    ]
-    .into_iter()
-    .map(|(id, endpoint)| {
-        (
-            id.into(),
-            maos_bin::admission::ConfiguredProvider {
-                endpoint: endpoint.into(),
-                model: profiles.default_model(id),
-                registered: false,
-            },
-        )
-    })
-    .collect())
-}
-
-#[cfg(all(test, feature = "network"))]
-mod provider_config_review {
-    use super::*;
-    use maos_domain::ports::io_subsystem::{HttpExchange, IoError};
-    use maos_domain::ports::{IoSubsystemPort, SecretKey, SecretStore};
-    struct Probe(std::sync::Mutex<String>);
-    impl Probe {
-        fn capture(&self, url: &str) -> IoError {
-            *self.0.lock().expect("probe mutex") = url.into();
-            IoError::Transport("endpoint probe: no network".into())
-        }
-    }
-    impl IoSubsystemPort for Probe {
-        fn http_get(&self, _: &str) -> Result<Vec<u8>, IoError> {
-            panic!("unexpected GET")
-        }
-        fn http_post(&self, url: &str, _: &[u8], _: &[(&str, &str)]) -> Result<Vec<u8>, IoError> {
-            Err(self.capture(url))
-        }
-        fn http_post_exchange(
-            &self,
-            url: &str,
-            _: &[u8],
-            _: &[(&str, &str)],
-            _: &str,
-        ) -> Result<HttpExchange, IoError> {
-            Err(self.capture(url))
-        }
-    }
-    struct Keys;
-    impl SecretStore for Keys {
-        fn get(
-            &self,
-            _: SecretKey,
-        ) -> Result<Option<String>, maos_domain::ports::SecretStoreError> {
-            Ok(Some("fixture-key".into()))
-        }
-        fn put(&self, _: SecretKey, _: &str) -> Result<(), maos_domain::ports::SecretStoreError> {
-            panic!("unexpected put")
-        }
-        fn delete(
-            &self,
-            _: SecretKey,
-        ) -> Result<maos_domain::ports::SecretDeleteStatus, maos_domain::ports::SecretStoreError>
-        {
-            panic!("unexpected delete")
-        }
-        fn is_healthy(&self) -> bool {
-            true
-        }
-    }
-    #[test]
-    fn catalog_endpoint_matches_driver_endpoint_f6() -> Result<(), Box<dyn std::error::Error>> {
-        use maos_providers::{
-            AnthropicProvider, GeminiProvider, OllamaProvider, OpenAiProvider, Provider,
-        };
-        let probe = Arc::new(Probe(std::sync::Mutex::new(String::new())));
-        let io: Arc<dyn IoSubsystemPort> = probe.clone();
-        let catalog = configured_provider_catalog(OLLAMA_ENDPOINT)?;
-        let model = maos_bin::model_profiles::default_model;
-        let drivers: [(&str, &str, Box<dyn Provider>); 5] = [
-            (
-                "anthropic",
-                "/v1/messages",
-                Box::new(AnthropicProvider::with_api_key(
-                    io.clone(),
-                    crate::ANTHROPIC_ENDPOINT.into(),
-                    model("anthropic")?.into(),
-                    "key".into(),
-                )?),
-            ),
-            (
-                "openai",
-                "/v1/responses",
-                Box::new(OpenAiProvider::with_api_key(
-                    io.clone(),
-                    crate::OPENAI_ENDPOINT.into(),
-                    model("openai")?.into(),
-                    "key".into(),
-                )?),
-            ),
-            (
-                "gemini",
-                "",
-                Box::new(GeminiProvider::with_api_key(
-                    io.clone(),
-                    crate::GEMINI_ENDPOINT.into(),
-                    model("gemini")?.into(),
-                    "key".into(),
-                )?),
-            ),
-            (
-                "kimi",
-                "/v1/chat/completions",
-                Box::new(OpenAiProvider::compatible(
-                    "kimi",
-                    SecretKey::KimiApiKey,
-                    io.clone(),
-                    crate::KIMI_ENDPOINT.into(),
-                    model("kimi")?.into(),
-                    Some(Arc::new(Keys)),
-                )?),
-            ),
-            (
-                "ollama",
-                "/api/chat",
-                Box::new(OllamaProvider::new(
-                    io,
-                    crate::OLLAMA_ENDPOINT.into(),
-                    model("ollama")?.into(),
-                )?),
-            ),
-        ];
-        let req = maos_domain::ports::inference::InferenceRequest::new(
-            1,
-            maos_domain::invariants::i1::CapabilityToken::new(
-                maos_domain::invariants::i1::TokenId::ZERO,
-                1,
-                0,
-                [0; 64],
-            ),
-            "probe".into(),
-            Default::default(),
-            None,
-            vec![],
-        );
-        for (id, route, driver) in drivers {
-            assert!(driver.complete(&req).is_err());
-            let actual = probe.0.lock().map_err(|_| "probe mutex")?;
-            let gemini_route = format!("/v1beta/models/{}:generateContent", model("gemini")?);
-            assert_eq!(
-                actual.strip_suffix(if id == "gemini" { &gemini_route } else { route }),
-                Some(catalog[id].endpoint.as_str()),
-                "{id}"
-            );
-        }
-        Ok(())
-    }
-}
+// The endpoints themselves live in `maos_bin::outbound_io` (Story 35.2).
 
 #[cfg(all(test, feature = "network"))]
 #[path = "../tests/support/uninstall_review_20_11.rs"]

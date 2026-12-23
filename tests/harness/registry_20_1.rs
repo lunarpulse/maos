@@ -207,6 +207,51 @@ pub fn publish_artifact(
         .output()
         .unwrap()
 }
+
+/// The public key of the fixture publisher: `publish` signs with the seed `"53" * 32`.
+pub const FIXTURE_PUBLISHER_HEX: &str =
+    "f80cccdce4ae1c07ae208a2adf99a310ae4207e0306fa0236110b06827bbb8d0";
+
+/// The public key of the second fixture publisher (seed `"54" * 32`), the rotation key.
+pub const SECOND_PUBLISHER_HEX: &str =
+    "9f49439e9db095bc4111ed25d35795d831bc55a047f4b1d7f6aee3777bb41220";
+
+/// A publisher pins file (`MAOS_PUBLISHER_PINS_FILE`) for `entries` — each `(name, hex keys)` — in
+/// the scratch directory, mode 0600: protected for the invoking user, as a debug build trusts.
+pub fn write_pins(scratch: &Scratch, entries: &[(&str, &[&str])]) -> PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    let pins: Vec<String> = entries
+        .iter()
+        .map(|(name, keys)| {
+            let keys: Vec<String> = keys
+                .iter()
+                .map(|key| format!(r#"{{"algorithm":"ed25519","public_key":"{key}"}}"#))
+                .collect();
+            format!(
+                r#"{{"kind":"spirit","name":"{name}","keys":[{}]}}"#,
+                keys.join(",")
+            )
+        })
+        .collect();
+    let path = scratch.0.join("publisher-pins.json");
+    std::fs::write(
+        &path,
+        format!(r#"{{"version":1,"pins":[{}]}}"#, pins.join(",")),
+    )
+    .unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+    path
+}
+
+/// [`write_pins`] anchoring each of `names` to the fixture publisher.
+pub fn anchor_fixture(scratch: &Scratch, names: &[&str]) -> PathBuf {
+    let entries: Vec<(&str, &[&str])> = names
+        .iter()
+        .map(|name| (*name, &[FIXTURE_PUBLISHER_HEX][..]))
+        .collect();
+    write_pins(scratch, &entries)
+}
+
 pub fn root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("../..")

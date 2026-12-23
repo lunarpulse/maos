@@ -157,7 +157,7 @@ impl Rig {
         // The production stack: the driver behind the admitted-model gate.
         let secrets: Arc<dyn maos_domain::ports::SecretStore> = Arc::new(FixtureSecret);
         let driver = AnthropicProvider::new_with_default(
-            Arc::new(IoSubsystemAdapter::new()),
+            maos_domain::outbound::fixture::policed(Arc::new(IoSubsystemAdapter::new())),
             url,
             default.map(str::to_owned),
             Some(secrets),

@@ -11,7 +11,7 @@ use maos_domain::ports::continuation::{ContinuationRequest, CredentialGeneration
 use maos_domain::ports::inference::{
     InferenceRequest, InferenceResponse, ProviderAttribution, StopReason, TokenUsage,
 };
-use maos_domain::ports::{IoSubsystemPort, SecretKey, SecretStore};
+use maos_domain::ports::{SecretKey, SecretStore};
 
 use crate::provider::{Provider, ProviderError};
 
@@ -20,7 +20,7 @@ pub struct GeminiProvider {
     api_key: String,
     endpoint_url: String,
     model_id: String,
-    transport: std::sync::Arc<dyn IoSubsystemPort>,
+    transport: maos_domain::outbound::PolicedPort,
     /// Minted when this driver loads its credential: a continuation is bound
     /// to the instance that issued it, not to the credential's bytes or to the
     /// 64-bit rate-bucket fingerprint.
@@ -30,7 +30,7 @@ pub struct GeminiProvider {
 impl GeminiProvider {
     /// Create a Gemini provider from an injected secret store.
     pub fn new(
-        transport: std::sync::Arc<dyn IoSubsystemPort>,
+        transport: maos_domain::outbound::PolicedPort,
         endpoint_url: String,
         model_id: String,
         secret_store: Option<std::sync::Arc<dyn SecretStore>>,
@@ -49,7 +49,7 @@ impl GeminiProvider {
     /// Create from an explicit API key (for tests).
     #[doc(hidden)]
     pub fn with_api_key(
-        transport: std::sync::Arc<dyn IoSubsystemPort>,
+        transport: maos_domain::outbound::PolicedPort,
         endpoint_url: String,
         model_id: String,
         api_key: String,
@@ -157,7 +157,7 @@ impl GeminiProvider {
         // its rejection keeps the status and the validated retry delay only.
         let reply = match &vetted {
             Some((ctx, vetted)) => crate::provider::post_exchange_bytes(
-                &*self.transport,
+                &self.transport,
                 &url,
                 &crate::gemini_tool_turn::encode(&body, ctx, vetted)?,
                 &headers,
@@ -165,7 +165,7 @@ impl GeminiProvider {
                 crate::provider::Rejection::StatusOnly,
             )?,
             None => crate::provider::post_exchange(
-                &*self.transport,
+                &self.transport,
                 &url,
                 &body,
                 &headers,
@@ -395,7 +395,7 @@ mod tests {
         let model = "gemini-3.5-flash-lite";
         let transport = Canned::new(&serde_json::json!({}));
         let provider = GeminiProvider::with_api_key(
-            transport.clone(),
+            maos_domain::outbound::fixture::policed(transport.clone()),
             endpoint.into(),
             model.into(),
             "credential-sentinel".into(),
@@ -428,7 +428,7 @@ mod tests {
             &serde_json::json!({"modelVersion":"gemini-3.5-flash-lite","candidates":[{"content":{"parts":[{"text":"ok"}]},"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":1,"candidatesTokenCount":1}}),
         );
         let provider = GeminiProvider::with_api_key(
-            transport.clone(),
+            maos_domain::outbound::fixture::policed(transport.clone()),
             "https://generativelanguage.googleapis.com".into(),
             "gemini-3.5-flash-lite".into(),
             "fake-key".into(),
