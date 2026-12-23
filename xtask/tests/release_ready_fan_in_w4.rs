@@ -1,7 +1,7 @@
 //! CI release-ready program W4 — the `release-ready` fan-in in `discipline.yml` is run as the script it
 //! is: its `run:` text is extracted from the workflow YAML and executed under bash with a synthetic
 //! `needs` context (the same shape `toJSON(needs)` gives the hosted job), so a green YAML whose rule
-//! does not decide cannot pass. Proven red: a failed, cancelled or skipped required job, a failed
+//! does not decide cannot pass. Proven red: a failed, cancelled, abandoned or skipped required job, a failed
 //! required `xtask-gates` step, an `xtask-gates` failure no step explains, and an applicable macOS guard
 //! that did not run all red it; a failed EXCLUDED `xtask-gates` step does not, and is recorded.
 
@@ -160,7 +160,7 @@ fn an_all_green_context_is_green() {
 }
 
 #[test]
-fn a_failed_cancelled_or_skipped_required_job_is_red() {
+fn a_required_job_that_did_not_succeed_is_red() {
     for job in [
         "workspace-test-suite",
         "epic-20-exit",
@@ -169,7 +169,7 @@ fn a_failed_cancelled_or_skipped_required_job_is_red() {
         "air-gap-netns-witness",
         "cgroup-ceiling-delegated",
     ] {
-        for result in ["failure", "cancelled", "skipped"] {
+        for result in ["failure", "cancelled", "abandoned", "skipped"] {
             let judged = judge(|context| set_job(context, job, result));
             assert_red(&judged, &format!("{job}={result}"));
         }
@@ -196,6 +196,9 @@ fn the_macos_guard_follows_the_aggregate_rule() {
     assert_red(&scope_failed, "macos-scope=failure");
     let check_failed = judge(|context| set_job(context, "macos-check", "failure"));
     assert_red(&check_failed, "macos-check=failure");
+    // A job no runner picked up: `needs` reads `abandoned`, never `cancelled`.
+    let no_runner = judge(|context| set_job(context, "macos-check", "abandoned"));
+    assert_red(&no_runner, "macos-check=abandoned");
 }
 
 /// A required `xtask-gates` step (an R-set gate) reds the fan-in, alone or beside an excluded failure.

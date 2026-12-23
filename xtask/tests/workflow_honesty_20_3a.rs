@@ -385,6 +385,39 @@ fn aggregate_needs_holds_no_advisory_job() {
     }
 }
 
+/// `aggregate` reads the ship gates only through their own result, so a sub-gate
+/// that never got a runner (`abandoned`) must red the ship gate itself.
+#[test]
+fn ship_gates_red_on_every_sub_gate_result_but_success() {
+    let wf = workflow("discipline.yml");
+    for (job, name) in [
+        (
+            "v1-0-ship-gate",
+            "Fail if any sub-gate failed or was skipped",
+        ),
+        ("v1-5-ship-gate", "Fail if any v1.5-blocking gate failed"),
+    ] {
+        assert!(
+            step(&wf, job, name)["if"].is_null(),
+            "{job}: the step decides in its script, not in an `if:`"
+        );
+        // Only the log lines below the verdict interpolate; the verdict reads NEEDS_JSON.
+        let source = regex::Regex::new(r"\$\{\{.*?\}\}")
+            .unwrap()
+            .replace_all(&script(&wf, job, name), "interpolated")
+            .into_owned();
+        let dir = tempfile::tempdir().unwrap();
+        for result in ["success", "failure", "cancelled", "skipped", "abandoned"] {
+            let needs =
+                json!({"xtask-gates": {"result": "success"}, "check-fkcs": {"result": result}})
+                    .to_string();
+            let out = bash(&source, dir.path(), &[("NEEDS_JSON", needs.as_str())]);
+            show(&format!("{job} check-fkcs={result}"), &out);
+            assert_eq!(out.status.success(), result == "success", "{job}: {result}");
+        }
+    }
+}
+
 #[test]
 fn aggregate_skip_predicate_exempts_only_macos_and_summary_says_not_run() {
     let wf = workflow("discipline.yml");
@@ -401,6 +434,8 @@ fn aggregate_skip_predicate_exempts_only_macos_and_summary_says_not_run() {
         ("macos-check", "skipped", "success"),
         ("macos-check", "failure", "failure"),
         ("check-unsafe", "cancelled", "failure"),
+        ("check-unsafe", "abandoned", "failure"),
+        ("macos-check", "abandoned", "failure"),
     ] {
         let dir = tempfile::tempdir().unwrap();
         let output = dir.path().join("output");

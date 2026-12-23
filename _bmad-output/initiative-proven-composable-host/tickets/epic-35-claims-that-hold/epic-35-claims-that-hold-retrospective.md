@@ -202,6 +202,15 @@ The fixes are on the branch. The second run passed every job that got a runner.
 
 Process: run the branch in CI before the epic is closed. An unpushed branch had no feature-gated, fresh-runner or cross-platform evidence.
 
+### Later runs, the `abandoned` gate hole and the macOS ruling (2026-12-23)
+
+- **Runs.** Run 51249389800 (`76e12380`), three attempts, and run 51300845091 (`398f9aa5`), two attempts: every job passed except `macos-check`, which no hosted macOS runner picked up in any attempt ("The job was not acquired by Runner of type hosted even after multiple attempts"). It last ran and passed on `main` on 2026-12-20 (run 50633960870).
+- **Gate hole found.** `aggregate`, `release-ready` and the v1.0 and v1.5 ship gates were green in those attempts. GitHub reports a job that never got a runner to its dependents as `abandoned`, and the four gates tested only for `failure`, `cancelled` and `skipped`. The release precondition reads `aggregate` and `release-ready`, so a commit whose macOS guard never ran could look releasable.
+- **Fix, on this branch.** All four gates now treat every result except `success` as red; the one exemption is still `macos-check` skipped as not applicable. The executed gate tests cover `abandoned`, and two of them fail when the old `aggregate` rule is put back. From here on a missing macOS runner makes `aggregate` and `release-ready` red.
+- **Ruling (operator, 2026-12-23).** If `macos-check` gets no runner again, PR #78 merges on the Linux cross-check. A red `aggregate` caused only by `macos-check=abandoned` is accepted for this merge; any other red job is not.
+- **Linux cross-check.** On the tree of the gate fix, with rustc 1.100.0 on x86_64 Linux and stub `cc` and `ar`, the job's two commands exit 0: `cargo check --locked --workspace --all-targets --target aarch64-apple-darwin` and `cargo check --locked -p maos-bin -p maos-wasm-host --all-targets --target aarch64-apple-darwin`. Before `398f9aa5` they failed with E0425 on `libc::__rlimit_resource_t`.
+- **What it does not show.** No C or assembly was compiled for macOS, nothing was linked or run there, and the job's `recall_wire` tests ran on Linux only (7 passed). The open boundary is row 35-0.a in `RELEASE-HOLDS.md`.
+
 ## Open questions
 
 - Should the 21 provider and bench failures that appear only in a combined build be fixed now? They predate the epic.

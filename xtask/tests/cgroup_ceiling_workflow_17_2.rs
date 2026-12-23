@@ -98,7 +98,7 @@ fn aggregate_reports_every_required_job_non_success_as_failure() {
     let failure_if = get(failure, "if").as_str().expect("failure step predicate");
     let failure_run = get(failure, "run").as_str().expect("failure step shell");
     for failed in required {
-        for state in ["skipped", "failure", "cancelled"] {
+        for state in ["skipped", "failure", "cancelled", "abandoned"] {
             let mut needs = successful_dependencies.clone();
             if let Some(result) = needs.get_mut(failed) {
                 *result = state.to_owned();

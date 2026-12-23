@@ -5736,9 +5736,16 @@ jobs:
           echo "| xtask-gates (job) | ${{ needs.xtask-gates.result }} | one job, one xtask build, every deterministic gate a named step; the per-gate rows above read its step outputs |"
           echo ""
       - name: Fail if any sub-gate failed or was skipped
-        if: ${{ contains(needs.*.result, 'failure') || contains(needs.*.result, 'skipped') || contains(needs.*.result, 'cancelled') }}
+        env:
+          NEEDS_JSON: ${{ toJSON(needs) }}
         run: |
-          echo "v1.0 ship gate FAILED: one or more sub-gates did not pass."
+          # Every result but `success` is red, `abandoned` (the job never got a runner) included.
+          red=$(jq -r 'to_entries | map(select(.value.result != "success") | "\(.key)=\(.value.result)") | join(" ")' <<< "$NEEDS_JSON")
+          if [ -z "$red" ]; then
+            echo "v1.0 ship gate: every sub-gate passed."
+            exit 0
+          fi
+          echo "v1.0 ship gate FAILED: $red"
           echo "  ccac-n600-ship-gate: ${{ needs.ccac-n600-ship-gate.result }}"
           echo "  nfr-rel-3-hsis-95pct: ${{ needs.nfr-rel-3-hsis-95pct.result }}"
           echo "  check-stability-matrix: ${{ needs.xtask-gates.outputs.check-stability-matrix }}"
@@ -5934,8 +5941,9 @@ jobs:
         env:
           NEEDS_JSON: ${{ toJSON(needs) }}
         run: |
+          # Every result but `success` is red: GitHub reports a job that never got a runner as `abandoned`, not `cancelled`.
           # macos-check is the ONLY skipped-job exemption; its 20-6 disposition step owns applicability.
-          failed=$(jq -r 'to_entries | any(.value.result == "failure" or .value.result == "cancelled" or (.key != "macos-check" and .value.result == "skipped"))' <<< "$NEEDS_JSON")
+          failed=$(jq -r 'to_entries | any(.value.result != "success" and (.key != "macos-check" or .value.result != "skipped"))' <<< "$NEEDS_JSON")
           if [[ "$failed" == "true" ]]; then
             echo "overall=failure" >> $GITHUB_OUTPUT
           else
@@ -6124,7 +6132,7 @@ jobs:
   # witness, the package and container builds, and the R-set xtask gates (check-stability-matrix, check-breaking-md,
   # ...), which are read per step from `xtask-gates`.
   #
-  # Result rule, as `aggregate`: failure, cancelled and skipped are red (`macos-check` is the one skipped exemption;
+  # Result rule, as `aggregate`: every result but `success` is red (`macos-check` is the one skipped exemption;
   # its applicability is judged as 20-6 AC3 does). `xtask-gates` is read per step output: a red excluded step does
   # NOT red this job, but it is never hidden (job summary plus a warning annotation), and a `xtask-gates` failure that
   # no step output explains is red. The excluded JOBS are neither waited for nor read here; `aggregate` carries them.
@@ -6250,7 +6258,7 @@ jobs:
           red_jobs="$(jq -r '
             to_entries
             | map(select(.key != "xtask-gates"))
-            | map(select(.value.result == "failure" or .value.result == "cancelled" or (.key != "macos-check" and .value.result == "skipped")))
+            | map(select(.value.result != "success" and (.key != "macos-check" or .value.result != "skipped")))
             | map("\(.key)=\(.value.result)") | join(" ")' <<< "$NEEDS_JSON")"
           if [ -n "$red_jobs" ]; then red="$red; jobs: $red_jobs"; fi
           # 2. xtask-gates, read per step output. An empty output (step never ran) is not success.
@@ -6350,9 +6358,16 @@ jobs:
           echo ""
           echo "Phase disposition source: xtask/gate-registry.toml [[ship_gate]] entries."
       - name: Fail if any v1.5-blocking gate failed
-        if: ${{ contains(needs.*.result, 'failure') || contains(needs.*.result, 'skipped') || contains(needs.*.result, 'cancelled') }}
+        env:
+          NEEDS_JSON: ${{ toJSON(needs) }}
         run: |
-          echo "v1.5 ship gate FAILED: one or more v1.5-blocking sub-gates did not pass."
+          # Every result but `success` is red, `abandoned` (the job never got a runner) included.
+          red=$(jq -r 'to_entries | map(select(.value.result != "success") | "\(.key)=\(.value.result)") | join(" ")' <<< "$NEEDS_JSON")
+          if [ -z "$red" ]; then
+            echo "v1.5 ship gate: every v1.5-blocking sub-gate passed."
+            exit 0
+          fi
+          echo "v1.5 ship gate FAILED: $red"
           echo "  check-red-team-gate: ${{ needs.xtask-gates.outputs.check-red-team-gate }}"
           echo "  xtask-gates: ${{ needs.xtask-gates.result }}"
           exit 1
