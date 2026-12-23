@@ -110,6 +110,12 @@ fn install_guest_timers_refusal() {
     }));
 }
 
+/// The `resource` argument of `setrlimit`: glibc has its own alias, other libcs take a `c_int`.
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+type RlimitResource = libc::__rlimit_resource_t;
+#[cfg(all(unix, not(all(target_os = "linux", target_env = "gnu"))))]
+type RlimitResource = libc::c_int;
+
 /// Bound the resources of a compile-only child (story 35.7 review): address space, CPU seconds
 /// (the compile timeout), open descriptors, and no core file. Fails closed: a limit that cannot
 /// be set is an error, never a silent unbounded compile.
@@ -118,7 +124,7 @@ fn install_guest_timers_refusal() {
 /// The name of the limit that could not be set and the OS error.
 #[cfg(unix)]
 fn apply_compile_check_limits() -> Result<(), String> {
-    let limits: [(libc::__rlimit_resource_t, u64, &str); 4] = [
+    let limits: [(RlimitResource, u64, &str); 4] = [
         (
             libc::RLIMIT_AS,
             compile::COMPILE_CHECK_ADDRESS_SPACE,
@@ -157,7 +163,7 @@ fn apply_compile_check_limits() -> Result<(), String> {
 #[cfg(unix)]
 #[must_use]
 fn report_limits() -> String {
-    let get = |resource: libc::__rlimit_resource_t| {
+    let get = |resource: RlimitResource| {
         let mut limit = libc::rlimit {
             rlim_cur: 0,
             rlim_max: 0,

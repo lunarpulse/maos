@@ -187,6 +187,21 @@ Commits `6b52bf4f` (A1–A4) and `2c21c60d` (A5, A6, ruling R9).
 - **Verification.** 7,720 tests in the affected crates, 68 failed, none new against the base. Nine gates pass. The new CI steps were run locally only.
 - **Still open:** the deferred findings (R10, R12, R13, R15, R16, M3, V4, V5, duplication, growth).
 
+## CI on PR #78 (first run of the branch)
+
+The first run of `discipline` (2026-12-22) had 13 red jobs. Local verification had not shown any of the causes:
+
+- `InstalledSpirits::boot` gained two arguments in 35.7; a feature-gated test support file was never compiled locally.
+- `claims_hold_35` needs `maos-wasm-runner` and `maos-spirit` beside `maos`; the workstation had both, the CI jobs did not.
+- The J1 two-host gate still named the connect call that 35.3 replaced.
+- A loopback Postgres (13.6b journey) and the epic-17 echo destination now need an `outbound_private` declaration. A shipped `worker-sandbox.toml` run needs `worker_egress=http://127.0.0.1:18081`.
+- The release binary grew from 46,601,032 B to 63,497,440 B: the 35.7 hole-5 `compile_check` fallback links the WebAssembly compiler into `maos`. The operator raised the release limit to 62 MiB and the image bound to 179,721,549 B; the fallback stays.
+- The `--compile-check` limits used a glibc-only type, so the workspace did not compile for macOS. The `macos-check` job never got a runner in three attempts; the error was found by running its two `cargo check` commands on Linux with a stub C compiler.
+
+The fixes are on the branch. The second run passed every job that got a runner.
+
+Process: run the branch in CI before the epic is closed. An unpushed branch had no feature-gated, fresh-runner or cross-platform evidence.
+
 ## Open questions
 
 - Should the 21 provider and bench failures that appear only in a combined build be fixed now? They predate the epic.
