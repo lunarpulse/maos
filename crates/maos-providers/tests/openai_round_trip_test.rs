@@ -340,6 +340,7 @@ fn responses_prior_bodies_are_pinned() {
                 old["temperature"] = serde_json::json!(t);
             }
         }
+        old.sort_all_objects();
         assert_eq!(row.path, "/v1/chat/completions", "{}", row.model);
         assert_eq!(
             row.body,
@@ -422,6 +423,7 @@ fn responses_body_of(chat: &str, effort: Option<&str>) -> String {
     if let Some(level) = effort {
         body["reasoning"] = serde_json::json!({ "effort": level });
     }
+    body.sort_all_objects();
     body.to_string()
 }
 
@@ -1269,6 +1271,7 @@ fn luna_default_route_prior_bodies_are_pinned_and_unselected_ids_keep_them() {
         if let Some(t) = case_temperature(row.temperature) {
             old["temperature"] = serde_json::json!(t);
         }
+        old.sort_all_objects();
         assert_eq!(row.path, "/v1/chat/completions", "{}", row.model);
         assert_eq!(row.body, old.to_string(), "{} {}", row.model, row.cap);
         let transport = Counting::new(200, chat_reply(row.model));

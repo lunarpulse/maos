@@ -2,7 +2,7 @@
 type: initiative
 title: "DSA: Governed domain-specific workflows"
 parent: none
-status: in-progress
+status: done
 sources:
   - examples/workflows/SESSION-HANDOFF.ko.md
   - examples/workflows/README.md
@@ -54,8 +54,31 @@ Operators can evaluate an invoice-review candidate with attributable, bounded in
 - [Epic 2 — Evidence quality and operating decision](tickets/epic-evidence-quality/epic-evidence-quality.md)
 - [Epic 3 — Supervised pilot qualification on a hosted model](tickets/epic-supervised-pilot-qualification/epic-supervised-pilot-qualification.md)
 
+## Closure
+
+Decision (2026-12-20): The operator approved closing the initiative after the evaluation bundles were copied to durable custody and the stale README sentence was found already removed (commit `d0689146`). All three epics and 16 tickets are done.
+
+| Requirement | Closure evidence |
+|---|---|
+| R1 | [Epic 1](tickets/epic-governed-workflow-runtime/epic-governed-workflow-runtime.md#closure), PRs #24 and #26, and the migration-record crosswalk. |
+| R2 | Epic 1 tickets 1.3–1.5: PRs #30, #42 and #75, with the late-response regression pinned by `call_token_tests` and `workflow_live_cli`. |
+| R3 | PRs #38 and #40 and the private evaluations v1–v3 in the [migration record](migration-record.md#private-evaluations). |
+| R4 | Epic 2: the matched v5 holdout and the Qwen 2.5 `no_go`, with the 2.6 charter's three gates. |
+| R5 | [Epic 3](tickets/epic-supervised-pilot-qualification/epic-supervised-pilot-qualification.md#closure): `claude-haiku-5-5` with the revised prompt is the only configuration eligible for supervised, read-only pilot use, and a pilot catalog test pins its prompt digest and model. |
+
+What closure means: the evaluation questions the initiative set are answered and recorded. It does not mean model support, production readiness or approval to deploy. Live inference remains compare-only, `ready_for_approval` stays an advisory label, and real or private data stays out of scope.
+
+Known limits and open items:
+
+- The R5 `go` rests on a reused, examined corpus and a model chosen after the Qwen failures; no new holdout was run. The first labeled pilot comparison is the real check, and any false-ready route on a hold case stops pilot use.
+- The USD 50 spend cap is unverified against an invoice; each new Anthropic use needs a fresh operator approval of data and budget.
+- The README pilot procedure was run once against the Anthropic API on three public synthetic cases (2026-12-20) and worked as written; the [dry-run record](tickets/epic-supervised-pilot-qualification/epic-supervised-pilot-qualification-retrospective.md#pilot-dry-run-2026-12-20) lists the observations. It is a procedure check, not a quality estimate.
+- The separate `multi-provider` workflow fails on `main` with an unrelated `TokenUsage.reasoning_tokens` compile error.
+- The plans of tickets 1.1–1.4, 2.1–2.9 and 3.2 do not repeat their requirement IDs, so `tickets.py trace` reports plan-coverage gaps for them and the initiative-level trace is not `clean`. The checked coverage is otherwise complete: no uncovered requirement, dangling cover, covers drift or missing context at epic or initiative level.
+
 ## Notes
 
+- Decision (2026-12-20): The operator asked to close the initiative after the epic 3 retrospective (accepted-with-open-items). See Closure below.
 - Decision (2026-12-03): Import DSA separately from the `initiative-maos` release board. The imported experimental outcomes close measurement tasks only; model support, production readiness, new spend, and implementation are not approved by migration.
 - The operator-approved [pilot acceptance charter](tickets/epic-evidence-quality/tickets/story-set-invoice-pilot-acceptance-criteria-before-live-evaluation.md#approved-charter) defines the evaluation limits; it does not authorize rollout.
 - Decision (2026-12-19): The operator amended the pilot acceptance charter and opened Epic 3 to qualify `claude-haiku-5-5` through the Anthropic API on the frozen v5 corpus, after the four Qwen 2.5 conditions produced a `no_go`. The amendment changes the model, the paid-inference and data-egress limits, and the corpus-reuse rule for this qualification only; the three gates, the 30-second hook deadline, and the compare-only live rule are unchanged. The operator also declined a new unseen holdout for this decision and accepted the recorded limit. See [story 3.1](tickets/epic-supervised-pilot-qualification/tickets/story-record-the-charter-amendment-and-go-decision.md).

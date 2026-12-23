@@ -800,7 +800,9 @@ mod tests {
     }
 
     fn store(dir: &Path, name: &str, v: &Value) -> (std::path::PathBuf, String) {
-        let bytes = serde_json::to_vec(v).expect("json");
+        let mut v = v.clone();
+        v.sort_all_objects();
+        let bytes = serde_json::to_vec(&v).expect("json");
         let path = dir.join(name);
         std::fs::write(&path, &bytes).expect("store");
         (path, sha256_hex(&bytes))

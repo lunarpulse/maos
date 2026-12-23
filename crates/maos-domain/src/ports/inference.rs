@@ -57,6 +57,103 @@ pub struct InferenceRequest {
     continuation: Option<Arc<ContinuationRequest>>,
 }
 
+impl InferenceRequest {
+    pub fn new(
+        spirit_pid: u32,
+        capability_token: CapabilityToken,
+        prompt: String,
+        options: InferenceOptions,
+        provider_id: Option<String>,
+        fallback_provider_ids: Vec<String>,
+    ) -> Self {
+        Self {
+            spirit_pid,
+            capability_token,
+            prompt,
+            options,
+            provider_id,
+            fallback_provider_ids,
+            model_observation: None,
+            reasoning: ReasoningIntent::default(),
+            continuation: None,
+        }
+    }
+
+    /// Install the continuation state of a tool turn, replacing any previous
+    /// one. Clones made afterwards share it, and its outcome slot.
+    #[must_use]
+    pub fn with_continuation(mut self, continuation: ContinuationRequest) -> Self {
+        self.continuation = Some(Arc::new(continuation));
+        self
+    }
+
+    /// The continuation state, when this request carries one.
+    pub fn continuation(&self) -> Option<&ContinuationRequest> {
+        self.continuation.as_deref()
+    }
+
+    /// Ask for `intent` instead of the model default.
+    #[must_use]
+    pub fn with_reasoning(mut self, intent: ReasoningIntent) -> Self {
+        self.reasoning = intent;
+        self
+    }
+
+    /// The reasoning this request asks for.
+    pub fn reasoning(&self) -> ReasoningIntent {
+        self.reasoning
+    }
+
+    /// How deterministic the request asks to be, from `options.temperature`.
+    pub fn determinism(&self) -> Determinism {
+        match self.options.temperature {
+            None => Determinism::ProviderDefault,
+            // `==` so that `-0.0` is greedy too, which a literal pattern would not be.
+            Some(t) => {
+                if t == 0.0 {
+                    Determinism::PreferGreedy
+                } else {
+                    Determinism::Explicit(t)
+                }
+            }
+        }
+    }
+
+    /// Install `slot` as this request's capture, replacing any previous one.
+    /// Clones made afterwards share it.
+    #[must_use]
+    pub fn with_model_observation(mut self, slot: Arc<OnceLock<ModelObservation>>) -> Self {
+        self.model_observation = Some(slot);
+        self
+    }
+
+    /// The captured pair, if a slot is installed and filled.
+    pub fn model_observation(&self) -> Option<&ModelObservation> {
+        self.model_observation.as_deref().and_then(OnceLock::get)
+    }
+
+    /// Whether a slot is installed at all, filled or not. One read of the
+    /// `Option`, independent of what the slot holds.
+    pub fn has_model_observation_slot(&self) -> bool {
+        self.model_observation.is_some()
+    }
+
+    /// Whether a slot is installed and still empty (a publish would succeed).
+    pub fn captures_model_observation(&self) -> bool {
+        self.model_observation
+            .as_deref()
+            .is_some_and(|slot| slot.get().is_none())
+    }
+
+    /// Capture `observation` in the installed slot. `true` only when this call
+    /// filled it; `false` when no slot is installed or it is already filled.
+    pub fn publish_model_observation(&self, observation: ModelObservation) -> bool {
+        self.model_observation
+            .as_deref()
+            .is_some_and(|slot| slot.set(observation).is_ok())
+    }
+}
+
 /// How much thinking a request asks for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
@@ -308,103 +405,6 @@ impl ModelObservation {
     /// Whether the reply named exactly the requested model.
     pub fn matches(&self) -> bool {
         self.returned_model.as_deref() == Some(self.requested_model.as_str())
-    }
-}
-
-impl InferenceRequest {
-    pub fn new(
-        spirit_pid: u32,
-        capability_token: CapabilityToken,
-        prompt: String,
-        options: InferenceOptions,
-        provider_id: Option<String>,
-        fallback_provider_ids: Vec<String>,
-    ) -> Self {
-        Self {
-            spirit_pid,
-            capability_token,
-            prompt,
-            options,
-            provider_id,
-            fallback_provider_ids,
-            model_observation: None,
-            reasoning: ReasoningIntent::default(),
-            continuation: None,
-        }
-    }
-
-    /// Install the continuation state of a tool turn, replacing any previous
-    /// one. Clones made afterwards share it, and its outcome slot.
-    #[must_use]
-    pub fn with_continuation(mut self, continuation: ContinuationRequest) -> Self {
-        self.continuation = Some(Arc::new(continuation));
-        self
-    }
-
-    /// The continuation state, when this request carries one.
-    pub fn continuation(&self) -> Option<&ContinuationRequest> {
-        self.continuation.as_deref()
-    }
-
-    /// Ask for `intent` instead of the model default.
-    #[must_use]
-    pub fn with_reasoning(mut self, intent: ReasoningIntent) -> Self {
-        self.reasoning = intent;
-        self
-    }
-
-    /// The reasoning this request asks for.
-    pub fn reasoning(&self) -> ReasoningIntent {
-        self.reasoning
-    }
-
-    /// How deterministic the request asks to be, from `options.temperature`.
-    pub fn determinism(&self) -> Determinism {
-        match self.options.temperature {
-            None => Determinism::ProviderDefault,
-            // `==` so that `-0.0` is greedy too, which a literal pattern would not be.
-            Some(t) => {
-                if t == 0.0 {
-                    Determinism::PreferGreedy
-                } else {
-                    Determinism::Explicit(t)
-                }
-            }
-        }
-    }
-
-    /// Install `slot` as this request's capture, replacing any previous one.
-    /// Clones made afterwards share it.
-    #[must_use]
-    pub fn with_model_observation(mut self, slot: Arc<OnceLock<ModelObservation>>) -> Self {
-        self.model_observation = Some(slot);
-        self
-    }
-
-    /// The captured pair, if a slot is installed and filled.
-    pub fn model_observation(&self) -> Option<&ModelObservation> {
-        self.model_observation.as_deref().and_then(OnceLock::get)
-    }
-
-    /// Whether a slot is installed at all, filled or not. One read of the
-    /// `Option`, independent of what the slot holds.
-    pub fn has_model_observation_slot(&self) -> bool {
-        self.model_observation.is_some()
-    }
-
-    /// Whether a slot is installed and still empty (a publish would succeed).
-    pub fn captures_model_observation(&self) -> bool {
-        self.model_observation
-            .as_deref()
-            .is_some_and(|slot| slot.get().is_none())
-    }
-
-    /// Capture `observation` in the installed slot. `true` only when this call
-    /// filled it; `false` when no slot is installed or it is already filled.
-    pub fn publish_model_observation(&self, observation: ModelObservation) -> bool {
-        self.model_observation
-            .as_deref()
-            .is_some_and(|slot| slot.set(observation).is_ok())
     }
 }
 

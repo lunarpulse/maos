@@ -71,9 +71,39 @@ The previous epic is epic 2. Its [retrospective](../epic-evidence-quality/epic-e
 
 Items 2 and 5 are spec or documentation reconciliations awaiting a human decision; the rest are operator actions. None was applied by this retrospective.
 
+## Follow-up (2026-12-20)
+
+Before the initiative was closed, the operator chose to clear the open items first.
+
+| Action item | State |
+| --- | --- |
+| 1 — durable custody of the bundles | Done. Both bundles were copied outside `/mnt/build` and verified with `sha256sum -c` (see the 3.1 Notes). |
+| 2 — README line 399 | Done by another change. Commit `d0689146` (2026-12-20, after this retrospective) removed the stale sentence and added a live-Anthropic note; no edit was needed here. |
+| 3 — USD 50 spend check | Open. It needs the Anthropic console total, which no repository tool can read. The initiative closure records the cap as unverified. |
+| 4 — approved pilot dry run | Done (2026-12-20); see the dry-run record below. |
+| 5 — requirement IDs in plans | Open as a convention for later tickets. |
+| 6 — runner reuse check | Open until a runner is reused. |
+
+### Pilot dry run (2026-12-20)
+
+The operator approved one dry run of the README pilot procedure: the three public synthetic cases of `examples/workflows/invoice-evidence-live-cases.json` (SHA-256 `fc70f42c2f78985cd9881c897ccbdb05afbe3a96f17037d1ef591f15041673ad`), a call cap of 6, and the Anthropic API. The README block was extracted verbatim and run with `catalog-pilot-haiku55.toml` in a fresh temporary home, using a `maos` binary built from `origin/main` at `756eaf61` (SHA-256 `9bc2819a44872f1849fe6c6308e2975926c6c3bec769cd56cf044ddeea1eb700`).
+
+| Check | Observed |
+| --- | --- |
+| Cap below the requirement (`CALL_CAP=5`) | Refused before any inference: `live comparison may need more inference calls than MAOS_WORKFLOW_MAX_INFERENCE_CALLS=5`; exit 1, empty report. The required cap for 3 cases is 6 (3 cases × 1 repeat × 2 plans × 1 inference step). |
+| Procedure with `CALL_CAP=6` | Exit 0 with no manual fix to the README commands. |
+| Report | `workflow_comparison`, `format` 2, `mode` live, `repeat` 1, `max_inference_calls` 6, `cases_sha256` equal to the file above. |
+| Calls | 6 `inference.call` audit rows, all with intent `infer:anthropic->anthropic:claude-haiku-5-5`; 3 calls per plan in the report; the cap was not exceeded. |
+| Candidate plan | 3 of 3 passed (decision 3 of 3, evidence 3 of 3), 0 abstentions, 0 failed. No hold case was routed `ready_for_approval`, so the stop rule did not trigger. |
+| Baseline plan | 1 of 3 passed: the baseline rules route the missing-order cases differently from the labeled candidate outcome by design; evidence passed 3 of 3. |
+| Tokens and latency | 1,297 input and 170 output tokens per plan; maximum call time 774 ms (baseline) and 649 ms (candidate), far below the 30-second deadline. |
+| Secret handling | A search for the `sk-ant` key prefix in the pilot home and the saved artifacts found no match. |
+
+What this does and does not show: the README procedure works as written, and the cap pre-check and audit attribution behave as documented. Three public, easy synthetic cases are not a quality estimate and do not tighten any gate. The audit rows hold the excerpts, as the README warns. Artifacts (report, audit export, the README block, the refusal output, the case file, checksums) are kept in operator-local custody at `/home/lunarpulse/dsa-evidence-archive/2026-12-20-pilot-dryrun/`. Spend was not read from an invoice (action item 3 stays open).
+
 ## Decision records
 
-One decision passes the test (hard to reverse, surprising without context, a real trade-off, no record yet): **qualify a hosted model by a dated charter amendment after a local-model `no_go`, selecting it after the failure, and reusing the examined corpus with an eligibility-only `go`.** Source: [3.1](tickets/story-record-the-charter-amendment-and-go-decision.md#charter-amendment-1-2026-12-19), commit `a0b7a1b9`, initiative R5. It is currently recorded only inside the story file. Proposed record: `adr-hosted-model-pilot-qualification.md` in `docs/decisions/`. Not written, because the operator has not approved it in this run.
+One decision passes the test (hard to reverse, surprising without context, a real trade-off, no record yet): **qualify a hosted model by a dated charter amendment after a local-model `no_go`, selecting it after the failure, and reusing the examined corpus with an eligibility-only `go`.** Source: [3.1](tickets/story-record-the-charter-amendment-and-go-decision.md#charter-amendment-1-2026-12-19), commit `a0b7a1b9`, initiative R5. It is currently recorded only inside the story file. Proposed record: `adr-hosted-model-pilot-qualification.md` in `docs/decisions/`. The operator approved it on 2026-12-20 and it was written as [adr-hosted-model-pilot-qualification.md](../../../../docs/decisions/adr-hosted-model-pilot-qualification.md).
 
 ## Acceptance verdict
 

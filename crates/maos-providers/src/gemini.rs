@@ -136,6 +136,9 @@ impl GeminiProvider {
         if let Some((ctx, vetted)) = &vetted {
             crate::gemini_tool_turn::project(&mut body, ctx, vetted, &req.prompt);
         }
+        // Wire bytes must not depend on whether `serde_json` keeps insertion
+        // order (a feature other crates in the build may switch on).
+        body.sort_all_objects();
         let url = format!(
             "{}/v1beta/models/{}:generateContent",
             self.endpoint_url, model_id

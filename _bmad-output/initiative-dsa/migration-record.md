@@ -16,6 +16,12 @@ Imported into the BMad Method 7.1.0 repo store as a separate initiative. Sources
 | 2.3 | Private v1 size comparison | Frozen 24 cases; 8B, 14B and 32B reports retained locally. |
 | 2.4 | Private v2 post-fix 14B/32B comparison and error analysis | Frozen 24 new cases on the TTL-fixed build; report counters and quote receipt digests verified. |
 | 2.5 | Private v3 revised prompt and evidence-sufficiency measure | Both reports match the frozen case hash and completed despite timeouts; prompt and sufficient-span rubric checksums were verified separately. |
+| 2.6 | Invoice pilot acceptance charter | Operator-approved on 2026-12-03: [approved charter](tickets/epic-evidence-quality/tickets/story-set-invoice-pilot-acceptance-criteria-before-live-evaluation.md#approved-charter) with gates 0 of 60 false-ready, at least 108 of 120 joint, at most 6 of 120 abstentions. |
+| 2.7 | Reproducible private scorer | [PR #72](https://github.com/lunarpulse/maos/pull/72), merge `2e412d4b`; [hosted discipline](https://github.com/lunarpulse/maos/actions/runs/48530826110) passed on head `f62a7c78`. |
+| 2.8 | Matched old/revised prompt holdout (v5) | Four verified v5 Qwen 2.5 reports with independent score reproduction; see the [2.8 record](tickets/epic-evidence-quality/tickets/story-run-a-matched-old-versus-revised-prompt-holdout-plan.md#verification). |
+| 2.9 | Go or no-go decision | v5 Qwen 2.5 result is `no_go`, no rollout ([PR #72](https://github.com/lunarpulse/maos/pull/72)); [decision](tickets/epic-evidence-quality/tickets/story-decide-go-or-no-go-for-a-supported-supervised-pilot-plan.md#decision--no-go). |
+| 3.1 | Charter amendment and go decision | [Amendment and decision](tickets/epic-supervised-pilot-qualification/tickets/story-record-the-charter-amendment-and-go-decision.md#decision--go-eligibility), commit `a0b7a1b9`: `claude-haiku-5-5` with the revised prompt passed all three gates on two valid reports (117 and 119 of 120 joint, 0 of 60 false-ready, 0 abstentions); the old prompt is not eligible. Scorer rerun byte-identical and bundle checksums verified on 2026-12-20. |
+| 3.2 | Pilot catalog bound to the qualified prompt and model | [PR #77](https://github.com/lunarpulse/maos/pull/77), merge `81785627`; [discipline](https://github.com/lunarpulse/maos/actions/runs/50508922354) passed on head `23ba4dd8`; binding test 4 of 4. |
 
 `done` means the specific implementation or experiment above completed; it does not mean a model passed an operating threshold. Local experiments did not add Qwen pins to the supported allowlist on `main`. The PR #42 rerun's only root failure was a cargo-deny process crash independent of the TTL change; the later `main` run passed.
 
@@ -41,4 +47,4 @@ Candidate results only. Denominators are scheduled cases; mean is per inference 
 
 ## Next work
 
-The operator approved the [2.6 acceptance charter](tickets/epic-evidence-quality/tickets/story-set-invoice-pilot-acceptance-criteria-before-live-evaluation.md#approved-charter). Remaining work: reproducible scorer → matched old/revised prompt experiment → go/no-go. The charter bounds the experiment but does not choose a model, approve a production floor, or authorize deployment.
+The initiative is closed (2026-12-20); no DSA ticket remains. Work that would continue it needs a new operator decision and its own initiative or epic: a newly sealed holdout, real-data pilot use, a change to the compare-only rule, or model support on the allowlist. The open operator item is the USD 50 spend check, listed in the [Epic 3 retrospective](tickets/epic-supervised-pilot-qualification/epic-supervised-pilot-qualification-retrospective.md#follow-up-2026-12-20). The README pilot procedure was dry-run once on 2026-12-20; the result is in the same retrospective.

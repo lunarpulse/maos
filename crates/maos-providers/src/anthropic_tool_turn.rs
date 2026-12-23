@@ -330,15 +330,18 @@ mod tests {
         let mut body = json!({"model": "m", "max_tokens": 1,
             "messages": [{"role": "user", "content": "q"}]});
         project(&mut body, &ctx, &vetted);
+        body.sort_all_objects();
         let sent = encode(&body, &ctx, &vetted).unwrap();
         let sent = String::from_utf8(sent).unwrap();
         assert!(sent
             .contains(r#"{"content":[ {"type" :"text","text":"a\u0062"} ],"role":"assistant"}"#));
         // Replacing the held bytes by their parse gives exactly the serializer's output.
-        let parsed: Value = serde_json::from_slice(&raw).unwrap();
+        let mut parsed: Value = serde_json::from_slice(&raw).unwrap();
+        parsed.sort_all_objects();
         let mut reference = body.clone();
         let messages = reference["messages"].as_array_mut().unwrap();
         messages.insert(1, json!({"role": "assistant", "content": parsed}));
+        reference.sort_all_objects();
         let canonical = String::from_utf8(serde_json::to_vec(&reference).unwrap()).unwrap();
         let raw_text = String::from_utf8(raw).unwrap();
         let compact = serde_json::to_string(&parsed).unwrap();
