@@ -656,11 +656,12 @@ fn leg_fault_typing(root: &Path, findings: &mut Vec<Finding>) -> LegAudit {
         match body {
             None => findings.push(Finding {
                 check,
-                detail: "`pub async fn connect_tokio(` is absent from live code — the connector the \
+                detail:
+                    "`pub async fn connect_tokio(` is absent from live code — the connector the \
                          transport builds its connect future from must be an `async fn`, so that \
                          building it starts no socket and the connect future must be started under \
                          the send authorization"
-                    .into(),
+                        .into(),
             }),
             Some(body) => {
                 audit.checked();

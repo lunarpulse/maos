@@ -971,6 +971,7 @@ amd64 image size <= 140,022,361 B and the default cast's idle memory <= 50,000,0
 `memory.current`, 60 s after `maosctl status` = 0). Each run prints what it measured; the bounds are the
 measurement plus 10 % and live in `tests/integration/image-size-limit` and `tests/integration/idle-memory-limit`.
 The image-size bound was raised on 2026-12-20 from 140,022,361 B to 154,360,178 B (measured 140,327,435 B plus 10 %): the final-scope code growth of the MAOS initiative added about 305 KB; operator-approved.
+It was raised again on 2026-12-23 to 179,721,549 B (measured 163,383,227 B plus 10 %): `maos verify --offline` now links the WebAssembly compiler into `maos` for its launch-parity exercise, plus the other epic-35 growth; operator-approved. The attribution is in `docs/release/binary-size-attribution.md`.
 
 **T3 Workers are not supported in a container or pod.** They need a rootless container runtime (the detector
 probes `/usr/bin/podman`), which neither provides by default; neither deployment mounts a container socket or
