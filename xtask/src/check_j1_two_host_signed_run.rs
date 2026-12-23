@@ -662,8 +662,9 @@ fn leg_fault_typing(root: &Path, findings: &mut Vec<Finding>) -> LegAudit {
             .unwrap_or("");
         for (needle, why) in [
             (
-                "let connect = TcpStream::connect(addr)",
-                "the connect future must be started under the send authorization",
+                "let connect = vetted.connect_tokio(",
+                "the connect future must be built from the vetted addresses (Story 35.3) and \
+                 started under the send authorization",
             ),
             (
                 "send.start_send(|| framed.start_send_unpin(",
@@ -675,6 +676,25 @@ fn leg_fault_typing(root: &Path, findings: &mut Vec<Finding>) -> LegAudit {
             ),
         ] {
             require(dial, needle, &mut audit, findings, check, why);
+        }
+        // The connect future is only ever driven by the guarded first poll and the bounded
+        // pending wait. A bare connect, or a connect awaited where it is built, starts the
+        // socket outside the send authorization.
+        audit.checked();
+        let mut unguarded = live_lines(dial).filter(|line| {
+            line.contains("TcpStream::connect(")
+                || (line.contains("connect_tokio(") && line.contains(".await"))
+                || line.contains("connect.await")
+        });
+        if let Some(line) = unguarded.next() {
+            findings.push(Finding {
+                check,
+                detail: format!(
+                    "`{}` starts a connect outside the send authorization — the connect future \
+                     must be started under the send authorization",
+                    line.trim()
+                ),
+            });
         }
         require(
             connect_start,

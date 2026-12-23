@@ -152,7 +152,7 @@ impl DigestReadPort for CohortManifestState {
 
 const GOOD_TRANSPORT: &str = "\
     async fn dial_once(&self) {
-        let connect = TcpStream::connect(addr);
+        let connect = vetted.connect_tokio(Instant::now() + partition);
                 let result = send.start_send(|| {
                     Ok(connect.as_mut().poll(cx))
                 });
@@ -717,6 +717,35 @@ fn unbounding_either_operation_reds() {
             &verdict,
             "is absent from live code",
             &format!("unbounded {needle}"),
+        );
+    }
+}
+
+/// Story 35.3 — the connect future now comes from the vetted addresses. Starting it anywhere but
+/// under the send authorization (a bare raw connect, or an await where it is built) reds.
+#[test]
+fn a_connect_started_outside_the_send_authorization_reds() {
+    for (from, to) in [
+        (
+            "let connect = vetted.connect_tokio(Instant::now() + partition);",
+            "let connect = TcpStream::connect(addr);",
+        ),
+        (
+            "let connect = vetted.connect_tokio(Instant::now() + partition);",
+            "let connect = vetted.connect_tokio(Instant::now() + partition);\n        let early = connect_tokio(deadline).await;",
+        ),
+        (
+            "let connect = vetted.connect_tokio(Instant::now() + partition);",
+            "let connect = vetted.connect_tokio(Instant::now() + partition);\n        let early = connect.await;",
+        ),
+    ] {
+        let verdict = run_gate(|root| {
+            write_file(root, TRANSPORT_RS, &GOOD_TRANSPORT.replace(from, to));
+        });
+        assert_red(
+            &verdict,
+            "must be started under the send authorization",
+            &format!("connect outside authorization: {to}"),
         );
     }
 }

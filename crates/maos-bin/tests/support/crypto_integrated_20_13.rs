@@ -111,6 +111,12 @@ async fn crypto_provider_one_boot_reaches_all_four_surfaces() {
         DAEMON_BOOT_NONCE,
         false,
         None,
+        &maos_bin::launch_preflight::CrlFile::read(
+            &fixture.home.join("no-crl"),
+            None,
+            selected.provider.as_ref(),
+        ),
+        &maos_bin::launch_preflight::NoRunner,
         #[cfg(feature = "wasm-host")]
         None,
         #[cfg(feature = "wasm-host")]

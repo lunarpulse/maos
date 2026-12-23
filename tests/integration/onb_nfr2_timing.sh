@@ -181,7 +181,13 @@ bin_size=$(stat -c%s target/release/maos)
 # 2026-11-26: operator ruling raises the limit ONCE to 40 MiB = 41,943,040 B, with the "nm/size
 # attribution first" rule waived one time (precedent 2026-11-12). Per-story attribution table and
 # follow-up key `later-binary-size-attribution`: docs/release/binary-size-attribution.md.
-max_size=$(tr -d '[:space:]' < "$REPO_ROOT/tests/integration/release-size-limit")  # 40 MiB — operator ruling, 2026-11-26
+# 2026-12-22: operator ruling raises the limit from 48,836,277 B to 62 MiB = 65,011,712 B. Measured, CI
+# 63,497,440 B vs main 46,601,032 B (+16,896,408 B), attributed to story 35.7: the `claim.hole5.launch_parity`
+# in-process `compile_check` fallback links the wasmtime/Cranelift compiler into `maos` (cranelift_codegen
+# 2.66 MB, cranelift_assembler_x64 1.70, wasmparser 1.02, wast 0.75, wasmtime_internal_cranelift 0.65,
+# pulley 0.55, regalloc2 0.42 symbol bytes, plus generic instantiations); removing only that fallback
+# measures 48,380,632 B. Record and follow-up: docs/release/binary-size-attribution.md.
+max_size=$(tr -d '[:space:]' < "$REPO_ROOT/tests/integration/release-size-limit")  # 62 MiB — operator ruling, 2026-12-22
 echo "maos-bin stripped size: ${bin_size} bytes (limit: ${max_size})"
 if [ "$bin_size" -gt "$max_size" ]; then
     echo "ERROR: AC4 binary size violation: ${bin_size} bytes > ${max_size} bytes limit"

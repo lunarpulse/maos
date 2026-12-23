@@ -2664,7 +2664,10 @@ async fn reza_three_team_three_region_production_journey() {
         .await
         .expect("clear researcher route");
     let researcher = journey_cli(&home, &conn_a, "team-a")
-        .envs(maos_bin::outbound_io::cohort_declaration_env(&config_a))
+        .envs(maos_bin::outbound_io::declaration_env(
+            Some(&config_a),
+            Some(&conn_a),
+        ))
         .env("MAOS_COHORT_DAEMON_CONFIG", &config_a)
         .args(["run", "spirits/researcher/manifest.toml", "--once"])
         .output()
@@ -2716,8 +2719,9 @@ async fn reza_three_team_three_region_production_journey() {
     let mut erase_command = journey_cli(&home, &conn_b, "team-b");
     erase_trust.apply_installed(&mut erase_command);
     let erase = erase_command
-        .envs(maos_bin::outbound_io::cohort_declaration_env(
-            &erase_config_b,
+        .envs(maos_bin::outbound_io::declaration_env(
+            Some(&erase_config_b),
+            Some(&conn_b),
         ))
         .env("MAOS_COHORT_DAEMON_CONFIG", &erase_config_b)
         .env("MAOS_TEST_BOOT_NONCE", JOURNEY_NONCE_B.to_string())
@@ -2747,7 +2751,10 @@ async fn reza_three_team_three_region_production_journey() {
 
     // ── PROCESS 6: consented production traceback.
     let traceback = journey_cli(&home, &conn_a, "team-a")
-        .envs(maos_bin::outbound_io::cohort_declaration_env(&config_a))
+        .envs(maos_bin::outbound_io::declaration_env(
+            Some(&config_a),
+            Some(&conn_a),
+        ))
         .env("MAOS_COHORT_DAEMON_CONFIG", &config_a)
         .args(["traceback", "--team", "team-b", "--spirit-pid", "0"])
         .output()

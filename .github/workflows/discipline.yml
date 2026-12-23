@@ -3333,6 +3333,11 @@ jobs:
       # a defensive pre-build.)
       - name: Build the maos binary + worker-cli-fixture (debug — journey tests spawn target/debug)
         run: cargo build --locked -p maos-bin --bin maos && cargo build --locked -p maos-cli --bin maosctl && cargo build --locked -p worker --bin worker-cli-fixture
+      # Story 35.7 — `claims_hold_35` spawns `maos`, which boots its installed wasm Spirit only when
+      # `maos-wasm-runner` sits beside it (else `wasm_engine_off`), and runs `maos-spirit validate
+      # --host`. Both are PREBUILT in the same target/debug (a separate package each, like `maosctl`).
+      - name: Build maos-wasm-runner + maos-spirit beside maos (claims_hold_35 prerequisites)
+        run: cargo build --locked -p maos-wasm-host --bin maos-wasm-runner && cargo build --locked -p maos-spirit-cli --bin maos-spirit
       # Includes journey_forget_18_6 (FR45 cascade) and
       # journey_skill_authoring_18_7 (live author/revise, door admission, restart).
       - name: Hermetic journey suite (replay mode — cognitive production paths)
@@ -5567,6 +5572,12 @@ jobs:
         run: |
           set -euo pipefail
           cargo build --locked -p maos-bin --bin maos
+          # Story 35.7 — `claims_hold_35` (maos-journey-test) needs `maos-wasm-runner` (else the daemon
+          # refuses its wasm Spirit, `wasm_engine_off`) and `maos-spirit` beside `maos` in target/debug;
+          # the fixtures above build them release-only (the fault-inject build leaves a debug runner of
+          # the wrong feature set there), so the plain debug pair is rebuilt here.
+          cargo build --locked -p maos-wasm-host --bin maos-wasm-runner
+          cargo build --locked -p maos-spirit-cli --bin maos-spirit
           ./target/debug/maos init
           python3 - <<'PY'
           import json, os, pathlib, socket, subprocess, sys

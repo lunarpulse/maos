@@ -203,6 +203,9 @@ def main():
                               'signing_key_id = "MAOS 17-1 Echo"\npermitted_tier = "T3"\n'
                               'permitted_egress_destinations = ["127.0.0.1:18081"]\n')
             environment = dict(os.environ, MAOS_HOME=str(home), MAOS_HOST_GRANTS=str(grants), **SENTINELS)
+            # Story 35.3: the proxy's upstream is vetted by the `worker_egress` class, so a granted
+            # destination that answers a loopback address also needs that exact declaration.
+            environment['MAOS_OUTBOUND_PRIVATE'] = f'worker_egress=http://{ECHO_ADDRESS[0]}:{ECHO_ADDRESS[1]}'
             environment.pop('MAOS_WORKER_WORKSPACES_ROOT', None)
             environment.pop('MAOS_WORKER_WORKSPACE_LIMIT_BYTES', None)
             _claim, root = reserve_pool(scratch)

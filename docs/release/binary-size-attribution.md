@@ -16,6 +16,17 @@ The release-size gate (`tests/integration/onb_nfr2_timing.sh` step 5, `xtask pre
   `_bmad-output/implementation-artifacts/18-4-evidence/binary-size-attribution.md`; splitting reference Spirits out of the
   default binary). Until it lands, 41,943,040 B is the ceiling and no further raise is pre-approved.
 
+## Ruling (operator, 2026-12-22)
+
+- The limit is raised from **48,836,277 B** (the value in `tests/integration/release-size-limit` before this ruling; its raise
+  from 41,943,040 B is not recorded in this file) to **62 MiB = 65,011,712 B**.
+- Measured on the Epic-35 branch: CI `maos` **63,497,440 B** against main **46,601,032 B**, **+16,896,408 B**.
+- Attribution: story 35.7's `claim.hole5.launch_parity` in-process `compile_check` fallback links the wasmtime/Cranelift
+  compiler into `maos`. Symbol bytes: `cranelift_codegen` 2.66 MB, `cranelift_assembler_x64` 1.70, `wasmparser` 1.02, `wast` 0.75,
+  `wasmtime_internal_cranelift` 0.65, `pulley` 0.55, `regalloc2` 0.42, plus generic instantiations. Removing only that fallback
+  measures **48,380,632 B**, so the fallback accounts for the growth.
+- `tests/integration/image-size-limit` is not part of this ruling.
+
 ## Ceiling history
 
 | Date | Limit | Basis |
@@ -26,7 +37,9 @@ The release-size gate (`tests/integration/onb_nfr2_timing.sh` step 5, `xtask pre
 | 2026-09-20 | 32 MiB = 33,554,432 B | Epic-16 retrospective, measured re-base (30,574,448 B + headroom) |
 | 2026-11-12 | 34 MiB = 35,651,584 B | operator ruling `size`; +119,808 B past 32 MiB unattributed; attribution waived once |
 | 2026-11-21 | 39,069,022 B | D-21-9-04 A: wasm-host default-on, measured 37,208,592 B, +5 % rounded up |
-| **2026-11-26** | **41,943,040 B = 40 MiB** | **this ruling; attribution waived a second time** |
+| 2026-11-26 | 41,943,040 B = 40 MiB | operator ruling; attribution waived a second time |
+| (unrecorded) | 48,836,277 B | value found in `release-size-limit` before 2026-12-22; no ruling recorded here |
+| **2026-12-22** | **65,011,712 B = 62 MiB** | **operator ruling above; attributed to 35.7 `compile_check` fallback (+16,896,408 B)** |
 
 ## Measured growth on main (stripped release `maos`, same method)
 
