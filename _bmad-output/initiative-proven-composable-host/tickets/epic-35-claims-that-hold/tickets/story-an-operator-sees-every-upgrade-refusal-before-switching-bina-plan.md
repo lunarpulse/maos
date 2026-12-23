@@ -3,7 +3,7 @@ title: 'pch/35.8 `maos preflight --upgrade` lists every refusal before the switc
 type: feature
 ticket: 8
 created: '2026-12-21'
-status: built
+status: done
 baseline_revision: 'c9e0f400b48da1e99722a27cd23ed962b9571bf8'
 route: full
 route_source: auto

@@ -3,7 +3,7 @@ title: 'pch/35.9 A remote operator directs the Host over TLS with a per-request 
 type: feature
 ticket: 9
 created: '2026-12-21'
-status: built
+status: done
 baseline_revision: 'c9e0f400b48da1e99722a27cd23ed962b9571bf8'
 route: full
 route_source: pinned

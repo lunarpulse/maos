@@ -3,7 +3,7 @@ title: 'pch/35.6 A rewritten package and pin cannot run an installed Spirit'
 type: feature
 ticket: 6
 created: '2026-12-21'
-status: built
+status: done
 baseline_revision: 'ee6715691216d1bcd0251d8f6d60373efeb2c24f'
 route: full
 route_source: pinned

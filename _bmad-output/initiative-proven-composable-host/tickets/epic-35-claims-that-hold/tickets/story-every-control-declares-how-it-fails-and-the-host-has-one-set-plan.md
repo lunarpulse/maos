@@ -3,7 +3,7 @@ title: 'pch/35.1 Every control declares how it fails, and the Host has one setti
 type: feature
 ticket: 1
 created: '2026-12-20'
-status: built
+status: done
 baseline_revision: '0b46de61b37541229fc24f20a87f8c61057166bf'
 route: full
 route_source: auto

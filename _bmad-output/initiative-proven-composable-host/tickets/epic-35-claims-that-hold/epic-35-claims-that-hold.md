@@ -16,6 +16,7 @@ companions:
   - _bmad-output/initiative-proven-composable-host/tickets/epic-35-claims-that-hold/arch-epic-epic-35-claims-that-hold/contract.yaml
 refined: true
 risk: high
+status: done
 ---
 
 # Claims that hold
@@ -81,6 +82,7 @@ An operator can defend what the Host claims: every outbound path is policy-check
 
 ## Notes
 
+- Closed 2026-12-23, accepted with open items (retrospective verdict re-judged by the operator 2026-12-22; closing ordered 2026-12-23). PR #78 merged to `main` as `611b6aa1` after `discipline` run 51334479728 passed all 124 jobs, `macos-check` included. The open items stay in the [retrospective](epic-35-claims-that-hold-retrospective.md): deferred findings R10, R12, R13, R15, R16, M3, V4, V5, duplication and growth, and the plants and reviews not evidenced in A10.
 - Decision (operator 2026-12-18, carried from the initiative): the first control story creates the failure-mode table and the host-configuration shape and stays early and identifiable, because E36 and E43 wait only on it; outbound, metering, publisher pin and validation are wave 1 and the off-host door is wave 2.
 - Decision (operator 2026-12-18, spine SQ-4): one release of warning. In v1.2.0 a Spirit with no budget entry starts with a warning and a log row and the refusal is off by default; the release after v1.2.0 refuses by default.
 - Decision (operator 2026-12-18, spine SQ-5): CLI Workers' provider spend is held to a budget at the egress proxy, not only observed; the budget precondition holds unchanged for the first-party cast and for Spirits started by `maos run`.
