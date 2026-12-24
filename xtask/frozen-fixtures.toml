@@ -1,0 +1,28 @@
+# E36 story 36.0 — register of frozen golden fixtures, checked by `cargo xtask check-fixture-frozen`.
+#
+# A frozen row is never edited: a changed fixture is a NEW version directory with a NEW row. Freeze by setting
+# `tree_sha256` to the output of `cargo xtask check-fixture-frozen --print-digest <id>` and `state = "frozen"`; the
+# gate reads git history and fails a commit that edits a row that was frozen in an ancestor commit.
+
+[[fixture]]
+id = "evidence-core-v1"
+family = "evidence-core"
+version = 1
+path = "crates/maos-eval/fixtures/evidence-core-v1"
+manifest = "manifest.json"
+tree_sha256 = ""
+state = "draft"
+dual_read = ["python3", "crates/maos-eval/fixtures/evidence-core-v1/generate.py", "--check"]
+
+# Nothing under epic 36 stories 36.1 to 36.7 is implemented before the golden fixture is committed.
+[[epic_order]]
+golden = "evidence-core-v1"
+subject_pattern = '^\w+\(pch/36\.[1-7][A-Za-z0-9]*\)!?:'
+implementation_paths = [
+  "tools/verify-evidence",
+  "crates/maos-tlog",
+  "crates/maos-iac/src/adapter/transparency_log/checkpoint.rs",
+  "crates/maos-audit/src/signature.rs",
+  "xtask/src/check_verifier_independence.rs",
+  "xtask/src/check_log_openers.rs",
+]

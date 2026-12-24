@@ -1,0 +1,22 @@
+{
+  "exit": 1,
+  "classes": [
+    "gap_unexplained"
+  ],
+  "counts": {
+    "verified": 2,
+    "scrubbed": 0,
+    "failed": 1,
+    "expired": 7,
+    "gap": 0,
+    "unaccounted": 0,
+    "tail": 0
+  },
+  "payload_states": {
+    "original": 2,
+    "held_at_backfill": 0,
+    "replaced": 0,
+    "erased": 0
+  },
+  "resumed": []
+}

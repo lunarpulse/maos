@@ -67,6 +67,7 @@ use xtask::check_empty_kernel;
 mod check_env_contract;
 mod check_equiv_fixture_provenance;
 mod check_failure_modes;
+mod check_fixture_frozen;
 mod check_outbound_sites;
 use xtask::check_error_catalog;
 mod check_fr47;
@@ -557,6 +558,15 @@ enum Commands {
     CheckOutboundSites {
         #[arg(long)]
         json: bool,
+    },
+    /// E36 story 36.0 — a frozen golden fixture is byte-identical to its manifest and register row, never edited, and committed before the code it pins.
+    #[command(name = "check-fixture-frozen")]
+    CheckFixtureFrozen {
+        #[arg(long)]
+        json: bool,
+        /// Print the tree digest of the registered fixture with this id (for the author at freeze time).
+        #[arg(long, value_name = "ID")]
+        print_digest: Option<String>,
     },
     /// Epic 4 retro §A4 — pub fields with `Construct via ::new` doc-attr MUST have a matching `::new` impl.
     CheckPubFieldConstructors {
@@ -1457,6 +1467,10 @@ fn main() {
         Commands::CheckOutboundSites { json } => {
             let workspace_root = std::env::current_dir().expect("failed to get current dir");
             check_outbound_sites::run(&workspace_root, json)
+        }
+        Commands::CheckFixtureFrozen { json, print_digest } => {
+            let workspace_root = std::env::current_dir().expect("failed to get current dir");
+            check_fixture_frozen::run(&workspace_root, json, print_digest.as_deref())
         }
         Commands::CheckPubFieldConstructors { json } => check_pub_field_constructors::run(json),
         Commands::CheckCompositionRootCompleteness {

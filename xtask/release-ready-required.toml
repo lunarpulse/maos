@@ -129,6 +129,7 @@ steps = [
     "check-ticket-tree",
     "check-failure-modes",
     "check-outbound-sites",
+    "check-fixture-frozen",
     "check-unsafe",
     "check-service-boundary",
     "check-breaking-md",

@@ -38,6 +38,7 @@ const GATES: &[(&str, &str)] = &[
     ("check-ticket-tree", "BMad v7 ticket tree"),
     ("check-failure-modes", "docs/controls/failure-modes.toml"),
     ("check-outbound-sites", "xtask/outbound-sites.toml"),
+    ("check-fixture-frozen", "xtask/frozen-fixtures.toml"),
     ("check-env-contract", "environment contract"),
     ("check-unsafe", "capability validation sources"),
     ("check-service-boundary", "service boundary sources"),

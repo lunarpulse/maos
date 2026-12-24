@@ -1,0 +1,932 @@
+{
+  "schema": "maos-ed25519-vectors/v1",
+  "rules": [
+    "signature is 64 bytes and public key is 32 bytes, otherwise reject",
+    "s < L (L = 2^252 + 27742317777372353535851937790883648493), otherwise reject",
+    "R and A decode canonically: y < p = 2^255 - 19, the point is on the curve, and the sign bit is clear when x = 0; otherwise reject",
+    "A and R must not have small order (8*P = identity), otherwise reject",
+    "cofactorless equation [s]B = R + [k]A with k = SHA-512(R || A || M) mod L must hold (a signature that only satisfies [8][s]B = [8]R + [8][k]A is rejected)"
+  ],
+  "sources": [
+    {
+      "name": "RFC 8032 section 7.1",
+      "url": "https://www.rfc-editor.org/rfc/rfc8032.txt",
+      "licence": "IETF Trust Legal Provisions (code components under Revised BSD); test vectors reproduced as public protocol data",
+      "revision": "RFC 8032, January 2017"
+    },
+    {
+      "name": "C2SP CCTV ed25519",
+      "url": "https://github.com/C2SP/CCTV/blob/b88c4b206254ac543df240097e0f1fcc6a664821/ed25519/ed25519vectors.json",
+      "licence": "BSD-3-Clause (Google LLC 2019, Filippo Valsorda 2022; ed25519/LICENSE)",
+      "revision": "b88c4b206254ac543df240097e0f1fcc6a664821",
+      "selection": "914 vectors upstream; kept the first vector (lowest number) for every distinct combination of (upstream flag set, our verdict, our rejecting rule); the msg string is stored as hex of its UTF-8 bytes"
+    },
+    {
+      "name": "Taming the many EdDSAs (ed25519-speccheck)",
+      "url": "https://github.com/novifinancial/ed25519-speccheck/blob/65519336fda78a3d016e947df6d82848aca0c9da/cases.json",
+      "licence": "Apache-2.0",
+      "revision": "65519336fda78a3d016e947df6d82848aca0c9da",
+      "selection": "all 12 cases of cases.json, in file order (case-N = index N)"
+    },
+    {
+      "name": "derived",
+      "url": "",
+      "licence": "n/a (computed in this repository)",
+      "revision": "n/a",
+      "derivation": "bit flips, s + L, s = L and length changes are computed from RFC 8032 TEST 2; the reason field of each vector states the exact derivation"
+    }
+  ],
+  "vectors": [
+    {
+      "id": "rfc8032/test-1",
+      "source": "RFC 8032 section 7.1 TEST 1",
+      "public_key": "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a",
+      "message": "",
+      "signature": "e5564300c360ac729086e2cc806e828a84877f1eb8e5d974d873e065224901555fb8821590a33bacc61e39701cf9b46bd25bf5f0595bbe24655141438e7a100b",
+      "expected": "accept",
+      "reason": "all rules hold: s < L, R and A canonical, neither of small order, [s]B = R + [k]A"
+    },
+    {
+      "id": "rfc8032/test-2",
+      "source": "RFC 8032 section 7.1 TEST 2",
+      "public_key": "3d4017c3e843895a92b70aa74d1b7ebc9c982ccf2ec4968cc0cd55f12af4660c",
+      "message": "72",
+      "signature": "92a009a9f0d4cab8720e820b5f642540a2b27b5416503f8fb3762223ebdb69da085ac1e43e15996e458f3613d0f11d8c387b2eaeb4302aeeb00d291612bb0c00",
+      "expected": "accept",
+      "reason": "all rules hold: s < L, R and A canonical, neither of small order, [s]B = R + [k]A"
+    },
+    {
+      "id": "rfc8032/test-3",
+      "source": "RFC 8032 section 7.1 TEST 3",
+      "public_key": "fc51cd8e6218a1a38da47ed00230f0580816ed13ba3303ac5deb911548908025",
+      "message": "af82",
+      "signature": "6291d657deec24024827e69c3abe01a30ce548a284743a445e3680d7db5ac3ac18ff9b538d16f290ae67f760984dc6594a7c15e9716ed28dc027beceea1ec40a",
+      "expected": "accept",
+      "reason": "all rules hold: s < L, R and A canonical, neither of small order, [s]B = R + [k]A"
+    },
+    {
+      "id": "rfc8032/test-1024",
+      "source": "RFC 8032 section 7.1 TEST 1024",
+      "public_key": "278117fc144c72340f67d0f2316e8386ceffbf2b2428c9c51fef7c597f1d426e",
+      "message": "08b8b2b733424243760fe426a4b54908632110a66c2f6591eabd3345e3e4eb98fa6e264bf09efe12ee50f8f54e9f77b1e355f6c50544e23fb1433ddf73be84d879de7c0046dc4996d9e773f4bc9efe5738829adb26c81b37c93a1b270b20329d658675fc6ea534e0810a4432826bf58c941efb65d57a338bbd2e26640f89ffbc1a858efcb8550ee3a5e1998bd177e93a7363c344fe6b199ee5d02e82d522c4feba15452f80288a821a579116ec6dad2b3b310da903401aa62100ab5d1a36553e06203b33890cc9b832f79ef80560ccb9a39ce767967ed628c6ad573cb116dbefefd75499da96bd68a8a97b928a8bbc103b6621fcde2beca1231d206be6cd9ec7aff6f6c94fcd7204ed3455c68c83f4a41da4af2b74ef5c53f1d8ac70bdcb7ed185ce81bd84359d44254d95629e9855a94a7c1958d1f8ada5d0532ed8a5aa3fb2d17ba70eb6248e594e1a2297acbbb39d502f1a8c6eb6f1ce22b3de1a1f40cc24554119a831a9aad6079cad88425de6bde1a9187ebb6092cf67bf2b13fd65f27088d78b7e883c8759d2c4f5c65adb7553878ad575f9fad878e80a0c9ba63bcbcc2732e69485bbc9c90bfbd62481d9089beccf80cfe2df16a2cf65bd92dd597b0707e0917af48bbb75fed413d238f5555a7a569d80c3414a8d0859dc65a46128bab27af87a71314f318c782b23ebfe808b82b0ce26401d2e22f04d83d1255dc51addd3b75a2b1ae0784504df543af8969be3ea7082ff7fc9888c144da2af58429ec96031dbcad3dad9af0dcbaaaf268cb8fcffead94f3c7ca495e056a9b47acdb751fb73e666c6c655ade8297297d07ad1ba5e43f1bca32301651339e22904cc8c42f58c30c04aafdb038dda0847dd988dcda6f3bfd15c4b4c4525004aa06eeff8ca61783aacec57fb3d1f92b0fe2fd1a85f6724517b65e614ad6808d6f6ee34dff7310fdc82aebfd904b01e1dc54b2927094b2db68d6f903b68401adebf5a7e08d78ff4ef5d63653a65040cf9bfd4aca7984a74d37145986780fc0b16ac451649de6188a7dbdf191f64b5fc5e2ab47b57f7f7276cd419c17a3ca8e1b939ae49e488acba6b965610b5480109c8b17b80e1b7b750dfc7598d5d5011fd2dcc5600a32ef5b52a1ecc820e308aa342721aac0943bf6686b64b2579376504ccc493d97e6aed3fb0f9cd71a43dd497f01f17c0e2cb3797aa2a2f256656168e6c496afc5fb93246f6b1116398a346f1a641f3b041e989f7914f90cc2c7fff357876e506b50d334ba77c225bc307ba537152f3f1610e4eafe595f6d9d90d11faa933a15ef1369546868a7f3a45a96768d40fd9d03412c091c6315cf4fde7cb68606937380db2eaaa707b4c4185c32eddcdd306705e4dc1ffc872eeee475a64dfac86aba41c0618983f8741c5ef68d3a101e8a3b8cac60c905c15fc910840b94c00a0b9d0",
+      "signature": "0aab4c900501b3e24d7cdf4663326a3a87df5e4843b2cbdb67cbf6e460fec350aa5371b1508f9f4528ecea23c436d94b5e8fcd4f681e30a6ac00a9704a188a03",
+      "expected": "accept",
+      "reason": "all rules hold: s < L, R and A canonical, neither of small order, [s]B = R + [k]A"
+    },
+    {
+      "id": "rfc8032/test-shaabc",
+      "source": "RFC 8032 section 7.1 TEST SHA(abc)",
+      "public_key": "ec172b93ad5e563bf4932c70e1245034c35467ef2efd4d64ebf819683467e2bf",
+      "message": "ddaf35a193617abacc417349ae20413112e6fa4e89a97ea20a9eeee64b55d39a2192992a274fc1a836ba3c23a3feebbd454d4423643ce80e2a9ac94fa54ca49f",
+      "signature": "dc2a4459e7369633a52b1bf277839a00201009a3efbf3ecb69bea2186c26b58909351fc9ac90b3ecfdfbc7c66431e0303dca179c138ac17ad9bef1177331a704",
+      "expected": "accept",
+      "reason": "all rules hold: s < L, R and A canonical, neither of small order, [s]B = R + [k]A"
+    },
+    {
+      "id": "flip-message/bit-0",
+      "source": "derived",
+      "public_key": "3d4017c3e843895a92b70aa74d1b7ebc9c982ccf2ec4968cc0cd55f12af4660c",
+      "message": "73",
+      "signature": "92a009a9f0d4cab8720e820b5f642540a2b27b5416503f8fb3762223ebdb69da085ac1e43e15996e458f3613d0f11d8c387b2eaeb4302aeeb00d291612bb0c00",
+      "expected": "reject",
+      "reason": "equation [s]B = R + [k]A fails [derivation: flip bit 0 of the message of RFC 8032 TEST 2]"
+    },
+    {
+      "id": "flip-message/bit-7",
+      "source": "derived",
+      "public_key": "3d4017c3e843895a92b70aa74d1b7ebc9c982ccf2ec4968cc0cd55f12af4660c",
+      "message": "f2",
+      "signature": "92a009a9f0d4cab8720e820b5f642540a2b27b5416503f8fb3762223ebdb69da085ac1e43e15996e458f3613d0f11d8c387b2eaeb4302aeeb00d291612bb0c00",
+      "expected": "reject",
+      "reason": "equation [s]B = R + [k]A fails [derivation: flip bit 7 of the message of RFC 8032 TEST 2]"
+    },
+    {
+      "id": "flip-r/bit-0",
+      "source": "derived",
+      "public_key": "3d4017c3e843895a92b70aa74d1b7ebc9c982ccf2ec4968cc0cd55f12af4660c",
+      "message": "72",
+      "signature": "93a009a9f0d4cab8720e820b5f642540a2b27b5416503f8fb3762223ebdb69da085ac1e43e15996e458f3613d0f11d8c387b2eaeb4302aeeb00d291612bb0c00",
+      "expected": "reject",
+      "reason": "R does not decode canonically (not a valid curve point / x=0 with sign bit) [derivation: flip bit 0 of R (signature bytes 0..31) in RFC 8032 TEST 2]"
+    },
+    {
+      "id": "flip-r/bit-100",
+      "source": "derived",
+      "public_key": "3d4017c3e843895a92b70aa74d1b7ebc9c982ccf2ec4968cc0cd55f12af4660c",
+      "message": "72",
+      "signature": "92a009a9f0d4cab8720e820b4f642540a2b27b5416503f8fb3762223ebdb69da085ac1e43e15996e458f3613d0f11d8c387b2eaeb4302aeeb00d291612bb0c00",
+      "expected": "reject",
+      "reason": "R does not decode canonically (not a valid curve point / x=0 with sign bit) [derivation: flip bit 100 of R (signature bytes 0..31) in RFC 8032 TEST 2]"
+    },
+    {
+      "id": "flip-r/bit-255",
+      "source": "derived",
+      "public_key": "3d4017c3e843895a92b70aa74d1b7ebc9c982ccf2ec4968cc0cd55f12af4660c",
+      "message": "72",
+      "signature": "92a009a9f0d4cab8720e820b5f642540a2b27b5416503f8fb3762223ebdb695a085ac1e43e15996e458f3613d0f11d8c387b2eaeb4302aeeb00d291612bb0c00",
+      "expected": "reject",
+      "reason": "equation [s]B = R + [k]A fails [derivation: flip bit 255 of R (signature bytes 0..31) in RFC 8032 TEST 2]"
+    },
+    {
+      "id": "flip-s/bit-0",
+      "source": "derived",
+      "public_key": "3d4017c3e843895a92b70aa74d1b7ebc9c982ccf2ec4968cc0cd55f12af4660c",
+      "message": "72",
+      "signature": "92a009a9f0d4cab8720e820b5f642540a2b27b5416503f8fb3762223ebdb69da095ac1e43e15996e458f3613d0f11d8c387b2eaeb4302aeeb00d291612bb0c00",
+      "expected": "reject",
+      "reason": "equation [s]B = R + [k]A fails [derivation: flip bit 0 of s (signature bytes 32..63) in RFC 8032 TEST 2]"
+    },
+    {
+      "id": "flip-s/bit-100",
+      "source": "derived",
+      "public_key": "3d4017c3e843895a92b70aa74d1b7ebc9c982ccf2ec4968cc0cd55f12af4660c",
+      "message": "72",
+      "signature": "92a009a9f0d4cab8720e820b5f642540a2b27b5416503f8fb3762223ebdb69da085ac1e43e15996e458f3613c0f11d8c387b2eaeb4302aeeb00d291612bb0c00",
+      "expected": "reject",
+      "reason": "equation [s]B = R + [k]A fails [derivation: flip bit 100 of s (signature bytes 32..63) in RFC 8032 TEST 2]"
+    },
+    {
+      "id": "flip-s/bit-200",
+      "source": "derived",
+      "public_key": "3d4017c3e843895a92b70aa74d1b7ebc9c982ccf2ec4968cc0cd55f12af4660c",
+      "message": "72",
+      "signature": "92a009a9f0d4cab8720e820b5f642540a2b27b5416503f8fb3762223ebdb69da085ac1e43e15996e458f3613d0f11d8c387b2eaeb4302aeeb00c291612bb0c00",
+      "expected": "reject",
+      "reason": "equation [s]B = R + [k]A fails [derivation: flip bit 200 of s (signature bytes 32..63) in RFC 8032 TEST 2]"
+    },
+    {
+      "id": "s-ge-l/s-plus-l",
+      "source": "derived",
+      "public_key": "3d4017c3e843895a92b70aa74d1b7ebc9c982ccf2ec4968cc0cd55f12af4660c",
+      "message": "72",
+      "signature": "92a009a9f0d4cab8720e820b5f642540a2b27b5416503f8fb3762223ebdb69daf52db7415978abc61b2c2eb6aeebfca0387b2eaeb4302aeeb00d291612bb0c10",
+      "expected": "reject",
+      "reason": "s >= L [derivation: replace s of RFC 8032 TEST 2 by s + L, the classic malleated twin; [s+L]B = [s]B so only the s < L rule rejects it]"
+    },
+    {
+      "id": "s-ge-l/s-equals-l",
+      "source": "derived",
+      "public_key": "3d4017c3e843895a92b70aa74d1b7ebc9c982ccf2ec4968cc0cd55f12af4660c",
+      "message": "72",
+      "signature": "92a009a9f0d4cab8720e820b5f642540a2b27b5416503f8fb3762223ebdb69daedd3f55c1a631258d69cf7a2def9de1400000000000000000000000000000010",
+      "expected": "reject",
+      "reason": "s >= L [derivation: s = L exactly]"
+    },
+    {
+      "id": "bad-key-length/31",
+      "source": "derived",
+      "public_key": "3d4017c3e843895a92b70aa74d1b7ebc9c982ccf2ec4968cc0cd55f12af466",
+      "message": "72",
+      "signature": "92a009a9f0d4cab8720e820b5f642540a2b27b5416503f8fb3762223ebdb69da085ac1e43e15996e458f3613d0f11d8c387b2eaeb4302aeeb00d291612bb0c00",
+      "expected": "reject",
+      "reason": "public key is not 32 bytes [derivation: drop the last key byte of RFC 8032 TEST 2]"
+    },
+    {
+      "id": "bad-key-length/33",
+      "source": "derived",
+      "public_key": "3d4017c3e843895a92b70aa74d1b7ebc9c982ccf2ec4968cc0cd55f12af4660c00",
+      "message": "72",
+      "signature": "92a009a9f0d4cab8720e820b5f642540a2b27b5416503f8fb3762223ebdb69da085ac1e43e15996e458f3613d0f11d8c387b2eaeb4302aeeb00d291612bb0c00",
+      "expected": "reject",
+      "reason": "public key is not 32 bytes [derivation: append a zero byte to the key of RFC 8032 TEST 2]"
+    },
+    {
+      "id": "bad-key-length/0",
+      "source": "derived",
+      "public_key": "",
+      "message": "72",
+      "signature": "92a009a9f0d4cab8720e820b5f642540a2b27b5416503f8fb3762223ebdb69da085ac1e43e15996e458f3613d0f11d8c387b2eaeb4302aeeb00d291612bb0c00",
+      "expected": "reject",
+      "reason": "public key is not 32 bytes [derivation: empty key]"
+    },
+    {
+      "id": "bad-signature-length/63",
+      "source": "derived",
+      "public_key": "3d4017c3e843895a92b70aa74d1b7ebc9c982ccf2ec4968cc0cd55f12af4660c",
+      "message": "72",
+      "signature": "92a009a9f0d4cab8720e820b5f642540a2b27b5416503f8fb3762223ebdb69da085ac1e43e15996e458f3613d0f11d8c387b2eaeb4302aeeb00d291612bb0c",
+      "expected": "reject",
+      "reason": "signature is not 64 bytes [derivation: drop the last signature byte of RFC 8032 TEST 2]"
+    },
+    {
+      "id": "bad-signature-length/65",
+      "source": "derived",
+      "public_key": "3d4017c3e843895a92b70aa74d1b7ebc9c982ccf2ec4968cc0cd55f12af4660c",
+      "message": "72",
+      "signature": "92a009a9f0d4cab8720e820b5f642540a2b27b5416503f8fb3762223ebdb69da085ac1e43e15996e458f3613d0f11d8c387b2eaeb4302aeeb00d291612bb0c0000",
+      "expected": "reject",
+      "reason": "signature is not 64 bytes [derivation: append a zero byte to the signature of RFC 8032 TEST 2]"
+    },
+    {
+      "id": "bad-signature-length/0",
+      "source": "derived",
+      "public_key": "3d4017c3e843895a92b70aa74d1b7ebc9c982ccf2ec4968cc0cd55f12af4660c",
+      "message": "72",
+      "signature": "",
+      "expected": "reject",
+      "reason": "signature is not 64 bytes [derivation: empty signature]"
+    },
+    {
+      "id": "small-order-a/speccheck-case-0",
+      "source": "ed25519-speccheck cases.json case 0",
+      "public_key": "c7176a703d4dd84fba3c0b760d10670f2a2053fa2c39ccc64ec7fd7792ac03fa",
+      "message": "8c93255d71dcab10e8f379c26200f3c7bd5f09d9bc3068d3ef4edeb4853022b6",
+      "signature": "c7176a703d4dd84fba3c0b760d10670f2a2053fa2c39ccc64ec7fd7792ac037a0000000000000000000000000000000000000000000000000000000000000000",
+      "expected": "reject",
+      "reason": "A has small order; R has small order"
+    },
+    {
+      "id": "small-order-a/speccheck-case-1",
+      "source": "ed25519-speccheck cases.json case 1",
+      "public_key": "c7176a703d4dd84fba3c0b760d10670f2a2053fa2c39ccc64ec7fd7792ac03fa",
+      "message": "9bd9f44f4dcc75bd531b56b2cd280b0bb38fc1cd6d1230e14861d861de092e79",
+      "signature": "f7badec5b8abeaf699583992219b7b223f1df3fbbea919844e3f7c554a43dd43a5bb704786be79fc476f91d3f3f89b03984d8068dcf1bb7dfc6637b45450ac04",
+      "expected": "reject",
+      "reason": "A has small order"
+    },
+    {
+      "id": "small-order-r/speccheck-case-2",
+      "source": "ed25519-speccheck cases.json case 2",
+      "public_key": "f7badec5b8abeaf699583992219b7b223f1df3fbbea919844e3f7c554a43dd43",
+      "message": "aebf3f2601a0c8c5d39cc7d8911642f740b78168218da8471772b35f9d35b9ab",
+      "signature": "c7176a703d4dd84fba3c0b760d10670f2a2053fa2c39ccc64ec7fd7792ac03fa8c4bd45aecaca5b24fb97bc10ac27ac8751a7dfe1baff8b953ec9f5833ca260e",
+      "expected": "reject",
+      "reason": "R has small order"
+    },
+    {
+      "id": "accept/speccheck-case-3",
+      "source": "ed25519-speccheck cases.json case 3",
+      "public_key": "cdb267ce40c5cd45306fa5d2f29731459387dbf9eb933b7bd5aed9a765b88d4d",
+      "message": "9bd9f44f4dcc75bd531b56b2cd280b0bb38fc1cd6d1230e14861d861de092e79",
+      "signature": "9046a64750444938de19f227bb80485e92b83fdb4b6506c160484c016cc1852f87909e14428a7a1d62e9f22f3d3ad7802db02eb2e688b6c52fcd6648a98bd009",
+      "expected": "accept",
+      "reason": "all rules hold: s < L, R and A canonical, neither of small order, [s]B = R + [k]A"
+    },
+    {
+      "id": "cofactored-only/speccheck-case-4",
+      "source": "ed25519-speccheck cases.json case 4",
+      "public_key": "cdb267ce40c5cd45306fa5d2f29731459387dbf9eb933b7bd5aed9a765b88d4d",
+      "message": "e47d62c63f830dc7a6851a0b1f33ae4bb2f507fb6cffec4011eaccd55b53f56c",
+      "signature": "160a1cb0dc9c0258cd0a7d23e94d8fa878bcb1925f2c64246b2dee1796bed5125ec6bc982a269b723e0668e540911a9a6a58921d6925e434ab10aa7940551a09",
+      "expected": "reject",
+      "reason": "cofactorless equation [s]B = R + [k]A fails (holds only after multiplying by the cofactor 8)"
+    },
+    {
+      "id": "cofactored-only/speccheck-case-5",
+      "source": "ed25519-speccheck cases.json case 5",
+      "public_key": "cdb267ce40c5cd45306fa5d2f29731459387dbf9eb933b7bd5aed9a765b88d4d",
+      "message": "e47d62c63f830dc7a6851a0b1f33ae4bb2f507fb6cffec4011eaccd55b53f56c",
+      "signature": "21122a84e0b5fca4052f5b1235c80a537878b38f3142356b2c2384ebad4668b7e40bc836dac0f71076f9abe3a53f9c03c1ceeeddb658d0030494ace586687405",
+      "expected": "reject",
+      "reason": "cofactorless equation [s]B = R + [k]A fails (holds only after multiplying by the cofactor 8)"
+    },
+    {
+      "id": "s-ge-l/speccheck-case-6",
+      "source": "ed25519-speccheck cases.json case 6",
+      "public_key": "442aad9f089ad9e14647b1ef9099a1ff4798d78589e66f28eca69c11f582a623",
+      "message": "85e241a07d148b41e47d62c63f830dc7a6851a0b1f33ae4bb2f507fb6cffec40",
+      "signature": "e96f66be976d82e60150baecff9906684aebb1ef181f67a7189ac78ea23b6c0e547f7690a0e2ddcd04d87dbc3490dc19b3b3052f7ff0538cb68afb369ba3a514",
+      "expected": "reject",
+      "reason": "s >= L"
+    },
+    {
+      "id": "s-ge-l/speccheck-case-7",
+      "source": "ed25519-speccheck cases.json case 7",
+      "public_key": "442aad9f089ad9e14647b1ef9099a1ff4798d78589e66f28eca69c11f582a623",
+      "message": "85e241a07d148b41e47d62c63f830dc7a6851a0b1f33ae4bb2f507fb6cffec40",
+      "signature": "8ce5b96c8f26d0ab6c47958c9e68b937104cd36e13c33566acd2fe8d38aa19427e71f98a473474f2f13f06f97c20d58cc3f54b8bd0d272f42b695dd7e89a8c22",
+      "expected": "reject",
+      "reason": "s >= L"
+    },
+    {
+      "id": "non-canonical-r/speccheck-case-8",
+      "source": "ed25519-speccheck cases.json case 8",
+      "public_key": "f7badec5b8abeaf699583992219b7b223f1df3fbbea919844e3f7c554a43dd43",
+      "message": "9bedc267423725d473888631ebf45988bad3db83851ee85c85e241a07d148b41",
+      "signature": "ecffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff03be9678ac102edcd92b0210bb34d7428d12ffc5df5f37e359941266a4e35f0f",
+      "expected": "reject",
+      "reason": "R does not decode canonically (not a valid curve point / x=0 with sign bit)"
+    },
+    {
+      "id": "non-canonical-r/speccheck-case-9",
+      "source": "ed25519-speccheck cases.json case 9",
+      "public_key": "f7badec5b8abeaf699583992219b7b223f1df3fbbea919844e3f7c554a43dd43",
+      "message": "9bedc267423725d473888631ebf45988bad3db83851ee85c85e241a07d148b41",
+      "signature": "ecffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffca8c5b64cd208982aa38d4936621a4775aa233aa0505711d8fdcfdaa943d4908",
+      "expected": "reject",
+      "reason": "R does not decode canonically (not a valid curve point / x=0 with sign bit)"
+    },
+    {
+      "id": "non-canonical-a/speccheck-case-10",
+      "source": "ed25519-speccheck cases.json case 10",
+      "public_key": "ecffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+      "message": "e96b7021eb39c1a163b6da4e3093dcd3f21387da4cc4572be588fafae23c155b",
+      "signature": "a9d55260f765261eb9b84e106f665e00b867287a761990d7135963ee0a7d59dca5bb704786be79fc476f91d3f3f89b03984d8068dcf1bb7dfc6637b45450ac04",
+      "expected": "reject",
+      "reason": "A does not decode canonically (not a valid curve point / x=0 with sign bit)"
+    },
+    {
+      "id": "non-canonical-a/speccheck-case-11",
+      "source": "ed25519-speccheck cases.json case 11",
+      "public_key": "ecffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+      "message": "39a591f5321bbe07fd5a23dc2f39d025d74526615746727ceefd6e82ae65c06f",
+      "signature": "a9d55260f765261eb9b84e106f665e00b867287a761990d7135963ee0a7d59dca5bb704786be79fc476f91d3f3f89b03984d8068dcf1bb7dfc6637b45450ac04",
+      "expected": "reject",
+      "reason": "A does not decode canonically (not a valid curve point / x=0 with sign bit)"
+    },
+    {
+      "id": "small-order-a/cctv-vector-0",
+      "source": "C2SP CCTV ed25519 vector 0 (flags: low_order_A,low_order_R,low_order_component_A,low_order_component_R,low_order_residue)",
+      "public_key": "0000000000000000000000000000000000000000000000000000000000000000",
+      "message": "65643235353139766563746f72732033",
+      "signature": "00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
+      "expected": "reject",
+      "reason": "A has small order; R has small order; cofactorless equation [s]B = R + [k]A fails (holds only after multiplying by the cofactor 8)"
+    },
+    {
+      "id": "small-order-a/cctv-vector-1",
+      "source": "C2SP CCTV ed25519 vector 1 (flags: low_order_A,low_order_R,low_order_component_A,low_order_component_R)",
+      "public_key": "0000000000000000000000000000000000000000000000000000000000000000",
+      "message": "65643235353139766563746f7273203131",
+      "signature": "00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
+      "expected": "reject",
+      "reason": "A has small order; R has small order"
+    },
+    {
+      "id": "small-order-a/cctv-vector-2",
+      "source": "C2SP CCTV ed25519 vector 2 (flags: low_order_A,low_order_component_A,low_order_component_R,low_order_residue)",
+      "public_key": "0000000000000000000000000000000000000000000000000000000000000000",
+      "message": "65643235353139766563746f72732037",
+      "signature": "36684ea91032ba5b1dbab2d02f4debc74c3327f2b3802e2e4d371aa42b12b56b05ba9a796274d80437afa36f1236563f2f3b0aa84cecddc3d20914615ba4fe02",
+      "expected": "reject",
+      "reason": "A has small order; cofactorless equation [s]B = R + [k]A fails (holds only after multiplying by the cofactor 8)"
+    },
+    {
+      "id": "small-order-a/cctv-vector-3",
+      "source": "C2SP CCTV ed25519 vector 3 (flags: low_order_A,low_order_component_A,low_order_component_R)",
+      "public_key": "0000000000000000000000000000000000000000000000000000000000000000",
+      "message": "65643235353139766563746f72732033",
+      "signature": "36684ea91032ba5b1dbab2d02f4debc74c3327f2b3802e2e4d371aa42b12b56b05ba9a796274d80437afa36f1236563f2f3b0aa84cecddc3d20914615ba4fe02",
+      "expected": "reject",
+      "reason": "A has small order"
+    },
+    {
+      "id": "small-order-r/cctv-vector-4",
+      "source": "C2SP CCTV ed25519 vector 4 (flags: low_order_R,low_order_component_A,low_order_component_R,low_order_residue)",
+      "public_key": "10eb7c3acfb2bed3e0d6ab89bf5a3d6afddd1176ce4812e38d9fd485058fdb1f",
+      "message": "65643235353139766563746f72732037",
+      "signature": "00000000000000000000000000000000000000000000000000000000000000005e176f12cfb0d4e6eb6929b19ae4c998ef05c1c2cf628a9b1fa1c21312627108",
+      "expected": "reject",
+      "reason": "R has small order; cofactorless equation [s]B = R + [k]A fails (holds only after multiplying by the cofactor 8)"
+    },
+    {
+      "id": "small-order-r/cctv-vector-5",
+      "source": "C2SP CCTV ed25519 vector 5 (flags: low_order_R,low_order_component_A,low_order_component_R)",
+      "public_key": "10eb7c3acfb2bed3e0d6ab89bf5a3d6afddd1176ce4812e38d9fd485058fdb1f",
+      "message": "65643235353139766563746f72732033",
+      "signature": "00000000000000000000000000000000000000000000000000000000000000009472a69cd9a701a50d130ed52189e2455b23767db52cacb8716fb896ffeeac09",
+      "expected": "reject",
+      "reason": "R has small order"
+    },
+    {
+      "id": "cofactored-only/cctv-vector-6",
+      "source": "C2SP CCTV ed25519 vector 6 (flags: low_order_component_A,low_order_component_R,low_order_residue)",
+      "public_key": "10eb7c3acfb2bed3e0d6ab89bf5a3d6afddd1176ce4812e38d9fd485058fdb1f",
+      "message": "65643235353139766563746f7273203130",
+      "signature": "36684ea91032ba5b1dbab2d02f4debc74c3327f2b3802e2e4d371aa42b12b56bc02e2b9e63e385c058bf62b14b3a2b29ccefe8e38ddb536bc3f9865320a3d801",
+      "expected": "reject",
+      "reason": "cofactorless equation [s]B = R + [k]A fails (holds only after multiplying by the cofactor 8)"
+    },
+    {
+      "id": "accept/cctv-vector-7",
+      "source": "C2SP CCTV ed25519 vector 7 (flags: low_order_component_A,low_order_component_R)",
+      "public_key": "10eb7c3acfb2bed3e0d6ab89bf5a3d6afddd1176ce4812e38d9fd485058fdb1f",
+      "message": "65643235353139766563746f7273",
+      "signature": "36684ea91032ba5b1dbab2d02f4debc74c3327f2b3802e2e4d371aa42b12b56bbbfd00bd9c259d8d222d15e67a3d8228585050dbb9b9585be20d8fadc721da03",
+      "expected": "accept",
+      "reason": "all rules hold: s < L, R and A canonical, neither of small order, [s]B = R + [k]A"
+    },
+    {
+      "id": "non-canonical-a/cctv-vector-8",
+      "source": "C2SP CCTV ed25519 vector 8 (flags: low_order_A,low_order_R,low_order_component_A,low_order_component_R,low_order_residue,non_canonical_A)",
+      "public_key": "edffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f",
+      "message": "65643235353139766563746f72732038",
+      "signature": "00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
+      "expected": "reject",
+      "reason": "A does not decode canonically (y >= p); R has small order"
+    },
+    {
+      "id": "non-canonical-a/cctv-vector-9",
+      "source": "C2SP CCTV ed25519 vector 9 (flags: low_order_A,low_order_R,low_order_component_A,low_order_component_R,non_canonical_A)",
+      "public_key": "edffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f",
+      "message": "65643235353139766563746f72732036",
+      "signature": "00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
+      "expected": "reject",
+      "reason": "A does not decode canonically (y >= p); R has small order"
+    },
+    {
+      "id": "non-canonical-a/cctv-vector-10",
+      "source": "C2SP CCTV ed25519 vector 10 (flags: low_order_A,low_order_component_A,low_order_component_R,low_order_residue,non_canonical_A)",
+      "public_key": "edffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f",
+      "message": "65643235353139766563746f72732034",
+      "signature": "36684ea91032ba5b1dbab2d02f4debc74c3327f2b3802e2e4d371aa42b12b56b05ba9a796274d80437afa36f1236563f2f3b0aa84cecddc3d20914615ba4fe02",
+      "expected": "reject",
+      "reason": "A does not decode canonically (y >= p)"
+    },
+    {
+      "id": "non-canonical-a/cctv-vector-11",
+      "source": "C2SP CCTV ed25519 vector 11 (flags: low_order_A,low_order_component_A,low_order_component_R,non_canonical_A)",
+      "public_key": "edffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f",
+      "message": "65643235353139766563746f7273",
+      "signature": "36684ea91032ba5b1dbab2d02f4debc74c3327f2b3802e2e4d371aa42b12b56b05ba9a796274d80437afa36f1236563f2f3b0aa84cecddc3d20914615ba4fe02",
+      "expected": "reject",
+      "reason": "A does not decode canonically (y >= p)"
+    },
+    {
+      "id": "non-canonical-a/cctv-vector-12",
+      "source": "C2SP CCTV ed25519 vector 12 (flags: low_order_A,low_order_component_A,low_order_component_R,low_order_residue,non_canonical_A,reencoded_k)",
+      "public_key": "edffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f",
+      "message": "65643235353139766563746f72732037",
+      "signature": "36684ea91032ba5b1dbab2d02f4debc74c3327f2b3802e2e4d371aa42b12b56b05ba9a796274d80437afa36f1236563f2f3b0aa84cecddc3d20914615ba4fe02",
+      "expected": "reject",
+      "reason": "A does not decode canonically (y >= p)"
+    },
+    {
+      "id": "non-canonical-r/cctv-vector-14",
+      "source": "C2SP CCTV ed25519 vector 14 (flags: low_order_A,low_order_R,low_order_component_A,low_order_component_R,low_order_residue,non_canonical_R)",
+      "public_key": "0000000000000000000000000000000000000000000000000000000000000000",
+      "message": "65643235353139766563746f72732033",
+      "signature": "edffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f0000000000000000000000000000000000000000000000000000000000000000",
+      "expected": "reject",
+      "reason": "R does not decode canonically (y >= p); A has small order"
+    },
+    {
+      "id": "non-canonical-r/cctv-vector-15",
+      "source": "C2SP CCTV ed25519 vector 15 (flags: low_order_A,low_order_R,low_order_component_A,low_order_component_R,non_canonical_R)",
+      "public_key": "0000000000000000000000000000000000000000000000000000000000000000",
+      "message": "65643235353139766563746f7273203130",
+      "signature": "edffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f0000000000000000000000000000000000000000000000000000000000000000",
+      "expected": "reject",
+      "reason": "R does not decode canonically (y >= p); A has small order"
+    },
+    {
+      "id": "non-canonical-r/cctv-vector-16",
+      "source": "C2SP CCTV ed25519 vector 16 (flags: low_order_R,low_order_component_A,low_order_component_R,low_order_residue,non_canonical_R)",
+      "public_key": "10eb7c3acfb2bed3e0d6ab89bf5a3d6afddd1176ce4812e38d9fd485058fdb1f",
+      "message": "65643235353139766563746f72732036",
+      "signature": "edffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f1cb421dfbd92aa6c30d550bff53c81cf650ace6deb96a8ec22d2fef84dbbe20b",
+      "expected": "reject",
+      "reason": "R does not decode canonically (y >= p)"
+    },
+    {
+      "id": "non-canonical-r/cctv-vector-17",
+      "source": "C2SP CCTV ed25519 vector 17 (flags: low_order_R,low_order_component_A,low_order_component_R,non_canonical_R)",
+      "public_key": "10eb7c3acfb2bed3e0d6ab89bf5a3d6afddd1176ce4812e38d9fd485058fdb1f",
+      "message": "65643235353139766563746f72732033",
+      "signature": "edffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7fad7a355469b5c87e550469f6b2de409ee723acd584bf35f86b80c384e8ceb702",
+      "expected": "reject",
+      "reason": "R does not decode canonically (y >= p)"
+    },
+    {
+      "id": "non-canonical-r/cctv-vector-18",
+      "source": "C2SP CCTV ed25519 vector 18 (flags: low_order_R,low_order_component_A,low_order_component_R,low_order_residue,non_canonical_R,reencoded_k)",
+      "public_key": "10eb7c3acfb2bed3e0d6ab89bf5a3d6afddd1176ce4812e38d9fd485058fdb1f",
+      "message": "65643235353139766563746f72732037",
+      "signature": "edffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f5e176f12cfb0d4e6eb6929b19ae4c998ef05c1c2cf628a9b1fa1c21312627108",
+      "expected": "reject",
+      "reason": "R does not decode canonically (y >= p)"
+    },
+    {
+      "id": "non-canonical-r/cctv-vector-19",
+      "source": "C2SP CCTV ed25519 vector 19 (flags: low_order_R,low_order_component_A,low_order_component_R,non_canonical_R,reencoded_k)",
+      "public_key": "10eb7c3acfb2bed3e0d6ab89bf5a3d6afddd1176ce4812e38d9fd485058fdb1f",
+      "message": "65643235353139766563746f72732033",
+      "signature": "edffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f9472a69cd9a701a50d130ed52189e2455b23767db52cacb8716fb896ffeeac09",
+      "expected": "reject",
+      "reason": "R does not decode canonically (y >= p)"
+    },
+    {
+      "id": "non-canonical-r/cctv-vector-20",
+      "source": "C2SP CCTV ed25519 vector 20 (flags: low_order_A,low_order_R,low_order_component_A,low_order_component_R,low_order_residue,non_canonical_A,non_canonical_R)",
+      "public_key": "edffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f",
+      "message": "65643235353139766563746f72732032",
+      "signature": "edffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f0000000000000000000000000000000000000000000000000000000000000000",
+      "expected": "reject",
+      "reason": "R does not decode canonically (y >= p); A does not decode canonically (y >= p)"
+    },
+    {
+      "id": "non-canonical-r/cctv-vector-21",
+      "source": "C2SP CCTV ed25519 vector 21 (flags: low_order_A,low_order_R,low_order_component_A,low_order_component_R,non_canonical_A,non_canonical_R)",
+      "public_key": "edffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f",
+      "message": "65643235353139766563746f7273203135",
+      "signature": "edffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f0000000000000000000000000000000000000000000000000000000000000000",
+      "expected": "reject",
+      "reason": "R does not decode canonically (y >= p); A does not decode canonically (y >= p)"
+    },
+    {
+      "id": "non-canonical-a/cctv-vector-35",
+      "source": "C2SP CCTV ed25519 vector 35 (flags: low_order_A,low_order_component_A,low_order_component_R,non_canonical_A,reencoded_k)",
+      "public_key": "edffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f",
+      "message": "65643235353139766563746f72732039",
+      "signature": "b797b156efcd45a4e2454d2fd0b21438b3ccd80d4c7fd1d1b2c8e55bd4ed4a9405ba9a796274d80437afa36f1236563f2f3b0aa84cecddc3d20914615ba4fe02",
+      "expected": "reject",
+      "reason": "A does not decode canonically (y >= p)"
+    },
+    {
+      "id": "small-order-a/cctv-vector-44",
+      "source": "C2SP CCTV ed25519 vector 44 (flags: low_order_A,low_order_R,low_order_component_A)",
+      "public_key": "0000000000000000000000000000000000000000000000000000000000000000",
+      "message": "65643235353139766563746f7273203131",
+      "signature": "01000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
+      "expected": "reject",
+      "reason": "A has small order; R has small order"
+    },
+    {
+      "id": "small-order-a/cctv-vector-45",
+      "source": "C2SP CCTV ed25519 vector 45 (flags: low_order_A,low_order_R,low_order_component_A,low_order_residue)",
+      "public_key": "0000000000000000000000000000000000000000000000000000000000000000",
+      "message": "65643235353139766563746f72732035",
+      "signature": "01000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
+      "expected": "reject",
+      "reason": "A has small order; R has small order; cofactorless equation [s]B = R + [k]A fails (holds only after multiplying by the cofactor 8)"
+    },
+    {
+      "id": "small-order-a/cctv-vector-46",
+      "source": "C2SP CCTV ed25519 vector 46 (flags: low_order_A,low_order_component_A)",
+      "public_key": "0000000000000000000000000000000000000000000000000000000000000000",
+      "message": "65643235353139766563746f7273",
+      "signature": "b62cf890de42c413b11b1411c9f01f1c4d77aa87ef182258d1251f69af2a350605ba9a796274d80437afa36f1236563f2f3b0aa84cecddc3d20914615ba4fe02",
+      "expected": "reject",
+      "reason": "A has small order"
+    },
+    {
+      "id": "small-order-a/cctv-vector-47",
+      "source": "C2SP CCTV ed25519 vector 47 (flags: low_order_A,low_order_component_A,low_order_residue)",
+      "public_key": "0000000000000000000000000000000000000000000000000000000000000000",
+      "message": "65643235353139766563746f72732033",
+      "signature": "b62cf890de42c413b11b1411c9f01f1c4d77aa87ef182258d1251f69af2a350605ba9a796274d80437afa36f1236563f2f3b0aa84cecddc3d20914615ba4fe02",
+      "expected": "reject",
+      "reason": "A has small order; cofactorless equation [s]B = R + [k]A fails (holds only after multiplying by the cofactor 8)"
+    },
+    {
+      "id": "small-order-r/cctv-vector-48",
+      "source": "C2SP CCTV ed25519 vector 48 (flags: low_order_R,low_order_component_A)",
+      "public_key": "10eb7c3acfb2bed3e0d6ab89bf5a3d6afddd1176ce4812e38d9fd485058fdb1f",
+      "message": "65643235353139766563746f7273203133",
+      "signature": "0100000000000000000000000000000000000000000000000000000000000000edfd6f478b59eab2545cf8f3d48c6574d2b4e8abd948148da5c62479113b8d0f",
+      "expected": "reject",
+      "reason": "R has small order"
+    },
+    {
+      "id": "small-order-r/cctv-vector-49",
+      "source": "C2SP CCTV ed25519 vector 49 (flags: low_order_R,low_order_component_A,low_order_residue)",
+      "public_key": "10eb7c3acfb2bed3e0d6ab89bf5a3d6afddd1176ce4812e38d9fd485058fdb1f",
+      "message": "65643235353139766563746f72732034",
+      "signature": "0100000000000000000000000000000000000000000000000000000000000000879e8751046a31d163df68051bbd909e6d26c8414883ba3475bf00e17c1e7b04",
+      "expected": "reject",
+      "reason": "R has small order; cofactorless equation [s]B = R + [k]A fails (holds only after multiplying by the cofactor 8)"
+    },
+    {
+      "id": "accept/cctv-vector-50",
+      "source": "C2SP CCTV ed25519 vector 50 (flags: low_order_component_A)",
+      "public_key": "10eb7c3acfb2bed3e0d6ab89bf5a3d6afddd1176ce4812e38d9fd485058fdb1f",
+      "message": "65643235353139766563746f72732035",
+      "signature": "b62cf890de42c413b11b1411c9f01f1c4d77aa87ef182258d1251f69af2a350608f32d206a7c0b7efa9a59e66546e8f1f599ef843fb502c9cc3c4ae8b7c11e05",
+      "expected": "accept",
+      "reason": "all rules hold: s < L, R and A canonical, neither of small order, [s]B = R + [k]A"
+    },
+    {
+      "id": "cofactored-only/cctv-vector-51",
+      "source": "C2SP CCTV ed25519 vector 51 (flags: low_order_component_A,low_order_residue)",
+      "public_key": "10eb7c3acfb2bed3e0d6ab89bf5a3d6afddd1176ce4812e38d9fd485058fdb1f",
+      "message": "65643235353139766563746f72732033",
+      "signature": "b62cf890de42c413b11b1411c9f01f1c4d77aa87ef182258d1251f69af2a3506030b03796b78f7afeadfccaedc9d09ce6d487d1ece1f16b1ae2b59b7e5c40603",
+      "expected": "reject",
+      "reason": "cofactorless equation [s]B = R + [k]A fails (holds only after multiplying by the cofactor 8)"
+    },
+    {
+      "id": "non-canonical-a/cctv-vector-52",
+      "source": "C2SP CCTV ed25519 vector 52 (flags: low_order_A,low_order_R,low_order_component_A,non_canonical_A)",
+      "public_key": "edffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f",
+      "message": "65643235353139766563746f72732035",
+      "signature": "01000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
+      "expected": "reject",
+      "reason": "A does not decode canonically (y >= p); R has small order"
+    },
+    {
+      "id": "non-canonical-a/cctv-vector-53",
+      "source": "C2SP CCTV ed25519 vector 53 (flags: low_order_A,low_order_R,low_order_component_A,low_order_residue,non_canonical_A)",
+      "public_key": "edffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f",
+      "message": "65643235353139766563746f72732031",
+      "signature": "01000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
+      "expected": "reject",
+      "reason": "A does not decode canonically (y >= p); R has small order"
+    },
+    {
+      "id": "non-canonical-a/cctv-vector-54",
+      "source": "C2SP CCTV ed25519 vector 54 (flags: low_order_A,low_order_component_A,non_canonical_A)",
+      "public_key": "edffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f",
+      "message": "65643235353139766563746f72732035",
+      "signature": "b62cf890de42c413b11b1411c9f01f1c4d77aa87ef182258d1251f69af2a350605ba9a796274d80437afa36f1236563f2f3b0aa84cecddc3d20914615ba4fe02",
+      "expected": "reject",
+      "reason": "A does not decode canonically (y >= p)"
+    },
+    {
+      "id": "non-canonical-a/cctv-vector-55",
+      "source": "C2SP CCTV ed25519 vector 55 (flags: low_order_A,low_order_component_A,low_order_residue,non_canonical_A)",
+      "public_key": "edffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f",
+      "message": "65643235353139766563746f72732036",
+      "signature": "b62cf890de42c413b11b1411c9f01f1c4d77aa87ef182258d1251f69af2a350605ba9a796274d80437afa36f1236563f2f3b0aa84cecddc3d20914615ba4fe02",
+      "expected": "reject",
+      "reason": "A does not decode canonically (y >= p)"
+    },
+    {
+      "id": "non-canonical-a/cctv-vector-56",
+      "source": "C2SP CCTV ed25519 vector 56 (flags: low_order_A,low_order_component_A,low_order_residue,non_canonical_A,reencoded_k)",
+      "public_key": "edffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f",
+      "message": "65643235353139766563746f7273",
+      "signature": "b62cf890de42c413b11b1411c9f01f1c4d77aa87ef182258d1251f69af2a350605ba9a796274d80437afa36f1236563f2f3b0aa84cecddc3d20914615ba4fe02",
+      "expected": "reject",
+      "reason": "A does not decode canonically (y >= p)"
+    },
+    {
+      "id": "non-canonical-r/cctv-vector-58",
+      "source": "C2SP CCTV ed25519 vector 58 (flags: low_order_A,low_order_R,low_order_component_A,non_canonical_R)",
+      "public_key": "0000000000000000000000000000000000000000000000000000000000000000",
+      "message": "65643235353139766563746f72732035",
+      "signature": "01000000000000000000000000000000000000000000000000000000000000800000000000000000000000000000000000000000000000000000000000000000",
+      "expected": "reject",
+      "reason": "R does not decode canonically (not a valid curve point / x=0 with sign bit); A has small order"
+    },
+    {
+      "id": "non-canonical-r/cctv-vector-59",
+      "source": "C2SP CCTV ed25519 vector 59 (flags: low_order_A,low_order_R,low_order_component_A,low_order_residue,non_canonical_R)",
+      "public_key": "0000000000000000000000000000000000000000000000000000000000000000",
+      "message": "65643235353139766563746f72732031",
+      "signature": "01000000000000000000000000000000000000000000000000000000000000800000000000000000000000000000000000000000000000000000000000000000",
+      "expected": "reject",
+      "reason": "R does not decode canonically (not a valid curve point / x=0 with sign bit); A has small order"
+    },
+    {
+      "id": "non-canonical-r/cctv-vector-60",
+      "source": "C2SP CCTV ed25519 vector 60 (flags: low_order_R,low_order_component_A,non_canonical_R)",
+      "public_key": "10eb7c3acfb2bed3e0d6ab89bf5a3d6afddd1176ce4812e38d9fd485058fdb1f",
+      "message": "65643235353139766563746f72732032",
+      "signature": "0100000000000000000000000000000000000000000000000000000000000080c85efbb96e35e1b671722d5d8de687d4e148ea15ec566be6a1f3cfb8a10a9d06",
+      "expected": "reject",
+      "reason": "R does not decode canonically (not a valid curve point / x=0 with sign bit)"
+    },
+    {
+      "id": "non-canonical-r/cctv-vector-61",
+      "source": "C2SP CCTV ed25519 vector 61 (flags: low_order_R,low_order_component_A,low_order_residue,non_canonical_R)",
+      "public_key": "10eb7c3acfb2bed3e0d6ab89bf5a3d6afddd1176ce4812e38d9fd485058fdb1f",
+      "message": "65643235353139766563746f7273203239",
+      "signature": "01000000000000000000000000000000000000000000000000000000000000804b18627cef9707137b02358c8b73769381269bf7cac9c473483c83c46a615d09",
+      "expected": "reject",
+      "reason": "R does not decode canonically (not a valid curve point / x=0 with sign bit)"
+    },
+    {
+      "id": "non-canonical-r/cctv-vector-62",
+      "source": "C2SP CCTV ed25519 vector 62 (flags: low_order_R,low_order_component_A,low_order_residue,non_canonical_R,reencoded_k)",
+      "public_key": "10eb7c3acfb2bed3e0d6ab89bf5a3d6afddd1176ce4812e38d9fd485058fdb1f",
+      "message": "65643235353139766563746f7273203133",
+      "signature": "0100000000000000000000000000000000000000000000000000000000000080edfd6f478b59eab2545cf8f3d48c6574d2b4e8abd948148da5c62479113b8d0f",
+      "expected": "reject",
+      "reason": "R does not decode canonically (not a valid curve point / x=0 with sign bit)"
+    },
+    {
+      "id": "non-canonical-r/cctv-vector-74",
+      "source": "C2SP CCTV ed25519 vector 74 (flags: low_order_R,low_order_component_A,non_canonical_R,reencoded_k)",
+      "public_key": "10eb7c3acfb2bed3e0d6ab89bf5a3d6afddd1176ce4812e38d9fd485058fdb1f",
+      "message": "65643235353139766563746f7273203133",
+      "signature": "eeffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffedfd6f478b59eab2545cf8f3d48c6574d2b4e8abd948148da5c62479113b8d0f",
+      "expected": "reject",
+      "reason": "R does not decode canonically (y >= p)"
+    },
+    {
+      "id": "non-canonical-r/cctv-vector-76",
+      "source": "C2SP CCTV ed25519 vector 76 (flags: low_order_A,low_order_R,low_order_component_A,non_canonical_A,non_canonical_R)",
+      "public_key": "edffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f",
+      "message": "65643235353139766563746f7273203131",
+      "signature": "01000000000000000000000000000000000000000000000000000000000000800000000000000000000000000000000000000000000000000000000000000000",
+      "expected": "reject",
+      "reason": "R does not decode canonically (not a valid curve point / x=0 with sign bit); A does not decode canonically (y >= p)"
+    },
+    {
+      "id": "non-canonical-r/cctv-vector-77",
+      "source": "C2SP CCTV ed25519 vector 77 (flags: low_order_A,low_order_R,low_order_component_A,low_order_residue,non_canonical_A,non_canonical_R)",
+      "public_key": "edffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f",
+      "message": "65643235353139766563746f72732034",
+      "signature": "01000000000000000000000000000000000000000000000000000000000000800000000000000000000000000000000000000000000000000000000000000000",
+      "expected": "reject",
+      "reason": "R does not decode canonically (not a valid curve point / x=0 with sign bit); A does not decode canonically (y >= p)"
+    },
+    {
+      "id": "non-canonical-a/cctv-vector-188",
+      "source": "C2SP CCTV ed25519 vector 188 (flags: low_order_A,low_order_component_A,non_canonical_A,reencoded_k)",
+      "public_key": "edffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+      "message": "65643235353139766563746f7273203135",
+      "signature": "b62cf890de42c413b11b1411c9f01f1c4d77aa87ef182258d1251f69af2a350605ba9a796274d80437afa36f1236563f2f3b0aa84cecddc3d20914615ba4fe02",
+      "expected": "reject",
+      "reason": "A does not decode canonically (y >= p)"
+    },
+    {
+      "id": "small-order-a/cctv-vector-264",
+      "source": "C2SP CCTV ed25519 vector 264 (flags: low_order_A,low_order_R,low_order_component_R,low_order_residue)",
+      "public_key": "0100000000000000000000000000000000000000000000000000000000000000",
+      "message": "65643235353139766563746f72732033",
+      "signature": "00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
+      "expected": "reject",
+      "reason": "A has small order; R has small order; cofactorless equation [s]B = R + [k]A fails (holds only after multiplying by the cofactor 8)"
+    },
+    {
+      "id": "small-order-a/cctv-vector-265",
+      "source": "C2SP CCTV ed25519 vector 265 (flags: low_order_A,low_order_component_R,low_order_residue)",
+      "public_key": "0100000000000000000000000000000000000000000000000000000000000000",
+      "message": "65643235353139766563746f72732035",
+      "signature": "36684ea91032ba5b1dbab2d02f4debc74c3327f2b3802e2e4d371aa42b12b56b05ba9a796274d80437afa36f1236563f2f3b0aa84cecddc3d20914615ba4fe02",
+      "expected": "reject",
+      "reason": "A has small order; cofactorless equation [s]B = R + [k]A fails (holds only after multiplying by the cofactor 8)"
+    },
+    {
+      "id": "small-order-r/cctv-vector-266",
+      "source": "C2SP CCTV ed25519 vector 266 (flags: low_order_R,low_order_component_R,low_order_residue)",
+      "public_key": "ef75b20e7540e3dff77404193652ba2bd13df99c1508eee1515e27ae25f28076",
+      "message": "65643235353139766563746f7273",
+      "signature": "0000000000000000000000000000000000000000000000000000000000000000ef1195f0610612912016b3ee33054829bcea20ae4de1e9343b1c4e2e15649003",
+      "expected": "reject",
+      "reason": "R has small order; cofactorless equation [s]B = R + [k]A fails (holds only after multiplying by the cofactor 8)"
+    },
+    {
+      "id": "cofactored-only/cctv-vector-267",
+      "source": "C2SP CCTV ed25519 vector 267 (flags: low_order_component_R,low_order_residue)",
+      "public_key": "ef75b20e7540e3dff77404193652ba2bd13df99c1508eee1515e27ae25f28076",
+      "message": "65643235353139766563746f72732033",
+      "signature": "36684ea91032ba5b1dbab2d02f4debc74c3327f2b3802e2e4d371aa42b12b56b2d471882773a677af1e3824e757a33f8ddf7bbeaf3d28a09595eb8daa0d74a03",
+      "expected": "reject",
+      "reason": "cofactorless equation [s]B = R + [k]A fails (holds only after multiplying by the cofactor 8)"
+    },
+    {
+      "id": "non-canonical-a/cctv-vector-268",
+      "source": "C2SP CCTV ed25519 vector 268 (flags: low_order_A,low_order_R,low_order_component_R,low_order_residue,non_canonical_A)",
+      "public_key": "0100000000000000000000000000000000000000000000000000000000000080",
+      "message": "65643235353139766563746f7273",
+      "signature": "00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
+      "expected": "reject",
+      "reason": "A does not decode canonically (not a valid curve point / x=0 with sign bit); R has small order"
+    },
+    {
+      "id": "non-canonical-a/cctv-vector-269",
+      "source": "C2SP CCTV ed25519 vector 269 (flags: low_order_A,low_order_component_R,low_order_residue,non_canonical_A)",
+      "public_key": "0100000000000000000000000000000000000000000000000000000000000080",
+      "message": "65643235353139766563746f7273203230",
+      "signature": "36684ea91032ba5b1dbab2d02f4debc74c3327f2b3802e2e4d371aa42b12b56b05ba9a796274d80437afa36f1236563f2f3b0aa84cecddc3d20914615ba4fe02",
+      "expected": "reject",
+      "reason": "A does not decode canonically (not a valid curve point / x=0 with sign bit)"
+    },
+    {
+      "id": "non-canonical-a/cctv-vector-270",
+      "source": "C2SP CCTV ed25519 vector 270 (flags: low_order_A,low_order_component_R,low_order_residue,non_canonical_A,reencoded_k)",
+      "public_key": "0100000000000000000000000000000000000000000000000000000000000080",
+      "message": "65643235353139766563746f72732035",
+      "signature": "36684ea91032ba5b1dbab2d02f4debc74c3327f2b3802e2e4d371aa42b12b56b05ba9a796274d80437afa36f1236563f2f3b0aa84cecddc3d20914615ba4fe02",
+      "expected": "reject",
+      "reason": "A does not decode canonically (not a valid curve point / x=0 with sign bit)"
+    },
+    {
+      "id": "non-canonical-r/cctv-vector-277",
+      "source": "C2SP CCTV ed25519 vector 277 (flags: low_order_A,low_order_R,low_order_component_R,low_order_residue,non_canonical_R)",
+      "public_key": "0100000000000000000000000000000000000000000000000000000000000000",
+      "message": "65643235353139766563746f72732035",
+      "signature": "edffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f0000000000000000000000000000000000000000000000000000000000000000",
+      "expected": "reject",
+      "reason": "R does not decode canonically (y >= p); A has small order"
+    },
+    {
+      "id": "non-canonical-r/cctv-vector-278",
+      "source": "C2SP CCTV ed25519 vector 278 (flags: low_order_R,low_order_component_R,low_order_residue,non_canonical_R)",
+      "public_key": "ef75b20e7540e3dff77404193652ba2bd13df99c1508eee1515e27ae25f28076",
+      "message": "65643235353139766563746f72732032",
+      "signature": "edffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7fa83f56d4ca92da1f056c0bbaa0cc73cb350790210431ad647415c6a71242860c",
+      "expected": "reject",
+      "reason": "R does not decode canonically (y >= p)"
+    },
+    {
+      "id": "non-canonical-r/cctv-vector-279",
+      "source": "C2SP CCTV ed25519 vector 279 (flags: low_order_R,low_order_component_R,low_order_residue,non_canonical_R,reencoded_k)",
+      "public_key": "ef75b20e7540e3dff77404193652ba2bd13df99c1508eee1515e27ae25f28076",
+      "message": "65643235353139766563746f7273",
+      "signature": "edffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7fef1195f0610612912016b3ee33054829bcea20ae4de1e9343b1c4e2e15649003",
+      "expected": "reject",
+      "reason": "R does not decode canonically (y >= p)"
+    },
+    {
+      "id": "non-canonical-r/cctv-vector-280",
+      "source": "C2SP CCTV ed25519 vector 280 (flags: low_order_A,low_order_R,low_order_component_R,low_order_residue,non_canonical_A,non_canonical_R)",
+      "public_key": "0100000000000000000000000000000000000000000000000000000000000080",
+      "message": "65643235353139766563746f72732032",
+      "signature": "edffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f0000000000000000000000000000000000000000000000000000000000000000",
+      "expected": "reject",
+      "reason": "R does not decode canonically (y >= p); A does not decode canonically (not a valid curve point / x=0 with sign bit)"
+    },
+    {
+      "id": "small-order-a/cctv-vector-302",
+      "source": "C2SP CCTV ed25519 vector 302 (flags: low_order_A,low_order_R)",
+      "public_key": "0100000000000000000000000000000000000000000000000000000000000000",
+      "message": "65643235353139766563746f7273203233",
+      "signature": "01000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
+      "expected": "reject",
+      "reason": "A has small order; R has small order"
+    },
+    {
+      "id": "small-order-a/cctv-vector-303",
+      "source": "C2SP CCTV ed25519 vector 303 (flags: low_order_A)",
+      "public_key": "0100000000000000000000000000000000000000000000000000000000000000",
+      "message": "65643235353139766563746f72732035",
+      "signature": "b62cf890de42c413b11b1411c9f01f1c4d77aa87ef182258d1251f69af2a350605ba9a796274d80437afa36f1236563f2f3b0aa84cecddc3d20914615ba4fe02",
+      "expected": "reject",
+      "reason": "A has small order"
+    },
+    {
+      "id": "small-order-r/cctv-vector-304",
+      "source": "C2SP CCTV ed25519 vector 304 (flags: low_order_R)",
+      "public_key": "ef75b20e7540e3dff77404193652ba2bd13df99c1508eee1515e27ae25f28076",
+      "message": "65643235353139766563746f72732037",
+      "signature": "0100000000000000000000000000000000000000000000000000000000000000330b30d6c1f07511e2208d233b6a34d4ed7109da2dea615bcd97daee3a842704",
+      "expected": "reject",
+      "reason": "R has small order"
+    },
+    {
+      "id": "accept/cctv-vector-305",
+      "source": "C2SP CCTV ed25519 vector 305 (flags: none)",
+      "public_key": "ef75b20e7540e3dff77404193652ba2bd13df99c1508eee1515e27ae25f28076",
+      "message": "65643235353139766563746f72732035",
+      "signature": "b62cf890de42c413b11b1411c9f01f1c4d77aa87ef182258d1251f69af2a350640657f1cb030f12543549bbabd848dc6403d354e7c99c4d0dcee9f63c9033b00",
+      "expected": "accept",
+      "reason": "all rules hold: s < L, R and A canonical, neither of small order, [s]B = R + [k]A"
+    },
+    {
+      "id": "non-canonical-a/cctv-vector-306",
+      "source": "C2SP CCTV ed25519 vector 306 (flags: low_order_A,low_order_R,non_canonical_A)",
+      "public_key": "0100000000000000000000000000000000000000000000000000000000000080",
+      "message": "65643235353139766563746f72732036",
+      "signature": "01000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
+      "expected": "reject",
+      "reason": "A does not decode canonically (not a valid curve point / x=0 with sign bit); R has small order"
+    },
+    {
+      "id": "non-canonical-a/cctv-vector-307",
+      "source": "C2SP CCTV ed25519 vector 307 (flags: low_order_A,non_canonical_A)",
+      "public_key": "0100000000000000000000000000000000000000000000000000000000000080",
+      "message": "65643235353139766563746f72732031",
+      "signature": "b62cf890de42c413b11b1411c9f01f1c4d77aa87ef182258d1251f69af2a350605ba9a796274d80437afa36f1236563f2f3b0aa84cecddc3d20914615ba4fe02",
+      "expected": "reject",
+      "reason": "A does not decode canonically (not a valid curve point / x=0 with sign bit)"
+    },
+    {
+      "id": "non-canonical-a/cctv-vector-308",
+      "source": "C2SP CCTV ed25519 vector 308 (flags: low_order_A,non_canonical_A,reencoded_k)",
+      "public_key": "0100000000000000000000000000000000000000000000000000000000000080",
+      "message": "65643235353139766563746f72732035",
+      "signature": "b62cf890de42c413b11b1411c9f01f1c4d77aa87ef182258d1251f69af2a350605ba9a796274d80437afa36f1236563f2f3b0aa84cecddc3d20914615ba4fe02",
+      "expected": "reject",
+      "reason": "A does not decode canonically (not a valid curve point / x=0 with sign bit)"
+    },
+    {
+      "id": "non-canonical-r/cctv-vector-315",
+      "source": "C2SP CCTV ed25519 vector 315 (flags: low_order_A,low_order_R,non_canonical_R)",
+      "public_key": "0100000000000000000000000000000000000000000000000000000000000000",
+      "message": "65643235353139766563746f72732034",
+      "signature": "01000000000000000000000000000000000000000000000000000000000000800000000000000000000000000000000000000000000000000000000000000000",
+      "expected": "reject",
+      "reason": "R does not decode canonically (not a valid curve point / x=0 with sign bit); A has small order"
+    },
+    {
+      "id": "non-canonical-r/cctv-vector-316",
+      "source": "C2SP CCTV ed25519 vector 316 (flags: low_order_R,non_canonical_R)",
+      "public_key": "ef75b20e7540e3dff77404193652ba2bd13df99c1508eee1515e27ae25f28076",
+      "message": "65643235353139766563746f72732035",
+      "signature": "01000000000000000000000000000000000000000000000000000000000000802d32f9eeccaa31dba2ff4ab4e196b61e2ee1648073bbb5f599dcff4f7ea02900",
+      "expected": "reject",
+      "reason": "R does not decode canonically (not a valid curve point / x=0 with sign bit)"
+    },
+    {
+      "id": "non-canonical-r/cctv-vector-317",
+      "source": "C2SP CCTV ed25519 vector 317 (flags: low_order_R,non_canonical_R,reencoded_k)",
+      "public_key": "ef75b20e7540e3dff77404193652ba2bd13df99c1508eee1515e27ae25f28076",
+      "message": "65643235353139766563746f72732037",
+      "signature": "0100000000000000000000000000000000000000000000000000000000000080330b30d6c1f07511e2208d233b6a34d4ed7109da2dea615bcd97daee3a842704",
+      "expected": "reject",
+      "reason": "R does not decode canonically (not a valid curve point / x=0 with sign bit)"
+    },
+    {
+      "id": "non-canonical-r/cctv-vector-324",
+      "source": "C2SP CCTV ed25519 vector 324 (flags: low_order_A,low_order_R,non_canonical_A,non_canonical_R)",
+      "public_key": "0100000000000000000000000000000000000000000000000000000000000080",
+      "message": "65643235353139766563746f7273",
+      "signature": "01000000000000000000000000000000000000000000000000000000000000800000000000000000000000000000000000000000000000000000000000000000",
+      "expected": "reject",
+      "reason": "R does not decode canonically (not a valid curve point / x=0 with sign bit); A does not decode canonically (not a valid curve point / x=0 with sign bit)"
+    }
+  ]
+}

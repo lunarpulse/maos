@@ -127,6 +127,7 @@ jobs:
       check-ticket-tree: ${{ steps.check-ticket-tree.outcome }}
       check-failure-modes: ${{ steps.check-failure-modes.outcome }}
       check-outbound-sites: ${{ steps.check-outbound-sites.outcome }}
+      check-fixture-frozen: ${{ steps.check-fixture-frozen.outcome }}
       check-test-cost: ${{ steps.check-test-cost.outcome }}
       check-test-cost-vectors: ${{ steps.check-test-cost-vectors.outcome }}
       check-env-contract: ${{ steps.check-env-contract.outcome }}
@@ -150,7 +151,10 @@ jobs:
       check-red-team-gate: ${{ steps.check-red-team-gate.outcome }}
       nfr-onb-1-gate: ${{ steps.nfr-onb-1-gate.outcome }}
     steps:
+      # Full history: `check-fixture-frozen` walks the register's history and orders commits; a shallow clone fails it.
       - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
       - uses: dtolnay/rust-toolchain@v1
         with:
           toolchain: stable
@@ -210,6 +214,13 @@ jobs:
         id: check-outbound-sites
         if: ${{ !cancelled() && steps.build-xtask.outcome == 'success' }}
         run: cargo run -p xtask -- check-outbound-sites --json
+      # E36 story 36.0 — every frozen golden fixture against its manifest and `xtask/frozen-fixtures.toml` (raw bytes, tree
+      # digest, no edit of a frozen row, earlier versions kept, dual-read command), and the golden commit before the code it
+      # pins. Reads git history, so this job checks out with `fetch-depth: 0`; a shallow clone fails closed. Needs python3.
+      - name: check-fixture-frozen
+        id: check-fixture-frozen
+        if: ${{ !cancelled() && steps.build-xtask.outcome == 'success' }}
+        run: cargo run -p xtask -- check-fixture-frozen --json
       # Story 20-12 AC2 — no test compiles the tree. A cargo spawn (`Command::new("cargo")`, `env!`/`var`/
       # `var_os("CARGO")`), `rustc` or `trybuild` under any workspace member's tests dir reds here unless the line
       # above says `// expensive: <reason>`, its tests are `#[ignore = "expensive: …"]` and the binary is registered in
@@ -6007,6 +6018,7 @@ jobs:
             const ctt = xg('check-ticket-tree');
             const cfm = xg('check-failure-modes');
             const cos = xg('check-outbound-sites');
+            const cff = xg('check-fixture-frozen');
             const ccrc = '${{ needs.check-composition-root-completeness.result }}';
             const casc = xg('check-a2a-sender-completeness');
             const safc = sm('smoke-a2a-fail-closed-8-8');
@@ -6070,6 +6082,7 @@ jobs:
             | check-ticket-tree | ${icon(ctt)} ${ctt} |
             | check-failure-modes | ${icon(cfm)} ${cfm} |
             | check-outbound-sites | ${icon(cos)} ${cos} |
+            | check-fixture-frozen | ${icon(cff)} ${cff} |
             | check-composition-root-completeness | ${icon(ccrc)} ${ccrc} |
             | check-a2a-sender-completeness | ${icon(casc)} ${casc} |
             | smoke-a2a-fail-closed-8-8 | ${icon(safc)} ${safc} |
@@ -6248,7 +6261,7 @@ jobs:
           # EVERY other step of `xtask-gates` (gates and vector steps, build included): each must be PRESENT in the job
           # outputs and `success`, so a dropped output is a red, never an invisible failure. Pinned by
           # `check-ship-gate-completeness` to (all `xtask-gates` step ids) minus `RELEASE_READY_EXCLUDED`.
-          REQUIRED_XTASK_STEPS: "build-xtask check-stability-matrix check-serde-error-handling check-manifest-schema-version check-skill-schema check-coverage-matrix-completeness check-ticket-tree check-failure-modes check-outbound-sites check-unsafe check-service-boundary check-breaking-md check-pub-field-constructors check-dependency-closure coverage-matrix check-empty-kernel check-loom check-fr47 check-a2a-sender-completeness check-judge-config check-security-md check-security-md-vectors example-spirit-drift corpus-staleness check-pentest-gate check-third-party-trial check-red-team-gate nfr-onb-1-gate"
+          REQUIRED_XTASK_STEPS: "build-xtask check-stability-matrix check-serde-error-handling check-manifest-schema-version check-skill-schema check-coverage-matrix-completeness check-ticket-tree check-failure-modes check-outbound-sites check-fixture-frozen check-unsafe check-service-boundary check-breaking-md check-pub-field-constructors check-dependency-closure coverage-matrix check-empty-kernel check-loom check-fr47 check-a2a-sender-completeness check-judge-config check-security-md check-security-md-vectors example-spirit-drift corpus-staleness check-pentest-gate check-third-party-trial check-red-team-gate nfr-onb-1-gate"
         run: |
           set -euo pipefail
           excluded="$(jq -c -n --arg s "$EXCLUDED_XTASK_GATES" '$s | split(" ") | map(select(length > 0))')"

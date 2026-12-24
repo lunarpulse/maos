@@ -1,0 +1,22 @@
+{
+  "exit": 1,
+  "classes": [
+    "no_verified_rows"
+  ],
+  "counts": {
+    "verified": 0,
+    "scrubbed": 0,
+    "failed": 0,
+    "expired": 0,
+    "gap": 1,
+    "unaccounted": 0,
+    "tail": 0
+  },
+  "payload_states": {
+    "original": 0,
+    "held_at_backfill": 0,
+    "replaced": 0,
+    "erased": 0
+  },
+  "resumed": []
+}

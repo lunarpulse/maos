@@ -240,6 +240,9 @@ cargo test --locked --offline -p maos-bin --test launch_parity_35_7
 cargo test --locked --offline -p maos-bin --test tls_async_35_10
 cargo run --locked --offline -p xtask -- check-failure-modes
 cargo run --locked --offline -p xtask -- check-outbound-sites
+# E36 story 36.0: frozen golden fixtures (raw bytes, tree digest, no edit of a frozen row, kept versions, dual read) and
+# golden-commit-before-implementation order. Needs full git history and python3; `--print-digest <id>` prints a digest.
+cargo run --locked --offline -p xtask -- check-fixture-frozen
 # Air-gap (Story 29.6): the named compile control, then both posture profiles. The control is compile-only;
 # the posture runs are the executed evidence, so a zero-test pass of `air-gap` alone is not a substitute.
 cargo check --locked --offline -p maos-bin --bin maos --no-default-features --features air-gap

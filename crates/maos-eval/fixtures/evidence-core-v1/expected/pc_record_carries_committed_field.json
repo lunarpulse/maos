@@ -1,0 +1,22 @@
+{
+  "exit": 1,
+  "classes": [
+    "format"
+  ],
+  "counts": {
+    "verified": 7,
+    "scrubbed": 0,
+    "failed": 1,
+    "expired": 0,
+    "gap": 0,
+    "unaccounted": 0,
+    "tail": 0
+  },
+  "payload_states": {
+    "original": 7,
+    "held_at_backfill": 0,
+    "replaced": 0,
+    "erased": 0
+  },
+  "resumed": []
+}

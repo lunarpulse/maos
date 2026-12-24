@@ -1,0 +1,22 @@
+{
+  "exit": 1,
+  "classes": [
+    "inconsistent_head"
+  ],
+  "counts": {
+    "verified": 8,
+    "scrubbed": 0,
+    "failed": 0,
+    "expired": 0,
+    "gap": 0,
+    "unaccounted": 0,
+    "tail": 0
+  },
+  "payload_states": {
+    "original": 8,
+    "held_at_backfill": 0,
+    "replaced": 0,
+    "erased": 0
+  },
+  "resumed": []
+}
