@@ -2,7 +2,10 @@
 #
 # A frozen row is never edited: a changed fixture is a NEW version directory with a NEW row. Freeze by setting
 # `tree_sha256` to the output of `cargo xtask check-fixture-frozen --print-digest <id>` and `state = "frozen"`; the
-# gate reads git history and fails a commit that edits a row that was frozen in an ancestor commit.
+# gate reads git history and fails a commit that edits a row that was frozen in an ancestor commit, drops one of its
+# `dual_read` readers (adding one is allowed), turns it back into a draft, or weakens its `[[epic_order]]` rule.
+# `dual_read` is a list of argv lists, each run with the repository root as cwd and PYTHONDONTWRITEBYTECODE=1.
+# `complete_against` runs while the row is a draft: the case list against the design contract.
 
 [[fixture]]
 id = "evidence-core-v1"
@@ -12,17 +15,35 @@ path = "crates/maos-eval/fixtures/evidence-core-v1"
 manifest = "manifest.json"
 tree_sha256 = ""
 state = "draft"
-dual_read = ["python3", "crates/maos-eval/fixtures/evidence-core-v1/generate.py", "--check"]
+dual_read = [
+  ["python3", "crates/maos-eval/fixtures/evidence-core-v1/generate.py", "--check"],
+]
+complete_against = [
+  "python3",
+  "crates/maos-eval/fixtures/evidence-core-v1/generate.py",
+  "--against-contract",
+  "_bmad-output/initiative-proven-composable-host/tickets/epic-36-evidence-core/arch-epic-epic-36-evidence-core/contract.yaml",
+]
 
-# Nothing under epic 36 stories 36.1 to 36.7 is implemented before the golden fixture is committed.
+# Nothing of stories 36.1 to 36.7 is committed before the golden fixture froze. The golden commit is the freeze
+# commit (the first commit in which the row is `frozen`); while the row is a draft it is provisionally the commit that
+# added the manifest. Every commit below must be a strict descendant of it.
 [[epic_order]]
 golden = "evidence-core-v1"
-subject_pattern = '^\w+\(pch/36\.[1-7][A-Za-z0-9]*\)!?:'
+# feat(pch/36.2A), feat(pch/36.2-B2), feat(pch/36.2b2), feat(36.1), feat(epic-36.7); not 36.0, 36.10, 136.1 or the bare epic scope.
+subject_patterns = ['^\w+\((?:pch/|epic-)?36\.[1-7](?:-?[A-Za-z][A-Za-z0-9]*)?\)!?:']
+# Paths the stories create: any commit that touches one is an implementation commit.
 implementation_paths = [
   "tools/verify-evidence",
   "crates/maos-tlog",
   "crates/maos-iac/src/adapter/transparency_log/checkpoint.rs",
   "crates/maos-audit/src/signature.rs",
+  "crates/maos-journey-test/tests/evidence_core_36.rs",
+  "xtask/log-openers.toml",
   "xtask/src/check_verifier_independence.rs",
   "xtask/src/check_log_openers.rs",
 ]
+# Files that already exist and that the stories also change (packaging/verify-release.py, segment.rs, transparency_log.rs,
+# rotation.rs, writer_task.rs, audit_key.rs, the error catalog, the failure-modes table, workflows) are NOT path-selected:
+# unrelated work touches them, and a branch forked before the freeze and merged later would fail for ever with no way
+# to fix history. They are covered by the subject pattern only.
