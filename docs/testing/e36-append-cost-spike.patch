@@ -1,5 +1,5 @@
 diff --git a/Cargo.lock b/Cargo.lock
-index 7663fa8..b77e59a 100644
+index 7663fa82..b77e59aa 100644
 --- a/Cargo.lock
 +++ b/Cargo.lock
 @@ -2590,6 +2590,7 @@ version = "1.1.0"
@@ -19,7 +19,7 @@ index 7663fa8..b77e59a 100644
   "tempfile",
   "thiserror 2.0.18",
 diff --git a/crates/maos-bench/Cargo.toml b/crates/maos-bench/Cargo.toml
-index 4517c0e..d3fbd5a 100644
+index 4517c0e9..d3fbd5a1 100644
 --- a/crates/maos-bench/Cargo.toml
 +++ b/crates/maos-bench/Cargo.toml
 @@ -34,6 +34,9 @@ tempfile = "3"
@@ -33,7 +33,6 @@ index 4517c0e..d3fbd5a 100644
  # signed sidecar, the class manifests' tables, and the replay driver's trait.
  maos-eval = { path = "../maos-eval", features = ["benchmark-sidecar"] }
 diff --git a/crates/maos-bench/src/bin/audit_append_harness/main.rs b/crates/maos-bench/src/bin/audit_append_harness/main.rs
-index 6b5ec8b..b5d9462 100644
 --- a/crates/maos-bench/src/bin/audit_append_harness/main.rs
 +++ b/crates/maos-bench/src/bin/audit_append_harness/main.rs
 @@ -15,8 +15,12 @@
@@ -49,7 +48,7 @@ index 6b5ec8b..b5d9462 100644
  
  use std::collections::BTreeMap;
  use std::io::{BufRead, BufReader, Write};
-@@ -117,6 +121,9 @@ struct Cfg {
+@@ -119,6 +123,9 @@
      second_rate: f64,
      wal_reader: bool,
      allow_tmpfs: bool,
@@ -59,8 +58,8 @@ index 6b5ec8b..b5d9462 100644
  }
  
  impl Cfg {
-@@ -136,6 +143,12 @@ impl Cfg {
-             second_rate: args.take("second-writer-rate", 20.0)?,
+@@ -142,6 +149,12 @@
+             second_rate: args.take("second-writer-rate", 0.2)?,
              wal_reader: args.take_switch("wal-reader", true)?,
              allow_tmpfs: args.take_switch("allow-tmpfs", false)?,
 +            spike: match args.take_opt("spike").as_deref() {
@@ -72,7 +71,7 @@ index 6b5ec8b..b5d9462 100644
          };
          args.finish()?;
          if cfg.producers == 0 || cfg.rows == 0 || cfg.second_rate <= 0.0 {
-@@ -145,7 +158,8 @@ impl Cfg {
+@@ -151,7 +164,8 @@
      }
  
      fn mode(&self) -> String {
@@ -82,7 +81,7 @@ index 6b5ec8b..b5d9462 100644
      }
  }
  
-@@ -526,6 +540,7 @@ struct Measured {
+@@ -532,6 +546,7 @@
      second: Option<Value>,
      rows_before: u64,
      rows_after: u64,
@@ -90,7 +89,7 @@ index 6b5ec8b..b5d9462 100644
  }
  
  fn measure(cfg: &Cfg, tl: &Arc<TransparencyLogAdapter>, db: &Path) -> Result<Measured, String> {
-@@ -650,6 +665,11 @@ fn measure(cfg: &Cfg, tl: &Arc<TransparencyLogAdapter>, db: &Path) -> Result<Mea
+@@ -656,6 +671,11 @@
          if let Some(second) = second.as_mut() {
              second.mark()?;
          }
@@ -102,7 +101,7 @@ index 6b5ec8b..b5d9462 100644
          let (mut lat_ns, mut duplicates, mut errors) = (Vec::new(), 0, 0);
          for producer in producers {
              let (lat, dup, err) = producer.await.map_err(|e| format!("producer: {e}"))?;
-@@ -660,6 +680,11 @@ fn measure(cfg: &Cfg, tl: &Arc<TransparencyLogAdapter>, db: &Path) -> Result<Mea
+@@ -666,6 +686,11 @@
          let elapsed = start.elapsed();
          stop.store(true, Ordering::Relaxed);
          let received_at_end = received.load(Ordering::Relaxed) - received_mark;
@@ -114,7 +113,7 @@ index 6b5ec8b..b5d9462 100644
          let second = second.map(SecondWriter::finish).transpose()?;
          let drain_until = Instant::now() + Duration::from_secs(2);
          while received.load(Ordering::Relaxed)
-@@ -683,6 +708,7 @@ fn measure(cfg: &Cfg, tl: &Arc<TransparencyLogAdapter>, db: &Path) -> Result<Mea
+@@ -689,6 +714,7 @@
              second,
              rows_before,
              rows_after,
@@ -122,7 +121,7 @@ index 6b5ec8b..b5d9462 100644
          })
      })
  }
-@@ -945,7 +971,22 @@ fn cmd_run(args: Args) -> Result<ExitCode, String> {
+@@ -951,7 +977,22 @@
          prefill(&db, cfg.prefill, cfg.payload_bytes)?;
      }
      let prefill_rows = count_rows(&db)?;
@@ -146,7 +145,7 @@ index 6b5ec8b..b5d9462 100644
  
      let m = measure(&cfg, &tl, &db)?;
      let mut failures: Vec<String> = Vec::new();
-@@ -986,6 +1027,18 @@ fn cmd_run(args: Args) -> Result<ExitCode, String> {
+@@ -993,6 +1034,18 @@
              second["attempts"]
          ));
      }
@@ -165,7 +164,7 @@ index 6b5ec8b..b5d9462 100644
      let rows_total = m.rows_after;
      let bytes = match cfg.bytes.then(|| bytes_section(&tl, &db, rows_total)) {
          None => Value::Null,
-@@ -1029,6 +1082,7 @@ fn cmd_run(args: Args) -> Result<ExitCode, String> {
+@@ -1036,6 +1089,7 @@
              "prefill": prefill_rows,
          },
          "interference": { "second_writer_window": second },
@@ -175,7 +174,7 @@ index 6b5ec8b..b5d9462 100644
      eprintln!(
 diff --git a/crates/maos-bench/src/bin/audit_append_harness/spike.rs b/crates/maos-bench/src/bin/audit_append_harness/spike.rs
 new file mode 100644
-index 0000000..a98c1db
+index 00000000..a98c1dba
 --- /dev/null
 +++ b/crates/maos-bench/src/bin/audit_append_harness/spike.rs
 @@ -0,0 +1,652 @@
@@ -832,7 +831,7 @@ index 0000000..a98c1db
 +    Ok(stats)
 +}
 diff --git a/crates/maos-iac/src/adapter/transparency_log.rs b/crates/maos-iac/src/adapter/transparency_log.rs
-index b6d0dae..9785032 100644
+index b6d0dae7..97850324 100644
 --- a/crates/maos-iac/src/adapter/transparency_log.rs
 +++ b/crates/maos-iac/src/adapter/transparency_log.rs
 @@ -2296,6 +2296,16 @@ impl TransparencyLogAdapter {
