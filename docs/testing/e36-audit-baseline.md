@@ -20,7 +20,7 @@ E36-REQ-03 to E36-REQ-05 and E36-REQ-90 point at it.
 | Latency | Per append, from just before `deliver_typed` to its return (includes the mailbox hand-off); P50, P99, max by nearest rank over all appends of the run |
 | Throughput | Committed appends per second (`committed_per_s`) and, as its own metric, delivered frames per second (`delivered_per_s`: frames received by the worker mailboxes) |
 | Warm-up | `--warmup-secs 5`, the same on both builds: producers and the second writer run untimed; then the counters restart behind a barrier (an append counts as measured if it started after it) and, on a spike build, the first spike cycle starts with the measured window. Warm-up appends are rows in the database and are counted in the row check, not in the results |
-| Interference (every run, both builds, on by default) | A second OS process (the binary re-executing itself as `second-writer`) making one append attempt per 5 s tick (`--second-writer-rate 0.2`) through its own adapter with the adapter's default 5000 ms busy timeout (a missed tick is skipped, never caught up: a catch-up burst starves the producers); a connection holding a read transaction for the whole run (`--wal-reader`). Only SQLITE_BUSY and SQLITE_LOCKED count as busy; any other error fails the run. Reported inside the measured window: attempts, commits, busy attempts and busy time (`interference.second_writer_window`). **Predeclared:** a run needs at least one attempt per 20 s on average, else it fails; commits are reported and compared between the builds as information. SQLite's lock is not fair between processes, so under four saturating producers the second process is often refused; a starved second process is a property of the Host under saturation, and this record states it with the numbers (section 4) |
+| Interference (every run, both builds, on by default) | A second OS process (the binary re-executing itself as `second-writer`) making one append attempt per 5 s tick (`--second-writer-rate 0.2`) through its own adapter with the adapter's default 5000 ms busy timeout (a missed tick is skipped, never caught up: a catch-up burst starves the producers); a connection holding a read transaction for the whole run (`--wal-reader`), its snapshot taken after one committed page so that it never holds read lock 0 (a run whose reader blocked every checkpoint fails). Only SQLITE_BUSY and SQLITE_LOCKED count as busy; any other error fails the run. Reported inside the measured window: attempts, commits, busy attempts and busy time (`interference.second_writer_window`). **Predeclared:** a run needs at least one attempt per 20 s on average, else it fails; commits are reported and compared between the builds as information. SQLite's lock is not fair between processes, so under four saturating producers the second process is often refused; a starved second process is a property of the Host under saturation, and this record states it with the numbers (section 4) |
 | Run directory | `.e36-audit-harness/` in the repository checkout (the checkout's own disk; never `/tmp`, and not `target/`, which may be a symlink to the build disk, which SQLite's NOFOLLOW open also refuses). Each run's database sits in a temporary subdirectory removed at the end; `--dir` changes the place. The harness prints the filesystem and refuses tmpfs unless `--allow-tmpfs on` |
 | Bytes per row | After the run, the pinned reader released and `PRAGMA wal_checkpoint(TRUNCATE)`: live bytes per row = (`page_count` − `freelist_count`) × `page_size` over all rows (ADR-072's count). Then a forced rotation through the adapter's own `rotate_through` with a throw-away sealer that calls the production `seal_segment` with a throw-away key (the production manifest type and serializer, real digests, an Ed25519 signature block, no `region`, `host` or predecessor): bytes per row = (live pages used + segment file + manifest) over all rows |
 
@@ -246,7 +246,10 @@ must pass, with at least 5 pairs.** `backfill@200` is reported as information an
 verdict; a subset of loads or fewer pairs prints `exploratory, no verdict`. For each load and for each of append P50, append P99 and committed throughput: median of the
 five baseline runs, median of the five spike runs, the baseline's run-to-run spread, allowed
 regression = max(10%, spread); the measure passes if the spike's median is no worse than the
-baseline's by more than the allowed regression. The rule is deliberately conservative: any measure
+baseline's by more than the allowed regression. Two conditions were added before the recorded
+session, both stricter: the median of the five per-pair regressions must be at most 10% (runs of a pair
+are neighbours in time, so drift of the machine cancels), and a spike that beats the baseline beyond
+the allowed regression is no pass, because the baseline then pays a cost the spike does not. The rule is deliberately conservative: any measure
 failing fails the load, any load failing fails the spike, and any failed run fails the comparison
 (positions are counterbalanced: steady alternates, the backfill group rotates cyclically; each run uses a fresh database; a failed verdict run ends the session as FAIL and is never retried).
 A failed spike stops 36.2A, 36.2B, 36.2B2 and 36.2D for an operator decision and design revision;
@@ -257,8 +260,8 @@ the JSON with every run is `target/e36/paired-run.json`, the append-only run log
 `target/e36/paired-run.runs.jsonl`; commit it as
 `docs/testing/e36-paired-run.json` if the operator wants the runs kept):
 
-| Load | Measure | Baseline median | Spike median | Baseline spread | Allowed | Regression | Verdict |
-|---|---|---|---|---|---|---|---|
+| Load | Measure | Baseline median | Spike median | Baseline spread | Allowed | Regression | Paired regression | Verdict |
+|---|---|---|---|---|---|---|---|---|
 | steady | append P50 (ns) | `TO BE MEASURED` | | | | | |
 | steady | append P99 (ns) | `TO BE MEASURED` | | | | | |
 | steady | committed appends/s | `TO BE MEASURED` | | | | | |
@@ -274,17 +277,32 @@ transaction time, checkpoints: `TO BE MEASURED`. Spike bytes per row (informatio
 
 Second writer, inside the measured window (attempts, commits, busy time; both builds; medians): `TO BE MEASURED`. Read together with the predeclaration in section 1.
 
-### A session that was stopped, and what it showed
+### Two earlier sessions, and why neither counts
 
-A first session (2026-12-24, commit `e64c3037`, second writer at 20 attempts/s with a 50 ms timeout) was stopped after 9 of
-25 runs and gives no verdict. Its interference was not the same on both sides: in the backfill baseline
-the second writer committed 23,762 rows in 1,278 s and the producers fell to 78 commits/s (P50 50.7 ms), while in every other run
-it starved (60 to 264 rows) and the producers kept 125 to 177 commits/s. SQLite's write lock is not
-fair between processes, so which side a run lands on is chance, and the backfill spike would have
-"passed" against a baseline slowed by something else. The rate is now one attempt per 5 s, which
-touches under 1% of the appends in either case. Two facts about the Host stand on their own: a
-second process that writes about 19 rows/s can halve a saturated Host's append rate, and a second
-process that writes without pause for more than 5 s halts it (the I2 panic after the busy timeout).
+Both ran on 2026-12-24 with a fault in this harness, and neither gives a verdict.
+
+1. Commit `e64c3037`, second writer at 20 attempts/s: stopped after 9 of 25 runs because the backfill
+   baseline (78 commits/s) was slower than the spike it was compared with (125 to 140). The second
+   writer committed 23,762 rows in that run and 60 to 264 in the others, and was taken for the
+   cause. That was wrong: it was a symptom of the fault below.
+2. Commit `2faac157`, second writer at one attempt per 5 s: 25 of 25 runs, and the tool printed
+   "pass". The verdict is rejected. The backfill spike had 39% MORE throughput than its baseline (96
+   against 69 commits/s), which work added on top of the same appends cannot do.
+
+The fault: on a pre-filled log the baseline's pinned reader took its snapshot while the WAL was
+empty. Such a reader holds SQLite's read lock 0, and then the automatic checkpoint after each commit
+sorts the whole WAL index before it finds the lock taken and gives up (`walCheckpoint` in SQLite 3.45.0
+builds its iterator first). The cost grows with the WAL. The spike build creates its own tables
+first, so its reader pinned a WAL frame and it never paid. Both builds now commit one page before the
+reader pins, a run fails if its reader blocked every checkpoint, and two short baseline runs over the
+56,320,000-row log then gave 170 and 166 commits/s against 175 and 165 on an empty one.
+
+The rule was made stricter before the next session (section above): the median per-pair regression
+must be at most 10%, and a spike that beats its baseline beyond the bound is no pass.
+
+Two facts about the Host stand on their own. A long read that starts when the log is fully
+checkpointed (an export, an open shell query) slows every commit more and more until it ends. A second process
+that writes without pause for more than 5 s halts the Host (the I2 panic after the busy timeout).
 
 ### Where the spike departs from the design's cycle
 

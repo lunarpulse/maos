@@ -135,10 +135,9 @@ impl Cfg {
             prefill_from: args.take_opt("prefill-from").map(PathBuf::from),
             bytes: args.take_switch("bytes", true)?,
             second_writer: args.take_switch("second-writer", true)?,
-            // Rare on purpose. SQLite's lock is not fair between processes: at 20 attempts/s the
-            // second writer either starves or takes every other turn and halves the producers'
-            // rate, and which of the two a run falls into is chance. One commit per 5 s touches
-            // under 1% of the appends either way, so it cannot decide a comparison.
+            // Rare on purpose. SQLite's lock is not fair between processes, so how many attempts of
+            // a busy second writer get through depends on the build and on chance. One attempt per
+            // 5 s touches under 1% of the appends either way: it cannot decide a comparison.
             second_rate: args.take("second-writer-rate", 0.2)?,
             wal_reader: args.take_switch("wal-reader", true)?,
             allow_tmpfs: args.take_switch("allow-tmpfs", false)?,
@@ -343,7 +342,18 @@ fn count_rows(db: &Path) -> Result<u64, String> {
 /// A read transaction held open until the returned connection is dropped: the WAL cannot be
 /// reset past its snapshot for the whole run, as with a slow `export-evidence` or a shell
 /// holding a query open.
+///
+/// The WAL must not be empty when the snapshot is taken. A reader of a fully checkpointed WAL
+/// holds read lock 0, and then every automatic checkpoint (one per commit past 1000 frames) sorts
+/// the whole WAL index before it finds that lock taken and gives up: a cost that grows with
+/// the WAL and that a build writing its own tables first would never pay. So both builds commit
+/// one page first; `cmd_run` checks afterwards that the reader pinned a WAL frame.
 fn pin_wal_reader(db: &Path) -> Result<Connection, String> {
+    let writer = open_like_adapter(db)?;
+    let version = pragma_i64(&writer, "user_version")?;
+    writer
+        .execute_batch(&format!("PRAGMA user_version = {version}"))
+        .map_err(|e| e.to_string())?;
     let conn = Connection::open_with_flags(
         db,
         OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NOFOLLOW,
@@ -356,6 +366,15 @@ fn pin_wal_reader(db: &Path) -> Result<Connection, String> {
     })
     .map_err(|e| e.to_string())?;
     Ok(conn)
+}
+
+/// `(frames in the WAL, frames copied into the database)` by a passive checkpoint.
+fn wal_frames(db: &Path) -> Result<(i64, i64), String> {
+    open_like_adapter(db)?
+        .query_row("PRAGMA wal_checkpoint(PASSIVE)", [], |row| {
+            Ok((row.get(1)?, row.get(2)?))
+        })
+        .map_err(|e| e.to_string())
 }
 
 // ── the second writer process ────────────────────────────────────────────────
@@ -532,6 +551,8 @@ struct Measured {
     second: Option<Value>,
     rows_before: u64,
     rows_after: u64,
+    /// `wal_frames` with the reader still pinned.
+    wal: (i64, i64),
 }
 
 fn measure(cfg: &Cfg, tl: &Arc<TransparencyLogAdapter>, db: &Path) -> Result<Measured, String> {
@@ -675,6 +696,7 @@ fn measure(cfg: &Cfg, tl: &Arc<TransparencyLogAdapter>, db: &Path) -> Result<Mea
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
         let rows_after = count_rows(db)?; // a fresh connection, the reader still pinned
+        let wal = wal_frames(db)?;
         drop(reader);
         Ok(Measured {
             committed: committed.load(Ordering::Relaxed),
@@ -689,6 +711,7 @@ fn measure(cfg: &Cfg, tl: &Arc<TransparencyLogAdapter>, db: &Path) -> Result<Mea
             second,
             rows_before,
             rows_after,
+            wal,
         })
     })
 }
@@ -993,6 +1016,13 @@ fn cmd_run(args: Args) -> Result<ExitCode, String> {
             second["attempts"]
         ));
     }
+    // Nothing copied: the reader sits on read lock 0 (see `pin_wal_reader`) and the run paid for it.
+    if cfg.wal_reader && m.wal.1 <= 0 {
+        failures.push(format!(
+            "the pinned reader blocked every checkpoint: {} WAL frames, {} copied",
+            m.wal.0, m.wal.1
+        ));
+    }
     let rows_total = m.rows_after;
     let bytes = match cfg.bytes.then(|| bytes_section(&tl, &db, rows_total)) {
         None => Value::Null,
@@ -1035,7 +1065,10 @@ fn cmd_run(args: Args) -> Result<ExitCode, String> {
             "second_writer": second_rows, "warm_up_committed": m.warm_committed,
             "prefill": prefill_rows,
         },
-        "interference": { "second_writer_window": second },
+        "interference": {
+            "second_writer_window": second,
+            "wal_frames": m.wal.0, "wal_frames_copied": m.wal.1,
+        },
         "bytes": bytes,
     });
     eprintln!(

@@ -4,7 +4,11 @@
 //!
 //! Per load, for append P50, P99 and committed throughput: the median of each side, the
 //! baseline's run-to-run spread `(max - min) / median`, the allowed regression
-//! `max(10%, spread)`, and pass or fail per measure. A load passes only if every measure passes
+//! `max(10%, spread)`, and pass or fail per measure. Two more conditions keep a noisy or skewed
+//! session from passing: the median of the per-pair regressions must be at most 10% (runs of a
+//! pair are neighbours in time, so drift of the machine cancels), and a spike that is FASTER than
+//! the baseline beyond the allowed bound is no pass but a sign that the baseline pays a cost
+//! the spike does not. A load passes only if every measure passes
 //! and every run succeeded; the comparison passes only if every verdict load passes. The verdict
 //! loads are `steady` and `backfill` (20 ms window gap); a load written `backfill@200` (gap in
 //! ms) is the same code with another gap, reported as information and never part of the verdict.
@@ -508,7 +512,7 @@ pub fn cmd_compare(mut args: Args) -> Result<ExitCode, String> {
     let mut any_failed_verdict_load = false;
     let mut load_reports = serde_json::Map::new();
     let mut markdown = String::from(
-        "| Load | Measure | Baseline median | Spike median | Baseline spread | Allowed | Regression | Verdict |\n|---|---|---|---|---|---|---|---|\n",
+        "| Load | Measure | Baseline median | Spike median | Baseline spread | Allowed | Regression | Paired regression | Verdict |\n|---|---|---|---|---|---|---|---|---|\n",
     );
     let (mut info, mut work, mut interference) = (String::new(), String::new(), String::new());
     let records = |group: &str, label: &str| -> Vec<Value> {
@@ -569,21 +573,39 @@ pub fn cmd_compare(mut args: Args) -> Result<ExitCode, String> {
                     - b.iter().cloned().fold(f64::MAX, f64::min))
                     / bm;
                 let allowed = FLOOR.max(spread);
-                let regression = if higher_is_better {
-                    (bm - sm) / bm
-                } else {
-                    (sm - bm) / bm
+                let regress = |b: f64, s: f64| {
+                    if higher_is_better {
+                        (b - s) / b
+                    } else {
+                        (s - b) / b
+                    }
                 };
-                let pass = regression <= allowed;
+                let regression = regress(bm, sm);
+                // NaN (never within the bound) when a run is missing: the pairs no longer line up.
+                let paired = if b.len() == pairs && s.len() == pairs {
+                    let each: Vec<f64> = b.iter().zip(&s).map(|(b, s)| regress(*b, *s)).collect();
+                    median(&each)
+                } else {
+                    f64::NAN
+                };
+                let implausible = regression < -allowed;
+                if implausible {
+                    reasons.push(format!(
+                        "{name}: the spike beats the baseline by {:.1}%, beyond the bound: the baseline pays a cost the spike does not",
+                        -regression * 100.0
+                    ));
+                }
+                let pass = regression <= allowed && paired <= FLOOR && !implausible;
                 if !load.informational {
                     load_ok &= pass;
                 }
                 markdown.push_str(&format!(
-                    "| {} | {name} | {bm:.0} | {sm:.0} | {:.1}% | {:.1}% | {:+.1}% | {} |\n",
+                    "| {} | {name} | {bm:.0} | {sm:.0} | {:.1}% | {:.1}% | {:+.1}% | {:+.1}% | {} |\n",
                     load.name,
                     spread * 100.0,
                     allowed * 100.0,
                     regression * 100.0,
+                    paired * 100.0,
                     match (load.informational, pass) {
                         (true, true) => "info: within bound",
                         (true, false) => "info: beyond bound",
@@ -594,7 +616,7 @@ pub fn cmd_compare(mut args: Args) -> Result<ExitCode, String> {
                 verdicts.push(json!({
                     "measure": name, "baseline_median": bm, "spike_median": sm,
                     "baseline_spread": spread, "allowed": allowed, "regression": regression,
-                    "within_bound": pass,
+                    "paired_regression": paired, "implausible": implausible, "within_bound": pass,
                 }));
             }
             info.push_str(&format!(
@@ -639,7 +661,7 @@ pub fn cmd_compare(mut args: Args) -> Result<ExitCode, String> {
             ));
         }
         markdown.push_str(&format!(
-            "| {} | **load verdict** | | | | | | **{}** |\n",
+            "| {} | **load verdict** | | | | | | | **{}** |\n",
             load.name,
             match (load.informational, load_ok) {
                 (true, _) => "information only".to_string(),
@@ -674,7 +696,7 @@ pub fn cmd_compare(mut args: Args) -> Result<ExitCode, String> {
         "verdict": verdict,
         "pass": eligible.then_some(overall && stopped.is_none()),
         "stopped": stopped,
-        "rule": "append P50, P99 and committed throughput each no worse than max(10%, baseline run-to-run spread); every run of a verdict load must succeed; steady AND backfill (20 ms) must both run, with at least 5 pairs, and pass; other gaps are information",
+        "rule": "append P50, P99 and committed throughput each no worse than max(10%, baseline run-to-run spread), median per-pair regression at most 10%, and no better than the baseline beyond the same bound; every run of a verdict load must succeed; steady AND backfill (20 ms) must both run, with at least 5 pairs, and pass; other gaps are information",
         "pairs": pairs,
         "machine": machine_facts(&base),
         "git": { "head": head, "dirty_files": dirty },

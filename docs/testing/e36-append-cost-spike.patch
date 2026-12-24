@@ -58,7 +58,7 @@ diff --git a/crates/maos-bench/src/bin/audit_append_harness/main.rs b/crates/mao
  }
  
  impl Cfg {
-@@ -142,6 +149,12 @@
+@@ -141,6 +148,12 @@
              second_rate: args.take("second-writer-rate", 0.2)?,
              wal_reader: args.take_switch("wal-reader", true)?,
              allow_tmpfs: args.take_switch("allow-tmpfs", false)?,
@@ -71,7 +71,7 @@ diff --git a/crates/maos-bench/src/bin/audit_append_harness/main.rs b/crates/mao
          };
          args.finish()?;
          if cfg.producers == 0 || cfg.rows == 0 || cfg.second_rate <= 0.0 {
-@@ -151,7 +164,8 @@
+@@ -150,7 +163,8 @@
      }
  
      fn mode(&self) -> String {
@@ -81,15 +81,15 @@ diff --git a/crates/maos-bench/src/bin/audit_append_harness/main.rs b/crates/mao
      }
  }
  
-@@ -532,6 +546,7 @@
-     second: Option<Value>,
-     rows_before: u64,
+@@ -553,6 +567,7 @@
      rows_after: u64,
+     /// `wal_frames` with the reader still pinned.
+     wal: (i64, i64),
 +    spike: Option<Result<spike::Stats, String>>,
  }
  
  fn measure(cfg: &Cfg, tl: &Arc<TransparencyLogAdapter>, db: &Path) -> Result<Measured, String> {
-@@ -656,6 +671,11 @@
+@@ -677,6 +692,11 @@
          if let Some(second) = second.as_mut() {
              second.mark()?;
          }
@@ -101,7 +101,7 @@ diff --git a/crates/maos-bench/src/bin/audit_append_harness/main.rs b/crates/mao
          let (mut lat_ns, mut duplicates, mut errors) = (Vec::new(), 0, 0);
          for producer in producers {
              let (lat, dup, err) = producer.await.map_err(|e| format!("producer: {e}"))?;
-@@ -666,6 +686,11 @@
+@@ -687,6 +707,11 @@
          let elapsed = start.elapsed();
          stop.store(true, Ordering::Relaxed);
          let received_at_end = received.load(Ordering::Relaxed) - received_mark;
@@ -113,15 +113,15 @@ diff --git a/crates/maos-bench/src/bin/audit_append_harness/main.rs b/crates/mao
          let second = second.map(SecondWriter::finish).transpose()?;
          let drain_until = Instant::now() + Duration::from_secs(2);
          while received.load(Ordering::Relaxed)
-@@ -689,6 +714,7 @@
+@@ -710,6 +735,7 @@
+             warm_committed: warm_committed.load(Ordering::Relaxed),
              second,
              rows_before,
-             rows_after,
 +            spike,
+             rows_after,
+             wal,
          })
-     })
- }
-@@ -951,7 +977,22 @@
+@@ -974,7 +1000,22 @@
          prefill(&db, cfg.prefill, cfg.payload_bytes)?;
      }
      let prefill_rows = count_rows(&db)?;
@@ -145,8 +145,8 @@ diff --git a/crates/maos-bench/src/bin/audit_append_harness/main.rs b/crates/mao
  
      let m = measure(&cfg, &tl, &db)?;
      let mut failures: Vec<String> = Vec::new();
-@@ -993,6 +1034,18 @@
-             second["attempts"]
+@@ -1023,6 +1064,18 @@
+             m.wal.0, m.wal.1
          ));
      }
 +    let spike_json = match (&cfg.spike, m.spike) {
@@ -164,14 +164,14 @@ diff --git a/crates/maos-bench/src/bin/audit_append_harness/main.rs b/crates/mao
      let rows_total = m.rows_after;
      let bytes = match cfg.bytes.then(|| bytes_section(&tl, &db, rows_total)) {
          None => Value::Null,
-@@ -1036,6 +1089,7 @@
+@@ -1066,6 +1119,7 @@
              "prefill": prefill_rows,
          },
-         "interference": { "second_writer_window": second },
+         "interference": {
 +        "spike": spike_json,
-         "bytes": bytes,
-     });
-     eprintln!(
+             "second_writer_window": second,
+             "wal_frames": m.wal.0, "wal_frames_copied": m.wal.1,
+         },
 diff --git a/crates/maos-bench/src/bin/audit_append_harness/spike.rs b/crates/maos-bench/src/bin/audit_append_harness/spike.rs
 new file mode 100644
 index 00000000..a98c1dba
