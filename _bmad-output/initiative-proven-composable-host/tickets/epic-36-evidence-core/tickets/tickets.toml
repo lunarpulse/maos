@@ -94,7 +94,7 @@ references = [
   "architecture — _bmad-output/initiative-proven-composable-host/tickets/epic-36-evidence-core/arch-epic-epic-36-evidence-core/contract.yaml (receipts, writer_interlock, leaf_and_tree.scrub)",
   "prd — _bmad-output/initiative-proven-composable-host/tickets/epic-36-evidence-core/prd-epic-epic-36-evidence-core/prd-epic-epic-36-evidence-core.md#chunky-story-slice-map (story map and requirement ownership)",
 ]
-notes = ["Name in the PRD and the design: story 36.2-B.", "Decision (operator, 2026-12-23): OD-9 A: erasure overrides the retention floor with a signed scrub receipt. OD-13 A: a keyless live scrub proceeds unreceipted and reads scrub_unreceipted (non-pass); a keyless sealed scrub is refused up front. OD-14: A if 36.2-B's search finds no consumer of principal_id in kind-11 markers, else B, keep it and disclose it in the export warning."]
+notes = ["Name in the PRD and the design: story 36.2-B.", "Decision (operator, 2026-12-23): OD-9 A: erasure overrides the retention floor with a signed scrub receipt. OD-13 A: a keyless live scrub proceeds unreceipted and reads scrub_unreceipted (non-pass); a keyless sealed scrub is refused up front. OD-14: A if 36.2-B's search finds no consumer of principal_id in kind-11 markers, else B, keep it and disclose it in the export warning.", "Decision (Winston, architect, 2026-12-23; design v1.4.0, after the 36.0 gate): this story must (1) compute the commitment before the rewrite, from the salt and the six committed values as leafed; (2) make a full-body scrub, live and sealed, set from_spirit_id and to_spirit_id to the empty string, capability_token and correlation_id to NULL and intent to frame.scrubbed in the same UPDATE as the payload, dormant or active, and leave the five columns alone on a dimensional scrub (kinds 28 and 29); (3) pin with a test that no row whose intent is principal.forget, principal.forget.held, principal.forget.intent or distillate.redacted, or begins principal.uninstall., is rewritten; (4) audit each reader in contract leaf_and_tree.scrub.lookups_after_scrub.audit_in_36_2_B with one test, and stop for a design revision if a reader needs a column; (5) extend the raw byte scan to the five original column values, index pages included; (6) keep as documented negative cases, not fixes: a principal id only in a header column triggers no scrub, and the forget completion row keeps its replay-key correlation id. Limits disclosed and not handled here: contract writer_interlock.erasure_limits. The forget sweep is not redesigned in this epic."]
 refine = true
 plan_checkpoint = true
 
@@ -194,7 +194,7 @@ references = [
   "architecture — _bmad-output/initiative-proven-composable-host/tickets/epic-36-evidence-core/arch-epic-epic-36-evidence-core/contract.yaml (evidence_bundle, epic_exit, writer_interlock)",
   "prd — _bmad-output/initiative-proven-composable-host/tickets/epic-36-evidence-core/prd-epic-epic-36-evidence-core/prd-epic-epic-36-evidence-core.md#chunky-story-slice-map (story map and requirement ownership)",
 ]
-notes = ["Name in the PRD and the design: story 36.3."]
+notes = ["Name in the PRD and the design: story 36.3.", "Design v1.4.0 (2026-12-23): the export warning and the claim row carry the limits of C-10 and C-12: the forget sweep matches payload bodies only, a forget completion row keeps a derived key of the principal in correlation_id, a dimensional scrub keeps the header columns, frame_id stays clear and a peer chooses it on cross-host frames."]
 refine = true
 plan_checkpoint = true
 
@@ -243,7 +243,7 @@ references = [
   "architecture — _bmad-output/initiative-proven-composable-host/tickets/epic-36-evidence-core/arch-epic-epic-36-evidence-core/contract.yaml (retention, epic_exit, control_rows)",
   "prd — _bmad-output/initiative-proven-composable-host/tickets/epic-36-evidence-core/prd-epic-epic-36-evidence-core/prd-epic-epic-36-evidence-core.md#chunky-story-slice-map (story map and requirement ownership)",
 ]
-notes = ["Name in the PRD and the design: story 36.5.", "Decision (operator, 2026-12-23): OD-9 A: erasure overrides the retention floor with a signed scrub receipt."]
+notes = ["Name in the PRD and the design: story 36.5.", "Decision (operator, 2026-12-23): OD-9 A: erasure overrides the retention floor with a signed scrub receipt.", "Decision (Winston, architect, 2026-12-23; design v1.4.0): the exit checks confirm that the RELEASE-HOLDS.md claim row states each key of contract writer_interlock.erasure_limits and the cost in leaf_and_tree.retained_after_scrub.cost (the five committed columns of an erased row cannot be verified)."]
 refine = true
 plan_checkpoint = true
 
