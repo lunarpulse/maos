@@ -1,0 +1,204 @@
+# Epic 38 "Host foreign agents": agreed stories in build order (table order is build order).
+# The real-case corpus is frozen before the epic starts (epic entry condition); it is not a story and this index does not create it.
+# Numeric `after` values refer only to E38 stories; cross-epic prerequisites are in the descriptions.
+# Each story's kernel forecast is 0 (design, kernel ledger). `moves` names the invariant or key result a story moves;
+# `fault_witness` names the planted failure for each control the story adds.
+
+[[entry]]
+id = 1
+type = "story"
+title = "Land the single manifest, wrapper and WIT bump"
+description = "Schema 10, `[cli_wrapper]` 3 and `maos:spirit@2.5.0` land once, additively, exactly as the contract states: the `container` class form with its `[container]` table, `protocol = \"acp\"` with `[cli_wrapper.acp]`, the `capabilities.inference` and `capabilities.tool_call` tables, the `inference` and `tool-call` interfaces and the new `spirit-agent` world. The Host registers both interface versions behind one implementation, schema 9, wrapper 2 and 2.4.0 guests need nothing new, `ABI_VERSION` stays 1, and `STABILITY.md`, the ABI baseline and the version-history table are regenerated. It runs after the corpus freeze (epic entry condition) and nothing else in E38 edits these files afterwards."
+verify = "`cargo xtask check-fixture-frozen` passes with the real-case row frozen and fails a planted edit to its frozen tree and a planted pre-freeze listing of a shared path; schema 9 manifests, wrapper 2 and a built WIT 2.4.0 guest load and run unchanged on the new Host; each valid new declaration parses and each malformed one is refused (container with an absolute, `..` or NUL executable, a missing or default-only `image_pin`, `acp` without `[cli_wrapper.acp]`, a model table on schema 9, a foreign enum value in a native manifest, an unknown key); a spirit-agent component without its declaration fails instantiation with `incompatible_world`; the ABI diff shows version 1 unchanged and `stability-matrix --check` passes."
+covers = ["R1"]
+moves = "INV-10 (compatibility), INV-8 (golden set first)"
+fault_witness = "the malformed-declaration set and the undeclared-import instantiation failure above"
+after = []
+hitl = true
+risk = "high"
+refine = true
+plan_checkpoint = true
+references = [
+  "architecture — _bmad-output/initiative-proven-composable-host/tickets/epic-38-host-foreign-agents/arch-epic-epic-38-host-foreign-agents/contract.yaml (entry_condition, versions, manifest, wit)",
+  "architecture — _bmad-output/initiative-proven-composable-host/tickets/epic-38-host-foreign-agents/arch-epic-epic-38-host-foreign-agents/arch-epic-epic-38-host-foreign-agents.md (D1, D11, Entry condition)",
+  "architecture — _bmad-output/initiative-proven-composable-host/arch-spine-proven-composable-host/arch-spine-proven-composable-host.md (AD-6, AD-12)",
+]
+
+[[entry]]
+id = 2
+type = "story"
+title = "Admit a foreign package through the shared launch gate and carry one verified artifact to launch"
+description = "Extend the launch gate list (E35.7) for the `container` and ACP forms: publisher pin (E35.6), signature, manifest, the new `foreign_agents` switch, the verified lock selected by `image_pin` through `resolve_pin` (never the default entry), executable shape, declared scopes, fs-root names mapped by the new `foreign_fs_roots` key and refused when they overlap a protected root, tool names that the new `foreign_tools` catalogue classifies `cost = free`, an image configuration with no declared volume and no health check (judged by `image inspect` on the pinned digest), and the AD-5 budget policy (E35.5) as a gate verdict in both switch positions. The gate builds one `ForeignLaunchArtifact`; the artifact gate dispatches on form so no foreign form needs a WASM engine or a held component. `validate --host` and boot evaluate the same gate. Starting a run and refusing a paid attempt are witnessed in 38.3, 38.5 and 38.8, where launch and dispatch exist. Adds the failure-mode row `foreign_admission`."
+verify = "A signed non-WASM container package and an ACP package pass `maos preflight` and `validate --host` with the same verdict as the boot gate for unchanged state, with no WASM engine and no component held, and yield one artifact whose pin, executable and shim digest the test reads back; a non-default signed pin is selected by name, and an unsigned, unlisted or default-only pin is refused; rewriting package and pin file, an unstaged image, the `foreign_agents` key absent, an unknown fs-root name, a root equal to, containing or inside a protected root, a tool absent from the catalogue, an image declaring a volume, an image declaring a health check and a missing budget under `refuse` each refuse with no container created; under the default switch the verdict is accepted with the `unbudgeted` warning; an explicit zero is accepted."
+covers = ["R2"]
+moves = "INV-5 (fail closed), INV-3 (same governance), OKR-1 hole 5 parity"
+fault_witness = "each refusal above, with no container created"
+after = [1, "35.5", "35.6", "35.7"]
+hitl = false
+risk = "high"
+refine = true
+plan_checkpoint = true
+references = [
+  "architecture — _bmad-output/initiative-proven-composable-host/tickets/epic-38-host-foreign-agents/arch-epic-epic-38-host-foreign-agents/contract.yaml (admission, host_configuration, durable_operations.protected_roots)",
+  "architecture — _bmad-output/initiative-proven-composable-host/tickets/epic-38-host-foreign-agents/arch-epic-epic-38-host-foreign-agents/arch-epic-epic-38-host-foreign-agents.md (D2, D3, D10)",
+  "architecture — _bmad-output/initiative-proven-composable-host/arch-spine-proven-composable-host/arch-spine-proven-composable-host.md (AD-5, AD-7, AD-15)",
+]
+
+[[entry]]
+id = 3
+type = "story"
+title = "Authorize every foreign network send with a permit bound to the actual request"
+description = "A foreign run's proxy is built from a profile whose constructor takes an `OperationGate` by value, and holds credentials per exact vetted provider authority and none for any other destination. Before sending, the proxy builds one operation from the vetted destination, the effective head and the one buffered body it holds; the gate checks run liveness, capability and scope, policy and, as immediate refusals in this story, an active halt and a required approval, appends the decision row (with a Host-issued `operation_id`) and returns a one-use permit over the whole operation. The send recomputes the digest and re-reads halt and stop state at that instant. Free routes (non-POST, non-provider destinations, token counts, anything the meter calls Unmetered) are decided like billable ones. The meter still runs after the gate and reserves before upstream bytes; a zero budget refuses a paid attempt there. Existing CLI Worker proxies are unchanged. Refusals of a foreign lease, including those before the gate, log only a closed reason and Host-owned identifiers through a foreign sink, never the requested destination. The proxy's buffering, transfer-encoding and redirect refusals are preserved. Adds the row `foreign_operation_gate` and the `foreign.<run>.op.<seq>` rows."
+verify = "Against listening stubs, an in-scope GET to a declared tool destination, a POST to a declared provider and a token-count request each reach their stub once with a decision and never without one; with the gate unreachable, the log append failing, a halt active and approval required, the same requests are refused with typed codes and the stubs see zero connections and zero bytes; a halt raised after the permit was issued and before the write stops that request; a same-length replacement body, a changed header, a permit used twice and a permit for another operation are each refused; on one run the synthetic provider credential reaches the provider stub and does not reach the tool stub; a request outside the declared scope is refused `foreign_scope_denied`; a paid POST under a zero budget is refused `budget_zero` with no arrival and a refused row carrying the same `operation_id` as its decided row; a foreign proxy cannot be constructed without a gate (compile-fail test); a marker placed in a requested destination, path and header of refused requests (invalid head, unsafe resolution, out-of-scope, gate refusal) appears in no decoded refusal row; rows hold no path text, query, header or body."
+covers = ["R3"]
+moves = "INV-2 (mediated or refused), INV-3 (no exempt path)"
+fault_witness = "gate unreachable, failed log append, post-issuance halt, same-length replacement body, reused permit, credential on the wrong destination, each against stubs that count connections"
+after = [2, "35.3"]
+hitl = false
+risk = "high"
+refine = true
+plan_checkpoint = true
+references = [
+  "architecture — _bmad-output/initiative-proven-composable-host/tickets/epic-38-host-foreign-agents/arch-epic-epic-38-host-foreign-agents/contract.yaml (operation_gate, debit)",
+  "architecture — _bmad-output/initiative-proven-composable-host/tickets/epic-38-host-foreign-agents/arch-epic-epic-38-host-foreign-agents/arch-epic-epic-38-host-foreign-agents.md (D4, D10)",
+  "architecture — _bmad-output/initiative-proven-composable-host/arch-spine-proven-composable-host/arch-spine-proven-composable-host.md (AD-3, AD-7)",
+]
+
+[[entry]]
+id = 4
+type = "story"
+title = "Hold an operation on a pending approval or an active halt, and decide it again after"
+description = "Turn the gate's two immediate refusals into holds. A request needing approval is held on a native approval bound to the operation; during a native halt it is held until the halt resolves. A hold is bound to its run, session and turn (a network operation outside a session binds to run and sequence) and is bounded by `foreign_approval_hold_ms`; it ends in a refusal on denial, expiry, a lost approval store, invalidation by cancellation or stop, or a resolution that arrives afterwards. After approval or halt resolution the operation is decided again from the top. The proxy keeps the agent's connection open during the hold and opens nothing upstream. Approval outcomes are also written as `decided` rows because E36 does not bundle `approval_decision_log`. Adds the row `foreign_hold`."
+verify = "With a halt raised, an in-scope operation waits and the stub sees nothing; after the halt resolves it is decided again and, if still permitted, arrives once; with approval pending, denied, expired or the approval store unavailable it is refused and the stub sees nothing; an approval granted after a stop, or after the hold's turn was invalidated, is refused (`foreign_run_not_live`, `foreign_hold_invalidated`); a hold that outlives `foreign_approval_hold_ms` is refused `foreign_approval_expired` or `foreign_halt_hold_expired`; the decided rows show every outcome in order."
+covers = ["R4"]
+moves = "INV-3 (approval and halt with no exempt path), INV-5"
+fault_witness = "approval store lost, hold expiry, late approval after stop, halt resolution between two decisions"
+after = [3]
+hitl = false
+risk = "high"
+refine = true
+plan_checkpoint = true
+references = [
+  "architecture — _bmad-output/initiative-proven-composable-host/tickets/epic-38-host-foreign-agents/arch-epic-epic-38-host-foreign-agents/contract.yaml (operation_gate.holds, host_configuration.foreign_approval_hold_ms)",
+  "architecture — _bmad-output/initiative-proven-composable-host/tickets/epic-38-host-foreign-agents/arch-epic-epic-38-host-foreign-agents/arch-epic-epic-38-host-foreign-agents.md (D9)",
+]
+
+[[entry]]
+id = 5
+type = "story"
+title = "Launch a foreign container with no host workspace, an authenticated shim and a working provider endpoint"
+description = "A new foreign launch path under `maos-bin/src/foreign/` calls `spawn_t3` directly with the artifact's attestation, no workspace (`worker_workspace::create` is never called), the fixed private scratch as cwd, HOME=/tmp, a per-run proxy lease even when no egress is declared, and the statically linked shim (`crates/maos-foreign-shim`) mounted read-only after its digest is compared. The shim is non-dumpable from its first instruction and spawns the agent with an explicit descriptor allow-list (0, 1, 2 on its own pipes; everything else close-on-exec and closed before exec). The run's scoped proxy bearer reaches only the shim, inside the handshake acknowledgement; the forwarder adds it and speaks the reverse-route form, and the agent never holds it. The image configuration is re-checked before create (no declared volume or health check). The runtime client's stdout and stderr are drained and counted, never journaled. The shim, as PID 1, opens the frame stream on a separate local upgrade route, completes a one-time-secret and nonce handshake with the Host, and only then spawns the agent with a cleared environment; it relays bounded messages both ways (fragmented frames reassembled, truncation and oversize refused), reports the agent's stderr only as a count, and serves the in-container forwarder (`127.0.0.1:18080` to the proxy socket, ADR-061) so the agent's ordinary SDK reaches its provider endpoint. Process exit is confirmed through the Host's container custody, not an `exit` frame. First step, before other work: run the frozen real agent's image under the unchanged T3 posture; if it cannot run, stop and re-forecast rather than loosen confinement. Adds the row `foreign_launch`."
+verify = "The real agent's pinned image starts through the artifact and the Host's unpredictable nonce request, sent after launch, returns through the agent; a real SDK request from the real agent, which carries no bearer, ends in an authorised arrival at the provider stub (decided and dispatched rows, provider credential present, operation id received); the agent process has only descriptors 0, 1 and 2 and cannot read the shim's environ, memory or descriptors; inspecting the effective container shows no host bind mount other than the shim and the proxy socket, no image volume, only runtime-private tmpfs mounts from a named allow-list (/tmp and the runtime's default read-only tmpfs mounts) and no health check; a planted secret in the host home, data root and operator workspace is unreadable from inside and no host file changes, including during a halt; a hostile descendant cannot open a direct socket, reach an undeclared mount, fork past the pids limit or use another run's socket; an agent-originated first upgrade, forged hello, exit and stderr-count frames and a second upgrade are each refused and a cut stream stops the run; a tampered image digest, an unstaged image, a wrong shim digest, a missing executable and an unrootless runtime refuse the start; a non-default signed pin runs; the shim starts in an image with no libc; under the default budget switch the run starts with a `budget.<subject>:unbudgeted` warning row."
+covers = ["R5"]
+moves = "INV-2 (no unmediated channel), INV-3"
+fault_witness = "planted host secret and host file, hostile descendant, leaked-descriptor and /proc probes, agent-originated upgrade and forged frames, digest and shim mismatches"
+after = [2, 3]
+hitl = false
+risk = "high"
+refine = true
+plan_checkpoint = true
+references = [
+  "architecture — _bmad-output/initiative-proven-composable-host/tickets/epic-38-host-foreign-agents/arch-epic-epic-38-host-foreign-agents/contract.yaml (launch, frame_stream, kernel_ledger)",
+  "architecture — _bmad-output/initiative-proven-composable-host/tickets/epic-38-host-foreign-agents/arch-epic-epic-38-host-foreign-agents/arch-epic-epic-38-host-foreign-agents.md (D5, D6)",
+  "architecture — _bmad-output/initiative-proven-composable-host/arch-spine-proven-composable-host/arch-spine-proven-composable-host.md (AD-1, AD-7)",
+]
+
+[[entry]]
+id = 6
+type = "story"
+title = "Run the Agent Client Protocol v1 client with parse-before-journal and observation-only tool updates"
+description = "A minimal ACP v1 client in `crates/maos-acp/src/client/` (no SDK; wire version 1, schema v1.39.0) drives an admitted agent through the frame stream: initialize with only the capabilities the granted roots allow, `session/new` with cwd /tmp, no MCP servers and, when the agent advertises it, the granted roots as `additionalDirectories`, prompt, updates, permission requests and cancel. Each line is parsed and size-checked in memory first, and only allow-listed events derived from closed enumerations, counts and lengths are journaled. `session/update` is an observation and triggers no Host action. Permission requests are answered by `foreign_acp_permission` (default reject), choosing only `*_once` options; any other agent request gets -32601; a v2-only agent is refused. `session/cancel` first invalidates the turn's undispatched holds, then answers pending permissions `cancelled`. Adds the row `foreign_acp_stream`. The existing `maos-acp` server is untouched."
+verify = "Against recorded transcripts of the real agent and a hostile-agent fixture: a full session completes; markers planted independently in the agent's stdout message content, its stderr and a tool call's content are absent from the decoded rows of an exported bundle (rows read from the verifier's `rows.jsonl`, not a text search); an agent that never asks permission and one answered `allow_once` leave the stubs with the same zero unlisted effects; `allow_always` is never selected; a replayed permission request id, an unknown method, a version other than 1, an oversize line and a non-ACP line each end the run or return the typed error with no effect; `session/cancel` invalidates a held operation (late approval refused), answers pending permissions `cancelled`, and a `cancelled` stop reason is not recorded as a halt or as process death; an agent without the `additionalDirectories` capability and a run that needs roots is refused at start."
+covers = ["R6"]
+moves = "INV-11 (payloads out of the signed log), INV-3, OQ-13"
+fault_witness = "planted markers in three channels, hostile-agent fixture, permission never asked, replayed id, cancel then late approval"
+after = [4, 5]
+hitl = true
+risk = "high"
+refine = true
+plan_checkpoint = true
+references = [
+  "architecture — _bmad-output/initiative-proven-composable-host/tickets/epic-38-host-foreign-agents/arch-epic-epic-38-host-foreign-agents/contract.yaml (acp, host_configuration.foreign_acp_permission)",
+  "architecture — _bmad-output/initiative-proven-composable-host/tickets/epic-38-host-foreign-agents/arch-epic-epic-38-host-foreign-agents/arch-epic-epic-38-host-foreign-agents.md (D7, Protocol facts)",
+  "external — https://agentclientprotocol.com/protocol/v1/tool-calls ; https://agentclientprotocol.com/protocol/v1/prompt-turn ; https://agentclientprotocol.com/protocol/v1/session-setup (read 2026-12-24)",
+]
+
+[[entry]]
+id = 7
+type = "story"
+title = "Perform a foreign agent's file reads and writes as held, use-time-checked Host operations"
+description = "For an ACP agent whose manifest names fs roots and whose operator mapped them in `foreign_fs_roots`, advertise `fs.readTextFile` (and `fs.writeTextFile` only with a writable root) and handle `fs/read_text_file` and `fs/write_text_file` as Host operations. The Host holds an open directory handle per root and resolves each virtual `/roots/<name>/...` path beneath it at use (no earlier canonicalisation), refuses a root that equals, contains or lies inside a protected root at configuration and at use, creates a missing file under an existing parent and never a directory, and bounds size at 1 MiB. Each operation is decided and logged first; each write is held on a native approval bound to run, session, turn, request, path, length and content hash, and re-checked at the moment of writing (hold valid, run live and not halted, root mode and identity unchanged). Without roots the methods are not advertised and are refused; `terminal/*` stays refused. This is the only durable file effect. Adds the row `foreign_durable_ops`."
+verify = "With a granted root a read, an approved write of an existing file and an approved write that creates a new file succeed once each and the host files hold exactly the approved bytes; a parent directory replaced while the approval was pending cannot redirect the write; `..`, an absolute path outside `/roots`, a symlink out of the root, a protected descendant, a root containing a protected root, an oversize body, content changed after approval, a denied or expired approval and a write during a halt each leave host files byte-identical and the planted secret unread; cancel then late approval leaves the file unchanged, including in the next turn; with no root, or a read-only root for a write, the methods are not advertised and are refused."
+covers = ["R7"]
+moves = "INV-3 (approval and halt), INV-2"
+fault_witness = "replaced parent while held, protected descendant, cancel then late approval, changed content after approval, write during halt"
+after = [4, 6]
+hitl = false
+risk = "high"
+refine = true
+plan_checkpoint = true
+references = [
+  "architecture — _bmad-output/initiative-proven-composable-host/tickets/epic-38-host-foreign-agents/arch-epic-epic-38-host-foreign-agents/contract.yaml (durable_operations)",
+  "architecture — _bmad-output/initiative-proven-composable-host/tickets/epic-38-host-foreign-agents/arch-epic-epic-38-host-foreign-agents/arch-epic-epic-38-host-foreign-agents.md (D5, D8)",
+  "external — https://agentclientprotocol.com/protocol/v1/file-system (read 2026-12-24)",
+]
+
+[[entry]]
+id = 8
+type = "story"
+title = "Give WASM guests mediated inference and free-tool imports with one debit owner"
+description = "Implement the `inference` and `tool-call` imports of `spirit-agent` in `maos-wasm-host`. Inference checks the manifest model declaration, the required `max-output-tokens`, policy, halt and approval, charges through the guarded router driver (the one debit owner for a Host-originated attempt; never a run's proxy) and logs before delivery. A tool call checks the manifest declaration, the operator's `foreign_tools` catalogue (only `cost = free`; an unclassified tool is refused `unpriced` at admission and at call), policy, halt and approval, and logs before delivery; no tool is billable in this epic. An unknown outcome after dispatch is `ambiguous` and never retried. AD-5 applies to the guest's start in both switch positions. Adds the row `foreign_wasm_imports`."
+verify = "A guest calls a declared model and a declared free tool and each reaches a local stub once, after its decided row; an undeclared model, an undeclared tool, a tool absent from the catalogue (`unpriced`), a call with no output cap, an unpriced model, a zero budget and an exhausted budget are refused with no stub effect; concurrent inference calls cannot overspend; each inference attempt leaves exactly one reservation and one settlement or release; a 2.4.0 guest and a schema 9 manifest run unchanged; a guest started with no budget under `refuse` is refused and under the default switch starts with a warning row."
+covers = ["R8"]
+moves = "INV-3, OKR-1 hole 3 (metering) for the import path"
+fault_witness = "uncapped call, unpriced model, unclassified tool, concurrent overspend, ambiguous dispatch"
+after = [1, 3, 4]
+hitl = false
+risk = "high"
+refine = true
+plan_checkpoint = true
+references = [
+  "architecture — _bmad-output/initiative-proven-composable-host/tickets/epic-38-host-foreign-agents/arch-epic-epic-38-host-foreign-agents/contract.yaml (wit, debit)",
+  "architecture — _bmad-output/initiative-proven-composable-host/tickets/epic-38-host-foreign-agents/arch-epic-epic-38-host-foreign-agents/arch-epic-epic-38-host-foreign-agents.md (D10, D11)",
+  "architecture — _bmad-output/initiative-proven-composable-host/arch-spine-proven-composable-host/arch-spine-proven-composable-host.md (AD-5)",
+]
+
+[[entry]]
+id = 9
+type = "story"
+title = "Provide the foreign-run hooks the shared stop sequence calls"
+description = "Build the five hooks of a foreign run on existing primitives and register them behind `stop_foreign_run(run_id, reason)`: fence the gate (new, held and permitted-but-unsent operations refuse at once), revoke run authority and the proxy bearer, cancel in-flight proxy work and the ACP turn (`session/cancel`, holds invalidated, permissions answered `cancelled`), terminate the container process tree, verify termination through container custody (pidfd or runtime inspect). A dispatched, unsettled operation becomes `ambiguous`. This story builds no sequencing, timing or second stop path; E42 owns the shared sequence and its bound and is the integration owner, and until it lands the existing Worker stop path calls the registration on operator revocation. Adds the row `foreign_stop_hooks`."
+verify = "Operator revocation of a running foreign run fences a new, a held and a permitted-but-unsent operation (stubs see nothing), revokes the token and bearer, ends with the container gone and verified, and writes `foreign.<run>:stopped` only after termination is observed; an approval granted after the stop is refused; a native halt resolution after the stop releases nothing; an ACP agent that ignores `session/cancel` and a hostile descendant are terminated; an operation dispatched and unsettled at stop is recorded `ambiguous`, not retried and not reported retracted; each case is its own test."
+covers = ["R9"]
+moves = "INV-3 (halt and stop with no exempt path), AD-13 hooks for OKR-6"
+fault_witness = "uncooperative child, in-flight operation, late approval, late halt resolution, ignored cancel"
+after = [4, 5, 6]
+hitl = false
+risk = "high"
+refine = true
+plan_checkpoint = true
+references = [
+  "architecture — _bmad-output/initiative-proven-composable-host/tickets/epic-38-host-foreign-agents/arch-epic-epic-38-host-foreign-agents/contract.yaml (foreign_stop_hooks)",
+  "architecture — _bmad-output/initiative-proven-composable-host/tickets/epic-38-host-foreign-agents/arch-epic-epic-38-host-foreign-agents/arch-epic-epic-38-host-foreign-agents.md (D9)",
+  "architecture — _bmad-output/initiative-proven-composable-host/arch-spine-proven-composable-host/arch-spine-proven-composable-host.md (AD-13)",
+]
+
+[[entry]]
+id = 10
+type = "story"
+title = "Prove the frozen real case at the receiving end and verify its bundle offline"
+description = "Run the real agent named in the frozen corpus, in a container under the admitted artifact, against the corpus's deterministic local backend on its declared loopback address, with no paid call: the backend scripts the model turns so the real agent performs the permitted effects, a policy-denied effect, an over-budget refusal, a held approval, a halt and a stop. Export the E36 evidence bundle and verify it offline. The harness compares the backend's own request log with `expected/effects.json` by content and by the Host-issued `X-Maos-Operation-Id` against the decoded decided, dispatched and settled rows, writes the unsupported paths as claim boundaries in `RELEASE-HOLDS.md`, and adds the row `foreign_evidence`. E38 does not score OKR-3: E39 owns outside calling and E40 the three-judge scoring."
+verify = "The backend received each allowed effect exactly once, in the expected order and with the expected synthetic content, and a same-length substitute of an allowed effect is detected; it received zero denied, zero held-then-refused, zero allowed-then-budget-refused and zero post-stop requests; every received operation id has decided, dispatched and settled rows in the bundle and every decided:allow without a dispatched row has no arrival; the E36 standalone verifier accepts the bundle offline and the decoded rows hold identifiers and codes only, with the corpus markers in none of them; with the verifier key withheld the claim is withheld; the corpus tree hash is unchanged; the fake-agent control and the hostile fixtures reproduce; every unsupported path is listed in `RELEASE-HOLDS.md`."
+covers = ["R10"]
+moves = "INV-4 (verifiable offline), INV-6 (no gaps), OKR-3 delivery for E40"
+fault_witness = "same-length substitute, budget-refused-after-allow, post-stop arrivals at a counting backend, withheld verifier key"
+after = [6, 7, 8, 9]
+hitl = true
+risk = "high"
+refine = true
+plan_checkpoint = true
+references = [
+  "architecture — _bmad-output/initiative-proven-composable-host/tickets/epic-38-host-foreign-agents/arch-epic-epic-38-host-foreign-agents/contract.yaml (evidence, entry_condition)",
+  "architecture — _bmad-output/initiative-proven-composable-host/tickets/epic-38-host-foreign-agents/arch-epic-epic-38-host-foreign-agents/arch-epic-epic-38-host-foreign-agents.md (D12)",
+  "architecture — _bmad-output/initiative-proven-composable-host/tickets/epic-36-evidence-core/arch-epic-epic-36-evidence-core/contract.yaml (evidence_bundle, verifier)",
+]

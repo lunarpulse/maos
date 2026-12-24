@@ -91,11 +91,14 @@ An operator who runs a self-hosted Host for an audited team can defend what the 
 - Assumption: a native Spirit's run on a real Host counts as the real case for OKR-2 at E36's exit; the foreign-agent bundle is verified at E40's exit.
 - Open question: setup time has never been measured, so the counter-metric "hardening must not lengthen setup" has no baseline until E44's first timed run; E35 to E38 cannot show non-regression before then.
 - Open question: whether `v1.2.0` carries both the audit v2 schemas and the manifest bump (spine SQ-3), and which witness to test against (PRD OQ-10); E37 waits.
-- Open question: which cloud registry first, and whether to wait for ACP v2 to freeze (PRD OQ-13); E40 and E38 wait.
+- Decision (E38 inception, 2026-12-24, PRD OQ-13 in part): E38's ACP baseline is wire version 1 pinned to schema v1.39.0 and ACP v2 stays deferred until it freezes; E38 does not wait for v2.
+- Open question: which cloud registry first (PRD OQ-13); E40 waits.
+- Open question: which real foreign agent is E38's real case (E38 OD-1); a shortlist was delivered 2026-12-24 (recommendation Docker Agent v1.174.0, Apache-2.0; fallback stippi/code-assistant, MIT) and the operator's choice is pending; E38 waits.
 - Open question: who the "users" are that judge real cases while outside users are out of scope (PRD OQ-14); OKR-3's grading at E40's exit waits.
 - Open question: whether narrowing covers skills inside CLI Workers, which decides OKR-4's Excellent band (PRD OQ-11); E41 waits.
 - Open question: which halt benchmark, its licence, and what counts as a reference Spirit (PRD OQ-5); whether the 100 ms stop band is reachable (spine SQ-1); E42 waits, with no spend before.
-- Open question: which interrupted tasks may be re-run and what must not happen twice after a crash (PRD OQ-9, OQ-17); E43 waits.
+- Decision (operator 2026-12-24, E43 OD-1, OD-2, PRD OQ-9, OQ-17): interrupted tasks are re-run only for classes the operator lists in `[host.tasks].replay_safe_classes`, the list empty by default and a class also needing its runner to declare it side-effect-free or effect-keyed; a duplicate is a second task record per scoped key, a second terminal outcome, a second delivery of one attempt, or a delivery of an unlisted class.
 - Open question: E44 has no size and no bootstrap design, and "connection red tapes" is not defined (PRD OQ-1, OQ-2, OQ-3); E44 waits.
-- Open question: E40 at four stories and E43 at fifteen fall outside the six to eleven the effort assessment states (PRD OQ-16); their inceptions wait.
+- Decision (operator 2026-12-24, E43 OD-3, PRD OQ-16): E43 is sixteen stories, 43.0 to 43.15.
+- Open question: E40 at four stories falls outside the six to eleven the effort assessment states (PRD OQ-16); its inception waits.
 - Open question: no date or builders were given (PRD OQ-15); scheduling the first wave waits.

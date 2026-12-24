@@ -1,0 +1,287 @@
+# Epic 43 "Durable tasks and checked ordering" — machine-readable seam contracts.
+# Companion of arch-epic-epic-43-durable-tasks-and-checked-ordering.md. Code read in the main checkout on 2026-12-24.
+# Shapes only: names, enums, codes and ids that stories and sibling epics must not diverge on.
+# Nothing here is built yet. Every file:line names today's code; every external tool claim is dated.
+contract: maos.e43.seams
+version: "0.4.0"
+status: proposed
+consumers:
+  task_store: [E39, E42, E43]
+  task_state_read: [E39, E42]
+  log_append_once: [E36, E43]
+  operator_policy_analysis: [E43]
+
+operator_decisions:             # only what the parents do not settle and an engineer cannot decide
+  OD-1: {question: "which interrupted tasks may be re-run", recommended: "B: the operator lists named replay-safe classes; the only class that can qualify is native.mira.peer_signal, work that provably cannot call inference", holds: ["43.0", "43.5", "43.8"], status: "decided by the operator, 2026-12-24: B, with the empty list as the default"}
+  OD-2: {question: "what counts as a duplicate", recommended: "B: a second task record per scoped key, a second terminal outcome, a second delivery of one attempt, or a delivery of a class not listed under OD-1; effect observations counted only against a cooperating receiver", holds: ["43.0", "43.8"], status: "decided by the operator, 2026-12-24: B"}
+  OD-3: {question: "slice count (PRD OQ-16)", recommended: "A: sixteen stories, 43.0 to 43.15", holds: ["43.0"], status: "decided by the operator, 2026-12-24: A, sixteen stories"}
+  OD-4: {question: "new dependency ruling: TLC and a Java runtime, as an offline development and CI tool", recommended: "A: approve for 43.1 only, never linked into a shipped binary; a refusal does not waive the PRD's model-checking requirement, another checker must then be ruled before 43.1", holds: ["43.1"], status: "decided by the operator, 2026-12-24: A"}
+  OD-5: {question: "new dependency ruling: cedar-policy-symcc, cvc5 and the Cedar upgrade to 4.16.0", recommended: "A: approve for 43.12; symcc and cvc5 only in an out-of-process policy-check tool, the Cedar upgrade in the workspace", holds: ["43.12", "43.13"], status: "decided by the operator, 2026-12-24: A"}
+
+engineer_decisions:             # settled here; reason recorded in the design (Decisions table)
+  replay_window: {key: "[host.tasks].replay_window_days", absent: "7 (never unbounded)", meaning: "a key or message id maps to its task for as long as the task is not terminal, and for this many days after the terminal commit; only then is the same key a new request. Published on both interfaces and in the claim rows"}
+  result_retention: {key: "[host.tasks].result_retention_days", absent: "30", meaning: "sealed result and task row are deleted this long after the terminal commit; the host refuses a configuration whose replay window exceeds it"}
+  max_store_bytes: {key: "[host.tasks].max_store_bytes", absent: "1073741824", meaning: "accept refuses at the cap; nothing live is evicted"}
+  replay_safe_classes: {key: "[host.tasks].replay_safe_classes", absent: "empty: no class is re-run", meaning: "a class is re-run only if its runner declares it side_effect_free or effect_keyed for this input and the operator lists its id"}
+  max_dispatches: {key: "[host.tasks].max_dispatches", absent: 2, meaning: "dispatches with dispatch_possible set, per task; the next crash fails the task as retry_exhausted"}
+  client_epoch: "none: neither door nor A2A clients carry an epoch today, so none is invented; a live task's mapping never expires, so no stale retry can be mistaken for new intent while the task runs"
+  policy_baseline: "provisioned by an authenticated operator through a door verb that submits policy text and matrix, analyses them and records the first approved snapshot; until then the Host runs today's boot behaviour and reports policy_unapproved"
+  cedar_version: "the workspace moves to the Cedar version SymCC requires exactly; one semantics for runtime and proof"
+
+identities:
+  task_id: {type: ulid, minted: "inside the accept transaction", stable: "for the life of the task", visible: "to callers, GET, peers, audit rows"}
+  attempt_id: {type: ulid, minted: "by begin_attempt, committed before any dispatch", used_as: ["TaskAssign frame_id", "reply route correlation (reply_correlation(Task, attempt_id))", "turn:<attempt ulid> ledger key", "task.orphaned correlation"], never_reused: true, maps_to_task: "attempt table, durable"}
+  effect_key: {value: "task_id plus class id", stable_across_attempts: true, delivered_to: "native runners and fixture receivers only; installed Spirits have no field for it, so no installed class is effect_keyed"}
+  requires_assertion: {value: "true when the accepting door call carried an SSO assertion; false otherwise and for every A2A peer task", persisted: "nonsecret flag in the task row; the assertion itself is never stored", effect: "a recovered task with the flag set fails assertion_not_replayable before ANY dispatch, the first included; a task without it ran under the environment identity (assertion_supply.rs:3-8,62-75) on its first run too, so recovery does not change the acting principal"}
+  operation_id: {persisted: "with acceptance, in the task row", used_for: "receipt reconciliation by exact id: intent operator.ask.<operation_id>:completed"}
+  scoped_key_digest: {door: "HMAC-SHA256(idem_key, 'door' || actor || spirit || key)", a2a: "HMAC-SHA256(idem_key, 'a2a' || peer || spirit || messageId)", idem_key: "HKDF of the task-store master key, label maos.task.idem.v1", legacy: "ask_replay_key SHA-256 (directed_task.rs:323-332) accepted for import only"}
+  request_fingerprint: {value: "HMAC-SHA256(idem_key, origin || actor || spirit || text)", excludes: ["assertion", "operation_id", "timestamps"], checked: "inside the accept transaction, never before it"}
+
+measurement:                    # OKR-7, graded per release
+  denominator: "committed task ids: every task row the store committed, read from the store ledger by the evaluator, independent of any response"
+  acknowledged: "ids a caller saw acknowledged; reported separately, never the denominator"
+  independent_second_source: "each case in the frozen manifest declares which logical tasks its kill point leaves committed; the evaluator requires the manifest set and the store ledger set to be equal"
+  passes_when:
+    - "committed ids is non-empty"
+    - "committed ids equals the ids that have exactly one terminal outcome from the case's permitted set"
+    - "no acknowledged id is absent from the ledger"
+    - "zero duplicates under the approved OD-2 definition"
+  reported_separately: [committed, acknowledged, committed_not_acknowledged, outcomes_by_code, deliveries_per_attempt, deliveries_per_task, effect_observations, unknown_outcomes, boundaries_exercised]
+  fails_when: ["denominator is empty", "a committed id has no terminal outcome", "a committed id has two", "an acknowledged id is not committed", "a case's point was not reached", "any declared crash point has no case"]
+
+fixture:
+  owner: "43.0"
+  location: crates/maos-eval/fixtures/task-crash-v1/
+  frozen_together: ["case list as selected for the ruling", "crash_boundary_manifest", "expected_outcomes", "permitted_outcome_sets", "erasure expectations", "safe-class list used by retry cases", "reachable bands"]
+  after_decisions: ["OD-1", "OD-2", "OD-3"]
+  case_selection: {OD-1_A: "K09 and the safe variant of K12 are replaced by the all-fail expectation; Good re-run is unreachable and the report says Passable is the ceiling", OD-1_B: "cases as listed", OD-1_C: "retry-all cases replace the unsafe expectations; recorded as not recommended", OD-2_A: "duplicate cases check task records only", OD-2_B: "cases as listed", OD-3_B: "the manifest is cut to the ruled slicing before the freeze"}
+  commit_order: "a distinct preparatory commit; then the evaluator; the xtask commit-order check fails the reverse; 43.12 and every other story that moves an OKR-1 leg start only after that commit (AD-12)"
+  changes: "new version and explicit regrade; frozen bytes never change"
+  properties: [nonempty, versioned, frozen, crash_boundary_manifest, expected_outcomes, concurrent_key_retries, no_key_lost_ack, rotation, log_fault, uncertain_effect, retry_delivery, no_remaining_target, restore_mismatch, stale_attempt, requires_assertion]
+  baseline: "run on today's tree by killing at log-observable events only; recorded, never declared passing"
+  policy_cases: "not in this fixture: the policy gate is not a graded key result; its cases live with 43.12 and 43.13"
+
+store:
+  owner: "43.2 builds it, 43.3 wires intake, 43.5 and 43.6 add attempts and terminal"
+  engine: rusqlite
+  home: crates/maos-task-store
+  opener: "AD-8 helper: WAL, synchronous=FULL verified after set, mode 0600, one file writer, exclusive lifetime flock, durable fence on a failed commit, fsync, directory sync or synchronous verification; the next open refuses until an operator clears it; crash-injection points compiled only under feature crash-points"
+  lifetime_lock: "a flock held for the process lifetime; it is ownership, not a task or audit lock, and is exempt from the no-nesting rule"
+  tables:
+    meta: {columns: [schema_version, store_id, created_ns, cutover_ns, log_high_water_rowid, seal_key_id], note: "store_id is also written to the log as the store_opened claim (from 43.4) and to a sidecar marker file"}
+    task: {columns: [task_id, spirit_id, origin, actor, state, accepted_ns, ended_ns, reason, halt_id, halt_state, operation_id, request_fingerprint, requires_assertion, class_id, current_attempt, erasing, sealed_request, sealed_result, seal_version, seal_key_id, acceptance_logged, terminal_logged, claims_retiring, claims_retired, replay_until_ns, commit_seq], states: [accepted, running, completed, failed, halted, orphaned], note: "interrupted is never a stored state; sealed_request is nulled in the terminal transaction; class_id is decided at accept from the input and persisted; replay_until_ns is null until the terminal commit and then ended_ns plus the replay window"}
+    idem: {columns: [scope, key_digest, legacy_digest, task_id, created_ns], unique: "(scope, key_digest)", expires: "never while the task is non-terminal; at replay_until_ns after the terminal commit"}
+    attempt: {columns: [attempt_id, task_id, n, class_id, begun_ns, dispatch_possible, ended], unique: "(task_id, n)", states: [prepared, dispatched, abandoned_not_dispatched, interrupted, ended], dispatch_possible: "set by mark_dispatching, its own store transaction committed and synced BEFORE the router is called; the store, not the log, is the authority on whether delivery may have happened"}
+    ledger: {columns: [task_id, commit_seq, terminal_code, erased], rule: "ids and codes only; a row is pruned only when claims_retired=1 and result retention has passed, after folding into ledger_summary (counts per terminal code and a rolling digest); the evaluator reads a fresh store per case so pruning never reduces a suite denominator"}
+    task_key: {columns: [task_id, wrapped_data_key], note: "per-task data key; deleted with the ciphertext on erasure"}
+    tombstone: {columns: [scope, key_digest, expires_ns], note: "keyed digest only; inserted in the SAME transaction that deletes the idem row"}
+  accept_transaction: {mode: "BEGIN IMMEDIATE", writes: [task, task_key, idem, ledger], checks: ["scoped key lookup (new and legacy digest)", "request fingerprint equality", "per-Spirit, host and a2a quotas counted from non-terminal rows in the same transaction", "store size under max_store_bytes"], durable_before: "any acknowledgement"}
+  retry: {same_request: "original task, state, original operation_id and replay window", different_request: typed_conflict, unreadable: refuse, no_key: "fresh task; a retry after a lost acknowledgement cannot be deduplicated and is disclosed"}
+  late_retry: "a key retried after replay_until_ns is a new request by design; the window is published in the door ask answer and GET, in the A2A task view metadata (field chosen in 43.3 from a2a_view.rs) and in both claim rows"
+  retention_rule: "the Host refuses a configuration whose replay window exceeds result retention"
+  exhaustion: "refuse acceptance at max_store_bytes, never evict a live identity"
+  sealing: "see sealing"
+
+sealing:
+  primitive: "maos-secrets seal_at_rest and open_at_rest (crates/maos-secrets/src/lib.rs:485-560): envelope, a fresh data key per task wrapped by a KeyManagementPort, AES-256-GCM through the crypto provider"
+  never_used: ["seal_at_rest_opt with None (returns plaintext, lib.rs:526-536)", "EnterpriseRuntime::seal_row_at_rest with KMS disabled (returns plaintext, enterprise_identity.rs:462-466)"]
+  additive_change: "a variant of seal_at_rest taking associated data (task_id, kind, schema_version) because today's associated data is the constant b'maos.at-rest.v1' (lib.rs:505,560), which lets a ciphertext move between rows undetected"
+  key_port: "the enterprise KMS when configured and healthy; otherwise LocalMasterKeyKms (lib.rs:445-480) over a 32-byte master key created at first open and held in the Host secret store; custody and its source are chosen in 43.2 from the stores at lib.rs:61-430"
+  refuses_when: ["no key port", "key port unhealthy", "key unreadable", "kms-fault-inject build (already a compile error in release, lib.rs:16-17)"]
+  stores_sealed: [request_text, "result: exactly the caller-facing text, the runner's answer passed through the same CorpusBackedRedactionPolicy the log applied (redaction.rs:27-57), exposed from maos-iac; the raw answer is never stored; an A2A peer task whose redaction cannot be applied fails reply_unavailable as today (directed_task.rs:1147-1161)"]
+  stores_plain: ["ids", "state", "reason code", "actor", "origin", "spirit id", "timestamps"]
+  never_stored: ["bearer credentials", "assertions", "provider keys"]
+
+intake:
+  owner: "43.3"
+  single_path: "DirectedTasks::accept_as calls TaskStore::accept; the in-memory keys map, Live.record, the finished queue and the accepted flag are removed"
+  door: {admission: "operator_door.rs:3845-3877 writes the decision row and no longer looks up a replay for ask", accept: "operator_door.rs:3495-3510 calls accept_admitted with the operation id", replay: "the store answers; replayed_ask (3745-3795) reconciles the receipt by the ORIGINAL operation id", key_correlation: "new completion rows carry no key hash as correlation (operator_door.rs:4060-4071 and 4119-4160 change)"}
+  receipt_rule: "a replay whose original operation never wrote its completion row and is not pending is answered by the replay's own completion row, which names the original operation; ReceiptMissing remains only for the replay's own failed row write"
+  a2a: {accept: "a2a_authority.rs:180 calls accept_peer with the messageId", conflict: "same scope with different content maps to A2aError::InvalidParams, chosen and tested in 43.3; accept_error today sends everything but queue-full to Internal (a2a_listener.rs:758-765)", consent_and_quotas: preserved}
+  opens_before_runners: true
+  typed_failures: [task_store_fenced, task_store_unavailable, task_seal_unavailable, key_conflict, accept_audit_unavailable]
+  legacy: {key_import: "key rows still in the live log are imported with legacy_digest and no fingerprint; a retry under such a key returns the original with fingerprint_unchecked true until cutover_ns + replay_window", result_import: "retained results are copied into sealed_result; the log copy stays as historic evidence", unreadable_or_rotated: "not imported; disclosed"}
+  old_writer_detection: "every boot scans the live log from meta.log_high_water_rowid for task.<id>:accepted rows whose id is not in the ledger; each is imported with the legacy outcome precedence (terminal row, else reply row, else orphan row) and failed legacy_interrupted only when none exists, and reported as legacy_writer_detected. Detection covers surviving evidence only: a row an older binary accepted and that rotated or expired before the upgrade is never seen, and that case is disclosed"
+
+log:
+  owner: "43.4 (rows, claims, retirement), 43.7 (content projection and the delivery argument)"
+  requires: "E36 writer_interlock (36.2D) and the store_bytes counter (36.2A)"
+  append_once:
+    api: "a new fallible method on the log adapter; no panic path; returns Written or AlreadyExists with the original frame id"
+    atomic_in_log_db: "under the rotation gate and an IMMEDIATE transaction: insert the frame row and the claim"
+    claim_table: {name: transparency_log_task_events, columns: [task_id, event_kind, frame_id, committed_ns], key: "(task_id, event_kind)", event_kinds: [accepted, terminal, store_opened], immutable: "a BEFORE UPDATE trigger like transparency_log_apply_completion_immutable (transparency_log.rs:791-793) and a BEFORE DELETE trigger that aborts unless maos_tlog_writer() is 1, so only the retirement path deletes", precedent: "transparency_log_apply_completion, which is independent of row retention (transparency_log.rs:776-795), and the permanent delegation claim (transparency_log.rs:1795-1830)"}
+    frame_id: "deterministic function of (task_id, event_kind), so the frame primary key also refuses a second row while the live row exists"
+    why_not_sealed_ids: "transparency_log_sealed_ids rows are deleted when their segment expires (rotation.rs:1090-1113), so neither the row nor the frame-id lookup can distinguish never written from written and expired"
+    content: "task id, spirit id, origin, actor, accepted_ns or state, reason code, halt id; never text, result or assertion"
+    writer: "open_log_connection with maos_tlog_writer(); no INSERT OR REPLACE; no direct segment write"
+    lock_order: "E36 writer_interlock.lock_order; the task store lifetime flock is held throughout and is not part of the order; no task transaction or short mutex is held while taking rotation gate, erasure holds, adapter mutex or the log write transaction"
+    after_expiry: "the live row is gone; the claim and the E36 expiry receipt remain; append_once reports AlreadyExists and inserts nothing"
+  claim_retirement:
+    rule: "one rule for every claim kind of a task: when the task is terminal, terminal_logged is 1 and replay_until_ns has passed, three idempotent steps. (1) store transaction sets claims_retiring=1. (2) one log transaction deletes the task's claims, decrements tlog_state.store_bytes by their bytes plus 48 per row and writes a metadata row task.<id>:claims_retired. (3) store transaction sets claims_retired=1. Recovery repeats whichever step is pending."
+    restore_condition: "the restore fence condition is acceptance_logged=1 AND claims_retired=0 AND claims_retiring=0 AND no claim; a retired task is healthy"
+    accounting: "claims count in store_bytes from insert (E36 contract.yaml:192) and leave it on deletion, so rotation_trigger (rotation.rs:660-671) never sees them as live data"
+    budget: "claims exist only for tasks that are non-terminal or inside terminal plus replay window, at most three kinds per task and about 100 bytes each; max_store_bytes and result retention bound the number of tasks; a test shows a healthy day-eight reboot and a bounded claim table after a long run"
+  error: "an uncertain index or log is a fence on delivery for that task, never a second insert"
+  assignment_and_reply_projection:
+    rule: "the audit row of a directed-task assignment or reply stores metadata only: attempt id, kind, byte length, scope count; the delivered frame is unchanged"
+    selected_by: "a trusted DirectedTaskDelivery {task_id, attempt_id} argument added in 43.7 to deliver_typed_inner and to the scheduled write path (drr_scheduler.submit_correlated into insert_routed_frame_correlated); today deliver_typed(frame, pid, token) carries no task label or attempt (adapter.rs:743-755,815-822). The router checks frame_id == attempt_id, kind TaskAssign and the shell pseudo-address and refuses otherwise. Only run_turn with ReplyLabel::Task constructs it; every other caller passes None, so shell REPL turns and all other frames are unchanged and a test proves it on the direct and the scheduled path. Reply rows use the one-shot Task reply route, not the argument. ReplyLabel::Shell uses the same pseudo-address and the same run_turn (installed_spirits.rs:349-355,497-525,587-599; mailbox.rs:360-378) and is not changed"
+    native_reply: "native_task.rs:262-282 writes {len}; the answer goes only to the pump"
+    unknown_shape: "a payload the projection cannot describe refuses the write, so nothing is delivered"
+    scope: "directed-task frames only; delegation and Spirit-to-Spirit frames are not changed here"
+    caller_facing_result: "separate from the audit row: the sealed result is the redacted caller-facing text; peers see it exactly as today"
+    secret_redaction: "CorpusBackedRedactionPolicy stays; it removes secret patterns and is not task-text suppression"
+
+terminal:
+  owner: "43.6"
+  authority: "two conditional updates and no other path to a terminal state. terminalize(task_id, attempt_id, proposal): WHERE state = running AND current_attempt = :attempt_id AND erasing = 0; returns Won, AlreadyTerminal(existing) or StaleAttempt. fail_unstarted(task_id, reason): WHERE state = accepted (running iff an attempt is active, so accepted means no active attempt); used for spirit_unloaded, spirit_quarantined, assertion_not_replayable and accept_audit_unavailable without inventing an attempt"
+  stale_attempts: "the mailbox already refuses a reply whose correlation is another attempt's (mailbox.rs:283-300); the store refuses a proposal naming a superseded attempt, so a delayed old proposal cannot finish a task whose attempt 2 is running"
+  precedence: "halted over completed over orphaned over failed; evaluated once, by one pure function, on the evidence held at commit time"
+  evidence_sources: {halt: "HaltRegistry::halt_metadata_for_spirit, memory only (halt/mod.rs:101-110)", reply: "the answer the runner returned in this process, passed through caller-facing redaction", orphan: "task.orphaned row for turn:<attempt>", failure: "the runner's typed failure"}
+  recovery_never_upgrades: "recovery may fail or re-run a task; it never produces completed or halted from reconstructed evidence, because the answer and the halt are durable only through the terminal commit"
+  caller_visibility: "no path gives a directed-task client an answer before terminal publication: run_turn returns to the pump and blocking A2A reads, waits and reads again (installed_spirits.rs:552-563; a2a_listener.rs:796-836). The suite asserts from outside that no caller sees a terminal answer before the commit and that an answer already observed survives a restart unchanged"
+  one_transaction: "state, reason, halt, sealed redacted result, attempt end, terminal_logged=0, replay_until_ns, ledger terminal_code"
+  publication: "publish(task_id) reads the committed row and updates caches and wakes waiters; a second call changes nothing"
+  read_path: "TaskStore::view is the only reader for GET /v1/tasks/{id}, a2a tasks/get, list_for_peer, replay_of and the pump; TaskHost::read_back, reply_result, find_key and the log read-back functions are removed except the import scan"
+  peer_view: "wire_state maps stored states only; a non-terminal state is never reported failed; TaskState::Interrupted and its arms in a2a_view.rs:62-75 are removed; a2a_view.rs:80-89 receives only the redacted caller-facing result"
+  audit_row: "task.<id>:<state> via append_once after the commit, then terminal_logged=1; completed gets a row too"
+  stop_path: "a stop during shutdown leaves the task running; boot recovery classifies it"
+
+attempts_and_recovery:
+  owner: "43.5 (attempts, dispatch marker, class declaration, re-run gate), 43.8 (recovery)"
+  begin_attempt: "transaction: insert attempt n+1 with a fresh id, set task.current_attempt and state=running; then mark_dispatching in a second transaction; both committed before delivery"
+  dispatch_evidence: {rule: "attempt.dispatch_possible in the store, for installed and native runners alike; no log row is consulted, so segment expiry or a log restored alone cannot make a possibly dispatched attempt look never sent", order: "begin_attempt commits; mark_dispatching commits and syncs; only then the router or handle_task is called"}
+  runner_trait: "TaskRunner::run receives AttemptCtx {task_id, attempt_id, effect_key, class}; TaskRunner::class_for(input) declares {id, effect: side_effect_free | effect_keyed | unknown}"
+  classes: {native.mira.peer_signal: {effect: side_effect_free, when: "the peer text parses as a valid AnomalySignal before any inference is considered (spirits/mira/src/task.rs:343-346)", guard: "a re-run attempt is passed NO inference port, so it cannot call inference even if misclassified; a test port that fails when called proves it", evidence: "native_task.rs:317-325 (no memory, no advisory route, no halt) and task.rs:343-371 (free text is the only path to port.complete)"}, native.mira.peer_free_text: {effect: unknown, reason: "port.complete can submit and bill a provider call", test: "free text is never re-run"}, native.mira.operator_turn: {effect: unknown}, "installed.<spirit>": {effect: unknown}}
+  retry_rule: "after a crash an attempt with dispatch_possible=0 is abandoned and a new attempt begins, whatever the class; an attempt with dispatch_possible=1 is re-run only if its persisted class_id is declared side_effect_free or effect_keyed AND listed in replay_safe_classes AND dispatches with dispatch_possible=1 < max_dispatches; otherwise the task fails. A log restored alone changes none of this"
+  assertions: "a task with requires_assertion fails assertion_not_replayable through fail_unstarted (or terminalize if an attempt was active) before any recovered dispatch; no stored assertion exists"
+  rechecked_on_retry: ["Spirit running and not quarantined", "budget", "approval", "halt state"]
+  recovery_runs: {pass_1: "once at Host start, after the store opens, before any intake, with no runner registered: acceptance rows, terminal rows, claim retirement, classification of every non-terminal task, failing the ones that cannot run", pass_2: "TaskRegistry::boot_complete, called once at the end of boot composition whatever runners were configured: fails every still-queued task whose Spirit has no runner as spirit_unloaded"}
+  composition: "store, log writer and recovery are built at one point in main.rs before the installed-manifests condition at main.rs:5261-5278 and the native registration at main.rs:7345-7372; both sites call register on the one registry"
+  reasons_added: [interrupted_effect_unknown, interrupted_after_reply, retry_exhausted, accept_audit_unavailable, dispatch_evidence_unavailable, assertion_not_replayable, legacy_interrupted]
+  reasons_kept: [dispatch_refused, session_ended, spirit_unloaded, spirit_quarantined, reply_unavailable]
+
+crash_points:                   # one case per row in the design's crash table; names exist only under feature crash-points
+  mechanism: "the process stops at the named point, prints it, and the harness sends SIGKILL; fault points inject an I/O error instead"
+  shipped_build: "built without the feature; a release check fails if any crash-point symbol is present"
+  case_owner: {"43.2": [K02], "43.3": [K01, K07, K20, K23], "43.4": [K03, K04, K05, K06, K19, K36], "43.6": [K14, K15, K16, K17, K34], "43.8": [K08, K09, K10, K11, K12, K13, K18, K21, K22, K32, K33, K35], "43.10": [K24, K25, K26, K27, K28, K38], "43.11": [K29, K30, K31, K37, K39]}
+  interim_rule: "from 43.3 until 43.8 lands, boot requeues accepted tasks and fails any task left running as interrupted_effect_unknown; 43.8 replaces that rule"
+  external_assertions: "K12, K15 and K17 also assert from outside the process that no caller saw a terminal answer before the commit and that an answer already seen survives the restart unchanged"
+  cases:
+    K01: {point: task_store.accept.before_commit, test: "task_crash::k01_kill_before_store_commit"}
+    K02: {point: task_store.commit.sync_fault, test: "task_crash::k02_ambiguous_accept_commit_fences"}
+    K03: {point: accept.after_store_commit, test: "task_crash::k03_kill_after_store_commit_before_acceptance_row"}
+    K04: {point: audit.append_once.before_commit, test: "task_crash::k04_kill_inside_acceptance_append"}
+    K05: {point: audit.append_once.after_commit, test: "task_crash::k05_kill_after_acceptance_row_before_marker"}
+    K06: {point: accept.after_marker, test: "task_crash::k06_kill_after_marker_before_enqueue"}
+    K07: {point: accept.after_response, test: "task_crash::k07_kill_after_acknowledgement"}
+    K08: {point: attempt.after_begin_commit, test: "task_crash::k08_kill_after_attempt_row_before_dispatch_marker"}
+    K09: {point: dispatch.after_marker, class: "native.mira.peer_signal", test: "task_crash::k09_native_signal_task_killed_after_claim_is_rerun_once_without_inference"}
+    K10: {point: dispatch.after_marker, class: "installed, unknown", test: "task_crash::k10_installed_task_killed_after_claim_fails"}
+    K11: {point: runner.mid_turn, test: "task_crash::k11_kill_mid_turn_by_class"}
+    K12: {point: reply.after_reply_row, variants: [peer_signal_safe, unsafe_class], test: "task_crash::k12_kill_after_reply_row_before_terminal"}
+    K13: {point: terminal.before_commit, class: "native.mira.operator_turn", with: halt_and_reply, test: "task_crash::k13_unsafe_turn_halt_and_reply_then_kill_never_completed"}
+    K14: {point: terminal.sync_fault, test: "task_crash::k14_ambiguous_terminal_commit_fences"}
+    K15: {point: terminal.after_commit, test: "task_crash::k15_kill_after_terminal_commit_before_terminal_row"}
+    K16: {point: audit.terminal_row.after_commit, test: "task_crash::k16_kill_after_terminal_row_before_marker"}
+    K17: {point: publish.after_marker, test: "task_crash::k17_kill_after_terminal_before_publication"}
+    K18: {point: recovery.mid_pass, test: "task_crash::k18_kill_inside_recovery_then_recover_twice"}
+    K19: {point: rotation.mid_seal_and_after_expiry, test: "task_crash::k19_rotation_and_expiry_between_kill_and_restart"}
+    K20: {point: accept.after_store_commit, with: concurrent_identical_retry, test: "task_crash::k20_concurrent_identical_requests_across_a_kill"}
+    K21: {point: attempt.second_dispatch_marker_commit, test: "task_crash::k21_second_marked_dispatch_exhausts_retries"}
+    K22: {point: boot.no_runner, variants: [installed_only, native_only, no_target], test: "task_crash::k22_restart_with_no_remaining_target"}
+    K23: {point: migrate.mid_import, test: "task_crash::k23_kill_during_legacy_import"}
+    K24: {point: erase.after_intent, test: "task_crash::k24_erase_kill_after_intent"}
+    K25: {point: erase.after_content_delete, test: "task_crash::k25_erase_kill_after_content_delete"}
+    K26: {point: erase.after_mapping_delete_and_tombstone, test: "task_crash::k26_erase_kill_after_mapping_delete_and_tombstone_commit"}
+    K27: {point: erase.before_wal_truncate, test: "task_crash::k27_erase_kill_before_wal_truncate"}
+    K28: {point: erase.after_complete, test: "task_crash::k28_erase_kill_after_completion"}
+    K29: {point: restore.store_behind_log, test: "task_crash::k29_task_store_older_than_log_fences"}
+    K30: {point: restore.log_behind_store, test: "task_crash::k30_log_older_than_store_marker_fences"}
+    K31: {point: restore.store_missing_with_marker, test: "task_crash::k31_missing_store_with_marker_fences"}
+    K32: {point: attempt.second_begin_commit, test: "task_crash::k32_second_attempt_never_marked_is_abandoned_and_a_third_runs"}
+    K33: {point: dispatch.after_marker_then_expiry, class: "installed, unknown", test: "task_crash::k33_dispatched_unsafe_task_across_segment_expiry_fails"}
+    K34: {point: terminal.stale_attempt, variants: [late_wire_reply, stale_store_proposal], test: "task_crash::k34_stale_attempt_cannot_finish_the_task"}
+    K35: {point: recovery.requires_assertion, test: "task_crash::k35_recovered_task_needing_an_assertion_fails_before_any_dispatch"}
+    K37: {point: restore.log_only_rolled_back_before_dispatch, test: "task_crash::k37_log_restored_alone_to_before_dispatch_causes_zero_redeliveries"}
+    K38: {point: erase.live_task, variants: [late_runner_result, retry_during_window], test: "task_crash::k38_erasing_a_live_task_fences_terminalizes_and_tombstones_with_its_deadline"}
+    K39: {point: restore.after_ledger_pruning, test: "task_crash::k39_reboot_after_task_pruning_with_audit_rows_present_is_healthy"}
+    K36: {point: claims.retirement_step, variants: [after_step_1, after_step_2, after_step_3], test: "task_crash::k36_claim_retirement_is_crash_safe_and_day_eight_reboot_is_healthy"}
+
+erasure:
+  owner: "43.10"
+  protocol: "transaction 1 (the intent): set erasing=1; if the task is not terminal, end any active attempt and move it to failed reason erased with ended_ns now and replay_until_ns = now + replay window, so a late runner's terminalize is refused (erasing=1, and the task is already terminal) and its result is never stored; no delivery or admission for the identity once it commits. Then delete sealed content and task_key. Transaction 2: delete the idem rows and insert their tombstones (digest and expiry = the task's replay_until_ns) together. Truncate the WAL; complete. Recovery finishes an intent found at boot before intake opens"
+  live_task: "an erased task that was running is therefore terminal before its mapping is replaced, so every tombstone has a deadline; the Spirit's turn already in flight cannot be recalled by E43 (stop is E42's) and its effects are not undone; that is disclosed"
+  tombstone_input: "the key digest is read from the idem row inside transaction 2, never reconstructed from the task row (which holds a fingerprint, not the key digest)"
+  verify_before: "the sentinel text and result decrypt from the store with the key present"
+  verify_after: "the ciphertext, wrapped key and index rows are gone; the sentinel is absent from the database, WAL and a byte scan; a retry under the tombstone does not create a task; after the window the retry is a new task, as published"
+  both_sides_of_expiry: true
+  log_side: "audit rows hold no text; actor is erasure-sensitive and handled by E36's forget flow (E36 contract erasure_limits)"
+  limits: [filesystem_snapshots, backups, exported_bundles, ssd_wear_leveling, external_systems, raw_media, in_flight_effects]
+
+restore:
+  owner: "43.11"
+  integrates_with: "maos-cli backup (crates/maos-cli/src/backup.rs:62,118; subcommands.rs:988) and maos-audit backup cross-check"
+  generation_manifest: {fields: [store_id, store_commit_seq, ledger_digest, log_row_count, log_head, signer_state_digest, seal_key_id, segment_registry_digest], written: "by a quiesced backup, one manifest for task store, live log, segment registry, signer state and key custody id", checked: "by the restore command before the Host starts"}
+  detected: [{case: "task store older than the log", signal: "a claim (accepted or terminal) names a task id missing from the store ledger or less advanced than the claim; only CLAIMS are used, never plain log rows, because claims retire (claims_retired=1) before the ledger row is pruned and result retention is at least the replay window, so a healthy store always holds the ledger row of any surviving claim; no pruning boundary is needed", result: fence}, {case: "log older than the store", signal: "a task with acceptance_logged=1, claims_retired=0, claims_retiring=0 and no claim; a retired task is healthy", result: fence}, {case: "store missing or replaced", signal: "sidecar marker or task.store:opened claim names a store_id the open store does not have", result: fence}, {case: "sealing key missing", signal: "unwrap fails", result: fence}]
+  not_detected: [{case: "task store, log, signer state and sidecar marker all restored to one earlier consistent point", effect: "tasks accepted since are gone from both; a keyed retry creates a new task and can repeat an effect; the log forks under the same origin", reason: "same limit as E36 paired_restore_of_database_and_signer_state; only a later head held outside the Host reveals it", mitigation: "operator keeps the manifest and a later head off-host; E37 truncated-tail work"}, {case: "log restored to just before an acceptance append with the store before its marker", effect: "indistinguishable from the ordinary missing-append crash; recovery appends one new acceptance row to the restored log", reason: "marker is 0, so nothing was delivered"}]
+  log_only_rollback: "a log restored alone to after acceptance and before dispatch leaves the store attempt with dispatch_possible=1; recovery reads the store, so an unsafe class fails and nothing is redelivered (K37)"
+  downgrade: {status: "unsupported and not prevented", reason: "the previous binary's constructors do not open the task store (main.rs:5261-5278, 7345-7372) and E36's writer guard is a guard, not a barrier (E36 contract.yaml:759-767)", after_the_fact: "old_writer_detection at the next start imports what surviving log rows show and reports legacy_writer_detected; rows an older binary accepted and that rotated or expired before the upgrade are never seen, and that case is disclosed in the claim row"}
+
+model:
+  owner: "43.1"
+  candidate: {tool: TLC, release: v1.8.0, artifact: tla2tools.jar, sha256: "146093074e502bcb04763af8c32bb70d29f7ce7bc1a0f1107b139725385dcf89", source: "https://api.github.com/repos/tlaplus/tlaplus/releases/tags/v1.8.0", read: "2026-12-24", release_published: "2026-12-24"}
+  unverified_until_43.1: [JRE version and license, offline image, license of the jar, export-control record, a run on this machine]
+  home: docs/formal/
+  actions_modelled_separately: [client_request, store_commit, acceptance_append, marker, enqueue, begin_attempt, dispatch_append, mailbox_delivery, reply_produced, terminalize, terminal_append, crash, recover, rotate_and_expire, checkpoint]
+  bounds: "two callers, two keys, two tasks, at most two attempts per task, two crashes, one rotation"
+  invariants: [unique_scoped_accept, one_acceptance_row_per_task, store_commit_before_acceptance_row, acceptance_row_before_assignment_row, assignment_row_before_delivery, retry_attempt_is_deliverable, only_current_attempt_terminalizes, claimed_dispatch_survives_expiry, one_terminal_per_task, completed_has_stored_result, recovery_never_completes, no_delivery_after_terminal, checkpoint_covers_committed_rows_only, recovery_classifies_every_task_without_runner]
+  independence_check: "a reachability run shows a state with delivery done and the checkpoint behind; delivery never waits for a checkpoint (AD-10)"
+  mutants: [log_only_restore_authorises_redelivery, stale_attempt_terminalizes, live_erase_leaves_mapping_without_deadline, dispatch_evidence_read_from_frame_id_index, recovered_dispatch_without_assertion_check, delivery_before_assignment_row, assignment_before_acceptance_row, acceptance_row_before_store_commit, split_key_and_task_commit, retry_reuses_task_id_as_frame_id, two_terminal_writers, recovery_completes_from_reply_row, claim_deleted_at_expiry, checkpoint_covers_uncommitted_row, recovery_skipped_without_runner]
+  assumptions: [atomic_durable_transactions, single_task_writer, adapter_mapping_as_stated]
+  exclusions: [unbounded_states, hardware_durability, rust_refinement, liveness, external_exactly_once, paired_restore]
+  trace_conformance: "xtask check-trace validates the event order of real suite runs against the precedence table derived from the model; it covers only the runs executed"
+  boundary_adr: "43.1 writes an ADR naming what the model, the trace check and the crash suite each prove and what none proves"
+
+policy:
+  owner: "43.12 (toolchain and schema proof), 43.13 (activation)"
+  tool_candidate: {name: cedar-policy-symcc, version: "0.10.0", requires: "cedar-policy and cedar-policy-core exactly =4.16.0", source: "https://raw.githubusercontent.com/cedar-policy/cedar/cedar-policy-symcc-v0.10.0/cedar-policy-symcc/Cargo.toml", read: "2026-12-24", solver: "cvc5 1.3.1, a local executable per the tagged README"}
+  workspace_today: {cedar-policy: "4.11.2", source: "Cargo.lock:540-544"}
+  one_semantics: "43.12 moves the workspace to 4.16.0 and replays the operator-policy corpus for identical decisions before anything else; if the move fails the story is blocked, not softened"
+  process_boundary: "symcc and cvc5 live only in an out-of-process policy-check tool; the Host spawns it and links neither"
+  runtime_environment: "the runtime evaluates with Entities::empty() (operator_policy.rs:142) and a fixed request shape (157-189); the symbolic environment is constrained to the empty entity store and that shape, and every counterexample is replayed through the real evaluator"
+  schema: "Operator::Actor, Operator::Action, Operator::Resource, context {actor_kind, resource_kind, attributes}; all supported actions and resource kinds"
+  checks: [never_errors, approved_forbidden_authorizations, no_unapproved_widening_against_matrix]
+  matrix: {file: "versioned, digest-pinned; absent matrix refuses any change", baseline: "provisioned by a local offline command, maos policy approve, run by the Host's OS user over owner-only files (policy text and matrix); it is not a door verb, needs no Cedar action and starts nothing, so it can enable no ordinary command; it runs the analysis and writes the first approved snapshot. A Host with no policy file and no snapshot stays unprovisioned: every command is refused operator_unavailable, as today (operator_wiring.rs:172-183). A Host upgraded with a configured file and no snapshot keeps booting from that file as today, because the operator already enabled it, and reports policy_unapproved until the command is run; the Host never activates a file it has not been told is approved except in that upgrade case", widening: "operator edits the matrix first; the edit is audited"}
+  refusal: [invalid_schema, unsupported_construct, counterexample, timeout, solver_unknown, solver_unavailable, inconclusive, schema_mismatch, matrix_missing]
+  activation: "maos policy approve analyses the candidate, then atomically replaces the approved snapshot; the Host takes it at its next start; a failed analysis keeps the previous snapshot; there is no door verb and no live reload"
+  persistence: "the approved snapshot (policy text, digest, matrix digest, analyser version) is stored by the Host; boot loads the snapshot, not the configured file (today boot reads the file, operator_wiring.rs:165-181,284-312); a configured file that differs is a candidate, analysed at boot, and on refusal the snapshot stays active with a typed warning"
+  boundary: "only the encoded schema, properties and supported semantics; not authentication, entity completeness, policy intent or the Rust mapping"
+
+release:
+  owner: "43.15 grades; 43.14 builds the report subject"
+  verification_only: true
+  runs: [frozen_crash_suite_on_the_release_tree, trace_conformance, model_and_mutants, policy_gate_cases, erasure_cases, restore_cases, kernel_ledger]
+  control_map: {legs: ["claim.hole1.outbound", "claim.hole2.operator", "claim.hole3.metering", "claim.hole4.publisher_pin", "claim.hole5.launch_parity", "claim.hole6.door_idempotency", "claim.hole7.a2a_message_id"], rule: "all seven are re-run on the release tree; a missing or failed leg fails the check; hole 3 keeps its configuration qualifier (E35 RELEASE-HOLDS.md exit note: closed with budget_refusal=refuse witnessed, v1.2.0 default warn is a recorded boundary)"}
+  grading: "E43 reports whether its two legs hold and what each OKR band reads; the initiative's OKR-1 grade is read from all seven"
+  report_subject: {built_by: "43.14", artifact: "maos-okr-report.json (crash suite, model, trace, policy, erasure, restore, kernel ledger, limits)", release_class: "committed in the subject inventory under E36's existing recipe class (provenance, no SBOM) unless 36.7's owner adds a report class; unclassified fails the dry run (E36 contract release_evidence)", signature: "listed in SHA256SUMS-packages, signed by the release key; verify-release.py checks sums signature, subject digest, companion and statement digests offline", algorithm: "the release key's, Ed25519 (verify-release.py), named in the report", never: "the E36 evidence key, which signs only checkpoint notes, receipts and bundle indexes and refuses cross-use (E36 contract.yaml evidence_subkey)", depends_on: "E36 contract v1.4.2 and story 36.7", tamper_test: "a one-byte change to the report fails verify-release.py"}
+  limits_published: true
+
+controls:                       # failure-mode rows (AD-11); each row's story adds the row and its fault test
+  - {id: task_store_write, mode: closed, owner: "43.2", fault: "task_store::fsync_error_fences_and_refuses_accept"}
+  - {id: task_seal, mode: closed, owner: "43.2", fault: "task_store::missing_or_unhealthy_key_refuses_accept"}
+  - {id: task_idempotency, mode: closed, owner: "43.3", fault: "task_intake::changed_request_conflicts_and_unreadable_refuses"}
+  - {id: task_acceptance_log, mode: closed, owner: "43.4", fault: "task_log::append_error_fails_task_and_never_delivers"}
+  - {id: task_terminal, mode: closed, owner: "43.6", fault: "task_terminal::second_terminal_is_refused_and_published_once"}
+  - {id: task_audit_projection, mode: closed, owner: "43.7", fault: "task_audit::unknown_payload_shape_refuses_the_write"}
+  - {id: task_attempt, mode: closed, owner: "43.5", fault: "task_attempt::duplicate_frame_id_is_never_reused_on_retry"}
+  - {id: task_recovery, mode: closed, owner: "43.8", fault: "task_recovery::no_runner_still_terminalizes"}
+  - {id: task_erasure, mode: closed, owner: "43.10", fault: "task_erasure::unverifiable_completion_is_refused"}
+  - {id: task_restore_check, mode: closed, owner: "43.11", fault: "task_restore::mismatched_generation_fences_start"}
+  - {id: task_claim_retirement, mode: closed, owner: "43.4", fault: "task_log::retirement_killed_between_steps_never_fences_a_healthy_task"}
+  - {id: task_assertion_gate, mode: closed, owner: "43.8", fault: "task_recovery::requires_assertion_never_dispatches"}
+  - {id: operator_policy_analysis, mode: closed, owner: "43.13", fault: "policy_gate::unavailable_solver_keeps_previous_policy"}
+
+kernel:
+  forecast_tokei_by_story: {"43.0": 0, "43.1": 0, "43.2": 0, "43.3": 0, "43.4": 0, "43.5": 0, "43.6": 0, "43.7": 0, "43.8": 0, "43.9": 0, "43.10": 0, "43.11": 0, "43.12": 0, "43.13": 0, "43.14": 0, "43.15": 0}
+  note: "the log adapter changes live in maos-iac, not maos-kernel-core; if the audit-projection or append-once work needs a maos-kernel-core edit (the adapter is re-exported through maos_kernel_core::iac), that story offsets it in the same story after the ADR-069 ruling"
+  constraint: "each growth story nets to zero or below by same-story removal or re-homing; re-pin and I9 review for any kernel edit; epic net <= 0, ceiling 24,000"
