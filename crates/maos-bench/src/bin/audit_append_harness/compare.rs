@@ -228,6 +228,12 @@ impl Session {
             record["report"]["load_1m"]["end"],
             self.begun.elapsed().as_secs_f64() / 60.0,
         );
+        if !ok {
+            // Any failed run fails the comparison: do not spend hours on the rest of it.
+            return Err(format!(
+                "{key} failed; continue with --resume on --retry-failed on"
+            ));
+        }
         Ok(record)
     }
 }

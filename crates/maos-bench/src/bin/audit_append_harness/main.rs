@@ -426,7 +426,10 @@ fn cmd_second_writer(mut args: Args) -> Result<(), String> {
     while !go.load(Ordering::SeqCst) && !stop.load(Ordering::SeqCst) {
         std::thread::sleep(Duration::from_millis(1));
     }
-    let begun = Instant::now();
+    // The pause follows each attempt. A writer that catches up a missed schedule writes back to
+    // back for seconds, and the producers then wait out their own busy timeout: the run would
+    // measure this loop, not the append path.
+    let pause = Duration::from_secs_f64(1.0 / rate);
     let payload = vec![b's'; 128];
     // Against four saturating producers this writer can wait out its whole 5000 ms busy timeout;
     // the adapter then panics (the I2 halt). Here that is a measured event, not the end of the
@@ -449,7 +452,7 @@ fn cmd_second_writer(mut args: Args) -> Result<(), String> {
             Ok(_) => rows += 1,
             Err(_) => busy_failures += 1,
         }
-        let due = begun + Duration::from_secs_f64((rows + busy_failures) as f64 / rate);
+        let due = Instant::now() + pause;
         while !stop.load(Ordering::SeqCst) {
             let now = Instant::now();
             if now >= due {
