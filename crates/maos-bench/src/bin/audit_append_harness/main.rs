@@ -36,7 +36,7 @@ use maos_kernel_core::iac::transparency_log::{
     RotationOutcome, SealedSegment, SegmentSealRequest, SegmentSealer,
 };
 use maos_kernel_core::iac::{
-    FrameKind as TlKind, FrameRowWrite, IacBusAdapter, Mailbox, TransparencyLogAdapter,
+    AuditError, FrameKind as TlKind, FrameRowWrite, IacBusAdapter, Mailbox, TransparencyLogAdapter,
 };
 use maos_spirit_abi::identity::{FrameKind, SpiritId};
 use rusqlite::{Connection, OpenFlags};
@@ -44,6 +44,8 @@ use serde_json::{json, Value};
 
 /// `rows` of the PRD floor: a baseline run appends at least this many rows.
 const MIN_ROWS_DEFAULT: u64 = 100_000;
+/// The second writer gives up a locked database quickly: one attempt per tick, never a queue.
+const SECOND_WRITER_BUSY_TIMEOUT_MS: u64 = 50;
 
 // ── flags ────────────────────────────────────────────────────────────────────
 
@@ -105,6 +107,7 @@ struct Cfg {
     rows: u64,
     min_secs: f64,
     max_secs: f64,
+    warmup_secs: f64,
     producers: usize,
     payload_bytes: usize,
     prefill: u64,
@@ -123,6 +126,7 @@ impl Cfg {
             rows: args.take("rows", MIN_ROWS_DEFAULT)?,
             min_secs: args.take("min-secs", 30.0)?,
             max_secs: args.take("max-secs", 3600.0)?,
+            warmup_secs: args.take("warmup-secs", 5.0)?,
             producers: args.take("producers", 4)?,
             payload_bytes: args.take("payload-bytes", 256)?,
             prefill: args.take("prefill", 0)?,
@@ -377,16 +381,26 @@ impl SecondWriter {
         Ok(Self { child, out })
     }
 
-    fn go(&mut self) -> Result<(), String> {
+    fn tell(&mut self, word: &[u8]) -> Result<(), String> {
         let stdin = self.child.stdin.as_mut().ok_or("no child stdin")?;
         stdin
-            .write_all(b"go\n")
+            .write_all(word)
             .and_then(|()| stdin.flush())
             .map_err(|e| e.to_string())
     }
 
-    /// Close its stdin (the stop signal) and return the rows it committed.
-    fn finish(mut self) -> Result<(u64, u64), String> {
+    /// Start writing (warm-up included).
+    fn go(&mut self) -> Result<(), String> {
+        self.tell(b"go\n")
+    }
+
+    /// The measured window starts now: the child zeroes its in-window counters.
+    fn mark(&mut self) -> Result<(), String> {
+        self.tell(b"mark\n")
+    }
+
+    /// Close its stdin (the stop signal) and return its counters.
+    fn finish(mut self) -> Result<Value, String> {
         drop(self.child.stdin.take());
         let mut line = String::new();
         self.out.read_line(&mut line).map_err(|e| e.to_string())?;
@@ -394,30 +408,36 @@ impl SecondWriter {
         if !status.success() {
             return Err(format!("second writer exited with {status}"));
         }
-        let report = serde_json::from_str::<Value>(line.trim()).ok();
-        report
-            .as_ref()
-            .and_then(|v| Some((v["rows"].as_u64()?, v["busy_failures"].as_u64()?)))
-            .ok_or_else(|| format!("second writer printed no row count: {line:?}"))
+        serde_json::from_str::<Value>(line.trim())
+            .map_err(|_| format!("second writer printed no counters: {line:?}"))
     }
 }
 
+/// The second writer process. One attempt per tick on an adapter with a short busy timeout
+/// (SQLite's lock is not fair between processes, so under four saturating producers this writer
+/// is often refused: that is a property of the Host under saturation, and is counted, not
+/// hidden). A missed tick is skipped, never caught up: a catch-up burst starves the producers.
+/// Only SQLITE_BUSY and SQLITE_LOCKED count as busy; any other error ends the run.
 fn cmd_second_writer(mut args: Args) -> Result<(), String> {
     let db = PathBuf::from(args.take_opt("db").ok_or("--db is required")?);
     let rate: f64 = args.take("rate", 20.0)?;
     args.finish()?;
     // A different boot nonce keeps kernel-minted frame ids apart from the parent's.
-    let log = TransparencyLogAdapter::open(&db, 2).map_err(|e| format!("open: {e:?}"))?;
+    let log = TransparencyLogAdapter::open_with_busy_timeout(&db, 2, SECOND_WRITER_BUSY_TIMEOUT_MS)
+        .map_err(|e| format!("open: {e:?}"))?;
     println!("ready");
     std::io::stdout().flush().map_err(|e| e.to_string())?;
     let go = Arc::new(AtomicBool::new(false));
+    let mark = Arc::new(AtomicBool::new(false));
     let stop = Arc::new(AtomicBool::new(false));
     {
-        let (go, stop) = (Arc::clone(&go), Arc::clone(&stop));
+        let (go, mark, stop) = (Arc::clone(&go), Arc::clone(&mark), Arc::clone(&stop));
         std::thread::spawn(move || {
-            for line in std::io::stdin().lock().lines() {
-                if line.is_ok_and(|line| line == "go") {
-                    go.store(true, Ordering::SeqCst);
+            for line in std::io::stdin().lock().lines().map_while(Result::ok) {
+                match line.as_str() {
+                    "go" => go.store(true, Ordering::SeqCst),
+                    "mark" => mark.store(true, Ordering::SeqCst),
+                    _ => {}
                 }
             }
             stop.store(true, Ordering::SeqCst); // EOF: the parent is done
@@ -426,44 +446,66 @@ fn cmd_second_writer(mut args: Args) -> Result<(), String> {
     while !go.load(Ordering::SeqCst) && !stop.load(Ordering::SeqCst) {
         std::thread::sleep(Duration::from_millis(1));
     }
-    // The pause follows each attempt. A writer that catches up a missed schedule writes back to
-    // back for seconds, and the producers then wait out their own busy timeout: the run would
-    // measure this loop, not the append path.
-    let pause = Duration::from_secs_f64(1.0 / rate);
+    let tick = Duration::from_secs_f64(1.0 / rate);
     let payload = vec![b's'; 128];
-    // Against four saturating producers this writer can wait out its whole 5000 ms busy timeout;
-    // the adapter then panics (the I2 halt). Here that is a measured event, not the end of the
-    // run: count it, keep writing. A failed insert wrote nothing.
-    std::panic::set_hook(Box::new(|_| {}));
-    let (mut rows, mut busy_failures) = (0u64, 0u64);
+    let mut next = Instant::now();
+    let (mut attempts, mut commits, mut busy, mut busy_ns) = (0u64, 0u64, 0u64, 0u64);
+    let mut commits_total = 0u64;
     while !stop.load(Ordering::SeqCst) {
-        // Not transactional: the insert autocommits before it returns.
-        let attempt = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            log.insert_frame_event(
-                TlKind::TelemetryEvent,
-                2,
-                None,
-                "bench.second_writer",
-                &payload,
-                FrameOrigin::Kernel,
-            )
-        }));
-        match attempt {
-            Ok(_) => rows += 1,
-            Err(_) => busy_failures += 1,
+        let now = Instant::now();
+        if now < next {
+            std::thread::sleep((next - now).min(Duration::from_millis(5)));
+            continue;
         }
-        let due = Instant::now() + pause;
-        while !stop.load(Ordering::SeqCst) {
-            let now = Instant::now();
-            if now >= due {
-                break;
+        if mark.swap(false, Ordering::SeqCst) {
+            (attempts, commits, busy, busy_ns) = (0, 0, 0, 0);
+        }
+        let began = Instant::now();
+        // Not transactional: the insert autocommits before it returns.
+        let result = log.try_insert_kernel_event_returning_id(
+            2,
+            TlKind::TelemetryEvent,
+            None,
+            "bench.second_writer",
+            &payload,
+        );
+        let took = began.elapsed().as_nanos() as u64;
+        // An attempt that ends after the stop belongs to no window (its row is still counted
+        // in `commits_total`, which the row check needs).
+        let in_window = !stop.load(Ordering::SeqCst);
+        match result {
+            Ok(_) => {
+                commits_total += 1;
+                if in_window {
+                    attempts += 1;
+                    commits += 1;
+                }
             }
-            std::thread::sleep((due - now).min(Duration::from_millis(5)));
+            Err(AuditError::SqliteWriteFatal(rusqlite::Error::SqliteFailure(error, _)))
+                if matches!(
+                    error.code,
+                    rusqlite::ErrorCode::DatabaseBusy | rusqlite::ErrorCode::DatabaseLocked
+                ) =>
+            {
+                if in_window {
+                    attempts += 1;
+                    busy += 1;
+                    busy_ns += took;
+                }
+            }
+            Err(other) => return Err(format!("second writer append failed: {other}")),
+        }
+        next += tick;
+        while next <= Instant::now() {
+            next += tick; // skip missed ticks
         }
     }
     println!(
         "{}",
-        json!({ "rows": rows, "busy_failures": busy_failures })
+        json!({
+            "attempts": attempts, "commits": commits, "busy": busy, "busy_ms": busy_ns as f64 / 1e6,
+            "commits_total": commits_total,
+        })
     );
     Ok(())
 }
@@ -479,7 +521,9 @@ struct Measured {
     received_at_end: u64,
     received_final: u64,
     timed_out: bool,
-    second_rows: Option<(u64, u64)>,
+    /// Appends committed during the untimed warm-up (rows in the database, not in the results).
+    warm_committed: u64,
+    second: Option<Value>,
     rows_before: u64,
     rows_after: u64,
 }
@@ -527,7 +571,13 @@ fn measure(cfg: &Cfg, tl: &Arc<TransparencyLogAdapter>, db: &Path) -> Result<Mea
         if let Some(second) = second.as_mut() {
             second.go()?;
         }
-        let start = Instant::now();
+        // The same untimed warm-up on every build: producers and the second writer run, nothing
+        // is measured; then the counters restart behind the barrier below. An append counts as
+        // measured if it STARTED after the barrier.
+        let epoch = Instant::now();
+        let measured_from_ns = Arc::new(AtomicU64::new(0));
+        let measuring = Arc::new(AtomicBool::new(false));
+        let warm_committed = Arc::new(AtomicU64::new(0));
         let mut producers = Vec::with_capacity(cfg.producers);
         for worker in 0..cfg.producers {
             let (adapter, stop, timed_out, committed) = (
@@ -536,6 +586,15 @@ fn measure(cfg: &Cfg, tl: &Arc<TransparencyLogAdapter>, db: &Path) -> Result<Mea
                 Arc::clone(&timed_out),
                 Arc::clone(&committed),
             );
+            let (measured_from_ns, measuring, warm_committed) = (
+                Arc::clone(&measured_from_ns),
+                Arc::clone(&measuring),
+                Arc::clone(&warm_committed),
+            );
+            let since_barrier = move || {
+                let now = epoch.elapsed().as_nanos() as u64;
+                Duration::from_nanos(now.saturating_sub(measured_from_ns.load(Ordering::Acquire)))
+            };
             let pad = pad.clone();
             producers.push(tokio::spawn(async move {
                 let mut lat = Vec::new();
@@ -543,6 +602,7 @@ fn measure(cfg: &Cfg, tl: &Arc<TransparencyLogAdapter>, db: &Path) -> Result<Mea
                 while !stop.load(Ordering::Relaxed) {
                     seq += 1;
                     let frame = make_frame(seq, worker, &pad);
+                    let measured = measuring.load(Ordering::Acquire);
                     let began = Instant::now();
                     let result = adapter
                         .deliver_typed(frame, 0, None)
@@ -558,23 +618,37 @@ fn measure(cfg: &Cfg, tl: &Arc<TransparencyLogAdapter>, db: &Path) -> Result<Mea
                         // here is a committed row. (No DRR scheduler is installed, which would
                         // move the write to another thread.) The end-of-run row count through
                         // a fresh connection checks this claim.
-                        Ok(FrameRowWrite::Written) => {
+                        Ok(FrameRowWrite::Written) if measured => {
                             lat.push(took.as_nanos() as u64);
                             let n = committed.fetch_add(1, Ordering::Relaxed) + 1;
-                            if n >= rows_goal && start.elapsed() >= min_run {
+                            if n >= rows_goal && since_barrier() >= min_run {
                                 stop.store(true, Ordering::Relaxed);
                             }
+                        }
+                        Ok(FrameRowWrite::Written) => {
+                            warm_committed.fetch_add(1, Ordering::Relaxed);
                         }
                         Ok(_) => duplicates += 1,
                         Err(_) => errors += 1,
                     }
-                    if start.elapsed() >= max_run {
+                    if measured && since_barrier() >= max_run {
                         timed_out.store(true, Ordering::Relaxed);
                         stop.store(true, Ordering::Relaxed);
                     }
                 }
                 (lat, duplicates, errors)
             }));
+        }
+        if cfg.warmup_secs > 0.0 {
+            tokio::time::sleep(Duration::from_secs_f64(cfg.warmup_secs)).await;
+        }
+        // The barrier: measurement starts here.
+        let received_mark = received.load(Ordering::Relaxed);
+        measured_from_ns.store(epoch.elapsed().as_nanos() as u64, Ordering::Release);
+        let start = Instant::now();
+        measuring.store(true, Ordering::Release);
+        if let Some(second) = second.as_mut() {
+            second.mark()?;
         }
         let (mut lat_ns, mut duplicates, mut errors) = (Vec::new(), 0, 0);
         for producer in producers {
@@ -585,10 +659,11 @@ fn measure(cfg: &Cfg, tl: &Arc<TransparencyLogAdapter>, db: &Path) -> Result<Mea
         }
         let elapsed = start.elapsed();
         stop.store(true, Ordering::Relaxed);
-        let received_at_end = received.load(Ordering::Relaxed);
-        let second_rows = second.map(SecondWriter::finish).transpose()?;
+        let received_at_end = received.load(Ordering::Relaxed) - received_mark;
+        let second = second.map(SecondWriter::finish).transpose()?;
         let drain_until = Instant::now() + Duration::from_secs(2);
-        while received.load(Ordering::Relaxed) < committed.load(Ordering::Relaxed)
+        while received.load(Ordering::Relaxed)
+            < warm_committed.load(Ordering::Relaxed) + committed.load(Ordering::Relaxed)
             && Instant::now() < drain_until
         {
             tokio::time::sleep(Duration::from_millis(10)).await;
@@ -602,9 +677,10 @@ fn measure(cfg: &Cfg, tl: &Arc<TransparencyLogAdapter>, db: &Path) -> Result<Mea
             lat_ns,
             elapsed,
             received_at_end,
-            received_final: received.load(Ordering::Relaxed),
+            received_final: received.load(Ordering::Relaxed) - received_mark,
             timed_out: timed_out.load(Ordering::Relaxed),
-            second_rows,
+            warm_committed: warm_committed.load(Ordering::Relaxed),
+            second,
             rows_before,
             rows_after,
         })
@@ -654,41 +730,49 @@ fn table_bytes(db: &Path) -> Value {
     )
 }
 
-/// A sealer that signs nothing. Its manifest has the field set and field lengths of a real
-/// `maos.audit-segment.v1` manifest with a signature block, so manifest bytes are realistic;
-/// the digests are zero-filled because computing them is not what is measured.
+/// Seals a segment through the production `seal_segment` with a throw-away key, so the manifest
+/// has exactly the production shape and size: the production serializer and field set, real
+/// digests, an Ed25519 `signature_block`, no `region` or `host` (a Host without either) and no
+/// predecessor for the first segment.
 #[derive(Debug)]
 struct ThrowAwaySealer;
 
 impl SegmentSealer for ThrowAwaySealer {
     fn seal(&self, request: &SegmentSealRequest) -> Result<SealedSegment, String> {
-        let zeros = "0".repeat(64);
-        let manifest = serde_json::to_vec_pretty(&json!({
-            "schema_version": "maos.audit-segment.v1",
-            "seq": request.seq,
-            "file": request.file_name,
-            "after_rowid": request.after_rowid,
-            "first_rowid": request.first_rowid,
-            "last_rowid": request.last_rowid,
-            "row_count": request.row_count,
-            "min_timestamp_ns": request.min_timestamp_ns,
-            "max_timestamp_ns": request.max_timestamp_ns,
-            "file_sha256": zeros,
-            "content_digest": zeros,
-            "merkle_root": zeros,
-            "prev_manifest_sha256": request.prev_manifest_sha256,
-            "signature_block": {
-                "algorithm": "ed25519",
-                "key_id": "0".repeat(16),
-                "signature": "0".repeat(128),
-            },
-        }))
-        .map_err(|e| e.to_string())?;
+        let params = maos_audit::segment::SealParams {
+            seq: request.seq,
+            file_name: request.file_name.clone(),
+            after_rowid: request.after_rowid,
+            first_rowid: request.first_rowid,
+            last_rowid: request.last_rowid,
+            row_count: request.row_count,
+            min_timestamp_ns: request.min_timestamp_ns,
+            max_timestamp_ns: request.max_timestamp_ns,
+            prev_manifest_sha256: request.prev_manifest_sha256.clone(),
+            replaces_manifest: request.replaces_manifest.clone(),
+            scrubbed_frame_ids: request.scrubbed_frame_ids.clone(),
+            region: None,
+            host: None,
+        };
+        let (manifest, manifest_sha256) =
+            maos_audit::segment::seal_segment(&request.segment_path, &params, &[0x36; 32])
+                .map_err(|e| e.to_string())?;
         Ok(SealedSegment {
             manifest,
-            manifest_sha256: zeros,
+            manifest_sha256,
         })
     }
+}
+
+/// Rows of `table`, or `None` when the database has no such table.
+fn table_rows(db: &Path, table: &str) -> Option<u64> {
+    open_like_adapter(db)
+        .ok()?
+        .query_row(&format!("SELECT count(*) FROM {table}"), [], |row| {
+            row.get::<_, i64>(0)
+        })
+        .ok()
+        .map(|n| n as u64)
 }
 
 fn dir_bytes(dir: Option<&Path>, suffix: &str) -> u64 {
@@ -724,14 +808,15 @@ fn bytes_section(tl: &TransparencyLogAdapter, db: &Path, rows: u64) -> Result<Va
     let segments = tl.segments_dir();
     let segment_bytes = dir_bytes(segments, ".sqlite");
     let manifest_bytes = dir_bytes(segments, ".manifest.json");
-    let store: u64 = tables.as_object().map_or(0, |tables| {
-        tables
-            .iter()
-            .filter(|(name, _)| name.starts_with("tlog_"))
-            .filter_map(|(_, bytes)| bytes.as_u64())
-            .sum()
-    });
+    // The tree store of the disk bound: nodes, checkpoints and state. Salts are their own term
+    // and `tlog_op` is empty outside an erasure.
+    let store: u64 = ["tlog_node", "tlog_checkpoint", "tlog_state"]
+        .iter()
+        .filter_map(|name| tables[*name].as_u64())
+        .sum();
     let salt = tables["tlog_salt"].as_u64();
+    // Per salted (leafed) row: a steady cycle leaves later appends unleafed at shutdown.
+    let salt_rows = table_rows(db, "tlog_salt");
     Ok(json!({
         "rows": rows,
         "page_size": page_size,
@@ -755,8 +840,12 @@ fn bytes_section(tl: &TransparencyLogAdapter, db: &Path, rows: u64) -> Result<Va
             "manifest_bytes_per_segment": manifest_bytes,
             "rows_in_measured_segment": sealed.row_count,
             "live_bytes_floor_after_rotation": live_after,
-            "salt_bytes_per_row": salt.map(|bytes| bytes as f64 / rows as f64),
-            "tree_store_bytes_per_row": (store > 0).then(|| store as f64 / rows as f64),
+            "salt_rows": salt_rows,
+            "salt_coverage": salt_rows.map(|n| n as f64 / rows as f64),
+            "salt_bytes_per_row": salt.zip(salt_rows).filter(|(_, n)| *n > 0).map(|(bytes, n)| bytes as f64 / n as f64),
+            "tree_store_tables": ["tlog_node", "tlog_checkpoint", "tlog_state"],
+            "tree_store_bytes": (store > 0).then_some(store),
+            "tree_store_bytes_per_salted_row": (store > 0).then(|| salt_rows.filter(|n| *n > 0).map(|n| store as f64 / n as f64)).flatten(),
         },
     }))
 }
@@ -881,12 +970,20 @@ fn cmd_run(args: Args) -> Result<ExitCode, String> {
             m.duplicates, m.errors
         ));
     }
-    let (second_rows, second_busy) = m.second_rows.unwrap_or((0, 0));
+    let second = m.second.clone().unwrap_or(Value::Null);
+    let second_rows = second["commits_total"].as_u64().unwrap_or(0);
     let delta = m.rows_after.saturating_sub(m.rows_before);
-    if m.rows_after < m.rows_before || delta != m.committed + second_rows {
+    if m.rows_after < m.rows_before || delta != m.warm_committed + m.committed + second_rows {
         failures.push(format!(
-            "row count mismatch: database grew by {delta} rows, harness counted {} committed + {second_rows} second-writer",
-            m.committed
+            "row count mismatch: database grew by {delta} rows, harness counted {} warm-up + {} committed + {second_rows} second-writer",
+            m.warm_committed, m.committed
+        ));
+    }
+    // Predeclared: the interference must be present at a minimum rate, else the run says nothing.
+    if cfg.second_writer && second["attempts"].as_f64().unwrap_or(0.0) < secs.floor() {
+        failures.push(format!(
+            "the second writer made {} attempts in {secs:.0} s; a run needs at least one per second",
+            second["attempts"]
         ));
     }
     let rows_total = m.rows_after;
@@ -907,7 +1004,9 @@ fn cmd_run(args: Args) -> Result<ExitCode, String> {
             "producers": cfg.producers, "payload_bytes": cfg.payload_bytes, "prefill": prefill_rows,
             "prefill_from": cfg.prefill_from.as_ref().map(|p| p.display().to_string()),
             "bytes": cfg.bytes,
+            "warmup_secs": cfg.warmup_secs,
             "second_writer": cfg.second_writer, "second_writer_rate": cfg.second_rate,
+            "second_writer_busy_timeout_ms": SECOND_WRITER_BUSY_TIMEOUT_MS,
             "wal_reader": cfg.wal_reader,
         },
         "machine": machine_facts(&base),
@@ -926,9 +1025,10 @@ fn cmd_run(args: Args) -> Result<ExitCode, String> {
         },
         "rows": {
             "before": m.rows_before, "after": m.rows_after,
-            "second_writer": second_rows, "second_writer_busy_failures": second_busy,
+            "second_writer": second_rows, "warm_up_committed": m.warm_committed,
             "prefill": prefill_rows,
         },
+        "interference": { "second_writer_window": second },
         "bytes": bytes,
     });
     eprintln!(

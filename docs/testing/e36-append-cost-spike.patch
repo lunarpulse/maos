@@ -19,13 +19,13 @@ index 7663fa8..b77e59a 100644
   "tempfile",
   "thiserror 2.0.18",
 diff --git a/crates/maos-bench/Cargo.toml b/crates/maos-bench/Cargo.toml
-index d166b75..11600bd 100644
+index 4517c0e..d3fbd5a 100644
 --- a/crates/maos-bench/Cargo.toml
 +++ b/crates/maos-bench/Cargo.toml
-@@ -32,6 +32,9 @@ tempfile = "3"
- # Story 36.0 — the audit-append harness opens its own SQLite connections (pragmas, row counts,
- # the pinned WAL reader); the benches below already use the same dependency.
+@@ -34,6 +34,9 @@ tempfile = "3"
  rusqlite = { version = "0.31", features = ["bundled"] }
+ # Story 36.0 — `seal_segment` gives the bytes-per-row phase a production-shape manifest.
+ maos-audit = { path = "../maos-audit" }
 +# Story 36.0 spike (this patch only): synthetic leaves and the signed checkpoint note.
 +sha2 = "0.10"
 +ed25519-dalek = { version = "3", features = ["alloc"] }
@@ -33,7 +33,7 @@ index d166b75..11600bd 100644
  # signed sidecar, the class manifests' tables, and the replay driver's trait.
  maos-eval = { path = "../maos-eval", features = ["benchmark-sidecar"] }
 diff --git a/crates/maos-bench/src/bin/audit_append_harness/main.rs b/crates/maos-bench/src/bin/audit_append_harness/main.rs
-index 0de5d79..9c583f1 100644
+index 6b5ec8b..b5d9462 100644
 --- a/crates/maos-bench/src/bin/audit_append_harness/main.rs
 +++ b/crates/maos-bench/src/bin/audit_append_harness/main.rs
 @@ -15,8 +15,12 @@
@@ -49,7 +49,7 @@ index 0de5d79..9c583f1 100644
  
  use std::collections::BTreeMap;
  use std::io::{BufRead, BufReader, Write};
-@@ -114,6 +118,9 @@ struct Cfg {
+@@ -117,6 +121,9 @@ struct Cfg {
      second_rate: f64,
      wal_reader: bool,
      allow_tmpfs: bool,
@@ -59,7 +59,7 @@ index 0de5d79..9c583f1 100644
  }
  
  impl Cfg {
-@@ -132,6 +139,12 @@ impl Cfg {
+@@ -136,6 +143,12 @@ impl Cfg {
              second_rate: args.take("second-writer-rate", 20.0)?,
              wal_reader: args.take_switch("wal-reader", true)?,
              allow_tmpfs: args.take_switch("allow-tmpfs", false)?,
@@ -72,7 +72,7 @@ index 0de5d79..9c583f1 100644
          };
          args.finish()?;
          if cfg.producers == 0 || cfg.rows == 0 || cfg.second_rate <= 0.0 {
-@@ -141,7 +154,8 @@ impl Cfg {
+@@ -145,7 +158,8 @@ impl Cfg {
      }
  
      fn mode(&self) -> String {
@@ -82,47 +82,47 @@ index 0de5d79..9c583f1 100644
      }
  }
  
-@@ -477,6 +491,7 @@ struct Measured {
-     second_rows: Option<(u64, u64)>,
+@@ -526,6 +540,7 @@ struct Measured {
+     second: Option<Value>,
      rows_before: u64,
      rows_after: u64,
 +    spike: Option<Result<spike::Stats, String>>,
  }
  
  fn measure(cfg: &Cfg, tl: &Arc<TransparencyLogAdapter>, db: &Path) -> Result<Measured, String> {
-@@ -523,6 +538,11 @@ fn measure(cfg: &Cfg, tl: &Arc<TransparencyLogAdapter>, db: &Path) -> Result<Mea
-             second.go()?;
+@@ -650,6 +665,11 @@ fn measure(cfg: &Cfg, tl: &Arc<TransparencyLogAdapter>, db: &Path) -> Result<Mea
+         if let Some(second) = second.as_mut() {
+             second.mark()?;
          }
-         let start = Instant::now();
 +        let spike_thread = cfg.spike.map(|load| {
 +            let (tl, stop, db) = (Arc::clone(tl), Arc::clone(&stop), db.to_path_buf());
 +            let (interval, gap) = (cfg.spike_interval, cfg.spike_gap);
 +            std::thread::spawn(move || spike::run(&tl, &db, load, interval, gap, &stop))
 +        });
-         let mut producers = Vec::with_capacity(cfg.producers);
-         for worker in 0..cfg.producers {
-             let (adapter, stop, timed_out, committed) = (
-@@ -581,6 +601,11 @@ fn measure(cfg: &Cfg, tl: &Arc<TransparencyLogAdapter>, db: &Path) -> Result<Mea
+         let (mut lat_ns, mut duplicates, mut errors) = (Vec::new(), 0, 0);
+         for producer in producers {
+             let (lat, dup, err) = producer.await.map_err(|e| format!("producer: {e}"))?;
+@@ -660,6 +680,11 @@ fn measure(cfg: &Cfg, tl: &Arc<TransparencyLogAdapter>, db: &Path) -> Result<Mea
          let elapsed = start.elapsed();
          stop.store(true, Ordering::Relaxed);
-         let received_at_end = received.load(Ordering::Relaxed);
+         let received_at_end = received.load(Ordering::Relaxed) - received_mark;
 +        let spike = spike_thread.map(|thread| {
 +            thread
 +                .join()
 +                .unwrap_or_else(|_| Err("spike thread panicked".into()))
 +        });
-         let second_rows = second.map(SecondWriter::finish).transpose()?;
+         let second = second.map(SecondWriter::finish).transpose()?;
          let drain_until = Instant::now() + Duration::from_secs(2);
-         while received.load(Ordering::Relaxed) < committed.load(Ordering::Relaxed)
-@@ -602,6 +627,7 @@ fn measure(cfg: &Cfg, tl: &Arc<TransparencyLogAdapter>, db: &Path) -> Result<Mea
-             second_rows,
+         while received.load(Ordering::Relaxed)
+@@ -683,6 +708,7 @@ fn measure(cfg: &Cfg, tl: &Arc<TransparencyLogAdapter>, db: &Path) -> Result<Mea
+             second,
              rows_before,
              rows_after,
 +            spike,
          })
      })
  }
-@@ -851,7 +877,22 @@ fn cmd_run(args: Args) -> Result<ExitCode, String> {
+@@ -945,7 +971,22 @@ fn cmd_run(args: Args) -> Result<ExitCode, String> {
          prefill(&db, cfg.prefill, cfg.payload_bytes)?;
      }
      let prefill_rows = count_rows(&db)?;
@@ -146,8 +146,8 @@ index 0de5d79..9c583f1 100644
  
      let m = measure(&cfg, &tl, &db)?;
      let mut failures: Vec<String> = Vec::new();
-@@ -884,6 +925,18 @@ fn cmd_run(args: Args) -> Result<ExitCode, String> {
-             m.committed
+@@ -986,6 +1027,18 @@ fn cmd_run(args: Args) -> Result<ExitCode, String> {
+             second["attempts"]
          ));
      }
 +    let spike_json = match (&cfg.spike, m.spike) {
@@ -165,20 +165,20 @@ index 0de5d79..9c583f1 100644
      let rows_total = m.rows_after;
      let bytes = match cfg.bytes.then(|| bytes_section(&tl, &db, rows_total)) {
          None => Value::Null,
-@@ -924,6 +977,7 @@ fn cmd_run(args: Args) -> Result<ExitCode, String> {
-             "second_writer": second_rows, "second_writer_busy_failures": second_busy,
+@@ -1029,6 +1082,7 @@ fn cmd_run(args: Args) -> Result<ExitCode, String> {
              "prefill": prefill_rows,
          },
+         "interference": { "second_writer_window": second },
 +        "spike": spike_json,
          "bytes": bytes,
      });
      eprintln!(
 diff --git a/crates/maos-bench/src/bin/audit_append_harness/spike.rs b/crates/maos-bench/src/bin/audit_append_harness/spike.rs
 new file mode 100644
-index 0000000..98eadcd
+index 0000000..a98c1db
 --- /dev/null
 +++ b/crates/maos-bench/src/bin/audit_append_harness/spike.rs
-@@ -0,0 +1,516 @@
+@@ -0,0 +1,652 @@
 +//! Story 36.0 append-cost spike (design C-2, riskiest assumption A1).
 +//!
 +//! The design's checkpoint cycle, as a load beside the append path:
@@ -194,13 +194,16 @@ index 0000000..98eadcd
 +//!    the same mutex. During backfill an intermediate head is published every 100 windows.
 +//!
 +//! Loads: `steady` runs a cycle every `--spike-interval-secs` (10 s, the smallest configurable
-+//! interval; the first one 1 s into the run) that catches up to the target id it captured at
-+//! its start. `backfill` runs windows back to back at the gap's cadence (20 ms, or another gap as an experiment) for the whole run, over a
++//! interval; the first one at the start of the measured window) that catches up to the target id
++//! it captured at its start. `backfill` runs windows back to back at the gap's cadence (20 ms, or another gap as an experiment) for the whole run, over a
 +//! log pre-filled with `--prefill` rows so it never runs dry (a cycle that catches up in
 +//! backfill is an error).
 +//!
-+//! The leaf layout here is the CURRENT column set (length-prefixed typed values), not the frozen
-+//! bytes: only the hash and byte volume matter for cost.
++//! Every row costs the two hashes of contract.yaml v1.4.1 `leaf_and_tree`: the salted commitment
++//! `pc` over the salt, the six committed columns and the payload, then the leaf over the clear
++//! fields and `pc`, with the typed-value encoding of that contract. The contract's check vector
++//! is asserted once when the spike starts. At the end of a cycle the signer file is written too
++//! (temporary file, fsync, rename, fsync of the directory), after the checkpoint transaction.
 +
 +use std::fs::File;
 +use std::io::Read;
@@ -216,10 +219,12 @@ index 0000000..98eadcd
 +use sha2::{Digest, Sha256};
 +
 +const WINDOW_ROWS: i64 = 1024;
-+const FIRST_CYCLE_AFTER: Duration = Duration::from_secs(1);
 +const ATTEMPTS: u32 = 3;
 +const BACKFILL_HEAD_EVERY: u64 = 100;
 +const SALT_BYTES: usize = 16;
++const COMMITMENT_TAG: &[u8] = b"maos.tlog.payload.v1";
++const ROW_TAG: &[u8] = b"MAOSROW1";
++const SIGNER_FILE: &str = "tlog-signer.state";
 +/// Height of an aligned 1,024-leaf subtree.
 +const NODE_HEIGHT: u8 = 10;
 +/// The store counter's per-row overhead (contract.yaml `rotation_trigger`).
@@ -288,6 +293,7 @@ index 0000000..98eadcd
 +    lock_wait_ns: u64,
 +    window_txn_ns: u64,
 +    checkpoint_txn_ns: u64,
++    signer_file_ns: u64,
 +}
 +
 +impl Stats {
@@ -299,6 +305,7 @@ index 0000000..98eadcd
 +            "read_ns": self.read_ns, "compute_ns": self.compute_ns,
 +            "mutex_wait_ns": self.lock_wait_ns,
 +            "window_txn_ns": self.window_txn_ns, "checkpoint_txn_ns": self.checkpoint_txn_ns,
++            "signer_file_ns": self.signer_file_ns,
 +        })
 +    }
 +
@@ -417,35 +424,121 @@ index 0000000..98eadcd
 +    )
 +}
 +
-+/// Raw rows `(id, canonical bytes)`: every column as a length-prefixed typed value.
-+fn read_window(
-+    reader: &Connection,
-+    after: i64,
-+    target: i64,
-+) -> rusqlite::Result<Vec<(i64, Vec<u8>)>> {
++/// One typed value of contract.yaml `leaf_and_tree.typed_value`, in the storage class the row holds.
++fn typed(out: &mut Vec<u8>, value: ValueRef<'_>) {
++    match value {
++        ValueRef::Null => out.push(0),
++        ValueRef::Integer(n) => {
++            out.push(1);
++            out.extend(n.to_be_bytes());
++        }
++        ValueRef::Real(f) => {
++            out.push(2);
++            out.extend(f.to_bits().to_be_bytes());
++        }
++        ValueRef::Text(t) => {
++            out.push(3);
++            out.extend((t.len() as u64).to_be_bytes());
++            out.extend_from_slice(t);
++        }
++        ValueRef::Blob(b) => {
++            out.push(4);
++            out.extend((b.len() as u64).to_be_bytes());
++            out.extend_from_slice(b);
++        }
++    }
++}
++
++/// A raw row, already encoded: the typed clear fields (frame_id, timestamp_ns, spirit_pid,
++/// boot_nonce, kind, origin) and the typed committed columns (from, to, capability_token,
++/// intent, correlation_id, payload).
++struct RawRow {
++    id: i64,
++    clear: Vec<u8>,
++    committed: Vec<u8>,
++}
++
++/// `(pc, leaf)`: the commitment over salt and committed columns, then the leaf over the clear
++/// fields and the commitment (`row_v1`).
++fn row_hashes(salt: &[u8], row: &RawRow) -> (Hash, Hash) {
++    let pc = sha(&[COMMITMENT_TAG, &[0], salt, &row.committed]);
++    let leaf = sha(&[
++        &[0],
++        ROW_TAG,
++        &(row.id as u64).to_be_bytes(),
++        &row.clear,
++        &pc,
++    ]);
++    (pc, leaf)
++}
++
++/// The contract's check vector (`leaf_and_tree.check_vector`): a different `pc` or leaf stops
++/// the spike before it measures anything.
++fn assert_check_vector() -> Result<(), String> {
++    let (mut clear, mut committed) = (Vec::new(), Vec::new());
++    let frame_id: Vec<u8> = (0u8..16).collect();
++    for value in [
++        ValueRef::Blob(&frame_id),
++        ValueRef::Integer(1_700_000_000_000_000_000),
++        ValueRef::Integer(7),
++        ValueRef::Integer(42),
++        ValueRef::Integer(3),
++        ValueRef::Integer(1),
++    ] {
++        typed(&mut clear, value);
++    }
++    for value in [
++        ValueRef::Text(b"alpha"),
++        ValueRef::Text(b""),
++        ValueRef::Null,
++        ValueRef::Text(b"delegate"),
++        ValueRef::Null,
++        ValueRef::Blob(&[0x7b, 0x22, 0x6b, 0x22, 0x3a, 0x31, 0x7d]),
++    ] {
++        typed(&mut committed, value);
++    }
++    let salt: Vec<u8> = (0xa0u8..=0xaf).collect();
++    let (pc, leaf) = row_hashes(
++        &salt,
++        &RawRow {
++            id: 101,
++            clear,
++            committed,
++        },
++    );
++    let (pc, leaf) = (hex(&pc), hex(&leaf));
++    if pc != "0800d6a51704c3236b4e5bffedb12282fe90c7635c4bfec6a5cbc654dc25d12f"
++        || leaf != "ea8d37456a568f96df1b96e4e4322f7d5aa8cbd5850c9a53613242878ebc890e"
++    {
++        return Err(format!(
++            "the spike's leaf encoding disagrees with the contract's check vector (pc {pc}, leaf {leaf})"
++        ));
++    }
++    Ok(())
++}
++
++fn read_window(reader: &Connection, after: i64, target: i64) -> rusqlite::Result<Vec<RawRow>> {
 +    let mut statement = reader.prepare_cached(
-+        "SELECT rowid, frame_id, timestamp_ns, spirit_pid, from_spirit_id, to_spirit_id, boot_nonce,
-+                capability_token, kind, intent, correlation_id, payload_redacted, origin
++        "SELECT rowid, frame_id, timestamp_ns, spirit_pid, boot_nonce, kind, origin,
++                from_spirit_id, to_spirit_id, capability_token, intent, correlation_id,
++                payload_redacted
 +         FROM transparency_log WHERE rowid > ?1 AND rowid <= ?2 ORDER BY rowid LIMIT ?3",
 +    )?;
 +    let mut rows = statement.query(params![after, target, WINDOW_ROWS])?;
 +    let mut window = Vec::new();
 +    while let Some(row) = rows.next()? {
-+        let id: i64 = row.get(0)?;
-+        let mut bytes = Vec::with_capacity(512);
-+        for column in 1..13 {
-+            let (tag, value): (u8, Vec<u8>) = match row.get_ref(column)? {
-+                ValueRef::Null => (0, Vec::new()),
-+                ValueRef::Integer(n) => (1, n.to_be_bytes().to_vec()),
-+                ValueRef::Real(f) => (2, f.to_bits().to_be_bytes().to_vec()),
-+                ValueRef::Text(t) => (3, t.to_vec()),
-+                ValueRef::Blob(b) => (4, b.to_vec()),
-+            };
-+            bytes.push(tag);
-+            bytes.extend((value.len() as u32).to_be_bytes());
-+            bytes.extend(value);
++        let (mut clear, mut committed) = (Vec::with_capacity(64), Vec::with_capacity(448));
++        for column in 1..7 {
++            typed(&mut clear, row.get_ref(column)?);
 +        }
-+        window.push((id, bytes));
++        for column in 7..13 {
++            typed(&mut committed, row.get_ref(column)?);
++        }
++        window.push(RawRow {
++            id: row.get(0)?,
++            clear,
++            committed,
++        });
 +    }
 +    Ok(window)
 +}
@@ -459,7 +552,7 @@ index 0000000..98eadcd
 +    nodes: Vec<(u64, Hash)>,
 +}
 +
-+fn compute(state: &State, rows: &[(i64, Vec<u8>)], urandom: &mut File) -> Result<Computed, String> {
++fn compute(state: &State, rows: &[RawRow], urandom: &mut File) -> Result<Computed, String> {
 +    let mut salt_bytes = vec![0u8; rows.len() * SALT_BYTES];
 +    urandom
 +        .read_exact(&mut salt_bytes)
@@ -467,15 +560,15 @@ index 0000000..98eadcd
 +    let mut frontier = state.frontier.clone();
 +    let (mut salts, mut nodes) = (Vec::with_capacity(rows.len()), Vec::new());
 +    let mut index = state.leaf_count;
-+    for ((id, bytes), salt) in rows.iter().zip(salt_bytes.chunks_exact(SALT_BYTES)) {
-+        let leaf = sha(&[&[0], salt, bytes]);
++    for (row, salt) in rows.iter().zip(salt_bytes.chunks_exact(SALT_BYTES)) {
++        let (_pc, leaf) = row_hashes(salt, row);
 +        push_leaf(&mut frontier, leaf, index, &mut nodes);
-+        salts.push((*id, salt.try_into().expect("16 bytes")));
++        salts.push((row.id, salt.try_into().expect("16 bytes")));
 +        index += 1;
 +    }
 +    Ok(Computed {
-+        first_id: rows[0].0,
-+        last_id: rows[rows.len() - 1].0,
++        first_id: rows[0].id,
++        last_id: rows[rows.len() - 1].id,
 +        leaf_count: index,
 +        frontier,
 +        salts,
@@ -558,10 +651,44 @@ index 0000000..98eadcd
 +    Ok(installed)
 +}
 +
-+/// Sign the head outside the lock, then publish it in one transaction under the mutex.
++/// The signer state file, beside the key material and outside the log database: temporary file,
++/// fsync, rename, fsync of the directory.
++fn write_signer_file(
++    dir: &Path,
++    leaf_count: u64,
++    digest: &Hash,
++    frontier: &Frontier,
++) -> Result<(), String> {
++    use std::io::Write;
++    use std::os::unix::fs::OpenOptionsExt;
++    let body = json!({
++        "version": 1, "phase": "active", "last_size": leaf_count,
++        "last_root": hex(digest), "frontier_at_last_size": hex(&encode_frontier(frontier)),
++    })
++    .to_string();
++    let temporary = dir.join(format!("{SIGNER_FILE}.tmp"));
++    let mut file = std::fs::OpenOptions::new()
++        .write(true)
++        .create(true)
++        .truncate(true)
++        .mode(0o600)
++        .open(&temporary)
++        .map_err(|e| format!("signer file: {e}"))?;
++    file.write_all(body.as_bytes())
++        .and_then(|()| file.sync_all())
++        .map_err(|e| format!("signer file: {e}"))?;
++    std::fs::rename(&temporary, dir.join(SIGNER_FILE)).map_err(|e| format!("signer file: {e}"))?;
++    File::open(dir)
++        .and_then(|d| d.sync_all())
++        .map_err(|e| format!("signer file directory: {e}"))
++}
++
++/// Sign the head outside the lock, publish it in one transaction under the mutex, then write
++/// the signer file (after the transaction, as the design orders it).
 +fn publish(
 +    tl: &TransparencyLogAdapter,
 +    key: &SigningKey,
++    dir: &Path,
 +    leaf_count: u64,
 +    frontier: &Frontier,
 +    stats: &mut Stats,
@@ -573,27 +700,34 @@ index 0000000..98eadcd
 +    let signed_at = std::time::SystemTime::now()
 +        .duration_since(std::time::UNIX_EPOCH)
 +        .map_or(0, |d| d.as_nanos() as i64);
++    let asked = Instant::now();
++    let (entered, finished) = tl
++        .e36_spike_with_writer(|conn| -> rusqlite::Result<(Instant, Instant)> {
++            let entered = Instant::now();
++            let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
++            tx.execute(
++                "INSERT OR REPLACE INTO tlog_checkpoint (size, root, note, signed_at_ns) VALUES (?1, ?2, ?3, ?4)",
++                params![leaf_count as i64, &digest[..], note, signed_at],
++            )?;
++            tx.execute(
++                "UPDATE tlog_state SET signed_size = ?1, signed_root = ?2, signed_frontier = ?3,
++                 store_bytes = store_bytes + ?4 WHERE id = 1",
++                params![
++                    leaf_count as i64,
++                    &digest[..],
++                    encode_frontier(frontier),
++                    (32 + note.len()) as i64 + ROW_OVERHEAD
++                ],
++            )?;
++            tx.commit()?;
++            Ok((entered, Instant::now()))
++        })
++        .map_err(|e| format!("checkpoint transaction: {e}"))?;
++    stats.lock_wait_ns += (entered - asked).as_nanos() as u64;
++    stats.checkpoint_txn_ns += (finished - entered).as_nanos() as u64;
 +    let began = Instant::now();
-+    tl.e36_spike_with_writer(|conn| -> rusqlite::Result<()> {
-+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-+        tx.execute(
-+            "INSERT OR REPLACE INTO tlog_checkpoint (size, root, note, signed_at_ns) VALUES (?1, ?2, ?3, ?4)",
-+            params![leaf_count as i64, &digest[..], note, signed_at],
-+        )?;
-+        tx.execute(
-+            "UPDATE tlog_state SET signed_size = ?1, signed_root = ?2, signed_frontier = ?3,
-+             store_bytes = store_bytes + ?4 WHERE id = 1",
-+            params![
-+                leaf_count as i64,
-+                &digest[..],
-+                encode_frontier(frontier),
-+                (32 + note.len()) as i64 + ROW_OVERHEAD
-+            ],
-+        )?;
-+        tx.commit()
-+    })
-+    .map_err(|e| format!("checkpoint transaction: {e}"))?;
-+    stats.checkpoint_txn_ns += began.elapsed().as_nanos() as u64;
++    write_signer_file(dir, leaf_count, &digest, frontier)?;
++    stats.signer_file_ns += began.elapsed().as_nanos() as u64;
 +    stats.checkpoints += 1;
 +    Ok(())
 +}
@@ -615,10 +749,12 @@ index 0000000..98eadcd
 +    reader
 +        .busy_timeout(Duration::from_millis(5000))
 +        .map_err(|e| e.to_string())?;
++    assert_check_vector()?;
++    let dir = db.parent().ok_or("the database has no directory")?;
 +    let key = SigningKey::from_bytes(&[0x36; 32]);
 +    let mut urandom = File::open("/dev/urandom").map_err(|e| e.to_string())?;
 +    let mut stats = Stats::default();
-+    let mut next_cycle = Instant::now() + FIRST_CYCLE_AFTER;
++    let mut next_cycle = Instant::now(); // the first cycle starts with the measured window
 +    let mut last_window: Option<Instant> = None;
 +    let mut since_head = 0u64;
 +    'cycles: while !stop.load(Ordering::Relaxed) {
@@ -679,14 +815,14 @@ index 0000000..98eadcd
 +            }
 +            if load == Load::Backfill && since_head >= BACKFILL_HEAD_EVERY {
 +                if let Some((size, frontier)) = head.take() {
-+                    publish(tl, &key, size, &frontier, &mut stats)?;
++                    publish(tl, &key, dir, size, &frontier, &mut stats)?;
 +                }
 +                since_head = 0;
 +            }
 +        }
 +        // (6) the end of a cycle: sign and publish the head at the frontier's leaf count.
 +        if let Some((size, frontier)) = head.take() {
-+            publish(tl, &key, size, &frontier, &mut stats)?;
++            publish(tl, &key, dir, size, &frontier, &mut stats)?;
 +            since_head = 0;
 +        }
 +        if load == Load::Backfill {

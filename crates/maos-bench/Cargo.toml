@@ -32,6 +32,8 @@ tempfile = "3"
 # Story 36.0 — the audit-append harness opens its own SQLite connections (pragmas, row counts,
 # the pinned WAL reader); the benches below already use the same dependency.
 rusqlite = { version = "0.31", features = ["bundled"] }
+# Story 36.0 — `seal_segment` gives the bytes-per-row phase a production-shape manifest.
+maos-audit = { path = "../maos-audit" }
 # Story 18-2 (D-18-2-01 B) — the halt-eval composition: the kernel-free scorer +
 # signed sidecar, the class manifests' tables, and the replay driver's trait.
 maos-eval = { path = "../maos-eval", features = ["benchmark-sidecar"] }
@@ -39,7 +41,6 @@ maos-providers = { path = "../maos-providers" }
 toml = "0.8"
 
 [dev-dependencies]
-maos-audit = { path = "../maos-audit" }
 # Story 11.2b (F7): cross-region round-trip SLO probe lives in the maos-bench
 # test file; it pulls maos-loom-lite as a dev-dep (keeps loom-lite's manifest
 # free of a leak-risk toggle — the slo-fault-inject feature is HERE, not there).

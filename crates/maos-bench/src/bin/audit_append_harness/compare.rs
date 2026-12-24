@@ -12,11 +12,17 @@
 //! (salts add bytes by design; the 10% disk bound is judged separately).
 //!
 //! A session of hours must not lose data: every finished run is appended to
-//! `<out>.runs.jsonl` as it completes, and `--resume` skips the runs already in that file.
+//! `<out>.runs.jsonl` as it completes, and `--resume on` continues an INTERRUPTED session by
+//! skipping the runs already in that file. A failed verdict run ends the session at once and the
+//! session stays failed: it is never retried, a fresh decision needs a new session. A failed run
+//! of an information-only load is recorded and the session goes on.
+//!
+//! The story verdict is printed only when `steady` and `backfill` (20 ms) both ran with at least
+//! `MIN_VERDICT_PAIRS` pairs; anything else prints `exploratory, no verdict`.
 
 use std::collections::BTreeMap;
 use std::fs::{File, OpenOptions};
-use std::io::{BufRead, BufReader, Write};
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, Stdio};
 use std::time::Instant;
@@ -27,6 +33,8 @@ use crate::{base_dir, cmd_out, load_1m, machine_facts, Args};
 
 const FLOOR: f64 = 0.10;
 const DESIGN_GAP_MS: u64 = 20;
+/// Fewer pairs than this cannot carry a story verdict (the story asks for five runs).
+const MIN_VERDICT_PAIRS: usize = 5;
 /// Measured live bytes per pre-filled row is about 460; this sizes the disk warning only.
 const PREFILL_BYTES_PER_ROW: f64 = 500.0;
 
@@ -128,39 +136,50 @@ fn child_run(binary: &Path, args: &[String]) -> (bool, Value) {
 }
 
 /// The append-only run log of a session (`<out>.runs.jsonl`): a header line, then one record
-/// per finished run. The last record of a key wins.
+/// per finished run. Every record is synced when written.
 struct Session {
     log: File,
     done: BTreeMap<String, Value>,
-    retry_failed: bool,
     total: usize,
     started: usize,
     begun: Instant,
 }
 
 impl Session {
-    fn open(
-        path: &Path,
-        header: &Value,
-        resume: bool,
-        retry_failed: bool,
-        total: usize,
-    ) -> Result<Self, String> {
+    fn open(path: &Path, header: &Value, resume: bool, total: usize) -> Result<Self, String> {
         let mut done = BTreeMap::new();
         let exists = path.exists();
         if exists && !resume {
             return Err(format!(
-                "{} exists; pass --resume on to continue that session or move it away",
+                "{} exists; pass --resume on to continue that interrupted session or move it away",
                 path.display()
             ));
         }
         if exists {
-            let mut lines = BufReader::new(File::open(path).map_err(|e| e.to_string())?).lines();
-            let first = lines
-                .next()
-                .ok_or("empty session file")?
-                .map_err(|e| e.to_string())?;
-            let old: Value = serde_json::from_str(&first).map_err(|e| e.to_string())?;
+            let text = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
+            let mut lines: Vec<&str> = text.split('\n').collect();
+            // The last piece is empty when the file ends with a newline. Otherwise it is a
+            // final append that an interruption cut short: drop it and continue after the
+            // last whole record. Only that one line is forgiven; an unreadable line anywhere
+            // else is a corrupt session.
+            let tail = lines.pop().unwrap_or("");
+            let mut keep = text.len();
+            if !tail.is_empty() {
+                keep -= tail.len();
+                if serde_json::from_str::<Value>(tail).is_ok() {
+                    return Err(format!(
+                        "{}: the last record lacks its newline; fix the file by hand",
+                        path.display()
+                    ));
+                }
+                eprintln!(
+                    "recovering {}: dropped a torn final record of {} bytes",
+                    path.display(),
+                    tail.len()
+                );
+            }
+            let first = lines.first().ok_or("empty session file")?;
+            let old: Value = serde_json::from_str(first).map_err(|e| format!("header: {e}"))?;
             if old["header"] != *header {
                 return Err(format!(
                     "{} was written for different binaries, flags or loads; start a new session\n  file: {}\n  now:  {header}",
@@ -168,12 +187,24 @@ impl Session {
                     old["header"]
                 ));
             }
-            for line in lines {
-                let record: Value = serde_json::from_str(&line.map_err(|e| e.to_string())?)
-                    .map_err(|e| e.to_string())?;
+            for (n, line) in lines.iter().enumerate().skip(1) {
+                let record: Value = serde_json::from_str(line)
+                    .map_err(|e| format!("{} line {}: {e}", path.display(), n + 1))?;
                 if let Some(key) = record["key"].as_str() {
+                    if record["ok"] != true && record["informational"] != true {
+                        return Err(format!(
+                            "{key} failed in this session, so its verdict is FAIL; a failed run is never retried, start a new session"
+                        ));
+                    }
                     done.insert(key.to_string(), record.clone());
                 }
+            }
+            if keep != text.len() {
+                OpenOptions::new()
+                    .write(true)
+                    .open(path)
+                    .and_then(|f| f.set_len(keep as u64).and_then(|()| f.sync_all()))
+                    .map_err(|e| e.to_string())?;
             }
         }
         let mut log = OpenOptions::new()
@@ -188,7 +219,6 @@ impl Session {
         Ok(Self {
             log,
             done,
-            retry_failed,
             total,
             started: 0,
             begun: Instant::now(),
@@ -196,14 +226,18 @@ impl Session {
     }
 
     /// Run (or skip, when recorded) one run and return its record.
-    fn run(&mut self, key: &str, binary: &Path, args: &[String]) -> Result<Value, String> {
+    fn run(
+        &mut self,
+        key: &str,
+        binary: &Path,
+        args: &[String],
+        informational: bool,
+    ) -> Result<Value, String> {
         self.started += 1;
         let n = self.started;
         if let Some(record) = self.done.get(key) {
-            if record["ok"] == true || !self.retry_failed {
-                eprintln!("[{n}/{}] {key}: recorded, skipped", self.total);
-                return Ok(record.clone());
-            }
+            eprintln!("[{n}/{}] {key}: recorded, skipped", self.total);
+            return Ok(record.clone());
         }
         eprintln!(
             "[{n}/{}] {key}: starting (load {} , {:.0} min into the session)",
@@ -212,7 +246,8 @@ impl Session {
             self.begun.elapsed().as_secs_f64() / 60.0
         );
         let (ok, report) = child_run(binary, args);
-        let record = json!({ "key": key, "ok": ok, "report": report });
+        let record =
+            json!({ "key": key, "ok": ok, "informational": informational, "report": report });
         writeln!(self.log, "{record}").map_err(|e| e.to_string())?;
         self.log.sync_data().map_err(|e| e.to_string())?;
         self.done.insert(key.to_string(), record.clone());
@@ -228,12 +263,6 @@ impl Session {
             record["report"]["load_1m"]["end"],
             self.begun.elapsed().as_secs_f64() / 60.0,
         );
-        if !ok {
-            // Any failed run fails the comparison: do not spend hours on the rest of it.
-            return Err(format!(
-                "{key} failed; continue with --resume on --retry-failed on"
-            ));
-        }
         Ok(record)
     }
 }
@@ -325,7 +354,6 @@ pub fn cmd_compare(mut args: Args) -> Result<ExitCode, String> {
     let loads = parse_loads(&args.take("loads", "steady,backfill,backfill@200".to_string())?)?;
     let out = PathBuf::from(args.take("out", "e36-paired-run.json".to_string())?);
     let resume = args.take_switch("resume", false)?;
-    let retry_failed = args.take_switch("retry-failed", false)?;
     let min_rate: f64 = args.take("min-commit-rate", 100.0)?;
     let spike_interval = args.take_opt("spike-interval-secs");
     let dir = args.take_opt("dir").map(PathBuf::from);
@@ -388,7 +416,7 @@ pub fn cmd_compare(mut args: Args) -> Result<ExitCode, String> {
         "pairs": pairs, "backfill_prefill": backfill_prefill, "spike_interval": spike_interval,
     });
     let session_path = out.with_extension("runs.jsonl");
-    let mut session = Session::open(&session_path, &header, resume, retry_failed, total)?;
+    let mut session = Session::open(&session_path, &header, resume, total)?;
     eprintln!(
         "{total} runs, run log {} (append-only; --resume continues it)",
         session_path.display()
@@ -409,15 +437,27 @@ pub fn cmd_compare(mut args: Args) -> Result<ExitCode, String> {
         None
     };
 
-    for pair in 0..pairs {
+    // A failed verdict run ends the session at once (it stays failed); an information-only
+    // failure is recorded and the session goes on.
+    let mut stopped: Option<String> = None;
+    'session: for pair in 0..pairs {
         for group in &groups {
-            // Baseline first on even pairs, last on odd ones, so drift favours neither side.
             let mut order: Vec<Option<&Load>> = std::iter::once(None)
                 .chain(loads.iter().filter(|l| l.group == *group).map(Some))
                 .collect();
-            if pair % 2 == 1 {
+            // Positions are counterbalanced: the backfill group (baseline, 20 ms, 200 ms)
+            // rotates cyclically per pair so every scored run takes every position; the two-run
+            // steady group alternates.
+            if *group == "backfill" {
+                let len = order.len();
+                order.rotate_left(pair % len);
+            } else if pair % 2 == 1 {
                 order.reverse();
             }
+            let group_informational = loads
+                .iter()
+                .filter(|l| l.group == *group)
+                .all(|l| l.informational);
             let mut side_args = common.clone();
             if let (Some(template), "backfill") = (&template, *group) {
                 // Bytes per row is judged on the steady group; rotating a pre-filled log
@@ -430,8 +470,13 @@ pub fn cmd_compare(mut args: Args) -> Result<ExitCode, String> {
                 ]);
             }
             for load in order {
-                let (label, binary, run_args) = match load {
-                    None => ("baseline".to_string(), &baseline, side_args.clone()),
+                let (label, binary, run_args, informational) = match load {
+                    None => (
+                        "baseline".to_string(),
+                        &baseline,
+                        side_args.clone(),
+                        group_informational,
+                    ),
                     Some(load) => {
                         let mut run_args = side_args.clone();
                         run_args.extend([
@@ -443,21 +488,29 @@ pub fn cmd_compare(mut args: Args) -> Result<ExitCode, String> {
                         if let Some(interval) = &spike_interval {
                             run_args.extend(["--spike-interval-secs".into(), interval.clone()]);
                         }
-                        (load.name.clone(), &spike, run_args)
+                        (load.name.clone(), &spike, run_args, load.informational)
                     }
                 };
-                session.run(&format!("{group}/{pair}/{label}"), binary, &run_args)?;
+                let key = format!("{group}/{pair}/{label}");
+                let record = session.run(&key, binary, &run_args, informational)?;
+                if record["ok"] != true && !informational {
+                    stopped = Some(format!(
+                        "{key} failed; the session stopped and its verdict is FAIL"
+                    ));
+                    break 'session;
+                }
             }
         }
     }
 
     // ── verdicts ─────────────────────────────────────────────────────────────
     let mut overall = true;
+    let mut any_failed_verdict_load = false;
     let mut load_reports = serde_json::Map::new();
     let mut markdown = String::from(
         "| Load | Measure | Baseline median | Spike median | Baseline spread | Allowed | Regression | Verdict |\n|---|---|---|---|---|---|---|---|\n",
     );
-    let (mut info, mut work) = (String::new(), String::new());
+    let (mut info, mut work, mut interference) = (String::new(), String::new(), String::new());
     let records = |group: &str, label: &str| -> Vec<Value> {
         (0..pairs)
             .filter_map(|pair| {
@@ -560,8 +613,21 @@ pub fn cmd_compare(mut args: Args) -> Result<ExitCode, String> {
                     &["after_rotation", "bytes_per_row"]
                 )),
             ));
-            work.push_str(&format!(
+            let window = |runs: &[Value], key: &str| {
+                path_median(runs, "interference", &["second_writer_window", key])
+            };
+            interference.push_str(&format!(
                 "| {} | {:.0} | {:.0} | {:.0} | {:.0} | {:.0} | {:.0} |\n",
+                load.name,
+                window(&base_ok, "attempts"),
+                window(&spike_ok, "attempts"),
+                window(&base_ok, "commits"),
+                window(&spike_ok, "commits"),
+                window(&base_ok, "busy_ms"),
+                window(&spike_ok, "busy_ms"),
+            ));
+            work.push_str(&format!(
+                "| {} | {:.0} | {:.0} | {:.0} | {:.0} | {:.0} | {:.0} | {:.0} |\n",
                 load.name,
                 path_median(&spike_ok, "spike", &["windows_committed"]),
                 path_median(&spike_ok, "spike", &["rows_leafed"]),
@@ -569,6 +635,7 @@ pub fn cmd_compare(mut args: Args) -> Result<ExitCode, String> {
                 path_median(&spike_ok, "spike", &["mutex_wait_ns"]) / 1e6,
                 path_median(&spike_ok, "spike", &["window_txn_ns"]) / 1e6,
                 path_median(&spike_ok, "spike", &["checkpoint_txn_ns"]) / 1e6,
+                path_median(&spike_ok, "spike", &["signer_file_ns"]) / 1e6,
             ));
         }
         markdown.push_str(&format!(
@@ -583,6 +650,7 @@ pub fn cmd_compare(mut args: Args) -> Result<ExitCode, String> {
         if !load.informational {
             overall &= load_ok;
         }
+        any_failed_verdict_load |= !load.informational && !load_ok;
         load_reports.insert(
             load.name.clone(),
             json!({
@@ -593,9 +661,20 @@ pub fn cmd_compare(mut args: Args) -> Result<ExitCode, String> {
             }),
         );
     }
+    let eligible = pairs >= MIN_VERDICT_PAIRS
+        && loads.iter().any(|l| l.name == "steady")
+        && loads.iter().any(|l| l.name == "backfill");
+    let failed = stopped.is_some() || any_failed_verdict_load;
+    let verdict = match (eligible, overall && stopped.is_none()) {
+        (false, _) => "exploratory, no verdict",
+        (true, true) => "pass",
+        (true, false) => "FAIL",
+    };
     let report = json!({
-        "pass": overall,
-        "rule": "append P50, P99 and committed throughput each no worse than max(10%, baseline run-to-run spread); every run of a verdict load must succeed; steady AND backfill (20 ms) must pass; other gaps are information",
+        "verdict": verdict,
+        "pass": eligible.then_some(overall && stopped.is_none()),
+        "stopped": stopped,
+        "rule": "append P50, P99 and committed throughput each no worse than max(10%, baseline run-to-run spread); every run of a verdict load must succeed; steady AND backfill (20 ms) must both run, with at least 5 pairs, and pass; other gaps are information",
         "pairs": pairs,
         "machine": machine_facts(&base),
         "git": { "head": head, "dirty_files": dirty },
@@ -610,20 +689,30 @@ pub fn cmd_compare(mut args: Args) -> Result<ExitCode, String> {
     .map_err(|e| format!("{}: {e}", out.display()))?;
     println!("{markdown}");
     println!("Spike work (medians of spike runs; times in ms):\n");
-    println!("| Load | Windows | Rows leafed | Checkpoints | Mutex wait | Window txn | Checkpoint txn |\n|---|---|---|---|---|---|---|");
+    println!("| Load | Windows | Rows leafed | Checkpoints | Mutex wait | Window txn | Checkpoint txn | Signer file |\n|---|---|---|---|---|---|---|---|");
     print!("{work}");
+    println!("\nSecond writer inside the measured window (medians; information: a starved second process is a property of the Host under saturation):\n");
+    println!("| Load | Baseline attempts | Spike attempts | Baseline commits | Spike commits | Baseline busy ms | Spike busy ms |\n|---|---|---|---|---|---|---|");
+    print!("{interference}");
     println!("\nBytes per row (information, not part of the verdict; salts add bytes by design; backfill runs skip it):\n");
     println!("| Load | Baseline live | Spike live | Baseline after rotation | Spike after rotation |\n|---|---|---|---|---|");
     print!("{info}");
+    if let Some(why) = &stopped {
+        println!("\nSTOPPED: {why}");
+    }
     println!(
-        "\nOverall: **{}** (JSON: {}; run log: {})",
-        if overall { "pass" } else { "FAIL" },
+        "\nOverall: **{verdict}**{} (JSON: {}; run log: {})",
+        if !eligible && failed {
+            " (a measured load is beyond its bound)"
+        } else {
+            ""
+        },
         out.display(),
         session_path.display()
     );
-    Ok(if overall {
-        ExitCode::SUCCESS
-    } else {
+    Ok(if failed {
         ExitCode::from(1)
+    } else {
+        ExitCode::SUCCESS
     })
 }
