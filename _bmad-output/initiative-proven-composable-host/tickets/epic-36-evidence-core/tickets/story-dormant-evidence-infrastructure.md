@@ -36,6 +36,7 @@ Adds the tree crate, table definitions, cycle code, signer trait and the one log
 - The temporary gate shall permit only the inventoried existing call sites and shall reject any new outside call; it shall not claim to prove E36-REQ-155 or E36-REQ-156.
 - The crate shall reproduce the note bytes and leaf bytes of the fixture that story 36.0 committed, in a Rust unit test.
 - The story shall add the new crate to the workspace count that `check-workspace-count` reads.
+- A backfill window shall start at least 200 ms after the previous one ended, proved with an injected clock, and a backfill shall resume through `tlog_state.backfill_target_id`.
 
 ## Invariants & Boundaries
 
@@ -72,6 +73,8 @@ Verify: Run `cargo test -p maos-tlog` and see the fixture's note and leaf bytes 
 
 - Name in the PRD and the design: story 36.2-A.
 - Decision (Sofia, 2026-12-23, after independent check TREE-2): E36-REQ-155 and E36-REQ-156 move to story 36.2B, because a gate that only freezes today's call sites cannot prove that every log and segment connection sets `secure_delete`. This story builds the opener and a temporary gate that permits only the inventoried existing call sites and rejects any new outside call; 36.2B migrates all existing call sites, removes the exemptions and proves both requirements. The Host is not wired here.
+- Decision (operator, 2026-12-24): OD-15 A: backfill windows start at least 200 ms after the previous window ended (17M rows about an hour, 56M about four hours); steady catch-up stays 20 ms; the figures hold for the measured machine and load only; 36.2-D re-measures on the real implementation with the committed rule and a failure there stops that story.
+- Design v1.5.0 (2026-12-24): backfill pace is tested with an injected clock (a window starts at least 200 ms after the previous one ended) and a backfill resumes through `tlog_state.backfill_target_id`.
 - Assumption: this story starts only if the append-cost spike in 36.0 passed; a failed spike stops it until the design is revised.
 - Assumption: adding the crate requires updating the declared member count read by `check-workspace-count` in the same story.
 - Assumption: this story confirms an existing file-lock helper in the workspace, else adds a small one in `maos-persistence` (design, section Stack); the locks themselves are used from 36.2-B on.

@@ -30,7 +30,7 @@ Lands the one signature-list type that notes, receipts, manifests and the bundle
 ## Acceptance from the design
 
 - A dual-written manifest shall verify under an old reader.
-- A manifest with its `signatures` stripped shall never raise a signature count, and an empty `signatures` list shall fail as `format`.
+- A dual-written manifest with its `signatures` stripped shall never raise a signature count; a document that carries only a block is read as a legacy v1 manifest. An empty `signatures` list is no valid signature and never a fallback to `signature_block`; it is not the class `format` (contract `segment_manifest.empty_list`).
 - `maosctl audit verify-segments` with no key shall exit non-zero and say signatures were not checked (OD-5).
 - The Rust trust-file loader shall reject a public key with y not below p, so Python and dalek verdicts cannot differ on the vector set.
 
@@ -67,3 +67,4 @@ Verify: Dual-write a manifest, verify it with a reader built before this story a
 
 - Name in the PRD and the design: story 36.2-C.
 - Decision (operator, 2026-12-23): OD-5 A: no key means a non-zero exit and a statement that signatures were not checked. OD-6 A: Ed25519 and one valid signature; `trust-file` writes this policy and absent Host keys mean it.
+- Decision (Winston, architect, 2026-12-24; design v1.4.2): the contract wins over the earlier acceptance line. An empty `signatures` list is no valid signature, with no fallback to the block: `verify-segments` fails the manifest's signature check, and the standalone verifier classes the range `expiry_unrecorded`. The stripping guarantee holds for dual-written manifests only, because a block-only document cannot be told from a legacy one.
