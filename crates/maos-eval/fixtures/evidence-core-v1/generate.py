@@ -29,6 +29,8 @@ sys.dont_write_bytecode = True  # --check must never write into the tree
 import argparse
 import base64
 import dataclasses
+import datetime
+import re
 import hashlib
 import hmac
 import json
@@ -41,7 +43,7 @@ CONTRACT_VERSION = "1.4.1"
 MANIFEST_SCHEMA = "maos.golden-fixture.v1"
 HERE = os.path.dirname(os.path.abspath(__file__))
 VECTORS_REL = "inputs/crypto/ed25519-vectors.json"  # authored elsewhere; kept byte for byte
-HAND_WRITTEN = ("generate.py", "README.md", VECTORS_REL)  # hashed from disk, never generated
+HAND_WRITTEN = ("LICENSES/Apache-2.0.txt", "README.md", "generate.py", VECTORS_REL)  # hashed from disk, never generated
 GENERATOR_AUTHOR = (
     "Murat, BMad Master Test Architect agent: a build session separate from the "
     "story 36.1 verifier builder"
@@ -696,7 +698,7 @@ def rcpt_scrub(row: Row, seq, pc_hex, repl: bytes, prev_hex, signed_at, key=None
 
 
 def rcpt_expiry(seq, after_id, first_id, last_id, count, leaf_index, manifest_sha, nodes, keep_days, now_ns, signed_at, key=None):
-    return Rcpt(
+    rc = Rcpt(
         "expiry",
         [
             ("log_id", LOG_ID.hex()),
@@ -716,6 +718,8 @@ def rcpt_expiry(seq, after_id, first_id, last_id, count, leaf_index, manifest_sh
         key or KEY_E,
         (seq,),
     )
+    rc.at = now_ns  # the expiry is the latest event this receipt stands for
+    return rc
 
 
 def rcpt_resume(resumed_size, resumed_root, abandoned_size, abandoned_root, signed_at, key=None, order=0):
@@ -755,7 +759,7 @@ def manifest_preimage(m: dict) -> bytes:
     return ("{" + ",".join(jstr(k) + ":" + canon(keep[k]) for k in sorted(keep)) + "}").encode("utf-8")
 
 
-def make_manifest(seq, after, first, last, count, min_ts, max_ts, prev_sha=None, strip=False, unknown=False):
+def make_manifest(seq, after, first, last, count, min_ts, max_ts, prev_sha=None, strip=False, unknown=False, sigmode="both"):
     """A v1 segment manifest as maos-audit writes it (pretty JSON, no trailing LF), dual-written
     with signature_block and the new signatures list; signed with the base key."""
     m = {
@@ -777,9 +781,19 @@ def make_manifest(seq, after, first, last, count, min_ts, max_ts, prev_sha=None,
     m["host"] = "golden-host"
     digest = sha(manifest_preimage(m))  # Ed25519 signs the 32 raw digest bytes
     sig = KEY_M.sign(digest)
-    if not strip:
-        m["signature_block"] = {"algorithm": "Ed25519", "attester_pubkey": KEY_M.pub.hex(), "signature": sig.hex()}
-        m["signatures"] = [{"algorithm": "Ed25519", "key_id": KEY_M.key_id, "signature": sig.hex()}]
+    mode = "none" if strip else sigmode
+    block = {"algorithm": "Ed25519", "attester_pubkey": KEY_M.pub.hex(), "signature": sig.hex()}
+    good = [{"algorithm": "Ed25519", "key_id": KEY_M.key_id, "signature": sig.hex()}]
+    bad = bytearray(sig)
+    bad[10] ^= 1
+    if mode in ("both", "block_only", "empty_list_block", "bad_list_block"):
+        m["signature_block"] = block
+    if mode in ("both", "list_only"):
+        m["signatures"] = good
+    elif mode == "empty_list_block":
+        m["signatures"] = []
+    elif mode == "bad_list_block":
+        m["signatures"] = [{"algorithm": "Ed25519", "key_id": KEY_M.key_id, "signature": bytes(bad).hex()}]
     if unknown:
         m["x_unknown_field"] = {"note": "dropped by the struct-driven canonicalisation", "n": 1}
     return json.dumps(m, indent=2, ensure_ascii=False).encode("utf-8")
@@ -790,48 +804,109 @@ def make_manifest(seq, after, first, last, count, min_ts, max_ts, prev_sha=None,
 # ---------------------------------------------------------------------------
 
 T0 = 1_700_000_000_000_000_000
-HEAD_SIGNED_AT_NS = T0 + 3_600_000_000_000
-TOMBSTONE = bytes.fromhex("7b227265646163746564223a747275657d")  # {"redacted":true}, 17 bytes
-DIM_REPLACEMENT = b'{"principal":"[removed]","record":"kept"}'  # kinds 28 and 29 keep the record
+CV_BODY = bytes.fromhex("7b227265646163746564223a747275657d")  # {"redacted":true}: the contract check vector's own 17-byte body
+SCRUB_REASON = "forget"
 
 
-def std_row(i: int, v: int = 1, **over) -> Row:
-    """A log row that looks real: several kinds, NULLs, empty strings, UTF-8, BLOBs."""
+def tombstone(kind: int, reason: str = SCRUB_REASON) -> bytes:
+    """The full-body replacement the Host writes (transparency_log.rs:2087-2095): serde_json of
+    {"redacted":true,"reason":..,"original_kind":..} with object keys in ascending order."""
+    k = '"Distillate"' if kind == 11 else str(kind)
+    return ('{"original_kind":%s,"reason":%s,"redacted":true}' % (k, jstr(reason))).encode("utf-8")
+
+
+def tomb(r: "Row") -> bytes:
+    return tombstone(r.kind[1])
+
+
+# kind 28 (GovernanceEvent): the ABI-extension row exactly as maos-bin admission.rs:203-219 writes it: GovernanceEventPayload
+# {recorded_at_ns, effective_at_ns, event: AbiExtension(AbiExtensionProposal)} in struct order, intent governance:abi-extension,
+# spirit_pid 0, kernel origin, empty endpoints, no token, no correlation (maos-domain governance.rs:29-43, 255-270).
+def gov_body(recorded_ns: int, summary: str = "alpha", covered=("GovernanceEvent kind",)) -> bytes:
+    event = '{"governance_type":"AbiExtension","proposal_id":"9.3b-fr62-kernel-repin","summary":%s,"adr_ref":"ADR-045","status":"proposed","covered_changes":%s}' % (jstr(summary), canon(list(covered)))
+    return ('{"recorded_at_ns":%d,"effective_at_ns":%d,"event":%s}' % (recorded_ns, recorded_ns + 86_400_000_000_000, event)).encode("utf-8")
+
+
+def _sorted_canon(v) -> str:
+    if isinstance(v, dict):
+        return "{" + ",".join(jstr(k) + ":" + _sorted_canon(v[k]) for k in sorted(v)) + "}"
+    if isinstance(v, list):
+        return "[" + ",".join(_sorted_canon(x) for x in v) + "]"
+    return canon(v)
+
+
+def gov_redact(body: bytes, who, reason: str = SCRUB_REASON) -> bytes:
+    """What the Host leaves of a kind 28 body after a dimensional scrub (transparency_log.rs:2737-2820, 2802-2820): the value
+    walk replaces every string that names a principal with [REDACTED] except the held fields (governance_type, and status of an
+    AbiExtension), then adds redacted and redaction_reason; serde_json::Value writes keys in ascending order."""
+    v = json.loads(body.decode("utf-8"))
+
+    def walk(x):
+        if isinstance(x, dict):
+            return {k: walk(y) for k, y in x.items()}
+        if isinstance(x, list):
+            return [walk(y) for y in x]
+        if isinstance(x, str) and x in who:
+            return "[REDACTED]"
+        return x
+
+    held = {k: v["event"][k] for k in ("governance_type", "status")}
+    out = walk(v)
+    out["event"].update(held)
+    out["redacted"] = True
+    out["redaction_reason"] = reason
+    return _sorted_canon(out).encode("utf-8")
+
+
+def cost_body(ts: int, pid: int, v: int = 1, principal: str = "gamma") -> bytes:
+    """The inference-cost record of maos-kernel-core inference/mod.rs:451-476 (CostFrameBody, struct order, schema_version 2)."""
+    return (
+        '{"schema_version":2,"timestamp_ns":%d,"spirit_pid":%d,"provider":"local","model":"m-1","principal":{"kind":"Resolved","principal_id":%s},'
+        '"attribution_source":"write_target_proxy","attribution_confidence":"exact","dimensions":{"tokens_in":%d,"tokens_out":%d}}'
+        % (ts, pid, jstr(principal), 100 + v, 40 + v)
+    ).encode("utf-8")
+
+
+def std_row(i: int, v: int = 1, at: int = None, **over) -> Row:
+    """A log row as the Host writes it: FrameKind numbers, a capability token that is NULL or a 32-byte BLOB,
+    JSON bodies, empty strings, NULLs, UTF-8 text; frame ids are ULID-shaped (48-bit millisecond time, 80 bits)."""
     p = i % 8
-    frame = sha(("maos-golden/frame/%d/%d" % (v, i)).encode())[:16]
+    ts = T0 + i * 250_000_000 + (i * 7919) % 1000 if at is None else at
+    frame = (ts // 1_000_000).to_bytes(6, "big") + sha(("maos-golden/frame/%d/%d" % (v, i)).encode())[:10]
     salt = sha(("maos-golden/salt/%d/%d" % (v, i)).encode())[:16]
-    ts = T0 + i * 250_000_000 + (i * 7919) % 1000
     origin, cap, corr = 1, NULL(), NULL()
-    if p == 0:
-        kind, frm, to, intent = 3, "alpha", "beta", "delegate"
-        cap, corr = TEXT("cap.7f3a%02x" % (i % 256)), TEXT("corr-%04d" % i)
+    token = BLOB(sha(b"capability token/%d/%d" % (v, i)))
+    if p == 0:  # TaskAssign
+        kind, frm, to, intent = 0, "alpha", "beta", "task.assign"
+        corr = TEXT("corr-%04d" % i)
         payload = b'{"task":"summarise","n":%d,"v":%d}' % (i, v)
-    elif p == 1:
-        kind, frm, to, intent = 7, "beta", "", "lifecycle.load"
-        payload = b'{"module":"hello-spirit","ok":true,"v":%d}' % v
-    elif p == 2:
-        kind, frm, to, intent = 11, "gamma", "alpha", "task.complete"
-        cap, corr = BLOB(sha(b"cap/%d" % i)[:8]), TEXT("task-%d" % i)
+    elif p == 1:  # CapabilityInvocation, written by the kernel
+        kind, origin, frm, to, intent = 7, 3, "beta", "", "capability.invoke"
+        cap = token
+        payload = b'{"op":"file.read","path":"notes/today.md","ok":true,"v":%d}' % v
+    elif p == 2:  # TaskComplete
+        kind, frm, to, intent = 1, "gamma", "alpha", "task.complete"
+        corr = TEXT("task-%d" % i)
         payload = ('{"result":"naïve – 完了 ✓","v":%d}' % v).encode("utf-8")
-    elif p == 3:
-        kind, origin, frm, to, intent = 19, 2, "", "", "admission.owner"
+    elif p == 3:  # SpiritAdmitted
+        kind, origin, frm, to, intent = 19, 3, "", "", "lifecycle.load"
         corr = TEXT("")
-        payload = sha(b"binary payload/%d/%d" % (v, i))[:12]
-    elif p == 4:
-        kind, frm, to, intent = 3, "δelta", "alpha", "delegate"
-        cap, corr = TEXT("cap.19be22"), TEXT("corr-%04d" % i)
+        payload = b'{"spirit":"hello-spirit","admitted":true,"v":%d}' % v
+    elif p == 4:  # TaskAssign with UTF-8 names
+        kind, frm, to, intent = 0, "δelta", "alpha", "task.assign"
+        corr = TEXT("corr-%04d" % i)
         payload = ('{"task":"review","who":"ünï","v":%d}' % v).encode("utf-8")
-    elif p == 5:
-        kind, frm, to, intent = 7, "alpha", "gamma", "lifecycle.unload"
-        payload = b'{"module":"hello-spirit","v":%d}' % v
-    elif p == 6:
-        kind, frm, to, intent = 11, "beta", "alpha", "task.complete"
+    elif p == 5:  # InferenceCall
+        kind, frm, to, intent = 9, "alpha", "gamma", "inference.call"
+        cap = token
+        payload = b'{"provider":"local","tokens":%d,"v":%d}' % (100 + i, v)
+    elif p == 6:  # TaskComplete
+        kind, frm, to, intent = 1, "beta", "alpha", "task.complete"
         corr = TEXT("task-%d" % i)
         payload = b'{"result":"done","n":%d,"v":%d}' % (i, v)
-    else:
-        kind, frm, to, intent = 29, "gamma", "δelta", "consent.record"
-        cap, corr = TEXT("cap.c0ffee"), TEXT("consent-%d" % i)
-        payload = b'{"scope":"read","granted":true,"v":%d}' % v
+    else:  # CostAttribution, written by the kernel after an inference call
+        kind, origin, frm, to, intent = 29, 3, "", "", "cost:inference-attribution"
+        payload = cost_body(ts, 4100 + i % 3, v)
     r = Row(
         id=i,
         frame_id=BLOB(frame),
@@ -851,23 +926,42 @@ def std_row(i: int, v: int = 1, **over) -> Row:
     return dataclasses.replace(r, **over) if over else r
 
 
-def marker_row(i: int, scrubbed: Row) -> Row:
-    """The marker a live scrub appends (informational, never evidence)."""
-    body = ('{"scrubbed_frame":"%s"}' % scrubbed.frame_id[1].hex()).encode()
-    return std_row(
-        i,
-        kind=INT(11),
-        origin=INT(1),
-        from_spirit_id=TEXT("alpha"),
+def gov_row(i: int, v: int = 1, covered=("GovernanceEvent kind",)) -> Row:
+    """A kind 28 ABI-extension row; a dimensional scrub keeps its five committed columns."""
+    r = std_row(i, v)
+    return dataclasses.replace(
+        r,
+        spirit_pid=INT(0),
+        kind=INT(28),
+        origin=INT(3),
+        from_spirit_id=TEXT(""),
         to_spirit_id=TEXT(""),
         capability_token=NULL(),
-        intent=TEXT("frame.scrubbed"),
+        intent=TEXT("governance:abi-extension"),
+        correlation_id=NULL(),
+        payload=BLOB(gov_body(r.timestamp_ns[1], "alpha", covered)),
+    )
+
+
+def marker_row(i: int, scrubbed: Row) -> Row:
+    """The row a live scrub appends (transparency_log.rs:1338-1355, 2117-2141): TaskComplete, kernel origin,
+    spirit_pid 0, intent frame.redacted, body {"original_kind":..,"redacted_frame_id":..}; informational, never evidence."""
+    body = ('{"original_kind":%d,"redacted_frame_id":"%s"}' % (scrubbed.kind[1], scrubbed.frame_id[1].hex())).encode()
+    return std_row(
+        i,
+        spirit_pid=INT(0),
+        kind=INT(1),
+        origin=INT(3),
+        from_spirit_id=TEXT(""),
+        to_spirit_id=TEXT(""),
+        capability_token=NULL(),
+        intent=TEXT("frame.redacted"),
         correlation_id=NULL(),
         payload=BLOB(body),
     )
 
 
-def scrubbed_as_left(r: Row, body: bytes = TOMBSTONE) -> Row:
+def scrubbed_as_left(r: Row, body: bytes = None) -> Row:
     """scrub.rewrites.full_body: what a full-body scrub leaves in the five committed columns."""
     return dataclasses.replace(
         r,
@@ -876,7 +970,7 @@ def scrubbed_as_left(r: Row, body: bytes = TOMBSTONE) -> Row:
         capability_token=NULL(),
         intent=TEXT("frame.scrubbed"),
         correlation_id=NULL(),
-        payload=BLOB(body),
+        payload=BLOB(tomb(r) if body is None else body),
     )
 
 
@@ -971,6 +1065,7 @@ class Item:
 
     def __init__(self, leaves, make, row=None, kind="row", gap=None):
         self.leaves, self.make, self.row, self.kind, self.gap = list(leaves), make, row, kind, gap
+        self.ts = 0  # the latest row time (ns) this item stands for; 0 when it has none
 
 
 def row_item(row: Row, shape="salt", payload=None, ship: Row = None, leaf=None, commit: bytes = None) -> Item:
@@ -981,8 +1076,12 @@ def row_item(row: Row, shape="salt", payload=None, ship: Row = None, leaf=None, 
     lf = leaf_of(row, c) if leaf is None else leaf
     sh = ship or row
     if shape == "salt":
-        return Item([lf], lambda i: salt_record(i, sh, lf), row)
-    return Item([lf], lambda i: pc_record(i, sh, payload, lf, c), row)
+        it = Item([lf], lambda i: salt_record(i, sh, lf), row)
+    else:
+        it = Item([lf], lambda i: pc_record(i, sh, payload, lf, c), row)
+    if row.timestamp_ns[0] == "int":
+        it.ts = row.timestamp_ns[1]
+    return it
 
 
 def gap_item(after_id, last_id, reason, evidence: bytes) -> Item:
@@ -998,7 +1097,7 @@ def gap_item(after_id, last_id, reason, evidence: bytes) -> Item:
     return Item([lf], rec, kind="gap", gap=(after_id, last_id, reason, evidence))
 
 
-def range_item(leaves, first_id, last_id, nodes_override=None) -> Item:
+def range_item(leaves, first_id, last_id, nodes_override=None, ts=0) -> Item:
     def rec(i):
         nodes = nodes_override if nodes_override is not None else nodes_for(i, leaves)
         return {
@@ -1010,7 +1109,9 @@ def range_item(leaves, first_id, last_id, nodes_override=None) -> Item:
             "nodes": [{"size": s, "hash": h.hex()} for s, h in nodes],
         }
 
-    return Item(leaves, rec, kind="range")
+    it = Item(leaves, rec, kind="range")
+    it.ts = ts
+    return it
 
 
 # ---------------------------------------------------------------------------
@@ -1018,7 +1119,9 @@ def range_item(leaves, first_id, last_id, nodes_override=None) -> Item:
 # ---------------------------------------------------------------------------
 
 ENVELOPE = ("evidence.json", "evidence.json.sig")
-CREATED_AT = "2026-12-23T09:12:00Z"
+def rfc3339(ns: int) -> str:
+    t = datetime.datetime(1970, 1, 1) + datetime.timedelta(seconds=ns // 1_000_000_000)
+    return t.strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
 class Bundle:
@@ -1049,6 +1152,9 @@ class Bundle:
         self.skip_inventory = set()
         self.no_witness = set()
         self.leaves = []
+        self.event_times = []  # times of events in the history whose evidence a case omits (an expiry whose receipt is not shipped)
+        self.head_ns = T0
+        self.export_ns = T0
         self.size = 0
         self.root = EMPTY_SHA
         self.files = {}
@@ -1069,6 +1175,15 @@ class Bundle:
             leaves.extend(it.leaves)
         self.leaves = leaves
         self.size = len(leaves) if self.head_size is None else self.head_size
+        # one time line from the history of the case, before any omission: the head is signed a minute after the latest
+        # row, expiry (shipped or not) it covers; rows at or above the head size were appended after it and before the export
+        covered, tail, pos = [], [], 0
+        for it in self.items:
+            (covered if pos < self.size else tail).append(it.ts)
+            pos += len(it.leaves)
+        times = covered + list(self.event_times) + [getattr(r, "at", 0) for r in self.receipts]
+        self.head_ns = (max(times) if max(times, default=0) else T0) + 60_000_000_000
+        self.export_ns = max([self.head_ns] + tail) + 1_000_000_000
         self.root = self.root_override or mth(leaves[: self.size])
         for h in self.hooks_records:
             h(records)
@@ -1115,12 +1230,12 @@ def seal(members, b: Bundle):
         "origin": ORIGIN,
         "head_size": b.size,
         "head_root": b.root.hex(),
-        "head_signed_at_ns": HEAD_SIGNED_AT_NS,
+        "head_signed_at_ns": b.head_ns,
         "files": inv,
         "checkpoint_required": True,
         "witness": witness,
         "backfill": {"leaf_count_at_backfill": b.backfill_count},
-        "created_at": CREATED_AT,
+        "created_at": rfc3339(b.export_ns),
         "producer_version": "golden-fixture-generator-1",
     }
     for h in b.hooks_index:
@@ -1176,10 +1291,11 @@ KEEP_DAYS = 365
 
 class Layout:
     def __init__(self):
-        self.items, self.manifests, self.receipts, self.ranges = [], {}, [], []
+        self.items, self.manifests, self.receipts, self.ranges, self.times = [], {}, [], [], []
 
     def apply(self, b: Bundle):
         b.items = list(self.items)
+        b.event_times.extend(self.times)
         b.receipts.extend(self.receipts)
         b.extra.update(self.manifests)
         return b
@@ -1207,19 +1323,20 @@ def layout(spec, v=1, opts=None) -> Layout:
             rows = [std_row(i, v) for i in ids]
             leaves = [leaf_of(r) for r in rows]
             nodes = o.get("nodes") or nodes_for(pos, leaves)
-            lay.items.append(range_item(leaves, ids[0], ids[-1], o.get("nodes")))
             ts = [r.timestamp_ns[1] for r in rows]
+            lay.items.append(range_item(leaves, ids[0], ids[-1], o.get("nodes"), ts=max(ts)))
             man = make_manifest(
                 seq, ids[0] - 1, ids[0], ids[-1], o.get("row_count", len(ids)), min(ts), max(ts),
-                prev, strip=o.get("strip", False), unknown=o.get("unknown", False),
+                prev, strip=o.get("strip", False), unknown=o.get("unknown", False), sigmode=o.get("sigmode", "both"),
             )
             prev = sha(man).hex()
             if o.get("manifest", True):
                 lay.manifests["manifests/%010d.manifest.json" % seq] = man
             rc = rcpt_expiry(
-                seq, ids[0] - 1, ids[0], ids[-1], len(ids), pos, sha(man), nodes, KEEP_DAYS,
+                seq, ids[0] - 1, ids[0], ids[-1], len(ids), pos, sha(man), o.get("receipt_nodes") or nodes, KEEP_DAYS,
                 max(ts) + (KEEP_DAYS + 30) * 86400 * 10**9, pos + len(ids),
             )
+            lay.times.append(rc.at)  # the expiry happened whether or not its receipt is shipped
             if o.get("receipt", True):
                 lay.receipts.append(rc)
             lay.ranges.append({"seq": seq, "pos": pos, "ids": ids, "nodes": nodes, "manifest": man, "receipt": rc})
@@ -1295,13 +1412,13 @@ def scrub_base(v=1):
     items = []
     for i in range(1, 9):
         if i == 4:
-            items.append(row_item(r4, "pc", BLOB(TOMBSTONE)))
+            items.append(row_item(r4, "pc", BLOB(tomb(r4))))
         elif i == 5:
             items.append(row_item(marker_row(5, r4)))
         else:
             items.append(row_item(std_row(i, v)))
     b = Bundle(items)
-    rc = rcpt_scrub(r4, 1, commitment(r4).hex(), TOMBSTONE, None, 4)
+    rc = rcpt_scrub(r4, 1, commitment(r4).hex(), tomb(r4), None, 4)
     return b, r4, rc
 
 
@@ -1320,8 +1437,8 @@ def edit_line(members, name, n, fn):
 @case("pass", "pass_with_scrub_and_rotation_exit_0")
 def _(cid):
     r10 = std_row(10)
-    it10 = row_item(r10, "pc", BLOB(TOMBSTONE))
-    rc = rcpt_scrub(r10, 1, commitment(r10).hex(), TOMBSTONE, None, 10)
+    it10 = row_item(r10, "pc", BLOB(tomb(r10)))
+    rc = rcpt_scrub(r10, 1, commitment(r10).hex(), tomb(r10), None, 10)
     exotic = [
         row_item(std_row(9, payload=TEXT(b'{"k":9}'))),  # payload stored as TEXT
         it10,
@@ -1463,12 +1580,12 @@ def _(cid):
 @case("signature_and_policy", "trust_inside_bundle")
 def _(cid):
     b = plain(8)
-    b.extra["trust.json"] = TRUST_FILES["standard"]
+    b.extra["audit-bundle.v1.json"] = TRUST_FILES["standard"]
     return Case(
-        "Derives from %s: the trust file handed to the verifier is a member of the bundle directory (listed in the signed inventory, so nothing else is wrong). exit 2, trust_inside_bundle." % PLAIN,
+        "Derives from %s: the trust file handed to the verifier is the member audit-bundle.v1.json (an allow-listed, correctly inventoried member path, so the container is otherwise valid). exit 2, trust_inside_bundle." % PLAIN,
         X2("trust_inside_bundle"),
         b,
-        trust="%s/bundle/trust.json" % cdir(cid),
+        trust="%s/bundle/audit-bundle.v1.json" % cdir(cid),
     )
 
 
@@ -1508,10 +1625,10 @@ def _check_bundle(pc_form):
     row = check_row()
     ev = sha(b"registry manifest of the ids 1-100 segment")
     gap = gap_item(0, 100, 1, ev)
-    items = [gap, row_item(row, "pc", BLOB(TOMBSTONE)) if pc_form else row_item(row)]
+    items = [gap, row_item(row, "pc", BLOB(CV_BODY)) if pc_form else row_item(row)]
     b = Bundle(items, backfill_count=1)
     if pc_form:
-        b.add(rcpt_scrub(row, 1, commitment(row).hex(), TOMBSTONE, None, 2))
+        b.add(rcpt_scrub(row, 1, commitment(row).hex(), CV_BODY, None, 2))
     return b
 
 
@@ -1529,7 +1646,8 @@ def _(cid):
 def _(cid):
     b = plain(8)
     b.hooks_records.append(lambda recs: recs[0].update(intent=recs[0]["intent"][:-1] + "f"))
-    return Case("Derives from %s: one byte of intent changed on the salt record of id 1 (delegate -> delegatf); the shipped leaf is the original one." % PLAIN, X(1, ["row_mismatch"], C(verified=7, failed=1), S(original=7)), b)
+    old = std_row(1).intent[1].decode()
+    return Case("Derives from %s: one byte of intent changed on the salt record of id 1 (%s -> %sf); the shipped leaf is the original one." % (PLAIN, old, old[:-1]), X(1, ["row_mismatch"], C(verified=7, failed=1), S(original=7)), b)
 
 
 @case("tree", "salt_record_lacks_committed_field")
@@ -1560,8 +1678,7 @@ def _bounded(v, name):
 def _(cid):
     b = _two_receipts(key2=KEY_R)
     return Case(
-        "Derives from scrub_with_receipt: a second scrub receipt (seq 2, same pc and replacement, prev linked) for the row at leaf index 3 is signed by a receipt key pinned with valid_through_size 2, "
-        "below the row's leaf index. Seq 1 (the pinned receipt key) stays valid. Contract leaf_and_tree.verdicts_by_record.bad_receipt.",
+        "Derives from receipt_key_just_inside_bound (passing): the receipt key's valid_through_size is 2 instead of 4, below the leaf index 3 of the scrubbed row. Seq 1 (the pinned receipt key) stays valid; the seq 2 receipt counts for nothing. Contract leaf_and_tree.verdicts_by_record.bad_receipt.",
         X(1, ["key_retired"], C(verified=7, scrubbed=1), S(original=7, erased=1)),
         b,
         trust=_bounded(2, "receipt-bound-2"),
@@ -1574,7 +1691,7 @@ def _(cid):
     left = scrubbed_as_left(r4)
     items = [row_item(left) if i == 4 else row_item(std_row(i)) for i in range(1, 9)]
     b = Bundle(items)
-    b.add(rcpt_scrub(left, 1, None, TOMBSTONE, None, 3, key=KEY_R))
+    b.add(rcpt_scrub(left, 1, None, left.payload[1], None, 3, key=KEY_R))
     return Case(
         "Derives from replaced_row_leafed_as_left: its scrub receipt (pc none) is signed by a receipt key pinned with valid_through_size 3 and carries signed_at_size 3. "
         "For pc none the checked position is signed_at_size and the bound is inclusive (signed_at_size <= valid_through_size): valid. Exit 0.",
@@ -1658,7 +1775,7 @@ def _(cid):
 def _(cid):
     b, r4, rc = scrub_base()
     pc31 = commitment(r4)[:31]
-    b.items[3] = row_item(r4, "pc", BLOB(TOMBSTONE), commit=pc31)
+    b.items[3] = row_item(r4, "pc", BLOB(tomb(r4)), commit=pc31)
     b.add(rc)
     return Case("Derives from scrub_with_receipt: the pc record of id 4 carries a 31-byte pc (62 hex characters); its leaf is made over that commitment so the length rule is the only fault. The receipt still names the 32-byte pc.", X(1, ["format"], C(verified=7, failed=1), S(original=7)), b)
 
@@ -1702,7 +1819,7 @@ def _(cid):
 @case("tree", "replace_or_replace_same_id")
 def _(cid):
     items = [row_item(std_row(i)) for i in range(1, 9)]
-    other = std_row(4, v=9)  # same insertion id, other frame, time, values, payload and salt
+    other = std_row(4, v=9, timestamp_ns=INT(std_row(4).timestamp_ns[1] + 5_000_000))  # same insertion id, other frame, time, payload and salt
     items[3] = row_item(std_row(4), ship=other)
     return Case("Derives from %s: id 4 was replaced in the log database (INSERT OR REPLACE, same id, other frame_id, time, columns, payload and salt) after its leaf was signed into the head; the shipped leaf is the original one." % PLAIN, X(1, ["row_mismatch"], C(verified=7, failed=1), S(original=7)), Bundle(items))
 
@@ -1719,8 +1836,8 @@ def _(cid):
 @case("accounting", "backfill_receipt_duplicated")
 def _(cid):
     b = plain(8)
-    b.add(rcpt_backfill(0, [], 8))
-    return Case("Derives from %s: a second backfill receipt (same count 0, other signed_at_size 8) is shipped beside the first." % PLAIN, X(1, ["evidence_required_missing"], C(verified=8), S(original=8)), b)
+    b.add(rcpt_backfill(0, [], 0))
+    return Case("Derives from %s: the same backfill receipt (identical line, count 0, signed_at_size 0) is shipped twice. Exactly one is required; an implementation must not deduplicate identical receipts." % PLAIN, X(1, ["evidence_required_missing"], C(verified=8), S(original=8)), b)
 
 
 @case("accounting", "gap_index_above_backfill_boundary")
@@ -1833,18 +1950,20 @@ def _(cid):
 
 @case("accounting", "unexplained_missing_segment")
 def _(cid):
-    items = [row_item(std_row(i)) for i in range(1, 5)]
-    hidden = [leaf_of(std_row(i)) for i in range(5, 9)]
-    items.append(Item(hidden, lambda i: None, kind="hidden"))
-    items += [row_item(std_row(i)) for i in (9, 10)]
-    b = Bundle(items)
-    return Case("Leaves 0-3 are ids 1-4 and leaves 8-9 are ids 9-10, but ids 5-8 (leaves 4-7, the head covers them) appear in rows.jsonl as nothing at all: no rows, no gap, no range. Id 9 follows id 4 and four positions are missing: gap_unexplained and position_unaccounted; the root is not recomputed, counts null (contract evidence_bundle.accounting.structure, id_rules, root_gate).", X(1, ["gap_unexplained", "position_unaccounted"]), b)
+    lay = layout(RER)
+    rng = lay.items[1]
+    hidden = Item(rng.leaves, lambda i: None, kind="hidden")
+    hidden.ts = rng.ts
+    lay.items[1] = hidden
+    lay.manifests, lay.receipts = {}, []  # the range record, its receipt and its manifest are all gone; the expiry still happened
+    b = lay.apply(Bundle([]))
+    return Case("Derives from retained_expired_retained: the range record, its expiry receipt and its manifest are all removed and nothing replaces them (the head still covers the 7 leaves). Ids 2-8 (leaves 1-7) appear in rows.jsonl as nothing at all: no rows, no gap, no range. Id 9 follows id 1 and seven positions are missing: gap_unexplained and position_unaccounted; the root is not recomputed, counts null (contract evidence_bundle.accounting.structure, id_rules, root_gate).", X(1, ["gap_unexplained", "position_unaccounted"]), b)
 
 
 @case("accounting", "empty_log")
 def _(cid):
     b = Bundle([])
-    return Case("Head size 0 (root = SHA-256 of the empty string), rows.jsonl empty, a fresh-Host backfill receipt. empty_head.", X(1, ["empty_head"], C(), S()), b)
+    return Case("Derives from %s: every row is removed and the head size is 0 (root = SHA-256 of the empty string, note and index re-issued, rows.jsonl empty, the fresh-Host backfill receipt kept). empty_head." % PLAIN, X(1, ["empty_head"], C(), S()), b)
 
 
 @case("accounting", "gap_reason_2")
@@ -1939,9 +2058,9 @@ def _(cid):
     left = scrubbed_as_left(r4)
     items = [row_item(left) if i == 4 else row_item(std_row(i)) for i in range(1, 9)]
     b = Bundle(items)
-    b.add(rcpt_scrub(left, 1, None, TOMBSTONE, None, 3))
+    b.add(rcpt_scrub(left, 1, None, left.payload[1], None, 3))
     return Case(
-        "Derives from %s: id 4 was scrubbed before it was leafed and leafed as the scrub left it: its five committed columns hold the scrub constants ('', '', NULL, frame.scrubbed, NULL) and the payload is the 17-byte tombstone, shipped as a salt record; "
+        "Derives from %s: id 4 was scrubbed before it was leafed and leafed as the scrub left it: its five committed columns hold the scrub constants ('', '', NULL, frame.scrubbed, NULL) and the payload is the Host full-body tombstone for its kind, shipped as a salt record; "
         "its receipt (pc none, signed_at_size 3 = the last head before the row) has replacement_sha256 of that body. Verified, payload_state replaced." % PLAIN,
         X(0, counts=C(verified=8), states=S(original=7, replaced=1)),
         b,
@@ -1951,12 +2070,12 @@ def _(cid):
 @case("scrub", "pre_upgrade_scrub_held_at_backfill")
 def _(cid):
     items = [row_item(std_row(i)) for i in range(1, 9)]
-    items[1] = row_item(std_row(2, payload=BLOB(TOMBSTONE)))
-    b = Bundle(items, backfill_count=4)
+    items[1] = row_item(std_row(2, payload=BLOB(tomb(std_row(2)))))
+    b = Bundle(items, backfill_count=3)
     return Case(
-        "Derives from pass_after_backfill_no_gaps_exit_3 (leaf_count_at_backfill 4): id 2 was scrubbed before the upgrade, so at backfill it held the tombstone body and its original committed columns, "
-        "and was leafed as held. A salt record, no receipt, index below the boundary: verified, held_at_backfill. Exit 3.",
-        X(3, counts=C(verified=8), states=S(original=4, held_at_backfill=4)),
+        "Derives from pass_after_backfill_no_gaps_exit_3 (leaf_count_at_backfill 3): id 2 (leaf index 1, below the boundary) was scrubbed before the upgrade, so at backfill it held the Host tombstone body and its original committed columns, "
+        "and was leafed as held. A salt record, no receipt, index below the boundary: verified, held_at_backfill. Exit 3. Only the payload of id 2 differs from the parent.",
+        X(3, counts=C(verified=8), states=S(original=5, held_at_backfill=3)),
         b,
     )
 
@@ -1965,17 +2084,17 @@ def _(cid):
 def _(cid):
     r4 = std_row(4)
     left = scrubbed_as_left(r4)
-    items = [row_item(left, "pc", BLOB(TOMBSTONE)) if i == 4 else row_item(std_row(i)) for i in range(1, 9)]
+    items = [row_item(left, "pc", BLOB(left.payload[1])) if i == 4 else row_item(std_row(i)) for i in range(1, 9)]
     b = Bundle(items)
-    repl = sha(TOMBSTONE).hex()
-    b.add(rcpt_scrub(left, 1, None, TOMBSTONE, None, 3), rcpt_scrub(left, 2, commitment(left).hex(), TOMBSTONE, repl, 8))
+    repl = sha(left.payload[1]).hex()
+    b.add(rcpt_scrub(left, 1, None, left.payload[1], None, 3), rcpt_scrub(left, 2, commitment(left).hex(), left.payload[1], repl, 8))
     return Case("Derives from scrub_with_receipt (without the marker row): id 4 was scrubbed before its leafing (seq 1, pc none, signed_at_size 3), leafed as left, and scrubbed again (seq 2, pc = its commitment, prev_replacement_sha256 linked). A series may start with pc none and later carry a pc: scrubbed, erased.", X(0, counts=C(verified=7, scrubbed=1), states=S(original=7, erased=1)), b)
 
 
 def _two_receipts(prev=None, seq2=2, key2=None):
     b, r4, rc1 = scrub_base()
     pc = commitment(r4).hex()
-    rc2 = rcpt_scrub(r4, seq2, pc, TOMBSTONE, prev if prev is not None else sha(TOMBSTONE).hex(), 8, key=key2)
+    rc2 = rcpt_scrub(r4, seq2, pc, tomb(r4), prev if prev is not None else sha(tomb(r4)).hex(), 8, key=key2)
     b.add(rc1, rc2)
     return b
 
@@ -1996,7 +2115,7 @@ def _(cid):
 def _(cid):
     b, r4, rc = scrub_base()
     b.add(rc)
-    return Case("Fresh Host. Ids 1-8; id 4 is scrubbed: a pc record (replacement body = 17-byte tombstone) with a scrub receipt (seq 1, pc, replacement_sha256, prev none, signed_at_size 4); id 5 is the marker row the scrub appended. Exit 0.", SCRUB_X, b)
+    return Case("Fresh Host. Ids 1-8; id 4 (a TaskAssign) is scrubbed: a pc record whose body is the Host's full-body tombstone {original_kind,reason,redacted} (transparency_log.rs:2087-2095), with a scrub receipt (seq 1, pc, replacement_sha256, prev none, signed_at_size 4, the last head before the scrub); id 5 is the marker row the Host appends (TaskComplete, kernel origin, spirit_pid 0, intent frame.redacted, body {original_kind, redacted_frame_id}). Exit 0.", SCRUB_X, b)
 
 
 @case("scrub", "scrub_marker_row_only")
@@ -2008,7 +2127,7 @@ def _(cid):
 @case("scrub", "scrub_receipt_pc_mismatch")
 def _(cid):
     b, r4, _rc = scrub_base()
-    b.add(rcpt_scrub(r4, 1, sha(b"some other commitment").hex(), TOMBSTONE, None, 4))
+    b.add(rcpt_scrub(r4, 1, sha(b"some other commitment").hex(), tomb(r4), None, 4))
     return Case("Derives from scrub_with_receipt: the receipt names a different pc than the record's. scrub_unrecorded.", X(1, ["scrub_unrecorded"], C(verified=7, failed=1), S(original=7)), b)
 
 
@@ -2017,7 +2136,7 @@ def _(cid):
     b, r4, rc = scrub_base()
     b.add(rc)
     b.items[3] = row_item(r4, "pc", BLOB(b'{"redacted":false}'))
-    return Case("Derives from scrub_with_receipt: the pc record's payload is another 18-byte body, so SHA-256(payload) is not the receipt's replacement_sha256 (the pc matches). row_mismatch.", X(1, ["row_mismatch"], C(verified=7, failed=1), S(original=7)), b)
+    return Case("Derives from scrub_with_receipt: the pc record's payload is the 18-byte body {\"redacted\":false}, so SHA-256(payload) is not the receipt's replacement_sha256 (the pc matches). row_mismatch.", X(1, ["row_mismatch"], C(verified=7, failed=1), S(original=7)), b)
 
 
 @case("scrub", "scrub_arbitrary_payload")
@@ -2027,7 +2146,7 @@ def _(cid):
     arbitrary = scrubbed_as_left(r4, b'{"redacted":"yes, trust me"}')
     items = [row_item(arbitrary) if i == 4 else row_item(std_row(i)) for i in range(1, 9)]
     b = Bundle(items)
-    b.add(rcpt_scrub(left, 1, None, TOMBSTONE, None, 3))
+    b.add(rcpt_scrub(left, 1, None, left.payload[1], None, 3))
     return Case("Derives from replaced_row_leafed_as_left: the row was leafed with another body than the receipt's replacement_sha256 covers (leaf honest for the shipped values). Replaced state needs SHA-256(payload) == replacement_sha256: row_mismatch.", X(1, ["row_mismatch"], C(verified=7, failed=1), S(original=7)), b)
 
 
@@ -2035,7 +2154,7 @@ def _(cid):
 def _(cid):
     b, r4, rc = scrub_base()
     b.add(rc)
-    b.items[3] = row_item(r4, "pc", BLOB(TOMBSTONE), ship=dataclasses.replace(r4, timestamp_ns=INT(r4.timestamp_ns[1] + 1)))
+    b.items[3] = row_item(r4, "pc", BLOB(tomb(r4)), ship=dataclasses.replace(r4, timestamp_ns=INT(r4.timestamp_ns[1] + 1)))
     return Case("Derives from scrub_with_receipt: the scrub also changed timestamp_ns of id 4 (one of the seven clear fields) in what is shipped; the leaf is the original one. row_mismatch.", X(1, ["row_mismatch"], C(verified=7, failed=1), S(original=7)), b)
 
 
@@ -2043,27 +2162,38 @@ def _(cid):
 def _(cid):
     b, r4, rc = scrub_base()
     b.unreceipted = [4]
-    return Case("Derives from scrub_marker_row_only: unreceipted.jsonl (the unsigned hint, in the signed inventory) lists id 4 (a live scrub with no audit key). scrub_unreceipted precedes scrub_unrecorded.", X(1, ["scrub_unreceipted"], C(verified=7, failed=1), S(original=7)), b)
+    return Case("Derives from scrub_with_receipt: the scrub receipt is removed (a live scrub with no audit key) and unreceipted.jsonl (the unsigned hint, in the signed inventory) lists id 4. scrub_unreceipted precedes scrub_unrecorded.", X(1, ["scrub_unreceipted"], C(verified=7, failed=1), S(original=7)), b)
 
 
 @case("scrub", "replaced_before_first_leaf")
 def _(cid):
-    r4 = std_row(4, kind=INT(28))
-    dim = dataclasses.replace(r4, payload=BLOB(DIM_REPLACEMENT))
+    r4 = gov_row(4)
+    repl = gov_redact(r4.payload[1], ["alpha"])
+    dim = dataclasses.replace(r4, payload=BLOB(repl))
     items = [row_item(dim) if i == 4 else row_item(std_row(i)) for i in range(1, 9)]
     b = Bundle(items)
-    b.add(rcpt_scrub(dim, 1, None, DIM_REPLACEMENT, None, 3))
-    return Case("Derives from replaced_row_leafed_as_left but dimensional: id 4 is a kind 28 row scrubbed before its leafing; a dimensional scrub keeps the five committed columns, so the salt record ships them as they were and the body is the replacement. Receipt pc none, signed_at_size 3. Verified, replaced.", X(0, counts=C(verified=8), states=S(original=7, replaced=1)), b)
+    b.add(rcpt_scrub(dim, 1, None, repl, None, 3))
+    return Case("Derives from replaced_row_leafed_as_left but dimensional: id 4 is a kind 28 ABI-extension row (as maos-bin admission.rs writes it, summary alpha) scrubbed before its leafing; a dimensional scrub keeps the five committed columns, so the salt record ships them as they were and the body is the Host's dimensional replacement (summary becomes [REDACTED]; redacted and redaction_reason are added). Receipt pc none, signed_at_size 3. Verified, replaced.", X(0, counts=C(verified=8), states=S(original=7, replaced=1)), b)
 
 
 @case("scrub", "repeated_scrub_kind_28")
 def _(cid):
-    r4 = std_row(4, kind=INT(28))
-    items = [row_item(r4, "pc", BLOB(DIM_REPLACEMENT)) if i == 4 else row_item(std_row(i)) for i in range(1, 9)]
+    # two independent subjects match the row: alpha in summary, beta in covered_changes; each forget scrubs it once and appends a marker
+    r4 = gov_row(4, covered=("beta",))
+    r1 = gov_redact(r4.payload[1], ["alpha"])
+    r2 = gov_redact(r1, ["beta"])
+    items = []
+    for i in range(1, 9):
+        if i == 4:
+            items.append(row_item(r4, "pc", BLOB(r2)))
+        elif i in (5, 6):
+            items.append(row_item(marker_row(i, r4)))
+        else:
+            items.append(row_item(std_row(i)))
     b = Bundle(items)
     pc = commitment(r4).hex()
-    b.add(rcpt_scrub(r4, 1, pc, DIM_REPLACEMENT, None, 4), rcpt_scrub(r4, 2, pc, DIM_REPLACEMENT, sha(DIM_REPLACEMENT).hex(), 8))
-    return Case("Derives from scrub_with_receipt (without the marker row): id 4 is a kind 28 row scrubbed twice with the same constants (seq 1 and seq 2, same pc and replacement, linked). Scrubbed, erased.", X(0, counts=C(verified=7, scrubbed=1), states=S(original=7, erased=1)), b)
+    b.add(rcpt_scrub(r4, 1, pc, r1, None, 4), rcpt_scrub(r4, 2, pc, r2, sha(r1).hex(), 5))
+    return Case("Derives from scrub_with_receipt (id 4 is a kind 28 ABI-extension row naming two subjects, alpha in the summary and beta in covered_changes): a forget of alpha scrubs it (seq 1, last head size 4, marker id 5), then a forget of beta scrubs the already-redacted body again (seq 2, last head size 5, replacement differs, prev linked, same pc, marker id 6). Both markers are shipped. Scrubbed, erased.", X(0, counts=C(verified=7, scrubbed=1), states=S(original=7, erased=1)), b)
 
 
 def _saved_head(unrelated):
@@ -2071,32 +2201,33 @@ def _saved_head(unrelated):
     b.add(rc)
     if unrelated:
         b.items[1] = row_item(std_row(2, v=9))  # another row 2, honestly leafed into this head
-    true_leaves = [leaf_of(std_row(i)) if i != 5 else leaf_of(marker_row(5, r4)) for i in range(1, 9)]
-    earlier = signed_note(ORIGIN, 5, mth(true_leaves[:5]), [KEY_E])
-    _cons_member(b, 5)
+    true_leaves = [leaf_of(std_row(i)) for i in range(1, 5)]  # the head saved at size 4: before the scrub and its marker (id 5)
+    earlier = signed_note(ORIGIN, 4, mth(true_leaves), [KEY_E])
+    _cons_member(b, 4)
     return b, earlier
 
 
 @case("scrub", "saved_head_then_lawful_scrub_consistent")
 def _(cid):
     b, earlier = _saved_head(False)
-    p = "%s/auditor-head-size-5.note" % cdir(cid)
-    return Case("Derives from scrub_with_receipt: the auditor saved the size-5 head before the scrub (root over the five original leaves). The bundle holds the lawful scrub and consistency.json (5 -> 8); the auditor passes the saved note with --consistent-with. A scrub changes no leaf. Exit 0.", SCRUB_X, b, args=["--consistent-with", p], files={"auditor-head-size-5.note": earlier})
+    p = "%s/auditor-head-size-4.note" % cdir(cid)
+    return Case("Derives from scrub_with_receipt: the auditor saved the size-4 head before the scrub and its marker (root over the four original leaves; the scrub receipt says size 4 was the last head). The bundle holds the lawful scrub and consistency.json (4 -> 8); the auditor passes the saved note with --consistent-with. A scrub changes no leaf. Exit 0.", SCRUB_X, b, args=["--consistent-with", p], files={"auditor-head-size-4.note": earlier})
 
 
 @case("scrub", "saved_head_then_unrelated_change_inconsistent")
 def _(cid):
     b, earlier = _saved_head(True)
-    p = "%s/auditor-head-size-5.note" % cdir(cid)
-    return Case("Derives from saved_head_then_lawful_scrub_consistent: the Host's covered row id 2 is now another row (honestly leafed into this head, head re-signed; consistency.json is the true proof of the new tree). The auditor's saved size-5 root is not a prefix of it: inconsistent_head.", X(1, ["inconsistent_head"], C(verified=7, scrubbed=1), S(original=7, erased=1)), b, args=["--consistent-with", p], files={"auditor-head-size-5.note": earlier})
+    p = "%s/auditor-head-size-4.note" % cdir(cid)
+    return Case("Derives from saved_head_then_lawful_scrub_consistent: the Host's covered row id 2 is now another row (honestly leafed into this head, head re-signed; consistency.json is the true proof of the new tree). The auditor's saved size-4 root is not a prefix of it: inconsistent_head.", X(1, ["inconsistent_head"], C(verified=7, scrubbed=1), S(original=7, erased=1)), b, args=["--consistent-with", p], files={"auditor-head-size-4.note": earlier})
 
 
 @case("scrub", "forged_marker_and_shred")
 def _(cid):
     b, r4, rc = scrub_base()
+    b.add(rc)
     forged = sha(b"forged pc")
-    b.items[3] = row_item(r4, "pc", BLOB(TOMBSTONE), commit=forged, leaf=leaf_of(r4))
-    return Case("Derives from scrub_marker_row_only: the pc record's pc is forged (no receipt exists), the honest leaf stays; the marker row is present. scrub_unrecorded and row_mismatch both apply to the row; the precedence rule (format, chain_link, scrub_unreceipted, scrub_unrecorded, row_mismatch) picks scrub_unrecorded.", X(1, ["scrub_unrecorded"], C(verified=7, failed=1), S(original=7)), b)
+    b.items[3] = row_item(r4, "pc", BLOB(tomb(r4)), commit=forged, leaf=leaf_of(r4))
+    return Case("Derives from scrub_with_receipt: the pc record's pc is forged (the receipt still names the real commitment), the honest leaf stays; the marker row is present. scrub_unrecorded and row_mismatch both apply to the row; the precedence rule (format, chain_link, scrub_unreceipted, scrub_unrecorded, row_mismatch) picks scrub_unrecorded.", X(1, ["scrub_unrecorded"], C(verified=7, failed=1), S(original=7)), b)
 
 
 # ---- group consistency -----------------------------------------------------
@@ -2251,8 +2382,14 @@ def _(cid):
 @case("index", "index_modified")
 def _(cid):
     b = plain(8)
-    b.hooks_final.append(lambda f: f.update({"evidence.json": f["evidence.json"].replace(CREATED_AT.encode(), b"2026-12-23T09:12:01Z")}))
-    return Case("Derives from %s: created_at in evidence.json is one second later; evidence.json.sig is the original. The signature does not cover the bytes shown: signature." % PLAIN, X(1, ["signature"]), b)
+    def bump(f):
+        old = f["evidence.json"]
+        m = re.search(rb'"created_at":"[0-9TZ:-]+(\d)Z"', old)
+        new = old[: m.start(1)] + (b"0" if m.group(1) != b"0" else b"1") + old[m.end(1) :]
+        f["evidence.json"] = new
+
+    b.hooks_final.append(bump)
+    return Case("Derives from %s: the last digit of the seconds in created_at in evidence.json is changed (to 0, or to 1 when it was 0); evidence.json.sig is the original. The signature does not cover the bytes shown: signature." % PLAIN, X(1, ["signature"]), b)
 
 
 @case("index", "member_not_in_index")
@@ -2293,7 +2430,7 @@ def _(cid):
 @case("index", "receipt_key_above_bound")
 def _(cid):
     b = _two_receipts(key2=KEY_R)
-    return Case("Derives from receipt_key_retired_below_leaf_index: the receipt key's valid_through_size is 3 and the scrubbed row sits at leaf index 3: index < bound is required, so index == bound is outside it (the boundary one past the last covered leaf). key_retired.", X(1, ["key_retired"], C(verified=7, scrubbed=1), S(original=7, erased=1)), b, trust=_bounded(3, "receipt-bound-3"))
+    return Case("Derives from receipt_key_just_inside_bound (passing): the receipt key's valid_through_size is 3 instead of 4 and the scrubbed row sits at leaf index 3: index < bound is required, so index == bound is outside it. key_retired.", X(1, ["key_retired"], C(verified=7, scrubbed=1), S(original=7, erased=1)), b, trust=_bounded(3, "receipt-bound-3"))
 
 
 @case("index", "receipts_need_one_signature_only")
@@ -2365,8 +2502,7 @@ def _(cid):
 @case("hostile", "deep_nesting")
 def _(cid):
     b = plain(8)
-    _rows_edit(b, 5, lambda l: l[:-1] + b',"x":' + b"[" * 20 + b"]" * 20 + b"}")
-    return Case("Derives from %s: the record of id 6 carries an extra key holding 20 nested arrays (limit 16). input_limit, exit 2 (contract verifier.class_exit.strict_json_failure: nesting above the limit is a limit)." % PLAIN, X2("input_limit"), b)
+    return Case("Derives from %s: the bundle is untouched; the verifier runs with --max-json-depth 3. The trust file (depth 4: object, keys, key object, use list) is the first JSON file over the limit; the bundle's deepest file, evidence.json, has depth 3. input_limit, exit 2 (contract verifier.hostile_input.limit_flags, class_exit.strict_json_failure)." % PLAIN, X2("input_limit"), b, args=["--max-json-depth", "3"])
 
 
 @case("hostile", "huge_integer")
@@ -2391,14 +2527,15 @@ def _noncanonical_b64(s: str) -> str:
 @case("hostile", "base64_noncanonical")
 def _(cid):
     b = plain(8)
-    good = b64(std_row(1).payload[1])
+    n = next(i for i in range(1, 9) if len(std_row(i).payload[1]) % 3)
+    good = b64(std_row(n).payload[1])
 
     def edit(recs):
-        assert recs[0]["payload"] == good
-        recs[0]["payload"] = _noncanonical_b64(good)
+        assert recs[n - 1]["payload"] == good
+        recs[n - 1]["payload"] = _noncanonical_b64(good)
 
     b.hooks_records.append(edit)
-    return Case("Derives from %s: the payload of id 1 is base64 with non-zero unused trailing bits (decodes to the same bytes but does not re-encode to the same text). format." % PLAIN, X(1, ["format"], C(verified=7, failed=1), S(original=7)), b)
+    return Case("Derives from %s: the payload of id %d is base64 with non-zero unused trailing bits (decodes to the same bytes but does not re-encode to the same text). format." % (PLAIN, n), X(1, ["format"], C(verified=7, failed=1), S(original=7)), b)
 
 
 @case("hostile", "hex_uppercase")
@@ -2511,9 +2648,15 @@ def _(cid):
 # ---- group tail ------------------------------------------------------------
 
 
+def tail_items(head_ids, tail_ids):
+    """Rows appended after the head was signed: dated after it (the head is signed a minute after the latest covered row) and before the export."""
+    head = max(std_row(i).timestamp_ns[1] for i in head_ids) + 60_000_000_000
+    return [row_item(std_row(i, at=head + (k + 1) * 1_000_000_000)) for k, i in enumerate(tail_ids)]
+
+
 @case("tail", "rows_past_head_counted_apart")
 def _(cid):
-    b = plain(10, head_size=8)
+    b = Bundle([row_item(std_row(i)) for i in range(1, 9)] + tail_items(range(1, 9), (9, 10)), head_size=8)
     return Case("Derives from %s: rows.jsonl also holds the honest records of ids 9-10 at leaf indexes 8-9, at or above head size 8 (rows appended after the head was signed). Counted apart as tail; no failure. Exit 0." % PLAIN, X(0, counts=C(verified=8, tail=2), states=S(original=8)), b)
 
 
@@ -2695,7 +2838,7 @@ def _manifest_vectors():
     m6["supersedes"] = None
     sig_digest = bytes.fromhex(m1["signature_block"]["signature"])
     vectors = [
-        {"id": "check-vector-1", "kind": "projection", "manifest": text1, "preimage": CV1_PREIMAGE, "digest": CV1_DIGEST, "note": "the manifest of retained_expired_retained"},
+        {"id": "check-vector-1", "kind": "projection", "manifest": text1, "preimage": CV1_PREIMAGE, "digest": CV1_DIGEST, "note": "SYNTHETIC ORACLE: the manifest of retained_expired_retained. Its file_sha256, content_digest and merkle_root are hashes of labels, not of a real segment; the contract fixes these values, and a Host producer is not expected to reproduce them"},
         {"id": "check-vector-2", "kind": "projection", "manifest": json.dumps(m2, indent=2, ensure_ascii=False), "preimage": CV2_PREIMAGE, "digest": CV2_DIGEST, "note": "every optional field present; keys in reverse order; unknown key x_unknown"},
         {"id": "null-and-empty-optionals", "kind": "projection", "manifest": json.dumps(m3, indent=2, ensure_ascii=False), "preimage": CV1_PREIMAGE, "digest": CV1_DIGEST, "note": "vector 1 with prev_manifest_sha256 null, region null, supersedes [] and scrubbed_frame_ids []: same preimage"},
         {"id": "signature-fields-kept", "kind": "wrong_projection", "manifest": text1, "wrong_preimage": wrong4.decode(), "wrong_digest": sha(wrong4).hex(), "public_key": KEY_M.pub.hex(), "signature": m1["signature_block"]["signature"], "note": "a preimage that keeps signature_block and signatures is not the projection; the signature does not verify over its digest"},
@@ -2770,7 +2913,7 @@ def _(cid):
 @case("scrub", "scrub_receipt_other_log_id")
 def _(cid):
     b, r4, _rc = scrub_base()
-    b.add(rcpt_scrub(r4, 1, commitment(r4).hex(), TOMBSTONE, None, 4, log_id=OTHER_LOG_ID))
+    b.add(rcpt_scrub(r4, 1, commitment(r4).hex(), tomb(r4), None, 4, log_id=OTHER_LOG_ID))
     return Case("Derives from scrub_with_receipt: the scrub receipt's log_id is %s; it is validly signed by the pinned receipt key. origin_mismatch for the receipt, which counts for nothing: scrub_unrecorded for the row." % OTHER_LOG_ID.hex(), X(1, ["origin_mismatch", "scrub_unrecorded"], C(verified=7, failed=1), S(original=7)), b)
 
 
@@ -2778,14 +2921,14 @@ def _(cid):
 def _(cid):
     b, r4, _rc = scrub_base()
     mixed = dataclasses.replace(r4, frame_id=std_row(6).frame_id)
-    b.add(rcpt_scrub(mixed, 1, commitment(r4).hex(), TOMBSTONE, None, 4))
+    b.add(rcpt_scrub(mixed, 1, commitment(r4).hex(), tomb(r4), None, 4))
     return Case("Derives from scrub_with_receipt: the scrub receipt keeps insertion_id 4, the pc and the replacement_sha256 of the scrubbed row, and its frame_id is that of the row with id 6; re-signed. It joins no record (a join needs both), so id 4 has no receipt: scrub_unrecorded, and the receipt raises nothing.", X(1, ["scrub_unrecorded"], C(verified=7, failed=1), S(original=7)), b)
 
 
 @case("scrub", "receipt_signed_by_checkpoint_only_key")
 def _(cid):
     b, r4, _rc = scrub_base()
-    b.add(rcpt_scrub(r4, 1, commitment(r4).hex(), TOMBSTONE, None, 4, key=KEY_F))
+    b.add(rcpt_scrub(r4, 1, commitment(r4).hex(), tomb(r4), None, 4, key=KEY_F))
     t = use_trust("second-key-checkpoint-only", trust_doc(ORIGIN, std_keys() + [TK(KEY_F, ["checkpoint"])]))
     return Case("Derives from scrub_with_receipt: the scrub receipt is signed by a second key that the trust file second-key-checkpoint-only.json pins with use [checkpoint] only (standard.json plus that key, required_signatures 1). key_unknown for the receipt, which counts for nothing: scrub_unrecorded.", X(1, ["key_unknown", "scrub_unrecorded"], C(verified=7, failed=1), S(original=7)), b, trust=t)
 
@@ -2845,6 +2988,180 @@ def _(cid):
     return Case("Derives from %s: the final LF of rows.jsonl is removed (the last record is complete JSON); the index is re-issued. A line not closed by LF: input_unreadable, exit 2." % PLAIN, STRICT, b)
 
 
+# ---- cases added after the lens review of v1.4.1 (all verdicts follow from rules already in the contract) ----
+
+RER_FAIL = X(1, ["expiry_unrecorded"], C(verified=3, unaccounted=7), S(original=3))
+
+
+@case("signature_and_policy", "manifest_signatures_empty_list_with_block")
+def _(cid):
+    lay = layout(RER, opts={1: {"sigmode": "empty_list_block"}})
+    return Case("Derives from retained_expired_retained: the manifest carries signatures: [] and a valid signature_block. An empty list is no valid signature and suppresses the fallback to the block (contract signature_list.segment_manifest.verify): expiry_unrecorded.", RER_FAIL, lay.apply(Bundle([])))
+
+
+@case("signature_and_policy", "manifest_signatures_invalid_with_block")
+def _(cid):
+    lay = layout(RER, opts={1: {"sigmode": "bad_list_block"}})
+    return Case("Derives from retained_expired_retained: the manifest carries a non-empty signatures list whose one entry has a flipped signature, and a valid signature_block. The list takes precedence and holds no valid entry: expiry_unrecorded.", RER_FAIL, lay.apply(Bundle([])))
+
+
+@case("signature_and_policy", "manifest_signature_block_only")
+def _(cid):
+    lay = layout(RER, opts={1: {"sigmode": "block_only"}})
+    return Case("Derives from retained_expired_retained: the manifest has no signatures key, only the legacy signature_block (valid, pubkey of the pinned manifest key). Exit 0.", RER_X, lay.apply(Bundle([])))
+
+
+@case("signature_and_policy", "manifest_signatures_list_only")
+def _(cid):
+    lay = layout(RER, opts={1: {"sigmode": "list_only"}})
+    return Case("Derives from retained_expired_retained: the manifest has a valid signatures list (key_id of the pinned manifest key) and no signature_block. Exit 0.", RER_X, lay.apply(Bundle([])))
+
+
+@case("signature_and_policy", "index_signed_by_key_without_receipt_use")
+def _(cid):
+    b = plain(8)
+    b.index_key = KEY_F
+    t = use_trust("second-key-checkpoint-only", trust_doc(ORIGIN, std_keys() + [TK(KEY_F, ["checkpoint"])]))
+    return Case("Derives from %s: evidence.json.sig is made by a second key that the trust file second-key-checkpoint-only.json pins with use [checkpoint] only; the head is signed by the pinned key as before. The index needs a receipt-use key: key_unknown at stage b4, null counts." % PLAIN, X(1, ["key_unknown"]), b, trust=t)
+
+
+@case("signature_and_policy", "index_signer_bound_equal_head_size")
+def _(cid):
+    b = plain(8)
+    b.index_key = KEY_R
+    return Case("Derives from %s: the index is signed by a receipt key pinned with valid_through_size 8 (trust file receipt-bound-8.json); head_size 8 <= 8 (contract receipt_key_bound.index_position). Exit 0." % PLAIN, PLAIN_X, b, trust=_bounded(8, "receipt-bound-8"))
+
+
+@case("signature_and_policy", "index_signer_bound_one_past")
+def _(cid):
+    b = plain(8)
+    b.index_key = KEY_R
+    return Case("Derives from index_signer_bound_equal_head_size: the index signer's valid_through_size is 7 (receipt-bound-7.json) and head_size is 8. key_retired at stage b4, null counts.", X(1, ["key_retired"]), b, trust=_bounded(7, "receipt-bound-7"))
+
+
+@case("accounting", "expiry_receipt_nodes_digest_differs")
+def _(cid):
+    leaves = [leaf_of(std_row(i)) for i in range(2, 9)]
+    fine = [(1, mth(leaves[0:1])), (1, mth(leaves[1:2])), (1, mth(leaves[2:3])), (4, mth(leaves[3:7]))]
+    lay = layout(RER, opts={1: {"receipt_nodes": fine}})
+    return Case("Derives from retained_expired_retained: the range ships the canonical nodes (they reproduce the head root) but the signed expiry receipt names the nodes_sha256 of another list of nodes (the same leaves split finer). The receipt does not join the range: expiry_unreceipted; the 7 positions are unaccounted.", X(1, ["expiry_unreceipted"], C(verified=3, unaccounted=7), S(original=3)), lay.apply(Bundle([])))
+
+
+@case("consistency", "earlier_note_bad_signature")
+def _(cid):
+    b = plain(8)
+    _cons_member(b, 5)
+    p = "%s/auditor-head-size-5.note" % cdir(cid)
+    note = bytearray(_earlier(_plain_leaves(), 5))
+    # flip one bit inside the base64 of the signature line (the 4-byte hint stays right)
+    i = note.rindex(b" ") + 12
+    note[i] = ord("B") if note[i] != ord("B") else ord("C")
+    return Case("Derives from consistent_with_supplied_head: the supplied size-5 note is a true prefix, right origin, but its signature is damaged (one base64 character of the signature changed). The note is read like the head: signature, and the supplied note authenticates nothing; counts stay (a supplied note never changes counts).", X(1, ["signature"], C(verified=8), S(original=8)), b, args=["--consistent-with", p], files={"auditor-head-size-5.note": bytes(note)})
+
+
+@case("consistency", "earlier_smaller_missing_proof")
+def _(cid):
+    b = plain(8)
+    p = "%s/auditor-head-size-5.note" % cdir(cid)
+    return Case("Derives from consistent_with_supplied_head: consistency.json is not in the bundle; the supplied size-5 note is a true prefix and authentic. An earlier note smaller than the head needs the proof file: evidence_required_missing (not inconsistent_head).", X(1, ["evidence_required_missing"], C(verified=8), S(original=8)), b, args=["--consistent-with", p], files={"auditor-head-size-5.note": _earlier(_plain_leaves(), 5)})
+
+
+@case("tail", "tail_row_that_would_fail_below_head")
+def _(cid):
+    items = [row_item(std_row(i)) for i in range(1, 9)] + tail_items(range(1, 9), (9, 10))
+    first = items[8].ts
+    items[8] = row_item(std_row(3, v=5, at=first), leaf=sha(b"a leaf that is not this row's"))
+    b = Bundle(items, head_size=8)
+    return Case("Derives from rows_past_head_counted_apart: of its two tail records the first (leaf index 8, head size 8) now carries id 3 (a descending id) and a leaf that is not its row's, at the same time; below the head it would fail twice. The second tail record is unchanged. A tail row is counted and never judged. Exit 0, tail 2.", X(0, counts=C(verified=8, tail=2), states=S(original=8)), b)
+
+
+def _export_tar(b):
+    return tar_bytes(export_members(b.build()))
+
+
+@case("hostile", "tar_members_limit")
+def _(cid):
+    return Case("Derives from pass_as_tar (5 members): run with --max-tar-members 4. input_limit, exit 2.", X2("input_limit"), form="raw:tar", bundle=_export_tar(plain(8)), args=["--max-tar-members", "4"])
+
+
+@case("hostile", "member_bytes_limit")
+def _(cid):
+    return Case("Derives from %s: the bundle is untouched; run with --max-member-bytes 2048 (rows.jsonl is about 3.9 KB, no other member is over). input_limit, exit 2." % PLAIN, X2("input_limit"), plain(8), args=["--max-member-bytes", "2048"])
+
+
+@case("hostile", "integer_digits_limit")
+def _(cid):
+    return Case("Derives from %s: the bundle is untouched; run with --max-integer-digits 18 (head_signed_at_ns and every timestamp_ns have 19 digits). input_limit, exit 2." % PLAIN, X2("input_limit"), plain(8), args=["--max-integer-digits", "18"])
+
+
+@case("hostile", "receipts_limit")
+def _(cid):
+    b, r4, rc = scrub_base()
+    b.add(rc)
+    return Case("Derives from scrub_with_receipt (two receipts): run with --max-receipts 1. input_limit, exit 2.", X2("input_limit"), b, args=["--max-receipts", "1"])
+
+
+@case("index", "receipt_key_just_inside_bound")
+def _(cid):
+    b = _two_receipts(key2=KEY_R)
+    return Case("Derives from scrub_with_receipt: a second scrub receipt (seq 2, same pc and replacement, prev linked) is signed by a receipt key pinned with valid_through_size 4 (receipt-bound-4.json); the scrubbed row sits at leaf index 3 < 4, just inside the bound. The passing control of receipt_key_retired_below_leaf_index and receipt_key_above_bound. Exit 0.", SCRUB_X, b, trust=_bounded(4, "receipt-bound-4"))
+
+
+# A gzip member that is really deflate-compressed (level 9, zlib 1.3.1, once, by Python's zlib; header mtime 0, no file name, XFL 2, OS 3)
+# holding the tar of pass_as_tar. It is a fixed literal so that no committed byte depends on the zlib version the generator runs under;
+# the generator only decompresses it (decompression is version independent) and checks the result against the tar it builds.
+PASS_TAR_GZ_DEFLATE_B64 = (
+    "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"
+)
+
+
+@case("pass", "pass_as_tar_gz_deflate")
+def _(cid):
+    import gzip
+
+    tar = tar_bytes(export_members(plain(8).build()))
+    data = base64.b64decode("".join(PASS_TAR_GZ_DEFLATE_B64))
+    assert gzip.decompress(data) == tar, "the deflate literal no longer holds the tar of pass_as_tar: regenerate it (see the comment above)"
+    return Case("Derives from pass_as_tar_gz: the same tar in one gzip member whose deflate stream is really compressed (not stored blocks); the member is a fixed literal (zlib 1.3.1, level 9, noted in generate.py). Exit 0.", PLAIN_X, form="raw:tar.gz", bundle=data)
+
+
 # ---------------------------------------------------------------------------
 # 13. self test: the contract's check vector, and primitives
 # ---------------------------------------------------------------------------
@@ -2876,10 +3193,10 @@ def self_test():
             sys.exit("check_vector disagrees on %s:\n  contract %s\n  here     %s" % (k, must[k], got[k]))
     salt_line = '{"t":"row","index":1,"id":101,"frame_id":{"hex":"000102030405060708090a0b0c0d0e0f"},"timestamp_ns":1700000000000000000,"spirit_pid":7,"boot_nonce":42,"kind":3,"origin":1,"from_spirit_id":"alpha","to_spirit_id":"","capability_token":null,"intent":"delegate","correlation_id":null,"payload":"eyJrIjoxfQ==","leaf":"ea8d37456a568f96df1b96e4e4322f7d5aa8cbd5850c9a53613242878ebc890e","salt":"a0a1a2a3a4a5a6a7a8a9aaabacadaeaf"}'
     assert canon(salt_record(1, r, leaf_of(r))) == salt_line, "salt_record_line"
-    assert sha(TOMBSTONE).hex() == "5b7076e2eb054e162c9dbe130bf76cd0579bf10e48948befe1e6d84797ff5424"
+    assert sha(CV_BODY).hex() == "5b7076e2eb054e162c9dbe130bf76cd0579bf10e48948befe1e6d84797ff5424"
     pc_line = '{"t":"row","index":1,"id":101,"frame_id":{"hex":"000102030405060708090a0b0c0d0e0f"},"timestamp_ns":1700000000000000000,"spirit_pid":7,"boot_nonce":42,"kind":3,"origin":1,"payload":"eyJyZWRhY3RlZCI6dHJ1ZX0=","leaf":"ea8d37456a568f96df1b96e4e4322f7d5aa8cbd5850c9a53613242878ebc890e","pc":"0800d6a51704c3236b4e5bffedb12282fe90c7635c4bfec6a5cbc654dc25d12f"}'
-    assert canon(pc_record(1, r, BLOB(TOMBSTONE), leaf_of(r), commitment(r))) == pc_line, "pc_record_line"
-    rc = rcpt_scrub(r, 1, commitment(r).hex(), TOMBSTONE, None, 2)
+    assert canon(pc_record(1, r, BLOB(CV_BODY), leaf_of(r), commitment(r))) == pc_line, "pc_record_line"
+    rc = rcpt_scrub(r, 1, commitment(r).hex(), CV_BODY, None, 2)
     want = '"maos.receipt.scrub.v1\\nlog_id=00112233445566778899aabbccddeeff\\ninsertion_id=101\\nframe_id=000102030405060708090a0b0c0d0e0f\\nscrub_seq=1\\npc=0800d6a51704c3236b4e5bffedb12282fe90c7635c4bfec6a5cbc654dc25d12f\\nreplacement_sha256=5b7076e2eb054e162c9dbe130bf76cd0579bf10e48948befe1e6d84797ff5424\\nprev_replacement_sha256=none\\nsigned_at_size=2\\n"'
     assert canon(rc.body) == want and len(rc.body.encode()) == 331, "scrub_receipt_body_json_string"
     assert gap_leaf(0, 100, 1, bytes(32)).hex() == "bcb8df70623ff66500d0f8f49c5f3816d1a6445d73797ac0e3535cbe86688d69", "gap_leaf"
@@ -2894,6 +3211,54 @@ def self_test():
 # ---------------------------------------------------------------------------
 # 14. assembling the fixture
 # ---------------------------------------------------------------------------
+
+
+# history: `host` when a Host could have produced the bundle with all its markers and heads (the trust file and the flags are the
+# auditor's side and do not count); `verifier_only` otherwise, and `what` then says why. Story 36.2 uses only `host` cases as producer oracles.
+HOST_CASES = {
+    "envelope_files_not_in_inventory", "pass_after_backfill_no_gaps_exit_3", "pass_with_pre_tree_gap_exit_3", "pass_as_tar",
+    "pass_as_tar_gz", "pass_as_tar_gz_deflate", "retained_expired_retained", "two_generation_expiry",
+    "size_is_leaf_count_with_leading_gap", "zero_verified_rows", "scrub_with_receipt", "repeated_scrub_kind_28",
+    "resume_receipt_valid_exit_3", "resume_receipt_abandoned_unknown", "trust_origin_other", "head_signed_by_receipt_only_key",
+    "manifest_key_wrong_use", "duplicate_pinned_key", "small_order_pinned_key", "vkey_id_not_derived",
+    "trust_required_fields_missing", "trust_use_empty", "trust_unknown_field", "algorithm_not_accepted",
+    "threshold_two_with_one_key", "earlier_size_equal", "earlier_size_equal_same_root", "earlier_size_larger",
+    "earlier_smaller_missing_proof", "deep_nesting", "member_bytes_limit", "integer_digits_limit", "receipts_limit",
+    "tar_members_limit", "rows_past_head_counted_apart",
+}
+NO_MARKER = "the scrub left no marker row in the bundle (a Host appends one in the same transaction)"
+NO_EARLIER_NOTE = "consistency.json is shipped without earlier.note (a --since export ships both)"
+BOUNDED = "a bounded receipt key signs a second receipt or the index, and no second marker or head follows"
+VERIFIER_ONLY_REASON = {
+    "pass_with_scrub_and_rotation_exit_0": "REAL, non-UTF-8 TEXT and TEXT-payload values, which only raw SQLite writes",
+    "threshold_two_with_two_keys": "two checkpoint keys sign the head; a v1 Host has one evidence key",
+    "receipts_need_one_signature_only": "two checkpoint keys sign the head; a v1 Host has one evidence key",
+    "commitment_check_vector": "the vector row has a fixed frame id and salt",
+    "commitment_check_vector_pc": "the vector row has a fixed frame id and salt",
+    "replaced_row_leafed_as_left": NO_MARKER,
+    "replaced_before_first_leaf": NO_MARKER,
+    "scrub_series_none_then_pc": NO_MARKER,
+    "pre_upgrade_scrub_held_at_backfill": NO_MARKER,
+    "consistent_with_supplied_head": NO_EARLIER_NOTE,
+    "earlier_head_size_3_inside_expired_1024_block": NO_EARLIER_NOTE,
+    "earlier_head_inside_expired_subtree": NO_EARLIER_NOTE,
+    "saved_head_then_lawful_scrub_consistent": NO_EARLIER_NOTE,
+    "receipt_key_just_inside_bound": BOUNDED,
+    "index_signer_bound_equal_head_size": BOUNDED,
+    "empty_log": "a Host refuses to export a log with no head (evidence_export_no_head)",
+    "trust_inside_bundle": "a trust file is not a bundle member",
+}
+VECTOR_SETS = {"nodes_digest_vectors", "gaps_digest_vectors_incl_empty", "manifest_projection_vectors", "rfc6962_vectors", "rfc8032_vectors", "cctv_edge_vectors"}
+
+
+def history_of(cid, c):
+    if cid in HOST_CASES:
+        return "host", c.what
+    if cid in VECTOR_SETS:
+        reason = "a vector set is not a bundle"
+    else:
+        reason = VERIFIER_ONLY_REASON.get(cid, "the bundle differs from a Host export by the change stated above, which no Host writes")
+    return "verifier_only", "%s History: verifier_only (%s)." % (c.what, reason)
 
 
 GROUP_ORDER = ["pass", "signature_and_policy", "tree", "accounting", "scrub", "consistency", "resume", "index", "hostile", "tail", "crypto"]
@@ -2927,11 +3292,13 @@ def generated_cases():
         inputs += c.inputs or []
         assert inputs, cid
         files["expected/%s.json" % cid] = pretty(c.expected)
+        history, what = history_of(cid, c)
         cases.append(
             {
                 "id": cid,
                 "group": group,
-                "what": c.what,
+                "what": what,
+                "history": history,
                 "inputs": inputs,
                 "args": [] if c.bundle is None else ["--trust", c.trust] + c.args,
                 "expected": "expected/%s.json" % cid,
@@ -2981,19 +3348,27 @@ def build_all():
 
 
 def walk_disk(root):
-    out = []
-    for dp, dn, fn in os.walk(root):
-        dn.sort()
+    """(files, links): every file and every symlink (to a file or a directory) under root, links not followed;
+    a __pycache__ directory (a real one) is skipped only at the fixture root and directly under LICENSES, never inside inputs/ or expected/."""
+    out, links = [], []
+    for dp, dn, fn in os.walk(root, followlinks=False):
+        here = os.path.relpath(dp, root).replace(os.sep, "/")
+        for d in sorted(dn):  # links first: a link named __pycache__ is still a link
+            if os.path.islink(os.path.join(dp, d)):
+                links.append(os.path.relpath(os.path.join(dp, d), root).replace(os.sep, "/"))
+        dn[:] = sorted(d for d in dn if not os.path.islink(os.path.join(dp, d)) and not (d == "__pycache__" and here in (".", "LICENSES")))
         for f in sorted(fn):
-            out.append(os.path.relpath(os.path.join(dp, f), root).replace(os.sep, "/"))
-    return out
+            rel = os.path.relpath(os.path.join(dp, f), root).replace(os.sep, "/")
+            (links if os.path.islink(os.path.join(dp, f)) else out).append(rel)
+    return out, links
 
 
 def cmd_write(root):
     files, hand, _ = build_all()
     keep = set(files) | set(HAND_WRITTEN)
     if os.path.isdir(root):
-        for rel in walk_disk(root):
+        stale, links = walk_disk(root)
+        for rel in stale + links:
             if rel not in keep and rel.split("/")[0] in ("inputs", "expected"):
                 os.remove(os.path.join(root, *rel.split("/")))
     for rel, data in files.items():
@@ -3005,13 +3380,12 @@ def cmd_write(root):
         for dp, dn, fn in os.walk(root, topdown=False):
             if dp != root and not os.listdir(dp):
                 os.rmdir(dp)
-    if os.path.abspath(root) != HERE:  # --out: the hand-written inputs the case list names must be there too
+    if os.path.abspath(root) != HERE:  # --out: every inventoried file must be there, the hand-written ones too
         for rel, data in hand.items():
-            if rel == VECTORS_REL:
-                p = os.path.join(root, *rel.split("/"))
-                os.makedirs(os.path.dirname(p), exist_ok=True)
-                with open(p, "wb") as f:
-                    f.write(data)
+            p = os.path.join(root, *rel.split("/"))
+            os.makedirs(os.path.dirname(p), exist_ok=True)
+            with open(p, "wb") as f:
+                f.write(data)
     print("wrote %d generated files to %s" % (len(files), root))
     return 0
 
@@ -3022,10 +3396,14 @@ def cmd_check():
     for rel in HAND_WRITTEN:
         if rel not in hand:
             problems.append("missing: %s" % rel)
-    disk = [r for r in walk_disk(HERE)]
+    disk, links = walk_disk(HERE)
     expect = set(files) | set(HAND_WRITTEN)
+    for rel in links:
+        problems.append("symlink: %s" % rel)  # a link is never the same fixture: the directory verifier refuses it
     for rel, data in sorted(files.items()):
         p = os.path.join(HERE, *rel.split("/"))
+        if os.path.islink(p) or any(os.path.islink(os.path.join(HERE, *rel.split("/")[:k])) for k in range(1, len(rel.split("/")))):
+            continue  # already reported as a symlink
         if not os.path.isfile(p):
             problems.append("missing: %s" % rel)
         elif read_disk(rel) != data:

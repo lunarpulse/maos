@@ -2,7 +2,7 @@
 
 Revision `evidence-core-v1`, written to `contract.yaml` v1.4.1 (`maos.e36.seams`,
 `_bmad-output/initiative-proven-composable-host/tickets/epic-36-evidence-core/arch-epic-epic-36-evidence-core/`).
-It holds the input bytes and one expected verdict for each of the 149 cases named in the contract's
+It holds the input bytes and one expected verdict for each of the 166 cases named in the contract's
 `fixture.cases`. The standalone verifier (story 36.1) and the Rust producer (story 36.2-A) are tested
 against it; neither may change a byte of it.
 
@@ -37,9 +37,20 @@ python3 generate.py --out DIR                   # write the generated tree elsew
 ```
 
 `--check` needs neither the contract, the network nor the current directory, and writes nothing (no
-`__pycache__`). It compares `inputs/` and `expected/` (except the vector file below) and `manifest.json` byte
-for byte, and names a changed `generate.py`, `README.md` or vector file because it no longer matches the
-committed `manifest.json`. The generator needs Python 3.9 or later and the standard library only.
+`__pycache__`, which it also skips when it looks for extra files). It compares `inputs/` and `expected/`
+(except the vector file below) and `manifest.json` byte for byte, and names a changed `generate.py`,
+`README.md`, `LICENSES/Apache-2.0.txt` or vector file because it no longer matches the committed
+`manifest.json`. It refuses symbolic links, to files and to directories: a checkout holding a link is not
+this fixture. `--out` writes every inventoried file, the hand-written ones included. The generator needs
+Python 3.9 or later and the standard library only.
+
+Rows follow the Host: FrameKind numbers, a capability token that is NULL or a 32-byte BLOB, ULID-shaped frame
+ids, JSON bodies; a scrub writes the Host's full-body tombstone and the marker row of
+`transparency_log.rs:1338-1355, 2087-2141, 2802-2820`; only the contract's check vector keeps its own 17-byte
+body. Unusual storage classes (REAL, non-UTF-8 TEXT, TEXT payload, BLOB in a TEXT column) appear in their named
+cases and in the everything-at-once case `pass_with_scrub_and_rotation_exit_0`. Each bundle has one time line:
+the head is signed a minute after the latest row or expiry it covers, and `created_at` is a second later.
+The first manifest projection vector is a synthetic oracle: its file digests are hashes of labels.
 
 ## Layout and how to run a case
 
@@ -58,9 +69,25 @@ All paths in `manifest.json` are relative to this directory. A case is one verif
 file (`fixture.one_run_per_case`): `python3 verify.py <args> --json <inputs[0]>`, with `args` from the
 manifest, which are binding (`fixture.args`: `--trust <file>` first, then `--consistent-with` or a limit
 flag). It passes when the five keys of the verifier's `--json` output equal `expected/<case>.json`. The
-`what` of every case names the passing case it derives from and the one change. A negative case differs from
-its passing bundle in that one property only; digests, roots, notes, receipts and the signed index are made
-valid again unless the case says it leaves them untouched (`fixture.one_change`).
+`what` of every case names the passing case it derives from and the change. A negative case differs from its
+passing bundle in that one stated property; digests, roots, notes, receipts and the signed index are made valid
+again unless the case says it leaves them untouched (`fixture.one_change`). Where the property is one keyless
+operation that touches two files, `what` says so: `scrub_unreceipted_no_key` removes the scrub receipt and adds
+the unsigned hint, `empty_log` removes every row, `unexplained_missing_segment` removes the range record, its
+receipt and its manifest together. `deep_nesting` changes only the depth flag; the trust file is the first JSON
+file over it.
+
+### `history`
+
+Every case in `manifest.json` has `history`. `host` means a Host could have produced the bundle with all its
+markers and heads (the trust file and the flags are the auditor's side and do not count). `verifier_only` means
+it could not, and the last sentence of `what` gives the reason (a tampered file, a fixed vector row, two head
+keys, consistency.json without earlier.note, no marker row after a scrub, a bounded receipt key, raw-SQLite
+storage classes). Story 36.2 may use only `host` cases as producer oracles. The segment manifests' file, content
+and frame-id digests are synthetic in every case (hashes of labels, not of segment files); the manifest
+projection and signature are what the cases test.
+
+### Verdict keys
 
 Classes are sorted in ascending byte order. `counts` and `payload_states` are null when the run ended at
 stage a or b of `verifier.procedure` or when the root was not reproduced (`verifier.json_verdict.counts`).
@@ -87,21 +114,21 @@ rules), `signature_list.segment_manifest` (projection, verification, failure cla
 
 | group | cases | notes |
 | --- | ---: | --- |
-| pass | 5 | exit 0 with scrub and expiry; exit 3 after backfill without gaps; exit 3 with a pre-tree gap; plain bundle as tar and as tar.gz |
-| signature_and_policy | 25 | head signature, key use and policy; refused trust files; note grammar; manifest signatures and projection vectors |
+| pass | 6 | exit 0 with scrub and expiry; exit 3 after backfill without gaps; exit 3 with a pre-tree gap; plain bundle as tar and as tar.gz |
+| signature_and_policy | 32 | head signature, key use and policy; refused trust files; note grammar; manifest signatures and projection vectors |
 | tree | 25 | leaf and commitment bytes, storage classes, retired keys, root, gaps and size, the vector row as salt and pc record |
-| accounting | 22 | backfill receipts, gaps, id continuity, expired ranges, digest vectors, empty and unexplained logs |
+| accounting | 23 | backfill receipts, gaps, id continuity, expired ranges, digest vectors, empty and unexplained logs |
 | scrub | 22 | receipt chains and joins, record shapes, replaced rows, saved heads |
-| consistency | 8 | supplied earlier heads, expired blocks, other origin, equal size |
+| consistency | 10 | supplied earlier heads, expired blocks, other origin, equal size |
 | resume | 5 | resume receipts, exit 3, abandoned heads |
-| index | 13 | the signed index and its inventory, trust file shape, receipt thresholds |
-| hostile | 20 | strict JSON, encodings, tar and gzip, limits, truncation |
-| tail | 1 | rows past the head |
+| index | 14 | the signed index and its inventory, trust file shape, receipt thresholds |
+| hostile | 24 | strict JSON, encodings, tar and gzip, limits, truncation |
+| tail | 2 | rows past the head |
 | crypto | 3 | RFC 8032, CCTV and speccheck edge vectors, RFC 6962 |
-| **total** | **149** | |
+| **total** | **166** | |
 
-Six of the 149 cases are vector sets; the other 143 are bundle runs. Total size: about 1.4 MB in 890
-files (`generate.py` about 150 KB, `ed25519-vectors.json` 59 KB; `du` shows more because of block rounding).
+Six of the 166 cases are vector sets; the other 160 are bundle runs. Total size: about 1.6 MB in 996
+files (`generate.py` about 160 KB, `ed25519-vectors.json` 59 KB; `du` shows more because of block rounding).
 `oversize_total` and `line_too_long` are small generated files run with lowered limits, never 128 GiB or
 16 MiB files.
 
@@ -143,7 +170,7 @@ input of `rfc8032_vectors` and `cctv_edge_vectors`. Its sources:
   rejecting rule (914 upstream); `msg` is stored as hex of its UTF-8 bytes.
 - **Taming the many EdDSAs** (ed25519-speccheck), revision `65519336fda78a3d016e947df6d82848aca0c9da`
   (https://github.com/novifinancial/ed25519-speccheck/blob/65519336fda78a3d016e947df6d82848aca0c9da/cases.json).
-  Apache-2.0, the licence text is at `LICENSE` in that revision; the repository has no `NOTICE` file. All 12
+  Apache-2.0; a copy of the licence text is `LICENSES/Apache-2.0.txt` in this directory; the repository has no `NOTICE` file. All 12
   cases of `cases.json`, in file order.
 - **Derived** vectors (bit flips of message, R and s; `s + L`; `s = L`; length changes) are computed from
   RFC 8032 TEST 2 in this repository; each vector's `reason` states the derivation.

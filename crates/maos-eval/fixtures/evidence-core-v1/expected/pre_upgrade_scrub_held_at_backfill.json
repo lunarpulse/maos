@@ -11,8 +11,8 @@
     "tail": 0
   },
   "payload_states": {
-    "original": 4,
-    "held_at_backfill": 4,
+    "original": 5,
+    "held_at_backfill": 3,
     "replaced": 0,
     "erased": 0
   },
