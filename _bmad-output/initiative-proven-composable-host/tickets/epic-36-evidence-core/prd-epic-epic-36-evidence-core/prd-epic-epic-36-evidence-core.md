@@ -228,8 +228,8 @@ Ids are stable and never reused. Withdrawn as duplicates: E36-REQ-66 (into 76), 
 - **E36-REQ-20 — Clean-room run:** The standalone verifier shall complete a verification on a machine that is not the Host, as defined in Context.
 - **E36-REQ-21 — Independence gate:** IF the standalone verifier imports outside the standard-library allow-list, loads code dynamically or names a producer path, THEN the `discipline` workflow shall fail.
 - **E36-REQ-22 — Pinned trust only:** The standalone verifier shall accept a signing key only from the auditor's pinned key list, never from the bundle.
-- **E36-REQ-23 — Per-row verdicts:** WHEN the standalone verifier checks a bundle, the standalone verifier shall report a verdict for every row.
-- **E36-REQ-64 — Totals:** WHEN the standalone verifier finishes a bundle, the standalone verifier shall report the totals of verified, scrubbed and failed rows.
+- **E36-REQ-23 — Per-row verdicts:** WHEN the standalone verifier checks a bundle whose head it authenticated and whose root it reproduced, the standalone verifier shall report a verdict for every row; otherwise it shall report no row verdict.
+- **E36-REQ-64 — Totals:** WHEN the standalone verifier finishes a bundle whose head it authenticated and whose root it reproduced, the standalone verifier shall report the totals of verified, scrubbed and failed rows; otherwise it shall report no totals.
 - **E36-REQ-24 (OKR-2) — Hundred percent to the head:** WHEN the standalone verifier checks the real-run bundle, the standalone verifier shall verify 100% of the denominator positions up to the head's tree size.
 - **E36-REQ-25 — Distinct failure classes:** IF a signature, key, tree root, row, chain link or file format fails, THEN the standalone verifier shall exit non-zero and name the class.
 - **E36-REQ-26 — Algorithm policy:** IF no verified signature line is from a pinned key with an accepted algorithm, THEN the standalone verifier shall refuse the checkpoint.
@@ -237,8 +237,8 @@ Ids are stable and never reused. Withdrawn as duplicates: E36-REQ-66 (into 76), 
 - **E36-REQ-70 — Host applies the policy:** The Host shall apply the accepted algorithms and the required valid-signature count from additive host keys whenever it verifies a checkpoint.
 - **E36-REQ-72 — Every position accounted:** The standalone verifier shall account for each position up to the head's tree size as a verified row, covered scrub or signed expiry range.
 - **E36-REQ-73 — Coverage gap fails:** IF a position is unaccounted or a gap is unexplained, THEN the standalone verifier shall exit 1 and name `gap_unexplained`.
-- **E36-REQ-74 — Two shares:** The standalone verifier shall report the share of head size and the share of the accounted denominator, and list every excluded range.
-- **E36-REQ-27 — Tail counted apart:** WHEN rows lie beyond the head's tree size, the standalone verifier shall report their count as unverified and exclude them from the verified share.
+- **E36-REQ-74 — Two shares:** WHEN the standalone verifier reports totals, it shall report the share of head size and the share of the accounted denominator, and list every excluded range.
+- **E36-REQ-27 — Tail counted apart:** WHEN the standalone verifier reports totals and rows lie beyond the head's tree size, it shall report their count as unverified and exclude them from the verified share.
 - **E36-REQ-28 — Freshness stated:** The standalone verifier shall print the head's tree size, signing time, the marker `not externally witnessed`, and that freshness is not established.
 - **E36-REQ-29 — Consistency check:** WHEN given two checkpoints and the proof, the standalone verifier shall verify that the later head extends the earlier head, even across a lawful scrub.
 - **E36-REQ-30 — Inconsistency reported:** IF the later head does not extend the earlier head, THEN the standalone verifier shall report an inconsistent head and exit non-zero.

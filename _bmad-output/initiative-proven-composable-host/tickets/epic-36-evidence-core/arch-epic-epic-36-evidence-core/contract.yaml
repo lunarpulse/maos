@@ -1,11 +1,12 @@
-# Epic 36 "Evidence core" — machine-readable seam contracts, v1.4.0.
+# Epic 36 "Evidence core" — machine-readable seam contracts, v1.4.1.
 # Companion of arch-epic-epic-36-evidence-core.md (C-1 to C-12, AD-25 to AD-36). Code read at bb3b83bf. v1.4.0 code facts were read on the working tree of 2026-12-23.
 # frozen = changes only under a new version id with a dual-read window and E37's agreement (E36-REQ-33, -89).
 # Decision ids are the PRD register (OD-1..OD-12); OD-13 and OD-14 are new in this design.
 contract: maos.e36.seams
 status: final
-updated: "2026-12-23"
-version: "1.4.0"
+updated: "2026-12-24"
+version: "1.4.1"
+amended_v1_4_1: "2026-12-24, before the fixture freezes: rulings on the fixture author's readings R1 to R24 and on the blind review. One order of checks (verifier.procedure): a verdict carries no row, count or resume under a head it did not authenticate, and no count under a root it did not reproduce. Id continuity has classes; receipts bind log, row id and frame id; the manifest's signed projection, the note's signature lines, the tar form and the limit flags are fixed; 29 cases added and 22 expected files changed (fixture.cases_added_v1_4_1, fixture.expectations_changed_v1_4_1). Keys marked v1.4.1."
 amended_v1_4_0: "2026-12-23, after story 36.0's pre-freeze gate came back positive. Five columns (from_spirit_id, to_spirit_id, capability_token, intent, correlation_id) move from the clear part of row_v1 into the salted commitment; a full-body scrub rewrites them; record shapes, verdict classes and the byte forms a fixture author would otherwise guess are fixed (keys marked v1.4.0, section encodings). Version ids stay at v1: nothing was issued under the earlier layout."
 consumers:
   leaf_and_tree: [E37, E39, E40, E43]
@@ -49,12 +50,12 @@ frozen_at_exit:
   - {item: receipt_messages, what: "the three receipt message texts and their domain prefixes"}
   - {item: evidence_subkey, what: "HKDF label maos.evidence.v1 and the domain prefix of every signed message"}
   - {item: witness_status_text, what: "'not externally witnessed' (verifier output and signed index; not in the note)"}
-  - {item: verdict_vocabulary, what: "row verdicts, payload states, failure classes, exit statuses, the class-to-exit map and the verdict keys of verifier.json_verdict"}
+  - {item: verdict_vocabulary, what: "row verdicts, payload states, failure classes, exit statuses, the class-to-exit map, the order of checks of verifier.procedure and the verdict keys of verifier.json_verdict"}
   - {item: bundle_core, what: "evidence.json, evidence.json.sig, checkpoint.note, rows.jsonl records, receipts.jsonl in maos.evidence-bundle.v1, in the byte forms of section encodings"}
   - {item: trust_file, what: "maos.verifier-trust.v1 fields and loading rules"}
   - {item: ed25519_rules, what: "the verification rules of verifier.ed25519"}
   - {item: fixture, what: "crates/maos-eval/fixtures/evidence-core-v1/ and its expected verdicts"}
-not_frozen: [checkpoint interval default and range, tlog_* table layout and frontier encoding, verifier flags and report layout beyond verdicts and exit statuses, container layout beyond the frozen names, maosctl flag spellings, disk-bound constants]
+not_frozen: [checkpoint interval default and range, tlog_* table layout and frontier encoding, verifier flags other than verifier.flags_frozen and the text report beyond verifier.json_verdict.text_report, container layout beyond the frozen names, maosctl flag spellings, disk-bound constants]
 
 leaf_and_tree:                  # C-1, AD-25
   hash: SHA-256
@@ -135,14 +136,15 @@ leaf_and_tree:                  # C-1, AD-25
   payload_states: {original: "salt record, no receipt, leafed after the first checkpoint", held_at_backfill: "salt record, no receipt, index below leaf_count_at_backfill: the six committed values are as held at backfill, possibly a pre-upgrade redaction", replaced: "salt record whose latest receipt has pc none: the row was leafed after its scrub, as the scrub left it", erased: "pc record whose latest receipt carries that pc"}
   verdicts_by_record:           # v1.4.0: every case has one class
     every_row: "c = the commitment recomputed from salt, the five committed columns and payload (salt record), or the shipped pc (pc record); SHA-256(0x00 || row_v1(clear fields, c)) must equal the shipped leaf, else failed:row_mismatch"
-    receipt_series: "the scrub receipts whose insertion_id and frame_id both equal the record's and whose signature and key bound hold; scrub_seq contiguous from 1, each prev_replacement_sha256 equal to the previous replacement_sha256, every receipt that carries a pc carrying the same pc, and no receipt with pc none after one that carries a pc, else failed:chain_link; latest = the highest scrub_seq"
+    receipt_series: "the AUTHENTICATED scrub receipts (verifier.procedure c1, c2) whose insertion_id and frame_id BOTH equal this record's: a receipt that shares only one of the two belongs to no row. scrub_seq contiguous from 1 with exactly one receipt per number, each prev_replacement_sha256 equal to the previous replacement_sha256, every receipt that carries a pc carrying the same pc, and no receipt with pc none after one that carries a pc, else failed:chain_link; latest = the highest scrub_seq"
     salt_record_no_series: "verified, payload_state original (held_at_backfill below the backfill boundary)"
     salt_record_latest_pc_none: "SHA-256(payload bytes) == latest.replacement_sha256 -> verified, payload_state replaced; else failed:row_mismatch"
     salt_record_latest_with_pc: "format (a salt cannot exist after its commitment was shredded)"
     pc_record: "latest.pc == the record's pc and SHA-256(payload bytes) == latest.replacement_sha256 -> scrubbed, payload_state erased; no series, latest.pc none or a different pc -> failed:scrub_unrecorded; payload hash differs -> failed:row_mismatch"
     unreceipted_hint: "an id listed in unreceipted.jsonl -> failed:scrub_unreceipted, on a salt record and on a pc record alike"
-    bad_receipt: "a receipt whose signature fails is class signature, one past its key bound is key_retired; either counts for nothing in a series"
-    precedence: "the row's class is the first that applies: format, chain_link, scrub_unreceipted, scrub_unrecorded, row_mismatch"
+    bad_receipt: "v1.4.1: a receipt that fails verifier.procedure c1 or its key bound adds its class (format, origin_mismatch, key_unknown, policy_algorithm, signature, key_retired) and counts for nothing in a series. So a lone failing receipt on a pc record gives two classes, the receipt's and scrub_unrecorded; a failing receipt behind a valid series whose latest receipt still matches the row leaves the row scrubbed and adds only its class"
+    precedence: "the row's own class is the first that applies: format, chain_link, scrub_unreceipted, scrub_unrecorded, row_mismatch. The class of the id rule (evidence_bundle.accounting.id_rules) is raised beside it"
+    failed_row: "v1.4.1: a row with a class of its own (format included) or one that breaks the id rule counts as failed and is counted in no payload state"
   retained_after_scrub:         # v1.4.0
     in_the_leaf_and_every_bundle: [insertion_id, frame_id, timestamp_ns, spirit_pid, boot_nonce, kind, origin, "pc (cannot be opened once the salt is gone)", "the replacement body"]
     in_no_bundle_after_the_scrub: "the original payload and the five committed columns of an erased row"
@@ -218,10 +220,11 @@ checkpoint_note:                # frozen
   lines: [origin, "size (decimal, no leading zeros; = leaf count)", "root (base64, padded, canonical)"]
   extension_lines: none
   signature_line: "U+2014 SPACE <origin> SPACE base64(id4 || signature64)"
-  bytes: "v1.4.0: origin || 0x0A || decimal size || 0x0A || base64(root, 32 bytes -> 44 characters) || 0x0A: these bytes are the signed message. Then 0x0A (the blank line). Then one signature line per signing key: E2 80 94 20 || origin || 0x20 || base64(id4 (4 bytes) || signature (64 bytes) -> 92 characters) || 0x0A. Standard base64 alphabet with padding. Signature lines in ascending order of the signing public key bytes. Nothing follows the last line"
+  bytes: "v1.4.0: origin || 0x0A || decimal size || 0x0A || base64(root, 32 bytes -> 44 characters) || 0x0A: these bytes are the signed message. Then 0x0A (the blank line). Then one signature line per signing key: E2 80 94 20 || origin || 0x20 || base64(id4 (4 bytes) || signature (64 bytes) -> 92 characters) || 0x0A. Standard base64 alphabet with padding. The producer writes its signature lines in ascending order of the signing public key bytes, one per key; the verifier accepts any order. Nothing follows the last line"
   signature_type: {id: "0x01", algorithm: Ed25519}
   id4: "SHA-256(origin || 0x0A || 0x01 || public_key32)[:4] (a lookup hint, never an identity)"
-  parser_strict: "non-canonical decimal, base64 that does not round-trip, whitespace, a signature not 4+64 bytes, extension lines, a missing blank separator -> format"
+  parser_strict: "v1.4.1, the whole grammar: the origin line; the size line (decimal, no sign, no leading zero); the root line (canonical base64 of 32 bytes); one empty line; then one or more signature lines and nothing else. Every line ends with LF; no CR, no other white space, no extension line. A signature line is E2 80 94, one space, a name of one or more bytes holding no space and no plus sign, one space, canonical base64 that decodes to at least 5 bytes. Any breach is format. The grammar does not look at keys: a well-formed line of any length from a signer the trust file does not know is not an error"
+  signature_lines: "v1.4.1: which lines count is verifier_trust_file.counting.head_policy. A line the trust file does not match is ignored (an unknown signer today, a witness cosignature from E37 on); a key counts once however many lines carry it, so a repeated line never raises the count; the order of lines is not checked"
   witness: {in_signed_note: false, status_text: "not externally witnessed", derived_by_verifier: "no verified witness cosignature (types 0x04, 0x06)", recorded_in: "evidence.json (signed by evidence.json.sig)"}
   never_in_a_checkpoint: [payload, task_text, principal_ids]
 
@@ -233,8 +236,28 @@ signature_list:                 # AD-27, AD-2
   segment_manifest:
     schema: maos.audit-segment.v1
     new_optional_field: "signatures: [entry]"
-    signed_digest: "sha256(canonical JSON of the manifest struct without signature_block and signatures) -- byte-identical to v1; canonicalisation is struct-driven (unknown fields dropped on parse); the fixture holds a manifest with an unknown field"
-    precedence: "signatures when present and non-empty; empty list -> format; absent -> one element from signature_block with the algorithm taken from the pinned key, never from the block"
+    signed_digest: "sha256(canonical JSON of the manifest struct without signature_block and signatures) -- byte-identical to v1; canonicalisation is struct-driven (unknown fields dropped on parse); the fixture holds a manifest with an unknown field; exact bytes in projection"
+    projection:                 # v1.4.1: the signed bytes, read from crates/maos-audit/src/segment.rs:95-124 and :266-272 and sealed_export.rs:632-674
+      parse: "the manifest file is one JSON object (strict loader). Known fields: schema_version, a string equal to maos.audit-segment.v1; seq and row_count, integers 0 to 2^64-1; after_rowid, first_rowid, last_rowid, min_timestamp_ns, max_timestamp_ns, signed 64-bit integers; file, file_sha256, content_digest, merkle_root, strings; prev_manifest_sha256, region, host, optional strings (JSON null reads as absent); supersedes, scrubbed_frame_ids, optional lists of strings (null is not a list). Every other key is dropped, signature_block and signatures included. A missing required field or a wrong type makes the file no v1 manifest"
+      preimage_key_order: [after_rowid, content_digest, file, file_sha256, first_rowid, host, last_rowid, max_timestamp_ns, merkle_root, min_timestamp_ns, prev_manifest_sha256, region, row_count, schema_version, scrubbed_frame_ids, seq, supersedes]
+      omitted: "prev_manifest_sha256, region and host when absent or null; supersedes and scrubbed_frame_ids when absent or empty. The twelve other fields are always written"
+      preimage: "one JSON object holding exactly the fields kept, keys in ascending byte order (the list above), in the form of encodings.json_lines (no white space, the same string escaping, integers in decimal) and with NO trailing LF"
+      digest: "SHA-256(preimage)"
+      signature: "Ed25519 over the 32 RAW digest bytes: not over the preimage and not over its hex"
+      check_vector_1:
+        source: "the manifest of the fixture case retained_expired_retained; its signature_block verifies over this digest under the pinned manifest key (checked 2026-12-24)"
+        preimage: '{"after_rowid":1,"content_digest":"e66d1d875302e4dcd119f80a0e9b55f8349eae91acf254209c85cc4f0187a6c3","file":"0000000001.sqlite","file_sha256":"80edc8274fbbad61f27d92f5ccc34d6b4d18d683047664ced40fe673ce0680f4","first_rowid":2,"host":"golden-host","last_rowid":8,"max_timestamp_ns":1700000002000000352,"merkle_root":"3cb44fe2e714e617735fbd74c8a0ca1e9f27b23a8d52dd1f9b6484f0ff632ebb","min_timestamp_ns":1700000000500000838,"row_count":7,"schema_version":"maos.audit-segment.v1","seq":1}'
+        preimage_bytes: 483
+        digest_hex: "45ea19c62b725e9c0b01b426e190f08abef7363716bae1f4342bcd1bbcdad7cb"
+      check_vector_2:
+        source: "every optional field present; in the manifest file the keys stand in the reverse order and an unknown key x_unknown is added"
+        preimage: '{"after_rowid":1,"content_digest":"0000000000000000000000000000000000000000000000000000000000000004","file":"0000000002.sqlite","file_sha256":"0000000000000000000000000000000000000000000000000000000000000005","first_rowid":2,"host":"golden-host","last_rowid":8,"max_timestamp_ns":1700000002000000352,"merkle_root":"0000000000000000000000000000000000000000000000000000000000000003","min_timestamp_ns":1700000000500000838,"prev_manifest_sha256":"0000000000000000000000000000000000000000000000000000000000000002","region":"eu-central","row_count":7,"schema_version":"maos.audit-segment.v1","scrubbed_frame_ids":["000102030405060708090a0b0c0d0e0f"],"seq":2,"supersedes":["0000000000000000000000000000000000000000000000000000000000000001"]}'
+        preimage_bytes: 735
+        digest_hex: "8e39cd05d7cc24c0f6e6dc5feaf759394a42c08af2cd481d00d921e2779f8a6d"
+      vector_set_required: "the fixture case manifest_projection_vectors (inputs/vectors/manifest-projection.json): each vector gives the manifest file text, the expected preimage and digest, or the reason it is refused. At least: (1) check_vector_1; (2) check_vector_2; (3) vector 1 with prev_manifest_sha256 null, region null, supersedes [] and scrubbed_frame_ids [] added: the same preimage and digest as vector 1; (4) refused projection: signature_block or signatures kept in the preimage; (5) refused projection: keys in struct declaration order; (6) no v1 manifest: supersedes null; (7) a signature made over the preimage instead of the digest does not verify, the one over the digest does (public key and both signatures given)"
+    verify: "v1.4.1: signatures present and not empty: an entry is valid when its key_id selects a pinned key with use manifest that is not retired, the key's algorithm is accepted and the signature verifies over the digest; one valid entry is enough. signatures absent: signature_block is valid when attester_pubkey equals the 32 public key bytes of such a pinned key and its signature verifies; the algorithm is taken from the pinned key. signatures present and empty, or neither field present: no valid signature"
+    failure_class: "v1.4.1: a manifest that is missing, is no v1 manifest, has no valid signature, is signed only by a key pinned for another use, or disagrees with its receipt or range has ONE class, expiry_unrecorded for its range (evidence_bundle.accounting.range). Never signature, key_unknown or format. Only JSON the strict loader refuses differs: input_unreadable"
+    precedence: "signatures when present and non-empty; an empty list is no valid signature (v1.4.1: not format); absent -> one element from signature_block with the algorithm taken from the pinned key, never from the block"
     stripping_signatures: "cannot raise a count"
     requires: "one valid signature from a manifest-use key"
   audit_bundle_and_trajectory: {changed_in_E36: false}
@@ -250,13 +273,15 @@ verifier_trust_file:            # frozen
   delivered: "outside the bundle"
   top_level: "v1.4.0: one JSON object with exactly the keys schema, origin, keys, accept_algorithms, required_signatures; schema is the string maos.verifier-trust.v1; an unknown or missing top-level key is refused like an unknown key field"
   vkey_exact: "v1.4.0: <origin>+<8 lowercase hex of id4>+<standard padded base64 of 0x01 || public_key (33 bytes -> 44 characters)>"
+  refused: "v1.4.1: every refusal of this section is exit 2 with class input_unreadable and null counts: strict JSON, a wrong top-level or key field set, an origin not of the form maos/tlog/v1/<32 lowercase hex>, an unknown use or algorithm name, an empty use, required_signatures outside 1 .. the number of checkpoint keys, a refused public key, a vkey id not derived, a repeated public key. A limit is input_limit; a path inside the bundle directory is trust_inside_bundle. The message names the trust file and the rule"
+  origin_equality: "v1.4.1: the index origin, the origin line of checkpoint.note and of a --consistent-with note must equal the trust file's origin, and the log_id of every receipt must be its 32 hex characters. A difference is origin_mismatch, checked before any signature of that object (verifier.procedure b3, b7, c1, verifier.consistency). The vkey names are not compared with origin: a key matches a note line by name and id4 only, so a trust file whose origin alone differs still loads and then fails b3"
   fields:
     origin: {type: string}
     keys: {type: list, item: {vkey: "C2SP vkey name+hexid+base64(type||pubkey)", use: "non-empty list of checkpoint | receipt | manifest; empty or unknown value refused", valid_through_size: "optional integer", retired: "optional boolean", unknown_fields: refused}}
-    accept_algorithms: {required: true, enum: [Ed25519], note: "no verifier default"}
+    accept_algorithms: {required: true, enum: [Ed25519], note: "no verifier default; v1.4.1: the list may be empty: the file loads and every signature then fails policy_algorithm, the only way to reach that class while Ed25519 is the one algorithm; a name outside the enum is refused"}
     required_signatures: {required: true, min: 1, max: "number of checkpoint keys", note: "no verifier default"}
   producer_defaults: "maosctl audit trust-file writes Ed25519 and 1 when the Host has no policy (PRD OD-6 A)"
-  loading: ["strict JSON: duplicate keys, NaN, floats, booleans as integers, nesting > 16 -> input_unreadable", "small-order or non-canonical public key (including y >= p; the Rust loader rejects it too), duplicate public key, vkey id not derived -> refused", "a path inside the bundle directory -> trust_inside_bundle, exit 2", "prints path and key_id of every pinned key"]
+  loading: ["strict JSON: duplicate keys, NaN, floats, booleans as integers -> input_unreadable; nesting above the limit -> input_limit (v1.4.1)", "small-order or non-canonical public key (including y >= p; the Rust loader rejects it too), duplicate public key, vkey id not derived -> refused", "a path inside the bundle directory -> trust_inside_bundle, exit 2", "prints path and key_id of every pinned key"]
   signature_requirements: {heads: "required_signatures distinct valid keys", receipts: "one valid signature from a pinned receipt-use key", index: "one valid signature from a pinned receipt-use key", manifests: "one valid signature from a pinned manifest-use key"}
   receipt_key_bound:
     valid_through_size: "a leaf COUNT: positions 0 .. size-1 covered; a leaf index is valid iff index < valid_through_size"
@@ -265,6 +290,10 @@ verifier_trust_file:            # frozen
     failure: key_retired
     manifest_keys: "retired flag only; no size bound"
     limit: "a retired key still pinned can forge receipts at or below its bound (claim row)"
+    retired_flag: "v1.4.1: retired true makes the key valid for no head, receipt, index or manifest, whatever its valid_through_size; valid_through_size alone bounds a key that is not retired"
+    index_position: "v1.4.1: the bundle index is checked at head_size as a count: valid when head_size <= valid_through_size"
+    scrub_at_the_join: "v1.4.1: a scrub receipt's bound is checked when it joins its row (leaf index with a pc, signed_at_size with pc none); a scrub receipt that joins no row is not checked"
+    signed_at_size_values: "v1.4.1, what the producer writes: the leaf count of the last head signed before the receipt: 0 for the backfill receipt of a fresh Host and leaf_count_at_backfill otherwise; for an expiry at least the end of its range (a signed head covers the range); for a scrub of a row not yet leafed, the head before the row; for a resume, the resumed size. Never above the head size of a bundle that ships it. The verifier uses signed_at_size only for the key bound and does not compare it with head_size"
   counting:
     candidates: "keys whose (origin, id4) matches a line; all tried"
     distinct: "distinct public key bytes"
@@ -274,7 +303,14 @@ verifier_trust_file:            # frozen
     past_valid_through_size_or_retired: key_retired
     key_algorithm_not_accepted: policy_algorithm
     unimplemented_key_type: "loaded, never verifies, counts nothing"
-  absent_or_invalid_structure: "exit 2, nothing verified"
+    single_signature: "v1.4.1, one key, in this order: the key_id selects a pinned key whose use includes the needed one, else key_unknown; the key's algorithm is in accept_algorithms, else policy_algorithm; the signature verifies under verifier.ed25519, else signature; the key is not retired and the checked position is inside valid_through_size when the key has one, else key_retired. Used for the index and for every receipt"
+    head_policy:                # v1.4.1: one class for a note (the head, or a --consistent-with note at its own size)
+      candidates: "a signature line is a candidate when its name and 4-byte hint equal the name and id4 of a pinned key whose use includes checkpoint; when several pinned keys match, all are tried. Every other line is ignored"
+      no_candidate: key_unknown
+      per_candidate: "in this order: the key's algorithm is in accept_algorithms, else the line counts nothing and policy_algorithm is noted; the line holds 4 + 64 bytes and the signature verifies under one of its keys, else the note is rejected with signature; the key is not retired and size <= valid_through_size when it has one, else the line counts nothing and key_retired is noted"
+      count: "the distinct public keys of the lines that passed"
+      result: "count >= required_signatures passes. Else the class is policy_algorithm if noted, else key_retired if noted, else policy_threshold"
+  absent_or_invalid_structure: "exit 2, nothing verified; class input_unreadable (refused)"
   producer: "maosctl audit trust-file"
 
 receipts:                       # C-4, AD-34 (frozen)
@@ -289,6 +325,8 @@ receipts:                       # C-4, AD-34 (frozen)
     unknown_or_missing_field: format
   body_grammar: "v1.4.0: the first line is the domain prefix; then key=value lines in exactly the order shown in receipts.messages, each once, no other line, no space; <n> is decimal with no sign and no leading zeros; <hex32> is 32 lowercase hex characters (16 bytes: log_id, frame_id); <hex64> is 64 lowercase hex characters (32 bytes); the words none and unknown are literal. A body that breaks the grammar is format"
   file_form: "v1.4.0: receipts.jsonl holds one canonical JSON line per receipt (encodings.json_lines), keys in the order of json.fields. Order: the backfill receipt, then resume receipts in signing order, then expiry receipts by seq, then scrub receipts by insertion_id and then scrub_seq. The verifier does not depend on the order"
+  authentication: "v1.4.1 (verifier.procedure c1, c2): every receipt in the file is checked, used or not: shape and body grammar (format), log_id equal to the trust origin's (origin_mismatch), single_signature with use receipt (key_unknown, policy_algorithm, signature), then its key bound (key_retired). A receipt that fails counts for nothing and adds its class"
+  unused: "v1.4.1: an authenticated scrub receipt that joins no row record below head size (no record has both its insertion_id and its frame_id) and an authenticated expiry receipt that joins no range record authorise nothing and raise nothing. A receipt never makes a row scrubbed or a range expired unless that record joins it"
   signed_by: "evidence subkey, pinned for use receipt"
   messages:
     scrub: "maos.receipt.scrub.v1\\nlog_id=<hex32>\\ninsertion_id=<n>\\nframe_id=<hex32>\\nscrub_seq=<n>\\npc=<hex64|none>\\nreplacement_sha256=<hex64>\\nprev_replacement_sha256=<hex64|none>\\nsigned_at_size=<n>\\n"
@@ -303,9 +341,9 @@ receipts:                       # C-4, AD-34 (frozen)
     prev_replacement_sha256: "the replacement_sha256 of the receipt with scrub_seq - 1 for the same frame; the word none for scrub_seq 1"
     manifest_sha256: "v1.4.0: SHA-256 of the manifest file's bytes as written (maos-audit segment.rs:314-317: the value the registry holds); the verifier hashes the member bytes shipped in manifests/; as gap evidence it is the 32 raw bytes"
     empty_list: "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855 (SHA-256 of the empty string); further vectors come with the 36.0 fixture"
-  backfill_receipt_rules: ["exactly one; absent or more than one -> evidence_required_missing", "every reason-1 gap leaf_index < leaf_count_at_backfill", "a fresh Host signs one with leaf_count_at_backfill 0 and an empty gaps list"]
+  backfill_receipt_rules: ["v1.4.1: exactly one AUTHENTICATED backfill receipt; none or more than one -> evidence_required_missing. A backfill receipt whose signature or key bound fails counts for nothing like any other: it adds its class and, if it was the only one, evidence_required_missing as well", "its leaf_count_at_backfill equals backfill.leaf_count_at_backfill of the index, else format; the boundary the verifier uses is the index value", "every reason-1 gap leaf_index < leaf_count_at_backfill", "its gaps_sha256 equals the digest recomputed over every reason-1 gap record below head size; a receipt whose digest does not cover a shipped gap leaves that gap gap_unexplained (the case gap_reason_1_without_backfill_receipt ships such a receipt)", "a fresh Host signs one with leaf_count_at_backfill 0 and an empty gaps list"]
   marker_rows: "informational; never evidence"
-  resume_receipt: {signed_by: "evidence subkey (receipt use), one valid signature", position_checked: "signed_at_size (= resumed_size)", verifier: "prints 'continuity resumed at size S; heads above S abandoned (last abandoned size X, root R)'; exit 3 where it would have been 0", json: "resumed: [{resumed_size, resumed_root, abandoned_size, abandoned_root}]", bad_signature: "failed: signature"}
+  resume_receipt: {signed_by: "evidence subkey (receipt use), one valid signature", position_checked: "signed_at_size (= resumed_size)", verifier: "prints 'continuity resumed at size S; heads above S abandoned (last abandoned size X, root R)'; exit 3 where it would have been 0", json: "v1.4.1: verifier.json_verdict.resumed: authenticated receipts only; the word unknown is JSON null", bad_signature: "failed: signature; not listed in resumed; no exit 3 follows from it"}
   absent_key_at_scrub: "live: proceeds, no receipt, tlog_unreceipted row, unsigned hint in unreceipted.jsonl, scrub_unreceipted (OD-13); sealed: refused before any change"
   limit: "A2 can sign a receipt for anything"
 
@@ -326,19 +364,20 @@ evidence_bundle:                # C-4, AD-28
   members_not_in_signed_index: "format (envelope files excepted)"
   index_fields:                 # v1.4.0: evidence.json is one canonical JSON object (encodings.json_lines), keys in this order, followed by one LF
     schema: "the string maos.evidence-bundle.v1"
-    origin: "the string maos/tlog/v1/<32 lowercase hex of log_id>; it must equal the note's origin line, else origin_mismatch"
+    origin: "the string maos/tlog/v1/<32 lowercase hex of log_id>; v1.4.1: it must equal the trust file's origin, else origin_mismatch (verifier.procedure b3); the note's origin line is compared with the trust origin too (b7)"
     head_size: "integer; it must equal the size line of checkpoint.note, else format"
     head_root: "64 lowercase hex; it must equal the root of checkpoint.note, else format"
     head_signed_at_ns: "integer: tlog_checkpoint.signed_at_ns of the head. The Host's claim, printed as the signing time (E36-REQ-28), never used for a verdict"
     files: "list of {path, sha256, bytes} with keys in that order: path a relative path with / separators, sha256 64 lowercase hex of the member's bytes, bytes an integer; sorted by path in ascending byte order; each member once"
-    checkpoint_required: "the JSON boolean true in every maos.evidence-bundle.v1 bundle (E36-REQ-83); any other value is format; with it, an absent checkpoint.note, rows.jsonl or receipts.jsonl is evidence_required_missing"
+    checkpoint_required: "the JSON boolean true in every maos.evidence-bundle.v1 bundle (E36-REQ-83); any other value is format; v1.4.1: checkpoint.note, rows.jsonl and receipts.jsonl must be listed in files, else evidence_required_missing (verifier.procedure b6). With no head nothing is judged: the verdict has that one class, null counts, and no head size is taken from the index"
     witness: "list with one object per note file in the bundle, checkpoint.note first and earlier.note second when present: {note: <member path>, status: the string not externally witnessed}; any other status is format in v1"
-    backfill: "the object {leaf_count_at_backfill: <integer>}; it must equal the value in the one backfill receipt, else format"
+    backfill: "the object {leaf_count_at_backfill: <integer>}; v1.4.1: this value is the boundary the verifier uses; the one authenticated backfill receipt must state the same value, else format (verifier.procedure c3)"
     created_at: "RFC 3339 UTC to the second with a literal Z, 20 characters (2026-12-23T09:12:00Z); never used for a verdict"
     producer_version: "non-empty string of at most 64 printable ASCII characters; never used for a verdict"
   index_rules:                  # v1.4.0
     unknown_or_missing_key: format
-    member_checks: "a member listed in files and absent is evidence_required_missing; a member whose sha256 or bytes differ from files is class signature (the signed index does not vouch for the bytes shown)"
+    member_checks: "v1.4.1, in this order (verifier.procedure b5): files not sorted, a repeated path, a path outside the allow-list or an envelope file listed -> format (before any digest is compared); a member present and not listed -> format; a member listed and absent -> evidence_required_missing; a member whose byte count or SHA-256 differs -> signature (the signed index does not vouch for the bytes shown). Each is a gate failure: one class, null counts"
+    digest_before_content: "v1.4.1: a member whose digest differs is signature whatever its content; only a limit (input_limit) is reported before the digest is known"
   index_signature:              # v1.4.0: evidence.json.sig
     file: "one canonical JSON object followed by one LF, keys in this order: key_id (32 lowercase hex), signature (128 lowercase hex)"
     signed_message: "55 bytes: the 22 ASCII bytes maos.evidence-index.v1, one LF (0x0A), then the 32 RAW bytes of SHA-256(evidence.json bytes as shipped, the final LF included)"
@@ -364,20 +403,32 @@ evidence_bundle:                # C-4, AD-28
     unknown_kind: format
   accounting:
     every_leaf_index_exactly_once: true
-    id_rules: {row: "id == previous id + 1 unless after a gap or range", gap: "after_id == previous id (or 0); last_id > after_id; no overlap", range: "first_id == previous id + 1"}
+    structure: "v1.4.1: the records below head size stand in ascending leaf index with no hole and no overlap: a row and a gap take one position, a range takes count positions, the first record starts at 0 and the last ends at head_size. Any breach (a missing, repeated or descending index, a record that crosses head_size) is position_unaccounted. A record of unknown kind is format and takes no position, wherever it stands. A row record whose index is at or above head_size is tail: counted, never judged, outside the id rule; a gap or range record there is format"
+    id_rules:                   # v1.4.1: ids have classes; the words 'unless after a gap or range' are gone: a gap or range moves the predecessor
+      predecessor: "starts at 0"
+      first_and_last: {row: "first = last = id", gap: "first = after_id + 1, last = last_id", range: "first = first_id, last = last_id"}
+      rule: "for each record below head size, in file order: first must equal predecessor + 1. A larger first is gap_unexplained (ids are missing and no record explains them). A first at or below the predecessor is format (a repeated or descending id). The record fails: a row counts as failed, the positions of a gap or range count as unaccounted. Then predecessor = last, also when the record failed"
+      also: "a gap needs last_id > after_id and a range last_id >= first_id, else format for the record"
+      unusable: "a record whose id fields are missing or not integers is format, leaves the predecessor undefined, and the next record is not checked against it"
+      not_checked: "tail records and records of unknown kind: neither checked nor moving the predecessor"
+      independent: "the class of the id rule is raised beside the record's own class; either makes a row failed"
+    gap: "v1.4.1: shape (reason 1 or 2, evidence 64 lowercase hex), else format; the id rule; reason 2 is gap_unexplained; reason 1 is accepted when its leaf index is below the boundary and the gaps_sha256 recomputed over every reason-1 gap record below head size, in leaf order, equals the one authenticated backfill receipt's, else gap_unexplained (so reason-1 gaps are decided after the last record). An accepted gap counts in gap, a failed one in unaccounted"
+    range: "v1.4.1, the first failure decides the range's own class: the node sizes equal the canonical aligned decomposition of [index, index + count), else format, and then the root is not recomputed; an authenticated expiry receipt with leaf_index == index, leaf_count == count, first_id and last_id equal and nodes_sha256 equal to the digest of the shipped nodes, else expiry_unreceipted; the member manifests/<receipt seq as 10 digits>.manifest.json with SHA-256 equal to the receipt's manifest_sha256, a valid signature (signature_list.segment_manifest.verify) and after_rowid == receipt after_id, first_rowid == first_id, last_rowid == last_id, row_count == receipt row_count, else expiry_unrecorded. An accepted range counts its positions in expired, a failed one in unaccounted"
+    unaccounted_count_and_class: "v1.4.1: the count unaccounted holds the positions of failed gap and range records. The class position_unaccounted is raised by structure only; a failed gap or range raises its own class"
+    root_gate: "v1.4.1: the root is recomputed only when the structure is unbroken, every row below head size carries a usable leaf (64 lowercase hex) and every range carries the canonical node sizes. It is the RFC 6962 root over the shipped row leaves, the gap leaves computed from their records and the range nodes. A recomputed root that differs from the head root is root_mismatch. When the root was not recomputed or differs, counts and payload_states are null: no shipped leaf is then shown to lie under the signed head. The classes already raised say why (position_unaccounted, format or root_mismatch)"
     gap_reason_1: "must be listed in the one valid backfill receipt (and below leaf_count_at_backfill) else gap_unexplained"
     gap_reason_2: "failed: gap_unexplained"
     range_requires: ["valid expiry receipt naming seq, ids, counts, manifest_sha256, nodes_sha256", "signed manifest in manifests/ valid under a manifest key whose sha256 equals the receipt's and whose after_rowid, first_rowid, last_rowid, row_count equal the range"]
     range_missing_receipt: expiry_unreceipted
     range_missing_or_mismatched_manifest: expiry_unrecorded
-    root_check: "root of shipped leaves with range nodes spliced in == head root"
+    root_check: "root of shipped leaves with range nodes spliced in == head root (root_gate)"
     row_check: "recomputed leaf == shipped leaf"
-    unaccounted: position_unaccounted
-    empty_head: "head size 0 -> empty_head (non-pass)"
+    unaccounted: "position_unaccounted for a breach of structure (unaccounted_count_and_class)"
+    empty_head: "head size 0 -> empty_head (non-pass); evaluated only when the root gate passed, with all counts 0"
     no_verified_rows: "head size > 0 and zero verified plus scrubbed rows -> no_verified_rows (non-pass, exit 1)"
-    tail: "index >= head size; counted apart"
+    tail: "row records with index >= head size; counted apart, never judged (structure)"
     shares: {of_head: "(verified + scrubbed) / head_size", of_accounted: "(verified + scrubbed) / (head_size - gap leaves - expired positions)", printed: "both and every subtracted term with ranges"}
-    exit_0_requires: "no failure, no position_unaccounted, no gap_unexplained, no unreceipted scrub or expiry, head size > 0, at least one verified or scrubbed row, leaf_count_at_backfill == 0, and no resume receipt"
+    exit_0_requires: "no class raised, head size > 0, at least one verified or scrubbed row, leaf_count_at_backfill == 0, and no authenticated resume receipt"
     exit_3: "everything else satisfied but leaf_count_at_backfill > 0 (with or without reason-1 gaps), or a resume receipt is present: the history rests on the backfill attestation or continuity was resumed"
     expiry_arithmetic: "printed from the receipt and manifest; the floor is the Host's claim, not checked against the verifier's clock"
   manifest_not_checked: [file_sha256, content_digest]
@@ -395,7 +446,7 @@ evidence_bundle:                # C-4, AD-28
 
 encodings:                      # v1.4.0: byte forms a fixture author or a second implementer would otherwise guess; frozen with bundle_core
   json_lines:
-    form: "UTF-8, no byte order mark; one JSON value per line; every line, the last included, ends with one LF (0x0A); no blank line; no space or tab outside strings (separators are , and :)"
+    form: "UTF-8, no byte order mark; one JSON value per line; every line, the last included, ends with one LF (0x0A); no blank line; no space or tab outside strings (separators are , and :). v1.4.1: a line the file ends without closing by LF is cut input: input_unreadable, also when its text is complete JSON"
     key_order: "the producer writes keys in the order this contract lists them; the verifier accepts any order and requires the exact key set (an unknown or missing key is format)"
     strings: "characters outside ASCII are written as UTF-8, not escaped; only the quotation mark, the backslash and the control characters below 0x20 are escaped: as \\\" \\\\ \\b \\f \\n \\r \\t, any other control character as \\u00 and two lowercase hex digits; the solidus and 0x7F are not escaped"
     numbers: "integers only, decimal, no leading zeros, no plus sign, no fraction or exponent; minus zero is refused"
@@ -415,7 +466,7 @@ encodings:                      # v1.4.0: byte forms a fixture author or a secon
     leaf_hash: "SHA-256(0x00 || leaf_data); leaf_data is row_v1 or the gap preimage beginning MAOSGAP1"
     node_hash: "SHA-256(0x01 || left (32 bytes) || right (32 bytes))"
     root: "RFC 6962 section 2.1 MTH over the leaves in index order (split at the largest power of two smaller than n); the root of zero leaves is SHA-256 of the empty string, and a head of size 0 is empty_head"
-    aligned_decomposition: "for leaf positions a (inclusive) to b (exclusive): while a < b, let s be the largest power of two with a mod s == 0 and a + s <= b; emit {size: s, hash: MTH of leaves a to a + s - 1}; then a = a + s. Used by range records, nodes_sha256 and the expiry tiles"
+    aligned_decomposition: "for leaf positions a (inclusive) to b (exclusive): while a < b, let s be the largest power of two with a mod s == 0 and a + s <= b; emit {size: s, hash: MTH of leaves a to a + s - 1}; then a = a + s. Used by range records, nodes_sha256 and the expiry tiles. v1.4.1: the verifier compares the list of shipped sizes with this list; any other list, even one of real aligned nodes that would splice to the same root, is format for the range and the root is not recomputed (evidence_bundle.accounting.range)"
     splice: "each emitted node is a node of the RFC 6962 tree of every head that covers it, so the verifier folds range nodes and shipped leaves into the head root left to right"
     tlog_node_index: "node_index k, from 0, is the root of leaves 1024k to 1024k + 1023 (tree_store, not frozen)"
   domain_tags: {row_leaf: "MAOSROW1", gap_leaf: "MAOSGAP1", commitment: "maos.tlog.payload.v1 then 0x00", key_id: "maos.key-id.v1 then 0x0A", note_key_hint: "origin then 0x0A then 0x01 (checkpoint_note.id4)", receipt: "maos.receipt.<type>.v1 then 0x0A", index: "maos.evidence-index.v1 then 0x0A", evidence_subkey_info: "maos.evidence.v1"}
@@ -424,24 +475,64 @@ verifier:                       # C-5, AD-29
   path: tools/verify-evidence/verify.py
   language: "Python >= 3.9, standard library only"
   files_allowed: [verify.py, README.md, tests]
-  command: "python3 verify.py --trust <trust.json> [--json] [--consistent-with <earlier.note>] <bundle dir|tar|tar.gz>"
+  command: "python3 verify.py --trust <trust.json> [--json] [--consistent-with <earlier.note>] [limit flags] <bundle dir|tar|tar.gz>"
+  flags_frozen: "v1.4.1: --trust, --json, --consistent-with and the seven limit flags of hostile_input.limits.flags are frozen spellings, because the fixture's args use them; every other flag stays unfrozen"
+  procedure:                    # v1.4.1: one order of checks, so that two implementations give one verdict
+    principle: "a verdict never reports a row, a count, a share or a resume under a head it did not authenticate, and never a count under a root it did not reproduce"
+    stage_a_inputs:
+      outcome: "exit 2. The run ends at the first failing step with exactly that one class; head_size, counts and payload_states are null and resumed is empty"
+      steps:
+        - "a1 arguments: a --trust path that resolves inside the bundle directory is trust_inside_bundle"
+        - "a2 trust file: a limit is input_limit; anything else its loader refuses is input_unreadable (verifier_trust_file.refused)"
+        - "a3 container: a directory; else a file, read as gzip-wrapped tar when it begins 1F 8B and as tar otherwise. A container that breaks hostile_input.tar is input_unreadable"
+        - "a4 a limit of hostile_input.limits, wherever it is met, also during stage c: input_limit"
+        - "a5 JSON the strict loader refuses, or a line not closed by LF, in a member of encodings.json_lines.applies_to, wherever it is met, also during stage c: input_unreadable. One exception: a member whose bytes differ from the signed inventory is the gate failure signature (b5) whatever its content"
+    stage_b_gate:
+      outcome: "exit 1. The run ends at the first failing step with exactly that one class; no row, receipt or range is judged; head_size, counts and payload_states are null and resumed is empty"
+      steps:
+        - "b1 evidence.json and evidence.json.sig are both present, else evidence_required_missing"
+        - "b2 evidence.json has the shape of evidence_bundle.index_fields, else format"
+        - "b3 the index origin equals the trust file's origin, else origin_mismatch"
+        - "b4 evidence.json.sig has its shape, else format; it passes verifier_trust_file.counting.single_signature with use receipt at position head_size of the index (receipt_key_bound.index_position)"
+        - "b5 the inventory, in the order of evidence_bundle.index_rules.member_checks: format, format, evidence_required_missing, signature"
+        - "b6 checkpoint.note, rows.jsonl and receipts.jsonl are listed, else evidence_required_missing"
+        - "b7 checkpoint.note follows checkpoint_note.parser_strict, else format; its origin line equals the trust origin, else origin_mismatch; its size and root equal head_size and head_root of the index, else format"
+        - "b8 the head passes verifier_trust_file.counting.head_policy at its size, else that policy's one class"
+    stage_c_accounting:
+      outcome: "the head is authenticated and head_size is reported. Every class raised is reported (classes accumulate). A condition of a4 or a5 still ends the run with its one class and exit 2"
+      steps:
+        - "c1 receipts.jsonl, every line (receipts.authentication): shape and body grammar, else format; log_id, else origin_mismatch; single_signature with use receipt, without the position"
+        - "c2 key bound, else key_retired: backfill and resume at signed_at_size as a count; expiry at leaf_index + leaf_count - 1 as a leaf index; scrub at the join with its row"
+        - "c3 backfill: exactly one authenticated backfill receipt, else evidence_required_missing; its leaf_count_at_backfill equals the index's, else format. The boundary for held_at_backfill, for reason-1 gaps and for exit 3 is the index value"
+        - "c4 unreceipted.jsonl, when listed: the ids of the hint"
+        - "c5 rows.jsonl in file order: kind, tail and structure (evidence_bundle.accounting.structure), the id rule (id_rules), then the record's own checks (leaf_and_tree.verdicts_by_record for a row, accounting.gap and accounting.range for the others)"
+        - "c6 the root gate (evidence_bundle.accounting.root_gate)"
+        - "c7 resumed: the authenticated resume receipts, in file order"
+        - "c8 --consistent-with, when given (verifier.consistency)"
+        - "c9 when the root gate passed: empty_head and no_verified_rows. Exit 1 if any class was raised; else 3 if the boundary is above 0 or resumed is not empty; else 0"
   exit: {0: "full coverage: every position accounted, no failure, leaf_count_at_backfill is 0", 1: "a verification class failed", 2: "could not run or read an input, a limit exceeded, or internal_error; no verdict from it", 3: "pass with attestation only for the history below the backfill boundary: everything else satisfied whenever leaf_count_at_backfill > 0"}   # frozen
   top_level_catch: "any exception -> class internal_error, JSON verdict, exit 2; no pass line before accounting ends"
   class_exit:                   # v1.4.0, frozen with the verdict vocabulary
     exit_2: [input_unreadable, input_limit, trust_inside_bundle, internal_error]
     exit_1: "every other failure class, format included"
-    several_classes: "exit 2 if any class of exit_2 is present, else 1"
-    strict_json_failure: "JSON that the strict loader refuses (duplicate key, NaN, Infinity, a float, a boolean where an integer is expected, nesting above the limit, a lone surrogate, text that is not JSON) is input_unreadable in every file"
+    several_classes: "v1.4.1: a class of exit_2 ends the run and stands alone (one_class_on_exit_2); a gate failure stands alone with exit 1; classes raised during accounting are all listed, exit 1"
+    strict_json_failure: "JSON that the strict loader refuses (duplicate key, NaN, Infinity, a float, a boolean where an integer is expected, a lone surrogate, text that is not JSON, a line not closed by LF) is input_unreadable in every file. v1.4.1: nesting above json_depth is a limit and so input_limit, in every file, the trust file included"
+    refused_trust_file: "v1.4.1: input_unreadable (verifier_trust_file.refused)"
+    refused_container: "v1.4.1: a tar or gzip the verifier refuses is input_unreadable (hostile_input.tar)"
+    one_class_on_exit_2: "v1.4.1: an exit-2 verdict carries exactly the one class that ended the run"
     well_formed_but_wrong: "a wrong key set, record shape, length, hex case or non-canonical base64 is format"
   json_verdict:                 # v1.4.0: the keys the fixture's expected files compare; the rest of the --json output is not frozen
     schema: "the string maos.evidence-verdict.v1"
     exit: "integer 0, 1, 2 or 3; equal to the process exit status"
     classes: "list of failure class names, unique, sorted in ascending byte order; empty on exit 0 and 3"
-    head_size: "integer; null on exit 2"
-    counts: "object with integer values, null on exit 2: verified, scrubbed, failed (row records below head_size by verdict); expired (leaf positions inside ranges with a valid receipt and manifest); gap (accepted gap leaves); unaccounted (positions below head_size with none of the above: a missing index, a failed gap, a failed range); tail (row records at or above head_size). verified + scrubbed + failed + expired + gap + unaccounted == head_size"
-    payload_states: "object with integer values, null on exit 2: original, held_at_backfill, replaced, erased, counted over rows whose verdict is verified or scrubbed"
-    resumed: "list as receipts.resume_receipt.json; empty when no resume receipt is present"
-    expected_file: "crates/maos-eval/fixtures/evidence-core-v1/expected/<case>.json holds exit, classes, counts, payload_states and resumed; a case passes when those five keys of the verifier's --json output are equal to it"
+    head_size: "v1.4.1: the integer head size when the head was authenticated (stage b passed); else null"
+    counts: "v1.4.1: null on exit 2, null when stage b failed and null when the root gate failed (evidence_bundle.accounting.root_gate). Otherwise an object with integer values: verified, scrubbed, failed (row records below head_size by verdict); expired (leaf positions inside accepted ranges); gap (accepted gap leaves); unaccounted (positions of failed gap and range records); tail (row records at or above head_size). verified + scrubbed + failed + expired + gap + unaccounted == head_size"
+    why_null: "v1.4.1, decided over the alternative of local counts with a marker: one stop is simpler to build twice than a set of local rules for each kind of failed head, and a reader of counts cannot overlook a null"
+    payload_states: "null whenever counts is null; otherwise an object with integer values: original, held_at_backfill, replaced, erased, counted over rows whose verdict is verified or scrubbed"
+    resumed: "v1.4.1: one object per AUTHENTICATED resume receipt, in file order, keys in this order: resumed_size (integer), resumed_root (64 lowercase hex), abandoned_size (integer, or null for the word unknown), abandoned_root (64 lowercase hex, or null for the word unknown). A resume receipt that fails procedure c1 or its key bound adds its class and is not listed. Empty on exit 2 and when stage b failed; reported also when the root gate failed"
+    expected_file: "crates/maos-eval/fixtures/evidence-core-v1/expected/<case>.json holds exit, classes, counts, payload_states and resumed; a case passes when those five keys of the verifier's --json output are equal to it. v1.4.1: one case is one run with one expected file (fixture.one_run_per_case)"
+    vector_set_sentinel: 'v1.4.1: the expected file of a vector set (fixture.vector_sets) is {"exit":0,"classes":[],"counts":null,"payload_states":null,"resumed":[]}. It stands for no verifier run; the harness checks a vector set against the expected values inside its vector file'
+    text_report: "v1.4.1: when counts is null the text report prints no verified or scrubbed figure and no share. It may print what it recomputed locally, each such line marked not authenticated"
   row_verdicts: [verified, scrubbed, failed]
   payload_states: [original, held_at_backfill, replaced, erased]
   range_verdicts: [expired, gap]
@@ -449,8 +540,8 @@ verifier:                       # C-5, AD-29
   failure_classes: [signature, key_unknown, key_retired, policy_algorithm, policy_threshold, origin_mismatch, root_mismatch, row_mismatch, scrub_unrecorded, scrub_unreceipted, expiry_unrecorded, expiry_unreceipted, gap_unexplained, position_unaccounted, empty_head, no_verified_rows, chain_link, inconsistent_head, format, input_unreadable, input_limit, trust_inside_bundle, evidence_required_missing, internal_error]
   consistency:
     only_counts: "--consistent-with"
-    earlier_note_checked: "under the same trust file and origin"
-    sizes: {equal: "roots must be equal, else inconsistent_head", earlier_larger_than_head: inconsistent_head, smaller: "proof from consistency.json"}
+    earlier_note_checked: "v1.4.1: the supplied note is read like the head, first failure decides and adds its one class: checkpoint_note.parser_strict (format); origin line equal to the trust origin (origin_mismatch, never key_unknown for another origin); head_policy at its own size. Only then are sizes compared. A supplied note never changes counts"
+    sizes: {equal: "roots must be equal, else inconsistent_head; no consistency.json is needed or read", earlier_larger_than_head: inconsistent_head, smaller: "proof from consistency.json"}
     file:                       # v1.4.0: consistency.json
       form: "one canonical JSON object followed by one LF, keys in this order: earlier_size (integer), head_size (integer), proof (list of 64-lowercase-hex node hashes)"
       proof: "the RFC 9162 section 2.1.4.1 consistency proof between tree sizes earlier_size and head_size, nodes in the order that section produces; verified as section 2.1.4.2 against the root of the note the auditor supplied and the head root"
@@ -464,10 +555,15 @@ verifier:                       # C-5, AD-29
     vectors: ["RFC 8032 section 7.1", "CCTV and 'Taming the many EdDSAs' edge vectors: non-canonical R and A, s >= L, small-order", "bit-flip of message, R, s", "wrong key and signature lengths"]
     rust_agreement: "one vector file runs against the Python verifier and an ed25519-dalek unit test; the export self-check uses verify_strict"
   hostile_input:
-    limits: {tar_members: 4096, per_member_bytes: "64 GiB, streamed", total_uncompressed_bytes: "128 GiB, streamed (above the 10 GB, 17-million-row case)", line_length: "16 MiB", json_depth: 16, integer_digits: 20, receipts_per_file: 10000000, class: input_limit, override: "command-line flags; the limits in use are printed at start"}
+    limits: {tar_members: 4096, per_member_bytes: "64 GiB, streamed", total_uncompressed_bytes: "128 GiB, streamed (above the 10 GB, 17-million-row case)", line_length: "16 MiB", json_depth: 16, integer_digits: 20, receipts_per_file: 10000000, class: input_limit, override: "the flags below; the limits in use are printed at start"}
+    limit_flags:                # v1.4.1, frozen spellings (verifier.flags_frozen); each takes one decimal integer
+      flags: {tar_members: "--max-tar-members", per_member_bytes: "--max-member-bytes", total_uncompressed_bytes: "--max-total-bytes", line_length: "--max-line-bytes", json_depth: "--max-json-depth", integer_digits: "--max-integer-digits", receipts_per_file: "--max-receipts"}
+      meaning: "tar_members counts the members of any container form; total_uncompressed_bytes is the sum of the bytes of all members in any container form; line_length is the bytes of one line without its LF; json_depth counts the top-level value as 1 and adds 1 for each array or object inside; integer_digits counts decimal digits without the sign"
     json: "strict loader: duplicate keys, NaN, Infinity, floats, booleans as integers refused"
     encodings: "base64 validate=True with canonical re-encode compare; lowercase hex only; integer range checks before packing; lone surrogates refused"
-    tar: "regular files only; unique names; fixed path allow-list; no links, devices, absolute paths, '..'; no trailing data; no multi-member gzip; members not in the signed index -> format"
+    tar: "v1.4.1: accepted: a tar whose every entry is a regular file (typeflag 0 or NUL) with a unique, relative, allow-listed name; it ends with two zero blocks, after which only zero bytes may follow. gzip: exactly one member and nothing after it. Refused as input_unreadable, exit 2: any other entry type (a directory entry, a link, a device, a pax or GNU extension header), a repeated name, an absolute name or one holding '..', a name outside the allow-list, non-zero data after the end, a second gzip member. A directory bundle follows the same member rules (regular files only, no symlink, allow-listed names). An allow-listed member that the signed index does not list is format (procedure b5), not a refused container"
+    allow_list: [evidence.json, evidence.json.sig, checkpoint.note, rows.jsonl, receipts.jsonl, unreceipted.jsonl, "manifests/<10 digits>.manifest.json", earlier.note, consistency.json, audit-bundle.v1.json]
+    tar_written_by_the_export: "v1.4.1 (the fixture's positive tar cases use this form): ustar headers, regular files only, in the order evidence.json, evidence.json.sig, then the inventory order; mode 0644; uid, gid and mtime 0; empty user and group names; two zero blocks at the end. A tar.gz is that tar in one gzip member with mtime 0 and no file name"
     regex: "anchored, bounded"
   independence_gate:
     command: cargo xtask check-verifier-independence
@@ -484,19 +580,19 @@ fixture:                        # frozen
   verifier_check: "verify.py returns the expected verdict for every case (E36-REQ-65)"
   freeze_gate: {command: "cargo xtask check-fixture-frozen", fails_when: ["a digest changed without a new version directory", "the previous directory is gone", "its dual-read test fails"]}
   cases:
-    pass: [pass_with_scrub_and_rotation_exit_0, pass_after_backfill_no_gaps_exit_3, pass_with_pre_tree_gap_exit_3]
-    signature_and_policy: [signature_flipped, wrong_key, unknown_key, retired_key, origin_other, algorithm_not_accepted, threshold_two_with_one_key, threshold_two_with_two_keys, duplicate_pinned_key, small_order_pinned_key, vkey_id_not_derived, trust_inside_bundle, trust_required_fields_missing, signatures_stripped_from_manifest, manifest_with_unknown_field]
-    tree: [commitment_check_vector, committed_column_changed, salt_record_lacks_committed_field, payload_text_storage_class, commitment_field_raw_32_bytes, receipt_key_retired_below_leaf_index, receipt_pc_none_signed_at_size_edge, backfill_receipt_under_retired_key, root_flipped, row_byte_changed, row_deleted, row_reordered, leaf_changed, salt_wrong_length, frame_id_wrong_length, pc_wrong_length, text_column_invalid_utf8, blob_in_text_column, real_column_value, size_is_leaf_count_with_leading_gap, zero_verified_rows, replace_or_replace_same_id]
-    accounting: [backfill_receipt_absent, backfill_receipt_duplicated, gap_index_above_backfill_boundary, nodes_digest_vectors, gaps_digest_vectors_incl_empty, retained_expired_retained, two_generation_expiry, unexplained_missing_segment, empty_log, gap_reason_2, gap_reason_1_without_backfill_receipt, gap_overlap, range_without_receipt, range_manifest_missing, range_manifest_mismatch, range_nodes_misaligned, range_nodes_not_maximal]
-    scrub: [pc_record_carries_committed_field, salt_record_with_pc_receipt, replaced_row_leafed_as_left, pre_upgrade_scrub_held_at_backfill, scrub_series_none_then_pc, scrub_receipt_chain_broken, scrub_series_seq_gap, scrub_with_receipt, scrub_marker_row_only, scrub_receipt_pc_mismatch, scrub_replacement_hash_mismatch, scrub_arbitrary_payload, scrub_changes_metadata, scrub_unreceipted_no_key, replaced_before_first_leaf, repeated_scrub_kind_28, saved_head_then_lawful_scrub_consistent, saved_head_then_unrelated_change_inconsistent, forged_marker_and_shred]
-    consistency: [earlier_head_size_3_inside_expired_1024_block, consistent_with_supplied_head, bundled_earlier_note_without_flag, earlier_size_equal, earlier_size_larger, earlier_head_inside_expired_subtree, earlier_note_other_origin]
+    pass: [pass_with_scrub_and_rotation_exit_0, pass_after_backfill_no_gaps_exit_3, pass_with_pre_tree_gap_exit_3, pass_as_tar, pass_as_tar_gz]
+    signature_and_policy: [signature_flipped, wrong_key, unknown_key, retired_key, origin_other, algorithm_not_accepted, threshold_two_with_one_key, threshold_two_with_two_keys, duplicate_pinned_key, small_order_pinned_key, vkey_id_not_derived, trust_inside_bundle, trust_required_fields_missing, signatures_stripped_from_manifest, manifest_with_unknown_field, trust_origin_other, head_signed_by_receipt_only_key, manifest_key_wrong_use, failed_head_reports_no_row_class, note_size_leading_zero, note_missing_blank_line, note_duplicate_signature_line, note_unknown_signer_line_ignored, note_malformed_signature_line, manifest_projection_vectors]
+    tree: [commitment_check_vector, committed_column_changed, salt_record_lacks_committed_field, payload_text_storage_class, commitment_field_raw_32_bytes, receipt_key_retired_below_leaf_index, receipt_pc_none_signed_at_size_edge, backfill_receipt_under_retired_key, root_flipped, row_byte_changed, row_deleted, row_reordered, leaf_changed, salt_wrong_length, frame_id_wrong_length, pc_wrong_length, text_column_invalid_utf8, blob_in_text_column, real_column_value, size_is_leaf_count_with_leading_gap, zero_verified_rows, replace_or_replace_same_id, commitment_check_vector_pc, text_hex_valid_utf8_in_text_column, row_leaf_wrong_length]
+    accounting: [backfill_receipt_absent, backfill_receipt_duplicated, gap_index_above_backfill_boundary, nodes_digest_vectors, gaps_digest_vectors_incl_empty, retained_expired_retained, two_generation_expiry, unexplained_missing_segment, empty_log, gap_reason_2, gap_reason_1_without_backfill_receipt, gap_overlap, range_without_receipt, range_manifest_missing, range_manifest_mismatch, range_nodes_misaligned, range_nodes_not_maximal, row_id_skipped, row_id_duplicated, row_id_skipped_after_range, range_first_id_skips, index_backfill_differs_from_receipt]
+    scrub: [pc_record_carries_committed_field, salt_record_with_pc_receipt, replaced_row_leafed_as_left, pre_upgrade_scrub_held_at_backfill, scrub_series_none_then_pc, scrub_receipt_chain_broken, scrub_series_seq_gap, scrub_with_receipt, scrub_marker_row_only, scrub_receipt_pc_mismatch, scrub_replacement_hash_mismatch, scrub_arbitrary_payload, scrub_changes_metadata, scrub_unreceipted_no_key, replaced_before_first_leaf, repeated_scrub_kind_28, saved_head_then_lawful_scrub_consistent, saved_head_then_unrelated_change_inconsistent, forged_marker_and_shred, scrub_receipt_other_log_id, scrub_receipt_ids_of_two_rows, receipt_signed_by_checkpoint_only_key]
+    consistency: [earlier_head_size_3_inside_expired_1024_block, consistent_with_supplied_head, bundled_earlier_note_without_flag, earlier_size_equal, earlier_size_larger, earlier_head_inside_expired_subtree, earlier_note_other_origin, earlier_size_equal_same_root]
     resume: [resume_receipt_valid_exit_3, resume_receipt_bad_signature, resume_receipt_abandoned_unknown, resume_receipt_key_retired, abandoned_head_inconsistent_with_supplied_head]
-    index: [index_signature_stripped, index_modified, member_not_in_index, checkpoint_required_but_missing, envelope_files_not_in_inventory, trust_use_empty, trust_unknown_field, receipt_key_above_bound, receipts_need_one_signature_only]
-    hostile: [json_duplicate_keys, json_nan, json_float_where_integer, bool_as_integer, deep_nesting, huge_integer, base64_noncanonical, hex_uppercase, tar_duplicate_member, tar_symlink, tar_dotdot, tar_trailing_data, gzip_multi_member, line_too_long, oversize_total, truncated_rows, unknown_record_kind, unparsable_index, lone_surrogate]
+    index: [index_signature_stripped, index_modified, member_not_in_index, checkpoint_required_but_missing, envelope_files_not_in_inventory, trust_use_empty, trust_unknown_field, receipt_key_above_bound, receipts_need_one_signature_only, envelope_file_listed_in_inventory, member_changed_after_signing, listed_member_absent, index_head_differs_from_note]
+    hostile: [json_duplicate_keys, json_nan, json_float_where_integer, bool_as_integer, deep_nesting, huge_integer, base64_noncanonical, hex_uppercase, tar_duplicate_member, tar_symlink, tar_dotdot, tar_trailing_data, gzip_multi_member, line_too_long, oversize_total, truncated_rows, unknown_record_kind, unparsable_index, lone_surrogate, rows_final_lf_missing]
     tail: [rows_past_head_counted_apart]
     crypto: [rfc8032_vectors, cctv_edge_vectors, rfc6962_vectors]
   cases_added_v1_4_0:
-    commitment_check_vector: "the row of leaf_and_tree.check_vector as a salt record and, in a second bundle, as a pc record with its receipt: verified and scrubbed, byte-equal to the vector"
+    commitment_check_vector: "the row of leaf_and_tree.check_vector as a salt record: verified, byte-equal to the vector (v1.4.1: the pc record with its receipt is the separate case commitment_check_vector_pc)"
     committed_column_changed: "one byte of intent changed on a salt record: failed row_mismatch"
     salt_record_lacks_committed_field: "a salt record without correlation_id: format"
     payload_text_storage_class: "a payload stored as TEXT, shipped as {text_hex}: verified"
@@ -511,6 +607,84 @@ fixture:                        # frozen
     scrub_receipt_chain_broken: "failed chain_link"
     scrub_series_seq_gap: "failed chain_link"
     scrub_marker_row_only: "failed scrub_unrecorded"
+
+  case_count: "v1.4.1: 149 cases: the 120 of v1.4.0 and the 29 of cases_added_v1_4_1; 6 of them are vector sets"
+  one_run_per_case: "v1.4.1: a case is one verifier run with one expected file, or one vector set. No case has a companion run"
+  vector_sets: [nodes_digest_vectors, gaps_digest_vectors_incl_empty, rfc6962_vectors, rfc8032_vectors, cctv_edge_vectors, manifest_projection_vectors]
+  args: "v1.4.1: the args a case lists in the fixture manifest are binding: --trust <file> first, then --consistent-with <note> or a limit flag of verifier.hostile_input.limit_flags where the case needs one; the harness adds --json and the input path"
+  one_change: "every negative case differs from its named passing case in the one property stated; digests, roots, notes, receipts and the signed index are made valid again unless the case says they are left untouched"
+  cases_added_v1_4_1:           # PLAIN = envelope_files_not_in_inventory. counts and payload_states name the non-zero values, every other value is 0; null means JSON null. resumed is [] in every added case
+    pass_as_tar: {group: pass, from: PLAIN, change: "the same member bytes shipped as bundle.tar in the form of verifier.hostile_input.tar_written_by_the_export", args: "--trust inputs/trust/standard.json", exit: 0, classes: [], counts: "verified 8", payload_states: "original 8", catches: "a verifier that refuses every tar"}
+    pass_as_tar_gz: {group: pass, from: PLAIN, change: "the tar of pass_as_tar in one gzip member", args: "--trust inputs/trust/standard.json", exit: 0, classes: [], counts: "verified 8", payload_states: "original 8", catches: "a verifier that refuses every gzip"}
+    trust_origin_other: {group: signature_and_policy, from: PLAIN, change: "the bundle is untouched; the trust file inputs/trust/origin-other.json is standard.json with only origin changed to maos/tlog/v1/ffeeddccbbaa99887766554433221100 (the vkeys keep their names)", args: "--trust inputs/trust/origin-other.json", exit: 1, classes: [origin_mismatch], counts: null, payload_states: null, catches: "a verifier that never compares the trust origin (procedure b3)"}
+    head_signed_by_receipt_only_key: {group: signature_and_policy, from: PLAIN, change: "the bundle is untouched; the trust file inputs/trust/head-key-receipt-only.json pins the bundle's signing key with use [receipt] only and a second key, which signs nothing, with use [checkpoint]", args: "--trust inputs/trust/head-key-receipt-only.json", exit: 1, classes: [key_unknown], counts: null, payload_states: null, catches: "a verifier that ignores use for heads"}
+    manifest_key_wrong_use: {group: signature_and_policy, from: retained_expired_retained, change: "the bundle is untouched; the trust file inputs/trust/manifest-key-receipt-use.json pins the manifest's signing key with use [receipt] only and another key, which signs nothing, with use [manifest]", args: "--trust inputs/trust/manifest-key-receipt-use.json", exit: 1, classes: [expiry_unrecorded], counts: "verified 3, unaccounted 7", payload_states: "original 3", catches: "a verifier that ignores use for manifests"}
+    failed_head_reports_no_row_class: {group: signature_and_policy, from: PLAIN, change: "two faults on purpose: one bit of the head signature is flipped (index re-issued over the changed note) and one byte of intent is changed on the salt record of id 1 with its original leaf", args: "--trust inputs/trust/standard.json", exit: 1, classes: [signature], counts: null, payload_states: null, catches: "a verifier that goes on past a failed head and reports row_mismatch or counts"}
+    note_size_leading_zero: {group: signature_and_policy, from: PLAIN, change: "the size line reads 08; the note is signed over that text; the index is re-issued over the note", args: "--trust inputs/trust/standard.json", exit: 1, classes: [format], counts: null, payload_states: null, catches: "a lenient size parser"}
+    note_missing_blank_line: {group: signature_and_policy, from: PLAIN, change: "the empty line between the root line and the signature line is removed; the signature is valid over the three body lines; the index is re-issued", args: "--trust inputs/trust/standard.json", exit: 1, classes: [format], counts: null, payload_states: null, catches: "a parser that finds signature lines without the separator"}
+    note_duplicate_signature_line: {group: signature_and_policy, from: threshold_two_with_two_keys, change: "the note carries the first key's valid signature line twice and no line of the second key; the index is re-issued", args: "--trust inputs/trust/threshold-two.json", exit: 1, classes: [policy_threshold], counts: null, payload_states: null, catches: "a verifier that counts lines instead of distinct keys"}
+    note_unknown_signer_line_ignored: {group: signature_and_policy, from: PLAIN, change: "one more signature line follows the valid one: name witness.example/w1, base64 of 76 fixed bytes (a 4-byte hint and 72 bytes); the index is re-issued", args: "--trust inputs/trust/standard.json", exit: 0, classes: [], counts: "verified 8", payload_states: "original 8", catches: "a verifier that rejects a note for a signer it does not know (E37 adds such lines)"}
+    note_malformed_signature_line: {group: signature_and_policy, from: PLAIN, change: "one more signature line follows the valid one: name witness.example/w1 and the base64 text AAAA (3 bytes, less than a hint and one byte); the index is re-issued", args: "--trust inputs/trust/standard.json", exit: 1, classes: [format], counts: null, payload_states: null, catches: "a verifier that skips a line it cannot parse"}
+    manifest_projection_vectors: {group: signature_and_policy, vector_set: "inputs/vectors/manifest-projection.json, content as signature_list.segment_manifest.projection.vector_set_required", expected: "verifier.json_verdict.vector_set_sentinel", catches: "a projection inferred from one signed example"}
+    commitment_check_vector_pc: {group: tree, from: commitment_check_vector, change: "the vector row as a pc record with its scrub receipt (the former companion run; record line and receipt body byte-equal to leaf_and_tree.check_vector); input inputs/cases/commitment_check_vector_pc/bundle", args: "--trust inputs/trust/standard.json", exit: 3, classes: [], counts: "scrubbed 1, gap 1", payload_states: "erased 1", catches: "a wrong pc record or receipt encoding"}
+    text_hex_valid_utf8_in_text_column: {group: tree, from: PLAIN, change: "the intent of id 2 is shipped as {text_hex} of its valid UTF-8 bytes; the leaf is the honest one", args: "--trust inputs/trust/standard.json", exit: 1, classes: [format], counts: "verified 7, failed 1", payload_states: "original 7", catches: "a verifier that accepts two JSON forms for one TEXT value"}
+    row_leaf_wrong_length: {group: tree, from: PLAIN, change: "the leaf of id 3 is 62 hex characters (its last byte dropped); the index is re-issued over rows.jsonl", args: "--trust inputs/trust/standard.json", exit: 1, classes: [format], counts: null, payload_states: null, catches: "a verifier that prints counts although the root could not be recomputed"}
+    row_id_skipped: {group: accounting, from: PLAIN, change: "the rows at leaf indexes 4 to 7 carry ids 6 to 9 (there is no id 5); leaves, root, note and index are made over them", args: "--trust inputs/trust/standard.json", exit: 1, classes: [gap_unexplained], counts: "verified 7, failed 1", payload_states: "original 7", catches: "a verifier that never checks that ids run on"}
+    row_id_duplicated: {group: accounting, from: PLAIN, change: "the rows at leaf indexes 3 and 4 both carry id 4 (different frame ids), the rows at 5 to 7 carry ids 5 to 7; leaves, root, note and index are made over them", args: "--trust inputs/trust/standard.json", exit: 1, classes: [format], counts: "verified 7, failed 1", payload_states: "original 7", catches: "a verifier that accepts a repeated or descending id"}
+    row_id_skipped_after_range: {group: accounting, from: retained_expired_retained, change: "the rows at leaf indexes 8 and 9 carry ids 10 and 11 (the range is ids 2 to 8); leaves, root, note and index are made over them", args: "--trust inputs/trust/standard.json", exit: 1, classes: [gap_unexplained], counts: "verified 2, failed 1, expired 7", payload_states: "original 2", catches: "a verifier that exempts the row after a range or gap from the id rule"}
+    range_first_id_skips: {group: accounting, from: retained_expired_retained, change: "the range record, its expiry receipt and its manifest all say ids 3 to 9 (after 2) and the rows at leaf indexes 8 and 9 carry ids 10 and 11; everything is signed consistently, so only id 2 is missing", args: "--trust inputs/trust/standard.json", exit: 1, classes: [gap_unexplained], counts: "verified 3, unaccounted 7", payload_states: "original 3", catches: "a verifier that checks ids of rows and not of ranges"}
+    index_backfill_differs_from_receipt: {group: accounting, from: pass_after_backfill_no_gaps_exit_3, change: "backfill.leaf_count_at_backfill in evidence.json is 0 (index re-signed); the backfill receipt still says 3", args: "--trust inputs/trust/standard.json", exit: 1, classes: [format], counts: "verified 8", payload_states: "original 8", catches: "a verifier that takes the boundary from the index alone and answers exit 0"}
+    scrub_receipt_other_log_id: {group: scrub, from: scrub_with_receipt, change: "the scrub receipt's log_id is ffeeddccbbaa99887766554433221100; it is validly signed by the pinned receipt key", args: "--trust inputs/trust/standard.json", exit: 1, classes: [origin_mismatch, scrub_unrecorded], counts: "verified 7, failed 1", payload_states: "original 7", catches: "a verifier that accepts a receipt of another log"}
+    scrub_receipt_ids_of_two_rows: {group: scrub, from: scrub_with_receipt, change: "the scrub receipt keeps insertion_id 4, the pc and the replacement_sha256 of the scrubbed row, and its frame_id is that of the row with id 6; re-signed", args: "--trust inputs/trust/standard.json", exit: 1, classes: [scrub_unrecorded], counts: "verified 7, failed 1", payload_states: "original 7", catches: "a verifier that joins a receipt on one identifier (on the id alone it passes the row; on the frame alone it fails two rows)"}
+    receipt_signed_by_checkpoint_only_key: {group: scrub, from: scrub_with_receipt, change: "the scrub receipt is signed by a second key that the trust file inputs/trust/second-key-checkpoint-only.json pins with use [checkpoint] only (standard.json plus that key, required_signatures 1)", args: "--trust inputs/trust/second-key-checkpoint-only.json", exit: 1, classes: [key_unknown, scrub_unrecorded], counts: "verified 7, failed 1", payload_states: "original 7", catches: "a verifier that ignores use for receipts"}
+    earlier_size_equal_same_root: {group: consistency, from: PLAIN, change: "the auditor supplies a byte copy of the bundle's own checkpoint.note (inputs/cases/earlier_size_equal_same_root/auditor-head-size-8.note); the bundle has no consistency.json", args: "--trust inputs/trust/standard.json --consistent-with inputs/cases/earlier_size_equal_same_root/auditor-head-size-8.note", exit: 0, classes: [], counts: "verified 8", payload_states: "original 8", catches: "a verifier that refuses every equal-size head or demands a proof file"}
+    envelope_file_listed_in_inventory: {group: index, from: PLAIN, change: "files also lists evidence.json.sig with its real byte count and 64 zeros as sha256 (a true digest cannot exist: the signature depends on the index); the index is re-signed", args: "--trust inputs/trust/standard.json", exit: 1, classes: [format], counts: null, payload_states: null, catches: "a verifier that treats a listed envelope file as a member and answers signature"}
+    member_changed_after_signing: {group: index, from: PLAIN, change: "timestamp_ns of id 3 is one higher in rows.jsonl; evidence.json and evidence.json.sig are left untouched", args: "--trust inputs/trust/standard.json", exit: 1, classes: [signature], counts: null, payload_states: null, catches: "a verifier that never compares member digests with the signed inventory (it answers row_mismatch with counts)"}
+    listed_member_absent: {group: index, from: PLAIN, change: "receipts.jsonl is deleted from the bundle; evidence.json and evidence.json.sig are left untouched", args: "--trust inputs/trust/standard.json", exit: 1, classes: [evidence_required_missing], counts: null, payload_states: null, catches: "a verifier that reads a missing listed member as empty and goes on to count rows"}
+    index_head_differs_from_note: {group: index, from: PLAIN, change: "head_size in evidence.json is 7 (index re-signed); the note says 8", args: "--trust inputs/trust/standard.json", exit: 1, classes: [format], counts: null, payload_states: null, catches: "a verifier that never compares the index head with the note"}
+    rows_final_lf_missing: {group: hostile, from: PLAIN, change: "the final LF of rows.jsonl is removed (the last record is complete JSON); the index is re-issued", args: "--trust inputs/trust/standard.json", exit: 2, classes: [input_unreadable], counts: null, payload_states: null, catches: "a verifier that reads a cut file as whole"}
+  expectations_changed_v1_4_1:  # existing cases whose expected file changes; inputs stay byte for byte unless noted. resumed stays as it was unless given
+    gate_failed_counts_null: {cases: [signature_flipped, wrong_key, unknown_key, retired_key, origin_other, algorithm_not_accepted, threshold_two_with_one_key, index_signature_stripped, index_modified, member_not_in_index, checkpoint_required_but_missing], change: "exit and classes stay; counts null, payload_states null (verifier.procedure stage b)"}
+    root_flipped: {exit: 1, classes: [root_mismatch], counts: null, payload_states: null}
+    row_reordered: {exit: 1, classes: [format, gap_unexplained, root_mismatch], counts: null, payload_states: null, why: "ids run 3, 5, 4, 6: a skipped id, a descending id, a skipped id; and the root differs"}
+    row_deleted: {exit: 1, classes: [gap_unexplained, position_unaccounted], counts: null, payload_states: null, why: "id 6 follows id 4 and leaf index 4 is missing; the root is not recomputed"}
+    unexplained_missing_segment: {exit: 1, classes: [gap_unexplained, position_unaccounted], counts: null, payload_states: null, why: "id 9 follows id 4 and four leaf indexes are missing"}
+    range_nodes_misaligned: {exit: 1, classes: [format], counts: null, payload_states: null, why: "the root is not recomputed over a range that is not canonical"}
+    range_nodes_not_maximal: {exit: 1, classes: [format], counts: null, payload_states: null, why: "as range_nodes_misaligned"}
+    gap_overlap: {exit: 1, classes: [format], counts: "verified 4, gap 1, unaccounted 1", payload_states: "original 2, held_at_backfill 2", why: "the later gap's first id lies at or below the predecessor: format, not gap_unexplained"}
+    backfill_receipt_under_retired_key: {exit: 1, classes: [evidence_required_missing, key_retired], counts: "verified 8", payload_states: "original 5, held_at_backfill 3", why: "a receipt past its key bound counts for nothing, so no authenticated backfill receipt is left"}
+    resume_receipt_bad_signature: {exit: 1, classes: [signature], counts: "verified 8", payload_states: "original 8", resumed: []}
+    resume_receipt_key_retired: {exit: 1, classes: [key_retired], counts: "verified 8", payload_states: "original 8", resumed: []}
+    deep_nesting: {exit: 2, classes: [input_limit], counts: null, payload_states: null}
+    commitment_check_vector: {change: "expected file unchanged; inputs is the salt bundle alone; expected/commitment_check_vector.pc.json and inputs/companions/ go to the case commitment_check_vector_pc"}
+    signature_flipped_description: "the manifest text of signature_flipped must say that the index is re-issued over the changed note and re-signed (it is, and must be: an untouched index would fail b5 before the head is looked at)"
+    count: "22 expected files change content (11 by the gate, 11 named), one is renamed"
+  polarity_confirmed_v1_4_1: {positive: [envelope_files_not_in_inventory, payload_text_storage_class, text_column_invalid_utf8, blob_in_text_column, real_column_value, commitment_field_raw_32_bytes, receipt_pc_none_signed_at_size_edge, earlier_head_size_3_inside_expired_1024_block, earlier_head_inside_expired_subtree, repeated_scrub_kind_28], negative: [earlier_size_equal, earlier_size_larger, replace_or_replace_same_id, row_reordered]}
+  readings_ruled_v1_4_1:        # the fixture README's R1 to R24: decision and the key that now holds the rule
+    R1: {decision: changed, key: "verifier.procedure, verifier.json_verdict.counts", rule: "a failed head, index signature or envelope ends the run with one class and null counts"}
+    R2: {decision: confirmed, key: "verifier.json_verdict.vector_set_sentinel, fixture.vector_sets", rule: "a vector set has the sentinel expected file"}
+    R3: {decision: changed, key: "verifier.hostile_input.limit_flags, verifier.flags_frozen", rule: "the seven limit flags are frozen spellings; --max-line-bytes and --max-total-bytes stand"}
+    R4: {decision: confirmed, key: "leaf_and_tree.verdicts_by_record.failed_row", rule: "a row with a class of its own counts as failed and in no payload state"}
+    R5: {decision: confirmed, key: "verifier_trust_file.refused", rule: "a refused trust file is exit 2, input_unreadable"}
+    R6: {decision: confirmed, key: "verifier.json_verdict.resumed", rule: "unknown is JSON null"}
+    R7: {decision: changed, key: "verifier.json_verdict.resumed", rule: "only authenticated resume receipts are listed"}
+    R8: {decision: confirmed, key: "verifier_trust_file.fields.accept_algorithms", rule: "an empty accept_algorithms loads and gives policy_algorithm"}
+    R9: {decision: confirmed, key: "leaf_and_tree.verdicts_by_record.bad_receipt", rule: "a failing receipt counts for nothing and adds its class"}
+    R10: {decision: changed, key: "receipts.backfill_receipt_rules", rule: "a backfill receipt past its key bound counts for nothing: key_retired and evidence_required_missing"}
+    R11: {decision: confirmed, key: "receipts.backfill_receipt_rules, evidence_bundle.accounting.gap", rule: "a gap the receipt's digest does not cover is gap_unexplained; the case name stays"}
+    R12: {decision: confirmed, key: "signature_list.segment_manifest.failure_class", rule: "every manifest failure is expiry_unrecorded, extended to wrong use and bad signature"}
+    R13: {decision: confirmed, key: "verifier.consistency.earlier_note_checked", rule: "another origin is origin_mismatch, checked before the signature"}
+    R14: {decision: changed, key: "evidence_bundle.accounting.structure, id_rules, root_gate", rule: "a missing position is position_unaccounted with null counts; ids that do not run on have classes"}
+    R15: {decision: changed, key: "evidence_bundle.accounting.id_rules, root_gate", rule: "row_reordered raises the id classes beside root_mismatch; counts null"}
+    R16: {decision: changed, key: "evidence_bundle.accounting.id_rules", rule: "an overlapping gap is format"}
+    R17: {decision: changed, key: "encodings.tree.aligned_decomposition, evidence_bundle.accounting.range", rule: "format stands; counts are null because the root is not recomputed"}
+    R18: {decision: changed, key: "evidence_bundle.index_fields.checkpoint_required, verifier.procedure b6", rule: "no head size is taken from the index: evidence_required_missing, null counts"}
+    R19: {decision: changed, key: "verifier.class_exit.strict_json_failure, verifier.hostile_input.limit_flags", rule: "nesting above the limit is input_limit"}
+    R20: {decision: confirmed, key: "verifier.hostile_input.tar, verifier.class_exit.refused_container", rule: "a refused tar or gzip is exit 2, input_unreadable"}
+    R21: {decision: confirmed, key: "encodings.json_lines.form", rule: "a cut rows.jsonl is input_unreadable; so is a last line without LF"}
+    R22: {decision: confirmed, key: "verifier_trust_file.receipt_key_bound.signed_at_size_values", rule: "the producer's values stand; the verifier does not compare signed_at_size with head_size"}
+    R23: {decision: changed, key: "verifier_trust_file.origin_equality, evidence_bundle.index_fields.origin", rule: "trust, index, note and receipt origins must agree; origin_other stays; trust_origin_other added"}
+    R24: {decision: confirmed, key: "fixture.polarity_confirmed_v1_4_1", rule: "polarity of the listed cases stands; the missing text_hex case is added"}
 
 retention:                      # C-6, AD-30
   floor_days: {value: 184, pending: "PRD OD-2 (B recommended; 180 if A)", code_site: "rotation.rs:26", was: 90}
@@ -704,7 +878,7 @@ operator_decisions:
 
 lanes:
   order:
-    - {story: "36.0", after: [], new_in_prd: true, includes: ["baseline", "fixture", "append-cost spike", "column-writer grep"], gate_result: "column-writer grep positive (2026-12-23): the fixture is written to v1.4.0"}
+    - {story: "36.0", after: [], new_in_prd: true, includes: ["baseline", "fixture", "append-cost spike", "column-writer grep"], gate_result: "column-writer grep positive (2026-12-23): the fixture was written to v1.4.0 and is regenerated to v1.4.1 before it freezes"}
     - {story: "36.1", after: ["36.0"]}
     - {story: "36.2-A", after: ["36.0", "35.1"], dormant: true, scope: "maos-tlog crate, table definitions, cycle code, signer trait, the one connection opener: none wired into the Host; no tlog_state, no task, no head, no triggers", reason: "needs the fixture bytes to reproduce and E35's table"}
     - {story: "36.2-B", after: ["36.2-A"], scope: "scrub hooks: scrub receipts and chain, epoch, sealed protocol and recovery (tlog_op), VACUUM INTO, secure_delete through the opener and its gate, WAL truncate rule; behaves as today while the store is dormant, maintains it when active; v1.4.0: the scrub also rewrites the five committed columns of a full-body-scrubbed row (leaf_and_tree.scrub.rewrites), dormant or active, with the reader audit of leaf_and_tree.scrub.lookups_after_scrub", requirements: ["E36-REQ-34", "E36-REQ-92", "E36-REQ-93"], decisions: ["OD-13", "OD-14"], reason: "needs the tables and the signer trait; lands before activation so no head can exist without the hooks"}

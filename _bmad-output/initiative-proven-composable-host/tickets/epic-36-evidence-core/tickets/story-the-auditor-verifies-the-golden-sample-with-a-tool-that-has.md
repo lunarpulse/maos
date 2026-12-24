@@ -25,19 +25,19 @@ Builds the standalone verifier against the committed fixture and runs every fixt
 - **E36-REQ-20 — Clean-room run:** The standalone verifier shall complete a verification on a machine that is not the Host, as defined in Context.
 - **E36-REQ-21 — Independence gate:** IF the standalone verifier imports outside the standard-library allow-list, loads code dynamically or names a producer path, THEN the `discipline` workflow shall fail.
 - **E36-REQ-22 — Pinned trust only:** The standalone verifier shall accept a signing key only from the auditor's pinned key list, never from the bundle.
-- **E36-REQ-23 — Per-row verdicts:** WHEN the standalone verifier checks a bundle, the standalone verifier shall report a verdict for every row.
+- **E36-REQ-23 — Per-row verdicts:** WHEN the standalone verifier checks a bundle whose head it authenticated and whose root it reproduced, the standalone verifier shall report a verdict for every row; otherwise it shall report no row verdict.
 - **E36-REQ-25 — Distinct failure classes:** IF a signature, key, tree root, row, chain link or file format fails, THEN the standalone verifier shall exit non-zero and name the class.
 - **E36-REQ-26 — Algorithm policy:** IF no verified signature line is from a pinned key with an accepted algorithm, THEN the standalone verifier shall refuse the checkpoint.
-- **E36-REQ-27 — Tail counted apart:** WHEN rows lie beyond the head's tree size, the standalone verifier shall report their count as unverified and exclude them from the verified share.
+- **E36-REQ-27 — Tail counted apart:** WHEN the standalone verifier reports totals and rows lie beyond the head's tree size, it shall report their count as unverified and exclude them from the verified share.
 - **E36-REQ-28 — Freshness stated:** The standalone verifier shall print the head's tree size, signing time, the marker `not externally witnessed`, and that freshness is not established.
 - **E36-REQ-35 — Unreceipted scrub fails:** IF a row's payload differs from its commitment and no valid signed receipt chain names it, THEN the standalone verifier shall fail the row.
 - **E36-REQ-61 — Schema v1 block as a list:** WHEN the standalone verifier reads a schema v1 signature block, the standalone verifier shall treat it as a one-element list under the algorithm policy.
-- **E36-REQ-64 — Totals:** WHEN the standalone verifier finishes a bundle, the standalone verifier shall report the totals of verified, scrubbed and failed rows.
+- **E36-REQ-64 — Totals:** WHEN the standalone verifier finishes a bundle whose head it authenticated and whose root it reproduced, the standalone verifier shall report the totals of verified, scrubbed and failed rows; otherwise it shall report no totals.
 - **E36-REQ-65 — Verifier meets the fixture:** WHEN CI runs, the standalone verifier shall return the expected verdict for every fixture case.
 - **E36-REQ-68 — Signature threshold:** IF a checkpoint carries fewer valid signatures from pinned keys than the required count, THEN the standalone verifier shall refuse the checkpoint.
 - **E36-REQ-72 — Every position accounted:** The standalone verifier shall account for each position up to the head's tree size as a verified row, covered scrub or signed expiry range.
 - **E36-REQ-73 — Coverage gap fails:** IF a position is unaccounted or a gap is unexplained, THEN the standalone verifier shall exit 1 and name `gap_unexplained`.
-- **E36-REQ-74 — Two shares:** The standalone verifier shall report the share of head size and the share of the accounted denominator, and list every excluded range.
+- **E36-REQ-74 — Two shares:** WHEN the standalone verifier reports totals, it shall report the share of head size and the share of the accounted denominator, and list every excluded range.
 - **E36-REQ-84 — Marker is enforced:** IF a bundle carries that indication and lacks checkpoint evidence, THEN the standalone verifier shall exit non-zero.
 - **E36-REQ-95 — Failure names:** The standalone verifier shall name `scrub_unrecorded` for a missing scrub receipt and `scrub_unreceipted` for an unsigned one.
 - **E36-REQ-99 — Ranges need receipts:** The standalone verifier shall accept an excluded range only with a valid expiry receipt and the segment's signed manifest.
