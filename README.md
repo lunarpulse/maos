@@ -347,7 +347,7 @@ maos/
 
 ## The workspace: crates and Spirits
 
-A Cargo workspace of **60 members** on Rust **1.88 (stable)**.
+A Cargo workspace of **62 members** on Rust **1.88 (stable)**.
 
 ### Kernel & substrate crates
 

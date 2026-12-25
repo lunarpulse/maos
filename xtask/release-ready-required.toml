@@ -132,6 +132,7 @@ steps = [
     "check-failure-modes",
     "check-outbound-sites",
     "check-fixture-frozen",
+    "check-log-openers",
     "check-verifier-independence",
     "check-unsafe",
     "check-service-boundary",

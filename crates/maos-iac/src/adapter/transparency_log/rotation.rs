@@ -641,8 +641,9 @@ impl TransparencyLogAdapter {
 
     /// The policy cut: the highest insertion id the policy would seal (`i64::MAX` = everything
     /// the floors allow), or `None` when no trigger fired. `rotate_bytes` compares USED live
-    /// bytes (pages minus the free list): a rotated file does not shrink, so file size would
-    /// re-trigger forever.
+    /// bytes (pages minus the free list, less the evidence tables counted in
+    /// `tlog_state.store_bytes`): a rotated file does not shrink, so file size would re-trigger
+    /// forever, and evidence tables never move out in a rotation.
     pub fn rotation_due(
         &self,
         rotate_bytes: Option<u64>,
@@ -659,12 +660,8 @@ impl TransparencyLogAdapter {
             .unwrap_or(0);
         let mut cut: Option<i64> = None;
         if let Some(limit) = rotate_bytes {
-            let pragma = |name: &str| -> Result<i64, AuditError> {
-                conn.query_row(&format!("PRAGMA {name}"), [], |row| row.get(0))
-                    .map_err(AuditError::SqliteRead)
-            };
-            let used = (pragma("page_count")? - pragma("freelist_count")?).max(0) as u64
-                * pragma("page_size")?.max(0) as u64;
+            // Used pages minus the evidence store (E36-REQ-164); one owner, `maos-tlog`.
+            let used = maos_tlog::counted_used_bytes(conn).map_err(AuditError::SqliteRead)?;
             if used >= limit {
                 cut = Some(i64::MAX);
             }

@@ -61,6 +61,7 @@ members = [
     "crates/maos-frame-codec",
     "crates/maos-fkcs",
     "crates/maos-cohort",
+    "crates/maos-tlog",
     "spirits/digest",
 ]
 default-members = []
