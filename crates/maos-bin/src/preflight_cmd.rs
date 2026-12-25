@@ -519,10 +519,7 @@ fn evaluate_members(args: &Args, host: &HostRun<'_>) -> Result<Report, Failure> 
         .collect();
     Ok(Report {
         host_file: args.config.clone(),
-        host_file_finding: resolved
-            .config
-            .exposure()
-            .map(|exposure| exposure.line()),
+        host_file_finding: resolved.config.exposure().map(|exposure| exposure.line()),
         members,
     })
 }

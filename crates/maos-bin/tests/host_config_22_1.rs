@@ -93,7 +93,9 @@ fn an_unprotected_host_file_that_sets_a_weakening_key_is_reported_by_key_only() 
     let config = HostConfig::load(&path).unwrap();
     assert_eq!(config.exposure(), None, "a protected file is not reported");
     set(0o666).unwrap();
-    let exposure = config.exposure().expect("a world-writable file is reported");
+    let exposure = config
+        .exposure()
+        .expect("a world-writable file is reported");
     assert_eq!(exposure.keys, ["audit_keep_days"], "`home` weakens nothing");
     let line = exposure.line();
     assert!(line.contains("audit_keep_days"), "{line}");

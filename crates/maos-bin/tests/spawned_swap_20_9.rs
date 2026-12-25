@@ -371,7 +371,8 @@ async fn a_successor_listing_an_unadmitted_skill_is_refused_and_the_predecessor_
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_successor_that_dropped_skill_authoring_is_denied_it() {
     const AUTHOR: &str = "[capabilities.required.skill]\nauthor_self = true\n";
-    let document = hex::encode("---\nid='x.y'\nversion='1.0.0'\nname='W'\ndescription='d'\n---\nbody\n");
+    let document =
+        hex::encode("---\nid='x.y'\nversion='1.0.0'\nname='W'\ndescription='d'\n---\nbody\n");
     let script = format!("skill-author {document}");
     let mut world = World::new().await;
     let v1 = v(&world, "v1.toml", "1.0.0", "lifecycle_probe.wasm", AUTHOR);
@@ -385,7 +386,10 @@ async fn a_successor_that_dropped_skill_authoring_is_denied_it() {
         .await
         .expect("a narrowing swap commits");
     let after = world.turn(ID, &script).await;
-    assert!(after.contains("swap-in="), "the successor answers:\n{after}");
+    assert!(
+        after.contains("swap-in="),
+        "the successor answers:\n{after}"
+    );
     assert!(after.contains("skill err capability-denied"), "{after}");
     settle(world, running).await;
 }

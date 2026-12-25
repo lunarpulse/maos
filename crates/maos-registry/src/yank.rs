@@ -362,11 +362,13 @@ pub fn load_applied(registry_uri: &str) -> std::io::Result<std::collections::BTr
         Err(e) => return Err(e),
     };
     let file: AppliedFile = serde_json::from_slice(&bytes).map_err(std::io::Error::other)?;
-    Ok(if file.schema_version == 1 && file.registry_uri == registry_uri {
-        file.applied
-    } else {
-        Default::default()
-    })
+    Ok(
+        if file.schema_version == 1 && file.registry_uri == registry_uri {
+            file.applied
+        } else {
+            Default::default()
+        },
+    )
 }
 /// Persist `applied` (atomic temp + fsync + rename + directory fsync, as the cursor is).
 pub fn save_applied(

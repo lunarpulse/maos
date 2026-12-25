@@ -84,12 +84,11 @@ fn stdout_eof_closes_the_bridge_even_while_stderr_stays_open() {
 
 /// Whether `pid` is gone: absent from `/proc`, or a zombie only awaiting its reaper.
 fn gone(pid: u32) -> bool {
-    std::fs::read_to_string(format!("/proc/{pid}/stat"))
-        .map_or(true, |stat| {
-            stat.rsplit(')')
-                .next()
-                .is_some_and(|rest| rest.trim_start().starts_with('Z'))
-        })
+    std::fs::read_to_string(format!("/proc/{pid}/stat")).map_or(true, |stat| {
+        stat.rsplit(')')
+            .next()
+            .is_some_and(|rest| rest.trim_start().starts_with('Z'))
+    })
 }
 
 /// A Worker that forks (a real agent CLI does) must not leave its grandchild behind when the

@@ -1,12 +1,12 @@
 # Exact kernel pin: src_lines (physical, formatted), per-file digests and set_hash of crates/maos-kernel-core/src.
 # Regenerate with `xtask check-kernel-baseline --emit-pin` and `scripts/repin.py`; history is `git log -p`, not prose here.
-src_lines = 29349
+src_lines = 29321
 
 
 
 [kernel_src]
 root = "crates/maos-kernel-core/src"
-set_hash = "aad75377e93b4f1241cb7d88afc7ec5e4694a78c8de6fede619ef421d6c5d4d9"
+set_hash = "36c0e28b70c1b74d977ddc097135a2a037ec79c7c41ec0d7380b83984579f1b8"
 
 [kernel_src.files]
 "api.rs" = "0bdfa5badb52e28d00022a5c61842679874e17054c9639c726817006a889b49f"
@@ -20,7 +20,7 @@ set_hash = "aad75377e93b4f1241cb7d88afc7ec5e4694a78c8de6fede619ef421d6c5d4d9"
 "capability/working_memory/orchestrator.rs" = "55ace0fe28607c77e45b040f18f5b07b40f817c9c251e1d1a6a885cb001ed665"
 "capability/working_memory/policy_runtime.rs" = "199858803e69787c8f981c18f4fa22201c8ad0f47d18638623606462e2e374b5"
 "compliance/mod.rs" = "46782179f13d4796d484317ab9eabad57d0b2e1d3c52a0eeb6a69834d788732a"
-"halt/mod.rs" = "9b6e2cee7d7fc0bae527774775948782856dd44a7501f192006114f5fbd96895"
+"halt/mod.rs" = "150aa068e33359e1bc419f95a015ec5eba91d8c867ed777cf0cd9ba76f3b4cd3"
 "halt/output_markers.rs" = "a320e7614f6b129e21853a5f98be10b8deeeb9f826d48cac829caf8cf236d893"
 "halt/resolver.rs" = "522ae90543382e1aa6a17839731b48eb57c64a76255f41fbc258a8f0e91e8a08"
 "halt/termination.rs" = "ad56de586651f8f69a9c860374a0a0c0b7242501a25792a54423cfb9ec278097"
@@ -43,7 +43,7 @@ set_hash = "aad75377e93b4f1241cb7d88afc7ec5e4694a78c8de6fede619ef421d6c5d4d9"
 "lifecycle/cli_wrapper/admission.rs" = "5d1c1222faa082614f101d91cb343d4b9f636d23c340d4863bbb12008c3e41e5"
 "lifecycle/cli_wrapper/lifecycle.rs" = "87d3d77b8c646090341890990e634d71a62e72d0e032d892d23aee5e5cba950b"
 "lifecycle/cli_wrapper/mod.rs" = "048746e1d08c93a64aba4745a532883a96899526bf825ff7f67eb3d2ee2270d5"
-"lifecycle/cli_wrapper/runtime.rs" = "b1ec6d39a726f37347c9ffa89d667cffc893537b27f15fa1a58d6a5bace27a9e"
+"lifecycle/cli_wrapper/runtime.rs" = "6877f8267408122068a25c1cfe0af8ef9f182570580072af26cd96f8f3fd6f97"
 "lifecycle/mod.rs" = "b4d995c3b6887d905790611f4145f1ea8eb349e0dc73a923d13e56abcd09d335"
 "lifecycle/upgrade.rs" = "14462e5ebdf0f3d465e558be4a91bc7a70dc891c2970ad6ea3082a9d97512804"
 "mcp/mod.rs" = "f3efdbbe11957308436512a961686e4c5f15b3a8bf2e6d5397611b48baa8c1ae"
@@ -68,7 +68,7 @@ set_hash = "aad75377e93b4f1241cb7d88afc7ec5e4694a78c8de6fede619ef421d6c5d4d9"
 "scheduler/kernel_ctx.rs" = "4fb780685c375ddf4115da9d9712dbafea52d8b2c4bd7b15a77059907127f807"
 "scheduler/mod.rs" = "cbc09fd52007ba5b07d544f52622e531b316071255792d31c06ad6204e160631"
 "scheduler/schedule_watchdog.rs" = "645138be1b49327ecda0e7cba94d28525dd5adac3d2e53f64b45a14dee0372a4"
-"scheduler/scheduler_loop.rs" = "264aa67ff635db72942abfe7249c4d1d72a86cfc9686579ce7a8cbd5e0916f9c"
+"scheduler/scheduler_loop.rs" = "b23293477f3dcf59e7b188e17c224eaa681af857af4e8d6ea2180856d71c9a4e"
 "scheduler/verb_resolver.rs" = "114fe959e9f7b4126464b63ad51f57a374646c95dbb72c0f3d8c19dbc363ab16"
 "security/crypto.rs" = "0301d5d0b574791bd314cdef5c9ec9c80adec58248e49dc6731e9abc5b4e38c8"
 "security/drift.rs" = "875b2c652bc10ca1aa2f4dc1f4b6bd410e5c91ef37750b98fceb6058fb926328"

@@ -831,7 +831,10 @@ fn a_replayed_signed_yank_never_reimposes_a_released_hold() {
         // After a restart the recorded nonce still stands; a newly signed yank acts again.
         let restarted = runtime();
         restarted.on_yank(&replay).unwrap();
-        assert!(!world.cap.is_quarantined(pid), "the restart forgot the nonce");
+        assert!(
+            !world.cap.is_quarantined(pid),
+            "the restart forgot the nonce"
+        );
         let fresh = signed_yank("running", "1.0.0", REGISTRY, &trust::PUBLISHER);
         restarted.on_yank(&fresh).unwrap();
         assert!(

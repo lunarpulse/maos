@@ -39,7 +39,10 @@ fn yanks(body: serde_json::Value) -> Result<maos_domain::ports::registry::YankLi
 #[test]
 fn a_list_without_a_head_is_refused() {
     let result = yanks(serde_json::json!({"entries": []}));
-    assert!(matches!(result, Err(RegistryError::HeadMissing)), "{result:?}");
+    assert!(
+        matches!(result, Err(RegistryError::HeadMissing)),
+        "{result:?}"
+    );
 }
 
 #[test]
