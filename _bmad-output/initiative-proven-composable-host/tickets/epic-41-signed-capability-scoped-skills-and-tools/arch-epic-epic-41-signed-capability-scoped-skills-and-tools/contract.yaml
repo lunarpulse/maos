@@ -1,0 +1,223 @@
+# Epic 41 "Signed, capability-scoped skills and tools" — machine-readable seam contracts, v1.0.0.
+# Companion of arch-epic-epic-41-signed-capability-scoped-skills-and-tools.md. Shapes only: names, enums, codes, byte forms and ids that stories and sibling epics must not diverge on.
+# Code was read in the main tree /home/lunarpulse/dev_ws (HEAD 0ebb5961) and, for the signature object, in the read-only worktree /mnt/build/wt/36.6 (HEAD 5af52a76) on 2026-12-25. Paths with no prefix are relative to the main tree; "36.6:" marks the worktree.
+# Nothing here is built. A path:line names today's code; an outside claim names its link and the date it was read. No build, test, benchmark or network exchange with an MCP server was run.
+# Nothing in this file is decided by the operator yet: every OD below is a recommendation, the options and evidence are in the design, section 3.
+contract: maos.e41.seams
+version: "1.0.0"
+status: proposed
+created: "2026-12-25"
+revised: "2026-12-25"
+
+parents:
+  spine: [AD-1, AD-2, AD-6, AD-11, AD-12, AD-14, AD-15]
+  prd: ["Epic map E41", "OKR-4", "R7", "OQ-4", "OQ-11", "INV-2", "INV-4", "INV-5", "INV-6", "INV-8", "INV-9"]
+  e35_contract: "maos.e35.seams publisher_trust (C-6: kinds skill and tool are added by E41), launch_preflight (C-7: the declared_skills gate and the upgrade report), failure_mode_table (C-1)"
+  e37_contract: "maos.e37.seams algorithm_set (Algorithm names, key_id v2, required_algorithms); E41 consumes it and adds Purposes beside it"
+  e38_contract: "maos.e38.seams wit (the tool-call import of world spirit-agent) and foreign_tools; E41 adds the requirement that a tool named there is an admitted, signed tool"
+
+consumers:
+  skill_manifest_document: [E38, E39, E40, E41]
+  admission_ledger: [E41, E42]
+  narrowing_table: [E41, E42]
+  tool_descriptor_check: [E41, E39]
+
+operator_decisions:             # recommendations only; the operator decides (design section 3). held_before_ruling names what each row holds.
+  OD-1: {question: "who may sign: is a manifest signed by the operator's own key an admissible signature, and how does OKR-4 count it", recommended: "B: yes, and every release reading prints the distinct signer key ids so a self-signed 100% is not read as third-party provenance", held_before_ruling: ["E41.1"]}
+  OD-2: {question: "upgrade default: when does an unsigned skill in use or an unadmitted configured MCP server stop working", recommended: "A: at v1.2.0 with no warning release (the E35-Q1 precedent for the publisher pin), with maos preflight --upgrade listing every case and maosctl skills adopt drafting the manifests", held_before_ruling: ["E41.2", "E41.3", "E41.6"]}
+  OD-3: {question: "stdio MCP servers (a binary the Host launches)", recommended: "A: refused at admission (tool_admission_transport_unconfined) until E38's container launch can confine one; no production path launches one today", held_before_ruling: ["E41.3"]}
+  OD-4: {question: "PRD OQ-11 and the Excellent band: does narrowing cover skills inside CLI Workers", recommended: "A: no per-skill narrowing inside a Worker is claimed; v1.2.0 claims Good; Excellent is re-worded as host-provisioned skills in a per-run home and is claimed only after the spike E41.7 shows it for both supported Worker CLIs", held_before_ruling: ["E41.7"]}
+  OD-5: {question: "skills a Spirit authors at runtime (skills.author, FR57 proposals)", recommended: "A: the operator signs at approval (maosctl skills approve --sign-with) and names the capabilities; until then the entry is Pending and delivered to nobody", held_before_ruling: ["E41.2"]}
+  OD-6: {question: "revocation sources", recommended: "A: pins removal at boot, operator revoke command (immediate), and an operator-imported publisher-signed revocation statement; no network feed in this epic", held_before_ruling: ["E41.2"]}
+  OD-7: {question: "descriptor check policy: interval and what happens when the server cannot be asked", recommended: "A: 300 s planning constant, no Host key in v1.2.0; an unreachable or hung server is refused (tool_admission_unverified), never waved through", held_before_ruling: ["E41.3"]}
+  OD-8: {question: "does moving inline unit tests out of maos-kernel-core/src count as AD-1 deletion", recommended: "B: not needed, forecast is 0; ask only if a slice finds it needs a kernel line, and answer no unless the operator rules otherwise", held_before_ruling: []}
+  OD-9: {question: "a JSON Schema crate for argument checks (jsonschema 0.67.0, MIT, 20 normal dependencies, no OSV advisory on 2026-12-25, not in Cargo.lock)", recommended: "A: adopt none; the manifest allows a small schema subset and refuses a keyword outside it", held_before_ruling: ["E41.3"]}
+
+engineer_decisions:             # settled here inside the spine; reasons in the design, section 2. Not operator rulings.
+  one_document_two_kinds: "one schema maos.skill-manifest.v1 with kind in {skill, tool_server}; pin kinds skill and tool"
+  signature_form: "detached list file; signed bytes are the manifest file as shipped (no canonicalisation); Purpose domain prefix maos.skill-manifest.v1"
+  approval_is_digest_bound: "operator approval names the manifest digest; the ledger, not the queue, is the authority for admitted"
+  use_reads_the_host_copy: "a skill is read at use from a Host-owned copy and re-hashed; the discovery roots are inboxes"
+  enforceable_only: "a manifest may declare only capability kinds the Host enforces at the mint seam today; anything else is refused at admission"
+  narrowing_is_static_per_launch: "effective authority of a Spirit that lists skills = its declared scopes intersected with the union of its skills' capabilities plus a fixed baseline, fixed at launch and recomputed on revocation"
+  tool_check_is_equality: "descriptor drift is serde_json::Value equality of the declared and the listed inputSchema; descriptions and annotations are never used"
+  no_new_dependency: "Ed25519 through maos-audit (ed25519-dalek 3.0.0, Cargo.lock:1291), SHA-256 through sha2 0.10.9 (Cargo.lock:4769), semver 1.0.28 (Cargo.lock:4619); no schema crate"
+
+manifest:
+  schema: maos.skill-manifest.v1
+  file: "<id>.manifest.json (a skill bundle: manifest.json beside SKILL.md); UTF-8 JSON, one object, duplicate keys refused, unknown fields refused, at most 65536 bytes"
+  common:
+    schema: {const: maos.skill-manifest.v1}
+    kind: {enum: [skill, tool_server]}
+    id: {pattern: "^[a-z0-9.-]{1,128}$", note: "the skill id charset of maos-skill (schema.rs:179-185); for a tool_server it equals the server name the Host calls it by"}
+    version: {type: semver, note: "semver::Version::parse (schema.rs:189); build metadata refused so that two versions never compare equal"}
+    publisher: {type: string, max: 128, meaning: "a label shown to the operator; never an identity; the identity is the signing key"}
+    not_after: {optional: true, type: "RFC 3339 UTC, seconds", rule: "refused after this instant by the Host clock; the Host clock is not a trusted time source (design, section 12)"}
+  skill:
+    entry: {type: string, meaning: "path of the skill document among files"}
+    files: {max_items: 32, item: {path: "relative, no .., no empty or . component, no symlink, [A-Za-z0-9._/-]{1,128}", sha256: "64 lowercase hex", bytes: {max: 262144}}, total_bytes_max: 1048576}
+    closed_set: "a bundle directory holding a file the list does not name is refused (skill_admission_file_unlisted); a listed file that is absent or whose hash differs is refused (skill_admission_content_mismatch)"
+    capabilities: {max_items: 32, item: "see capability_grammar", meaning: "the most authority the skill may ever be given; it never raises a Spirit above its own declared scopes"}
+    requires_tools: {optional: true, max_items: 32, item: {server: string, tool: string}, rule: "each pair must be a tool of an admitted tool_server manifest and must also appear as an mcp.call capability"}
+    ambient_authority_keys: {refused_in_frontmatter_of_the_entry: [allowed-tools, hooks, shell], code: skill_admission_ambient_authority, why: "Claude Code reads allowed-tools as pre-approval, and hooks and shell as commands, inside a CLI Worker the Host cannot see (design, section 9); the list is the part of the frontmatter reference the architect read and is not the whole reference"}
+  tool_server:
+    endpoint: {transport: {const: streamable_http}, origin: "https://host[:port], no path, no userinfo, lower-case host"}
+    tools: {max_items: 64, item: {name: "[a-z0-9_.-]{1,64}", effect: {enum: [read, write]}, input_schema: "JSON Schema object in the supported subset"}}
+    implied_capabilities: "each tool is the capability mcp.call(server = id, tool = name)"
+    schema_subset: {keywords: [type, properties, required, additionalProperties, enum, maxLength, maxItems, items, minimum, maximum, description], refuse_other_keywords: true, code: tool_admission_schema_unsupported, argument_rule: "additionalProperties defaults to false for an object that does not say; the Host validates outgoing arguments against it before the wire"}
+    stdio: "refused: tool_admission_transport_unconfined (OD-3)"
+
+capability_grammar:             # the enforceable set, v1; a new kind is a contract change with its own enforcement site
+  kinds:
+    mcp.call: {fields: {server: string, tool: string}, scope: "Scope::McpCall exact (crates/maos-domain/src/invariants/i1.rs:90)", enforced_at: ["tool decorator (E41.3)", "mint seam (E41.4)"]}
+    log.recall: {fields: {}, scope: "Scope::LogRecall", enforced_at: ["mint seam", "session authority (E41.5)"]}
+    log.fetch: {fields: {}, scope: "Scope::LogFetch", enforced_at: ["mint seam", "session authority"]}
+    skill.author.self: {fields: {}, scope: "Scope::SkillAuthorSelf", enforced_at: ["mint seam", "session authority (closes the gap at spirit_session.rs:1341-1344)"], needs_acceptance: true}
+    iac.send: {fields: {peer_class: string}, scope: "Scope::IacSend", enforced_at: ["session authority"]}
+    tool.call: {fields: {tool: string}, scope: "the E38 tool-call import (38.8); the mapping is E38's and is unconfirmed until it is built", enforced_at: ["E41.5 after 38.8"]}
+  refused_kinds: "every other Scope kind (fs.*, net.https, proc.exec, subspirit.spawn, provider.infer, mem.*, distillate.write, cli.subprocess.spawn, gateway.send, loom.*) is refused with capability_not_enforceable: the Host does not enforce them through a seam a skill manifest reaches today (design, section 8)"
+  limits: ["at most 32 entries", "no duplicate entry", "an empty selector is refused", "no wildcard exists in the grammar: a selector is compared by Scope::entitles, which is exact for these kinds"]
+  needs_acceptance: "skill.author.self and any mcp.call whose tool has effect write: the operator's approval must carry --accept-broad; the show command prints them first"
+  baseline: {always_in_effective_set: ["Scope::SelfTelemetryRead", "the Spirit's own declared iac.send scopes"], why: "a guest that may not send a frame cannot reply, and SelfTelemetryRead is always entitled (crates/maos-kernel-core/src/capability/cap_policy/mod.rs:305-325, still_entitles, whose first arm entitles SelfTelemetryRead)"}
+
+signature:
+  file: "<id>.manifest.sig.json"
+  schema: maos.manifest-signatures.v1
+  shape: {schema: string, signatures: "list of {algorithm, key_id, signature}, the AD-2 SignatureList of crates/maos-audit (36.6:signature.rs:476-535); one valid entry is enough, an unreadable neighbour is skipped"}
+  purposes:
+    SkillManifest: {key_use: skill, message: "bytes('maos.skill-manifest.v1' LF) || sha256(manifest file as shipped)", distinct_from: ["Purpose::Index message maos.evidence-index.v1 LF sha256 (36.6:signature.rs:23, :169-174)", "Purpose::Manifest raw 32 digest bytes (36.6:signature.rs:175-181)", "Purpose::Note and Purpose::Receipt"], cross_use: "a signature made for one Purpose never verifies under another; the golden set holds the vectors"}
+  key_use_skill: "KeyUse gains Skill for the in-process verifier only; KeyUse::parse does not return it, so the E36 trust file and verify.py keep refusing the word (36.6:signature.rs:86-111)"
+  evidence_key_rule: "the Host's evidence key never signs a skill manifest: EvidenceKey refuses a manifest purpose (36.6:signature.rs:423-424) and E41 adds no purpose to it"
+  pin_lookup: "pins file entry (kind skill or tool, name = manifest id) lists keys; the verifier builds one PinnedKey per listed key with use Skill and matches the entry's key_id against each (E35 contract publisher_trust.ad2_lookup); no entry is refused as unanchored, a key outside the entry as a mismatch"
+  algorithms: "the accept_algorithms of SignaturePolicy (audit_accept_algorithms); Ed25519 today, ML-DSA-44 once 37.2 has landed; required_signatures is 1 and is not raised by E41"
+  pins_file_change: "PinKind gains Skill and Tool (crates/maos-domain/src/publisher_trust.rs:8-21); the parser accepts kind skill and tool (crates/maos-bin/src/publisher_trust.rs:154-157); version stays 1; a Host older than E41 refuses such a file with publisher_pins_invalid, which is the intended direction"
+
+revocation_statement:
+  schema: maos.skill-manifest.v1
+  kind: revocation
+  fields: {id: string, subject_kind: {enum: [skill, tool_server]}, versions: {one_of: ["all", "list of semver", "below:<semver>"]}, serial: "u64, strictly greater than the largest accepted serial for the id", reason: "string, max 256", issued_at: "RFC 3339 UTC"}
+  signed_as: "the SkillManifest purpose, by a key pinned for the same (kind, id)"
+  effect: "ledger state revoked for each matching version; the floor does not fall"
+
+admission_ledger:               # the authority for 'admitted'; the queue (maos.skill-queue.v2) is untouched
+  file: "<maos_home>/skill-admission.json"
+  schema: maos.skill-admission.v1
+  writer: "the queue's rule (crates/maos-skill/src/store.rs:1-3): the root is the sole live writer, journal row first; same-directory temp, fsync, rename, parent fsync (store.rs:279-310); the serialisation mutex of operator_door::skill_serialization (crates/maos-bin/src/admission.rs:1518)"
+  entry: {kind: "skill|tool_server", id: string, version: semver, manifest_sha256: hex64, key_id: hex32, algorithm: string, state: {enum: [admitted, superseded, suspended, revoked]}, approved_by: string, approved_at_ns: u64, accepted_broad: bool, signer_class_note: "none stored: the report prints the key id and nothing infers who owns it"}
+  floors: {key: "<kind>/<id>", value: "highest semver ever admitted", rule: "a manifest below it is refused manifest_downgrade; the same id and version with another digest is refused manifest_version_reuse; the operator's explicit allow-downgrade writes a row and lowers the floor to that version"}
+  revocations: {item: "{kind, id, versions, serial, statement_sha256 or null, by: operator|publisher, at_ns}"}
+  limit: "restoring an older ledger beside an older binary erases the floor and the revocations; there is no outside witness (the same stated limit as crates/maos-persistence/src/lib.rs:22-26). A checkpoint of the ledger digest in the Transparency Log row of every change is the detection, not the prevention"
+  old_binary: "an older binary ignores the file and keeps the pre-E41 behaviour; this is a rollback of the release, not a supported state"
+
+skill_store:
+  root: "<maos_home>/skill-store/<manifest_sha256>/"
+  contents: "the manifest, its signature file and every listed file, written from the bytes that were hashed, mode 0400 in a 0700 directory"
+  read_at_use: "maos_skill::verified::load(id, digest): reads the store copy, re-hashes every file against the manifest and the manifest against the ledger digest, returns the bytes or skill_admission_content_changed"
+  source_roots: "~/.maos/skills/, _bmad/skills/ (relative to the working directory, discovery.rs:40-49) and /usr/share/maos/skills/ are inboxes after E41: they are read to find candidates and never at use"
+  bounds: {manifest: 65536, file: 262144, bundle: 1048576, files: 32, symlink: refused, special_file: refused}
+  read_rule: "open, fstat, compare with symlink_metadata (same device and inode), read at most size+1 bytes; a file over its bound is refused, not truncated"
+
+tool_descriptor_check:
+  method: "tools/list (MCP 2025-06-18, https://modelcontextprotocol.io/specification/2025-06-18/server/tools, read 2026-12-25) through McpClient::list_tools, a default method that refuses, so existing implementers compile unchanged (the pattern of McpClient::prepare_write, crates/maos-mcp/src/lib.rs:45-58)"
+  bounds: {pages_max: 8, bytes_max: 1048576, deadline: "the smaller of 10 s and what is left of the call's wall", single_flight_per_server: true, negative_cache_secs: 5, interval_secs: 300}
+  compare: "every declared tool must be listed; its inputSchema parsed as JSON must equal the declared input_schema (Value equality, key order ignored); an extra listed tool is ignored and never callable; title, description, annotations and outputSchema are ignored and never forwarded to a model"
+  on_drift: "state suspended in the ledger, row written, every call refused tool_admission_drift until the operator resumes the server or admits a new version"
+  on_unverifiable: "refused tool_admission_unverified for the call; nothing is cached as good"
+  covers_both_paths: ["McpClient::call", "McpClient::prepare_write (the write lane of the Linear note, crates/maos-bin/src/butler_lanes.rs and crates/maos-kernel-core/src/mcp/mod.rs:318)"]
+  wrap_sites: ["crates/maos-bin/src/mcp_live.rs live_mcp_client (build gate)", "crates/maos-bin/src/butler_lanes.rs ServerEndpoint::scoped_client (:735-750)", "crates/maos-bin/src/main.rs ResearcherLiveMcpClient (:1558-1580)"]
+
+narrowing:
+  table: "crates/maos-bin/src/narrowing.rs (new): process-wide, keyed by pid; consulted inside issue_governed_capability after the enterprise PDP and before the kernel mint (crates/maos-bin/src/worker_spawn.rs:1035-1108)"
+  entries_from: "the admitted skill set resolved by check_declared_skills at launch (crates/maos-bin/src/admission.rs:1504-1553), now read from the ledger and the store"
+  effective_set: "{ s in the union of capabilities of the Spirit's skills : some scope the Spirit declared entitles s } plus the baseline"
+  escalation: "a skill capability no declared scope entitles refuses the launch with skill_escalation, by selector (today only the kind is compared: admission.rs:1546-1550)"
+  refusal_code: narrowing_outside_manifest
+  recompute_on: [revocation, suspension, supersession-at-next-launch]
+  on_revocation: "recompute, then CapabilityRegistryAdapter::revoke_all_for_pid (crates/maos-kernel-core/src/capability/mod.rs:611) for each affected pid, so a token minted before the revocation stops verifying"
+  effective_narrowing_flag: "the report states per Spirit whether the effective set is strictly smaller than the declared set; a skill that declares everything the Spirit declares reads narrowing_effective false"
+  not_a_chokepoint_yet: ["crates/maos-bin/src/shell_host.rs:375 mints ProviderInfer directly", "crates/maos-bin/src/verify_exercises.rs:1062 mints for exercises"]
+  scan: "the issuance-bypass leg of xtask check-enterprise-identity (xtask/src/check_enterprise_identity.rs:468-479) counts direct issue_with_mediation calls in the composition-root pair; E41.4 widens it to all of crates/maos-bin/src with the two sites above listed by name and the reason provider.infer is not an enforceable kind"
+
+wasm_guest:
+  session_authority: "Authority::within(effective_set) (enforced = true) beside admitted and successor (crates/maos-bin/src/spirit_session.rs:1295-1331)"
+  gap_closed: "recall_denial returns None for every request but Recall and Fetch (:1341-1344): SkillAuthor and SkillPropose pass to LiveSkillAuthorPort, which mints SkillAuthorSelf under the kernel's per-pid policy (crates/maos-bin/src/skill_authoring.rs:117); the enforced authority covers both"
+  tool_call_import: "after 38.8: a call whose tool is not in an admitted tool_server manifest, or whose arguments fail the declared schema, is refused tool_admission_tool_not_in_manifest or tool_admission_args_refused before the Host runs anything"
+  fixture_guests: "the guests of crates/maos-wasm-host/guests (recall-probe, echo-spirit) and a new skills-probe; the test does not depend on the delegated cgroup that wasm_skill_authoring_20_8::signed needs (docs/testing/proof-contract.md:303-312)"
+
+inventory:
+  denominator_sources:
+    mcp: "crates/maos-bin/src/outbound_io.rs Judge::mcp_endpoints (:374-386) filtered to a non-empty URI; the hand-written array of eight McpServer values is replaced by McpServer::ALL beside an exhaustive match so a ninth variant does not compile until it is classified"
+    skills: "every id named by an admitted Spirit's [skills] uses, plus every ledger entry in state admitted"
+    tools_for_guests: "the E38 foreign_tools catalogue names"
+  numerator: "members with a verified current manifest: signature valid, key pinned, digest equals the ledger, not revoked or suspended"
+  command: "maosctl skills audit --json; maos preflight --upgrade adds the same members as findings"
+  output: {denominator: [string], admitted_signed: [{kind, id, version, key_id, algorithm}], refused: [{id, code}], not_mediated: [string], distinct_signer_key_ids: [string], narrowing_effective: [{spirit, effective_smaller: bool}]}
+  not_mediated_listed: ["skills and tools a CLI Worker loads from its own home or project", "a Worker CLI's own MCP servers and plugins", "a foreign ACP agent's own tools (E38 contract: the Host executes nothing because of a tool_call update)", "what a remote MCP server does with data after the call", "native first-party tool drivers (code, covered by the release signature)", "an MCP server named in a Spirit manifest [mcp] table with no client behind it (declared_unreachable)"]
+
+governance_event:
+  kind: "GovernanceEventKind::SkillAdmission (crates/maos-domain/src/governance.rs:240-253 gains one variant)"
+  payload: {subject_kind: string, id: string, version: string, manifest_sha256: hex64, key_id: "hex32 or null", algorithm: "string or null", outcome: {enum: [admitted, refused, revoked, suspended, resumed, downgrade_allowed]}, code: "refusal code or null"}
+  log_rule: "log before deliver (spine live conventions): the row precedes the ledger write and the store copy"
+
+host_configuration:             # additive keys (AD-15); the table is crates/maos-bin/src/host_config.rs:85-170 (HOST_SETTINGS at :85)
+  tool_manifests_dir: {env: MAOS_TOOL_MANIFESTS_DIR, absent: closed, meaning: "directory of <id>.manifest.json and .sig.json for MCP servers; absent, no configured MCP server is admitted"}
+  existing_keys_used: ["publisher_pins_file (E35)", "audit_accept_algorithms (E36)"]
+  no_switch: "there is no key that turns signature checking, content binding, drift checking or narrowing off or to warn; the SQ-4 exception belongs to budget_refusal alone (AD-15)"
+
+codes:                          # snake_case refusal codes; each family is added to docs/controls/failure-modes.toml with its ignore list
+  skill_admission_: [unsigned, manifest_invalid, signature_invalid, publisher_unanchored, publisher_mismatch, algorithm_not_accepted, content_mismatch, file_unlisted, content_changed, store_missing, expired, version_reuse, downgrade, revoked, capability_not_enforceable, capability_unbounded, ambient_authority, requires_tool_unadmitted, digest_not_confirmed, broad_not_accepted]
+  tool_admission_: [unsigned, manifest_invalid, signature_invalid, publisher_unanchored, publisher_mismatch, algorithm_not_accepted, expired, version_reuse, downgrade, revoked, transport_unconfined, endpoint_mismatch, schema_unsupported, unadmitted, tool_not_in_manifest, args_refused, drift, unverified, suspended]
+  narrowing_: [outside_manifest]
+  reused: ["skill_escalation (admission.rs:438), now compared by selector", "skill_unavailable"]
+  family_ignore: {skill_admission_: ["skill_admission_enforcement"]}
+
+controls:                       # AD-11; each row is added by its own story with a fault test; the planted red is the mutation the test must catch
+  skill_admission: {mode: closed, story: "E41.2", planted_red: "treat a manifest with no signature file as admitted when the pins file is absent"}
+  skill_content_binding: {mode: closed, story: "E41.2", planted_red: "read the discovery root at use, or hash only at admission"}
+  manifest_version_floor: {mode: closed, story: "E41.2", planted_red: "compare versions as strings, or accept the same version with another digest"}
+  skill_revocation: {mode: closed, story: "E41.2", planted_red: "record the revocation and skip revoke_all_for_pid, so a token minted before it still verifies"}
+  tool_server_admission: {mode: closed, story: "E41.3", planted_red: "build the client of a configured server whose manifest is missing"}
+  tool_descriptor_drift: {mode: closed, story: "E41.3", planted_red: "compare tool names only, or accept a call when the listing times out"}
+  tool_call_manifest_gate: {mode: closed, story: "E41.3", planted_red: "wrap call and leave prepare_write unwrapped"}
+  capability_narrowing: {mode: closed, story: "E41.4", planted_red: "compare capability kinds (scope_action_key) instead of selectors"}
+  wasm_guest_authority: {mode: closed, story: "E41.5", planted_red: "leave SkillAuthor and SkillPropose out of the enforced authority"}
+  skill_inventory: {mode: closed, story: "E41.6", planted_red: "build the denominator from the ledger alone, so a configured unadmitted server is not counted"}
+
+measurement:                    # PROPOSED reading of OKR-4; the operator ratifies it at inception (PRD OQ-4). Nothing here is accepted.
+  passable: "the inventory's denominator is printed and every member of it is admitted_signed; unsigned is refused at admission, in the golden set and in the release journey; the report lists distinct signer key ids"
+  good: "Passable, plus for each Spirit that lists skills the effective set is enforced at the mint seam, and the two runtime tests refuse a call outside the manifest: a mediated MCP tool and a WASM guest"
+  excellent: "Good, plus skills inside CLI Workers; not claimed in v1.2.0 (OD-4). Proposed wording: every skill a CLI Worker can load was provisioned by the Host from the store into a per-run home and no ambient skill source is read; claimed only after E41.7 shows it for the supported Worker CLIs"
+  read: "the release journey runs maosctl skills audit --json on its Host and attaches it with the two runtime test names"
+
+stories:
+  - {id: 0, title: "golden set, pins and claim text frozen", after: ["37.0"], risk: high}
+  - {id: 1, title: "manifest document, signature purposes, pin kinds, offline sign and verify", after: [0, "37.2"], risk: high}
+  - {id: 2, title: "skill admission: Host copy, digest-bound approval, floor, revocation", after: [1], risk: high}
+  - {id: 3, title: "tool server admission, descriptor check, stdio refused, call gate", after: [1, "38.2"], risk: high}
+  - {id: 4, title: "narrowing at the mint seam and the mediated-tool runtime test", after: [2, 3], risk: high}
+  - {id: 5, title: "WASM guest authority and its runtime test", after: [4, "38.8"], risk: high}
+  - {id: 6, title: "inventory, upgrade report and adoption", after: [2, 3], risk: medium}
+  - {id: 7, title: "spike: Worker skills provisioned into a per-run home (PRD OQ-11)", after: [2], risk: medium, deferrable: true}
+  - {id: 8, title: "release journey, claims and the kernel ledger at exit", after: [4, 5, 6], risk: medium}
+
+kernel_ledger:
+  measured: {tokei_code_lines: 23026, command: "tokei crates/maos-kernel-core/src -t Rust, main tree HEAD 0ebb5961, 2026-12-25", alarm: 23000, ceiling: 24000, source: "xtask/kloc.toml:6", pin_src_lines: 29349, pin_source: "xtask/kernel-core-baseline.toml:3"}
+  forecast_per_story: {0: 0, 1: 0, 2: 0, 3: 0, 4: 0, 5: 0, 6: 0, 7: 0, 8: 0}
+  epic_net: 0
+  exit_rule: "xtask check-kernel-baseline and xtask kloc-check pass with xtask/kernel-core-baseline.toml byte-identical to its content at E41's first commit; any kernel edit by an E41 story is a plan-checkpoint stop that names the deletion in the same story"
+  reserve_if_needed: {measured: "crates/maos-kernel-core/src/mcp/mod.rs holds 409 production and 288 inline-test tokei lines (the file split at the #[cfg(all(test, feature = \"fixture_replay\"))] line, :507)", rule: "relocating tests is not re-homing production code under AD-1 as written; OD-8", production_candidates: "none is proposed; the McpClientAdapter write lane (call_write and its helpers, mcp/mod.rs:197-436) is the largest piece of E41-adjacent production code and is E42's to re-home if anything is"}
+
+claims_and_boundaries:          # for RELEASE-HOLDS.md, written by E41.8
+  claimed: ["every configured MCP server and every skill a Spirit lists is admitted only with a manifest signed by a pinned key; unsigned is refused", "a mediated MCP call outside the admitted manifest is refused before the wire", "a Spirit that lists skills runs with the intersection of its declared scopes and its skills' capabilities", "a WASM guest's host imports are refused outside the same set"]
+  not_claimed: ["anything a CLI Worker loads or runs by itself", "what a remote server does after a call", "the safety of a skill's text: a signature says who and unchanged, not harmless", "freshness of revocation: it is as fresh as the operator's import", "a signer other than the holder of the pinned key"]
+
+unconfirmed:                    # facts the architect could not confirm; each names where it is checked
+  - {fact: "whether the supported Worker CLIs (claude, codex) can be made to read no ambient skill, plugin or MCP source inside the Host's sandbox or per-run home", checked_in: "E41.7"}
+  - {fact: "the mapping of the E38 tool-call import to a kernel Scope or to a manifest table only (E38 is not built)", checked_in: "E41.5 plan checkpoint"}
+  - {fact: "the names and call shape of E37 37.2's policy additions (required_algorithms, key_id v2); read from E37's contract, not from code", checked_in: "E41.1 plan checkpoint"}
+  - {fact: "whether the eight servers' real tools/list answers are stable enough for Value equality (a server may embed a changing text in a schema)", checked_in: "E41.3, from one recorded listing per server the operator supplies; none was fetched here"}
+  - {fact: "whether the operator door's skill decision path can carry a digest argument and --sign-with without a wire change", checked_in: "E41.2 plan checkpoint (crates/maos-bin/src/operator_door.rs:4851-4903 read only for its signature)"}
+  - {fact: "the rules of docs/errors/error-catalog.json for new codes", checked_in: "E41.1 (xtask check-error-catalog)"}
+  - {fact: "the Python Ed25519 routine in tools/verify-evidence/verify.py that the golden set uses as the second implementation (its name was not read)", checked_in: "E41.0"}
+  - {fact: "the full frontmatter reference of Claude Code (only part was read) for the ambient_authority_keys list", checked_in: "E41.1"}
+  - {fact: "no build, test, benchmark or server exchange was run for this design", checked_in: "every story"}

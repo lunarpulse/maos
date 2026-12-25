@@ -1,0 +1,370 @@
+# Epic 39 "Reachable from other substrates" — machine-readable seam contracts, v1.0.0.
+# Companion of arch-epic-epic-39-reachable-from-other-substrates.md. Shapes only: names, enums, codes, wire forms and ids that stories and sibling epics must not diverge on.
+# Code was read in the main tree /home/lunarpulse/dev_ws (HEAD 0ebb5961) and in the read-only worktree /mnt/build/wt/e43 (HEAD f6535cdb, stories 43.1 to 43.3 built) on 2026-12-25. Paths with no prefix are relative to the main tree; "wt/e43:" paths are relative to the worktree.
+# Nothing here is built. A path:line names today's code; an outside claim names its link and the date it was read (2026-12-25).
+# All twelve operator decisions below are OPEN. The recommendations are the architect's; nothing in this file is decided for the operator, and the stories build the cases for the recommended answer and re-select them if a ruling differs.
+contract: maos.e39.seams
+version: "1.0.0"
+status: proposed
+created: "2026-12-25"
+revised: "2026-12-25"
+
+parents:
+  spine: [AD-3, AD-4, AD-7, AD-9, AD-11, AD-12, AD-13, AD-15]
+  prd: ["Epic map E39", "R5", "OKR-3", "OQ-4", "OQ-14", "INV-2", "INV-3", "INV-5", "INV-6", "INV-8", "INV-11"]
+  e35_contract: "maos.e35.seams: tls_listener (async driver, Face::Mounted), outbound.classes (a2a, oidc), failure_mode_table; E39 adds rows and one allow-list site"
+  e36_contract: "maos.e36.seams: evidence_bundle (rows.jsonl, correlation_id, intent, payload text_hex) and tools/verify-evidence/verify.py; read by the join of story 39.8"
+  e38_contract: "maos.e38 contract: entry_condition (real-case-v1 frozen), operation gate holds (38.4), ACP client (38.6), receiving-end case (38.10)"
+  e43_contract: "maos.e43 contract: store.tables, scoped_key_digest (a2a scope), peer_view (wire_state maps stored states only), terminal, replay window; read through the store view"
+
+consumers:
+  word_table: [E39, E40, E42]
+  needs_operator_extension: [E39, E40]
+  card_order_rules: [E39, E40]
+  case_join: [E39, E40]
+  authority_ladder: [E39, E41, E42]
+
+operator_decisions:             # ALL OPEN. options, evidence and recommendation are in the design, section 3. "holds" names the stories whose affected part waits.
+  OD-1: {question: "which protocol versions are pinned and how a pre-1.0 extension is treated", recommended: "A: A2A 1.0 (text of v1.0.1) and MCP 2026-07-28 with the Tasks extension at tag v0.2.3, all Tasks words behind one profile constant in maos-reach", options: ["A pin both as read", "B A2A 1.0 and MCP core without Tasks (core input_required retry flow)", "C wait for a 1.0 of the extension"], holds: ["39.5", "39.6"], status: open}
+  OD-2: {question: "what an outside caller may do about a pending halt", recommended: "A: nothing; needs-input with resolver operator; a reply is refused (A2A) or acknowledged and ignored with a row (MCP)", options: ["A nothing", "B context held as a proposal for the operator's approval at the door", "C context resolves the halt as ProvidedContext when configured"], holds: ["39.1", "39.2", "39.6"], status: open}
+  OD-3: {question: "what a halted task reads as after the operator resolves the halt", recommended: "A: a terminal word (Terminated is REJECTED; Resumed and Overridden are FAILED halt_released_task_ended); a resumable stored halt is a later initiative's", options: ["A terminal words", "B a non-terminal stored halt (E43, E42, PRD diagram change)"], holds: ["39.1"], status: open}
+  OD-4: {question: "whether a task held for an operator's approval also reads as needs-input", recommended: "A if 38.4 exposes a hold read keyed like halt_for_task, else B with the boundary written", options: ["A yes, kind approval", "B no, WORKING until the hold expires, stated in RELEASE-HOLDS"], holds: ["39.2 (approval rows)", "39.7 (approval rows)"], status: open}
+  OD-5: {question: "when a terminal word may be served", recommended: "A: only after the task's terminal row is logged", options: ["A after the row", "B at the store commit (E43's rule)"], holds: ["39.1", "39.2"], status: open}
+  OD-6: {question: "how a peer card's order is checked when it carries no MAOS epoch", recommended: "A for MAJOR.MINOR.PATCH versions, B (exact configured card_version) for any other shape; C (no check) is the first-sight limit", options: ["A semver floor and no same-version change", "B exact version pin", "C no order check"], holds: ["39.3"], status: open}
+  OD-7: {question: "may CI use outside implementations as the callers of the case", recommended: "A: Python a2a-sdk 1.4.1 and mcp 2.4.1 as test clients only, pinned by hash, never shipped; plus the standard-library card verifier", options: ["A outside SDK clients", "B in-repo clients only", "C one manual run outside CI"], holds: ["39.8"], status: open, dependency_rows: {a2a_sdk: {version: "1.4.1", licence: "Apache-2.0", released: "2026-12-08", osv_advisories: "none for the PyPI name (2026-12-25)", in_cargo_lock: "not applicable (Python)"}, mcp: {version: "2.4.1", licence: "MIT", released: "2026-12-23", osv_advisories: "six by name, e.g. GHSA-hvrp-rf83-w775 (experimental task handlers, server half), fixed versions unchecked", in_cargo_lock: "not applicable (Python)"}}}
+  OD-8: {question: "is the MCP idempotencyKey argument required", recommended: "A: required; an unkeyed call is refused idempotency_key_required", options: ["A required", "B optional", "C derived from principal and argument hash"], holds: ["39.5"], status: open}
+  OD-9: {question: "may an outside caller cancel its own task", recommended: "A: no; A2A TaskNotCancelable, MCP typed error cancel_unsupported; B (stop request through E42's sequence) is an E42 follow-up", options: ["A refuse", "B stop request via E42"], holds: ["39.2", "39.6"], status: open}
+  OD-10: {question: "build the MCP server on the locked HTTP stack or import a Rust SDK", recommended: "B: hand-build four methods on hyper, hyper-util, http-body-util and tokio-rustls (all in Cargo.lock); no new dependency", options: ["A rmcp 3.17.0 (Apache-2.0, not in Cargo.lock, five OSV advisories by name on surfaces this face would use)", "B hand-built"], holds: ["39.5"], status: open, dependency_rows: {rmcp: {version: "3.17.0", licence: "Apache-2.0", in_cargo_lock: false, osv_advisories: "GHSA-33f5-2c5q-wgwj, GHSA-89vp-x53w-74fx, GHSA-9pj6-vhgr-3mwh, GHSA-9g45-5xwm-f3wc, GHSA-c9xm-49cp-xcr9 (fixed versions unchecked)", recommended: false}, hyper: {version: "1.10.1", in_cargo_lock: true, line: "Cargo.lock:1925"}, hyper_util: {in_cargo_lock: true, line: "Cargo.lock:1945"}, http_body_util: {in_cargo_lock: true, line: "Cargo.lock:1891"}, tokio_rustls: {in_cargo_lock: true, line: "Cargo.lock:5235"}}}
+  OD-11: {question: "how OKR-3 is sharpened for this epic (PRD OQ-4)", recommended: "A: Passable one case over A2A or MCP with a verifying bundle and every served word logged; Good three cases across both protocols; E39 builds and runs all three, E40 grades", options: ["A as stated", "B Passable only"], holds: ["39.0", "39.8"], status: open}
+  OD-12: {question: "how an MCP caller is enrolled", recommended: "A: a configuration table mapping (issuer, subject) to a caller name, intents and aliases, default deny", options: ["A configuration table", "B identity-provider group claim to role"], holds: ["39.5"], status: open}
+
+engineer_decisions:             # settled here by the architect inside the spine; reasons in the design, section 2. Not operator rulings.
+  one_vocabulary_crate: "maos-reach, pure, no maos-* dependency, no I/O; the A2A face and the MCP face adapt its output"
+  words_are_computed_at_read_time: "from the stored view, the live halt registry and the terminal-row flag; never stored"
+  pending_halt_is_needs_input_with_operator_resolver: "and no caller input releases it"
+  resolved_halt_is_terminal_outside: "Terminated REJECTED; Resumed and Overridden FAILED halt_released_task_ended; unknown halt FAILED halt_state_unknown"
+  held_running_task_reads_needs_input: "a running task whose Spirit has a pending halt (or, OD-4, a pending hold) reads INPUT_REQUIRED and may return to WORKING"
+  served_row_before_word: "task.<id>:served, codes only, once per (task, face, word); a failed append is an error, not a word"
+  no_read_before_recovery: "the faces bind after the store's recovery has finished"
+  a2a_keeps_refusing_client_task_ids_and_cancel: "with fixed texts that name the operator as resolver"
+  mcp_is_a_resource_server_only: "no token issuer in MAOS; RFC 9728 metadata names the adopter's issuers"
+  mcp_surface: "stateless, JSON responses only, one tool maos.run_task, Tasks extension, no tasks/list, no notifications, no requestState, no resources, prompts, sampling or roots"
+  effective_rights_are_an_intersection: "configured grant AND token scopes; reads filter by origin and actor"
+  faces_refuse_door_credentials: "X-Maos-Operator-Assertion or the door bearer at a reach face is door_credential_on_reach_face, before authentication"
+  card_trust_is_a_pin_set_plus_an_order: "keys (1 to 3, optional retire_after), epoch or version floor, unsigned HTTP metadata never decides"
+  card_verification_follows_spec_default_removal: "closed field table applied by signer and verifier; unknown members kept as received"
+  own_card_is_dual_signed_during_rotation: "stage, restart, peers add the key, promote; every build journals kids and epoch"
+  extension_uri_form: "URN (urn:maos:a2a:ext:needs-operator:v1, urn:maos:a2a:ext:card-epoch:v1), required false: the a2a-protocol.org prefix is the project's and a URI is an identifier"
+  no_new_dependency: "no new Rust crate; the independent card verifier and the case join are standard-library Python"
+  transcript_is_a_witness: "the bundle's rows are the proof; the join checks consistency"
+
+specs:                          # versions read on 2026-12-25
+  a2a: {version: "1.0", text_read: "v1.0.1 release (2026-05-28); the specification page says Latest Released Version 1.0.0", url: "https://a2a-protocol.org/latest/specification/", release: "https://github.com/a2aproject/A2A/releases/tag/v1.0.1", sections_used: ["3.3.1", "3.3.3", "3.3.4", "3.4.2", "3.4.3", "3.6", "4.1.3", "4.4.4", "7.6.4", "8.4.1", "8.4.3", "8.6", "13.1"], extension_rules: "https://a2a-protocol.org/latest/topics/extensions/"}
+  mcp_core: {version: "2026-07-28", url: "https://modelcontextprotocol.io/specification/2026-07-28.md", versioning: "https://modelcontextprotocol.io/specification/versioning.md", transport: "https://modelcontextprotocol.io/specification/2026-07-28/basic/transports/streamable-http.md", authorization: "https://modelcontextprotocol.io/specification/2026-07-28/basic/authorization.md", discover: "https://modelcontextprotocol.io/specification/2026-07-28/server/discover.md"}
+  mcp_tasks_extension: {id: "io.modelcontextprotocol/tasks", tag: "v0.2.3", tag_date: "2026-11-04", pre_1_0: true, file: "specification/2026-07-28/tasks.md in https://github.com/modelcontextprotocol/ext-tasks", overview: "https://modelcontextprotocol.io/extensions/tasks/overview.md"}
+  rfcs: {jcs: "RFC 8785", jws: "RFC 7515", jwk_thumbprint: "RFC 7638", protected_resource_metadata: "RFC 9728", resource_indicators: "RFC 8707"}
+  docker_agent: {version: "v1.174.0", released: "2026-12-23", licence: "Apache-2.0", url: "https://github.com/docker/docker-agent/releases/tag/v1.174.0", note: "chosen by the operator on 2026-12-25 (the task statement); its hosting and image staging are E38's"}
+
+threat_model:
+  adversaries:
+    C1: "an authenticated outside caller acting beyond its grant"
+    C2: "an unauthenticated party on the network"
+    C3: "a network attacker between the Host and a peer's card endpoint"
+    C4: "the holder of a peer's retired or stolen card key"
+    C5: "a foreign agent (untrusted by default, E38)"
+    C6: "the Host's own crash or restart"
+    O: "an operator who mis-pins or mis-configures (named so the limits are visible)"
+  covered: [operator_verbs_unreachable, halt_not_answerable_by_caller, door_credentials_refused_at_reach_faces, grant_intersection_and_owner_binding, dns_rebinding_origin_check, no_session_table, words_computed_at_read_time, served_row_before_word, fixed_status_text, card_floor_after_first_sight, pinned_keys_only, retired_key_dropped, spec_default_removal_conformance, same_key_retry_returns_original, token_audience_binding]
+  partly: [flood_below_connection_cap, key_theft_at_a_peer, floor_poisoning, halt_loss_at_restart_for_non_cast, indefinite_halt_hold]
+  not_covered: [stale_first_card_and_lost_floor, wrong_pin_by_operator, own_card_key_theft, revocation_channel, hostile_artifact_text, retry_after_window, retry_with_new_key_after_unknown, agent_says_success_falsely, forged_transcript, omitted_row_by_a_lying_host, idp_or_endpoint_compromise]
+
+vocabulary:                     # C-1. Owner: story 39.1 (crate maos-reach). The golden cases are generated from these rows.
+  inputs:
+    view: "stored view: state, reason, halt_id, has_result, terminal_logged, replay_until, accepted_ns, ended_ns (wt/e43:crates/maos-task-store/src/model.rs:122-150)"
+    halt: {values: [none, pending, terminated, resumed, overridden, unknown], source: "live HaltRegistry (crates/maos-kernel-core/src/halt/mod.rs:417, :440); by halt id when stored state is halted, by Spirit when stored state is running"}
+    hold: {values: [none, approval_pending], source: "E38 38.4 hold read; OD-4; absent until that read exists", default_when_unreadable: none}
+    row_logged: "the stored terminal_logged flag"
+  function: "outside_word(view, halt, hold, row_logged) -> {a2a_state, mcp_status, reason, retry, kind, resolver, caller_input, held_since, phrase}; pure; total"
+  states:
+    - {stored: accepted, a2a: TASK_STATE_SUBMITTED, mcp: working}
+    - {stored: running, when: "no pending halt and no pending hold", a2a: TASK_STATE_WORKING, mcp: working}
+    - {stored: running, when: "pending halt, or pending approval hold (OD-4)", a2a: TASK_STATE_INPUT_REQUIRED, mcp: input_required, kind: "halt|approval", resolver: operator, caller_input: not_accepted, held_since: "halt fired_ns or hold created_ns, Host clock"}
+    - {stored: completed, when: "terminal row logged", a2a: TASK_STATE_COMPLETED, mcp: completed}
+    - {stored: completed, when: "terminal row not yet logged", a2a: TASK_STATE_WORKING, mcp: working, note: "OD-5; bounded by one wake; never longer than the writer's retry"}
+    - {stored: failed, reason: "one of the 21 (table below)", a2a: "per reasons", mcp: failed}
+    - {stored: orphaned, a2a: TASK_STATE_FAILED, mcp: failed, reason: orphaned, retry: unknown}
+    - {stored: halted, halt: pending, a2a: TASK_STATE_INPUT_REQUIRED, mcp: input_required, kind: halt, resolver: operator, caller_input: not_accepted}
+    - {stored: halted, halt: terminated, a2a: TASK_STATE_REJECTED, mcp: failed, reason: halt_accepted, retry: "no"}
+    - {stored: halted, halt: "resumed|overridden", a2a: TASK_STATE_FAILED, mcp: failed, reason: halt_released_task_ended, retry: unknown}
+    - {stored: halted, halt: "unknown|none", a2a: TASK_STATE_FAILED, mcp: failed, reason: halt_state_unknown, retry: unknown, note: "never needs-input for a halt nobody can resolve"}
+    - {stored: "any value not above", a2a: TASK_STATE_FAILED, mcp: failed, reason: unmapped_state, retry: unknown}
+  never_inputs: ["interrupted (an in-memory recovery observation, wt/e43:model.rs:5)", "the stored halt_state column (a commit-time snapshot, wt/e43:schema.rs:36-37)"]
+  never_words: [TASK_STATE_CANCELED, TASK_STATE_AUTH_REQUIRED, "cancelled (MCP)"]
+  reasons:                      # exactly the 21 of wt/e43:model.rs:161 plus one fallback; a parity test in maos-bin fails when the sets differ
+    interrupted_effect_unknown: {a2a: TASK_STATE_FAILED, retry: unknown}
+    retry_exhausted: {a2a: TASK_STATE_FAILED, retry: unknown}
+    accept_audit_unavailable: {a2a: TASK_STATE_REJECTED, retry: safe}
+    dispatch_evidence_unavailable: {a2a: TASK_STATE_FAILED, retry: unknown}
+    assertion_not_replayable: {a2a: TASK_STATE_REJECTED, retry: safe, note: "before ANY dispatch (E43 contract line 35); never reached by a peer task"}
+    legacy_interrupted: {a2a: TASK_STATE_FAILED, retry: unknown}
+    dispatch_refused: {a2a: TASK_STATE_REJECTED, retry: safe}
+    session_ended: {a2a: TASK_STATE_FAILED, retry: unknown}
+    spirit_unloaded: {a2a: TASK_STATE_REJECTED, retry: unknown, note: "upgrade to safe by a golden version once 43.6 confirms fail_unstarted is the only writer"}
+    spirit_quarantined: {a2a: TASK_STATE_REJECTED, retry: unknown, note: "as spirit_unloaded"}
+    reply_unavailable: {a2a: TASK_STATE_FAILED, retry: unknown}
+    erased: {a2a: TASK_STATE_FAILED, retry: "no"}
+    peer_origin_unsupported: {a2a: TASK_STATE_REJECTED, retry: safe}
+    deadline_exceeded: {a2a: TASK_STATE_FAILED, retry: unknown}
+    session_changed: {a2a: TASK_STATE_FAILED, retry: unknown}
+    no_answer: {a2a: TASK_STATE_FAILED, retry: unknown}
+    invalid_task: {a2a: TASK_STATE_REJECTED, retry: unknown}
+    inference_refused: {a2a: TASK_STATE_FAILED, retry: unknown}
+    memory_refused: {a2a: TASK_STATE_FAILED, retry: unknown}
+    halt_refused: {a2a: TASK_STATE_FAILED, retry: unknown}
+    extraction_abstained: {a2a: TASK_STATE_FAILED, retry: unknown}
+    unmapped_reason: {a2a: TASK_STATE_FAILED, retry: unknown, note: "the runtime fallback; the parity test makes it unreachable in a build"}
+  retry_values: {safe: "the reason itself proves no dispatch happened", unknown: "the Host cannot rule out an effect", "no": "retrying is meaningless (erased) or ruled out (halt accepted)"}
+  phrases:                      # fixed texts; the only text a status ever carries; never agent or Spirit text
+    submitted: "accepted"
+    working: "running"
+    input_required_halt: "held for a decision by the Host's operator; a reply cannot release it"
+    input_required_approval: "held for an approval by the Host's operator; a reply cannot release it"
+    completed: "completed"
+    failed: "failed"
+    rejected: "not performed"
+    halt_accepted: "the operator accepted the halt as final"
+    halt_released_task_ended: "the operator released the Spirit; this task ended at the halt; send it again"
+    halt_state_unknown: "the halt can no longer be resolved by anyone; this task ended"
+
+wire:
+  a2a:
+    status_message: "ROLE_AGENT message with one text part: the phrase; the same shape as Task::to_value (crates/maos-a2a-http/src/types.rs:74-)"
+    task_metadata:              # beside E43's replayUntil (wt/e43:crates/maos-bin/src/a2a_view.rs:19, :99-101)
+      replayUntil: "ISO 8601, E43's key, unchanged"
+      "urn:maos:a2a:ext:needs-operator:v1": {fields: [reason, retry, kind, resolver, callerInput, heldSince], rule: "a field is present only when it has a value; no halt id, Spirit id, row name or reason outside the closed set"}
+    blocking_send: "returns at a terminal or an interrupted state (A2A 3.3.3); re-reads every blocking_recheck_ms as well as on peer_completed"
+    blocking_recheck_ms: 250
+    follow_up_message: {request: "SendMessage naming taskId or contextId", answer: "UnsupportedOperation (-32004 per crates/maos-a2a-http/src/error.rs)", text: "this task is held for the Host's operator; a reply cannot release it"}
+    cancel: {answer: TaskNotCancelable, unchanged: "crates/maos-bin/src/a2a_authority.rs:233"}
+    list_status_filter: "applies to the computed word, in memory, over the caller's own tasks"
+  mcp:
+    task_fields: [taskId, status, statusMessage, createdAt, lastUpdatedAt, ttlMs, pollIntervalMs]
+    ttlMs: "null until terminal, then the store's result retention in milliseconds"
+    pollIntervalMs: 1000
+    failed_error: {codes: {failed: -32010, rejected: -32011, halt_ended: -32012}, data: "the needs-operator object of the table (reason, retry)", range_note: "outside -32099..-32020, which the client code treats as MCP-reserved (crates/maos-mcp/src/transport/streamable_http.rs:31); unconfirmed against the spec's table"}
+    input_requests: {key: "halt-<n>, unique over the task's life", request: {method: "elicitation/create", params: {mode: form, message: "the input_required phrase", requestedSchema: {type: object, properties: {}}}}, response: "acknowledged with the empty result; changes nothing; one row task.<id>:caller_input_ignored the first time per task"}
+    meta_replay_until: "the same replayUntil value on terminal results (key spelling unconfirmed)"
+
+authority:                      # C-2
+  ladder: "face configuration AND caller grant AND token scopes (MCP); never the union"
+  origin: {a2a: "a2a (existing)", mcp: "mcp (new)"}
+  actor: "the caller's configured name; never subject, token or key"
+  assertion: "none; a peer task never carries one (crates/maos-bin/src/directed_task.rs:705-722)"
+  reads: "filter by (origin, actor); another caller's id and an absent id give the same answer"
+  door_credentials_refused: {headers: ["X-Maos-Operator-Assertion", "the door bearer as Authorization on a face whose token is not a reach token"], code: door_credential_on_reach_face, phase: "before authentication", record: "counter, never a row"}
+  audiences: "the MCP face claims its own through Face::Mounted(\"MCP face\") in the AudienceRegistry (crates/maos-bin/src/tls_listener.rs:139-215); equal to the door's or an A2A audience refuses boot"
+  structure_rules:
+    - "the maos-mcp-server crate depends on no operator_door, maos-control, maos-kernel-core or halt resolver type"
+    - "the A2aBackend trait and the MCP tool list contain no verb that resolves, overrides or accepts a halt, revokes, or changes a budget"
+  consent: "one ReachAuthority (lifted from A2aAuthority in 39.5) calls A2ARouterCore::admit_external for both faces; a denial writes the rupture row first (crates/maos-bin/src/a2a_authority.rs:107-150)"
+  intents: {a2a_existing: ["a2a-task:send", "a2a-task:read", "a2a-task:cancel"], mcp_new: ["mcp-task:run", "mcp-task:read"], note: "mcp-task:cancel is not offered (OD-9)"}
+
+card:                           # C-3 (verify side, 39.3) and C-4 (issue side, 39.4)
+  verify:
+    order:
+      - "fetch through the policed a2a class; 64 KiB; strict JSON"
+      - "drop pinned keys whose retire_after is not after the Host clock; none left is card_key_retired"
+      - "verify by the spec's procedure (default removal by the field table, JCS, ES256) under the unretired keys; existing header refusals stay"
+      - "interface origin equals the configured origin (crates/maos-bin/src/a2a_outbound.rs:384)"
+      - "order check against the floor"
+      - "raise the floor durably before the verdict row says verified"
+      - "one verdict row; no row, no send (crates/maos-bin/src/a2a_outbound.rs:331-345)"
+    verdict_codes_new: [card_key_retired, card_rolled_back, card_changed_without_version, card_changed_without_epoch, card_version_unpinned, card_epoch_malformed, card_floor_unreadable, card_floor_unwritable]
+    verdict_codes_existing: "the jws_code mapping at crates/maos-bin/src/a2a_outbound.rs:248-258 and the origin and size codes; unchanged"
+    never_inputs: [ETag, Last-Modified, Age, Cache-Control, jku, "any key from the network"]
+    no_card_cache: "the Host fetches on every operation (today's behaviour), so there is no stale-cache window; one bounded GET each, at most four in flight (a2a_outbound.rs:53)"
+  field_table:
+    objects: [AgentCard, AgentCapabilities, AgentInterface, AgentSkill, AgentProvider, SecurityScheme, SecurityRequirement]
+    rule: "A2A 8.4.1 and 8.4.3 step 3: REQUIRED fields stay; optional fields explicitly set stay; unset optionals and empty non-required repeated fields are removed before canonicalization; a member the table does not know is kept as received"
+    builder_test: "the card builder emits nothing the rule would strip (crates/maos-a2a-http/src/card.rs:111-165)"
+  keys_config:
+    form: "[[host.a2a.outbound]] key = {JWK} (existing) OR keys = [{JWK, retire_after = ISO 8601 UTC (optional)}, ...] with one to three entries; both together refuse boot"
+    card_version: "optional exact version string; the OD-6 B form"
+    jku_and_network_keys: refused
+  order_rules:
+    with_epoch: "epoch is an integer 0..2^53-1; lower than the floor is card_rolled_back; equal with different canonical bytes is card_changed_without_epoch; higher raises the floor"
+    without_epoch: "version of exactly MAJOR.MINOR.PATCH decimal integers: lower is card_rolled_back, equal with different bytes is card_changed_without_version; any other shape needs card_version or is card_version_unpinned"
+    first_sight: "sets the floor; the stated limit"
+  floor_file: {path: "<data root>/a2a/card-floor/<peer>.json", mode: "0600", write: "same-directory temp, sync_all, rename, parent sync (crates/maos-persistence/src/lib.rs:1-26)", schema: "maos.a2a-card-floor.v1", fields: [schema, peer, kid, epoch, version, card_sha256, first_seen_unix, last_seen_unix], survives: "key rotation", lost_by: "restore of the data root (stated)"}
+  operator_verbs: {show: "prints the floor", accept: "accept <peer> --sha256 <digest> takes a changed same-version card; writes a row", reset: "clears the floor; writes a row"}
+  issue:
+    extensions: [{uri: "urn:maos:a2a:ext:needs-operator:v1", required: false, params: {states: ["TASK_STATE_INPUT_REQUIRED"], resolver: operator, replyToHeldTask: unsupported, metadataKey: "urn:maos:a2a:ext:needs-operator:v1"}}, {uri: "urn:maos:a2a:ext:card-epoch:v1", required: false, params: {epoch: "integer", issuedAt: "ISO 8601 UTC"}}]
+    capabilities_unchanged: {streaming: false, pushNotifications: false, extendedAgentCard: false}
+    epoch_file: {path: "<data root>/a2a/card-epoch.json", mode: "0600", fields: [epoch, card_set_sha256], rule: "increment and store before serving only when the canonical card set with the epoch removed differs from the stored hash; an unwritable store refuses the listener's start (host_config_a2a)"}
+    rotation: {stage: "writes card-signing-key.next.p8 (0600, create-by-link) and its public JWK", boot: "two signatures when next is present and valid; next present and unreadable, loose or not P-256 PKCS#8 refuses the listener's start", promote: "next becomes current, the old file is renamed .retired", abandon: "removes next", max_signatures: "4 (crates/maos-a2a-http/src/jws.rs:24)", cache_wait: "step 3 of the procedure waits at least the served Cache-Control max-age (crates/maos-a2a-http/src/server.rs:531)"}
+    boot_row: {name: "a2a.card_key", fields: [alias, epoch, card_sha256, kids], once_per: "boot"}
+  independent_verifier: {path: "tools/verify-agent-card/verify_card.py", language: "Python standard library only", does: "ES256 verify by big-integer arithmetic, JCS for the card subset (strings, integers, booleans, null, arrays, objects; floats refused), the field table, the pin file, the same verdict codes", author_rule: "not the author of 39.3 or 39.4"}
+
+mcp_face:                       # C-5. Owner: 39.5
+  crate: "crates/maos-mcp-server (new): hyper, hyper-util, http-body-util, tokio, tokio-rustls, serde_json, maos-reach; no other maos-* dependency"
+  mount: "Face::Mounted(\"MCP face\") on the shared async TLS driver (crates/maos-bin/src/tls_listener.rs:953-)"
+  endpoint: "POST <public_url>/mcp; PRM at the RFC 9728 well-known path"
+  transport_rules: ["every message a new POST", "Accept lists application/json and text/event-stream; the answer is application/json only", "MCP-Protocol-Version header equals _meta protocolVersion else 400 HeaderMismatch", "Mcp-Method required; Mcp-Name for tools/call", "unimplemented method is 404 with -32601", "Origin validated: invalid is 403; the allow-list is empty by default (admits only requests with no Origin)"]
+  methods: [server/discover, tools/list, tools/call, tasks/get, tasks/update, tasks/cancel]
+  discover: {supportedVersions: ["2026-07-28"], capabilities: {tools: {}, extensions: {"io.modelcontextprotocol/tasks": {}}}}
+  tool:
+    name: "maos.run_task"
+    arguments: {agent: "an exposed alias the caller is granted", text: "string, at most the A2A text limit (32 KiB)", idempotencyKey: "1 to 128 characters of [A-Za-z0-9._~:-]"}
+    required: [agent, text, idempotencyKey]
+    without_tasks_extension: "MissingRequiredClientCapability; never a blocking call"
+    result: "CreateTaskResult (resultType task) only after the store commit"
+    refusals: [idempotency_key_required, alias_not_granted, text_too_large, task_quota_exceeded, cancel_unsupported]
+  authorization: {server_role: "OAuth 2.1 resource server only", metadata: "RFC 9728 with authorization_servers = the configured issuers and the canonical resource URI", challenge: "401 with WWW-Authenticate: Bearer resource_metadata=\"...\"", audience: "the canonical MCP server URI (RFC 8707)", algorithms: "RS256 and ES256, as the A2A face (crates/maos-bin/src/a2a_listener.rs:59)", issuer_selection: "unverified iss selects a verifier and is believed only after it verifies (a2a_listener.rs:582-594)", enrolment: "OD-12", scopes: ["maos.task.run", "maos.task.read"]}
+  store_scope: {name: mcp, key: "(caller name, Spirit id, idempotencyKey)", edit: "additive Scope::Mcp and peer-generic limits in the E43 store, landed by 39.5 under E43's review (wt/e43:crates/maos-task-store/src/keys.rs:11-15, model.rs:62-70)"}
+  not_offered: [tasks/list, notifications/tasks, subscriptions/listen, requestState, resources, prompts, sampling, roots, streaming responses]
+
+host_configuration:             # AD-15: additive keys; absent means closed. Table shape: crates/maos-bin/src/host_a2a.rs and docs/adr/ADR-071-host-configuration-file.md
+  "[host.a2a.outbound] keys": "list of one to three JWKs with optional retire_after (39.3)"
+  "[host.a2a.outbound] card_version": "exact version string for a peer whose version is not MAJOR.MINOR.PATCH (39.3)"
+  "[host.mcp]": "absent = no MCP listener; keys: bind, public_url, tls_cert, tls_key, audience (default <public_url>/mcp), allowed_origins (default empty), [[expose]] alias+spirit, [[client]] name+issuer+subject+intents+aliases, limits as [host.a2a.limits] (39.5)"
+  "[host.reach] blocking_recheck_ms": "default 250; at least 50 (39.2)"
+  refusals: "a configured but unsupported key fails boot (host_config_a2a for A2A keys, host_config_mcp new for MCP keys); both registered in docs/errors/error-catalog.json"
+
+retry:
+  a2a: "scope a2a (peer, Spirit, messageId) with the request fingerprint; same body returns the original task; changed body is InvalidParams (E43 contract a2a, line 100)"
+  mcp: "scope mcp (caller, Spirit, idempotencyKey); same rule; the key never reaches a row"
+  window: "replayUntil from the terminal commit (E43 design line 50); a retry after it is a new task, as published"
+  after_restart: "the original's current word; never completed for a task recovery did not see complete"
+
+log_rows:                       # codes only (INV-11); written before the word is served
+  served: {name: "task.<id>:served", fields: [face, word, reason, kind, actor], once_per: "(task, face, word)", on_failure: "the call errors; no word"}
+  caller_input_ignored: {name: "task.<id>:caller_input_ignored", fields: [face, actor], once_per: task}
+  card_key: {name: "a2a.card_key", fields: [alias, epoch, card_sha256, kids], once_per: boot}
+  card_floor: {name: "a2a.card_floor", fields: [peer, action, kid, epoch_or_version], when: "accept and reset only"}
+  existing_unchanged: ["a2a.send.blocking_bound (crates/maos-bin/src/a2a_listener.rs:815-833)", "the outbound card verdict row (a2a_outbound.rs:331-345)", "task.<id>:accepted and the terminal row (E43)"]
+
+foreign_runner:                 # C-6. Owner: 39.7
+  registers: "a TaskRunner (crates/maos-bin/src/directed_task.rs:213) per foreign Spirit through DirectedTasks::register (:518)"
+  session: "one task is one ACP session (session/new, cwd /tmp, no MCP servers: E38 D7)"
+  stop_reasons:
+    end_turn: {outcome: completed, text: "through the existing redaction before the store"}
+    refusal: {outcome: failed, reason: inference_refused}
+    max_tokens: {outcome: failed, reason: no_answer}
+    max_turn_requests: {outcome: failed, reason: no_answer}
+    cancelled: {outcome: failed, reason: session_ended}
+    run_stopped_or_agent_exit: {outcome: failed, reason: session_ended}
+    deadline: {outcome: failed, reason: deadline_exceeded, bound: "the existing port.turn_budget() (crates/maos-bin/src/installed_spirits.rs:517); suitability unconfirmed"}
+    unknown_stop_reason: {outcome: failed, reason: no_answer, note: "never treated as end_turn"}
+  agent_text: "only ever the artifact; never a status, reason or phrase"
+  needs_from_e38:
+    turn_call: "run_turn(spirit_id, prompt_text, deadline) -> TurnEnd {stop_reason, text} over the ACP client of 38.6"
+    holds_read: "pending holds of a run readable by Spirit and time, as halt_for_task reads halts (38.4); needed only for OD-4 A"
+    halt_identity: "the foreign Spirit's pid and id resolve in the halt registry (halt_metadata_for_spirit); unconfirmed"
+    if_missing: "39.7 stops and asks Main"
+
+case:                           # C-7. Owner: 39.0 (freeze) and 39.8 (run)
+  corpus: "crates/maos-eval/fixtures/real-case-v2/ (a new version; real-case-v1 is E38's and is pinned, never edited)"
+  agent: "Docker Agent v1.174.0 as E38 hosts it (the lock is E38's)"
+  backend: "E38's deterministic local backend; no paid call; no spend in this epic"
+  callers: {C1: "a2a-sdk over A2A: card verified under an out-of-band pin; task completes", C2: "mcp SDK with the Tasks extension: halt raised on the run; input_required; tasks/update ignored with a row; operator resolves provided_context at the door; working then completed", C3: "A2A second run: Host killed between acceptance and answer; restarted; same-messageId retry returns the one task; each expected effect arrives once"}
+  expected: "ordered words per case, the expected answer hash, the dispatch-row count per task, the served rows per (task, face, word)"
+  independence: "the generator is written by someone other than the builders of 39.2 to 39.7, shares no source with the Host, and its card cases agree with tools/verify-agent-card and (OD-7) the SDK"
+
+evidence_join:                  # tools/verify-reach/verify_reach.py, standard library only
+  inputs: [bundle directory or tar (E36), caller transcript files, the case's expected file]
+  runs_after: "tools/verify-evidence/verify.py accepts the bundle"
+  checks:
+    - {id: J1, fails: "a (task, face, word) in a transcript has no task.<id>:served row with the same codes"}
+    - {id: J2, fails: "a served COMPLETED has no accepted row or no terminal row for the task id"}
+    - {id: J3, fails: "a served INPUT_REQUIRED precedes its halt row, or follows the resolution row with no WORKING row between"}
+    - {id: J4, fails: "the a2a.card_key kid is not the kid the caller's verification printed"}
+    - {id: J5, fails: "a task has more than one dispatch row where the case expects one"}
+    - {id: J6, fails: "any row holds task text, an answer, a token, an idempotency key or a planted marker"}
+  latency_source: "row timestamps (the Host's clock), never the caller's"
+
+controls:                       # AD-11; each row is added by its own story with its fault test; all closed
+  reach_word_table: {mode: closed, story: "39.1", fault: "a store value with no row reads FAILED, never WORKING", planted_red: "add a reason or state with no row; map halted to needs-input regardless of the registry"}
+  reach_halt_join: {mode: closed, story: "39.2", fault: "registry unreadable or halt unknown", planted_red: "read the stored halt_state; serve needs-input for unknown"}
+  reach_caller_input: {mode: closed, story: "39.2, 39.6", fault: "a reply, update or cancel arrives for a held task", planted_red: "let a reply reach the resolver; let tasks/cancel acknowledge"}
+  reach_served_row: {mode: closed, story: "39.2", fault: "the served-row append fails", planted_red: "serve the word anyway"}
+  reach_recovery_gate: {mode: closed, story: "39.2", fault: "a read arrives while recovery runs", planted_red: "bind the face before recovery completes"}
+  reach_authority: {mode: closed, story: "39.5", fault: "a door type, a second tool or the operator assertion header reaches the MCP face", planted_red: "add maos-control to the crate; add resolve_halt; accept the header"}
+  reach_idempotency: {mode: closed, story: "39.5", fault: "an unkeyed maos.run_task", planted_red: "accept it as a fresh task"}
+  reach_origin: {mode: closed, story: "39.5", fault: "a foreign Origin", planted_red: "accept it"}
+  a2a_card_admit: {mode: closed, story: "39.3", fault: "retired key, rolled-back card, changed same-epoch card, cache header", planted_red: "accept a retired key; skip the order check; let an ETag decide; write the verdict before the floor"}
+  a2a_card_floor: {mode: closed, story: "39.3", fault: "the floor file is unreadable or unwritable", planted_red: "treat an unreadable floor as first sight"}
+  a2a_card_issue: {mode: closed, story: "39.4", fault: "a staged key is unreadable; the epoch store is unwritable", planted_red: "serve one signature; serve without journaling the epoch; emit an empty non-required repeated field"}
+  reach_foreign_runner: {mode: closed, story: "39.7", fault: "an unknown stop reason or agent text in a status", planted_red: "treat unknown as end_turn; copy agent text into a phrase"}
+  reach_case_join: {mode: closed, story: "39.8", fault: "a transcript word with no row; completed with no terminal row; a marker in a row", planted_red: "one of each"}
+
+measurement:                    # PROPOSED bands and rule; the operator ratifies them at inception (PRD OQ-4, OD-11). Nothing here is accepted.
+  okr_3:
+    moves: "OKR-3 Real cases (graded at E40's exit, by the operator, a user and an LLM judge)"
+    passable: "one case: Docker Agent called from outside over A2A or MCP; its bundle verifies with the E36 verifier at 100 percent of rows; the join J1 to J6 passes; every served word has a row"
+    good: "three cases across both protocols (C1, C2, C3), each as passable"
+    excellent: "not agreed while outside users are out of scope (PRD OQ-14)"
+  counter_metrics:
+    served_rows_per_task_per_face: {bound: 5, measured_by: "rows against polls in 39.8: 10 pollers at 10 Hz for 60 s produce rows equal to distinct words, not polls"}
+    halt_to_word_latency: {proposed_p99_ms: 1000, source: "Host row timestamps (halt row to served INPUT_REQUIRED row) over 100 runs of the held-run case", note: "a design number, not a measurement; 39.8 measures"}
+    append_latency: "unchanged: served rows are written off the append path (a2a_listener.rs:815-833 pattern); E36's rule applies"
+  rule: "a number in this table becomes a band only when the operator ratifies it at the epic's inception; a measured value is reported with its run id"
+
+fixture:                        # story 39.0; the golden set is frozen before any E39 code
+  paths: ["crates/maos-eval/fixtures/reach-v1/", "crates/maos-eval/fixtures/real-case-v2/"]
+  manifest: "maos.golden-fixture.v1"
+  case_groups:
+    words: "every stored state x halt value x row flag; every one of the 21 reasons; the unmapped fallbacks; the held-running rows"
+    halt_answers: "A2A follow-up, A2A cancel, MCP update (outstanding and not), MCP cancel, a tool named resolve_halt, the operator assertion header, the door bearer, a scoped token without the intent, a same-name caller on the other face"
+    cards_verify: "pinned, unpinned, retired, dual-signed, tampered, duplicate members, jku, jwk, x5c, crit, unprotected header, five signatures, empty extensions array signed stripped, rolled back, same epoch different bytes, same version different bytes, non-semver version with and without card_version, ETag change only"
+    cards_issue: "epoch increment on change only, stage, dual signature, promote, abandon, unreadable staged key, unwritable epoch store, the boot row"
+    mcp_wire: "discover, tools/list per caller, run_task with and without the extension, without a key, bad Origin, mismatched protocol header, unknown method, get/update/cancel for owner and for a stranger, held task, completed, failed, rejected, replayUntil"
+    retry: "same key after a kill, changed body, after the window, new key after interrupted_effect_unknown, read during recovery"
+    foreign_runner: "each ACP stop reason, an unknown one, an agent text naming a state, a hold, a halt resolved three ways"
+    case: "C1, C2, C3 with their expected words, hashes, dispatch counts and served rows"
+  pin_of_e38: "tree sha256 of real-case-v1 at its freeze commit, recorded in the manifest"
+  second_implementation: "tools/verify-agent-card for the card cases; a2a-sdk and mcp SDK parse the wire cases (OD-7)"
+  gate: "xtask/frozen-fixtures.toml gains two frozen rows and one [[epic_order]] rule for the E39 subject pattern and the implementation paths (crates/maos-reach, crates/maos-mcp-server, tools/verify-agent-card, tools/verify-reach)"
+
+stories:
+  - {id: "39.0", title: "Golden set reach-v1, case version real-case-v2, independent generator, freeze gate rule", covers: [E39-REQ-01], after: ["35.1"]}
+  - {id: "39.1", title: "maos-reach: words, reasons, authority constants, card order rules; parity with the store", covers: [E39-REQ-02], after: ["39.0", "43.3"]}
+  - {id: "39.2", title: "The A2A face carries the table", covers: [E39-REQ-03], after: ["39.1", "43.6", "43.8"]}
+  - {id: "39.3", title: "Peer card verification enforced", covers: [E39-REQ-04], after: ["39.0"]}
+  - {id: "39.4", title: "The Host's own card: epoch, extensions, dual-signed rotation", covers: [E39-REQ-05], after: ["39.2", "39.3"]}
+  - {id: "39.5", title: "The MCP face: transport, authorization, one tool", covers: [E39-REQ-06], after: ["39.0", "39.1", "35.10", "43.3"]}
+  - {id: "39.6", title: "MCP tasks carry the table", covers: [E39-REQ-07], after: ["39.5", "43.6"]}
+  - {id: "39.7", title: "A foreign agent as a directed-task target", covers: [E39-REQ-08], after: ["39.1", "38.4", "38.6"]}
+  - {id: "39.8", title: "The real case, its evidence and its join", covers: [E39-REQ-09], after: ["39.2", "39.4", "39.6", "39.7", "36.3", "38.10", "43.9"]}
+
+stories_size: {prd_stories: 7, this_plan: 9, reasons: ["39.7 is not in the PRD: no call from outside reaches a real agent without it", "the card work is two trust boundaries (consume, issue) and the MCP work is two (listener and authorization, the table on the second wire); 39.0 is mandatory by AD-12"]}
+largest_story: "39.5; its plan checkpoint splits it at the authorization half"
+
+claims_and_boundaries:          # for RELEASE-HOLDS.md, written by 39.8
+  new_claims:
+    - "A halt held for the operator reads as needs-input on A2A and MCP and cannot be released by an outside caller."
+    - "A peer card is verified under pinned, unretired keys, refused when older than the floor, and nothing is sent without a verified verdict row."
+    - "Every state word served to an outside caller has a row in the log."
+  recorded_boundaries:
+    - "First sight of a peer card sets its floor; a restore of the data root resets it."
+    - "No card revocation channel: a stolen peer or Host card key verifies until its pin is removed."
+    - "A pending halt does not expire; only the operator releases it; a halt on a Spirit outside the standing cast does not survive a restart and reads FAILED halt_state_unknown."
+    - "retry: unknown means the Host cannot rule out an effect; a retry with a new key is the caller's choice."
+    - "A held approval reads as WORKING until it expires when OD-4 is answered B."
+    - "The artifact text is untrusted data for the caller."
+    - "The caller's transcript is a witness; the join checks consistency, not honesty."
+
+unconfirmed:                    # facts the architect could not confirm; each names where it is checked
+  - {fact: "a2a-sdk 1.4.1 verifies card signatures and how it canonicalizes", checked_in: "39.4, 39.8"}
+  - {fact: "mcp SDK 2.4.1 implements the Tasks extension v0.2.3 client side and renders an empty elicitation", checked_in: "39.8"}
+  - {fact: "fixed versions of the advisories listed for rmcp, mcp and a2a-sdk", checked_in: "OD-7 and OD-10 rulings"}
+  - {fact: "AuthenticatedPrincipal.attributes carries the scope claim", checked_in: "39.5"}
+  - {fact: "a hold (38.4) is readable by Spirit and time; the shape of 38.6's turn call; the foreign Spirit's halt identity", checked_in: "39.7 (stops and asks if missing)"}
+  - {fact: "a foreign Spirit is part of the standing cast for halt carry-over", checked_in: "39.8 (C2 and the restart behaviour)"}
+  - {fact: "E43 4.x: terminal_logged write order, the recovery-complete signal, sole writers of spirit_unloaded and spirit_quarantined, the Limits shape", checked_in: "39.1 and 39.2 read 43.6 and 43.8 as built"}
+  - {fact: "MCP reserved error range, _meta key rules, full server/discover schema", checked_in: "39.0 (re-read) and 39.5"}
+  - {fact: "A2A v1.0.1 diff beyond its three release-note lines", checked_in: "39.0"}
+  - {fact: "RFC 9728 path rules for a resource with a path component", checked_in: "39.5"}
+  - {fact: "standard-library P-256 verification speed; Python 3.11 in the CI image", checked_in: "39.3 and 39.8"}
+  - {fact: "the turn budget at installed_spirits.rs:517 suits a foreign agent; Docker Agent v1.174.0's ACP behaviour, staging and CI licence terms", checked_in: "39.7 and E38's provenance"}
+  - {fact: "the local OIDC test issuer of the existing journeys can serve the case's tokens", checked_in: "39.8"}
+  - {fact: "no build, test, benchmark or outside-client run was made for this design", checked_in: "every story"}

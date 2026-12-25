@@ -1,0 +1,202 @@
+# Epic 41 "Signed, capability-scoped skills and tools": nine slices, table order is build order. Design version 1.0.0.
+# Nothing is decided by the operator yet. The register is the architecture document, section 3, and contract.yaml operator_decisions: OD-1 to OD-9 with the architect's recommendation. A slice that an OD holds says so in its notes.
+# The PRD sizes E41 at 7 (5 to 10). This design has nine. The two beyond seven: slice 0 is the golden-first slice AD-12 requires (E37 took it as 37.0); slice 7 is a spike that answers PRD OQ-11, can be dropped without changing the Good band, and is not on the release path.
+# Ids follow E35, E37 and E43: plain integers, other epics' ids as strings ("37.2" in `after`). The epic declares after E37 and E38 only, so no slice waits on an E35 or E36 id (check-ticket-tree: undeclared-after).
+# Every slice names the key result or invariant it moves, the control rows it adds, an observable acceptance and one planted red per control in its verify line. Kernel forecast: 0 tokei for every slice (AD-1; design section 10).
+# The epic's covers are the requirements E41-REQ-01 to E41-REQ-09 written in the architecture document, section 15.
+
+[[entry]]
+id = 0
+type = "story"
+title = "The skill-and-tool golden set, the pins of E36's and E37's fixtures and the OKR-4 claim text are frozen before any code"
+description = "Commit the versioned fixture `crates/maos-eval/fixtures/skill-admission-v1/` in a preparatory commit: manifest vectors (a valid skill, a valid tool server, and one invalid file per refusal of contract `manifest`: unknown field, duplicate key, 33 capabilities, a wildcard-looking selector, a path with `..`, a bad semver, a kind that disagrees with the pin), signature vectors made by a second implementation (domain separation both ways: a segment-manifest, index, note and receipt signature never verifies as a skill manifest and conversely), the admission scenario table with its expected code for each of at least thirty cases (unsigned, unanchored, wrong key, tampered file, extra file, symlink swapped after hashing, version reuse, downgrade, expired, revoked, broad capability without acceptance, authored skill with and without the operator's key), the update sequence, the descriptor cases (renamed tool, changed schema, extra tool, a listing that never ends, one that times out, one that returns 9 pages), the runtime-refusal cases for a mediated tool and for a WASM guest with the number of requests that must reach a loopback server (zero), the inventory cases (a ninth server variant, a configured server with no manifest, an empty denominator, a self-signed set), and the upgrade cases (an unsigned skill in use today). Add the pin of `evidence-core-v1` and `evidence-anchor-v1` and the claim text of contract `claims_and_boundaries`. Extend `xtask check-fixture-frozen` to the new directory."
+verify = "The runner prints every case id of the manifest and the digest of the three fixtures. The check fails each planted case: an empty fixture, a one-byte edit of any input or expected file, a fixture committed after the first E41 code commit, a manifest case with no expected file, an `e36_fixture` or `e37_fixture` pin that does not match its tree, a signature vector whose second implementation disagrees, a case list that contradicts the recorded answer to OD-1 to OD-7 once the operator has answered, and a claim text that says Excellent. The gate passes on today's tree with `evidence-core-v1` and `evidence-anchor-v1` unchanged and fails by name on one byte of either. Planted reds: the unsigned case marked admitted; the domain-separation vector with the prefix removed; a ninth-variant case expecting 100%."
+covers = ["E41-REQ-01"]
+okrs = ["OKR-4"]
+invariants = ["INV-4", "INV-8", "INV-10"]
+context = ["_bmad-output/initiative-proven-composable-host/tickets/epic-41-signed-capability-scoped-skills-and-tools/arch-epic-epic-41-signed-capability-scoped-skills-and-tools/contract.yaml", "_bmad-output/initiative-proven-composable-host/tickets/epic-37-anchor-algorithms-and-evidence-tail/arch-epic-epic-37-anchor-algorithms-and-evidence-tail/contract.yaml", "crates/maos-eval/fixtures", "tools/verify-evidence/verify.py", "xtask/src/check_fixture_frozen.rs", "xtask/src/check_corpus.rs"]
+after = ["37.0"]
+hitl = true
+risk = "high"
+refine = true
+plan_checkpoint = true
+references = [
+  "architecture — _bmad-output/initiative-proven-composable-host/tickets/epic-41-signed-capability-scoped-skills-and-tools/arch-epic-epic-41-signed-capability-scoped-skills-and-tools/arch-epic-epic-41-signed-capability-scoped-skills-and-tools.md#12-threats-covered-and-not-covered",
+  "architecture — _bmad-output/initiative-proven-composable-host/tickets/epic-41-signed-capability-scoped-skills-and-tools/arch-epic-epic-41-signed-capability-scoped-skills-and-tools/contract.yaml (fixture cases are listed by contract codes, controls, claims_and_boundaries)",
+  "architecture — _bmad-output/initiative-proven-composable-host/arch-spine-proven-composable-host/arch-spine-proven-composable-host.md (AD-12, AD-14)",
+]
+notes = ["The case list is selected for the recommended answers of OD-1 to OD-7 and changes by a new version directory and an explicit regrade if the operator answers otherwise; nothing in the set waits for an answer except the cases that name an OD. The golden set holds no network exchange: the descriptor cases run against a loopback server the harness owns. The second implementation of the signature vectors is the standalone verifier's Ed25519 routine (name unconfirmed until this story reads it)."]
+
+[[entry]]
+id = 1
+type = "story"
+title = "A skill or tool manifest is a strict document with a detached signature that verifies under no other purpose, against keys pinned for its kind and id"
+description = "Add the `maos.skill-manifest.v1` codec to `maos-skill` (strict, 64 KiB, unknown fields and duplicate keys refused, the capability grammar and its limits, the schema subset for tool inputs). Add `Purpose::SkillManifest` with the prefix `maos.skill-manifest.v1` LF, `KeyUse::Skill` (never returned by `KeyUse::parse`) and the verification function that builds one `PinnedKey` per key the pins file lists for the kind and id. Add `PinKind::Skill` and `PinKind::Tool` to the domain port and to the pins parser (file version stays 1). Add offline `maosctl skills keygen`, `sign` and `verify`, which open no socket and exist in every build. No admission, no ledger and no Host change beyond the pins parser."
+verify = "Every manifest and signature vector of the frozen set reproduces and verifies here and in the second implementation; each invalid manifest returns its named code. A signature made for `Purpose::Manifest`, `Index`, `Note` or `Receipt` never verifies as a skill manifest and a skill manifest signature never verifies as any of them; a tool manifest signed for kind `tool_server` never verifies as `skill` even under a key pinned for both names. The pins file with kinds `skill` and `tool` parses; a Host without this story refuses it; an unknown kind is still `publisher_pins_invalid`. E36's note, manifest and receipt tests and the 37.0 and E41.0 gates stay green and `verify.py` still refuses the word `skill` in a trust file. Planted reds, each failing a named vector: sign the manifest with the segment-manifest prefix; verify with the key list of every pins entry instead of the entry for the kind and id; accept a duplicate key by keeping the last; accept `required_signatures` of zero."
+covers = ["E41-REQ-02"]
+okrs = ["OKR-4"]
+invariants = ["INV-4", "INV-10"]
+context = ["_bmad-output/initiative-proven-composable-host/tickets/epic-41-signed-capability-scoped-skills-and-tools/arch-epic-epic-41-signed-capability-scoped-skills-and-tools/contract.yaml", "crates/maos-audit/src/signature.rs", "crates/maos-skill/src/schema.rs", "crates/maos-domain/src/publisher_trust.rs", "crates/maos-bin/src/publisher_trust.rs", "crates/maos-cli/src/subcommands.rs", "docs/errors/error-catalog.json"]
+after = [0, "37.2"]
+hitl = false
+risk = "high"
+refine = true
+plan_checkpoint = true
+references = [
+  "architecture — _bmad-output/initiative-proven-composable-host/tickets/epic-41-signed-capability-scoped-skills-and-tools/arch-epic-epic-41-signed-capability-scoped-skills-and-tools/arch-epic-epic-41-signed-capability-scoped-skills-and-tools.md#5-seam-s1-the-manifest-document-and-its-signature",
+  "architecture — _bmad-output/initiative-proven-composable-host/tickets/epic-41-signed-capability-scoped-skills-and-tools/arch-epic-epic-41-signed-capability-scoped-skills-and-tools/contract.yaml (manifest, capability_grammar, signature)",
+  "architecture — _bmad-output/initiative-proven-composable-host/arch-spine-proven-composable-host/arch-spine-proven-composable-host.md (AD-2, AD-14)",
+]
+notes = ["Waits for 37.2 because both edit `signature.rs`; the policy additions of 37.2 (required algorithms, key id v2) are read there. OD-1 holds only the key-use wording and the report (slice 6), not this code. `KeyUse::Skill` is in-process; the trust file and `verify.py` are untouched. The `ambient_authority_keys` list is the part of Claude Code's frontmatter reference the architect read; this story completes it from the full page and records the page date."]
+
+[[entry]]
+id = 2
+type = "story"
+title = "A skill is admitted only when signed, pinned and approved by digest, is read from the Host's copy, and is refused below its floor, at a reused version and after revocation"
+description = "Add the admission ledger (`skill-admission.json`, entries, floors, revocations) and the Host copy `skill-store/<digest>/` to `maos-skill`, with bounded typed reads (size, symlink, special file). Add `maos_skill::verified::load`. Change `check_declared_skills` to resolve `uses` from the ledger and the copy and to compare required capabilities by selector. Add `GovernanceEventKind::SkillAdmission`. Add `maosctl skills show`, `approve --manifest-digest [--accept-broad] [--allow-downgrade] [--sign-with]`, `revoke` (operator and imported statement) through the operator door when the daemon runs. On revocation recompute the table of slice 4's input set and call `revoke_all_for_pid` for each affected pid. Add the control rows `skill_admission`, `skill_content_binding`, `manifest_version_floor` and `skill_revocation` and the `skill_admission_` family."
+verify = "Against the frozen scenarios: an unsigned, unanchored, wrong-key, tampered, extra-file, expired, below-floor, same-version-other-digest and revoked skill is refused with its code and leaves the ledger and the store byte-identical; a skill approved with a digest other than the one shown is refused; editing the file in a discovery root after approval changes nothing the accessor returns; editing the Host copy by one byte makes the accessor return `skill_admission_content_changed`; a symlink swapped in after the hash is not followed; a 2 GiB file, a FIFO and a symlink to a device in a root are refused in bounded time without allocating the file; an authored skill is `Pending` and unusable until the operator signs with a pinned key; a revocation makes a token minted before it fail `verify_and_audit`. The golden unsigned case is refused at `check_declared_skills` and at `maosctl skills approve`. Planted reds, one per control, each failing a named test: admit when no signature file exists and no pins file is configured; read the root at use; compare version strings lexically; record the revocation and skip `revoke_all_for_pid`."
+covers = ["E41-REQ-03"]
+okrs = ["OKR-4"]
+invariants = ["INV-2", "INV-4", "INV-5", "INV-6"]
+context = ["_bmad-output/initiative-proven-composable-host/tickets/epic-41-signed-capability-scoped-skills-and-tools/arch-epic-epic-41-signed-capability-scoped-skills-and-tools/contract.yaml", "crates/maos-skill/src/admission.rs", "crates/maos-skill/src/store.rs", "crates/maos-skill/src/discovery.rs", "crates/maos-bin/src/admission.rs", "crates/maos-bin/src/operator_door.rs", "crates/maos-cli/src/subcommands.rs", "crates/maos-domain/src/governance.rs", "docs/controls/failure-modes.toml"]
+after = [1]
+hitl = false
+risk = "high"
+refine = true
+plan_checkpoint = true
+references = [
+  "architecture — _bmad-output/initiative-proven-composable-host/tickets/epic-41-signed-capability-scoped-skills-and-tools/arch-epic-epic-41-signed-capability-scoped-skills-and-tools/arch-epic-epic-41-signed-capability-scoped-skills-and-tools.md#6-seam-s2-skill-admission-use-update-downgrade-revocation",
+  "architecture — _bmad-output/initiative-proven-composable-host/tickets/epic-41-signed-capability-scoped-skills-and-tools/arch-epic-epic-41-signed-capability-scoped-skills-and-tools/contract.yaml (admission_ledger, skill_store, revocation_statement, governance_event, controls)",
+  "spec — https://theupdateframework.github.io/specification/latest/ (rollback and freeze checks; read 2026-12-25)",
+]
+notes = ["The largest slice; it is held whole because admission, copy, floor and revocation share the ledger's one writer. The plan checkpoint may split revocation if the plan exceeds one agent's work. Held by OD-2 (no warning release), OD-5 (authored skills), OD-6 (revocation sources). The plan checkpoint confirms whether the operator door can carry the digest and key arguments without a wire change; if not it stops and asks Main. Stated limit: a restored older ledger erases the floor and revocations; detection is the log row digest."]
+
+[[entry]]
+id = 3
+type = "story"
+title = "A configured MCP server runs only with an admitted signed manifest, its tool list is checked within bounds, and a call outside the manifest is refused before the wire on both the call and the write path"
+description = "Add the `tool_server` kind to the ledger, the build gate in `live_mcp_client` (endpoint origin, manifest, transport; stdio refused), `McpClient::list_tools` as a default method, the bounded descriptor check (pages, bytes, deadline, one in flight, negative cache, 300 s), suspension on drift, and the decorator over `call` and `prepare_write` at the three wrap sites with the schema-subset argument check. Add the Host key `tool_manifests_dir` (absent: closed), `maosctl tools show`, `approve`, `resume`, the control rows `tool_server_admission`, `tool_descriptor_drift` and `tool_call_manifest_gate` and the `tool_admission_` family. Replace the hand-written array of eight servers by `McpServer::ALL` beside an exhaustive match."
+verify = "Against a loopback server the harness owns: a configured server with no manifest, a manifest signed by an unpinned key, an origin that differs from the URI and a stdio transport each leave the client unbuilt and send no byte; a tool not in the manifest, arguments that fail the declared schema and a suspended server are refused with zero requests received (counted at the loopback), on `call` and on `prepare_write`; a renamed tool and a changed `inputSchema` suspend the server on the next check and refuse every call until it is resumed; a server that never answers, one that answers after the deadline and one that returns nine pages are each a refused call in bounded time with one check in flight and one negative cache entry; descriptions and annotations never appear in anything the Host sends on. The Butler lanes and the Researcher still make their calls against a fully admitted loopback server. The golden unsigned server is refused. Planted reds, one per control: build the client of a server whose manifest is missing; compare tool names only, or accept a call when the listing times out; wrap `call` and leave `prepare_write` open."
+covers = ["E41-REQ-04"]
+okrs = ["OKR-4"]
+invariants = ["INV-2", "INV-5", "INV-6"]
+context = ["_bmad-output/initiative-proven-composable-host/tickets/epic-41-signed-capability-scoped-skills-and-tools/arch-epic-epic-41-signed-capability-scoped-skills-and-tools/contract.yaml", "crates/maos-mcp/src/lib.rs", "crates/maos-mcp/src/client.rs", "crates/maos-mcp/src/transport/streamable_http.rs", "crates/maos-bin/src/mcp_live.rs", "crates/maos-bin/src/butler_lanes.rs", "crates/maos-bin/src/main.rs", "crates/maos-bin/src/outbound_io.rs", "crates/maos-bin/src/host_config.rs", "crates/maos-domain/src/ports/secret_store.rs", "docs/controls/failure-modes.toml"]
+after = [1, "38.2"]
+hitl = false
+risk = "high"
+refine = true
+plan_checkpoint = true
+references = [
+  "architecture — _bmad-output/initiative-proven-composable-host/tickets/epic-41-signed-capability-scoped-skills-and-tools/arch-epic-epic-41-signed-capability-scoped-skills-and-tools/arch-epic-epic-41-signed-capability-scoped-skills-and-tools.md#7-seam-s3-tool-server-admission-and-the-descriptor-check",
+  "architecture — _bmad-output/initiative-proven-composable-host/tickets/epic-41-signed-capability-scoped-skills-and-tools/arch-epic-epic-41-signed-capability-scoped-skills-and-tools/contract.yaml (manifest.tool_server, tool_descriptor_check, host_configuration, controls)",
+  "spec — https://modelcontextprotocol.io/specification/2025-06-18/server/tools (read 2026-12-25)",
+  "spec — https://modelcontextprotocol.io/specification/2025-06-18/basic/security_best_practices (read 2026-12-25)",
+]
+notes = ["Held by OD-2, OD-3 (stdio) and OD-7 (interval and the unverifiable case) and OD-9 (no schema crate). Needs 38.2 because a foreign admission says what an agent declares and the tool-call import of E38 reuses these manifests. Leaves the kernel alone: `McpClientAdapter` calls the decorated client. The plan checkpoint records one real `tools/list` answer per server that the operator supplies and runs the equality on it; if a server's answer is unstable the story stops and asks, because the fix is the manifest, not the comparison. The air-gap shape does not link `maos-mcp`; the offline manifest commands of slice 1 exist there."]
+
+[[entry]]
+id = 4
+type = "story"
+title = "A Spirit that lists skills runs with the intersection of its declared scopes and its skills' capabilities at the mint seam, and a mediated tool call outside it is refused"
+description = "Add `narrowing.rs` to `maos-bin`: the per-pid effective set built at launch from the Spirit's declared scopes and the ledger's skills (by selector, with the baseline), consulted inside `issue_governed_capability` after the enterprise PDP and before the kernel mint, recomputed on revocation or suspension. Refuse a launch whose skill capability no declared scope entitles. Widen the direct-mint scan of `check-enterprise-identity` to all of `maos-bin/src` with `shell_host.rs:375` and `verify_exercises.rs:1062` named. Add the control row `capability_narrowing` and the `narrowing_` family."
+verify = "The mediated-tool runtime test, through the production builders and a loopback server: a Researcher Spirit whose manifest declares `mcp.call` for two tools and lists a skill that names only one calls the second and is refused `narrowing_outside_manifest` with no request at the loopback and no token minted; the same Spirit with no skill is not narrowed and the call is made; a skill whose capabilities equal the Spirit's declared set is admitted and reported `narrowing_effective: false`. A skill naming `mcp.call(web, fetch)` for a Spirit that declared only `mcp.call(web, search)` refuses the launch `skill_escalation` (the kind-only comparison would have passed it). A revoked skill removes its capabilities at the next mint and invalidates a token minted before. The scan fails a new direct `issue_with_mediation` outside the named sites. Planted red: compare `scope_action_key` instead of selectors, which must make the escalation case pass and fail the test."
+covers = ["E41-REQ-05"]
+okrs = ["OKR-4"]
+invariants = ["INV-2", "INV-6"]
+context = ["_bmad-output/initiative-proven-composable-host/tickets/epic-41-signed-capability-scoped-skills-and-tools/arch-epic-epic-41-signed-capability-scoped-skills-and-tools/contract.yaml", "crates/maos-bin/src/worker_spawn.rs", "crates/maos-bin/src/admission.rs", "crates/maos-bin/src/shell_host.rs", "crates/maos-bin/src/butler_lanes.rs", "xtask/src/check_enterprise_identity.rs", "crates/maos-domain/src/invariants/i1.rs", "docs/controls/failure-modes.toml"]
+after = [2, 3]
+hitl = false
+risk = "high"
+refine = true
+plan_checkpoint = true
+references = [
+  "architecture — _bmad-output/initiative-proven-composable-host/tickets/epic-41-signed-capability-scoped-skills-and-tools/arch-epic-epic-41-signed-capability-scoped-skills-and-tools/arch-epic-epic-41-signed-capability-scoped-skills-and-tools.md#8-seam-s4-and-s5-narrowing-at-the-mint-seam-and-the-wasm-guest",
+  "architecture — _bmad-output/initiative-proven-composable-host/arch-spine-proven-composable-host/arch-spine-proven-composable-host.md (AD-1, AD-14)",
+]
+notes = ["Kernel forecast 0: the narrowing is a table in `maos-bin`; the kernel verifies what a token says. If the plan finds a kernel line necessary it stops, names the deletion in the same story (AD-1) and asks; OD-8 is asked only then. The table is process-wide and keyed by pid; its tests use distinct pids. `provider.infer` is not an enforceable kind because `shell_host.rs:375` mints it outside the seam; a manifest that declares it is refused `capability_not_enforceable`."]
+
+[[entry]]
+id = 5
+type = "story"
+title = "A WASM guest's host imports are refused outside the same set, the skills imports included, and the tool-call import accepts only admitted tools"
+description = "Add `Authority::within(effective_set)` (enforced) built at session start for a Spirit that lists skills, extend `recall_denial` to `SkillAuthor` and `SkillPropose` (and leave `Context` free), and after 38.8 gate the `tool-call` import on an admitted tool manifest and its declared schema before the Host runs anything. Add a `skills-probe` fixture guest beside `recall-probe` and `echo-spirit`. Add the control row `wasm_guest_authority`."
+verify = "The WASM runtime test with fixture guests: a guest whose Spirit manifest declares `log.recall` and lists a skill without it calls `recall` and receives `capability-denied` although the kernel's per-pid policy would allow it; the same guest with a skill that has it is served; a guest without `skill.author.self` in its effective set receives `capability-denied` from `author` and `propose` and no queue entry exists; a guest keeps `context.report` and may reply with a frame; a frame task scope outside the set is refused as before. After 38.8: a `tool-call` for a tool absent from every admitted manifest, and one whose arguments fail the declared schema, are refused with no effect at a loopback stub. The test needs no delegated cgroup. Planted red: leave `SkillAuthor` and `SkillPropose` out of the enforced authority, which must let the authoring case through and fail it."
+covers = ["E41-REQ-06"]
+okrs = ["OKR-4"]
+invariants = ["INV-2", "INV-3", "INV-6"]
+context = ["_bmad-output/initiative-proven-composable-host/tickets/epic-41-signed-capability-scoped-skills-and-tools/arch-epic-epic-41-signed-capability-scoped-skills-and-tools/contract.yaml", "crates/maos-bin/src/spirit_session.rs", "crates/maos-bin/src/recall_mediation.rs", "crates/maos-bin/src/skill_authoring.rs", "crates/maos-wasm-host/src/host_state.rs", "crates/maos-wasm-host/guests", "wit/spirit.wit", "_bmad-output/initiative-proven-composable-host/tickets/epic-38-host-foreign-agents/arch-epic-epic-38-host-foreign-agents/contract.yaml"]
+after = [4, "38.8"]
+hitl = false
+risk = "high"
+refine = true
+plan_checkpoint = true
+references = [
+  "architecture — _bmad-output/initiative-proven-composable-host/tickets/epic-41-signed-capability-scoped-skills-and-tools/arch-epic-epic-41-signed-capability-scoped-skills-and-tools/arch-epic-epic-41-signed-capability-scoped-skills-and-tools.md#8-seam-s4-and-s5-narrowing-at-the-mint-seam-and-the-wasm-guest",
+  "architecture — _bmad-output/initiative-proven-composable-host/tickets/epic-41-signed-capability-scoped-skills-and-tools/arch-epic-epic-41-signed-capability-scoped-skills-and-tools/contract.yaml (wasm_guest, capability_grammar)",
+  "architecture — _bmad-output/initiative-proven-composable-host/tickets/epic-38-host-foreign-agents/arch-epic-epic-38-host-foreign-agents/contract.yaml (wit, foreign_tools)",
+]
+notes = ["No WIT change: world `spirit` is untouched (AD-6) and the guard sits in the session. The mapping of E38's tool-call import to a kernel scope or a manifest table is unconfirmed until 38.8 is built; the plan checkpoint reads it and, if the import has no Scope, defines `tool.call` against E38's own admission table and records the choice. If 38.8 slips, the recall and skills legs of this story can land first and the tool-call leg follows."]
+
+[[entry]]
+id = 6
+type = "story"
+title = "The Host reports what it mediates, what is signed and what is not, lists each upgrade case with its fix, and refuses by default"
+description = "Add `maosctl skills audit --json` (denominator, admitted and signed with key ids and algorithms, refused with codes, not mediated, distinct signer key ids, narrowing effective per Spirit), built from the sources of contract `inventory`, and the skill and tool findings of `maos preflight --upgrade` with their fixes and the non-zero exit. Add `maosctl skills adopt` and `maosctl tools adopt`, which draft a manifest for the operator to review and never sign or write outside the directory named. Add the control row `skill_inventory`, the `skills` and `tools` rows of the upgrade report's control, and the printed band text of contract `measurement`."
+verify = "On a fixture Host with a ninth configured server, a configured server with no manifest, a skill listed by a Spirit with no manifest and a self-signed set: the report's denominator contains each, the unsigned ones are in `refused` with their codes, the signer key ids are printed, and the figure is not 100%; an empty denominator prints as empty. `maos preflight --upgrade` lists each case with its fix, writes nothing under the data root, exits non-zero while one would refuse and agrees with what boot then does. `adopt` output verifies after the operator signs it. Planted red: build the denominator from the ledger alone, which must make the unadmitted configured server vanish and fail the case."
+covers = ["E41-REQ-07"]
+okrs = ["OKR-4"]
+invariants = ["INV-5", "INV-6", "INV-7"]
+context = ["_bmad-output/initiative-proven-composable-host/tickets/epic-41-signed-capability-scoped-skills-and-tools/arch-epic-epic-41-signed-capability-scoped-skills-and-tools/contract.yaml", "crates/maos-bin/src/upgrade_report.rs", "crates/maos-bin/src/launch_preflight.rs", "crates/maos-bin/src/outbound_io.rs", "crates/maos-cli/src/subcommands.rs", "docs/controls/failure-modes.toml"]
+after = [2, 3]
+hitl = false
+risk = "medium"
+refine = true
+plan_checkpoint = false
+references = [
+  "architecture — _bmad-output/initiative-proven-composable-host/tickets/epic-41-signed-capability-scoped-skills-and-tools/arch-epic-epic-41-signed-capability-scoped-skills-and-tools/arch-epic-epic-41-signed-capability-scoped-skills-and-tools.md#4-which-skills-and-tools-the-host-mediates-and-which-it-does-not",
+  "architecture — _bmad-output/initiative-proven-composable-host/tickets/epic-41-signed-capability-scoped-skills-and-tools/arch-epic-epic-41-signed-capability-scoped-skills-and-tools/arch-epic-epic-41-signed-capability-scoped-skills-and-tools.md#11-upgrade-for-an-operator-who-uses-unsigned-skills-and-unadmitted-servers-today",
+]
+notes = ["Held by OD-1 (what the band says about operator-signed manifests) and OD-2 (the default the report describes). The band text is PROPOSED in the contract and the operator ratifies it at inception (PRD OQ-4). The upgrade report's rule from E35 stays: boot's own decision is authoritative."]
+
+[[entry]]
+id = 7
+type = "spike"
+title = "Spike: what a CLI Worker can read when the Host provisions its skills into a per-run home (PRD OQ-11)"
+description = "With the fixture Worker CLI and then each supported Worker CLI, plant an ambient skill, plugin and MCP server in the home and the project the Worker would otherwise read, provision one admitted skill from the store into a per-run directory the Host owns, point the Worker at it, and record which of the ambient sources the CLI still reads and which setting, flag or sandbox removes each. Record whether the skill can change under the CLI after provisioning (the directory is read-only to the Worker) and whether any `!` command line or `allowed-tools` field in a provisioned body is acted on. Write the result as a dated note and, if it holds for both CLIs, a plan for the provisioning consumer of `maos_skill::verified::load`; if not, the claim boundary text. Change no product behaviour."
+verify = "The note names, per CLI and per ambient source, the observed behaviour with the command that showed it; the fixture Worker leg is a repeatable test under `crates/maos-bin/tests`; the planted ambient skill is visible in the control run and invisible in the provisioned run for the fixture; the note ends in one sentence the operator can use for OD-4: provisioning is or is not sufficient for the supported CLIs. A claim that is not shown stays unclaimed."
+covers = ["E41-REQ-08"]
+okrs = ["OKR-4"]
+invariants = ["INV-2", "INV-3"]
+context = ["_bmad-output/initiative-proven-composable-host/tickets/epic-41-signed-capability-scoped-skills-and-tools/arch-epic-epic-41-signed-capability-scoped-skills-and-tools/arch-epic-epic-41-signed-capability-scoped-skills-and-tools.md", "crates/maos-bin/src/worker_spawn.rs", "crates/maos-bin/src/worker_cli.rs", "crates/maos-kernel-core/src/lifecycle/cli_wrapper/runtime.rs"]
+after = [2]
+hitl = true
+risk = "medium"
+refine = true
+plan_checkpoint = false
+references = [
+  "architecture — _bmad-output/initiative-proven-composable-host/tickets/epic-41-signed-capability-scoped-skills-and-tools/arch-epic-epic-41-signed-capability-scoped-skills-and-tools/arch-epic-epic-41-signed-capability-scoped-skills-and-tools.md#9-seam-s6-skills-inside-cli-workers-prd-oq-11",
+  "external — https://code.claude.com/docs/en/skills (read 2026-12-25)",
+  "external — https://agentskills.io/specification (read 2026-12-25)",
+]
+notes = ["Deferrable: dropping it leaves Good intact and Excellent unclaimed (OD-4 A). A live run with a real CLI is a paid, local, opt-in run (`MAOS_LIVE_AGENT`, `worker_spawn.rs:1451-1456`) and needs the operator; the fixture leg does not. The spike may not edit the Worker home the operator uses; it uses a scratch home."]
+
+[[entry]]
+id = 8
+type = "story"
+title = "The release journey refuses an unsigned skill and server, refuses a call outside the manifest for a tool and a guest, prints the inventory, and leaves the kernel pin unchanged"
+description = "Add one journey on one hermetic Host: an unsigned skill and an unsigned server refused, the same two admitted once signed by a pinned key, a Researcher call outside its skill's capabilities refused (the mediated-tool test), a WASM guest import outside its set refused (the WASM test), a version rolled back and a revoked skill refused, a drifting server suspended, and `maosctl skills audit --json` printed and attached. Write the claim rows of contract `claims_and_boundaries` into `RELEASE-HOLDS.md`. Record the kernel figures and run `xtask check-kernel-baseline` and `xtask kloc-check`."
+verify = "The journey passes in the default feature shape; the air-gap shape compiles and runs the offline manifest commands only (it does not link `maos-mcp`). Each refusal is a code from the catalogue and each is a row in the log. The attached inventory shows the denominator, the signer key ids and the not-mediated list. `xtask/kernel-core-baseline.toml` is byte-identical to its content at E41's first commit and `kloc-check` reports no more than 23,026 tokei lines. E36's and E37's journeys and fixtures stay green. Planted reds: the journey's unsigned skill signed by an unpinned key and admitted; the guest refusal removed; a kernel file touched by one blank line."
+covers = ["E41-REQ-09"]
+okrs = ["OKR-4"]
+invariants = ["INV-2", "INV-4", "INV-6", "INV-9"]
+context = ["_bmad-output/initiative-proven-composable-host/tickets/epic-41-signed-capability-scoped-skills-and-tools/arch-epic-epic-41-signed-capability-scoped-skills-and-tools/contract.yaml", "crates/maos-journey-test", "docs/release/RELEASE-HOLDS.md", "xtask/kernel-core-baseline.toml", "xtask/kloc.toml"]
+after = [4, 5, 6]
+hitl = false
+risk = "medium"
+refine = true
+plan_checkpoint = false
+references = [
+  "architecture — _bmad-output/initiative-proven-composable-host/tickets/epic-41-signed-capability-scoped-skills-and-tools/arch-epic-epic-41-signed-capability-scoped-skills-and-tools/arch-epic-epic-41-signed-capability-scoped-skills-and-tools.md#10-the-kernel-ledger-ad-1",
+  "architecture — _bmad-output/initiative-proven-composable-host/arch-spine-proven-composable-host/arch-spine-proven-composable-host.md (AD-1, AD-14)",
+]
+notes = ["Does not wait for the spike. If E41.7 has produced a result by then, its sentence goes into the claim rows; if not, Excellent stays unclaimed in them. The band text is the operator's to ratify (PRD OQ-4); this story prints the reading and does not grade it."]
