@@ -224,9 +224,9 @@ jobs:
         id: check-fixture-frozen
         if: ${{ !cancelled() && steps.build-xtask.outcome == 'success' }}
         run: cargo run -p xtask -- check-fixture-frozen --json
-      # E36 story 36.2-A — every place production code opens a SQLite database (`Connection::open*`, `ATTACH`, wrappers)
-      # against `xtask/log-openers.toml`. Freezes today's call sites and rejects new ones; it does NOT prove E36-REQ-155
-      # or E36-REQ-156 (secure_delete on every log and segment connection), which story 36.2-B proves. Hermetic: parses sources.
+      # E36 story 36.2-B (E36-REQ-155, E36-REQ-156) — every place production code opens a SQLite database (`Connection::open*`,
+      # `ATTACH`, wrappers) is the one opener (`maos_tlog::open_log_connection`, which sets secure_delete) or a `not_log` entry
+      # of `xtask/log-openers.toml` with a reason; no exemption status exists. Hermetic: parses sources.
       - name: check-log-openers
         id: check-log-openers
         if: ${{ !cancelled() && steps.build-xtask.outcome == 'success' }}

@@ -21,6 +21,7 @@
 //! audit_keep_days = 365                # MAOS_AUDIT_KEEP_DAYS (default unset; at least 90)
 //! audit_accept_algorithms = ["Ed25519"] # MAOS_AUDIT_ACCEPT_ALGORITHMS (list; default Ed25519)
 //! audit_required_signatures = 1        # MAOS_AUDIT_REQUIRED_SIGNATURES (default 1; 1 to 16)
+//! audit_scrub_truncate_wait_secs = 30  # MAOS_AUDIT_SCRUB_TRUNCATE_WAIT_SECS (default 30; 1 to 3600)
 //! budget_policy_file = "/etc/maos/budget.json"   # MAOS_BUDGET_POLICY_FILE (absent: no budgets)
 //! budget_refusal = "warn"              # MAOS_BUDGET_REFUSAL: warn (absent; v1.2.0) or refuse
 //! publisher_pins_file = "/etc/maos/publisher-pins.json"  # MAOS_PUBLISHER_PINS_FILE (absent: no installed Spirit boots)
@@ -124,6 +125,12 @@ pub const HOST_SETTINGS: &[(&str, &str, Absent)] = &[
         "audit_required_signatures",
         maos_audit::signature::ENV_REQUIRED_SIGNATURES,
         Absent::Default("1"),
+    ),
+    // E36 story 36.2-B: how long scrub completion waits for the WAL truncate; absent means 30 s.
+    (
+        "audit_scrub_truncate_wait_secs",
+        maos_iac::adapter::transparency_log::ENV_SCRUB_TRUNCATE_WAIT_SECS,
+        Absent::Default("30"),
     ),
     ("budget_policy_file", ENV_BUDGET_POLICY_FILE, Absent::Closed),
     // The one `warn` (E35 SQ-4): in v1.2.0 an absent switch lets an unbudgeted Spirit start with a
@@ -246,6 +253,7 @@ struct HostSection {
     audit_keep_days: Option<SettingValue>,
     audit_accept_algorithms: Option<SettingValue>,
     audit_required_signatures: Option<SettingValue>,
+    audit_scrub_truncate_wait_secs: Option<SettingValue>,
     budget_policy_file: Option<String>,
     budget_refusal: Option<String>,
     publisher_pins_file: Option<String>,
@@ -786,6 +794,7 @@ fn setting(
         "audit_keep_days" => scalar(&section.audit_keep_days),
         "audit_accept_algorithms" => list(&section.audit_accept_algorithms),
         "audit_required_signatures" => scalar(&section.audit_required_signatures),
+        "audit_scrub_truncate_wait_secs" => scalar(&section.audit_scrub_truncate_wait_secs),
         "budget_policy_file" => path(&section.budget_policy_file),
         "budget_refusal" => Ok(section.budget_refusal.clone()),
         "publisher_pins_file" => path(&section.publisher_pins_file),
@@ -956,6 +965,11 @@ fn validate_setting(key: &str, value: &str) -> Result<(), HostConfigError> {
                 .map(|_| ())
                 .map_err(|why| refuse(HostConfigKind::Setting, format!("{key}: {why}")))
         }
+        "audit_scrub_truncate_wait_secs" => {
+            maos_iac::adapter::transparency_log::parse_scrub_truncate_wait(value)
+                .map(|_| ())
+                .map_err(|why| refuse(HostConfigKind::Setting, format!("{key}: {why}")))
+        }
         // Story 22-6 (D-22-6-08 A): positive whole numbers; expiry never below 90 days.
         "audit_rotate_bytes" | "audit_rotate_days" | "audit_keep_days" => {
             let env = HOST_SETTINGS
@@ -1088,6 +1102,7 @@ mod tests {
         ),
         ("audit_accept_algorithms", Absent::Default("Ed25519")),
         ("audit_required_signatures", Absent::Default("1")),
+        ("audit_scrub_truncate_wait_secs", Absent::Default("30")),
         ("budget_policy_file", Absent::Closed),
         ("budget_refusal", Absent::Warn),
         ("publisher_pins_file", Absent::Closed),

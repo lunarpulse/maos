@@ -72,7 +72,7 @@ gates = [
     "check-outbound-sites",
     # E36 story 36.0 — frozen golden fixtures are byte-identical, never edited, and committed before the code they pin; a step of `xtask-gates` (full-history checkout).
     "check-fixture-frozen",
-    # E36 story 36.2-A — every place production code opens a SQLite database against `xtask/log-openers.toml`; freezes today's call sites only (E36-REQ-155/156 are proved by story 36.2-B); a step of `xtask-gates`.
+    # E36 story 36.2-B (E36-REQ-155, E36-REQ-156) — every place production code opens a SQLite database is the one opener or a `not_log` entry of `xtask/log-openers.toml`, and the opener sets secure_delete; a step of `xtask-gates`.
     "check-log-openers",
     # E43 story 43.1 — the event order of task traces against the precedence table of the ordering model; a step of `xtask-gates`. Validates only the traces it is given.
     "check-trace",

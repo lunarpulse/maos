@@ -5,6 +5,9 @@
 //!
 //! `xtask/log-openers.toml` (schema `maos.log-openers.v1`, strict) lists every production site that
 //! opens a database by file, enclosing function and API, with a purpose and the reason it is allowed.
+//! A site is the one opener (`opener`) or a database that holds no log or segment (`not_log`, with the
+//! reason). There is no third status: a log or segment connection that does not come from the opener
+//! has no place in the list and fails the check.
 //! The check parses `crates/*/src`, `spirits/*/src` and each member's build script with `syn`,
 //! resolves `use` and `type` aliases per file, and fails when the tree and the list disagree.
 //!
@@ -24,13 +27,14 @@
 //!   purpose or no reason, or twice names one `(file, function, api)`;
 //! - a site is not listed (a moved site is an unlisted site plus a stale entry; the message says
 //!   where it seems to have gone), or an entry matches no site, or the count of an entry is wrong;
-//! - the entry marked `opener` is not the one in `crates/maos-iac/.../log_connection.rs`, or that file
-//!   holds a site that is not marked `opener`, or no `opener` entry exists.
+//! - the entry marked `opener` is not the one in `crates/maos-tlog/src/log_connection.rs`, or that file
+//!   holds a site that is not marked `opener`, or no `opener` entry exists, or the opener's body has no
+//!   `PRAGMA secure_delete = ON` string literal.
 //!
-//! **Claim boundary.** This gate freezes today's call sites and rejects new ones. It does not prove
-//! E36-REQ-155 or E36-REQ-156 (every log and segment connection sets `secure_delete`): the listed
-//! `legacy` sites do not go through the opener. Story 36.2-B migrates them, removes the exemptions and
-//! proves both. Not followed: a macro defined in one file and invoked in another (the site is the
+//! **Claim boundary.** Every log and segment connection in production code is built by the opener or
+//! the tree fails (E36-REQ-155, E36-REQ-156), and the opener sets `secure_delete`. The gate cannot tell
+//! a log from another database: a `not_log` entry is a claim the reviewer of the register accepts, and
+//! the behaviour tests (delete a value, scan the file) show what the opener's connections do. Not followed: a macro defined in one file and invoked in another (the site is the
 //! definition), an `include_str!` of SQL, an `ATTACH` assembled from pieces, a connection obtained
 //! through a macro-generated alias, and databases opened by code outside `crates/` and `spirits/` (`xtask` is tooling).
 
@@ -45,11 +49,13 @@ use syn::visit::Visit;
 const REGISTER: &str = "xtask/log-openers.toml";
 const SCHEMA: &str = "maos.log-openers.v1";
 /// The one file that may hold an `opener` site: the log-connection opener module.
-const OPENER_FILE: &str = "crates/maos-iac/src/adapter/transparency_log/log_connection.rs";
+const OPENER_FILE: &str = "crates/maos-tlog/src/log_connection.rs";
+/// The function in [`OPENER_FILE`] that opens the connection and must switch `secure_delete` on.
+const OPENER_FN: &str = "open_log_connection_with_busy_timeout";
 const CLAIM: &str =
-    "freezes today's call sites and rejects new ones; it does not prove E36-REQ-155 or \
-    E36-REQ-156 (every log and segment connection sets secure_delete): story 36.2-B migrates the \
-    listed legacy sites onto the opener and proves both";
+    "holds every place production code opens a database to the one opener or to a `not_log` entry \
+    with a reason, and checks that the opener sets secure_delete (E36-REQ-155, E36-REQ-156); it \
+    cannot tell a log from another database, so a `not_log` entry is a reviewed claim";
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -82,10 +88,8 @@ fn one() -> usize {
 enum Status {
     /// The one connection opener (`open_log_connection`).
     Opener,
-    /// An existing call site that story 36.2-B migrates onto the opener and then deletes from the list.
-    Legacy,
-    /// A site that opens a database which is not a log or a segment (story 43.2: the task store has its own opener
-    /// with its own settings). It stays on the list for good and is not migrated.
+    /// A database that is neither a log nor a segment (a memory tier store, a workflow store, an
+    /// in-memory scratch database, a benchmark's throw-away file), with the reason in `why`.
     NotLog,
 }
 
@@ -753,6 +757,66 @@ fn load_register(root: &Path, out: &mut Vec<Finding>) -> Option<Register> {
     Some(register)
 }
 
+/// Collects the string literals of one function body.
+struct Literals(Vec<String>);
+
+impl<'ast> Visit<'ast> for Literals {
+    fn visit_lit_str(&mut self, lit: &'ast syn::LitStr) {
+        self.0.push(lit.value());
+    }
+}
+
+/// Whether a statement string turns `secure_delete` on (`PRAGMA secure_delete = ON`, `= 1`, `= TRUE`).
+fn sets_secure_delete(statement: &str) -> bool {
+    let squeezed: String = statement
+        .to_ascii_lowercase()
+        .chars()
+        .filter(|c| !c.is_whitespace())
+        .collect();
+    ["on", "1", "true", "yes"]
+        .iter()
+        .any(|value| squeezed.contains(&format!("pragmasecure_delete={value}")))
+}
+
+/// The opener must set `secure_delete` itself: the claim of the gate rests on it.
+fn check_opener_sets_secure_delete(root: &Path, out: &mut Vec<Finding>) {
+    let missing = |out: &mut Vec<Finding>, detail: String| {
+        find(
+            out,
+            "opener-no-secure-delete",
+            site_at(OPENER_FILE, OPENER_FN),
+            detail,
+        );
+    };
+    let Ok(text) = std::fs::read_to_string(root.join(OPENER_FILE)) else {
+        return missing(out, format!("{OPENER_FILE} is unreadable"));
+    };
+    let Ok(file) = syn::parse_file(&text) else {
+        return missing(out, format!("{OPENER_FILE} does not parse"));
+    };
+    struct Body(Option<Vec<String>>);
+    impl<'ast> Visit<'ast> for Body {
+        fn visit_item_fn(&mut self, item: &'ast syn::ItemFn) {
+            if item.sig.ident == OPENER_FN {
+                let mut literals = Literals(Vec::new());
+                literals.visit_block(&item.block);
+                self.0 = Some(literals.0);
+            }
+            syn::visit::visit_item_fn(self, item);
+        }
+    }
+    let mut body = Body(None);
+    body.visit_file(&file);
+    match body.0 {
+        None => missing(out, format!("{OPENER_FILE} has no function {OPENER_FN}")),
+        Some(literals) if !literals.iter().any(|l| sets_secure_delete(l)) => missing(
+            out,
+            format!("{OPENER_FN} has no `PRAGMA secure_delete = ON` statement"),
+        ),
+        Some(_) => {}
+    }
+}
+
 pub fn audit(root: &Path) -> Vec<Finding> {
     let mut out = Vec::new();
     let Some(register) = load_register(root, &mut out) else {
@@ -791,12 +855,6 @@ pub fn audit(root: &Path) -> Vec<Finding> {
                 &at,
                 format!("an `opener` entry must be in {OPENER_FILE}"),
             ),
-            (Status::Legacy, true) => find(
-                &mut out,
-                "opener-misplaced",
-                &at,
-                format!("{OPENER_FILE} is the opener; its sites are not `legacy`"),
-            ),
             (Status::NotLog, true) => find(
                 &mut out,
                 "opener-misplaced",
@@ -819,6 +877,8 @@ pub fn audit(root: &Path) -> Vec<Finding> {
         );
     }
 
+    check_opener_sets_secure_delete(root, &mut out);
+
     let unlisted: Vec<&Key> = hits
         .keys()
         .filter(|key| !listed.contains_key(*key))
@@ -831,7 +891,7 @@ pub fn audit(root: &Path) -> Vec<Finding> {
             site_at(path, function),
             format!(
                 "{api} (x{}) opens or hands out a database and is not in {REGISTER}; open it through \
-                 `open_log_connection`, or list it with a purpose and a reason",
+                 `open_log_connection`, or list it as `not_log` with the reason it holds no log or segment",
                 hits[*key]
             ),
         );
@@ -914,7 +974,8 @@ mod tests {
         let _ = rusqlite::Connection::open_with_flags(p, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY);\n}\n";
     const OPENER_SRC: &str =
         "pub fn open_log_connection_with_busy_timeout(p: &std::path::Path) {\n    \
-        let _ = rusqlite::Connection::open_with_flags(p, rusqlite::OpenFlags::default());\n}\n";
+        let _ = rusqlite::Connection::open_with_flags(p, rusqlite::OpenFlags::default());\n    \
+        let _ = \"PRAGMA secure_delete = ON;\";\n}\n";
 
     fn register(extra: &str) -> String {
         format!(
@@ -924,9 +985,9 @@ mod tests {
 path = "{AUDIT_FILE}"
 function = "read"
 api = "Connection::open_with_flags"
-status = "legacy"
+status = "not_log"
 purpose = "read-only audit query"
-why = "migrates in story 36.2-B"
+why = "reads a database that holds no log"
 
 [[site]]
 path = "{OPENER_FILE}"
@@ -990,7 +1051,7 @@ why = "it is the opener"
         let cases: &[(&str, &str, &str)] = &[
             (
                 "plain open",
-                "pub fn fresh(p: &std::path::Path) { let _ = rusqlite::Connection::open(p); }",
+                "pub fn fresh(p: &std::path::Path) { let _ = rusqlite::Connection::open_with_flags(p, rusqlite::OpenFlags::default()); }",
                 "fresh",
             ),
             (
@@ -1174,11 +1235,11 @@ why = "it is the opener"
         );
         tree.put(
             "crates/audit/shared/x.rs",
-            "pub fn via_path(p: &std::path::Path) { let _ = rusqlite::Connection::open(p); }\n",
+            "pub fn via_path(p: &std::path::Path) { let _ = rusqlite::Connection::open_with_flags(p, rusqlite::OpenFlags::default()); }\n",
         );
         tree.put(
             "crates/audit/shared/y.rs",
-            "pub fn via_include(p: &std::path::Path) { let _ = rusqlite::Connection::open(p); }\n",
+            "pub fn via_include(p: &std::path::Path) { let _ = rusqlite::Connection::open_with_flags(p, rusqlite::OpenFlags::default()); }\n",
         );
         let at = tree.at("unlisted-open");
         assert!(
@@ -1350,12 +1411,12 @@ why = "it is the opener"
         assert_eq!(tree.rules(), vec!["register-incomplete"]);
         tree.put(
             REGISTER,
-            &register("").replace("migrates in story 36.2-B", ""),
+            &register("").replace("reads a database that holds no log", ""),
         );
         assert_eq!(tree.rules(), vec!["register-incomplete"]);
         let twice = register(&format!(
             "\n[[site]]\npath = \"{AUDIT_FILE}\"\nfunction = \"read\"\napi = \"Connection::open_with_flags\"\n\
-             status = \"legacy\"\npurpose = \"p\"\nwhy = \"w\"\n"
+             status = \"not_log\"\npurpose = \"p\"\nwhy = \"w\"\n"
         ));
         tree.put(REGISTER, &twice);
         assert_eq!(tree.rules(), vec!["register-duplicate"]);
@@ -1364,19 +1425,81 @@ why = "it is the opener"
     #[test]
     fn the_opener_entry_must_be_the_one_in_the_opener_file() {
         let tree = Tree::new();
-        // Marked `opener` outside the opener file, and the opener file's site marked `legacy`.
+        // Marked `opener` outside the opener file, and the opener file's site marked `not_log`.
         tree.put(
             REGISTER,
-            &register("").replace("status = \"legacy\"", "status = \"opener\""),
+            &register("").replace("status = \"not_log\"", "status = \"opener\""),
         );
         assert_eq!(tree.rules(), vec!["opener-misplaced"]);
         tree.put(
             REGISTER,
-            &register("").replace("status = \"opener\"", "status = \"legacy\""),
+            &register("").replace("status = \"opener\"", "status = \"not_log\""),
         );
         let mut rules = tree.rules();
         rules.sort_unstable();
         assert_eq!(rules, vec!["opener-misplaced", "opener-missing"]);
+    }
+
+    #[test]
+    fn an_unlisted_open_in_each_of_the_four_named_crates_is_named_with_file_and_function() {
+        // E36-REQ-156: a plain `Connection::open` of a log path in maos-iac, maos-audit, maos-cli or
+        // maos-bin fails the check and the finding names the file and the function.
+        let tree = Tree::new();
+        let planted = [
+            "crates/maos-iac/src/adapter/transparency_log/planted.rs",
+            "crates/maos-audit/src/planted.rs",
+            "crates/maos-cli/src/planted.rs",
+            "crates/maos-bin/src/planted.rs",
+        ];
+        for file in planted {
+            tree.put(
+                file,
+                "pub fn planted(p: &std::path::Path) { let _ = rusqlite::Connection::open(p); }\n",
+            );
+        }
+        let mut named = tree.at("unlisted-open");
+        named.sort();
+        let mut expected: Vec<String> = planted
+            .iter()
+            .map(|file| format!("{file} :: planted"))
+            .collect();
+        expected.sort();
+        assert_eq!(named, expected);
+    }
+
+    #[test]
+    fn a_legacy_exemption_is_refused() {
+        // Story 36.2-B removed the status: re-adding an exemption for a log or segment site fails.
+        let tree = Tree::new();
+        tree.put(
+            REGISTER,
+            &register("").replace("status = \"not_log\"", "status = \"legacy\""),
+        );
+        let findings = tree.findings();
+        assert_eq!(findings.len(), 1);
+        assert_eq!(findings[0].rule, "register-unparsable");
+        assert!(
+            findings[0].detail.contains("legacy"),
+            "{}",
+            findings[0].detail
+        );
+    }
+
+    #[test]
+    fn an_opener_that_does_not_set_secure_delete_is_refused() {
+        let tree = Tree::new();
+        for body in [
+            // No statement at all, a comment that names it, and the pragma turned off.
+            "let _ = rusqlite::Connection::open_with_flags(p, rusqlite::OpenFlags::default());",
+            "let _ = rusqlite::Connection::open_with_flags(p, rusqlite::OpenFlags::default());\n // PRAGMA secure_delete = ON;\n",
+            "let _ = rusqlite::Connection::open_with_flags(p, rusqlite::OpenFlags::default()); let _ = \"PRAGMA secure_delete = OFF;\";",
+        ] {
+            tree.put(
+                OPENER_FILE,
+                &format!("pub fn {OPENER_FN}(p: &std::path::Path) {{ {body} }}\n"),
+            );
+            assert_eq!(tree.rules(), vec!["opener-no-secure-delete"], "{body}");
+        }
     }
 
     #[test]
@@ -1385,7 +1508,7 @@ why = "it is the opener"
         tree.put(
             OPENER_FILE,
             &format!(
-                "{OPENER_SRC}pub fn second(p: &std::path::Path) {{ let _ = rusqlite::Connection::open(p); }}\n"
+                "{OPENER_SRC}pub fn second(p: &std::path::Path) {{ let _ = rusqlite::Connection::open_with_flags(p, rusqlite::OpenFlags::default()); }}\n"
             ),
         );
         assert_eq!(
@@ -1395,8 +1518,9 @@ why = "it is the opener"
     }
 
     #[test]
-    fn the_output_disclaims_the_requirements_it_does_not_prove() {
-        assert!(CLAIM.contains("does not prove E36-REQ-155 or E36-REQ-156"));
+    fn the_output_claims_the_requirements_it_checks_and_the_limit_of_not_log() {
+        assert!(CLAIM.contains("E36-REQ-155, E36-REQ-156"));
+        assert!(CLAIM.contains("cannot tell a log from another database"));
     }
 
     /// The register in the repository describes the repository: no new, moved or vanished open.

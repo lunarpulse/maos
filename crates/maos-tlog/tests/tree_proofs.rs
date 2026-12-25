@@ -38,16 +38,22 @@ fn naive_root(leaves: &[Hash]) -> Hash {
     level[0]
 }
 
-fn naive_inclusion(leaves: &[Hash], index: usize) -> Vec<Hash> {
-    let (mut level, mut at, mut path) = (leaves.to_vec(), index, Vec::new());
-    while level.len() > 1 {
-        if let Some(sibling) = level.get(at ^ 1) {
-            path.push(*sibling);
-        }
-        level = next_level(&level);
-        at /= 2;
+/// Every level of the naive tree, leaves first, so that one build serves all paths of a size.
+fn naive_levels(leaves: &[Hash]) -> Vec<Vec<Hash>> {
+    let mut levels = vec![leaves.to_vec()];
+    while levels[levels.len() - 1].len() > 1 {
+        let next = next_level(&levels[levels.len() - 1]);
+        levels.push(next);
     }
-    path
+    levels
+}
+
+fn naive_inclusion(levels: &[Vec<Hash>], index: usize) -> Vec<Hash> {
+    levels
+        .iter()
+        .enumerate()
+        .filter_map(|(height, level)| level.get((index >> height) ^ 1).copied())
+        .collect()
 }
 
 struct Naive {
@@ -102,14 +108,13 @@ fn inclusion_proofs_match_the_naive_path_and_verify_for_every_leaf_of_every_size
         leaves: leaves.clone(),
         cache: RefCell::default(),
     };
+    let mut smaller_root = naive_root(&[]);
     for size in 1..=MAX {
-        let root = naive_root(&leaves[..size as usize]);
+        let levels = naive_levels(&leaves[..size as usize]);
+        let root = levels[levels.len() - 1][0];
         for index in 0..size {
             let path = inclusion_proof(&source, index, size).expect("proof");
-            assert_eq!(
-                path,
-                naive_inclusion(&leaves[..size as usize], index as usize)
-            );
+            assert_eq!(path, naive_inclusion(&levels, index as usize));
             assert!(verify_inclusion(
                 index,
                 size,
@@ -146,7 +151,7 @@ fn inclusion_proofs_match_the_naive_path_and_verify_for_every_leaf_of_every_size
                 size,
                 &leaves[index as usize],
                 &path,
-                &naive_root(&leaves[..(size - 1) as usize])
+                &smaller_root
             ));
             if let Some(first) = path.first() {
                 let mut bad = path.clone();
@@ -176,6 +181,7 @@ fn inclusion_proofs_match_the_naive_path_and_verify_for_every_leaf_of_every_size
                 &root
             ));
         }
+        smaller_root = root;
     }
     assert!(
         inclusion_proof(&source, 3, 3).is_err(),

@@ -8,7 +8,6 @@
 //! here are used by both `maosctl backup verify` (via cold restore) and the
 //! air-gap binary.
 
-use rusqlite::{Connection, OpenFlags};
 use std::path::Path;
 
 /// Typed backup/DR error.
@@ -37,10 +36,7 @@ pub enum BackupError {
 /// Returns an error if any `frame_id` blob is not exactly 16 bytes (instead of
 /// panicking).
 pub fn compute_merkle_root(db_path: &Path) -> Result<[u8; 32], BackupError> {
-    let conn = Connection::open_with_flags(
-        db_path,
-        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NOFOLLOW,
-    )?;
+    let conn = maos_tlog::open_log_connection(db_path, maos_tlog::LogRole::ReadOnly)?;
     let mut stmt = conn.prepare("SELECT frame_id FROM transparency_log ORDER BY frame_id")?;
     let frame_ids: Vec<[u8; 16]> = stmt
         .query_map([], |row| {
@@ -107,10 +103,7 @@ pub fn verify_rpo(
 
 /// Read the latest `timestamp_ns` from the Transparency Log.
 pub fn latest_timestamp(db_path: &Path) -> Result<Option<u64>, BackupError> {
-    let conn = Connection::open_with_flags(
-        db_path,
-        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NOFOLLOW,
-    )?;
+    let conn = maos_tlog::open_log_connection(db_path, maos_tlog::LogRole::ReadOnly)?;
     let ts: Option<u64> = conn.query_row(
         "SELECT MAX(timestamp_ns) FROM transparency_log",
         [],
@@ -126,6 +119,7 @@ pub fn latest_timestamp(db_path: &Path) -> Result<Option<u64>, BackupError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use rusqlite::{Connection, OpenFlags};
     use tempfile::TempDir;
 
     /// Transparency Log schema — mirrors `maos-iac` SCHEMA_SQL (read-side

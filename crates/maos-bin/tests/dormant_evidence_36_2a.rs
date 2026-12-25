@@ -67,6 +67,8 @@ fn files_under(dir: &Path, out: &mut Vec<PathBuf>) {
 }
 
 /// Table and trigger names of one database file that belong to the evidence store or its interlock.
+/// `tlog_op` is the one table a dormant Host may hold (the first sealed scrub creates it, contract
+/// v1.6.0 `r2_dormant_tlog_op`); every other `tlog_` table and every interlock trigger is absent.
 fn evidence_objects(db: &Path) -> Vec<String> {
     let conn =
         rusqlite::Connection::open_with_flags(db, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
@@ -74,7 +76,7 @@ fn evidence_objects(db: &Path) -> Vec<String> {
     let mut statement = conn
         .prepare(
             "SELECT type || ' ' || name FROM sqlite_master \
-             WHERE (type = 'table' AND name LIKE 'tlog\\_%' ESCAPE '\\') \
+             WHERE (type = 'table' AND name LIKE 'tlog\\_%' ESCAPE '\\' AND name <> 'tlog_op') \
                 OR (type = 'trigger' AND sql LIKE '%maos_tlog_writer%')",
         )
         .unwrap();
@@ -148,7 +150,9 @@ fn a_host_that_rotates_scrubs_and_expires_creates_no_evidence_store() {
         .iter()
         .map(|file| file.file_name().unwrap().to_string_lossy().into_owned())
         .collect();
-    for forbidden in ["tlog-signer.state", "tlog.cycle.lock", "tlog.erasure.lock"] {
+    // `tlog.erasure.lock` is not evidence: every scrub takes that flock first, dormant or not
+    // (story 36.2-B, one lock order), so the empty lock file is allowed and nothing else is.
+    for forbidden in ["tlog-signer.state", "tlog.cycle.lock"] {
         assert!(
             !names.iter().any(|name| name == forbidden),
             "{forbidden} exists: {names:?}"

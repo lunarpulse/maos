@@ -4094,9 +4094,9 @@ fn journal_run_capture_row(
     boot_nonce: u64,
     payload: &[u8],
 ) -> Result<[u8; 16], String> {
-    let conn = rusqlite::Connection::open_with_flags(
+    let conn = maos_iac::adapter::transparency_log::open_log_connection(
         db_path,
-        rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        maos_iac::adapter::transparency_log::LogRole::Segment,
     )
     .map_err(|e| {
         format!(

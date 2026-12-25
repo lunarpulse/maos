@@ -17,6 +17,8 @@ thiserror = "2"
 # discriminants) but NEVER depends on maos-kernel-core at the library level —
 # enforced by check-service-boundary / check-dependency-closure (L3).
 maos-domain = { path = "../maos-domain" }
+# The one opener of a log or segment connection (E36 story 36.2-B): sets secure_delete.
+maos-tlog = { path = "../maos-tlog" }
 
 [dev-dependencies]
 tempfile = "3"

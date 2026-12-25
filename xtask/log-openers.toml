@@ -1,125 +1,36 @@
-# E36 story 36.2-A — every place production code opens a SQLite database, checked by `cargo xtask check-log-openers`.
+# E36 story 36.2-B — every place production code opens a SQLite database, checked by `cargo xtask check-log-openers`.
 #
 # One entry per (file, enclosing function, API): `count` is how often the API occurs in that function. `status = "opener"`
-# is the one connection opener (`open_log_connection`, crates/maos-iac/.../log_connection.rs). `status = "legacy"` is a
-# call site that exists today; story 36.2-B migrates the log and segment ones onto the opener and deletes their entries,
-# and proves E36-REQ-155 and E36-REQ-156. This list freezes today's sites and rejects new ones; it proves neither.
+# is the one connection opener (`open_log_connection`, crates/maos-tlog/src/log_connection.rs). Every log and segment
+# connection in production code is built by it, so a log or segment site has no entry here. `status = "not_log"` is a
+# database that holds no log or segment (or an attachment to a connection the opener built), with the reason.
 #
-# A new site is not added here to make the gate pass: open through `open_log_connection`. A site that cannot (a database
-# that is not a log) needs a purpose and a reason in this file, reviewed with the change.
+# A new site is not added here to make the gate pass: open through `open_log_connection`. A database that is not a
+# log needs a purpose and a reason in this file, reviewed with the change. There is no exemption status.
 
 schema = "maos.log-openers.v1"
 
 [[site]]
-path = "crates/maos-iac/src/adapter/transparency_log/log_connection.rs"
+path = "crates/maos-tlog/src/log_connection.rs"
 function = "open_log_connection_with_busy_timeout"
 api = "Connection::open_with_flags"
 status = "opener"
 purpose = "The one opener of a log or segment connection: sets secure_delete, a busy timeout, WAL for the live file and maos_tlog_writer()."
-why = "It is the opener. Dormant until story 36.2-B migrates the call sites below onto it."
-
-[[site]]
-path = "crates/maos-audit/src/backup.rs"
-function = "compute_merkle_root"
-api = "Connection::open_with_flags"
-status = "legacy"
-purpose = "Recomputes the Merkle root of a backed-up transparency log."
-why = "Read-only and NOFOLLOW: it cannot delete or scrub, so secure_delete has no effect on it. Story 36.2-B moves it onto the opener's ReadOnly role."
-
-[[site]]
-path = "crates/maos-audit/src/backup.rs"
-function = "latest_timestamp"
-api = "Connection::open_with_flags"
-status = "legacy"
-purpose = "Reads the newest timestamp of a backed-up transparency log."
-why = "Read-only and NOFOLLOW: it cannot delete or scrub, so secure_delete has no effect on it. Story 36.2-B moves it onto the opener's ReadOnly role."
-
-[[site]]
-path = "crates/maos-audit/src/lib.rs"
-function = "open_tenant_artifact_readonly"
-api = "Connection::open_with_flags"
-status = "legacy"
-purpose = "Opens a tenant's audit artifact for query-only cross-wall disclosure."
-why = "Read-only and NOFOLLOW: it cannot delete or scrub, so secure_delete has no effect on it. Story 36.2-B moves it onto the opener's ReadOnly role."
-
-[[site]]
-path = "crates/maos-audit/src/lib.rs"
-function = "write_tenant_binding"
-api = "Connection::open_with_flags"
-status = "legacy"
-purpose = "Writes the tenant-binding row into a transparency log artifact."
-why = "Writes a log database without setting secure_delete or the writer function. Story 36.2-B moves it onto the opener and then deletes this entry."
-
-[[site]]
-path = "crates/maos-audit/src/lib.rs"
-function = "open_transparency_log_readonly"
-api = "Connection::open_with_flags"
-status = "legacy"
-purpose = "Opens the transparency log for the read-only audit queries in this crate."
-why = "Read-only and NOFOLLOW: it cannot delete or scrub, so secure_delete has no effect on it. Story 36.2-B moves it onto the opener's ReadOnly role."
-
-[[site]]
-path = "crates/maos-audit/src/lib.rs"
-function = "list_legal_holds_readonly"
-api = "Connection::open_with_flags"
-status = "legacy"
-purpose = "Lists legal holds from a log file."
-why = "Read-only and NOFOLLOW: it cannot delete or scrub, so secure_delete has no effect on it. Story 36.2-B moves it onto the opener's ReadOnly role."
-
-[[site]]
-path = "crates/maos-audit/src/lib.rs"
-function = "subject_access_query"
-api = "Connection::open_with_flags"
-status = "legacy"
-purpose = "Answers a subject-access query from the log."
-why = "Read-only and NOFOLLOW: it cannot delete or scrub, so secure_delete has no effect on it. Story 36.2-B moves it onto the opener's ReadOnly role."
+why = "It is the opener. Re-exported by maos_iac::adapter::transparency_log; defined in maos-tlog so the read side (maos-audit) reaches it without the adapter crate."
 
 [[site]]
 path = "crates/maos-audit/src/lib.rs"
 function = "shared_tier_principal_row_count"
 api = "Connection::open_with_flags"
-status = "legacy"
+status = "not_log"
 purpose = "Counts principal rows in the shared memory tier database; not a log."
 why = "Not a log or segment database (the shared memory tier); read-only. Listed because the gate cannot tell databases apart."
-
-[[site]]
-path = "crates/maos-audit/src/log_composition.rs"
-function = "ranged_recall"
-api = "Connection::open_with_flags"
-status = "legacy"
-purpose = "Reads a time range of frames from the audit database for log composition."
-why = "Read-only and NOFOLLOW: it cannot delete or scrub, so secure_delete has no effect on it. Story 36.2-B moves it onto the opener's ReadOnly role."
-
-[[site]]
-path = "crates/maos-audit/src/segment.rs"
-function = "open_segment_readonly"
-api = "Connection::open_with_flags"
-status = "legacy"
-purpose = "Opens a sealed segment for verification and read."
-why = "Read-only and NOFOLLOW: it cannot delete or scrub, so secure_delete has no effect on it. Story 36.2-B moves it onto the opener's ReadOnly role."
-
-[[site]]
-path = "crates/maos-audit/src/segment.rs"
-function = "open_ro"
-api = "Connection::open_with_flags"
-count = 2
-status = "legacy"
-purpose = "Opens a sealed segment read-only, plain or as an immutable URI."
-why = "Read-only and NOFOLLOW: it cannot delete or scrub, so secure_delete has no effect on it. Story 36.2-B moves it onto the opener's ReadOnly role."
-
-[[site]]
-path = "crates/maos-audit/src/session.rs"
-function = "open"
-api = "Connection::open_with_flags"
-status = "legacy"
-purpose = "Opens the audit database for the session reader."
-why = "Read-only and NOFOLLOW: it cannot delete or scrub, so secure_delete has no effect on it. Story 36.2-B moves it onto the opener's ReadOnly role."
 
 [[site]]
 path = "crates/maos-bench/src/bin/audit_append_harness/main.rs"
 function = "open_like_adapter"
 api = "Connection::open_with_flags"
-status = "legacy"
+status = "not_log"
 purpose = "The append-cost harness opens its writer the way the adapter opens its own, to measure the same settings."
 why = "Benchmark harness on a throw-away database, built with the `kernel_measurement` feature; it deliberately copies the adapter's settings and must not use the opener, which would change what it measures."
 
@@ -127,7 +38,7 @@ why = "Benchmark harness on a throw-away database, built with the `kernel_measur
 path = "crates/maos-bench/src/bin/audit_append_harness/main.rs"
 function = "count_rows"
 api = "Connection::open_with_flags"
-status = "legacy"
+status = "not_log"
 purpose = "The append-cost harness counts rows in its throw-away log."
 why = "Benchmark harness, read-only, on a throw-away database."
 
@@ -135,55 +46,15 @@ why = "Benchmark harness, read-only, on a throw-away database."
 path = "crates/maos-bench/src/bin/audit_append_harness/main.rs"
 function = "pin_wal_reader"
 api = "Connection::open_with_flags"
-status = "legacy"
+status = "not_log"
 purpose = "The append-cost harness holds a WAL read snapshot to measure a pinned reader."
 why = "Benchmark harness, read-only, on a throw-away database."
-
-[[site]]
-path = "crates/maos-bin/src/enterprise_identity.rs"
-function = "forward_file_legacy"
-api = "Connection::open"
-status = "legacy"
-purpose = "Snapshots the log with VACUUM INTO before forwarding rows to a SIEM file sink."
-why = "Opens the live log read-write only to run VACUUM INTO a snapshot; no row is changed. Story 36.2-B moves it onto the opener."
-
-[[site]]
-path = "crates/maos-bin/src/enterprise_identity.rs"
-function = "open_siem_connection"
-api = "Connection::open_with_flags"
-status = "legacy"
-purpose = "The SIEM journal connection that writes gap, reset and retirement rows."
-why = "Writes a log database without setting secure_delete or the writer function. Story 36.2-B moves it onto the opener and then deletes this entry."
-
-[[site]]
-path = "crates/maos-bin/src/enterprise_identity.rs"
-function = "append_raw_row"
-api = "Connection::open_with_flags"
-status = "legacy"
-purpose = "Appends an `identity.asserted` row to the log without the kernel adapter."
-why = "Writes a log database without setting secure_delete or the writer function. Story 36.2-B moves it onto the opener and then deletes this entry."
-
-[[site]]
-path = "crates/maos-bin/src/operator_door.rs"
-function = "audit_store_accepts_write_lock"
-api = "Connection::open_with_flags"
-status = "legacy"
-purpose = "Probes whether the audit store can take a write lock now (BEGIN IMMEDIATE, same-value user_version write, ROLLBACK)."
-why = "Writes no row; a probe on a fresh connection. Story 36.2-B moves it onto the opener."
-
-[[site]]
-path = "crates/maos-bin/src/purge.rs"
-function = "checkpoint_retained_databases"
-api = "Connection::open"
-status = "legacy"
-purpose = "Truncates the WAL of each retained database after a purge."
-why = "Runs wal_checkpoint(TRUNCATE) and changes no row. Story 36.2-B moves it onto the opener."
 
 [[site]]
 path = "crates/maos-bin/src/workflow.rs"
 function = "Home::database"
 api = "Connection::open"
-status = "legacy"
+status = "not_log"
 purpose = "Opens the workflow deployments database for writing."
 why = "Not a log or segment database (`workflow-deployments.sqlite`). Listed because the gate cannot tell databases apart."
 
@@ -191,143 +62,47 @@ why = "Not a log or segment database (`workflow-deployments.sqlite`). Listed bec
 path = "crates/maos-bin/src/workflow.rs"
 function = "Home::database"
 api = "Connection::open_with_flags"
-status = "legacy"
+status = "not_log"
 purpose = "Opens the workflow deployments database for reading."
 why = "Not a log or segment database (`workflow-deployments.sqlite`), read-only. Listed because the gate cannot tell databases apart."
-
-[[site]]
-path = "crates/maos-cli/src/backup.rs"
-function = "backup_transparency_log"
-api = "Connection::open_with_flags"
-status = "legacy"
-purpose = "Reads the live log as the source of an online backup."
-why = "Read-only and NOFOLLOW: it cannot delete or scrub, so secure_delete has no effect on it. Story 36.2-B moves it onto the opener's ReadOnly role."
-
-[[site]]
-path = "crates/maos-cli/src/backup.rs"
-function = "backup_transparency_log"
-api = "Connection::open"
-status = "legacy"
-purpose = "Creates the backup file that receives the copy."
-why = "Creates a new database file with the copy; the copy is a log. Story 36.2-B moves it onto the opener's Staged role."
-
-[[site]]
-path = "crates/maos-cli/src/backup.rs"
-function = "cold_restore_to_temp_for_team"
-api = "Connection::open_with_flags"
-status = "legacy"
-purpose = "Reads a backup during a cold restore."
-why = "Read-only and NOFOLLOW: it cannot delete or scrub, so secure_delete has no effect on it. Story 36.2-B moves it onto the opener's ReadOnly role."
-
-[[site]]
-path = "crates/maos-cli/src/backup.rs"
-function = "backup_team_provenance"
-api = "Connection::open_with_flags"
-status = "legacy"
-purpose = "Reads a backup's team provenance."
-why = "Read-only and NOFOLLOW: it cannot delete or scrub, so secure_delete has no effect on it. Story 36.2-B moves it onto the opener's ReadOnly role."
-
-[[site]]
-path = "crates/maos-cli/src/subcommands.rs"
-function = "journal_run_capture_row"
-api = "Connection::open_with_flags"
-status = "legacy"
-purpose = "Appends a `run.capture` row to the log from the CLI."
-why = "Writes a log database without setting secure_delete or the writer function. Story 36.2-B moves it onto the opener and then deletes this entry."
-
-[[site]]
-path = "crates/maos-escape-detector/src/lib.rs"
-function = "open_read_only"
-api = "Connection::open_with_flags"
-status = "legacy"
-purpose = "Reads the log for the sandbox-escape detector."
-why = "Read-only and NOFOLLOW: it cannot delete or scrub, so secure_delete has no effect on it. Story 36.2-B moves it onto the opener's ReadOnly role."
-
-[[site]]
-path = "crates/maos-iac/src/adapter/transparency_log.rs"
-function = "TransparencyLogAdapter::open_read_only"
-api = "Connection::open_with_flags"
-status = "legacy"
-purpose = "Opens a log for query-only cross-wall disclosure."
-why = "Read-only and NOFOLLOW: it cannot delete or scrub, so secure_delete has no effect on it. Story 36.2-B moves it onto the opener's ReadOnly role."
-
-[[site]]
-path = "crates/maos-iac/src/adapter/transparency_log.rs"
-function = "TransparencyLogAdapter::open_with_global_legal_holds_bound"
-api = "Connection::open_with_flags"
-status = "legacy"
-purpose = "Opens the live log for the Host with binding checks."
-why = "Writes a log database without setting secure_delete or the writer function. Story 36.2-B moves it onto the opener and then deletes this entry."
 
 [[site]]
 path = "crates/maos-iac/src/adapter/transparency_log.rs"
 function = "TransparencyLogAdapter::open_with_global_legal_holds_bound"
 api = "ATTACH"
-status = "legacy"
+status = "not_log"
 purpose = "Attaches the Host-global legal-hold database to a team shard's log connection."
-why = "Attaches a second database to a writer connection. Story 36.2-B decides how the attached file gets secure_delete."
-
-[[site]]
-path = "crates/maos-iac/src/adapter/transparency_log.rs"
-function = "TransparencyLogAdapter::open_with_policy_and_timeout"
-api = "Connection::open_with_flags"
-status = "legacy"
-purpose = "Opens the live log (the adapter's own writer connection)."
-why = "Writes a log database without setting secure_delete or the writer function. Story 36.2-B moves it onto the opener and then deletes this entry."
+why = "Not a log or segment database (the Host-global legal-hold file). It is attached to a connection the opener built, and an attached file takes that connection's secure_delete setting; the opener's tests delete a value in an attached file and scan its bytes."
 
 [[site]]
 path = "crates/maos-iac/src/adapter/transparency_log.rs"
 function = "TransparencyLogAdapter::open_in_memory_with_policy"
 api = "Connection::open_in_memory"
-status = "legacy"
+status = "not_log"
 purpose = "Opens an in-memory log for tests and verification exercises."
 why = "Holds no file and no data that survives the process; nothing to erase. Stays listed."
-
-[[site]]
-path = "crates/maos-iac/src/adapter/transparency_log.rs"
-function = "TransparencyLogAdapter::attach_global_legal_holds"
-api = "ATTACH"
-status = "legacy"
-purpose = "Attaches the Host-global legal-hold database to an open log connection."
-why = "Attaches a second database to a writer connection. Story 36.2-B decides how the attached file gets secure_delete."
-
-[[site]]
-path = "crates/maos-iac/src/adapter/transparency_log/rotation.rs"
-function = "TransparencyLogAdapter::open_segment"
-api = "Connection::open_with_flags"
-status = "legacy"
-purpose = "Opens a sealed segment read-only for a merged query."
-why = "Read-only and NOFOLLOW: it cannot delete or scrub, so secure_delete has no effect on it. Story 36.2-B moves it onto the opener's ReadOnly role."
-
-[[site]]
-path = "crates/maos-iac/src/adapter/transparency_log/rotation.rs"
-function = "TransparencyLogAdapter::copy_prefix"
-api = "Connection::open"
-status = "legacy"
-purpose = "Opens the sealed copy that receives a rotated prefix."
-why = "Creates and fills a segment file. Story 36.2-B moves it onto the opener's Staged role."
 
 [[site]]
 path = "crates/maos-iac/src/adapter/transparency_log/rotation.rs"
 function = "TransparencyLogAdapter::delete_sealed_prefix"
 api = "ATTACH"
-status = "legacy"
-purpose = "Attaches a sealed segment to delete the rows it now holds from the live log."
-why = "Attaches a segment to the writer connection. Story 36.2-B decides how the attached file gets secure_delete."
+status = "not_log"
+purpose = "Attaches the segment just copied to the live connection, to compare every copied row with its live twin and delete the prefix in one transaction."
+why = "It is a segment file attached to a connection the opener built, and an attached file takes that connection's secure_delete setting; the opener's tests delete a value in an attached file and scan its bytes."
 
 [[site]]
-path = "crates/maos-iac/src/adapter/transparency_log/rotation.rs"
-function = "TransparencyLogAdapter::reseal_segment"
-api = "Connection::open"
-status = "legacy"
-purpose = "Opens the staged copy of a segment during a reseal."
-why = "Creates and rewrites a segment file. Story 36.2-B moves it onto the opener's Staged role."
+path = "crates/maos-iac/src/adapter/transparency_log.rs"
+function = "TransparencyLogAdapter::attach_global_legal_holds"
+api = "ATTACH"
+status = "not_log"
+purpose = "Attaches the Host-global legal-hold database to an open log connection."
+why = "Not a log or segment database (the Host-global legal-hold file). It is attached to a connection the opener built, and an attached file takes that connection's secure_delete setting; the opener's tests delete a value in an attached file and scan its bytes."
 
 [[site]]
 path = "crates/maos-kernel-core/src/memory/principal.rs"
 function = "PrincipalNamespaceIndex::open"
 api = "Connection::open"
-status = "legacy"
+status = "not_log"
 purpose = "Opens the principal namespace index of the memory tier; not a log."
 why = "Not a log or segment database (memory tier). Listed because the gate cannot tell databases apart."
 
@@ -335,17 +110,9 @@ why = "Not a log or segment database (memory tier). Listed because the gate cann
 path = "crates/maos-kernel-core/src/memory/shared.rs"
 function = "SharedMemoryStore::open"
 api = "Connection::open"
-status = "legacy"
+status = "not_log"
 purpose = "Opens the shared memory store; not a log."
 why = "Not a log or segment database (memory tier). Listed because the gate cannot tell databases apart."
-
-[[site]]
-path = "crates/maos-loom-lite/src/canonical.rs"
-function = "read_sqlite_frames"
-api = "Connection::open_with_flags"
-status = "legacy"
-purpose = "Reads canonical frames from a log database for the migration corpus."
-why = "Read-only and NOFOLLOW: it cannot delete or scrub, so secure_delete has no effect on it. Story 36.2-B moves it onto the opener's ReadOnly role."
 
 [[site]]
 path = "crates/maos-task-store/src/store.rs"

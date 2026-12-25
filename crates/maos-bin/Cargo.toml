@@ -148,6 +148,7 @@ rustix = { version = "1.1", features = ["fs", "process"] }
 maos-secrets = { path = "../maos-secrets", features = ["keyring"] }
 
 [dev-dependencies]
+maos-tlog = { path = "../maos-tlog", features = ["test-kit"] }   # E36 story 36.2-B — byte-scan probe: a log connection erases what it deletes
 tokio = { version = "1", features = ["process", "test-util", "io-util"] }   # test-util: story 19-7 re-pin hold tests run under paused time
 tempfile = "3"
 syn = { version = "2.0", features = ["full", "visit"] }

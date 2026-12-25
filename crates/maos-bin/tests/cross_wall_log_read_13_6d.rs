@@ -173,16 +173,29 @@ fn cross_wall_reader_refuses_a_path_whose_artifact_binding_names_another_team() 
 
 #[test]
 fn cross_wall_reader_open_is_read_only_nofollow_and_non_migrating() {
-    let source = include_str!("../src/../../maos-iac/src/adapter/transparency_log.rs");
-    let method = source
-        .split("pub fn open_read_only")
-        .nth(1)
-        .and_then(|tail| tail.split("pub fn open_with_global_legal_holds").next())
-        .expect("open_read_only method source");
-    assert!(method.contains("SQLITE_OPEN_READ_ONLY"));
-    assert!(method.contains("SQLITE_OPEN_NOFOLLOW"));
-    assert!(!method.contains("execute_batch"));
-    assert!(!method.contains("SCHEMA_SQL"));
+    // Behaviour, not source: a missing file is refused and not created, a symlink is refused, and
+    // opening a database that is not a log changes none of its bytes (no schema work, no journal-mode
+    // switch).
+    let dir = tempfile::tempdir().unwrap();
+    let missing = dir.path().join("missing.db");
+    assert!(TransparencyLogAdapter::open_read_only(&missing).is_err());
+    assert!(!missing.exists(), "a read-only open created a file");
+
+    let seeded = dir.path().join("seeded.db");
+    rusqlite::Connection::open(&seeded)
+        .unwrap()
+        .execute_batch("CREATE TABLE seed (value INTEGER);")
+        .unwrap();
+    let before = std::fs::read(&seeded).unwrap();
+    drop(TransparencyLogAdapter::open_read_only(&seeded).unwrap());
+    assert_eq!(std::fs::read(&seeded).unwrap(), before);
+
+    #[cfg(unix)]
+    {
+        let link = dir.path().join("link.db");
+        std::os::unix::fs::symlink(&seeded, &link).unwrap();
+        assert!(TransparencyLogAdapter::open_read_only(&link).is_err());
+    }
 }
 
 #[test]
