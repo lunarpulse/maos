@@ -379,11 +379,17 @@ pub(crate) fn export_evidence(out: &Path, audit_bundle: Option<&Path>) -> ExitCo
     if std::fs::symlink_metadata(&out).is_ok() {
         return fail(
             "export-evidence",
-            format!("`{}` exists; an export never replaces a file", out.display()),
+            format!(
+                "`{}` exists; an export never replaces a file",
+                out.display()
+            ),
             2,
         );
     }
-    let audit_bundle = match audit_bundle.map(|path| absolute("--audit-bundle", path)).transpose() {
+    let audit_bundle = match audit_bundle
+        .map(|path| absolute("--audit-bundle", path))
+        .transpose()
+    {
         Ok(path) => path,
         Err(code) => return code,
     };
@@ -429,13 +435,11 @@ fn export_offline(out: &Path, audit_bundle: Option<&Path>) -> ExitCode {
         recorder.record_keys()
     }) {
         Ok(EvidenceStart::Running { .. }) => {}
-        Ok(EvidenceStart::NotActive | EvidenceStart::Waiting(_)) => {
-            return fail(
-                "export-evidence",
-                "evidence_not_active: the evidence store was never activated (`maos serve` does it)",
-                1,
-            )
-        }
+        Ok(EvidenceStart::NotActive | EvidenceStart::Waiting(_)) => return fail(
+            "export-evidence",
+            "evidence_not_active: the evidence store was never activated (`maos serve` does it)",
+            1,
+        ),
         Ok(EvidenceStart::Broken(broken)) => return fail("export-evidence", broken, 1),
         Err(error) => return refuse("export-evidence", &error),
     }
@@ -447,10 +451,6 @@ fn export_offline(out: &Path, audit_bundle: Option<&Path>) -> ExitCode {
             eprintln!("maosctl: audit export-evidence — warning: {EXPORT_WARNING}");
             ExitCode::SUCCESS
         }
-        Err(error) => fail(
-            "export-evidence",
-            format!("{}: {error}", error.code()),
-            1,
-        ),
+        Err(error) => fail("export-evidence", format!("{}: {error}", error.code()), 1),
     }
 }

@@ -436,8 +436,8 @@ fn every_command_maps_to_its_canonical_action_and_target_without_state() {
         assert_eq!(got_target.key(), target, "{variant}");
         assert!(got_action.accepts(&got_target), "{variant}");
     }
-    // Every variant of the enum appears in the table (27 variants).
-    assert_eq!(seen_variants.len(), 27);
+    // Every variant of the enum appears in the table (28 variants).
+    assert_eq!(seen_variants.len(), 28);
 }
 
 // ── malformed / nested targets are refused before any state-bearing probe or policy call ──

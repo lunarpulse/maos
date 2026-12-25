@@ -791,6 +791,8 @@ warning.
 | `evidence_export_archive_member_too_large` | A tar or tar.gz member would exceed 8 GiB - 1 bytes; nothing was written. | Export to a directory. |
 | `evidence_export_write_failed` | The output could not be written (the path exists, the directory is missing or full). | Fix the path; the export never replaces a file. |
 
+An export that outlives the door's 30 s route budget exits 75 with `handler_still_running` and an `operation_id`: the Host keeps writing it and publishes the bundle under `--out` by one rename only when it is complete, so the public name never shows a partial bundle. Look for the bundle, or for the operation's row with `maosctl audit query --intent-contains <operation_id>`, and never read `--out` before the row or the file is there.
+
 Checkpoints are kept for 7 days, then one per UTC day. Windows are also bounded by payload bytes (32 MiB), so a log of very large payloads leafs shorter windows.
 
 Back up the signer state first, then the database: the order is signer state first, then the database, and `maosctl backup`

@@ -58,3 +58,4 @@ toml = "0.8"
 # `maosctl audit` offline verbs over its files through the production adapter, sealer and signer.
 maos-cli = { path = "../maos-cli" }
 maos-iac = { path = "../maos-iac" }
+maos-tlog = { path = "../maos-tlog" }

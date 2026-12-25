@@ -85,11 +85,16 @@ fn the_claim_section_states_every_limit_the_contract_lists() {
 /// The two places that give the backup order say it the same way round.
 #[test]
 fn the_run_guide_and_the_verifier_readme_state_the_backup_order() {
-    for path in ["docs/maos.dev/run-maos.md", "tools/verify-evidence/README.md"] {
+    for path in [
+        "docs/maos.dev/run-maos.md",
+        "tools/verify-evidence/README.md",
+    ] {
         let text = repo(path).replace("**", "");
         let signer = text
             .find("signer state first, then the database")
-            .unwrap_or_else(|| panic!("{path} does not state `signer state first, then the database`"));
+            .unwrap_or_else(|| {
+                panic!("{path} does not state `signer state first, then the database`")
+            });
         assert!(
             !text.contains("database first, then the signer state"),
             "{path} states the order the wrong way round"
@@ -100,7 +105,7 @@ fn the_run_guide_and_the_verifier_readme_state_the_backup_order() {
 
 #[test]
 fn the_export_warning_names_the_five_columns_and_the_forget_completion_row() {
-    let source = repo("crates/maos-iac/src/adapter/transparency_log/export.rs");
+    let source = maos_iac::adapter::transparency_log::EXPORT_WARNING;
     for needle in [
         "from_spirit_id, to_spirit_id, capability_token, intent, correlation_id",
         "the forget completion row, whose correlation_id is an unsalted digest of the forgotten principal and the reason",

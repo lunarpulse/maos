@@ -19,8 +19,8 @@ use maos_audit::trust_file::TrustFile;
 use maos_cli::audit_rotation::DaemonSealer;
 use maos_domain::invariants::i3::FrameOrigin;
 use maos_iac::adapter::transparency_log::{
-    EvidenceMode, EvidenceStart, ExportError, ExportOutcome, ExportRequest, FrameKind,
-    ResumeHead, Stop, TransparencyLogAdapter,
+    EvidenceMode, EvidenceStart, ExportError, ExportOutcome, ExportRequest, FrameKind, ResumeHead,
+    Stop, TransparencyLogAdapter,
 };
 use maos_tlog::signer::Signer;
 use maos_tlog::{open_log_connection, origin_of, read_state, signer_state, LogRole};
@@ -164,8 +164,8 @@ impl Rig {
     }
 
     fn verify(&self, bundle: &Path) -> (i32, serde_json::Value, String) {
-        let script = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("../../tools/verify-evidence/verify.py");
+        let script =
+            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../tools/verify-evidence/verify.py");
         let out = Command::new("python3")
             .arg(script)
             .arg("--trust")
@@ -199,10 +199,14 @@ fn fresh_host_with_expiry_and_scrubs() -> (Rig, Vec<[u8; 16]>) {
     rig.settle();
     rig.append(5, false);
     rig.settle();
-    rig.tl.rotate_through(3, i64::MAX).expect("first generation");
+    rig.tl
+        .rotate_through(3, i64::MAX)
+        .expect("first generation");
     rig.append(4, false);
     rig.settle();
-    rig.tl.rotate_through(7, i64::MAX).expect("second generation");
+    rig.tl
+        .rotate_through(7, i64::MAX)
+        .expect("second generation");
     rig.append(3, true);
     rig.settle();
     // Rotation never seals the newest row; this segment names the principal a hold protects.
@@ -216,7 +220,11 @@ fn fresh_host_with_expiry_and_scrubs() -> (Rig, Vec<[u8; 16]>) {
         .tl
         .expire_segments(184, now_ns() + 400 * DAY_NS)
         .expect("expiry");
-    assert_eq!(expired, vec![1, 2], "two generations expire, the held segment stays");
+    assert_eq!(
+        expired,
+        vec![1, 2],
+        "two generations expire, the held segment stays"
+    );
     rig.settle();
     for _ in 0..2 {
         rig.tl
@@ -234,10 +242,16 @@ fn a_fresh_hosts_bundle_with_two_generations_of_expiry_and_a_scrub_verifies_with
     assert_eq!(exit, 0, "the verifier refused the bundle: {text}");
     assert_eq!(verdict["classes"], serde_json::json!([]), "{text}");
     assert_eq!(verdict["counts"]["failed"], 0, "{text}");
-    assert_eq!(verdict["counts"]["expired"], 7, "ids 1 to 7 are two ranges: {text}");
+    assert_eq!(
+        verdict["counts"]["expired"], 7,
+        "ids 1 to 7 are two ranges: {text}"
+    );
     assert_eq!(verdict["counts"]["scrubbed"], 1, "{text}");
     assert_eq!(verdict["counts"]["unaccounted"], 0, "{text}");
-    assert!(verdict["shares"]["of_head"]["percent"].is_string(), "{text}");
+    assert!(
+        verdict["shares"]["of_head"]["percent"].is_string(),
+        "{text}"
+    );
     assert_eq!(
         verdict["shares"]["of_accounted"]["percent"], "100.0000",
         "100% of the denominator: {text}"
@@ -302,7 +316,10 @@ fn a_pre_tree_gap_is_a_signed_gap_record_and_the_verifier_exits_3() {
     assert_eq!(exit, 3, "{text}");
     assert_eq!(verdict["counts"]["gap"], 1, "{text}");
     assert_eq!(verdict["classes"], serde_json::json!([]), "{text}");
-    assert_eq!(verdict["shares"]["of_accounted"]["percent"], "100.0000", "{text}");
+    assert_eq!(
+        verdict["shares"]["of_accounted"]["percent"], "100.0000",
+        "{text}"
+    );
 }
 
 #[test]
@@ -315,9 +332,14 @@ fn a_resume_receipt_ships_in_every_later_bundle_and_the_verifier_shows_it() {
     let (note5, root5) = rig.head_note(5);
     rig.append(3, false);
     rig.settle();
+    let log_id = match signer_state::read(&rig.audit) {
+        signer_state::ReadOutcome::State(state) => state.log_id,
+        other => panic!("{other:?}"),
+    };
     rig.tl
         .resume_evidence(
             &ResumeHead {
+                log_id,
                 size: 5,
                 root: root5,
                 note: &note5,
@@ -330,7 +352,11 @@ fn a_resume_receipt_ships_in_every_later_bundle_and_the_verifier_shows_it() {
     let one = rig.export("first");
     let (exit, verdict, text) = rig.verify(&one);
     assert_eq!(exit, 3, "a resume turns exit 0 into 3: {text}");
-    assert_eq!(verdict["resumed"].as_array().map(Vec::len), Some(1), "{text}");
+    assert_eq!(
+        verdict["resumed"].as_array().map(Vec::len),
+        Some(1),
+        "{text}"
+    );
 
     rig.tl
         .scrub_frame_body(first[0], FrameKind::TelemetryEvent as i64, "gdpr-forget")
@@ -385,10 +411,65 @@ fn a_head_that_does_not_verify_under_the_hosts_key_is_never_exported() {
     // The check is made with another seed: the head the store holds is not signed by it.
     let other = HostEvidenceSigner::new(rig.audit.clone(), None, Box::new(|| Ok([0x99; 32])));
     let out = rig.dir.path().join("bundle");
+    // And no recorded pins either: the signer state of this Host would pin the real key.
+    let empty = tempfile::tempdir().expect("an empty audit directory");
+    let check = |note: &[u8]| maos_cli::evidence::check_own_head(&other, empty.path(), note);
+    let mut request = ExportRequest::new(out.clone(), &check);
+    request.wait = std::time::Duration::ZERO;
     let error = rig
-        .export_checked(&out, &other)
+        .tl
+        .export_evidence(&request)
         .expect_err("the head does not verify");
     assert_eq!(error.code(), "checkpoint_key_unavailable", "{error}");
     assert!(!out.exists());
     assert!(!rig.dir.path().join("bundle.partial").exists());
+}
+
+#[test]
+fn activation_before_the_first_row_refuses_while_a_scrub_recovery_is_pending_and_never_stops_the_host(
+) {
+    let refused = Rig::new();
+    let conn = open_log_connection(&refused.db, LogRole::Segment).expect("writer");
+    maos_tlog::op::insert_op(
+        &conn,
+        &maos_tlog::op::NewOp {
+            seq: 1,
+            first_id: 1,
+            last_id: 2,
+            intent_id: None,
+            replacements: b"x",
+            staged_names: "a\nb\nc",
+            started_ns: 0,
+        },
+    )
+    .expect("a pending sealed operation");
+    drop(conn);
+    assert!(
+        !maos_bin::evidence_cycle::activate_empty_log_with(
+            &refused.tl,
+            Arc::clone(&refused.signer)
+        ),
+        "a pending scrub recovery refuses the activation"
+    );
+    assert!(
+        !matches!(
+            signer_state::read(&refused.audit),
+            signer_state::ReadOutcome::State(_)
+        ),
+        "and nothing was written for it"
+    );
+
+    let allowed = Rig::new();
+    assert!(
+        maos_bin::evidence_cycle::activate_empty_log_with(&allowed.tl, Arc::clone(&allowed.signer)),
+        "an empty log with nothing pending activates"
+    );
+    allowed.append(1, false);
+    assert!(
+        !maos_bin::evidence_cycle::activate_empty_log_with(
+            &allowed.tl,
+            Arc::clone(&allowed.signer)
+        ),
+        "a log that holds a row is left to the cycle task"
+    );
 }

@@ -382,6 +382,8 @@ fault_injection = [
   "crates/maos-iac/src/adapter/transparency_log/tests/checkpoint_tests/review.rs::a_window_opens_one_sealed_file_and_ends_with_it",
   "crates/maos-iac/src/adapter/transparency_log/tests/checkpoint_tests/review.rs::a_restart_after_a_killed_new_origin_continues_the_new_store_and_never_signs_the_old_id_again",
   "crates/maos-bin/tests/evidence_serve_36_2d.rs::a_host_with_the_cycle_off_still_holds_the_lock_of_an_existing_store",
+  "crates/maos-bin/tests/evidence_export_36_3.rs::activation_before_the_first_row_refuses_while_a_scrub_recovery_is_pending_and_never_stops_the_host",
+  "crates/maos-iac/src/adapter/transparency_log/tests/export_tests/race.rs::a_sealed_operation_that_becomes_pending_before_the_lock_discards_the_bundle",
 ]
 holds = []
 owner = "E36"

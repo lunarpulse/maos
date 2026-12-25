@@ -30,7 +30,10 @@ fn child_process() {
     let db = PathBuf::from(std::env::var(DB).expect("db"));
     match mode.as_str() {
         "scrub" => {
-            let frame: u8 = std::env::var(FRAME).expect("frame").parse().expect("number");
+            let frame: u8 = std::env::var(FRAME)
+                .expect("frame")
+                .parse()
+                .expect("number");
             let log = open_adapter(&db);
             log.scrub_frame_body([frame; 16], 3, "gdpr-forget")
                 .expect("scrub");
@@ -59,7 +62,8 @@ fn child_process() {
             };
             let check_db = db.clone();
             let check = move |note: &[u8]| check_from_store(&check_db, note);
-            let mut request = ExportRequest::new(PathBuf::from(std::env::var(OUT).expect("out")), &check);
+            let mut request =
+                ExportRequest::new(PathBuf::from(std::env::var(OUT).expect("out")), &check);
             request.wait = Duration::ZERO;
             request.observer = Some(&pause);
             let _ = log.export_evidence(&request);
@@ -136,7 +140,8 @@ fn started(n: u8) -> Ex {
 }
 
 #[test]
-fn a_scrub_that_completes_before_the_shared_lock_discards_the_bundle_and_the_retry_ships_the_scrub() {
+fn a_scrub_that_completes_before_the_shared_lock_discards_the_bundle_and_the_retry_ships_the_scrub()
+{
     let ex = started(4);
     let db = ex.fx.db.clone();
     let observe = |stage: ExportStage, attempt: u32| {
@@ -155,8 +160,15 @@ fn a_scrub_that_completes_before_the_shared_lock_discards_the_bundle_and_the_ret
         .expect("export");
     assert_eq!(outcome.attempts, 2, "the first bundle was discarded");
     let bundle = ex.bundle("bundle");
-    let row = bundle.rows().into_iter().find(|r| r["id"] == 2).expect("row 2");
-    assert!(row.get("pc").is_some() && row.get("salt").is_none(), "{row}");
+    let row = bundle
+        .rows()
+        .into_iter()
+        .find(|r| r["id"] == 2)
+        .expect("row 2");
+    assert!(
+        row.get("pc").is_some() && row.get("salt").is_none(),
+        "{row}"
+    );
     assert!(
         !contains(&bundle.everything(), &format!("{PAYLOAD}-2")),
         "no pre-scrub payload is published after the scrub completed"
@@ -187,7 +199,49 @@ fn two_erasures_in_a_row_end_in_raced_erasure_and_no_bundle() {
 }
 
 #[test]
-fn a_scrub_that_starts_after_the_lock_waits_for_the_rename_and_the_bundle_holds_the_pre_scrub_row() {
+fn a_sealed_operation_that_becomes_pending_before_the_lock_discards_the_bundle() {
+    let ex = started(4);
+    let db = ex.fx.db.clone();
+    let observe = |stage: ExportStage, attempt: u32| {
+        if stage == ExportStage::BeforeSharedLock && attempt == 1 {
+            let conn = open_log_connection(&db, LogRole::Segment).expect("writer");
+            maos_tlog::op::insert_op(
+                &conn,
+                &maos_tlog::op::NewOp {
+                    seq: 1,
+                    first_id: 1,
+                    last_id: 2,
+                    intent_id: None,
+                    replacements: b"x",
+                    staged_names: "a\nb\nc",
+                    started_ns: 0,
+                },
+            )
+            .expect("a pending sealed operation");
+        }
+    };
+    let error = ex
+        .export_opts(
+            "bundle",
+            Opts {
+                observer: Some(&observe),
+                ..Opts::default()
+            },
+        )
+        .expect_err("the operation is pending when the lock is taken");
+    assert!(
+        matches!(
+            error.code(),
+            "evidence_export_raced_erasure" | "evidence_export_erasure_open"
+        ),
+        "{error}"
+    );
+    ex.assert_nothing_left();
+}
+
+#[test]
+fn a_scrub_that_starts_after_the_lock_waits_for_the_rename_and_the_bundle_holds_the_pre_scrub_row()
+{
     let ex = started(4);
     let db = ex.fx.db.clone();
     let child: RefCell<Option<Child>> = RefCell::new(None);
@@ -216,8 +270,15 @@ fn a_scrub_that_starts_after_the_lock_waits_for_the_rename_and_the_bundle_holds_
         .expect("export");
     assert_eq!(outcome.attempts, 1);
     let bundle = ex.bundle("bundle");
-    let row = bundle.rows().into_iter().find(|r| r["id"] == 2).expect("row 2");
-    assert!(row.get("salt").is_some(), "the bundle holds the pre-scrub row: {row}");
+    let row = bundle
+        .rows()
+        .into_iter()
+        .find(|r| r["id"] == 2)
+        .expect("row 2");
+    assert!(
+        row.get("salt").is_some(),
+        "the bundle holds the pre-scrub row: {row}"
+    );
     let mut scrub = child.borrow_mut().take().expect("the scrub was started");
     assert!(
         wait_exit(&mut scrub, Duration::from_secs(60)),
@@ -248,7 +309,11 @@ fn a_killed_exporter_holding_the_lock_does_not_hang_a_scrub_and_its_partial_is_r
     wait_for(&flag);
     let partial = ex.out.join("bundle.partial");
     assert_eq!(
-        std::fs::metadata(&partial).expect("partial").permissions().mode() & 0o777,
+        std::fs::metadata(&partial)
+            .expect("partial")
+            .permissions()
+            .mode()
+            & 0o777,
         0o700
     );
     let mut scrub = spawn("scrub", &ex.fx.db, &[(FRAME, "3".to_owned())]);
@@ -263,7 +328,10 @@ fn a_killed_exporter_holding_the_lock_does_not_hang_a_scrub_and_its_partial_is_r
         "a killed holder left a waiter hanging"
     );
     assert!(!ex.out.join("bundle").exists(), "nothing was ever public");
-    assert!(partial.exists(), "the dead exporter's partial is still there");
+    assert!(
+        partial.exists(),
+        "the dead exporter's partial is still there"
+    );
     assert_eq!(ex.fx.log.remove_stale_export_partials().expect("clean"), 1);
     ex.assert_nothing_left();
 }
@@ -287,7 +355,11 @@ fn a_killed_exporters_tar_partial_is_private_and_the_next_export_removes_it() {
     exporter.wait().expect("reaped");
     let partial = ex.out.join("dead.tar.partial");
     assert_eq!(
-        std::fs::metadata(&partial).expect("partial").permissions().mode() & 0o777,
+        std::fs::metadata(&partial)
+            .expect("partial")
+            .permissions()
+            .mode()
+            & 0o777,
         0o600,
         "the dead exporter's file was never readable by anyone else"
     );
@@ -295,7 +367,10 @@ fn a_killed_exporters_tar_partial_is_private_and_the_next_export_removes_it() {
     // The next export (a new process takes the cycle lock again) removes what the dead one left.
     ex.start();
     ex.export("next").expect("the next export");
-    assert!(!partial.exists(), "the stale partial survived the next export");
+    assert!(
+        !partial.exists(),
+        "the stale partial survived the next export"
+    );
     assert!(ex.out.join("next").is_dir());
 }
 

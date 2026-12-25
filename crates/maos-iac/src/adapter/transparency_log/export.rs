@@ -35,12 +35,14 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use maos_tlog::bundle::{
-    created_at, gap_record, index_signed_message, pc_record, range_record, render_index,
-    render_index_signature, salt_record, ustar_header, ustar_padding, unreceipted_line, Index,
-    IndexMember, UstarError, MAX_ARCHIVE_MEMBER_BYTES,
+    created_at, gap_record, pc_record, range_record, render_index, render_index_signature,
+    salt_record, unreceipted_line, ustar_header, ustar_padding, Index, IndexMember, UstarError,
+    MAX_ARCHIVE_MEMBER_BYTES,
 };
 use maos_tlog::erasure_lock::{self, Mode};
-use maos_tlog::expiry::{decode_nodes, read_expired, ExpiredRow, ExpiryState};
+use maos_tlog::expiry::{
+    decode_nodes, read_expired_index, read_expired_one, ExpiredRow, ExpiryState,
+};
 use maos_tlog::op::pending_ops;
 use maos_tlog::partials::Registration;
 use maos_tlog::receipt::{body_of_line, key_id, unhex};
@@ -237,7 +239,11 @@ struct MemberTooLarge {
 
 impl std::fmt::Display for MemberTooLarge {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "{} is above the archive member limit {}", self.member, self.limit)
+        write!(
+            f,
+            "{} is above the archive member limit {}",
+            self.member, self.limit
+        )
     }
 }
 
@@ -391,7 +397,15 @@ impl ExportRow {
                 };
                 let raw = RawRow::encode(self.id, &clear, &columns)?;
                 let leaf = raw.leaf(pc);
-                pc_record(out, index, self.id, &clear, &self.payload.value(), &leaf, pc);
+                pc_record(
+                    out,
+                    index,
+                    self.id,
+                    &clear,
+                    &self.payload.value(),
+                    &leaf,
+                    pc,
+                );
                 Ok(leaf)
             }
         }
@@ -531,9 +545,7 @@ impl Cursor {
                     shreds.insert(
                         id,
                         Hash::try_from(bytes.as_slice()).map_err(|_| {
-                            ExportError::StoreUnreadable(format!(
-                                "tlog_shred {id} is not 32 bytes"
-                            ))
+                            ExportError::StoreUnreadable(format!("tlog_shred {id} is not 32 bytes"))
                         })?,
                     );
                 }
@@ -762,7 +774,8 @@ impl Work {
         } else {
             parent.join(format!("{name}{SPOOL_SUFFIX}"))
         };
-        let absolute = |path: &Path| std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
+        let absolute =
+            |path: &Path| std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
         let mut artifacts = vec![absolute(&partial)];
         if spool != partial {
             artifacts.push(absolute(&spool));
@@ -859,10 +872,25 @@ fn load_gaps(conn: &Connection, head_size: u64) -> Result<Vec<(u64, Gap)>, Expor
     Ok(gaps)
 }
 
+/// Every `tlog_expired` row with its blobs, in `seq` order.
+fn read_expired(conn: &Connection) -> Result<Vec<ExpiredRow>, CycleError> {
+    let mut rows = Vec::new();
+    for (seq, _) in read_expired_index(conn)? {
+        if let Some(row) = read_expired_one(conn, seq)? {
+            rows.push(row);
+        }
+    }
+    Ok(rows)
+}
+
 fn load_ranges(rows: Vec<ExpiredRow>, head_size: u64) -> Result<Vec<RangeInfo>, ExportError> {
     let mut ranges = Vec::new();
-    for row in rows.into_iter().filter(|r| r.state >= ExpiryState::Receipted) {
-        let diverged = |why: String| ExportError::StoreDiverged(format!("expired range {}: {why}", row.seq));
+    for row in rows
+        .into_iter()
+        .filter(|r| r.state >= ExpiryState::Receipted)
+    {
+        let diverged =
+            |why: String| ExportError::StoreDiverged(format!("expired range {}: {why}", row.seq));
         let nodes = decode_nodes(row.nodes.as_deref().ok_or_else(|| {
             ExportError::StoreUnreadable(format!("expired range {} has no stored nodes", row.seq))
         })?)?;
@@ -871,7 +899,9 @@ fn load_ranges(rows: Vec<ExpiredRow>, head_size: u64) -> Result<Vec<RangeInfo>, 
             .checked_add(row.leaf_count)
             .ok_or_else(|| diverged("its leaf range overflows".into()))?;
         if end > head_size {
-            return Err(diverged(format!("it ends at leaf {end}, past the head of size {head_size}")));
+            return Err(diverged(format!(
+                "it ends at leaf {end}, past the head of size {head_size}"
+            )));
         }
         let canonical = aligned_decomposition(row.leaf_index, end);
         if canonical.len() != nodes.len()
@@ -880,7 +910,9 @@ fn load_ranges(rows: Vec<ExpiredRow>, head_size: u64) -> Result<Vec<RangeInfo>, 
                 .zip(&nodes)
                 .any(|(want, have)| want.start != have.start || want.size != have.size)
         {
-            return Err(diverged("its stored nodes are not the canonical aligned nodes".into()));
+            return Err(diverged(
+                "its stored nodes are not the canonical aligned nodes".into(),
+            ));
         }
         let line = row.receipt.as_deref().ok_or_else(|| {
             ExportError::StoreUnreadable(format!("expired range {} has no receipt", row.seq))
@@ -919,7 +951,10 @@ fn to_hash(digest: &[u8]) -> Hash {
 fn sha256_of(path: &Path) -> std::io::Result<(Hash, Vec<u8>)> {
     let mut bytes = Vec::new();
     File::open(path)?.read_to_end(&mut bytes)?;
-    Ok((to_hash(ring::digest::digest(&ring::digest::SHA256, &bytes).as_ref()), bytes))
+    Ok((
+        to_hash(ring::digest::digest(&ring::digest::SHA256, &bytes).as_ref()),
+        bytes,
+    ))
 }
 
 impl TransparencyLogAdapter {
@@ -992,14 +1027,17 @@ impl TransparencyLogAdapter {
         // 3. catch up and force a checkpoint.
         let (head, state) = self.cover(&reader, &captured)?;
         // 4. the Host verifies its own head before it writes anything.
-        let (size, root) = (request.check_head)(head.note.as_bytes())
-            .map_err(|why| ExportError::KeyUnavailable(format!("the head does not verify: {why}")))?;
+        let (size, root) = (request.check_head)(head.note.as_bytes()).map_err(|why| {
+            ExportError::KeyUnavailable(format!("the head does not verify: {why}"))
+        })?;
         if size != head.size || root != head.root {
             return Err(ExportError::StoreDiverged(
                 "the stored note states another size or root than the stored head".into(),
             ));
         }
-        let result = self.write_bundle(request, dir, live_path, &reader, &captured, &head, &state, attempt);
+        let result = self.write_bundle(
+            request, dir, live_path, &reader, &captured, &head, &state, attempt,
+        );
         match result {
             // An anomaly that appears after an erasure moved the store is that erasure's race, not
             // a damaged store: the retry or the refusal says so.
@@ -1107,10 +1145,9 @@ impl TransparencyLogAdapter {
         captured: &Captured,
         head_size: u64,
     ) -> Result<Snapshot, ExportError> {
-        let segments_dir = self
-            .segments_dir
-            .clone()
-            .ok_or_else(|| ExportError::StoreUnreadable("the log has no segment directory".into()))?;
+        let segments_dir = self.segments_dir.clone().ok_or_else(|| {
+            ExportError::StoreUnreadable("the log has no segment directory".into())
+        })?;
         // Lock order: the gate only while the registry is read and the files are opened; nothing
         // of the adapter's is held after this function.
         let gate = self.gate();
@@ -1128,16 +1165,14 @@ impl TransparencyLogAdapter {
                 if segment.expired_at_ns.is_some() || in_range(segment.seq) {
                     continue;
                 }
-                let conn = open_log_connection(
-                    &segments_dir.join(segment.file_name()),
-                    LogRole::ReadOnly,
-                )
-                .map_err(|error| {
-                    ExportError::StoreUnreadable(format!(
-                        "sealed segment {} is unavailable: {error}",
-                        segment.seq
-                    ))
-                })?;
+                let conn =
+                    open_log_connection(&segments_dir.join(segment.file_name()), LogRole::ReadOnly)
+                        .map_err(|error| {
+                            ExportError::StoreUnreadable(format!(
+                                "sealed segment {} is unavailable: {error}",
+                                segment.seq
+                            ))
+                        })?;
                 sources.push(SourceFile {
                     conn: Some(conn),
                     after: segment.after_rowid,
@@ -1228,12 +1263,13 @@ impl TransparencyLogAdapter {
             producer_version: &producer,
         });
         let signature = signer
-            .sign(Purpose::Index, &index_signed_message(&index))
+            .sign(Purpose::Index, &index)
             .map_err(ExportError::KeyUnavailable)?
             .into_iter()
             .next()
             .ok_or_else(|| ExportError::KeyUnavailable("no key signed the index".into()))?;
-        let signature_file = render_index_signature(&key_id(&signature.public_key), &signature.signature);
+        let signature_file =
+            render_index_signature(&key_id(&signature.public_key), &signature.signature);
         spool.envelope(INDEX_MEMBER, &index)?;
         spool.envelope(INDEX_SIGNATURE_MEMBER, &signature_file)?;
 
@@ -1291,10 +1327,9 @@ impl TransparencyLogAdapter {
     }
 
     fn write_manifests(&self, spool: &mut Spool, snapshot: &Snapshot) -> Result<(), ExportError> {
-        let dir = self
-            .segments_dir
-            .clone()
-            .ok_or_else(|| ExportError::StoreUnreadable("the log has no segment directory".into()))?;
+        let dir = self.segments_dir.clone().ok_or_else(|| {
+            ExportError::StoreUnreadable("the log has no segment directory".into())
+        })?;
         let mut copy = |from: PathBuf, expected: Hash, seq: u64| -> Result<(), ExportError> {
             let (digest, bytes) = sha256_of(&from).map_err(|error| {
                 ExportError::StoreUnreadable(format!(
@@ -1458,14 +1493,14 @@ impl TransparencyLogAdapter {
             while let Some(row) = found.next()? {
                 let (kind, line): (String, String) = (row.get(0)?, row.get(1)?);
                 if kind == "backfill" {
-                    backfill = receipt_field(&line, "leaf_count_at_backfill")
-                        .and_then(|n| n.parse().ok());
+                    backfill =
+                        receipt_field(&line, "leaf_count_at_backfill").and_then(|n| n.parse().ok());
                 }
                 member.write_all(line.as_bytes())?;
                 member.write_all(b"\n")?;
             }
-            let mut statement =
-                reader.prepare("SELECT insertion_id FROM tlog_unreceipted ORDER BY insertion_id")?;
+            let mut statement = reader
+                .prepare("SELECT insertion_id FROM tlog_unreceipted ORDER BY insertion_id")?;
             let mut found = statement.query([])?;
             while let Some(row) = found.next()? {
                 unreceipted.push(row.get::<_, i64>(0)?);
@@ -1522,7 +1557,11 @@ impl TransparencyLogAdapter {
             Ok(())
         };
         put(INDEX_MEMBER, index.len() as u64, &mut &index[..])?;
-        put(INDEX_SIGNATURE_MEMBER, signature.len() as u64, &mut &signature[..])?;
+        put(
+            INDEX_SIGNATURE_MEMBER,
+            signature.len() as u64,
+            &mut &signature[..],
+        )?;
         let mut members: Vec<&IndexMember> = spool.members.iter().collect();
         members.sort_by(|a, b| a.path.as_bytes().cmp(b.path.as_bytes()));
         for member in members {
@@ -1550,7 +1589,6 @@ impl ArchiveSink for BufWriter<File> {
 impl ArchiveSink for flate2::write::GzEncoder<BufWriter<File>> {
     fn finish(&mut self) -> std::io::Result<()> {
         self.try_finish()?;
-        self.flush()?;
         self.get_mut().flush()?;
         self.get_ref().get_ref().sync_all()
     }

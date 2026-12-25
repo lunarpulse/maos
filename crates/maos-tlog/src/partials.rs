@@ -75,8 +75,9 @@ impl Registration {
             // nothing. Start again.
             let same = std::fs::metadata(&marker)
                 .map(|on_disk| {
-                    file.metadata()
-                        .is_ok_and(|held| held.dev() == on_disk.dev() && held.ino() == on_disk.ino())
+                    file.metadata().is_ok_and(|held| {
+                        held.dev() == on_disk.dev() && held.ino() == on_disk.ino()
+                    })
                 })
                 .unwrap_or(false);
             if !same {

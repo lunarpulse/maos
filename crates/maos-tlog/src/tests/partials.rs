@@ -27,7 +27,10 @@ fn a_dead_exporters_artifacts_are_removed_and_a_live_ones_are_not() {
     assert!(!dead.exists() && !dead_dir.exists() && !marker.exists());
     drop(keep);
     assert_eq!(remove_stale(dir.path()).unwrap(), 0);
-    assert!(live.exists(), "the exporter's own cleanup is not the registry's");
+    assert!(
+        live.exists(),
+        "the exporter's own cleanup is not the registry's"
+    );
 }
 
 #[test]

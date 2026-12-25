@@ -92,7 +92,10 @@ pub(super) fn check_from_store(db: &Path, note: &[u8]) -> Result<(u64, [u8; 32])
             |r| r.get(0),
         )
         .map_err(|e| e.to_string())?;
-    Ok((size, root.try_into().map_err(|_| "the root is not 32 bytes")?))
+    Ok((
+        size,
+        root.try_into().map_err(|_| "the root is not 32 bytes")?,
+    ))
 }
 
 /// What a test changes in the default request.

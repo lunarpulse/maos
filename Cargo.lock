@@ -2999,6 +2999,7 @@ dependencies = [
  "maos-registry",
  "maos-secrets",
  "maos-spirit-cli",
+ "maos-tlog",
  "parking_lot",
  "portable-pty",
  "rcgen",
