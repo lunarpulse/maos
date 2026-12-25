@@ -100,6 +100,7 @@ pub const CODE_INTERRUPTED: &str = "policy_approval_interrupted";
 pub const CODE_HOME_UNAVAILABLE: &str = "policy_home_unavailable";
 pub const CODE_HOME_NOT_YOURS: &str = "policy_home_not_yours";
 pub const CODE_MATRIX_UNACCEPTED: &str = "policy_matrix_change_unaccepted";
+pub const CODE_REFUSALS_INVALID: &str = "policy_refusals_invalid";
 
 /// The tool's refusal classes, by its exit code (`maos_policy_check::Class::exit_code`). A report
 /// whose `result` disagrees with its exit code is refused, never trusted.
@@ -879,7 +880,10 @@ struct RefusalFile {
 }
 
 fn refusals_invalid(detail: &str) -> String {
-    snapshot_invalid(format!("the record of refused policies: {detail}"))
+    format!(
+        "{CODE_REFUSALS_INVALID}: the record of refused policies is damaged ({detail}). Remove `operator-policy/refused.json` \
+         from the MAOS home (a refused policy is then analysed again), or run a passing `maos policy approve`"
+    )
 }
 
 /// The refusals recorded in `dir`.
@@ -928,7 +932,10 @@ fn record_refusal(dir: &Path, digest: &str, code: &str) -> Result<(), Refusal> {
 
 /// Forget a refusal of `digest`: it was analysed again and passed.
 fn clear_refusal(dir: &Path, digest: &str) -> Result<(), Refusal> {
-    let mut entries = load_refusals(dir).unwrap_or_default();
+    // A damaged record is rewritten (empty): a passing approval is the way back from it.
+    let Ok(mut entries) = load_refusals(dir) else {
+        return store_refusals(dir, Vec::new());
+    };
     let before = entries.len();
     entries.retain(|entry| entry.policy_sha256 != digest);
     if entries.len() == before {
@@ -959,6 +966,8 @@ pub struct Approved {
     pub analyser_version: String,
     pub analyser_path: String,
     pub analyser_sha256: String,
+    /// Steps after the snapshot was replaced that failed; the snapshot is active regardless.
+    pub warnings: Vec<String>,
 }
 
 /// What `maos policy approve` is given.
@@ -1059,17 +1068,26 @@ pub fn approve(
         Ok(analysed) => analysed,
         Err(mut refusal) => {
             if refusal.judged_the_policy() {
-                if let Err(error) = record_refusal(&dir, &policy_sha256, refusal.code()) {
-                    refusal.detail = format!(
-                        "{}; the refusal could not be recorded ({})",
-                        refusal.detail, error.detail
-                    );
+                match record_refusal(&dir, &policy_sha256, refusal.code()) {
+                    Ok(()) => {
+                        let consequence = if previous.is_some() {
+                            "the Host keeps serving the approved snapshot and reports this file as policy_rejected at boot"
+                        } else {
+                            "no policy is approved yet, so a restarted Host will not serve this file: every door command is operator_unavailable until another file is approved, or this one after the matrix or the analyser changed"
+                        };
+                        refusal.detail = format!("{}; recorded: {consequence}", refusal.detail);
+                    }
+                    Err(error) => {
+                        refusal.detail = format!(
+                            "{}; the refusal could not be recorded ({})",
+                            refusal.detail, error.detail
+                        );
+                    }
                 }
             }
             return Err(refusal);
         }
     };
-    clear_refusal(&dir, &policy_sha256)?;
     if !stage_hook(Stage::Analysed) {
         return Err(interrupted());
     }
@@ -1086,8 +1104,26 @@ pub fn approve(
     };
     append_audit_row(&dir, "approving", &snapshot, previous_matrix.as_deref())?;
     replace_snapshot(&dir, &snapshot, stage_hook)?;
-    write_small(&dir, ADOPTED_FILE, b"adopted\n")?;
-    append_audit_row(&dir, "approved", &snapshot, previous_matrix.as_deref())?;
+    // The snapshot is active from here on: what fails below is reported, never turned into a failure.
+    let mut warnings = Vec::new();
+    if let Err(error) = clear_refusal(&dir, &snapshot.policy_sha256) {
+        warnings.push(format!(
+            "the record of refused policies was not cleared ({})",
+            error.detail
+        ));
+    }
+    if let Err(error) = write_small(&dir, ADOPTED_FILE, b"adopted\n") {
+        warnings.push(format!(
+            "the adopted marker was not written ({}); rerun approve to write it",
+            error.detail
+        ));
+    }
+    if let Err(error) = append_audit_row(&dir, "approved", &snapshot, previous_matrix.as_deref()) {
+        warnings.push(format!(
+            "the closing approval row was not written ({})",
+            error.detail
+        ));
+    }
     Ok(Approved {
         policy_sha256: snapshot.policy_sha256,
         matrix_sha256: snapshot.matrix_sha256,
@@ -1095,6 +1131,7 @@ pub fn approve(
         analyser_version: snapshot.analyser_version,
         analyser_path: snapshot.analyser_path,
         analyser_sha256: snapshot.analyser_sha256,
+        warnings,
     })
 }
 
@@ -1312,7 +1349,7 @@ pub struct BootPolicy {
 /// The one Transparency Log row of a boot: which source was served, and the digests and analyser
 /// that approved it.
 #[must_use]
-pub fn boot_row(boot: &BootPolicy) -> serde_json::Value {
+pub fn boot_row(boot: &BootPolicy, candidate: Option<&Candidate>) -> serde_json::Value {
     serde_json::json!({
         "event": "operator_policy_boot",
         "source": boot.source.as_str(),
@@ -1320,6 +1357,7 @@ pub fn boot_row(boot: &BootPolicy) -> serde_json::Value {
         "matrix_sha256": boot.served.as_ref().and_then(|s| s.matrix_sha256.as_deref()),
         "analyser_version": boot.served.as_ref().and_then(|s| s.analyser_version.as_deref()),
         "notices": boot.notices.iter().map(|n| n.code.as_str()).collect::<Vec<_>>(),
+        "candidate_sha256": candidate.map(Candidate::digest),
     })
 }
 
@@ -1341,6 +1379,14 @@ pub struct Candidate {
     digest: String,
     matrix_text: String,
     snapshot_sha256: String,
+}
+
+impl Candidate {
+    /// The sha256 of the configured file this candidate is.
+    #[must_use]
+    pub fn digest(&self) -> &str {
+        &self.digest
+    }
 }
 
 /// The notice for one candidate, from one analysis against the snapshot's matrix.
@@ -1405,14 +1451,14 @@ pub fn resolve_boot_deferred(
         Some(dir) => {
             let snapshot = load_snapshot(dir)?;
             let refusals = if check_dir(dir)? {
-                load_refusals(dir)?
+                load_refusals(dir)
             } else {
-                Vec::new()
+                Ok(Vec::new())
             };
             let adopted = std::fs::symlink_metadata(dir.join(ADOPTED_FILE)).is_ok();
             (snapshot, refusals, adopted)
         }
-        None => (None, Vec::new(), false),
+        None => (None, Ok(Vec::new()), false),
     };
     let configured = inputs.configured;
     let Some(snapshot) = snapshot else {
@@ -1421,6 +1467,7 @@ pub fn resolve_boot_deferred(
                 "a policy was approved on this Host but its approved snapshot is missing",
             ));
         }
+        let refusals = refusals?;
         let Some(path) = configured else {
             return Ok((
                 BootPolicy {
@@ -1469,6 +1516,13 @@ pub fn resolve_boot_deferred(
     };
 
     let mut notices = Vec::new();
+    let refusals = match refusals {
+        Ok(entries) => entries,
+        Err(message) => {
+            notices.push(Notice::new(CODE_REFUSALS_INVALID, message));
+            Vec::new()
+        }
+    };
     let mut candidate = None;
     match configured {
         None => notices.push(Notice::new(

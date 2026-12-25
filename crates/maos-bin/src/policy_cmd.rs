@@ -138,8 +138,12 @@ pub fn run_main(args: &[String]) -> i32 {
                 "analyser_path": approved.analyser_path,
                 "analyser_sha256": approved.analyser_sha256,
                 "analyser_version": approved.analyser_version,
+                "warnings": approved.warnings,
             });
             println!("{line}");
+            for warning in &approved.warnings {
+                eprintln!("maos policy approve: warning: {warning}");
+            }
             0
         }
         Err(refusal) => refuse(&refusal),

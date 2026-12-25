@@ -21,12 +21,12 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
-use maos_bin::operator_wiring::{OperatorAdmission, SsoOff};
+use maos_bin::operator_wiring::{prepare_boot, OperatorAdmission, SsoOff};
 use maos_bin::policy_cmd;
 use maos_bin::policy_gate::{
     approve, load_snapshot, resolve_boot, snapshot_dir, Analyser, ApproveInputs, BootInputs,
     BootPolicy, PolicySource, Refusal, Stage, ADOPTED_FILE, AUDIT_FILE, MAX_POLICY_BYTES,
-    SNAPSHOT_FILE,
+    REFUSALS_FILE, SNAPSHOT_FILE,
 };
 use maos_control::{Admission, OperatorCommand};
 use maos_domain::ports::BearerAdmission;
@@ -926,6 +926,11 @@ fn a_refused_file_with_no_snapshot_is_not_served_after_a_restart() {
         .expect_err("a counterexample");
     assert_eq!(refusal.code(), "counterexample");
     assert!(rig.snapshot_bytes().is_none());
+    // The refusal says what the next boot will do.
+    assert!(
+        refusal.detail().contains("operator_unavailable"),
+        "{refusal}"
+    );
 
     // Restarted twice, the refused digest is never served: no policy is active, and the notice names the ways back.
     for _restart in 0..2 {
@@ -1141,4 +1146,174 @@ fn a_snapshot_boot_would_refuse_is_never_renamed_into_place() {
         .filter(|entry| entry.file_name().to_string_lossy().contains(".tmp-"))
         .collect();
     assert!(strays.is_empty(), "{strays:?}");
+}
+
+#[test]
+fn a_refusal_with_a_snapshot_says_the_snapshot_keeps_serving() {
+    let _guard = serial();
+    let rig = Rig::new();
+    let matrix = rig.file("matrix.cedar", MATRIX);
+    let analyser = rig.analyser(&forbidden_aware());
+    rig.approve(&rig.file("v1.cedar", PAUSE_ONLY), &matrix, &analyser)
+        .expect("baseline");
+    let refusal = rig
+        .approve(&rig.file("bad.cedar", FORBIDDEN_PERMIT), &matrix, &analyser)
+        .expect_err("counterexample");
+    assert!(
+        refusal
+            .detail()
+            .contains("keeps serving the approved snapshot"),
+        "{refusal}"
+    );
+}
+
+#[test]
+fn a_damaged_refusal_record_is_a_notice_with_a_snapshot_a_refusal_without_one_and_a_passing_approve_repairs_it(
+) {
+    let _guard = serial();
+    let rig = Rig::new();
+    let matrix = rig.file("matrix.cedar", MATRIX);
+    let analyser = rig.safe();
+    let configured = rig.file("operator.cedar", PAUSE_AND_RESUME);
+
+    // No snapshot: a record that cannot be read cannot be trusted to hold no refusal.
+    let dir = snapshot_dir(&rig.home());
+    std::fs::create_dir_all(&dir).expect("dir");
+    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).expect("chmod");
+    std::fs::write(dir.join(REFUSALS_FILE), "{").expect("damage");
+    let error = rig
+        .boot(Some(&configured), &analyser)
+        .expect_err("a damaged record refuses the boot");
+    assert!(error.starts_with("policy_refusals_invalid"), "{error}");
+    assert!(
+        error.contains("operator-policy/refused.json"),
+        "the file is not named: {error}"
+    );
+
+    // A passing approve is a way back; afterwards the record parses.
+    rig.approve(&rig.file("v1.cedar", PAUSE_ONLY), &matrix, &analyser)
+        .expect("baseline");
+    assert!(rig.boot(None, &analyser).is_ok());
+    std::fs::write(dir.join(REFUSALS_FILE), "{").expect("damage again");
+    // With a snapshot the same damage is a notice, not a lock-out.
+    let boot = rig
+        .boot(None, &analyser)
+        .expect("the snapshot still serves");
+    assert_eq!(boot.text.as_deref(), Some(PAUSE_ONLY));
+    assert!(
+        boot.notices
+            .iter()
+            .any(|n| n.code == "policy_refusals_invalid"),
+        "{:?}",
+        boot.notices
+    );
+    rig.approve(&rig.file("v2.cedar", PAUSE_AND_RESUME), &matrix, &analyser)
+        .expect("a passing approve");
+    let repaired = rig.boot(Some(&configured), &analyser).expect("boot");
+    assert!(
+        repaired.notices.is_empty(),
+        "the record was not rewritten: {:?}",
+        repaired.notices
+    );
+}
+
+#[test]
+fn a_refusal_is_cleared_only_once_the_snapshot_is_written() {
+    let _guard = serial();
+    let rig = Rig::new();
+    let matrix = rig.file("matrix.cedar", MATRIX);
+    let configured = rig.file("operator.cedar", FORBIDDEN_PERMIT);
+    let refusing = rig.analyser(&refuse(10, "counterexample"));
+    rig.approve(&configured, &matrix, &refusing)
+        .expect_err("refused");
+
+    // The same bytes now pass analysis, but the approval is killed before the replacement.
+    let passing = rig.safe();
+    let stopped = rig
+        .approve_with(&configured, &matrix, &passing, &mut |stage| {
+            stage != Stage::TempWritten
+        })
+        .expect_err("stopped");
+    assert_eq!(stopped.code(), "policy_approval_interrupted");
+    let boot = rig.boot(Some(&configured), &passing).expect("boot");
+    assert_eq!(
+        boot.text, None,
+        "the refusal was forgotten before the snapshot existed"
+    );
+    assert_eq!(boot.notices[0].code, "policy_rejected");
+}
+
+#[test]
+fn a_failed_marker_write_does_not_turn_a_replaced_snapshot_into_a_failure() {
+    let _guard = serial();
+    let rig = Rig::new();
+    let matrix = rig.file("matrix.cedar", MATRIX);
+    let dir = snapshot_dir(&rig.home());
+    std::fs::create_dir_all(&dir).expect("dir");
+    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).expect("chmod");
+    // The marker's name is taken by a directory: it cannot be written.
+    std::fs::create_dir(dir.join(ADOPTED_FILE)).expect("block the marker");
+    let policy = rig.file("v1.cedar", PAUSE_ONLY);
+    let approved = maos_bin::policy_gate::approve(
+        &ApproveInputs {
+            home: &rig.home(),
+            policy: &policy,
+            matrix: &matrix,
+            analyser: &rig.safe(),
+            accept_matrix_change: None,
+        },
+        &mut |_| true,
+    )
+    .expect("the snapshot was replaced: that is a success with a warning");
+    assert!(
+        approved
+            .warnings
+            .iter()
+            .any(|w| w.contains("adopted marker")),
+        "{:?}",
+        approved.warnings
+    );
+    assert_eq!(
+        rig.boot(None, &rig.safe()).expect("boot").text.as_deref(),
+        Some(PAUSE_ONLY)
+    );
+}
+
+#[test]
+fn the_boot_row_names_the_served_policy_and_the_candidate_through_the_production_path() {
+    let _guard = serial();
+    let rig = Rig::new();
+    let matrix = rig.file("matrix.cedar", MATRIX);
+    let analyser = rig.safe();
+    rig.approve(&rig.file("v1.cedar", PAUSE_ONLY), &matrix, &analyser)
+        .expect("baseline");
+    let configured = rig.file("operator.cedar", PAUSE_AND_RESUME);
+
+    let rows = Mutex::new(Vec::new());
+    // No analyser executable: the background analysis ends at once and runs no script.
+    let nothing = Analyser {
+        binary: None,
+        solver: None,
+        timeout: Duration::from_secs(1),
+    };
+    let boot = prepare_boot(Some(&rig.home()), Some(&configured), nothing, &|row| {
+        rows.lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(row.clone());
+    })
+    .expect("boot");
+    assert_eq!(boot.text.as_deref(), Some(PAUSE_ONLY));
+    let rows = rows.into_inner().unwrap_or_else(PoisonError::into_inner);
+    assert_eq!(rows.len(), 1, "one boot row");
+    let row = &rows[0];
+    assert_eq!(row["event"], "operator_policy_boot");
+    assert_eq!(row["source"], "snapshot");
+    assert_eq!(row["policy_sha256"], sha256(PAUSE_ONLY.as_bytes()));
+    assert_eq!(row["matrix_sha256"], sha256(MATRIX.as_bytes()));
+    assert_eq!(row["analyser_version"], "stand-in 1");
+    assert_eq!(row["candidate_sha256"], sha256(PAUSE_AND_RESUME.as_bytes()));
+    assert!(
+        !row.to_string().contains("permit("),
+        "policy text in the row"
+    );
 }

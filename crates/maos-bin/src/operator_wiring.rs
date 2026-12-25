@@ -288,6 +288,44 @@ impl OperatorAdmission {
     }
 }
 
+/// Decide, report and record this boot's operator policy: resolve it ([`crate::policy_gate::resolve_boot_deferred`]),
+/// print each notice, hand the one boot row to `record` (the Transparency Log row; the log write
+/// panics rather than failing silently, as every kernel log write does), and analyse a new candidate
+/// in a named background thread, so the solver never delays the door and the snapshot is what runs
+/// whatever the answer.
+///
+/// # Errors
+/// The typed message of [`crate::policy_gate::resolve_boot_deferred`]: the boot must be refused.
+pub fn prepare_boot(
+    home: Option<&std::path::Path>,
+    configured: Option<&std::path::Path>,
+    analyser: crate::policy_gate::Analyser,
+    record: &dyn Fn(&serde_json::Value),
+) -> Result<crate::policy_gate::BootPolicy, String> {
+    let (boot, candidate) =
+        crate::policy_gate::resolve_boot_deferred(&crate::policy_gate::BootInputs {
+            home,
+            configured,
+            analyser: &analyser,
+        })?;
+    for notice in &boot.notices {
+        eprintln!("maos: warning: {}: {}", notice.code, notice.detail);
+    }
+    record(&crate::policy_gate::boot_row(&boot, candidate.as_ref()));
+    if let Some(candidate) = candidate {
+        let spawned = std::thread::Builder::new()
+            .name("policy-candidate".to_owned())
+            .spawn(move || {
+                let notice = crate::policy_gate::judge_candidate(&analyser, &candidate);
+                eprintln!("maos: warning: {}: {}", notice.code, notice.detail);
+            });
+        if let Err(error) = spawned {
+            eprintln!("maos: warning: the configured policy candidate was not analysed: {error}");
+        }
+    }
+    Ok(boot)
+}
+
 /// The composition root's one call: build the admission for this boot (the daemon's
 /// `EnterpriseRuntime` verifies assertions when SSO is configured; no runtime means SSO is
 /// explicitly off) over the provisioned policy, and install it on `door`.
@@ -307,29 +345,12 @@ pub fn install(
     let home = maos_domain::operator_door::maos_home().map_err(|error| error.to_string())?;
     let analyser =
         crate::policy_gate::Analyser::from_environment(crate::policy_gate::BOOT_ANALYSIS_TIMEOUT);
-    let (boot, candidate) =
-        crate::policy_gate::resolve_boot_deferred(&crate::policy_gate::BootInputs {
-            home: home.as_deref(),
-            configured: configured.as_deref().map(std::path::Path::new),
-            analyser: &analyser,
-        })?;
-    for notice in &boot.notices {
-        eprintln!("maos: warning: {}: {}", notice.code, notice.detail);
-    }
-    door.record_policy_boot(&crate::policy_gate::boot_row(&boot));
-    // A new candidate is analysed off the boot path: the solver never delays the door, and the
-    // snapshot is what runs whatever the answer.
-    if let Some(candidate) = candidate {
-        let spawned = std::thread::Builder::new()
-            .name("policy-candidate".to_owned())
-            .spawn(move || {
-                let notice = crate::policy_gate::judge_candidate(&analyser, &candidate);
-                eprintln!("maos: warning: {}: {}", notice.code, notice.detail);
-            });
-        if let Err(error) = spawned {
-            eprintln!("maos: warning: the configured policy candidate was not analysed: {error}");
-        }
-    }
+    let boot = prepare_boot(
+        home.as_deref(),
+        configured.as_deref().map(std::path::Path::new),
+        analyser,
+        &|row| door.record_policy_boot(row),
+    )?;
     door.set_operator_admission(Arc::new(OperatorAdmission::from_boot(verifier, boot)?));
     Ok(())
 }
