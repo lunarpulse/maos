@@ -10,10 +10,11 @@
 //! the baseline beyond the allowed bound is no pass but a sign that the baseline pays a cost
 //! the spike does not. A load passes only if every measure passes
 //! and every run succeeded; the comparison passes only if every verdict load passes. The verdict
-//! loads are `steady` and `backfill` (20 ms window gap); a load written `backfill@200` (gap in
-//! ms) is the same code with another gap, reported as information and never part of the verdict.
-//! All backfill variants of one pair share one baseline run. Bytes per row are information too
-//! (salts add bytes by design; the 10% disk bound is judged separately).
+//! loads are `steady` (the real cycle task every `--cycle-interval-secs`, default 10 s, the
+//! heavier load) and `backfill` (the real cycle task backfilling a pre-filled log at the production
+//! constants: 200 ms after the end of each window). The spike's `backfill@<gap>` variants are gone:
+//! the gap is a constant of the cycle code and no flag changes it. Bytes per row are information
+//! too (salts add bytes by design; the 10% disk bound is judged separately).
 //!
 //! A session of hours must not lose data: every finished run is appended to
 //! `<out>.runs.jsonl` as it completes, and `--resume on` continues an INTERRUPTED session by
@@ -36,7 +37,9 @@ use serde_json::{json, Value};
 use crate::{base_dir, cmd_out, load_1m, machine_facts, Args};
 
 const FLOOR: f64 = 0.10;
-const DESIGN_GAP_MS: u64 = 20;
+/// The backfill window gap of the cycle code (`maos_tlog::BACKFILL_WINDOW_GAP`): it sizes the
+/// pre-filled log (1,024 rows a window at most every 200 ms) and is no flag.
+const DESIGN_GAP_MS: u64 = 200;
 /// Fewer pairs than this cannot carry a story verdict (the story asks for five runs).
 const MIN_VERDICT_PAIRS: usize = 5;
 /// Measured live bytes per pre-filled row is about 460; this sizes the disk warning only.
@@ -62,14 +65,12 @@ fn parse_loads(text: &str) -> Result<Vec<Load>, String> {
     text.split(',')
         .filter(|l| !l.is_empty())
         .map(|name| {
-            let (group, gap_ms) = match name.split_once('@') {
-                None => (name, DESIGN_GAP_MS),
-                Some((group, gap)) => (
-                    group,
-                    gap.parse::<u64>()
-                        .map_err(|_| format!("--loads: bad gap in {name:?}"))?,
-                ),
-            };
+            if name.contains('@') {
+                return Err(format!(
+                    "--loads: {name:?}: the window gap is a constant of the cycle code, not a flag"
+                ));
+            }
+            let (group, gap_ms) = (name, DESIGN_GAP_MS);
             let group = match group {
                 "steady" => "steady",
                 "backfill" => "backfill",
@@ -79,7 +80,7 @@ fn parse_loads(text: &str) -> Result<Vec<Load>, String> {
                 name: name.to_string(),
                 group,
                 gap_ms,
-                informational: name.contains('@'),
+                informational: false,
             })
         })
         .collect()
@@ -355,11 +356,11 @@ pub fn cmd_compare(mut args: Args) -> Result<ExitCode, String> {
             .ok_or("--spike <binary> is required")?,
     );
     let pairs: usize = args.take("pairs", 5)?;
-    let loads = parse_loads(&args.take("loads", "steady,backfill,backfill@200".to_string())?)?;
+    let loads = parse_loads(&args.take("loads", "steady,backfill".to_string())?)?;
     let out = PathBuf::from(args.take("out", "e36-paired-run.json".to_string())?);
     let resume = args.take_switch("resume", false)?;
     let min_rate: f64 = args.take("min-commit-rate", 100.0)?;
-    let spike_interval = args.take_opt("spike-interval-secs");
+    let spike_interval = args.take_opt("cycle-interval-secs");
     let dir = args.take_opt("dir").map(PathBuf::from);
     let peek = |key: &str| args.0.get(key).cloned();
     let rows: u64 = peek("rows").and_then(|v| v.parse().ok()).unwrap_or(100_000);
@@ -483,14 +484,9 @@ pub fn cmd_compare(mut args: Args) -> Result<ExitCode, String> {
                     ),
                     Some(load) => {
                         let mut run_args = side_args.clone();
-                        run_args.extend([
-                            "--spike".into(),
-                            load.group.into(),
-                            "--spike-gap-ms".into(),
-                            load.gap_ms.to_string(),
-                        ]);
+                        run_args.extend(["--cycle".into(), load.group.into()]);
                         if let Some(interval) = &spike_interval {
-                            run_args.extend(["--spike-interval-secs".into(), interval.clone()]);
+                            run_args.extend(["--cycle-interval-secs".into(), interval.clone()]);
                         }
                         (load.name.clone(), &spike, run_args, load.informational)
                     }
@@ -651,13 +647,13 @@ pub fn cmd_compare(mut args: Args) -> Result<ExitCode, String> {
             work.push_str(&format!(
                 "| {} | {:.0} | {:.0} | {:.0} | {:.0} | {:.0} | {:.0} | {:.0} |\n",
                 load.name,
-                path_median(&spike_ok, "spike", &["windows_committed"]),
-                path_median(&spike_ok, "spike", &["rows_leafed"]),
-                path_median(&spike_ok, "spike", &["checkpoints"]),
-                path_median(&spike_ok, "spike", &["mutex_wait_ns"]) / 1e6,
-                path_median(&spike_ok, "spike", &["window_txn_ns"]) / 1e6,
-                path_median(&spike_ok, "spike", &["checkpoint_txn_ns"]) / 1e6,
-                path_median(&spike_ok, "spike", &["signer_file_ns"]) / 1e6,
+                path_median(&spike_ok, "cycle", &["windows"]),
+                path_median(&spike_ok, "cycle", &["rows_leafed"]),
+                path_median(&spike_ok, "cycle", &["checkpoints"]),
+                path_median(&spike_ok, "cycle", &["backfill_done"]),
+                path_median(&spike_ok, "cycle", &["leafed_through_id"]),
+                path_median(&spike_ok, "cycle", &["backfill_target_id"]),
+                path_median(&spike_ok, "cycle", &["receipts"]),
             ));
         }
         markdown.push_str(&format!(
@@ -696,7 +692,7 @@ pub fn cmd_compare(mut args: Args) -> Result<ExitCode, String> {
         "verdict": verdict,
         "pass": eligible.then_some(overall && stopped.is_none()),
         "stopped": stopped,
-        "rule": "append P50, P99 and committed throughput each no worse than max(10%, baseline run-to-run spread), median per-pair regression at most 10%, and no better than the baseline beyond the same bound; every run of a verdict load must succeed; steady AND backfill (20 ms) must both run, with at least 5 pairs, and pass; other gaps are information",
+        "rule": "append P50, P99 and committed throughput each no worse than max(10%, baseline run-to-run spread), median per-pair regression at most 10%, and no better than the baseline beyond the same bound; every run of a verdict load must succeed; steady AND backfill (the 200 ms gap of the cycle code) must both run, with at least 5 pairs, and pass",
         "pairs": pairs,
         "machine": machine_facts(&base),
         "git": { "head": head, "dirty_files": dirty },
@@ -710,8 +706,8 @@ pub fn cmd_compare(mut args: Args) -> Result<ExitCode, String> {
     )
     .map_err(|e| format!("{}: {e}", out.display()))?;
     println!("{markdown}");
-    println!("Spike work (medians of spike runs; times in ms):\n");
-    println!("| Load | Windows | Rows leafed | Checkpoints | Mutex wait | Window txn | Checkpoint txn | Signer file |\n|---|---|---|---|---|---|---|---|");
+    println!("Cycle work (medians of the cycle runs):\n");
+    println!("| Load | Windows (rows / 1,024) | Rows leafed | Checkpoints | Backfill done | Leafed through id | Backfill target id | Receipts |\n|---|---|---|---|---|---|---|---|");
     print!("{work}");
     println!("\nSecond writer inside the measured window (medians; information: a starved second process is a property of the Host under saturation):\n");
     println!("| Load | Baseline attempts | Spike attempts | Baseline commits | Spike commits | Baseline busy ms | Spike busy ms |\n|---|---|---|---|---|---|---|");

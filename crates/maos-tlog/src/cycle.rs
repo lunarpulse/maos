@@ -15,13 +15,15 @@
 use std::collections::BTreeMap;
 
 use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
+use sha2::{Digest, Sha256};
 
 use crate::error::CycleError;
 use crate::leaf::Salt;
 use crate::note::{assemble_note, note_text, origin_of};
 use crate::pace::{
-    Clock, Mode, Pacer, ATTEMPTS_PER_TICK, BACKFILL_HEAD_EVERY_WINDOWS, WINDOW_ROWS,
+    pace_for, Clock, Mode, Pacer, ATTEMPTS_PER_TICK, BACKFILL_HEAD_EVERY_WINDOWS, WINDOW_ROWS,
 };
+use crate::receipt::{key_id, receipt_line, BackfillReceipt};
 use crate::schema::{
     CHECKPOINT_ROW_BYTES, GAP_ROW_BYTES, NODE_ROW_BYTES, ROW_OVERHEAD_BYTES, SALT_ROW_BYTES,
 };
@@ -115,6 +117,11 @@ pub struct CycleReport {
     /// Heads stored by this cycle, in order.
     pub heads: Vec<PublishedHead>,
     pub stop: Stop,
+    /// This tick signed the one backfill receipt and set `backfill_done`.
+    pub backfill_receipt: bool,
+    /// Gap leaves of reason 2 signed by this cycle: ids that were in no row and no registry entry
+    /// (`gap_unexplained` to an auditor). Zero on a healthy log.
+    pub unexplained_gaps: u64,
 }
 
 /// The state a cycle keeps between ticks: the pace and the count of windows since the last head.
@@ -146,7 +153,9 @@ struct Computed {
 }
 
 enum Attempt {
-    Installed(Box<TreeState>),
+    /// The state after the window, and how many gap leaves of reason 2 (an id with no row and no
+    /// registry entry) it signed.
+    Installed(Box<TreeState>, u64),
     Discarded,
     Blocked,
     Empty,
@@ -230,6 +239,8 @@ impl Cycler {
             leaves: 0,
             heads: Vec::new(),
             stop: Stop::CaughtUp,
+            backfill_receipt: false,
+            unexplained_gaps: 0,
         };
         'windows: while state.leafed_through_id < target_id {
             let mut attempts = 0;
@@ -243,12 +254,22 @@ impl Cycler {
                     break 'windows;
                 }
                 attempts += 1;
-                self.pacer.wait(clock, mode);
+                // The gap rule is evaluated per window: a steady cycle with a backlog of more
+                // than 16 windows keeps the backfill gap until the backlog is down to 16.
+                let pace = pace_for(
+                    mode,
+                    target_id.saturating_sub(state.leafed_through_id),
+                    self.window_rows,
+                );
+                self.pacer.wait(clock, pace);
                 self.pacer.started(clock.now());
-                let outcome = self.attempt(host, salts, &state, target_id, mode);
+                let outcome = self.attempt(host, salts, &state, target_id);
                 self.pacer.ended(clock.now());
                 match outcome? {
-                    Attempt::Installed(next) => break *next,
+                    Attempt::Installed(next, unexplained) => {
+                        report.unexplained_gaps += unexplained;
+                        break *next;
+                    }
                     Attempt::Discarded => {
                         report.discarded += 1;
                         state = current_state(host)?;
@@ -270,9 +291,18 @@ impl Cycler {
             report.leaves += next.leaf_count - state.leaf_count;
             state = next;
             self.windows_since_head += 1;
-            if mode == Mode::Backfill && self.windows_since_head >= BACKFILL_HEAD_EVERY_WINDOWS {
+            if self.windows_since_head >= BACKFILL_HEAD_EVERY_WINDOWS {
                 report.heads.extend(self.publish_head(host, signer, clock)?);
             }
+        }
+        // The backfill ends when the tree reaches its target: one receipt, signed with no lock
+        // held, stored in the transaction that sets `backfill_done` (E36-REQ-121).
+        if mode == Mode::Backfill
+            && report.stop == Stop::CaughtUp
+            && state.leafed_through_id >= target_id
+        {
+            self.finish_backfill(host, signer)?;
+            report.backfill_receipt = true;
         }
         // A head covers a contiguous prefix and is signed at the leaf count only when that count
         // covers the target, or up to a stalled or interrupted window. A tick that gave up on
@@ -287,6 +317,88 @@ impl Cycler {
             report.heads.extend(self.publish_head(host, signer, clock)?);
         }
         Ok(report)
+    }
+
+    /// Sign the one backfill receipt and end the backfill in the same transaction that stores it.
+    /// The digest covers every reason-1 gap leaf in leaf order. Nothing here reads a row.
+    fn finish_backfill(
+        &mut self,
+        host: &mut dyn CycleHost,
+        signer: &dyn Signer,
+    ) -> Result<(), CycleError> {
+        let state = current_state(host)?;
+        if state.backfill_done {
+            return Ok(());
+        }
+        let mut digest = Sha256::new();
+        host.read(&mut |conn| {
+            digest = Sha256::new();
+            let mut gaps = conn.prepare_cached(
+                "SELECT leaf_index, after_id, last_id, reason, evidence FROM tlog_gap
+                 WHERE reason = 1 ORDER BY leaf_index",
+            )?;
+            let mut rows = gaps.query([])?;
+            while let Some(row) = rows.next()? {
+                let (leaf_index, after_id, last_id, reason): (i64, i64, i64, i64) =
+                    (row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?);
+                let evidence: Vec<u8> = row.get(4)?;
+                digest.update((leaf_index as u64).to_be_bytes());
+                digest.update((after_id as u64).to_be_bytes());
+                digest.update((last_id as u64).to_be_bytes());
+                digest.update([reason as u8]);
+                digest.update(&evidence);
+            }
+            Ok(())
+        })?;
+        let gaps_sha256: Hash = digest.finalize().into();
+        let body = BackfillReceipt {
+            log_id: &state.log_id,
+            leaf_count_at_backfill: state.leaf_count,
+            gaps_sha256: &gaps_sha256,
+            signed_at_size: state.leaf_count,
+        }
+        .body();
+        let signature = signer
+            .sign(Purpose::Receipt { kind: "backfill" }, body.as_bytes())
+            .map_err(CycleError::Signer)?
+            .into_iter()
+            .next()
+            .ok_or_else(|| CycleError::Signer("no key signed the backfill receipt".into()))?;
+        let line = receipt_line(
+            "backfill",
+            &body,
+            &key_id(&signature.public_key),
+            &signature.signature,
+        );
+        host.write(&mut |conn| {
+            let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            let (count, through, done): (i64, i64, i64) = tx
+                .query_row(
+                    "SELECT leaf_count, leafed_through_id, backfill_done FROM tlog_state
+                     WHERE id = 1",
+                    [],
+                    |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+                )
+                .optional()?
+                .ok_or(CycleError::StateAbsent)?;
+            if done != 0
+                || u64::try_from(count).ok() != Some(state.leaf_count)
+                || through != state.leafed_through_id
+            {
+                return Err(CycleError::Continuity(
+                    "the tree store moved while the backfill receipt was being signed".into(),
+                ));
+            }
+            tx.execute(
+                "INSERT INTO tlog_receipt (kind, key, seq, body) VALUES ('backfill', 0, 1, ?1)",
+                [&line],
+            )?;
+            // kind, key, seq and the line, as the other receipts are charged.
+            crate::store::charge_row(&tx, 8 + 8 + 8 + line.len() as i64)?;
+            crate::state::mark_backfill_done(&tx)?;
+            tx.commit()?;
+            Ok(())
+        })
     }
 
     /// Sign and store a head at the frontier's current leaf count if it is above the last signed
@@ -382,34 +494,33 @@ impl Cycler {
         salts: &mut dyn SaltSource,
         state: &TreeState,
         target_id: i64,
-        mode: Mode,
     ) -> Result<Attempt, CycleError> {
         let after_id = state.leafed_through_id;
-        let mut reads = 0;
-        let (counters, window) = loop {
-            // Counters first, in a snapshot of their own that ends before the rows are read:
-            // anything that changes either afterwards makes the commit guard discard.
-            let counters = read_counters(host)?;
-            let window = host.read_window(after_id, target_id, self.window_rows)?;
-            reads += 1;
-            if window.rows.is_empty() && window.expired.is_empty() && window.last_id == after_id {
-                return Ok(Attempt::Empty);
-            }
-            if window.last_id > target_id {
-                return Err(CycleError::Window(format!(
-                    "the window ends at id {} above the target {target_id}",
-                    window.last_id
-                )));
-            }
-            // A reason-2 gap is permanent evidence of `gap_unexplained`. In a steady cycle ids
-            // are never legitimately missing, so a hole is first read once more: a rotation
-            // moving rows between the registry and the live log can show one for an instant.
-            if mode == Mode::Steady && reads == 1 && plan_has_hole(after_id, &window)? {
-                continue;
-            }
-            break (counters, window);
-        };
+        // Counters first, in a snapshot of their own that ends before the rows are read:
+        // anything that changes either afterwards makes the commit guard discard. A rotation
+        // moving rows between the registry and the live log holds the gate for the whole read and
+        // bumps `registry_generation`, so a hole in a window is never transient.
+        let counters = read_counters(host)?;
+        let window = host.read_window(after_id, target_id, self.window_rows)?;
+        if window.rows.is_empty() && window.expired.is_empty() && window.last_id == after_id {
+            return Ok(Attempt::Empty);
+        }
+        if window.last_id > target_id {
+            return Err(CycleError::Window(format!(
+                "the window ends at id {} above the target {target_id}",
+                window.last_id
+            )));
+        }
         let stored = load_stored(host, after_id + 1, window.last_id)?;
+        let unexplained = u64::try_from(
+            plan(after_id, &window)?
+                .iter()
+                .filter(|step| {
+                    matches!(step, Step::Gap(gap) if gap.reason == crate::leaf::GapReason::Unexplained)
+                })
+                .count(),
+        )
+        .unwrap_or(u64::MAX);
         // Hashing: no lock, no transaction.
         let computed = compute(state, &window, &stored, salts)?;
         match install(host, state, &window, counters, &computed)? {
@@ -421,18 +532,12 @@ impl Cycler {
                 next.mutation_epoch = counters.0;
                 next.registry_generation = counters.1;
                 next.store_bytes += added;
-                Ok(Attempt::Installed(Box::new(next)))
+                Ok(Attempt::Installed(Box::new(next), unexplained))
             }
             Install::Discarded => Ok(Attempt::Discarded),
             Install::Blocked => Ok(Attempt::Blocked),
         }
     }
-}
-
-fn plan_has_hole(after_id: i64, window: &RawWindow) -> Result<bool, CycleError> {
-    Ok(plan(after_id, window)?.iter().any(
-        |step| matches!(step, Step::Gap(gap) if gap.reason == crate::leaf::GapReason::Unexplained),
-    ))
 }
 
 /// `(mutation_epoch, registry_generation)`.

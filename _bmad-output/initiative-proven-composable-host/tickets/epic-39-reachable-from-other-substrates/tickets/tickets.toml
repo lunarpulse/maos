@@ -1,0 +1,238 @@
+# Epic 39 "Reachable from other substrates": ten stories (39.0 to 39.9), table order is build order. Design version 1.1.0, after the independent review FableReach.
+# PRD sizes the epic at 7; this plan has 10; the architecture document, section 17, gives the reason for each story beyond it. v1.0.0's 39.7 (the foreign agent as a directed-task target) moved to Epic 38 as 38.11 and is a dependency here (asks/entry-38.11.md).
+# Lanes: the A2A lane first (39.0, 39.1, 39.2, then 39.4), the card consume lane beside it (39.3), the MCP lane beside both (39.5, 39.6, 39.7). 39.8 (the Passable case) needs only the A2A lane and never waits for MCP; 39.9 closes the MCP lane.
+# Five operator decisions (architecture document, section 3) were Decided by the operator, 2026-12-25, each as recommended (OD-1 A, OD-2 A, OD-3 B including the omitted `securityRequirements`, OD-4 A, OD-5 A). E43 answered the asks of asks/ask-e43.md in `e39_asks` of its contract and E38 took 38.11; the stories below follow both answers. Nothing here is refined for the operator: 39.0 to 39.4 have story files with `refined: false`.
+# Fixtures are frozen in stages so that none depends on unbuilt E38 or E43 behaviour or an undecided one: 39.0 freezes only the card, MCP wire and authority cases; each later fixture is the first commit of the story it grades.
+# Ids follow E35, E37 and E43: plain integers, other epics' ids as strings ("43.8" in `after`). Every story names the key result or invariant it moves, the control rows it adds, and one planted red per control in its verify line. Kernel ledger: forecast 0 tokei for every story.
+# The epic's covers are the requirements E39-REQ-01 to E39-REQ-10 written in the architecture document, section 17.
+
+[[entry]]
+id = 0
+type = "story"
+title = "The card and MCP wire golden set and the pins are frozen before any code"
+description = "Commit, in one preparatory commit, the versioned fixture `crates/maos-eval/fixtures/reach-v1/` holding only cases that depend on neither unbuilt E38 or E43 behaviour nor an open operator decision other than OD-1: the card verification cases (pinned, unpinned, retired, a retiring key that must not raise the floor, dual-signed, tampered, duplicate members, `jku`, `jwk`, `x5c`, `crit`, an unprotected header, five signatures, a card signed over the specification's rule and over the SDK's rule, an empty extensions array, a rolled-back epoch, the same epoch with different bytes, a card without the epoch whose digest changed, an `ETag` change alone), the MCP wire cases (discover, `tools/list`, `maos.run_task` with and without the Tasks extension, without or with a short key, a bad `Origin`, a mismatched protocol header or `Mcp-Name`, an unknown method, the task methods' error shapes, empty `inputRequests` without elicitation) and the authority and structure cases. Each case has an expected file; the generator is written by someone who builds none of 39.2 to 39.7 and its card cases are also read by a standard-library verifier. Register the frozen row and its `[[epic_order]]` rule in `xtask/frozen-fixtures.toml` with the existing gate. Re-read both specifications at the pinned commits (A2A v1.0.1 `3303592588e3`, MCP 2026-07-28 `5f5440bb26a6`, ext-tasks v0.2.3 `cc9aaac1047a`), record each file's sha256 and answer: the SDK's treatment of a card with `securitySchemes` and no `securityRequirements`; whether `attributes` of a verified principal keeps the `scope` claim. The words, issue, case and halt fixtures are NOT frozen here: 39.1, 39.4 and 39.8 each commit theirs first."
+verify = "The runner prints every case id of the manifest and the pinned commits; `cargo xtask check-fixture-frozen` passes on the clean tree and fails by name on each planted case: an empty fixture; one byte edited in any input or expected file; a fixture committed after the first E39 code commit; a manifest case with no expected file; a pin that names `latest` instead of a commit; a card case whose expected verdict disagrees with the standard-library verifier or with the SDK; a case that cites a clause absent at the pinned commit (for example A2A section 7.6.4). The record holds every file digest and the answers to the two questions."
+covers = ["E39-REQ-01"]
+okrs = ["OKR-3"]
+invariants = ["INV-8", "INV-4", "INV-10"]
+context = ["_bmad-output/initiative-proven-composable-host/tickets/epic-39-reachable-from-other-substrates/arch-epic-epic-39-reachable-from-other-substrates/contract.yaml", "xtask/frozen-fixtures.toml", "xtask/src/check_fixture_frozen.rs", "crates/maos-eval/fixtures/evidence-core-v1", "crates/maos-a2a-http/tests/wire_and_cards.rs"]
+after = ["35.1"]
+hitl = true
+risk = "high"
+refine = true
+plan_checkpoint = true
+references = [
+  "architecture — _bmad-output/initiative-proven-composable-host/tickets/epic-39-reachable-from-other-substrates/arch-epic-epic-39-reachable-from-other-substrates/arch-epic-epic-39-reachable-from-other-substrates.md#7-seam-c1-signed-agent-card-verification-enforced",
+  "architecture — _bmad-output/initiative-proven-composable-host/tickets/epic-39-reachable-from-other-substrates/arch-epic-epic-39-reachable-from-other-substrates/contract.yaml (fixture, specs)",
+  "architecture — _bmad-output/initiative-proven-composable-host/arch-spine-proven-composable-host/arch-spine-proven-composable-host.md (AD-12)",
+  "spec — https://github.com/a2aproject/A2A/blob/3303592588e388e62e0f69f701af531d2f4e3991/docs/specification.md (tag v1.0.1, read 2026-12-25)",
+  "spec — https://github.com/modelcontextprotocol/modelcontextprotocol/tree/5f5440bb26a62e2cf3440b92da5a667efa03b267/docs/specification/2026-07-28 (tag 2026-07-28, read 2026-12-25)",
+  "spec — https://github.com/modelcontextprotocol/ext-tasks/blob/cc9aaac1047a9440b07486e38f37060bbebeef4c/specification/2026-07-28/tasks.md (tag v0.2.3, read 2026-12-25)",
+]
+notes = ["Decided by the operator, 2026-12-25: OD-1 A (the pins). A correction after the freeze is a new version directory and an explicit regrade. AD-12 is read as binding the set that grades OKR-3; E38's real-case-v1 is that set and E39's real-case-v2 is frozen before the run it grades (39.8), not before 39.0, because it names E38 and E43 behaviour that does not exist yet. This is a reading of the spine, not an amendment."]
+
+[[entry]]
+id = 1
+type = "story"
+title = "One pure crate says what an outside caller is told, and a terminal word never changes"
+description = "Add `crates/maos-reach` (no `maos-*` dependency, no I/O), words only: `outside_word(view, settled, halt, spirit_block, row_logged)` over the table of the design (stored states, the held-running and queued-behind-a-held-Spirit rows, the halt values read durable-decision-first (from E43's `task_halt_resolution` table), the terminal-row condition, the reasons of E43's final set including `interrupted_after_reply`, REJECTED only for pre-dispatch reasons), the fixed phrases, the `retry` field, the MCP class mapping (`failed` with `-32603` for pre-dispatch refusals, `completed` with `isError` for the rest), and the `settle` flag. The first commit of this story is the fixture `reach-words-v1` (generated from the same rows, with `table.json` for the join) and its frozen row, committed before the crate. A test in `maos-bin` compares the reason rows with E43's final reason set and the state rows with `StoredState`. Add the control row `reach_word_table`. The card rules are not here (39.3 owns them)."
+verify = "Every case of `reach-words-v1` reproduces exactly: word, MCP class, reason, retry, kind, resolver, blockedBy, phrase and settle flag, including the sticky cases (a halt drained by a Spirit stop and carried back after a restart; a resolved halt after a restart). The parity test fails when a reason or state is added to the store without a row. Planted reds, each failing a named case: map `halted` to INPUT_REQUIRED whatever the durable decision says; read the registry before the durable decision; map an undecided absent halt to INPUT_REQUIRED; recompute a settled word; serve a terminal word before its row is logged; give `accept` of a halt REJECTED instead of FAILED; give `deadline_exceeded` retry `safe`; leave a queued task behind a held Spirit as plain SUBMITTED. `cargo tree -p maos-reach` lists no `maos-*` crate. Kernel ledger: 0."
+covers = ["E39-REQ-02"]
+okrs = ["OKR-3"]
+invariants = ["INV-5", "INV-7", "INV-11"]
+context = ["_bmad-output/initiative-proven-composable-host/tickets/epic-39-reachable-from-other-substrates/arch-epic-epic-39-reachable-from-other-substrates/contract.yaml", "_bmad-output/initiative-proven-composable-host/tickets/epic-39-reachable-from-other-substrates/asks/ask-e43.md", "crates/maos-bin/src/a2a_view.rs", "crates/maos-domain/src/halt.rs", "crates/maos-kernel-core/src/halt/mod.rs", "crates/maos-bin/src/halt_carry.rs", "crates/maos-bin/src/approval_hold.rs", "docs/controls/failure-modes.toml"]
+after = [0, "43.8"]
+hitl = false
+risk = "high"
+refine = true
+plan_checkpoint = true
+references = [
+  "architecture — _bmad-output/initiative-proven-composable-host/tickets/epic-39-reachable-from-other-substrates/arch-epic-epic-39-reachable-from-other-substrates/arch-epic-epic-39-reachable-from-other-substrates.md#4-seam-v1-the-words",
+  "architecture — _bmad-output/initiative-proven-composable-host/tickets/epic-39-reachable-from-other-substrates/arch-epic-epic-39-reachable-from-other-substrates/contract.yaml (vocabulary)",
+  "architecture — _bmad-output/initiative-proven-composable-host/arch-spine-proven-composable-host/arch-spine-proven-composable-host.md (AD-13)",
+  "spec — https://github.com/a2aproject/A2A/blob/3303592588e388e62e0f69f701af531d2f4e3991/docs/specification.md (sections 4.1.3, 3.3.3; read 2026-12-25)",
+]
+notes = ["Decided by the operator, 2026-12-25: OD-2 A. Runs after 43.8 because the table is built from E43's final reason set (E43 answered: one list of 22, the 21 plus `interrupted_after_reply`, added to the code in 43.8 with a contract-to-code parity test) and needs E43's answers (`task_halt_resolution`, `task_outside_word` with `settle_outside_word`, `dispatches_possible`, `recovery_state()`); if an ask is refused the table changes in this story. The words fixture is committed first in this story, so no E39 word is frozen against unbuilt behaviour."]
+
+[[entry]]
+id = 2
+type = "story"
+title = "The A2A face tells an outside caller that a task is waiting for the operator"
+description = "Rewire `a2a_view` to the table: read the stored view, the durable halt decision first and the registry for pending only, the Spirit's pending halt or approval hold, and the settled word, through small probe traits implemented in `maos-bin`; serve the word, the fixed phrase and, only when the request's `A2A-Extensions` header names `urn:maos:a2a:ext:needs-operator:v1`, the metadata object beside E43's `replayUntil`. A blocking `SendMessage` returns at an interrupted word and at a SUBMITTED task blocked by a held Spirit, and re-reads every `blocking_recheck_ms` as well as on `peer_completed`. A follow-up message naming a task answers `UnsupportedOperation` with the fixed text; `CancelTask` stays `TaskNotCancelable`; `ListTasks` filters on the computed word. The first terminal word is settled in the store before it is served and a failed settle is an error. The faces bind only after E43's pass 1 and the halt carry-over (a test of that order). Add the control rows `reach_word_settled`, `reach_halt_decision_first` and `reach_caller_input` (A2A half). No row is written per word."
+verify = "Over a real A2A call with Mira: a halt during a task reads INPUT_REQUIRED (kind halt, resolver operator, callerInput not_accepted, heldSince) and a blocking send returns within `blocking_recheck_ms` plus one poll; a second caller's task behind the held Spirit reads SUBMITTED with blockedBy and its blocking send returns; the operator resolving at the door three ways makes the next read FAILED halt_accepted or FAILED halt_released_task_ended and wakes a waiting call; the word then never changes: after a Spirit stop that drains the halt, after a restart that carries it back, and after a second read. A task read before pass 1 finishes is impossible (the face is not bound). A follow-up message and a cancel are refused with the fixed texts and change nothing. The metadata object is absent without the activation header. Planted reds: read the registry before the durable decision; recompute a settled word; serve when the settle write fails; wait 60 s at INPUT_REQUIRED; bind before the carry-over; let a follow-up reach `ResolveHalt`; serve the metadata without activation. Existing A2A tests pass with the halt expectation edited in the same story."
+covers = ["E39-REQ-03"]
+okrs = ["OKR-3"]
+invariants = ["INV-2", "INV-5", "INV-6", "INV-11"]
+context = ["_bmad-output/initiative-proven-composable-host/tickets/epic-39-reachable-from-other-substrates/arch-epic-epic-39-reachable-from-other-substrates/contract.yaml", "crates/maos-bin/src/a2a_view.rs", "crates/maos-bin/src/a2a_listener.rs", "crates/maos-bin/src/a2a_authority.rs", "crates/maos-bin/src/directed_task.rs", "crates/maos-bin/src/halt_carry.rs", "crates/maos-bin/src/approval_hold.rs", "crates/maos-a2a-http/src/wire.rs", "crates/maos-a2a-http/src/types.rs", "crates/maos-bin/tests/a2a_listener_23_5.rs"]
+after = [1, "43.6", "43.8"]
+hitl = false
+risk = "high"
+refine = true
+plan_checkpoint = true
+references = [
+  "architecture — _bmad-output/initiative-proven-composable-host/tickets/epic-39-reachable-from-other-substrates/arch-epic-epic-39-reachable-from-other-substrates/arch-epic-epic-39-reachable-from-other-substrates.md#5-seam-v2-needs-input-and-who-answers",
+  "architecture — _bmad-output/initiative-proven-composable-host/tickets/epic-39-reachable-from-other-substrates/arch-epic-epic-39-reachable-from-other-substrates/contract.yaml (wire.a2a, vocabulary, controls)",
+  "architecture — _bmad-output/initiative-proven-composable-host/arch-spine-proven-composable-host/arch-spine-proven-composable-host.md (AD-9, AD-13)",
+  "spec — https://github.com/a2aproject/A2A/blob/3303592588e388e62e0f69f701af531d2f4e3991/docs/specification.md (lines 446, 565, 617, 998-1110; read 2026-12-25)",
+]
+notes = ["Decided by the operator, 2026-12-25: OD-2 A. `a2a_view.rs` is edited by E43's 43.6 first (it removes `Interrupted`); this story starts from that result. The halt word is proved here on Mira, the only halt producer; a foreign agent's wait is the approval hold. If an E43 ask is not built, the story stops and asks Main. The card's declaration of the extension is 39.4's."]
+
+[[entry]]
+id = 3
+type = "story"
+title = "A peer's Agent Card is believed only under a pinned, unretired key, in epoch order"
+description = "Make signed Agent Card verification enforced in the outbound client: the specification's default-value rule and the SDK's empty-value rule applied together over a closed field table (so a card that agrees under both verifies, and one that does not is refused by name), pins as a list of one to three keys with optional `retire_after` (the single `key` stays; both together refuse boot), a key with `retire_after` verifying but never raising the floor, the epoch check against a per-peer floor file for cards that carry the MAOS epoch only, a journaled `a2a.card_change` row for any other card whose digest changed, an exact `card_version` check only where configured, the floor raised durably before the verdict row says `verified`, unsigned cache headers never consulted, and `maos a2a card-floor show|reset`. Write the standard-library verifier `tools/verify-agent-card/verify_card.py` (author is not the author of 39.4). Add the control rows `a2a_card_admit` and `a2a_card_floor` and the new verdict codes to the error catalog."
+verify = "Every `cards_verify` case of `reach-v1` returns the expected verdict in the Rust client, in `tools/verify-agent-card` and in the a2a-sdk verifier where the case is one the SDK can express: pinned; unpinned; retired; dual-signed with one pinned key; tampered; duplicate members; `jku`, `jwk`, `x5c`, `crit`, an unprotected header; five signatures; a card agreeing under both canonical rules; a card whose two rules differ; lower epoch; same epoch with different bytes; a leaked retiring key signing epoch 2^53-1 (verifies, does not raise the floor, and the genuine card after it still passes); a card without the epoch whose digest changed (verifies, one `a2a.card_change` row). A floor survives a key rotation; an unreadable or unwritable floor sends nothing. Planted reds: accept a retired key; skip the epoch check; let an `ETag` decide; let a retiring key raise the floor; write the verdict row before the floor; treat an unreadable floor as first sight; refuse a card for a changed version it never promised; drop an unknown member from the signed bytes; follow a `jku`. Existing `verify_card` and outbound tests pass."
+covers = ["E39-REQ-04"]
+okrs = ["OKR-3"]
+invariants = ["INV-2", "INV-3", "INV-5", "INV-10"]
+context = ["_bmad-output/initiative-proven-composable-host/tickets/epic-39-reachable-from-other-substrates/arch-epic-epic-39-reachable-from-other-substrates/contract.yaml", "crates/maos-a2a-http/src/jws.rs", "crates/maos-a2a-http/src/jcs.rs", "crates/maos-a2a-http/src/card.rs", "crates/maos-bin/src/a2a_outbound.rs", "crates/maos-bin/src/host_a2a.rs", "crates/maos-persistence/src/lib.rs", "docs/errors/error-catalog.json", "crates/maos-a2a-http/tests/wire_and_cards.rs"]
+after = [0]
+hitl = false
+risk = "high"
+refine = true
+plan_checkpoint = true
+references = [
+  "architecture — _bmad-output/initiative-proven-composable-host/tickets/epic-39-reachable-from-other-substrates/arch-epic-epic-39-reachable-from-other-substrates/arch-epic-epic-39-reachable-from-other-substrates.md#7-seam-c1-signed-agent-card-verification-enforced",
+  "architecture — _bmad-output/initiative-proven-composable-host/tickets/epic-39-reachable-from-other-substrates/arch-epic-epic-39-reachable-from-other-substrates/contract.yaml (card)",
+  "spec — https://github.com/a2aproject/A2A/blob/3303592588e388e62e0f69f701af531d2f4e3991/docs/specification.md (lines 2006-2056, 2117-2135, 2213; read 2026-12-25)",
+  "spec — https://github.com/a2aproject/A2A/blob/3303592588e388e62e0f69f701af531d2f4e3991/specification/a2a.proto (read 2026-12-25)",
+  "tool — https://github.com/a2aproject/a2a-python/blob/v1.4.1/src/a2a/utils/signing.py (lines 179-224, read 2026-12-25)",
+]
+notes = ["Runs beside 39.2: it shares no file with it. The order rule is enforced only for the MAOS epoch (review finding 9: a version floor turns an ordinary card edit into an outage while the Host takes only an origin-pinned URL from the card). The stated limits (first sight sets the floor; a restore resets it; a card without the epoch is not order-checked) go into RELEASE-HOLDS by 39.8. Open: none of its own; OD-3 is 39.4's."]
+
+[[entry]]
+id = 4
+type = "story"
+title = "The Host signs a card the SDK can verify, with an epoch, and rotates its key by overlap"
+description = "Issue the Host's cards in the one form both canonical rules agree on (no empty value, no default plain field: extension entries carry a description and no `required` member, every skill at least one tag, the mTLS scheme a description, and, under OD-3 B, no `securityRequirements`), with `capabilities.extensions` holding `urn:maos:a2a:ext:needs-operator:v1` and `urn:maos:a2a:ext:card-epoch:v1`, the epoch kept in `<data root>/a2a/card-epoch.json` as `max(stored + 1, unix seconds)` and stored before serving only when the canonical card set changes (an unwritable store refuses the listener's start), and a second signature when a staged key exists. The first commit of this story is the fixture `reach-cards-issue-v1`. Add `maos a2a card-key stage|promote|abandon`, the boot row `a2a.card_key` and the builder test that canonicalizes by both rules and requires equal bytes. Add the control row `a2a_card_issue`."
+verify = "A card this Host signs verifies in the Rust verifier, in `tools/verify-agent-card` and in the a2a-sdk 1.4.1 verifier (the gate of this story, run in CI with the pinned SDK). Two restarts with no change keep the epoch; a changed description raises it; a restore of the data root that lowers the stored epoch still issues an epoch at least the earlier one (it uses the clock). A staged key makes two signatures that verify under either key in all three verifiers; `promote` yields one signature and a new key id; `abandon` removes the staged key; an unreadable, loose or not-P-256 staged key refuses the listener's start; the boot row names every key id and the epoch. Planted reds: serve one signature while a key is staged; start with an unwritable epoch store; keep `required: false`; leave an empty `tags`; emit an empty mTLS scheme; use `stored + 1` alone; leave the epoch outside the signed bytes; skip the boot row."
+covers = ["E39-REQ-05"]
+okrs = ["OKR-3"]
+invariants = ["INV-2", "INV-5", "INV-6", "INV-10"]
+context = ["_bmad-output/initiative-proven-composable-host/tickets/epic-39-reachable-from-other-substrates/arch-epic-epic-39-reachable-from-other-substrates/contract.yaml", "crates/maos-bin/src/a2a_listener.rs", "crates/maos-a2a-http/src/card.rs", "crates/maos-a2a-http/src/jws.rs", "crates/maos-a2a-http/src/server.rs", "tools/verify-agent-card/verify_card.py", "crates/maos-persistence/src/lib.rs"]
+after = [2, 3]
+hitl = true
+risk = "medium"
+refine = true
+references = [
+  "architecture — _bmad-output/initiative-proven-composable-host/tickets/epic-39-reachable-from-other-substrates/arch-epic-epic-39-reachable-from-other-substrates/arch-epic-epic-39-reachable-from-other-substrates.md#8-seam-c2-the-hosts-own-card",
+  "architecture — _bmad-output/initiative-proven-composable-host/tickets/epic-39-reachable-from-other-substrates/arch-epic-epic-39-reachable-from-other-substrates/contract.yaml (card.issue, card.canonical_form)",
+  "spec — https://github.com/a2aproject/A2A/blob/3303592588e388e62e0f69f701af531d2f4e3991/docs/specification.md (lines 913, 998-1110, 2006-2056; read 2026-12-25)",
+  "tool — https://github.com/a2aproject/a2a-python/blob/v1.4.1/src/a2a/utils/signing.py (read 2026-12-25)",
+]
+notes = ["Decided by the operator, 2026-12-25: OD-3 B (no empty value, no default plain field, `securityRequirements` omitted). Follows 39.2 (shared `a2a_listener.rs`) and 39.3. Cards are built at boot, so every rotation step takes effect at the next start. No KMS holds the card key (stated boundary)."]
+
+[[entry]]
+id = 5
+type = "story"
+title = "The MCP face runs one task behind an injected authenticator"
+description = "Add the crate `crates/maos-mcp-server` (hyper, hyper-util, http-body-util, tokio, tokio-rustls, serde_json, `maos-reach`; no other `maos-*` crate) behind a new `[host.mcp]` table (absent means no listener), mounted on the shared async TLS driver as `Face::Mounted(\"MCP face\")`: Streamable HTTP of 2026-07-28 (one POST per message, JSON answers only, protocol and method headers, `Mcp-Name`, `Origin` validated with an empty default allow-list), `server/discover`, `tools/list` per caller, and `tools/call` for the one tool `maos.run_task` whose `agent` and `text` are arguments and whose idempotency key is required in `params._meta['maos.reach/idempotency-key']` (16 to 128 characters), which needs the Tasks extension (else `MissingRequiredClientCapability`) and answers a `CreateTaskResult` only after the store commit. The credential check is an injected `Authenticator` trait (as in `maos-a2a-http`), so this story is testable before 39.6 gives it a real one. Add `Scope::Mcp` and peer-generic limits to the E43 store (an additive edit under E43's review, asks/ask-e43.md). Add the allow-list site to `xtask/outbound-sites.toml`, `host_config_mcp` to the error catalog, and the control rows `reach_idempotency` and `reach_origin`."
+verify = "Over a real TLS connection with an in-repo client and a fake authenticator: discover lists 2026-07-28 and the tasks extension; a granted fake caller creates a task, the answer arrives after the store commit, and the same key after a kill returns the same task id; a call without the key, with a short key or with the key as an argument is refused `idempotency_key_required`; a call without the extension is -32021; a foreign `Origin` is 403; a mismatched protocol header or `Mcp-Name` is -32020; an unknown method is 404 with -32601; the response never carries a stream. A structure test fails when the crate's dependency closure holds `maos-control`, `operator_door` or a halt resolver type, or when `tools/list` holds more than one name. Planted reds: accept an unkeyed call; read the key from an argument; accept a foreign Origin; return before the commit; add `maos-control` to the manifest; add a tool `resolve_halt`. Kernel ledger: 0. The A2A tests still pass."
+covers = ["E39-REQ-06"]
+okrs = ["OKR-3"]
+invariants = ["INV-2", "INV-3", "INV-5", "INV-11"]
+context = ["_bmad-output/initiative-proven-composable-host/tickets/epic-39-reachable-from-other-substrates/arch-epic-epic-39-reachable-from-other-substrates/contract.yaml", "_bmad-output/initiative-proven-composable-host/tickets/epic-39-reachable-from-other-substrates/asks/ask-e43.md", "crates/maos-bin/src/tls_listener.rs", "crates/maos-a2a-http/src/server.rs", "crates/maos-mcp/src/transport/streamable_http.rs", "xtask/outbound-sites.toml", "docs/errors/error-catalog.json"]
+after = [0, 1, "35.10", "43.3"]
+hitl = false
+risk = "high"
+refine = true
+plan_checkpoint = true
+references = [
+  "architecture — _bmad-output/initiative-proven-composable-host/tickets/epic-39-reachable-from-other-substrates/arch-epic-epic-39-reachable-from-other-substrates/arch-epic-epic-39-reachable-from-other-substrates.md#9-seam-m1-the-mcp-face",
+  "architecture — _bmad-output/initiative-proven-composable-host/tickets/epic-39-reachable-from-other-substrates/arch-epic-epic-39-reachable-from-other-substrates/contract.yaml (mcp_face)",
+  "architecture — _bmad-output/initiative-proven-composable-host/arch-spine-proven-composable-host/arch-spine-proven-composable-host.md (AD-3, AD-4)",
+  "spec — https://github.com/modelcontextprotocol/modelcontextprotocol/blob/5f5440bb26a62e2cf3440b92da5a667efa03b267/docs/specification/2026-07-28/basic/transports/streamable-http.mdx (read 2026-12-25)",
+  "spec — https://github.com/modelcontextprotocol/ext-tasks/blob/cc9aaac1047a9440b07486e38f37060bbebeef4c/specification/2026-07-28/tasks.md (read 2026-12-25)",
+]
+notes = ["Decided by the operator, 2026-12-25: OD-1 A, OD-4 A (the server is hand-built; `rmcp` is not used). The review split the old 39.5 at authorization; this is the transport and tool half. The key is read from `_meta`, written by client code, because a tool argument is written by the caller's model and changes when the model retries (review, OD-8)."]
+
+[[entry]]
+id = 6
+type = "story"
+title = "An MCP caller needs a token for this server, a grant and a scope"
+description = "Give the MCP face its real authorization: RFC 9728 protected-resource metadata, `401` with a `resource_metadata` challenge, the audience check against the canonical resource URI claimed in the audience registry, verifier selection by unverified `iss`, enrolment by the configured `(issuer, subject)` table with an optional client-id pin and default deny, effective rights = grant intersected with token scopes read from the string `scope` claim (an array-valued `scp` is joined in `maos-sso`, additively, in this story, or the caller has no scopes and is refused), and refusal of the `X-Maos-Operator-Assertion` header by name, before authentication, as a counter and no row. Lift the consent and quota path out of `A2aAuthority` into one `ReachAuthority` both faces call. A caller name present on both faces refuses boot. Add the control row `reach_authority`."
+verify = "Over a real connection: a valid token with a grant and the `maos.task.run` scope creates a task; a missing or wrong-audience token is 401 with the challenge; a token minted for the door is refused by audience; a token without the scope cannot run the tool whatever the table grants; a token whose scopes arrive as an array `scp` works after the join and is refused before it; a client-id mismatch is refused; the operator assertion header is refused by name; the door bearer is not recognised (a door token and a garbage token are refused alike, so there is no verification oracle); two enrolled names on both faces refuse boot; a denial writes the same rupture row as A2A. Planted reds: accept the header; recognise the door bearer; union scopes with the grant; accept a wrong audience; boot with the shared name; read the principal's `iss` before it verifies. The A2A tests pass through `ReachAuthority`. Trust-boundary review by one other-family reviewer is part of done."
+covers = ["E39-REQ-07"]
+okrs = ["OKR-3"]
+invariants = ["INV-2", "INV-3", "INV-5"]
+context = ["_bmad-output/initiative-proven-composable-host/tickets/epic-39-reachable-from-other-substrates/arch-epic-epic-39-reachable-from-other-substrates/contract.yaml", "crates/maos-bin/src/a2a_authority.rs", "crates/maos-bin/src/a2a_listener.rs", "crates/maos-bin/src/tls_listener.rs", "crates/maos-domain/src/ports/identity_assertion.rs", "crates/maos-sso/src/lib.rs"]
+after = [5]
+hitl = false
+risk = "high"
+refine = true
+plan_checkpoint = true
+references = [
+  "architecture — _bmad-output/initiative-proven-composable-host/tickets/epic-39-reachable-from-other-substrates/arch-epic-epic-39-reachable-from-other-substrates/arch-epic-epic-39-reachable-from-other-substrates.md#6-seam-v3-who-may-call-and-with-what-authority",
+  "architecture — _bmad-output/initiative-proven-composable-host/tickets/epic-39-reachable-from-other-substrates/arch-epic-epic-39-reachable-from-other-substrates/contract.yaml (authority, mcp_face.authorization)",
+  "spec — https://github.com/modelcontextprotocol/modelcontextprotocol/blob/5f5440bb26a62e2cf3440b92da5a667efa03b267/docs/specification/2026-07-28/basic/authorization/index.mdx (lines 120, 285; read 2026-12-25)",
+]
+notes = ["The review's finding 12: refusing 'the door bearer' would be an oracle; refusal is by header name only. `maos-sso/src/lib.rs:426-428` keeps only string claims, so an array `scp` gives every call 403 until this story joins it. RFC 9728's path rules for a resource with a path component are unconfirmed (read in this story)."]
+
+[[entry]]
+id = 7
+type = "story"
+title = "The MCP face serves Tasks statuses and answers a held task honestly"
+description = "Add `tasks/get`, `tasks/update` and `tasks/cancel` over the table, within the extension's MUSTs: `Mcp-Name` equals `taskId`; `tasks/get` returns the status with `ttlMs` equal to the store's result retention (never null), `result` for `completed` (with `isError: true` and the fixed phrase and `structuredContent {reason, retry}` for a task that ran and ended abnormally), a JSON-RPC `error` (-32603 with `data`) for `failed` pre-dispatch refusals, and for a held task `inputRequests` that is empty unless the client declared elicitation and one fieldless elicitation entry when it did; `tasks/update` is acknowledged with the empty result, writes one `task.<id>:caller_input_ignored` row per task and changes nothing; `tasks/cancel` is acknowledged with the empty result, writes one `task.<id>:cancel_ignored` row and leaves the status unchanged. Lookups are by (origin mcp, actor); a stranger's id and an absent id answer alike. Terminal results carry `replayUntil` in `_meta['maos.reach/replay-until']`. The first terminal word is settled as in 39.2. Add the MCP halves of `reach_caller_input`."
+verify = "Over a real connection, with the extension's own client where OD-4 allows and an in-repo client otherwise: a held Mira task reads `input_required` with empty `inputRequests` (no elicitation declared) and with one fieldless entry (declared); an update changes neither task nor halt and writes one row; the door's resolution is the only way the next `tasks/get` changes; `tasks/cancel` is acknowledged and the status is unchanged with one row; a pre-dispatch refusal is `failed` with -32603; an abnormal end is `completed` with `isError`; `ttlMs` is 2592000000; another caller's id, an absent id and a same-name caller of the other face answer alike; a retry of `maos.run_task` with the same key after a kill returns the same task id and word. A cross-wire test compares the A2A word with the MCP class for every table row. Planted reds: an update reaches the halt resolver; cancel returns an error or changes the status; a stranger reads a task; `tasks/list` exists; an elicitation sent to a client that did not declare it; `ttlMs: null`; a code in -32000..-32099 allocated; a settled word recomputed."
+covers = ["E39-REQ-08"]
+okrs = ["OKR-3"]
+invariants = ["INV-2", "INV-5", "INV-6", "INV-11"]
+context = ["_bmad-output/initiative-proven-composable-host/tickets/epic-39-reachable-from-other-substrates/arch-epic-epic-39-reachable-from-other-substrates/contract.yaml", "crates/maos-mcp-server/src", "crates/maos-reach/src", "crates/maos-bin/src/directed_task.rs", "crates/maos-bin/src/halt_carry.rs"]
+after = [6, "43.6"]
+hitl = false
+risk = "high"
+refine = true
+references = [
+  "architecture — _bmad-output/initiative-proven-composable-host/tickets/epic-39-reachable-from-other-substrates/arch-epic-epic-39-reachable-from-other-substrates/arch-epic-epic-39-reachable-from-other-substrates.md#10-seam-m2-mcp-tasks",
+  "architecture — _bmad-output/initiative-proven-composable-host/tickets/epic-39-reachable-from-other-substrates/arch-epic-epic-39-reachable-from-other-substrates/arch-epic-epic-39-reachable-from-other-substrates.md#11-seam-r1-an-outside-retry-across-a-restart",
+  "architecture — _bmad-output/initiative-proven-composable-host/tickets/epic-39-reachable-from-other-substrates/arch-epic-epic-39-reachable-from-other-substrates/contract.yaml (wire.mcp, retry)",
+  "spec — https://github.com/modelcontextprotocol/ext-tasks/blob/cc9aaac1047a9440b07486e38f37060bbebeef4c/specification/2026-07-28/tasks.md (lines 136, 158, 342-410, 511, 835-837; read 2026-12-25)",
+  "spec — https://github.com/modelcontextprotocol/modelcontextprotocol/blob/5f5440bb26a62e2cf3440b92da5a667efa03b267/docs/specification/2026-07-28/basic/patterns/mrtr.mdx (line 246; read 2026-12-25)",
+]
+notes = ["Decided by the operator, 2026-12-25: OD-1 A, OD-2 A. The halt word is proved here, as in 39.2, on Mira; the held foreign run is 39.9. The review's finding 3 is applied: the extension requires the acknowledgement of cancel, forbids `failed` for non-JSON-RPC errors, and 2026-07-28 closes new codes in -32000..-32099."]
+
+[[entry]]
+id = 8
+type = "story"
+title = "The A2A real case runs from outside and leaves a bundle whose words are recomputed from its rows"
+description = "The first commit of this story is the fixture `real-case-v2` (Case 1 with its variants 1a and 1b, and Case 3) and its frozen row, after E38's freeze and 38.11. Run Case 1 against Docker Agent v1.174.0 as E38 hosts it with the a2a-sdk (OD-4 A): the caller verifies the Host's card under an out-of-band pin; the task completes; variant 1a kills the Host after the store accept commit and before any dispatch row and a same-`messageId` retry reads the one task; variant 1b kills it after a dispatch row and the task reads FAILED `interrupted_effect_unknown` with `retry: unknown`, the same-key retry returns the same word, and the backend shows each expected effect at most once. Case 3 shows a policy-denied effect and an over-budget refusal during a completing task. Export an E36 bundle, verify it with `tools/verify-evidence/verify.py`, then run `tools/verify-reach/verify_reach.py` (standard library only), the join J1 to J7 of the design, over the bundle, the callers' transcripts and the exported `table.json`. Add the RELEASE-HOLDS rows and boundaries and the control row `reach_case_join`; record the candidate OKR-3 case for E40."
+verify = "The E36 verifier accepts the bundle; the join passes J1 to J7 on the clean run and fails by name on each planted case: a transcript terminal word that differs from the recomputed word; an INPUT_REQUIRED or blocked SUBMITTED word with no halt or hold raise row; a transcript path that leaves a terminal word; a card key id the caller did not verify; an extra dispatch row for the retried task; a text marker, token or idempotency key in a row; an operation row with no task id and attempt id, a completed task lacking decided, dispatched or settled rows for an expected effect, or a refused effect with a dispatched row. Ten pollers at 10 Hz for 60 s add no row. The five feature shapes compile (the faces are absent from `air-gap`), `cargo xtask check-failure-modes` passes with every E39 row, E36's and E43's journeys stay green. The record states which of the two implementations verified each card, the SDK's version and hash, and the kill points by row names."
+covers = ["E39-REQ-09"]
+okrs = ["OKR-3", "OKR-2"]
+invariants = ["INV-4", "INV-6", "INV-7", "INV-8", "INV-11"]
+context = ["_bmad-output/initiative-proven-composable-host/tickets/epic-39-reachable-from-other-substrates/arch-epic-epic-39-reachable-from-other-substrates/contract.yaml", "_bmad-output/initiative-proven-composable-host/tickets/epic-39-reachable-from-other-substrates/asks/entry-38.11.md", "crates/maos-eval/fixtures/real-case-v2", "tools/verify-evidence/verify.py", "crates/maos-journey-test/tests", "RELEASE-HOLDS.md", "docs/controls/failure-modes.toml"]
+after = [2, 4, "36.3", "38.10", "38.11", "43.9"]
+hitl = true
+risk = "high"
+refine = true
+plan_checkpoint = true
+references = [
+  "architecture — _bmad-output/initiative-proven-composable-host/tickets/epic-39-reachable-from-other-substrates/arch-epic-epic-39-reachable-from-other-substrates/arch-epic-epic-39-reachable-from-other-substrates.md#13-the-okr-3-case-and-its-evidence",
+  "architecture — _bmad-output/initiative-proven-composable-host/tickets/epic-39-reachable-from-other-substrates/arch-epic-epic-39-reachable-from-other-substrates/contract.yaml (case, evidence_join, measurement, claims_and_boundaries)",
+  "architecture — _bmad-output/initiative-proven-composable-host/tickets/epic-36-evidence-core/arch-epic-epic-36-evidence-core/contract.yaml (evidence_bundle)",
+  "tool — https://pypi.org/project/a2a-sdk/ (1.4.1, Apache-2.0, read 2026-12-25)",
+  "tool — https://github.com/docker/docker-agent/releases/tag/v1.174.0 (read 2026-12-25)",
+]
+notes = ["Also depends on 38.11 (the directed-task runner, moved from E39's v1.0.0 39.7; E38 took it). Decided by the operator, 2026-12-25: OD-4 A, OD-5 A. This is the release journey and the Passable case; it needs the A2A lane only and never waits for MCP. The kill points are named so 'each effect once' is not the trivial case (review finding 7). The user judge's name is recorded by E40 (PRD OQ-14); this story grades nothing. No spend: E38's backend scripts the model turns."]
+
+[[entry]]
+id = 9
+type = "story"
+title = "The MCP real case with an approval hold closes the second protocol"
+description = "Add Case 2 to the frozen corpus as a new version of `real-case-v2` (its first commit) and run it: an operation of the Docker Agent run is held for approval; the caller, the extension's own TypeScript client (OD-4 A), reads `input_required`, sends a `tasks/update` that is ignored with one row, the operator approves at the door, and the caller reads `working` then `completed` with the corpus's answer. Run the join J1 to J7 over the new bundle, add the MCP boundaries to RELEASE-HOLDS, and record the three cases and two protocols for E40's grade."
+verify = "The E36 verifier accepts the bundle and the join passes J1 to J7; the held operation has a hold row before the caller's `input_required` and an approval decision row before its `working`; the ignored update left the hold pending until the operator decided; the answer hash equals the corpus's. Planted reds: the hold row removed; the update reaching the approval; a `completed` word before the terminal row; a second dispatch after the approval. The five feature shapes compile; E39's rows are all in `docs/controls/failure-modes.toml`."
+covers = ["E39-REQ-10"]
+okrs = ["OKR-3"]
+invariants = ["INV-2", "INV-4", "INV-6", "INV-11"]
+context = ["_bmad-output/initiative-proven-composable-host/tickets/epic-39-reachable-from-other-substrates/arch-epic-epic-39-reachable-from-other-substrates/contract.yaml", "crates/maos-eval/fixtures/real-case-v2", "crates/maos-bin/src/approval_hold.rs", "tools/verify-reach/verify_reach.py", "RELEASE-HOLDS.md"]
+after = [7, 8]
+hitl = true
+risk = "medium"
+refine = true
+references = [
+  "architecture — _bmad-output/initiative-proven-composable-host/tickets/epic-39-reachable-from-other-substrates/arch-epic-epic-39-reachable-from-other-substrates/arch-epic-epic-39-reachable-from-other-substrates.md#13-the-okr-3-case-and-its-evidence",
+  "architecture — _bmad-output/initiative-proven-composable-host/tickets/epic-39-reachable-from-other-substrates/arch-epic-epic-39-reachable-from-other-substrates/contract.yaml (case)",
+  "tool — https://www.npmjs.com/package/@modelcontextprotocol/ext-tasks (0.2.3, Apache-2.0, read 2026-12-25)",
+]
+notes = ["Decided by the operator, 2026-12-25: OD-4 A, OD-5 A. A foreign agent has no halt producer (E38 design D9); the real operator wait of a foreign run is the approval hold, so this case uses it. Needs E38's keyed-by-Spirit read of pending holds (asks/entry-38.11.md). Whether Node is in the CI image is unconfirmed."]

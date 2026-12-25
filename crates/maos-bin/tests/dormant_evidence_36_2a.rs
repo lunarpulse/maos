@@ -21,7 +21,7 @@ use std::sync::Arc;
 use maos_cli::audit_rotation::{rotate_once, DaemonSealer, RotationPolicy};
 use maos_domain::invariants::i3::FrameOrigin;
 use maos_iac::adapter::transparency_log::{
-    FrameKind, FrameRowWrite, RotationOutcome, TransparencyLogAdapter,
+    FrameKind, FrameRowWrite, RotationOutcome, TransparencyLogAdapter, KEEP_FLOOR_DAYS,
 };
 
 const SEED: [u8; 32] = [0x36; 32];
@@ -134,11 +134,11 @@ fn a_host_that_rotates_scrubs_and_expires_creates_no_evidence_store() {
     );
     assert!(held.is_empty() && malformed.is_empty());
 
-    // Expiry: the aged segment goes at 90 days.
+    // Expiry: the aged segment (200 days) goes at the 184-day floor.
     let expire = RotationPolicy {
         rotate_bytes: u64::MAX,
         rotate_days: 36_500,
-        keep_days: Some(90),
+        keep_days: Some(KEEP_FLOOR_DAYS),
     };
     let report = rotate_once(&tl, &expire, ALL, false, true).expect("expiry");
     assert_eq!(report.expired, vec![1]);

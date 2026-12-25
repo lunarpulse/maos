@@ -3379,8 +3379,20 @@ jobs:
         run: cargo build --locked -p maos-wasm-host --bin maos-wasm-runner && cargo build --locked -p maos-spirit-cli --bin maos-spirit
       # Includes journey_forget_18_6 (FR45 cascade) and
       # journey_skill_authoring_18_7 (live author/revise, door admission, restart).
+      # Story 36.3 (contract n1): `evidence_core_36` runs inside this suite on a real `maos serve`, verifies its own bundles with
+      # `tools/verify-evidence/verify.py` for its exit assertions and, because this variable names a directory, leaves one
+      # sub-directory per case (bundle, trust file, expected verdict) there. The job below, `evidence-clean-room`, verifies
+      # exactly those files in `--network=none` containers.
       - name: Hermetic journey suite (replay mode — cognitive production paths)
+        env:
+          MAOS_JOURNEY_EVIDENCE_OUT: ${{ runner.temp }}/evidence-journey
         run: cargo test -p maos-journey-test --locked -- --test-threads=1
+      - name: Keep the journey's evidence bundles for the clean room (Story 36.3)
+        uses: actions/upload-artifact@v4
+        with:
+          name: evidence-journey-bundle
+          path: ${{ runner.temp }}/evidence-journey
+          if-no-files-found: error
       - name: Live skill port security witnesses (18-7, ten tests)
         shell: bash
         run: |
@@ -3511,6 +3523,10 @@ jobs:
   # the digest of their multi-architecture index (read from Docker Hub 2026-12-24); the only network use is pulling them.
   # `aggregate` and `release-ready` need this job, and both treat any result but `success` (a skip included) as red.
   evidence-clean-room:
+    # Story 36.3 (contract n1): the clean room also verifies the bundles of the journey's real Host run, so it needs the job that
+    # ran the journey and uploaded them. A skipped job is not success: if the journey job fails, this one is skipped and the
+    # fan-in is red.
+    needs: journey-hermetic-tier-1
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     env:
@@ -3566,6 +3582,72 @@ jobs:
             echo "$id: $want cases, identical complete verdicts under Python 3.9 and 3.12"
           done
           if [ "$fixtures" -eq 0 ]; then echo "::error::no fixture directory found; nothing to verify"; exit 1; fi
+      - uses: actions/download-artifact@v4
+        with:
+          name: evidence-journey-bundle
+          path: ${{ runner.temp }}/journey-evidence
+      - name: Verify the bundles of the journey's real Host run in per-case containers under Python 3.9 and 3.12 (Story 36.3, E36-REQ-24)
+        run: |
+          set -euo pipefail
+          cases="$RUNNER_TEMP/journey-evidence"
+          chmod -R a+rX "$cases"
+          # Each container sees only verify.py and one case (bundle, trust file, expected verdict): no MAOS binary, no
+          # Host file, no network.
+          # The cases the workflow itself requires, whatever the artifact says: fresh (exit 0, every share
+          # 100.0000), the log activated over rows (exit 3) and the bundle without its note (exit 1).
+          for required in fresh activated-over-rows no-note; do
+            [ -f "$cases/$required/expected.json" ] || { echo "::error::the journey left no case $required"; exit 1; }
+          done
+          ran=0
+          extended=0
+          for case_dir in "$cases"/*/; do
+            [ -f "${case_dir}expected.json" ] || continue
+            name="$(basename "$case_dir")"
+            bundle="$(basename "$(ls -d "${case_dir}bundle" "${case_dir}bundle.tar" "${case_dir}bundle.tar.gz" 2>/dev/null | head -n 1)")"
+            # Story 36.4: the head note the auditor holds sits beside the bundle, never inside it.
+            earlier=()
+            if [ -f "${case_dir}consistent-with.note" ]; then
+              earlier=(--consistent-with /case/consistent-with.note)
+              # An extension case must say what it expects of the proof, or it would pass on any outcome.
+              jq -e '.consistency != null' "${case_dir}expected.json" > /dev/null \
+                || { echo "::error::journey case $name has consistent-with.note and no expected consistency"; exit 1; }
+              extended=$((extended + 1))
+            fi
+            for pair in "py39 $PY39_IMAGE" "py312 $PY312_IMAGE"; do
+              read -r tag image <<< "$pair"
+              verdict="$RUNNER_TEMP/journey-$name-$tag.json"
+              set +e
+              docker run --rm --network=none --read-only --user 65532 --cap-drop=ALL --security-opt=no-new-privileges \
+                --tmpfs /tmp:rw,nosuid,size=512m -e HOME=/tmp -e PYTHONDONTWRITEBYTECODE=1 \
+                --mount "type=bind,src=$PWD/tools/verify-evidence/verify.py,dst=/verify/verify.py,readonly" \
+                --mount "type=bind,src=${case_dir%/},dst=/case,readonly" "$image" \
+                python3 /verify/verify.py --trust /case/trust.json --json ${earlier[@]+"${earlier[@]}"} "/case/$bundle" > "$verdict"
+              status=$?
+              set -e
+              jq -e --argjson status "$status" --slurpfile want "${case_dir}expected.json" '
+                  $status == $want[0].exit and .exit == $want[0].exit and .classes == $want[0].classes
+                  and ($want[0].consistency == null or .consistency == $want[0].consistency)
+                  and ($want[0].exit != 0 or .shares.of_accounted.percent == "100.0000")
+                  and ($want[0].of_head == null or .shares.of_head.percent == $want[0].of_head)' \
+                "$verdict" > /dev/null \
+                || { echo "::error::journey case $name under $tag: exit $status, verdict $(cat "$verdict")"; exit 1; }
+              # The required cases against thresholds written HERE, not read from the artifact.
+              case "$name" in
+                fresh) jq -e '.exit == 0 and .classes == [] and .shares.of_head.percent == "100.0000" and .shares.of_accounted.percent == "100.0000"' "$verdict" > /dev/null \
+                  || { echo "::error::journey case fresh under $tag is not exit 0 at 100.0000: $(cat "$verdict")"; exit 1; } ;;
+                activated-over-rows) [ "$status" -eq 3 ] || { echo "::error::journey case activated-over-rows exited $status, not 3"; exit 1; } ;;
+                no-note) [ "$status" -eq 1 ] || { echo "::error::journey case no-note exited $status, not 1"; exit 1; } ;;
+              esac
+            done
+            cmp "$RUNNER_TEMP/journey-$name-py39.json" "$RUNNER_TEMP/journey-$name-py312.json" \
+              || { echo "::error::journey case $name: Python 3.9 and 3.12 printed different verdicts"; exit 1; }
+            ran=$((ran + 1))
+            echo "journey case $name: expected verdict under Python 3.9 and 3.12"
+          done
+          # fresh (exit 0), activated over existing rows (exit 3) and the bundle without its note (a gate failure).
+          if [ "$ran" -lt 4 ]; then echo "::error::the journey left $ran case(s), expected at least 4"; exit 1; fi
+          # Story 36.4: at least one case checks that a later head extends an earlier one.
+          if [ "$extended" -lt 1 ]; then echo "::error::no journey case carries consistent-with.note"; exit 1; fi
       - name: Keep the verdict files
         if: ${{ always() }}
         uses: actions/upload-artifact@v4
@@ -5207,6 +5289,10 @@ jobs:
         run: python3 packaging/test_release_20_2.py
       - name: Execute release evidence negative controls (Story 36.7)
         run: python3 packaging/test_release_evidence_36_7.py
+      - name: Execute the real-run share step and its planted corrupted row (Story 36.3, E36-REQ-58)
+        run: python3 packaging/test_evidence_real_run_36_3.py
+      - name: Run the shipped release verifier over a complete dist with the real-run record (Story 36.3)
+        run: python3 packaging/test_release_evidence_real_run_36_3.py
       - name: Run release dry-run
         run: cargo run --locked -p xtask -- release-dry-run --targets ${{ matrix.target }} --json
       - name: Sign staged manifest with development seed

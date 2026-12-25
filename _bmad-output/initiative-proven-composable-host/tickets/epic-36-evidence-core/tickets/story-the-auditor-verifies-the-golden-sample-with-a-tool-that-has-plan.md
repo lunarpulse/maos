@@ -3,7 +3,7 @@ title: 'The auditor verifies the golden sample with a tool that has no MAOS code
 type: feature
 ticket: 1
 created: '2026-12-25'
-status: built
+status: done
 route: full
 route_source: pinned
 risk: high

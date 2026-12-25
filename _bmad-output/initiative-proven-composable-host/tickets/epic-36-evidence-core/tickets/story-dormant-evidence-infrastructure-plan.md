@@ -3,7 +3,7 @@ title: 'pch/36.2-A Dormant evidence infrastructure'
 type: feature
 ticket: '2A'
 created: '2026-12-25'
-status: built
+status: done
 route: full
 risk: medium
 context:

@@ -66,7 +66,45 @@ pub use scrub_protocol::{
     ScrubClock, ScrubReport, SignerAlreadyInstalled, DEFAULT_SCRUB_TRUNCATE_WAIT,
     ENV_SCRUB_TRUNCATE_WAIT_SECS, ERASURE_CLAIM,
 };
+// E36 story 36.2-D: what the Host, `maosctl` and the benchmark need of the evidence store, at one path.
+pub use maos_tlog::activate::NewOrigin;
+pub use maos_tlog::continuity::{
+    inspect as inspect_signer, BreakCase, ContinuityBreak, Inspection,
+};
+pub use maos_tlog::resume::{ResumeHead, ResumeOutcome};
+pub use maos_tlog::since::{Since, Unavailable};
+pub use maos_tlog::{signer_state, CycleReport, PublishedHead, Stop};
+mod checkpoint;
+pub use checkpoint::{
+    parse_checkpoint_interval, BackfillProgress, CheckpointFailure, CheckpointInterval,
+    CycleWriteStats, EvidenceError, EvidenceMode, EvidenceStart, EvidenceState, Recomputed,
+    SegmentFault, DEFAULT_CHECKPOINT_INTERVAL, ENV_CHECKPOINT_INTERVAL_SECS, WINDOW_BYTES_CAP,
+};
+#[cfg(test)]
+#[path = "transparency_log/tests/checkpoint_tests/mod.rs"]
+mod checkpoint_tests;
+mod expiry;
+#[cfg(test)]
+#[path = "transparency_log/tests/expiry_tests/mod.rs"]
+mod expiry_tests;
+// E36 story 36.3: the evidence exporter.
+mod export;
+mod export_since;
+pub use export::{
+    BundleForm, ExportError, ExportOutcome, ExportRequest, ExportStage, HeadCheck, EXPORT_WARNING,
+};
+pub use export_since::read_earlier_note;
+#[cfg(test)]
+#[path = "transparency_log/tests/export_tests/mod.rs"]
+mod export_tests;
 mod rotation;
+pub use expiry::{ExpiryOptions, ExpiryReport, ExpirySkip, NEW_SEGMENTS_PER_PASS};
+mod retention_status;
+pub use retention_status::{
+    disk_bound_bytes, BlockerRow, Degraded, RetentionStatus, StatusInputs,
+    BOUND_LIVE_BYTES_PER_ROW, BOUND_LIVE_FLOOR_BYTES, BOUND_MANIFEST_BYTES, BOUND_ROW_BYTES,
+    BOUND_SALT_BYTES, BOUND_TREE_BYTES_PER_ROW, ROTATION_REFUSED_INTENT,
+};
 pub use rotation::{
     group_hex, RotationError, RotationOutcome, SealedSegment, SealerAlreadyInstalled, SegmentRef,
     SegmentSealRequest, SegmentSealer, KEEP_FLOOR_DAYS, SEGMENTS_DIR_NAME, SEGMENT_EXPIRED_INTENT,
@@ -89,6 +127,9 @@ pub use rotation_evidence::{
     ApplyTuple, TelemetryWriteError, MAX_APPLY_EVENTS_PER_TUPLE, MAX_APPLY_RECORD_BYTES,
     PEER_IDENTITY_REFUSALS_INTENT,
 };
+/// The prefix of the `correlation_id` a door forget's completion row carries (HMAC form). The
+/// older form, `operator.forget.replay:` over an unsalted SHA-256, is still read by a lookup.
+pub const FORGET_REPLAY_PREFIX: &str = "operator.forget.replay2:";
 /// Frame-kind discriminator for the Transparency Log row.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(i64)]
@@ -696,6 +737,25 @@ CREATE INDEX IF NOT EXISTS idx_tlog_forget_done
 CREATE INDEX IF NOT EXISTS idx_tlog_boot_pid_ts
     ON transparency_log(boot_nonce, spirit_pid, timestamp_ns, frame_id);
 
+-- 36.6-B: who an open forget is for. The intent row names no one; this row does, and the
+-- completion row (written in the same transaction) deletes it. Never copied into a segment, a
+-- bundle row or a scrub target: it is outside the tree.
+CREATE TABLE IF NOT EXISTS forget_open (
+    intent_id   BLOB NOT NULL PRIMARY KEY,
+    principal   TEXT NOT NULL
+) WITHOUT ROWID;
+
+-- 36.6-B: the principals of an uninstall that has not finished. The `principal.uninstall.scope`
+-- row names only its spirit and its own frame id (the scope id); this table names the people,
+-- and the `principal.uninstall.erased` row deletes them in its own transaction. A held or failed
+-- run leaves them, so the rerun finds its scope. Outside the tree, like `forget_open`.
+CREATE TABLE IF NOT EXISTS uninstall_open (
+    scope_id    BLOB NOT NULL,
+    spirit_id   TEXT NOT NULL,
+    principal   TEXT NOT NULL,
+    PRIMARY KEY (scope_id, principal)
+) WITHOUT ROWID;
+
 -- Story 6.1 — retraction companion table.
 -- Per AC2: original row is APPEND-ONLY-PRESERVED.
 -- The retraction marker lives in this companion table, not as a column
@@ -888,6 +948,12 @@ pub struct TransparencyLogAdapter {
     forget_fence: Option<std::sync::Arc<maos_domain::forget_fence::ForgetFence>>,
     /// Story 36.2-B — the evidence signer, the truncate wait and the recovery state of scrubs.
     scrub_rt: scrub_protocol::ScrubRuntime,
+    /// Story 36.2-D — the evidence runtime: the cycle lock, the signer, the cycle state and the status.
+    checkpoint_rt: checkpoint::CheckpointRuntime,
+    /// Uninstall runs between their scope row and their terminal row on this adapter: a forget
+    /// the run itself makes keeps the run's `uninstall_open` rows (a rerun after a partial
+    /// uninstall needs its subjects until the uninstall has finished).
+    uninstall_runs: std::sync::atomic::AtomicUsize,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -913,6 +979,9 @@ struct TransparencyLogInner {
     /// Story 36.2-B — a scrub's WAL truncate did not finish within its wait (`scrub_wal_pending`);
     /// every policy tick retries it.
     scrub_truncate_pending: bool,
+    /// 36.6-B — the WAL truncate a forget or an uninstall owes (it deleted an id from
+    /// `forget_open` or `uninstall_open`) did not finish; every policy tick retries it.
+    forget_truncate_pending: bool,
     next_frame_id_counter: u64,
     boot_nonce: u64,
     last_frame_id: [u8; 16],
@@ -1000,6 +1069,7 @@ impl TransparencyLogAdapter {
                 conn,
                 wal_truncate_owed: false,
                 scrub_truncate_pending: false,
+                forget_truncate_pending: false,
                 next_frame_id_counter: 0,
                 boot_nonce: 0,
                 last_frame_id: [0; 16],
@@ -1014,6 +1084,8 @@ impl TransparencyLogAdapter {
             active_erasures: Default::default(),
             forget_fence: None,
             scrub_rt: Default::default(),
+            checkpoint_rt: Default::default(),
+            uninstall_runs: Default::default(),
         }
     }
 
@@ -1175,6 +1247,9 @@ impl TransparencyLogAdapter {
         } else {
             "PRAGMA journal_mode=WAL;"
         })?;
+        // The expiry's receipt must be on disk before an unlink (E36-REQ-166): the writer is FULL
+        // whatever the library default is.
+        conn.execute_batch("PRAGMA synchronous = FULL;")?;
         conn.execute_batch(SCHEMA_SQL)?;
         task_claims::ensure_claims(conn)?;
         // Story 6.1 — migration: add to_spirit_id column to existing databases
@@ -1206,6 +1281,7 @@ impl TransparencyLogAdapter {
                 conn,
                 wal_truncate_owed: true,
                 scrub_truncate_pending: false,
+                forget_truncate_pending: false,
                 next_frame_id_counter: 0,
                 boot_nonce,
                 last_frame_id: [0u8; 16],
@@ -1220,6 +1296,8 @@ impl TransparencyLogAdapter {
             active_erasures: Default::default(),
             forget_fence: Some(maos_domain::forget_fence::for_log(path)),
             scrub_rt: Default::default(),
+            checkpoint_rt: Default::default(),
+            uninstall_runs: Default::default(),
         }
     }
 
@@ -1269,6 +1347,7 @@ impl TransparencyLogAdapter {
                 conn,
                 wal_truncate_owed: false,
                 scrub_truncate_pending: false,
+                forget_truncate_pending: false,
                 next_frame_id_counter: 0,
                 boot_nonce,
                 last_frame_id: [0u8; 16],
@@ -1283,6 +1362,8 @@ impl TransparencyLogAdapter {
             active_erasures: Default::default(),
             forget_fence: None,
             scrub_rt: Default::default(),
+            checkpoint_rt: Default::default(),
+            uninstall_runs: Default::default(),
         }
     }
 
@@ -2045,6 +2126,7 @@ impl TransparencyLogAdapter {
                 ErasureWrite::Held => return Ok(false),
                 ErasureWrite::Redacted { .. } => {
                     self.complete_scrub_truncate();
+                    self.force_after_scrub();
                     return Ok(true);
                 }
             }
@@ -2532,6 +2614,7 @@ impl TransparencyLogAdapter {
         // The whole sweep, sealed reseals included, is one fenced completion.
         let _fence = self.forget_fence_guard();
         scrub_protocol::set_scrub_report(None);
+        scrub_protocol::reset_cleanup();
         // Story 29.3: an unsettled Worker egress attempt is erased with the frames it becomes.
         self.egress_attempt_scrub(principal)?;
         let mut state = ErasureSweep::new(vec![principal.to_owned()], None);
@@ -2552,6 +2635,9 @@ impl TransparencyLogAdapter {
         // Completion: a reader that blocks the truncate does not keep the erasure open
         // (`scrub_wal_pending`, read through `erasure_state`).
         let wal_pending = self.complete_scrub_truncate();
+        self.force_after_scrub();
+        let (export_partials_removed, export_partials_cleanup_failed) =
+            scrub_protocol::take_cleanup();
         scrub_protocol::set_scrub_report(Some(scrub_protocol::ScrubReport {
             scrub_unreceipted: state
                 .scrub_unreceipted
@@ -2559,6 +2645,8 @@ impl TransparencyLogAdapter {
                 .map(|(_, id)| id.clone())
                 .collect(),
             scrub_wal_pending: wal_pending,
+            export_partials_removed,
+            export_partials_cleanup_failed,
         }));
         state.distillates.sort_unstable();
         state.held.sort_unstable();
@@ -2624,22 +2712,34 @@ impl TransparencyLogAdapter {
     /// 21-12: kernel `principal.forget.intent` frames no kernel `principal.forget` frame
     /// references via `completed_from_intent`, oldest first (bounded), optionally only
     /// `only`'s. Each is `(frame id, principal, reason)`; a malformed row has no
-    /// principal and never hides the valid ones.
+    /// principal and never hides the valid ones. The principal is the legacy row's
+    /// `principal_hex`, or the intent's `forget_open` row (36.6-B); `only` is matched whole against
+    /// either, never as a substring.
     #[allow(clippy::type_complexity)]
     pub fn outstanding_forget_intents(
         &self,
         only: Option<&str>,
     ) -> Result<Vec<([u8; 16], Option<String>, Option<String>)>, AuditError> {
+        Self::outstanding_forget_intents_on(&self.inner.lock().conn, only)
+    }
+
+    /// [`Self::outstanding_forget_intents`] on a connection the caller already holds (inside a
+    /// transaction, for the expiry that re-reads open erasures where it authorises).
+    #[allow(clippy::type_complexity)]
+    pub(super) fn outstanding_forget_intents_on(
+        conn: &Connection,
+        only: Option<&str>,
+    ) -> Result<Vec<([u8; 16], Option<String>, Option<String>)>, AuditError> {
         let key = only.map(|p| Self::grouped_hex(p.as_bytes()));
-        let inner = self.inner.lock();
-        let mut stmt = inner
-            .conn
+        let mut stmt = conn
             .prepare_cached(
-                "SELECT i.frame_id, i.payload_redacted \
+                "SELECT i.frame_id, i.payload_redacted, o.principal \
                  FROM transparency_log i INDEXED BY idx_tlog_forget_intent \
+                 LEFT JOIN forget_open o ON o.intent_id = i.frame_id \
                  WHERE i.intent = 'principal.forget.intent' AND i.origin = ?1 \
                  AND (?2 IS NULL OR CASE WHEN json_valid(CAST(i.payload_redacted AS TEXT),2) \
-                   THEN json_extract(CAST(i.payload_redacted AS TEXT),'$.principal_hex') END = ?2) \
+                   THEN json_extract(CAST(i.payload_redacted AS TEXT),'$.principal_hex') END = ?2 \
+                   OR o.principal = ?3) \
                  AND NOT EXISTS (SELECT 1 FROM transparency_log f INDEXED BY idx_tlog_forget_done \
                    WHERE f.intent = 'principal.forget' AND f.origin = ?1 AND f.rowid > i.rowid \
                    AND CASE WHEN json_valid(CAST(f.payload_redacted AS TEXT),2) \
@@ -2649,18 +2749,26 @@ impl TransparencyLogAdapter {
             )
             .map_err(AuditError::SqliteRead)?;
         let rows = stmt
-            .query_map(rusqlite::params![FrameOrigin::Kernel as i64, key], |row| {
-                Ok((row.get::<_, Vec<u8>>(0)?, row.get::<_, Vec<u8>>(1)?))
-            })
+            .query_map(
+                rusqlite::params![FrameOrigin::Kernel as i64, key, only],
+                |row| {
+                    Ok((
+                        row.get::<_, Vec<u8>>(0)?,
+                        row.get::<_, Vec<u8>>(1)?,
+                        row.get::<_, Option<String>>(2)?,
+                    ))
+                },
+            )
             .map_err(AuditError::SqliteRead)?;
         let mut found = Vec::new();
         for row in rows {
-            let (id, body) = row.map_err(AuditError::SqliteRead)?;
+            let (id, body, held_principal) = row.map_err(AuditError::SqliteRead)?;
             let body = serde_json::from_slice::<serde_json::Value>(&body).ok();
             let text = |k: &str| body.as_ref()?[k].as_str().map(str::to_owned);
             let principal = text("principal_hex")
                 .and_then(|h| Self::from_grouped_hex(&h))
-                .and_then(|b| String::from_utf8(b).ok());
+                .and_then(|b| String::from_utf8(b).ok())
+                .or(held_principal);
             found.push((id.try_into().unwrap_or([0; 16]), principal, text("reason")));
         }
         Ok(found)
@@ -2994,6 +3102,237 @@ impl TransparencyLogAdapter {
         Ok(exists > 0)
     }
 
+    /// 36.6-B: journal the `principal.uninstall.scope` row of one uninstall run, which names the
+    /// spirit and its own frame id (the scope id) but no principal, and write the run's
+    /// principals to `uninstall_open` in the same transaction.
+    ///
+    /// # Errors
+    /// [`AuditError::SqliteWriteFatal`] when the transaction could not commit; nothing is written.
+    pub fn begin_uninstall_scope(
+        &self,
+        spirit_id: &str,
+        principals: &[String],
+    ) -> Result<[u8; 16], AuditError> {
+        let body = serde_json::json!({ "spirit_id": spirit_id, "form": 2 });
+        let text = body.to_string();
+        let redacted = self.redaction.redact(text.as_bytes());
+        let mut inner = self.inner.lock();
+        let frame_id = Self::next_frame_id(&mut inner.next_frame_id_counter);
+        let boot_nonce = inner.boot_nonce;
+        let tx = inner
+            .conn
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .map_err(AuditError::SqliteWriteFatal)?;
+        Self::insert_kernel_row(
+            &tx,
+            &frame_id,
+            boot_nonce,
+            0,
+            FrameKind::Decision,
+            None,
+            "principal.uninstall.scope",
+            &redacted,
+        )?;
+        for principal in principals {
+            tx.execute(
+                "INSERT OR IGNORE INTO uninstall_open (scope_id, spirit_id, principal) VALUES (?1, ?2, ?3)",
+                rusqlite::params![&frame_id[..], spirit_id, principal],
+            )
+            .map_err(AuditError::SqliteWriteFatal)?;
+        }
+        tx.commit().map_err(AuditError::SqliteWriteFatal)?;
+        inner.last_frame_id = frame_id;
+        drop(inner);
+        self.uninstall_runs
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Ok(frame_id)
+    }
+
+    /// 36.6-B: journal the terminal row of an uninstall. A finished one (`erased`) deletes the
+    /// spirit's `uninstall_open` rows in the same transaction and owes a WAL truncate; a held or
+    /// failed one keeps them, because the rerun resumes from them.
+    ///
+    /// # Errors
+    /// [`AuditError::SqliteWriteFatal`] when the transaction could not commit; nothing changes.
+    pub fn journal_uninstall_terminal(
+        &self,
+        spirit_id: &str,
+        intent: &str,
+        payload: &[u8],
+        erased: bool,
+    ) -> Result<[u8; 16], AuditError> {
+        let redacted = self.redaction.redact(payload);
+        let mut inner = self.inner.lock();
+        let frame_id = Self::next_frame_id(&mut inner.next_frame_id_counter);
+        let boot_nonce = inner.boot_nonce;
+        let tx = inner
+            .conn
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .map_err(AuditError::SqliteWriteFatal)?;
+        Self::insert_kernel_row(
+            &tx,
+            &frame_id,
+            boot_nonce,
+            0,
+            FrameKind::Decision,
+            None,
+            intent,
+            &redacted,
+        )?;
+        let cleared = if erased {
+            tx.execute(
+                "DELETE FROM uninstall_open WHERE spirit_id = ?1",
+                rusqlite::params![spirit_id],
+            )
+            .map_err(AuditError::SqliteWriteFatal)?
+        } else {
+            0
+        };
+        tx.commit().map_err(AuditError::SqliteWriteFatal)?;
+        inner.last_frame_id = frame_id;
+        if cleared > 0 {
+            inner.wal_truncate_owed = true;
+            inner.retry_wal_truncate();
+            inner.forget_truncate_pending = inner.wal_truncate_owed;
+        }
+        drop(inner);
+        let _ = self.uninstall_runs.try_update(
+            std::sync::atomic::Ordering::SeqCst,
+            std::sync::atomic::Ordering::SeqCst,
+            |runs| Some(runs.saturating_sub(1)),
+        );
+        Ok(frame_id)
+    }
+
+    /// 36.6-B: the replay key of a door forget: an HMAC-SHA-256 of the principal and the reason
+    /// under a 32-byte random secret that lives in one row of the live database
+    /// (`forget_replay_secret`). It is created at first use, is never copied into a segment, a
+    /// bundle or a log row and is not derived from the audit seed, so a Host with no audit key
+    /// forgets too. Whoever holds the live database can confirm a guessed principal; a bundle or a
+    /// segment alone cannot.
+    ///
+    /// # Errors
+    /// The secret could not be read or created (a read-only log, a full disk, no randomness).
+    pub fn forget_replay_key(
+        &self,
+        principal: &str,
+        reason: Option<&str>,
+    ) -> Result<String, AuditError> {
+        let secret = self.forget_replay_secret()?;
+        let key = ring::hmac::Key::new(ring::hmac::HMAC_SHA256, &secret);
+        let mut data = Vec::with_capacity(principal.len() + 64);
+        data.extend_from_slice(b"maos.operator.forget.v2");
+        data.extend_from_slice(&(principal.len() as u64).to_le_bytes());
+        data.extend_from_slice(principal.as_bytes());
+        data.push(u8::from(reason.is_some()));
+        if let Some(reason) = reason {
+            data.extend_from_slice(reason.as_bytes());
+        }
+        let tag = ring::hmac::sign(&key, &data);
+        Ok(format!(
+            "{}{}",
+            FORGET_REPLAY_PREFIX,
+            maos_tlog::receipt::hex(tag.as_ref())
+        ))
+    }
+
+    fn forget_replay_secret(&self) -> Result<[u8; 32], AuditError> {
+        use ring::rand::SecureRandom as _;
+        let read = |conn: &Connection| -> rusqlite::Result<Option<Vec<u8>>> {
+            conn.query_row(
+                "SELECT secret FROM forget_replay_secret WHERE id = 1",
+                [],
+                |row| row.get::<_, Vec<u8>>(0),
+            )
+            .optional()
+        };
+        let array = |bytes: Vec<u8>| -> Result<[u8; 32], AuditError> {
+            <[u8; 32]>::try_from(bytes).map_err(|_| {
+                AuditError::Io(std::io::Error::other(
+                    "the forget replay secret is not 32 bytes",
+                ))
+            })
+        };
+        let mut inner = self.inner.lock();
+        if let Ok(Some(bytes)) = read(&inner.conn) {
+            return array(bytes);
+        }
+        let mut fresh = [0_u8; 32];
+        ring::rand::SystemRandom::new()
+            .fill(&mut fresh)
+            .map_err(|_| {
+                AuditError::Io(std::io::Error::other(
+                    "no randomness for the forget replay secret",
+                ))
+            })?;
+        let tx = inner
+            .conn
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .map_err(AuditError::SqliteWriteFatal)?;
+        tx.execute_batch(
+            "CREATE TABLE IF NOT EXISTS forget_replay_secret (\
+                id INTEGER PRIMARY KEY CHECK (id = 1), \
+                secret BLOB NOT NULL CHECK (length(secret) = 32));",
+        )
+        .map_err(AuditError::SqliteWriteFatal)?;
+        tx.execute(
+            "INSERT OR IGNORE INTO forget_replay_secret (id, secret) VALUES (1, ?1)",
+            rusqlite::params![&fresh[..]],
+        )
+        .map_err(AuditError::SqliteWriteFatal)?;
+        tx.commit().map_err(AuditError::SqliteWriteFatal)?;
+        match read(&inner.conn).map_err(AuditError::SqliteRead)? {
+            Some(bytes) => array(bytes),
+            None => Err(AuditError::Io(std::io::Error::other(
+                "the forget replay secret was not stored",
+            ))),
+        }
+    }
+
+    /// 36.6-B: journal a `principal.forget.held` row that names the hold on `principal_id`
+    /// (`hold_id`) and never the principal; the operator who needs the person reads the hold.
+    ///
+    /// # Errors
+    /// The hold lookup or the append failed; nothing is written.
+    pub fn journal_forget_held(
+        &self,
+        principal_id: &str,
+        mut body: serde_json::Value,
+    ) -> Result<[u8; 16], AuditError> {
+        body["hold_id"] = serde_json::json!(self
+            .legal_hold_id(principal_id)?
+            .map(|id| Self::grouped_hex(&id)));
+        self.try_insert_kernel_event_returning_id(
+            0,
+            FrameKind::Decision,
+            None,
+            "principal.forget.held",
+            body.to_string().as_bytes(),
+        )
+    }
+
+    /// The identity of the hold on `principal_id`, if there is one.
+    pub fn legal_hold_id(&self, principal_id: &str) -> Result<Option<[u8; 16]>, AuditError> {
+        let inner = self.inner.lock();
+        let sql = match inner
+            .legal_hold_authority
+            .ok_or(AuditError::LegalHoldAuthorityUnbound)?
+        {
+            LegalHoldAuthority::Main => {
+                "SELECT hold_id FROM main.legal_holds WHERE principal_id=?1"
+            }
+            LegalHoldAuthority::Attached => {
+                "SELECT hold_id FROM maos_host_global.legal_holds WHERE principal_id=?1"
+            }
+        };
+        let id = inner
+            .conn
+            .query_row(sql, [principal_id], |row| row.get::<_, Vec<u8>>(0))
+            .optional()
+            .map_err(AuditError::SqliteRead)?;
+        Ok(id.and_then(|bytes| <[u8; 16]>::try_from(bytes).ok()))
+    }
+
     /// Release only the exact hold observed on entry. An independent process
     /// replacing even identical public fields creates a new identity (ABA-safe).
     pub fn release_legal_hold(&self, principal_id: &str) -> Result<bool, AuditError> {
@@ -3127,30 +3466,159 @@ impl TransparencyLogAdapter {
         let redacted = self.redaction.redact(payload);
         let mut inner = self.inner.lock();
         let frame_id = Self::next_frame_id(&mut inner.next_frame_id_counter);
-        let timestamp_ns = wall_clock_now_ns();
-        inner
-            .conn
-            .execute(
-                "INSERT INTO transparency_log
+        Self::insert_kernel_row(
+            &inner.conn,
+            &frame_id,
+            inner.boot_nonce,
+            spirit_pid,
+            kind,
+            capability_token.as_ref(),
+            intent,
+            &redacted,
+        )?;
+        inner.last_frame_id = frame_id;
+        Ok(frame_id)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn insert_kernel_row(
+        conn: &Connection,
+        frame_id: &[u8; 16],
+        boot_nonce: u64,
+        spirit_pid: u32,
+        kind: FrameKind,
+        capability_token: Option<&[u8; 32]>,
+        intent: &str,
+        payload: &[u8],
+    ) -> Result<(), AuditError> {
+        conn.execute(
+            "INSERT INTO transparency_log
                 (frame_id, timestamp_ns, spirit_pid, from_spirit_id, to_spirit_id, boot_nonce, capability_token,
                  kind, intent, payload_redacted, origin)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
-                rusqlite::params![
-                    &frame_id[..],
-                    timestamp_ns as i64,
-                    spirit_pid as i64,
-                    "",
-                    "",
-                    inner.boot_nonce as i64,
-                    capability_token.as_ref().map(|token| &token[..]),
-                    kind as i64,
-                    intent,
-                    &redacted[..],
-                    FrameOrigin::Kernel as i64,
-                ],
+            rusqlite::params![
+                &frame_id[..],
+                wall_clock_now_ns() as i64,
+                spirit_pid as i64,
+                "",
+                "",
+                boot_nonce as i64,
+                capability_token.map(|token| &token[..]),
+                kind as i64,
+                intent,
+                payload,
+                FrameOrigin::Kernel as i64,
+            ],
+        )
+        .map_err(AuditError::SqliteWriteFatal)?;
+        Ok(())
+    }
+
+    /// 36.6-B: journal the intent to forget `principal_id` and return its frame id. The row names no
+    /// one (`{"reason":…,"form":2}`); the principal is written to `forget_open` in the same
+    /// transaction, so there is never an intent row without its subject. A Host older than this
+    /// reads the row as a malformed intent: its export refuses, its expiry keeps every segment and
+    /// the forget stays open until a current Host completes it.
+    ///
+    /// # Errors
+    /// [`AuditError::SqliteWriteFatal`] when the transaction could not commit; nothing is written.
+    pub fn begin_forget_intent(
+        &self,
+        principal_id: &str,
+        reason: Option<&str>,
+    ) -> Result<[u8; 16], AuditError> {
+        let body = serde_json::json!({ "reason": reason, "form": 2 });
+        let text = body.to_string();
+        let redacted = self.redaction.redact(text.as_bytes());
+        let mut inner = self.inner.lock();
+        let frame_id = Self::next_frame_id(&mut inner.next_frame_id_counter);
+        let boot_nonce = inner.boot_nonce;
+        let tx = inner
+            .conn
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .map_err(AuditError::SqliteWriteFatal)?;
+        Self::insert_kernel_row(
+            &tx,
+            &frame_id,
+            boot_nonce,
+            0,
+            FrameKind::Decision,
+            None,
+            "principal.forget.intent",
+            &redacted,
+        )?;
+        tx.execute(
+            "INSERT INTO forget_open (intent_id, principal) VALUES (?1, ?2)",
+            rusqlite::params![&frame_id[..], principal_id],
+        )
+        .map_err(AuditError::SqliteWriteFatal)?;
+        tx.commit().map_err(AuditError::SqliteWriteFatal)?;
+        inner.last_frame_id = frame_id;
+        Ok(frame_id)
+    }
+
+    /// 36.6-B: journal the `principal.forget` completion row and delete the intent's `forget_open`
+    /// row in one transaction. A kill leaves both or neither; "neither" is an open intent the next
+    /// run completes. A legacy intent has no `forget_open` row and this deletes nothing. The WAL is
+    /// truncated afterwards (owed, retried like a scrub's) so the id does not outlive the forget in
+    /// the write-ahead log.
+    ///
+    /// # Errors
+    /// [`AuditError::SqliteWriteFatal`] when the transaction could not commit; the intent stays open.
+    pub fn complete_forget_intent(
+        &self,
+        intent: &[u8; 16],
+        payload: &[u8],
+    ) -> Result<[u8; 16], AuditError> {
+        let redacted = self.redaction.redact(payload);
+        let mut inner = self.inner.lock();
+        let frame_id = Self::next_frame_id(&mut inner.next_frame_id_counter);
+        let boot_nonce = inner.boot_nonce;
+        let tx = inner
+            .conn
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .map_err(AuditError::SqliteWriteFatal)?;
+        Self::insert_kernel_row(
+            &tx,
+            &frame_id,
+            boot_nonce,
+            0,
+            FrameKind::Decision,
+            None,
+            "principal.forget",
+            &redacted,
+        )?;
+        // A person erased here is no longer owed to an unfinished uninstall: its `uninstall_open`
+        // rows go with the intent, whichever run wrote them.
+        // (Not while an uninstall run on this adapter makes the forget itself: its rerun needs the
+        // subjects until the uninstall has finished.)
+        let uninstall_cleared = if self
+            .uninstall_runs
+            .load(std::sync::atomic::Ordering::SeqCst)
+            > 0
+        {
+            0
+        } else {
+            tx.execute(
+                "DELETE FROM uninstall_open WHERE principal = \
+                 (SELECT principal FROM forget_open WHERE intent_id = ?1)",
+                rusqlite::params![&intent[..]],
+            )
+            .map_err(AuditError::SqliteWriteFatal)?
+        };
+        let cleared = tx
+            .execute(
+                "DELETE FROM forget_open WHERE intent_id = ?1",
+                rusqlite::params![&intent[..]],
             )
             .map_err(AuditError::SqliteWriteFatal)?;
+        tx.commit().map_err(AuditError::SqliteWriteFatal)?;
         inner.last_frame_id = frame_id;
+        if cleared + uninstall_cleared > 0 {
+            inner.wal_truncate_owed = true;
+            inner.retry_wal_truncate();
+            inner.forget_truncate_pending = inner.wal_truncate_owed;
+        }
         Ok(frame_id)
     }
 

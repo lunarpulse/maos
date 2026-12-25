@@ -142,6 +142,7 @@ fn roster_name(command: &OperatorCommand) -> &'static str {
         OperatorCommand::ForgetMemory { .. } => "forget_memory",
         OperatorCommand::ReleaseLegalHold { .. } => "release_legal_hold",
         OperatorCommand::AuditRotate => "audit_rotate",
+        OperatorCommand::AuditExportEvidence { .. } => "audit_export_evidence",
         OperatorCommand::SkillDecision { .. } => "skill_decision",
         OperatorCommand::AdmitGovernanceSchema { .. } => "admit_governance_schema",
         OperatorCommand::Load { .. } => "load",
@@ -305,6 +306,16 @@ fn expected_table() -> Vec<(OperatorCommand, &'static str, &'static str, &'stati
             "host:audit",
         ),
         (
+            OperatorCommand::AuditExportEvidence {
+                out: s("/var/lib/maos/bundle"),
+                audit_bundle: None,
+                since: None,
+            },
+            "audit_export_evidence",
+            "audit.export_evidence",
+            "host:audit",
+        ),
+        (
             OperatorCommand::SkillDecision {
                 entry: s("sk1"),
                 approve: true,
@@ -426,8 +437,8 @@ fn every_command_maps_to_its_canonical_action_and_target_without_state() {
         assert_eq!(got_target.key(), target, "{variant}");
         assert!(got_action.accepts(&got_target), "{variant}");
     }
-    // Every variant of the enum appears in the table (27 variants).
-    assert_eq!(seen_variants.len(), 27);
+    // Every variant of the enum appears in the table (28 variants).
+    assert_eq!(seen_variants.len(), 28);
 }
 
 // ── malformed / nested targets are refused before any state-bearing probe or policy call ──

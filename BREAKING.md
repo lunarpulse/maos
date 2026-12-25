@@ -56,6 +56,74 @@ two or more arguments, and write one range per call joined with `||`, for exampl
 `a.isInRange(r1) || a.isInRange(r2)`. The operator policy then fails to load (the Host refuses to start on it, as for any invalid operator policy) and the enterprise PDP reports its policy invalid and fails closed, until the policy is rewritten.
 `maos preflight --upgrade` does not name it: it reads the Host file (`host.toml`) and its cast, not the operator or PDP policy files.
 
+## 2026-12-25 — The audit retention floor is 184 days, and `MAOS_AUDIT_KEEP_DAYS` is validated at boot (Story 36.5, `pch/36.6`)
+
+**What changed.** `audit_keep_days` (Host file) and `MAOS_AUDIT_KEEP_DAYS` below 184 days now refuse the boot with
+`host_config_setting` (exit 78); the floor was 90 (operator decision OD-2 B, 2026-12-24). A Host that ran with 90 to 183 days
+in its file or its environment no longer starts. The variable is now checked at boot like the file key: a value that is not a
+positive whole number refuses the boot too (it used to be refused once a minute by the rotation task while the Host ran).
+An empty variable still means unset. Unset keeps every segment and `maosctl audit status` reads `unbounded_unset`.
+
+**Migration:** before switching binaries run `maos preflight --config <host.toml> --upgrade`: it lists `audit_keep_days_below_floor`
+with its fix. Set `audit_keep_days = 184` or more (or `MAOS_AUDIT_KEEP_DAYS=184`), or remove the key and the variable to keep
+every audit segment. Segments already expired stay expired; segments sealed earlier still verify.
+
+## 2026-12-25 — New `principal.forget` and `principal.forget.intent` rows carry no principal id (Story 36.6-B, `pch/36.6`)
+
+**What changed.** The kernel's forget rows no longer name the forgotten principal (operator ruling, 2026-12-25). The
+`principal.forget.intent` row body was `{"principal_hex": "<colon-grouped hex of the id>", "reason": …}` and is now
+`{"reason": …, "form": 2}`; the `principal.forget` row body lost its `principal_id` field and still names its intent in
+`completed_from_intent`. The id is kept in a table of the Host's log database (`forget_open`) from the intent until the
+completion row, and is deleted with it. Rows written before this change are not rewritten: an evidence bundle, an audit export
+or a `maosctl audit query` over such a log still shows both fields on those rows. Readers outside the Host that see the change:
+an auditor's or a SIEM's script that reads `principal_id` from a `principal.forget` row or `principal_hex` from a
+`principal.forget.intent` row finds neither on a new row; the bundle format, the receipts and `tools/verify-evidence/verify.py`
+are unchanged. The stored `completed_report` of an `operator.forget.<op>:completed` row no longer holds `principal_id`
+(top level and the receipt's copy); a replay still answers with both, filled from the caller's request. A new
+`principal.forget.held` row has `hold_id` where it had `principal_id`. A new `principal.uninstall.scope` row is
+`{"spirit_id", "form": 2}` where it had `principal_ids`, and the `principal.uninstall.held` terminal row has
+`held_principals` and `erased_principals` counts where it had `held_principal_ids` and `erased_principal_ids` (the
+operator's answer keeps the lists). A Host older than this change reads a new intent row
+as a malformed intent: it refuses an evidence export,
+keeps every segment at expiry and leaves that forget open (it does not complete or lose it); a current Host completes it.
+
+**Migration:** match a forget by its intent id instead of the principal: the completion row's `completed_from_intent` is the
+colon-grouped hex of the `frame_id` of its `principal.forget.intent` row. A script that must still handle old logs accepts
+both shapes (`principal_id` / `principal_hex` present on rows written before the change, absent after). To find out whether a
+given person was forgotten, repeat the forget at the Host (it is idempotent and answers from the durable report), not the log.
+Do not downgrade the Host while a forget is open.
+
+## 2026-12-25 — `maosctl audit replay` refuses a schema v1 bundle unless `--accept-legacy` (Story 36.6, `pch/36.6`)
+
+**What changed.** `maosctl audit replay <bundle>` used to replay any JSON bundle with `entries` and exit 0. A bundle of
+schema `maos.audit-bundle.v1` has no checkpoint marker, so nothing in it is verified against a signed head
+(E36-REQ-82, -132): replay now refuses every entry as legacy and exits **3** without `--accept-legacy`, and with the flag
+replays them and exits **5**. Replay's exit 3 means "legacy refused"; it is not the standalone verifier's exit 3 (a pass on
+the backfill attestation). Only a file whose `schema_version` is exactly `maos.trajectory.v1` is replayed without a head, exit 0, and it now prints
+one stderr line, "nothing in it is verified"; every other JSON with `entries` (a renamed schema, no schema) is legacy, one
+stderr line per refused entry. `--trust` and `--accept-tail` on such a file exit 2. The input limits of the standalone
+verifier now apply to every file replay reads (legacy and trajectory files included): JSON nested deeper than 16 levels
+(replay allowed 128), integers of more than 20 digits, documents over 64 MiB, and the other limits of the verifier give exit
+2 with `input_limit`; there are no `--max-*` flags, the limits are fixed. The trace-shape document
+(ADR-028) is byte-identical for the same entries; labels and typed codes are printed on stderr beside it. The command also
+gains `--trust`, `--accept-tail` and `--accept-legacy`, and reads evidence bundles (directory, tar, tar.gz): see
+`docs/maos.dev/run-maos.md`, "Replay an evidence bundle". No other caller of `audit replay` exists in the tree.
+
+**Migration:** a script or pipeline that replays a schema v1 audit bundle (`maos.audit-bundle.v1`, from `sealed-export`) and
+expects exit 0 must pass `--accept-legacy` and accept exit 5 as its success status, or move to an evidence bundle
+(`maosctl audit export-evidence --out <bundle> --audit-bundle <file>`) and replay it with `--trust <trust.json>`, where a
+verified replay exits 0. Replay a trajectory bundle exactly as before.
+
+## 2026-12-25 — `maosctl audit verify-segments` without a key no longer passes (Story 36.2-C, `pch/36.2-C`, ships in `v1.2.0`)
+
+**What changed.** `maosctl audit verify-segments <dir>` with none of `--seed`, `--pubkey` or `--trust` used to check the
+chain and the file digests, skip every signature and exit 0. A script could not tell "signatures are good" from "nobody
+looked". It still checks the chain and the digests, prints `signatures not checked`, and now exits 2. It exits 2 as well
+when a key was given but none could be derived for a segment's region.
+
+**Migration:** pass the key the segments were signed with: `--seed <key>` on the Host, `--pubkey <hex>` elsewhere, or
+`--trust <file>` with a manifest pin. A job that reads exit 0 as "chain intact" without a key must be given one.
+
 ## 2026-12-21 — Installed boot runs one launch gate list: a component that cannot compile is refused before a pid, and a revocation list is read before boot (Story 35.7, `pch/35.7`, ships in `v1.2.0`)
 
 **What changed.** Installed boot now evaluates one ordered gate list per cast member before it loads anything

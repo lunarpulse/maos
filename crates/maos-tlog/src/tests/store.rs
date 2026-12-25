@@ -57,7 +57,19 @@ fn recounted(host: &TestHost) -> i64 {
             |r| r.get(0),
         )
         .expect("notes");
-    rows("tlog_salt") * (SALT_ROW_BYTES + ROW_OVERHEAD_BYTES)
+    // The backfill receipt the cycle stores: kind, key, seq and the line.
+    let receipts: i64 = host
+        .writer
+        .query_row(
+            "SELECT coalesce(sum(length(kind) + 16 + length(CAST(body AS BLOB))), 0)
+             FROM tlog_receipt",
+            [],
+            |r| r.get(0),
+        )
+        .expect("receipts");
+    receipts
+        + rows("tlog_receipt") * ROW_OVERHEAD_BYTES
+        + rows("tlog_salt") * (SALT_ROW_BYTES + ROW_OVERHEAD_BYTES)
         + rows("tlog_node") * (NODE_ROW_BYTES + ROW_OVERHEAD_BYTES)
         + rows("tlog_gap") * (GAP_ROW_BYTES + ROW_OVERHEAD_BYTES)
         + rows("tlog_checkpoint") * (CHECKPOINT_ROW_BYTES + ROW_OVERHEAD_BYTES)

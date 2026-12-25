@@ -1,6 +1,6 @@
 # Epic 36 audit baseline and append-cost spike record (story 36.0)
 
-Status: **measured; the spike verdict is FAIL** (session of 2026-12-24, commit `98d677e7`, workstation
+Status: **measured; the spike verdict is FAIL, and so is the re-measurement on the real cycle (section 9)** (session of 2026-12-24, commit `98d677e7`, workstation
 assumption of OD-10). `steady` passes; `backfill` at the 20 ms window gap fails all three measures
 on the paired condition; `backfill@200` (information) stays inside every bound. The machine was
 not quiet during the session (section 2), which is why the rule carries a paired condition
@@ -212,14 +212,16 @@ Inputs, with the constants this record supplies (medians of the five steady spik
 | `tree_store` | `tlog_node` + `tlog_checkpoint` + `tlog_state` bytes only (`bytes.disk_bound_inputs.tree_store_bytes`; salts are their own term), forever; per salted row in `tree_store_bytes_per_salted_row` (design estimate about 50 KB per million rows for nodes) | 36,864 bytes over 100,314 salted rows = 0.3675 bytes per salted row (about 367 KB per million rows, above the design's estimate of about 50 KB per million rows for nodes; the figure comes from a 100,000-row log, three tables of 36,864 bytes in all) |
 | `rows_per_day`, `keep_days`, `observed_span_days` | configuration, not measured | operator input |
 
-Worked example: `rows_per_day` = 1,000,000, `keep_days` = 90, `observed_span_days` = `rotate_days` = 30
-(`audit_rotate_days` default, ADR-072), so 120 days of sealed rows and 4 segments retained:
+Worked example (recomputed 2026-12-25 for the 184-day floor; the 90-day figures it replaces are in the
+history of this file): `rows_per_day` = 1,000,000, `keep_days` = 184, `observed_span_days` = `rotate_days` = 30
+(`audit_rotate_days` default, ADR-072), so 214 days of sealed rows and 9 segments retained (the formula
+counts one more than the whole segments):
 
-- sealed rows and salts: 1,000,000 × 120 × (561.46 + 25.12) = 70,389,687,336 bytes
-- live: 5,156,864 + (1,000,000 × 30 rows) × 669.43 = 20,088,031,002 bytes
-- manifests: 816 × 4 = 3,264 bytes
-- tree store: 0.3675 × 1,000,000 × 120 = 44,098,331 bytes
-- **total = 90,521,819,933 bytes, about 90.5 GB** (computed from the unrounded medians; the rounded constants shown reproduce it to within rounding)
+- sealed rows and salts: 1,000,000 × 214 × (561.46 + 25.12) = 125,528,120,000 bytes
+- live: 5,156,864 + (1,000,000 × 30 rows) × 669.43 = 20,088,056,864 bytes
+- manifests: 816 × 9 = 7,344 bytes
+- tree store: 0.3675 × 1,000,000 × 214 = 78,645,000 bytes
+- **total = 145,694,829,208 bytes, about 145.7 GB** (computed from the rounded constants of the table; `disk_bound_bytes` in `retention_status.rs` returns this figure)
 
 The sealed term dominates. The operator inputs are the three configuration values; the constants are
 the ones in the table.
@@ -425,3 +427,70 @@ PY
 - Operator decision on the FAIL (section 6), 2026-12-24: OD-15 A: backfill windows start at least 200 ms after the previous window ended (17M rows about an hour, 56M about four hours); steady catch-up stays 20 ms; the figures hold for the measured machine and load only; 36.2-D re-measures on the real implementation with the committed rule and a failure there stops that story.
 - If `cargo fmt` rewraps the harness, regenerate the patch from the formatted tree:
   `git apply docs/testing/e36-append-cost-spike.patch; git add -N crates/maos-bench/src/bin/audit_append_harness/spike.rs; cargo fmt -p maos-bench -p maos-iac; git diff -- Cargo.lock crates/maos-bench/Cargo.toml crates/maos-bench/src/bin/audit_append_harness/main.rs crates/maos-bench/src/bin/audit_append_harness/spike.rs crates/maos-iac/src/adapter/transparency_log.rs > docs/testing/e36-append-cost-spike.patch; git apply -R docs/testing/e36-append-cost-spike.patch` (run with the harness already committed, so the diff holds only the patch).
+
+## 9. Re-measurement on the real cycle (story 36.2-D, load definition)
+
+Status: **measured: FAIL on both loads** (2026-12-25, commit `5af52a76`, harness sha256 `05e95b70...`, five pairs of each load,
+09:55 to 15:10 UTC, no build of this session running). Report: `docs/testing/e36-paired-run-real-cycle.json`. Under OD-15
+story 36.2-D stops for an operator decision.
+
+| Load | Measure | Baseline median | Cycle median | Baseline spread | Regression | Median paired | Verdict |
+|---|---|---|---|---|---|---|---|
+| steady | append P50 | 33.4 ms | 31.9 ms | 35.4% | -4.6% | -2.5% | pass |
+| steady | append P99 | 63.9 ms | 69.6 ms | 63.9% | +8.9% | +24.5% | FAIL |
+| steady | committed/s | 112 | 114 | 61.4% | -2.0% | +16.8% | FAIL |
+| backfill | append P50 | 32.8 ms | 34.4 ms | 3.5% | +4.7% | +4.7% | pass |
+| backfill | append P99 | 69.0 ms | 83.9 ms | 11.2% | +21.6% | +16.3% | FAIL |
+| backfill | committed/s | 111 | 104 | 10.4% | +6.2% | +12.3% | FAIL |
+
+What the figures do and do not show. **Backfill:** P99 is above the 10% bound in every one of the five pairs (+14.8, +21.6,
++16.3, +15.7, +27.5%), so this is not noise. **Steady:** the pairs scatter from -6.8% to +102.6% with a 64% baseline spread;
+the rule fails, but this machine cannot resolve the steady effect.
+
+**Unexplained stall.** In `steady/1/steady` one append took 213.7 s and the run 1,528 s against about 930 s. The second writer
+process committed 76 rows in that run against about 10 elsewhere, so the database stayed writable while the measured process
+was stuck, and the 1-minute load rose from 26 to 350. Whether the cycle, the harness or the machine caused it is not known.
+
+**Aborted run, 2026-12-25 06:01 to 06:43 UTC (commit `7b8376a8`, harness sha256 `e5a0bf7e...`).** It was
+started while compiler jobs of other stories ran on the same machine, against the rule above, and was
+stopped after the first of ten pairs. It gives no verdict and none of its runs is reused. The pair is
+kept here because it was unfavourable, and the repeat must not look like a chosen result:
+
+| Run | Commits/s | P50 | P99 | 1-minute load, start to end |
+|---|---|---|---|---|
+| steady/0/baseline | 156 | 24.3 ms | 46.2 ms | 19.68 to 20.28 |
+| steady/0/steady | 103 | 34.2 ms | 73.6 ms | 20.28 to 27.02 |
+
+Whether the difference is the cycle or the builds cannot be told from this pair. The repeat runs the
+full five pairs of both loads, and its verdict stands whichever way it falls. A failure stops the story for an operator decision; the next lever is a larger
+backfill gap, never the 20 ms.
+
+What changed in the load definition, and nothing else:
+
+| Item | Spike (section 6) | Real cycle (this section) |
+|---|---|---|
+| What runs beside the producers | the patched spike code, `--spike steady\|backfill` | the cycle task `maos serve` runs (`TransparencyLogAdapter::run_checkpoint_loop`), started by the committed harness with `--cycle steady\|backfill` over the Host's own signer (a fixed test seed): activation, the raw reader over sealed segments and the live log, one transaction per window under the fair mutex, heads, the backfill receipt and the signer file |
+| Binaries of a pair | a baseline build and a patched build | any build of the harness without `--cycle` (the baseline: no evidence store) and the committed harness with it; both may be the same binary |
+| `steady` | a cycle every 10 s | the same: `--cycle steady --cycle-interval-secs 10` (the production default is 60 s, so the measured load is the heavier one); the log starts empty, so every window is steady, and the production steady gap (20 ms start to start) and the backlog rule (a backlog of more than 16 windows paces by the backfill gap) apply |
+| `backfill` | windows at a 20 ms gap, informational variants `backfill@<ms>` | windows at the production backfill gap, 200 ms after the end of the previous window; no variant: the gap is a constant of the cycle code and no flag changes it. The log is pre-filled by the harness's formula (`--backfill-prefill`, default 1.1 x 5,120 rows/s x the slowest run, about 6 million rows) and the cycle backfills it while the producers append |
+| Interference | a second writer process and a pinned WAL reader | unchanged |
+| Rule | five pairs, counterbalanced, allowed regression max(10%, baseline spread) per measure, median paired regression at most 10%, no pass beyond the bound in the other direction | unchanged |
+| Report of the cycle | `spike` object (windows, mutex wait, transaction times) | `cycle` object: `windows`, `rows_leafed`, `checkpoints`, `backfill_done`, `leafed_through_id`, `backfill_target_id`, `receipts`, `failed_rows` (a run with a `checkpoint.failed` row fails the row-count check) |
+
+Commands (replace the build steps of section 3 step 3: no patch is applied):
+
+```sh
+cargo build --release -p maos-bench --features kernel_measurement --bin audit_append_harness
+cp target/release/audit_append_harness target/e36/harness-real
+# baseline: the same binary, run without --cycle
+target/e36/harness-real compare \
+  --baseline target/e36/harness-real --spike target/e36/harness-real \
+  --pairs 5 --loads steady,backfill --cycle-interval-secs 10 \
+  --dir /mnt/build/e36-run --out docs/testing/e36-paired-run-real-cycle.json
+```
+
+Also recorded with the report: resident memory of the cycle process while it backfills (the
+window holds up to 1,024 rows with no bound by bytes in the contract; the committed reader stops a
+window at 32 MiB of payload, `WINDOW_BYTES_CAP`, and the measurement says whether that figure is
+needed), the interval and the catch-up gap the run used, and the bytes per row including
+checkpoint data against the disk bound of section 5.

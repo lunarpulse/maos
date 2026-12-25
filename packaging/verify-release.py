@@ -41,10 +41,15 @@ FLOOR_PROPERTY = "maos:python-floor"
 DEFAULT_SUMS = "SHA256SUMS"
 PACKAGES_SUMS = "SHA256SUMS-packages"
 FULL_SUMS = (DEFAULT_SUMS, PACKAGES_SUMS)
+# Story 36.3: the release job records the verified share of a real Host run and signs the record in a
+# sums file of its own. It is optional, and all or nothing: the record without its signed sums, or the
+# sums without the record, is refused.
+RECORD = "evidence-real-run.json"
+RECORD_SUMS = "SHA256SUMS-evidence-real-run"
 
 _NAME_CHARS = r"[A-Za-z0-9_.~+-]+"
 _ENTRY = re.compile(r"([0-9a-f]{64})  (" + _NAME_CHARS + ")")
-_ENVELOPE = re.compile(r"SHA256SUMS(-[A-Za-z0-9_]+)?(\.sig)?")
+_ENVELOPE = re.compile(r"SHA256SUMS(-[A-Za-z0-9_-]+)?(\.sig)?")
 _GIT_COMMIT = re.compile(r"[0-9a-f]{40}")
 _FLOOR = re.compile(r"[0-9]+\.[0-9]+")
 
@@ -348,12 +353,35 @@ def hash_listed(directory, manifests):
     return digests, blobs
 
 
-def reject_unlisted(directory, digests, primary):
+def check_record(directory, pubkey):
+    """The optional real-run record and its signed sums file: the names they cover, or none.
+
+    A record that its own sums file does not list, a sums file that lists anything else, a digest that
+    differs and a signature that does not verify under the release key all refuse the release.
+    """
+    present = {
+        name: os.path.lexists(directory / name)
+        for name in (RECORD, RECORD_SUMS, RECORD_SUMS + ".sig")
+    }
+    if not any(present.values()):
+        return set()
+    missing = [name for name, there in present.items() if not there]
+    _need(not missing, f"the real-run record is not covered by its signed sums: missing {', '.join(missing)}")
+    entries = read_signed_manifest(directory, RECORD_SUMS, pubkey)
+    _need(
+        set(entries) == {RECORD},
+        f"{RECORD_SUMS} must list exactly {RECORD}, not {', '.join(sorted(entries)) or 'nothing'}",
+    )
+    _need(regular_file_digest(directory, RECORD) == entries[RECORD], f"SHA256 mismatch: {RECORD}")
+    return set(present)
+
+
+def reject_unlisted(directory, digests, primary, covered=frozenset()):
     """No companion (and, for a full release, no primary asset) may sit unlisted beside the release.
 
     A GitHub dot-name is accepted only for a listed tilde-name whose own file is absent.
     """
-    known = set(digests) | {
+    known = set(digests) | set(covered) | {
         _alias(n) for n in digests if "~" in n and not os.path.lexists(directory / n)
     }
     envelope = {n for sums in FULL_SUMS for n in (sums, sums + ".sig")}
@@ -429,7 +457,8 @@ def verify(directory, pubkey, names, sums=None, evidence=None):
         print("evidence: listed, not checked (use --require-evidence)")
         return "unchecked"
     digests, blobs = hash_listed(directory, manifests)
-    reject_unlisted(directory, digests, True)
+    covered = check_record(directory, pubkey)
+    reject_unlisted(directory, digests, True, covered)
     subjects, companions = verify_evidence(directory, manifests, digests, blobs)
     print(
         f"evidence: verified, {subjects} subject(s), {companions} companion(s), "

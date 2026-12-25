@@ -53,3 +53,9 @@ maos-registry = { path = "../maos-registry", default-features = false }
 maos-spirit-cli = { path = "../maos-spirit-cli", default-features = false }
 hex = "0.4"
 toml = "0.8"
+
+# Story 36.3 — `evidence_core_36` stops the Host and runs the simulated-clock expiry, the downgrade writes and the
+# `maosctl audit` offline verbs over its files through the production adapter, sealer and signer.
+maos-cli = { path = "../maos-cli" }
+maos-iac = { path = "../maos-iac" }
+maos-tlog = { path = "../maos-tlog" }

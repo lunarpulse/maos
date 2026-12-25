@@ -1,0 +1,2551 @@
+{
+  "binaries": {
+    "baseline": {
+      "path": "/home/lunarpulse/dev_ws/target/e36d/harness2",
+      "sha256": "05e95b707b115f094bb0b3b0b34e6b69423bbc491ea21ef7ca19c75e6d6a3327"
+    },
+    "spike": {
+      "path": "/home/lunarpulse/dev_ws/target/e36d/harness2",
+      "sha256": "05e95b707b115f094bb0b3b0b34e6b69423bbc491ea21ef7ca19c75e6d6a3327"
+    }
+  },
+  "git": {
+    "dirty_files": 0,
+    "head": "5af52a76df438172809c596e6d31c129475946d9"
+  },
+  "loads": {
+    "backfill": {
+      "baseline_runs": [
+        {
+          "bytes": null,
+          "config": {
+            "bytes": false,
+            "max_secs": 3600.0,
+            "min_secs": 30.0,
+            "payload_bytes": 256,
+            "prefill": 5632000,
+            "prefill_from": "/home/lunarpulse/dev_ws/.e36-audit-harness/prefill-5632000-256.sqlite",
+            "producers": 4,
+            "rows": 100000,
+            "second_writer": true,
+            "second_writer_busy_timeout_ms": 5000,
+            "second_writer_rate": 0.2,
+            "wal_reader": true,
+            "warmup_secs": 5.0
+          },
+          "cycle": null,
+          "failures": [],
+          "interference": {
+            "second_writer_window": {
+              "attempts": 97,
+              "busy": 87,
+              "busy_ms": 435456.7637,
+              "commits": 10,
+              "commits_total": 10
+            },
+            "wal_frames": 706456,
+            "wal_frames_copied": 1
+          },
+          "load_1m": {
+            "end": 21.45,
+            "start": 18.92
+          },
+          "machine": {
+            "cpu": "AMD Ryzen 9 7950X 16-Core Processor",
+            "filesystem": {
+              "dir": "/home/lunarpulse/dev_ws/.e36-audit-harness",
+              "disk_model": null,
+              "fs_type": "btrfs",
+              "source": "/dev/nvme1n1p2"
+            },
+            "governor": "performance",
+            "kernel": "7.3.9-2-cachyos",
+            "logical_cpus": 32,
+            "mem_total_kib": "65554076"
+          },
+          "mode": "baseline",
+          "ok": true,
+          "pragmas": {
+            "journal_mode": "wal",
+            "page_size": 4096,
+            "secure_delete": 1,
+            "sqlite_version": "3.45.0",
+            "synchronous": 2,
+            "synchronous_name": "FULL",
+            "wal_autocheckpoint": 1000
+          },
+          "rows": {
+            "after": 5732631,
+            "before": 5632000,
+            "prefill": 5632000,
+            "second_writer": 10,
+            "warm_up_committed": 618
+          },
+          "run": {
+            "committed_appends": 100003,
+            "committed_per_s": 108.19305516981169,
+            "delivered_frames": 100173,
+            "delivered_frames_final": 100173,
+            "delivered_per_s": 108.37697784592008,
+            "elapsed_s": 924.30147058,
+            "max_ns": 218890899,
+            "p50_ns": 33924386,
+            "p99_ns": 70128243
+          }
+        },
+        {
+          "bytes": null,
+          "config": {
+            "bytes": false,
+            "max_secs": 3600.0,
+            "min_secs": 30.0,
+            "payload_bytes": 256,
+            "prefill": 5632000,
+            "prefill_from": "/home/lunarpulse/dev_ws/.e36-audit-harness/prefill-5632000-256.sqlite",
+            "producers": 4,
+            "rows": 100000,
+            "second_writer": true,
+            "second_writer_busy_timeout_ms": 5000,
+            "second_writer_rate": 0.2,
+            "wal_reader": true,
+            "warmup_secs": 5.0
+          },
+          "cycle": null,
+          "failures": [],
+          "interference": {
+            "second_writer_window": {
+              "attempts": 87,
+              "busy": 80,
+              "busy_ms": 400589.546562,
+              "commits": 7,
+              "commits_total": 8
+            },
+            "wal_frames": 708895,
+            "wal_frames_copied": 1
+          },
+          "load_1m": {
+            "end": 12.97,
+            "start": 19.74
+          },
+          "machine": {
+            "cpu": "AMD Ryzen 9 7950X 16-Core Processor",
+            "filesystem": {
+              "dir": "/home/lunarpulse/dev_ws/.e36-audit-harness",
+              "disk_model": null,
+              "fs_type": "btrfs",
+              "source": "/dev/nvme1n1p2"
+            },
+            "governor": "performance",
+            "kernel": "7.3.9-2-cachyos",
+            "logical_cpus": 32,
+            "mem_total_kib": "65554076"
+          },
+          "mode": "baseline",
+          "ok": true,
+          "pragmas": {
+            "journal_mode": "wal",
+            "page_size": 4096,
+            "secure_delete": 1,
+            "sqlite_version": "3.45.0",
+            "synchronous": 2,
+            "synchronous_name": "FULL",
+            "wal_autocheckpoint": 1000
+          },
+          "rows": {
+            "after": 5732825,
+            "before": 5632000,
+            "prefill": 5632000,
+            "second_writer": 8,
+            "warm_up_committed": 814
+          },
+          "run": {
+            "committed_appends": 100003,
+            "committed_per_s": 118.89197063247866,
+            "delivered_frames": 100135,
+            "delivered_frames_final": 100135,
+            "delivered_per_s": 119.04890332573274,
+            "elapsed_s": 841.124925998,
+            "max_ns": 221965236,
+            "p50_ns": 32828043,
+            "p99_ns": 69013275
+          }
+        },
+        {
+          "bytes": null,
+          "config": {
+            "bytes": false,
+            "max_secs": 3600.0,
+            "min_secs": 30.0,
+            "payload_bytes": 256,
+            "prefill": 5632000,
+            "prefill_from": "/home/lunarpulse/dev_ws/.e36-audit-harness/prefill-5632000-256.sqlite",
+            "producers": 4,
+            "rows": 100000,
+            "second_writer": true,
+            "second_writer_busy_timeout_ms": 5000,
+            "second_writer_rate": 0.2,
+            "wal_reader": true,
+            "warmup_secs": 5.0
+          },
+          "cycle": null,
+          "failures": [],
+          "interference": {
+            "second_writer_window": {
+              "attempts": 97,
+              "busy": 81,
+              "busy_ms": 405442.038194,
+              "commits": 16,
+              "commits_total": 17
+            },
+            "wal_frames": 707308,
+            "wal_frames_copied": 1
+          },
+          "load_1m": {
+            "end": 17.88,
+            "start": 17.44
+          },
+          "machine": {
+            "cpu": "AMD Ryzen 9 7950X 16-Core Processor",
+            "filesystem": {
+              "dir": "/home/lunarpulse/dev_ws/.e36-audit-harness",
+              "disk_model": null,
+              "fs_type": "btrfs",
+              "source": "/dev/nvme1n1p2"
+            },
+            "governor": "performance",
+            "kernel": "7.3.9-2-cachyos",
+            "logical_cpus": 32,
+            "mem_total_kib": "65554076"
+          },
+          "mode": "baseline",
+          "ok": true,
+          "pragmas": {
+            "journal_mode": "wal",
+            "page_size": 4096,
+            "secure_delete": 1,
+            "sqlite_version": "3.45.0",
+            "synchronous": 2,
+            "synchronous_name": "FULL",
+            "wal_autocheckpoint": 1000
+          },
+          "rows": {
+            "after": 5732618,
+            "before": 5632000,
+            "prefill": 5632000,
+            "second_writer": 17,
+            "warm_up_committed": 598
+          },
+          "run": {
+            "committed_appends": 100003,
+            "committed_per_s": 111.1492996876319,
+            "delivered_frames": 100216,
+            "delivered_frames_final": 100216,
+            "delivered_per_s": 111.38604059373937,
+            "elapsed_s": 899.717769532,
+            "max_ns": 1612233902,
+            "p50_ns": 33622446,
+            "p99_ns": 68784950
+          }
+        },
+        {
+          "bytes": null,
+          "config": {
+            "bytes": false,
+            "max_secs": 3600.0,
+            "min_secs": 30.0,
+            "payload_bytes": 256,
+            "prefill": 5632000,
+            "prefill_from": "/home/lunarpulse/dev_ws/.e36-audit-harness/prefill-5632000-256.sqlite",
+            "producers": 4,
+            "rows": 100000,
+            "second_writer": true,
+            "second_writer_busy_timeout_ms": 5000,
+            "second_writer_rate": 0.2,
+            "wal_reader": true,
+            "warmup_secs": 5.0
+          },
+          "cycle": null,
+          "failures": [],
+          "interference": {
+            "second_writer_window": {
+              "attempts": 95,
+              "busy": 90,
+              "busy_ms": 450447.390731,
+              "commits": 5,
+              "commits_total": 6
+            },
+            "wal_frames": 706106,
+            "wal_frames_copied": 1
+          },
+          "load_1m": {
+            "end": 16.2,
+            "start": 15.97
+          },
+          "machine": {
+            "cpu": "AMD Ryzen 9 7950X 16-Core Processor",
+            "filesystem": {
+              "dir": "/home/lunarpulse/dev_ws/.e36-audit-harness",
+              "disk_model": null,
+              "fs_type": "btrfs",
+              "source": "/dev/nvme1n1p2"
+            },
+            "governor": "performance",
+            "kernel": "7.3.9-2-cachyos",
+            "logical_cpus": 32,
+            "mem_total_kib": "65554076"
+          },
+          "mode": "baseline",
+          "ok": true,
+          "pragmas": {
+            "journal_mode": "wal",
+            "page_size": 4096,
+            "secure_delete": 1,
+            "sqlite_version": "3.45.0",
+            "synchronous": 2,
+            "synchronous_name": "FULL",
+            "wal_autocheckpoint": 1000
+          },
+          "rows": {
+            "after": 5732444,
+            "before": 5632000,
+            "prefill": 5632000,
+            "second_writer": 6,
+            "warm_up_committed": 435
+          },
+          "run": {
+            "committed_appends": 100003,
+            "committed_per_s": 107.33795481548212,
+            "delivered_frames": 100129,
+            "delivered_frames_final": 100129,
+            "delivered_per_s": 107.47319658129666,
+            "elapsed_s": 931.664853983,
+            "max_ns": 175439683,
+            "p50_ns": 32823225,
+            "p99_ns": 75075128
+          }
+        },
+        {
+          "bytes": null,
+          "config": {
+            "bytes": false,
+            "max_secs": 3600.0,
+            "min_secs": 30.0,
+            "payload_bytes": 256,
+            "prefill": 5632000,
+            "prefill_from": "/home/lunarpulse/dev_ws/.e36-audit-harness/prefill-5632000-256.sqlite",
+            "producers": 4,
+            "rows": 100000,
+            "second_writer": true,
+            "second_writer_busy_timeout_ms": 5000,
+            "second_writer_rate": 0.2,
+            "wal_reader": true,
+            "warmup_secs": 5.0
+          },
+          "cycle": null,
+          "failures": [],
+          "interference": {
+            "second_writer_window": {
+              "attempts": 90,
+              "busy": 83,
+              "busy_ms": 415527.929581,
+              "commits": 7,
+              "commits_total": 7
+            },
+            "wal_frames": 706283,
+            "wal_frames_copied": 1
+          },
+          "load_1m": {
+            "end": 18.54,
+            "start": 10.69
+          },
+          "machine": {
+            "cpu": "AMD Ryzen 9 7950X 16-Core Processor",
+            "filesystem": {
+              "dir": "/home/lunarpulse/dev_ws/.e36-audit-harness",
+              "disk_model": null,
+              "fs_type": "btrfs",
+              "source": "/dev/nvme1n1p2"
+            },
+            "governor": "performance",
+            "kernel": "7.3.9-2-cachyos",
+            "logical_cpus": 32,
+            "mem_total_kib": "65554076"
+          },
+          "mode": "baseline",
+          "ok": true,
+          "pragmas": {
+            "journal_mode": "wal",
+            "page_size": 4096,
+            "secure_delete": 1,
+            "sqlite_version": "3.45.0",
+            "synchronous": 2,
+            "synchronous_name": "FULL",
+            "wal_autocheckpoint": 1000
+          },
+          "rows": {
+            "after": 5732591,
+            "before": 5632000,
+            "prefill": 5632000,
+            "second_writer": 7,
+            "warm_up_committed": 581
+          },
+          "run": {
+            "committed_appends": 100003,
+            "committed_per_s": 115.41717876963936,
+            "delivered_frames": 100200,
+            "delivered_frames_final": 100200,
+            "delivered_per_s": 115.6445437908649,
+            "elapsed_s": 866.448141135,
+            "max_ns": 264206514,
+            "p50_ns": 32762584,
+            "p99_ns": 67330125
+          }
+        }
+      ],
+      "gap_ms": 200,
+      "group": "backfill",
+      "informational": false,
+      "pass": false,
+      "prefill": 5632000,
+      "reasons": [],
+      "spike_runs": [
+        {
+          "bytes": null,
+          "config": {
+            "bytes": false,
+            "max_secs": 3600.0,
+            "min_secs": 30.0,
+            "payload_bytes": 256,
+            "prefill": 5632000,
+            "prefill_from": "/home/lunarpulse/dev_ws/.e36-audit-harness/prefill-5632000-256.sqlite",
+            "producers": 4,
+            "rows": 100000,
+            "second_writer": true,
+            "second_writer_busy_timeout_ms": 5000,
+            "second_writer_rate": 0.2,
+            "wal_reader": true,
+            "warmup_secs": 5.0
+          },
+          "cycle": {
+            "backfill_done": 0,
+            "backfill_target_id": 5632000,
+            "checkpoints": 39,
+            "failed_rows": 0,
+            "interval_secs": 10,
+            "leafed_through_id": 3916800,
+            "load": "backfill",
+            "receipts": 0,
+            "rows_leafed": 3916800,
+            "windows": 3825.0
+          },
+          "failures": [],
+          "interference": {
+            "second_writer_window": {
+              "attempts": 97,
+              "busy": 89,
+              "busy_ms": 446930.995669,
+              "commits": 8,
+              "commits_total": 8
+            },
+            "wal_frames": 751397,
+            "wal_frames_copied": 1
+          },
+          "load_1m": {
+            "end": 26.25,
+            "start": 21.45
+          },
+          "machine": {
+            "cpu": "AMD Ryzen 9 7950X 16-Core Processor",
+            "filesystem": {
+              "dir": "/home/lunarpulse/dev_ws/.e36-audit-harness",
+              "disk_model": null,
+              "fs_type": "btrfs",
+              "source": "/dev/nvme1n1p2"
+            },
+            "governor": "performance",
+            "kernel": "7.3.9-2-cachyos",
+            "logical_cpus": 32,
+            "mem_total_kib": "65554076"
+          },
+          "mode": "cycle-backfill",
+          "ok": true,
+          "pragmas": {
+            "journal_mode": "wal",
+            "page_size": 4096,
+            "secure_delete": 1,
+            "sqlite_version": "3.45.0",
+            "synchronous": 2,
+            "synchronous_name": "FULL",
+            "wal_autocheckpoint": 1000
+          },
+          "rows": {
+            "after": 5732550,
+            "before": 5632000,
+            "prefill": 5632000,
+            "second_writer": 8,
+            "warm_up_committed": 539
+          },
+          "run": {
+            "committed_appends": 100003,
+            "committed_per_s": 107.23033425282314,
+            "delivered_frames": 100030,
+            "delivered_frames_final": 100030,
+            "delivered_per_s": 107.25928557453176,
+            "elapsed_s": 932.599909315,
+            "max_ns": 151362327,
+            "p50_ns": 34299475,
+            "p99_ns": 80494105
+          }
+        },
+        {
+          "bytes": null,
+          "config": {
+            "bytes": false,
+            "max_secs": 3600.0,
+            "min_secs": 30.0,
+            "payload_bytes": 256,
+            "prefill": 5632000,
+            "prefill_from": "/home/lunarpulse/dev_ws/.e36-audit-harness/prefill-5632000-256.sqlite",
+            "producers": 4,
+            "rows": 100000,
+            "second_writer": true,
+            "second_writer_busy_timeout_ms": 5000,
+            "second_writer_rate": 0.2,
+            "wal_reader": true,
+            "warmup_secs": 5.0
+          },
+          "cycle": {
+            "backfill_done": 0,
+            "backfill_target_id": 5632000,
+            "checkpoints": 40,
+            "failed_rows": 0,
+            "interval_secs": 10,
+            "leafed_through_id": 4011008,
+            "load": "backfill",
+            "receipts": 0,
+            "rows_leafed": 4011008,
+            "windows": 3917.0
+          },
+          "failures": [],
+          "interference": {
+            "second_writer_window": {
+              "attempts": 100,
+              "busy": 91,
+              "busy_ms": 455488.149603,
+              "commits": 9,
+              "commits_total": 9
+            },
+            "wal_frames": 752867,
+            "wal_frames_copied": 1
+          },
+          "load_1m": {
+            "end": 19.72,
+            "start": 89.34
+          },
+          "machine": {
+            "cpu": "AMD Ryzen 9 7950X 16-Core Processor",
+            "filesystem": {
+              "dir": "/home/lunarpulse/dev_ws/.e36-audit-harness",
+              "disk_model": null,
+              "fs_type": "btrfs",
+              "source": "/dev/nvme1n1p2"
+            },
+            "governor": "performance",
+            "kernel": "7.3.9-2-cachyos",
+            "logical_cpus": 32,
+            "mem_total_kib": "65554076"
+          },
+          "mode": "cycle-backfill",
+          "ok": true,
+          "pragmas": {
+            "journal_mode": "wal",
+            "page_size": 4096,
+            "secure_delete": 1,
+            "sqlite_version": "3.45.0",
+            "synchronous": 2,
+            "synchronous_name": "FULL",
+            "wal_autocheckpoint": 1000
+          },
+          "rows": {
+            "after": 5732556,
+            "before": 5632000,
+            "prefill": 5632000,
+            "second_writer": 9,
+            "warm_up_committed": 544
+          },
+          "run": {
+            "committed_appends": 100003,
+            "committed_per_s": 104.23121081651472,
+            "delivered_frames": 100076,
+            "delivered_frames_final": 100076,
+            "delivered_per_s": 104.30729731781577,
+            "elapsed_s": 959.434311629,
+            "max_ns": 247738944,
+            "p50_ns": 34362426,
+            "p99_ns": 83927116
+          }
+        },
+        {
+          "bytes": null,
+          "config": {
+            "bytes": false,
+            "max_secs": 3600.0,
+            "min_secs": 30.0,
+            "payload_bytes": 256,
+            "prefill": 5632000,
+            "prefill_from": "/home/lunarpulse/dev_ws/.e36-audit-harness/prefill-5632000-256.sqlite",
+            "producers": 4,
+            "rows": 100000,
+            "second_writer": true,
+            "second_writer_busy_timeout_ms": 5000,
+            "second_writer_rate": 0.2,
+            "wal_reader": true,
+            "warmup_secs": 5.0
+          },
+          "cycle": {
+            "backfill_done": 0,
+            "backfill_target_id": 5632000,
+            "checkpoints": 39,
+            "failed_rows": 0,
+            "interval_secs": 10,
+            "leafed_through_id": 3903488,
+            "load": "backfill",
+            "receipts": 0,
+            "rows_leafed": 3903488,
+            "windows": 3812.0
+          },
+          "failures": [],
+          "interference": {
+            "second_writer_window": {
+              "attempts": 95,
+              "busy": 88,
+              "busy_ms": 440476.909971,
+              "commits": 7,
+              "commits_total": 8
+            },
+            "wal_frames": 750837,
+            "wal_frames_copied": 1
+          },
+          "load_1m": {
+            "end": 17.38,
+            "start": 17.88
+          },
+          "machine": {
+            "cpu": "AMD Ryzen 9 7950X 16-Core Processor",
+            "filesystem": {
+              "dir": "/home/lunarpulse/dev_ws/.e36-audit-harness",
+              "disk_model": null,
+              "fs_type": "btrfs",
+              "source": "/dev/nvme1n1p2"
+            },
+            "governor": "performance",
+            "kernel": "7.3.9-2-cachyos",
+            "logical_cpus": 32,
+            "mem_total_kib": "65554076"
+          },
+          "mode": "cycle-backfill",
+          "ok": true,
+          "pragmas": {
+            "journal_mode": "wal",
+            "page_size": 4096,
+            "secure_delete": 1,
+            "sqlite_version": "3.45.0",
+            "synchronous": 2,
+            "synchronous_name": "FULL",
+            "wal_autocheckpoint": 1000
+          },
+          "rows": {
+            "after": 5732592,
+            "before": 5632000,
+            "prefill": 5632000,
+            "second_writer": 8,
+            "warm_up_committed": 581
+          },
+          "run": {
+            "committed_appends": 100003,
+            "committed_per_s": 107.74362966567595,
+            "delivered_frames": 100200,
+            "delivered_frames_final": 100200,
+            "delivered_per_s": 107.95587824865984,
+            "elapsed_s": 928.156962136,
+            "max_ns": 304550771,
+            "p50_ns": 33959237,
+            "p99_ns": 79988160
+          }
+        },
+        {
+          "bytes": null,
+          "config": {
+            "bytes": false,
+            "max_secs": 3600.0,
+            "min_secs": 30.0,
+            "payload_bytes": 256,
+            "prefill": 5632000,
+            "prefill_from": "/home/lunarpulse/dev_ws/.e36-audit-harness/prefill-5632000-256.sqlite",
+            "producers": 4,
+            "rows": 100000,
+            "second_writer": true,
+            "second_writer_busy_timeout_ms": 5000,
+            "second_writer_rate": 0.2,
+            "wal_reader": true,
+            "warmup_secs": 5.0
+          },
+          "cycle": {
+            "backfill_done": 0,
+            "backfill_target_id": 5632000,
+            "checkpoints": 44,
+            "failed_rows": 0,
+            "interval_secs": 10,
+            "leafed_through_id": 4440064,
+            "load": "backfill",
+            "receipts": 0,
+            "rows_leafed": 4440064,
+            "windows": 4336.0
+          },
+          "failures": [],
+          "interference": {
+            "second_writer_window": {
+              "attempts": 114,
+              "busy": 105,
+              "busy_ms": 528475.319334,
+              "commits": 9,
+              "commits_total": 10
+            },
+            "wal_frames": 758435,
+            "wal_frames_copied": 1
+          },
+          "load_1m": {
+            "end": 15.97,
+            "start": 18.45
+          },
+          "machine": {
+            "cpu": "AMD Ryzen 9 7950X 16-Core Processor",
+            "filesystem": {
+              "dir": "/home/lunarpulse/dev_ws/.e36-audit-harness",
+              "disk_model": null,
+              "fs_type": "btrfs",
+              "source": "/dev/nvme1n1p2"
+            },
+            "governor": "performance",
+            "kernel": "7.3.9-2-cachyos",
+            "logical_cpus": 32,
+            "mem_total_kib": "65554076"
+          },
+          "mode": "cycle-backfill",
+          "ok": true,
+          "pragmas": {
+            "journal_mode": "wal",
+            "page_size": 4096,
+            "secure_delete": 1,
+            "sqlite_version": "3.45.0",
+            "synchronous": 2,
+            "synchronous_name": "FULL",
+            "wal_autocheckpoint": 1000
+          },
+          "rows": {
+            "after": 5732597,
+            "before": 5632000,
+            "prefill": 5632000,
+            "second_writer": 10,
+            "warm_up_committed": 584
+          },
+          "run": {
+            "committed_appends": 100003,
+            "committed_per_s": 90.65425302423876,
+            "delivered_frames": 100139,
+            "delivered_frames_final": 100139,
+            "delivered_per_s": 90.77753910976917,
+            "elapsed_s": 1103.125299298,
+            "max_ns": 305753737,
+            "p50_ns": 35886463,
+            "p99_ns": 86857224
+          }
+        },
+        {
+          "bytes": null,
+          "config": {
+            "bytes": false,
+            "max_secs": 3600.0,
+            "min_secs": 30.0,
+            "payload_bytes": 256,
+            "prefill": 5632000,
+            "prefill_from": "/home/lunarpulse/dev_ws/.e36-audit-harness/prefill-5632000-256.sqlite",
+            "producers": 4,
+            "rows": 100000,
+            "second_writer": true,
+            "second_writer_busy_timeout_ms": 5000,
+            "second_writer_rate": 0.2,
+            "wal_reader": true,
+            "warmup_secs": 5.0
+          },
+          "cycle": {
+            "backfill_done": 0,
+            "backfill_target_id": 5632000,
+            "checkpoints": 41,
+            "failed_rows": 0,
+            "interval_secs": 10,
+            "leafed_through_id": 4136960,
+            "load": "backfill",
+            "receipts": 0,
+            "rows_leafed": 4136960,
+            "windows": 4040.0
+          },
+          "failures": [],
+          "interference": {
+            "second_writer_window": {
+              "attempts": 103,
+              "busy": 97,
+              "busy_ms": 487428.068117,
+              "commits": 6,
+              "commits_total": 6
+            },
+            "wal_frames": 755312,
+            "wal_frames_copied": 1
+          },
+          "load_1m": {
+            "end": 19.12,
+            "start": 19.22
+          },
+          "machine": {
+            "cpu": "AMD Ryzen 9 7950X 16-Core Processor",
+            "filesystem": {
+              "dir": "/home/lunarpulse/dev_ws/.e36-audit-harness",
+              "disk_model": null,
+              "fs_type": "btrfs",
+              "source": "/dev/nvme1n1p2"
+            },
+            "governor": "performance",
+            "kernel": "7.3.9-2-cachyos",
+            "logical_cpus": 32,
+            "mem_total_kib": "65554076"
+          },
+          "mode": "cycle-backfill",
+          "ok": true,
+          "pragmas": {
+            "journal_mode": "wal",
+            "page_size": 4096,
+            "secure_delete": 1,
+            "sqlite_version": "3.45.0",
+            "synchronous": 2,
+            "synchronous_name": "FULL",
+            "wal_autocheckpoint": 1000
+          },
+          "rows": {
+            "after": 5732577,
+            "before": 5632000,
+            "prefill": 5632000,
+            "second_writer": 6,
+            "warm_up_committed": 568
+          },
+          "run": {
+            "committed_appends": 100003,
+            "committed_per_s": 99.78511272661557,
+            "delivered_frames": 100123,
+            "delivered_frames_final": 100123,
+            "delivered_per_s": 99.9048512697312,
+            "elapsed_s": 1002.183564937,
+            "max_ns": 300664606,
+            "p50_ns": 34376343,
+            "p99_ns": 85821958
+          }
+        }
+      ],
+      "verdicts": [
+        {
+          "allowed": 0.1,
+          "baseline_median": 32828043.0,
+          "baseline_spread": 0.03539053485460586,
+          "implausible": false,
+          "measure": "append P50 (ns)",
+          "paired_regression": 0.046740008230158586,
+          "regression": 0.046740008230158586,
+          "spike_median": 34362426.0,
+          "within_bound": true
+        },
+        {
+          "allowed": 0.11222482920858343,
+          "baseline_median": 69013275.0,
+          "baseline_spread": 0.11222482920858343,
+          "implausible": false,
+          "measure": "append P99 (ns)",
+          "paired_regression": 0.16287298311621948,
+          "regression": 0.21610104722605905,
+          "spike_median": 83927116.0,
+          "within_bound": false
+        },
+        {
+          "allowed": 0.10395041488760913,
+          "baseline_median": 111.1492996876319,
+          "baseline_spread": 0.10395041488760913,
+          "implausible": false,
+          "measure": "committed appends/s",
+          "paired_regression": 0.12331160580459709,
+          "regression": 0.06224140764322769,
+          "spike_median": 104.23121081651472,
+          "within_bound": false
+        }
+      ]
+    },
+    "steady": {
+      "baseline_runs": [
+        {
+          "bytes": {
+            "after_rotation": {
+              "bytes_per_row": 586.935590429331,
+              "live_file_bytes": 67334144,
+              "live_used_bytes": 2572288,
+              "manifest_bytes": 1083,
+              "sealed_bytes_per_sealed_row": 561.4244546509667,
+              "sealed_rows": 100807,
+              "segment_bytes": 56594432
+            },
+            "disk_bound_inputs": {
+              "formula": "rows_per_day * (keep_days + observed_span_days) * (row_bytes + salt_bytes) + live_bytes + manifests + tree_store",
+              "live_bytes_floor_after_rotation": 2572288,
+              "manifest_bytes_per_segment": 1083,
+              "row_bytes_sealed": 561.4137113494103,
+              "rows_in_measured_segment": 100807,
+              "salt_bytes_per_row": null,
+              "salt_coverage": null,
+              "salt_rows": null,
+              "tree_store_bytes": null,
+              "tree_store_bytes_per_salted_row": null,
+              "tree_store_tables": [
+                "tlog_node",
+                "tlog_checkpoint",
+                "tlog_state"
+              ]
+            },
+            "live_bytes_per_row": 644.0530116657408,
+            "live_file_bytes": 64925696,
+            "live_used_bytes": 64925696,
+            "page_size": 4096,
+            "rows": 100808,
+            "table_bytes": {
+              "approval_decision_log": 4096,
+              "idx_approval_actor": 4096,
+              "idx_slr_recorded_at": 4096,
+              "idx_slr_schema_id": 4096,
+              "idx_slr_version": 4096,
+              "idx_tlog_boot_pid_ts": 4141056,
+              "idx_tlog_correlation": 2048000,
+              "idx_tlog_delegation_recovery_role": 4096,
+              "idx_tlog_distillate_rowid": 4096,
+              "idx_tlog_forget_done": 4096,
+              "idx_tlog_forget_intent": 4096,
+              "idx_tlog_kind": 2048000,
+              "idx_tlog_recipient_pid": 4096,
+              "idx_tlog_redistill_outcome": 4096,
+              "idx_tlog_redistill_request_rowid": 4096,
+              "idx_tlog_rupture_recipient": 4096,
+              "idx_tlog_spirit_pid": 2048000,
+              "schema_lifecycle_registry": 4096,
+              "sqlite_autoindex_schema_lifecycle_registry_1": 4096,
+              "sqlite_autoindex_transparency_log_1": 2756608,
+              "sqlite_autoindex_transparency_log_consent_1": 4096,
+              "sqlite_autoindex_transparency_log_consent_ruptures_1": 4096,
+              "sqlite_autoindex_transparency_log_delegation_recovery_1": 4096,
+              "sqlite_autoindex_transparency_log_recipients_1": 4096,
+              "sqlite_autoindex_transparency_log_retractions_1": 4096,
+              "sqlite_schema": 16384,
+              "sqlite_sequence": 4096,
+              "transparency_log": 51744768,
+              "transparency_log_apply_active": 4096,
+              "transparency_log_apply_completion": 4096,
+              "transparency_log_consent": 4096,
+              "transparency_log_consent_ruptures": 4096,
+              "transparency_log_delegation_recovery": 4096,
+              "transparency_log_recipients": 4096,
+              "transparency_log_retractions": 4096,
+              "transparency_log_sealed_ids": 4096,
+              "transparency_log_segments": 4096
+            }
+          },
+          "config": {
+            "bytes": true,
+            "max_secs": 3600.0,
+            "min_secs": 30.0,
+            "payload_bytes": 256,
+            "prefill": 0,
+            "prefill_from": null,
+            "producers": 4,
+            "rows": 100000,
+            "second_writer": true,
+            "second_writer_busy_timeout_ms": 5000,
+            "second_writer_rate": 0.2,
+            "wal_reader": true,
+            "warmup_secs": 5.0
+          },
+          "cycle": null,
+          "failures": [],
+          "interference": {
+            "second_writer_window": {
+              "attempts": 70,
+              "busy": 59,
+              "busy_ms": 295328.923421,
+              "commits": 11,
+              "commits_total": 11
+            },
+            "wal_frames": 706659,
+            "wal_frames_copied": 87
+          },
+          "load_1m": {
+            "end": 12.7,
+            "start": 13.21
+          },
+          "machine": {
+            "cpu": "AMD Ryzen 9 7950X 16-Core Processor",
+            "filesystem": {
+              "dir": "/home/lunarpulse/dev_ws/.e36-audit-harness",
+              "disk_model": null,
+              "fs_type": "btrfs",
+              "source": "/dev/nvme1n1p2"
+            },
+            "governor": "performance",
+            "kernel": "7.3.9-2-cachyos",
+            "logical_cpus": 32,
+            "mem_total_kib": "65554076"
+          },
+          "mode": "baseline",
+          "ok": true,
+          "pragmas": {
+            "journal_mode": "wal",
+            "page_size": 4096,
+            "secure_delete": 1,
+            "sqlite_version": "3.45.0",
+            "synchronous": 2,
+            "synchronous_name": "FULL",
+            "wal_autocheckpoint": 1000
+          },
+          "rows": {
+            "after": 100808,
+            "before": 0,
+            "prefill": 0,
+            "second_writer": 11,
+            "warm_up_committed": 794
+          },
+          "run": {
+            "committed_appends": 100003,
+            "committed_per_s": 154.25698456222463,
+            "delivered_frames": 100093,
+            "delivered_frames_final": 100093,
+            "delivered_per_s": 154.39581168351697,
+            "elapsed_s": 648.288311118,
+            "max_ns": 122146371,
+            "p50_ns": 24619871,
+            "p99_ns": 55887838
+          }
+        },
+        {
+          "bytes": {
+            "after_rotation": {
+              "bytes_per_row": 587.1277542246372,
+              "live_file_bytes": 67129344,
+              "live_used_bytes": 2568192,
+              "manifest_bytes": 1083,
+              "sealed_bytes_per_sealed_row": 561.5746160965755,
+              "sealed_rows": 100481,
+              "segment_bytes": 56426496
+            },
+            "disk_bound_inputs": {
+              "formula": "rows_per_day * (keep_days + observed_span_days) * (row_bytes + salt_bytes) + live_bytes + manifests + tree_store",
+              "live_bytes_floor_after_rotation": 2568192,
+              "manifest_bytes_per_segment": 1083,
+              "row_bytes_sealed": 561.5638379395109,
+              "rows_in_measured_segment": 100481,
+              "salt_bytes_per_row": null,
+              "salt_coverage": null,
+              "salt_rows": null,
+              "tree_store_bytes": null,
+              "tree_store_bytes_per_salted_row": null,
+              "tree_store_tables": [
+                "tlog_node",
+                "tlog_checkpoint",
+                "tlog_state"
+              ]
+            },
+            "live_bytes_per_row": 644.1451404231603,
+            "live_file_bytes": 64724992,
+            "live_used_bytes": 64724992,
+            "page_size": 4096,
+            "rows": 100482,
+            "table_bytes": {
+              "approval_decision_log": 4096,
+              "idx_approval_actor": 4096,
+              "idx_slr_recorded_at": 4096,
+              "idx_slr_schema_id": 4096,
+              "idx_slr_version": 4096,
+              "idx_tlog_boot_pid_ts": 4124672,
+              "idx_tlog_correlation": 2039808,
+              "idx_tlog_delegation_recovery_role": 4096,
+              "idx_tlog_distillate_rowid": 4096,
+              "idx_tlog_forget_done": 4096,
+              "idx_tlog_forget_intent": 4096,
+              "idx_tlog_kind": 2039808,
+              "idx_tlog_recipient_pid": 4096,
+              "idx_tlog_redistill_outcome": 4096,
+              "idx_tlog_redistill_request_rowid": 4096,
+              "idx_tlog_rupture_recipient": 4096,
+              "idx_tlog_spirit_pid": 2039808,
+              "schema_lifecycle_registry": 4096,
+              "sqlite_autoindex_schema_lifecycle_registry_1": 4096,
+              "sqlite_autoindex_transparency_log_1": 2760704,
+              "sqlite_autoindex_transparency_log_consent_1": 4096,
+              "sqlite_autoindex_transparency_log_consent_ruptures_1": 4096,
+              "sqlite_autoindex_transparency_log_delegation_recovery_1": 4096,
+              "sqlite_autoindex_transparency_log_recipients_1": 4096,
+              "sqlite_autoindex_transparency_log_retractions_1": 4096,
+              "sqlite_schema": 16384,
+              "sqlite_sequence": 4096,
+              "transparency_log": 51580928,
+              "transparency_log_apply_active": 4096,
+              "transparency_log_apply_completion": 4096,
+              "transparency_log_consent": 4096,
+              "transparency_log_consent_ruptures": 4096,
+              "transparency_log_delegation_recovery": 4096,
+              "transparency_log_recipients": 4096,
+              "transparency_log_retractions": 4096,
+              "transparency_log_sealed_ids": 4096,
+              "transparency_log_segments": 4096
+            }
+          },
+          "config": {
+            "bytes": true,
+            "max_secs": 3600.0,
+            "min_secs": 30.0,
+            "payload_bytes": 256,
+            "prefill": 0,
+            "prefill_from": null,
+            "producers": 4,
+            "rows": 100000,
+            "second_writer": true,
+            "second_writer_busy_timeout_ms": 5000,
+            "second_writer_rate": 0.2,
+            "wal_reader": true,
+            "warmup_secs": 5.0
+          },
+          "cycle": null,
+          "failures": [],
+          "interference": {
+            "second_writer_window": {
+              "attempts": 99,
+              "busy": 80,
+              "busy_ms": 401756.637992,
+              "commits": 19,
+              "commits_total": 19
+            },
+            "wal_frames": 703869,
+            "wal_frames_copied": 87
+          },
+          "load_1m": {
+            "end": 89.34,
+            "start": 349.8
+          },
+          "machine": {
+            "cpu": "AMD Ryzen 9 7950X 16-Core Processor",
+            "filesystem": {
+              "dir": "/home/lunarpulse/dev_ws/.e36-audit-harness",
+              "disk_model": null,
+              "fs_type": "btrfs",
+              "source": "/dev/nvme1n1p2"
+            },
+            "governor": "performance",
+            "kernel": "7.3.9-2-cachyos",
+            "logical_cpus": 32,
+            "mem_total_kib": "65554076"
+          },
+          "mode": "baseline",
+          "ok": true,
+          "pragmas": {
+            "journal_mode": "wal",
+            "page_size": 4096,
+            "secure_delete": 1,
+            "sqlite_version": "3.45.0",
+            "synchronous": 2,
+            "synchronous_name": "FULL",
+            "wal_autocheckpoint": 1000
+          },
+          "rows": {
+            "after": 100482,
+            "before": 0,
+            "prefill": 0,
+            "second_writer": 19,
+            "warm_up_committed": 460
+          },
+          "run": {
+            "committed_appends": 100003,
+            "committed_per_s": 111.59491368115609,
+            "delivered_frames": 99840,
+            "delivered_frames_final": 100015,
+            "delivered_per_s": 111.41301942868336,
+            "elapsed_s": 896.125071486,
+            "max_ns": 210053833,
+            "p50_ns": 34351725,
+            "p99_ns": 63913562
+          }
+        },
+        {
+          "bytes": {
+            "after_rotation": {
+              "bytes_per_row": 587.2759984497819,
+              "live_file_bytes": 67248128,
+              "live_used_bytes": 2609152,
+              "manifest_bytes": 1083,
+              "sealed_bytes_per_sealed_row": 561.353661929842,
+              "sealed_rows": 100630,
+              "segment_bytes": 56487936
+            },
+            "disk_bound_inputs": {
+              "formula": "rows_per_day * (keep_days + observed_span_days) * (row_bytes + salt_bytes) + live_bytes + manifests + tree_store",
+              "live_bytes_floor_after_rotation": 2609152,
+              "manifest_bytes_per_segment": 1083,
+              "row_bytes_sealed": 561.3428997316903,
+              "rows_in_measured_segment": 100630,
+              "salt_bytes_per_row": null,
+              "salt_coverage": null,
+              "salt_rows": null,
+              "tree_store_bytes": null,
+              "tree_store_bytes_per_salted_row": null,
+              "tree_store_tables": [
+                "tlog_node",
+                "tlog_checkpoint",
+                "tlog_state"
+              ]
+            },
+            "live_bytes_per_row": 643.9647424749828,
+            "live_file_bytes": 64802816,
+            "live_used_bytes": 64802816,
+            "page_size": 4096,
+            "rows": 100631,
+            "table_bytes": {
+              "approval_decision_log": 4096,
+              "idx_approval_actor": 4096,
+              "idx_slr_recorded_at": 4096,
+              "idx_slr_schema_id": 4096,
+              "idx_slr_version": 4096,
+              "idx_tlog_boot_pid_ts": 4132864,
+              "idx_tlog_correlation": 2043904,
+              "idx_tlog_delegation_recovery_role": 4096,
+              "idx_tlog_distillate_rowid": 4096,
+              "idx_tlog_forget_done": 4096,
+              "idx_tlog_forget_intent": 4096,
+              "idx_tlog_kind": 2043904,
+              "idx_tlog_recipient_pid": 4096,
+              "idx_tlog_redistill_outcome": 4096,
+              "idx_tlog_redistill_request_rowid": 4096,
+              "idx_tlog_rupture_recipient": 4096,
+              "idx_tlog_spirit_pid": 2043904,
+              "schema_lifecycle_registry": 4096,
+              "sqlite_autoindex_schema_lifecycle_registry_1": 4096,
+              "sqlite_autoindex_transparency_log_1": 2744320,
+              "sqlite_autoindex_transparency_log_consent_1": 4096,
+              "sqlite_autoindex_transparency_log_consent_ruptures_1": 4096,
+              "sqlite_autoindex_transparency_log_delegation_recovery_1": 4096,
+              "sqlite_autoindex_transparency_log_recipients_1": 4096,
+              "sqlite_autoindex_transparency_log_retractions_1": 4096,
+              "sqlite_schema": 16384,
+              "sqlite_sequence": 4096,
+              "transparency_log": 51654656,
+              "transparency_log_apply_active": 4096,
+              "transparency_log_apply_completion": 4096,
+              "transparency_log_consent": 4096,
+              "transparency_log_consent_ruptures": 4096,
+              "transparency_log_delegation_recovery": 4096,
+              "transparency_log_recipients": 4096,
+              "transparency_log_retractions": 4096,
+              "transparency_log_sealed_ids": 4096,
+              "transparency_log_segments": 4096
+            }
+          },
+          "config": {
+            "bytes": true,
+            "max_secs": 3600.0,
+            "min_secs": 30.0,
+            "payload_bytes": 256,
+            "prefill": 0,
+            "prefill_from": null,
+            "producers": 4,
+            "rows": 100000,
+            "second_writer": true,
+            "second_writer_busy_timeout_ms": 5000,
+            "second_writer_rate": 0.2,
+            "wal_reader": true,
+            "warmup_secs": 5.0
+          },
+          "cycle": null,
+          "failures": [],
+          "interference": {
+            "second_writer_window": {
+              "attempts": 94,
+              "busy": 84,
+              "busy_ms": 420653.6322,
+              "commits": 10,
+              "commits_total": 10
+            },
+            "wal_frames": 704659,
+            "wal_frames_copied": 87
+          },
+          "load_1m": {
+            "end": 20.86,
+            "start": 12.97
+          },
+          "machine": {
+            "cpu": "AMD Ryzen 9 7950X 16-Core Processor",
+            "filesystem": {
+              "dir": "/home/lunarpulse/dev_ws/.e36-audit-harness",
+              "disk_model": null,
+              "fs_type": "btrfs",
+              "source": "/dev/nvme1n1p2"
+            },
+            "governor": "performance",
+            "kernel": "7.3.9-2-cachyos",
+            "logical_cpus": 32,
+            "mem_total_kib": "65554076"
+          },
+          "mode": "baseline",
+          "ok": true,
+          "pragmas": {
+            "journal_mode": "wal",
+            "page_size": 4096,
+            "secure_delete": 1,
+            "sqlite_version": "3.45.0",
+            "synchronous": 2,
+            "synchronous_name": "FULL",
+            "wal_autocheckpoint": 1000
+          },
+          "rows": {
+            "after": 100631,
+            "before": 0,
+            "prefill": 0,
+            "second_writer": 10,
+            "warm_up_committed": 618
+          },
+          "run": {
+            "committed_appends": 100003,
+            "committed_per_s": 112.23177779893422,
+            "delivered_frames": 100173,
+            "delivered_frames_final": 100173,
+            "delivered_per_s": 112.42256609754344,
+            "elapsed_s": 891.039970686,
+            "max_ns": 227328261,
+            "p50_ns": 33423686,
+            "p99_ns": 68350423
+          }
+        },
+        {
+          "bytes": {
+            "after_rotation": {
+              "bytes_per_row": 587.0841506921464,
+              "live_file_bytes": 67219456,
+              "live_used_bytes": 2592768,
+              "manifest_bytes": 1083,
+              "sealed_bytes_per_sealed_row": 561.3241145605597,
+              "sealed_rows": 100628,
+              "segment_bytes": 56483840
+            },
+            "disk_bound_inputs": {
+              "formula": "rows_per_day * (keep_days + observed_span_days) * (row_bytes + salt_bytes) + live_bytes + manifests + tree_store",
+              "live_bytes_floor_after_rotation": 2592768,
+              "manifest_bytes_per_segment": 1083,
+              "row_bytes_sealed": 561.3133521485074,
+              "rows_in_measured_segment": 100628,
+              "salt_bytes_per_row": null,
+              "salt_coverage": null,
+              "salt_rows": null,
+              "tree_store_bytes": null,
+              "tree_store_bytes_per_salted_row": null,
+              "tree_store_tables": [
+                "tlog_node",
+                "tlog_checkpoint",
+                "tlog_state"
+              ]
+            },
+            "live_bytes_per_row": 643.8554293493924,
+            "live_file_bytes": 64790528,
+            "live_used_bytes": 64790528,
+            "page_size": 4096,
+            "rows": 100629,
+            "table_bytes": {
+              "approval_decision_log": 4096,
+              "idx_approval_actor": 4096,
+              "idx_slr_recorded_at": 4096,
+              "idx_slr_schema_id": 4096,
+              "idx_slr_version": 4096,
+              "idx_tlog_boot_pid_ts": 4132864,
+              "idx_tlog_correlation": 2043904,
+              "idx_tlog_delegation_recovery_role": 4096,
+              "idx_tlog_distillate_rowid": 4096,
+              "idx_tlog_forget_done": 4096,
+              "idx_tlog_forget_intent": 4096,
+              "idx_tlog_kind": 2039808,
+              "idx_tlog_recipient_pid": 4096,
+              "idx_tlog_redistill_outcome": 4096,
+              "idx_tlog_redistill_request_rowid": 4096,
+              "idx_tlog_rupture_recipient": 4096,
+              "idx_tlog_spirit_pid": 2039808,
+              "schema_lifecycle_registry": 4096,
+              "sqlite_autoindex_schema_lifecycle_registry_1": 4096,
+              "sqlite_autoindex_transparency_log_1": 2740224,
+              "sqlite_autoindex_transparency_log_consent_1": 4096,
+              "sqlite_autoindex_transparency_log_consent_ruptures_1": 4096,
+              "sqlite_autoindex_transparency_log_delegation_recovery_1": 4096,
+              "sqlite_autoindex_transparency_log_recipients_1": 4096,
+              "sqlite_autoindex_transparency_log_retractions_1": 4096,
+              "sqlite_schema": 16384,
+              "sqlite_sequence": 4096,
+              "transparency_log": 51654656,
+              "transparency_log_apply_active": 4096,
+              "transparency_log_apply_completion": 4096,
+              "transparency_log_consent": 4096,
+              "transparency_log_consent_ruptures": 4096,
+              "transparency_log_delegation_recovery": 4096,
+              "transparency_log_recipients": 4096,
+              "transparency_log_retractions": 4096,
+              "transparency_log_sealed_ids": 4096,
+              "transparency_log_segments": 4096
+            }
+          },
+          "config": {
+            "bytes": true,
+            "max_secs": 3600.0,
+            "min_secs": 30.0,
+            "payload_bytes": 256,
+            "prefill": 0,
+            "prefill_from": null,
+            "producers": 4,
+            "rows": 100000,
+            "second_writer": true,
+            "second_writer_busy_timeout_ms": 5000,
+            "second_writer_rate": 0.2,
+            "wal_reader": true,
+            "warmup_secs": 5.0
+          },
+          "cycle": null,
+          "failures": [],
+          "interference": {
+            "second_writer_window": {
+              "attempts": 106,
+              "busy": 88,
+              "busy_ms": 440568.425635,
+              "commits": 18,
+              "commits_total": 18
+            },
+            "wal_frames": 703901,
+            "wal_frames_copied": 87
+          },
+          "load_1m": {
+            "end": 18.45,
+            "start": 17.9
+          },
+          "machine": {
+            "cpu": "AMD Ryzen 9 7950X 16-Core Processor",
+            "filesystem": {
+              "dir": "/home/lunarpulse/dev_ws/.e36-audit-harness",
+              "disk_model": null,
+              "fs_type": "btrfs",
+              "source": "/dev/nvme1n1p2"
+            },
+            "governor": "performance",
+            "kernel": "7.3.9-2-cachyos",
+            "logical_cpus": 32,
+            "mem_total_kib": "65554076"
+          },
+          "mode": "baseline",
+          "ok": true,
+          "pragmas": {
+            "journal_mode": "wal",
+            "page_size": 4096,
+            "secure_delete": 1,
+            "sqlite_version": "3.45.0",
+            "synchronous": 2,
+            "synchronous_name": "FULL",
+            "wal_autocheckpoint": 1000
+          },
+          "rows": {
+            "after": 100629,
+            "before": 0,
+            "prefill": 0,
+            "second_writer": 18,
+            "warm_up_committed": 608
+          },
+          "run": {
+            "committed_appends": 100003,
+            "committed_per_s": 102.83728145006803,
+            "delivered_frames": 100227,
+            "delivered_frames_final": 100227,
+            "delivered_per_s": 103.0676300500582,
+            "elapsed_s": 972.439163987,
+            "max_ns": 157799218,
+            "p50_ns": 33628927,
+            "p99_ns": 72083154
+          }
+        },
+        {
+          "bytes": {
+            "after_rotation": {
+              "bytes_per_row": 587.0208512957732,
+              "live_file_bytes": 67399680,
+              "live_used_bytes": 2584576,
+              "manifest_bytes": 1083,
+              "sealed_bytes_per_sealed_row": 561.4124613494014,
+              "sealed_rows": 100904,
+              "segment_bytes": 56647680
+            },
+            "disk_bound_inputs": {
+              "formula": "rows_per_day * (keep_days + observed_span_days) * (row_bytes + salt_bytes) + live_bytes + manifests + tree_store",
+              "live_bytes_floor_after_rotation": 2584576,
+              "manifest_bytes_per_segment": 1083,
+              "row_bytes_sealed": 561.4017283754856,
+              "rows_in_measured_segment": 100904,
+              "salt_bytes_per_row": null,
+              "salt_coverage": null,
+              "salt_rows": null,
+              "tree_store_bytes": null,
+              "tree_store_bytes_per_salted_row": null,
+              "tree_store_tables": [
+                "tlog_node",
+                "tlog_checkpoint",
+                "tlog_state"
+              ]
+            },
+            "live_bytes_per_row": 643.961587631931,
+            "live_file_bytes": 64978944,
+            "live_used_bytes": 64978944,
+            "page_size": 4096,
+            "rows": 100905,
+            "table_bytes": {
+              "approval_decision_log": 4096,
+              "idx_approval_actor": 4096,
+              "idx_slr_recorded_at": 4096,
+              "idx_slr_schema_id": 4096,
+              "idx_slr_version": 4096,
+              "idx_tlog_boot_pid_ts": 4145152,
+              "idx_tlog_correlation": 2048000,
+              "idx_tlog_delegation_recovery_role": 4096,
+              "idx_tlog_distillate_rowid": 4096,
+              "idx_tlog_forget_done": 4096,
+              "idx_tlog_forget_intent": 4096,
+              "idx_tlog_kind": 2043904,
+              "idx_tlog_recipient_pid": 4096,
+              "idx_tlog_redistill_outcome": 4096,
+              "idx_tlog_redistill_request_rowid": 4096,
+              "idx_tlog_rupture_recipient": 4096,
+              "idx_tlog_spirit_pid": 2043904,
+              "schema_lifecycle_registry": 4096,
+              "sqlite_autoindex_schema_lifecycle_registry_1": 4096,
+              "sqlite_autoindex_transparency_log_1": 2760704,
+              "sqlite_autoindex_transparency_log_consent_1": 4096,
+              "sqlite_autoindex_transparency_log_consent_ruptures_1": 4096,
+              "sqlite_autoindex_transparency_log_delegation_recovery_1": 4096,
+              "sqlite_autoindex_transparency_log_recipients_1": 4096,
+              "sqlite_autoindex_transparency_log_retractions_1": 4096,
+              "sqlite_schema": 16384,
+              "sqlite_sequence": 4096,
+              "transparency_log": 51798016,
+              "transparency_log_apply_active": 4096,
+              "transparency_log_apply_completion": 4096,
+              "transparency_log_consent": 4096,
+              "transparency_log_consent_ruptures": 4096,
+              "transparency_log_delegation_recovery": 4096,
+              "transparency_log_recipients": 4096,
+              "transparency_log_retractions": 4096,
+              "transparency_log_sealed_ids": 4096,
+              "transparency_log_segments": 4096
+            }
+          },
+          "config": {
+            "bytes": true,
+            "max_secs": 3600.0,
+            "min_secs": 30.0,
+            "payload_bytes": 256,
+            "prefill": 0,
+            "prefill_from": null,
+            "producers": 4,
+            "rows": 100000,
+            "second_writer": true,
+            "second_writer_busy_timeout_ms": 5000,
+            "second_writer_rate": 0.2,
+            "wal_reader": true,
+            "warmup_secs": 5.0
+          },
+          "cycle": null,
+          "failures": [],
+          "interference": {
+            "second_writer_window": {
+              "attempts": 59,
+              "busy": 55,
+              "busy_ms": 275365.302678,
+              "commits": 4,
+              "commits_total": 6
+            },
+            "wal_frames": 705799,
+            "wal_frames_copied": 87
+          },
+          "load_1m": {
+            "end": 12.19,
+            "start": 15.63
+          },
+          "machine": {
+            "cpu": "AMD Ryzen 9 7950X 16-Core Processor",
+            "filesystem": {
+              "dir": "/home/lunarpulse/dev_ws/.e36-audit-harness",
+              "disk_model": null,
+              "fs_type": "btrfs",
+              "source": "/dev/nvme1n1p2"
+            },
+            "governor": "performance",
+            "kernel": "7.3.9-2-cachyos",
+            "logical_cpus": 32,
+            "mem_total_kib": "65554076"
+          },
+          "mode": "baseline",
+          "ok": true,
+          "pragmas": {
+            "journal_mode": "wal",
+            "page_size": 4096,
+            "secure_delete": 1,
+            "sqlite_version": "3.45.0",
+            "synchronous": 2,
+            "synchronous_name": "FULL",
+            "wal_autocheckpoint": 1000
+          },
+          "rows": {
+            "after": 100905,
+            "before": 0,
+            "prefill": 0,
+            "second_writer": 6,
+            "warm_up_committed": 896
+          },
+          "run": {
+            "committed_appends": 100003,
+            "committed_per_s": 171.79786199591575,
+            "delivered_frames": 100195,
+            "delivered_frames_final": 100195,
+            "delivered_per_s": 172.1277039956879,
+            "elapsed_s": 582.096883152,
+            "max_ns": 77498525,
+            "p50_ns": 22520129,
+            "p99_ns": 31242072
+          }
+        }
+      ],
+      "gap_ms": 200,
+      "group": "steady",
+      "informational": false,
+      "pass": false,
+      "prefill": 0,
+      "reasons": [],
+      "spike_runs": [
+        {
+          "bytes": {
+            "after_rotation": {
+              "bytes_per_row": 612.8129105998112,
+              "live_file_bytes": 69808128,
+              "live_used_bytes": 5173248,
+              "manifest_bytes": 1083,
+              "sealed_bytes_per_sealed_row": 561.402220366947,
+              "sealed_rows": 100614,
+              "segment_bytes": 56483840
+            },
+            "disk_bound_inputs": {
+              "formula": "rows_per_day * (keep_days + observed_span_days) * (row_bytes + salt_bytes) + live_bytes + manifests + tree_store",
+              "live_bytes_floor_after_rotation": 5173248,
+              "manifest_bytes_per_segment": 1083,
+              "row_bytes_sealed": 561.3914564573519,
+              "rows_in_measured_segment": 100614,
+              "salt_bytes_per_row": 25.110932733986193,
+              "salt_coverage": 0.9905481290066094,
+              "salt_rows": 99664,
+              "tree_store_bytes": 40960,
+              "tree_store_bytes_per_salted_row": 0.4109808958099213,
+              "tree_store_tables": [
+                "tlog_node",
+                "tlog_checkpoint",
+                "tlog_state"
+              ]
+            },
+            "live_bytes_per_row": 669.6735079262536,
+            "live_file_bytes": 67379200,
+            "live_used_bytes": 67379200,
+            "page_size": 4096,
+            "rows": 100615,
+            "table_bytes": {
+              "approval_decision_log": 4096,
+              "idx_approval_actor": 4096,
+              "idx_slr_recorded_at": 4096,
+              "idx_slr_schema_id": 4096,
+              "idx_slr_version": 4096,
+              "idx_tlog_boot_pid_ts": 4132864,
+              "idx_tlog_correlation": 2043904,
+              "idx_tlog_delegation_recovery_role": 4096,
+              "idx_tlog_distillate_rowid": 4096,
+              "idx_tlog_forget_done": 4096,
+              "idx_tlog_forget_intent": 4096,
+              "idx_tlog_kind": 2043904,
+              "idx_tlog_recipient_pid": 4096,
+              "idx_tlog_redistill_outcome": 4096,
+              "idx_tlog_redistill_request_rowid": 4096,
+              "idx_tlog_rupture_recipient": 4096,
+              "idx_tlog_spirit_pid": 2043904,
+              "schema_lifecycle_registry": 4096,
+              "sqlite_autoindex_schema_lifecycle_registry_1": 4096,
+              "sqlite_autoindex_tlog_receipt_1": 4096,
+              "sqlite_autoindex_transparency_log_1": 2748416,
+              "sqlite_autoindex_transparency_log_consent_1": 4096,
+              "sqlite_autoindex_transparency_log_consent_ruptures_1": 4096,
+              "sqlite_autoindex_transparency_log_delegation_recovery_1": 4096,
+              "sqlite_autoindex_transparency_log_recipients_1": 4096,
+              "sqlite_autoindex_transparency_log_retractions_1": 4096,
+              "sqlite_schema": 20480,
+              "sqlite_sequence": 4096,
+              "tlog_checkpoint": 32768,
+              "tlog_checkpoint_abandoned": 4096,
+              "tlog_expired": 4096,
+              "tlog_gap": 4096,
+              "tlog_node": 4096,
+              "tlog_op": 4096,
+              "tlog_receipt": 4096,
+              "tlog_salt": 2502656,
+              "tlog_shred": 4096,
+              "tlog_state": 4096,
+              "tlog_unreceipted": 4096,
+              "transparency_log": 51646464,
+              "transparency_log_apply_active": 4096,
+              "transparency_log_apply_completion": 4096,
+              "transparency_log_consent": 4096,
+              "transparency_log_consent_ruptures": 4096,
+              "transparency_log_delegation_recovery": 4096,
+              "transparency_log_recipients": 4096,
+              "transparency_log_retractions": 4096,
+              "transparency_log_sealed_ids": 4096,
+              "transparency_log_segments": 4096
+            }
+          },
+          "config": {
+            "bytes": true,
+            "max_secs": 3600.0,
+            "min_secs": 30.0,
+            "payload_bytes": 256,
+            "prefill": 0,
+            "prefill_from": null,
+            "producers": 4,
+            "rows": 100000,
+            "second_writer": true,
+            "second_writer_busy_timeout_ms": 5000,
+            "second_writer_rate": 0.2,
+            "wal_reader": true,
+            "warmup_secs": 5.0
+          },
+          "cycle": {
+            "backfill_done": 1,
+            "backfill_target_id": 0,
+            "checkpoints": 88,
+            "failed_rows": 0,
+            "interval_secs": 10,
+            "leafed_through_id": 99664,
+            "load": "steady",
+            "receipts": 1,
+            "rows_leafed": 99664,
+            "windows": 98.0
+          },
+          "failures": [],
+          "interference": {
+            "second_writer_window": {
+              "attempts": 92,
+              "busy": 82,
+              "busy_ms": 410405.253831,
+              "commits": 10,
+              "commits_total": 10
+            },
+            "wal_frames": 706129,
+            "wal_frames_copied": 87
+          },
+          "load_1m": {
+            "end": 18.92,
+            "start": 12.7
+          },
+          "machine": {
+            "cpu": "AMD Ryzen 9 7950X 16-Core Processor",
+            "filesystem": {
+              "dir": "/home/lunarpulse/dev_ws/.e36-audit-harness",
+              "disk_model": null,
+              "fs_type": "btrfs",
+              "source": "/dev/nvme1n1p2"
+            },
+            "governor": "performance",
+            "kernel": "7.3.9-2-cachyos",
+            "logical_cpus": 32,
+            "mem_total_kib": "65554076"
+          },
+          "mode": "cycle-steady",
+          "ok": true,
+          "pragmas": {
+            "journal_mode": "wal",
+            "page_size": 4096,
+            "secure_delete": 1,
+            "sqlite_version": "3.45.0",
+            "synchronous": 2,
+            "synchronous_name": "FULL",
+            "wal_autocheckpoint": 1000
+          },
+          "rows": {
+            "after": 100615,
+            "before": 0,
+            "prefill": 0,
+            "second_writer": 10,
+            "warm_up_committed": 602
+          },
+          "run": {
+            "committed_appends": 100003,
+            "committed_per_s": 114.44872932742152,
+            "delivered_frames": 100157,
+            "delivered_frames_final": 100157,
+            "delivered_per_s": 114.62497508321307,
+            "elapsed_s": 873.779906406,
+            "max_ns": 161929286,
+            "p50_ns": 33116697,
+            "p99_ns": 69582457
+          }
+        },
+        {
+          "bytes": {
+            "after_rotation": {
+              "bytes_per_row": 612.9137865967505,
+              "live_file_bytes": 69865472,
+              "live_used_bytes": 5189632,
+              "manifest_bytes": 1083,
+              "sealed_bytes_per_sealed_row": 561.3796962985768,
+              "sealed_rows": 100691,
+              "segment_bytes": 56524800
+            },
+            "disk_bound_inputs": {
+              "formula": "rows_per_day * (keep_days + observed_span_days) * (row_bytes + salt_bytes) + live_bytes + manifests + tree_store",
+              "live_bytes_floor_after_rotation": 5189632,
+              "manifest_bytes_per_segment": 1083,
+              "row_bytes_sealed": 561.3689406203137,
+              "rows_in_measured_segment": 100691,
+              "salt_bytes_per_row": 25.08785745535537,
+              "salt_coverage": 0.9988082469312358,
+              "salt_rows": 100572,
+              "tree_store_bytes": 40960,
+              "tree_store_bytes_per_salted_row": 0.4072704132362884,
+              "tree_store_tables": [
+                "tlog_node",
+                "tlog_checkpoint",
+                "tlog_state"
+              ]
+            },
+            "live_bytes_per_row": 669.7715806618202,
+            "live_file_bytes": 67440640,
+            "live_used_bytes": 67440640,
+            "page_size": 4096,
+            "rows": 100692,
+            "table_bytes": {
+              "approval_decision_log": 4096,
+              "idx_approval_actor": 4096,
+              "idx_slr_recorded_at": 4096,
+              "idx_slr_schema_id": 4096,
+              "idx_slr_version": 4096,
+              "idx_tlog_boot_pid_ts": 4132864,
+              "idx_tlog_correlation": 2043904,
+              "idx_tlog_delegation_recovery_role": 4096,
+              "idx_tlog_distillate_rowid": 4096,
+              "idx_tlog_forget_done": 4096,
+              "idx_tlog_forget_intent": 4096,
+              "idx_tlog_kind": 2043904,
+              "idx_tlog_recipient_pid": 4096,
+              "idx_tlog_redistill_outcome": 4096,
+              "idx_tlog_redistill_request_rowid": 4096,
+              "idx_tlog_rupture_recipient": 4096,
+              "idx_tlog_spirit_pid": 2043904,
+              "schema_lifecycle_registry": 4096,
+              "sqlite_autoindex_schema_lifecycle_registry_1": 4096,
+              "sqlite_autoindex_tlog_receipt_1": 4096,
+              "sqlite_autoindex_transparency_log_1": 2756608,
+              "sqlite_autoindex_transparency_log_consent_1": 4096,
+              "sqlite_autoindex_transparency_log_consent_ruptures_1": 4096,
+              "sqlite_autoindex_transparency_log_delegation_recovery_1": 4096,
+              "sqlite_autoindex_transparency_log_recipients_1": 4096,
+              "sqlite_autoindex_transparency_log_retractions_1": 4096,
+              "sqlite_schema": 20480,
+              "sqlite_sequence": 4096,
+              "tlog_checkpoint": 32768,
+              "tlog_checkpoint_abandoned": 4096,
+              "tlog_expired": 4096,
+              "tlog_gap": 4096,
+              "tlog_node": 4096,
+              "tlog_op": 4096,
+              "tlog_receipt": 4096,
+              "tlog_salt": 2523136,
+              "tlog_shred": 4096,
+              "tlog_state": 4096,
+              "tlog_unreceipted": 4096,
+              "transparency_log": 51679232,
+              "transparency_log_apply_active": 4096,
+              "transparency_log_apply_completion": 4096,
+              "transparency_log_consent": 4096,
+              "transparency_log_consent_ruptures": 4096,
+              "transparency_log_delegation_recovery": 4096,
+              "transparency_log_recipients": 4096,
+              "transparency_log_retractions": 4096,
+              "transparency_log_sealed_ids": 4096,
+              "transparency_log_segments": 4096
+            }
+          },
+          "config": {
+            "bytes": true,
+            "max_secs": 3600.0,
+            "min_secs": 30.0,
+            "payload_bytes": 256,
+            "prefill": 0,
+            "prefill_from": null,
+            "producers": 4,
+            "rows": 100000,
+            "second_writer": true,
+            "second_writer_busy_timeout_ms": 5000,
+            "second_writer_rate": 0.2,
+            "wal_reader": true,
+            "warmup_secs": 5.0
+          },
+          "cycle": {
+            "backfill_done": 1,
+            "backfill_target_id": 0,
+            "checkpoints": 91,
+            "failed_rows": 0,
+            "interval_secs": 10,
+            "leafed_through_id": 100572,
+            "load": "steady",
+            "receipts": 1,
+            "rows_leafed": 100572,
+            "windows": 99.0
+          },
+          "failures": [],
+          "interference": {
+            "second_writer_window": {
+              "attempts": 141,
+              "busy": 65,
+              "busy_ms": 342478.980133,
+              "commits": 76,
+              "commits_total": 77
+            },
+            "wal_frames": 708526,
+            "wal_frames_copied": 87
+          },
+          "load_1m": {
+            "end": 349.8,
+            "start": 26.25
+          },
+          "machine": {
+            "cpu": "AMD Ryzen 9 7950X 16-Core Processor",
+            "filesystem": {
+              "dir": "/home/lunarpulse/dev_ws/.e36-audit-harness",
+              "disk_model": null,
+              "fs_type": "btrfs",
+              "source": "/dev/nvme1n1p2"
+            },
+            "governor": "performance",
+            "kernel": "7.3.9-2-cachyos",
+            "logical_cpus": 32,
+            "mem_total_kib": "65554076"
+          },
+          "mode": "cycle-steady",
+          "ok": true,
+          "pragmas": {
+            "journal_mode": "wal",
+            "page_size": 4096,
+            "secure_delete": 1,
+            "sqlite_version": "3.45.0",
+            "synchronous": 2,
+            "synchronous_name": "FULL",
+            "wal_autocheckpoint": 1000
+          },
+          "rows": {
+            "after": 100692,
+            "before": 0,
+            "prefill": 0,
+            "second_writer": 77,
+            "warm_up_committed": 612
+          },
+          "run": {
+            "committed_appends": 100003,
+            "committed_per_s": 65.43290565413176,
+            "delivered_frames": 100127,
+            "delivered_frames_final": 100127,
+            "delivered_per_s": 65.51404002311182,
+            "elapsed_s": 1528.328888963,
+            "max_ns": 213715590213,
+            "p50_ns": 31774022,
+            "p99_ns": 89978905
+          }
+        },
+        {
+          "bytes": {
+            "after_rotation": {
+              "bytes_per_row": 612.9984476221751,
+              "live_file_bytes": 69734400,
+              "live_used_bytes": 5189632,
+              "manifest_bytes": 1083,
+              "sealed_bytes_per_sealed_row": 561.3612797293263,
+              "sealed_rows": 100490,
+              "segment_bytes": 56410112
+            },
+            "disk_bound_inputs": {
+              "formula": "rows_per_day * (keep_days + observed_span_days) * (row_bytes + salt_bytes) + live_bytes + manifests + tree_store",
+              "live_bytes_floor_after_rotation": 5189632,
+              "manifest_bytes_per_segment": 1083,
+              "row_bytes_sealed": 561.350502537566,
+              "rows_in_measured_segment": 100490,
+              "salt_bytes_per_row": 25.111077936683287,
+              "salt_coverage": 0.9998805863211632,
+              "salt_rows": 100479,
+              "tree_store_bytes": 40960,
+              "tree_store_bytes_per_salted_row": 0.4076473691020014,
+              "tree_store_tables": [
+                "tlog_node",
+                "tlog_checkpoint",
+                "tlog_state"
+              ]
+            },
+            "live_bytes_per_row": 669.8069279836005,
+            "live_file_bytes": 67309568,
+            "live_used_bytes": 67309568,
+            "page_size": 4096,
+            "rows": 100491,
+            "table_bytes": {
+              "approval_decision_log": 4096,
+              "idx_approval_actor": 4096,
+              "idx_slr_recorded_at": 4096,
+              "idx_slr_schema_id": 4096,
+              "idx_slr_version": 4096,
+              "idx_tlog_boot_pid_ts": 4124672,
+              "idx_tlog_correlation": 2039808,
+              "idx_tlog_delegation_recovery_role": 4096,
+              "idx_tlog_distillate_rowid": 4096,
+              "idx_tlog_forget_done": 4096,
+              "idx_tlog_forget_intent": 4096,
+              "idx_tlog_kind": 2039808,
+              "idx_tlog_recipient_pid": 4096,
+              "idx_tlog_redistill_outcome": 4096,
+              "idx_tlog_redistill_request_rowid": 4096,
+              "idx_tlog_rupture_recipient": 4096,
+              "idx_tlog_spirit_pid": 2039808,
+              "schema_lifecycle_registry": 4096,
+              "sqlite_autoindex_schema_lifecycle_registry_1": 4096,
+              "sqlite_autoindex_tlog_receipt_1": 4096,
+              "sqlite_autoindex_transparency_log_1": 2740224,
+              "sqlite_autoindex_transparency_log_consent_1": 4096,
+              "sqlite_autoindex_transparency_log_consent_ruptures_1": 4096,
+              "sqlite_autoindex_transparency_log_delegation_recovery_1": 4096,
+              "sqlite_autoindex_transparency_log_recipients_1": 4096,
+              "sqlite_autoindex_transparency_log_retractions_1": 4096,
+              "sqlite_schema": 20480,
+              "sqlite_sequence": 4096,
+              "tlog_checkpoint": 32768,
+              "tlog_checkpoint_abandoned": 4096,
+              "tlog_expired": 4096,
+              "tlog_gap": 4096,
+              "tlog_node": 4096,
+              "tlog_op": 4096,
+              "tlog_receipt": 4096,
+              "tlog_salt": 2523136,
+              "tlog_shred": 4096,
+              "tlog_state": 4096,
+              "tlog_unreceipted": 4096,
+              "transparency_log": 51585024,
+              "transparency_log_apply_active": 4096,
+              "transparency_log_apply_completion": 4096,
+              "transparency_log_consent": 4096,
+              "transparency_log_consent_ruptures": 4096,
+              "transparency_log_delegation_recovery": 4096,
+              "transparency_log_recipients": 4096,
+              "transparency_log_retractions": 4096,
+              "transparency_log_sealed_ids": 4096,
+              "transparency_log_segments": 4096
+            }
+          },
+          "config": {
+            "bytes": true,
+            "max_secs": 3600.0,
+            "min_secs": 30.0,
+            "payload_bytes": 256,
+            "prefill": 0,
+            "prefill_from": null,
+            "producers": 4,
+            "rows": 100000,
+            "second_writer": true,
+            "second_writer_busy_timeout_ms": 5000,
+            "second_writer_rate": 0.2,
+            "wal_reader": true,
+            "warmup_secs": 5.0
+          },
+          "cycle": {
+            "backfill_done": 1,
+            "backfill_target_id": 0,
+            "checkpoints": 89,
+            "failed_rows": 0,
+            "interval_secs": 10,
+            "leafed_through_id": 100479,
+            "load": "steady",
+            "receipts": 1,
+            "rows_leafed": 100479,
+            "windows": 99.0
+          },
+          "failures": [],
+          "interference": {
+            "second_writer_window": {
+              "attempts": 92,
+              "busy": 82,
+              "busy_ms": 410445.875881,
+              "commits": 10,
+              "commits_total": 11
+            },
+            "wal_frames": 705092,
+            "wal_frames_copied": 87
+          },
+          "load_1m": {
+            "end": 17.44,
+            "start": 20.86
+          },
+          "machine": {
+            "cpu": "AMD Ryzen 9 7950X 16-Core Processor",
+            "filesystem": {
+              "dir": "/home/lunarpulse/dev_ws/.e36-audit-harness",
+              "disk_model": null,
+              "fs_type": "btrfs",
+              "source": "/dev/nvme1n1p2"
+            },
+            "governor": "performance",
+            "kernel": "7.3.9-2-cachyos",
+            "logical_cpus": 32,
+            "mem_total_kib": "65554076"
+          },
+          "mode": "cycle-steady",
+          "ok": true,
+          "pragmas": {
+            "journal_mode": "wal",
+            "page_size": 4096,
+            "secure_delete": 1,
+            "sqlite_version": "3.45.0",
+            "synchronous": 2,
+            "synchronous_name": "FULL",
+            "wal_autocheckpoint": 1000
+          },
+          "rows": {
+            "after": 100491,
+            "before": 0,
+            "prefill": 0,
+            "second_writer": 11,
+            "warm_up_committed": 477
+          },
+          "run": {
+            "committed_appends": 100003,
+            "committed_per_s": 114.24969900915396,
+            "delivered_frames": 100032,
+            "delivered_frames_final": 100032,
+            "delivered_per_s": 114.28283042792404,
+            "elapsed_s": 875.302087159,
+            "max_ns": 155339103,
+            "p50_ns": 32580485,
+            "p99_ns": 70510145
+          }
+        },
+        {
+          "bytes": {
+            "after_rotation": {
+              "bytes_per_row": 613.2385225375626,
+              "live_file_bytes": 69853184,
+              "live_used_bytes": 5210112,
+              "manifest_bytes": 1083,
+              "sealed_bytes_per_sealed_row": 561.4701930816548,
+              "sealed_rows": 100631,
+              "segment_bytes": 56500224
+            },
+            "disk_bound_inputs": {
+              "formula": "rows_per_day * (keep_days + observed_span_days) * (row_bytes + salt_bytes) + live_bytes + manifests + tree_store",
+              "live_bytes_floor_after_rotation": 5210112,
+              "manifest_bytes_per_segment": 1083,
+              "row_bytes_sealed": 561.4594309904503,
+              "rows_in_measured_segment": 100631,
+              "salt_bytes_per_row": 25.1208413267994,
+              "salt_coverage": 0.9997118212894508,
+              "salt_rows": 100603,
+              "tree_store_bytes": 40960,
+              "tree_store_bytes_per_salted_row": 0.40714491615558185,
+              "tree_store_tables": [
+                "tlog_node",
+                "tlog_checkpoint",
+                "tlog_state"
+              ]
+            },
+            "live_bytes_per_row": 669.8860004769855,
+            "live_file_bytes": 67411968,
+            "live_used_bytes": 67411968,
+            "page_size": 4096,
+            "rows": 100632,
+            "table_bytes": {
+              "approval_decision_log": 4096,
+              "idx_approval_actor": 4096,
+              "idx_slr_recorded_at": 4096,
+              "idx_slr_schema_id": 4096,
+              "idx_slr_version": 4096,
+              "idx_tlog_boot_pid_ts": 4132864,
+              "idx_tlog_correlation": 2043904,
+              "idx_tlog_delegation_recovery_role": 4096,
+              "idx_tlog_distillate_rowid": 4096,
+              "idx_tlog_forget_done": 4096,
+              "idx_tlog_forget_intent": 4096,
+              "idx_tlog_kind": 2039808,
+              "idx_tlog_recipient_pid": 4096,
+              "idx_tlog_redistill_outcome": 4096,
+              "idx_tlog_redistill_request_rowid": 4096,
+              "idx_tlog_rupture_recipient": 4096,
+              "idx_tlog_spirit_pid": 2039808,
+              "schema_lifecycle_registry": 4096,
+              "sqlite_autoindex_schema_lifecycle_registry_1": 4096,
+              "sqlite_autoindex_tlog_receipt_1": 4096,
+              "sqlite_autoindex_transparency_log_1": 2756608,
+              "sqlite_autoindex_transparency_log_consent_1": 4096,
+              "sqlite_autoindex_transparency_log_consent_ruptures_1": 4096,
+              "sqlite_autoindex_transparency_log_delegation_recovery_1": 4096,
+              "sqlite_autoindex_transparency_log_recipients_1": 4096,
+              "sqlite_autoindex_transparency_log_retractions_1": 4096,
+              "sqlite_schema": 20480,
+              "sqlite_sequence": 4096,
+              "tlog_checkpoint": 32768,
+              "tlog_checkpoint_abandoned": 4096,
+              "tlog_expired": 4096,
+              "tlog_gap": 4096,
+              "tlog_node": 4096,
+              "tlog_op": 4096,
+              "tlog_receipt": 4096,
+              "tlog_salt": 2527232,
+              "tlog_shred": 4096,
+              "tlog_state": 4096,
+              "tlog_unreceipted": 4096,
+              "transparency_log": 51654656,
+              "transparency_log_apply_active": 4096,
+              "transparency_log_apply_completion": 4096,
+              "transparency_log_consent": 4096,
+              "transparency_log_consent_ruptures": 4096,
+              "transparency_log_delegation_recovery": 4096,
+              "transparency_log_recipients": 4096,
+              "transparency_log_retractions": 4096,
+              "transparency_log_sealed_ids": 4096,
+              "transparency_log_segments": 4096
+            }
+          },
+          "config": {
+            "bytes": true,
+            "max_secs": 3600.0,
+            "min_secs": 30.0,
+            "payload_bytes": 256,
+            "prefill": 0,
+            "prefill_from": null,
+            "producers": 4,
+            "rows": 100000,
+            "second_writer": true,
+            "second_writer_busy_timeout_ms": 5000,
+            "second_writer_rate": 0.2,
+            "wal_reader": true,
+            "warmup_secs": 5.0
+          },
+          "cycle": {
+            "backfill_done": 1,
+            "backfill_target_id": 0,
+            "checkpoints": 84,
+            "failed_rows": 0,
+            "interval_secs": 10,
+            "leafed_through_id": 100603,
+            "load": "steady",
+            "receipts": 1,
+            "rows_leafed": 100603,
+            "windows": 99.0
+          },
+          "failures": [],
+          "interference": {
+            "second_writer_window": {
+              "attempts": 86,
+              "busy": 78,
+              "busy_ms": 390413.367153,
+              "commits": 8,
+              "commits_total": 9
+            },
+            "wal_frames": 706016,
+            "wal_frames_copied": 87
+          },
+          "load_1m": {
+            "end": 17.9,
+            "start": 17.35
+          },
+          "machine": {
+            "cpu": "AMD Ryzen 9 7950X 16-Core Processor",
+            "filesystem": {
+              "dir": "/home/lunarpulse/dev_ws/.e36-audit-harness",
+              "disk_model": null,
+              "fs_type": "btrfs",
+              "source": "/dev/nvme1n1p2"
+            },
+            "governor": "performance",
+            "kernel": "7.3.9-2-cachyos",
+            "logical_cpus": 32,
+            "mem_total_kib": "65554076"
+          },
+          "mode": "cycle-steady",
+          "ok": true,
+          "pragmas": {
+            "journal_mode": "wal",
+            "page_size": 4096,
+            "secure_delete": 1,
+            "sqlite_version": "3.45.0",
+            "synchronous": 2,
+            "synchronous_name": "FULL",
+            "wal_autocheckpoint": 1000
+          },
+          "rows": {
+            "after": 100632,
+            "before": 0,
+            "prefill": 0,
+            "second_writer": 9,
+            "warm_up_committed": 620
+          },
+          "run": {
+            "committed_appends": 100003,
+            "committed_per_s": 121.1473431198082,
+            "delivered_frames": 100175,
+            "delivered_frames_final": 100175,
+            "delivered_per_s": 121.3557102989589,
+            "elapsed_s": 825.465894874,
+            "max_ns": 139237757,
+            "p50_ns": 31869942,
+            "p99_ns": 67221603
+          }
+        },
+        {
+          "bytes": {
+            "after_rotation": {
+              "bytes_per_row": 612.7751233625969,
+              "live_file_bytes": 70012928,
+              "live_used_bytes": 5181440,
+              "manifest_bytes": 1083,
+              "sealed_bytes_per_sealed_row": 561.4396508159848,
+              "sealed_rows": 100921,
+              "segment_bytes": 56659968
+            },
+            "disk_bound_inputs": {
+              "formula": "rows_per_day * (keep_days + observed_span_days) * (row_bytes + salt_bytes) + live_bytes + manifests + tree_store",
+              "live_bytes_floor_after_rotation": 5181440,
+              "manifest_bytes_per_segment": 1083,
+              "row_bytes_sealed": 561.4289196500233,
+              "rows_in_measured_segment": 100921,
+              "salt_bytes_per_row": 25.099539666407605,
+              "salt_coverage": 0.9944511603020154,
+              "salt_rows": 100362,
+              "tree_store_bytes": 36864,
+              "tree_store_bytes_per_salted_row": 0.3673103365815747,
+              "tree_store_tables": [
+                "tlog_node",
+                "tlog_checkpoint",
+                "tlog_state"
+              ]
+            },
+            "live_bytes_per_row": 669.7062682071303,
+            "live_file_bytes": 67588096,
+            "live_used_bytes": 67588096,
+            "page_size": 4096,
+            "rows": 100922,
+            "table_bytes": {
+              "approval_decision_log": 4096,
+              "idx_approval_actor": 4096,
+              "idx_slr_recorded_at": 4096,
+              "idx_slr_schema_id": 4096,
+              "idx_slr_version": 4096,
+              "idx_tlog_boot_pid_ts": 4145152,
+              "idx_tlog_correlation": 2048000,
+              "idx_tlog_delegation_recovery_role": 4096,
+              "idx_tlog_distillate_rowid": 4096,
+              "idx_tlog_forget_done": 4096,
+              "idx_tlog_forget_intent": 4096,
+              "idx_tlog_kind": 2048000,
+              "idx_tlog_recipient_pid": 4096,
+              "idx_tlog_redistill_outcome": 4096,
+              "idx_tlog_redistill_request_rowid": 4096,
+              "idx_tlog_rupture_recipient": 4096,
+              "idx_tlog_spirit_pid": 2048000,
+              "schema_lifecycle_registry": 4096,
+              "sqlite_autoindex_schema_lifecycle_registry_1": 4096,
+              "sqlite_autoindex_tlog_receipt_1": 4096,
+              "sqlite_autoindex_transparency_log_1": 2760704,
+              "sqlite_autoindex_transparency_log_consent_1": 4096,
+              "sqlite_autoindex_transparency_log_consent_ruptures_1": 4096,
+              "sqlite_autoindex_transparency_log_delegation_recovery_1": 4096,
+              "sqlite_autoindex_transparency_log_recipients_1": 4096,
+              "sqlite_autoindex_transparency_log_retractions_1": 4096,
+              "sqlite_schema": 20480,
+              "sqlite_sequence": 4096,
+              "tlog_checkpoint": 28672,
+              "tlog_checkpoint_abandoned": 4096,
+              "tlog_expired": 4096,
+              "tlog_gap": 4096,
+              "tlog_node": 4096,
+              "tlog_op": 4096,
+              "tlog_receipt": 4096,
+              "tlog_salt": 2519040,
+              "tlog_shred": 4096,
+              "tlog_state": 4096,
+              "tlog_unreceipted": 4096,
+              "transparency_log": 51806208,
+              "transparency_log_apply_active": 4096,
+              "transparency_log_apply_completion": 4096,
+              "transparency_log_consent": 4096,
+              "transparency_log_consent_ruptures": 4096,
+              "transparency_log_delegation_recovery": 4096,
+              "transparency_log_recipients": 4096,
+              "transparency_log_retractions": 4096,
+              "transparency_log_sealed_ids": 4096,
+              "transparency_log_segments": 4096
+            }
+          },
+          "config": {
+            "bytes": true,
+            "max_secs": 3600.0,
+            "min_secs": 30.0,
+            "payload_bytes": 256,
+            "prefill": 0,
+            "prefill_from": null,
+            "producers": 4,
+            "rows": 100000,
+            "second_writer": true,
+            "second_writer_busy_timeout_ms": 5000,
+            "second_writer_rate": 0.2,
+            "wal_reader": true,
+            "warmup_secs": 5.0
+          },
+          "cycle": {
+            "backfill_done": 1,
+            "backfill_target_id": 0,
+            "checkpoints": 71,
+            "failed_rows": 0,
+            "interval_secs": 10,
+            "leafed_through_id": 100362,
+            "load": "steady",
+            "receipts": 1,
+            "rows_leafed": 100362,
+            "windows": 99.0
+          },
+          "failures": [],
+          "interference": {
+            "second_writer_window": {
+              "attempts": 69,
+              "busy": 67,
+              "busy_ms": 335318.72354,
+              "commits": 2,
+              "commits_total": 4
+            },
+            "wal_frames": 710231,
+            "wal_frames_copied": 87
+          },
+          "load_1m": {
+            "end": 10.69,
+            "start": 12.19
+          },
+          "machine": {
+            "cpu": "AMD Ryzen 9 7950X 16-Core Processor",
+            "filesystem": {
+              "dir": "/home/lunarpulse/dev_ws/.e36-audit-harness",
+              "disk_model": null,
+              "fs_type": "btrfs",
+              "source": "/dev/nvme1n1p2"
+            },
+            "governor": "performance",
+            "kernel": "7.3.9-2-cachyos",
+            "logical_cpus": 32,
+            "mem_total_kib": "65554076"
+          },
+          "mode": "cycle-steady",
+          "ok": true,
+          "pragmas": {
+            "journal_mode": "wal",
+            "page_size": 4096,
+            "secure_delete": 1,
+            "sqlite_version": "3.45.0",
+            "synchronous": 2,
+            "synchronous_name": "FULL",
+            "wal_autocheckpoint": 1000
+          },
+          "rows": {
+            "after": 100922,
+            "before": 0,
+            "prefill": 0,
+            "second_writer": 4,
+            "warm_up_committed": 915
+          },
+          "run": {
+            "committed_appends": 100003,
+            "committed_per_s": 142.9505139144478,
+            "delivered_frames": 100214,
+            "delivered_frames_final": 100214,
+            "delivered_per_s": 143.25213045031123,
+            "elapsed_s": 699.56376694,
+            "max_ns": 184020537,
+            "p50_ns": 25604407,
+            "p99_ns": 63298935
+          }
+        }
+      ],
+      "verdicts": [
+        {
+          "allowed": 0.35398836621430685,
+          "baseline_median": 33423686.0,
+          "baseline_spread": 0.35398836621430685,
+          "implausible": false,
+          "measure": "append P50 (ns)",
+          "paired_regression": -0.025227648440689636,
+          "regression": -0.04648631512395132,
+          "spike_median": 31869942.0,
+          "within_bound": true
+        },
+        {
+          "allowed": 0.6390049423313318,
+          "baseline_median": 63913562.0,
+          "baseline_spread": 0.6390049423313318,
+          "implausible": false,
+          "measure": "append P99 (ns)",
+          "paired_regression": 0.24503755181941372,
+          "regression": 0.0886962770123812,
+          "spike_median": 69582457.0,
+          "within_bound": false
+        },
+        {
+          "allowed": 0.6144479032435196,
+          "baseline_median": 112.23177779893422,
+          "baseline_spread": 0.6144479032435196,
+          "implausible": false,
+          "measure": "committed appends/s",
+          "paired_regression": 0.16791447661993458,
+          "regression": -0.019753331649606576,
+          "spike_median": 114.44872932742152,
+          "within_bound": false
+        }
+      ]
+    }
+  },
+  "machine": {
+    "cpu": "AMD Ryzen 9 7950X 16-Core Processor",
+    "filesystem": {
+      "dir": "/home/lunarpulse/dev_ws/.e36-audit-harness",
+      "disk_model": null,
+      "fs_type": "btrfs",
+      "source": "/dev/nvme1n1p2"
+    },
+    "governor": "performance",
+    "kernel": "7.3.9-2-cachyos",
+    "logical_cpus": 32,
+    "mem_total_kib": "65554076"
+  },
+  "pairs": 5,
+  "pass": false,
+  "rule": "append P50, P99 and committed throughput each no worse than max(10%, baseline run-to-run spread), median per-pair regression at most 10%, and no better than the baseline beyond the same bound; every run of a verdict load must succeed; steady AND backfill (the 200 ms gap of the cycle code) must both run, with at least 5 pairs, and pass",
+  "run_log": "/home/lunarpulse/dev_ws/target/e36d/run2.runs.jsonl",
+  "stopped": null,
+  "verdict": "FAIL"
+}

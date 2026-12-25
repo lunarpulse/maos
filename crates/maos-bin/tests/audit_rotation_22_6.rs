@@ -22,7 +22,7 @@ use maos_domain::invariants::i3::FrameOrigin;
 use maos_domain::invariants::i9::SandboxTier;
 use maos_iac::adapter::transparency_log::{
     ErasureSweep, FrameFilter, FrameKind, FrameRowWrite, RotationOutcome, SegmentRef,
-    TransparencyLogAdapter,
+    TransparencyLogAdapter, KEEP_FLOOR_DAYS,
 };
 use tokio::sync::mpsc::{unbounded_channel, UnboundedReceiver, UnboundedSender};
 
@@ -842,11 +842,15 @@ fn expiry_is_off_by_default_and_never_removes_a_held_or_young_segment() {
     assert!(report.expired.is_empty());
     assert!(f.manifest(1).is_file() && f.manifest(2).is_file() && f.manifest(3).is_file());
 
-    // On: below the floor is refused.
+    // On: below the floor is refused, at any value up to the floor minus one.
     assert!(f.tl.expire_segments(30, now_ns() as u64).is_err());
-    // On at 90 days: only the old, unheld segment goes.
+    assert!(f
+        .tl
+        .expire_segments(KEEP_FLOOR_DAYS - 1, now_ns() as u64)
+        .is_err());
+    // On at the 184-day floor: only the old, unheld segment goes.
     let on = RotationPolicy {
-        keep_days: Some(90),
+        keep_days: Some(KEEP_FLOOR_DAYS),
         ..off
     };
     let report = rotate_once(&f.tl, &on, ALL, false, true).unwrap();
