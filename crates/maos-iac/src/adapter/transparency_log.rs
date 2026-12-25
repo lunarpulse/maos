@@ -68,7 +68,9 @@ pub use scrub_protocol::{
 };
 // E36 story 36.2-D: what the Host, `maosctl` and the benchmark need of the evidence store, at one path.
 pub use maos_tlog::activate::NewOrigin;
-pub use maos_tlog::continuity::{BreakCase, ContinuityBreak};
+pub use maos_tlog::continuity::{
+    inspect as inspect_signer, BreakCase, ContinuityBreak, Inspection,
+};
 pub use maos_tlog::resume::{ResumeHead, ResumeOutcome};
 pub use maos_tlog::since::{Since, Unavailable};
 pub use maos_tlog::{signer_state, CycleReport, PublishedHead, Stop};
@@ -94,7 +96,7 @@ pub use export::{
 #[path = "transparency_log/tests/export_tests/mod.rs"]
 mod export_tests;
 mod rotation;
-pub use expiry::{ExpiryReport, ExpirySkip};
+pub use expiry::{ExpiryOptions, ExpiryReport, ExpirySkip, NEW_SEGMENTS_PER_PASS};
 pub use rotation::{
     group_hex, RotationError, RotationOutcome, SealedSegment, SealerAlreadyInstalled, SegmentRef,
     SegmentSealRequest, SegmentSealer, KEEP_FLOOR_DAYS, SEGMENTS_DIR_NAME, SEGMENT_EXPIRED_INTENT,
@@ -1201,6 +1203,9 @@ impl TransparencyLogAdapter {
         } else {
             "PRAGMA journal_mode=WAL;"
         })?;
+        // The expiry's receipt must be on disk before an unlink (E36-REQ-166): the writer is FULL
+        // whatever the library default is.
+        conn.execute_batch("PRAGMA synchronous = FULL;")?;
         conn.execute_batch(SCHEMA_SQL)?;
         // Story 6.1 — migration: add to_spirit_id column to existing databases
         let _ = conn.execute_batch(
@@ -2069,6 +2074,7 @@ impl TransparencyLogAdapter {
                 ErasureWrite::Held => return Ok(false),
                 ErasureWrite::Redacted { .. } => {
                     self.complete_scrub_truncate();
+                    self.force_after_scrub();
                     return Ok(true);
                 }
             }
@@ -2576,6 +2582,7 @@ impl TransparencyLogAdapter {
         // Completion: a reader that blocks the truncate does not keep the erasure open
         // (`scrub_wal_pending`, read through `erasure_state`).
         let wal_pending = self.complete_scrub_truncate();
+        self.force_after_scrub();
         scrub_protocol::set_scrub_report(Some(scrub_protocol::ScrubReport {
             scrub_unreceipted: state
                 .scrub_unreceipted

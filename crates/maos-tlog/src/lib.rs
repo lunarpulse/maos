@@ -61,6 +61,8 @@ pub mod receipt;
 #[cfg(feature = "store")]
 pub mod resume;
 #[cfg(feature = "store")]
+pub mod retired_store;
+#[cfg(feature = "store")]
 pub mod schema;
 #[cfg(feature = "store")]
 pub mod scrub;

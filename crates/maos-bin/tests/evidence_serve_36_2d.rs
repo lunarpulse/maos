@@ -398,3 +398,62 @@ fn activation_refuses_a_policy_the_host_cannot_meet_and_the_off_value_activates_
         .expect("count");
     assert_eq!((tables, triggers), (0, 0));
 }
+
+/// A Host that serves holds `tlog.cycle.lock` whenever the evidence store exists, also when its
+/// cycle is off: an offline `resume` or `new-origin` would otherwise rewrite the store under it.
+#[test]
+fn a_host_with_the_cycle_off_still_holds_the_lock_of_an_existing_store() {
+    use maos_iac::adapter::transparency_log::EvidenceMode;
+    let dir = tempfile::tempdir().expect("dir");
+    let audit = dir.path().join("audit");
+    std::fs::create_dir_all(&audit).expect("audit dir");
+    let db = audit.join("transparency.sqlite");
+    let signer = Arc::new(HostEvidenceSigner::new(
+        audit.clone(),
+        None,
+        Box::new(|| Ok(SEED)),
+    ));
+
+    // No store yet: the Host with the cycle off holds nothing.
+    let bare = Arc::new(TransparencyLogAdapter::open(&db, 1).expect("log"));
+    assert!(maos_bin::evidence_cycle::spawn_with(
+        Arc::clone(&bare),
+        &SignaturePolicy::default(),
+        CheckpointInterval::Off,
+        Arc::clone(&signer)
+    )
+    .is_none());
+    assert!(maos_tlog::cycle_lock::try_acquire(&audit)
+        .expect("lock")
+        .is_some());
+    drop(bare);
+
+    // A store that an earlier run activated.
+    let first = TransparencyLogAdapter::open(&db, 1).expect("log");
+    let recorder = Arc::clone(&signer);
+    first
+        .start_evidence(
+            EvidenceMode::Activate,
+            Arc::clone(&signer) as _,
+            &move || recorder.record_keys(),
+        )
+        .expect("activate");
+    first.release_cycle_lock();
+    drop(first);
+
+    let served = Arc::new(TransparencyLogAdapter::open(&db, 2).expect("log"));
+    assert!(maos_bin::evidence_cycle::spawn_with(
+        Arc::clone(&served),
+        &SignaturePolicy::default(),
+        CheckpointInterval::Off,
+        signer
+    )
+    .is_none());
+    assert!(
+        maos_tlog::cycle_lock::try_acquire(&audit)
+            .expect("lock")
+            .is_none(),
+        "the Host holds the lock of the store it serves"
+    );
+    drop(served);
+}

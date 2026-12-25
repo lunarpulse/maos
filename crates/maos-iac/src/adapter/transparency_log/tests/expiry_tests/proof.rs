@@ -11,7 +11,7 @@ fn exec(fx: &Fx, sql: &str) {
 }
 
 fn at_unlinking() -> Fx {
-    let fx = one_block();
+    let fx = small();
     let hook = HookGuard::stop_at(Step::AfterUnlinkingState);
     assert!(fx.expire().is_err());
     drop(hook);
@@ -69,14 +69,14 @@ fn a_missing_or_altered_archive_prevents_both_unlinks() {
 
 #[test]
 fn a_source_manifest_the_registry_does_not_name_or_a_signature_that_fails_unlinks_nothing() {
-    let fx = one_block();
+    let fx = small();
     let mut bytes = std::fs::read(fx.source_manifest(1)).expect("manifest");
     bytes[5] ^= 1;
     std::fs::write(fx.source_manifest(1), bytes).expect("alter");
     assert!(matches!(fx.expire(), Err(RotationError::Archive(1, _))));
     nothing_was_touched(&fx);
 
-    let fx = one_block();
+    let fx = small();
     fx.sealer.reject.store(true, Ordering::SeqCst);
     assert!(matches!(fx.expire(), Err(RotationError::Archive(1, _))));
     nothing_was_touched(&fx);
@@ -87,15 +87,13 @@ fn a_source_manifest_the_registry_does_not_name_or_a_signature_that_fails_unlink
 #[test]
 fn a_damaged_salt_a_missing_salt_or_a_damaged_node_ends_in_nodes_mismatch_before_either_unlink() {
     for damage in [
-        "UPDATE tlog_salt SET salt = zeroblob(16) WHERE insertion_id = 500",
+        "UPDATE tlog_salt SET salt = zeroblob(16) WHERE insertion_id = 5",
         "UPDATE tlog_salt SET salt = zeroblob(16) WHERE insertion_id = 1",
-        "UPDATE tlog_salt SET salt = zeroblob(16) WHERE insertion_id = 1024",
+        "UPDATE tlog_salt SET salt = zeroblob(16) WHERE insertion_id = 10",
         "DELETE FROM tlog_salt WHERE insertion_id = 7",
-        "UPDATE tlog_node SET hash = zeroblob(32) WHERE node_index = 0",
-        "DELETE FROM tlog_node WHERE node_index = 0",
-        "UPDATE tlog_checkpoint SET root = zeroblob(32) WHERE size = 1024",
+        "UPDATE tlog_checkpoint SET root = zeroblob(32) WHERE size = 11",
     ] {
-        let fx = one_block();
+        let fx = small();
         exec(&fx, damage);
         assert_nodes_mismatch(&fx);
         nothing_was_touched(&fx);
@@ -104,7 +102,7 @@ fn a_damaged_salt_a_missing_salt_or_a_damaged_node_ends_in_nodes_mismatch_before
 
 #[test]
 fn a_refusal_repeats_on_every_pass_until_the_damage_is_gone() {
-    let fx = one_block();
+    let fx = small();
     exec(
         &fx,
         "UPDATE tlog_salt SET salt = zeroblob(16) WHERE insertion_id = 3",
@@ -118,27 +116,40 @@ fn a_refusal_repeats_on_every_pass_until_the_damage_is_gone() {
     nothing_was_touched(&fx);
 }
 
-/// Heads at 3, 1300, 1500, 1650, 1800 and 1900. Segment 1 holds leaves 0 to 1499 and segment 2
-/// leaves 1500 to 1799, so each has ragged edges and the second is verified over the first's nodes.
+#[test]
+fn a_damaged_or_missing_stored_block_node_ends_in_nodes_mismatch() {
+    for damage in [
+        "UPDATE tlog_node SET hash = zeroblob(32) WHERE node_index = 0",
+        "DELETE FROM tlog_node WHERE node_index = 0",
+    ] {
+        let fx = one_block();
+        exec(&fx, damage);
+        assert_nodes_mismatch(&fx);
+        nothing_was_touched(&fx);
+    }
+}
+
+/// Heads at 3, 9, 14, 22, 26 and 30. Segment 1 holds leaves 0 to 13 and segment 2 leaves 14 to 25,
+/// so each has ragged edges and the second is verified over the first's nodes.
 fn two_generations() -> Fx {
     let fx = Fx::active();
     fx.plain(3);
     fx.cycle();
-    fx.plain(1297);
+    fx.plain(6);
     fx.cycle();
-    fx.plain(200);
+    fx.plain(5);
     fx.cycle();
     // Rotation never seals the newest row, so one more row exists before each seal; it is leafed
     // by the next head, so the head sizes stay as listed.
     fx.plain(1);
-    fx.rotate(1500);
-    fx.plain(149);
+    fx.rotate(14);
+    fx.plain(7);
     fx.cycle();
-    fx.plain(150);
+    fx.plain(4);
     fx.cycle();
     fx.plain(1);
-    fx.rotate(1800);
-    fx.plain(99);
+    fx.rotate(26);
+    fx.plain(3);
     fx.cycle();
     fx
 }
@@ -160,29 +171,23 @@ fn the_second_expiry_builds_the_covering_root_from_the_first_ones_stored_nodes()
         root.as_slice().try_into().expect("32 bytes")
     };
     // Every retained head inside either range rebuilds from the stored data alone: the leaf source
-    // is asked for nothing below 1,800.
+    // is asked for nothing below 26.
     struct Tail(Vec<Hash>);
     impl LeafSource for Tail {
         fn leaf_hashes(&self, start: u64, len: u64) -> Result<Vec<Hash>, CycleError> {
-            assert!(start >= 1800, "leaf {start} lies in an expired range");
+            assert!(start >= 26, "leaf {start} lies in an expired range");
             Ok(self.0[start as usize..(start + len) as usize].to_vec())
         }
     }
     let source = ExpiredNodes::load(&reader, Tail(leaves)).expect("source");
-    for size in [3_u64, 1300, 1500, 1650, 1800, 1900] {
+    for size in [3_u64, 9, 14, 22, 26, 30] {
         assert_eq!(
             source.subtree(0, size).expect("rebuilt"),
             root_of(size as i64),
             "head {size}"
         );
     }
-    for (first, second) in [
-        (3_u64, 1900_u64),
-        (1300, 1650),
-        (1300, 1900),
-        (1650, 1900),
-        (1500, 1800),
-    ] {
+    for (first, second) in [(3_u64, 30_u64), (9, 22), (9, 30), (22, 30), (14, 26)] {
         let proof = consistency_proof(&source, first, second).expect("proof");
         assert!(
             verify_consistency(
@@ -220,8 +225,8 @@ fn a_damaged_stored_ragged_edge_of_the_first_expiry_stops_the_second() {
     let ragged = decode_nodes(&nodes)
         .expect("nodes")
         .iter()
-        .position(|n| n.start == 1280)
-        .expect("the ragged node at 1280");
+        .position(|n| n.start == 8)
+        .expect("the ragged node at 8");
     damaged[ragged * 48 + 20] ^= 1;
     fx.log
         .inner
@@ -251,9 +256,9 @@ fn a_damaged_stored_ragged_edge_of_the_first_expiry_stops_the_second() {
 #[test]
 fn damage_at_the_ragged_edges_of_a_range_is_caught() {
     for damage in [
-        "UPDATE tlog_salt SET salt = zeroblob(16) WHERE insertion_id = 1500",
-        "UPDATE tlog_salt SET salt = zeroblob(16) WHERE insertion_id = 1501",
-        "UPDATE tlog_salt SET salt = zeroblob(16) WHERE insertion_id = 1800",
+        "UPDATE tlog_salt SET salt = zeroblob(16) WHERE insertion_id = 14",
+        "UPDATE tlog_salt SET salt = zeroblob(16) WHERE insertion_id = 15",
+        "UPDATE tlog_salt SET salt = zeroblob(16) WHERE insertion_id = 26",
     ] {
         let fx = two_generations();
         exec(&fx, damage);
@@ -374,9 +379,9 @@ fn scrubbed_rows_of_the_range_verify_from_their_saved_commitment_and_need_no_sal
     let fx = Fx::active();
     fx.plain(3);
     fx.cycle();
-    fx.plain(1021);
+    fx.plain(7);
     fx.cycle();
-    for n in [1_u32, 500, 1024] {
+    for n in [1_u32, 5, 10] {
         let mut frame_id = [0xEE; 16];
         frame_id[12..].copy_from_slice(&n.to_be_bytes());
         fx.log
@@ -385,20 +390,20 @@ fn scrubbed_rows_of_the_range_verify_from_their_saved_commitment_and_need_no_sal
     }
     assert_eq!(fx.count("SELECT count(*) FROM tlog_shred"), 3);
     assert_eq!(
-        fx.count("SELECT count(*) FROM tlog_salt WHERE insertion_id IN (1, 500, 1024)"),
+        fx.count("SELECT count(*) FROM tlog_salt WHERE insertion_id IN (1, 5, 10)"),
         0
     );
     fx.cycle();
     fx.plain(2);
-    fx.rotate(1024);
+    fx.rotate(10);
     fx.cycle();
     assert_eq!(fx.expire().expect("expiry"), vec![1]);
     assert_eq!(
-        fx.count("SELECT count(*) FROM tlog_shred WHERE insertion_id <= 1024"),
+        fx.count("SELECT count(*) FROM tlog_shred WHERE insertion_id <= 10"),
         0
     );
     assert_eq!(
-        fx.count("SELECT count(*) FROM tlog_receipt WHERE kind = 'scrub' AND key <= 1024"),
+        fx.count("SELECT count(*) FROM tlog_receipt WHERE kind = 'scrub' AND key <= 10"),
         0,
         "the scrub receipts of the range leave with it"
     );
@@ -410,8 +415,8 @@ fn scrubbed_rows_of_the_range_verify_from_their_saved_commitment_and_need_no_sal
 
 #[test]
 fn a_row_with_neither_salt_nor_commitment_is_a_mismatch_not_a_pass() {
-    let fx = one_block();
-    exec(&fx, "DELETE FROM tlog_salt WHERE insertion_id = 1000");
+    let fx = small();
+    exec(&fx, "DELETE FROM tlog_salt WHERE insertion_id = 6");
     assert_nodes_mismatch(&fx);
     nothing_was_touched(&fx);
 }

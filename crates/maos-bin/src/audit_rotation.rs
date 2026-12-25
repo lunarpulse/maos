@@ -14,7 +14,9 @@ use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use maos_cli::audit_rotation::{install_sealer, rotate_once, RotationPolicy};
+use maos_cli::audit_rotation::{
+    install_sealer, rotate_once, rotate_once_gated, DueGate, RotationPolicy,
+};
 use maos_control::OperatorOutcome;
 use maos_iac::adapter::transparency_log::{
     parse_scrub_truncate_wait, RotationError, RotationOutcome, TransparencyLogAdapter,
@@ -131,12 +133,27 @@ pub fn recover_scrubs(tl: &TransparencyLogAdapter) {
     }
     tl.retry_scrub_wal_truncate();
     let _ = ensure_sealer(tl);
-    let message = match tl.recover_interrupted_scrubs() {
+    let scrub = match tl.recover_interrupted_scrubs() {
         Ok(report) => report
             .stalled
             .first()
             .map(|(op, why)| format!("maos: sealed scrub {op} could not be finished: {why}")),
         Err(error) => Some(format!("maos: sealed scrub recovery failed: {error}")),
+    };
+    // An expiry whose receipt is committed is finished whatever `audit_keep_days` says now
+    // (E36-REQ-190): a kill in the middle of an unlink must wait neither for the setting nor for a
+    // scrub of another segment that cannot finish.
+    let expiry = match tl.resume_pending_expiries() {
+        Ok(report) => report.skipped.first().map(|(seq, skip)| {
+            format!(
+                "maos: audit segment {seq} has an unfinished expiry that cannot continue: {skip:?}"
+            )
+        }),
+        Err(error) => Some(format!("maos: finishing an audit expiry failed: {error}")),
+    };
+    let message = match (scrub, expiry) {
+        (Some(scrub), Some(expiry)) => Some(format!("{scrub}\n{expiry}")),
+        (scrub, expiry) => scrub.or(expiry),
     };
     if let Some(line) = changed(&LAST_STALL, message) {
         eprintln!("{line}");
@@ -156,6 +173,15 @@ fn changed(slot: &Mutex<Option<String>>, message: Option<String>) -> Option<Stri
 
 /// One policy check: rotate when due, then expire when `audit_keep_days` is set.
 pub fn check_once(tl: &TransparencyLogAdapter, policy: &RotationPolicy) -> Result<(), String> {
+    check_once_gated(tl, policy, None)
+}
+
+/// [`check_once`] under the Host loop's guard on the wall clock (`DueGate`).
+pub fn check_once_gated(
+    tl: &TransparencyLogAdapter,
+    policy: &RotationPolicy,
+    gate: Option<&DueGate>,
+) -> Result<(), String> {
     let due = tl
         .rotation_due(
             Some(policy.rotate_bytes),
@@ -167,7 +193,8 @@ pub fn check_once(tl: &TransparencyLogAdapter, policy: &RotationPolicy) -> Resul
         return Ok(());
     }
     ensure_sealer(tl)?;
-    let report = rotate_once(tl, policy, floor_for(tl), false, true).map_err(|e| e.to_string())?;
+    let report = rotate_once_gated(tl, policy, floor_for(tl), false, true, gate)
+        .map_err(|e| e.to_string())?;
     if let Some(line) = report.outcome.as_ref().and_then(describe) {
         eprintln!("{line}");
     }
@@ -192,6 +219,9 @@ pub fn spawn_rotation_task(
 ) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
         let mut last_refusal: Option<String> = None;
+        // One gate for the life of the task: a segment is due on two checks an hour apart by a
+        // monotonic clock before its expiry starts.
+        let gate = Arc::new(DueGate::default());
         loop {
             {
                 let tl = Arc::clone(&tl);
@@ -201,7 +231,8 @@ pub fn spawn_rotation_task(
             let outcome = match policy {
                 Ok(policy) => {
                     let tl = Arc::clone(&tl);
-                    tokio::task::spawn_blocking(move || check_once(&tl, &policy))
+                    let gate = Arc::clone(&gate);
+                    tokio::task::spawn_blocking(move || check_once_gated(&tl, &policy, Some(&gate)))
                         .await
                         .unwrap_or_else(|error| Err(format!("rotation task join: {error}")))
                 }

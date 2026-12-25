@@ -12,8 +12,10 @@
 //! | absent | `tlog_state`, no signed size | interrupted activation, marker first again |
 //! | absent | `tlog_state`, signed | break `signer_absent` |
 //! | torn, corrupt | any | break `signer_torn`, `signer_corrupt` |
-//! | bootstrap | none, or no signed size, or another log id | interrupted activation, continue |
+//! | bootstrap | none, or no signed size | interrupted activation, continue |
 //! | bootstrap | same log id, signed | database ahead (promote to active) |
+//! | bootstrap | another log id, signed, id retired by `new-origin` | interrupted new origin, continue |
+//! | bootstrap | another log id, signed, id not retired | break `log_id_mismatch` |
 //! | active | no `tlog_state` | break `state_absent` (never a re-backfill) |
 //! | active | other log id | break `log_id_mismatch` |
 //! | active | no signed size, or below the file | break `signer_ahead` |
@@ -143,12 +145,32 @@ pub fn inspect(conn: &Connection, dir: &Path) -> Result<Inspection, CycleError> 
                     db: Box::new(db),
                 }
             }
-            // No head was signed (or the marker is of a newer origin): the half-built store is
-            // discarded and rebuilt under the recorded id.
-            (Phase::Bootstrap, Some(_)) => Inspection::Interrupted {
+            // A store that signed no head is half built: it is rebuilt (or continued) under the
+            // recorded id.
+            (Phase::Bootstrap, Some(db)) if db.signed_size.is_none() => Inspection::Interrupted {
                 log_id: signer.log_id,
                 marker_durable: true,
             },
+            // The database signed heads under another id than the marker's. That is a
+            // `new-origin` that was killed only when it kept the old state first: the retired
+            // copy of the database's id exists. Anything else (a marker from an early backup, or
+            // from another home) must not make the Host drop a signed store and sign a second
+            // history under the origin (E36-REQ-143, -144).
+            (Phase::Bootstrap, Some(db)) => {
+                if dir.join(signer_state::retired_name(&db.log_id)).is_file() {
+                    Inspection::Interrupted {
+                        log_id: signer.log_id,
+                        marker_durable: true,
+                    }
+                } else {
+                    broken(
+                        BreakCase::LogIdMismatch,
+                        "the database signed heads under another log id than the bootstrap marker \
+                         and no `new-origin` retired that id; run `maosctl audit new-origin` to \
+                         end continuity on purpose",
+                    )
+                }
+            }
             (Phase::Active, None) => broken(
                 BreakCase::StateAbsent,
                 "the tree store is gone while the signer state is active (never a re-backfill)",

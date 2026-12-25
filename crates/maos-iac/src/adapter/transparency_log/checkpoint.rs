@@ -41,7 +41,9 @@ use maos_tlog::{
 use rusqlite::{params, Connection};
 
 use super::rotation::read_registry;
-use super::{open_log_connection, AuditError, LogRole, TransparencyLogAdapter};
+use super::{
+    open_log_connection, AuditError, FrameKind, FrameOrigin, LogRole, TransparencyLogAdapter,
+};
 
 /// The Host key (`[host] audit_checkpoint_interval_secs`) and its environment name.
 pub const ENV_CHECKPOINT_INTERVAL_SECS: &str = "MAOS_AUDIT_CHECKPOINT_INTERVAL_SECS";
@@ -56,6 +58,10 @@ pub const WINDOW_BYTES_CAP: usize = 32 * 1024 * 1024;
 /// How often the checkpoint pruning job runs.
 const PRUNE_EVERY: Duration = Duration::from_secs(3600);
 /// How long the loop sleeps between looks at its shutdown flag.
+/// The wait after a tick that gave up on discarded windows.
+/// How often a running backfill tells the operator how far it is.
+const PROGRESS_EVERY: Duration = Duration::from_secs(60);
+const RETRY_AFTER_DISCARDS: Duration = Duration::from_millis(250);
 const SLEEP_SLICE: Duration = Duration::from_millis(250);
 
 /// How often the Host signs a head, or `none`: the Host neither activates the evidence store nor
@@ -114,6 +120,7 @@ impl EvidenceError {
             Self::Continuity(_) => "checkpoint_continuity_broken",
             Self::Cycle(CycleError::Signer(_)) => "checkpoint_key_unavailable",
             Self::Resume(ResumeError::WouldAbandon { .. }) => "checkpoint_resume_would_abandon",
+            Self::Resume(ResumeError::ForeignOrigin) => "checkpoint_continuity_broken",
             Self::NotActive => "evidence_not_active",
             _ => "checkpoint_store_unreadable",
         }
@@ -134,8 +141,6 @@ pub enum EvidenceMode {
 pub enum EvidenceStart {
     Running {
         log_id: [u8; 16],
-        /// This call activated (or continued the activation of) the store.
-        activated: bool,
         /// The key list of the signer file could not be updated (the audit key is unavailable).
         key_warning: Option<String>,
     },
@@ -201,6 +206,10 @@ struct RuntimeState {
     continuity: Option<ContinuityBreak>,
     segment_faults: Vec<SegmentFault>,
     failure: Option<CheckpointFailure>,
+    /// The `checkpoint.failed` row of the open episode is in the log (a full disk can refuse it;
+    /// it is then tried again at the next failure and no `checkpoint.recovered` row is written
+    /// for an episode that has no start).
+    failed_row_written: bool,
     last_prune: Option<Instant>,
     /// `(when, after_id)` of the last 100 window reads.
     samples: VecDeque<(Instant, i64)>,
@@ -370,10 +379,20 @@ struct AdapterRows<'a>(&'a TransparencyLogAdapter);
 
 impl RowsById for AdapterRows<'_> {
     fn rows_between(&self, first_id: i64, last_id: i64) -> Result<Vec<RawRow>, CycleError> {
-        Ok(self
-            .0
-            .read_range(first_id - 1, last_id, usize::MAX, usize::MAX, false)?
-            .rows)
+        // A window ends at the end of one sealed file, so the range is read window by window.
+        let mut rows = Vec::new();
+        let mut after = first_id - 1;
+        while after < last_id {
+            let window = self
+                .0
+                .read_range(after, last_id, usize::MAX, usize::MAX, false)?;
+            rows.extend(window.rows);
+            if window.last_id <= after {
+                break;
+            }
+            after = window.last_id;
+        }
+        Ok(rows)
     }
 }
 
@@ -452,10 +471,10 @@ impl TransparencyLogAdapter {
         out
     }
 
-    /// Rows and expired ranges with ids in `(after_id, upto_id]`, in insertion order across sealed
-    /// segments and the live log, from ONE registry snapshot, at most `max_rows` rows and about
-    /// `byte_cap` payload bytes (at least one row).
-    fn read_range(
+    /// Rows and expired ranges with ids in `(after_id, upto_id]`, in insertion order, from ONE
+    /// registry snapshot, at most `max_rows` rows and about `byte_cap` payload bytes (at least one
+    /// row). The window ends at the end of the first sealed segment it reaches, or at the live log.
+    pub(super) fn read_range(
         &self,
         after_id: i64,
         upto_id: i64,
@@ -474,6 +493,11 @@ impl TransparencyLogAdapter {
             in_snapshot(live, || {
                 let registry = read_registry(live).map_err(host_error)?;
                 let mut sources: Vec<Source> = Vec::new();
+                // A window opens at most ONE sealed file: the first unexpired segment that
+                // overlaps it, and ends at that segment's last id. Opening every remaining
+                // segment for each window held the gate and one descriptor per segment for the
+                // whole backfill (more than the process may have open, with many segments).
+                let mut clamp: Option<i64> = None;
                 for segment in &registry {
                     if segment.last_rowid <= after_id || segment.after_rowid >= upto_id {
                         continue;
@@ -503,10 +527,13 @@ impl TransparencyLogAdapter {
                                 ))
                             })?;
                             sources.push(Source::Sealed(conn));
+                            clamp = Some(segment.last_rowid);
+                            break;
                         }
                     }
                 }
                 drop(gate);
+                let upto_id = clamp.map_or(upto_id, |end| end.min(upto_id));
                 let mut rows = Vec::new();
                 let mut expired = Vec::new();
                 let mut bytes = 0usize;
@@ -524,7 +551,7 @@ impl TransparencyLogAdapter {
                         }
                     }
                 }
-                if !full {
+                if !full && clamp.is_none() {
                     select_rows(
                         live, after_id, upto_id, max_rows, byte_cap, &mut bytes, &mut rows,
                     )?;
@@ -533,10 +560,17 @@ impl TransparencyLogAdapter {
                 let last_expired = expired
                     .last()
                     .map_or(after_id, |r: &ExpiredRange| r.last_id);
+                // A window that ended at its sealed file covers the file to its last id, rows or no
+                // rows, so the next window starts in the next file.
+                let covered = if full {
+                    after_id
+                } else {
+                    clamp.map_or(after_id, |_| upto_id)
+                };
                 Ok(RawWindow {
                     rows,
                     expired,
-                    last_id: last_row.max(last_expired),
+                    last_id: last_row.max(last_expired).max(covered),
                 })
             })
         })
@@ -548,12 +582,30 @@ impl TransparencyLogAdapter {
         let Some(dir) = self.segments_dir.clone() else {
             return Ok(Vec::new());
         };
-        let (registry, pending) = {
+        let (registry, pending, unlinking) = {
             let inner = self.inner.lock();
+            let io = |e: CycleError| AuditError::Io(std::io::Error::other(e.to_string()));
+            // A segment whose expiry is authorised has its files unlinked by the expiry, which
+            // the next pass finishes: its missing file is no fault.
+            let unlinking: Vec<i64> = if maos_tlog::store_active(&inner.conn).map_err(io)? {
+                maos_tlog::expiry::read_expired_index(&inner.conn)
+                    .map_err(io)?
+                    .into_iter()
+                    .filter(|(_, state)| {
+                        matches!(
+                            state,
+                            maos_tlog::ExpiryState::Receipted | maos_tlog::ExpiryState::Unlinking
+                        )
+                    })
+                    .map(|(seq, _)| seq)
+                    .collect()
+            } else {
+                Vec::new()
+            };
             (
                 read_registry(&inner.conn)?,
-                maos_tlog::op::pending_ops(&inner.conn)
-                    .map_err(|e| AuditError::Io(std::io::Error::other(e.to_string())))?,
+                maos_tlog::op::pending_ops(&inner.conn).map_err(io)?,
+                unlinking,
             )
         };
         let mut faults = Vec::new();
@@ -561,6 +613,7 @@ impl TransparencyLogAdapter {
             if pending
                 .iter()
                 .any(|op| u64::try_from(op.seq) == Ok(segment.seq))
+                || unlinking.contains(&(segment.seq as i64))
             {
                 continue;
             }
@@ -606,8 +659,22 @@ impl TransparencyLogAdapter {
             let inner = self.inner.lock();
             inspect(&inner.conn, &dir)?
         };
-        let mut activated = false;
+        // An activation that was interrupted after its store was built (a killed first start, or
+        // `new-origin`, which leaves the store built and the first head unsigned) continues from
+        // that store: the cycle backfills it. Rebuilding would drop the windows already leafed.
+        let store_built = match &inspection {
+            Inspection::Interrupted {
+                log_id,
+                marker_durable: true,
+            } => {
+                let inner = self.inner.lock();
+                read_state(&inner.conn)?.is_some_and(|state| state.log_id == *log_id)
+            }
+            _ => false,
+        };
         match inspection {
+            Inspection::Healthy(_) | Inspection::DatabaseAhead { .. } => {}
+            Inspection::Interrupted { .. } if store_built => {}
             Inspection::Dormant | Inspection::Interrupted { .. } => {
                 if mode == EvidenceMode::Attach {
                     return Ok(EvidenceStart::NotActive);
@@ -629,9 +696,7 @@ impl TransparencyLogAdapter {
                     &mut || Ok(high),
                     &mut |_| Ok(()),
                 )?;
-                activated = true;
             }
-            Inspection::Healthy(_) | Inspection::DatabaseAhead { .. } => {}
             Inspection::Broken(broken) => return Ok(self.set_broken(broken)),
         }
         if let Err(broken) = self.settle(&dir)? {
@@ -655,6 +720,7 @@ impl TransparencyLogAdapter {
             let mut state = lock(&rt.state);
             state.segment_faults = faults;
             if failing && state.failure.is_none() {
+                state.failed_row_written = true;
                 state.failure = Some(CheckpointFailure {
                     code: "checkpoint_store_unreadable",
                     message: "a failure episode from before the restart is open".to_owned(),
@@ -667,7 +733,6 @@ impl TransparencyLogAdapter {
         rt.started.store(true, Ordering::SeqCst);
         Ok(EvidenceStart::Running {
             log_id,
-            activated,
             key_warning,
         })
     }
@@ -688,12 +753,13 @@ impl TransparencyLogAdapter {
     /// Compare the signer file with the database and settle a database that is ahead.
     /// `Ok(Err(break))`: continuity is broken.
     fn settle(&self, dir: &Path) -> Result<Result<(), ContinuityBreak>, EvidenceError> {
-        let reader =
-            open_log_connection(&self.live_path()?, LogRole::ReadOnly).map_err(CycleError::from)?;
-        match inspect(&reader, dir)? {
+        match self.with_reader(|conn| inspect(conn, dir))? {
             Inspection::Healthy(_) => Ok(Ok(())),
             Inspection::Broken(broken) => Ok(Err(broken)),
             Inspection::DatabaseAhead { signer, db } => {
+                // Its own connection: the leaf source reads through the adapter's reader.
+                let reader = open_log_connection(&self.live_path()?, LogRole::ReadOnly)
+                    .map_err(CycleError::from)?;
                 let leaves = StoreLeaves {
                     conn: &reader,
                     rows: AdapterRows(self),
@@ -809,24 +875,55 @@ impl TransparencyLogAdapter {
             });
             first
         };
-        if first {
-            self.set_failing(true);
-            self.journal(
+        let announced = lock(&self.checkpoint_rt.state).failed_row_written;
+        if first || !announced {
+            let written = self.try_journal(
                 "checkpoint.failed",
                 serde_json::json!({ "code": code, "message": message }),
             );
+            if written {
+                lock(&self.checkpoint_rt.state).failed_row_written = true;
+                self.set_failing(true);
+            }
         }
+    }
+
+    /// Append a journal row and say whether it landed. The append panics when SQLite refuses the
+    /// write (kernel policy for frames that must be logged); a telemetry row of the cycle is not
+    /// such a frame, and the cycle is exactly what has to go on through a full disk, so the panic
+    /// is caught here and the row is tried again at the next failure.
+    fn try_journal(&self, intent: &str, payload: serde_json::Value) -> bool {
+        let text = payload.to_string();
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _logged = self.insert_frame_event(
+                FrameKind::TelemetryEvent,
+                0,
+                None,
+                intent,
+                text.as_bytes(),
+                FrameOrigin::Kernel,
+            );
+        }))
+        .is_ok()
     }
 
     fn note_success(&self, report: &CycleReport) {
         if report.heads.is_empty() && !report.backfill_receipt {
             return;
         }
-        let was_failing = lock(&self.checkpoint_rt.state).failure.take().is_some();
-        if was_failing {
+        let announced = {
+            let mut state = lock(&self.checkpoint_rt.state);
+            let was_failing = state.failure.take().is_some();
+            let announced = was_failing && state.failed_row_written;
+            if was_failing {
+                state.failed_row_written = false;
+            }
+            announced
+        };
+        if announced {
             self.set_failing(false);
             let size = report.heads.last().map(|h| h.size);
-            self.journal("checkpoint.recovered", serde_json::json!({ "size": size }));
+            self.try_journal("checkpoint.recovered", serde_json::json!({ "size": size }));
         }
     }
 
@@ -841,9 +938,13 @@ impl TransparencyLogAdapter {
             }
             state.last_prune = Some(Instant::now());
         }
-        let mut inner = self.inner.lock();
-        // Pruning is housekeeping: a failure leaves the rows for the next hour.
-        let _ = maos_tlog::prune::prune_checkpoints(&mut inner.conn, now_ns());
+        // On a connection of its own, so the adapter mutex is not held while the table is
+        // scanned. Pruning is housekeeping: a failure leaves the rows for the next hour.
+        if let Ok(path) = self.live_path() {
+            if let Ok(mut writer) = open_log_connection(&path, LogRole::Segment) {
+                let _ = maos_tlog::prune::prune_checkpoints(&mut writer, now_ns());
+            }
+        }
     }
 
     /// A forced checkpoint (at export, at scrub completion, at expiry, `maosctl audit checkpoint`):
@@ -862,7 +963,14 @@ impl TransparencyLogAdapter {
             if let Some(broken) = lock(&rt.state).continuity.clone() {
                 return Err(EvidenceError::Continuity(broken));
             }
+            let dir = self.evidence_dir()?;
             let mut cycler = lock(&rt.cycler);
+            // The signer file is compared with the database before a head is signed, as in every
+            // tick: a forced checkpoint is no way around the comparison.
+            if let Err(broken) = self.settle(&dir)? {
+                lock(&rt.state).continuity = Some(broken.clone());
+                return Err(EvidenceError::Continuity(broken));
+            }
             let state =
                 self.with_reader(|conn| read_state(conn)?.ok_or(CycleError::StateAbsent))?;
             let shutdown = || rt.stop.load(Ordering::SeqCst);
@@ -923,7 +1031,30 @@ impl TransparencyLogAdapter {
                 std::thread::sleep(SLEEP_SLICE.min(end.saturating_duration_since(Instant::now())));
             }
         };
-        let stop = || shutdown.load(Ordering::SeqCst);
+        // Between two windows the loop is asked whether to stop; a backfill also uses the call to
+        // tell the operator how far it is, once a minute.
+        let next_progress = std::cell::Cell::new(Instant::now() + PROGRESS_EVERY);
+        let backfilling = std::cell::Cell::new(false);
+        let stop = || {
+            if backfilling.get() && Instant::now() >= next_progress.get() {
+                next_progress.set(Instant::now() + PROGRESS_EVERY);
+                if let Ok(EvidenceState {
+                    degraded_backfill: Some(p),
+                    ..
+                }) = self.evidence_state()
+                {
+                    report(&format!(
+                        "backfill: {} of {} rows leafed{}",
+                        p.leafed_through_id,
+                        p.backfill_target_id,
+                        p.eta_secs
+                            .map(|eta| format!(", about {} min to go", eta.div_ceil(60)))
+                            .unwrap_or_default()
+                    ));
+                }
+            }
+            shutdown.load(Ordering::SeqCst)
+        };
         while !stop() {
             if !self.checkpoint_rt.started.load(Ordering::SeqCst) {
                 match self.start_evidence(EvidenceMode::Activate, Arc::clone(&signer), record_keys)
@@ -931,6 +1062,15 @@ impl TransparencyLogAdapter {
                     Ok(EvidenceStart::Running { key_warning, .. }) => {
                         say(key_warning
                             .map(|w| format!("the signer key list was not updated: {w}")));
+                        // A registered segment that is missing or has another size is stated
+                        // once; the cycle goes on, and expiry waits.
+                        let faults = lock(&self.checkpoint_rt.state).segment_faults.clone();
+                        for fault in faults {
+                            report(&format!(
+                                "degraded_segment_files: segment {} ({}): {}",
+                                fault.seq, fault.file, fault.problem
+                            ));
+                        }
                     }
                     Ok(EvidenceStart::Waiting(why)) => {
                         say(Some(format!("evidence activation waits: {why}")));
@@ -951,11 +1091,49 @@ impl TransparencyLogAdapter {
                 }
             }
             let began = Instant::now();
+            if !backfilling.get() {
+                if let Ok(EvidenceState {
+                    degraded_backfill: Some(p),
+                    ..
+                }) = self.evidence_state()
+                {
+                    backfilling.set(true);
+                    next_progress.set(Instant::now() + PROGRESS_EVERY);
+                    report(&format!(
+                        "backfill starts: {} rows to leaf under the committed pace",
+                        p.backfill_target_id - p.leafed_through_id
+                    ));
+                }
+            }
             match self.run_cycle(&stop) {
                 Ok(done) => {
                     say(None);
-                    if matches!(done.stop, Stop::AttemptsExhausted | Stop::Interrupted) && !stop() {
-                        continue;
+                    if done.backfill_receipt {
+                        backfilling.set(false);
+                        report("backfill finished: the backfill receipt is signed");
+                    }
+                    if done.unexplained_gaps > 0 {
+                        report(&format!(
+                            "{} id(s) had no row and no registry entry and were signed as gap \
+                             leaves of reason 2 (gap_unexplained for an auditor)",
+                            done.unexplained_gaps
+                        ));
+                    }
+                    if !stop() {
+                        match done.stop {
+                            // A forced checkpoint has the cycle: let it finish.
+                            Stop::Interrupted => {
+                                sleep(SLEEP_SLICE);
+                                continue;
+                            }
+                            // Windows kept being discarded (a bulk scrub): do not hammer the
+                            // append mutex with a new attempt at once.
+                            Stop::AttemptsExhausted => {
+                                sleep(RETRY_AFTER_DISCARDS);
+                                continue;
+                            }
+                            _ => {}
+                        }
                     }
                 }
                 Err(error) => say(Some(format!("{}: {error}", error.code()))),
@@ -1091,6 +1269,28 @@ impl TransparencyLogAdapter {
             &mut || Ok(high),
             &mut |_| Ok(()),
         )?)
+    }
+
+    /// Take the cycle lock when the evidence store exists, whether or not this Host runs the
+    /// cycle: an offline `resume` or `new-origin` must find a live Host's lock held, also when the
+    /// cycle is off or could not start. `Ok(false)` for a log with no store.
+    pub fn hold_lock_for_existing_store(&self) -> Result<bool, EvidenceError> {
+        let dir = self.evidence_dir()?;
+        let exists = {
+            let inner = self.inner.lock();
+            read_state(&inner.conn)?.is_some()
+        };
+        if exists {
+            self.hold_cycle_lock(&dir)?;
+        }
+        Ok(exists)
+    }
+
+    /// The checkpoint a finished scrub asks for (`forced_at: scrub_completion`). Call it after the
+    /// erasure flock and every other lock were released. A failure is the cycle's own failure
+    /// episode; it never fails the scrub.
+    pub(super) fn force_after_scrub(&self) {
+        let _ = self.force_checkpoint();
     }
 
     /// Release the cycle lock this adapter holds (a test, or a command that is done).

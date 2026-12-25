@@ -4,11 +4,13 @@
 //! One durable state machine, `tlog_expired.state`: `prepared`, `receipted`, `unlinking`, `done`.
 //!
 //! * `prepared`: the row exists, the manifest is archived to `segments/expired/` (fsynced, with its
-//!   directory) and checked against the registry digest and its signature, and every leaf of the
-//!   range is recomputed and compared with the covering signed root. Nothing is deleted.
+//!   directory) and checked against the registry digest, its signature and the ids it names, and
+//!   every leaf of the range is recomputed and compared with the covering signed root. Nothing is
+//!   deleted.
 //! * `receipted`: ONE `BEGIN IMMEDIATE` transaction re-reads legal holds and open erasures, signs
 //!   the expiry receipt, stores nodes and tiles and appends the `audit.segment.expired` row. A
-//!   hold that exists before it stops the expiry; one that appears after it does not.
+//!   hold that exists before it stops the expiry; one that appears after it does not. The WAL is
+//!   then forced out in full.
 //! * `unlinking`: the segment file, then the original manifest (only once the archived copy is
 //!   proved equal to the receipt).
 //! * `done`: one transaction marks the registry row, deletes the sealed ids and the range's salts,
@@ -17,13 +19,23 @@
 //! A Host with no `tlog_state` keeps today's order and adds the `synchronous` check only
 //! (`story_rulings_v1_6_0.r5_dormant_expiry`): it archives nothing and signs nothing.
 //!
-//! Lock order: the erasure flock, the rotation gate, then the adapter mutex for short
-//! transactions. Rows are read and hashed on a connection of their own, never under the mutex.
+//! **Locks.** Rows are read and hashed on a connection of their own, never under the adapter
+//! mutex. The erasure flock and the rotation gate are taken for ONE segment at a time (the first
+//! pass after `audit_keep_days` is set on an old Host has many due), in that order. A pass
+//! finishes every unfinished expiry, then starts at most [`NEW_SEGMENTS_PER_PASS`] new ones. A
+//! forced checkpoint is made before any lock is taken.
+//!
+//! **A sealed scrub and an authorised expiry exclude each other.** A segment a pending operation
+//! names is never expired, in any state, and a sealed erasure finishes every authorised expiry
+//! (under its own flock and gate) before it scrubs ([`Self::finish_authorised_expiries_locked`]).
+//!
+//! **A full disk** stops an expiry before it frees anything: it must write its archive, nodes,
+//! receipt and a journal row first. The error says so; free space and the expiry resumes.
 
 // maos-control: audit_retention
 
-use super::rotation::DAY_NS;
-use super::scrub_protocol::{evidence_error, io_error};
+use super::rotation::{write_synced, DAY_NS};
+use super::scrub_protocol::{evidence_error, io_error, sync_dir};
 use super::*;
 use maos_tlog::expiry as ex;
 use maos_tlog::{
@@ -34,26 +46,42 @@ use maos_tlog::{
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
-/// Why an expiry left a segment where it is. None of them is an error of the pass.
+/// New segments one pass starts, after it finished the unfinished ones.
+pub const NEW_SEGMENTS_PER_PASS: usize = 4;
+const CHECKPOINT_TRIES: u32 = 3;
+const CHECKPOINT_RETRY: Duration = Duration::from_millis(100);
+
+/// Why an expiry left a segment where it is. None of them is an error of the pass, except the two
+/// that [`TransparencyLogAdapter::expire_segments`] turns into one after the pass is done.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ExpirySkip {
     /// A legal hold or an open erasure names the segment, or cannot be read (fail closed).
     Held,
     /// A sealed scrub of the segment has not finished.
     ScrubPending,
-    /// No evidence key or no manifest key is installed (`retention_key_missing`).
+    /// No evidence key or no manifest key is installed (`retention_key_missing`), or the key
+    /// produced a receipt that does not verify.
     KeyMissing,
     /// The backfill has not finished (E36-REQ-122).
     BackfillIncomplete,
     /// No signed head covers the segment yet (E36-REQ-39).
     NoCoveringHead,
-    /// The tree store broke continuity with its last signed head.
+    /// The tree store broke continuity with its last signed head (`degraded_continuity`).
     ContinuityBroken,
+    /// A registered segment file is missing or changed (`degraded_segment_files`).
+    SegmentFiles,
+    /// A sealed scrub is pending (`degraded_erasure_recovery`).
+    ErasureRecovery,
     /// The policy no longer finds the segment old enough.
     NotDue,
+    /// The segment is due but has not yet been due on two checks an hour apart.
+    NotYetAdmitted,
     /// The range does not rebuild the signed root (`retention_nodes_mismatch`).
     NodesMismatch(String),
+    /// The archived manifest is missing, differs, fails its signature or names other ids.
+    ArchiveUnusable(String),
 }
 
 impl ExpirySkip {
@@ -65,6 +93,11 @@ impl ExpirySkip {
             _ => None,
         }
     }
+
+    /// A skip decided from cheap facts: it does not count against the per-pass limit.
+    fn is_cheap(&self) -> bool {
+        !matches!(self, Self::NodesMismatch(_) | Self::ArchiveUnusable(_))
+    }
 }
 
 /// What one expiry pass did.
@@ -74,12 +107,34 @@ pub struct ExpiryReport {
     pub skipped: Vec<(u64, ExpirySkip)>,
 }
 
+/// The filter of due seqs an [`ExpiryOptions`] carries.
+pub type Admit<'a> = dyn Fn(&[u64]) -> Vec<u64> + 'a;
+
+/// How a pass starts new expiries.
+pub struct ExpiryOptions<'a> {
+    /// At most this many segments are started in a pass (unfinished ones always finish).
+    pub max_new: usize,
+    /// Given the seqs that are due, the ones that may start. The Host's loop passes a
+    /// monotonic-clock gate: a segment must be due on two checks at least an hour apart, so a
+    /// step of the wall clock cannot authorise every unheld segment at once.
+    pub admit: Option<&'a Admit<'a>>,
+}
+
+impl Default for ExpiryOptions<'_> {
+    fn default() -> Self {
+        Self {
+            max_new: NEW_SEGMENTS_PER_PASS,
+            admit: None,
+        }
+    }
+}
+
 /// The durable steps a test stops at, standing in for a kill.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Step {
     /// The `prepared` row and the archived manifest are durable.
     AfterPrepared,
-    /// Verified; the authorising transaction has not begun. No lock is held.
+    /// Verified; the authorising transaction has not begun. No adapter lock is held.
     BeforeAuthorising,
     /// Inside the authorising transaction, before the holds are read. The adapter mutex is held.
     InsideAuthorising,
@@ -129,38 +184,65 @@ fn digest_hex(bytes: &[u8]) -> String {
     maos_tlog::receipt::hex(ring::digest::digest(&ring::digest::SHA256, bytes).as_ref())
 }
 
-fn parse_hash(text: &str) -> Option<Hash> {
-    let digits = text.replace(':', "");
-    if digits.len() != 64 || !digits.bytes().all(|b| b.is_ascii_hexdigit()) {
-        return None;
+pub(super) fn is_disk_full(error: &RotationError) -> bool {
+    let sqlite = |e: &rusqlite::Error| matches!(e, rusqlite::Error::SqliteFailure(f, _) if f.code == rusqlite::ErrorCode::DiskFull);
+    let io = |e: &std::io::Error| e.kind() == std::io::ErrorKind::StorageFull;
+    match error {
+        RotationError::Sqlite(e) => sqlite(e),
+        RotationError::Io(e) => io(e),
+        RotationError::Audit(AuditError::SqliteWriteFatal(e) | AuditError::SqliteRead(e)) => {
+            sqlite(e)
+        }
+        RotationError::Audit(AuditError::Io(e)) => io(e),
+        _ => false,
     }
-    let mut out = [0u8; 32];
-    for (slot, pair) in out.iter_mut().zip(digits.as_bytes().chunks(2)) {
-        *slot = u8::from_str_radix(std::str::from_utf8(pair).ok()?, 16).ok()?;
-    }
-    Some(out)
 }
 
-fn sync_dir(dir: &Path) -> std::io::Result<()> {
-    std::fs::File::open(dir)?.sync_all()
-}
-
-fn write_synced(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    use std::io::Write;
-    let mut file = std::fs::File::create(path)?;
-    file.write_all(bytes)?;
-    file.sync_all()
-}
-
-/// One pass of the expiry over an active store.
-struct Run {
+/// What a pass knows once, before it takes a lock.
+struct Pass {
     dir: PathBuf,
     reader: Connection,
     keep_days: u64,
     now_ns: u64,
     threshold: i64,
-    /// Principals of legal holds and open erasures read before the pass; `None`: unreadable.
+    /// Principals of legal holds and open erasures read once for the pass; `None`: unreadable.
     protected: Option<Vec<String>>,
+}
+
+impl Pass {
+    /// The pass of a resume: it starts nothing, so it needs no policy and no holds.
+    fn resume(dir: PathBuf, reader: Connection) -> Self {
+        Self {
+            dir,
+            reader,
+            keep_days: 0,
+            now_ns: 0,
+            threshold: i64::MIN,
+            protected: None,
+        }
+    }
+
+    /// The pass as one segment sees it, with the registry as it is under that segment's locks.
+    fn run(&self, segments: Vec<SegmentRef>) -> Run<'_> {
+        Run {
+            dir: &self.dir,
+            reader: &self.reader,
+            keep_days: self.keep_days,
+            now_ns: self.now_ns,
+            threshold: self.threshold,
+            protected: self.protected.as_deref(),
+            segments,
+        }
+    }
+}
+
+struct Run<'a> {
+    dir: &'a Path,
+    reader: &'a Connection,
+    keep_days: u64,
+    now_ns: u64,
+    threshold: i64,
+    protected: Option<&'a [String]>,
     /// The registry rows whose files still exist.
     segments: Vec<SegmentRef>,
 }
@@ -185,20 +267,36 @@ enum Gate {
 impl TransparencyLogAdapter {
     /// Delete whole sealed segments older than `keep_days` (floor 90) after they verified against
     /// a signed root. A segment that holds a frame of a legal-held principal or of a principal
-    /// with an open erasure is kept. A segment whose range does not rebuild the signed root is
-    /// kept and the pass ends with `retention_nodes_mismatch`. Returns the expired seqs.
+    /// with an open erasure is kept. Returns the expired seqs. A segment whose range does not
+    /// rebuild the signed root, or whose archived manifest cannot be used, is kept and the pass
+    /// ends with `retention_nodes_mismatch` or an archive error once every other segment was
+    /// handled.
     pub fn expire_segments(&self, keep_days: u64, now_ns: u64) -> Result<Vec<u64>, RotationError> {
-        let report = self.expire_segments_report(keep_days, now_ns)?;
-        if let Some((seq, ExpirySkip::NodesMismatch(detail))) = report
-            .skipped
-            .iter()
-            .find(|(_, skip)| matches!(skip, ExpirySkip::NodesMismatch(_)))
-        {
-            return Err(retention(
-                "retention_nodes_mismatch",
-                Some(*seq),
-                detail.clone(),
-            ));
+        self.expire_segments_with(keep_days, now_ns, &ExpiryOptions::default())
+    }
+
+    /// [`Self::expire_segments`] with the options of a Host's policy loop.
+    pub fn expire_segments_with(
+        &self,
+        keep_days: u64,
+        now_ns: u64,
+        options: &ExpiryOptions<'_>,
+    ) -> Result<Vec<u64>, RotationError> {
+        let report = self.expire_segments_report_with(keep_days, now_ns, options)?;
+        for (seq, skip) in &report.skipped {
+            match skip {
+                ExpirySkip::NodesMismatch(detail) => {
+                    return Err(retention(
+                        "retention_nodes_mismatch",
+                        Some(*seq),
+                        detail.clone(),
+                    ))
+                }
+                ExpirySkip::ArchiveUnusable(why) => {
+                    return Err(RotationError::Archive(*seq, why.clone()))
+                }
+                _ => {}
+            }
         }
         Ok(report.expired)
     }
@@ -209,34 +307,27 @@ impl TransparencyLogAdapter {
         keep_days: u64,
         now_ns: u64,
     ) -> Result<ExpiryReport, RotationError> {
-        if keep_days < KEEP_FLOOR_DAYS {
-            return Err(RotationError::KeepBelowFloor(keep_days));
-        }
-        // Lock order: the erasure flock, then the gate, as every scrub takes them.
-        let _erasure = self.erasure_flock()?;
-        let _gate = self.gate();
+        self.expire_segments_report_with(keep_days, now_ns, &ExpiryOptions::default())
+    }
+
+    pub fn expire_segments_report_with(
+        &self,
+        keep_days: u64,
+        now_ns: u64,
+        options: &ExpiryOptions<'_>,
+    ) -> Result<ExpiryReport, RotationError> {
         let dir = self
             .segments_dir
             .clone()
             .ok_or(RotationError::NoSegmentDirectory)?;
-        let (active, pending) = {
-            let inner = self.inner.lock();
-            let active = store_active(&inner.conn).map_err(ev)?;
-            // A segment a sealed scrub has not finished is never expired: the new file no longer
-            // names the principal, so nothing else would keep it, and recovery needs it.
-            let pending: Vec<i64> = maos_tlog::op::pending_ops(&inner.conn)
-                .map_err(evidence_error)?
-                .into_iter()
-                .map(|op| op.seq)
-                .collect();
-            (active, pending)
-        };
-        let threshold = now_ns.saturating_sub(keep_days.saturating_mul(DAY_NS)) as i64;
+        let active = store_active(&self.inner.lock().conn).map_err(ev)?;
         if active {
-            self.expire_active(dir, keep_days, now_ns, threshold, &pending)
-        } else {
-            self.expire_dormant(&dir, now_ns, threshold, &pending)
+            return self.expire_active(dir, keep_days, now_ns, options);
         }
+        if keep_days < KEEP_FLOOR_DAYS {
+            return Err(RotationError::KeepBelowFloor(keep_days));
+        }
+        self.expire_dormant(&dir, keep_days, now_ns)
     }
 
     /// Before any destructive step: `PRAGMA synchronous` on the writing connection must be FULL
@@ -276,16 +367,34 @@ impl TransparencyLogAdapter {
         Ok(Some(protected))
     }
 
+    fn read_protected(&self) -> Result<Option<Vec<String>>, RotationError> {
+        let inner = self.inner.lock();
+        let authority = inner
+            .legal_hold_authority
+            .ok_or(AuditError::LegalHoldAuthorityUnbound)?;
+        Ok(Self::protected_principals(&inner.conn, authority)?)
+    }
+
     // ── a Host with no tree store ───────────────────────────────────────────────
 
     /// Today's expiry, in today's order, with the durability check added.
     fn expire_dormant(
         &self,
         dir: &Path,
+        keep_days: u64,
         now_ns: u64,
-        threshold: i64,
-        pending: &[i64],
     ) -> Result<ExpiryReport, RotationError> {
+        // Lock order: the erasure flock, then the gate, as every scrub takes them.
+        let _erasure = self.erasure_flock()?;
+        let _gate = self.gate();
+        // A segment a sealed scrub has not finished is never expired: the new file no longer
+        // names the principal, so nothing else would keep it, and recovery needs it.
+        let pending: Vec<i64> = maos_tlog::op::pending_ops(&self.inner.lock().conn)
+            .map_err(evidence_error)?
+            .into_iter()
+            .map(|op| op.seq)
+            .collect();
+        let threshold = now_ns.saturating_sub(keep_days.saturating_mul(DAY_NS)) as i64;
         let mut report = ExpiryReport::default();
         let segments = self.segment_registry()?;
         let mut candidates: Vec<&SegmentRef> = Vec::new();
@@ -304,16 +413,9 @@ impl TransparencyLogAdapter {
         }
         self.require_full_synchronous()?;
         // Fail closed: holds that cannot be read, or an open erasure with no readable subject.
-        let mut protected: Vec<String> = self
-            .list_legal_holds()?
-            .into_iter()
-            .map(|hold| hold.principal_id)
-            .collect();
-        let open = self.outstanding_forget_intents(None)?;
-        if open.iter().any(|(_, principal, _)| principal.is_none()) {
+        let Some(protected) = self.read_protected()? else {
             return Ok(report);
-        }
-        protected.extend(open.into_iter().filter_map(|(_, principal, _)| principal));
+        };
         for segment in candidates {
             let sealed = self.open_segment(segment)?;
             if protected
@@ -373,82 +475,242 @@ impl TransparencyLogAdapter {
         Ok(open_log_connection(&path, LogRole::ReadOnly)?)
     }
 
+    /// The typed states a new expiry waits on: `degraded_continuity`, `degraded_segment_files`
+    /// and `degraded_erasure_recovery`. Read with no lock held.
+    fn expiry_blocker(&self) -> Result<Option<ExpirySkip>, RotationError> {
+        let state = self.evidence_state()?;
+        Ok(if state.degraded_continuity.is_some() {
+            Some(ExpirySkip::ContinuityBroken)
+        } else if state.degraded_segment_files.is_some() {
+            Some(ExpirySkip::SegmentFiles)
+        } else if state.erasure.degraded_erasure_recovery.is_some() {
+            Some(ExpirySkip::ErasureRecovery)
+        } else {
+            None
+        })
+    }
+
     fn expire_active(
         &self,
         dir: PathBuf,
         keep_days: u64,
         now_ns: u64,
-        threshold: i64,
-        scrubs: &[i64],
+        options: &ExpiryOptions<'_>,
     ) -> Result<ExpiryReport, RotationError> {
         let mut report = ExpiryReport::default();
         let reader = self.store_reader()?;
-        let rows = ex::read_expired(&reader).map_err(ev)?;
+        let index = ex::read_expired_index(&reader).map_err(ev)?;
         let registry = self.segment_registry()?;
-        // Pending expiries run before ordinary candidates (E36-REQ-190).
-        let mut work: Vec<(SegmentRef, Option<ex::ExpiredRow>)> = Vec::new();
-        for row in rows.iter().filter(|r| r.state != ExpiryState::Done) {
-            let segment = registry
-                .iter()
-                .find(|s| s.seq as i64 == row.seq && s.expired_at_ns.is_none())
-                .ok_or_else(|| {
-                    RotationError::SegmentUnavailable(
-                        row.seq as u64,
-                        "an unfinished expiry names a segment the registry no longer lists".into(),
-                    )
-                })?;
-            work.push((segment.clone(), Some(row.clone())));
-        }
-        for segment in registry
+        let threshold = now_ns.saturating_sub(keep_days.saturating_mul(DAY_NS)) as i64;
+        let below_floor = keep_days < KEEP_FLOOR_DAYS;
+        let unfinished: Vec<(u64, ExpiryState)> = index
             .iter()
-            .filter(|s| s.expired_at_ns.is_none() && s.max_timestamp_ns < threshold)
-            .filter(|s| !rows.iter().any(|r| r.seq == s.seq as i64))
-        {
-            if scrubs.contains(&(segment.seq as i64)) {
-                report.skipped.push((segment.seq, ExpirySkip::ScrubPending));
+            .filter(|(_, state)| *state != ExpiryState::Done)
+            .map(|(seq, state)| (*seq as u64, *state))
+            .collect();
+        let due: Vec<u64> = if below_floor {
+            Vec::new()
+        } else {
+            registry
+                .iter()
+                .filter(|s| s.expired_at_ns.is_none() && s.max_timestamp_ns < threshold)
+                .filter(|s| !index.iter().any(|(seq, _)| *seq == s.seq as i64))
+                .map(|s| s.seq)
+                .collect()
+        };
+        if unfinished.is_empty() && due.is_empty() {
+            return if below_floor {
+                Err(RotationError::KeepBelowFloor(keep_days))
             } else {
-                work.push((segment.clone(), None));
-            }
+                Ok(report)
+            };
         }
-        if work.is_empty() {
-            return Ok(report);
+        let blocker = self.expiry_blocker()?;
+        // A head covering what rotation just sealed: made before any lock is taken. A failed
+        // forced head leaves the covering-head wait to decide.
+        if !due.is_empty() && blocker.is_none() {
+            let _ = self.force_checkpoint();
         }
         self.require_full_synchronous()?;
-        let protected = {
-            let inner = self.inner.lock();
-            match inner.legal_hold_authority {
-                Some(authority) => Self::protected_principals(&inner.conn, authority)?,
-                None => return Err(AuditError::LegalHoldAuthorityUnbound.into()),
-            }
-        };
-        let run = Run {
+        let needs_holds = !due.is_empty()
+            || unfinished
+                .iter()
+                .any(|(_, state)| *state == ExpiryState::Prepared);
+        let pass = Pass {
             dir,
             reader,
             keep_days,
             now_ns,
             threshold,
-            protected,
-            segments: registry
-                .into_iter()
-                .filter(|s| s.expired_at_ns.is_none())
-                .collect(),
+            protected: if needs_holds {
+                self.read_protected()?
+            } else {
+                None
+            },
         };
-        for (segment, row) in work {
-            if row
-                .as_ref()
-                .is_some_and(|r| r.state == ExpiryState::Prepared)
-                && scrubs.contains(&(segment.seq as i64))
-            {
-                self.undo_prepared(&run, &segment)?;
-                report.skipped.push((segment.seq, ExpirySkip::ScrubPending));
+        // Unfinished expiries first (E36-REQ-190), then at most `max_new` new ones.
+        for (seq, _) in unfinished {
+            match self.expire_unit(&pass, seq, &blocker)? {
+                Outcome::Expired => report.expired.push(seq),
+                Outcome::Skipped(skip) => report.skipped.push((seq, skip)),
+            }
+        }
+        if below_floor {
+            return Err(RotationError::KeepBelowFloor(keep_days));
+        }
+        let admitted = match options.admit {
+            Some(admit) => admit(&due),
+            None => due.clone(),
+        };
+        let mut started = 0;
+        for seq in due {
+            if !admitted.contains(&seq) {
+                report.skipped.push((seq, ExpirySkip::NotYetAdmitted));
                 continue;
             }
-            match self.expire_one(&run, &segment, row)? {
-                Outcome::Expired => report.expired.push(segment.seq),
-                Outcome::Skipped(skip) => report.skipped.push((segment.seq, skip)),
+            if started >= options.max_new {
+                break;
+            }
+            match self.expire_unit(&pass, seq, &blocker)? {
+                Outcome::Expired => {
+                    started += 1;
+                    report.expired.push(seq);
+                }
+                Outcome::Skipped(skip) => {
+                    if !skip.is_cheap() {
+                        started += 1;
+                    }
+                    report.skipped.push((seq, skip));
+                }
             }
         }
         Ok(report)
+    }
+
+    /// Finish every expiry whose receipt is committed, whatever the policy says now: what a
+    /// kill left must not wait for `audit_keep_days` to be set again (E36-REQ-190). Run at boot
+    /// and on every policy tick.
+    pub fn resume_pending_expiries(&self) -> Result<ExpiryReport, RotationError> {
+        let mut report = ExpiryReport::default();
+        let Some(dir) = self.segments_dir.clone() else {
+            return Ok(report);
+        };
+        if !store_active(&self.inner.lock().conn).map_err(ev)? {
+            return Ok(report);
+        }
+        let reader = self.store_reader()?;
+        let authorised: Vec<u64> = ex::read_expired_index(&reader)
+            .map_err(ev)?
+            .into_iter()
+            .filter(|(_, state)| matches!(state, ExpiryState::Receipted | ExpiryState::Unlinking))
+            .map(|(seq, _)| seq as u64)
+            .collect();
+        if authorised.is_empty() {
+            return Ok(report);
+        }
+        self.require_full_synchronous()?;
+        let pass = Pass::resume(dir, reader);
+        for seq in authorised {
+            match self.expire_unit(&pass, seq, &None)? {
+                Outcome::Expired => report.expired.push(seq),
+                Outcome::Skipped(skip) => report.skipped.push((seq, skip)),
+            }
+        }
+        Ok(report)
+    }
+
+    /// The sealed erasure's first step under its own flock and gate: every expiry whose receipt
+    /// is committed is finished, so a reseal never starts beside an authorised unlink.
+    pub(super) fn finish_authorised_expiries_locked(&self) -> Result<(), AuditError> {
+        let io = |error: RotationError| AuditError::Io(io_error(error.to_string()));
+        let Some(dir) = self.segments_dir.clone() else {
+            return Ok(());
+        };
+        if !store_active(&self.inner.lock().conn).map_err(evidence_error)? {
+            return Ok(());
+        }
+        let reader = self.store_reader().map_err(io)?;
+        let index = ex::read_expired_index(&reader).map_err(evidence_error)?;
+        let pass = Pass::resume(dir, reader);
+        for (seq, state) in index
+            .into_iter()
+            .filter(|(_, state)| matches!(state, ExpiryState::Receipted | ExpiryState::Unlinking))
+        {
+            let registry = self.segment_registry()?;
+            let Some(segment) = registry
+                .iter()
+                .find(|s| s.seq as i64 == seq && s.expired_at_ns.is_none())
+                .cloned()
+            else {
+                continue;
+            };
+            let run = pass.run(
+                registry
+                    .into_iter()
+                    .filter(|s| s.expired_at_ns.is_none())
+                    .collect(),
+            );
+            self.expire_one(&run, &segment, Some(state)).map_err(io)?;
+        }
+        Ok(())
+    }
+
+    /// One segment under its own flock and gate, resuming from the state its row records.
+    fn expire_unit(
+        &self,
+        pass: &Pass,
+        seq: u64,
+        blocker: &Option<ExpirySkip>,
+    ) -> Result<Outcome, RotationError> {
+        // Lock order: the erasure flock, then the gate, as every scrub takes them.
+        let _erasure = self.erasure_flock()?;
+        let _gate = self.gate();
+        let registry = self.segment_registry()?;
+        let Some(segment) = registry
+            .iter()
+            .find(|s| s.seq == seq && s.expired_at_ns.is_none())
+            .cloned()
+        else {
+            return Ok(Outcome::Skipped(ExpirySkip::NotDue));
+        };
+        let scrubs: Vec<i64> = maos_tlog::op::pending_ops(&self.inner.lock().conn)
+            .map_err(evidence_error)?
+            .into_iter()
+            .map(|op| op.seq)
+            .collect();
+        let state = ex::read_expired_index(&pass.reader)
+            .map_err(ev)?
+            .into_iter()
+            .find(|(s, _)| *s as u64 == seq)
+            .map(|(_, state)| state);
+        let starting = matches!(state, None | Some(ExpiryState::Prepared));
+        // A segment a sealed scrub names is kept, whatever state its expiry is in.
+        let waiting = if scrubs.contains(&(seq as i64)) {
+            Some(ExpirySkip::ScrubPending)
+        } else if starting {
+            blocker.clone()
+        } else {
+            None
+        };
+        if let Some(skip) = waiting {
+            if state == Some(ExpiryState::Prepared) {
+                self.undo_prepared(&pass.dir, &segment)?;
+            }
+            return Ok(Outcome::Skipped(skip));
+        }
+        let run = pass.run(
+            registry
+                .into_iter()
+                .filter(|s| s.expired_at_ns.is_none())
+                .collect(),
+        );
+        match self.expire_one(&run, &segment, state) {
+            Err(RotationError::Archive(_, why)) => {
+                Ok(Outcome::Skipped(ExpirySkip::ArchiveUnusable(why)))
+            }
+            Err(error) if is_disk_full(&error) => Err(RotationError::DiskFull(error.to_string())),
+            other => other,
+        }
     }
 
     #[cfg_attr(not(test), allow(unused_variables, clippy::unused_self))]
@@ -469,23 +731,23 @@ impl TransparencyLogAdapter {
         Ok(())
     }
 
-    /// One segment through the state machine, resuming from the state its row records.
+    /// One segment through the state machine, from `state`.
     fn expire_one(
         &self,
-        run: &Run,
+        run: &Run<'_>,
         segment: &SegmentRef,
-        row: Option<ex::ExpiredRow>,
+        state: Option<ExpiryState>,
     ) -> Result<Outcome, RotationError> {
-        let mut state = row.as_ref().map(|r| r.state);
+        let mut state = state;
         if state.is_none() || state == Some(ExpiryState::Prepared) {
-            let tree = read_state(&run.reader)
+            let tree = read_state(run.reader)
                 .map_err(ev)?
                 .ok_or_else(|| ev(CycleError::StateAbsent))?;
             let go = match self.eligible(run, segment, &tree)? {
                 Gate::Go(go) => go,
                 Gate::Skip(skip) => {
                     if state.is_some() {
-                        self.undo_prepared(run, segment)?;
+                        self.undo_prepared(run.dir, segment)?;
                     }
                     return Ok(Outcome::Skipped(skip));
                 }
@@ -495,19 +757,22 @@ impl TransparencyLogAdapter {
             }
             // The archive is made again when it is missing or differs, never trusted.
             if let Err(error) = self.archive_manifest(run, segment) {
-                self.undo_prepared(run, segment)?;
+                self.undo_prepared(run.dir, segment)?;
                 return Err(error);
             }
             self.expiry_reached(Step::AfterPrepared)?;
             match self.verify_and_authorise(run, segment, &tree, &go)? {
                 Ok(()) => state = Some(ExpiryState::Receipted),
                 Err(skip) => {
-                    self.undo_prepared(run, segment)?;
+                    self.undo_prepared(run.dir, segment)?;
                     return Ok(Outcome::Skipped(skip));
                 }
             }
         }
         if state == Some(ExpiryState::Receipted) {
+            // Forced out of the WAL on every path to the unlink, also on a resume.
+            self.checkpoint_after_receipt(segment)?;
+            self.expiry_reached(Step::AfterReceipted)?;
             self.set_state(segment, ExpiryState::Unlinking)?;
             self.expiry_reached(Step::AfterUnlinkingState)?;
         }
@@ -518,10 +783,33 @@ impl TransparencyLogAdapter {
         Ok(Outcome::Expired)
     }
 
+    /// `wal_checkpoint(FULL)` after the receipt (E36-REQ-166), retried with the adapter mutex
+    /// released between tries; a long reader that never lets it finish stops the unlink.
+    fn checkpoint_after_receipt(&self, segment: &SegmentRef) -> Result<(), RotationError> {
+        for attempt in 1..=CHECKPOINT_TRIES {
+            let busy: i64 =
+                self.inner
+                    .lock()
+                    .conn
+                    .query_row("PRAGMA wal_checkpoint(FULL)", [], |row| row.get(0))?;
+            if busy == 0 {
+                return Ok(());
+            }
+            if attempt < CHECKPOINT_TRIES {
+                std::thread::sleep(CHECKPOINT_RETRY);
+            }
+        }
+        Err(retention(
+            "retention_durability",
+            Some(segment.seq),
+            "the WAL could not be checkpointed in full after the receipt; the expiry resumes next pass",
+        ))
+    }
+
     /// Eligibility, checked first (`retention.expiry_state_machine.states.eligibility`).
     fn eligible(
         &self,
-        run: &Run,
+        run: &Run<'_>,
         segment: &SegmentRef,
         tree: &TreeState,
     ) -> Result<Gate, RotationError> {
@@ -549,14 +837,14 @@ impl TransparencyLogAdapter {
         if tree.leafed_through_id < segment.last_rowid {
             return skip(ExpirySkip::NoCoveringHead);
         }
-        let (first, end) = match Self::positions(&run.reader, segment)? {
+        let (first, end) = match Self::positions(run.reader, segment)? {
             Ok(positions) => positions,
             Err(why) => return skip(ExpirySkip::NodesMismatch(why)),
         };
-        let Some(head) = covering_head(&run.reader, end).map_err(ev)? else {
+        let Some(head) = covering_head(run.reader, end).map_err(ev)? else {
             return skip(ExpirySkip::NoCoveringHead);
         };
-        let Some(protected) = &run.protected else {
+        let Some(protected) = run.protected else {
             return skip(ExpirySkip::Held);
         };
         if self.names_segment(segment, protected)? {
@@ -615,34 +903,35 @@ impl TransparencyLogAdapter {
         Ok(())
     }
 
-    /// Remove a `prepared` row and the archived copy it made: nothing was unlinked.
-    fn undo_prepared(&self, run: &Run, segment: &SegmentRef) -> Result<(), RotationError> {
-        {
-            let mut inner = self.inner.lock();
-            let transaction = inner
-                .conn
-                .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-            ex::delete_prepared(&transaction, segment.seq as i64).map_err(ev)?;
-            transaction.commit()?;
-        }
-        let archive = run.dir.join(EXPIRED_DIR_NAME).join(segment.manifest_name());
+    /// Remove the archived copy and then the `prepared` row it belongs to: nothing was unlinked.
+    /// The copy goes first, so a kill between the two leaves a row the next pass undoes or
+    /// resumes, never a file nobody owns in the directory that is kept for ever.
+    fn undo_prepared(&self, dir: &Path, segment: &SegmentRef) -> Result<(), RotationError> {
+        let archive = dir.join(EXPIRED_DIR_NAME).join(segment.manifest_name());
         match std::fs::remove_file(&archive) {
-            Ok(()) => sync_dir(&run.dir.join(EXPIRED_DIR_NAME))?,
+            Ok(()) => sync_dir(&dir.join(EXPIRED_DIR_NAME))?,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
             Err(error) => return Err(error.into()),
         }
+        let mut inner = self.inner.lock();
+        let transaction = inner
+            .conn
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        ex::delete_prepared(&transaction, segment.seq as i64).map_err(ev)?;
+        transaction.commit()?;
         Ok(())
     }
 
     /// Copy the manifest to `segments/expired/<seq:010>.manifest.json` (fsync the file and the
-    /// directory) and check that its digest is the registry's and its signature verifies
-    /// (E36-REQ-148). A copy that is already there and right is kept.
-    fn archive_manifest(&self, run: &Run, segment: &SegmentRef) -> Result<(), RotationError> {
+    /// directory) and check that its digest is the registry's, its signature verifies and it names
+    /// the ids and the row count the receipt will bind (E36-REQ-148; the verifier compares the
+    /// same four fields, `expiry_unrecorded`). A copy that is already there and right is kept.
+    fn archive_manifest(&self, run: &Run<'_>, segment: &SegmentRef) -> Result<(), RotationError> {
         let bad = |why: String| RotationError::Archive(segment.seq, why);
         let wanted = segment.manifest_sha256.replace(':', "");
         let target_dir = run.dir.join(EXPIRED_DIR_NAME);
         std::fs::create_dir_all(&target_dir)?;
-        sync_dir(&run.dir)?;
+        sync_dir(run.dir)?;
         let target = target_dir.join(segment.manifest_name());
         let existing = std::fs::read(&target).ok();
         let bytes = match existing {
@@ -665,6 +954,20 @@ impl TransparencyLogAdapter {
             .get()
             .ok_or_else(|| bad("no segment sealer is installed to check the signature".into()))?;
         sealer.verify_manifest(&bytes).map_err(bad)?;
+        let named: serde_json::Value = serde_json::from_slice(&bytes)
+            .map_err(|error| bad(format!("the manifest is not JSON: {error}")))?;
+        for (key, want) in [
+            ("after_rowid", segment.after_rowid),
+            ("first_rowid", segment.first_rowid),
+            ("last_rowid", segment.last_rowid),
+            ("row_count", segment.row_count as i64),
+        ] {
+            if named[key].as_i64() != Some(want) {
+                return Err(bad(format!(
+                    "the manifest's {key} is not the registry's {want}"
+                )));
+            }
+        }
         Ok(())
     }
 
@@ -672,7 +975,7 @@ impl TransparencyLogAdapter {
     /// -189). `Err(skip)` leaves the `prepared` row for the caller to undo.
     fn verify_and_authorise(
         &self,
-        run: &Run,
+        run: &Run<'_>,
         segment: &SegmentRef,
         tree: &TreeState,
         go: &Go,
@@ -694,7 +997,7 @@ impl TransparencyLogAdapter {
         };
         let range = RangeTree::new(go.first, leaves);
         let verified = match maos_tlog::verify_range(
-            &run.reader,
+            run.reader,
             &range,
             segment.seq as i64,
             tree.leaf_count,
@@ -710,9 +1013,11 @@ impl TransparencyLogAdapter {
         let nodes_blob = ex::encode_nodes(&verified.nodes);
         let tiles_blob = ex::encode_tiles(&verified.tiles);
         let nodes_digest = maos_tlog::nodes_sha256(&verified.nodes);
-        let manifest_digest = parse_hash(&segment.manifest_sha256).ok_or_else(|| {
-            RotationError::Archive(segment.seq, "the registry digest is not 32 bytes".into())
-        })?;
+        let manifest_digest = maos_tlog::receipt::unhex(&segment.manifest_sha256.replace(':', ""))
+            .and_then(|bytes| Hash::try_from(bytes).ok())
+            .ok_or_else(|| {
+                RotationError::Archive(segment.seq, "the registry digest is not 32 bytes".into())
+            })?;
         let Signing::Preferred(signer) = self.live_signing() else {
             return Ok(Err(ExpirySkip::KeyMissing));
         };
@@ -735,17 +1040,14 @@ impl TransparencyLogAdapter {
         self.expiry_reached(Step::InsideAuthorising)?;
         // The one place holds are read for the decision: inside the write transaction that
         // authorises the unlink (E36-REQ-149, -189). Hold acquisition is a write on this database,
-        // so it serialises with this transaction.
+        // so it serialises with this transaction. The pass read them once; only principals it did
+        // not see are scanned here.
         let Some(protected) = Self::protected_principals(&transaction, authority)? else {
             return Ok(Err(ExpirySkip::Held));
         };
         let unseen: Vec<String> = protected
             .into_iter()
-            .filter(|principal| {
-                !run.protected
-                    .as_ref()
-                    .is_some_and(|seen| seen.contains(principal))
-            })
+            .filter(|principal| !run.protected.is_some_and(|seen| seen.contains(principal)))
             .collect();
         if self.names_segment(segment, &unseen)? {
             return Ok(Err(ExpirySkip::Held));
@@ -776,6 +1078,13 @@ impl TransparencyLogAdapter {
         else {
             return Ok(Err(ExpirySkip::KeyMissing));
         };
+        // A receipt that does not verify under the key that signed it is never stored.
+        if ring::signature::UnparsedPublicKey::new(&ring::signature::ED25519, &signature.public_key)
+            .verify(body.as_bytes(), &signature.signature)
+            .is_err()
+        {
+            return Ok(Err(ExpirySkip::KeyMissing));
+        }
         let line = maos_tlog::receipt::receipt_line(
             "expiry",
             &body,
@@ -822,22 +1131,6 @@ impl TransparencyLogAdapter {
             .map_err(AuditError::SqliteWriteFatal)?;
         transaction.commit()?;
         *last_frame_id = frame_id;
-        // The receipt must be on disk before anything is unlinked (E36-REQ-166).
-        let (busy, _, _): (i64, i64, i64) =
-            inner
-                .conn
-                .query_row("PRAGMA wal_checkpoint(FULL)", [], |row| {
-                    Ok((row.get(0)?, row.get(1)?, row.get(2)?))
-                })?;
-        drop(inner);
-        if busy != 0 {
-            return Err(retention(
-                "retention_durability",
-                Some(segment.seq),
-                "the WAL could not be checkpointed in full after the receipt; the expiry resumes next pass",
-            ));
-        }
-        self.expiry_reached(Step::AfterReceipted)?;
         Ok(Ok(()))
     }
 
@@ -851,27 +1144,43 @@ impl TransparencyLogAdapter {
         Ok(())
     }
 
+    /// The manifest digest and the time the receipt of an authorised expiry signed.
+    fn receipt_fields(
+        &self,
+        run: &Run<'_>,
+        segment: &SegmentRef,
+    ) -> Result<(String, u64), RotationError> {
+        let bad = |why: &str| RotationError::Archive(segment.seq, why.to_owned());
+        let row = ex::read_expired_one(run.reader, segment.seq as i64)
+            .map_err(ev)?
+            .ok_or_else(|| bad("the expiry row is missing"))?;
+        let line = row
+            .receipt
+            .ok_or_else(|| bad("the expiry has no receipt"))?;
+        let body = maos_tlog::receipt::body_of_line(&line)
+            .ok_or_else(|| bad("the receipt is unreadable"))?;
+        let field = |key: &str| {
+            body.lines()
+                .find_map(|l| l.strip_prefix(key).map(str::to_owned))
+        };
+        let digest =
+            field("manifest_sha256=").ok_or_else(|| bad("the receipt names no manifest digest"))?;
+        let now_ns = field("now_ns=")
+            .and_then(|text| text.parse().ok())
+            .ok_or_else(|| bad("the receipt names no time"))?;
+        Ok((digest, now_ns))
+    }
+
     /// The unlinks. A missing or mismatched archive prevents both; the original manifest is
     /// removed only when the archived copy exists and equals the receipt; a missing source is
-    /// accepted only because the archive matches (E36-REQ-191).
-    fn unlink(&self, run: &Run, segment: &SegmentRef) -> Result<(), RotationError> {
+    /// accepted only because the archive matches (E36-REQ-191). The archive and its directory are
+    /// made durable first: a resume may find an archive a kill left unsynced.
+    fn unlink(&self, run: &Run<'_>, segment: &SegmentRef) -> Result<(), RotationError> {
         self.require_full_synchronous()?;
         let bad = |why: String| RotationError::Archive(segment.seq, why);
-        let receipted = ex::read_expired(&run.reader)
-            .map_err(ev)?
-            .into_iter()
-            .find(|r| r.seq == segment.seq as i64)
-            .ok_or_else(|| bad("the expiry row is missing".into()))?;
-        let line = receipted
-            .receipt
-            .ok_or_else(|| bad("the expiry has no receipt".into()))?;
-        let signed = maos_tlog::receipt::body_of_line(&line)
-            .and_then(|body| {
-                body.lines()
-                    .find_map(|l| l.strip_prefix("manifest_sha256=").map(str::to_owned))
-            })
-            .ok_or_else(|| bad("the receipt names no manifest digest".into()))?;
-        let archive = run.dir.join(EXPIRED_DIR_NAME).join(segment.manifest_name());
+        let (signed, _) = self.receipt_fields(run, segment)?;
+        let archive_dir = run.dir.join(EXPIRED_DIR_NAME);
+        let archive = archive_dir.join(segment.manifest_name());
         let archived = std::fs::read(&archive)
             .map_err(|error| bad(format!("the archived manifest cannot be read: {error}")))?;
         if digest_hex(&archived) != signed {
@@ -879,6 +1188,8 @@ impl TransparencyLogAdapter {
                 "the archived manifest is not the one the receipt names".into(),
             ));
         }
+        std::fs::File::open(&archive)?.sync_all()?;
+        sync_dir(&archive_dir)?;
         match std::fs::remove_file(run.dir.join(segment.file_name())) {
             Ok(()) => {}
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
@@ -890,20 +1201,22 @@ impl TransparencyLogAdapter {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
             Err(error) => return Err(error.into()),
         }
-        sync_dir(&run.dir)?;
+        sync_dir(run.dir)?;
         Ok(())
     }
 
     /// `done`: the registry row, the sealed ids and the range's salts, shred rows and scrub
-    /// receipts, in one transaction (E36-REQ-167).
-    fn finish(&self, run: &Run, segment: &SegmentRef) -> Result<(), RotationError> {
+    /// receipts, in one transaction (E36-REQ-167). The registry row carries the time the receipt
+    /// signed, also when a resume finishes it.
+    fn finish(&self, run: &Run<'_>, segment: &SegmentRef) -> Result<(), RotationError> {
+        let (_, now_ns) = self.receipt_fields(run, segment)?;
         let mut inner = self.inner.lock();
         let transaction = inner
             .conn
             .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         transaction.execute(
             "UPDATE transparency_log_segments SET expired_at_ns = ?1 WHERE seq = ?2",
-            rusqlite::params![run.now_ns as i64, segment.seq as i64],
+            rusqlite::params![now_ns as i64, segment.seq as i64],
         )?;
         transaction.execute(
             "DELETE FROM transparency_log_sealed_ids WHERE segment_seq = ?1",
@@ -956,13 +1269,26 @@ enum Source {
 /// file. A row with neither a salt nor a commitment cannot be proved and is `Corrupt`.
 struct LeafWalker<'a> {
     adapter: &'a TransparencyLogAdapter,
-    run: &'a Run,
+    run: &'a Run<'a>,
     open: RefCell<HashMap<u64, Connection>>,
-    window: RefCell<Option<(Source, Vec<RawRow>)>>,
+    window: RefCell<Option<Window>>,
+}
+
+/// The salt or the shredded commitment a row's leaf is built from.
+enum Commit {
+    Salt(maos_tlog::Salt),
+    Shredded(Hash),
+}
+
+/// One fetch of rows with the salts and commitments of their ids, read in two statements and not
+/// two per row.
+struct Window {
+    rows: Vec<RawRow>,
+    commits: HashMap<i64, Commit>,
 }
 
 impl<'a> LeafWalker<'a> {
-    fn new(adapter: &'a TransparencyLogAdapter, run: &'a Run) -> Self {
+    fn new(adapter: &'a TransparencyLogAdapter, run: &'a Run<'a>) -> Self {
         Self {
             adapter,
             run,
@@ -985,45 +1311,47 @@ impl<'a> LeafWalker<'a> {
         f: impl FnOnce(&Connection) -> Result<T, CycleError>,
     ) -> Result<T, CycleError> {
         match source {
-            Source::Live => f(&self.run.reader),
+            Source::Live => f(self.run.reader),
             Source::Segment(seq) => {
                 let mut open = self.open.borrow_mut();
-                if !open.contains_key(&seq) {
-                    let segment =
-                        self.run
-                            .segments
-                            .iter()
-                            .find(|s| s.seq == seq)
-                            .ok_or_else(|| {
-                                CycleError::Corrupt(format!("segment {seq} is not registered"))
-                            })?;
-                    let conn = self.adapter.open_segment(segment).map_err(|error| {
-                        CycleError::Corrupt(format!("segment {seq} cannot be opened: {error}"))
-                    })?;
-                    open.insert(seq, conn);
-                }
-                f(&open[&seq])
+                let conn = match open.entry(seq) {
+                    std::collections::hash_map::Entry::Occupied(held) => held.into_mut(),
+                    std::collections::hash_map::Entry::Vacant(slot) => {
+                        let segment =
+                            self.run
+                                .segments
+                                .iter()
+                                .find(|s| s.seq == seq)
+                                .ok_or_else(|| {
+                                    CycleError::Corrupt(format!("segment {seq} is not registered"))
+                                })?;
+                        let conn = self.adapter.open_segment(segment).map_err(|error| {
+                            CycleError::Corrupt(format!("segment {seq} cannot be opened: {error}"))
+                        })?;
+                        slot.insert(conn)
+                    }
+                };
+                f(conn)
             }
         }
     }
 
     /// The leaf of the row with insertion id `id`.
     fn row_leaf(&self, id: i64) -> Result<Hash, CycleError> {
-        let source = self.source_of(id);
+        // Insertion ids are unique across the files, so a row in the held window is the row.
         let cached = {
             let window = self.window.borrow();
-            window.as_ref().and_then(|(held, rows)| {
-                if *held != source {
-                    return None;
-                }
-                rows.binary_search_by_key(&id, RawRow::insertion_id)
+            window.as_ref().and_then(|held| {
+                held.rows
+                    .binary_search_by_key(&id, RawRow::insertion_id)
                     .ok()
-                    .map(|at| self.leaf_of(&rows[at]))
+                    .map(|at| Self::leaf_of(&held.rows[at], &held.commits))
             })
         };
         if let Some(leaf) = cached {
             return leaf;
         }
+        let source = self.source_of(id);
         let upper = match source {
             Source::Live => i64::MAX,
             Source::Segment(seq) => self
@@ -1045,47 +1373,62 @@ impl<'a> LeafWalker<'a> {
             }
             Ok(rows)
         })?;
-        let leaf = match rows.first() {
-            Some(first) if first.insertion_id() == id => self.leaf_of(first)?,
-            _ => {
-                return Err(CycleError::Corrupt(format!(
-                    "row {id} is missing from its file"
-                )))
-            }
+        let (Some(first), Some(last)) = (rows.first(), rows.last()) else {
+            return Err(CycleError::Corrupt(format!(
+                "row {id} is missing from its file"
+            )));
         };
-        *self.window.borrow_mut() = Some((source, rows));
+        if first.insertion_id() != id {
+            return Err(CycleError::Corrupt(format!(
+                "row {id} is missing from its file"
+            )));
+        }
+        let commits = self.commits(id, last.insertion_id())?;
+        let leaf = Self::leaf_of(first, &commits)?;
+        *self.window.borrow_mut() = Some(Window { rows, commits });
         Ok(leaf)
     }
 
-    /// The leaf from the shredded commitment when there is one, else from the salt.
-    fn leaf_of(&self, row: &RawRow) -> Result<Hash, CycleError> {
-        let id = row.insertion_id();
+    /// The salts and the shredded commitments of the ids `first..=last`. A shredded commitment
+    /// wins over a salt that should no longer exist.
+    fn commits(&self, first: i64, last: i64) -> Result<HashMap<i64, Commit>, CycleError> {
         let store = &self.run.reader;
-        let shredded: Option<Vec<u8>> = store
-            .query_row(
-                "SELECT payload_commitment FROM tlog_shred WHERE insertion_id = ?1",
-                [id],
-                |r| r.get(0),
-            )
-            .optional()?;
-        if let Some(stored) = shredded {
-            let pc = Hash::try_from(stored.as_slice())
-                .map_err(|_| CycleError::Corrupt(format!("tlog_shred {id} is not 32 bytes")))?;
-            return Ok(row.leaf(&pc));
+        let mut out = HashMap::new();
+        let mut salts = store.prepare_cached(
+            "SELECT insertion_id, salt FROM tlog_salt WHERE insertion_id BETWEEN ?1 AND ?2",
+        )?;
+        let mut found = salts.query([first, last])?;
+        while let Some(row) = found.next()? {
+            let id: i64 = row.get(0)?;
+            let bytes: Vec<u8> = row.get(1)?;
+            let salt = maos_tlog::Salt::try_from(bytes.as_slice())
+                .map_err(|_| CycleError::Corrupt(format!("tlog_salt {id} is not 16 bytes")))?;
+            out.insert(id, Commit::Salt(salt));
         }
-        let salt: Option<Vec<u8>> = store
-            .query_row(
-                "SELECT salt FROM tlog_salt WHERE insertion_id = ?1",
-                [id],
-                |r| r.get(0),
-            )
-            .optional()?;
-        let salt = salt.ok_or_else(|| {
-            CycleError::Corrupt(format!("row {id} has neither a salt nor a commitment"))
-        })?;
-        let salt = maos_tlog::Salt::try_from(salt.as_slice())
-            .map_err(|_| CycleError::Corrupt(format!("tlog_salt {id} is not 16 bytes")))?;
-        Ok(row.leaf(&row.commitment(&salt)))
+        let mut shreds = store.prepare_cached(
+            "SELECT insertion_id, payload_commitment FROM tlog_shred
+             WHERE insertion_id BETWEEN ?1 AND ?2",
+        )?;
+        let mut found = shreds.query([first, last])?;
+        while let Some(row) = found.next()? {
+            let id: i64 = row.get(0)?;
+            let bytes: Vec<u8> = row.get(1)?;
+            let pc = Hash::try_from(bytes.as_slice())
+                .map_err(|_| CycleError::Corrupt(format!("tlog_shred {id} is not 32 bytes")))?;
+            out.insert(id, Commit::Shredded(pc));
+        }
+        Ok(out)
+    }
+
+    fn leaf_of(row: &RawRow, commits: &HashMap<i64, Commit>) -> Result<Hash, CycleError> {
+        let id = row.insertion_id();
+        match commits.get(&id) {
+            Some(Commit::Shredded(pc)) => Ok(row.leaf(pc)),
+            Some(Commit::Salt(salt)) => Ok(row.leaf(&row.commitment(salt))),
+            None => Err(CycleError::Corrupt(format!(
+                "row {id} has neither a salt nor a commitment"
+            ))),
+        }
     }
 
     /// The segment holds exactly the rows its registry row says, and the tree holds as many
@@ -1108,7 +1451,7 @@ impl<'a> LeafWalker<'a> {
                 segment.seq, segment.row_count
             )));
         }
-        match leaf_kind(&self.run.reader, go.first)? {
+        match leaf_kind(self.run.reader, go.first)? {
             LeafKind::Row { insertion_id } if insertion_id == segment.first_rowid => Ok(None),
             other => Ok(Some(format!(
                 "the first leaf of the range is {other:?}, not row {}",

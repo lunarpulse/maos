@@ -22,25 +22,27 @@ pub const KEEP_ALL_NS: i64 = 7 * DAY_NS;
 pub fn prune_checkpoints(conn: &mut Connection, now_ns: i64) -> Result<u64, CycleError> {
     let cutoff = now_ns.saturating_sub(KEEP_ALL_NS);
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    // The rows to go: older than the cutoff and not the last of their UTC day.
-    let (rows, note_bytes): (i64, i64) = tx.query_row(
-        "SELECT count(*), coalesce(sum(length(CAST(note AS BLOB))), 0) FROM tlog_checkpoint
-         WHERE signed_at_ns < ?1 AND size NOT IN
-             (SELECT max(size) FROM tlog_checkpoint WHERE signed_at_ns < ?1
-              GROUP BY signed_at_ns / ?2)",
-        params![cutoff, DAY_NS],
-        |row| Ok((row.get(0)?, row.get(1)?)),
-    )?;
+    // One scan: the rows to go (older than the cutoff and not the last of their UTC day) are
+    // deleted and counted as they are returned.
+    let (rows, note_bytes) = {
+        let mut delete = tx.prepare(
+            "DELETE FROM tlog_checkpoint
+             WHERE signed_at_ns < ?1 AND size NOT IN
+                 (SELECT max(size) FROM tlog_checkpoint WHERE signed_at_ns < ?1
+                  GROUP BY signed_at_ns / ?2)
+             RETURNING length(CAST(note AS BLOB))",
+        )?;
+        let mut gone = delete.query(params![cutoff, DAY_NS])?;
+        let (mut rows, mut note_bytes) = (0i64, 0i64);
+        while let Some(row) = gone.next()? {
+            rows += 1;
+            note_bytes += row.get::<_, Option<i64>>(0)?.unwrap_or(0);
+        }
+        (rows, note_bytes)
+    };
     if rows == 0 {
         return Ok(0);
     }
-    tx.execute(
-        "DELETE FROM tlog_checkpoint
-         WHERE signed_at_ns < ?1 AND size NOT IN
-             (SELECT max(size) FROM tlog_checkpoint WHERE signed_at_ns < ?1
-              GROUP BY signed_at_ns / ?2)",
-        params![cutoff, DAY_NS],
-    )?;
     release_bulk(&tx, rows, rows * CHECKPOINT_ROW_BYTES + note_bytes)?;
     tx.commit()?;
     Ok(u64::try_from(rows).unwrap_or(0))

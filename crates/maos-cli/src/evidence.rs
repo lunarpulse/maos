@@ -251,7 +251,15 @@ pub(crate) fn resume(head: &Path, abandon: bool) -> ExitCode {
         Ok(verified) => verified,
         Err(why) => return fail("resume", format!("the head is refused: {why}"), 2),
     };
+    let Some(log_id) = origin.strip_prefix("maos/tlog/v1/").and_then(log_id_of) else {
+        return fail(
+            "resume",
+            "the note's origin is not maos/tlog/v1/<log id>",
+            2,
+        );
+    };
     let head = ResumeHead {
+        log_id,
         size: verified.size,
         root: verified.root,
         note: &text,
@@ -268,6 +276,13 @@ pub(crate) fn resume(head: &Path, abandon: bool) -> ExitCode {
                     .map(|(size, _)| format!(" (last abandoned size {size})"))
                     .unwrap_or_default()
             );
+            if done.keys_lost {
+                eprintln!(
+                    "maosctl: audit resume — the signer state file could not be read, so the list \
+                     of keys it recorded is lost; the current key is recorded again at the next \
+                     start. Keep the trust files you issued earlier."
+                );
+            }
             println!(
                 "auditors holding an abandoned head will see `inconsistent_head`; the signed \
                  resume receipt (receipt {}) is shipped in every later bundle",
@@ -326,6 +341,18 @@ pub(crate) fn new_origin() -> ExitCode {
             Err(error) => return refuse("new-origin", &error),
         }
     }
+}
+
+/// The 16 bytes of 32 lowercase hex characters.
+fn log_id_of(text: &str) -> Option<[u8; 16]> {
+    if text.len() != 32 || !text.is_ascii() {
+        return None;
+    }
+    let mut out = [0u8; 16];
+    for (i, byte) in out.iter_mut().enumerate() {
+        *byte = u8::from_str_radix(&text[2 * i..2 * i + 2], 16).ok()?;
+    }
+    Some(out)
 }
 
 fn maos_tlog_hex(bytes: &[u8]) -> String {

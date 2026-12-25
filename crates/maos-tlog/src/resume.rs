@@ -31,6 +31,8 @@ use crate::tree::Hash;
 /// The head the operator supplies, already verified by the caller.
 #[derive(Debug, Clone, Copy)]
 pub struct ResumeHead<'a> {
+    /// The origin the note names.
+    pub log_id: [u8; 16],
     pub size: u64,
     pub root: Hash,
     /// The whole signed note, stored as the checkpoint row when the database does not hold it.
@@ -48,6 +50,8 @@ pub enum ResumeError {
     /// The database's tree at that size is not the head's (`resume` only resumes what the
     /// database reproduces).
     NotReproduced(String),
+    /// The note belongs to another origin than the database's.
+    ForeignOrigin,
     Cycle(CycleError),
     Io(std::io::Error),
 }
@@ -63,6 +67,11 @@ impl std::fmt::Display for ResumeError {
             Self::NotReproduced(why) => {
                 write!(f, "the database does not reproduce the head: {why}")
             }
+            Self::ForeignOrigin => write!(
+                f,
+                "the head belongs to another origin than the database's; `new-origin` is the only \
+                 way to a different one"
+            ),
             Self::Cycle(error) => write!(f, "{error}"),
             Self::Io(error) => write!(f, "signer state file: {error}"),
         }
@@ -90,8 +99,12 @@ pub struct ResumeOutcome {
     pub resumed_root: Hash,
     /// The last checkpoint moved to the abandoned set, if any.
     pub last_abandoned: Option<(u64, Hash)>,
-    /// How many checkpoints moved.
+    /// How many heads were abandoned: the checkpoint rows moved, and the signer's own last head
+    /// when the database held no row for it.
     pub abandoned: u64,
+    /// The signer state file could not be read, so the key list it held is lost; the next start
+    /// records the current key again.
+    pub keys_lost: bool,
     pub receipt_seq: u64,
     /// The `receipts.jsonl` line that was stored.
     pub receipt_line: String,
@@ -109,6 +122,20 @@ pub fn resume(
 ) -> Result<ResumeOutcome, ResumeError> {
     check_activation_allowed(conn)?;
     let db = read_state(conn)?.ok_or(CycleError::StateAbsent)?;
+    if head.log_id != db.log_id {
+        return Err(ResumeError::ForeignOrigin);
+    }
+    // The signer's own last head counts as a signed head: a database restored below it must
+    // abandon it, receipt it and record it, as it would a head of its own tables.
+    let (signer_head, keys, keys_lost) = match signer_state::read(dir) {
+        ReadOutcome::State(old) => (
+            old.last.as_ref().map(|h| (h.size, h.root)),
+            old.keys.clone(),
+            false,
+        ),
+        ReadOutcome::Absent => (None, Vec::new(), false),
+        _ => (None, Vec::new(), true),
+    };
     if head.size > db.leaf_count {
         return Err(ResumeError::NotReproduced(format!(
             "the database holds {} leaves, the head covers {}",
@@ -122,8 +149,15 @@ pub fn resume(
             head.size
         )));
     }
-    if let Some(latest) = db.signed_size {
-        if head.size < latest && !abandon_later_heads {
+    let signer_above = signer_head
+        .filter(|(size, root)| *size > head.size || (*size == head.size && *root != head.root));
+    let db_above = db.signed_size.filter(|size| *size > head.size);
+    let latest = [db_above, signer_above.map(|(size, _)| size)]
+        .into_iter()
+        .flatten()
+        .max();
+    if let Some(latest) = latest {
+        if !abandon_later_heads {
             return Err(ResumeError::WouldAbandon {
                 resumed: head.size,
                 latest,
@@ -131,7 +165,7 @@ pub fn resume(
         }
     }
     let size_i = i64::try_from(head.size).map_err(|e| CycleError::Corrupt(e.to_string()))?;
-    let last_abandoned: Option<(u64, Hash)> = conn
+    let last_in_database: Option<(u64, Hash)> = conn
         .query_row(
             "SELECT size, root FROM tlog_checkpoint WHERE size > ?1 ORDER BY size DESC LIMIT 1",
             [size_i],
@@ -146,6 +180,11 @@ pub fn resume(
             ))
         })
         .transpose()?;
+    let last_abandoned = match (last_in_database, signer_above) {
+        (Some(own), Some(theirs)) if own.0 > theirs.0 => Some(own),
+        (_, Some(theirs)) => Some(theirs),
+        (own, None) => own,
+    };
     let through_id = if head.size == 0 {
         0
     } else {
@@ -201,6 +240,22 @@ pub fn resume(
         params![size_i, now_ns, seq],
     )?;
     tx.execute("DELETE FROM tlog_checkpoint WHERE size > ?1", [size_i])?;
+    // The signer's last head, when no row of the database held it: size and root are all it
+    // recorded, so `since` answers `abandoned` for it and the receipt names it.
+    let mut moved = moved as u64;
+    if let Some((size, root)) = signer_above {
+        moved += tx.execute(
+            "INSERT OR IGNORE INTO tlog_checkpoint_abandoned
+                 (size, root, note, signed_at_ns, abandoned_at_ns, resume_receipt_seq)
+             VALUES (?1, ?2, NULL, NULL, ?3, ?4)",
+            params![
+                i64::try_from(size).unwrap_or(i64::MAX),
+                &root[..],
+                now_ns,
+                seq
+            ],
+        )? as u64;
+    }
     let inserted = tx.execute(
         "INSERT OR IGNORE INTO tlog_checkpoint (size, root, note, signed_at_ns)
          VALUES (?1, ?2, ?3, ?4)",
@@ -213,10 +268,6 @@ pub fn resume(
 
     // The file after the database: a kill here leaves the signer ahead, and the same command
     // settles it.
-    let keys = match signer_state::read(dir) {
-        ReadOutcome::State(old) => old.keys,
-        _ => Vec::new(),
-    };
     let state = SignerState {
         phase: Phase::Active,
         retired: false,
@@ -233,7 +284,8 @@ pub fn resume(
         resumed_size: head.size,
         resumed_root: head.root,
         last_abandoned,
-        abandoned: moved as u64,
+        abandoned: moved,
+        keys_lost,
         receipt_seq: u64::try_from(seq).unwrap_or(0),
         receipt_line: line,
     })

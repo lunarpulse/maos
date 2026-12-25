@@ -42,7 +42,7 @@ fn child_process() {
 }
 
 fn killed_then_finished_by_another_process(mode: &str, state_after_kill: &str) {
-    let fx = one_block();
+    let fx = small();
     let flag = fx.dir.path().join("paused");
     let name = format!(
         "{}::child_process",
