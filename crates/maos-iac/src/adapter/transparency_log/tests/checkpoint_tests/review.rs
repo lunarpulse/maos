@@ -308,3 +308,39 @@ fn the_loop_states_a_missing_segment_file_when_it_starts() {
         "{lines:?}"
     );
 }
+
+#[test]
+fn a_scrub_with_a_long_backlog_signs_over_what_is_leafed_and_leaves_the_catch_up_to_the_loop() {
+    let fx = Fx::new();
+    fx.log.bind_main_legal_holds().expect("hold authority");
+    fx.append(20);
+    assert!(running(fx.start(EvidenceMode::Activate)));
+    fx.log.run_cycle(&|| false).expect("first head");
+    let leafed = fx.state().leafed_through_id;
+    fx.bulk(20_000);
+
+    let (frame_id, kind): (Vec<u8>, i64) = fx
+        .reader()
+        .query_row(
+            "SELECT frame_id, kind FROM transparency_log WHERE rowid = 2",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .expect("a row");
+    let begun = std::time::Instant::now();
+    fx.log
+        .scrub_frame_body(
+            frame_id.as_slice().try_into().expect("16 bytes"),
+            kind,
+            "gdpr-forget",
+        )
+        .expect("scrub");
+    assert!(
+        begun.elapsed() < Duration::from_secs(3),
+        "the scrub did not wait for a catch-up of twenty windows"
+    );
+    assert!(
+        fx.state().leafed_through_id < leafed + 100,
+        "no window was read on the scrub's thread"
+    );
+}
