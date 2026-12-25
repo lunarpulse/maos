@@ -425,3 +425,51 @@ fn the_rfc6962_vectors_of_the_fixture_are_reproduced_and_the_negative_ones_refus
         assert!(!accepted, "a negative vector was accepted: {entry}");
     }
 }
+
+// ── aligned decomposition ───────────────────────────────────────────────────
+
+#[test]
+fn the_aligned_decomposition_is_the_canonical_maximal_cover() {
+    use maos_tlog::{aligned_decomposition, AlignedNode};
+    let sizes = |a, b| {
+        aligned_decomposition(a, b)
+            .iter()
+            .map(|n| (n.start, n.size))
+            .collect::<Vec<_>>()
+    };
+    // The contract's example: size 3 inside an aligned 1,024 block.
+    assert_eq!(sizes(0, 3), vec![(0, 2), (2, 1)]);
+    assert_eq!(
+        sizes(3, 1024),
+        vec![
+            (3, 1),
+            (4, 4),
+            (8, 8),
+            (16, 16),
+            (32, 32),
+            (64, 64),
+            (128, 128),
+            (256, 256),
+            (512, 512)
+        ]
+    );
+    assert_eq!(sizes(0, 1024), vec![(0, 1024)]);
+    assert_eq!(sizes(7, 7), vec![]);
+    for a in 0..160u64 {
+        for b in a..200u64 {
+            let nodes = aligned_decomposition(a, b);
+            let mut at = a;
+            for AlignedNode { start, size } in &nodes {
+                assert_eq!(*start, at, "contiguous");
+                assert!(size.is_power_of_two() && start % size == 0, "aligned");
+                at += size;
+            }
+            assert_eq!(at, b, "covers exactly [{a}, {b})");
+            for pair in nodes.windows(2) {
+                let mergeable =
+                    pair[0].size == pair[1].size && pair[0].start % (2 * pair[0].size) == 0;
+                assert!(!mergeable, "maximal: {pair:?} could be one node");
+            }
+        }
+    }
+}

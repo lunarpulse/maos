@@ -1,6 +1,6 @@
 use rusqlite::{params, Connection};
 
-use super::kit::{FakeSigner, SeqSalts, TestHost};
+use crate::testkit::{FakeSigner, SeqSalts, TestHost};
 use crate::{counted_used_bytes, Cycler, TABLES};
 
 fn columns(conn: &Connection, table: &str) -> Vec<String> {
@@ -186,6 +186,14 @@ fn evidence_tables_do_not_move_the_rotation_byte_counter() {
         .expect("page size");
     let page = page as u64;
     assert!(after <= before + 4 * page, "counted {before} -> {after}");
+    // And not far below it either: the counter takes out about 32 bytes a salt (24 column bytes
+    // and the overhead of 8) against about 25 that appended rows occupy, so it over-subtracts
+    // some 7 bytes a row (disclosed at `counted_used_bytes`). A counter that took out more than
+    // 10 bytes a row too many would delay byte rotation further than the disclosure says.
+    assert!(
+        after + 20_000 * 10 >= before,
+        "counted {before} -> {after}: over-subtracts more than disclosed"
+    );
     // A byte limit between the two rotates on raw pages and not on the counted bytes.
     let limit = (after + raw_after) / 2;
     assert!(raw_after >= limit && after < limit);

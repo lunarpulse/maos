@@ -18,7 +18,8 @@
 //! **Dormant.** Nothing calls this module yet. Story 36.2-B migrates every call site listed in
 //! `xtask/log-openers.toml` onto it and removes their exemptions; `cargo xtask check-log-openers`
 //! holds the list in the meantime. A role never creates a file except [`LogRole::Live`] and
-//! [`LogRole::Staged`], and no role follows a symlink in the final path component.
+//! [`LogRole::Staged`], and no role follows a symlink in any component of the path
+//! (`SQLITE_OPEN_NOFOLLOW` refuses a link anywhere in it).
 
 use std::path::Path;
 use std::time::Duration;

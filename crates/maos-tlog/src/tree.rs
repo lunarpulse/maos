@@ -182,3 +182,30 @@ impl Frontier {
         }
     }
 }
+
+/// An aligned subtree of `size` leaves (a power of two) starting at leaf position `start`, a
+/// multiple of `size`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AlignedNode {
+    pub start: u64,
+    pub size: u64,
+}
+
+/// `encodings.tree.aligned_decomposition` of the leaf positions `start` (inclusive) to `end`
+/// (exclusive): while `a < end`, take the largest power of two `s` with `a mod s == 0` and
+/// `a + s <= end`. Range records, `nodes_sha256` and the expiry tiles are lists of these nodes.
+pub fn aligned_decomposition(start: u64, end: u64) -> Vec<AlignedNode> {
+    let mut out = Vec::new();
+    let mut a = start;
+    while a < end {
+        let room = 1u64 << (63 - (end - a).leading_zeros());
+        let size = if a == 0 {
+            room
+        } else {
+            room.min(a & a.wrapping_neg())
+        };
+        out.push(AlignedNode { start: a, size });
+        a += size;
+    }
+    out
+}

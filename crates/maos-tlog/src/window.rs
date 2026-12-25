@@ -19,8 +19,9 @@ pub struct ExpiredRange {
 /// A window of the log in insertion order, read from sealed segment files and the live log.
 ///
 /// The window covers the ids `after_id + 1 ..= last_id`, where `after_id` is the id the cycle
-/// asked to read after. `mutation_epoch` and `registry_generation` are the values the reader saw
-/// when it read, which the commit transaction compares with the stored ones.
+/// asked to read after. The epoch and generation the commit transaction compares are not part of
+/// it: the cycle reads them itself BEFORE it asks for the window, so a host cannot hand back
+/// counters read after its rows (a scrub in between would then pass the guard).
 #[derive(Debug, Clone)]
 pub struct RawWindow {
     /// Ascending insertion ids.
@@ -29,8 +30,6 @@ pub struct RawWindow {
     pub expired: Vec<ExpiredRange>,
     /// The highest id the window covers: the last row, or the end of the last expired range.
     pub last_id: i64,
-    pub mutation_epoch: i64,
-    pub registry_generation: i64,
 }
 
 /// One leaf of a window, in leaf order.

@@ -25,9 +25,17 @@ pub enum CycleError {
     Leaf(LeafError),
     /// The note cannot be assembled.
     Note(NoteError),
-    /// Signing would not extend the last signed head, or the state moved while a head was being
-    /// signed. Nothing was stored.
+    /// Signing would not extend the last signed head (`signer_state.rule_sign_only_an_extension`:
+    /// the leaf count is below the signed size, or equal to it with another root), or the state
+    /// moved while a head was being signed. Nothing was stored.
     Continuity(String),
+    /// The head is stored (the checkpoint transaction committed) but the signer refused to write
+    /// its state file. The head must not be signed again; retry `Signer::persist_state` with
+    /// `head` and the store's `signed_frontier`.
+    SignerStatePending {
+        head: crate::cycle::PublishedHead,
+        message: String,
+    },
 }
 
 impl fmt::Display for CycleError {
@@ -42,6 +50,11 @@ impl fmt::Display for CycleError {
             Self::Leaf(e) => write!(f, "leaf: {e}"),
             Self::Note(e) => write!(f, "note: {e}"),
             Self::Continuity(m) => write!(f, "checkpoint continuity: {m}"),
+            Self::SignerStatePending { head, message } => write!(
+                f,
+                "head of size {} is stored but the signer state was not written: {message}",
+                head.size
+            ),
         }
     }
 }

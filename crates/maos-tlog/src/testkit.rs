@@ -1,4 +1,4 @@
-//! A host over a temporary SQLite file: a live `transparency_log`, a `sealed_log` standing for
+//! Test support: a host over a temporary SQLite file: a live `transparency_log`, a `sealed_log` standing for
 //! the rows of sealed segments, an injected clock and hooks to interleave a writer.
 
 use std::cell::{Cell, RefCell};
@@ -277,11 +277,6 @@ impl CycleHost for TestHost {
         }
         self.reads.push(after_id);
         self.events.push(Event::ReadStart(self.clock.now()));
-        let (epoch, generation): (i64, i64) = self.reader.query_row(
-            "SELECT mutation_epoch, registry_generation FROM tlog_state WHERE id = 1",
-            [],
-            |r| Ok((r.get(0)?, r.get(1)?)),
-        )?;
         let mut rows = Vec::new();
         {
             let mut stmt = self.reader.prepare(
@@ -320,8 +315,6 @@ impl CycleHost for TestHost {
             rows,
             expired,
             last_id,
-            mutation_epoch: epoch,
-            registry_generation: generation,
         })
     }
 

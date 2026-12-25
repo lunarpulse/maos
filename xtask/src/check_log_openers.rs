@@ -17,7 +17,7 @@
 //!
 //! The scan skips items that only compile under `cfg(test)` (`cfg(test)`, `cfg(all(test, ..))`,
 //! `cfg(any(test, ..))` whose every branch needs `test`, and `#[test]`), including out-of-line
-//! `#[cfg(test)] mod x;` files; `tests/`, `benches/` and `examples/` are outside `src`.
+//! `#[cfg(test)] mod x;` files, and items gated by the dev-only feature `test-kit`; `tests/`, `benches/` and `examples/` are outside `src`.
 //!
 //! It fails when:
 //! - the list is unreadable, unparsable, has an unknown key or another schema, or an entry has no
@@ -32,14 +32,13 @@
 //! `legacy` sites do not go through the opener. Story 36.2-B migrates them, removes the exemptions and
 //! proves both. Not followed: a macro defined in one file and invoked in another (the site is the
 //! definition), an `include_str!` of SQL, an `ATTACH` assembled from pieces, a connection obtained
-//! through a type alias that crosses files without a `pub use`/`pub type` (those are themselves
-//! findings), and databases opened by code outside `crates/` and `spirits/` (`xtask` is tooling).
+//! through a macro-generated alias, and databases opened by code outside `crates/` and `spirits/` (`xtask` is tooling).
 
 use crate::check_failure_modes::item_attrs;
 use crate::check_outbound_sites::{members, rel};
 use crate::fs_walk;
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use syn::visit::Visit;
 
@@ -170,15 +169,17 @@ fn is_attach(text: &str) -> bool {
     false
 }
 
-/// The API a resolved path names, if it opens a database.
-fn classify(segs: &[String]) -> Option<String> {
+/// The API a resolved path names, if it opens a database. `aliases` are the names any file of the
+/// scan gives to `Connection` (a private `type` or `use .. as`), which a sibling file reaches
+/// through a crate path such as `crate::Db::open`.
+fn classify(segs: &[String], aliases: &BTreeSet<String>) -> Option<String> {
     let last = segs.last()?.as_str();
     if last.starts_with("sqlite3_open") {
         return Some(last.to_string());
     }
     let n = segs.len();
     if n >= 2
-        && segs[n - 2] == "Connection"
+        && (segs[n - 2] == "Connection" || aliases.contains(&segs[n - 2]))
         && (last.starts_with("open") || last.starts_with("from_handle"))
     {
         return Some(format!("Connection::{last}"));
@@ -204,7 +205,12 @@ fn meta_requires_test(meta: &syn::Meta) -> bool {
                 false
             }
         }
-        syn::Meta::NameValue(_) => false,
+        // `test-kit` is the dev-only feature of test-support modules (`maos-tlog`'s `testkit`): by
+        // convention it is enabled from `[dev-dependencies]` only, so it never reaches a release graph.
+        syn::Meta::NameValue(pair) => {
+            pair.path.is_ident("feature")
+                && matches!(&pair.value, syn::Expr::Lit(syn::ExprLit { lit: syn::Lit::Str(name), .. }) if name.value() == "test-kit")
+        }
     }
 }
 
@@ -224,20 +230,33 @@ enum Phase {
     Scan,
 }
 
-struct FileScan<'a> {
-    rel: &'a str,
+struct FileScan {
+    rel: String,
     phase: Phase,
     aliases: BTreeMap<String, Vec<String>>,
     stack: Vec<String>,
     hits: Hits,
     /// Out-of-line `#[cfg(test)] mod name;` declarations.
     test_mods: Vec<String>,
+    /// The directory of this file: `#[path]` and `include!` name files relative to it.
+    dir: PathBuf,
+    /// Files named by `#[path = ".."] mod x;` and `include!("..")`, found in the collect phase.
+    extra_files: Vec<PathBuf>,
+    /// Names any file gives to `Connection`.
+    global_aliases: BTreeSet<String>,
+    /// The type of each enclosing `impl`, so that `Self::open` is `Connection::open` in an impl for
+    /// `Connection` (or for an alias of it).
+    self_types: Vec<Vec<String>>,
 }
 
-impl<'a> FileScan<'a> {
-    fn new(rel: &'a str) -> Self {
+impl FileScan {
+    fn new(rel: &str, dir: PathBuf) -> Self {
         Self {
-            rel,
+            dir,
+            extra_files: Vec::new(),
+            global_aliases: BTreeSet::new(),
+            self_types: Vec::new(),
+            rel: rel.to_string(),
             phase: Phase::Collect,
             aliases: BTreeMap::new(),
             stack: Vec::new(),
@@ -255,6 +274,13 @@ impl<'a> FileScan<'a> {
     }
 
     fn resolve(&self, mut segs: Vec<String>) -> Vec<String> {
+        if segs.first().is_some_and(|first| first == "Self") {
+            if let Some(ty) = self.self_types.last().filter(|ty| !ty.is_empty()) {
+                let mut next = ty.clone();
+                next.extend(segs.drain(1..));
+                segs = next;
+            }
+        }
         for _ in 0..4 {
             let Some(first) = segs.first() else { break };
             match self.aliases.get(first) {
@@ -280,7 +306,7 @@ impl<'a> FileScan<'a> {
         if self.phase != Phase::Scan || segs.is_empty() {
             return;
         }
-        if let Some(api) = classify(&self.resolve(segs)) {
+        if let Some(api) = classify(&self.resolve(segs), &self.global_aliases) {
             self.record(api);
         }
     }
@@ -392,7 +418,7 @@ fn path_idents(path: &syn::Path) -> Vec<String> {
     path.segments.iter().map(|s| s.ident.to_string()).collect()
 }
 
-impl<'ast, 'a> Visit<'ast> for FileScan<'a> {
+impl<'ast> Visit<'ast> for FileScan {
     fn visit_item(&mut self, item: &'ast syn::Item) {
         if test_only(item_attrs(item)) {
             if let syn::Item::Mod(module) = item {
@@ -412,6 +438,22 @@ impl<'ast, 'a> Visit<'ast> for FileScan<'a> {
     }
 
     fn visit_item_mod(&mut self, item: &'ast syn::ItemMod) {
+        if self.phase == Phase::Collect && item.content.is_none() {
+            for attr in &item.attrs {
+                if let syn::Meta::NameValue(pair) = &attr.meta {
+                    if let (
+                        true,
+                        syn::Expr::Lit(syn::ExprLit {
+                            lit: syn::Lit::Str(path),
+                            ..
+                        }),
+                    ) = (pair.path.is_ident("path"), &pair.value)
+                    {
+                        self.extra_files.push(self.dir.join(path.value()));
+                    }
+                }
+            }
+        }
         self.stack.push(item.ident.to_string());
         syn::visit::visit_item_mod(self, item);
         self.stack.pop();
@@ -419,7 +461,12 @@ impl<'ast, 'a> Visit<'ast> for FileScan<'a> {
 
     fn visit_item_impl(&mut self, item: &'ast syn::ItemImpl) {
         self.stack.push(self_type_name(&item.self_ty));
+        self.self_types.push(match &*item.self_ty {
+            syn::Type::Path(p) if p.qself.is_none() => path_idents(&p.path),
+            _ => Vec::new(),
+        });
         syn::visit::visit_item_impl(self, item);
+        self.self_types.pop();
         self.stack.pop();
     }
 
@@ -554,15 +601,36 @@ impl<'ast, 'a> Visit<'ast> for FileScan<'a> {
     fn visit_attribute(&mut self, _: &'ast syn::Attribute) {}
 
     fn visit_macro(&mut self, mac: &'ast syn::Macro) {
+        if self.phase == Phase::Collect && mac.path.is_ident("include") {
+            if let Ok(path) = mac.parse_body::<syn::LitStr>() {
+                self.extra_files.push(self.dir.join(path.value()));
+            }
+        }
         self.walk_tokens(mac.tokens.clone());
     }
 }
 
-/// Every site in the production sources, with its count.
+/// `path` without `.` and `..` components, so a file reached twice is one file.
+fn normalize(path: &Path) -> PathBuf {
+    let mut out = PathBuf::new();
+    for part in path.components() {
+        match part {
+            std::path::Component::CurDir => {}
+            std::path::Component::ParentDir => {
+                out.pop();
+            }
+            other => out.push(other.as_os_str()),
+        }
+    }
+    out
+}
+
+/// Every site in the production sources, with its count. Files named by `#[path]` or `include!`
+/// are scanned wherever they stand, outside `src` included.
 fn scan_sources(root: &Path, out: &mut Vec<Finding>) -> Hits {
-    let mut files = Vec::new();
+    let mut queue = Vec::new();
     for member in members(root) {
-        fs_walk::collect_rs_files(&member.join("src"), &mut files);
+        fs_walk::collect_rs_files(&member.join("src"), &mut queue);
         // A build script runs on the build host and can open a database like any source (an
         // explicit `[package] build = "path"` included).
         let script = std::fs::read_to_string(member.join("Cargo.toml"))
@@ -576,14 +644,19 @@ fn scan_sources(root: &Path, out: &mut Vec<Finding>) -> Hits {
             .unwrap_or_else(|| "build.rs".to_string());
         let script = member.join(script);
         if script.is_file() {
-            files.push(script);
+            queue.push(script);
         }
     }
-    files.sort();
-    files.dedup();
-    let mut parsed: Vec<(PathBuf, Hits)> = Vec::new();
-    let mut skipped: Vec<PathBuf> = Vec::new();
-    for path in files {
+    let mut seen: BTreeSet<PathBuf> = BTreeSet::new();
+    let mut scans: Vec<(PathBuf, String, syn::File)> = Vec::new();
+    // Collect phase for every file, following `#[path]` and `include!` until nothing new appears.
+    let mut collected: Vec<FileScan> = Vec::new();
+    queue.sort();
+    while let Some(path) = queue.pop() {
+        let path = normalize(&path);
+        if !seen.insert(path.clone()) {
+            continue;
+        }
         let at = rel(root, &path);
         let Ok(text) = std::fs::read_to_string(&path) else {
             find(out, "source-unreadable", at, "cannot read the file");
@@ -596,8 +669,32 @@ fn scan_sources(root: &Path, out: &mut Vec<Finding>) -> Hits {
                 continue;
             }
         };
-        let mut scan = FileScan::new(&at);
+        let dir = path.parent().unwrap_or(Path::new(".")).to_path_buf();
+        let mut scan = FileScan::new(&at, dir);
         scan.visit_file(&file);
+        queue.extend(std::mem::take(&mut scan.extra_files));
+        collected.push(scan);
+        scans.push((path, at, file));
+    }
+    let global: BTreeSet<String> = collected
+        .iter()
+        .flat_map(|scan| {
+            scan.aliases
+                .iter()
+                .filter(|(name, target)| {
+                    name.as_str() != "Connection"
+                        && scan
+                            .resolve((*target).clone())
+                            .last()
+                            .is_some_and(|l| l == "Connection")
+                })
+                .map(|(name, _)| name.clone())
+        })
+        .collect();
+    let mut parsed: Vec<(PathBuf, Hits)> = Vec::new();
+    let mut skipped: Vec<PathBuf> = Vec::new();
+    for (mut scan, (path, _, file)) in collected.into_iter().zip(scans) {
+        scan.global_aliases = global.clone();
         scan.phase = Phase::Scan;
         scan.stack.clear();
         scan.test_mods.clear();
@@ -1008,6 +1105,81 @@ why = "it is the opener"
                 tree.findings()
             );
         }
+    }
+
+    #[test]
+    fn code_behind_the_dev_only_test_kit_feature_is_not_scanned_but_another_feature_is() {
+        let tree = Tree::new();
+        tree.put(
+            "crates/audit/src/kit.rs",
+            "#[cfg(any(test, feature = \"test-kit\"))]\npub fn kit() { let _ = rusqlite::Connection::open(\"x\"); }\n\
+             #[cfg(feature = \"other\")]\npub fn other() { let _ = rusqlite::Connection::open(\"x\"); }\n",
+        );
+        assert_eq!(
+            tree.at("unlisted-open"),
+            vec!["crates/audit/src/kit.rs :: other".to_string()]
+        );
+    }
+
+    #[test]
+    fn self_open_in_an_impl_for_connection_is_a_site() {
+        let tree = Tree::new();
+        tree.put(
+            "crates/audit/src/ext.rs",
+            "use rusqlite::Connection;\npub trait Ext { fn mk(p: &std::path::Path) -> Self; }\n\
+             impl Ext for Connection { fn mk(p: &std::path::Path) -> Self { Self::open(p).unwrap() } }\n",
+        );
+        assert!(
+            tree.at("unlisted-open")
+                .contains(&"crates/audit/src/ext.rs :: Connection::mk".to_string()),
+            "{:?}",
+            tree.findings()
+        );
+    }
+
+    #[test]
+    fn a_private_alias_reached_through_a_crate_path_from_another_file_is_a_site() {
+        let tree = Tree::new();
+        tree.put(
+            "crates/audit/src/lib.rs",
+            "type Db = rusqlite::Connection;\nmod child;\n",
+        );
+        tree.put(
+            "crates/audit/src/child.rs",
+            "pub fn go(p: &std::path::Path) { let _ = crate::Db::open(p); }\n",
+        );
+        assert!(
+            tree.at("unlisted-open")
+                .contains(&"crates/audit/src/child.rs :: go".to_string()),
+            "{:?}",
+            tree.findings()
+        );
+    }
+
+    #[test]
+    fn files_named_by_path_attributes_and_include_are_scanned_wherever_they_stand() {
+        let tree = Tree::new();
+        tree.put(
+            "crates/audit/src/hop.rs",
+            "#[path = \"../shared/x.rs\"]\nmod x;\ninclude!(\"../shared/y.rs\");\n",
+        );
+        tree.put(
+            "crates/audit/shared/x.rs",
+            "pub fn via_path(p: &std::path::Path) { let _ = rusqlite::Connection::open(p); }\n",
+        );
+        tree.put(
+            "crates/audit/shared/y.rs",
+            "pub fn via_include(p: &std::path::Path) { let _ = rusqlite::Connection::open(p); }\n",
+        );
+        let at = tree.at("unlisted-open");
+        assert!(
+            at.contains(&"crates/audit/shared/x.rs :: via_path".to_string()),
+            "{at:?}"
+        );
+        assert!(
+            at.contains(&"crates/audit/shared/y.rs :: via_include".to_string()),
+            "{at:?}"
+        );
     }
 
     #[test]

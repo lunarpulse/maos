@@ -4,8 +4,8 @@ use std::time::Duration;
 
 use rusqlite::Connection;
 
-use super::kit::{expected_root, Event, FakeSigner, SeqSalts, TestHost, LOG_ID};
 use crate::proof::mth;
+use crate::testkit::{expected_root, Event, FakeSigner, SeqSalts, TestHost, LOG_ID};
 use crate::{
     empty_root, mark_backfill_done, note_text, origin_of, ClearColumns, CommittedColumns,
     CycleError, CycleReport, Cycler, ExpiredRange, Gap, GapReason, Hash, Mode, RawRow, RawWindow,
@@ -369,8 +369,6 @@ fn a_window_that_breaks_the_sequence_is_refused() {
         rows,
         expired,
         last_id,
-        mutation_epoch: 0,
-        registry_generation: 0,
     };
     let plan = |after, w: &RawWindow| crate::window::plan(after, w).map(|steps| steps.len());
     // Not above the cursor, descending, overlapping a range, or ending before its last leaf.
@@ -761,4 +759,246 @@ fn a_head_signed_while_the_store_moved_is_not_stored() {
         "{outcome:?}"
     );
     assert_eq!(host.count("tlog_checkpoint"), 0);
+}
+
+// ── review fixes: stop, continuity, snapshot order, stop values ─────────────
+
+#[test]
+fn a_stop_callback_ends_a_backfill_between_windows_and_the_head_covers_what_was_leafed() {
+    let mut host = TestHost::active(20, 20);
+    let calls = Cell::new(0);
+    let stop = || {
+        calls.set(calls.get() + 1);
+        calls.get() > 3
+    };
+    let mut cycler = Cycler::with_window_rows(2);
+    let mut salts = SeqSalts::new(0, &host);
+    let signer = FakeSigner::new(&host);
+    let clock = host.clock.clone();
+    let report = cycler
+        .run_until(&mut host, &signer, &*clock, &mut salts, &stop)
+        .expect("cycle");
+    assert_eq!((report.stop, report.windows), (Stop::Interrupted, 3));
+    assert_eq!(
+        sizes(&report),
+        vec![6],
+        "a head up to the last installed window"
+    );
+    // The next tick carries on from there.
+    let report = run(&mut host, &mut cycler, &mut salts, &signer).expect("cycle");
+    assert_eq!((report.stop, host.state().leaf_count), (Stop::CaughtUp, 20));
+    // A stop before any window signs no empty head.
+    let mut fresh = TestHost::active(20, 20);
+    let mut salts = SeqSalts::new(0, &fresh);
+    let signer = FakeSigner::new(&fresh);
+    let clock = fresh.clock.clone();
+    let report = Cycler::with_window_rows(2)
+        .run_until(&mut fresh, &signer, &*clock, &mut salts, &|| true)
+        .expect("cycle");
+    assert_eq!((report.stop, report.heads.len()), (Stop::Interrupted, 0));
+}
+
+#[test]
+fn a_leaf_count_below_the_signed_size_or_another_root_at_the_same_size_is_refused() {
+    let setup = || {
+        let mut host = TestHost::active(6, 6);
+        run_fresh(&mut host, 6);
+        host
+    };
+    let publish = |host: &mut TestHost| {
+        let signer = FakeSigner::new(host);
+        let clock = host.clock.clone();
+        let outcome = Cycler::new().publish_head(host, &signer, &*clock);
+        let signed = signer.messages.borrow().len();
+        (outcome, signed)
+    };
+    // Equal size, equal root: the idempotent re-sign signs nothing new.
+    let mut host = setup();
+    assert!(matches!(publish(&mut host), (Ok(None), 0)));
+    // A restored or rewound store below the signed size.
+    let mut host = setup();
+    host.writer
+        .execute(
+            "UPDATE tlog_state SET signed_size = 9, signed_frontier = zeroblob(64)",
+            [],
+        )
+        .expect("tamper");
+    assert!(matches!(
+        publish(&mut host),
+        (Err(CycleError::Continuity(_)), 0)
+    ));
+    // The signed size reached again under another root: a fork.
+    let mut host = setup();
+    host.writer
+        .execute("UPDATE tlog_state SET signed_root = zeroblob(32)", [])
+        .expect("tamper");
+    assert!(matches!(
+        publish(&mut host),
+        (Err(CycleError::Continuity(_)), 0)
+    ));
+    // The frontier at the signed size is exposed for the signer-state comparison.
+    let host = setup();
+    let state = host.state();
+    assert_eq!(
+        state.signed_frontier.map(|f| f.root()),
+        state.signed_root,
+        "signed_frontier reproduces signed_root"
+    );
+}
+
+#[test]
+fn a_failed_signer_state_write_after_the_commit_names_the_stored_head() {
+    struct Failing(FakeSigner);
+    impl crate::Signer for Failing {
+        fn sign(
+            &self,
+            purpose: crate::Purpose<'_>,
+            message: &[u8],
+        ) -> Result<Vec<crate::KeySignature>, String> {
+            self.0.sign(purpose, message)
+        }
+        fn persist_state(&self, _head: &crate::SignedHead<'_>) -> Result<(), String> {
+            Err("disk full".into())
+        }
+    }
+    let mut host = TestHost::active(3, 3);
+    let signer = Failing(FakeSigner::new(&host));
+    let mut salts = SeqSalts::new(0, &host);
+    let clock = host.clock.clone();
+    let outcome = Cycler::with_window_rows(3).run(&mut host, &signer, &*clock, &mut salts);
+    match outcome {
+        Err(CycleError::SignerStatePending { head, message }) => {
+            assert_eq!((head.size, message.as_str()), (3, "disk full"));
+            assert_eq!(host.state().signed_size, Some(3), "the head is stored");
+        }
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn an_empty_read_below_the_target_signs_no_head_and_is_not_caught_up() {
+    let mut host = TestHost::active(0, 5);
+    let report = run_fresh(&mut host, 4);
+    assert_eq!((report.stop, report.heads.len()), (Stop::Empty, 0));
+    assert_eq!(
+        host.count("tlog_checkpoint"),
+        0,
+        "no size-0 head under a target of 5"
+    );
+}
+
+#[test]
+fn a_steady_tick_that_gave_up_signs_no_head() {
+    let mut host = TestHost::active(4, 0);
+    mark_backfill_done(&host.writer).expect("done");
+    host.after_read = Some(Box::new(|writer: &Connection| {
+        writer
+            .execute(
+                "UPDATE tlog_state SET mutation_epoch = mutation_epoch + 1",
+                [],
+            )
+            .expect("epoch");
+    }));
+    let report = run_fresh(&mut host, 4);
+    assert_eq!(
+        (report.stop, report.heads.len()),
+        (Stop::AttemptsExhausted, 0)
+    );
+}
+
+#[test]
+fn counters_are_read_before_the_rows_so_a_scrub_in_between_discards_the_window() {
+    // The hook plays a scrub that commits after the rows were read. The cycle's own counter
+    // read happened earlier, so the commit guard sees the bump.
+    let mut host = TestHost::active(4, 4);
+    let fired = Rc::new(Cell::new(false));
+    let once = fired.clone();
+    host.after_read = Some(Box::new(move |writer: &Connection| {
+        if !once.replace(true) {
+            crate::bump_mutation_epoch(writer).expect("bump");
+        }
+    }));
+    let report = run_fresh(&mut host, 4);
+    assert_eq!((report.discarded, report.windows), (1, 1));
+}
+
+#[test]
+fn a_steady_cycle_reads_again_before_it_commits_an_unexplained_gap() {
+    // Ids 1, 2 and 4 are visible at the first read, id 3 appears before the second (a rotation
+    // moving it between the registry and the live log).
+    let mut host = TestHost::dormant();
+    for id in [1, 2, 4] {
+        host.insert_row("transparency_log", id, "x");
+    }
+    host.activate(0);
+    mark_backfill_done(&host.writer).expect("done");
+    let fired = Rc::new(Cell::new(false));
+    let once = fired.clone();
+    host.after_read = Some(Box::new(move |writer: &Connection| {
+        if !once.replace(true) {
+            writer
+                .execute(
+                    "INSERT INTO sealed_log (rowid, frame_id, timestamp_ns, spirit_pid, boot_nonce,
+                         kind, intent, payload_redacted, origin)
+                     VALUES (3, randomblob(16), 1, 1, 1, 1, 'x', X'00', 1)",
+                    [],
+                )
+                .expect("move");
+        }
+    }));
+    run_fresh(&mut host, 1024);
+    let state = host.state();
+    assert_eq!(
+        (state.leaf_count, host.count("tlog_gap")),
+        (4, 0),
+        "no gap leaf was committed"
+    );
+    // A hole that is still there at the second read is committed (and a backfill does not
+    // re-read: it has already read what it will read).
+    let mut host = TestHost::dormant();
+    for id in [1, 2, 4] {
+        host.insert_row("transparency_log", id, "x");
+    }
+    host.activate(0);
+    mark_backfill_done(&host.writer).expect("done");
+    run_fresh(&mut host, 1024);
+    assert_eq!(host.count("tlog_gap"), 1);
+    assert_eq!(host.reads.len(), 2, "the hole was read twice");
+}
+
+#[test]
+fn an_operation_row_without_ids_cannot_be_stored() {
+    let host = TestHost::active(1, 1);
+    let outcome = host.writer.execute(
+        "INSERT INTO tlog_op (op_id, kind, seq, first_id, last_id, phase)
+         VALUES (1, 'scrub', 1, NULL, NULL, 'shredded')",
+        [],
+    );
+    assert!(
+        outcome.is_err(),
+        "a NULL id range would never block a window"
+    );
+}
+
+#[test]
+fn a_moved_store_is_discarded_before_a_blocking_operation_is_reported() {
+    // The hook moves the store and plants an operation over the window in the same breath. The
+    // first attempt sees a moved store and is discarded; only the redo reports the stall.
+    let mut host = TestHost::active(4, 4);
+    let fired = Rc::new(Cell::new(false));
+    let once = fired.clone();
+    host.after_read = Some(Box::new(move |writer: &Connection| {
+        if !once.replace(true) {
+            crate::bump_mutation_epoch(writer).expect("bump");
+            writer
+                .execute(
+                    "INSERT INTO tlog_op (op_id, kind, seq, first_id, last_id, phase)
+                     VALUES (1, 'scrub', 1, 1, 4, 'shredded')",
+                    [],
+                )
+                .expect("op");
+        }
+    }));
+    let report = run_fresh(&mut host, 4);
+    assert_eq!((report.discarded, report.stop), (1, Stop::Stalled));
 }

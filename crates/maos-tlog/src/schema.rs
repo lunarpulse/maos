@@ -24,8 +24,8 @@ pub const TABLES: [&str; 11] = [
 ];
 
 /// Overhead counted for every evidence row, on top of its column bytes (`rotation_trigger`).
-/// The contract's figure (8); the measured overhead is 1 to 3 bytes, up to 8 for rows inserted out
-/// of order (see [`counted_used_bytes`]).
+/// The contract's figure (8); the measured overhead is 1 to 3 bytes for appended rows (see
+/// [`counted_used_bytes`]).
 pub const ROW_OVERHEAD_BYTES: i64 = 8;
 /// Column bytes of a `tlog_salt` row: the insertion id and the salt.
 pub const SALT_ROW_BYTES: i64 = 8 + 16;
@@ -116,8 +116,8 @@ CREATE TABLE IF NOT EXISTS tlog_op (
     op_id               INTEGER PRIMARY KEY,
     kind                TEXT,
     seq                 INTEGER,
-    first_id            INTEGER,
-    last_id             INTEGER,
+    first_id            INTEGER NOT NULL,
+    last_id             INTEGER NOT NULL,
     phase               TEXT,
     intent_id           BLOB,
     replacements        BLOB,
@@ -143,11 +143,13 @@ pub fn create_tables(conn: &Connection) -> rusqlite::Result<()> {
 /// Disclosure (E36-REQ-164): `store_bytes` is an estimate, not a page count. It adds the column
 /// bytes of each evidence row and [`ROW_OVERHEAD_BYTES`] (8). Measured on a 1,000,000-row store of
 /// appended rows, SQLite spends 25.2 bytes per `tlog_salt` row (24 column bytes), 50.7 per
-/// `tlog_shred` row (48; 56.3 when inserted in random order) and 41.9 per `tlog_node` row (40). The
-/// counter can therefore be a few bytes per row off in either direction, and never by the 48 bytes
-/// an earlier figure assumed, which took out about three times what a salt occupies and made a
-/// byte-triggered rotation fire late. This function is the one owner of the counter: `rotation_due`
-/// in `maos-iac` calls it.
+/// `tlog_shred` row (48; 56.3 when inserted in random order) and 41.9 per `tlog_node` row (40). For
+/// appended rows the counter therefore takes out about 7 bytes a row MORE than the rows occupy
+/// (32 against 25 for a salt), so the live bytes it reports are that much lower than the live
+/// bytes the file holds and a byte-triggered rotation fires late by that amount: about 116 MB at
+/// 17 million rows, 381 MB at 56 million, against a 256 MiB default limit. Rows inserted out of
+/// order (shred rows in scrub order) occupy a little more than they are charged. This function is
+/// the one owner of the counter: `rotation_due` in `maos-iac` calls it.
 pub fn counted_used_bytes(conn: &Connection) -> rusqlite::Result<u64> {
     let pragma = |name: &str| -> rusqlite::Result<i64> {
         conn.query_row(&format!("PRAGMA {name}"), [], |row| row.get(0))

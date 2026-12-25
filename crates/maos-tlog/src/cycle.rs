@@ -40,8 +40,11 @@ pub trait CycleHost {
 
     /// Read up to `max_rows` rows with insertion id above `after_id`, in insertion order across
     /// sealed segments and the live log, none above `target_id`, with the expired registry rows
-    /// among them and the epoch and generation seen at the read. Must not hold the adapter's
-    /// write mutex after it returns.
+    /// among them. The registry and the rows come from ONE snapshot. The cycle has already read
+    /// `mutation_epoch` and `registry_generation` before it calls this, and compares them at
+    /// commit: a host that read its rows first and the counters after would let a scrub that
+    /// committed in between pass the guard. Must not hold the adapter's write mutex after it
+    /// returns.
     fn read_window(
         &mut self,
         after_id: i64,
@@ -87,8 +90,12 @@ pub struct PublishedHead {
 /// Why a cycle stopped installing windows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Stop {
-    /// The tree reaches the target (or the log has nothing more below it).
+    /// The tree reaches the target.
     CaughtUp,
+    /// The host's reader returned nothing below the target: no head is signed for it.
+    Empty,
+    /// The stop callback asked the tick to end between two windows.
+    Interrupted,
     /// A pending `tlog_op` overlaps the next window: it waits, status `degraded_erasure_recovery`.
     Stalled,
     /// Three attempts in a row were discarded: the cycle resumes at the next tick.
@@ -191,6 +198,20 @@ impl Cycler {
         clock: &dyn Clock,
         salts: &mut dyn SaltSource,
     ) -> Result<CycleReport, CycleError> {
+        self.run_until(host, signer, clock, salts, &|| false)
+    }
+
+    /// [`Self::run`] with a stop callback checked before every window (and before each redo), so
+    /// a backfill of tens of thousands of windows yields to a forced checkpoint, a scrub
+    /// completion or a shutdown. A stopped tick ends with [`Stop::Interrupted`].
+    pub fn run_until(
+        &mut self,
+        host: &mut dyn CycleHost,
+        signer: &dyn Signer,
+        clock: &dyn Clock,
+        salts: &mut dyn SaltSource,
+        should_stop: &dyn Fn() -> bool,
+    ) -> Result<CycleReport, CycleError> {
         let mut state = current_state(host)?;
         let mode = if state.backfill_done {
             Mode::Steady
@@ -213,6 +234,10 @@ impl Cycler {
         'windows: while state.leafed_through_id < target_id {
             let mut attempts = 0;
             let next = loop {
+                if should_stop() {
+                    report.stop = Stop::Interrupted;
+                    break 'windows;
+                }
                 if attempts == ATTEMPTS_PER_TICK {
                     report.stop = Stop::AttemptsExhausted;
                     break 'windows;
@@ -220,7 +245,7 @@ impl Cycler {
                 attempts += 1;
                 self.pacer.wait(clock, mode);
                 self.pacer.started(clock.now());
-                let outcome = self.attempt(host, salts, &state, target_id);
+                let outcome = self.attempt(host, salts, &state, target_id, mode);
                 self.pacer.ended(clock.now());
                 match outcome? {
                     Attempt::Installed(next) => break *next,
@@ -235,7 +260,10 @@ impl Cycler {
                         report.stop = Stop::Stalled;
                         break 'windows;
                     }
-                    Attempt::Empty => break 'windows,
+                    Attempt::Empty => {
+                        report.stop = Stop::Empty;
+                        break 'windows;
+                    }
                 }
             };
             report.windows += 1;
@@ -246,9 +274,16 @@ impl Cycler {
                 report.heads.extend(self.publish_head(host, signer, clock)?);
             }
         }
-        // A backfill that gave up on a discarded window signs nothing more: its next tick
-        // continues, and the first head is due after 100 windows or at the target.
-        if !(mode == Mode::Backfill && report.stop == Stop::AttemptsExhausted) {
+        // A head covers a contiguous prefix and is signed at the leaf count only when that count
+        // covers the target, or up to a stalled or interrupted window. A tick that gave up on
+        // discarded windows or found nothing to read signs nothing; a size-0 head is signed only
+        // for a target of 0 (a fresh Host).
+        let head_allowed = match report.stop {
+            Stop::CaughtUp => true,
+            Stop::Stalled | Stop::Interrupted => state.leaf_count > 0,
+            Stop::AttemptsExhausted | Stop::Empty => false,
+        };
+        if head_allowed {
             report.heads.extend(self.publish_head(host, signer, clock)?);
         }
         Ok(report)
@@ -264,11 +299,24 @@ impl Cycler {
         clock: &dyn Clock,
     ) -> Result<Option<PublishedHead>, CycleError> {
         let state = current_state(host)?;
-        if state
-            .signed_size
-            .is_some_and(|signed| state.leaf_count <= signed)
-        {
-            return Ok(None);
+        if let (Some(signed), Some(signed_root)) = (state.signed_size, state.signed_root) {
+            // signer_state.rule_sign_only_an_extension: a head is stored only if it extends the
+            // last signed one. A count below it is a rewound or restored store; the same count
+            // under another root is a fork. Equal size and root is the idempotent re-sign.
+            if state.leaf_count < signed {
+                return Err(CycleError::Continuity(format!(
+                    "the tree holds {} leaves but a head of size {signed} was signed",
+                    state.leaf_count
+                )));
+            }
+            if state.leaf_count == signed {
+                if state.frontier.root() != signed_root {
+                    return Err(CycleError::Continuity(format!(
+                        "the tree of size {signed} has another root than the signed head"
+                    )));
+                }
+                return Ok(None);
+            }
         }
         let size = state.leaf_count;
         let root = state.frontier.root();
@@ -320,7 +368,10 @@ impl Cycler {
                 root: &root,
                 frontier: &frontier,
             })
-            .map_err(CycleError::Signer)?;
+            .map_err(|message| CycleError::SignerStatePending {
+                head: PublishedHead { size, root },
+                message,
+            })?;
         self.windows_since_head = 0;
         Ok(Some(PublishedHead { size, root }))
     }
@@ -331,29 +382,44 @@ impl Cycler {
         salts: &mut dyn SaltSource,
         state: &TreeState,
         target_id: i64,
+        mode: Mode,
     ) -> Result<Attempt, CycleError> {
         let after_id = state.leafed_through_id;
-        let window = host.read_window(after_id, target_id, self.window_rows)?;
-        if window.rows.is_empty() && window.expired.is_empty() && window.last_id == after_id {
-            return Ok(Attempt::Empty);
-        }
-        if window.last_id > target_id {
-            return Err(CycleError::Window(format!(
-                "the window ends at id {} above the target {target_id}",
-                window.last_id
-            )));
-        }
+        let mut reads = 0;
+        let (counters, window) = loop {
+            // Counters first, in a snapshot of their own that ends before the rows are read:
+            // anything that changes either afterwards makes the commit guard discard.
+            let counters = read_counters(host)?;
+            let window = host.read_window(after_id, target_id, self.window_rows)?;
+            reads += 1;
+            if window.rows.is_empty() && window.expired.is_empty() && window.last_id == after_id {
+                return Ok(Attempt::Empty);
+            }
+            if window.last_id > target_id {
+                return Err(CycleError::Window(format!(
+                    "the window ends at id {} above the target {target_id}",
+                    window.last_id
+                )));
+            }
+            // A reason-2 gap is permanent evidence of `gap_unexplained`. In a steady cycle ids
+            // are never legitimately missing, so a hole is first read once more: a rotation
+            // moving rows between the registry and the live log can show one for an instant.
+            if mode == Mode::Steady && reads == 1 && plan_has_hole(after_id, &window)? {
+                continue;
+            }
+            break (counters, window);
+        };
         let stored = load_stored(host, after_id + 1, window.last_id)?;
         // Hashing: no lock, no transaction.
         let computed = compute(state, &window, &stored, salts)?;
-        match install(host, state, &window, &computed)? {
+        match install(host, state, &window, counters, &computed)? {
             Install::Done(added) => {
                 let mut next = state.clone();
                 next.leafed_through_id = window.last_id;
                 next.leaf_count = computed.leaf_count;
                 next.frontier = computed.frontier;
-                next.mutation_epoch = window.mutation_epoch;
-                next.registry_generation = window.registry_generation;
+                next.mutation_epoch = counters.0;
+                next.registry_generation = counters.1;
                 next.store_bytes += added;
                 Ok(Attempt::Installed(Box::new(next)))
             }
@@ -361,6 +427,28 @@ impl Cycler {
             Install::Blocked => Ok(Attempt::Blocked),
         }
     }
+}
+
+fn plan_has_hole(after_id: i64, window: &RawWindow) -> Result<bool, CycleError> {
+    Ok(plan(after_id, window)?.iter().any(
+        |step| matches!(step, Step::Gap(gap) if gap.reason == crate::leaf::GapReason::Unexplained),
+    ))
+}
+
+/// `(mutation_epoch, registry_generation)`.
+fn read_counters(host: &mut dyn CycleHost) -> Result<(i64, i64), CycleError> {
+    let mut found = None;
+    host.read(&mut |conn| {
+        found = conn
+            .query_row(
+                "SELECT mutation_epoch, registry_generation FROM tlog_state WHERE id = 1",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()?;
+        Ok(())
+    })?;
+    found.ok_or(CycleError::StateAbsent)
 }
 
 /// Salts and shredded commitments already stored for the ids of a window. A row leafed before
@@ -463,6 +551,7 @@ fn install(
     host: &mut dyn CycleHost,
     state: &TreeState,
     window: &RawWindow,
+    counters: (i64, i64),
     computed: &Computed,
 ) -> Result<Install, CycleError> {
     let first_id = state.leafed_through_id + 1;
@@ -488,16 +577,18 @@ fn install(
             params![first_id, last_id],
             |row| row.get(0),
         )?;
-        if blocked {
-            outcome = Install::Blocked;
-            return Ok(());
-        }
+        // A moved store is discarded before a blocking operation is reported: the operation
+        // may be a stale view of a store that has changed since.
         if through != state.leafed_through_id
             || u64::try_from(count).ok() != Some(state.leaf_count)
-            || epoch != window.mutation_epoch
-            || generation != window.registry_generation
+            || epoch != counters.0
+            || generation != counters.1
         {
             outcome = Install::Discarded;
+            return Ok(());
+        }
+        if blocked {
+            outcome = Install::Blocked;
             return Ok(());
         }
         {

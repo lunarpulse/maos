@@ -16,6 +16,9 @@ pub struct TreeState {
     pub frontier: Frontier,
     pub signed_size: Option<u64>,
     pub signed_root: Option<Hash>,
+    /// The frontier at `signed_size`: what the signer file records, and what a resume or the
+    /// database-ahead comparison of `signer_state` starts from.
+    pub signed_frontier: Option<Frontier>,
     pub mutation_epoch: i64,
     pub registry_generation: i64,
     pub backfill_done: bool,
@@ -31,6 +34,7 @@ struct RawState {
     frontier: Vec<u8>,
     signed_size: Option<i64>,
     signed_root: Option<Vec<u8>>,
+    signed_frontier: Option<Vec<u8>>,
     mutation_epoch: i64,
     registry_generation: i64,
     backfill_done: i64,
@@ -55,7 +59,7 @@ pub fn read_state(conn: &Connection) -> Result<Option<TreeState>, CycleError> {
     let raw = conn
         .query_row(
             "SELECT log_id, leafed_through_id, leaf_count, frontier, signed_size, signed_root,
-                    mutation_epoch, registry_generation, backfill_done, backfill_target_id,
+                    signed_frontier, mutation_epoch, registry_generation, backfill_done, backfill_target_id,
                     store_bytes
              FROM tlog_state WHERE id = 1",
             [],
@@ -67,11 +71,12 @@ pub fn read_state(conn: &Connection) -> Result<Option<TreeState>, CycleError> {
                     frontier: row.get(3)?,
                     signed_size: row.get(4)?,
                     signed_root: row.get(5)?,
-                    mutation_epoch: row.get(6)?,
-                    registry_generation: row.get(7)?,
-                    backfill_done: row.get(8)?,
-                    backfill_target_id: row.get(9)?,
-                    store_bytes: row.get(10)?,
+                    signed_frontier: row.get(6)?,
+                    mutation_epoch: row.get(7)?,
+                    registry_generation: row.get(8)?,
+                    backfill_done: row.get(9)?,
+                    backfill_target_id: row.get(10)?,
+                    store_bytes: row.get(11)?,
                 })
             },
         )
@@ -99,11 +104,19 @@ fn decode(raw: RawState) -> Result<TreeState, CycleError> {
                 .map_err(|_| CycleError::Corrupt("signed_root is not 32 bytes".into()))
         })
         .transpose()?;
-    if signed_size.is_some() != signed_root.is_some() {
+    if signed_size.is_some() != signed_root.is_some()
+        || signed_size.is_some() != raw.signed_frontier.is_some()
+    {
         return Err(CycleError::Corrupt(
-            "signed_size and signed_root are set together or not at all".into(),
+            "signed_size, signed_root and signed_frontier are set together or not at all".into(),
         ));
     }
+    let signed_frontier = match (signed_size, raw.signed_frontier) {
+        (Some(size), Some(bytes)) => {
+            Some(Frontier::from_parts(size, &bytes).map_err(corrupt("signed_frontier"))?)
+        }
+        _ => None,
+    };
     Ok(TreeState {
         log_id,
         leafed_through_id: raw.leafed_through_id,
@@ -111,6 +124,7 @@ fn decode(raw: RawState) -> Result<TreeState, CycleError> {
         frontier,
         signed_size,
         signed_root,
+        signed_frontier,
         mutation_epoch: raw.mutation_epoch,
         registry_generation: raw.registry_generation,
         backfill_done: raw.backfill_done != 0,

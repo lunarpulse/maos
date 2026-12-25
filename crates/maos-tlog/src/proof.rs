@@ -55,7 +55,7 @@ pub fn mth(leaves: &[Hash]) -> Hash {
 }
 
 /// The largest power of two strictly below `n` (`n >= 2`).
-fn split(n: u64) -> u64 {
+pub(crate) fn split(n: u64) -> u64 {
     1u64 << (63 - (n - 1).leading_zeros())
 }
 

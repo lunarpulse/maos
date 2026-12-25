@@ -17,12 +17,16 @@ rusqlite = { version = "0.31", features = ["bundled"], optional = true }
 getrandom = { version = "0.3", optional = true }
 # Standard padded base64 for the root line and the signature lines of a checkpoint note.
 base64 = "0.22"
+tempfile = { version = "3", optional = true }
 
 [features]
 default = ["store"]
 # The tree-store tables and the cycle, which need SQLite. Without it the crate is the pure leaf,
 # tree, proof and note code over sha2 and base64 (`contract.tree_store.pure_crate`).
 store = ["dep:rusqlite", "dep:getrandom"]
+# `maos_tlog::testkit`: a CycleHost over a temporary SQLite file with a manual clock, for the tests of
+# the stories that build on the cycle. Enable it in `[dev-dependencies]` only.
+test-kit = ["store", "dep:tempfile"]
 
 [dev-dependencies]
 # The fixture's evidence key and the strict note parser of story 36.2-C: the tests reproduce the

@@ -30,6 +30,8 @@ pub mod schema;
 pub mod signer;
 #[cfg(feature = "store")]
 pub mod state;
+#[cfg(feature = "store")]
+pub mod store;
 pub mod tree;
 pub mod value;
 #[cfg(feature = "store")]
@@ -55,10 +57,21 @@ pub use schema::{counted_used_bytes, create_tables, TABLES};
 pub use signer::{KeySignature, Purpose, SignedHead, Signer};
 #[cfg(feature = "store")]
 pub use state::{insert_state, mark_backfill_done, read_state, TreeState};
-pub use tree::{empty_root, hash_leaf_data, hash_node, CompletedNode, Frontier, Hash};
+#[cfg(feature = "store")]
+pub use store::{
+    bump_mutation_epoch, bump_registry_generation, charge_row, leaf_kind, locate, release_row,
+    rewind, row_cost, LeafKind, LeafSource, Located, StoreNodes, SHRED_ROW_BYTES,
+    UNRECEIPTED_ROW_BYTES,
+};
+pub use tree::{
+    aligned_decomposition, empty_root, hash_leaf_data, hash_node, AlignedNode, CompletedNode,
+    Frontier, Hash,
+};
 pub use value::Value;
 #[cfg(feature = "store")]
 pub use window::{ExpiredRange, RawWindow};
 
+#[cfg(all(feature = "store", any(test, feature = "test-kit")))]
+pub mod testkit;
 #[cfg(all(test, feature = "store"))]
 mod tests;
