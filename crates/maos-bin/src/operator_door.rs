@@ -3222,6 +3222,18 @@ impl DoorInner {
                 .await;
                 body["principal_id"] = serde_json::json!(principal);
                 merge_scrub_report(&mut body, scrub_report.as_ref());
+                // A killed export leaves a `.partial` that holds payloads this forget has just
+                // scrubbed: its removal is part of the forget, and a failure is part of its report.
+                match tokio::task::block_in_place(|| {
+                    self.transparency_log.remove_stale_export_partials()
+                }) {
+                    Ok(removed) => body["export_partials_removed"] = serde_json::json!(removed),
+                    Err(error) => {
+                        eprintln!("maos: forget: a dead export's partial bundle could not be removed: {error}");
+                        body["export_partials_cleanup_failed"] =
+                            serde_json::json!(error.to_string());
+                    }
+                }
                 let complete = body["frame_sweep_status"] == "complete";
                 body["outcome"] = serde_json::json!(if complete { "erased" } else { "pending" });
                 if complete {

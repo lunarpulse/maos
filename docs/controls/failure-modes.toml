@@ -319,6 +319,8 @@ codes = [
   "evidence_export_archive_member_too_large",
   "evidence_not_active",
   "evidence_export_write_failed",
+  "evidence_export_busy",
+  "evidence_export_no_space",
 ]
 tests = [
   "crates/maos-tlog/src/tests/evidence.rs::activation_writes_marker_then_store_then_triggers_and_a_kill_after_each_continues_with_one_log_id",
@@ -387,6 +389,18 @@ fault_injection = [
   "crates/maos-bin/tests/evidence_serve_36_2d.rs::a_host_with_the_cycle_off_still_holds_the_lock_of_an_existing_store",  "crates/maos-tlog/src/tests/evidence.rs::a_sidecar_that_is_not_the_live_store_is_kept_and_a_new_one_is_written",
   "crates/maos-tlog/src/tests/evidence.rs::a_marker_of_an_id_that_was_itself_retired_is_a_break",
   "crates/maos-iac/src/adapter/transparency_log/tests/checkpoint_tests/review.rs::a_scrub_with_a_long_backlog_signs_over_what_is_leafed_and_leaves_the_catch_up_to_the_loop",
+  "crates/maos-iac/src/adapter/transparency_log/tests/export_tests/race.rs::a_sealed_scrub_from_another_process_discards_the_bundle_and_the_retry_ships_the_erasure",
+  "crates/maos-iac/src/adapter/transparency_log/tests/export_tests/race.rs::an_expiry_receipted_under_a_running_export_discards_it_and_the_retry_ships_the_range",
+  "crates/maos-iac/src/adapter/transparency_log/tests/export_tests/race.rs::a_rotation_during_an_export_discards_it_and_the_retry_ships_the_new_segment",
+  "crates/maos-iac/src/adapter/transparency_log/tests/export_tests/race.rs::a_second_export_while_one_runs_is_a_typed_conflict_and_the_first_still_publishes",
+  "crates/maos-iac/src/adapter/transparency_log/tests/export_tests/refusals.rs::an_audit_bundle_path_the_host_cannot_trust_is_refused_and_nothing_is_written",
+  "crates/maos-iac/src/adapter/transparency_log/tests/export_tests/refusals.rs::an_export_that_cannot_fit_is_refused_before_anything_is_written",
+  "crates/maos-iac/src/adapter/transparency_log/tests/export_tests/refusals.rs::a_relative_out_is_refused_by_the_host",
+  "crates/maos-iac/src/adapter/transparency_log/tests/export_tests/refusals.rs::a_foreign_partial_next_to_the_out_is_never_removed_by_a_refused_tar_export",
+  "crates/maos-iac/src/adapter/transparency_log/tests/export_tests/refusals.rs::an_output_that_appears_during_the_export_is_never_replaced",
+  "crates/maos-tlog/src/tests/partials.rs::a_cleaner_holding_an_unlinked_marker_never_removes_a_live_exporters_partial",
+  "crates/maos-control/tests/remote_face_35_9.rs::the_export_route_is_refused_on_the_remote_face_and_not_reached",
+  "crates/maos-iac/src/adapter/transparency_log/tests/export_tests/race.rs::the_shared_lock_is_released_at_the_rename_before_the_directory_is_synced",
 ]
 holds = []
 owner = "E36"

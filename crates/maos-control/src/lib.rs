@@ -1606,6 +1606,14 @@ enum Credential {
     Remote,
 }
 
+/// The routes whose paths name files on the Host's own file system. The remote face never runs them.
+const LOCAL_ONLY_ROUTES: [&str; 1] = ["/v1/audit/export-evidence"];
+
+fn is_local_only(path: &str) -> bool {
+    let path = path.split('?').next().unwrap_or(path);
+    LOCAL_ONLY_ROUTES.contains(&path.trim_end_matches('/'))
+}
+
 fn serve_connection<S: SandboxReportSource, St: DoorStream>(
     mut stream: St,
     routes: &Routes<'_, S>,
@@ -1622,6 +1630,12 @@ fn serve_connection<S: SandboxReportSource, St: DoorStream>(
         Ok(_head) if overloaded => Response::new(503, BUSY_BODY),
         Ok(head) => match authenticate(routes, &head) {
             Err(response) => response,
+            // A route that reads and writes files of THIS machine on the caller's word is a
+            // loopback verb: the off-host face reaches the same router, so it is refused here,
+            // after the assertion verified, before any handler runs.
+            Ok(_) if matches!(head.credential, Credential::Remote) && is_local_only(&head.path) => {
+                Response::code_only(403, "operator_route_local_only")
+            }
             Ok((principal, assertion)) => {
                 let scoped = Routes {
                     source: routes.source,

@@ -75,7 +75,10 @@ def main(argv):
     parser.add_argument("--cases", required=True)
     parser.add_argument("--verifier", default=os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "tools", "verify-evidence", "verify.py"))
     parser.add_argument("--record")
+    parser.add_argument("--build", help="which build the journey measured (required with --record)")
     args = parser.parse_args(argv)
+    if args.record and not args.build:
+        parser.error("--record needs --build: the record says which build it measured")
     if not os.path.isdir(args.cases):
         print("evidence-real-run: %s is not a directory" % args.cases, file=sys.stderr)
         return 2
@@ -96,6 +99,7 @@ def main(argv):
     document = {
         "schema": SCHEMA,
         "verifier": "tools/verify-evidence/verify.py",
+        "build": args.build,
         "cases": cases,
         "verified_share": fresh.get("of_head"),
     }

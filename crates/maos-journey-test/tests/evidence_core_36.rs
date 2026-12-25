@@ -3,9 +3,11 @@
 //! Epic 36 exit journey — `evidence_core_36` (story 36.3, contract `epic_exit`, rulings r10 and n1 to n3).
 //!
 //! ONE test, ONE home. A real `maos serve` over a throw-away home runs its standing cast under
-//! strict replay: no paid call, no network. (`hello-spirit` is a `rust-inproc` class only `maos shell`
-//! admits, and the shell is its own Host over its own world, so a serve journey cannot load it.) Every step below is a real process
-//! or the production adapter over the Host's own files:
+//! strict replay: no paid call, no network. `hello-spirit` is a `rust-inproc` class only `maos shell`
+//! admits, so (OD-11) a real `maos shell` runs it on the SAME home under the J0 cassette between two
+//! serve boots: its lifecycle rows and the halt it raises go to the same log, are signed by the next
+//! head, and the `fresh` bundle is asserted to hold them. Every step below is a real process or the
+//! production adapter over the Host's own files:
 //!
 //! 1. the Host boots; its evidence store is activated before its first row, so the log is a fresh
 //!    one (`leaf_count_at_backfill` 0);
@@ -28,11 +30,12 @@
 //! them again in `--network=none` containers. Prerequisites are PREBUILT, never built here:
 //! `maos` and `maosctl` in the selected `target/debug`.
 //!
-//! Where the story's wording could not be met as written: `hello-spirit` is not hosted by `maos serve`
-//! (above); the rows that name a principal are appended by the test through the same `INSERT` the Host
-//! uses, and ONE erasure is of a row the Host wrote itself (`provider.ollama:…`, scrubbed by `forget
-//! --principal ollama`); and the simulated clock is the `now` argument of the production
-//! `expire_segments`, because a real `maos serve` reads the real clock and its floor is 184 days.
+//! Where the story's wording could not be met as written: the rows that name a principal are appended
+//! by the test through the same `INSERT` the Host uses (the J0 cassette answers one message; a message
+//! that carries a principal would not replay), and one erasure is of a row the Host wrote itself
+//! (`provider.ollama:...`, scrubbed by `forget --principal ollama`); the simulated clock is the `now`
+//! argument of the production `expire_segments`, because a real `maos serve` reads the real clock and
+//! its floor is 184 days.
 
 #[path = "support/binaries.rs"]
 mod binaries;
@@ -47,7 +50,7 @@ use maos_iac::adapter::transparency_log::{
     EvidenceMode, EvidenceStart, Stop, TransparencyLogAdapter,
 };
 use maos_journey_test::host::{text, workspace_root, Binaries, Host};
-use maos_journey_test::wait_until;
+use maos_journey_test::{run_bounded, wait_until, AuditDb, JourneyWorld, Pty};
 use rusqlite::{Connection, OpenFlags};
 use serde_json::{json, Value};
 
@@ -57,6 +60,8 @@ const OUT_ENV: &str = "MAOS_JOURNEY_EVIDENCE_OUT";
 const PRINCIPAL_LEAFED: &str = "journey.leafed@example.org";
 const PRINCIPAL_UNLEAFED: &str = "journey.unleafed@example.org";
 const PRINCIPAL_RACED: &str = "journey.raced@example.org";
+const BANNER: &str = "maos shell — type @hello-spirit <msg>  (Ctrl-D to exit)";
+const HELLO_MESSAGE: &str = "@hello-spirit refactor src/main.rs to be more idiomatic";
 const DAY_NS: u64 = 86_400_000_000_000;
 const FULL: &str = "100.0000";
 
@@ -83,6 +88,30 @@ fn count(host: &Host, sql: &str) -> i64 {
     read_only(host)
         .query_row(sql, [], |r| r.get(0))
         .unwrap_or_else(|e| panic!("{sql}: {e}"))
+}
+
+/// Every `row` record of a directory bundle with its payload decoded (a BLOB is base64, a TEXT
+/// value `{text_hex}`).
+fn bundle_rows(bundle: &Path) -> Vec<(Value, Vec<u8>)> {
+    use base64::Engine;
+    let text = std::fs::read_to_string(bundle.join("rows.jsonl")).expect("rows.jsonl");
+    text.lines()
+        .map(|line| serde_json::from_str::<Value>(line).expect("a row line"))
+        .filter(|record| record["t"] == "row")
+        .map(|record| {
+            let payload = match &record["payload"] {
+                Value::String(encoded) => base64::engine::general_purpose::STANDARD
+                    .decode(encoded)
+                    .expect("base64 payload"),
+                Value::Object(object) => {
+                    hex::decode(object["text_hex"].as_str().expect("text_hex"))
+                        .expect("hex payload")
+                }
+                _ => Vec::new(),
+            };
+            (record, payload)
+        })
+        .collect()
 }
 
 fn copy_tree(from: &Path, to: &Path) {
@@ -137,6 +166,95 @@ impl Journey {
             .and_then(|c| c.query_row("SELECT backfill_done FROM tlog_state", [], |r| r.get::<_, i64>(0))),
             self.host.stderr()
         );
+    }
+
+    /// A real `maos shell` over THIS home runs `hello-spirit` under the J0 cassette (no paid call):
+    /// the Host is stopped, the shell appends the Spirit's own rows to the same log, the halt it
+    /// raises is resolved over the shell's door, and EOF unloads the Spirit. Returns the halt id.
+    fn hello_spirit_session(&mut self) -> String {
+        self.host.stop();
+        let maos = self.binaries.maos.to_string_lossy().into_owned();
+        let maosctl = self.binaries.maosctl.to_string_lossy().into_owned();
+        let world = JourneyWorld::builder()
+            .audit(AuditDb::temp())
+            .cassette(&workspace_root().join(CASSETTE).to_string_lossy())
+            .env("MAOS_INFERENCE_MODE", "replay")
+            .env("MAOS_HOME", &self.host.home.to_string_lossy())
+            .build();
+        let pty = Pty::spawn(&maos, &world);
+        assert!(
+            pty.wait_for_screen(&[BANNER], std::time::Duration::from_secs(20)),
+            "the shell never showed its banner:\n{}",
+            pty.screen().text()
+        );
+        assert!(
+            wait_until(30, "hello-spirit Running", || {
+                let out = run_bounded(
+                    &world,
+                    &maosctl,
+                    &["spirit", "inspect", "hello-spirit"],
+                    &[],
+                    60,
+                    "inspect",
+                );
+                out.code == Some(0) && out.stdout.contains("lifecycle_state: Running")
+            }),
+            "hello-spirit never ran:\n{}",
+            pty.screen().text()
+        );
+        pty.send_line(HELLO_MESSAGE);
+        assert!(
+            pty.wait_for_screen(
+                &["[HALT task.acceptance_criterion.ambiguous]"],
+                std::time::Duration::from_secs(20)
+            ),
+            "no halt line:\n{}",
+            pty.screen().text()
+        );
+        let screen = pty.screen().text().to_string();
+        let start = screen.find("halt ").expect("the halt line renders") + "halt ".len();
+        let halt_id: String = screen[start..]
+            .chars()
+            .take_while(|c| c.is_ascii_alphanumeric())
+            .collect();
+        assert_eq!(halt_id.len(), 26, "a ULID: {screen}");
+        let resolve = run_bounded(
+            &world,
+            &maosctl,
+            &[
+                "halt",
+                "resolve",
+                &halt_id,
+                "--spirit",
+                "hello-spirit",
+                "--kind",
+                "provided-context",
+                "--text",
+                "idiomatic = clippy-clean, no unwrap",
+            ],
+            &[],
+            60,
+            "halt resolve",
+        );
+        assert_eq!(
+            resolve.code,
+            Some(0),
+            "{}\n{}",
+            resolve.stdout,
+            resolve.stderr
+        );
+        assert!(
+            pty.wait_for_screen(
+                &["Hello! I am the MAOS hello-spirit reference implementation."],
+                std::time::Duration::from_secs(20)
+            ),
+            "the Spirit did not proceed:\n{}",
+            pty.screen().text()
+        );
+        pty.send_eof();
+        let status = pty.wait().expect("the shell exits");
+        assert!(status.success(), "the shell exits 0");
+        halt_id
     }
 
     /// Rows a Host component would append: kind 3, kernel-visible origin, the given body.
@@ -349,6 +467,10 @@ fn evidence_core_36() {
     j.rotate();
     assert_eq!(j.segments(), 2);
 
+    // hello-spirit, for real: its own rows (admit, load, the halt it raises) go to this log.
+    let halt_id = j.hello_spirit_session();
+    j.boot();
+
     // 3. The row that is leafed, then the row no head covers, then a forget that scrubs both.
     let warmup = j.export_ok("warmup");
     assert!(warmup.join("evidence.json").is_file());
@@ -377,8 +499,25 @@ fn evidence_core_36() {
 
     // A row the Host wrote itself: its boot names the model provider it could not reach
     // (`provider.ollama:provider_endpoint_undeclared`, a kind 4 row with `"provider":"ollama"`).
-    // The shell-message route to a principal in a row body was not confirmed (a `maos serve` cast has
-    // no hello-spirit and the shell is its own Host), so the Host's own row stands in for the planted ones.
+    // The principal rows above are planted (the J0 cassette answers one message, so a message that
+    // carries a principal would not replay); this erasure is of a row the Host wrote.
+    //
+    // A dead exporter's private partial bundle (its marker holds no flock): a forget that completes
+    // removes it and says so in its answer.
+    let dead = j.work.join("dead.tar.partial");
+    std::fs::write(&dead, b"a payload this forget is about to scrub").expect("a dead partial");
+    let exports = j
+        .host
+        .journal_path()
+        .parent()
+        .expect("audit dir")
+        .join("exports");
+    std::fs::create_dir_all(&exports).expect("exports dir");
+    std::fs::write(
+        exports.join("9-9-9.marker"),
+        format!("{}\n", dead.display()),
+    )
+    .expect("marker");
     let before = count(&j.host, "SELECT count(*) FROM tlog_shred");
     let forget = j.ctl(&[
         "forget",
@@ -395,6 +534,15 @@ fn evidence_core_36() {
     assert!(
         count(&j.host, "SELECT count(*) FROM tlog_shred") > before,
         "the Host's own row was scrubbed and keeps its commitment"
+    );
+    assert!(
+        !dead.exists(),
+        "a forget that completes removes a dead exporter's partial bundle"
+    );
+    assert!(
+        text(&forget).contains("export_partials_removed"),
+        "and reports it: {}",
+        text(&forget)
     );
 
     // 4. An export raced by a scrub.
@@ -448,6 +596,44 @@ fn evidence_core_36() {
 
     // 5. The fresh Host's bundle, the trust file and the clean-room verdict.
     let fresh = j.export_ok("fresh");
+    {
+        let rows = bundle_rows(&fresh);
+        let contains =
+            |payload: &[u8], needle: &str| String::from_utf8_lossy(payload).contains(needle);
+        // hello-spirit's own rows are in the bundle: its lifecycle rows and the halt it raised.
+        assert!(
+            rows.iter()
+                .any(|(r, p)| r["kind"] == 7 && contains(p, "\"spirit_id\":\"hello-spirit\"")),
+            "no lifecycle row of hello-spirit in the fresh bundle"
+        );
+        assert!(
+            rows.iter()
+                .any(|(r, p)| r["kind"] == 3 && contains(p, &halt_id)),
+            "the halt hello-spirit raised ({halt_id}) is not in the fresh bundle"
+        );
+        // The forgotten principals' ids are readable in the bundle, and only in the rows the kernel
+        // writes for a forget: its `principal.forget` row (the id in clear) and its
+        // `principal.forget.intent` row (the same id as the colon-grouped hex of the principal key).
+        for principal in [PRINCIPAL_LEAFED, PRINCIPAL_UNLEAFED, PRINCIPAL_RACED] {
+            let grouped = principal
+                .as_bytes()
+                .chunks(8)
+                .map(hex::encode)
+                .collect::<Vec<_>>()
+                .join(":");
+            let mut intents: Vec<String> = rows
+                .iter()
+                .filter(|(_, p)| contains(p, principal) || contains(p, &grouped))
+                .map(|(r, _)| r["intent"].as_str().unwrap_or_default().to_owned())
+                .collect();
+            intents.sort();
+            assert_eq!(
+                intents,
+                ["principal.forget", "principal.forget.intent"],
+                "the rows of the fresh bundle that carry {principal} readable"
+            );
+        }
+    }
     let trust = j.trust(&fresh, "fresh");
     let verdict = j.case(
         "fresh",

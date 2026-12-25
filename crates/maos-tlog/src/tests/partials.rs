@@ -1,6 +1,6 @@
 //! The registry of an exporter's private artifacts (story 36.3).
 
-use crate::partials::{remove_stale, Registration, EXPORTS_DIR};
+use crate::partials::{clean_marker, remove_stale, Registration, EXPORTS_DIR};
 
 #[test]
 fn a_dead_exporters_artifacts_are_removed_and_a_live_ones_are_not() {
@@ -46,4 +46,29 @@ fn a_marker_never_removes_a_path_that_is_not_an_export_artifact() {
     .unwrap();
     remove_stale(dir.path()).unwrap();
     assert!(precious.exists());
+}
+
+/// A cleaner that opened a dead marker and was slow: by the time its flock succeeds, another cleaner
+/// has removed the marker and a live exporter has registered the same names under a new marker at the
+/// same path. The first cleaner holds a lock on an unlinked inode and must not touch those names.
+#[test]
+fn a_cleaner_holding_an_unlinked_marker_never_removes_a_live_exporters_partial() {
+    let dir = tempfile::tempdir().unwrap();
+    let partial = dir.path().join("out.tar.partial");
+    let exports = dir.path().join(EXPORTS_DIR);
+    std::fs::create_dir(&exports).unwrap();
+    let marker = exports.join("3-3-3.marker");
+    std::fs::write(&marker, format!("{}\n", partial.display())).unwrap();
+    let opened = std::fs::File::open(&marker).unwrap();
+    // The other cleaner removes the dead marker; a live exporter takes the name and a marker.
+    std::fs::remove_file(&marker).unwrap();
+    std::fs::write(&partial, b"the live exporter's bytes").unwrap();
+    let live = Registration::register(dir.path(), std::slice::from_ref(&partial)).unwrap();
+    // The live exporter's marker is not at `marker`, but a new file is: the same path, a new inode.
+    std::fs::write(&marker, format!("{}\n", partial.display())).unwrap();
+    let mut failed = None;
+    assert!(!clean_marker(&marker, opened, &mut failed).unwrap());
+    assert!(partial.exists(), "the live exporter's partial stays");
+    assert!(failed.is_none());
+    drop(live);
 }

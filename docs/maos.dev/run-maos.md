@@ -770,13 +770,15 @@ The bundle is `evidence.json` and `evidence.json.sig` (the signed index and its 
 `checkpoint.note`, `rows.jsonl`, `receipts.jsonl`, `unreceipted.jsonl` when a keyless scrub left a hint, the signed
 `manifests/<seq:010>.manifest.json` of the retained and expired segments and, with `--audit-bundle`, `audit-bundle.v1.json`. A
 REAL value ships as `{"real_bits": "<16 hex digits>"}`. A row with a `tlog_shred` entry ships as a `pc` record: its five
-committed columns are never read or shipped, also after a dimensional scrub. A tar or tar.gz member holds at most 8 GiB - 1
+committed columns are never read or shipped (a dimensional scrub does not create a shred entry, so that row ships them). A tar or tar.gz member holds at most 8 GiB - 1
 bytes; a larger bundle is written as a directory. The index states `checkpoint_required: true` and, for each note, `not
 externally witnessed`. Every resume receipt of the log ships in every later bundle.
 
 **A bundle contains the payloads, the salts and the five committed columns (`from_spirit_id`, `to_spirit_id`,
-`capability_token`, `intent`, `correlation_id`) of unscrubbed rows; among them the forget completion row, whose
-`correlation_id` is an unsalted digest of the forgotten principal and the reason. Keep it private.** The command prints this
+`capability_token`, `intent`, `correlation_id`) of every row that has no shred entry, which includes a row that a dimensional
+scrub changed before a head covered it. Among them are the forget rows: the kernel's `principal.forget` row carries the
+forgotten principal's id, readable, and its intent row carries the same id as hex, in every later bundle; the forget completion
+row's `correlation_id` is an unsalted digest of the forgotten principal and the reason. Keep it private.** The command prints this
 warning.
 
 | Code | Meaning | What to do |
@@ -787,7 +789,9 @@ warning.
 | `checkpoint_store_unreadable` | The store, a sealed segment or a manifest cannot be read. | Check `degraded_segment_files`; restore the file. |
 | `evidence_store_diverged` | The rows the head covers do not rebuild its root: a covered row was replaced or removed. | Do not export; investigate the mutation; `resume` or `new-origin` ends the break. |
 | `evidence_export_erasure_open` | A forget intent is open or a sealed operation is pending (the message names the operation). | Finish the forget or let recovery finish the operation (`degraded_erasure_recovery`), then export again. |
-| `evidence_export_raced_erasure` | An erasure started or finished while the export ran, twice. | Export again. |
+| `evidence_export_raced_erasure` | The log changed while the export ran, twice: an erasure, a rotation or an expiry moved `mutation_epoch` or `registry_generation`. | Export again. |
+| `evidence_export_busy` | Another export of this Host is running (one at a time). | Wait for it and export again. |
+| `evidence_export_no_space` | The output file system has fewer free bytes than the estimate (twice the log and its segments, four times for a tar form). | Free space or choose another `--out`. |
 | `evidence_export_archive_member_too_large` | A tar or tar.gz member would exceed 8 GiB - 1 bytes; nothing was written. | Export to a directory. |
 | `evidence_export_write_failed` | The output could not be written (the path exists, the directory is missing or full). | Fix the path; the export never replaces a file. |
 

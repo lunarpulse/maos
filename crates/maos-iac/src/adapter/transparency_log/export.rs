@@ -40,9 +40,7 @@ use maos_tlog::bundle::{
     MAX_ARCHIVE_MEMBER_BYTES,
 };
 use maos_tlog::erasure_lock::{self, Mode};
-use maos_tlog::expiry::{
-    decode_nodes, read_expired_index, read_expired_one, ExpiredRow, ExpiryState,
-};
+use maos_tlog::expiry::{decode_nodes, read_expired_index, read_expired_one, ExpiryState};
 use maos_tlog::op::pending_ops;
 use maos_tlog::partials::Registration;
 use maos_tlog::receipt::{body_of_line, key_id, unhex};
@@ -64,9 +62,11 @@ use super::{
 /// What the export says to the operator at its end (E36 `evidence_bundle.export.warning`).
 pub const EXPORT_WARNING: &str = "a bundle contains the payloads, the salts and the five \
 committed columns (from_spirit_id, to_spirit_id, capability_token, intent, correlation_id) of \
-unscrubbed rows; among them the forget completion row, whose correlation_id is an unsalted digest \
-of the forgotten principal and the reason. Keep the bundle private; it is written mode 0600 \
-(a directory 0700)";
+every row that has no shred entry, which includes a row that a dimensional scrub changed before a \
+head covered it; among them are the forget rows: the kernel's principal.forget row carries the \
+forgotten principal's id readable and its intent row carries the same id as hex, in every later \
+bundle, and the forget completion row, whose correlation_id is an unsalted digest of the forgotten \
+principal and the reason. Keep the bundle private; it is written mode 0600 (a directory 0700)";
 
 /// How long an export waits for the evidence store to start and a backfill to finish before it
 /// refuses (the door verb's own wait).
@@ -118,7 +118,9 @@ pub enum ExportStage {
     BeforeSharedLock,
     /// Immediately after the shared flock is held, before the eligibility read.
     AfterSharedLock,
-    /// The bundle is under its public name and the flock is released.
+    /// The bundle is under its public name and the flock is released; the directory is not yet synced.
+    Renamed,
+    /// The bundle is under its public name, durable, and the flock is released.
     Published,
 }
 
@@ -135,6 +137,8 @@ pub struct ExportRequest<'a> {
     pub audit_bundle: Option<PathBuf>,
     /// How long to wait for the store to start and a backfill to end.
     pub wait: Duration,
+    /// Bytes that must stay free on the output file system beyond the estimated size of the bundle.
+    pub reserve_bytes: u64,
     /// The most bytes a tar or tar.gz member may hold ([`MAX_ARCHIVE_MEMBER_BYTES`]).
     pub archive_member_limit: u64,
     /// Called at each [`ExportStage`] with the attempt number (1, then 2 after a race).
@@ -150,6 +154,7 @@ impl<'a> ExportRequest<'a> {
             out,
             audit_bundle: None,
             wait: DEFAULT_EXPORT_WAIT,
+            reserve_bytes: 1024 * 1024,
             archive_member_limit: MAX_ARCHIVE_MEMBER_BYTES,
             observer: None,
             check_head,
@@ -170,8 +175,8 @@ pub struct ExportOutcome {
     pub form: BundleForm,
     pub head_size: u64,
     pub head_root: [u8; 32],
-    /// The inventory of the signed index (every member except the two envelope files).
-    pub members: Vec<IndexMember>,
+    /// How many members the signed index inventories (every member except the two envelope files).
+    pub members: usize,
     /// 1, or 2 when the first attempt raced an erasure.
     pub attempts: u32,
 }
@@ -199,13 +204,20 @@ pub enum ExportError {
     StoreDiverged(String),
     #[error("an erasure is open: {0}")]
     ErasureOpen(String),
-    #[error("an erasure started or finished while the export ran; the bundle was discarded and one retry raced as well")]
+    #[error("the log changed while the export ran (an erasure, a rotation or an expiry moved `mutation_epoch` or `registry_generation`); the bundle was discarded and one retry raced as well")]
     RacedErasure,
     #[error(
         "{member} holds more than {limit} bytes, the most a tar or tar.gz member can; export to \
          a directory instead (`--out <directory>`)"
     )]
     ArchiveMemberTooLarge { member: String, limit: u64 },
+    #[error("another export of this Host is running; export again when it has finished")]
+    Busy,
+    #[error(
+        "the output file system has {available} bytes free and this export may need {needed}; \
+         free space or choose another `--out`"
+    )]
+    NoSpace { needed: u64, available: u64 },
     #[error("{0}")]
     Evidence(#[from] EvidenceError),
     #[error("the bundle cannot be written: {0}")]
@@ -224,6 +236,8 @@ impl ExportError {
             Self::ErasureOpen(_) => "evidence_export_erasure_open",
             Self::RacedErasure => "evidence_export_raced_erasure",
             Self::ArchiveMemberTooLarge { .. } => "evidence_export_archive_member_too_large",
+            Self::Busy => "evidence_export_busy",
+            Self::NoSpace { .. } => "evidence_export_no_space",
             Self::Evidence(error) => error.code(),
             Self::Io(_) => "evidence_export_write_failed",
         }
@@ -756,7 +770,9 @@ struct Work {
     partial: PathBuf,
     spool: PathBuf,
     form: BundleForm,
-    armed: bool,
+    /// `.partial` is ours: this attempt created it (a name that already existed is never removed).
+    own_partial: bool,
+    own_spool: bool,
     _registration: Registration,
 }
 
@@ -786,17 +802,34 @@ impl Work {
             partial,
             spool,
             form,
-            // Armed only once the directory is ours: a name that already exists is not removed.
-            armed: false,
+            // Each flag is set only once that artifact has been created by this attempt: a name
+            // that already existed is refused and never removed.
+            own_partial: false,
+            own_spool: false,
             _registration: registration,
         };
-        private_dir(&work.spool)?;
-        work.armed = true;
+        if work.form == BundleForm::Directory {
+            private_dir(&work.spool)?;
+            work.own_spool = true;
+        } else {
+            // The archive file first, so that its name is ours before anything is spooled.
+            drop(private_file(&work.partial)?);
+            work.own_partial = true;
+            private_dir(&work.spool)?;
+            work.own_spool = true;
+        }
         Ok(work)
     }
 
     fn remove_all(&self) {
-        for path in [&self.partial, &self.spool] {
+        let owned = [
+            (self.own_partial, &self.partial),
+            (self.own_spool, &self.spool),
+        ];
+        for path in owned
+            .into_iter()
+            .filter_map(|(own, path)| own.then_some(path))
+        {
             let result = match std::fs::symlink_metadata(path) {
                 Ok(meta) if meta.is_dir() => std::fs::remove_dir_all(path),
                 Ok(_) => std::fs::remove_file(path),
@@ -810,9 +843,7 @@ impl Work {
 
 impl Drop for Work {
     fn drop(&mut self) {
-        if self.armed {
-            self.remove_all();
-        }
+        self.remove_all();
     }
 }
 
@@ -872,23 +903,17 @@ fn load_gaps(conn: &Connection, head_size: u64) -> Result<Vec<(u64, Gap)>, Expor
     Ok(gaps)
 }
 
-/// Every `tlog_expired` row with its blobs, in `seq` order.
-fn read_expired(conn: &Connection) -> Result<Vec<ExpiredRow>, CycleError> {
-    let mut rows = Vec::new();
-    for (seq, _) in read_expired_index(conn)? {
-        if let Some(row) = read_expired_one(conn, seq)? {
-            rows.push(row);
-        }
-    }
-    Ok(rows)
-}
-
-fn load_ranges(rows: Vec<ExpiredRow>, head_size: u64) -> Result<Vec<RangeInfo>, ExportError> {
+/// The expired ranges that carry a receipt, read one row at a time: the tile blob of a row is
+/// dropped before the next row is read.
+fn load_ranges(conn: &Connection, head_size: u64) -> Result<Vec<RangeInfo>, ExportError> {
     let mut ranges = Vec::new();
-    for row in rows
-        .into_iter()
-        .filter(|r| r.state >= ExpiryState::Receipted)
-    {
+    for (seq, state) in read_expired_index(conn)? {
+        if state < ExpiryState::Receipted {
+            continue;
+        }
+        let Some(row) = read_expired_one(conn, seq)? else {
+            continue;
+        };
         let diverged =
             |why: String| ExportError::StoreDiverged(format!("expired range {}: {why}", row.seq));
         let nodes = decode_nodes(row.nodes.as_deref().ok_or_else(|| {
@@ -939,6 +964,39 @@ fn load_ranges(rows: Vec<ExpiredRow>, head_size: u64) -> Result<Vec<RangeInfo>, 
     Ok(ranges)
 }
 
+/// The most an `audit-bundle.v1.json` member may hold: the verifier's own document limit.
+const AUDIT_BUNDLE_MAX_BYTES: u64 = 64 * 1024 * 1024;
+
+/// The optional `audit-bundle.v1.json`, read the way a Host must read a path a caller named: an
+/// absolute path, a regular file that is not a link (opened without following and without blocking),
+/// at most [`AUDIT_BUNDLE_MAX_BYTES`], and a JSON document whose `schema_version` is
+/// `maos.audit-bundle.v1`. Anything else is refused and nothing is published.
+fn read_audit_bundle(path: &Path) -> Result<Vec<u8>, ExportError> {
+    let refuse =
+        |why: String| ExportError::Io(format!("--audit-bundle `{}`: {why}", path.display()));
+    if !path.is_absolute() {
+        return Err(refuse("the path is not absolute".into()));
+    }
+    let file = maos_tlog::partials::open_regular_file(path).map_err(|e| refuse(e.to_string()))?;
+    let mut bytes = Vec::new();
+    file.take(AUDIT_BUNDLE_MAX_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|e| refuse(e.to_string()))?;
+    if bytes.len() as u64 > AUDIT_BUNDLE_MAX_BYTES {
+        return Err(refuse(format!("more than {AUDIT_BUNDLE_MAX_BYTES} bytes")));
+    }
+    let document: serde_json::Value =
+        serde_json::from_slice(&bytes).map_err(|e| refuse(format!("not JSON: {e}")))?;
+    if document
+        .get("schema_version")
+        .and_then(serde_json::Value::as_str)
+        != Some("maos.audit-bundle.v1")
+    {
+        return Err(refuse("not a `maos.audit-bundle.v1` document".into()));
+    }
+    Ok(bytes)
+}
+
 /// A SHA-256 digest as the 32 bytes the bundle forms take.
 fn to_hash(digest: &[u8]) -> Hash {
     let mut out = [0u8; 32];
@@ -971,14 +1029,26 @@ impl TransparencyLogAdapter {
     ) -> Result<ExportOutcome, ExportError> {
         let dir = self.evidence_dir()?;
         let live = self.live_path()?;
+        if !request.out.is_absolute() {
+            return Err(ExportError::Io(format!(
+                "`{}` is not an absolute path; the Host does not resolve names in its own \
+                 working directory",
+                request.out.display()
+            )));
+        }
         if std::fs::symlink_metadata(&request.out).is_ok() {
             return Err(ExportError::Io(format!(
                 "`{}` exists; an export never replaces a file",
                 request.out.display()
             )));
         }
+        // One export per Host at a time: the flock is held across the retry.
+        let _only = maos_tlog::partials::ExportLock::try_acquire(&dir)
+            .map_err(|error| ExportError::Io(format!("the export lock: {error}")))?
+            .ok_or(ExportError::Busy)?;
         // Housekeeping: a failure leaves the dead exporters' files for the next export or boot.
         let _ = self.remove_stale_export_partials();
+        self.check_free_space(request, &live)?;
         let mut attempt = 1;
         loop {
             match self.export_attempt(request, &dir, &live, attempt) {
@@ -986,6 +1056,39 @@ impl TransparencyLogAdapter {
                 other => return other,
             }
         }
+    }
+
+    /// Refuse before writing when the output file system cannot hold the bundle. The estimate is
+    /// generous on purpose: twice the bytes of the live log and the retained segments (base64 of
+    /// the payloads plus salts, commitments and field names), and twice that again for a tar form,
+    /// which holds the spool and the archive at once.
+    fn check_free_space(
+        &self,
+        request: &ExportRequest<'_>,
+        live_path: &Path,
+    ) -> Result<(), ExportError> {
+        let mut source = std::fs::metadata(live_path).map_or(0, |m| m.len());
+        if let Some(dir) = &self.segments_dir {
+            for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+                source += entry.metadata().map_or(0, |m| m.len());
+            }
+        }
+        let copies = if request.form == BundleForm::Directory {
+            2
+        } else {
+            4
+        };
+        let needed = source
+            .saturating_mul(copies)
+            .saturating_add(request.reserve_bytes);
+        let parent = request.out.parent().filter(|p| !p.as_os_str().is_empty());
+        let available =
+            maos_tlog::partials::available_bytes(parent.unwrap_or_else(|| Path::new(".")))
+                .map_err(|error| ExportError::Io(format!("the output directory: {error}")))?;
+        if available < needed {
+            return Err(ExportError::NoSpace { needed, available });
+        }
+        Ok(())
     }
 
     /// Remove the `.partial` artifacts of dead exporters of this audit directory (a killed export
@@ -1041,11 +1144,11 @@ impl TransparencyLogAdapter {
         match result {
             // An anomaly that appears after an erasure moved the store is that erasure's race, not
             // a damaged store: the retry or the refusal says so.
-            Err(
-                ExportError::StoreDiverged(_)
-                | ExportError::StoreUnreadable(_)
-                | ExportError::Io(_),
-            ) if self.moved_since(live_path, &captured) => Err(ExportError::RacedErasure),
+            Err(ExportError::StoreDiverged(_) | ExportError::StoreUnreadable(_))
+                if self.moved_since(live_path, &captured) =>
+            {
+                Err(ExportError::RacedErasure)
+            }
             other => other,
         }
     }
@@ -1154,7 +1257,7 @@ impl TransparencyLogAdapter {
         let snapshot = in_read(reader, || {
             check_counters(reader, captured)?;
             let registry = read_registry(reader)?;
-            let ranges = load_ranges(read_expired(reader)?, head_size)?;
+            let ranges = load_ranges(reader, head_size)?;
             let gaps = load_gaps(reader, head_size)?;
             let in_range = |seq: u64| ranges.iter().any(|r| u64::try_from(r.seq) == Ok(seq));
             let mut retained = Vec::new();
@@ -1239,9 +1342,8 @@ impl TransparencyLogAdapter {
         let leaf_count_at_backfill = self.write_receipts(&mut spool, reader, captured)?;
 
         if let Some(path) = &request.audit_bundle {
-            let mut member = spool.member("audit-bundle.v1.json")?;
-            std::io::copy(&mut File::open(path)?, &mut member)?;
-            spool.done(member)?;
+            let bytes = read_audit_bundle(path)?;
+            spool.whole("audit-bundle.v1.json", &bytes)?;
         }
 
         // The signed index, in private.
@@ -1280,7 +1382,8 @@ impl TransparencyLogAdapter {
         sync_dir(work.partial.parent().unwrap_or_else(|| Path::new("")))?;
         request.observe(ExportStage::PartialWritten, attempt);
 
-        // 7. publication: the shared flock only now, no adapter lock held.
+        // 7. publication: the shared flock only now, no adapter lock held, and released right after
+        // the rename: the fsync of the operator's directory never holds up a scrub.
         request.observe(ExportStage::BeforeSharedLock, attempt);
         let lock = erasure_lock::acquire(dir, Mode::Shared)?;
         request.observe(ExportStage::AfterSharedLock, attempt);
@@ -1288,26 +1391,30 @@ impl TransparencyLogAdapter {
             drop(lock);
             return Err(ExportError::RacedErasure);
         }
-        if std::fs::symlink_metadata(&work.out).is_ok() {
-            drop(lock);
-            return Err(ExportError::Io(format!(
-                "`{}` appeared while the export ran; an export never replaces a file",
-                work.out.display()
-            )));
-        }
-        std::fs::rename(&work.partial, &work.out)?;
-        work.armed = false;
-        // The bundle is public. A failure to sync the directory is reported, never undone.
-        let synced = sync_dir(work.out.parent().unwrap_or_else(|| Path::new("")));
+        let renamed = maos_tlog::partials::rename_noreplace(&work.partial, &work.out);
         drop(lock);
-        synced?;
+        match renamed {
+            Ok(()) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+                return Err(ExportError::Io(format!(
+                    "`{}` appeared while the export ran; an export never replaces a file",
+                    work.out.display()
+                )));
+            }
+            Err(error) => return Err(error.into()),
+        }
+        work.own_partial = false;
+        work.own_spool = false;
+        request.observe(ExportStage::Renamed, attempt);
+        // The bundle is public. A failure to sync the directory is reported, never undone.
+        sync_dir(work.out.parent().unwrap_or_else(|| Path::new("")))?;
         request.observe(ExportStage::Published, attempt);
         Ok(ExportOutcome {
             path: work.out.clone(),
             form: work.form,
             head_size: head.size,
             head_root: head.root,
-            members: spool.members,
+            members: spool.members.len(),
             attempts: attempt,
         })
     }
@@ -1530,7 +1637,7 @@ impl TransparencyLogAdapter {
         index: &[u8],
         signature: &[u8],
     ) -> Result<(), ExportError> {
-        let file = private_file(&work.partial)?;
+        let file = OpenOptions::new().write(true).open(&work.partial)?;
         let mut sink: Box<dyn ArchiveSink> = match work.form {
             BundleForm::TarGz => Box::new(flate2::write::GzEncoder::new(
                 BufWriter::new(file),

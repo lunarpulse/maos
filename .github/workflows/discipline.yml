@@ -3581,6 +3581,11 @@ jobs:
           chmod -R a+rX "$cases"
           # Each container sees only verify.py and one case (bundle, trust file, expected verdict): no MAOS binary, no
           # Host file, no network.
+          # The cases the workflow itself requires, whatever the artifact says: fresh (exit 0, every share
+          # 100.0000), the log activated over rows (exit 3) and the bundle without its note (exit 1).
+          for required in fresh activated-over-rows no-note; do
+            [ -f "$cases/$required/expected.json" ] || { echo "::error::the journey left no case $required"; exit 1; }
+          done
           ran=0
           for case_dir in "$cases"/*/; do
             [ -f "${case_dir}expected.json" ] || continue
@@ -3603,6 +3608,13 @@ jobs:
                   and ($want[0].of_head == null or .shares.of_head.percent == $want[0].of_head)' \
                 "$verdict" > /dev/null \
                 || { echo "::error::journey case $name under $tag: exit $status, verdict $(cat "$verdict")"; exit 1; }
+              # The required cases against thresholds written HERE, not read from the artifact.
+              case "$name" in
+                fresh) jq -e '.exit == 0 and .classes == [] and .shares.of_head.percent == "100.0000" and .shares.of_accounted.percent == "100.0000"' "$verdict" > /dev/null \
+                  || { echo "::error::journey case fresh under $tag is not exit 0 at 100.0000: $(cat "$verdict")"; exit 1; } ;;
+                activated-over-rows) [ "$status" -eq 3 ] || { echo "::error::journey case activated-over-rows exited $status, not 3"; exit 1; } ;;
+                no-note) [ "$status" -eq 1 ] || { echo "::error::journey case no-note exited $status, not 1"; exit 1; } ;;
+              esac
             done
             cmp "$RUNNER_TEMP/journey-$name-py39.json" "$RUNNER_TEMP/journey-$name-py312.json" \
               || { echo "::error::journey case $name: Python 3.9 and 3.12 printed different verdicts"; exit 1; }
