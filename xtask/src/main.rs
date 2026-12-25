@@ -69,6 +69,7 @@ mod check_equiv_fixture_provenance;
 mod check_failure_modes;
 mod check_fixture_frozen;
 mod check_outbound_sites;
+mod check_verifier_independence;
 use xtask::check_error_catalog;
 mod check_fr47;
 mod check_judge_config;
@@ -567,6 +568,12 @@ enum Commands {
         /// Print the tree digest of the registered fixture with this id (for the author at freeze time).
         #[arg(long, value_name = "ID")]
         print_digest: Option<String>,
+    },
+    /// E36 story 36.1 — `tools/verify-evidence/verify.py` imports only the contract allow-list, loads no code dynamically, names no producer path and shares no source with the fixture generator.
+    #[command(name = "check-verifier-independence")]
+    CheckVerifierIndependence {
+        #[arg(long)]
+        json: bool,
     },
     /// Epic 4 retro §A4 — pub fields with `Construct via ::new` doc-attr MUST have a matching `::new` impl.
     CheckPubFieldConstructors {
@@ -1471,6 +1478,10 @@ fn main() {
         Commands::CheckFixtureFrozen { json, print_digest } => {
             let workspace_root = std::env::current_dir().expect("failed to get current dir");
             check_fixture_frozen::run(&workspace_root, json, print_digest.as_deref())
+        }
+        Commands::CheckVerifierIndependence { json } => {
+            let workspace_root = std::env::current_dir().expect("failed to get current dir");
+            check_verifier_independence::run(&workspace_root, json)
         }
         Commands::CheckPubFieldConstructors { json } => check_pub_field_constructors::run(json),
         Commands::CheckCompositionRootCompleteness {
