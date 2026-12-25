@@ -30,7 +30,12 @@ impl Signer for Key {
             return Err("the evidence key was removed".into());
         }
         Ok(vec![KeySignature {
-            public_key: self.pair.public_key().as_ref().try_into().map_err(|_| "key")?,
+            public_key: self
+                .pair
+                .public_key()
+                .as_ref()
+                .try_into()
+                .map_err(|_| "key")?,
             signature: self
                 .pair
                 .sign(message)
@@ -96,7 +101,8 @@ impl Fx {
         std::fs::create_dir_all(&audit).expect("audit dir");
         let db = audit.join("transparency.sqlite");
         let log = TransparencyLogAdapter::open(&db, 1).expect("log");
-        log.install_segment_sealer(Arc::new(Sealer)).expect("sealer");
+        log.install_segment_sealer(Arc::new(Sealer))
+            .expect("sealer");
         let key = Arc::new(Key {
             pair: Ed25519KeyPair::from_seed_unchecked(&[0x36; 32]).expect("seed"),
             available: AtomicBool::new(true),

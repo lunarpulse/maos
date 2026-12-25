@@ -452,7 +452,7 @@ impl TransparencyLogAdapter {
     }
 
     #[cfg_attr(not(test), allow(unused_variables, clippy::unused_self))]
-    fn reached(&self, step: Step) -> Result<(), RotationError> {
+    fn expiry_reached(&self, step: Step) -> Result<(), RotationError> {
         #[cfg(test)]
         {
             let hook = HOOK.with(|slot| slot.borrow_mut().take());
@@ -498,7 +498,7 @@ impl TransparencyLogAdapter {
                 self.undo_prepared(run, segment)?;
                 return Err(error);
             }
-            self.reached(Step::AfterPrepared)?;
+            self.expiry_reached(Step::AfterPrepared)?;
             match self.verify_and_authorise(run, segment, &tree, &go)? {
                 Ok(()) => state = Some(ExpiryState::Receipted),
                 Err(skip) => {
@@ -509,12 +509,12 @@ impl TransparencyLogAdapter {
         }
         if state == Some(ExpiryState::Receipted) {
             self.set_state(segment, ExpiryState::Unlinking)?;
-            self.reached(Step::AfterUnlinkingState)?;
+            self.expiry_reached(Step::AfterUnlinkingState)?;
         }
         self.unlink(run, segment)?;
-        self.reached(Step::AfterUnlinks)?;
+        self.expiry_reached(Step::AfterUnlinks)?;
         self.finish(run, segment)?;
-        self.reached(Step::AfterDone)?;
+        self.expiry_reached(Step::AfterDone)?;
         Ok(Outcome::Expired)
     }
 
@@ -710,13 +710,14 @@ impl TransparencyLogAdapter {
         let nodes_blob = ex::encode_nodes(&verified.nodes);
         let tiles_blob = ex::encode_tiles(&verified.tiles);
         let nodes_digest = maos_tlog::nodes_sha256(&verified.nodes);
-        let manifest_digest = parse_hash(&segment.manifest_sha256)
-            .ok_or_else(|| RotationError::Archive(segment.seq, "the registry digest is not 32 bytes".into()))?;
+        let manifest_digest = parse_hash(&segment.manifest_sha256).ok_or_else(|| {
+            RotationError::Archive(segment.seq, "the registry digest is not 32 bytes".into())
+        })?;
         let Signing::Preferred(signer) = self.live_signing() else {
             return Ok(Err(ExpirySkip::KeyMissing));
         };
 
-        self.reached(Step::BeforeAuthorising)?;
+        self.expiry_reached(Step::BeforeAuthorising)?;
         let mut inner = self.inner.lock();
         let _rank = maos_tlog::erasure_lock::held(maos_tlog::erasure_lock::Rank::Inner);
         let authority = inner
@@ -729,8 +730,9 @@ impl TransparencyLogAdapter {
             last_frame_id,
             ..
         } = &mut *inner;
-        let transaction = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-        self.reached(Step::InsideAuthorising)?;
+        let transaction =
+            conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        self.expiry_reached(Step::InsideAuthorising)?;
         // The one place holds are read for the decision: inside the write transaction that
         // authorises the unlink (E36-REQ-149, -189). Hold acquisition is a write on this database,
         // so it serialises with this transaction.
@@ -739,7 +741,11 @@ impl TransparencyLogAdapter {
         };
         let unseen: Vec<String> = protected
             .into_iter()
-            .filter(|principal| !run.protected.as_ref().is_some_and(|seen| seen.contains(principal)))
+            .filter(|principal| {
+                !run.protected
+                    .as_ref()
+                    .is_some_and(|seen| seen.contains(principal))
+            })
             .collect();
         if self.names_segment(segment, &unseen)? {
             return Ok(Err(ExpirySkip::Held));
@@ -776,20 +782,24 @@ impl TransparencyLogAdapter {
             &maos_tlog::receipt::key_id(&signature.public_key),
             &signature.signature,
         );
-        ex::store_receipt(&transaction, segment.seq as i64, &nodes_blob, &tiles_blob, &line)
-            .map_err(ev)?;
+        ex::store_receipt(
+            &transaction,
+            segment.seq as i64,
+            &nodes_blob,
+            &tiles_blob,
+            &line,
+        )
+        .map_err(ev)?;
         // The journal row is telemetry; a failed write fails the step (E36-REQ-97).
-        let payload = self.redaction.redact(
-            serde_json::json!({
-                "seq": segment.seq,
-                "manifest_sha256": group_hex(&segment.manifest_sha256),
-                "first_rowid": segment.first_rowid,
-                "last_rowid": segment.last_rowid,
-                "rows": segment.row_count,
-            })
-            .to_string()
-            .as_bytes(),
-        );
+        let payload_text = serde_json::json!({
+            "seq": segment.seq,
+            "manifest_sha256": group_hex(&segment.manifest_sha256),
+            "first_rowid": segment.first_rowid,
+            "last_rowid": segment.last_rowid,
+            "rows": segment.row_count,
+        })
+        .to_string();
+        let payload = self.redaction.redact(payload_text.as_bytes());
         let frame_id = Self::next_frame_id(next_frame_id_counter);
         transaction
             .execute(
@@ -813,11 +823,12 @@ impl TransparencyLogAdapter {
         transaction.commit()?;
         *last_frame_id = frame_id;
         // The receipt must be on disk before anything is unlinked (E36-REQ-166).
-        let (busy, _, _): (i64, i64, i64) = inner
-            .conn
-            .query_row("PRAGMA wal_checkpoint(FULL)", [], |row| {
-                Ok((row.get(0)?, row.get(1)?, row.get(2)?))
-            })?;
+        let (busy, _, _): (i64, i64, i64) =
+            inner
+                .conn
+                .query_row("PRAGMA wal_checkpoint(FULL)", [], |row| {
+                    Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+                })?;
         drop(inner);
         if busy != 0 {
             return Err(retention(
@@ -826,7 +837,7 @@ impl TransparencyLogAdapter {
                 "the WAL could not be checkpointed in full after the receipt; the expiry resumes next pass",
             ));
         }
-        self.reached(Step::AfterReceipted)?;
+        self.expiry_reached(Step::AfterReceipted)?;
         Ok(Ok(()))
     }
 
@@ -864,14 +875,16 @@ impl TransparencyLogAdapter {
         let archived = std::fs::read(&archive)
             .map_err(|error| bad(format!("the archived manifest cannot be read: {error}")))?;
         if digest_hex(&archived) != signed {
-            return Err(bad("the archived manifest is not the one the receipt names".into()));
+            return Err(bad(
+                "the archived manifest is not the one the receipt names".into(),
+            ));
         }
         match std::fs::remove_file(run.dir.join(segment.file_name())) {
             Ok(()) => {}
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
             Err(error) => return Err(error.into()),
         }
-        self.reached(Step::BetweenUnlinks)?;
+        self.expiry_reached(Step::BetweenUnlinks)?;
         match std::fs::remove_file(run.dir.join(segment.manifest_name())) {
             Ok(()) => {}
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
@@ -976,12 +989,14 @@ impl<'a> LeafWalker<'a> {
             Source::Segment(seq) => {
                 let mut open = self.open.borrow_mut();
                 if !open.contains_key(&seq) {
-                    let segment = self
-                        .run
-                        .segments
-                        .iter()
-                        .find(|s| s.seq == seq)
-                        .ok_or_else(|| CycleError::Corrupt(format!("segment {seq} is not registered")))?;
+                    let segment =
+                        self.run
+                            .segments
+                            .iter()
+                            .find(|s| s.seq == seq)
+                            .ok_or_else(|| {
+                                CycleError::Corrupt(format!("segment {seq} is not registered"))
+                            })?;
                     let conn = self.adapter.open_segment(segment).map_err(|error| {
                         CycleError::Corrupt(format!("segment {seq} cannot be opened: {error}"))
                     })?;
@@ -1103,12 +1118,6 @@ impl<'a> LeafWalker<'a> {
     }
 }
 
-impl LeafSource for &LeafWalker<'_> {
-    fn leaf_hashes(&self, start: u64, len: u64) -> Result<Vec<Hash>, CycleError> {
-        LeafSource::leaf_hashes(*self, start, len)
-    }
-}
-
 impl LeafSource for LeafWalker<'_> {
     fn leaf_hashes(&self, start: u64, len: u64) -> Result<Vec<Hash>, CycleError> {
         let store = &self.run.reader;
@@ -1126,9 +1135,7 @@ impl LeafSource for LeafWalker<'_> {
                 let reason = match row.get::<_, i64>(3)? {
                     1 => GapReason::ExpiredBeforeTree,
                     2 => GapReason::Unexplained,
-                    other => {
-                        return Err(CycleError::Corrupt(format!("a gap has reason {other}")))
-                    }
+                    other => return Err(CycleError::Corrupt(format!("a gap has reason {other}"))),
                 };
                 let evidence: Vec<u8> = row.get(4)?;
                 let evidence = Hash::try_from(evidence.as_slice())

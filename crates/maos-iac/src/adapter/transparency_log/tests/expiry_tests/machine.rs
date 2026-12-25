@@ -33,7 +33,11 @@ pub(super) fn assert_expired(fx: &Fx) {
     assert!(!fx.segment_file_exists(1));
     assert!(!fx.source_manifest(1).exists());
     assert_eq!(fx.state_of(1).as_deref(), Some("done"));
-    assert_eq!(fx.journal_rows(), 1, "exactly one audit.segment.expired row");
+    assert_eq!(
+        fx.journal_rows(),
+        1,
+        "exactly one audit.segment.expired row"
+    );
     assert_eq!(
         fx.count("SELECT count(*) FROM transparency_log_segments WHERE seq = 1 AND expired_at_ns IS NOT NULL"),
         1
@@ -48,7 +52,9 @@ pub(super) fn assert_expired(fx: &Fx) {
     );
     let line: Vec<u8> = fx
         .reader()
-        .query_row("SELECT receipt FROM tlog_expired WHERE seq = 1", [], |r| r.get(0))
+        .query_row("SELECT receipt FROM tlog_expired WHERE seq = 1", [], |r| {
+            r.get(0)
+        })
         .expect("receipt");
     let line = String::from_utf8(line).expect("text");
     let body = maos_tlog::receipt::body_of_line(&line).expect("body");
@@ -72,13 +78,19 @@ fn a_dormant_host_expires_as_before_and_creates_no_tree_table() {
     assert!(!fx.segment_file_exists(1));
     assert!(!fx.source_manifest(1).exists());
     assert_eq!(fx.journal_rows(), 1);
-    assert_eq!(fx.count("SELECT count(*) FROM transparency_log_sealed_ids"), 0);
+    assert_eq!(
+        fx.count("SELECT count(*) FROM transparency_log_sealed_ids"),
+        0
+    );
     assert_eq!(
         fx.count("SELECT count(*) FROM sqlite_master WHERE name LIKE 'tlog\\_%' ESCAPE '\\'"),
         0,
         "no tree table on a dormant Host"
     );
-    assert!(!fx.segments_dir().join("expired").exists(), "a dormant Host archives nothing");
+    assert!(
+        !fx.segments_dir().join("expired").exists(),
+        "a dormant Host archives nothing"
+    );
 }
 
 #[test]
@@ -144,7 +156,10 @@ fn a_segment_waits_for_a_covering_head_the_backfill_the_key_and_a_continuous_tre
         .conn
         .execute("UPDATE tlog_state SET backfill_done = 0", [])
         .expect("state");
-    assert_eq!(fx.report().skipped, vec![(1, ExpirySkip::BackfillIncomplete)]);
+    assert_eq!(
+        fx.report().skipped,
+        vec![(1, ExpirySkip::BackfillIncomplete)]
+    );
     nothing_was_touched(&fx);
 
     // No evidence key is installed: `retention_key_missing`.
@@ -158,7 +173,7 @@ fn a_segment_waits_for_a_covering_head_the_backfill_the_key_and_a_continuous_tre
     assert_eq!(report.skipped[0].1.code(), Some("retention_key_missing"));
     nothing_was_touched(&fx);
 
-    // A continuity break: the store is behind the last head it signed.
+    // A continuity break: the same count under another root than the last head signed.
     let fx = Fx::active();
     fx.plain(10);
     fx.cycle();
@@ -167,7 +182,7 @@ fn a_segment_waits_for_a_covering_head_the_backfill_the_key_and_a_continuous_tre
         .inner
         .lock()
         .conn
-        .execute("UPDATE tlog_state SET signed_size = leaf_count + 5", [])
+        .execute("UPDATE tlog_state SET signed_root = zeroblob(32)", [])
         .expect("state");
     assert_eq!(fx.report().skipped, vec![(1, ExpirySkip::ContinuityBroken)]);
     nothing_was_touched(&fx);
@@ -195,10 +210,7 @@ fn a_kill_at_every_step_resumes_without_a_broken_range_and_one_journal_row() {
         fx.assert_range_unbroken(1);
         let state = fx.state_of(1);
         // The authorising transaction is the one durable authorisation.
-        let authorised = matches!(
-            state.as_deref(),
-            Some("receipted" | "unlinking" | "done")
-        );
+        let authorised = matches!(state.as_deref(), Some("receipted" | "unlinking" | "done"));
         assert_eq!(
             authorised,
             !matches!(
@@ -208,12 +220,23 @@ fn a_kill_at_every_step_resumes_without_a_broken_range_and_one_journal_row() {
             "state {state:?} after {step:?}"
         );
         if !authorised {
-            assert!(fx.segment_file_exists(1), "nothing was unlinked before the receipt: {step:?}");
+            assert!(
+                fx.segment_file_exists(1),
+                "nothing was unlinked before the receipt: {step:?}"
+            );
             assert_eq!(fx.journal_rows(), 0);
         }
         let fx = fx.restart();
         let expired = fx.expire().expect("recovery finishes the expiry");
-        assert_eq!(expired, if step == Step::AfterDone { vec![] } else { vec![1] }, "{step:?}");
+        assert_eq!(
+            expired,
+            if step == Step::AfterDone {
+                vec![]
+            } else {
+                vec![1]
+            },
+            "{step:?}"
+        );
         assert_expired(&fx);
         fx.assert_range_unbroken(1);
         // A second pass has nothing to do.
@@ -225,9 +248,10 @@ fn a_kill_at_every_step_resumes_without_a_broken_range_and_one_journal_row() {
 #[test]
 fn the_registry_the_sealed_ids_and_the_files_agree_before_and_after_the_done_transaction() {
     let fx = one_block();
-    fx.plain(10);
+    fx.plain(11);
     fx.rotate(1110);
-    let ids_before = fx.count("SELECT count(*) FROM transparency_log_sealed_ids WHERE segment_seq = 1");
+    let ids_before =
+        fx.count("SELECT count(*) FROM transparency_log_sealed_ids WHERE segment_seq = 1");
     assert_eq!(ids_before, 1024);
     let hook = HookGuard::stop_at(Step::AfterUnlinks);
     assert!(fx.expire().is_err());
@@ -263,18 +287,23 @@ fn a_hold_placed_before_the_authorising_transaction_stops_the_expiry_and_one_aft
         let fx = Fx::active_with(global);
         fx.put(1024, |n| n == 500);
         fx.cycle();
-        fx.rotate(1024);
         fx.plain(5);
+        fx.rotate(1024);
         fx.cycle();
         let hook = HookGuard::on(|log, step| {
             if step == Step::BeforeAuthorising {
-                log.place_legal_hold(PRINCIPAL, "litigation", None, 1).expect("hold");
+                log.place_legal_hold(PRINCIPAL, "litigation", None, 1)
+                    .expect("hold");
             }
             false
         });
         let report = fx.report();
         drop(hook);
-        assert_eq!(report.skipped, vec![(1, ExpirySkip::Held)], "global store: {global}");
+        assert_eq!(
+            report.skipped,
+            vec![(1, ExpirySkip::Held)],
+            "global store: {global}"
+        );
         assert!(report.expired.is_empty());
         nothing_was_touched(&fx);
         // The hold is released: the same segment expires.
@@ -285,16 +314,21 @@ fn a_hold_placed_before_the_authorising_transaction_stops_the_expiry_and_one_aft
         let fx = Fx::active_with(global);
         fx.put(1024, |n| n == 500);
         fx.cycle();
-        fx.rotate(1024);
         fx.plain(5);
+        fx.rotate(1024);
         fx.cycle();
         let hook = HookGuard::on(|log, step| {
             if step == Step::AfterReceipted {
-                log.place_legal_hold(PRINCIPAL, "litigation", None, 1).expect("hold");
+                log.place_legal_hold(PRINCIPAL, "litigation", None, 1)
+                    .expect("hold");
             }
             false
         });
-        assert_eq!(fx.expire().expect("expiry"), vec![1], "global store: {global}");
+        assert_eq!(
+            fx.expire().expect("expiry"),
+            vec![1],
+            "global store: {global}"
+        );
         drop(hook);
         assert!(!fx.segment_file_exists(1));
         assert_eq!(fx.state_of(1).as_deref(), Some("done"));
@@ -306,8 +340,8 @@ fn a_hold_acquired_while_an_expiry_is_pending_does_not_stop_its_recovery() {
     let fx = Fx::active();
     fx.put(1024, |n| n == 500);
     fx.cycle();
-    fx.rotate(1024);
     fx.plain(5);
+    fx.rotate(1024);
     fx.cycle();
     let hook = HookGuard::stop_at(Step::AfterReceipted);
     assert!(fx.expire().is_err());
@@ -334,8 +368,11 @@ fn a_hold_cannot_be_placed_from_another_connection_while_the_authorising_transac
         let seen = busy.clone();
         let hook = HookGuard::on(move |_, step| {
             if step == Step::InsideAuthorising {
-                let other = open_log_connection(&holds_file, LogRole::Live).expect("open");
-                other.busy_timeout(std::time::Duration::ZERO).expect("timeout");
+                // A writable open that does not switch the journal mode, which would wait on the held lock.
+                let other = open_log_connection(&holds_file, LogRole::Segment).expect("open");
+                other
+                    .busy_timeout(std::time::Duration::ZERO)
+                    .expect("timeout");
                 let outcome = other.execute(
                     "INSERT OR REPLACE INTO legal_holds (principal_id, reason, case_ref, requested_at_ns)
                      VALUES ('p', 'r', NULL, 1)",
@@ -395,8 +432,15 @@ fn a_sealed_scrub_in_any_phase_keeps_its_segment_and_the_expiry_resumes_after_it
             let inner = fx.log.inner.lock();
             maos_tlog::op::set_phase(&inner.conn, op, phase, None, None).expect("phase");
         }
-        assert_eq!(pending_ops(&fx.log.inner.lock().conn).expect("ops").len(), 1);
-        assert_eq!(fx.report().skipped, vec![(1, ExpirySkip::ScrubPending)], "{phase:?}");
+        assert_eq!(
+            pending_ops(&fx.log.inner.lock().conn).expect("ops").len(),
+            1
+        );
+        assert_eq!(
+            fx.report().skipped,
+            vec![(1, ExpirySkip::ScrubPending)],
+            "{phase:?}"
+        );
         nothing_was_touched(&fx);
         {
             let inner = fx.log.inner.lock();

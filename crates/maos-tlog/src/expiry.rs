@@ -60,9 +60,7 @@ pub fn decode_nodes(bytes: &[u8]) -> Result<Vec<RangeNode>, CycleError> {
     records
         .iter()
         .map(|record| {
-            let word = |at: usize| {
-                u64::from_be_bytes(std::array::from_fn(|i| record[at + i]))
-            };
+            let word = |at: usize| u64::from_be_bytes(std::array::from_fn(|i| record[at + i]));
             let hash: Hash = std::array::from_fn(|i| record[16 + i]);
             Ok(RangeNode {
                 start: word(0),
@@ -191,7 +189,7 @@ impl RangeTree {
         if len == 1 {
             return self.leaves[(start - self.start) as usize];
         }
-        let cacheable = len.is_power_of_two() && len >= 16 && start % len == 0;
+        let cacheable = len.is_power_of_two() && len >= 16 && start.is_multiple_of(len);
         if cacheable {
             if let Some(hash) = self.cache.borrow().get(&(start, len)) {
                 return *hash;
@@ -263,7 +261,14 @@ fn load_materials(conn: &Connection, skip_seq: Option<i64>) -> Result<Vec<Materi
         }
         for (_, tiles) in decode_tiles(tiles.as_deref().unwrap_or_default())? {
             for node in tiles {
-                map.insert((node.start, node.size), node.hash);
+                // A node stored twice (as a range node and in a tile) must agree: one of the two
+                // was damaged otherwise, and the range must not verify on the copy that fits.
+                if map
+                    .insert((node.start, node.size), node.hash)
+                    .is_some_and(|had| had != node.hash)
+                {
+                    return Err(corrupt("a node differs between the range nodes and a tile"));
+                }
             }
         }
         out.push(Material {
@@ -320,7 +325,9 @@ impl<'a, L: LeafSource> ExpiredNodes<'a, L> {
 
     fn touches_expired(&self, start: u64, end: u64) -> bool {
         self.materials.iter().any(|m| m.overlaps(start, end))
-            || self.range.is_some_and(|r| start < r.end() && r.start() < end)
+            || self
+                .range
+                .is_some_and(|r| start < r.end() && r.start() < end)
     }
 
     fn stored_block(&self, block: u64) -> Result<Option<Hash>, CycleError> {
@@ -352,7 +359,7 @@ impl<L: LeafSource> NodeSource for ExpiredNodes<'_, L> {
                 return Ok(range.subtree(start, len));
             }
         }
-        let perfect = len.is_power_of_two() && start % len == 0;
+        let perfect = len.is_power_of_two() && start.is_multiple_of(len);
         let on_range = self
             .range
             .is_some_and(|r| start < r.end() && r.start() < end);
@@ -412,8 +419,9 @@ pub fn covering_head(conn: &Connection, size: u64) -> Result<Option<(u64, Hash)>
         .map(|(size, root)| {
             Ok((
                 u64::try_from(size).map_err(|_| corrupt("checkpoint size"))?,
-                Hash::try_from(root.as_slice())
-                    .map_err(|_| CycleError::Corrupt("tlog_checkpoint root is not 32 bytes".into()))?,
+                Hash::try_from(root.as_slice()).map_err(|_| {
+                    CycleError::Corrupt("tlog_checkpoint root is not 32 bytes".into())
+                })?,
             ))
         })
         .transpose()
@@ -421,11 +429,12 @@ pub fn covering_head(conn: &Connection, size: u64) -> Result<Option<(u64, Hash)>
 
 /// The retained checkpoint sizes strictly inside `(start, end)`.
 fn retained_inside(conn: &Connection, start: u64, end: u64) -> Result<Vec<u64>, CycleError> {
-    let mut statement = conn.prepare(
-        "SELECT size FROM tlog_checkpoint WHERE size > ?1 AND size < ?2 ORDER BY size",
-    )?;
+    let mut statement = conn
+        .prepare("SELECT size FROM tlog_checkpoint WHERE size > ?1 AND size < ?2 ORDER BY size")?;
     let sizes = statement
-        .query_map(params![start as i64, end as i64], |row| row.get::<_, i64>(0))?
+        .query_map(params![start as i64, end as i64], |row| {
+            row.get::<_, i64>(0)
+        })?
         .collect::<Result<Vec<_>, _>>()?;
     sizes
         .into_iter()
@@ -446,7 +455,11 @@ pub fn verify_range<L: LeafSource>(
     head: (u64, Hash),
     outside: L,
 ) -> Result<Result<Verified, String>, CycleError> {
-    let source = ExpiredNodes::verifying(conn, outside, tree, seq)?;
+    let source = match ExpiredNodes::verifying(conn, outside, tree, seq) {
+        Ok(source) => source,
+        Err(CycleError::Corrupt(why)) => return Ok(Err(why)),
+        Err(other) => return Err(other),
+    };
     let checked = (|| -> Result<Result<(), String>, CycleError> {
         let block = 1u64 << NODE_HEIGHT;
         for index in (tree.start() >> NODE_HEIGHT)..=((tree.end() - 1) >> NODE_HEIGHT) {

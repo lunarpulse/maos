@@ -27,7 +27,6 @@ pub mod assertion_supply;
 /// Story 22-6 (ADR-072) — audit-store rotation on the Host: the cut-floor registry, the 60 s
 /// policy task and the `audit rotate` door verb.
 pub mod audit_rotation;
-pub mod evidence_cycle;
 /// Story 23-2 — the production bounded `ResolveHost` (one worker, bounded queue, deadline,
 /// capped answers) shared by every caller that resolves a name the outbound policy vets.
 pub mod bounded_resolver;
@@ -103,6 +102,7 @@ pub mod enterprise_identity;
 pub mod enterprise_pdp_runtime;
 /// Read-only sandbox-anomaly consumer, shared with actual process-boundary proofs.
 pub mod escape_detector_consumer;
+pub mod evidence_cycle;
 /// Story 26.1 — `--parallel` slot and readiness bookkeeping for the `--epic` fan-out.
 #[cfg(feature = "network")]
 pub mod fleet;

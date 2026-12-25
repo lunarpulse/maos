@@ -147,7 +147,10 @@ impl Signer for HostEvidenceSigner {
 /// The trust-file pins a signer state implies under `origin`: an evidence key bounded by
 /// `valid_through_size` once it stopped signing, a manifest key marked `retired` with no size
 /// bound (`verifier_trust_file.receipt_key_bound`).
-pub fn pins_from_state(origin: &str, state: &SignerState) -> Result<Vec<PinnedKey>, SignatureError> {
+pub fn pins_from_state(
+    origin: &str,
+    state: &SignerState,
+) -> Result<Vec<PinnedKey>, SignatureError> {
     let mut pins = Vec::new();
     for key in &state.keys {
         let uses: Vec<KeyUse> = key.uses.iter().filter_map(|u| KeyUse::parse(u)).collect();

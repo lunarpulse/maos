@@ -135,7 +135,9 @@ pub fn inspect(conn: &Connection, dir: &Path) -> Result<Inspection, CycleError> 
                 log_id: signer.log_id,
                 marker_durable: true,
             },
-            (Phase::Bootstrap, Some(db)) if db.log_id == signer.log_id && db.signed_size.is_some() => {
+            (Phase::Bootstrap, Some(db))
+                if db.log_id == signer.log_id && db.signed_size.is_some() =>
+            {
                 Inspection::DatabaseAhead {
                     signer,
                     db: Box::new(db),

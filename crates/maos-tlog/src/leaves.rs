@@ -34,12 +34,7 @@ enum Position {
     Row(i64),
 }
 
-fn gap_of(
-    after_id: i64,
-    last_id: i64,
-    reason: i64,
-    evidence: &[u8],
-) -> Result<Gap, CycleError> {
+fn gap_of(after_id: i64, last_id: i64, reason: i64, evidence: &[u8]) -> Result<Gap, CycleError> {
     let reason = match reason {
         1 => GapReason::ExpiredBeforeTree,
         2 => GapReason::Unexplained,
@@ -121,8 +116,9 @@ impl<R: RowsById> LeafSource for StoreLeaves<'_, R> {
                 let bytes: Vec<u8> = row.get(1)?;
                 salts.insert(
                     id,
-                    Salt::try_from(bytes.as_slice())
-                        .map_err(|_| CycleError::Corrupt(format!("tlog_salt {id} is not 16 bytes")))?,
+                    Salt::try_from(bytes.as_slice()).map_err(|_| {
+                        CycleError::Corrupt(format!("tlog_salt {id} is not 16 bytes"))
+                    })?,
                 );
             }
         }

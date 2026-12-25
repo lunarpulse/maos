@@ -44,7 +44,11 @@ fn a_started_adapter_signs_heads_over_sealed_segments_and_the_live_log() {
         (file.phase, file.last.map(|h| h.size)),
         (Phase::Active, Some(state.leaf_count))
     );
-    let recomputed = fx.log.recompute_signed_root().expect("recompute").expect("a head");
+    let recomputed = fx
+        .log
+        .recompute_signed_root()
+        .expect("recompute")
+        .expect("a head");
     assert_eq!(recomputed.signed_root, recomputed.recomputed_root);
 
     // An old binary has no `maos_tlog_writer()`: it can read and append, and cannot mutate.
@@ -114,7 +118,11 @@ fn a_missing_or_resized_segment_file_is_degraded_segment_files_and_not_a_break()
     fx.rotate(10);
     assert!(fx.log.check_segment_files().expect("check").is_empty());
     let segment = fx.log.segment_registry().expect("registry")[0].clone();
-    let path = fx.log.segments_dir().expect("dir").join(segment.file_name());
+    let path = fx
+        .log
+        .segments_dir()
+        .expect("dir")
+        .join(segment.file_name());
 
     // A resized file: its header records another size than its length.
     let len = std::fs::metadata(&path).expect("meta").len();
@@ -147,7 +155,11 @@ fn a_segment_a_pending_operation_is_replacing_raises_no_segment_status() {
     fx.append(20);
     fx.rotate(10);
     let segment = fx.log.segment_registry().expect("registry")[0].clone();
-    let path = fx.log.segments_dir().expect("dir").join(segment.file_name());
+    let path = fx
+        .log
+        .segments_dir()
+        .expect("dir")
+        .join(segment.file_name());
     std::fs::remove_file(&path).expect("a half-finished reseal moved the file");
     let conn = open_log_connection(&fx.db, LogRole::Segment).expect("writer");
     maos_tlog::op::insert_op(
@@ -170,7 +182,10 @@ fn a_segment_a_pending_operation_is_replacing_raises_no_segment_status() {
 fn wait_for_progress(fx: &Fx) {
     let begun = Instant::now();
     while fx.state().leafed_through_id == 0 {
-        assert!(begun.elapsed() < Duration::from_secs(20), "no window ever ran");
+        assert!(
+            begun.elapsed() < Duration::from_secs(20),
+            "no window ever ran"
+        );
         std::thread::sleep(Duration::from_millis(10));
     }
 }
@@ -183,8 +198,9 @@ fn a_forced_checkpoint_waits_for_neither_the_erasure_flock_nor_a_backfill() {
 
     // The erasure flock is not the cycle's lock: a scrub holds it exclusively and the forced
     // checkpoint after it neither waits for it nor needs it.
-    let _scrub = maos_tlog::erasure_lock::acquire(&fx.audit, maos_tlog::erasure_lock::Mode::Exclusive)
-        .expect("erasure flock");
+    let _scrub =
+        maos_tlog::erasure_lock::acquire(&fx.audit, maos_tlog::erasure_lock::Mode::Exclusive)
+            .expect("erasure flock");
     std::thread::scope(|scope| {
         let tick = scope.spawn(|| fx.log.run_cycle(&|| false));
         wait_for_progress(&fx);
@@ -207,7 +223,10 @@ fn a_forced_checkpoint_waits_for_neither_the_erasure_flock_nor_a_backfill() {
         fx.log.run_cycle(&|| false).expect("tick");
     }
     let state = fx.state();
-    assert_eq!(fx.count("SELECT count(*) FROM tlog_receipt WHERE kind = 'backfill'"), 1);
+    assert_eq!(
+        fx.count("SELECT count(*) FROM tlog_receipt WHERE kind = 'backfill'"),
+        1
+    );
     assert_eq!(state.signed_size, Some(state.leaf_count));
     assert_eq!(state.frontier.root(), fx.independent_root());
 }
@@ -226,7 +245,11 @@ fn a_stop_request_ends_a_backfill_within_one_window() {
         let report = tick.join().expect("tick thread").expect("tick");
         // Twelve windows at 200 ms apart would take over two seconds: the tick ended early.
         assert_eq!(report.stop, maos_tlog::Stop::Interrupted);
-        assert!(begun.elapsed() < Duration::from_secs(2), "{:?}", begun.elapsed());
+        assert!(
+            begun.elapsed() < Duration::from_secs(2),
+            "{:?}",
+            begun.elapsed()
+        );
     });
     assert!(fx.state().leafed_through_id < target);
 }
@@ -260,11 +283,18 @@ fn a_small_tail_above_a_large_store_does_not_rotate_and_a_large_tail_still_does(
         "the store is large ({raw} used, {counted} counted), so a byte trigger that counted it would fire"
     );
     let limit = counted + 16 * 1024;
-    assert_eq!(fx.log.rotation_due(Some(limit), None, 0).expect("due"), None);
+    assert_eq!(
+        fx.log.rotation_due(Some(limit), None, 0).expect("due"),
+        None
+    );
 
     // A tail that is itself above the limit still rotates, with the store as large as before.
     fx.bulk_payload(200, 4000);
-    assert!(fx.log.rotation_due(Some(limit), None, 0).expect("due").is_some());
+    assert!(fx
+        .log
+        .rotation_due(Some(limit), None, 0)
+        .expect("due")
+        .is_some());
 }
 
 /// The entry of the child process of the test below: it does nothing unless that test started it.
@@ -312,7 +342,10 @@ fn a_real_kill_during_a_backfill_is_continued_with_the_same_log_id_and_one_recei
         if leafed > 0 {
             break;
         }
-        assert!(begun.elapsed() < Duration::from_secs(30), "the child never leafed a window");
+        assert!(
+            begun.elapsed() < Duration::from_secs(30),
+            "the child never leafed a window"
+        );
         std::thread::sleep(Duration::from_millis(5));
     }
     child.kill().expect("kill");
@@ -335,7 +368,10 @@ fn a_real_kill_during_a_backfill_is_continued_with_the_same_log_id_and_one_recei
     }
     let state = fx.state();
     assert_eq!(state.log_id, marker.log_id);
-    assert_eq!(fx.count("SELECT count(*) FROM tlog_receipt WHERE kind = 'backfill'"), 1);
+    assert_eq!(
+        fx.count("SELECT count(*) FROM tlog_receipt WHERE kind = 'backfill'"),
+        1
+    );
     assert_eq!(state.signed_size, Some(state.leaf_count));
     assert_eq!(state.frontier.root(), fx.independent_root());
 }

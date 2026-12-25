@@ -127,9 +127,9 @@ fn signer_state_sidecar(database: &Path) -> std::path::PathBuf {
 /// Copy `tlog-signer.state` (beside a live log) or `<backup>.signer-state` (beside a backup) to
 /// `<dest>.signer-state`, durably, before the database is read. No state file, nothing to copy.
 fn copy_signer_state_first(source_path: &Path, dest_path: &Path) -> Result<(), BackupError> {
-    let live = source_path.parent().map(|dir| {
-        dir.join(maos_iac::adapter::transparency_log::signer_state::SIGNER_STATE_NAME)
-    });
+    let live = source_path
+        .parent()
+        .map(|dir| dir.join(maos_iac::adapter::transparency_log::signer_state::SIGNER_STATE_NAME));
     let beside = signer_state_sidecar(source_path);
     let Some(found) = live
         .filter(|path| path.is_file())

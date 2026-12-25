@@ -69,8 +69,13 @@ fn open_log(command: &str) -> Result<(TransparencyLogAdapter, PathBuf), ExitCode
             2,
         ));
     }
-    let tl = TransparencyLogAdapter::open(&path, 0)
-        .map_err(|error| fail(command, format!("cannot open {}: {error}", path.display()), 2))?;
+    let tl = TransparencyLogAdapter::open(&path, 0).map_err(|error| {
+        fail(
+            command,
+            format!("cannot open {}: {error}", path.display()),
+            2,
+        )
+    })?;
     let dir = path
         .parent()
         .map(Path::to_path_buf)
@@ -99,15 +104,15 @@ pub(crate) fn checkpoint() -> ExitCode {
         Err(code) => return code,
     };
     let recorder = Arc::clone(&signer);
-    match tl.start_evidence(EvidenceMode::Attach, signer, &move || recorder.record_keys()) {
+    match tl.start_evidence(EvidenceMode::Attach, signer, &move || {
+        recorder.record_keys()
+    }) {
         Ok(EvidenceStart::Running { .. }) => {}
-        Ok(EvidenceStart::NotActive | EvidenceStart::Waiting(_)) => {
-            return fail(
-                "checkpoint",
-                "evidence_not_active: the evidence store was never activated (`maos serve` does it)",
-                1,
-            )
-        }
+        Ok(EvidenceStart::NotActive | EvidenceStart::Waiting(_)) => return fail(
+            "checkpoint",
+            "evidence_not_active: the evidence store was never activated (`maos serve` does it)",
+            1,
+        ),
         Ok(EvidenceStart::Broken(broken)) => return fail("checkpoint", broken, 1),
         Err(error) => return refuse("checkpoint", &error),
     }
@@ -134,7 +139,13 @@ pub(crate) fn checkpoint() -> ExitCode {
 pub(crate) fn resume(head: &Path, abandon: bool) -> ExitCode {
     let bytes = match std::fs::read(head) {
         Ok(bytes) => bytes,
-        Err(error) => return fail("resume", format!("cannot read {}: {error}", head.display()), 2),
+        Err(error) => {
+            return fail(
+                "resume",
+                format!("cannot read {}: {error}", head.display()),
+                2,
+            )
+        }
     };
     let Ok(text) = String::from_utf8(bytes.clone()) else {
         return fail("resume", "the note is not text", 2);
@@ -221,7 +232,9 @@ pub(crate) fn new_origin() -> ExitCode {
         maos_tlog_hex(&origin.activation.log_id)
     );
     let recorder = Arc::clone(&signer);
-    match tl.start_evidence(EvidenceMode::Attach, signer, &move || recorder.record_keys()) {
+    match tl.start_evidence(EvidenceMode::Attach, signer, &move || {
+        recorder.record_keys()
+    }) {
         Ok(EvidenceStart::Running { .. }) => {}
         Ok(other) => return fail("new-origin", format!("{other:?}"), 1),
         Err(error) => return refuse("new-origin", &error),

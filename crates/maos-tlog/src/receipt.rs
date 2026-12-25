@@ -134,7 +134,7 @@ impl ResumeReceipt<'_> {
 
 /// Lowercase hex to bytes, for the stores that keep a key or a digest as text.
 pub fn unhex(text: &str) -> Option<Vec<u8>> {
-    if text.len() % 2 != 0 || !text.is_ascii() {
+    if !text.len().is_multiple_of(2) || !text.is_ascii() {
         return None;
     }
     text.as_bytes()

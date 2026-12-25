@@ -16,6 +16,7 @@ use crate::cycle_lock::try_acquire;
 use crate::prune::{prune_checkpoints, DAY_NS};
 use crate::receipt::{body_of_line, hex};
 use crate::resume::{resume, ResumeError, ResumeHead};
+use crate::schema::{CHECKPOINT_ROW_BYTES, ROW_OVERHEAD_BYTES};
 use crate::signer_state::{self, Head, Phase, ReadOutcome, SignerState};
 use crate::since::{answer, Since, Unavailable};
 use crate::testkit::{expected_root, FakeSigner, HostRows, SeqSalts, TestHost, LOG_ID};
@@ -24,7 +25,6 @@ use crate::{
     CycleReport, Cycler, ExpiredRange, Frontier, Hash, KeySignature, LeafSource, LogRole, Purpose,
     SignedHead, Signer, StoreLeaves,
 };
-use crate::schema::{CHECKPOINT_ROW_BYTES, ROW_OVERHEAD_BYTES};
 
 // ── helpers ─────────────────────────────────────────────────────────────────
 
@@ -97,19 +97,13 @@ fn activate_with(
 ) -> Result<Activation, CycleError> {
     let high = highest(host);
     let dir = dir_of(host);
-    activate(
-        &mut host.writer,
-        &dir,
-        id,
-        &mut || Ok(high),
-        &mut |step| {
-            if Some(step) == stop {
-                Err(CycleError::Host("killed".into()))
-            } else {
-                Ok(())
-            }
-        },
-    )
+    activate(&mut host.writer, &dir, id, &mut || Ok(high), &mut |step| {
+        if Some(step) == stop {
+            Err(CycleError::Host("killed".into()))
+        } else {
+            Ok(())
+        }
+    })
 }
 
 fn cycle(
@@ -236,12 +230,14 @@ fn the_first_head_promotes_bootstrap_to_active_and_a_database_ahead_of_the_file_
     // A kill between the first head's transaction and the signer file write.
     signer.fail_persist.set(true);
     let outcome = cycle(&mut host, 100, &signer);
-    assert!(matches!(outcome, Err(CycleError::SignerStatePending { .. })));
+    assert!(matches!(
+        outcome,
+        Err(CycleError::SignerStatePending { .. })
+    ));
     assert_eq!(host.state().signed_size, Some(300));
     assert_eq!(state_file(&host).phase, Phase::Bootstrap);
 
-    let Ok(Inspection::DatabaseAhead { signer: file, db }) =
-        inspect(&host.reader, host.dir.path())
+    let Ok(Inspection::DatabaseAhead { signer: file, db }) = inspect(&host.reader, host.dir.path())
     else {
         panic!("the database is ahead of the file");
     };
@@ -307,8 +303,11 @@ fn only_the_five_signer_cases_break_continuity_and_every_other_state_reconciles(
     assert!(is_break(&host, BreakCase::SignerAbsent));
     let host = healthy();
     let text = std::fs::read_to_string(dir_state(&host)).expect("read");
-    std::fs::write(dir_state(&host), text.replacen("last_size=40", "last_size=41", 1))
-        .expect("tear");
+    std::fs::write(
+        dir_state(&host),
+        text.replacen("last_size=40", "last_size=41", 1),
+    )
+    .expect("tear");
     assert!(is_break(&host, BreakCase::SignerTorn));
     let host = healthy();
     std::fs::write(dir_state(&host), "garbage\n").expect("corrupt");
@@ -345,8 +344,7 @@ fn a_database_that_does_not_reproduce_its_signed_root_is_not_reconciled() {
             [],
         )
         .expect("replace a row");
-    let Ok(Inspection::DatabaseAhead { signer: file, db }) =
-        inspect(&host.reader, host.dir.path())
+    let Ok(Inspection::DatabaseAhead { signer: file, db }) = inspect(&host.reader, host.dir.path())
     else {
         panic!("the database is ahead of the file");
     };
@@ -391,7 +389,12 @@ fn two_heads() -> (TestHost, FileSigner, Hash, String) {
             |r| Ok((r.get(0)?, r.get(1)?)),
         )
         .expect("head 1500");
-    (host, signer, Hash::try_from(root.as_slice()).expect("32"), note)
+    (
+        host,
+        signer,
+        Hash::try_from(root.as_slice()).expect("32"),
+        note,
+    )
 }
 
 #[test]
@@ -426,11 +429,9 @@ fn resume_rewinds_abandons_and_the_next_cycle_leafs_the_same_positions_again() {
     assert_eq!(host.checkpoint_sizes(), vec![1500]);
     let abandoned: i64 = host
         .writer
-        .query_row(
-            "SELECT size FROM tlog_checkpoint_abandoned",
-            [],
-            |r| r.get(0),
-        )
+        .query_row("SELECT size FROM tlog_checkpoint_abandoned", [], |r| {
+            r.get(0)
+        })
         .expect("abandoned head");
     assert_eq!(abandoned, 2100);
     let state = host.state();
@@ -504,8 +505,10 @@ fn a_forged_or_unreachable_head_is_refused() {
 fn new_origin_keeps_and_marks_the_old_state_and_mints_a_new_log_id() {
     let (mut host, signer) = built(30);
     let dir = dir_of(&host);
-    let done = new_origin(&mut host.writer, &dir, [7; 16], &mut || Ok(30), &mut |_| Ok(()))
-        .expect("new origin");
+    let done = new_origin(&mut host.writer, &dir, [7; 16], &mut || Ok(30), &mut |_| {
+        Ok(())
+    })
+    .expect("new origin");
     assert_eq!(done.old_log_id, Some(LOG_ID));
     assert_ne!(done.activation.log_id, LOG_ID);
 
@@ -523,7 +526,14 @@ fn new_origin_keeps_and_marks_the_old_state_and_mints_a_new_log_id() {
     );
 
     // The old origin cannot be minted again.
-    assert!(new_origin(&mut host.writer, &dir, [7; 16], &mut || Ok(30), &mut |_| Ok(())).is_err());
+    assert!(new_origin(
+        &mut host.writer,
+        &dir,
+        [7; 16],
+        &mut || Ok(30),
+        &mut |_| Ok(())
+    )
+    .is_err());
 
     // The backfill runs under the new id with a new receipt.
     cycle(&mut host, 10, &signer).expect("backfill");
@@ -632,9 +642,13 @@ fn the_store_answers_a_request_for_proof_or_says_why_it_cannot() {
         other => panic!("{other:?}"),
     };
     assert_eq!(why(30), Unavailable::Abandoned);
-    assert_eq!(why(7), Unavailable::Pruned, "below the window that keeps every head");
-    assert_eq!(why(25), Unavailable::Unknown, "inside it, a size never signed");
-    assert_eq!(why(61), Unavailable::Unknown, "above the head");
+    assert_eq!(
+        why(7),
+        Unavailable::UnknownOrPruned,
+        "a size no table holds"
+    );
+    assert_eq!(why(25), Unavailable::UnknownOrPruned, "a size never signed");
+    assert_eq!(why(61), Unavailable::UnknownOrPruned, "above the head");
 }
 
 // ── the cycle: receipt, pace, faults ────────────────────────────────────────
@@ -739,7 +753,11 @@ fn a_full_disk_at_a_window_keeps_the_previous_head_and_advertises_no_new_one() {
     assert!(matches!(outcome, Err(CycleError::Sqlite(_))), "{outcome:?}");
     assert_eq!(host.checkpoint_sizes(), vec![1500]);
     assert_eq!(host.state().signed_size, Some(1500));
-    assert_eq!(host.state().leaf_count, 1500, "the failed window left no leaf");
+    assert_eq!(
+        host.state().leaf_count,
+        1500,
+        "the failed window left no leaf"
+    );
 
     host.writer
         .execute_batch("PRAGMA max_page_count = 1073741823")
@@ -786,7 +804,10 @@ fn a_second_writer_and_a_pinned_wal_reader_do_not_stop_the_cycle() {
     let report = cycler
         .run(&mut host, &signer, &*clock, &mut salts)
         .expect("cycle");
-    assert_eq!(report.heads.iter().map(|h| h.size).collect::<Vec<_>>(), vec![600]);
+    assert_eq!(
+        report.heads.iter().map(|h| h.size).collect::<Vec<_>>(),
+        vec![600]
+    );
     assert!(highest(&host) > 600, "the second writer kept appending");
     drop(pinned);
 }
@@ -805,7 +826,10 @@ fn a_head_covers_the_captured_target_under_a_saturating_append_load() {
         .run(&mut host, &signer, &*clock, &mut salts)
         .expect("cycle");
     // Newer rows wait for the next tick: the head is at the leaf count of the captured target.
-    assert_eq!(first.heads.iter().map(|h| h.size).collect::<Vec<_>>(), vec![100]);
+    assert_eq!(
+        first.heads.iter().map(|h| h.size).collect::<Vec<_>>(),
+        vec![100]
+    );
     assert_eq!(host.state().leafed_through_id, 100);
     let captured = highest(&host);
     let second = cycler
@@ -823,7 +847,9 @@ fn a_head_covers_the_captured_target_under_a_saturating_append_load() {
 #[test]
 fn the_cycle_lock_excludes_a_second_runner_and_a_killed_owner_frees_it() {
     let dir = tempfile::tempdir().expect("dir");
-    let first = try_acquire(dir.path()).expect("lock").expect("first runner");
+    let first = try_acquire(dir.path())
+        .expect("lock")
+        .expect("first runner");
     assert!(try_acquire(dir.path()).expect("lock").is_none());
     drop(first);
     assert!(try_acquire(dir.path()).expect("lock").is_some());
@@ -903,7 +929,10 @@ fn the_interlock_triggers_abort_a_connection_that_lacks_the_writer_function() {
     // A connection from the opener carries the function and may mutate.
     let aware = open_log_connection(&host.path(), LogRole::Segment).expect("opener");
     aware
-        .execute("UPDATE transparency_log SET payload_redacted = x'00' WHERE rowid = 2", [])
+        .execute(
+            "UPDATE transparency_log SET payload_redacted = x'00' WHERE rowid = 2",
+            [],
+        )
         .expect("an aware writer");
     // The documented limit: a replaced row is not stopped, it is found at the recompute.
     host.writer

@@ -18,7 +18,8 @@ fn old_binary(fx: &Fx) -> Connection {
 
 fn attach(fx: &Fx) -> (TransparencyLogAdapter, EvidenceState) {
     let log = TransparencyLogAdapter::open(&fx.db, 3).expect("adapter");
-    log.install_segment_sealer(Arc::new(Sealer)).expect("sealer");
+    log.install_segment_sealer(Arc::new(Sealer))
+        .expect("sealer");
     let start = log
         .start_evidence(EvidenceMode::Attach, Arc::clone(&fx.key) as _, &|| Ok(()))
         .expect("start");
@@ -51,7 +52,9 @@ fn the_five_downgrade_cases_land_at_their_documented_detection_points() {
         [],
     )
     .expect("an old binary appends");
-    fx.log.run_cycle(&|| false).expect("cycle after the downgrade");
+    fx.log
+        .run_cycle(&|| false)
+        .expect("cycle after the downgrade");
     let state = fx.log.evidence_state().expect("state");
     assert!(state.degraded_continuity.is_none());
     assert_eq!(
@@ -61,7 +64,11 @@ fn the_five_downgrade_cases_land_at_their_documented_detection_points() {
 
     // 2. A mutation the guard rejects, files unchanged.
     let segment = fx.log.segment_registry().expect("registry")[0].clone();
-    let segment_file = fx.log.segments_dir().expect("dir").join(segment.file_name());
+    let segment_file = fx
+        .log
+        .segments_dir()
+        .expect("dir")
+        .join(segment.file_name());
     let wal = fx.audit.join("transparency.sqlite-wal");
     let before = (digest(&segment_file), digest(&fx.db), digest(&wal));
     for sql in [
@@ -88,7 +95,11 @@ fn the_five_downgrade_cases_land_at_their_documented_detection_points() {
             |r| r.get(0),
         )
         .expect("payload");
-    let clean = fx.log.recompute_signed_root().expect("recompute").expect("a head");
+    let clean = fx
+        .log
+        .recompute_signed_root()
+        .expect("recompute")
+        .expect("a head");
     assert_eq!(clean.signed_root, clean.recomputed_root);
     old.execute(
         "INSERT OR REPLACE INTO transparency_log (rowid, frame_id, timestamp_ns, spirit_pid,
@@ -98,7 +109,11 @@ fn the_five_downgrade_cases_land_at_their_documented_detection_points() {
         [],
     )
     .expect("INSERT OR REPLACE is not stopped");
-    let diverged = fx.log.recompute_signed_root().expect("recompute").expect("a head");
+    let diverged = fx
+        .log
+        .recompute_signed_root()
+        .expect("recompute")
+        .expect("a head");
     assert_ne!(diverged.signed_root, diverged.recomputed_root);
     // The aware writer puts the row back for the cases that follow.
     open_log_connection(&fx.db, LogRole::Segment)
@@ -108,7 +123,11 @@ fn the_five_downgrade_cases_land_at_their_documented_detection_points() {
             [original],
         )
         .expect("restore");
-    let healed = fx.log.recompute_signed_root().expect("recompute").expect("a head");
+    let healed = fx
+        .log
+        .recompute_signed_root()
+        .expect("recompute")
+        .expect("a head");
     assert_eq!(healed.signed_root, healed.recomputed_root);
 
     // 5. A legitimate rotation, then a crash: nothing is broken after the restart.

@@ -52,14 +52,19 @@ fn a_missing_or_altered_archive_prevents_both_unlinks() {
         assert!(fx.segment_file_exists(1), "the segment file stays");
         assert_eq!(fx.state_of(1).as_deref(), Some("unlinking"));
         assert_eq!(
-            fx.count("SELECT count(*) FROM transparency_log_segments WHERE expired_at_ns IS NOT NULL"),
+            fx.count(
+                "SELECT count(*) FROM transparency_log_segments WHERE expired_at_ns IS NOT NULL"
+            ),
             0
         );
     }
     let removed = at_unlinking();
     std::fs::remove_file(removed.archive(1)).expect("remove the archive");
     assert!(removed.expire().is_err());
-    assert!(removed.source_manifest(1).exists(), "the original manifest stays");
+    assert!(
+        removed.source_manifest(1).exists(),
+        "the original manifest stays"
+    );
 }
 
 #[test]
@@ -100,10 +105,16 @@ fn a_damaged_salt_a_missing_salt_or_a_damaged_node_ends_in_nodes_mismatch_before
 #[test]
 fn a_refusal_repeats_on_every_pass_until_the_damage_is_gone() {
     let fx = one_block();
-    exec(&fx, "UPDATE tlog_salt SET salt = zeroblob(16) WHERE insertion_id = 3");
+    exec(
+        &fx,
+        "UPDATE tlog_salt SET salt = zeroblob(16) WHERE insertion_id = 3",
+    );
     assert_nodes_mismatch(&fx);
     let report = fx.report();
-    assert!(matches!(report.skipped[..], [(1, ExpirySkip::NodesMismatch(_))]));
+    assert!(matches!(
+        report.skipped[..],
+        [(1, ExpirySkip::NodesMismatch(_))]
+    ));
     nothing_was_touched(&fx);
 }
 
@@ -117,13 +128,17 @@ fn two_generations() -> Fx {
     fx.cycle();
     fx.plain(200);
     fx.cycle();
+    // Rotation never seals the newest row, so one more row exists before each seal; it is leafed
+    // by the next head, so the head sizes stay as listed.
+    fx.plain(1);
     fx.rotate(1500);
-    fx.plain(150);
+    fx.plain(149);
     fx.cycle();
     fx.plain(150);
     fx.cycle();
+    fx.plain(1);
     fx.rotate(1800);
-    fx.plain(100);
+    fx.plain(99);
     fx.cycle();
     fx
 }
@@ -136,7 +151,11 @@ fn the_second_expiry_builds_the_covering_root_from_the_first_ones_stored_nodes()
     let reader = fx.reader();
     let root_of = |size: i64| -> Hash {
         let root: Vec<u8> = reader
-            .query_row("SELECT root FROM tlog_checkpoint WHERE size = ?1", [size], |r| r.get(0))
+            .query_row(
+                "SELECT root FROM tlog_checkpoint WHERE size = ?1",
+                [size],
+                |r| r.get(0),
+            )
             .expect("head");
         root.as_slice().try_into().expect("32 bytes")
     };
@@ -157,10 +176,22 @@ fn the_second_expiry_builds_the_covering_root_from_the_first_ones_stored_nodes()
             "head {size}"
         );
     }
-    for (first, second) in [(3_u64, 1900_u64), (1300, 1650), (1300, 1900), (1650, 1900), (1500, 1800)] {
+    for (first, second) in [
+        (3_u64, 1900_u64),
+        (1300, 1650),
+        (1300, 1900),
+        (1650, 1900),
+        (1500, 1800),
+    ] {
         let proof = consistency_proof(&source, first, second).expect("proof");
         assert!(
-            verify_consistency(first, second, &root_of(first as i64), &root_of(second as i64), &proof),
+            verify_consistency(
+                first,
+                second,
+                &root_of(first as i64),
+                &root_of(second as i64),
+                &proof
+            ),
             "{first} to {second}"
         );
     }
@@ -174,11 +205,16 @@ fn a_damaged_stored_ragged_edge_of_the_first_expiry_stops_the_second() {
         let registry = fx.log.segment_registry().expect("registry");
         registry[1].max_timestamp_ns as u64 + 184 * 86_400_000_000_000 - 1
     };
-    assert_eq!(fx.log.expire_segments(KEEP, young).expect("first only"), vec![1]);
+    assert_eq!(
+        fx.log.expire_segments(KEEP, young).expect("first only"),
+        vec![1]
+    );
     // Flip one byte of the hash of a stored ragged-edge node.
     let (nodes,): (Vec<u8>,) = fx
         .reader()
-        .query_row("SELECT nodes FROM tlog_expired WHERE seq = 1", [], |r| Ok((r.get(0)?,)))
+        .query_row("SELECT nodes FROM tlog_expired WHERE seq = 1", [], |r| {
+            Ok((r.get(0)?,))
+        })
         .expect("nodes");
     let mut damaged = nodes.clone();
     let ragged = decode_nodes(&nodes)
@@ -191,7 +227,10 @@ fn a_damaged_stored_ragged_edge_of_the_first_expiry_stops_the_second() {
         .inner
         .lock()
         .conn
-        .execute("UPDATE tlog_expired SET nodes = ?1 WHERE seq = 1", [damaged])
+        .execute(
+            "UPDATE tlog_expired SET nodes = ?1 WHERE seq = 1",
+            [damaged],
+        )
         .expect("damage");
     match fx.log.expire_segments(KEEP, NOW) {
         Err(RotationError::Retention { code, seq, .. }) => {
@@ -202,7 +241,10 @@ fn a_damaged_stored_ragged_edge_of_the_first_expiry_stops_the_second() {
     }
     assert!(fx.segment_file_exists(2));
     assert!(fx.source_manifest(2).exists());
-    assert!(!fx.archive(2).exists(), "the archived copy of the failed segment is removed");
+    assert!(
+        !fx.archive(2).exists(),
+        "the archived copy of the failed segment is removed"
+    );
     assert_eq!(fx.state_of(2), None);
 }
 
@@ -231,9 +273,11 @@ fn the_tiles_of_a_retained_head_inside_an_aligned_block_are_exact_and_uncapped()
     assert_eq!(fx.expire().expect("expiry"), vec![1]);
     let reader = fx.reader();
     let (nodes, tiles): (Vec<u8>, Vec<u8>) = reader
-        .query_row("SELECT nodes, tiles FROM tlog_expired WHERE seq = 1", [], |r| {
-            Ok((r.get(0)?, r.get(1)?))
-        })
+        .query_row(
+            "SELECT nodes, tiles FROM tlog_expired WHERE seq = 1",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
         .expect("row");
     let nodes = decode_nodes(&nodes).expect("nodes");
     assert_eq!(
@@ -241,7 +285,11 @@ fn the_tiles_of_a_retained_head_inside_an_aligned_block_are_exact_and_uncapped()
         vec![(0, 1024)]
     );
     let tiles = decode_tiles(&tiles).expect("tiles");
-    assert_eq!(tiles.len(), 1, "only the head of size 3 lies inside the range");
+    assert_eq!(
+        tiles.len(),
+        1,
+        "only the head of size 3 lies inside the range"
+    );
     let (m, pieces) = &tiles[0];
     assert_eq!(*m, 3);
     let shape: Vec<(u64, u64)> = pieces.iter().map(|n| (n.start, n.size)).collect();
@@ -274,7 +322,11 @@ fn the_tiles_of_a_retained_head_inside_an_aligned_block_are_exact_and_uncapped()
     let source = ExpiredNodes::load(&reader, Tail(leaves)).expect("source");
     let root_of = |size: i64| -> Hash {
         let root: Vec<u8> = reader
-            .query_row("SELECT root FROM tlog_checkpoint WHERE size = ?1", [size], |r| r.get(0))
+            .query_row(
+                "SELECT root FROM tlog_checkpoint WHERE size = ?1",
+                [size],
+                |r| r.get(0),
+            )
             .expect("head");
         root.as_slice().try_into().expect("32 bytes")
     };
@@ -290,18 +342,29 @@ fn the_tiles_of_a_retained_head_inside_an_aligned_block_are_exact_and_uncapped()
         ));
     }
     // The receipt's digest is the digest of the stored nodes.
-    let stored = maos_tlog::nodes_sha256(&decode_nodes(
-        &reader
-            .query_row::<Vec<u8>, _, _>("SELECT nodes FROM tlog_expired WHERE seq = 1", [], |r| r.get(0))
-            .expect("nodes"),
-    )
-    .expect("nodes"));
+    let stored = maos_tlog::nodes_sha256(
+        &decode_nodes(
+            &reader
+                .query_row::<Vec<u8>, _, _>(
+                    "SELECT nodes FROM tlog_expired WHERE seq = 1",
+                    [],
+                    |r| r.get(0),
+                )
+                .expect("nodes"),
+        )
+        .expect("nodes"),
+    );
     let line: Vec<u8> = reader
-        .query_row("SELECT receipt FROM tlog_expired WHERE seq = 1", [], |r| r.get(0))
+        .query_row("SELECT receipt FROM tlog_expired WHERE seq = 1", [], |r| {
+            r.get(0)
+        })
         .expect("receipt");
     let body =
         maos_tlog::receipt::body_of_line(&String::from_utf8(line).expect("text")).expect("body");
-    assert!(body.contains(&format!("nodes_sha256={}\n", maos_tlog::receipt::hex(&stored))));
+    assert!(body.contains(&format!(
+        "nodes_sha256={}\n",
+        maos_tlog::receipt::hex(&stored)
+    )));
     assert!(body.contains("leaf_index=0\nleaf_count=1024\n"));
     assert!(body.contains("keep_days=184\nnow_ns=1800000000000000000\n"));
 }
@@ -321,19 +384,28 @@ fn scrubbed_rows_of_the_range_verify_from_their_saved_commitment_and_need_no_sal
             .expect("scrub");
     }
     assert_eq!(fx.count("SELECT count(*) FROM tlog_shred"), 3);
-    assert_eq!(fx.count("SELECT count(*) FROM tlog_salt WHERE insertion_id IN (1, 500, 1024)"), 0);
+    assert_eq!(
+        fx.count("SELECT count(*) FROM tlog_salt WHERE insertion_id IN (1, 500, 1024)"),
+        0
+    );
     fx.cycle();
-    fx.rotate(1024);
     fx.plain(2);
+    fx.rotate(1024);
     fx.cycle();
     assert_eq!(fx.expire().expect("expiry"), vec![1]);
-    assert_eq!(fx.count("SELECT count(*) FROM tlog_shred WHERE insertion_id <= 1024"), 0);
+    assert_eq!(
+        fx.count("SELECT count(*) FROM tlog_shred WHERE insertion_id <= 1024"),
+        0
+    );
     assert_eq!(
         fx.count("SELECT count(*) FROM tlog_receipt WHERE kind = 'scrub' AND key <= 1024"),
         0,
         "the scrub receipts of the range leave with it"
     );
-    assert_eq!(fx.count("SELECT count(*) FROM tlog_receipt WHERE kind = 'expiry'"), 1);
+    assert_eq!(
+        fx.count("SELECT count(*) FROM tlog_receipt WHERE kind = 'expiry'"),
+        1
+    );
 }
 
 #[test]
@@ -378,8 +450,15 @@ fn the_expiry_leaves_every_leaf_and_every_signed_head_as_they_were() {
         .expect("query")
         .map(|r| r.expect("row"))
         .collect();
-    assert_eq!(now, heads, "a head signed before the expiry is the same after it");
-    assert_eq!(fx.count("SELECT count(*) FROM tlog_node"), 1, "the node of the block is kept for ever");
+    assert_eq!(
+        now, heads,
+        "a head signed before the expiry is the same after it"
+    );
+    assert_eq!(
+        fx.count("SELECT count(*) FROM tlog_node"),
+        1,
+        "the node of the block is kept for ever"
+    );
 }
 
 #[test]
@@ -390,6 +469,9 @@ fn a_partially_backfilled_segment_is_not_expired() {
     fx.plain(50);
     fx.rotate(100);
     exec(&fx, "UPDATE tlog_state SET backfill_done = 0");
-    assert_eq!(fx.report().skipped, vec![(1, ExpirySkip::BackfillIncomplete)]);
+    assert_eq!(
+        fx.report().skipped,
+        vec![(1, ExpirySkip::BackfillIncomplete)]
+    );
     nothing_was_touched(&fx);
 }

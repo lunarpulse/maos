@@ -3,19 +3,14 @@
 //!
 //! Story 36.4 wires `export-evidence --since` to [`answer`]. It returns the inputs of a
 //! consistency proof, or `evidence_since_unavailable` with the reason: `abandoned` (the size was
-//! signed under a head a resume gave up), `pruned` (older than the retention window and no longer
-//! held) or `unknown` (a size the Host never signed, or one above the head).
-//!
-//! A size that is in no table is `pruned` only when it lies below the oldest checkpoint of the
-//! window in which every checkpoint is kept (the last 7 days); inside that window every checkpoint
-//! the Host signed is still there, so a missing size is `unknown`. Below it a pruned size and a
-//! size never signed cannot be told apart, and the answer is `pruned`.
+//! signed under a head a resume gave up) or `unknown_or_pruned` (a size that is in no table: one
+//! pruned by retention, one the Host never signed, or one above the head). The store keeps no
+//! record of pruned sizes, so the two cannot be told apart and the answer does not guess.
 
 use rusqlite::{Connection, OptionalExtension};
 
 use crate::error::CycleError;
 use crate::proof::{consistency_proof, ProofError};
-use crate::prune::KEEP_ALL_NS;
 use crate::store::{LeafSource, StoreNodes};
 use crate::tree::Hash;
 
@@ -33,16 +28,14 @@ pub struct StoredCheckpoint {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Unavailable {
     Abandoned,
-    Pruned,
-    Unknown,
+    UnknownOrPruned,
 }
 
 impl Unavailable {
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::Abandoned => "abandoned",
-            Self::Pruned => "pruned",
-            Self::Unknown => "unknown",
+            Self::UnknownOrPruned => "unknown_or_pruned",
         }
     }
 }
@@ -101,12 +94,11 @@ pub fn answer(
     leaves: &dyn LeafSource,
 ) -> Result<Since, CycleError> {
     let Some(head) = advertised_head(conn)? else {
-        return Ok(Since::Unavailable(Unavailable::Unknown));
+        return Ok(Since::Unavailable(Unavailable::UnknownOrPruned));
     };
-    let earlier_i =
-        i64::try_from(earlier_size).map_err(|e| CycleError::Corrupt(e.to_string()))?;
+    let earlier_i = i64::try_from(earlier_size).map_err(|e| CycleError::Corrupt(e.to_string()))?;
     if earlier_size > head.size {
-        return Ok(Since::Unavailable(Unavailable::Unknown));
+        return Ok(Since::Unavailable(Unavailable::UnknownOrPruned));
     }
     if let Some(earlier) = checkpoint(
         conn,
@@ -133,17 +125,5 @@ pub fn answer(
     if abandoned {
         return Ok(Since::Unavailable(Unavailable::Abandoned));
     }
-    // The oldest checkpoint of the window that keeps every one.
-    let window_start: Option<i64> = conn
-        .query_row(
-            "SELECT min(size) FROM tlog_checkpoint WHERE signed_at_ns >= ?1",
-            [head.signed_at_ns.saturating_sub(KEEP_ALL_NS)],
-            |row| row.get(0),
-        )
-        .optional()?
-        .flatten();
-    Ok(Since::Unavailable(match window_start {
-        Some(start) if earlier_i < start => Unavailable::Pruned,
-        _ => Unavailable::Unknown,
-    }))
+    Ok(Since::Unavailable(Unavailable::UnknownOrPruned))
 }

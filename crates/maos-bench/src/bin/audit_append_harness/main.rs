@@ -152,7 +152,9 @@ impl Cfg {
         args.finish()?;
         if let Some(load) = &cfg.cycle {
             if load != "steady" && load != "backfill" {
-                return Err(format!("--cycle: expected steady or backfill, got {load:?}"));
+                return Err(format!(
+                    "--cycle: expected steady or backfill, got {load:?}"
+                ));
             }
             if (load == "backfill") != (cfg.prefill > 0 || cfg.prefill_from.is_some()) {
                 return Err(
@@ -850,7 +852,11 @@ struct CycleTask {
 /// The seed of the harness's evidence key: the signature work is real, the key is a test key.
 const CYCLE_SEED: [u8; 32] = [0x36; 32];
 
-fn start_cycle(tl: &Arc<TransparencyLogAdapter>, audit_dir: &Path, interval_secs: u64) -> CycleTask {
+fn start_cycle(
+    tl: &Arc<TransparencyLogAdapter>,
+    audit_dir: &Path,
+    interval_secs: u64,
+) -> CycleTask {
     use maos_audit::host_signer::HostEvidenceSigner;
     use maos_kernel_core::iac::transparency_log::CheckpointInterval;
     let signer = Arc::new(HostEvidenceSigner::new(
@@ -1075,7 +1081,13 @@ fn cmd_run(args: Args) -> Result<ExitCode, String> {
     let m = measure(&cfg, &tl, &db)?;
     let cycle_report = match cycle_task {
         None => Value::Null,
-        Some(task) => finish_cycle(task, &tl, &db, cfg.cycle.as_deref().unwrap_or(""), cfg.cycle_interval_secs)?,
+        Some(task) => finish_cycle(
+            task,
+            &tl,
+            &db,
+            cfg.cycle.as_deref().unwrap_or(""),
+            cfg.cycle_interval_secs,
+        )?,
     };
     let mut failures: Vec<String> = Vec::new();
     let mut lat = m.lat_ns.clone();

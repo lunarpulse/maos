@@ -31,8 +31,8 @@ use maos_tlog::activate::{activate, install_triggers, new_origin, random_log_id,
 use maos_tlog::continuity::{inspect, reconcile_ahead, ContinuityBreak, Inspection};
 use maos_tlog::cycle_lock::{self, CycleLock};
 use maos_tlog::resume::{resume, ResumeError, ResumeHead, ResumeOutcome};
-use maos_tlog::since::{answer, Since};
 use maos_tlog::signer_state;
+use maos_tlog::since::{answer, Since};
 use maos_tlog::{
     read_state, ClearColumns, CommittedColumns, CycleError, CycleHost, CycleReport, Cycler,
     ExpiredRange, OsSalts, PublishedHead, RawRow, RawWindow, RowsById, Signer, Stop, StoreLeaves,
@@ -345,7 +345,9 @@ fn header_size_problem(path: &Path, len: u64) -> std::io::Result<Option<String>>
     let mut head = [0u8; 100];
     let read = std::fs::File::open(path)?.read(&mut head)?;
     if read < head.len() {
-        return Ok(Some(format!("the file is {len} bytes, shorter than a database header")));
+        return Ok(Some(format!(
+            "the file is {len} bytes, shorter than a database header"
+        )));
     }
     let word = |at: usize| u32::from_be_bytes([head[at], head[at + 1], head[at + 2], head[at + 3]]);
     let page_size = match u16::from_be_bytes([head[16], head[17]]) {
@@ -357,7 +359,10 @@ fn header_size_problem(path: &Path, len: u64) -> std::io::Result<Option<String>>
         return Ok(None);
     }
     let expected = u64::from(pages) * page_size;
-    Ok((len != expected).then(|| format!("the file is {len} bytes, its header records {expected}")))
+    Ok(
+        (len != expected)
+            .then(|| format!("the file is {len} bytes, its header records {expected}")),
+    )
 }
 
 /// Raw rows by insertion id for the leaf source of the signer-state comparison and `resume`.
@@ -525,7 +530,9 @@ impl TransparencyLogAdapter {
                     )?;
                 }
                 let last_row = rows.last().map_or(after_id, RawRow::insertion_id);
-                let last_expired = expired.last().map_or(after_id, |r: &ExpiredRange| r.last_id);
+                let last_expired = expired
+                    .last()
+                    .map_or(after_id, |r: &ExpiredRange| r.last_id);
                 Ok(RawWindow {
                     rows,
                     expired,
@@ -551,7 +558,10 @@ impl TransparencyLogAdapter {
         };
         let mut faults = Vec::new();
         for segment in registry.iter().filter(|s| s.expired_at_ns.is_none()) {
-            if pending.iter().any(|op| u64::try_from(op.seq) == Ok(segment.seq)) {
+            if pending
+                .iter()
+                .any(|op| u64::try_from(op.seq) == Ok(segment.seq))
+            {
                 continue;
             }
             let path = dir.join(segment.file_name());
@@ -635,7 +645,9 @@ impl TransparencyLogAdapter {
         let (log_id, failing) = self.with_reader(|conn| {
             let state = read_state(conn)?.ok_or(CycleError::StateAbsent)?;
             let failing: i64 =
-                conn.query_row("SELECT failing FROM tlog_state WHERE id = 1", [], |r| r.get(0))?;
+                conn.query_row("SELECT failing FROM tlog_state WHERE id = 1", [], |r| {
+                    r.get(0)
+                })?;
             Ok((state.log_id, failing != 0))
         })?;
         let faults = self.check_segment_files()?;
@@ -676,8 +688,8 @@ impl TransparencyLogAdapter {
     /// Compare the signer file with the database and settle a database that is ahead.
     /// `Ok(Err(break))`: continuity is broken.
     fn settle(&self, dir: &Path) -> Result<Result<(), ContinuityBreak>, EvidenceError> {
-        let reader = open_log_connection(&self.live_path()?, LogRole::ReadOnly)
-            .map_err(CycleError::from)?;
+        let reader =
+            open_log_connection(&self.live_path()?, LogRole::ReadOnly).map_err(CycleError::from)?;
         match inspect(&reader, dir)? {
             Inspection::Healthy(_) => Ok(Ok(())),
             Inspection::Broken(broken) => Ok(Err(broken)),
@@ -741,7 +753,13 @@ impl TransparencyLogAdapter {
         let stop = || {
             should_stop() || rt.stop.load(Ordering::SeqCst) || rt.forced.load(Ordering::SeqCst) > 0
         };
-        let outcome = cycler.run_until(&mut AdapterHost(self), &*signer, &rt.clock, &mut OsSalts, &stop);
+        let outcome = cycler.run_until(
+            &mut AdapterHost(self),
+            &*signer,
+            &rt.clock,
+            &mut OsSalts,
+            &stop,
+        );
         drop(cycler);
         match outcome {
             Ok(report) => {
@@ -810,7 +828,10 @@ impl TransparencyLogAdapter {
     fn prune_if_due(&self) {
         {
             let mut state = lock(&self.checkpoint_rt.state);
-            if state.last_prune.is_some_and(|at| at.elapsed() < PRUNE_EVERY) {
+            if state
+                .last_prune
+                .is_some_and(|at| at.elapsed() < PRUNE_EVERY)
+            {
                 return;
             }
             state.last_prune = Some(Instant::now());
@@ -837,12 +858,18 @@ impl TransparencyLogAdapter {
                 return Err(EvidenceError::Continuity(broken));
             }
             let mut cycler = lock(&rt.cycler);
-            let state = self
-                .with_reader(|conn| read_state(conn)?.ok_or(CycleError::StateAbsent))?;
+            let state =
+                self.with_reader(|conn| read_state(conn)?.ok_or(CycleError::StateAbsent))?;
             let shutdown = || rt.stop.load(Ordering::SeqCst);
             let outcome = if state.backfill_done {
                 cycler
-                    .run_until(&mut AdapterHost(self), &*signer, &rt.clock, &mut OsSalts, &shutdown)
+                    .run_until(
+                        &mut AdapterHost(self),
+                        &*signer,
+                        &rt.clock,
+                        &mut OsSalts,
+                        &shutdown,
+                    )
                     .map(|report| report.heads.last().cloned())
             } else if state.leaf_count == 0 {
                 // Nothing is leafed yet: a backfill signs no empty head for a target above 0.
@@ -897,7 +924,8 @@ impl TransparencyLogAdapter {
                 match self.start_evidence(EvidenceMode::Activate, Arc::clone(&signer), record_keys)
                 {
                     Ok(EvidenceStart::Running { key_warning, .. }) => {
-                        say(key_warning.map(|w| format!("the signer key list was not updated: {w}")));
+                        say(key_warning
+                            .map(|w| format!("the signer key list was not updated: {w}")));
                     }
                     Ok(EvidenceStart::Waiting(why)) => {
                         say(Some(format!("evidence activation waits: {why}")));
@@ -983,8 +1011,8 @@ impl TransparencyLogAdapter {
     /// it publishes (`evidence_store_diverged` when they differ, story 36.3). `Ok(None)` before the
     /// first head.
     pub fn recompute_signed_root(&self) -> Result<Option<Recomputed>, EvidenceError> {
-        let reader = open_log_connection(&self.live_path()?, LogRole::ReadOnly)
-            .map_err(CycleError::from)?;
+        let reader =
+            open_log_connection(&self.live_path()?, LogRole::ReadOnly).map_err(CycleError::from)?;
         let Some(state) = read_state(&reader)? else {
             return Err(CycleError::StateAbsent.into());
         };
@@ -995,7 +1023,8 @@ impl TransparencyLogAdapter {
             conn: &reader,
             rows: AdapterRows(self),
         };
-        let recomputed_root = maos_tlog::continuity::recompute_frontier(&reader, &leaves, size)?.root();
+        let recomputed_root =
+            maos_tlog::continuity::recompute_frontier(&reader, &leaves, size)?.root();
         Ok(Some(Recomputed {
             size,
             signed_root,
@@ -1005,8 +1034,8 @@ impl TransparencyLogAdapter {
 
     /// The store-side answer to a request for proof from an earlier size (36.4 wires `--since`).
     pub fn evidence_since(&self, earlier_size: u64) -> Result<Since, EvidenceError> {
-        let reader = open_log_connection(&self.live_path()?, LogRole::ReadOnly)
-            .map_err(CycleError::from)?;
+        let reader =
+            open_log_connection(&self.live_path()?, LogRole::ReadOnly).map_err(CycleError::from)?;
         let leaves = StoreLeaves {
             conn: &reader,
             rows: AdapterRows(self),

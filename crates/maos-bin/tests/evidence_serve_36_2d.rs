@@ -174,7 +174,8 @@ fn a_real_start_signs_a_head_that_the_standalone_verifier_accepts() {
     // first head in its first cycle.
     let shutdown = Arc::new(AtomicBool::new(false));
     let task = {
-        let (log, signer, shutdown) = (Arc::clone(&log), Arc::clone(&signer), Arc::clone(&shutdown));
+        let (log, signer, shutdown) =
+            (Arc::clone(&log), Arc::clone(&signer), Arc::clone(&shutdown));
         std::thread::spawn(move || {
             let recorder = Arc::clone(&signer);
             log.run_checkpoint_loop(
@@ -195,7 +196,10 @@ fn a_real_start_signs_a_head_that_the_standalone_verifier_accepts() {
         if heads > 0 {
             break;
         }
-        assert!(begun.elapsed() < Duration::from_secs(30), "no head was signed");
+        assert!(
+            begun.elapsed() < Duration::from_secs(30),
+            "no head was signed"
+        );
         std::thread::sleep(Duration::from_millis(20));
     }
 
@@ -336,7 +340,10 @@ fn only_the_two_entry_points_verify_a_head() {
             }
         }
     }
-    assert!(offenders.is_empty(), "head verification outside the entry points: {offenders:?}");
+    assert!(
+        offenders.is_empty(),
+        "head verification outside the entry points: {offenders:?}"
+    );
 }
 
 /// A Host whose policy needs two signatures, with one key, activates nothing: no signer file, no

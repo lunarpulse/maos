@@ -237,8 +237,8 @@ impl SignerState {
                     .and_then(|b| b.try_into().ok())
                     .ok_or("last_root is not 64 hex characters")?;
                 let frontier = unhex(frontier).ok_or("frontier is not hex")?;
-                let rebuilt = Frontier::from_parts(size, &frontier)
-                    .map_err(|e| format!("frontier: {e}"))?;
+                let rebuilt =
+                    Frontier::from_parts(size, &frontier).map_err(|e| format!("frontier: {e}"))?;
                 if rebuilt.root() != root {
                     return Err("the frontier does not reproduce last_root".into());
                 }

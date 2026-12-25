@@ -51,7 +51,10 @@ pub fn release_row(conn: &Connection, column_bytes: i64) -> Result<(), CycleErro
 /// zero): the bulk form of [`release_row`], for a job that deletes many rows in one statement
 /// (the checkpoint pruning).
 pub fn release_bulk(conn: &Connection, rows: i64, column_bytes: i64) -> Result<(), CycleError> {
-    adjust(conn, -(column_bytes + rows.saturating_mul(ROW_OVERHEAD_BYTES)))
+    adjust(
+        conn,
+        -(column_bytes + rows.saturating_mul(ROW_OVERHEAD_BYTES)),
+    )
 }
 
 fn bump(conn: &Connection, column: &str) -> Result<(), CycleError> {
@@ -243,7 +246,11 @@ pub fn frontier_at<S: NodeSource>(
     for bit in (0..64u32).rev() {
         if size >> bit & 1 == 1 {
             let len = 1u64 << bit;
-            hashes.extend_from_slice(&source.subtree(start, len).map_err(FrontierAtError::Source)?);
+            hashes.extend_from_slice(
+                &source
+                    .subtree(start, len)
+                    .map_err(FrontierAtError::Source)?,
+            );
             start += len;
         }
     }

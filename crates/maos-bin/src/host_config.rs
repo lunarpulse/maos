@@ -114,7 +114,7 @@ pub const HOST_SETTINGS: &[(&str, &str, Absent)] = &[
     (
         "audit_keep_days",
         maos_cli::audit_rotation::ENV_KEEP_DAYS,
-        Absent::Default("unset: no audit record is deleted"),
+        Absent::Closed,
     ),
     // E36 (OD-6 A): absent, a head is accepted with Ed25519 and one valid signature.
     (
@@ -1081,10 +1081,7 @@ mod tests {
         ),
         ("audit_rotate_bytes", Absent::Default("268435456")),
         ("audit_rotate_days", Absent::Default("30")),
-        (
-            "audit_keep_days",
-            Absent::Default("unset: no audit record is deleted"),
-        ),
+        ("audit_keep_days", Absent::Closed),
         ("audit_accept_algorithms", Absent::Default("Ed25519")),
         ("audit_required_signatures", Absent::Default("1")),
         ("audit_scrub_truncate_wait_secs", Absent::Default("30")),

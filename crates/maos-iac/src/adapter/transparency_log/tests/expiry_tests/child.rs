@@ -27,8 +27,10 @@ fn child_process() {
         other => panic!("unknown mode {other}"),
     };
     let log = open_adapter(&db, None);
-    log.install_segment_sealer(TestSealer::new()).expect("sealer");
-    log.install_evidence_signer(TestSigner::new(5)).expect("signer");
+    log.install_segment_sealer(TestSealer::new())
+        .expect("sealer");
+    log.install_evidence_signer(TestSigner::new(5))
+        .expect("signer");
     let _hook = HookGuard::on(move |_, at| {
         if at == step {
             std::fs::write(&flag, "paused").expect("flag");
@@ -47,7 +49,13 @@ fn killed_then_finished_by_another_process(mode: &str, state_after_kill: &str) {
         module_path!().split_once("::").map_or("", |(_, rest)| rest)
     );
     let mut child = Command::new(std::env::current_exe().expect("exe"))
-        .args([name.as_str(), "--exact", "--ignored", "--test-threads=1", "--nocapture"])
+        .args([
+            name.as_str(),
+            "--exact",
+            "--ignored",
+            "--test-threads=1",
+            "--nocapture",
+        ])
         .env(MODE, mode)
         .env(DB, &fx.db)
         .env(FLAG, &flag)
@@ -57,7 +65,10 @@ fn killed_then_finished_by_another_process(mode: &str, state_after_kill: &str) {
         .expect("spawn");
     let started = Instant::now();
     while !flag.exists() {
-        assert!(started.elapsed() < Duration::from_secs(60), "the child never reached its step");
+        assert!(
+            started.elapsed() < Duration::from_secs(60),
+            "the child never reached its step"
+        );
         std::thread::sleep(Duration::from_millis(20));
     }
     child.kill().expect("kill");

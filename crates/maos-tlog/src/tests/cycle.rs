@@ -401,9 +401,10 @@ fn a_backfill_ends_at_its_target_and_later_rows_wait_for_backfill_done() {
     assert_eq!((report.windows, report.stop), (2, Stop::CaughtUp));
     assert_eq!(host.state().leafed_through_id, 6);
     assert_eq!(sizes(&report), vec![6]);
-    let again = run_fresh(&mut host, 4);
-    assert_eq!(again.windows, 0);
-    mark_backfill_done(&host.writer).expect("done");
+    // The backfill's own receipt marks it done in the transaction that stores it, and the rows
+    // above its target were not leafed before that.
+    assert!(report.backfill_receipt);
+    assert!(host.state().backfill_done);
     let steady = run_fresh(&mut host, 4);
     assert_eq!((steady.mode, steady.windows), (Mode::Steady, 1));
     assert_eq!(host.state().leaf_count, 10);
@@ -450,16 +451,22 @@ fn a_backfill_killed_after_any_window_resumes_at_leafed_through_id_up_to_the_tar
             );
         }
         let state = host.state();
+        // A backfill that finished before the kill is done: the row appended while down is leafed
+        // by the steady cycle that follows. Otherwise the resumed backfill ends at its target.
+        let through = if killed_after == 5 { 21 } else { 20 };
         assert_eq!(
             (state.leafed_through_id, state.leaf_count),
-            (20, 20),
+            (through, through as u64),
             "{resumed:?}"
         );
-        assert_eq!(
-            state.frontier.root(),
-            reference,
-            "killed after {killed_after} windows"
-        );
+        if killed_after < 5 {
+            assert_eq!(
+                state.frontier.root(),
+                reference,
+                "killed after {killed_after} windows"
+            );
+            assert!(resumed.backfill_receipt);
+        }
     }
 }
 

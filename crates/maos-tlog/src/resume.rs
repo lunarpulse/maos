@@ -41,7 +41,10 @@ pub struct ResumeHead<'a> {
 #[derive(Debug)]
 pub enum ResumeError {
     /// `checkpoint_resume_would_abandon`: the head is below the database's latest signed size.
-    WouldAbandon { resumed: u64, latest: u64 },
+    WouldAbandon {
+        resumed: u64,
+        latest: u64,
+    },
     /// The database's tree at that size is not the head's (`resume` only resumes what the
     /// database reproduces).
     NotReproduced(String),
@@ -57,7 +60,9 @@ impl std::fmt::Display for ResumeError {
                 "checkpoint_resume_would_abandon: size {resumed} is below the latest signed size \
                  {latest}; pass --abandon-later-heads to abandon the heads above it"
             ),
-            Self::NotReproduced(why) => write!(f, "the database does not reproduce the head: {why}"),
+            Self::NotReproduced(why) => {
+                write!(f, "the database does not reproduce the head: {why}")
+            }
             Self::Cycle(error) => write!(f, "{error}"),
             Self::Io(error) => write!(f, "signer state file: {error}"),
         }

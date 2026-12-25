@@ -304,7 +304,6 @@ title = "Checkpoint coverage"
 guards = "The claim of coverage: the signed head over the Transparency Log (E36 C-2 and C-11, AD-26, AD-36) and, from story 36.3, the export of an evidence bundle that carries it. The cycle leafs rows in windows outside the append transaction, signs a head only if it extends the signer's last signed head, and writes the signer state file after the head's transaction. It guards the claim, not the append."
 failure_mode = "closed"
 undecidable = "Refuse the export and advertise no new head; appends continue under the log write control. A key that is unavailable, a store that cannot be read or written, a signer state that disagrees with the database, a segment file that is missing and a pending sealed operation each leave the previous head the latest and sign nothing beyond it."
-switch = { key = "audit_checkpoint_interval_secs", absent = "default", ruling = "contract tree_store.cycle.interval: absent means 60 s; `none` activates no evidence store and runs no cycle (a Host with no active evidence store behaves as before)" }
 codes = [
   "checkpoint_key_unavailable",
   "checkpoint_backfill_incomplete",

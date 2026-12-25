@@ -55,7 +55,12 @@ impl Signer for TestSigner {
         }
         Ok(vec![KeySignature {
             public_key: self.public(),
-            signature: self.pair.sign(message).as_ref().try_into().expect("64 bytes"),
+            signature: self
+                .pair
+                .sign(message)
+                .as_ref()
+                .try_into()
+                .expect("64 bytes"),
         }])
     }
 
@@ -101,7 +106,8 @@ impl SegmentSealer for TestSealer {
     }
 
     fn verify_manifest(&self, manifest: &[u8]) -> Result<(), String> {
-        let value: serde_json::Value = serde_json::from_slice(manifest).map_err(|e| e.to_string())?;
+        let value: serde_json::Value =
+            serde_json::from_slice(manifest).map_err(|e| e.to_string())?;
         if self.reject.load(Ordering::SeqCst) || value["test_signature"] != "valid" {
             return Err("the manifest signature does not verify".into());
         }
@@ -114,8 +120,7 @@ pub(super) fn sha256_hex(bytes: &[u8]) -> String {
 }
 
 pub(super) fn open_adapter(db: &Path, global: Option<&Path>) -> TransparencyLogAdapter {
-    TransparencyLogAdapter::open_with_global_legal_holds(db, global.unwrap_or(db), 7)
-        .expect("open")
+    TransparencyLogAdapter::open_with_global_legal_holds(db, global.unwrap_or(db), 7).expect("open")
 }
 
 /// Clears the thread's hook when a test ends, even by a failed assertion.
@@ -295,7 +300,9 @@ impl Fx {
     }
 
     pub fn segment_file_exists(&self, seq: u64) -> bool {
-        self.segments_dir().join(format!("{seq:010}.sqlite")).exists()
+        self.segments_dir()
+            .join(format!("{seq:010}.sqlite"))
+            .exists()
     }
 
     pub fn source_manifest(&self, seq: u64) -> std::path::PathBuf {
@@ -310,9 +317,11 @@ impl Fx {
 
     pub fn state_of(&self, seq: i64) -> Option<String> {
         self.reader()
-            .query_row("SELECT state FROM tlog_expired WHERE seq = ?1", [seq], |r| {
-                r.get(0)
-            })
+            .query_row(
+                "SELECT state FROM tlog_expired WHERE seq = ?1",
+                [seq],
+                |r| r.get(0),
+            )
             .ok()
     }
 
@@ -383,7 +392,10 @@ impl Fx {
                 |r| Ok((r.get(0)?, r.get(1)?)),
             )
             .expect("the segment file is gone, so an expiry row must say why");
-        assert!(has_nodes, "the file is gone in state {state} without nodes and a receipt");
+        assert!(
+            has_nodes,
+            "the file is gone in state {state} without nodes and a receipt"
+        );
         assert!(
             self.archive(seq).exists(),
             "the file is gone in state {state} without the archived manifest"
@@ -518,8 +530,9 @@ pub(super) fn one_block() -> Fx {
     fx.cycle();
     fx.plain(1021);
     fx.cycle();
-    fx.rotate(1024);
+    // Rotation never seals the newest row, so the rows after the block exist before it is sealed.
     fx.plain(76);
+    fx.rotate(1024);
     fx.cycle();
     fx
 }

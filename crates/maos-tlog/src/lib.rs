@@ -49,9 +49,9 @@ pub mod note;
 pub mod op;
 #[cfg(feature = "store")]
 pub mod pace;
+pub mod proof;
 #[cfg(feature = "store")]
 pub mod prune;
-pub mod proof;
 pub mod receipt;
 #[cfg(feature = "store")]
 pub mod resume;
@@ -59,11 +59,11 @@ pub mod resume;
 pub mod schema;
 #[cfg(feature = "store")]
 pub mod scrub;
-#[cfg(feature = "store")]
-pub mod since;
 pub mod signer;
 #[cfg(feature = "store")]
 pub mod signer_state;
+#[cfg(feature = "store")]
+pub mod since;
 #[cfg(feature = "store")]
 pub mod state;
 #[cfg(feature = "store")]
@@ -77,6 +77,11 @@ pub mod window;
 pub use cycle::{CycleHost, CycleReport, Cycler, OsSalts, PublishedHead, SaltSource, Stop};
 #[cfg(feature = "store")]
 pub use error::CycleError;
+#[cfg(feature = "store")]
+pub use expiry::{
+    covering_head, nodes_sha256, verify_range, ExpiredNodes, ExpiredRow, ExpiryReceipt,
+    ExpiryState, RangeNode, RangeTree, Verified,
+};
 pub use leaf::{ClearColumns, CommittedColumns, Gap, GapReason, LeafError, RawRow, Salt};
 #[cfg(feature = "store")]
 pub use leaves::{RowsById, StoreLeaves};
@@ -115,11 +120,6 @@ pub use tree::{
 pub use value::Value;
 #[cfg(feature = "store")]
 pub use window::{ExpiredRange, RawWindow};
-#[cfg(feature = "store")]
-pub use expiry::{
-    covering_head, nodes_sha256, verify_range, ExpiredNodes, ExpiredRow, ExpiryReceipt,
-    ExpiryState, RangeNode, RangeTree, Verified,
-};
 
 #[cfg(all(feature = "store", any(test, feature = "test-kit")))]
 pub mod testkit;

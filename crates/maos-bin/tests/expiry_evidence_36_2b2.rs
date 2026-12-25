@@ -131,21 +131,23 @@ struct AdapterHost<'a> {
 
 impl CycleHost for AdapterHost<'_> {
     fn target_id(&mut self) -> Result<i64, CycleError> {
-        Ok(self.reader.query_row(
-            "SELECT max(coalesce((SELECT max(rowid) FROM transparency_log), 0))",
-            [],
-            |r| r.get::<_, i64>(0),
-        )?
-        .max(
-            self.store
-                .tl
-                .segment_registry()
-                .map_err(|e| CycleError::Host(e.to_string()))?
-                .iter()
-                .map(|s| s.last_rowid)
-                .max()
-                .unwrap_or(0),
-        ))
+        Ok(self
+            .reader
+            .query_row(
+                "SELECT max(coalesce((SELECT max(rowid) FROM transparency_log), 0))",
+                [],
+                |r| r.get::<_, i64>(0),
+            )?
+            .max(
+                self.store
+                    .tl
+                    .segment_registry()
+                    .map_err(|e| CycleError::Host(e.to_string()))?
+                    .iter()
+                    .map(|s| s.last_rowid)
+                    .max()
+                    .unwrap_or(0),
+            ))
     }
 
     fn read_window(
@@ -252,7 +254,7 @@ impl Store {
             .query_row(
                 "SELECT coalesce(max(rowid), 0) FROM transparency_log",
                 [],
-                |r| r.get(0),
+                |r| r.get::<_, i64>(0),
             )
             .expect("max id")
             .max(
@@ -282,10 +284,9 @@ impl Store {
             .expect("cycle");
     }
 
-    fn seal(&self) {
-        self.tl
-            .rotate_through(i64::MAX, i64::MAX)
-            .expect("rotation");
+    /// Seal the rows up to `through`; rotation never seals the newest row, so a later row exists.
+    fn seal(&self, through: i64) {
+        self.tl.rotate_through(through, i64::MAX).expect("rotation");
     }
 
     fn head(&self, size: i64) -> (Vec<u8>, String, i64) {
@@ -428,17 +429,20 @@ fn a_retained_expired_retained_bundle_built_from_a_real_store_verifies() {
     // Retained: two rows a legal hold keeps in segment 1.
     store.append(2, true);
     store.cycle();
-    store.seal();
     // Expired: ids 3 to 10, with heads of size 5 and 10 inside it.
     store.append(3, false);
+    store.seal(2);
     store.cycle();
     store.append(5, false);
     store.cycle();
-    store.seal();
-    // Retained: live rows.
-    store.append(4, false);
+    // Retained: live rows, the first of them the newest row that keeps segment 2 from being the
+    // last one sealed.
+    store.append(1, false);
+    store.seal(10);
+    store.append(3, false);
     store.cycle();
-    store.tl
+    store
+        .tl
         .place_legal_hold(PRINCIPAL, "litigation", None, 1)
         .expect("hold");
     let far = now_ns() + 400 * DAY_NS;
@@ -450,7 +454,11 @@ fn a_retained_expired_retained_bundle_built_from_a_real_store_verifies() {
     // The log goes on: the journal row of the expiry and two more rows join the tree.
     store.append(2, false);
     store.cycle();
-    assert_eq!(store.rows(), 17, "14 rows, the journal row of the expiry, 2 rows");
+    assert_eq!(
+        store.rows(),
+        17,
+        "14 rows, the journal row of the expiry, 2 rows"
+    );
     let head_size = 17_i64;
     let (root, note, signed_at_ns) = store.head(head_size);
     let (_, earlier_note, _) = store.head(5);
@@ -529,11 +537,19 @@ fn a_retained_expired_retained_bundle_built_from_a_real_store_verifies() {
     .expect("source");
     let root32: Hash = root.as_slice().try_into().expect("32 bytes");
     let earlier_root: Vec<u8> = reader
-        .query_row("SELECT root FROM tlog_checkpoint WHERE size = 5", [], |r| r.get(0))
+        .query_row("SELECT root FROM tlog_checkpoint WHERE size = 5", [], |r| {
+            r.get(0)
+        })
         .expect("root");
     let earlier_root: Hash = earlier_root.as_slice().try_into().expect("32 bytes");
     let proof = consistency_proof(&source, 5, head_size as u64).expect("proof");
-    assert!(verify_consistency(5, head_size as u64, &earlier_root, &root32, &proof));
+    assert!(verify_consistency(
+        5,
+        head_size as u64,
+        &earlier_root,
+        &root32,
+        &proof
+    ));
     let consistency = format!(
         "{{\"earlier_size\":5,\"head_size\":{head_size},\"proof\":[{}]}}\n",
         proof
@@ -612,7 +628,11 @@ fn a_retained_expired_retained_bundle_built_from_a_real_store_verifies() {
 
     let good = store.dir.path().join("bundle");
     build(&good, &members);
-    let (exit, verdict, text) = verify(&outside.join("trust.json"), &outside.join("head-5.note"), &good);
+    let (exit, verdict, text) = verify(
+        &outside.join("trust.json"),
+        &outside.join("head-5.note"),
+        &good,
+    );
     assert_eq!(exit, 0, "the verifier refused the bundle: {text}");
     assert_eq!(verdict["classes"], serde_json::json!([]), "{text}");
     assert_eq!(verdict["counts"]["expired"], 8, "{text}");
@@ -627,7 +647,11 @@ fn a_retained_expired_retained_bundle_built_from_a_real_store_verifies() {
         .cloned()
         .collect();
     build(&bare, &without);
-    let (exit, verdict, text) = verify(&outside.join("trust.json"), &outside.join("head-5.note"), &bare);
+    let (exit, verdict, text) = verify(
+        &outside.join("trust.json"),
+        &outside.join("head-5.note"),
+        &bare,
+    );
     assert_ne!(exit, 0, "{text}");
     assert!(
         verdict["classes"]

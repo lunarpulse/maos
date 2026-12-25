@@ -65,7 +65,10 @@ pub fn spawn_evidence_cycle(tl: Arc<TransparencyLogAdapter>, serve: bool) -> Opt
     if !serve {
         return None;
     }
-    let dir = tl.segments_dir().and_then(Path::parent).map(Path::to_path_buf)?;
+    let dir = tl
+        .segments_dir()
+        .and_then(Path::parent)
+        .map(Path::to_path_buf)?;
     let interval = match interval_from_env() {
         Ok(interval) => interval,
         Err(why) => {

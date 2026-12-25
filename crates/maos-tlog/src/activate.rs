@@ -28,16 +28,8 @@ use crate::state::insert_state;
 /// The writer-interlock triggers: name, event, table. Each aborts when the connection lacks
 /// `maos_tlog_writer()`. A guard, not a barrier (`writer_interlock.status`).
 pub const TRIGGERS: [(&str, &str, &str); 4] = [
-    (
-        "maos_tlog_guard_log_update",
-        "UPDATE",
-        "transparency_log",
-    ),
-    (
-        "maos_tlog_guard_log_delete",
-        "DELETE",
-        "transparency_log",
-    ),
+    ("maos_tlog_guard_log_update", "UPDATE", "transparency_log"),
+    ("maos_tlog_guard_log_delete", "DELETE", "transparency_log"),
     (
         "maos_tlog_guard_segments_delete",
         "DELETE",
@@ -226,9 +218,7 @@ pub fn new_origin(
     let mut old_log_id = None;
     if let ReadOutcome::State(old) = signer_state::read(dir) {
         if old.log_id == new_log_id {
-            return Err(CycleError::Host(
-                "a new origin needs a new log id".into(),
-            ));
+            return Err(CycleError::Host("a new origin needs a new log id".into()));
         }
         signer_state::keep_retired(dir, &old).map_err(io_error)?;
         marker.keys = old.keys.clone();

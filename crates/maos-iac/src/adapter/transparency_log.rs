@@ -78,14 +78,14 @@ pub use checkpoint::{
     EvidenceError, EvidenceMode, EvidenceStart, EvidenceState, Recomputed, SegmentFault,
     DEFAULT_CHECKPOINT_INTERVAL, ENV_CHECKPOINT_INTERVAL_SECS, WINDOW_BYTES_CAP,
 };
-mod rotation;
+#[cfg(test)]
+#[path = "transparency_log/tests/checkpoint_tests/mod.rs"]
+mod checkpoint_tests;
 mod expiry;
 #[cfg(test)]
 #[path = "transparency_log/tests/expiry_tests/mod.rs"]
 mod expiry_tests;
-#[cfg(test)]
-#[path = "transparency_log/tests/checkpoint_tests/mod.rs"]
-mod checkpoint_tests;
+mod rotation;
 pub use expiry::{ExpiryReport, ExpirySkip};
 pub use rotation::{
     group_hex, RotationError, RotationOutcome, SealedSegment, SealerAlreadyInstalled, SegmentRef,
