@@ -15,8 +15,11 @@
 //! 2. **Commit order.** The golden commit is the first commit reachable from `HEAD` in which the row is
 //!    `frozen` (provisionally, while a draft, the commit that added the manifest). Every commit whose
 //!    subject matches one of `subject_patterns`, or that touches an `implementation_paths` entry, must be a STRICT descendant of it; merges count when
-//!    they introduce a path themselves. No commit after the freeze may touch the fixture path, even to
-//!    revert.
+//!    they introduce a path themselves (their result differs from every parent). No commit after the freeze may touch the
+//!    fixture path, even to revert. A merge touches it unless its result at that path equals that of a parent that
+//!    contains the freeze commit, so a branch from before the freeze merging the frozen line in, or the reverse, is clean,
+//!    while a merge that resolves to a pre-freeze, older or edited version, or to bytes no parent has, is reported.
+//!    The register rules compare whole register states against the current register, so a merge adds no state a parent lacks.
 //!
 //! The tree digest is SHA-256 over the files of the directory (manifest included) sorted by path, each
 //! framed as `u64be(len(path)) path u64be(len(bytes)) bytes`. `--print-digest <id>` prints it for the author;
@@ -190,6 +193,91 @@ fn git(root: &Path, args: &[&str]) -> Result<String, String> {
         ));
     }
     Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+}
+
+/// Runs git and reports whether it exited zero (`true`) or one (`false`); any other outcome is an `Err`.
+fn git_flag(root: &Path, args: &[&str]) -> Result<bool, String> {
+    let output = Command::new("git")
+        .arg("-C")
+        .arg(root)
+        .args(args)
+        .output()
+        .map_err(|e| format!("cannot run git: {e}"))?;
+    match output.status.code() {
+        Some(0) => Ok(true),
+        Some(1) => Ok(false),
+        _ => Err(format!(
+            "git {} failed ({}): {}",
+            args.join(" "),
+            output.status,
+            String::from_utf8_lossy(&output.stderr).trim()
+        )),
+    }
+}
+
+/// The parents of `commit`.
+fn parents_of(root: &Path, commit: &str) -> Result<Vec<String>, String> {
+    let text = git(root, &["rev-list", "--parents", "-n", "1", commit])?;
+    Ok(text
+        .split_whitespace()
+        .skip(1)
+        .map(str::to_string)
+        .collect())
+}
+
+/// The object id (with mode) of `path` in `commit`; empty when the path is absent there.
+fn entry_at(root: &Path, commit: &str, path: &str) -> Result<String, String> {
+    let listing = git(root, &["ls-tree", commit, "--", path])?;
+    Ok(listing
+        .split('\t')
+        .next()
+        .unwrap_or_default()
+        .trim()
+        .to_string())
+}
+
+/// Whether `commit`, taken from a `git log` over `paths`, changes them itself. A merge does not when its result is
+/// what one of its parents already had (a branch that started before a change merging that change in, either way
+/// round); a merge whose result differs from every parent (an evil merge) does.
+fn merge_changes_paths(root: &Path, commit: &str, paths: &[&str]) -> Result<bool, String> {
+    let parents = parents_of(root, commit)?;
+    if parents.len() < 2 {
+        return Ok(true);
+    }
+    for parent in &parents {
+        let mut args = vec!["diff", "--quiet", parent.as_str(), commit, "--"];
+        args.extend_from_slice(paths);
+        if git_flag(root, &args)? {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+/// Whether `commit` (in `freeze..HEAD`, from a `git log` over `path`) touches the frozen `path`. A non-merge does when
+/// the log lists it. A merge does unless its result at `path` equals that of a parent that contains the freeze commit:
+/// a merge that merely brings the frozen fixture into an older branch, or the older branch into the frozen line while
+/// keeping the frozen content, changes nothing; one that resolves to a pre-freeze, older or edited version, or to bytes
+/// no parent has, does.
+fn merge_touches_frozen(
+    root: &Path,
+    commit: &str,
+    freeze: &str,
+    path: &str,
+) -> Result<bool, String> {
+    let parents = parents_of(root, commit)?;
+    if parents.len() < 2 {
+        return Ok(true);
+    }
+    let result = entry_at(root, commit, path)?;
+    for parent in &parents {
+        let holds_freeze = parent == freeze
+            || git_flag(root, &["merge-base", "--is-ancestor", freeze, parent])?;
+        if holds_freeze && entry_at(root, parent, path)? == result {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }
 
 fn is_git_ignored(root: &Path, rel: &str) -> bool {
@@ -741,9 +829,23 @@ fn check_commit_order(root: &Path, register: &Register, hist: &History, report: 
         let found = log_hashes(root, &[], &paths);
         match found {
             Ok(list) => {
+                let mut failed = None;
                 for hash in list {
-                    why.entry(hash)
-                        .or_insert("it touches an implementation path");
+                    match merge_changes_paths(root, &hash, &paths) {
+                        Ok(true) => {
+                            why.entry(hash)
+                                .or_insert("it touches an implementation path");
+                        }
+                        Ok(false) => {}
+                        Err(detail) => {
+                            failed = Some(detail);
+                            break;
+                        }
+                    }
+                }
+                if let Some(detail) = failed {
+                    report.find("history-unavailable", &order.golden, detail);
+                    continue;
                 }
             }
             Err(detail) => {
@@ -817,6 +919,14 @@ fn check_commit_order(root: &Path, register: &Register, hist: &History, report: 
             match log_hashes(root, &[range.as_str()], &[row.path.as_str()]) {
                 Ok(touched) => {
                     for hash in touched {
+                        match merge_touches_frozen(root, &hash, &golden, &row.path) {
+                            Ok(true) => {}
+                            Ok(false) => continue,
+                            Err(detail) => {
+                                report.find("history-unavailable", &order.golden, detail);
+                                continue;
+                            }
+                        }
                         offenders += 1;
                         report.find(
                             "frozen-path-touched",
@@ -1652,5 +1762,122 @@ mod tests {
         ] {
             assert!(!hits(no), "{no}");
         }
+    }
+
+    /// A draft fixture with an order rule, then two branches `old` and `old2` that start before the freeze, and the
+    /// default branch where the fixture is frozen with different bytes. Returns the default branch's name; HEAD is on it.
+    fn pre_freeze_branches(repo: &Repo) -> String {
+        repo.put("README", "r");
+        repo.commit("base");
+        repo.fixture("g-v1", "fx/v1");
+        let body = Repo::default_order();
+        repo.put(
+            REGISTER,
+            &Repo::reg_text(&rows("", "draft"), Some(&body), EXIT0, ""),
+        );
+        repo.commit("draft fixture");
+        let main = repo.git_out(&["branch", "--show-current"]);
+        for (branch, file) in [("old", "side.txt"), ("old2", "side2.txt")] {
+            git_ok(repo.path(), &["checkout", "-q", "-b", branch, &main]);
+            repo.put(file, "side");
+            repo.commit("side work");
+        }
+        git_ok(repo.path(), &["checkout", "-q", &main]);
+        repo.put("fx/v1/a.txt", "frozen\n");
+        let digest = repo.manifest("g-v1", "fx/v1");
+        repo.put(
+            REGISTER,
+            &Repo::reg_text(&rows(&digest, "frozen"), Some(&body), EXIT0, ""),
+        );
+        repo.commit("freeze v1");
+        main
+    }
+
+    fn merge(repo: &Repo, args: &[&str]) {
+        let mut all = vec!["merge", "-q", "--no-ff"];
+        all.extend_from_slice(args);
+        git_ok(repo.path(), &all);
+    }
+
+    #[test]
+    fn a_branch_from_before_the_freeze_merging_the_frozen_line_in_is_clean() {
+        let repo = Repo::new();
+        let main = pre_freeze_branches(&repo);
+        git_ok(repo.path(), &["checkout", "-q", "old"]);
+        merge(&repo, &["-m", "merge frozen line", &main]);
+        let report = audit(repo.path());
+        assert!(report.findings.is_empty(), "{:?}", report.findings);
+    }
+
+    #[test]
+    fn the_frozen_line_merging_a_pre_freeze_branch_is_clean() {
+        let repo = Repo::new();
+        pre_freeze_branches(&repo);
+        merge(&repo, &["-m", "merge old branch", "old"]);
+        let report = audit(repo.path());
+        assert!(report.findings.is_empty(), "{:?}", report.findings);
+    }
+
+    #[test]
+    fn an_octopus_merge_keeping_the_frozen_bytes_is_clean() {
+        let repo = Repo::new();
+        pre_freeze_branches(&repo);
+        merge(&repo, &["-m", "octopus", "old", "old2"]);
+        let report = audit(repo.path());
+        assert!(report.findings.is_empty(), "{:?}", report.findings);
+    }
+
+    #[test]
+    fn a_criss_cross_merge_keeping_the_frozen_bytes_is_clean() {
+        let repo = Repo::new();
+        let main = pre_freeze_branches(&repo);
+        git_ok(repo.path(), &["checkout", "-q", "-b", "cross", "old"]);
+        merge(&repo, &["-m", "old takes main", &main]);
+        git_ok(repo.path(), &["checkout", "-q", &main]);
+        merge(&repo, &["-m", "main takes old", "old"]);
+        merge(&repo, &["-m", "criss cross", "cross"]);
+        let report = audit(repo.path());
+        assert!(report.findings.is_empty(), "{:?}", report.findings);
+    }
+
+    #[test]
+    fn an_evil_merge_editing_a_frozen_byte_names_the_merge() {
+        let repo = Repo::new();
+        let main = pre_freeze_branches(&repo);
+        git_ok(repo.path(), &["checkout", "-q", "old"]);
+        merge(&repo, &["--no-commit", &main]);
+        repo.put("fx/v1/a.txt", "evil\n");
+        repo.manifest("g-v1", "fx/v1");
+        repo.commit("evil merge");
+        let evil = repo.git_out(&["rev-parse", "HEAD"]);
+        let found = repo.finds("frozen-path-touched");
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert_eq!(found[0].at, short(&evil));
+    }
+
+    #[test]
+    fn a_merge_resolving_to_the_pre_freeze_version_names_the_merge() {
+        let repo = Repo::new();
+        pre_freeze_branches(&repo);
+        merge(&repo, &["--no-commit", "old"]);
+        git_ok(repo.path(), &["checkout", "old", "--", "fx/v1"]);
+        repo.commit("take the draft");
+        let taken = repo.git_out(&["rev-parse", "HEAD"]);
+        let found = repo.finds("frozen-path-touched");
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert_eq!(found[0].at, short(&taken));
+    }
+
+    #[test]
+    fn an_octopus_merge_resolving_to_the_pre_freeze_version_names_the_merge() {
+        let repo = Repo::new();
+        pre_freeze_branches(&repo);
+        merge(&repo, &["--no-commit", "old", "old2"]);
+        git_ok(repo.path(), &["checkout", "old", "--", "fx/v1"]);
+        repo.commit("octopus takes the draft");
+        let taken = repo.git_out(&["rev-parse", "HEAD"]);
+        let found = repo.finds("frozen-path-touched");
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert_eq!(found[0].at, short(&taken));
     }
 }
