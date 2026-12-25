@@ -25,7 +25,7 @@ Record a clean-machine `maos verify --offline` run and its skip list first. Then
 
 - **E44-REQ-01a:** The fixture, the prompt list and the protocol are frozen before any E44 code commit.
 - **E44-REQ-01b:** No expected file holds a retention figure, an E43 code, an E36 field or an E38 path.
-- **E44-REQ-01c:** The evaluator never reads the agent's final message; an undeclared prompt, an out-of-list argv or an agent-installed grading binary prevents Passable.
+- **E44-REQ-01c:** The evaluator never reads the follower's final output; an undeclared prompt, an out-of-list argv or a run-installed grading binary makes the record a failed record; it admits only `scripted_follower` records, claims no band, and refuses a record that carries one (OD-5, decided 2026-12-25).
 - **E44-REQ-01d:** The recorded clean-machine skip list is committed and the profile list of 44.2 derives from it.
 
 ## Verification
@@ -34,8 +34,8 @@ Record a clean-machine `maos verify --offline` run and its skip list first. Then
 | --- | --- | --- | --- |
 | E44-REQ-01a | One-byte edit; late commit | check-fixture-frozen fails | Test |
 | E44-REQ-01b | 184 in an expected file | Scan fails | Test |
-| E44-REQ-01c | Done at minute 10, check failed; undeclared prompt; argv outside list | Not ready; Passable fails | Test |
-| Planted reds | Evaluator reads the final message; fixture after code | Each fails a named test | Planted red |
+| E44-REQ-01c | Done at minute 10, check failed; undeclared prompt; argv outside list; a 31-minute and a 9-minute follower record; a record carrying a band; a non-follower runner | Not ready; failed record; refutes Good and Excellent; refutes nothing; refused; refused | Test |
+| Planted reds | Evaluator reads the final output; fixture after code; a band claimed from a follower record | Each fails a named test | Planted red |
 
 ## References
 

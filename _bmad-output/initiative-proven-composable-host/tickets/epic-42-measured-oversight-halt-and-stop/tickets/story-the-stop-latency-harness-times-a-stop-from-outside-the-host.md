@@ -69,7 +69,7 @@ Verify: On the quiet reference machine run the harness once over every cell and 
 
 ## Notes
 
-- Waits on OD-2 and OD-4 (open).
+- Decided by the operator, 2026-12-25: OD-2 A and OD-4 A; neither holds this story.
 - Arithmetic: 299 stops all within the bound give $0.99^{299}=0.0495$; one miss in 473 gives $0.99^{473}+473\cdot0.01\cdot0.99^{472}=0.0498$ (my arithmetic); a smaller n supports nothing about P99.
 - Existing latency evidence is not an answer: `crates/maos-kernel-core/tests/nfr_rel_9_revoke_latency.rs:23` budgets 5 s for an in-memory ring verify after 1,000 revocations.
 - The old separate story for a stop during a scrub, expiry, export or commit is folded in here and in 42.4: the kill touches none of those; what is measured is that the stop's own writes do not wait on them. The E36 writer-lock hold times are unconfirmed and are measured first. WASM guests are separate runner processes (`crates/maos-wasm-host/src/adapter.rs:50-54`), so that class measures a process kill.

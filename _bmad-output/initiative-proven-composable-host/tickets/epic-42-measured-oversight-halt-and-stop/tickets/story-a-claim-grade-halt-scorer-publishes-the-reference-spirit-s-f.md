@@ -37,7 +37,7 @@ Adds a set mode to `maos eval halt` that scores the frozen set from the run's an
 ## Acceptance from the design
 
 - The claim is the first repeat of k = 5, declared in `contract.yaml` before recording; the mean and flips are published beside it.
-- The cap, and whether dev alone is approved first, are the operator's (OD-5); the cap covers exactly one test run; the story records tokens per completion from a dry replay before asking.
+- Decided by the operator, 2026-12-25 (OD-5 C): dev first, then the test split once, and the cap is USD 10 for exactly one test run. The run still waits for the operator's go and a named model; the story records tokens per completion from a dry replay before asking and stops if the replay's estimate for the one test run exceeds USD 10.
 - The page never reads "Excellent" unless the model-driven stratum's lower bound at or above 0.90 says so.
 
 ## Invariants & Boundaries
@@ -69,7 +69,7 @@ Verify: Run the set mode on the frozen fixtures in replay (counts and intervals 
 
 ## Notes
 
-- The scorer and the replay are free. The recorded run (E42-REQ-03j and E42-REQ-03k) waits on OD-1, OD-2 and OD-5 (open) and spends nothing before the cap is named. The plan checkpoint may split the recorded run into its own story if OD-5 is unanswered when the scorer is done.
+- The scorer and the replay are free. The recorded run (E42-REQ-03j and E42-REQ-03k) is decided in principle (OD-1 A, OD-2 A, OD-5 C, 2026-12-25) but starts only on the operator's go with a named model, and spends nothing before then; its cap is USD 10 for exactly one test run. The plan checkpoint may split the recorded run into its own story if the go has not come when the scorer is done.
 - Code anchors (main line): the class table `crates/maos-bench/src/halt_eval.rs:102`; the observation read from the row `crates/maos-eval/src/onboarding_gate_corpus.rs:449-461`; the sidecar `crates/maos-eval/src/halt_replay.rs:331-383`; the Butler result outside git `spirits/butler/eval/floors.toml:8-10`.
 - The Orchestrator cassette is `provenance: seed` (`crates/maos-journey-test/cassettes/j1/orchestrator-halt-corpus-v0.1.json`).
 - Unconfirmed: production sampling settings, so whether the first repeat is a fair single run.

@@ -46,5 +46,5 @@ Over the frozen stop group, with a live foreign run of the real Docker Agent cas
 
 ## Notes
 
-- Open: OD-2. v1.0.0's 40.5 without the StopSource port (one adapter). Verified before taking the review: verify_entry ignores expiry (yank_auth.rs:1-2, :158-180), the signed message omits the sequence (:35-52) and no nonce is remembered. The missing-head fix of asks/ask-registry.md is the registry owner's; the head-withholding cases are not frozen here. If the owner lands the nonce fix first this story only binds it.
+- Decided by the operator, 2026-12-25: OD-2 A. v1.0.0's 40.5 without the StopSource port (one adapter). Verified before taking the review: verify_entry ignores expiry (yank_auth.rs:1-2, :158-180), the signed message omits the sequence (:35-52) and no nonce is remembered. The missing-head fix of asks/ask-registry.md is the registry owner's; the head-withholding cases are not frozen here. If the owner lands the nonce fix first this story only binds it.
 - Design: _bmad-output/initiative-proven-composable-host/tickets/epic-40-export-and-registry/arch-epic-epic-40-export-and-registry/arch-epic-epic-40-export-and-registry.md#14-slices-and-lanes

@@ -45,5 +45,5 @@ The kit joins a verified bundle to three forms and prints denominators; planted 
 
 ## Notes
 
-- Open: OD-3 (the user judge's name, the cap, the local variant). Waits on E39's 39.9 only; it does not wait on E42 (review finding 12: the v1.0.0 slug edge made it wait for all of E42). OKR-3 is E39's three Docker Agent cases; export moves no OKR-3 band. A paid LLM run needs the operator's approval first and is never started by CI.
+- Decided by the operator, 2026-12-25: OD-3 A (the operator, one named person who did not write the cases, an LLM judge capped at USD 2.00, a rerun only for a transport error). The named person is not yet given: it stays an input this story waits on; no grade is recorded without it. Waits on E39's 39.9 only; it does not wait on E42 (review finding 12: the v1.0.0 slug edge made it wait for all of E42). OKR-3 is E39's three Docker Agent cases; export moves no OKR-3 band. A paid LLM run needs the operator's approval first and is never started by CI.
 - Design: _bmad-output/initiative-proven-composable-host/tickets/epic-40-export-and-registry/arch-epic-epic-40-export-and-registry/arch-epic-epic-40-export-and-registry.md#14-slices-and-lanes

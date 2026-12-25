@@ -1,6 +1,6 @@
 # Epic 40 "Export and registry": six entries (40.0 to 40.5), table order is build order. Design version 1.1.0, after the independent review FableReach. v1.0.0 had nine; the review builds six against the PRD's four (design section 14 gives each reason).
 # Prose names a slice 40.N (as 37.N and 38.N are named); the integer id of an entry is N.
-# Dropped from v1.0.0: the cloud adapter (40.6, returns only if OD-1 is ruled A), the StopSource port, and the version floor.
+# Dropped from v1.0.0: the cloud adapter (40.6, dropped: OD-1 D, decided), the StopSource port, and the version floor.
 # Five operator decisions (design section 3) are recommended by the architect and the reviewer and not decided; each slice says which one holds it.
 # The epic declares after E35, E36, E38, E39 and E42 (root tickets.toml, entry 40). Every ticket-level wait below names one of those epics' ids and each declared epic is waited on by some slice. E42's ids (42.4, 42.7) were read from its tickets.toml on 2026-12-25 and E42 is being revised: re-read them before relying on the edges.
 # Fixture discipline: the first commit of 40.0 is the frozen fixture export-v1; the spine binds AD-12 to E39, E42 and E44, not E40, so this is this epic's own discipline. Every slice names the key result or invariant it moves, the control rows it adds and one planted red per control. Export slices carry requirement R6, not OKR-3: OKR-3's definition has no export term. Kernel forecast: 0 tokei for every slice.
@@ -26,7 +26,7 @@ references = [
   "architecture — _bmad-output/initiative-proven-composable-host/tickets/epic-40-export-and-registry/arch-epic-epic-40-export-and-registry/contract.yaml (export.attestation, fixtures)",
   "architecture — _bmad-output/initiative-proven-composable-host/arch-spine-proven-composable-host/arch-spine-proven-composable-host.md (AD-2, AD-7)",
 ]
-notes = ["Merges v1.0.0's 40.0 and 40.1 (review slice list). The E36 signature object is read at `/mnt/build/wt/36.6` (HEAD fb1e669b) until 36.2C lands in the main tree. Open: OD-1, OD-2, OD-3, OD-5 select cases; the list is for the recommended answers; a different answer is a new version and a regrade. The stop group freezes `expired authorization -> acts` (crates/maos-registry/src/yank_auth.rs:1-2, :158-180)."]
+notes = ["Merges v1.0.0's 40.0 and 40.1 (review slice list). The E36 signature object is read at `/mnt/build/wt/36.6` (HEAD fb1e669b) until 36.2C lands in the main tree. Decided by the operator, 2026-12-25: OD-1 D, OD-2 A, OD-3 A, OD-4 A, OD-5 A; the case list is selected for these rulings (the user judge's name is still an input). The stop group freezes `expired authorization -> acts` (crates/maos-registry/src/yank_auth.rs:1-2, :158-180)."]
 
 [[entry]]
 id = 1
@@ -69,7 +69,7 @@ references = [
   "architecture — _bmad-output/initiative-proven-composable-host/tickets/epic-40-export-and-registry/arch-epic-epic-40-export-and-registry/contract.yaml (export.runner)",
   "vendor — https://docs.aws.amazon.com/bedrock-agentcore/latest/devguide/runtime-a2a-protocol-contract.html (read 2026-12-25)",
 ]
-notes = ["Open: OD-4 (hermetic exit plus the container-contract test), OD-5 (the exemplar: A no model, R6 partly met; D needs 38.8 and a second outbound class). 0 of the 11 shipped manifests is exportable (10 rust-inproc, worker has no [class]). The runner holds no importer key (review finding 6). 36.7 supplies the release subject that vouches the runner."]
+notes = ["Decided by the operator, 2026-12-25: OD-4 A (hermetic exit plus the container-contract test), OD-5 A (the exemplar has no model; R6 partly met). 0 of the 11 shipped manifests is exportable (10 rust-inproc, worker has no [class]). The runner holds no importer key (review finding 6). 36.7 supplies the release subject that vouches the runner."]
 
 [[entry]]
 id = 3
@@ -91,7 +91,7 @@ references = [
   "architecture — _bmad-output/initiative-proven-composable-host/tickets/epic-40-export-and-registry/arch-epic-epic-40-export-and-registry/contract.yaml (stop_binding, registry_holes_found)",
   "architecture — _bmad-output/initiative-proven-composable-host/arch-spine-proven-composable-host/arch-spine-proven-composable-host.md (AD-11, AD-13)",
 ]
-notes = ["Open: OD-2. v1.0.0's 40.5 without the StopSource port (one adapter). Verified before taking the review: verify_entry ignores expiry (yank_auth.rs:1-2, :158-180), the signed message omits the sequence (:35-52) and no nonce is remembered. The missing-head fix of asks/ask-registry.md is the registry owner's; the head-withholding cases are not frozen here. If the owner lands the nonce fix first this story only binds it."]
+notes = ["Decided by the operator, 2026-12-25: OD-2 A. v1.0.0's 40.5 without the StopSource port (one adapter). Verified before taking the review: verify_entry ignores expiry (yank_auth.rs:1-2, :158-180), the signed message omits the sequence (:35-52) and no nonce is remembered. The missing-head fix of asks/ask-registry.md is the registry owner's; the head-withholding cases are not frozen here. If the owner lands the nonce fix first this story only binds it."]
 
 [[entry]]
 id = 4
@@ -112,7 +112,7 @@ references = [
   "architecture — _bmad-output/initiative-proven-composable-host/tickets/epic-40-export-and-registry/arch-epic-epic-40-export-and-registry/contract.yaml (grading)",
   "architecture — _bmad-output/initiative-proven-composable-host/arch-spine-proven-composable-host/arch-spine-proven-composable-host.md (AI boundaries, LLM judges)",
 ]
-notes = ["Open: OD-3 (the user judge's name, the cap, the local variant). Waits on E39's 39.9 only; it does not wait on E42 (review finding 12: the v1.0.0 slug edge made it wait for all of E42). OKR-3 is E39's three Docker Agent cases; export moves no OKR-3 band. A paid LLM run needs the operator's approval first and is never started by CI."]
+notes = ["Decided by the operator, 2026-12-25: OD-3 A (the operator, one named person who did not write the cases, an LLM judge capped at USD 2.00, a rerun only for a transport error). The named person is not yet given: it stays an input this story waits on; no grade is recorded without it. Waits on E39's 39.9 only; it does not wait on E42 (review finding 12: the v1.0.0 slug edge made it wait for all of E42). OKR-3 is E39's three Docker Agent cases; export moves no OKR-3 band. A paid LLM run needs the operator's approval first and is never started by CI."]
 
 [[entry]]
 id = 5
@@ -133,4 +133,4 @@ references = [
   "architecture — _bmad-output/initiative-proven-composable-host/tickets/epic-40-export-and-registry/arch-epic-epic-40-export-and-registry/arch-epic-epic-40-export-and-registry.md#14-slices-and-lanes",
   "architecture — _bmad-output/initiative-proven-composable-host/tickets/epic-40-export-and-registry/arch-epic-epic-40-export-and-registry/contract.yaml (claims_and_boundaries, kernel_ledger)",
 ]
-notes = ["Open: OD-1 (a cloud slice, if ruled A, is outside this journey), OD-4, OD-5. The journey waits on 42.7 (a foreign agent stopped by container kill) for the real run and on 38.10 for the real Docker Agent case. The kernel exit test is path-scoped because E38 is a kernel epic and its re-pin would turn a byte-equality test red."]
+notes = ["Decided by the operator, 2026-12-25: OD-1 D (no cloud registry; the epic outcome 'a cloud control plane can see the Host' is recorded NOT MET and the journey claims nothing about it), OD-4 A, OD-5 A. The journey waits on 42.7 (a foreign agent stopped by container kill) for the real run and on 38.10 for the real Docker Agent case. The kernel exit test is path-scoped because E38 is a kernel epic and its re-pin would turn a byte-equality test red."]

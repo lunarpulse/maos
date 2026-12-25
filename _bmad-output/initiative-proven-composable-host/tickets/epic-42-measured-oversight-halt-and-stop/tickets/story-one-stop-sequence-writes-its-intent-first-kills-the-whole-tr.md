@@ -37,10 +37,11 @@ Replaces "the token is revoked" as the answer to a stop with one host-side seque
 - **E42-REQ-04n — Callers:** `maosctl stop` for a Spirit, `revoke-token` for one binding (no hold), a budget denial at the egress proxy and the registry quarantine shall call the same function.
 - **E42-REQ-04o — Offline:** Workers and stdio servers shall record `(pid, start time, pgid, cgroup or container)` durably at spawn, and `maosctl stop --offline` shall kill the recorded survivors without the daemon, skip a pid whose start time differs and print it.
 - **E42-REQ-04p — Control row:** The story shall add the control row `stop_sequence` (closed) with one test per condition and a planted red.
+- **E42-REQ-04q — BREAKING.md entry:** WHEN the halt fence ships on by default, the story shall add a dated `BREAKING.md` entry with a `**Migration:**` line naming the exception key `halt_fence = off` (journaled at boot) and `halt resolve`, so that `check-breaking-md` passes.
 
 ## Acceptance from the design
 
-- Under OD-3 B a pending halt adds the reason `halt_pending` only; `halt resolve` removes it and `halt_carry` re-adds it after a restart; the Host key `halt_fence` is on by default with an explicit operator exception.
+- Under OD-3 B a pending halt adds the reason `halt_pending` only; `halt resolve` removes it and `halt_carry` re-adds it after a restart; the Host key `halt_fence` is on by default with an explicit operator exception. Decided by the operator, 2026-12-25 (OD-3 B, default on): this changes behaviour for every Host that has a halt pending, so the story owes a `BREAKING.md` entry (E42-REQ-04q).
 - Until E43 answers `asks/ask-e43-stop-reasons.md`, `settle_tasks` uses `spirit_unloaded` and says so.
 - The proposed step budgets (intent 20, fence 5, revoke 10, cancel 50, kill 500, verify 200, settle 50 ms) are planning constants that 42.2 replaces.
 
@@ -63,6 +64,7 @@ Replaces "the token is revoked" as the answer to a stop with one host-side seque
 | E42-REQ-04m | A director's resume; a `quarantine-release` while a halt is pending | The halt fence stays | Scenario test |
 | E42-REQ-04o | A SIGSTOPped Host; a recorded pid whose start time changed | Survivors killed; the changed pid skipped and printed | Scenario test |
 | E42-REQ-04p | Planted: `verify_tree` returns confirmed unconditionally | The grandchild case reports `effective` with a survivor | Planted red |
+| E42-REQ-04q | Remove the migration line from the new entry | `check-breaking-md` fails; with the line it passes | Planted red and `cargo xtask check-breaking-md` |
 
 Verify: On a test Host stop a Spirit that holds a SIGTERM-trapping Worker with a forking grandchild and read the verdict `effective`, the rows and the empty check list; restart the Host and see the Spirit fenced; SIGSTOP the Host and run `maosctl stop --offline`; apply the planted red; and read the kernel delta from `xtask kloc-check` (at most zero).
 
@@ -76,7 +78,7 @@ Verify: On a test Host stop a Spirit that holds a SIGTERM-trapping Worker with a
 
 ## Notes
 
-- Waits on OD-3 (open) for E42-REQ-04m's `halt_pending` reason and the halt fence only.
+- Decided by the operator, 2026-12-25: OD-3 B (the halt fence is on by default) holds this story no longer. It is a breaking change: a Spirit with a pending halt, which runs on today's Host, is fenced until `halt resolve`.
 - Code anchors (main line): the kill is the direct child's pidfd signal (`crates/maos-bin/src/supervision.rs:3768-3779`; header `:20-27`, no pidfd `:36-47`); `stop_binding_by_token` `:2147-2153`; the door handler `operator_door.rs:2934-2985`; the hold store `crates/maos-bin/src/quarantine.rs:1-7`, re-applied at `admission.rs:1825`; E43 ends a queued task `spirit_quarantined` (`directed_task.rs:1043`); `base_command` is `crates/maos-kernel-core/src/lifecycle/cli_wrapper/runtime.rs:724-732`; the director's pause is `scheduler_loop.rs:458`, `:488`; `maosctl stop` today only journals (`crates/maos-cli/src/cli.rs:54-58`).
-- The largest story; the plan checkpoint may split the offline kill into its own. If the bug ticket `asks/bug-worker-grandchild-survives-kill.md` lands first, E42-REQ-04d and E42-REQ-04e only call it.
+- The largest story; the plan checkpoint may split the offline kill into its own. The grandchild fix (`asks/bug-worker-grandchild-survives-kill.md`) is being made on the branch `pch/skill-gate`; at its tip b9e60903 on 2026-12-25 no process-group change is committed yet, so E42-REQ-04d and E42-REQ-04e call it only once it has landed, and until then this story adds the two kernel lines itself with the offset the spine requires.
 - A wedged Host cannot run the timed sequence; the offline kill is the untimed answer.

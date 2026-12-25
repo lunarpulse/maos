@@ -1,5 +1,7 @@
 # Bug ticket text (for Main to file), found by the E42 design review
 
+> Status, 2026-12-25: the fix is being made on the branch `pch/skill-gate`; its tip b9e60903 holds no process-group change yet. Epic 42 story 42.4 calls it once it has landed.
+
 **A Worker's grandchild survives a kill or an unload on the native tiers (T0 to T2).** Outside Epic 42; a smaller fix than the epic's stop sequence.
 
 ## Evidence (main line, read 2026-12-25)

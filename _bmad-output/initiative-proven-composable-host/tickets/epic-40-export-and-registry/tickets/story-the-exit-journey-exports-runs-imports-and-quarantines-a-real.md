@@ -42,5 +42,5 @@ The journey prints every step and passes; the quarantine stops the real foreign 
 
 ## Notes
 
-- Open: OD-1 (a cloud slice, if ruled A, is outside this journey), OD-4, OD-5. The journey waits on 42.7 (a foreign agent stopped by container kill) for the real run and on 38.10 for the real Docker Agent case. The kernel exit test is path-scoped because E38 is a kernel epic and its re-pin would turn a byte-equality test red.
+- Decided by the operator, 2026-12-25: OD-1 D (no cloud registry; the outcome 'a cloud control plane can see the Host' is recorded NOT MET and this journey claims nothing about it), OD-4 A, OD-5 A. The journey waits on 42.7 (a foreign agent stopped by container kill) for the real run and on 38.10 for the real Docker Agent case. The kernel exit test is path-scoped because E38 is a kernel epic and its re-pin would turn a byte-equality test red.
 - Design: _bmad-output/initiative-proven-composable-host/tickets/epic-40-export-and-registry/arch-epic-epic-40-export-and-registry/arch-epic-epic-40-export-and-registry.md#14-slices-and-lanes

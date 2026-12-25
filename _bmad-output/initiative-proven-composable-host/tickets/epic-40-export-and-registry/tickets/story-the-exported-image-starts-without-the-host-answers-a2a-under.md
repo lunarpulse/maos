@@ -45,5 +45,5 @@ Under a plain OCI runtime with an outside A2A client (E39's pinned a2a-sdk): the
 
 ## Notes
 
-- Open: OD-4 (hermetic exit plus the container-contract test), OD-5 (the exemplar: A no model, R6 partly met; D needs 38.8 and a second outbound class). 0 of the 11 shipped manifests is exportable (10 rust-inproc, worker has no [class]). The runner holds no importer key (review finding 6). 36.7 supplies the release subject that vouches the runner.
+- Decided by the operator, 2026-12-25: OD-4 A (hermetic exit plus the container-contract test), OD-5 A (the exemplar has no model; R6 partly met). 0 of the 11 shipped manifests is exportable (10 rust-inproc, worker has no [class]). The runner holds no importer key (review finding 6). 36.7 supplies the release subject that vouches the runner.
 - Design: _bmad-output/initiative-proven-composable-host/tickets/epic-40-export-and-registry/arch-epic-epic-40-export-and-registry/arch-epic-epic-40-export-and-registry.md#14-slices-and-lanes

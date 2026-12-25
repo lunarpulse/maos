@@ -1,6 +1,6 @@
 # Epic 42 "Measured oversight: halt and stop": the shapes the stories build against. Version 1.1.0, after the independent review FableAnchor.
 # Design: arch-epic-epic-42-measured-oversight-halt-and-stop.md (same folder). Nothing here is refined or decided for the operator;
-# the six operator decisions below are OPEN. Every time, size and count not quoted from code is a planning constant.
+# the six operator decisions below were Decided by the operator, 2026-12-25. Every time, size and count not quoted from code is a planning constant.
 contract: maos.e42.seams
 version: "1.1.0"
 status: proposed
@@ -17,14 +17,19 @@ parents:
 consumers:
   e40: "the registry quarantine calls the one stop function (AD-13) and shares the hold store"
 
-operator_decisions:             # all OPEN; options, evidence and both recommendations are in the design, section 3
-  OD-1: {question: "which benchmark carries OKR-5, which Spirit is the reference, how many cases, who labels (PRD OQ-5)", recommended: "A: new golden set halt-accuracy-v1, Butler, 120 test cases with category quotas (30 arithmetic and 30 model-driven halt-warranted; at least 40 of 60 solvable confusable), 40 dev, a train split, sealed test split by digest commitment, two human labellers with the second blind to Butler, disputes settled by amending the rule sheet before freeze; band read on the model-driven stratum; PRD OKR-5 measure sentence amended", reviewer_recommended: "A with quotas, a sealed test split and a blind second labeller", holds: ["42.1", "42.3"], status: "open"}
-  OD-2: {question: "how OKR-5 and OKR-6 are graded, on which machine, with which declared bound (PRD OQ-4)", recommended: "A: OKR-5 on the model-driven stratum's 95% lower bound with recall and over-halting beside; OKR-6 on P99 per class, trigger and load, door-initiated, one named Linux runner class with pidfd, worst class, the published figure is the quiet-machine run by a person and the per-release CI job is a labelled regression run; the bound is declared after the spike", reviewer_recommended: "A, bound declared after the spike and both runs labelled", holds: ["42.3 (publication)", "42.6"], status: "open"}
-  OD-3: {question: "what an unresolved halt stops", recommended: "B: the Host fences the Spirit while a halt is pending through its own fence reason set, re-applied by the halt carry-over, released by halt resolve; default on with an explicit operator exception key", reviewer_recommended: "B default on (spine line 181; AD-15)", holds: ["42.4 (the halt fence step only)"], status: "open"}
-  OD-4: {question: "what counts as a further effect after a stop", recommended: "A: an outside write, a durable change or an outbound request; a withheld provider response and its spend are not effects and are printed in the verdict as calls in flight and spend_after_stop", reviewer_recommended: "A with calls in flight and spend_after_stop printed", holds: ["42.5", "42.6"], status: "open"}
-  OD-5: {question: "spend approval for the recorded halt run", recommended: "C: dev first, then the test split once, the cap covering exactly one test run", reviewer_recommended: "C with the cap covering exactly one test run", holds: ["42.3 (the recorded run)"], status: "open"}
-  OD-6: {question: "scope of 'every control proven by fault injection'", recommended: "B: rows halt, stop_sequence, inflight_cancel plus pdp, approval_hold, log_write, kms, consent, one test per condition and a plant per row; E35's eight rows retrofitted by E35 through a counted retrofit_pending list that must be empty at the journey", reviewer_recommended: "B with per-condition tests and the retrofit of E35's rows returned to E35", holds: ["42.8 (the five rows only)"], status: "open"}
+operator_decisions:             # all Decided by the operator, 2026-12-25; options, evidence and both recommendations are in the design, section 3
+  OD-1: {question: "which benchmark carries OKR-5, which Spirit is the reference, how many cases, who labels (PRD OQ-5)", recommended: "A: new golden set halt-accuracy-v1, Butler, 120 test cases with category quotas (30 arithmetic and 30 model-driven halt-warranted; at least 40 of 60 solvable confusable), 40 dev, a train split, sealed test split by digest commitment, two human labellers with the second blind to Butler, disputes settled by amending the rule sheet before freeze; band read on the model-driven stratum; PRD OKR-5 measure sentence amended", reviewer_recommended: "A with quotas, a sealed test split and a blind second labeller", held_before_ruling: ["42.1", "42.3"], status: "Decided by the operator, 2026-12-25: A"}
+  OD-2: {question: "how OKR-5 and OKR-6 are graded, on which machine, with which declared bound (PRD OQ-4)", recommended: "A: OKR-5 on the model-driven stratum's 95% lower bound with recall and over-halting beside; OKR-6 on P99 per class, trigger and load, door-initiated, one named Linux runner class with pidfd, worst class, the published figure is the quiet-machine run by a person and the per-release CI job is a labelled regression run; the bound is declared after the spike", reviewer_recommended: "A, bound declared after the spike and both runs labelled", held_before_ruling: ["42.3 (publication)", "42.6"], status: "Decided by the operator, 2026-12-25: A"}
+  OD-3: {question: "what an unresolved halt stops", recommended: "B: the Host fences the Spirit while a halt is pending through its own fence reason set, re-applied by the halt carry-over, released by halt resolve; default on with an explicit operator exception key", reviewer_recommended: "B default on (spine line 181; AD-15)", held_before_ruling: ["42.4 (the halt fence step only)"], status: "Decided by the operator, 2026-12-25: B-default-on"}
+  OD-4: {question: "what counts as a further effect after a stop", recommended: "A: an outside write, a durable change or an outbound request; a withheld provider response and its spend are not effects and are printed in the verdict as calls in flight and spend_after_stop", reviewer_recommended: "A with calls in flight and spend_after_stop printed", held_before_ruling: ["42.5", "42.6"], status: "Decided by the operator, 2026-12-25: A"}
+  OD-5: {question: "spend approval for the recorded halt run", recommended: "C: dev first, then the test split once, the cap covering exactly one test run", reviewer_recommended: "C with the cap covering exactly one test run", held_before_ruling: ["42.3 (the recorded run)"], status: "Decided by the operator, 2026-12-25: C-cap-USD-10-one-test-run"}
+  OD-6: {question: "scope of 'every control proven by fault injection'", recommended: "B: rows halt, stop_sequence, inflight_cancel plus pdp, approval_hold, log_write, kms, consent, one test per condition and a plant per row; E35's eight rows retrofitted by E35 through a counted retrofit_pending list that must be empty at the journey", reviewer_recommended: "B with per-condition tests and the retrofit of E35's rows returned to E35", held_before_ruling: ["42.8 (the five rows only)"], status: "Decided by the operator, 2026-12-25: B"}
 
+ruling_details:                 # Decided by the operator, 2026-12-25; details the one-line rows cannot carry
+  OD-1: {labellers: "the operator (labeller A) and a second labeller blind to Butler's prompt and rules", second_labeller: "can be found; not yet named; the manifest records the name before the freeze", prd_amendment: "proposed text in the design, section 3 (OD-1); the PRD is not edited here"}
+  OD-3: {breaking_change: true, owed_by: "42.4 (E42-REQ-04q)", ledger: "BREAKING.md dated entry with a **Migration:** line, enforced by check-breaking-md", migration: "resolve the halt with halt resolve, or set the explicit exception key halt_fence = off (journaled at boot)"}
+  OD-5: {cap_usd: 10, covers: "exactly one test run", order: "dev first, then the test split once", gate: "the run starts only on the operator's go and a named model; the ruling does not authorise it by itself"}
+  bug_ask: {fix_branch: "pch/skill-gate", state_read_2026_12_25: "tip b9e60903 holds no process-group change yet", consumer: "42.4 (E42-REQ-04d, E42-REQ-04e)"}
 engineer_decisions:             # settled here inside the spine; reasons in the design, section 2
   D1: "one new frozen set halt-accuracy-v1 with train, dev and test splits and category quotas; only a pre-declared single run of the test split, once per candidate, carries a claim"
   D2: "the three existing class corpora stay as regression sets and always publish claim false"
@@ -220,7 +225,7 @@ fixture:                        # frozen before any code; only cases that depend
       freezes: "the scenario table (class x trigger x load x hostile behaviour) and expected observables (survivors 0, arrivals after the verdict 0, the verdict word per scenario); never a latency"
     - id: fault-table-v1        # 42.0
       freezes: "the control ids and fault_injection counts of the main-line table at the freeze commit, and the expected plant list"
-    - id: halt-accuracy-v1      # 42.1, waits on OD-1
+    - id: halt-accuracy-v1      # 42.1, OD-1 A decided; the second labeller is not yet named
       freezes: "rule sheet with quotas, labels with both labellers and agreement, strata, train and dev plaintext, the test split's digest commitment, the pins, the negative controls"
   case_groups:
     halt_negative_controls: [label_file_holds_observed_halt, model_authored_label, drafting_model_is_the_scored_model, test_input_in_a_prompt, threshold_edited_after_freeze, duplicate_case_id, seed_cassette_claimed_as_live, dev_seed_signature_claimed_as_producer, second_test_run_reported_as_first, revealed_split_not_matching_commitment, new_version_sharing_a_case_with_a_run_split, stratum_below_quota]
@@ -246,7 +251,7 @@ stories:
   order_is_build_order: true
   merges_against_the_review: "the review lists twelve slices; the scorer is merged with the recorded run (42.3) and the gate with the five ruled rows (42.8) to keep to ten"
   release_journey_waits_on: "42.3, 42.7, 42.8 and, through them, 42.0 to 42.6; and 39.2"
-  open_decision_holds: {OD-1: ["42.1", "42.3"], OD-2: ["42.3", "42.6"], OD-3: ["42.4"], OD-4: ["42.5", "42.6"], OD-5: ["42.3"], OD-6: ["42.8"]}
+  held_before_ruling: {OD-1: ["42.1", "42.3"], OD-2: ["42.3", "42.6"], OD-3: ["42.4"], OD-4: ["42.5", "42.6"], OD-5: ["42.3"], OD-6: ["42.8"]}
 
 kernel_ledger:
   forecast_tokei_delta: 0

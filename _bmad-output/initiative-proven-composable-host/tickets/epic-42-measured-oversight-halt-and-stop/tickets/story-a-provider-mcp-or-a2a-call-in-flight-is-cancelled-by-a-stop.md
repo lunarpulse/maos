@@ -63,6 +63,6 @@ Verify: Start a provider stub that never answers, stop the Spirit and see the ca
 
 ## Notes
 
-- Waits on OD-4 (open): under A a withheld response is not an effect; under B cancellation becomes mandatory for `effective`.
+- Decided by the operator, 2026-12-25: OD-4 A. A withheld response is not an effect; the verdict prints calls in flight and `spend_after_stop`.
 - Evidence: the kernel agent has no timeout (`crates/maos-kernel-core/src/io/mod.rs:88-90`); the provider objects take the port from `maos-bin` (`provider_catalog.rs:160-165`); the live MCP path is on `Inner::Kernel` (`mcp_live.rs:117`); the outbound A2A call runs on `Inner::TimedHttp` with the default 5 s overall timeout and no scope (`a2a_outbound.rs:285-294`, `crates/maos-secrets/src/timed_http.rs:56-62`); the stdio read timeout is 30 s with a 1 s exit grace (`stdio.rs:25-27`).
 - Unconfirmed: which MCP paths already run on the scoped adapter (only `butler_lanes.rs:703` and `:716` found).

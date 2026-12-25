@@ -34,8 +34,8 @@ Closes the epic with the user journey the PRD calls UJ-3, extended with what the
 ## Acceptance from the design
 
 - The halt word and the verdict words are E39's table and 42.4's; the journey adds none.
-- If OD-6 is A the journey counts the smaller table and the page says so.
-- The journey does not wait on an open decision beyond those that gate 42.3 and 42.6.
+- OD-6 B is decided (2026-12-25): the journey counts the table with the five extra rows.
+- The journey waits on no undecided question; all six decisions of the epic are decided (2026-12-25), and 42.3 additionally waits for the operator's go and a named model.
 
 ## Invariants & Boundaries
 

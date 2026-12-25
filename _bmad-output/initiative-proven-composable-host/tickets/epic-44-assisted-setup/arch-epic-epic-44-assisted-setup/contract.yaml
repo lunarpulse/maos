@@ -21,10 +21,11 @@ requirements:                    # one owner each; the slice ids are the integer
   E44-REQ-05: {owner: "44.3", text: "The default setup performs no operator-only step: apply needs a controlling terminal and a typed confirmation, modules are proposals, and the starter policy is approved by that same confirmation"}
   E44-REQ-06: {owner: "44.5", text: "The setup skill names only the declared setup verbs and OS probes, the privileged commands are exactly the declared three, and a scripted follower replays it without a model"}
   E44-REQ-07: {owner: "44.6", text: "An empty machine reaches a verified package, the default cast's manifests and the skill from a release key the operator typed, and the skill ships as a signed release subject"}
-  E44-REQ-08: {owner: "44.7", text: "The first timed clean-machine run on a virtual machine is the baseline, graded by a check the harness runs itself from its own verified binary, with an executed-argv record"}
+  E44-REQ-08: {owner: "44.7", text: "The first timed clean-machine run of the scripted follower on a virtual machine is the baseline floor, graded by a check the harness runs itself from its own verified binary, with an executed-argv record; no OKR-8 band is claimed (OD-5, decided 2026-12-25)"}
 
 decisions:                       # the operator's, ruled only when this block says so; until then each row is a register entry in the architecture document section 3
-  operator_register: "OD-2 to OD-7, architecture document section 3; none is decided here. OD-1 (the shape of the bootstrap) is settled by design, section 4, because PRD OQ-1 is an architect matter."
+  operator_register: "OD-2 to OD-7, architecture document section 3; all six decided by the operator on 2026-12-25 (rulings below). OD-1 (the shape of the bootstrap) is settled by design, section 4, because PRD OQ-1 is an architect matter."
+  decided: {OD-2: "Decided by the operator, 2026-12-25: A, declarations and approvals per named connection, default none", OD-3: "Decided by the operator, 2026-12-25: A, a fixed zero budget constant, not an answers field", OD-4: "Decided by the operator, 2026-12-25: D, the operator types the raw release key; the package manager is the root on the package route", OD-5: "Decided by the operator, 2026-12-25, changed from the recommendation: no paid real-agent runs; OKR-8 is measured by the scripted follower only", OD-6: "Decided by the operator, 2026-12-25: D, and the typed confirmation at apply approves the shipped starter", OD-7: "Decided by the operator, 2026-12-25, changed from the recommendation: warn only, no refusal; the report line is on branch pch/skill-gate; the threat is recorded as open"}
   recommended: {OD-2: "A, declarations and approvals per named connection, default none", OD-3: "A, a fixed zero budget constant, not an answers field", OD-4: "D, the operator types the raw release key; the package manager is the root on the package route", OD-5: "A, scripted follower in CI plus three operator-approved real-agent runs on a virtual machine", OD-6: "D, a Host key for the policy file read through the protected reader, a fixed read-mostly starter written by apply and approved by the operator's confirmation", OD-7: "A, the Host refuses an unprotected Host file that sets a closed or warn key"}
 
 privileged_commands:             # finding 3: the complete set, and the lint allows exactly these
@@ -157,16 +158,18 @@ bootstrap:
 
 timed_run:                       # owner 44.0 freezes the protocol; 44.7 runs it
   machine: "a virtual machine (systemd, sysusers and sudo are what is measured) of Debian 13 or Ubuntu 24.04 (glibc 2.39 or newer, docs/maos.dev/install.md:8-9) with python3, a trusted checkout and python3-cryptography pre-baked, no MAOS, network allowed only to the release host and the distribution mirror; the run states the image kind"
-  clock_start: "the first command the agent runs"
+  runner: "scripted_follower only (the follower of 44.5, no model, no agent product); a record of any other runner is not admissible in this version of the frozen set (OD-5)"
+  clock_start: "the first command the follower runs"
   clock_stop: "the harness's own `sudo -u maos <harness binary> setup check --live --json` returns ready in a fresh process"
   clock_excludes: "pre-baked tooling, and the operator's reading time (the clock is paused while a declared prompt waits for the operator); the report says so"
   harness_owned_binary: "the check that grades is a read-only copy the harness verified itself; the harness also hashes the installed binaries against SHA256SUMS and records the result"
-  argv_record: "every executed argv of the run is recorded by the machine (audit execve rules); sudoers allows exactly the three privileged commands; a run in which any executed argv is outside the lint list fails Passable"
+  argv_record: "every executed argv of the run is recorded by the machine (audit execve rules); sudoers allows exactly the three privileged commands; a run in which any executed argv is outside the lint list is a failed record"
   manual_step: "any operator input that is not a declared prompt of prompts.json, counted from the argv record and the input log, not from the responder"
-  run_counts: {passable: "3 consecutive real-agent runs, each ready with zero manual steps and no argv outside the list", good: "the median of those 3 is 30 minutes or less and none exceeds 45", excellent: "the median is 10 minutes or less"}
-  note: "the bands are the PRD's OKR-8; reading them over three runs is OD-5"
-  baseline: "the first timed run is recorded as the baseline whatever it reads; nothing is compared to an earlier figure; the baseline states the agent name and version"
-  recorded: [wall_time, step_times, manual_step_count, executed_argv, agent_name_and_version_as_reported, check_json, installed_binary_hashes, verify_report_digest, receipt_digest, image_kind]
+  bands: {claimable: "none. The PRD's OKR-8 bands are worded for an agent following the skill and a script is not an agent (OD-5)", time_inference: "one-sided only: a follower time over 30 minutes shows Good cannot be reached on this skill, over 10 minutes that Excellent cannot; a time at or under either shows neither band", record: "OKR-8: not scored; scripted-follower floor T, ready, with the number of follower runs", band_claim_in_a_record: "refused by the evaluator"}
+  follower_shows: "the skill's commands in order with only the declared prompts reach ready under the local-default profile by the harness's own check from its own binary; every executed argv is inside the lint list; the installed binaries hash to SHA256SUMS; the journey's three non-default cases hold; on every release in CI; a machine time that is a floor"
+  follower_does_not_show: "that any agent can read and follow the skill; that an agent makes no manual step or out-of-list command; how long an agent takes; that an operator with an agent reaches ready in 30 or 10 minutes; an agent name or version; that one image kind is every machine"
+  baseline: "the first follower run is recorded as the baseline floor whatever it reads; nothing is compared to an earlier figure; the baseline states the follower version and the image kind"
+  recorded: [wall_time, step_times, manual_step_count, executed_argv, follower_version, check_json, installed_binary_hashes, verify_report_digest, receipt_digest, image_kind]
   not_recorded: [agent_transcript, prompts_text, any_value_typed_at_a_prompt]
 
 controls:                        # AD-11: each row is added by its slice to docs/controls/failure-modes.toml with a fault test; planted_red is the mutation the test must catch
@@ -184,15 +187,16 @@ controls:                        # AD-11: each row is added by its slice to docs
   setup_skill_lint: {mode: closed, story: "44.5", planted_red: "add `curl ... | sh`, an eval, a fourth privileged command or an extra sudo argument to the skill"}
   setup_skill_injection: {mode: closed, story: "44.5", planted_red: "let a comment in an existing host.toml reach the plan or the steps"}
   setup_bootstrap_key: {mode: closed, story: "44.6", planted_red: "verify with a key read from the downloaded release, or install a package whose verification failed"}
-  setup_baseline_independence: {mode: closed, story: "44.7", planted_red: "read the agent's final message as the verdict, grade with a binary the agent installed, or pass a run whose executed argv is outside the list"}
+  setup_baseline_independence: {mode: closed, story: "44.7", planted_red: "read the follower's final output as the verdict, grade with a binary the run installed, claim a band from a follower record, or pass a run whose executed argv is outside the list"}
 
 claims_and_boundaries:
-  claim: "an agent following the skill with the default answers reaches an environment whose own check, run by the harness from its own binary, reads ready under the local-default profile, with no manual step outside the declared prompts and no executed command outside the declared list, on a virtual machine; the time is recorded as the baseline"
+  claim: "the scripted follower, replaying the skill's steps with the default answers and only the declared prompts, reaches an environment whose own check, run by the harness from its own binary, reads ready under the local-default profile, with no executed command outside the declared list, on a virtual machine; the time is recorded as a floor. No OKR-8 band is claimed (OD-5)."
   not_claimed:
     - "that the host agent (the operator's own, outside MAOS) keeps its transcript from its model provider: what is printed in its terminal reaches it"
     - "that a tampered skill text is detected before the operator reads it: the skill cannot authenticate itself; the operator's typed key is the root (OD-4)"
     - "continuous compliance: the check is run, not a monitor; a later edit is found by the next run"
-    - "that the unprotected plain read of the Host file is closed by the check: it is a hold of E35 recorded outside this epic, and OD-7 asks the operator whether the Host refuses it"
+    - "that the unprotected plain read of the Host file is closed by the check or refused by the Host: the operator ruled warn only (OD-7, 2026-12-25); the report line is on branch pch/skill-gate; the threat (a writer of the Host file weakening a closed or warn key, and a same-uid Worker in user mode) is open"
+    - "that any agent follows the skill, or any OKR-8 band (Passable, Good or Excellent): no real-agent run exists and the operator ruled none is paid for (OD-5)"
     - "that evidence outside the profile (audit bundle export, T3 corpus enforcement) holds: those legs are printed out_of_profile"
     - "a user-mode install: release builds need root-owned installer files"
     - "that a setup done by hand is wrong: it is checked and reported, never rewritten"
@@ -200,7 +204,7 @@ claims_and_boundaries:
     - "that the default policy starter is accepted by the operator policy loader and by E43's analysis; E43.13 defines the activation"
     - "that a transient live boot does not collide with the running service"
     - "that adding the `setup` verb keeps the frozen `maos --help` shape and tests/verb_table_15_3.rs green without editing them (verbs.rs:58-79 is a closed enum)"
-    - "how long a real agent takes; no timed run exists"
+    - "how long a real agent takes; no real-agent run exists or is planned"
     - "that the Debian package leaves /etc/maos root-owned with the modes above (the recipe was read, the installed package was not)"
     - "the content of the clean-machine verify skip list before 44.0 records it"
     - "whether `sudo -u maos` can read the unit's environment through systemctl show without privilege"

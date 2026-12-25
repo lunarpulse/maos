@@ -1,7 +1,7 @@
 # Epic 44 "Assisted setup": seven slices, table order is build order. Design version 1.1.0, 2026-12-25 (revised after the independent review; slice 44.4 is withdrawn
 # and ids are not renumbered). Prose names a slice 44.N; the integer id of an entry is N. Requirements are E44-REQ-01 to E44-REQ-08 (epic file, contract `requirements`).
-# No operator decision is made here: OD-2 to OD-7 are open in architecture section 3, each with the recommendation the slices below are written for
-# (OD-2 A, OD-3 A, OD-4 D, OD-5 A, OD-6 D, OD-7 A). A different ruling changes a slice by a new version of the frozen set, never by an edit.
+# Decided by the operator, 2026-12-25 (architecture section 3, contract `decisions.decided`): OD-2 A, OD-3 A, OD-4 D, OD-6 D as recommended; OD-5 changed: no paid real-agent run, OKR-8 is measured by the scripted follower only and no band is claimed; OD-7 changed: warn only, no refusal, the threat stays open.
+# The slices are written for these rulings. A different ruling changes a slice by a new version of the frozen set, never by an edit.
 # Cross-epic edges: the index declares E44 after E35, E36 and E43; 44.6 is pinned after "36.7" and 44.3 after "43.13" (check-ticket-tree: undeclared-after, unpinned-after).
 # Fields as in Epic 38: `acceptance` = observable results; `anchors` = `path:line` opened on 2026-12-25 (main line HEAD 0ebb5961 unless a worktree is named);
 # `planted_reds` = one planted failure per control, each with the red it must produce; `paid_call` = none for every slice, with the replayed alternative.
@@ -11,13 +11,13 @@
 id = 0
 type = "story"
 title = "The setup golden set, the declared prompt list, the timed-run protocol and the evaluator are frozen before any setup code"
-description = "First record, on a clean installed machine, a `maos verify --offline` run and its skip list (the existing binary; no setup code needed), so the profile's required legs are an observation and not a guess. Then commit the versioned fixture `crates/maos-eval/fixtures/setup-v1/` in a preparatory commit: a manifest, the plan cases and check cases of architecture section 10 (each an input state directory and an expected class or leg id, never a number or a code produced by unbuilt code), `prompts.json` (the closed list of declared operator prompts: `release_key_entry`, `package_install_authentication`, `apply_authentication`, `apply_confirmation`), the timed-run protocol (clock start, stop and pause, what counts as a manual step and an out-of-list command, what a run is, how three runs are read, that the run is on a virtual machine), and `evaluate.py`, a pure function from a recorded run record to a band. Register it in `xtask/frozen-fixtures.toml` with an `[[epic_order]]` rule over paths new to E44 (`crates/maos-bin/src/setup/`, `kit/setup/`, `crates/maos-journey-test/tests/setup_44.rs`). A floor case supplies `floor minus one` from the loader at run time and so holds no retention figure; the policy case uses today's `operator_unavailable`; nothing names the 184-day figure, an E43 code or an E36 file."
-verify = "`python3 crates/maos-eval/fixtures/setup-v1/evaluate.py --check` prints every case id and the digest of the fixture; the check fails each planted case: an empty fixture, a one-byte edit of any input or expected file, a fixture committed after the first E44 code commit, a case with no expected file, a floor case that holds a literal retention number, a run record whose agent says done at minute 10 while the recorded check failed (must score not ready), a run with a manual step or a prompt id outside `prompts.json` (must fail Passable), a run with an executed argv outside the list (must fail Passable), a run graded by a binary the agent installed (must score not ready), and three runs at the median edges 10, 30 and 45 minutes; the unmodified frozen fixture passes; the recorded clean-machine skip list is committed beside the fixture."
+description = "First record, on a clean installed machine, a `maos verify --offline` run and its skip list (the existing binary; no setup code needed), so the profile's required legs are an observation and not a guess. Then commit the versioned fixture `crates/maos-eval/fixtures/setup-v1/` in a preparatory commit: a manifest, the plan cases and check cases of architecture section 10 (each an input state directory and an expected class or leg id, never a number or a code produced by unbuilt code), `prompts.json` (the closed list of declared operator prompts: `release_key_entry`, `package_install_authentication`, `apply_authentication`, `apply_confirmation`), the timed-run protocol (clock start, stop and pause, what counts as a manual step and an out-of-list command, what a run is, that the only admissible runner is `scripted_follower`, that the run is on a virtual machine, and that no OKR-8 band is claimed: a follower time over 30 minutes refutes Good and over 10 minutes refutes Excellent, a time at or under either claims nothing), and `evaluate.py`, a pure function from a recorded run record to a verdict (`ready`, `not_ready` or `failed_record`) plus the refuted bands, which refuses a record that carries a band claim and a record whose runner is not `scripted_follower` (OD-5, decided by the operator 2026-12-25). Register it in `xtask/frozen-fixtures.toml` with an `[[epic_order]]` rule over paths new to E44 (`crates/maos-bin/src/setup/`, `kit/setup/`, `crates/maos-journey-test/tests/setup_44.rs`). A floor case supplies `floor minus one` from the loader at run time and so holds no retention figure; the policy case uses today's `operator_unavailable`; nothing names the 184-day figure, an E43 code or an E36 file."
+verify = "`python3 crates/maos-eval/fixtures/setup-v1/evaluate.py --check` prints every case id and the digest of the fixture; the check fails each planted case: an empty fixture, a one-byte edit of any input or expected file, a fixture committed after the first E44 code commit, a case with no expected file, a floor case that holds a literal retention number, a run record whose follower says done at minute 10 while the recorded check failed (must score not ready), a run with a manual step or a prompt id outside `prompts.json` (must be a failed record), a run with an executed argv outside the list (must be a failed record), a run graded by a binary the run installed (must score not ready), a follower record at 31 minutes (refutes Good and Excellent, claims nothing), a follower record at 9 minutes (refutes nothing, claims nothing), a record that carries a band claim (refused) and a record whose runner is not `scripted_follower` (refused); the unmodified frozen fixture passes; the recorded clean-machine skip list is committed beside the fixture."
 acceptance = [
   "AC1: the evaluator prints each case id of the plan, check and protocol groups with its digest and exits 0 on the unmodified set.",
   "AC2: the manifest lists at least 16 plan cases, 13 check cases and 8 protocol cases, and each has an expected file.",
   "AC3: no expected file contains an integer retention figure, an E43 refusal code, an E36 field name or an E38 path; a scan test fails on one.",
-  "AC4: `evaluate.py` over a recorded run record returns the band by the protocol only: the agent's final message is not a field it reads, and an out-of-list argv, an undeclared prompt id or an agent-installed grading binary each prevents Passable.",
+  "AC4: `evaluate.py` over a recorded run record returns the verdict by the protocol only: the follower's final output is not a field it reads, an out-of-list argv, an undeclared prompt id or a run-installed grading binary each makes it a failed record, it never returns a band, and it refuses a record carrying a band or a runner other than `scripted_follower`.",
   "AC5: `cargo xtask check-fixture-frozen` passes with the new row frozen and fails a one-byte edit and a pre-freeze listing of a shared path.",
   "AC6: the recorded clean-machine `maos verify --offline` output (every leg with PASS, SKIPPED or FAIL and its reason) is committed, and the profile list of 44.2 is derived from it; the record names the image kind and the binary version.",
 ]
@@ -33,8 +33,9 @@ planted_reds = [
   "fixture freeze — flip one byte of an input or expected file; the check must fail naming the file",
   "order — commit the fixture after an E44 code commit; check-fixture-frozen must fail",
   "unbuilt value — put 184 or an E43 code in an expected file; the scan must fail",
-  "protocol independence — make the evaluator read the agent's final message; the done-at-minute-10 case must go red",
-  "manual step and argv — a run record with an undeclared prompt, and one with an executed argv outside the list; Passable must fail for each",
+  "protocol independence — make the evaluator read the follower's final output; the done-at-minute-10 case must go red",
+  "manual step and argv — a run record with an undeclared prompt, and one with an executed argv outside the list; each must be a failed record",
+  "band claim — feed a follower record that carries a band, a 31-minute and a 9-minute record, and a record from another runner; the first and last must be refused, the 31-minute record must refute Good and Excellent and the 9-minute record nothing",
 ]
 paid_call = "None. The evaluator scores recorded records; no agent and no model run in this slice."
 covers = ["E44-REQ-01"]
@@ -52,7 +53,7 @@ references = [
   "architecture — _bmad-output/initiative-proven-composable-host/tickets/epic-44-assisted-setup/arch-epic-epic-44-assisted-setup/contract.yaml (timed_run, check, floors)",
   "architecture — _bmad-output/initiative-proven-composable-host/arch-spine-proven-composable-host/arch-spine-proven-composable-host.md (AD-12)",
 ]
-notes = ["The case list is written for the recommended rulings (OD-3 A fixed zero, OD-5 A three-run reading on a virtual machine, OD-6 D starter policy where a case names one). A different ruling is a new fixture version and an explicit regrade.", "Review findings 1 and 6 land here: the profile list is observed before it is frozen, and the prompt list is frozen so 44.5 cannot declare more prompts.", "Unconfirmed: the content of the clean-machine skip list until it is recorded."]
+notes = ["Decided by the operator, 2026-12-25: the case list is written for OD-3 A fixed zero, OD-5 no paid real-agent run (the scripted follower only, no band claimed; the three-run median cases and the over-45-minute case are removed because only paid runs needed them) and OD-6 D starter policy where a case names one. A different ruling is a new fixture version and an explicit regrade.", "Review findings 1 and 6 land here: the profile list is observed before it is frozen, and the prompt list is frozen so 44.5 cannot declare more prompts.", "Unconfirmed: the content of the clean-machine skip list until it is recorded."]
 
 [[entry]]
 id = 1
@@ -92,7 +93,7 @@ covers = ["E44-REQ-02"]
 okrs = ["OKR-8"]
 invariants = ["INV-5"]
 context = ["crates/maos-bin/src/verbs.rs", "crates/maos-bin/src/host_config.rs", "crates/maos-bin/src/budget_policy.rs", "crates/maos-bin/src/effective_settings.rs", "crates/maos-bin/src/outbound_io.rs", "xtask/src/main.rs"]
-needs = ["44.0 frozen set", "OD-3 ruled (the default is a fixed zero)"]
+needs = ["44.0 frozen set", "OD-3 ruled A by the operator, 2026-12-25 (the default is a fixed zero)"]
 after = [0]
 hitl = false
 risk = "high"
@@ -154,7 +155,7 @@ references = [
   "architecture — _bmad-output/initiative-proven-composable-host/tickets/epic-44-assisted-setup/arch-epic-epic-44-assisted-setup/contract.yaml (check, floors)",
   "architecture — _bmad-output/initiative-proven-composable-host/arch-spine-proven-composable-host/arch-spine-proven-composable-host.md (the AI boundary row)",
 ]
-notes = ["Review findings 1, 4, 8 and 11 land here. Not closed by this slice: the plain read of the Host file (`host_config.rs:422`); the leg reports ownership only. That hole is an E35 hold and OD-7.", "Unconfirmed: that `systemctl show` of the unit's environment is readable without privilege; that a transient live boot does not collide with the service's locks."]
+notes = ["Review findings 1, 4, 8 and 11 land here. Not closed by this slice: the plain read of the Host file (`host_config.rs:422`); the leg reports ownership only. That hole is an E35 hold; the operator ruled warn only on 2026-12-25 (OD-7), so it stays open and nothing here closes it.", "Unconfirmed: that `systemctl show` of the unit's environment is readable without privilege; that a transient live boot does not collide with the service's locks."]
 
 [[entry]]
 id = 3
@@ -196,7 +197,7 @@ covers = ["E44-REQ-04", "E44-REQ-05"]
 okrs = ["OKR-8"]
 invariants = ["INV-5", "INV-3", "INV-11"]
 context = ["crates/maos-persistence/src/lib.rs", "crates/maos-bin/src/operator_trust.rs", "crates/maos-bin/src/operator_wiring.rs", "crates/maos-bin/src/host_config.rs", "packaging/systemd"]
-needs = ["44.1 plan", "44.2 check (the postcondition)", "E43.13 `maos policy approve` and its snapshot, which settle whether E43 adds its own policy key (if it does, this story classifies and uses it instead of adding one)", "OD-6 ruled, including that the typed confirmation approves the shipped starter", "a virtual machine with a non-root user and sudo, not a root container"]
+needs = ["44.1 plan", "44.2 check (the postcondition)", "E43.13 `maos policy approve` and its snapshot, which settle whether E43 adds its own policy key (if it does, this story classifies and uses it instead of adding one)", "OD-6 ruled D by the operator, 2026-12-25, including that the typed confirmation approves the shipped starter", "a virtual machine with a non-root user and sudo, not a root container"]
 after = [1, 2, "43.13"]
 hitl = true
 risk = "high"
@@ -234,7 +235,7 @@ planted_reds = [
   "skill and steps drift — change one command in the prose only; the comparison test must fail",
   "prompt accounting — add an operator prompt id not in prompts.json; the test must fail",
 ]
-paid_call = "None. The scripted follower is the replayed alternative to a paid agent run; a real agent is 44.7's, under OD-5."
+paid_call = "None. The scripted follower is the whole measurement: the operator ruled no paid real-agent run (OD-5, 2026-12-25)."
 covers = ["E44-REQ-06"]
 okrs = ["OKR-8"]
 invariants = ["INV-5", "INV-3"]
@@ -250,7 +251,7 @@ references = [
   "architecture — _bmad-output/initiative-proven-composable-host/tickets/epic-44-assisted-setup/arch-epic-epic-44-assisted-setup/contract.yaml (skill, privileged_commands)",
   "external — https://agentskills.io/specification (named in kit/spirit-author/skills/maos-spirit-author/SKILL.md:6; not re-read for this design)",
 ]
-notes = ["Not claimed: a skill text altered before the operator reads it. The skill cannot authenticate itself; the operator's typed key (OD-4) is the root.", "Review findings 3 and 6 land here: the privileged set is exactly three commands and the prompt count is frozen elsewhere.", "Unconfirmed: which host agents follow an Agent Skills file without a manual step; the first real-agent run is 44.7."]
+notes = ["Not claimed: a skill text altered before the operator reads it. The skill cannot authenticate itself; the operator's typed key (OD-4) is the root.", "Review findings 3 and 6 land here: the privileged set is exactly three commands and the prompt count is frozen elsewhere.", "Unconfirmed: which host agents follow an Agent Skills file without a manual step; no real-agent run exists or is planned (OD-5, decided 2026-12-25)."]
 
 [[entry]]
 id = 6
@@ -287,7 +288,7 @@ covers = ["E44-REQ-07"]
 okrs = ["OKR-8"]
 invariants = ["INV-4", "INV-10"]
 context = ["packaging/release-subjects.json", "packaging/verify-release.py", "packaging/deb", "packaging/rpm", "docs/maos.dev/install.md", "kit/setup"]
-needs = ["OD-4 ruled", "44.5 skill", "E36.7 owns the release subjects file and its checker (the pinned edge)"]
+needs = ["OD-4 ruled D by the operator, 2026-12-25", "44.5 skill", "E36.7 owns the release subjects file and its checker (the pinned edge)"]
 after = [5, "36.7"]
 hitl = true
 risk = "high"
@@ -297,23 +298,23 @@ references = [
   "architecture — _bmad-output/initiative-proven-composable-host/tickets/epic-44-assisted-setup/arch-epic-epic-44-assisted-setup/arch-epic-epic-44-assisted-setup.md (section 6 S6, section 3 OD-4)",
   "architecture — _bmad-output/initiative-proven-composable-host/tickets/epic-44-assisted-setup/arch-epic-epic-44-assisted-setup/contract.yaml (bootstrap, skill.ships_as)",
 ]
-notes = ["Not claimed: the first contact with the key's source. If the operator takes the key from a source an attacker controls, nothing here helps; OD-4 asks the operator to name the source.", "Review findings 9 and 10 land here: manifests in the package, the typed raw key, the pre-baked tooling and the verifier's TLS root stated.", "Unconfirmed: whether any trusted release-key channel exists beyond the sentence in install.md."]
+notes = ["Not claimed: the first contact with the key's source. If the operator takes the key from a source an attacker controls, nothing here helps; OD-4 D (decided 2026-12-25) makes the typed key the root; the operator's source for the key is still unnamed.", "Review findings 9 and 10 land here: manifests in the package, the typed raw key, the pre-baked tooling and the verifier's TLS root stated.", "Unconfirmed: whether any trusted release-key channel exists beyond the sentence in install.md."]
 
 [[entry]]
 id = 7
 type = "story"
 title = "The first timed clean-machine run is the baseline, graded by a check the harness runs itself from its own binary"
-description = "Build the timed harness and run it. It starts a clean Debian 13 or Ubuntu 24.04 virtual machine with systemd, python3, a trusted checkout of the tooling and `python3-cryptography` pre-baked, and no MAOS; it installs a sudoers file listing exactly the three privileged commands and turns on recording of every executed argv; it hands the agent `RUN-PROMPT.md`, starts the clock at the agent's first command and pauses it while a declared prompt waits for the operator. When the agent stops, the harness hashes the installed binaries against `SHA256SUMS` itself and runs `sudo -u maos <its own read-only verified binary> setup check --live --json` in a fresh process; the verdict is that process's exit code and the agent's final message is stored and never read. It records wall time, step times, the count of manual steps (any operator input not in `prompts.json`), every executed argv, the agent's name and version as it reports them, the image kind, the check document, the installed-binary hashes, the `verify --offline` report digest and the receipt digest, and never the transcript or any typed value. A run with an executed argv outside the lint list does not reach Passable. The control run is the scripted follower of 44.5. The operator-approved real-agent runs (OD-5) are three. Then the release journey: a second apply changes nothing; a hand edit below a floor makes the next check not ready; a hand-made Host reads as checked and untouched. The first reading is committed as the baseline report whatever it says, with the pre-baked tooling and the excluded reading time named."
-verify = "The harness's control run with the scripted follower reads ready, records its time and zero manual steps and an argv record inside the list, and the evaluator of 44.0 scores the record; a planted agent that says done at minute 10 while the check fails scores not ready; a planted run with an undeclared operator input or an executed argv outside the list fails Passable; a planted run that installs its own `maos` and grades with it is caught by the harness's hash of the installed binaries and its own grading binary; the journey's three non-default cases pass on the virtual machine; the baseline report lists every run, the three real-agent times with their agent names and versions, states how many runs it holds (the denominator), omits none, and names the claims not made."
+description = "Build the timed harness and run it. It starts a clean Debian 13 or Ubuntu 24.04 virtual machine with systemd, python3, a trusted checkout of the tooling and `python3-cryptography` pre-baked, and no MAOS; it installs a sudoers file listing exactly the three privileged commands and turns on recording of every executed argv; it starts the scripted follower in place of an agent, starts the clock at the follower's first command and pauses it while a declared prompt waits for its fixed answer. When the follower stops, the harness hashes the installed binaries against `SHA256SUMS` itself and runs `sudo -u maos <its own read-only verified binary> setup check --live --json` in a fresh process; the verdict is that process's exit code and the follower's final output is stored and never read. It records wall time, step times, the count of manual steps (any operator input not in `prompts.json`), every executed argv, the follower's version, the image kind, the check document, the installed-binary hashes, the `verify --offline` report digest and the receipt digest, and never the transcript or any typed value. A run with an executed argv outside the lint list is a failed record. The run is the scripted follower of 44.5 (OD-5, decided by the operator 2026-12-25: no paid real-agent run, so no agent runs and no band is claimed); it runs on every release in CI. Then the release journey: a second apply changes nothing; a hand edit below a floor makes the next check not ready; a hand-made Host reads as checked and untouched. The first reading is committed as the baseline report whatever it says, with the pre-baked tooling and the excluded reading time named."
+verify = "The harness's control run with the scripted follower reads ready, records its time and zero manual steps and an argv record inside the list, and the evaluator of 44.0 scores the record; a planted follower that says done at minute 10 while the check fails scores not ready; a planted run with an undeclared operator input or an executed argv outside the list is a failed record; a planted run that installs its own `maos` and grades with it is caught by the harness's hash of the installed binaries and its own grading binary; the journey's three non-default cases pass on the virtual machine; the baseline report lists every follower run with its time and follower version, states how many runs it holds (the denominator), omits none, states that the time is a floor and that no OKR-8 band is claimed, and names the claims not made (that any agent follows the skill, any agent time, any band)."
 acceptance = [
-  "AC1: the control run ends `ready` by the harness's own check from its own binary and the evaluator prints its band by the frozen protocol.",
-  "AC2: the harness stores the agent's final message and no verdict code reads it (a grep test over the harness).",
+  "AC1: the follower run ends `ready` by the harness's own check from its own binary and the evaluator prints its verdict and the bands it refutes, and no band claimed, by the frozen protocol.",
+  "AC2: the harness stores the follower's final output and no verdict code reads it (a grep test over the harness).",
   "AC3: a run whose check fails is recorded as not ready with its time; it is not dropped.",
   "AC4: after a second `apply`, the hashes of every written file are unchanged.",
   "AC5: after a hand edit of `audit_keep_days` below the floor, `maos setup check` reads not ready on `floors.hold`.",
   "AC6: a hand-made compliant Host file is read as checked and is byte-identical after a setup run.",
-  "AC7: the baseline report states the number of real-agent runs, each time, each manual-step count, the agent names and versions and the image kind; it makes no comparison to an earlier figure.",
-  "AC8: the recorded argv of the control run contains only commands of the lint list, and a planted extra `sudo` is recorded and fails Passable.",
+  "AC7: the baseline report states the number of follower runs, each time as a floor, each manual-step count, the follower version and the image kind, and the sentence `OKR-8: not scored; scripted-follower floor T, ready`; it names what the follower does not show and makes no comparison to an earlier figure.",
+  "AC8: the recorded argv of the follower run contains only commands of the lint list, and a planted extra `sudo` is recorded and makes the record a failed record.",
 ]
 anchors = [
   "docs/maos.dev/install.md:8-9 — glibc 2.39 or newer, so the image is Debian 13 or Ubuntu 24.04; :32-52 — the package route the harness's image uses",
@@ -324,18 +325,19 @@ anchors = [
   "kit/spirit-author/RUN-PROMPT.md:1-5 — the fixed prompt: 'a run that was given more does not count'",
 ]
 planted_reds = [
-  "setup_baseline_independence — read the agent's final message as the verdict, stop the clock when the agent says done, or grade with a binary the agent installed; red",
-  "argv record — run an extra `sudo` command; Passable must fail",
+  "setup_baseline_independence — read the follower's final output as the verdict, stop the clock when the follower says done, or grade with a binary the run installed; red",
+  "argv record — run an extra `sudo` command; the record must be a failed record",
+  "band claim — write a band into the baseline report; the evaluator and the report check must refuse it",
   "denominator — drop a failed run from the report; the run-count check must fail",
   "journey — a second apply that rewrites the Host file; the hash test must fail",
   "journey — a hand edit below a floor that the check reads as ready; red",
 ]
-paid_call = "The control run and every CI run are scripted and free. The three real-agent runs are a paid evaluation: they wait for the operator's approval and a stated spend ceiling (OD-5). Replayed alternative: the scripted follower."
+paid_call = "None. Every run is the scripted follower and is free; the operator ruled no paid real-agent run (OD-5, 2026-12-25), so this story has no paid alternative."
 covers = ["E44-REQ-08"]
 okrs = ["OKR-8"]
 invariants = ["INV-6", "INV-4"]
 context = ["xtask/frozen-fixtures.toml", "crates/maos-eval/fixtures", "packaging", "kit/setup", "crates/maos-journey-test/tests"]
-needs = ["44.5 and 44.6", "OD-5 ruled and the spend ceiling stated before any real-agent run", "a virtual machine host; the timed real-agent runs need a clean image host"]
+needs = ["44.5 and 44.6", "OD-5 ruled by the operator, 2026-12-25 (no paid real-agent run)", "a virtual machine host with a clean image for the follower run"]
 after = [5, 6]
 hitl = true
 risk = "high"
@@ -346,4 +348,4 @@ references = [
   "architecture — _bmad-output/initiative-proven-composable-host/tickets/epic-44-assisted-setup/arch-epic-epic-44-assisted-setup/contract.yaml (timed_run, claims_and_boundaries)",
   "prd — _bmad-output/initiative-proven-composable-host/prd-proven-composable-host/prd-proven-composable-host.md (OKR-8, UJ-4)",
 ]
-notes = ["The baseline is the first reading; there is no earlier measurement to compare with (PRD OKR-8). One run is not a distribution; the reading is over three (OD-5).", "Not recorded, by design: the agent's transcript and any value typed at a prompt.", "Review finding 6 lands here. A virtual machine is the image kind because systemd, sysusers and sudo are what is measured; the report states the kind of each run."]
+notes = ["Decided by the operator, 2026-12-25 (OD-5): no paid real-agent run; OKR-8 is measured by the scripted follower only. It shows that the skill's steps with only the declared prompts reach `ready` on a clean virtual machine by the harness's own check, and a floor time; it does not show that any agent follows the skill, any agent time, or any band. Band that may be claimed: none. The PRD's OKR-8 stays unscored until a later version of the frozen set admits a real-agent run.", "The baseline is the first follower reading; there is no earlier measurement to compare with (PRD OKR-8).", "Not recorded, by design: any transcript and any value typed at a prompt.", "Review finding 6 lands here. A virtual machine is the image kind because systemd, sysusers and sudo are what is measured; the report states the kind of each run."]

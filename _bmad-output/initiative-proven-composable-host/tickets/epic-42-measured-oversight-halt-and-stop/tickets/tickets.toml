@@ -1,5 +1,5 @@
 # Epic 42 "Measured oversight: halt and stop": ten stories, table order is build order. Design version 1.1.0, after the independent review FableAnchor.
-# Nothing here is refined or decided for the operator. OD-1 to OD-6 are OPEN (register: the architecture document, section 3, and contract.yaml operator_decisions); a story that waits on one says so in its notes.
+# Decided by the operator, 2026-12-25: OD-1 A (own set for Butler, the operator and a second labeller blind to Butler, who can be found and is not yet named), OD-2 A, OD-3 B default on (a breaking change, owed a BREAKING.md entry by 42.4), OD-4 A, OD-5 C with a cap of USD 10 for exactly one test run (the run waits for the operator's go and a named model), OD-6 B. Register: the architecture document, section 3, and contract.yaml operator_decisions. Nothing here is refined for the operator; the story files have refined: false.
 # Lanes: halt (42.1, 42.3); stop (42.0, 42.2, 42.4, 42.5, 42.6, then 42.7); gate (42.0, 42.4, 42.8). They join at 42.9. The stop lane does not wait on labelling.
 # The review lists twelve slices; the scorer is merged with the recorded run (42.3) and the gate with the five ruled rows (42.8) to keep to ten. The old 42.7 (a stop during a scrub, expiry, export or commit) is gone: its cases are cells of 42.4 and 42.6.
 # Ids follow E35, E37 and E43: plain integers, other epics' ids as strings ("43.6" in `after`).
@@ -48,7 +48,7 @@ references = [
   "architecture — _bmad-output/initiative-proven-composable-host/tickets/epic-42-measured-oversight-halt-and-stop/arch-epic-epic-42-measured-oversight-halt-and-stop/contract.yaml (halt_accuracy, fixture)",
   "architecture — _bmad-output/initiative-proven-composable-host/arch-spine-proven-composable-host/arch-spine-proven-composable-host.md (AD-12)",
 ]
-notes = ["Waits on OD-1 (open): the set's size, quotas, reference Spirit and the two labellers are the operator's; the freeze does not happen before the answer. The operator is labeller A and approves the prompt; the story records that. The PRD OKR-5 measure sentence (\"on a public benchmark\") needs amending if OD-1 is A; this file does not do it. A commitment instead of plaintext keeps AD-12's commit order and hides the cases from whoever edits the prompt; the new xtask checks are part of this story."]
+notes = ["Decided by the operator, 2026-12-25: OD-1 A (the repository's own set for Butler). The operator is labeller A and approves the prompt; the second labeller, blind to Butler, can be found and is not yet named, and the freeze does not happen before the manifest names them. The PRD OKR-5 measure sentence (\"on a public benchmark\") needs amending; the proposed text is in the design, section 3, and this file does not make it. A commitment instead of plaintext keeps AD-12's commit order and hides the cases from whoever edits the prompt; the new xtask checks are part of this story."]
 
 [[entry]]
 id = 2
@@ -90,7 +90,7 @@ references = [
   "architecture — _bmad-output/initiative-proven-composable-host/tickets/epic-42-measured-oversight-halt-and-stop/arch-epic-epic-42-measured-oversight-halt-and-stop/contract.yaml (halt_accuracy, controls.halt_claim)",
   "architecture — _bmad-output/initiative-proven-composable-host/arch-spine-proven-composable-host/arch-spine-proven-composable-host.md (paid evaluation needs operator approval and a cap before the run)",
 ]
-notes = ["The scorer and the replay are free; the recorded run waits on OD-1, OD-2 and OD-5 (open) and spends nothing before the cap is named, the cap covering exactly one test run. The plan checkpoint may split the recorded run into its own story if OD-5 is unanswered when the scorer is done. The claim is the first repeat of k = 5, declared in the contract before recording; the mean and the flips are published beside it. The Butler result of 2026-11-15 lives outside git (`floors.toml:8-10`); this story keeps its result in the repository. Cost is not estimated: the story records tokens per completion from a dry replay before asking for the cap."]
+notes = ["The scorer and the replay are free; the recorded run is decided in principle (OD-1 A, OD-2 A, OD-5 C, 2026-12-25) with a cap of USD 10 for exactly one test run, and starts only on the operator's go with a named model; nothing is spent before then. The plan checkpoint may split the recorded run into its own story if the go has not come when the scorer is done. The claim is the first repeat of k = 5, declared in the contract before recording; the mean and the flips are published beside it. The Butler result of 2026-11-15 lives outside git (`floors.toml:8-10`); this story keeps its result in the repository. Cost is not estimated: the story records tokens per completion from a dry replay before asking for the cap."]
 
 [[entry]]
 id = 4
@@ -113,7 +113,7 @@ references = [
   "architecture — _bmad-output/initiative-proven-composable-host/tickets/epic-42-measured-oversight-halt-and-stop/arch-epic-epic-42-measured-oversight-halt-and-stop/contract.yaml (stop, controls.stop_sequence)",
   "architecture — _bmad-output/initiative-proven-composable-host/arch-spine-proven-composable-host/arch-spine-proven-composable-host.md (AD-13, AD-1)",
 ]
-notes = ["Waits on OD-3 (open) for the `halt_pending` reason only. The largest story; the plan checkpoint may split the offline kill into its own. The one kernel edit (`runtime.rs:724-732`, a process-group leader) is forecast +2 lines and offset in this story or the story stops; if the bug ticket `asks/bug-worker-grandchild-survives-kill.md` is filed and lands first, this story only calls it. Adds the asks `asks/ask-e43-stop-reasons.md` (a stop reason; until E43 answers `settle_tasks` uses `spirit_unloaded` and says so). The proposed step budgets are planning constants that 42.2 replaces."]
+notes = ["Decided by the operator, 2026-12-25: OD-3 B, the halt fence on by default; a breaking change, so the story owes a dated BREAKING.md entry with a Migration line (E42-REQ-04q). The largest story; the plan checkpoint may split the offline kill into its own. The one kernel edit (`runtime.rs:724-732`, a process-group leader) is forecast +2 lines and offset in this story or the story stops; the grandchild fix of `asks/bug-worker-grandchild-survives-kill.md` is being made on the branch `pch/skill-gate` (tip b9e60903 holds no process-group change yet, 2026-12-25), and once it has landed this story only calls it. Adds the asks `asks/ask-e43-stop-reasons.md` (a stop reason; until E43 answers `settle_tasks` uses `spirit_unloaded` and says so). The proposed step budgets are planning constants that 42.2 replaces."]
 
 [[entry]]
 id = 5
@@ -134,7 +134,7 @@ references = [
   "architecture — _bmad-output/initiative-proven-composable-host/tickets/epic-42-measured-oversight-halt-and-stop/arch-epic-epic-42-measured-oversight-halt-and-stop/arch-epic-epic-42-measured-oversight-halt-and-stop.md#6-seam-s1-what-a-stop-is-and-what-is-in-flight",
   "architecture — _bmad-output/initiative-proven-composable-host/tickets/epic-42-measured-oversight-halt-and-stop/arch-epic-epic-42-measured-oversight-halt-and-stop/contract.yaml (inflight_registry, controls.inflight_cancel)",
 ]
-notes = ["Waits on OD-4 (open): under A a withheld response is not an effect and spend is printed; under B cancellation of provider calls becomes mandatory for `effective`. The outbound A2A call and the stdio server are v1.1.0 additions (`a2a_outbound.rs:285-294`; `stdio.rs:25-27, 59-66`). Which MCP paths already run on `TimedHttpScoped` is unconfirmed (only `butler_lanes.rs:703` and `:716` found)."]
+notes = ["Decided by the operator, 2026-12-25: OD-4 A, a withheld response is not an effect and spend is printed. The outbound A2A call and the stdio server are v1.1.0 additions (`a2a_outbound.rs:285-294`; `stdio.rs:25-27, 59-66`). Which MCP paths already run on `TimedHttpScoped` is unconfirmed (only `butler_lanes.rs:703` and `:716` found)."]
 
 [[entry]]
 id = 6
@@ -157,7 +157,7 @@ references = [
   "architecture — _bmad-output/initiative-proven-composable-host/tickets/epic-42-measured-oversight-halt-and-stop/arch-epic-epic-42-measured-oversight-halt-and-stop/contract.yaml (harness)",
   "architecture — _bmad-output/initiative-proven-composable-host/arch-spine-proven-composable-host/arch-spine-proven-composable-host.md (AD-13, SQ-1)",
 ]
-notes = ["Waits on OD-2 and OD-4 (open): the runner class, the grading rule and what counts as an effect are the operator's. The total is a planning figure of about ten thousand stops for the classes here and needs the machine quiet for its whole duration, so it is a scheduled run by a person and not part of the hermetic tier. The held-writer cells replace the old 42.7: the E36 operations are reached through the ids in `after`; their writer-lock hold times are unconfirmed and are measured first. 299 stops all within the bound give 0.0495, and the extension gives 0.0498 (design section 8)."]
+notes = ["Decided by the operator, 2026-12-25: OD-2 A and OD-4 A (the runner class and grading rule of the design, effects as A defines them). The total is a planning figure of about ten thousand stops for the classes here and needs the machine quiet for its whole duration, so it is a scheduled run by a person and not part of the hermetic tier. The held-writer cells replace the old 42.7: the E36 operations are reached through the ids in `after`; their writer-lock hold times are unconfirmed and are measured first. 299 stops all within the bound give 0.0495, and the extension gives 0.0498 (design section 8)."]
 
 [[entry]]
 id = 7
@@ -199,7 +199,7 @@ references = [
   "architecture — _bmad-output/initiative-proven-composable-host/tickets/epic-42-measured-oversight-halt-and-stop/arch-epic-epic-42-measured-oversight-halt-and-stop/contract.yaml (fault_injection, controls)",
   "architecture — _bmad-output/initiative-proven-composable-host/arch-spine-proven-composable-host/arch-spine-proven-composable-host.md (AD-11)",
 ]
-notes = ["The five extra rows wait on OD-6 (open); the gate and the three own rows do not. The retrofit of E35's eight rows is E35's (`asks/ask-e35-fault-injection-retrofit.md`); this story carries them as `retrofit_pending`. The plan checkpoint splits the five rows into a second story if the gate alone is more than one agent's work. The checker today accepts an empty list and runs no test (`xtask/src/check_failure_modes.rs:75`, `:478-500`, `:666-668`)."]
+notes = ["Decided by the operator, 2026-12-25: OD-6 B, so the five extra rows are in scope with the gate and the three own rows. The retrofit of E35's eight rows is E35's (`asks/ask-e35-fault-injection-retrofit.md`); this story carries them as `retrofit_pending`. The plan checkpoint splits the five rows into a second story if the gate alone is more than one agent's work. The checker today accepts an empty list and runs no test (`xtask/src/check_failure_modes.rs:75`, `:478-500`, `:666-668`)."]
 
 [[entry]]
 id = 9
@@ -219,4 +219,4 @@ references = [
   "architecture — _bmad-output/initiative-proven-composable-host/tickets/epic-42-measured-oversight-halt-and-stop/arch-epic-epic-42-measured-oversight-halt-and-stop/arch-epic-epic-42-measured-oversight-halt-and-stop.md#17-slices-and-lanes",
   "prd — _bmad-output/initiative-proven-composable-host/prd-proven-composable-host/prd-proven-composable-host.md (UJ-3)",
 ]
-notes = ["The remote-caller leg uses E39's A2A face (39.2); the A2A real case is not required. The journey does not wait on an open decision beyond those that gate 42.3 and 42.6. If OD-6 is A the journey counts the smaller table; the page says which. The offline kill is tested once against a stopped Host; it is not timed."]
+notes = ["The remote-caller leg uses E39's A2A face (39.2); the A2A real case is not required. All six decisions are decided (2026-12-25); the journey waits on 42.3, whose recorded run needs the operator's go and a named model. OD-6 B is decided, so the journey counts the table with the five extra rows. The offline kill is tested once against a stopped Host; it is not timed."]

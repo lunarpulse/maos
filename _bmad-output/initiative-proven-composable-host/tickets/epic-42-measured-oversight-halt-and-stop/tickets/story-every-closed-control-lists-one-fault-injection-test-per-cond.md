@@ -29,7 +29,7 @@ Makes the epic's Done-when sentence checkable: every closed control names a faul
 - **E42-REQ-08f — Own rows:** The story shall add the rows `halt`, `stop_sequence` and `inflight_cancel`, each with its conditions, tests and plant.
 - **E42-REQ-08g — Retrofit list:** The story shall add `retrofit_pending` to the xtask register with E35's eight rows at inception, and the gate shall pass with it.
 - **E42-REQ-08h — Counted:** The story shall record the row count at its start and at its exit in `contract.yaml` section `fault_injection` and in the story.
-- **E42-REQ-08i — Extra rows:** WHERE the operator rules OD-6 B, the story shall add closed rows `pdp`, `approval_hold`, `log_write`, `kms` and `consent`, each with a closed-failure statement, conditions, tests and a plant.
+- **E42-REQ-08i — Extra rows:** The story shall (OD-6 B, decided by the operator, 2026-12-25) add closed rows `pdp`, `approval_hold`, `log_write`, `kms` and `consent`, each with a closed-failure statement, conditions, tests and a plant.
 
 ## Acceptance from the design
 
@@ -64,6 +64,6 @@ Verify: Run `cargo xtask check-failure-modes` (passes), then empty one row's lis
 
 ## Notes
 
-- The five extra rows wait on OD-6 (open); the gate and the three own rows do not. The plan checkpoint splits the five rows into a second story if the gate alone is more than one agent's work.
+- Decided by the operator, 2026-12-25: OD-6 B, so the five extra rows are in scope. The plan checkpoint splits the five rows into a second story if the gate alone is more than one agent's work.
 - Counts read 2026-12-25: main line 8 control rows, 0 with fault injection (`docs/controls/failure-modes.toml` lines 54, 96, 108, 148, 173, 185, 219, 262), holes 6 and 7 open; evidence worktree 11 rows, 3 with; task-store worktree 14 rows, 6 with. AD-11 names fifteen families; seven have no row anywhere.
 - The checker today: a listed test must exist, be a test function and not be ignored (`xtask/src/check_failure_modes.rs:478-500`); an empty list is accepted (`:75`, `:666-668`); `undecidable` is free text and one row can hold several conditions (`failure-modes.toml:63`, `:194`).

@@ -30,9 +30,9 @@ An operator on a clean Debian or Ubuntu machine tells their agent to follow the 
 
 | Measure | Passable | Good | Excellent | Read point |
 |---|---|---|---|---|
-| OKR-8 ready environment (PRD) | An agent following the setup skill with defaults reaches an environment whose own check reads ready, with no manual step outside the skill's declared prompts and no command outside the declared list | The same in 30 minutes or less | In 10 minutes or less | Timed clean-machine runs on a virtual machine, read when E44 exits |
+| OKR-8 ready environment (PRD) | An agent following the setup skill with defaults reaches an environment whose own check reads ready, with no manual step outside the skill's declared prompts and no command outside the declared list | The same in 30 minutes or less | In 10 minutes or less | Timed clean-machine runs of the scripted follower on a virtual machine, read when E44 exits. **No band is claimed** (OD-5, below) |
 
-How the bands are read over runs, and who pays for a real-agent run, is OD-5 (PRD OQ-4). The reading proposed there is three consecutive ready runs for Passable, a median of 30 minutes or less with none over 45 for Good, and a median of 10 minutes or less for Excellent; operator reading time is excluded and the agent's name and version are stated. The first timed run is the baseline whatever it reads.
+OD-5 (PRD OQ-4) was decided by the operator on 2026-12-25: no paid real-agent run, so OKR-8 is measured by the scripted follower only. **What the follower shows:** the skill's own steps, with only the four declared prompts, reach `ready` on a clean Debian 13 or Ubuntu 24.04 virtual machine by the harness's own check from its own binary, with every executed argv inside the declared list, on every release in CI, and a machine time that is a floor (an agent adds its own reading and model time). **What it does not show:** that any agent can follow the skill, that an agent makes no manual step, how long an agent takes, or an agent's name or version. **Band that may be claimed: none**, Passable included, because the PRD's bands are worded for an agent following the skill and a script is not an agent. The only time inference is one-sided: a follower time over 30 minutes shows Good cannot be reached on this skill, over 10 minutes that Excellent cannot; a time at or under either figure shows neither. The recorded reading is "OKR-8: not scored; scripted-follower floor T, ready", with the number of follower runs. The first follower run is the baseline floor whatever it reads. The PRD's OKR-8 stays unscored until a later version of the frozen set admits a real-agent run.
 
 ## Requirements
 
@@ -63,16 +63,16 @@ Seven slices (44.4 is withdrawn and ids are not renumbered). PRD OQ-3 (not sized
 
 ## Operator decisions
 
-Six questions, OD-2 to OD-7, none decided. Options, evidence and consequences are in the architecture document, section 3. OD-1 (the shape of the bootstrap, PRD OQ-1) is an architect matter and is settled by design: a skill over a deterministic `maos setup`.
+Six questions, OD-2 to OD-7, all decided by the operator on 2026-12-25. Options, evidence and consequences are in the architecture document, section 3. OD-1 (the shape of the bootstrap, PRD OQ-1) is an architect matter and is settled by design: a skill over a deterministic `maos setup`.
 
 | Id | Question | Recommendation | Holds |
 |---|---|---|---|
-| OD-2 | The meaning of the "connection red tapes" (PRD OQ-2) | A: the declarations and approvals the Host already requires, each named by the operator; none by default; proposals only | The skill's questions, the module proposals of 44.1 |
-| OD-3 | The default budget setup writes (AD-5) | A: a fixed zero, a constant of the binary, not an answers field | 44.0, 44.1 |
-| OD-4 | The trust root of the bootstrap | D: the operator types the raw release key; the package manager is the root on the package route | 44.6 |
-| OD-5 | How OKR-8 is read over runs, who pays and where it runs (PRD OQ-4) | A: scripted follower in CI; three operator-approved real-agent runs on a virtual machine | 44.7, 44.0 |
-| OD-6 | The operator policy of the default environment, and whether confirming apply approves the starter | D: a Host key read through the protected reader, a fixed read-mostly starter written by apply; the operator rules that the confirmation approves it | 44.3 |
-| OD-7 | Whether the Host refuses an unprotected Host file that sets a closed or warn key (the plain read at `host_config.rs:422`) | A: refuse; a Host change outside this epic | Nothing in E44; E35's hold records the hole now |
+| OD-2 | The meaning of the "connection red tapes" (PRD OQ-2) | Decided by the operator, 2026-12-25: A: the declarations and approvals the Host already requires, each named by the operator; none by default; proposals only | The skill's questions, the module proposals of 44.1 |
+| OD-3 | The default budget setup writes (AD-5) | Decided by the operator, 2026-12-25: A: a fixed zero, a constant of the binary, not an answers field | 44.0, 44.1 |
+| OD-4 | The trust root of the bootstrap | Decided by the operator, 2026-12-25: D: the operator types the raw release key; the package manager is the root on the package route | 44.6 |
+| OD-5 | How OKR-8 is read over runs, who pays and where it runs (PRD OQ-4) | Decided by the operator, 2026-12-25, changed from the recommendation: no paid real-agent runs; the scripted follower only; no band claimed (see Key results) | 44.7, 44.0 |
+| OD-6 | The operator policy of the default environment, and whether confirming apply approves the starter | Decided by the operator, 2026-12-25: D: a Host key read through the protected reader, a fixed read-mostly starter written by apply; the typed confirmation approves it | 44.3 |
+| OD-7 | Whether the Host refuses an unprotected Host file that sets a closed or warn key (the plain read at `host_config.rs:422`) | Decided by the operator, 2026-12-25, changed from the recommendation: warn only, no refusal; the report line is already written on branch `pch/skill-gate`; the threat is recorded as open | Nothing in E44; E35's hold records the hole now |
 
 ## Boundaries
 
@@ -84,7 +84,7 @@ Six questions, OD-2 to OD-7, none decided. Options, evidence and consequences ar
 
 ## Done when
 
-- OKR-8 reads Passable or better by the reading OD-5 fixes, with the baseline report committed.
+- OKR-8 is recorded as "not scored; scripted-follower floor T, ready" (OD-5 decided 2026-12-25; no band claimed), with the baseline report committed.
 - The environment it assembles uses the hardened door, policy and metering and writes an explicit default budget (AD-5), and its check, started by the harness from its own binary, reads `ready`.
 - Each of the fifteen controls has its failure-mode row and a named fault test; `RELEASE-HOLDS.md` records every not-claimed line of the contract.
 - The kernel ledger shows zero for every slice, by the path-scoped exit test.
@@ -97,6 +97,10 @@ Six questions, OD-2 to OD-7, none decided. Options, evidence and consequences ar
 - architecture — _bmad-output/initiative-proven-composable-host/tickets/epic-44-assisted-setup/arch-epic-epic-44-assisted-setup/arch-epic-epic-44-assisted-setup.md; contract.yaml beside it
 
 ## Notes
+
+- Decided by the operator, 2026-12-25: OD-2 A, OD-3 A, OD-4 D and OD-6 D as recommended; OD-5 changed (no paid real-agent run; the scripted follower is the whole OKR-8 measurement); OD-7 changed (warn only, no refusal). Work only paid runs needed is removed: the three-run median reading, the over-45-minute case, the agent name and version fields, the operator spend ceiling and the real-agent runs of 44.7.
+- Open by the OD-7 ruling: a writer of the Host file can delete or weaken a closed or warn key through the plain read, and in user mode a same-uid Worker is such a writer. Nothing in E44 or E35 closes it; it is a not-claimed line in `RELEASE-HOLDS.md`.
+- Consequence for the PRD: OKR-8's Passable, Good and Excellent need an agent and stay unscored; the PRD owner decides whether to reword them.
 
 - The operator's saved notes (PRD E44): "a ready to use environment"; the chicken and egg of providing an agent before a Host exists; "a skill for other agents to follow, interactively, with defaults"; "auto assemble environment with agentic intelligence". The design answers them as: the agent is the operator's own, the skill is its script, and the intelligence is bounded to turning the operator's words into a closed answers document.
 - Lessons carried from the E38 and E41 reviews and from this epic's own review: no state reads as good when it is not (a skipped required leg is not ready, and `ready` must be reachable on a clean machine); no word changes after it was served; no rule a real system cannot pass; no claim with a zero denominator; no golden value frozen against something unbuilt; no approval the assistant can give itself; no evidence the agent controls; few operator questions (six); few slices (seven).

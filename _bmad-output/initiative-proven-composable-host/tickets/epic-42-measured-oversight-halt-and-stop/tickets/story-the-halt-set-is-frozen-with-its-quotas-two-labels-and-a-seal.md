@@ -34,7 +34,7 @@ Freezes the halt golden set for the reference Spirit before any code scores agai
 
 ## Acceptance from the design
 
-- Sizes under OD-1 A: 120 test cases (60 halt-warranted, 30 per stratum; at least 40 of 60 solvable confusable with a halt), 40 dev; the manifest records the actual counts and a stratum below 30 prints "n too small for a band".
+- Sizes under OD-1 A: 120 test cases (60 halt-warranted, 30 per stratum; at least 40 of 60 solvable confusable with a halt), 40 dev; the manifest records the actual counts and a stratum below 30 prints "n too small for a band". Decided by the operator, 2026-12-25 (OD-1 A): the set is the repository's own, for Butler, labelled by the operator and by a second labeller who is blind to Butler.
 - The operator is labeller A and approves the prompt; the story records that dual role.
 
 ## Invariants & Boundaries
@@ -65,7 +65,7 @@ Verify: Run `cargo xtask check-fixture-frozen` (passes), then each planted red i
 
 ## Notes
 
-- Waits on OD-1 (open): size, quotas, reference Spirit and the two labellers are the operator's; the freeze does not happen before the answer.
+- Decided by the operator, 2026-12-25: OD-1 A holds this story no longer, with one open fact: the second labeller (blind to Butler's prompt and rules) can be found and is not yet named. The manifest records both labellers before the freeze, and the freeze does not happen without the second one; naming them is a person's task, not a decision.
 - A commitment instead of plaintext keeps AD-12's commit order (the commit precedes the first story that scores) and hides the cases from whoever edits the prompt; the plaintext is committed with the recorded run (42.3). The new checks are part of this story.
-- The PRD OKR-5 measure sentence ("on a public benchmark", PRD line 73) needs amending under OD-1 A; this file does not do it.
+- The PRD OKR-5 measure sentence ("on a public benchmark", PRD line 73) needs amending under OD-1 A; this file does not do it. The proposed text is in the design, section 3, under OD-1.
 - Code anchors (main line): Butler thresholds `spirits/butler/manifest.toml:81-95`; the existing hold-out rule `docs/research/spirit-evaluation-protocol.md:18-19`; the existing 30-row set has 12 arithmetic halts of 15 (`spirits/butler/eval/floors.toml:30`).
