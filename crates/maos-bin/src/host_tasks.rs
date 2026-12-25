@@ -8,6 +8,8 @@
 //! replay_window_days = 7        # a key maps to its task while the task lives, then this many days
 //! result_retention_days = 30    # validated; nothing deletes a task row or result yet (story 43.10)
 //! max_store_bytes = 1073741824  # accept refuses at this size; nothing live is evicted
+//! replay_safe_classes = []      # classes a possibly dispatched attempt may be run again for (story 43.5)
+//! max_dispatches = 2            # attempts of one task that may have been dispatched
 //! ```
 //!
 //! Nothing applies `result_retention_days` yet: the sweep that deletes a task row and its sealed result after
@@ -18,7 +20,13 @@
 //! Every key is optional and the absent values are the ones shown (the window is never unbounded).
 //! The Host refuses a configuration whose replay window exceeds the result retention: a key could
 //! then outlive the task it names. Every shape error is a typed `host_config_tasks` refusal.
-//! `replay_safe_classes` and `max_dispatches` belong to stories 43.5 and 43.8 and are not accepted yet.
+//!
+//! `replay_safe_classes` (story 43.5) names the classes of input a recovery may run again after an attempt that
+//! may have been dispatched; absent or empty, no class is re-run. Each entry must be a class this Host knows
+//! ([`crate::task_attempt::is_known_class`]); a class is re-run only if its runner also declares the input
+//! `side_effect_free` or `effect_keyed`, so listing `installed.<spirit>` or free text changes nothing. `max_dispatches`
+//! (default 2, at most [`MAX_DISPATCHES_CAP`]) bounds how many attempts of one task may have been dispatched. A bad
+//! value of either is a typed `host_config_setting` refusal at boot. Story 43.8's recovery is the caller of both.
 
 use crate::host_config::{refuse, HostConfigError, HostConfigKind};
 use serde::Deserialize;
@@ -27,6 +35,10 @@ use std::path::Path;
 pub const DEFAULT_REPLAY_WINDOW_DAYS: u64 = 7;
 pub const DEFAULT_RESULT_RETENTION_DAYS: u64 = 30;
 pub const DEFAULT_MAX_STORE_BYTES: u64 = 1 << 30;
+/// Attempts of one task that may have been dispatched, unless the Host file says otherwise.
+pub const DEFAULT_MAX_DISPATCHES: u32 = 2;
+/// The most `max_dispatches` may be: a task that needs more has a different problem.
+pub const MAX_DISPATCHES_CAP: u32 = 16;
 /// The smallest store the Host accepts: below this the schema alone would fill it.
 const MIN_STORE_BYTES: u64 = 1 << 20;
 const DAY_NS: i64 = 86_400_000_000_000;
@@ -37,14 +49,19 @@ struct TasksSection {
     replay_window_days: Option<u64>,
     result_retention_days: Option<u64>,
     max_store_bytes: Option<u64>,
+    replay_safe_classes: Option<Vec<String>>,
+    max_dispatches: Option<u32>,
 }
 
 /// The validated `[host.tasks]` settings.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TasksSettings {
     pub replay_window_days: u64,
     pub result_retention_days: u64,
     pub max_store_bytes: u64,
+    /// Empty unless the operator lists classes: no class is re-run by default.
+    pub replay_safe_classes: Vec<String>,
+    pub max_dispatches: u32,
 }
 
 impl Default for TasksSettings {
@@ -53,6 +70,8 @@ impl Default for TasksSettings {
             replay_window_days: DEFAULT_REPLAY_WINDOW_DAYS,
             result_retention_days: DEFAULT_RESULT_RETENTION_DAYS,
             max_store_bytes: DEFAULT_MAX_STORE_BYTES,
+            replay_safe_classes: Vec::new(),
+            max_dispatches: DEFAULT_MAX_DISPATCHES,
         }
     }
 }
@@ -79,7 +98,26 @@ impl TasksSettings {
                 .result_retention_days
                 .unwrap_or(defaults.result_retention_days),
             max_store_bytes: section.max_store_bytes.unwrap_or(defaults.max_store_bytes),
+            replay_safe_classes: section.replay_safe_classes.unwrap_or_default(),
+            max_dispatches: section.max_dispatches.unwrap_or(defaults.max_dispatches),
         };
+        for class in &settings.replay_safe_classes {
+            if !crate::task_attempt::is_known_class(class) {
+                return Err(refuse(
+                    HostConfigKind::Setting,
+                    format!("[host.tasks] replay_safe_classes names {class:?}, which is not a class of this Host"),
+                ));
+            }
+        }
+        if settings.max_dispatches == 0 || settings.max_dispatches > MAX_DISPATCHES_CAP {
+            return Err(refuse(
+                HostConfigKind::Setting,
+                format!(
+                    "[host.tasks] max_dispatches must be between 1 and {MAX_DISPATCHES_CAP}, not {}",
+                    settings.max_dispatches
+                ),
+            ));
+        }
         for (name, days) in [
             ("replay_window_days", settings.replay_window_days),
             ("result_retention_days", settings.result_retention_days),
@@ -156,7 +194,7 @@ mod tests {
     #[test]
     fn unknown_keys_zero_values_and_a_tiny_store_are_refused() {
         for text in [
-            "replay_safe_classes = []\n",
+            "replay_safe_classes = \"native.mira.peer_signal\"\n",
             "replay_window_days = 0\n",
             "result_retention_days = 0\n",
             "max_store_bytes = 1024\n",

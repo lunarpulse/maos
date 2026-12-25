@@ -75,6 +75,11 @@ pub use rotation::{
 mod approval_hold;
 mod budget_ledger;
 mod egress_attempt;
+mod task_claims;
+pub use task_claims::{
+    task_claim_charge, task_event_frame_id, ClaimsRetired, TaskAppend, TaskEvent, TaskEventKind,
+    TaskLogError, CLAIM_OVERHEAD_BYTES,
+};
 pub use approval_hold::{HoldAuthority, HoldObservation};
 pub use budget_ledger::WindowOpen;
 pub use egress_attempt::{PendingEgressAttempt, MAX_PENDING_BODY};
@@ -1171,6 +1176,7 @@ impl TransparencyLogAdapter {
             "PRAGMA journal_mode=WAL;"
         })?;
         conn.execute_batch(SCHEMA_SQL)?;
+        task_claims::ensure_claims(conn)?;
         // Story 6.1 — migration: add to_spirit_id column to existing databases
         let _ = conn.execute_batch(
             "ALTER TABLE transparency_log ADD COLUMN to_spirit_id TEXT NOT NULL DEFAULT '';",
@@ -1248,6 +1254,7 @@ impl TransparencyLogAdapter {
         let conn = Connection::open_in_memory().expect("in-memory SQLite must succeed");
         conn.execute_batch(SCHEMA_SQL)
             .expect("schema init must succeed");
+        task_claims::ensure_claims(&conn).expect("in-memory task claim schema init must succeed");
         conn.execute_batch(
             "CREATE INDEX idx_tlog_correlation ON transparency_log(correlation_id, timestamp_ns)",
         )

@@ -10,9 +10,11 @@
 //! One accept path (Story 43.3): the store checks the scoped key and the request fingerprint
 //! inside its accept transaction, so an identical retry returns the original task, its original
 //! operation id and its replay window, and a changed request is a typed conflict. The accept
-//! row `task.<ulid>:accepted` is written after the store commit and before delivery (log before
-//! deliver, I2); a kill between the commit and that row leaves an acknowledged task without one, and
-//! [`DirectedTasks::register`] writes the missing row before it queues the task. A restart reads every task back
+//! row `task.<ulid>:accepted` is appended once (story 43.4) after the store commit and before delivery (log before
+//! deliver, I2), and the store's `acceptance_logged` marker, set after the row, is the only thing that lets a task
+//! be queued. A kill between the commit, the row and the marker leaves the marker at 0;
+//! [`DirectedTasks::reconcile_acceptance`] appends the row (or finds its claim) and sets the marker at boot,
+//! before any Spirit registers (the `acceptance` module holds the whole order). A restart reads every task back
 //! from the store; until story 43.8 the boot rule is [`DirectedTasks::recover_interim`]: a task that never
 //! started runs once, a task left running is failed `interrupted_effect_unknown` and is never delivered again.
 //! A recovery that fails refuses intake for the rest of the process, and an accepted task whose Spirit never
@@ -22,6 +24,10 @@ use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::Duration;
 
+mod acceptance;
+pub use acceptance::Reconciled;
+
+use crate::task_attempt::{effect_key, AttemptContext, ClassDecl, Effect};
 use maos_control::Assertion;
 use maos_task_store::{
     decide, AcceptRequest, Ended, Evidence, Limits, Scope, ScopedKey, StoreError, StoredState,
@@ -260,7 +266,8 @@ pub struct RunFailure {
 
 /// One Spirit's turn-and-answer contract. `run` blocks until the Spirit's answer, or the typed
 /// reason it gave none; it is only ever called from that Spirit's pump, one task at a time.
-/// `task_id` is the host-minted `TaskAssign` frame id. `assertion` is the asserting principal's
+/// `task_id` is the attempt's id as 16 bytes, which is the `TaskAssign` frame id (story 43.5: each dispatch has its
+/// own id, never the task's). `assertion` is the asserting principal's
 /// own assertion when the task carried one (Story 23-2, D-23-2-04 A): the runner makes it the
 /// assertion of every capability mint for its Spirit's pid for exactly the duration of the turn
 /// ([`crate::assertion_supply::enter`]), and never delivers it to the Spirit.
@@ -291,11 +298,42 @@ pub trait TaskRunner: Send + Sync {
         })
     }
 
-    /// Story 43.3 — the class the store records for a task of this Spirit, decided from the input
-    /// at accept: an installed member runs as `installed.<spirit>`; a native runner names its own.
-    fn class_id(&self, spirit_id: &str, peer: bool) -> String {
-        let _ = peer;
-        format!("installed.{spirit_id}")
+    /// Story 43.5 — the class of an input, decided at accept and stored with the task: an installed member runs as
+    /// `installed.<spirit>` with an unknown effect (it has no field for an effect key, so it is never re-run); a
+    /// native runner names its own classes and declares each input's effect.
+    fn class_for(&self, spirit_id: &str, peer: bool, input: &str) -> ClassDecl {
+        let _ = (peer, input);
+        let id = format!("installed.{spirit_id}");
+        let effect = self.effect_of_class(&id);
+        ClassDecl { id, effect }
+    }
+
+    /// The effect this runner declares for the class `class_id` it stored at accept. `Unknown` unless a runner
+    /// says otherwise: an undeclared class is never re-run.
+    fn effect_of_class(&self, class_id: &str) -> Effect {
+        let _ = class_id;
+        Effect::Unknown
+    }
+
+    /// Story 43.5 — [`Self::run`] with the attempt's context (task id, attempt number, class, effect key). A runner
+    /// that needs none of it keeps the default, which runs the turn under the attempt's wire id.
+    fn run_attempt(
+        &self,
+        attempt: &AttemptContext<'_>,
+        text: &str,
+        assertion: Option<&Assertion>,
+    ) -> Result<String, RunFailure> {
+        self.run(attempt.attempt_id, text, assertion)
+    }
+
+    /// Story 43.5 — [`Self::run_peer`] with the attempt's context.
+    fn run_peer_attempt(
+        &self,
+        attempt: &AttemptContext<'_>,
+        text: &str,
+        peer: &PeerTask<'_>,
+    ) -> Result<String, RunFailure> {
+        self.run_peer(attempt.attempt_id, text, peer)
     }
 }
 
@@ -361,6 +399,33 @@ impl Drop for EndUnstartedOnDrop<'_> {
     }
 }
 
+/// What an append-once row write found (story 43.4): the row was inserted by this call, or the log already held it
+/// (its claim exists), in which case nothing was inserted.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RowWrite {
+    Written,
+    AlreadyExists,
+}
+
+/// Why a row of a task could not be appended. Carries no SQL text and no task content.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RowError {
+    /// The append failed and nothing is known to have been written: the task is ended `accept_audit_unavailable`
+    /// (acceptance row) or its terminal row is left for boot.
+    Unavailable(String),
+    /// The log cannot say whether the row exists (its claim table is unreadable). Nothing was inserted, and the
+    /// task is fenced from delivery.
+    Uncertain(String),
+}
+
+impl std::fmt::Display for RowError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Unavailable(why) | Self::Uncertain(why) => f.write_str(why),
+        }
+    }
+}
+
 /// The registry's seam to the kernel: Spirit state, the Transparency Log and halts. The task
 /// record itself is the store's; nothing here reads a task back (the legacy log readers of
 /// [`TaskLog`] serve only the boot import).
@@ -368,20 +433,24 @@ pub trait TaskHost: Send + Sync {
     fn spirit_state(&self, spirit_id: &str) -> SpiritRunState;
     /// Wall-clock nanoseconds since the UNIX epoch (the clock halts are stamped with).
     fn now_ns(&self) -> u64;
-    /// Journal the accept row, after the store commit and before the task can be delivered (I2).
-    fn write_accepted(&self, record: &TaskRecord) -> Result<(), String>;
-    /// Journal the terminal row of a task that gave no answer.
-    fn write_terminal(&self, record: &TaskRecord) -> Result<(), String>;
-    /// The journaled (redacted) answer of `task_id` and the timestamp of its reply row, if the
-    /// row exists.
-    fn reply_result(&self, task_id: &str) -> Option<(String, u64)>;
-    /// Whether the kernel journaled `task.orphaned` for `turn:<task_id>`.
-    fn orphan_row(&self, task_id: &str) -> bool;
+    /// Journal the accept row once, after the store commit and before the task can be delivered (I2). A second
+    /// call for the same task is [`RowWrite::AlreadyExists`] and inserts nothing, also after rotation and expiry.
+    fn write_accepted(&self, record: &TaskRecord) -> Result<RowWrite, RowError>;
+    /// Journal the terminal row of an ended task once (the answer is never in it).
+    fn write_terminal(&self, record: &TaskRecord) -> Result<RowWrite, RowError>;
+    /// The `store_opened` claim naming `store_id`: written at the first open and backfilled for a store an
+    /// earlier build opened; a repeat inserts nothing.
+    fn write_store_opened(&self, store_id: &str) -> Result<RowWrite, RowError>;
+    /// Retirement step 2 for `task_id`: delete its claims, release their bytes and write the metadata row, in one
+    /// log transaction. The number of claims deleted; `0` for a repeat.
+    fn retire_claims(&self, task_id: &str, spirit_id: &str) -> Result<usize, RowError>;
+    /// The journaled (redacted) answer of the attempt `attempt_id` and the timestamp of its reply row, if the
+    /// row exists. The reply is correlated to the attempt: its id is the `TaskAssign` frame id.
+    fn reply_result(&self, attempt_id: &str) -> Option<(String, u64)>;
+    /// Whether the kernel journaled `task.orphaned` for `turn:<attempt_id>`.
+    fn orphan_row(&self, attempt_id: &str) -> bool;
     /// A halt the kernel recorded on `spirit_id` at or after `since_ns`.
     fn halt_since(&self, spirit_id: &str, since_ns: u64) -> Option<TaskHalt>;
-    /// Whether the accept row `task.<id>:accepted` is in the log. `Err` when the log cannot be read: the
-    /// caller then does not know, and writes the row.
-    fn accept_row_written(&self, task_id: &str) -> Result<bool, String>;
 }
 
 /// The legacy door-side key hash: `operator.ask.replay:<sha256(actor, spirit, key)>`. It names a
@@ -536,10 +605,20 @@ pub struct DirectedTasks {
     adopts_backlog: std::sync::atomic::AtomicBool,
     /// Set when the boot recovery failed: every later use of the store answers this error.
     recovery_failure: Mutex<Option<StoreError>>,
+    /// The Host clock of the last claim sweep (`0` before the first), so one pump in ten minutes does it.
+    last_sweep_ns: std::sync::atomic::AtomicU64,
     /// Why a task stays queued, so a hold that lasts is logged once per change.
     holds: HoldLog,
     #[cfg(feature = "online-adapters")]
     peer_completed: tokio::sync::Notify,
+}
+
+/// What the pump takes from the store for one dispatch: the request, the peer if it came from one, and the attempt
+/// that was begun for it.
+struct Dispatch {
+    text: String,
+    peer: Option<String>,
+    attempt: maos_task_store::Attempt,
 }
 
 /// How long an idle or held pump sleeps between checks of its queue and its Spirit.
@@ -557,6 +636,7 @@ impl DirectedTasks {
             assertion_check: Mutex::new(None),
             adopts_backlog: std::sync::atomic::AtomicBool::new(true),
             recovery_failure: Mutex::new(None),
+            last_sweep_ns: std::sync::atomic::AtomicU64::new(0),
             holds: HoldLog::default(),
             #[cfg(feature = "online-adapters")]
             peer_completed: tokio::sync::Notify::new(),
@@ -641,9 +721,9 @@ impl DirectedTasks {
             .store(adopts, std::sync::atomic::Ordering::SeqCst);
     }
 
-    /// The tasks the store holds `accepted` for `spirit_id`, in commit order, each with its accept row in the
-    /// log. A task committed by a boot that was killed before it wrote the row gets the row here, before it can
-    /// be queued (I2); one whose row cannot be written is ended `accept_audit_unavailable`.
+    /// The tasks the store holds `accepted` for `spirit_id` that carry the `acceptance_logged` marker, in commit
+    /// order. The marker is the only thing that lets a task be queued: one without it (its row could not be
+    /// written at boot) stays out and is repaired by the next boot's [`Self::reconcile_acceptance`].
     fn requeue_candidates(&self, spirit_id: &str) -> VecDeque<String> {
         if !self
             .adopts_backlog
@@ -666,18 +746,14 @@ impl DirectedTasks {
             .iter()
             .filter(|task| task.spirit_id == spirit_id && task.state == StoredState::Accepted)
         {
-            // A log that cannot be read cannot say the row exists: write it. A second accept row of one
-            // task is harmless; a delivery with none is not.
-            if !matches!(self.host.accept_row_written(&task.task_id), Ok(true)) {
-                if let Err(error) = self.host.write_accepted(&TaskRecord::from_view(task, None)) {
-                    eprintln!(
-                        "maos: task {} has no accept row and it could not be written ({error})",
-                        task.task_id
-                    );
-                    end_unstarted(store, &task.task_id);
-                    continue;
+            if !task.acceptance_logged {
+                let line = "has no acceptance row in the log yet; it is not queued until a boot writes it";
+                if self.holds.first_time(&task.task_id, line) {
+                    eprintln!("maos: task {} {line}", task.task_id);
                 }
+                continue;
             }
+            store.trace_event("enqueue", Some(&task.task_id));
             waiting.push_back(task.task_id.clone());
         }
         waiting
@@ -1045,7 +1121,8 @@ impl DirectedTasks {
                 return Err(AcceptError::NotDirectable);
             };
             slot.runner
-                .class_id(spirit_id, matches!(who, Submitter::Peer(_)))
+                .class_for(spirit_id, matches!(who, Submitter::Peer(_)), text)
+                .id
         };
         let operation = operation_id.map_or_else(
             || format!("{}.{}", who.origin(), ulid::Ulid::new()),
@@ -1108,9 +1185,22 @@ impl DirectedTasks {
         };
         let written = self.host.write_accepted(&record);
         unstarted.armed = false;
-        if let Err(error) = written {
-            end_unstarted(store, &acceptance.task_id);
-            return Err(AcceptError::Log(error));
+        match written {
+            // The row is in the log (written now, or found by its claim): set the marker. Until it is set the task
+            // is never queued; a failure here leaves it accepted and unqueued, and the next boot sets the marker.
+            Ok(write) => {
+                if let Err(error) = self.confirm_acceptance(store, &acceptance.task_id, write) {
+                    return Err(AcceptError::from_store(&error));
+                }
+            }
+            // The append failed: nothing was written and the task is ended, never delivered.
+            Err(RowError::Unavailable(error)) => {
+                end_unstarted(store, &acceptance.task_id);
+                return Err(AcceptError::Log(error));
+            }
+            // The claim table cannot be read: whether the row exists is not known. Nothing was inserted and the
+            // task is fenced from delivery; the next boot reconciles it.
+            Err(RowError::Uncertain(error)) => return Err(AcceptError::Log(error)),
         }
         if let Some(assertion) = assertion {
             self.lock()
@@ -1133,13 +1223,17 @@ impl DirectedTasks {
             return;
         };
         let mut inner = self.lock();
-        if inner.shutdown || task.state != StoredState::Accepted {
+        // The marker is the only thing that lets a task be queued.
+        if inner.shutdown || task.state != StoredState::Accepted || !task.acceptance_logged {
             return;
         }
         if let Some(slot) = inner.spirits.get_mut(&task.spirit_id) {
             if !slot.queue.iter().any(|queued| queued == task_id)
                 && slot.running.as_deref() != Some(task_id)
             {
+                // The event comes before the push: the pump takes this lock to see the task, so its first
+                // event cannot precede this one.
+                store.trace_event("enqueue", Some(task_id));
                 slot.queue.push_back(task_id.to_owned());
             }
         }
@@ -1217,6 +1311,7 @@ impl DirectedTasks {
         loop {
             let (task_id, runner) = {
                 let mut inner = self.lock();
+                let mut swept = false;
                 loop {
                     if inner.shutdown {
                         return;
@@ -1227,6 +1322,16 @@ impl DirectedTasks {
                     if let Some(front) = slot.queue.front() {
                         break (front.clone(), Arc::clone(&slot.runner));
                     }
+                    // Idle: the registry's lock is released while the log is called (no task mutex is held
+                    // while the rotation gate or the log's writer is taken), then the queue is read again.
+                    if !swept {
+                        drop(inner);
+                        self.maybe_sweep();
+                        inner = self.lock();
+                        swept = true;
+                        continue;
+                    }
+                    swept = false;
                     inner = self
                         .wake
                         .wait_timeout(inner, PUMP_TICK)
@@ -1254,32 +1359,82 @@ impl DirectedTasks {
                 }
             }
             let started_ns = self.host.now_ns();
-            let Some((text, peer)) = self.take_for_turn(spirit_id, &task_id) else {
+            let Some(Dispatch {
+                text,
+                peer,
+                attempt,
+            }) = self.take_for_turn(spirit_id, &task_id)
+            else {
                 continue;
             };
             let assertion = self.lock().assertions.remove(&task_id);
-            let Ok(ulid) = ulid::Ulid::from_string(&task_id) else {
+            let attempt_id = attempt.attempt_id.clone();
+            let refused = |detail: &str| -> Result<String, RunFailure> {
+                Err(RunFailure {
+                    reason: "dispatch_refused",
+                    detail: detail.into(),
+                })
+            };
+            // The dispatch marker is committed and synced before the router (installed Spirits) or `handle_task`
+            // (native Mira) is called. It, and never a log row or the frame-id index, is the evidence that this
+            // attempt may have been dispatched: a failure to commit it dispatches nothing.
+            let marked = match self.store() {
+                Ok(store) => store.mark_dispatching(&task_id, &attempt_id),
+                Err(error) => Err(error),
+            };
+            if !matches!(marked, Ok(true)) {
                 self.finish(
                     spirit_id,
                     &task_id,
+                    &attempt_id,
                     started_ns,
-                    Err(RunFailure {
-                        reason: "dispatch_refused",
-                        detail: "task id is not a ULID".into(),
-                    }),
+                    refused("the dispatch marker could not be committed"),
+                );
+                continue;
+            }
+            #[cfg(feature = "crash-points")]
+            {
+                use crate::crash_points::{
+                    kill_point, ATTEMPT_SECOND_DISPATCH_MARKER_COMMIT, DISPATCH_AFTER_MARKER,
+                    DISPATCH_AFTER_MARKER_THEN_EXPIRY,
+                };
+                if attempt.n == 2 {
+                    kill_point(ATTEMPT_SECOND_DISPATCH_MARKER_COMMIT);
+                }
+                kill_point(DISPATCH_AFTER_MARKER);
+                kill_point(DISPATCH_AFTER_MARKER_THEN_EXPIRY);
+            }
+            let Ok(ulid) = ulid::Ulid::from_string(&attempt_id) else {
+                self.finish(
+                    spirit_id,
+                    &task_id,
+                    &attempt_id,
+                    started_ns,
+                    refused("attempt id is not a ULID"),
                 );
                 continue;
             };
+            let class = ClassDecl {
+                id: attempt.class_id.clone(),
+                effect: runner.effect_of_class(&attempt.class_id),
+            };
+            let context = AttemptContext {
+                task_id: &task_id,
+                attempt_id: ulid.to_bytes(),
+                attempt_n: attempt.n,
+                effect_key: effect_key(&task_id, &class.id),
+                class: &class,
+            };
             let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match &peer {
-                Some(peer) => runner.run_peer(
-                    ulid.to_bytes(),
+                Some(peer) => runner.run_peer_attempt(
+                    &context,
                     &text,
                     &PeerTask {
                         peer,
                         intent: INTENT_A2A_SEND,
                     },
                 ),
-                None => runner.run(ulid.to_bytes(), &text, assertion.as_ref()),
+                None => runner.run_attempt(&context, &text, assertion.as_ref()),
             }))
             .unwrap_or_else(|_| {
                 Err(RunFailure {
@@ -1287,7 +1442,7 @@ impl DirectedTasks {
                     detail: "the Spirit's turn runner panicked".into(),
                 })
             });
-            self.finish(spirit_id, &task_id, started_ns, outcome);
+            self.finish(spirit_id, &task_id, &attempt_id, started_ns, outcome);
         }
     }
 
@@ -1295,7 +1450,7 @@ impl DirectedTasks {
     /// when the task cannot start now: it is left queued (the store is unreadable or its key is
     /// down, retried on the next tick) or dropped from the queue (it ended or was started
     /// elsewhere).
-    fn take_for_turn(&self, spirit_id: &str, task_id: &str) -> Option<(String, Option<String>)> {
+    fn take_for_turn(&self, spirit_id: &str, task_id: &str) -> Option<Dispatch> {
         let held = || {
             let inner = self.lock();
             let _ = self.wake.wait_timeout(inner, PUMP_TICK);
@@ -1311,9 +1466,14 @@ impl DirectedTasks {
             .task(task_id)
             .and_then(|view| store.request_text(task_id).map(|text| (view, text)));
         let (view, text) = match read {
-            Ok((Some(view), Some(text))) if view.state == StoredState::Accepted => (view, text),
+            // Only a task whose acceptance row is logged (the marker) is ever delivered.
+            Ok((Some(view), Some(text)))
+                if view.state == StoredState::Accepted && view.acceptance_logged =>
+            {
+                (view, text)
+            }
             Ok(_) => {
-                // Ended, erased or started by someone else: it is not this pump's to run.
+                // Ended, erased, started by someone else or not yet logged: it is not this pump's to run.
                 self.pop_front_if(spirit_id, task_id);
                 return None;
             }
@@ -1340,9 +1500,13 @@ impl DirectedTasks {
             self.end_unstarted(task_id, "assertion_not_replayable");
             return None;
         }
-        match store.start(task_id) {
-            Ok(true) => self.holds.forget(task_id),
-            Ok(false) => {
+        // The attempt has its own id, committed before anything is dispatched (story 43.5).
+        let attempt = match store.begin_attempt(task_id) {
+            Ok(Some(attempt)) => {
+                self.holds.forget(task_id);
+                attempt
+            }
+            Ok(None) => {
                 self.pop_front_if(spirit_id, task_id);
                 return None;
             }
@@ -1350,6 +1514,17 @@ impl DirectedTasks {
                 self.note_hold(task_id, "could not be started", &error);
                 held();
                 return None;
+            }
+        };
+        #[cfg(feature = "crash-points")]
+        {
+            use crate::crash_points::{
+                kill_point, ATTEMPT_AFTER_BEGIN_COMMIT, ATTEMPT_SECOND_BEGIN_COMMIT,
+            };
+            match attempt.n {
+                1 => kill_point(ATTEMPT_AFTER_BEGIN_COMMIT),
+                2 => kill_point(ATTEMPT_SECOND_BEGIN_COMMIT),
+                _ => {}
             }
         }
         let mut inner = self.lock();
@@ -1359,7 +1534,11 @@ impl DirectedTasks {
         }
         slot.running = Some(task_id.to_owned());
         let peer = (view.origin == ORIGIN_A2A).then_some(view.actor);
-        Some((text, peer))
+        Some(Dispatch {
+            text,
+            peer,
+            attempt,
+        })
     }
 
     fn pop_front_if(&self, spirit_id: &str, task_id: &str) {
@@ -1406,6 +1585,7 @@ impl DirectedTasks {
         &self,
         spirit_id: &str,
         task_id: &str,
+        attempt_id: &str,
         started_ns: u64,
         outcome: Result<String, RunFailure>,
     ) {
@@ -1421,7 +1601,8 @@ impl DirectedTasks {
         let mut failure: Option<&'static str> = None;
         let mut orphaned = false;
         match outcome {
-            Ok(raw) => match self.host.reply_result(task_id) {
+            // The reply row is correlated to the attempt (its id is the frame id), never to the task.
+            Ok(raw) => match self.host.reply_result(attempt_id) {
                 // As journaled, so a live read and a read after a restart are the same bytes.
                 Some((result, _)) => answer = Some(result),
                 // The runner's raw answer is not what was journaled: a peer never receives it.
@@ -1443,7 +1624,7 @@ impl DirectedTasks {
                     );
                 }
                 if run_failure.reason == "session_ended" {
-                    if self.orphan_row_within_grace(task_id) {
+                    if self.orphan_row_within_grace(attempt_id) {
                         orphaned = true;
                     } else {
                         match self.host.spirit_state(spirit_id) {
@@ -1471,9 +1652,7 @@ impl DirectedTasks {
         });
         match self.commit_terminal(task_id, &proposal) {
             Ok(Ended::Won(view)) => {
-                if view.state != StoredState::Completed {
-                    self.journal_terminal(&view);
-                }
+                self.journal_terminal(&view);
                 self.announce_end(&view);
             }
             Ok(_) => {}
@@ -1526,22 +1705,10 @@ impl DirectedTasks {
         let _ = view;
     }
 
-    /// Journal the terminal row `task.<id>:<state>` of a task that gave no answer.
-    fn journal_terminal(&self, view: &TaskView) {
-        let record = TaskRecord::from_view(view, None);
-        if let Err(error) = self.host.write_terminal(&record) {
-            eprintln!(
-                "maos: task {} ended {} but its terminal row was not written: {error}",
-                record.task_id,
-                record.state.as_str()
-            );
-        }
-    }
-
-    fn orphan_row_within_grace(&self, task_id: &str) -> bool {
+    fn orphan_row_within_grace(&self, attempt_id: &str) -> bool {
         let until = std::time::Instant::now() + self.limits.orphan_grace;
         loop {
-            if self.host.orphan_row(task_id) {
+            if self.host.orphan_row(attempt_id) {
                 return true;
             }
             if std::time::Instant::now() >= until {
@@ -1599,41 +1766,73 @@ impl TaskLog {
         format!("maos.task/{task_id}")
     }
 
-    fn write_row(&self, record: &TaskRecord, pid: u32, outcome: &str, payload: serde_json::Value) {
-        let _ = self.log.insert_frame_event_with_correlation(
-            maos_kernel_core::iac::transparency_log::FrameKind::TelemetryEvent,
-            pid,
-            None,
-            &Self::correlation(&record.task_id),
-            &format!("task.{}:{outcome}", record.task_id),
-            payload.to_string().as_bytes(),
-            maos_domain::invariants::i3::FrameOrigin::Kernel,
-        );
+    /// Append one row once through the log's append-once operation (story 43.4): the row and its permanent claim
+    /// commit together, a repeat is `AlreadyExists`, and no failure panics.
+    fn append_once(
+        &self,
+        task_id: &str,
+        kind: maos_kernel_core::iac::transparency_log::TaskEventKind,
+        pid: u32,
+        intent: &str,
+        payload: &serde_json::Value,
+    ) -> Result<RowWrite, RowError> {
+        use maos_kernel_core::iac::transparency_log::{TaskAppend, TaskEvent, TaskLogError};
+        let correlation = Self::correlation(task_id);
+        let body = payload.to_string();
+        let event = TaskEvent {
+            task_id,
+            kind,
+            spirit_pid: pid,
+            intent,
+            correlation_id: &correlation,
+            payload: body.as_bytes(),
+        };
+        match self.log.append_task_event(&event) {
+            Ok(TaskAppend::Written(_)) => Ok(RowWrite::Written),
+            Ok(TaskAppend::AlreadyExists(_)) => Ok(RowWrite::AlreadyExists),
+            Err(error @ TaskLogError::ClaimsUnreadable) => Err(RowError::Uncertain(error.to_string())),
+            Err(error @ TaskLogError::WriteFailed) => Err(RowError::Unavailable(error.to_string())),
+        }
     }
 
-    /// The accept row `task.<id>:accepted`.
-    pub fn write_accepted(&self, record: &TaskRecord, pid: u32) {
-        self.write_row(
-            record,
+    /// The accept row `task.<id>:accepted`, once.
+    ///
+    /// # Errors
+    /// [`RowError::Unavailable`] when the append failed, [`RowError::Uncertain`] when the claim table cannot be read.
+    pub fn write_accepted(&self, record: &TaskRecord, pid: u32) -> Result<RowWrite, RowError> {
+        // An injected append error for the harness: the row is not written and the call fails like a real one.
+        #[cfg(feature = "crash-points")]
+        if crate::crash_points::fault_point(crate::crash_points::AUDIT_APPEND_ONCE_FAULT).is_err() {
+            return Err(RowError::Unavailable(
+                "the acceptance row append was refused".to_owned(),
+            ));
+        }
+        self.append_once(
+            &record.task_id,
+            maos_kernel_core::iac::transparency_log::TaskEventKind::Accepted,
             pid,
-            "accepted",
-            serde_json::json!({
+            &format!("task.{}:accepted", record.task_id),
+            &serde_json::json!({
                 "task_id": record.task_id,
                 "spirit_id": record.spirit_id,
                 "origin": record.origin,
                 "actor": record.actor,
                 "accepted_ns": record.accepted_ns,
             }),
-        );
+        )
     }
 
-    /// The terminal row `task.<id>:<state>` of a task that gave no answer.
-    pub fn write_terminal(&self, record: &TaskRecord, pid: u32) {
-        self.write_row(
-            record,
+    /// The terminal row `task.<id>:<state>` of an ended task, once. It names ids and codes, never the answer.
+    ///
+    /// # Errors
+    /// As [`Self::write_accepted`].
+    pub fn write_terminal(&self, record: &TaskRecord, pid: u32) -> Result<RowWrite, RowError> {
+        self.append_once(
+            &record.task_id,
+            maos_kernel_core::iac::transparency_log::TaskEventKind::Terminal,
             pid,
-            record.state.as_str(),
-            serde_json::json!({
+            &format!("task.{}:{}", record.task_id, record.state.as_str()),
+            &serde_json::json!({
                 "task_id": record.task_id,
                 "spirit_id": record.spirit_id,
                 "state": record.state.as_str(),
@@ -1643,7 +1842,37 @@ impl TaskLog {
                 }),
                 "ended_ns": record.ended_ns,
             }),
-        );
+        )
+    }
+
+    /// The `store_opened` claim of `store_id` (`task.store:opened`), once.
+    ///
+    /// # Errors
+    /// As [`Self::write_accepted`].
+    pub fn write_store_opened(&self, store_id: &str) -> Result<RowWrite, RowError> {
+        self.append_once(
+            &format!("store:{store_id}"),
+            maos_kernel_core::iac::transparency_log::TaskEventKind::StoreOpened,
+            0,
+            "task.store:opened",
+            &serde_json::json!({ "store_id": store_id }),
+        )
+    }
+
+    /// Retirement step 2 for `task_id`: the claims go, their bytes are released and `task.<id>:claims_retired` is
+    /// written, in one log transaction. The number of claims deleted.
+    ///
+    /// # Errors
+    /// As [`Self::write_accepted`].
+    pub fn retire_claims(&self, task_id: &str, pid: u32) -> Result<usize, RowError> {
+        use maos_kernel_core::iac::transparency_log::TaskLogError;
+        self.log
+            .retire_task_claims(task_id, pid)
+            .map(|retired| retired.claims)
+            .map_err(|error| match error {
+                TaskLogError::ClaimsUnreadable => RowError::Uncertain(error.to_string()),
+                TaskLogError::WriteFailed => RowError::Unavailable(error.to_string()),
+            })
     }
 
     /// The rows of `filter`; a failed read is an error, never an empty result.
@@ -1714,23 +1943,6 @@ impl TaskLog {
     /// never uses this form.
     pub fn orphan_row(&self, task_id: &str) -> bool {
         self.try_orphan_row(task_id).unwrap_or(false)
-    }
-
-    /// Whether the accept row `task.<id>:accepted` of `task_id` is in the log.
-    ///
-    /// # Errors
-    /// The log cannot be read.
-    pub fn accept_row_written(&self, task_id: &str) -> Result<bool, String> {
-        use maos_kernel_core::iac::transparency_log::FrameFilter;
-        let intent = format!("task.{task_id}:accepted");
-        Ok(!self
-            .try_rows(FrameFilter {
-                correlation_id: Some(Self::correlation(task_id)),
-                intent: Some(intent),
-                limit: Some(1),
-                ..Default::default()
-            })?
-            .is_empty())
     }
 
     /// The legacy scan (Story 43.3): every task an older binary (or the previous run) accepted
@@ -1944,14 +2156,20 @@ impl TaskHost for KernelTaskHost {
             .as_nanos() as u64
     }
 
-    fn write_accepted(&self, record: &TaskRecord) -> Result<(), String> {
-        self.log.write_accepted(record, self.pid(&record.spirit_id));
-        Ok(())
+    fn write_accepted(&self, record: &TaskRecord) -> Result<RowWrite, RowError> {
+        self.log.write_accepted(record, self.pid(&record.spirit_id))
     }
 
-    fn write_terminal(&self, record: &TaskRecord) -> Result<(), String> {
-        self.log.write_terminal(record, self.pid(&record.spirit_id));
-        Ok(())
+    fn write_terminal(&self, record: &TaskRecord) -> Result<RowWrite, RowError> {
+        self.log.write_terminal(record, self.pid(&record.spirit_id))
+    }
+
+    fn write_store_opened(&self, store_id: &str) -> Result<RowWrite, RowError> {
+        self.log.write_store_opened(store_id)
+    }
+
+    fn retire_claims(&self, task_id: &str, spirit_id: &str) -> Result<usize, RowError> {
+        self.log.retire_claims(task_id, self.pid(spirit_id))
     }
 
     fn reply_result(&self, task_id: &str) -> Option<(String, u64)> {
@@ -1965,9 +2183,5 @@ impl TaskHost for KernelTaskHost {
     fn halt_since(&self, spirit_id: &str, since_ns: u64) -> Option<TaskHalt> {
         let pid = self.scheduler.resolve_pid(spirit_id)?;
         halt_for_task(&self.halt_registry, pid, since_ns)
-    }
-
-    fn accept_row_written(&self, task_id: &str) -> Result<bool, String> {
-        self.log.accept_row_written(task_id)
     }
 }

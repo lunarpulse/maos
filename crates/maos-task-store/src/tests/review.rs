@@ -28,7 +28,7 @@ fn a_fence_raised_while_a_caller_waits_for_the_lock_refuses_that_caller() {
     };
     let starting = {
         let store = Arc::clone(&store);
-        std::thread::spawn(move || store.start("01WAITING").map(|_| ()))
+        std::thread::spawn(move || store.begin_attempt("01WAITING").map(|_| ()))
     };
     // The waiters reach the lock and park there; only then does the holder raise the fence.
     std::thread::sleep(Duration::from_millis(300));
@@ -131,7 +131,7 @@ fn a_terminal_commit_fits_above_the_accept_cap() {
     while let Ok(done) = store.accept(&request(&format!("{filler}{last}"), None)) {
         last = done.task_id;
     }
-    assert!(store.start(&last).expect("start"));
+    assert!(store.begin_attempt(&last).expect("begin").is_some());
     let answer = "a".repeat(60 * 1024);
     let ended = store
         .terminalize(
@@ -263,7 +263,10 @@ fn no_key_port_call_runs_while_the_writer_is_held() {
     let accepted = store
         .accept(&request("text", Some(door_key("K"))))
         .expect("accept");
-    assert!(store.start(&accepted.task_id).expect("start"));
+    assert!(store
+        .begin_attempt(&accepted.task_id)
+        .expect("begin")
+        .is_some());
     store
         .terminalize(
             &accepted.task_id,

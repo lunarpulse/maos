@@ -1174,6 +1174,16 @@ impl IacBusAdapter {
             delegation.map(|(route, role)| route.encode(role))
         };
         let reply_correlation = reply_correlation.or(delegation_correlation);
+        // Story 43.5 (K41) — an injected failure of the assignment row's write: the row is not written, so nothing
+        // is delivered, and the error reaches the caller, which refuses the dispatch.
+        #[cfg(feature = "crash-points")]
+        if matches!(frame.kind, maos_spirit_abi::identity::FrameKind::TaskAssign)
+            && crate::crash::fault_point(crate::crash::ASSIGNMENT_ROW_FAULT).is_err()
+        {
+            return Err(maos_domain::iac_bus_types::IacBusError::SerializationFailed(
+                "the assignment row write was refused".to_owned(),
+            ));
+        }
         let write = if let Some(drr) = &self.drr_scheduler {
             drr.submit_correlated(
                 frame.clone(),

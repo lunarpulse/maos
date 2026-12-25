@@ -564,6 +564,9 @@ pub fn run_turn(
         Ok(Err(error)) => return Err(TurnFailure::DispatchRefused(error.to_string())),
         Err(_) => return Err(TurnFailure::Turn(TurnError::DeadlineExceeded)),
     }
+    // The assignment is delivered and the Spirit is working: the point of `runner.mid_turn`.
+    #[cfg(feature = "crash-points")]
+    crate::crash_points::kill_point(crate::crash_points::RUNNER_MID_TURN);
     turn.wait().map_err(TurnFailure::Turn)
 }
 

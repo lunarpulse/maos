@@ -10,6 +10,22 @@ use std::io::Write as _;
 use std::path::Path;
 use std::sync::Mutex;
 
+static GLOBAL: std::sync::OnceLock<std::sync::Arc<dyn TraceSink>> = std::sync::OnceLock::new();
+
+/// Install the sink the Host's global events go to (an event no task owns: a rotation of the log). One per process, the
+/// first installation wins; the Host installs the same sink its store handle records to.
+pub fn install_global(sink: std::sync::Arc<dyn TraceSink>) -> bool {
+    GLOBAL.set(sink).is_ok()
+}
+
+/// Record a global event (`rotate_and_expire`, `checkpoint`) to the installed sink. A no-op where none is installed,
+/// which is every build without the crash points.
+pub fn global_event(event: &'static str) {
+    if let Some(sink) = GLOBAL.get() {
+        sink.event(event, None, None);
+    }
+}
+
 /// Where trace events go.
 pub trait TraceSink: Send + Sync {
     /// One event. `task` and `attempt` are present as the event's kind requires.

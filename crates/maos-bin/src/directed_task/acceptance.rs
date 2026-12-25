@@ -1,0 +1,245 @@
+//! Story 43.4 — the log side of a task's life: one acceptance row before any delivery, the terminal row after the
+//! commit, the boot reconciliation that repairs whichever a kill left missing, and the retirement of claims.
+//!
+//! The order is fixed and every step is repeatable:
+//!
+//! 1. the store commits the task (`TaskStore::accept`);
+//! 2. the log appends the acceptance row once (`TaskHost::write_accepted`; a repeat is `AlreadyExists`);
+//! 3. the store sets `acceptance_logged` (the only thing that lets a task be queued);
+//! 4. the task is queued, which wakes its pump.
+//!
+//! A kill between two steps leaves the marker at 0 and the row either missing or present with its claim, and boot
+//! ([`DirectedTasks::reconcile_acceptance`]) appends the row (or finds its claim) and sets the marker before any intake
+//! and before any Spirit registers. The terminal row mirrors it: commit, row, `terminal_logged`
+//! ([`DirectedTasks::journal_terminal`], repaired by [`DirectedTasks::reconcile_terminal`]).
+//!
+//! Claims retire in three steps (see `maos_task_store::TaskStore::begin_claim_retirement`): the store marks
+//! `claims_retiring`, the log deletes the claims and writes the metadata row, the store marks `claims_retired`.
+//! No store transaction is open while the log is called, and no registry mutex is held either: the log takes its
+//! rotation gate and its writer lock, and nothing here may hold anything that waits behind them.
+
+// maos-control: task_acceptance_log
+// maos-control: task_claim_retirement
+
+use std::sync::atomic::Ordering;
+
+use maos_task_store::{TaskStore, TaskView};
+
+use super::{DirectedTasks, RowWrite, TaskRecord};
+
+/// How often a running pump looks for claims whose replay window has passed.
+const CLAIM_SWEEP_INTERVAL_NS: u64 = 600_000_000_000;
+
+/// What a reconciliation pass did, task ids only.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Reconciled {
+    /// Rows this pass appended (the log did not have them).
+    pub appended: Vec<String>,
+    /// Tasks whose row was already in the log (a claim existed): only the marker was set.
+    pub already: Vec<String>,
+    /// Tasks that could not be repaired now (the log or the store refused); the next boot tries again.
+    pub deferred: Vec<String>,
+    /// Tasks whose claims were retired.
+    pub retired: Vec<String>,
+}
+
+impl DirectedTasks {
+    /// The acceptance row is in the log (written now or by an earlier call): set the marker. Called by the accept
+    /// path and by boot reconciliation, so both cross the same two kill points.
+    pub(super) fn confirm_acceptance(
+        &self,
+        store: &TaskStore,
+        task_id: &str,
+        write: RowWrite,
+    ) -> Result<(), maos_task_store::StoreError> {
+        if write == RowWrite::Written {
+            store.trace_event("acceptance_append", Some(task_id));
+            #[cfg(feature = "crash-points")]
+            crate::crash_points::kill_point_with(
+                crate::crash_points::AUDIT_APPEND_ONCE_AFTER_COMMIT,
+                "event=accepted",
+            );
+        }
+        store.mark_acceptance_logged(task_id)?;
+        #[cfg(feature = "crash-points")]
+        crate::crash_points::kill_point(crate::crash_points::ACCEPT_AFTER_MARKER);
+        Ok(())
+    }
+
+    /// Journal the terminal row `task.<id>:<state>` of an ended task once, then set `terminal_logged`. `true` when
+    /// the row is in the log and the marker is set. A task whose acceptance row is not yet logged is left for
+    /// [`Self::reconcile_acceptance`] and [`Self::reconcile_terminal`], so the log never holds a terminal row
+    /// before the acceptance row. A failed write is reported and left for boot.
+    pub(super) fn journal_terminal(&self, view: &TaskView) -> bool {
+        let Ok(store) = self.store() else {
+            return false;
+        };
+        if !view.acceptance_logged {
+            return false;
+        }
+        let write = match self.host.write_terminal(&TaskRecord::from_view(view, None)) {
+            Ok(write) => write,
+            Err(error) => {
+                eprintln!(
+                    "maos: task {} ended {} but its terminal row was not written ({error}); the next boot writes it",
+                    view.task_id,
+                    view.state.as_str()
+                );
+                return false;
+            }
+        };
+        // A task that never began an attempt ended by `fail_unstarted`, the one terminal commit the trace records
+        // today; the terminal commits of a task that ran carry their own events from story 43.6.
+        if write == RowWrite::Written && view.current_attempt.is_none() {
+            store.trace_event("terminal_append", Some(&view.task_id));
+        }
+        match store.mark_terminal_logged(&view.task_id) {
+            Ok(_) => true,
+            Err(error) => {
+                eprintln!(
+                    "maos: task {} has its terminal row and the marker could not be set ({error}); the next boot sets it",
+                    view.task_id
+                );
+                false
+            }
+        }
+    }
+
+    /// Boot, before anything is queued: write the `store_opened` claim, then every acceptance row the store holds
+    /// no marker for, oldest commit first, and set each marker. A row that cannot be written leaves its task
+    /// accepted and unqueued (it is never delivered without its row).
+    pub fn reconcile_acceptance(&self) -> Reconciled {
+        let mut report = Reconciled::default();
+        let Ok(store) = self.store() else {
+            return report;
+        };
+        if let Err(error) = self.host.write_store_opened(store.store_id()) {
+            eprintln!("maos: the store_opened claim could not be written ({error})");
+        }
+        let tasks = match store.unlogged_acceptance() {
+            Ok(tasks) => tasks,
+            Err(error) => {
+                eprintln!("maos: the tasks without an acceptance row could not be read ({error})");
+                return report;
+            }
+        };
+        for task in &tasks {
+            let outcome = self
+                .host
+                .write_accepted(&TaskRecord::from_view(task, None))
+                .map_err(|error| error.to_string())
+                .and_then(|write| {
+                    self.confirm_acceptance(store, &task.task_id, write)
+                        .map(|()| write)
+                        .map_err(|error| error.to_string())
+                });
+            match outcome {
+                Ok(RowWrite::Written) => report.appended.push(task.task_id.clone()),
+                Ok(RowWrite::AlreadyExists) => report.already.push(task.task_id.clone()),
+                Err(error) => {
+                    eprintln!(
+                        "maos: task {} has no acceptance row yet ({error}); it is not delivered and the next boot tries again",
+                        task.task_id
+                    );
+                    report.deferred.push(task.task_id.clone());
+                }
+            }
+        }
+        report
+    }
+
+    /// Boot, after the interim recovery: every terminal row the store holds no marker for (the acceptance row goes
+    /// first, so a task still without it is not listed), then the claims whose retirement is due or half done.
+    pub fn reconcile_terminal(&self) -> Reconciled {
+        let mut report = Reconciled::default();
+        let Ok(store) = self.store() else {
+            return report;
+        };
+        match store.unlogged_terminal() {
+            Ok(views) => {
+                for view in &views {
+                    if self.journal_terminal(view) {
+                        report.appended.push(view.task_id.clone());
+                    } else {
+                        report.deferred.push(view.task_id.clone());
+                    }
+                }
+            }
+            Err(error) => {
+                eprintln!("maos: the tasks without a terminal row could not be read ({error})");
+            }
+        }
+        report.retired = self.sweep_claims();
+        report
+    }
+
+    /// Retire the claims of every task that is due at the Host's clock. Ids of the tasks retired.
+    pub fn sweep_claims(&self) -> Vec<String> {
+        let Ok(store) = self.store() else {
+            return Vec::new();
+        };
+        let now = i64::try_from(self.host.now_ns()).unwrap_or(i64::MAX);
+        let due = match store.claims_due(now) {
+            Ok(due) => due,
+            Err(error) => {
+                eprintln!("maos: the claims due for retirement could not be read ({error})");
+                return Vec::new();
+            }
+        };
+        due.iter()
+            .filter(|view| self.retire_claims_of(store, view))
+            .map(|view| view.task_id.clone())
+            .collect()
+    }
+
+    /// The pump's idle hook: sweep at most every [`CLAIM_SWEEP_INTERVAL_NS`], once across all pumps, and only in
+    /// the root that adopts the Host's tasks.
+    pub(super) fn maybe_sweep(&self) {
+        if !self.adopts_backlog.load(Ordering::SeqCst) {
+            return;
+        }
+        let now = self.host.now_ns();
+        let last = self.last_sweep_ns.load(Ordering::SeqCst);
+        if last != 0 && now.saturating_sub(last) < CLAIM_SWEEP_INTERVAL_NS {
+            return;
+        }
+        if self
+            .last_sweep_ns
+            .compare_exchange(last, now.max(1), Ordering::SeqCst, Ordering::SeqCst)
+            .is_ok()
+        {
+            let _ = self.sweep_claims();
+        }
+    }
+
+    /// The three steps for one task. Each is idempotent, and each commits before the next starts, so a kill (or a
+    /// refusal) after any step leaves a state the next call continues from. `true` when all three completed.
+    fn retire_claims_of(&self, store: &TaskStore, view: &TaskView) -> bool {
+        let task_id = view.task_id.as_str();
+        if let Err(error) = store.begin_claim_retirement(task_id) {
+            eprintln!("maos: the claims of task {task_id} could not begin retiring ({error})");
+            return false;
+        }
+        #[cfg(feature = "crash-points")]
+        crate::crash_points::kill_point_with(crate::crash_points::CLAIMS_RETIREMENT_STEP, "step=1");
+        let retired = match self.host.retire_claims(task_id, &view.spirit_id) {
+            Ok(retired) => retired,
+            Err(error) => {
+                eprintln!("maos: the claims of task {task_id} could not be retired ({error}); the next boot repeats the step");
+                return false;
+            }
+        };
+        if retired > 0 && view.current_attempt.is_none() {
+            store.trace_event("claim_retire", Some(task_id));
+        }
+        #[cfg(feature = "crash-points")]
+        crate::crash_points::kill_point_with(crate::crash_points::CLAIMS_RETIREMENT_STEP, "step=2");
+        if let Err(error) = store.finish_claim_retirement(task_id) {
+            eprintln!("maos: the claims of task {task_id} are deleted and the marker could not be set ({error}); the next boot sets it");
+            return false;
+        }
+        #[cfg(feature = "crash-points")]
+        crate::crash_points::kill_point_with(crate::crash_points::CLAIMS_RETIREMENT_STEP, "step=3");
+        true
+    }
+}

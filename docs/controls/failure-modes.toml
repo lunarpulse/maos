@@ -335,6 +335,69 @@ fault_injection = [
 holds = ["43-3.a"]
 owner = "E43"
 
+[[control]]
+id = "task_acceptance_log"
+title = "Task acceptance row"
+guards = "A committed directed task gets exactly one redacted acceptance row in the Transparency Log before it can be delivered (E43 story 43.4). The row is written by the log adapter's fallible append-once operation: under the rotation gate and one IMMEDIATE transaction it inserts the frame row, whose id is a function of the task id and the event kind, together with a permanent claim in `transparency_log_task_events`; a second call returns the original frame id and inserts nothing, also after rotation sealed the row and expiry removed its segment. The store's `acceptance_logged` marker, set only after the row (or its claim) exists, is the only thing that lets a task be queued; a kill between the commit, the row and the marker leaves the marker at 0 and the next boot writes the row once (or finds its claim) and sets it. A failed append ends the task failed `accept_audit_unavailable` and delivers nothing; a claim table that cannot be read inserts nothing and fences delivery of that task. No task text, answer or assertion is in a row or a claim."
+failure_mode = "closed"
+undecidable = "A claim table that cannot be read says nothing about whether the row exists: the append inserts nothing and returns an uncertain error, and the task stays accepted and unqueued until a boot can read the table. An append that fails ends the task accept_audit_unavailable; the append error is never retried into a second insert, because a retry meets the claim if the commit landed."
+codes = []
+tests = [
+  "crates/maos-bin/tests/task_log_43_4.rs::append_error_fails_task_and_never_delivers",
+  "crates/maos-bin/tests/task_log_43_4.rs::an_uncertain_claim_table_fences_delivery_and_inserts_nothing",
+  "crates/maos-bin/tests/task_log_43_4.rs::a_kill_between_the_row_and_the_marker_is_repaired_without_a_second_row",
+  "crates/maos-bin/tests/task_log_43_4.rs::boot_writes_every_missing_row_once_and_a_second_boot_changes_nothing",
+  "crates/maos-iac/src/adapter/transparency_log/tests/claims.rs::a_second_append_returns_the_original_frame_id_and_inserts_nothing",
+  "crates/maos-iac/src/adapter/transparency_log/tests/claims.rs::rotation_and_expiry_leave_the_claim_and_no_second_row_appears",
+  "crates/maos-iac/src/adapter/transparency_log/tests/claims.rs::an_unreadable_claim_table_inserts_nothing_and_says_so",
+]
+fault_injection = [
+  "crates/maos-bin/tests/task_log_43_4.rs::append_error_fails_task_and_never_delivers",
+  "crates/maos-iac/src/adapter/transparency_log/tests/claims.rs::an_unreadable_claim_table_inserts_nothing_and_says_so",
+]
+holds = ["43-4.a"]
+owner = "E43"
+
+[[control]]
+id = "task_claim_retirement"
+title = "Task claim retirement"
+guards = "A task's permanent log claims (accepted, terminal) retire by one three-step rule (E43 story 43.4): when the task is terminal, its terminal row is logged and its replay window has passed, (1) a store transaction sets `claims_retiring`, (2) one log transaction deletes the claims, releases exactly the bytes each was charged from `tlog_state.store_bytes` and writes the metadata row `task.<id>:claims_retired`, (3) a store transaction sets `claims_retired`. Each step is idempotent, each commits before the next starts, no store transaction is open while the log is called, and boot repeats whichever step a kill left pending; a task already retiring is always due. Claims are charged to the evidence counter in the inserting transaction, so rotation never reads them as live data, and only a connection that registered `maos_tlog_writer()` can delete one."
+failure_mode = "closed"
+undecidable = "A step whose outcome is not known is repeated, never skipped: step 1 and step 3 are store markers, and step 2 deletes nothing when no claim remains, so a repeat after a kill releases no byte twice and writes no second metadata row. A task that is not terminal and logged never begins retiring. A claim that cannot be deleted stays, and its task stays retiring."
+codes = []
+tests = [
+  "crates/maos-bin/tests/task_log_43_4.rs::retirement_killed_between_steps_never_fences_a_healthy_task",
+  "crates/maos-iac/src/adapter/transparency_log/tests/claims.rs::a_claim_is_charged_at_insert_and_released_exactly_once_at_retirement",
+  "crates/maos-iac/src/adapter/transparency_log/tests/claims.rs::claims_are_immutable_and_only_the_retirement_path_deletes",
+  "crates/maos-iac/src/adapter/transparency_log/tests/claims.rs::a_long_run_leaves_the_claim_table_and_the_counter_where_they_started",
+  "crates/maos-task-store/src/tests/log_markers.rs::retirement_steps_repeat_safely_and_cannot_skip_the_first",
+]
+fault_injection = [
+  "crates/maos-bin/tests/task_log_43_4.rs::retirement_killed_between_steps_never_fences_a_healthy_task",
+]
+holds = ["43-4.a"]
+owner = "E43"
+
+[[control]]
+id = "task_attempt"
+title = "Task attempts and the dispatch marker"
+guards = "Each dispatch of a directed task is an attempt with an id of its own (E43 story 43.5): `begin_attempt` commits attempt n+1 with a fresh ULID in one store transaction, and that id, never the task's, is the `TaskAssign` frame id, the reply correlation, the `turn:` ledger key and the orphan key, so a retry is a new frame the router writes and delivers instead of a `Duplicate` that delivers nothing. `mark_dispatching` commits and syncs `dispatch_possible = 1` in the store before the router or the native runner is called, and that marker, never a log row or the frame-id index, is the evidence that a dispatch may have happened, so an expired or restored log cannot make a possibly dispatched attempt look never sent. A pure gate answers whether a possibly dispatched attempt may be re-run: only a class the operator lists in `[host.tasks].replay_safe_classes` (empty by default) that its runner declares side-effect-free or effect-keyed, with fewer than `max_dispatches` marked dispatches and no assertion. When the router's assignment-row write fails after the marker, nothing is delivered and the attempt ends failed `dispatch_refused`."
+failure_mode = "closed"
+undecidable = "A marker that cannot be committed dispatches nothing and ends the attempt failed dispatch_refused. A class that is not listed, an effect that is unknown, a task that needs an assertion and a count at max_dispatches are each refused; a class no runner declares is never re-run."
+codes = []
+tests = [
+  "crates/maos-bin/tests/task_attempt_43_5.rs::duplicate_frame_id_is_never_reused_on_retry",
+  "crates/maos-bin/tests/task_attempt_43_5.rs::the_marker_is_committed_before_the_runner_is_called_and_the_attempt_has_its_own_id",
+  "crates/maos-bin/tests/task_attempt_43_5.rs::the_rerun_gate_refuses_each_unsafe_input_and_allows_one_safe_one",
+  "crates/maos-bin/tests/task_attempt_43_5.rs::the_decision_reads_the_store_and_the_loss_of_the_log_does_not_change_it",
+  "crates/maos-task-store/src/tests/attempts.rs::each_attempt_has_its_own_id_and_a_retry_never_reuses_one",
+]
+fault_injection = [
+  "crates/maos-bin/tests/task_attempt_43_5.rs::duplicate_frame_id_is_never_reused_on_retry",
+]
+holds = ["43-5.a"]
+owner = "E43"
+
 [[hole]]
 id = 1
 name = "outbound"

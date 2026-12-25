@@ -64,9 +64,15 @@ fn a_task_ends_once_and_a_second_ender_gets_the_stored_outcome() {
         ),
         "not running yet"
     );
-    assert!(store.start(&accepted.task_id).expect("start"));
+    assert!(store
+        .begin_attempt(&accepted.task_id)
+        .expect("begin")
+        .is_some());
     assert!(
-        !store.start(&accepted.task_id).expect("second start"),
+        store
+            .begin_attempt(&accepted.task_id)
+            .expect("second begin")
+            .is_none(),
         "only one starter wins"
     );
     assert!(
@@ -135,7 +141,7 @@ fn a_task_being_erased_cannot_be_ended_and_a_never_started_task_fails_with_its_r
     let fixture = Fixture::new();
     let store = fixture.open();
     let erasing = store.accept(&request("a", None)).expect("accept");
-    store.start(&erasing.task_id).expect("start");
+    store.begin_attempt(&erasing.task_id).expect("begin");
     store
         .lock()
         .execute(
@@ -181,7 +187,10 @@ fn a_task_being_erased_cannot_be_ended_and_a_never_started_task_fails_with_its_r
         Some("failed:accept_audit_unavailable".to_owned())
     );
     assert!(
-        !store.start(&unstarted.task_id).expect("start"),
+        store
+            .begin_attempt(&unstarted.task_id)
+            .expect("begin")
+            .is_none(),
         "an ended task never starts"
     );
 }

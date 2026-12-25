@@ -8,8 +8,8 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use maos_bin::directed_task::{
-    DirectedTasks, RunFailure, SpiritRunState, TaskHalt, TaskHost, TaskLimits, TaskLog, TaskRecord,
-    TaskRunner, TaskStoreState,
+    DirectedTasks, RowError, RowWrite, RunFailure, SpiritRunState, TaskHalt, TaskHost, TaskLimits,
+    TaskLog, TaskRecord, TaskRunner, TaskStoreState,
 };
 
 use crate::operator_plane_support_24::{Rig, SPIRIT};
@@ -69,22 +69,23 @@ impl TaskHost for LogHost {
             .unwrap_or_default()
             .as_nanos() as u64
     }
-    fn write_accepted(&self, record: &TaskRecord) -> Result<(), String> {
-        self.log.write_accepted(record, 0);
-        Ok(())
+    fn write_accepted(&self, record: &TaskRecord) -> Result<RowWrite, RowError> {
+        self.log.write_accepted(record, 0)
     }
-    fn write_terminal(&self, record: &TaskRecord) -> Result<(), String> {
-        self.log.write_terminal(record, 0);
-        Ok(())
+    fn write_terminal(&self, record: &TaskRecord) -> Result<RowWrite, RowError> {
+        self.log.write_terminal(record, 0)
+    }
+    fn write_store_opened(&self, store_id: &str) -> Result<RowWrite, RowError> {
+        self.log.write_store_opened(store_id)
+    }
+    fn retire_claims(&self, task_id: &str, _spirit_id: &str) -> Result<usize, RowError> {
+        self.log.retire_claims(task_id, 0)
     }
     fn reply_result(&self, task_id: &str) -> Option<(String, u64)> {
         self.log.reply_result(task_id)
     }
     fn orphan_row(&self, task_id: &str) -> bool {
         self.log.orphan_row(task_id)
-    }
-    fn accept_row_written(&self, task_id: &str) -> Result<bool, String> {
-        self.log.accept_row_written(task_id)
     }
     fn halt_since(&self, _spirit_id: &str, _since_ns: u64) -> Option<TaskHalt> {
         None
@@ -154,24 +155,27 @@ impl TaskHost for GatedHost {
     fn now_ns(&self) -> u64 {
         self.inner.now_ns()
     }
-    fn write_accepted(&self, record: &TaskRecord) -> Result<(), String> {
+    fn write_accepted(&self, record: &TaskRecord) -> Result<RowWrite, RowError> {
         self.faults.accept.pass();
         if self.faults.fail_accept.load(Ordering::SeqCst) {
-            return Err("injected accept row failure".into());
+            return Err(RowError::Unavailable("injected accept row failure".into()));
         }
         self.inner.write_accepted(record)
     }
-    fn write_terminal(&self, record: &TaskRecord) -> Result<(), String> {
+    fn write_terminal(&self, record: &TaskRecord) -> Result<RowWrite, RowError> {
         self.inner.write_terminal(record)
     }
-    fn reply_result(&self, task_id: &str) -> Option<(String, u64)> {
-        self.inner.reply_result(task_id)
+    fn write_store_opened(&self, store_id: &str) -> Result<RowWrite, RowError> {
+        self.inner.write_store_opened(store_id)
     }
-    fn orphan_row(&self, task_id: &str) -> bool {
-        self.inner.orphan_row(task_id)
+    fn retire_claims(&self, task_id: &str, spirit_id: &str) -> Result<usize, RowError> {
+        self.inner.retire_claims(task_id, spirit_id)
     }
-    fn accept_row_written(&self, task_id: &str) -> Result<bool, String> {
-        self.inner.accept_row_written(task_id)
+    fn reply_result(&self, attempt_id: &str) -> Option<(String, u64)> {
+        self.inner.reply_result(attempt_id)
+    }
+    fn orphan_row(&self, attempt_id: &str) -> bool {
+        self.inner.orphan_row(attempt_id)
     }
     fn halt_since(&self, spirit_id: &str, since_ns: u64) -> Option<TaskHalt> {
         self.inner.halt_since(spirit_id, since_ns)

@@ -407,13 +407,37 @@ impl Host {
             .unwrap()
     }
 
-    /// `TaskAssign` rows whose frame id is the task id.
+    /// `TaskAssign` rows whose frame id is the id of an attempt of task `id` (story 43.5: each dispatch has its own
+    /// id, which the task store holds). Zero while no attempt has begun.
     fn task_assigns(&self, id: &str) -> i64 {
-        let bytes = ulid::Ulid::from_string(id).unwrap().to_bytes();
-        self.count(
-            "SELECT COUNT(*) FROM transparency_log WHERE frame_id = ?1 AND kind = 0",
-            [&bytes[..]],
+        let path = self.scratch.0.join("home/.maos/tasks/task-store.sqlite3");
+        if !path.exists() {
+            return 0;
+        }
+        let store = Connection::open_with_flags(
+            path,
+            OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
         )
+        .expect("the task store opens read-only");
+        store.busy_timeout(Duration::from_secs(5)).unwrap();
+        let mut statement = store
+            .prepare("SELECT attempt_id FROM attempt WHERE task_id = ?1")
+            .unwrap();
+        let attempts: Vec<String> = statement
+            .query_map([id], |row| row.get::<_, String>(0))
+            .unwrap()
+            .filter_map(Result::ok)
+            .collect();
+        attempts
+            .iter()
+            .map(|attempt| {
+                let bytes = ulid::Ulid::from_string(attempt).unwrap().to_bytes();
+                self.count(
+                    "SELECT COUNT(*) FROM transparency_log WHERE frame_id = ?1 AND kind = 0",
+                    [&bytes[..]],
+                )
+            })
+            .sum()
     }
 }
 

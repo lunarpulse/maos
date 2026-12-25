@@ -66,6 +66,25 @@ pub fn kill_point(point: &str) {
     }
 }
 
+/// A kill point several callers share: armed by its bare name or by `<point>:<qualifier>` (`claims.retirement_step:step=2`).
+/// The announce line carries the bare name.
+pub fn kill_point_with(point: &str, qualifier: &str) {
+    let armed = std::env::var(ARM_VARIABLE).is_ok_and(|value| {
+        value == point
+            || value
+                .strip_prefix(point)
+                .and_then(|rest| rest.strip_prefix(':'))
+                .is_some_and(|rest| rest == qualifier)
+    });
+    if !armed {
+        return;
+    }
+    announce(point);
+    loop {
+        std::thread::park();
+    }
+}
+
 /// A fault point: when armed, announce and return an injected I/O error.
 ///
 /// # Errors

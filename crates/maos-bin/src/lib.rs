@@ -241,6 +241,8 @@ pub mod supervision;
 /// tasks, before any door, installed manifest or native runner is considered.
 #[cfg(feature = "network")]
 pub mod task_boot;
+/// Story 43.5 — attempt context, input classes and the pure re-run gate.
+pub mod task_attempt;
 #[cfg(feature = "network")]
 pub mod tenant_map;
 /// Story 35.9 (AD-21) — the one TLS endpoint: server configuration, certificates, connection

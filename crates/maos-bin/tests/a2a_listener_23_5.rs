@@ -25,8 +25,8 @@ use maos_bin::a2a_listener::{
     ListenerDeps, RefusalReporter, REFUSAL_REPORT_INTERVAL,
 };
 use maos_bin::directed_task::{
-    DirectedTasks, PeerTask, RunFailure, SpiritRunState, TaskHalt, TaskHost, TaskLimits, TaskLog,
-    TaskRecord, TaskRunner, TaskState,
+    DirectedTasks, PeerTask, RowError, RowWrite, RunFailure, SpiritRunState, TaskHalt, TaskHost,
+    TaskLimits, TaskLog, TaskRecord, TaskRunner, TaskState,
 };
 use maos_bin::host_config::{HostConfig, HostConfigError, HostConfigKind};
 use maos_domain::frame::IacFrame;
@@ -62,28 +62,31 @@ impl TaskHost for FakeHost {
             .unwrap()
             .as_nanos() as u64
     }
-    fn write_accepted(&self, record: &TaskRecord) -> Result<(), String> {
+    fn write_accepted(&self, record: &TaskRecord) -> Result<RowWrite, RowError> {
         self.accepted
             .lock()
             .unwrap()
             .insert(record.task_id.clone(), record.clone());
-        Ok(())
+        Ok(RowWrite::Written)
     }
-    fn write_terminal(&self, record: &TaskRecord) -> Result<(), String> {
+    fn write_terminal(&self, record: &TaskRecord) -> Result<RowWrite, RowError> {
         self.terminals
             .lock()
             .unwrap()
             .insert(record.task_id.clone(), record.clone());
-        Ok(())
+        Ok(RowWrite::Written)
+    }
+    fn write_store_opened(&self, _store_id: &str) -> Result<RowWrite, RowError> {
+        Ok(RowWrite::Written)
+    }
+    fn retire_claims(&self, _task_id: &str, _spirit_id: &str) -> Result<usize, RowError> {
+        Ok(0)
     }
     fn reply_result(&self, task_id: &str) -> Option<(String, u64)> {
         self.log.reply_result(task_id)
     }
     fn orphan_row(&self, _task_id: &str) -> bool {
         false
-    }
-    fn accept_row_written(&self, task_id: &str) -> Result<bool, String> {
-        self.log.accept_row_written(task_id)
     }
     fn halt_since(&self, _spirit_id: &str, _since_ns: u64) -> Option<TaskHalt> {
         None

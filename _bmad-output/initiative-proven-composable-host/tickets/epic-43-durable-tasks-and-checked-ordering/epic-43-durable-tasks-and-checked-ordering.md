@@ -61,7 +61,7 @@ Each EARS requirement has exactly one owner. The design and `contract.yaml` give
 - **R12 (43.11; INV-5):** When the Host is restored from backup, a generation manifest shall detect a task store out of step with the log, a missing store and a missing key, and fence; the undetectable paired restore and the unprevented downgrade (detected only from surviving evidence) shall be stated as claim boundaries.
 - **R13 (43.12; INV-5):** Before any policy gate is built, the toolchain shall be pinned, run offline, and proven against the workspace's one Cedar version and the runtime's actual request environment.
 - **R14 (43.13; INV-5):** When an operator policy is changed, the Host shall activate it only if the out-of-process analysis passes the approved schema and property matrix, keep the previous approved snapshot otherwise, boot from the snapshot after a restart, and take its first baseline from a local offline command that enables no ordinary command.
-- **R15 (43.14; INV-4, INV-6):** The crash and model report shall be a release subject that the current offline release verifier accepts and that fails on any change, naming its signing algorithm and its limits.
+- **R15 (43.14; INV-4, INV-6):** The crash and model report, the `maos-policy-check` tool and the pinned cvc5 executable shall be release subjects that the current offline release verifier accepts and that fail on any change; the packages shall install the tool and solver so `maos policy approve` runs, with the solver's licence and digest pin recorded, and `maos preflight` shall say when either is absent or not the pinned one.
 - **R16 (43.15; OKR-7, OKR-1):** When the release journey runs, it shall grade the frozen suite at every declared boundary, re-run all seven control-map legs, verify the model, trace and policy gates and the report, and record the kernel ledger.
 
 ## Story coverage
@@ -82,7 +82,7 @@ Each EARS requirement has exactly one owner. The design and `contract.yaml` give
 | 43.11 | R12 | INV-5 | Backup manifest, restore check, downgrade statement; after 43.10 |
 | 43.12 | R13 | INV-5 | Policy toolchain and schema proof; after 43.0; OD-5 |
 | 43.13 | R14 | INV-5 | Policy activation and snapshot; after 43.12; OD-5 |
-| 43.14 | R15 | INV-4, INV-6 | Report as a release subject; after 43.9, 43.10, 43.11, 43.13 and 36.7 |
+| 43.14 | R15 | INV-4, INV-6 | Report, policy tool and pinned solver as release subjects, packaged; after 43.9, 43.10, 43.11, 43.13 and 36.7 |
 | 43.15 | R16 | OKR-7, OKR-1 | Release journey, verification only; after 43.14 |
 
 Sixteen slices, 43.0 to 43.15, against the PRD's fifteen (range 10 to 21): the opener and key custody are separated from intake cutover; attempt identity precedes the terminal commit and the row projection because both name the attempt; the hole 6 and hole 7 witnesses are one build with two independently failing legs; the policy toolchain proof is separated from persistent activation; the report producer is its own build so the release journey only verifies. Stories 43.0 to 43.2 can start on E35's 35.1; 43.4 waits for E36's 36.2A (the rotation byte counter) and 36.2D (the interlock); 43.14 waits for 36.7. 43.12 and 43.13 touch other files and may run beside 43.3 to 43.11 once the 43.0 fixture commit exists (AD-12).

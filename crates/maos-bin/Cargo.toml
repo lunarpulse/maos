@@ -46,7 +46,7 @@ kms-fault-inject = ["network", "maos-secrets/kms-fault-inject"]
 sso-fault-inject = ["network", "maos-sso/sso-fault-inject"]
 escape-fault-inject = ["maos-escape-detector/escape-fault-inject"]
 # Story 43.2/43.3 — crash points of the task store and the intake (kill and fault hooks the task-crash harness arms). Never in a shipped build: `scripts/check-release-no-crash-points.sh` fails a release artifact that contains one.
-crash-points = ["maos-task-store/crash-points"]
+crash-points = ["maos-task-store/crash-points", "maos-iac/crash-points"]
 
 [dependencies]
 maos-shell = { path = "../maos-shell" }

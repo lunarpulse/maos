@@ -1,8 +1,8 @@
 //! Story 43.3 — what the Host's intake needs beyond accept: the interim state transitions, the peer listing and the
 //! legacy import.
 //!
-//! The transitions here are **interim**. Until story 43.5 adds attempts and 43.6 the terminal authority, a task goes
-//! `accepted` to `running` by [`TaskStore::start`] and ends by exactly two conditional updates and no other route:
+//! The transitions here are **interim**. Until story 43.6 makes the terminal authority attempt-aware, a task goes
+//! `accepted` to `running` by [`TaskStore::begin_attempt`] (story 43.5) and ends by exactly two conditional updates and no other route:
 //! [`TaskStore::fail_unstarted`] (`WHERE state = 'accepted'`) and [`TaskStore::terminalize`] (`WHERE state = 'running'
 //! AND erasing = 0`). Both go through [`decide`], the one pure precedence function: halted over completed over
 //! orphaned over failed. A second caller finds the task already ended and is handed the stored outcome.
@@ -177,32 +177,6 @@ impl TaskStore {
         Ok(value)
     }
 
-    /// `accepted` to `running`, conditional on the task still being `accepted` and not being erased. `false` when
-    /// it was not (another caller started or ended it).
-    ///
-    /// # Errors
-    /// [`StoreError::Fenced`] or [`StoreError::Unavailable`].
-    pub fn start(&self, task_id: &str) -> Result<bool, StoreError> {
-        self.write(|tx| {
-            let seq = next_seq(tx)?;
-            let changed = tx
-                .execute(
-                    "UPDATE task SET state = 'running', commit_seq = ?2
-                     WHERE task_id = ?1 AND state = 'accepted' AND erasing = 0",
-                    params![task_id, seq],
-                )
-                .map_err(db)?;
-            if changed == 1 {
-                tx.execute(
-                    "UPDATE ledger SET commit_seq = ?2 WHERE task_id = ?1",
-                    params![task_id, seq],
-                )
-                .map_err(db)?;
-            }
-            Ok(changed == 1)
-        })
-    }
-
     /// End a task that never started (`WHERE state = 'accepted'`) with a typed reason, without inventing an attempt.
     ///
     /// # Errors
@@ -274,6 +248,13 @@ impl TaskStore {
             tx.execute(
                 "UPDATE ledger SET terminal_code = ?2, commit_seq = ?3 WHERE task_id = ?1",
                 params![task_id, terminal_code(proposal), seq],
+            )
+            .map_err(db)?;
+            // The attempt in flight ends with the task (a task ended before it started has none).
+            tx.execute(
+                "UPDATE attempt SET ended = ?2
+                 WHERE attempt_id = (SELECT current_attempt FROM task WHERE task_id = ?1) AND ended IS NULL",
+                params![task_id, proposal.state.as_str()],
             )
             .map_err(db)?;
             match load(tx, task_id)? {

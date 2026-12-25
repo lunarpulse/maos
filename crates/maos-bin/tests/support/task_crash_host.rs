@@ -258,14 +258,61 @@ impl Host {
         false
     }
 
+    /// The ids a delivery of task `task_id` may carry as its frame id: the ids of its attempts in the task store
+    /// (each dispatch has its own id, story 43.5), and the task id itself for a task an older binary dispatched.
+    /// Read-only, safe on a dead Host and on a live one.
+    pub(crate) fn delivery_ids(&self, task_id: &str) -> Vec<String> {
+        let mut ids = vec![task_id.to_owned()];
+        let path = self.store_dir().join("task-store.sqlite3");
+        if path.exists() {
+            let conn = Connection::open_with_flags(
+                path,
+                OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+            )
+            .expect("the task store opens read-only");
+            conn.busy_timeout(Duration::from_secs(5)).unwrap();
+            let mut stmt = conn
+                .prepare("SELECT attempt_id FROM attempt WHERE task_id = ?1 ORDER BY n")
+                .unwrap();
+            let attempts: Vec<String> = stmt
+                .query_map([task_id], |row| row.get::<_, String>(0))
+                .unwrap()
+                .filter_map(Result::ok)
+                .collect();
+            ids.extend(attempts);
+        }
+        ids
+    }
+
     /// Deliveries of task `id` counted at the receiving end of the Host's delivery: the `task-delivery <id>`
-    /// lines the session loop prints when it takes the frame for the runner, over every life of the Host.
+    /// lines the session loop prints when it takes the frame for the runner, over every life of the Host and
+    /// every attempt of the task.
     pub(crate) fn runner_deliveries(&self, id: &str) -> u32 {
-        let wanted = format!("task-delivery {id}");
+        let wanted: Vec<String> = self
+            .delivery_ids(id)
+            .iter()
+            .map(|delivery| format!("task-delivery {delivery}"))
+            .collect();
         self.stdout_text()
             .lines()
-            .filter(|line| line.trim_end() == wanted)
+            .filter(|line| wanted.iter().any(|want| line.trim_end() == want))
             .count() as u32
+    }
+
+    /// Deliveries per attempt id, counted at the runner (see [`Self::runner_deliveries`]); an id with none is absent.
+    pub(crate) fn runner_deliveries_by_attempt(&self, task_id: &str) -> BTreeMap<String, u32> {
+        let stdout = self.stdout_text();
+        self.delivery_ids(task_id)
+            .into_iter()
+            .filter_map(|delivery| {
+                let wanted = format!("task-delivery {delivery}");
+                let count = stdout
+                    .lines()
+                    .filter(|line| line.trim_end() == wanted)
+                    .count() as u32;
+                (count > 0).then_some((delivery, count))
+            })
+            .collect()
     }
 
     /// The task store's directory in this home.
@@ -511,28 +558,73 @@ impl Host {
             .collect()
     }
 
-    /// `TaskAssign` rows whose frame id is the task id.
-    pub(crate) fn task_assigns(&self, id: &str) -> i64 {
-        let bytes = ulid::Ulid::from_string(id).unwrap().to_bytes();
+    /// Live rows `task.<id>:accepted` in the log: the acceptance row of the task (one, once logged; none after
+    /// its segment expired).
+    pub(crate) fn accept_rows(&self, id: &str) -> i64 {
         self.journal()
             .query_row(
-                "SELECT COUNT(*) FROM transparency_log WHERE frame_id = ?1 AND kind = 0",
-                [&bytes[..]],
+                "SELECT COUNT(*) FROM transparency_log WHERE intent = ?1",
+                [format!("task.{id}:accepted")],
                 |row| row.get(0),
             )
             .unwrap()
     }
 
-    /// Reply rows under `maos.task-reply/<hex of the task id>`.
-    pub(crate) fn reply_rows(&self, id: &str) -> i64 {
-        let bytes = ulid::Ulid::from_string(id).unwrap().to_bytes();
+    /// The frame id the permanent claim of `(id, event_kind)` names, or `None` when there is no claim.
+    pub(crate) fn claim_frame(&self, id: &str, event_kind: &str) -> Option<Vec<u8>> {
         self.journal()
             .query_row(
-                "SELECT COUNT(*) FROM transparency_log WHERE correlation_id = ?1 AND kind = 1",
-                [format!("maos.task-reply/{}", hex::encode(bytes))],
+                "SELECT frame_id FROM transparency_log_task_events WHERE task_id = ?1 AND event_kind = ?2",
+                [id, event_kind],
                 |row| row.get(0),
             )
-            .unwrap()
+            .ok()
+    }
+
+    /// `maosctl` started and not waited for (a verb that blocks on the Host, such as a rotation that stops at a crash
+    /// point).
+    pub(crate) fn ctl_start(&self, args: &[&str]) -> Child {
+        self.command(&sibling("maosctl"))
+            .args(args)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("spawn maosctl")
+    }
+
+    /// `TaskAssign` rows whose frame id is the task id (a task an older binary dispatched) or the id of one of its
+    /// attempts.
+    pub(crate) fn task_assigns(&self, id: &str) -> i64 {
+        self.delivery_ids(id)
+            .iter()
+            .map(|delivery| {
+                let bytes = ulid::Ulid::from_string(delivery).unwrap().to_bytes();
+                self.journal()
+                    .query_row(
+                        "SELECT COUNT(*) FROM transparency_log WHERE frame_id = ?1 AND kind = 0",
+                        [&bytes[..]],
+                        |row| row.get::<_, i64>(0),
+                    )
+                    .unwrap()
+            })
+            .sum()
+    }
+
+    /// Reply rows under `maos.task-reply/<hex of the frame id>`, for the task id and every attempt id.
+    pub(crate) fn reply_rows(&self, id: &str) -> i64 {
+        self.delivery_ids(id)
+            .iter()
+            .map(|delivery| {
+                let bytes = ulid::Ulid::from_string(delivery).unwrap().to_bytes();
+                self.journal()
+                    .query_row(
+                        "SELECT COUNT(*) FROM transparency_log WHERE correlation_id = ?1 AND kind = 1",
+                        [format!("maos.task-reply/{}", hex::encode(bytes))],
+                        |row| row.get::<_, i64>(0),
+                    )
+                    .unwrap()
+            })
+            .sum()
     }
 
     /// Whether the kill event is readable in the log now.
@@ -608,18 +700,29 @@ impl Host {
             )),
             _ => None,
         };
-        let assigns = self.task_assigns(id);
         TaskResult {
             id: id.to_owned(),
             acknowledged,
             last_state: Some(state),
             outcomes: outcome.into_iter().collect(),
-            // On this revision the attempt is the task: its id is the TaskAssign frame id.
-            deliveries: if assigns > 0 {
-                BTreeMap::from([(id.to_owned(), assigns as u32)])
-            } else {
-                BTreeMap::new()
-            },
+            // Each attempt has its own id, which is its TaskAssign frame id (story 43.5); a task an older binary
+            // dispatched is its own attempt.
+            deliveries: self
+                .delivery_ids(id)
+                .into_iter()
+                .filter_map(|delivery| {
+                    let bytes = ulid::Ulid::from_string(&delivery).ok()?.to_bytes();
+                    let rows = self
+                        .journal()
+                        .query_row(
+                            "SELECT COUNT(*) FROM transparency_log WHERE frame_id = ?1 AND kind = 0",
+                            [&bytes[..]],
+                            |row| row.get::<_, i64>(0),
+                        )
+                        .ok()?;
+                    (rows > 0).then_some((delivery, rows as u32))
+                })
+                .collect(),
             effect_observations: None,
             legacy_deliveries: 0,
         }

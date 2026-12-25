@@ -16,8 +16,9 @@ use maos_bin::a2a_authority::{A2aAuthority, AuthorityRefusal, CancelOutcome};
 mod task_store_kit;
 
 use maos_bin::directed_task::{
-    AcceptError, DirectedTasks, PeerTask, RunFailure, SpiritRunState, TaskHalt, TaskHost,
-    TaskLimits, TaskRecord, TaskRunner, TaskState, INTENT_A2A_SEND, ORIGIN_A2A, ORIGIN_DOOR,
+    AcceptError, DirectedTasks, PeerTask, RowError, RowWrite, RunFailure, SpiritRunState,
+    TaskHalt, TaskHost, TaskLimits, TaskRecord, TaskRunner, TaskState, INTENT_A2A_SEND,
+    ORIGIN_A2A, ORIGIN_DOOR,
 };
 use maos_bin::host_config::HostConfig;
 use maos_domain::frame::IacFrame;
@@ -57,7 +58,7 @@ impl TaskHost for FakeHost {
             .unwrap()
             .as_nanos() as u64
     }
-    fn write_accepted(&self, record: &TaskRecord) -> Result<(), String> {
+    fn write_accepted(&self, record: &TaskRecord) -> Result<RowWrite, RowError> {
         if self.panic_next_accept.swap(false, Ordering::SeqCst) {
             panic!("the Transparency Log write failed");
         }
@@ -73,32 +74,33 @@ impl TaskHost for FakeHost {
             .lock()
             .unwrap()
             .insert(record.task_id.clone(), record.clone());
-        Ok(())
+        Ok(RowWrite::Written)
     }
-    fn write_terminal(&self, record: &TaskRecord) -> Result<(), String> {
+    fn write_terminal(&self, record: &TaskRecord) -> Result<RowWrite, RowError> {
         self.terminals
             .lock()
             .unwrap()
             .insert(record.task_id.clone(), record.clone());
-        Ok(())
+        Ok(RowWrite::Written)
     }
-    fn reply_result(&self, task_id: &str) -> Option<(String, u64)> {
-        // The journaled reply row: a peer's task completes only on it, never on the runner's
-        // raw answer.
+    fn write_store_opened(&self, _store_id: &str) -> Result<RowWrite, RowError> {
+        Ok(RowWrite::Written)
+    }
+    fn retire_claims(&self, _task_id: &str, _spirit_id: &str) -> Result<usize, RowError> {
+        Ok(0)
+    }
+    fn reply_result(&self, _attempt_id: &str) -> Option<(String, u64)> {
+        // The journaled reply row of the attempt: a peer's task completes only on it, never on the runner's
+        // raw answer. The reply is correlated to an attempt id the test cannot know ahead, so the fake answers
+        // for any attempt once a task was accepted.
         if self.no_reply.load(Ordering::SeqCst) {
             return None;
         }
-        self.accepted
-            .lock()
-            .unwrap()
-            .contains_key(task_id)
+        (!self.accepted.lock().unwrap().is_empty())
             .then(|| ("journaled answer".to_owned(), self.now_ns()))
     }
     fn orphan_row(&self, _task_id: &str) -> bool {
         false
-    }
-    fn accept_row_written(&self, _task_id: &str) -> Result<bool, String> {
-        Ok(true)
     }
     fn halt_since(&self, _spirit_id: &str, _since_ns: u64) -> Option<TaskHalt> {
         None

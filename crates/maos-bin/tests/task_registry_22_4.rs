@@ -10,9 +10,10 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 use maos_bin::directed_task::{
-    ask_replay_key, halt_for_task, AcceptError, DirectedTasks, RunFailure, SpiritRunState,
-    TaskHalt, TaskHost, TaskLimits, TaskRecord, TaskRunner, TaskState,
+    ask_replay_key, halt_for_task, AcceptError, DirectedTasks, RowError, RowWrite, RunFailure,
+    SpiritRunState, TaskHalt, TaskHost, TaskLimits, TaskRecord, TaskRunner, TaskState,
 };
+use maos_bin::task_attempt::AttemptContext;
 
 const WAIT: Duration = Duration::from_secs(20);
 
@@ -76,9 +77,9 @@ impl TaskHost for FakeHost {
             .as_nanos() as u64
     }
 
-    fn write_accepted(&self, record: &TaskRecord) -> Result<(), String> {
+    fn write_accepted(&self, record: &TaskRecord) -> Result<RowWrite, RowError> {
         if *self.fail_accept_row.lock().unwrap() {
-            return Err("the log refused the row".into());
+            return Err(RowError::Unavailable("the log refused the row".into()));
         }
         self.events
             .lock()
@@ -88,10 +89,10 @@ impl TaskHost for FakeHost {
             .lock()
             .unwrap()
             .insert(record.task_id.clone(), record.clone());
-        Ok(())
+        Ok(RowWrite::Written)
     }
 
-    fn write_terminal(&self, record: &TaskRecord) -> Result<(), String> {
+    fn write_terminal(&self, record: &TaskRecord) -> Result<RowWrite, RowError> {
         self.events.lock().unwrap().push(format!(
             "terminal:{}:{}",
             record.task_id,
@@ -101,21 +102,26 @@ impl TaskHost for FakeHost {
             .lock()
             .unwrap()
             .insert(record.task_id.clone(), record.clone());
-        Ok(())
+        Ok(RowWrite::Written)
     }
 
-    fn reply_result(&self, task_id: &str) -> Option<(String, u64)> {
-        let result = self.replies.lock().unwrap().get(task_id).cloned()?;
+    fn write_store_opened(&self, _store_id: &str) -> Result<RowWrite, RowError> {
+        Ok(RowWrite::Written)
+    }
+
+    fn retire_claims(&self, _task_id: &str, _spirit_id: &str) -> Result<usize, RowError> {
+        Ok(0)
+    }
+
+    fn reply_result(&self, attempt_id: &str) -> Option<(String, u64)> {
+        let result = self.replies.lock().unwrap().get(attempt_id).cloned()?;
         Some((result, self.now_ns()))
     }
 
-    fn orphan_row(&self, _task_id: &str) -> bool {
+    fn orphan_row(&self, _attempt_id: &str) -> bool {
         *self.orphan_all.lock().unwrap()
     }
 
-    fn accept_row_written(&self, _task_id: &str) -> Result<bool, String> {
-        Ok(true)
-    }
     fn halt_since(&self, _spirit_id: &str, since_ns: u64) -> Option<TaskHalt> {
         let (registry, pid) = self.halts.lock().unwrap().clone()?;
         let since = if *self.ignore_since.lock().unwrap() {
@@ -148,15 +154,10 @@ struct GatedRunner {
     host: Arc<FakeHost>,
 }
 
-impl TaskRunner for GatedRunner {
-    fn run(
-        &self,
-        task_id: [u8; 16],
-        text: &str,
-        _assertion: Option<&maos_control::Assertion>,
-    ) -> Result<String, RunFailure> {
-        let id = ulid::Ulid::from_bytes(task_id).to_string();
-        self.events.lock().unwrap().push(format!("run:{id}"));
+impl GatedRunner {
+    /// One turn: the event names the task, and the reply row is keyed by the attempt (the frame id).
+    fn turn(&self, task: &str, attempt: String, text: &str) -> Result<String, RunFailure> {
+        self.events.lock().unwrap().push(format!("run:{task}"));
         self.gate.started.fetch_add(1, Ordering::SeqCst);
         let mut open = self.gate.open.lock().unwrap();
         let until = Instant::now() + WAIT;
@@ -170,8 +171,33 @@ impl TaskRunner for GatedRunner {
             .replies
             .lock()
             .unwrap()
-            .insert(id, format!("answer to {text}"));
+            .insert(attempt, format!("answer to {text}"));
         Ok(format!("live answer to {text}"))
+    }
+}
+
+impl TaskRunner for GatedRunner {
+    fn run(
+        &self,
+        task_id: [u8; 16],
+        text: &str,
+        _assertion: Option<&maos_control::Assertion>,
+    ) -> Result<String, RunFailure> {
+        let id = ulid::Ulid::from_bytes(task_id).to_string();
+        self.turn(&id, id.clone(), text)
+    }
+
+    fn run_attempt(
+        &self,
+        attempt: &AttemptContext<'_>,
+        text: &str,
+        _assertion: Option<&maos_control::Assertion>,
+    ) -> Result<String, RunFailure> {
+        self.turn(
+            attempt.task_id,
+            ulid::Ulid::from_bytes(attempt.attempt_id).to_string(),
+            text,
+        )
     }
 }
 
@@ -183,6 +209,29 @@ struct ScriptedRunner {
     during: Option<Box<dyn Fn() + Send + Sync>>,
 }
 
+impl ScriptedRunner {
+    /// One turn: the event names the task, and the reply row is keyed by the attempt (the frame id).
+    fn turn(&self, task: &str, attempt: String) -> Result<String, RunFailure> {
+        self.host
+            .events
+            .lock()
+            .unwrap()
+            .push(format!("run:{task}"));
+        if let Some(during) = &self.during {
+            during();
+        }
+        if let Ok(answer) = &self.outcome {
+            // The reply row the real session journals before the turn ends.
+            self.host
+                .replies
+                .lock()
+                .unwrap()
+                .insert(attempt, answer.clone());
+        }
+        self.outcome.clone()
+    }
+}
+
 impl TaskRunner for ScriptedRunner {
     fn run(
         &self,
@@ -191,15 +240,19 @@ impl TaskRunner for ScriptedRunner {
         _assertion: Option<&maos_control::Assertion>,
     ) -> Result<String, RunFailure> {
         let id = ulid::Ulid::from_bytes(task_id).to_string();
-        self.host.events.lock().unwrap().push(format!("run:{id}"));
-        if let Some(during) = &self.during {
-            during();
-        }
-        if let Ok(answer) = &self.outcome {
-            // The reply row the real session journals before the turn ends.
-            self.host.replies.lock().unwrap().insert(id, answer.clone());
-        }
-        self.outcome.clone()
+        self.turn(&id, id.clone())
+    }
+
+    fn run_attempt(
+        &self,
+        attempt: &AttemptContext<'_>,
+        _text: &str,
+        _assertion: Option<&maos_control::Assertion>,
+    ) -> Result<String, RunFailure> {
+        self.turn(
+            attempt.task_id,
+            ulid::Ulid::from_bytes(attempt.attempt_id).to_string(),
+        )
     }
 }
 
@@ -525,8 +578,8 @@ fn a_halt_before_the_task_started_is_not() {
     assert_eq!(record.halt, None);
     assert_eq!(
         host.count("terminal:"),
-        0,
-        "a completed task needs no terminal row"
+        1,
+        "a completed task's terminal row is journaled too (story 43.4: the marker that retires its claims needs it)"
     );
     drop(journal_dir);
 }
@@ -826,7 +879,7 @@ fn the_audit_trail_rebuilds_every_end_of_a_task() {
 
     // Completed: the accept row and the reply row the session's route journals.
     let completed = record("probe", TaskState::Queued);
-    log.write_accepted(&completed, 9);
+    let _ = log.write_accepted(&completed, 9);
     let id = ulid::Ulid::from_string(&completed.task_id).unwrap();
     let reply = serde_json::to_vec(&maos_domain::frame::FramePayload::TaskComplete(
         maos_domain::frame::TaskCompletePayload {
@@ -861,7 +914,7 @@ fn the_audit_trail_rebuilds_every_end_of_a_task() {
     );
     // A shell reply row is not a task reply.
     let shell_only = record("probe", TaskState::Queued);
-    log.write_accepted(&shell_only, 9);
+    let _ = log.write_accepted(&shell_only, 9);
     let shell_id = ulid::Ulid::from_string(&shell_only.task_id).unwrap();
     let _ = tl.insert_frame_event_with_correlation(
         FrameKind::TaskComplete,
@@ -882,24 +935,24 @@ fn the_audit_trail_rebuilds_every_end_of_a_task() {
 
     // Halted and failed: the terminal row carries the typed end.
     let mut halted = record("probe", TaskState::Halted);
-    log.write_accepted(&halted, 9);
+    let _ = log.write_accepted(&halted, 9);
     halted.halt = Some(TaskHalt {
         halt_id: "halt-9".into(),
         state: "PendingResolution".into(),
     });
     halted.ended_ns = Some(2_000);
-    log.write_terminal(&halted, 9);
+    let _ = log.write_terminal(&halted, 9);
     assert_eq!(log.read_back(&halted.task_id).unwrap().unwrap(), halted);
     let mut failed = record("probe", TaskState::Failed);
-    log.write_accepted(&failed, 9);
+    let _ = log.write_accepted(&failed, 9);
     failed.reason = Some("deadline_exceeded".into());
     failed.ended_ns = Some(3_000);
-    log.write_terminal(&failed, 9);
+    let _ = log.write_terminal(&failed, 9);
     assert_eq!(log.read_back(&failed.task_id).unwrap().unwrap(), failed);
 
     // Orphaned: the kernel's own `task.orphaned` row, as the crash detector writes it.
     let orphaned = record("probe", TaskState::Queued);
-    log.write_accepted(&orphaned, 9);
+    let _ = log.write_accepted(&orphaned, 9);
     assert!(!log.orphan_row(&orphaned.task_id));
     let _ = tl.insert_frame_event(
         FrameKind::TaskComplete,
@@ -922,7 +975,7 @@ fn the_audit_trail_rebuilds_every_end_of_a_task() {
 
     // Accepted and never finished: interrupted. Never accepted: unknown.
     let stopped = record("probe", TaskState::Queued);
-    log.write_accepted(&stopped, 9);
+    let _ = log.write_accepted(&stopped, 9);
     assert_eq!(
         log.read_back(&stopped.task_id).unwrap().unwrap().state,
         TaskState::Interrupted

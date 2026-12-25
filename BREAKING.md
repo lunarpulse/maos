@@ -16,6 +16,17 @@ The ABI Stability Triple and the compatibility window live in
 [`STABILITY.md`](./STABILITY.md) (generated from workspace state). This file is
 the human-authored change ledger that complements it.
 
+## 2026-12-25 — A directed task's `TaskAssign` frame id is its attempt's id, every ended task has a terminal row, and the log keeps a permanent claim per task row (Stories 43.4 and 43.5, `pch/e43`)
+
+**What changed.** Each dispatch of a directed task is an attempt with an id of its own. The visible differences from the previous build:
+
+1. The `TaskAssign` frame id, the reply row's correlation (`maos.task-reply/<hex>`) and the `task.orphaned` key (`turn:<id>`) of a directed task are the **attempt's id**, not the task's id. A tool that looked a task's assignment or reply row up by the task id now finds none; the attempt ids of a task are in the task store (`attempt` table), and `task show` is unchanged.
+2. The log row `task.<id>:accepted` is written once, by an append-once operation, and a table `transparency_log_task_events` (key task id and event kind) keeps a permanent claim for it, so a repeat writes nothing even after the row's segment expired. A task ended in any state (`completed` included) now gets one terminal row `task.<id>:<state>`, and the rows `task.<id>:claims_retired` and `task.store:opened` are new. A claim is deleted after the task's replay window by a retirement that leaves the metadata row `task.<id>:claims_retired`.
+3. The first start of this build writes one more acceptance row, and one terminal row, for each task of the previous build still inside its replay window (the older build set no marker and no claim). The rows are metadata and repeat the earlier ones.
+4. Two additive `[host.tasks]` keys: `replay_safe_classes` (default empty: nothing is re-run) and `max_dispatches` (default 2, at most 16); a class this Host does not know and a count outside the range are refused at start with `host_config_setting`. Nothing re-runs a task yet: recovery by class arrives with story 43.8.
+
+**Migration:** query the log's `TaskAssign` and reply rows of a task by its attempt ids (read them from the task store), not by the task id. Expect one extra acceptance and terminal row per live task at the first start, and the new `task.<id>:claims_retired` and `task.store:opened` intents in audit exports and alert rules that match on `task.` prefixes. Leave `replay_safe_classes` unset unless story 43.8 is in the build.
+
 ## 2026-12-25 — Directed tasks commit to a sealed task store before they are acknowledged: queued tasks run after a restart, a reused key with other text is refused, and the task error vocabulary is closed (Story 43.3, `pch/e43`)
 
 **What changed.** The operator door's `ask` and the A2A `SendMessage` accept a task only through one sealed SQLite store, `<MAOS home>/tasks/`, with its master key in `<MAOS home>/secrets/task-store-master.key` (or the configured KMS). The visible differences from the previous build:

@@ -26,6 +26,7 @@ compile_error!(
 );
 
 mod accept;
+mod attempts;
 pub mod clock;
 #[cfg(any(feature = "crash-points", test))]
 pub mod crash;
@@ -36,6 +37,7 @@ mod fence;
 mod fs;
 mod intake;
 mod keys;
+mod log_markers;
 pub mod model;
 pub mod schema;
 pub mod seal;
@@ -46,6 +48,7 @@ mod view;
 #[cfg(test)]
 mod tests;
 
+pub use attempts::Attempt;
 pub use clock::{Clock, SystemClock};
 pub use custody::{local_custody, LocalCustody, MASTER_KEY_FILE};
 pub use error::StoreError;

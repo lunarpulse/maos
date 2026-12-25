@@ -33,6 +33,8 @@ maos-spirit-sdk = { path = "../maos-spirit-sdk", optional = true, features = ["s
 [features]
 default = []
 spirit_test = ["dep:maos-spirit-sdk"]
+# Story 43.4 — crash points of the log's append-once and rotation paths (the task-crash harness arms them). Never in a shipped build: `scripts/check-release-no-crash-points.sh` fails a release artifact that has one.
+crash-points = []
 
 [dev-dependencies]
 # The byte-scan probe that tests a connection for secure_delete by behaviour.

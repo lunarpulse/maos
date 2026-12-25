@@ -8,6 +8,10 @@
 //! the same bytes after a restart. Nash stays a bare class object: it is not directable.
 
 use crate::directed_task::{RunFailure, TaskRunner};
+use crate::task_attempt::{
+    AttemptContext, ClassDecl, Effect, CLASS_MIRA_OPERATOR_TURN, CLASS_MIRA_PEER_FREE_TEXT,
+    CLASS_MIRA_PEER_SIGNAL,
+};
 use maos_domain::invariants::i1::CapabilityToken;
 use maos_domain::memory::{MemoryNamespace, MemoryTier, MemoryValue};
 use maos_domain::ports::inference::{
@@ -229,6 +233,7 @@ impl MiraRunner {
         mira: &mira::Mira,
         memory: &dyn mira::DiagnosisMemory,
         route: Option<&dyn mira::AdvisoryRoute>,
+        allow_inference: bool,
     ) -> Result<String, RunFailure> {
         let _serial = match self.serial.try_lock() {
             Ok(guard) => guard,
@@ -250,11 +255,16 @@ impl MiraRunner {
             reason: "dispatch_refused",
             detail: "an assertion scope is already active for this Spirit".into(),
         })?;
+        // The turn is under way: Mira's answer is the one effect, and it is not yet journaled.
+        #[cfg(feature = "crash-points")]
+        crate::crash_points::kill_point(crate::crash_points::RUNNER_MID_TURN);
         let answer = mira
             .handle_task(
                 text,
+                // A re-run of a signal gets no inference port at all: it cannot call one.
                 self.inference
                     .as_deref()
+                    .filter(|_| allow_inference)
                     .map(|port| port as &dyn InferencePort),
                 memory,
                 route,
@@ -297,15 +307,30 @@ impl mira::DiagnosisMemory for PeerDiagnosisMemory {
 }
 
 impl TaskRunner for MiraRunner {
-    /// Story 43.3 — the class stored with the task, decided from the input at accept: Mira's operator
-    /// turn, or her peer turn (which may call inference, so it is not a signal class and no replay
-    /// class lists it).
-    fn class_id(&self, spirit_id: &str, peer: bool) -> String {
+    /// Story 43.5 — the class stored with the task, decided from the input at accept. Mira's operator turn writes
+    /// diagnosis memory and may raise a halt scalar and an advisory: `unknown`. A peer's text that parses as a valid
+    /// `AnomalySignal` before any inference is considered is answered with no inference, memory, halt or advisory:
+    /// `side_effect_free`. Any other peer text may call inference: `unknown`, never re-run.
+    fn class_for(&self, spirit_id: &str, peer: bool, input: &str) -> ClassDecl {
         let _ = spirit_id;
-        if peer {
-            "native.mira.peer_turn".to_owned()
+        let id = if !peer {
+            CLASS_MIRA_OPERATOR_TURN
+        } else if mira::is_signal_text(input) {
+            CLASS_MIRA_PEER_SIGNAL
         } else {
-            "native.mira.operator_turn".to_owned()
+            CLASS_MIRA_PEER_FREE_TEXT
+        };
+        ClassDecl {
+            id: id.to_owned(),
+            effect: self.effect_of_class(id),
+        }
+    }
+
+    fn effect_of_class(&self, class_id: &str) -> Effect {
+        if class_id == CLASS_MIRA_PEER_SIGNAL {
+            Effect::SideEffectFree
+        } else {
+            Effect::Unknown
         }
     }
 
@@ -322,6 +347,27 @@ impl TaskRunner for MiraRunner {
             &self.mira,
             &self.memory,
             self.route.as_deref(),
+            true,
+        )
+    }
+
+    /// The attempt-aware peer turn: a re-run of a `peer_signal` task is handed no inference port.
+    fn run_peer_attempt(
+        &self,
+        attempt: &AttemptContext<'_>,
+        text: &str,
+        peer: &crate::directed_task::PeerTask<'_>,
+    ) -> Result<String, RunFailure> {
+        let _ = peer;
+        let allow_inference = !(attempt.is_rerun() && attempt.class.id == CLASS_MIRA_PEER_SIGNAL);
+        self.turn(
+            attempt.attempt_id,
+            text,
+            None,
+            &self.peer_mira,
+            &PeerDiagnosisMemory,
+            None,
+            allow_inference,
         )
     }
 
@@ -347,6 +393,7 @@ impl TaskRunner for MiraRunner {
             &self.peer_mira,
             &PeerDiagnosisMemory,
             None,
+            true,
         )
     }
 }

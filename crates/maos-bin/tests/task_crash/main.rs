@@ -127,3 +127,93 @@ fn the_frozen_cases_k01_k02_k07_k20_and_k23_grade_on_a_real_host() {
     assert!(report.ok(), "the graded run failed: {fatal:#?}");
     assert_eq!(report.verdict, "pass");
 }
+
+/// Grade one case alone (the grading rule of stories 43.4 and 43.5: the evaluator has no subset mode, and a graded run
+/// with a missing case is an integrity failure, so a story's own test builds a one-case result file and asserts the
+/// case's permitted set with the evaluator library; the full run is story 43.15's). The ordering trace the Host wrote
+/// is kept beside the result for `cargo xtask check-trace`.
+fn grade_one(
+    case: &str,
+    run: impl FnOnce(&graded::Out) -> maos_eval::task_crash::results::CaseResult,
+) {
+    let root = support::root();
+    let fixture = Fixture::load(&root.join("crates/maos-eval/fixtures/task-crash-v1"))
+        .expect("the frozen task-crash fixture loads");
+    let out = graded::Out::new(
+        PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
+            .join("task-crash-graded")
+            .join(case),
+    );
+    let result = run(&out);
+    let results = Results {
+        schema: RESULTS_SCHEMA.to_owned(),
+        revision: fixture.revision.clone(),
+        host: HostInfo {
+            commit: commit_of_tree(),
+            build: "crash-points".to_owned(),
+            ledger_source: "task_store_ledger".to_owned(),
+            delivery_count_source: "runner".to_owned(),
+        },
+        cases: vec![result],
+    };
+    std::fs::write(
+        out.dir.join("results.json"),
+        serde_json::to_vec_pretty(&results).unwrap(),
+    )
+    .unwrap();
+    let options = Options {
+        mode: Mode::Grade,
+        expect_tree_sha256: Some(fixture.tree_sha256.clone()),
+        hooks_declared: Some(
+            hooks_declared_in(&root, &fixture).expect("scan the sources for hooks"),
+        ),
+        evidence_dir: Some(out.evidence_dir()),
+        only: Some(BTreeSet::from([case.to_owned()])),
+    };
+    let report = evaluate(&fixture, &results, &options);
+    std::fs::write(
+        out.dir.join("report.json"),
+        serde_json::to_vec_pretty(&report).unwrap(),
+    )
+    .unwrap();
+    let fatal: Vec<_> = report.all_findings().filter(|f| f.fatal).collect();
+    assert!(report.ok(), "{case} failed the graded run: {fatal:#?}");
+}
+
+macro_rules! graded_case {
+    ($name:ident, $case:literal, $module:ident) => {
+        #[test]
+        #[ignore = "boots real Hosts; run with --features crash-points -- --ignored"]
+        fn $name() {
+            grade_one($case, cases::$module::run);
+        }
+    };
+}
+
+graded_case!(
+    k03_kill_after_store_commit_before_acceptance_row,
+    "K03",
+    k03
+);
+graded_case!(k04_kill_inside_acceptance_append, "K04", k04);
+graded_case!(
+    k05_kill_after_acceptance_row_before_marker,
+    "K05",
+    k05
+);
+graded_case!(k06_kill_after_marker_before_enqueue, "K06", k06);
+graded_case!(
+    k19_rotation_and_expiry_between_kill_and_restart,
+    "K19",
+    k19
+);
+graded_case!(
+    k40_acceptance_append_fault_fails_the_task_and_delivers_nothing,
+    "K40",
+    k40
+);
+graded_case!(
+    k41_assignment_row_fault_refuses_the_dispatch_and_delivers_nothing,
+    "K41",
+    k41
+);

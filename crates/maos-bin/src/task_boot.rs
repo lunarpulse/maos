@@ -68,7 +68,12 @@ pub struct TaskStoreBoot {
 #[cfg(feature = "crash-points")]
 fn traced(store: TaskStore, dir: &Path) -> TaskStore {
     match maos_task_store::trace::JsonLinesTrace::append(&dir.join("task-trace.jsonl")) {
-        Ok(sink) => store.with_trace(Arc::new(sink)),
+        Ok(sink) => {
+            let sink = Arc::new(sink);
+            // The rotation task records its events to the same file, in the same order.
+            maos_task_store::trace::install_global(sink.clone());
+            store.with_trace(sink)
+        }
         Err(error) => {
             eprintln!("maos: the ordering trace cannot be written: {error}");
             store

@@ -5307,7 +5307,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     } else {
         let settings = host_boot
             .as_ref()
-            .map(|(host, _)| *host.tasks())
+            .map(|(host, _)| host.tasks().clone())
             .unwrap_or_default();
         let booted = maos_bin::task_boot::open_and_import(
             maos_domain::operator_door::maos_home()
@@ -5366,6 +5366,19 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         // `interrupted_effect_unknown` and never delivered again; an accepted one waits for its Spirit.
         // A recovery that fails refuses intake for the rest of the process (the registry holds the error).
         if intake_open {
+            // Only the root the Host file describes repairs the log rows of the tasks an earlier process
+            // accepted: acceptance rows first (a task is queued only with its marker), then, after the
+            // interim recovery has ended what it ends, the terminal rows and the claims due for retirement.
+            let repairs_log = host_boot.is_some();
+            if repairs_log {
+                let report = registry.reconcile_acceptance();
+                eprintln!(
+                    "maos: task log: {} acceptance row(s) written, {} already present, {} deferred",
+                    report.appended.len(),
+                    report.already.len(),
+                    report.deferred.len()
+                );
+            }
             match registry.recover_interim() {
                 Ok(report) => eprintln!(
                     "maos: task recovery: {} interrupted (never redelivered), {} failed assertion_not_replayable",
@@ -5376,6 +5389,15 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                     "maos: task recovery failed ({}): {error}; the store refuses asks for this run",
                     error.code()
                 ),
+            }
+            if repairs_log {
+                let report = registry.reconcile_terminal();
+                eprintln!(
+                    "maos: task log: {} terminal row(s) written, {} deferred, claims retired for {} task(s)",
+                    report.appended.len(),
+                    report.deferred.len(),
+                    report.retired.len()
+                );
             }
         }
         // Only the root the Host file describes runs and settles the tasks an earlier process accepted.

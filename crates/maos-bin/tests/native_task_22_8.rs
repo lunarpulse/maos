@@ -9,8 +9,8 @@
 mod task_store_kit;
 
 use maos_bin::directed_task::{
-    halt_for_task, AcceptError, DirectedTasks, SpiritRunState, TaskHalt, TaskHost, TaskLimits,
-    TaskLog, TaskRecord, TaskState,
+    halt_for_task, AcceptError, DirectedTasks, RowError, RowWrite, SpiritRunState, TaskHalt,
+    TaskHost, TaskLimits, TaskLog, TaskRecord, TaskState,
 };
 use maos_bin::native_task::{MiraRunner, PidBoundDiagnosisMemory, PidSource};
 use maos_domain::halt::HaltReceipt;
@@ -125,14 +125,20 @@ impl TaskHost for LogHost {
             .as_nanos() as u64
     }
 
-    fn write_accepted(&self, record: &TaskRecord) -> Result<(), String> {
-        self.log.write_accepted(record, PID);
-        Ok(())
+    fn write_accepted(&self, record: &TaskRecord) -> Result<RowWrite, RowError> {
+        self.log.write_accepted(record, PID)
     }
 
-    fn write_terminal(&self, record: &TaskRecord) -> Result<(), String> {
-        self.log.write_terminal(record, PID);
-        Ok(())
+    fn write_terminal(&self, record: &TaskRecord) -> Result<RowWrite, RowError> {
+        self.log.write_terminal(record, PID)
+    }
+
+    fn write_store_opened(&self, store_id: &str) -> Result<RowWrite, RowError> {
+        self.log.write_store_opened(store_id)
+    }
+
+    fn retire_claims(&self, task_id: &str, _spirit_id: &str) -> Result<usize, RowError> {
+        self.log.retire_claims(task_id, PID)
     }
 
     fn reply_result(&self, task_id: &str) -> Option<(String, u64)> {
@@ -143,9 +149,6 @@ impl TaskHost for LogHost {
         self.log.orphan_row(task_id)
     }
 
-    fn accept_row_written(&self, task_id: &str) -> Result<bool, String> {
-        self.log.accept_row_written(task_id)
-    }
     fn halt_since(&self, _spirit_id: &str, since_ns: u64) -> Option<TaskHalt> {
         halt_for_task(&self.registry, PID, since_ns)
     }
@@ -279,8 +282,26 @@ fn mira_answers_a_directed_task_and_its_reply_row_is_journaled() {
 
     // The reply row is in the log before `completed`, and a registry that never ran the task
     // (a restarted Host) reads the same bytes back from it.
+    // The reply row is correlated to the attempt (its id is the frame id), not to the task.
+    let attempt = match &kernel.store {
+        maos_bin::directed_task::TaskStoreState::Open(store) => store
+            .attempts(&accepted.task_id)
+            .expect("read the attempts")
+            .first()
+            .expect("the task ran once")
+            .attempt_id
+            .clone(),
+        maos_bin::directed_task::TaskStoreState::Refused(error) => panic!("{error}"),
+    };
+    assert_ne!(attempt, accepted.task_id, "each dispatch has its own id");
+    assert!(
+        TaskLog::new(Arc::clone(&kernel.tl))
+            .reply_result(&accepted.task_id)
+            .is_none(),
+        "no reply row is keyed by the task id"
+    );
     let row = TaskLog::new(Arc::clone(&kernel.tl))
-        .reply_result(&accepted.task_id)
+        .reply_result(&attempt)
         .expect("the reply row precedes the answer");
     assert_eq!(Some(row.0.as_str()), record.result.as_deref());
     let restarted = kernel.tasks();

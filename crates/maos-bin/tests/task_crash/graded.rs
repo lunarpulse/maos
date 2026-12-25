@@ -1,7 +1,7 @@
 //! What every graded case needs: the evidence directory, task records read at the runner's count, and the ledger
 //! labelled by the one request the case issues.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 use std::path::PathBuf;
 use std::process::{Child, Output};
 use std::time::{Duration, Instant};
@@ -89,12 +89,8 @@ pub(crate) fn labelled(ids: &BTreeSet<String>, label: &str) -> Vec<LedgerEntry> 
 pub(crate) fn read_task(host: &Host, id: &str, acknowledged: bool) -> TaskResult {
     let mut task = host.read_task(id, acknowledged);
     std::thread::sleep(Duration::from_secs(2));
-    let delivered = host.runner_deliveries(id);
-    task.deliveries = if delivered > 0 {
-        BTreeMap::from([(id.to_owned(), delivered)])
-    } else {
-        BTreeMap::new()
-    };
+    // Counted at the runner, per attempt id (each dispatch has its own id, story 43.5).
+    task.deliveries = host.runner_deliveries_by_attempt(id);
     task
 }
 

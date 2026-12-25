@@ -7,7 +7,8 @@
 use std::sync::Arc;
 
 use maos_bin::directed_task::{
-    ask_replay_key, DirectedTasks, TaskLimits, TaskLog, TaskRecord, TaskState, TaskStoreState,
+    ask_replay_key, DirectedTasks, RowError, RowWrite, TaskLimits, TaskLog, TaskRecord, TaskState,
+    TaskStoreState,
 };
 use maos_bin::directed_task::{SpiritRunState, TaskHalt, TaskHost};
 use maos_iac::adapter::mailbox::{reply_correlation, ReplyLabel};
@@ -61,7 +62,7 @@ fn old_binary_wrote(
     id: &str,
     accepted_ns: u64,
 ) {
-    task_log.write_accepted(&record(id, accepted_ns), 0);
+    let _ = task_log.write_accepted(&record(id, accepted_ns), 0);
     let _ = log; // the accept row is the only row every task has
 }
 
@@ -103,20 +104,23 @@ impl TaskHost for Quiet {
     fn now_ns(&self) -> u64 {
         1
     }
-    fn write_accepted(&self, _: &TaskRecord) -> Result<(), String> {
-        Ok(())
+    fn write_accepted(&self, _: &TaskRecord) -> Result<RowWrite, RowError> {
+        Ok(RowWrite::Written)
     }
-    fn write_terminal(&self, _: &TaskRecord) -> Result<(), String> {
-        Ok(())
+    fn write_terminal(&self, _: &TaskRecord) -> Result<RowWrite, RowError> {
+        Ok(RowWrite::Written)
+    }
+    fn write_store_opened(&self, _: &str) -> Result<RowWrite, RowError> {
+        Ok(RowWrite::Written)
+    }
+    fn retire_claims(&self, _: &str, _: &str) -> Result<usize, RowError> {
+        Ok(0)
     }
     fn reply_result(&self, _: &str) -> Option<(String, u64)> {
         None
     }
     fn orphan_row(&self, _: &str) -> bool {
         false
-    }
-    fn accept_row_written(&self, _task_id: &str) -> Result<bool, String> {
-        Ok(true)
     }
     fn halt_since(&self, _: &str, _: u64) -> Option<TaskHalt> {
         None

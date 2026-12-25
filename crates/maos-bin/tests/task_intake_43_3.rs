@@ -11,8 +11,8 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use maos_bin::directed_task::{
-    AcceptError, DirectedTasks, RunFailure, SpiritRunState, TaskHalt, TaskHost, TaskLimits,
-    TaskRecord, TaskRunner, TaskState, TaskStoreState,
+    AcceptError, DirectedTasks, RowError, RowWrite, RunFailure, SpiritRunState, TaskHalt, TaskHost,
+    TaskLimits, TaskRecord, TaskRunner, TaskState, TaskStoreState,
 };
 use maos_task_store::{Clock, SealKeys, StoreConfig, StoreError, StoredState, TaskStore};
 
@@ -53,33 +53,39 @@ impl TaskHost for Host {
     fn now_ns(&self) -> u64 {
         1
     }
-    fn write_accepted(&self, record: &TaskRecord) -> Result<(), String> {
+    /// Append once, as the log's claim does: a second call for the same task is `AlreadyExists`.
+    fn write_accepted(&self, record: &TaskRecord) -> Result<RowWrite, RowError> {
         if self.fail_accept.load(Ordering::SeqCst) {
-            return Err("injected accept row failure".into());
+            return Err(RowError::Unavailable("injected accept row failure".into()));
         }
-        self.rows
-            .lock()
-            .unwrap()
-            .push(format!("accepted {}", record.task_id));
-        Ok(())
+        let row = format!("accepted {}", record.task_id);
+        let mut rows = self.rows.lock().unwrap();
+        if rows.contains(&row) {
+            return Ok(RowWrite::AlreadyExists);
+        }
+        rows.push(row);
+        Ok(RowWrite::Written)
     }
-    fn write_terminal(&self, record: &TaskRecord) -> Result<(), String> {
-        self.rows.lock().unwrap().push(format!(
-            "terminal {} {}",
-            record.task_id,
-            record.state.as_str()
-        ));
-        Ok(())
+    fn write_terminal(&self, record: &TaskRecord) -> Result<RowWrite, RowError> {
+        let row = format!("terminal {} {}", record.task_id, record.state.as_str());
+        let mut rows = self.rows.lock().unwrap();
+        if rows.contains(&row) {
+            return Ok(RowWrite::AlreadyExists);
+        }
+        rows.push(row);
+        Ok(RowWrite::Written)
     }
-    fn reply_result(&self, task_id: &str) -> Option<(String, u64)> {
-        Some((self.replies.lock().unwrap().get(task_id)?.clone(), 2))
+    fn write_store_opened(&self, _store_id: &str) -> Result<RowWrite, RowError> {
+        Ok(RowWrite::Written)
     }
-    fn orphan_row(&self, _task_id: &str) -> bool {
+    fn retire_claims(&self, _task_id: &str, _spirit_id: &str) -> Result<usize, RowError> {
+        Ok(0)
+    }
+    fn reply_result(&self, attempt_id: &str) -> Option<(String, u64)> {
+        Some((self.replies.lock().unwrap().get(attempt_id)?.clone(), 2))
+    }
+    fn orphan_row(&self, _attempt_id: &str) -> bool {
         false
-    }
-    fn accept_row_written(&self, task_id: &str) -> Result<bool, String> {
-        let wanted = format!("accepted {task_id}");
-        Ok(self.rows.lock().unwrap().iter().any(|row| *row == wanted))
     }
     fn halt_since(&self, _spirit_id: &str, _since_ns: u64) -> Option<TaskHalt> {
         None
@@ -440,7 +446,10 @@ fn the_interim_boot_rule_fails_running_and_runs_accepted_once() {
         };
         let running = store.accept(&request("was running")).expect("accept");
         let queued = store.accept(&request("never started")).expect("accept");
-        assert!(store.start(&running.task_id).expect("start"));
+        assert!(store
+            .begin_attempt(&running.task_id)
+            .expect("begin")
+            .is_some());
         (running.task_id, queued.task_id)
         // The first Host dies here: the store handle drops, the lock is released.
     };
@@ -452,6 +461,7 @@ fn the_interim_boot_rule_fails_running_and_runs_accepted_once() {
         TaskStoreState::Open(Arc::clone(&store)),
         TaskLimits::default(),
     );
+    tasks.reconcile_acceptance();
     let report = tasks.recover_interim().expect("recover");
     assert_eq!(report.interrupted, vec![running_id.clone()]);
     let turns = Arc::new(Turns {
@@ -531,6 +541,7 @@ fn an_accepted_task_whose_spirit_never_registers_ends_spirit_unloaded() {
     let kept = commit(&store, "probe", "still has a Spirit", false);
     let host = Arc::new(Host::default());
     let tasks = restarted(&store, &host);
+    tasks.reconcile_acceptance();
     tasks.recover_interim().expect("recover");
     let turns = quiet_turns(&host);
     tasks.register("probe", turns.clone());
@@ -550,10 +561,11 @@ fn an_accepted_task_whose_spirit_never_registers_ends_spirit_unloaded() {
     );
 }
 
-/// I2 in the kill window: a task committed by a boot that died before it wrote the accept row gets the row when its
-/// Spirit registers, before the task can run; a task whose row exists gets no second one.
+/// I2 in the kill window: a task committed by a boot that died before it wrote the accept row gets the row at the
+/// next boot's reconciliation, before its Spirit registers and before the task can run; a task whose row exists
+/// gets no second one and only its marker.
 #[test]
-fn register_writes_the_accept_row_a_killed_ask_never_wrote() {
+fn boot_reconciliation_writes_the_accept_row_a_killed_ask_never_wrote() {
     let dir = tempfile::tempdir().expect("temp dir");
     let clock = Arc::new(ManualClock(AtomicI64::new(1_000 * DAY_NS)));
     let store = open_store(dir.path(), &clock);
@@ -562,6 +574,10 @@ fn register_writes_the_accept_row_a_killed_ask_never_wrote() {
     let host = Arc::new(Host::default());
     host.rows.lock().unwrap().push(format!("accepted {logged}"));
     let tasks = restarted(&store, &host);
+    let reconciled = tasks.reconcile_acceptance();
+    assert_eq!(reconciled.appended, vec![unlogged.clone()]);
+    assert_eq!(reconciled.already, vec![logged.clone()]);
+    assert!(store.unlogged_acceptance().unwrap().is_empty());
     tasks.recover_interim().expect("recover");
     tasks.register("probe", quiet_turns(&host));
     finished(&tasks, &unlogged);
@@ -628,6 +644,7 @@ fn a_task_that_needs_an_assertion_and_has_none_ends_assertion_not_replayable() {
     let needs = commit(&store, "probe", "needs the caller's assertion", true);
     let host = Arc::new(Host::default());
     let tasks = restarted(&store, &host);
+    tasks.reconcile_acceptance();
     let turns = quiet_turns(&host);
     tasks.register("probe", turns.clone());
     let ended = finished(&tasks, &needs);
@@ -662,6 +679,7 @@ fn a_task_whose_request_never_opens_ends_and_does_not_hold_the_queue() {
     }
     let host = Arc::new(Host::default());
     let tasks = restarted(&store, &host);
+    tasks.reconcile_acceptance();
     tasks.recover_interim().expect("recover");
     tasks.register("probe", quiet_turns(&host));
     let ended = finished(&tasks, &damaged);
@@ -761,7 +779,12 @@ fn a_retry_is_answered_from_the_store_and_traced() {
     let mut expected = vec![
         "client_request:".to_owned(),
         format!("store_commit:{id}"),
+        format!("acceptance_append:{id}"),
+        format!("acceptance_marker:{id}"),
         format!("acknowledge:{id}"),
+        format!("enqueue:{id}"),
+        format!("begin_attempt:{id}"),
+        format!("dispatch_marker:{id}"),
         "client_request:".to_owned(),
         format!("replay:{id}"),
         format!("acknowledge:{id}"),

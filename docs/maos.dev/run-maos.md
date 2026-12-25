@@ -854,6 +854,19 @@ If the store cannot be opened the Host still starts: every `ask` is refused at o
 an uncertain commit stays refused until an operator reviews it and clears the fence: stop the Host, read the task by its key (the commit may have succeeded although the ask was refused), then overwrite `$MAOS_HOME/tasks/task-store.fence` **in place** (do not delete or replace the file) with the two lines `maos.task-store.fence.v1` and `state=clear`, and start the Host. Only a root that serves a door or an A2A listener opens the store; `maos serve` waits 10 s for a previous daemon to release it and then exits 75 naming `task_store_locked`, and a `maos run` or `maos shell` started beside a daemon of the same home refuses asks `task_store_locked`. The re-run rule above is
 the interim rule of this release; a later release recovers by the class of each task.
 
+**The audit trail of a task.** Each task has one acceptance row `task.<id>:accepted` in the Transparency Log, written once
+after the store commit and before the task can be delivered, and one terminal row `task.<id>:<state>` after it ends
+(`completed` included); neither holds the task text or the answer. A task is queued only once its acceptance row is
+logged, so a task whose row could not be written is not delivered: if the append fails the task ends `failed`
+`accept_audit_unavailable`, and if the log cannot say whether the row exists the task stays accepted and undelivered until
+the next start, which writes the missing rows (acceptance rows first) before any request is taken. A permanent claim
+(table `transparency_log_task_events`) makes each row once even after its log segment is sealed and expired; the claim
+is deleted after the task's replay window, leaving the row `task.<id>:claims_retired`. Each dispatch of a task is an
+attempt with an id of its own: that id, not the task's, is the `TaskAssign` frame id and the reply's correlation, and the
+store's `dispatch_possible` marker, committed before the Spirit is called, is what says a dispatch may have happened (the
+log is never asked). `[host.tasks].replay_safe_classes` (default empty) and `max_dispatches` (default 2) are the Host
+keys a later release's recovery reads; nothing re-runs a task in this release.
+
 **Bounds.** Each Spirit holds one running task and up to 32 queued; the Host holds at most 512 queued and running.
 The door never waits on a Spirit: a full queue is refused at once. `task show` reads every task from the task store, and answers 503 with the store's code when it cannot read it. Nothing deletes a finished task yet (`result_retention_days` is validated and applied by a later release): at `max_store_bytes` every ask is `task_store_full`.
 
