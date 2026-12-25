@@ -16,6 +16,21 @@ The ABI Stability Triple and the compatibility window live in
 [`STABILITY.md`](./STABILITY.md) (generated from workspace state). This file is
 the human-authored change ledger that complements it.
 
+## 2026-12-25 — A Cedar policy that calls `isInRange` with two or more ranges is refused at load (Story 43.12, `pch/43.12`)
+
+**What changed.** The workspace moves from Cedar 4.11.2 to 4.16.0 (the one version the policy analyser needs), and Cedar 4.15.0
+stabilised RFC 99, a variadic `isInRange`: `addr.isInRange(range1, range2)`. At 4.11.2 such a call errored at every evaluation, and
+Cedar skips an erroring policy, so the operator policy answered `unavailable` (HTTP 503) and the enterprise PDP
+(`MAOS_PDP_POLICY_FILE`, `MAOS_PDP_POLICY_INLINE`) decided from the other policies (a `permit` that errored denied; a `forbid` that
+errored allowed). At 4.16.0 the same policy would start to evaluate, and decisions would change. To keep every decision identical,
+both loaders (`OperatorPolicy` and the enterprise adapter) now refuse such a policy **at load**, with an `invalid policy` error that
+names the policy and the clause and echoes none of its text. A call with one range is unchanged.
+
+**Migration:** search the operator policy file (`MAOS_OPERATOR_POLICY_FILE`) and the enterprise PDP policy for `isInRange(` calls with
+two or more arguments, and write one range per call joined with `||`, for example `a.isInRange(r1, r2)` becomes
+`a.isInRange(r1) || a.isInRange(r2)`. The operator policy then fails to load (the Host refuses to start on it, as for any invalid operator policy) and the enterprise PDP reports its policy invalid and fails closed, until the policy is rewritten.
+`maos preflight --upgrade` does not name it: it reads the Host file (`host.toml`) and its cast, not the operator or PDP policy files.
+
 ## 2026-12-21 — Installed boot runs one launch gate list: a component that cannot compile is refused before a pid, and a revocation list is read before boot (Story 35.7, `pch/35.7`, ships in `v1.2.0`)
 
 **What changed.** Installed boot now evaluates one ordered gate list per cast member before it loads anything

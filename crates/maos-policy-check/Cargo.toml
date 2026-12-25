@@ -1,0 +1,43 @@
+[package]
+name = "maos-policy-check"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+publish = false
+description = "MAOS out-of-process operator-policy analyser (Story 43.12): cedar-policy-symcc driving a pinned cvc5. The Host spawns it and links neither."
+
+[lib]
+name = "maos_policy_check"
+path = "src/lib.rs"
+
+[[bin]]
+name = "policy-check"
+path = "src/main.rs"
+
+[dependencies]
+# One Cedar for the whole workspace: symcc 0.10.0 requires `cedar-policy` and
+# `cedar-policy-core` exactly =4.16.0, and `maos-pdp` is pinned to the same version, so the
+# lock holds one `cedar-policy-core`. A second Cedar here is a failure of the `pins` test.
+cedar-policy = "=4.16.0"
+# The symbolic analyser. It exists only in this crate: `check-dependency-closure` fails the
+# gate if it, or this crate, enters the closure of `maos-bin`, `maos-kernel-core` or
+# `maos-domain`.
+cedar-policy-symcc = "=0.10.0"
+# The REAL evaluator every counterexample is replayed through.
+maos-pdp = { path = "../maos-pdp" }
+maos-domain = { path = "../maos-domain" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+hex = "0.4"
+# symcc's own requirement is `tokio 1.52` with io-util, process, sync, time and rt; the tool
+# adds nothing to that feature set except the runtime driver it needs to start the solver.
+# No `net` feature is enabled here: the tool opens no socket.
+tokio = { version = "1.52", features = ["rt", "time", "process"] }
+
+[dev-dependencies]
+tempfile = "3"
+# Drift test only: the tool's action list is checked against the Host's action enum.
+maos-control = { path = "../maos-control" }

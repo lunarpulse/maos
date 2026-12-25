@@ -268,7 +268,7 @@ policy:
   refusal: [invalid_schema, unsupported_construct, counterexample, timeout, solver_unknown, solver_unavailable, inconclusive, schema_mismatch, matrix_missing]
   activation: "maos policy approve analyses the candidate, then atomically replaces the approved snapshot; the Host takes it at its next start; a failed analysis keeps the previous snapshot; there is no door verb and no live reload"
   persistence: "the approved snapshot (policy text, digest, matrix digest, analyser version) is stored by the Host; boot loads the snapshot, not the configured file (today boot reads the file, operator_wiring.rs:165-181,284-312); a configured file that differs is a candidate, analysed at boot, and on refusal the snapshot stays active with a typed warning"
-  boundary: "only the encoded schema, properties and supported semantics; not authentication, entity completeness, policy intent or the Rust mapping"
+  boundary: "only the encoded schema, properties and supported semantics; not authentication, entity completeness, policy intent or the Rust mapping; the proof assumes the Host admits NO verified attribute into operator policy (OperatorWiring passes an empty allowlist; the schema is `attributes: {}`): every policy-check report carries `assumed_attribute_allowlist`, 43.13 must refuse a report whose assumption differs from the Host's, and `crates/maos-policy-check/tests/allowlist.rs` fails if the Host source stops passing an empty one"
 
 release:
   owner: "43.15 grades; 43.14 builds the report subject"
