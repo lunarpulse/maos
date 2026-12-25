@@ -89,6 +89,21 @@ fn the_admission_owner_map_keeps_meeting_a_scrubbed_load_row() {
     fx.log
         .scrub_forget_frames(PRINCIPAL)
         .expect("the forget completes");
+    // A row of the same kind and intent that carries a token is no admission row, before or after a scrub.
+    let fx_token = Fx::dormant();
+    let tokened = Row {
+        token: Some(vec![7; 16]),
+        ..load(7, "lifecycle.load")
+    };
+    fx_token.put(&tokened);
+    fx_token.put(&distillate);
+    let before = answer(&fx_token);
+    fx_token
+        .log
+        .scrub_frame_body(tokened.frame_id, 7, "gdpr-forget")
+        .expect("scrub");
+    assert_eq!(fx_token.stored(&tokened.frame_id).intent, "frame.scrubbed");
+    assert_eq!(answer(&fx_token), before);
     // 3. Kind 19 behaves as before.
     let fx19 = Fx::dormant();
     let admitted = load(19, "spirit.admitted");
