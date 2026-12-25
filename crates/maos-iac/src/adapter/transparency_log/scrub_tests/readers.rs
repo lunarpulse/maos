@@ -33,57 +33,98 @@ fn by_correlation(fx: &Fx, correlation: &str) -> Vec<TransparencyLogEntry> {
 }
 
 /// Reader 1: the admission owner map of the forget sweep (`erasure_sweep.rs`, `load_admissions`).
+/// A scrubbed kind 7 `lifecycle.load` row keeps its intent (contract v1.6.1), so the map still
+/// meets it and answers as it did for a tombstone body.
 #[test]
-fn the_admission_owner_map_answers_as_for_a_tombstone_for_kind_19_and_loses_a_scrubbed_kind_7_load()
-{
-    let answer = |kind: i64, intent: &str, new_scrub: bool| -> (usize, Vec<String>) {
-        let fx = Fx::dormant();
-        let admission = Row {
-            token: None,
-            ..Row::sentinel(1)
-                .kind(kind)
-                .intent(intent)
-                .payload(r#"{"lifecycle_event":"Load","spirit_id":"spirit-a","spirit_pid":7}"#)
-        };
-        let distillate = Row::sentinel(2)
-            .kind(11)
-            .payload(r#"{"summary":"x","source_log_ref":[]}"#);
-        fx.put(&admission);
-        fx.put(&distillate);
-        let intact = fx
-            .log
-            .distillates_written_by_identity("spirit-a")
-            .expect("owner");
-        assert_eq!(
-            intact.0.len(),
-            1,
-            "before any scrub the spirit owns the distillate"
-        );
-        if new_scrub {
-            fx.log
-                .scrub_frame_body(admission.frame_id, kind, "gdpr-forget")
-                .expect("scrub");
-            assert_scrubbed(&fx.stored(&admission.frame_id));
-        } else {
-            legacy_tombstone(&fx, &admission.frame_id);
-        }
+fn the_admission_owner_map_keeps_meeting_a_scrubbed_load_row() {
+    let load = |kind: i64, intent: &str| Row {
+        token: None,
+        ..Row::sentinel(1)
+            .kind(kind)
+            .intent(intent)
+            .payload(r#"{"lifecycle_event":"Load","spirit_id":"spirit-a","spirit_pid":7}"#)
+    };
+    let distillate = Row::sentinel(2)
+        .kind(11)
+        .payload(r#"{"summary":"x","source_log_ref":[]}"#);
+    let answer = |fx: &Fx| {
         let (frames, gaps) = fx
             .log
             .distillates_written_by_identity("spirit-a")
             .expect("owner");
         (frames.len(), gaps)
     };
-    // A kind 19 admission is selected by kind: it is met, and its name is no spirit either way.
+    let legacy = |kind: i64, intent: &str| {
+        let fx = Fx::dormant();
+        let row = load(kind, intent);
+        fx.put(&row);
+        fx.put(&distillate);
+        legacy_tombstone(&fx, &row.frame_id);
+        answer(&fx)
+    };
+    // 1. The columns are the constants, the intent stays, the body is the tombstone.
+    let fx = Fx::dormant();
+    let admission = load(7, "lifecycle.load");
+    fx.put(&admission);
+    fx.put(&distillate);
     assert_eq!(
-        answer(19, "spirit.admitted", true),
-        answer(19, "spirit.admitted", false)
+        answer(&fx).0,
+        1,
+        "before any scrub the spirit owns the distillate"
     );
-    // A kind 7 `lifecycle.load` admission is selected by its intent: a scrubbed one is not met, so
-    // the distillate has no attributable owner and the sweep reports it as a gap (it refuses to
-    // call the erasure complete) where a tombstone body named an owner that is nobody.
-    assert_eq!(answer(7, "lifecycle.load", false), (0, vec![]));
-    let (frames, gaps) = answer(7, "lifecycle.load", true);
-    assert_eq!((frames, gaps.len()), (0, 1), "fail closed: {gaps:?}");
+    fx.log
+        .scrub_frame_body(admission.frame_id, 7, "gdpr-forget")
+        .expect("scrub");
+    let stored = fx.stored(&admission.frame_id);
+    assert_eq!((stored.from.as_str(), stored.to.as_str()), ("", ""));
+    assert_eq!(
+        (stored.token.clone(), stored.correlation.clone()),
+        (None, None)
+    );
+    assert_eq!(stored.intent, "lifecycle.load");
+    assert!(TransparencyLogAdapter::is_kernel_tombstone(&stored.payload));
+    // 2. The owner map meets it, as it met a tombstone body: no gap, and the forget completes.
+    assert_eq!(answer(&fx), legacy(7, "lifecycle.load"));
+    assert_eq!(answer(&fx), (0, vec![]));
+    fx.log
+        .scrub_forget_frames(PRINCIPAL)
+        .expect("the forget completes");
+    // 3. Kind 19 behaves as before.
+    let fx19 = Fx::dormant();
+    let admitted = load(19, "spirit.admitted");
+    fx19.put(&admitted);
+    fx19.put(&distillate);
+    fx19.log
+        .scrub_frame_body(admitted.frame_id, 19, "gdpr-forget")
+        .expect("scrub");
+    assert_eq!(answer(&fx19), legacy(19, "spirit.admitted"));
+    // 4. Another kind 7 row gets the constant and is not met by the map.
+    let fx7 = Fx::dormant();
+    let other = load(7, "capability.use");
+    fx7.put(&other);
+    fx7.log
+        .scrub_frame_body(other.frame_id, 7, "gdpr-forget")
+        .expect("scrub");
+    assert_eq!(fx7.stored(&other.frame_id).intent, "frame.scrubbed");
+    fx7.put(&distillate);
+    assert_eq!(answer(&fx7).0, 0);
+    // 5. A repeat scrub writes the same values, and no sentinel is left in the row's bytes.
+    let before = fx.stored(&admission.frame_id);
+    fx.log
+        .scrub_frame_body(admission.frame_id, 7, "gdpr-forget")
+        .expect("again");
+    assert_eq!(fx.stored(&admission.frame_id), before);
+    let bytes = std::fs::read(&fx.db).expect("file");
+    for needle in [
+        format!("{FROM}-1"),
+        format!("{TO}-1"),
+        format!("{CORRELATION}-1"),
+    ] {
+        assert!(
+            !bytes.windows(needle.len()).any(|w| w == needle.as_bytes()),
+            "{needle}"
+        );
+    }
 }
 
 /// Reader 2: delegation recovery (`maos-bin delegation.rs` `seen_by_id`): the recovery row first,

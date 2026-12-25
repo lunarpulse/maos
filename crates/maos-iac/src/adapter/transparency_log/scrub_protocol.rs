@@ -32,11 +32,14 @@ use maos_tlog::{CycleError, RawRow, Signer};
 
 use rotation::{read_registry, write_synced, SegmentRef};
 
-/// One full-body scrub: the body, the five committed columns and the intent change together
+/// One full-body scrub: the body, the five committed columns and the intent change together. A kind 7
+/// `lifecycle.load` row keeps its intent, a closed kernel string with no personal data: the admission
+/// owner map finds its rows by it (contract v1.6.1).
 /// (`leaf_and_tree.scrub.rewrites.one_statement`).
 pub(super) const FULL_BODY_UPDATE_SQL: &str = "UPDATE transparency_log SET payload_redacted=?1, \
      from_spirit_id='', to_spirit_id='', capability_token=NULL, correlation_id=NULL, \
-     intent='frame.scrubbed' WHERE frame_id=?2 AND kind=?3";
+     intent = CASE WHEN kind = 7 AND intent = 'lifecycle.load' THEN intent ELSE 'frame.scrubbed' END \
+     WHERE frame_id=?2 AND kind=?3";
 /// A dimensional scrub (kinds 28 and 29) leaves the five columns as they are.
 pub(super) const DIMENSIONAL_UPDATE_SQL: &str =
     "UPDATE transparency_log SET payload_redacted=?1 WHERE frame_id=?2 AND kind=?3";
