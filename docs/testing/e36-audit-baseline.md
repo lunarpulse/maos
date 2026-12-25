@@ -1,6 +1,6 @@
 # Epic 36 audit baseline and append-cost spike record (story 36.0)
 
-Status: **measured; the spike verdict is FAIL (section 9 re-measures on the real cycle)** (session of 2026-12-24, commit `98d677e7`, workstation
+Status: **measured; the spike verdict is FAIL, and so is the re-measurement on the real cycle (section 9)** (session of 2026-12-24, commit `98d677e7`, workstation
 assumption of OD-10). `steady` passes; `backfill` at the 20 ms window gap fails all three measures
 on the paired condition; `backfill@200` (information) stays inside every bound. The machine was
 not quiet during the session (section 2), which is why the rule carries a paired condition
@@ -430,9 +430,26 @@ PY
 
 ## 9. Re-measurement on the real cycle (story 36.2-D, load definition)
 
-Status: **one run aborted, no verdict yet.** The paired run is hours long and is made on the named
-machine of OD-10 with no other build running; its report is added here and its JSON committed beside
-`e36-paired-run.json`.
+Status: **measured: FAIL on both loads** (2026-12-25, commit `5af52a76`, harness sha256 `05e95b70...`, five pairs of each load,
+09:55 to 15:10 UTC, no build of this session running). Report: `docs/testing/e36-paired-run-real-cycle.json`. Under OD-15
+story 36.2-D stops for an operator decision.
+
+| Load | Measure | Baseline median | Cycle median | Baseline spread | Regression | Median paired | Verdict |
+|---|---|---|---|---|---|---|---|
+| steady | append P50 | 33.4 ms | 31.9 ms | 35.4% | -4.6% | -2.5% | pass |
+| steady | append P99 | 63.9 ms | 69.6 ms | 63.9% | +8.9% | +24.5% | FAIL |
+| steady | committed/s | 112 | 114 | 61.4% | -2.0% | +16.8% | FAIL |
+| backfill | append P50 | 32.8 ms | 34.4 ms | 3.5% | +4.7% | +4.7% | pass |
+| backfill | append P99 | 69.0 ms | 83.9 ms | 11.2% | +21.6% | +16.3% | FAIL |
+| backfill | committed/s | 111 | 104 | 10.4% | +6.2% | +12.3% | FAIL |
+
+What the figures do and do not show. **Backfill:** P99 is above the 10% bound in every one of the five pairs (+14.8, +21.6,
++16.3, +15.7, +27.5%), so this is not noise. **Steady:** the pairs scatter from -6.8% to +102.6% with a 64% baseline spread;
+the rule fails, but this machine cannot resolve the steady effect.
+
+**Unexplained stall.** In `steady/1/steady` one append took 213.7 s and the run 1,528 s against about 930 s. The second writer
+process committed 76 rows in that run against about 10 elsewhere, so the database stayed writable while the measured process
+was stuck, and the 1-minute load rose from 26 to 350. Whether the cycle, the harness or the machine caused it is not known.
 
 **Aborted run, 2026-12-25 06:01 to 06:43 UTC (commit `7b8376a8`, harness sha256 `e5a0bf7e...`).** It was
 started while compiler jobs of other stories ran on the same machine, against the rule above, and was
