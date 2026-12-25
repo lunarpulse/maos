@@ -59,6 +59,7 @@ pub use maos_tlog::{
 };
 mod scrub_protocol;
 #[cfg(test)]
+#[path = "transparency_log/tests/mod.rs"]
 mod scrub_tests;
 pub use scrub_protocol::{
     parse_scrub_truncate_wait, take_scrub_report, ErasureState, PendingScrub, RecoveryReport,
