@@ -7,7 +7,7 @@
 //! API writes a new SQLite file from a read-only source, so it belongs on the
 //! operator/CLI side of the boundary.
 
-use maos_iac::adapter::transparency_log::{open_log_connection, LogRole};
+use maos_iac::adapter::transparency_log::{canonical_log_path, open_log_connection, LogRole};
 use std::path::Path;
 
 /// Typed backup/restore error.
@@ -83,8 +83,9 @@ pub fn backup_transparency_log(source_path: &Path, dest_path: &Path) -> Result<(
         std::fs::create_dir_all(parent)?;
     }
 
-    let src = open_log_connection(source_path, LogRole::ReadOnly)?;
-    let mut dst = open_log_connection(dest_path, LogRole::Staged)?;
+    // The opener refuses a link anywhere in a path; an operator's path may go through one.
+    let src = open_log_connection(&canonical_log_path(source_path)?, LogRole::ReadOnly)?;
+    let mut dst = open_log_connection(&canonical_log_path(dest_path)?, LogRole::Staged)?;
     let backup = rusqlite::backup::Backup::new(&src, &mut dst)?;
     backup.run_to_completion(100, std::time::Duration::from_millis(250), None)?;
     drop(backup);
@@ -129,7 +130,7 @@ pub fn cold_restore_to_temp_for_team(
     backup_path: &Path,
     expected_team: &maos_domain::team::TeamId,
 ) -> Result<std::path::PathBuf, BackupError> {
-    let source = open_log_connection(backup_path, LogRole::ReadOnly)?;
+    let source = open_log_connection(&canonical_log_path(backup_path)?, LogRole::ReadOnly)?;
     let actual: String = source
         .query_row(
             "SELECT value FROM maos_backup_metadata WHERE key = 'team_id'",
@@ -156,7 +157,7 @@ pub fn cold_restore_to_temp_for_team(
 fn backup_team_provenance(
     backup_path: &Path,
 ) -> Result<Option<maos_domain::team::TeamId>, BackupError> {
-    let conn = open_log_connection(backup_path, LogRole::ReadOnly)?;
+    let conn = open_log_connection(&canonical_log_path(backup_path)?, LogRole::ReadOnly)?;
     let has_metadata: bool = conn
         .query_row(
             "SELECT EXISTS(SELECT 1 FROM sqlite_master \

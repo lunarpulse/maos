@@ -77,8 +77,34 @@ The story's Verification table is the matrix; each row has a test named in Tasks
 - *v1.6.1:* `FULL_BODY_UPDATE_SQL` keeps `intent` on a kind 7 `lifecycle.load` row so the admission owner map still meets it.
 - *Dormancy:* `tlog.erasure.lock` may exist on a dormant Host; `tlog.cycle.lock` and the signer file may not.
 
+## Review pass (independent review of 9b888f5c)
+
+Fixed, each with a regression test in `scrub_tests/review.rs` unless noted:
+1. Every tombstoned row (`intent = 'frame.scrubbed'`, kind 11 kernel tombstones) seeds the sealed scan and `state.sources`, so a forget run again after recovery still scrubs the distillates that cite them.
+2. `wal_truncate_owed` starts `true` for a file-backed adapter (`bytes::a_pending_wal_truncate_is_retried_after_a_restart`).
+3. `expire_segments` takes the erasure flock before the gate and skips a segment with a pending `tlog_op`.
+4. `maos_tlog::op::check_activation_allowed(conn)` errors while any `tlog_op` exists (unit test in `op.rs`, adapter test in `review.rs`).
+5. Recovered rows are credited only to the forget whose intent id the operation carries.
+6. `scrub_forget_frames` leaves a thread-local `ScrubReport` (`take_scrub_report`); the operator door reads it right after `forget_with_reason` and the forget outcome carries `scrub_unreceipted`, `scrub_wal_pending` and `erasure_claim` (`operator_door::scrub_report_tests`). The late sweep of `hook_pump` adds the same two keys.
+7. The staged-file check streams two cursors (no vector of the segment); on the straight path the staged file and manifest this run wrote are not read back to be hashed (`the_straight_path_hashes_each_file_once`: two passes).
+8. User-supplied paths go through `maos_tlog::canonical_log_path` (backup, loom-lite canonical read, escape detector, SIEM connection); test `log_connection::a_path_through_a_symlinked_directory_opens_once_it_is_canonical`.
+9. `identity.asserted` opens with a zero busy timeout (`identity_asserted_does_not_wait_for_a_busy_log`).
+10. The staged-file check compares every column of every untouched row and the four side tables.
+11. `audit.segment.resealed` is journaled before the final transaction (at least once); the stalled line prints once per distinct reason (`stall_message_tests`); `HELD` counts per rank (`a_nested_guard_of_the_same_rank_leaves_the_outer_one_marked`); the lock file is created `0644` and opened read-only when it exists.
+- Boot recovery (`recover_scrubs`, WAL retry included) runs at the head of every loop turn BEFORE the policy is read: `tests/boot_scrub_recovery_36_2b.rs`.
+- Real kills: `locks::a_process_killed_with_the_work_copy_made_...` and `...between_the_renames_...` SIGKILL a child paused by a test hook and finish the scrub in a second process.
+
+### Call sites 36.2-D must add (nothing calls them yet)
+- `TransparencyLogAdapter::install_evidence_signer(signer)` at Host start once the store is active (before the first forget; without it a sealed scrub of an active store is refused and a live one is unreceipted).
+- `maos_tlog::op::check_activation_allowed(&conn)` as the first step of activation, before `create_tables`/`insert_state`.
+- Boot order: `recover_scrubs` (maos-bin `audit_rotation`) runs inside `spawn_rotation_task`; activation must wait for it.
+### For 36.2-B2 / 36.5
+- `erasure_state()` is the typed status for `maosctl audit status`; the forget outcome already shows it per forget.
+- Export must refuse while `degraded_erasure_recovery` is `Some`.
+
 ## Plan Change Log
 
+- 2026-12-26: review pass above; contract unchanged.
 - 2026-12-25: reader 1 divergence (a scrubbed kind 7 load row was lost to the owner map) reported; ruled in v1.6.1 and built.
 
 ## Design Notes

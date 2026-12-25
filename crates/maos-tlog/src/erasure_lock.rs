@@ -34,31 +34,33 @@ pub enum Rank {
 }
 
 thread_local! {
-    static HELD: Cell<u8> = const { Cell::new(0) };
+    /// How many locks of each rank (2 to 4) this thread holds: a count, so a nested guard of the
+    /// same rank does not clear the mark of the outer one when it drops.
+    static HELD: [Cell<u32>; 5] = const { [const { Cell::new(0) }; 5] };
 }
 
 /// Register that this thread holds the lock of `rank` until the guard drops. The adapter calls
 /// it where it takes a lock of the order.
 #[must_use]
 pub fn held(rank: Rank) -> HeldRank {
-    let bit = 1u8 << (rank as u8);
-    HELD.with(|held| held.set(held.get() | bit));
-    HeldRank(bit)
+    let at = rank as usize;
+    HELD.with(|held| held[at].set(held[at].get() + 1));
+    HeldRank(at)
 }
 
 /// Unregisters the rank on drop.
 #[derive(Debug)]
-pub struct HeldRank(u8);
+pub struct HeldRank(usize);
 
 impl Drop for HeldRank {
     fn drop(&mut self) {
-        HELD.with(|held| held.set(held.get() & !self.0));
+        HELD.with(|held| held[self.0].set(held[self.0].get().saturating_sub(1)));
     }
 }
 
 /// Whether this thread holds a lock that ranks after the flock.
 pub fn holds_later_lock() -> bool {
-    HELD.with(|held| held.get() != 0)
+    HELD.with(|held| held.iter().any(|count| count.get() != 0))
 }
 
 /// How a holder takes the flock.
@@ -79,16 +81,29 @@ pub struct ErasureLock {
 
 fn open(dir: &Path) -> io::Result<(File, PathBuf)> {
     let path = dir.join(ERASURE_LOCK_NAME);
-    // Owner only, never through a link: the file is a lock, not a place to put data.
-    let file = OpenOptions::new()
+    // Never through a link: the file is a lock, not a place to put data. A flock needs no write
+    // access, so a user who may only read the file (the lock was made by the Host's user) can
+    // still take it; the file is created once, empty and readable by every user of the directory.
+    let flags = i32::try_from(OFlags::NOFOLLOW.bits()).unwrap_or(0);
+    match OpenOptions::new()
         .read(true)
-        .write(true)
-        .create(true)
-        .truncate(false)
-        .mode(0o600)
-        .custom_flags(i32::try_from(OFlags::NOFOLLOW.bits()).unwrap_or(0))
-        .open(&path)?;
-    Ok((file, path))
+        .custom_flags(flags)
+        .open(&path)
+    {
+        Ok(file) => Ok((file, path)),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            let created = OpenOptions::new()
+                .read(true)
+                .write(true)
+                .create(true)
+                .truncate(false)
+                .mode(0o644)
+                .custom_flags(flags)
+                .open(&path)?;
+            Ok((created, path))
+        }
+        Err(error) => Err(error),
+    }
 }
 
 fn errno(error: rustix::io::Errno) -> io::Error {
@@ -145,6 +160,26 @@ mod tests {
     use super::*;
 
     #[test]
+    fn the_lock_file_is_readable_by_every_user_of_the_directory() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        drop(acquire(dir.path(), Mode::Exclusive).unwrap());
+        let mode = std::fs::metadata(dir.path().join(ERASURE_LOCK_NAME))
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777;
+        assert_eq!(mode & 0o044, 0o044, "{mode:o}");
+        // A reader who cannot write it still takes the lock.
+        std::fs::set_permissions(
+            dir.path().join(ERASURE_LOCK_NAME),
+            std::fs::Permissions::from_mode(0o444),
+        )
+        .unwrap();
+        drop(acquire(dir.path(), Mode::Exclusive).unwrap());
+    }
+
+    #[test]
     fn a_second_exclusive_holder_waits_for_the_first_and_a_dropped_lock_frees_it() {
         let dir = tempfile::tempdir().unwrap();
         let first = acquire(dir.path(), Mode::Exclusive).unwrap();
@@ -169,6 +204,17 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let _gate = held(Rank::Gate);
         let _ = acquire(dir.path(), Mode::Exclusive);
+    }
+
+    #[test]
+    fn a_nested_guard_of_the_same_rank_leaves_the_outer_one_marked() {
+        let outer = held(Rank::Inner);
+        {
+            let _inner = held(Rank::Inner);
+        }
+        assert!(holds_later_lock(), "the outer guard still holds its rank");
+        drop(outer);
+        assert!(!holds_later_lock());
     }
 
     #[test]

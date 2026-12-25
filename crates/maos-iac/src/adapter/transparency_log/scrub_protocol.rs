@@ -124,6 +124,8 @@ const TRUNCATE_POLL: Duration = Duration::from_millis(100);
 pub(super) enum Step {
     /// Inside the first transaction, before it commits.
     InsideFirstTransaction,
+    /// The segment is copied for the work file; nothing is updated or staged yet.
+    AfterWorkCopy,
     /// The first transaction committed: `phase = shredded`.
     AfterFirstTransaction,
     /// The staged file is complete and checked, `phase` not yet recorded.
@@ -153,6 +155,9 @@ pub(super) struct ScrubRuntime {
     stalled: Mutex<Option<String>>,
     #[cfg(test)]
     fault: Mutex<Option<Step>>,
+    /// A test process that is killed from outside waits here, at a step, after writing a flag file.
+    #[cfg(test)]
+    pause: Mutex<Option<(Step, std::path::PathBuf)>>,
 }
 
 impl Default for ScrubRuntime {
@@ -164,6 +169,8 @@ impl Default for ScrubRuntime {
             stalled: Mutex::new(None),
             #[cfg(test)]
             fault: Mutex::new(None),
+            #[cfg(test)]
+            pause: Mutex::new(None),
         }
     }
 }
@@ -207,6 +214,30 @@ pub struct ErasureState {
     pub degraded_erasure_recovery: Option<PendingScrub>,
 }
 
+/// What a forget's scrubs left that an operator must be told (E36-REQ-127, -151, -157).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ScrubReport {
+    /// Frames scrubbed while the store was active and no evidence key signed: `scrub_unreceipted`.
+    pub scrub_unreceipted: Vec<String>,
+    /// The WAL truncate did not finish in its wait: `scrub_wal_pending`.
+    pub scrub_wal_pending: bool,
+}
+
+thread_local! {
+    static LAST_REPORT: std::cell::RefCell<Option<ScrubReport>> = const { std::cell::RefCell::new(None) };
+}
+
+pub(super) fn set_scrub_report(report: Option<ScrubReport>) {
+    LAST_REPORT.with(|last| *last.borrow_mut() = report);
+}
+
+/// The report of the last [`TransparencyLogAdapter::scrub_forget_frames`] run on THIS thread, once.
+/// The kernel's forget keeps its five-part return value; the operator door, which calls it on one
+/// thread, reads what the scrub has to say here and puts it in the outcome the operator sees.
+pub fn take_scrub_report() -> Option<ScrubReport> {
+    LAST_REPORT.with(|last| last.borrow_mut().take())
+}
+
 /// What boot recovery did.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct RecoveryReport {
@@ -214,8 +245,8 @@ pub struct RecoveryReport {
     pub completed: Vec<i64>,
     /// Operations that could not be completed, with the reason; they stay pending.
     pub stalled: Vec<(i64, String)>,
-    /// The rows the completed operations scrubbed: `(kind, frame id as 32 plain hex)`.
-    pub rows: Vec<(i64, String)>,
+    /// The rows the completed operations scrubbed: `(forget intent id, kind, frame id as 32 plain hex)`.
+    pub rows: Vec<(Option<[u8; 16]>, i64, String)>,
     /// What recovery did for each completed operation, in order: `stage_file`, `stage_manifest`,
     /// `renames`, `final_transaction`, and `restage_after_damage` or `resign_manifest` where a
     /// staged artifact failed its digest.
@@ -388,8 +419,16 @@ impl Names {
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    /// Whole-file digest passes this thread made (a test counts them on the straight path).
+    pub(super) static HASH_PASSES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 fn sha256_file(path: &Path) -> std::io::Result<[u8; 32]> {
     use std::io::Read;
+    #[cfg(test)]
+    HASH_PASSES.with(|n| n.set(n.get() + 1));
     let mut file = std::fs::File::open(path)?;
     let mut context = ring::digest::Context::new(&ring::digest::SHA256);
     let mut buffer = vec![0u8; 64 * 1024];
@@ -506,12 +545,34 @@ impl TransparencyLogAdapter {
             .unwrap_or_else(|e| e.into_inner()) = Some(step);
     }
 
+    /// A child process of a kill test waits at `step` after writing `flag`; its parent kills it.
+    #[cfg(test)]
+    pub(super) fn pause_at(&self, step: Step, flag: std::path::PathBuf) {
+        *self
+            .scrub_rt
+            .pause
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = Some((step, flag));
+    }
+
     /// Where a test stops the protocol, standing in for a kill: the call fails, nothing is cleaned
     /// up, and the next adapter on the same files finds exactly what a dead process left.
     #[cfg_attr(not(test), allow(unused_variables, clippy::unused_self))]
     fn reached(&self, step: Step) -> Result<(), AuditError> {
         #[cfg(test)]
         {
+            let paused = self
+                .scrub_rt
+                .pause
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .clone();
+            if let Some((at, flag)) = paused {
+                if at == step {
+                    let _ = std::fs::write(&flag, "paused");
+                    std::thread::sleep(Duration::from_secs(300));
+                }
+            }
             let mut armed = self
                 .scrub_rt
                 .fault
@@ -550,6 +611,12 @@ impl TransparencyLogAdapter {
             ));
         }
         Ok(Arc::clone(sealer))
+    }
+
+    /// One no-wait attempt at a truncate a scrub left pending, for a caller whose policy tick does not
+    /// run (the policy is unreadable): the pending state must not wait for the policy.
+    pub fn retry_scrub_wal_truncate(&self) {
+        self.inner.lock().retry_wal_truncate();
     }
 
     /// The typed erasure state (`scrub_unreceipted`, `scrub_wal_pending`, `degraded_erasure_recovery`).
@@ -715,12 +782,14 @@ impl TransparencyLogAdapter {
         let mut report = RecoveryReport::default();
         for op in pending {
             let op_id = op.op_id;
+            let intent = op.intent_id;
             match self.advance_reseal(op) {
                 Ok(Advanced { rows, steps }) => {
                     report.completed.push(op_id);
                     report.steps.push((op_id, steps));
                     report.rows.extend(rows.into_iter().map(|row| {
                         (
+                            intent,
                             row.kind,
                             format!("{:032x}", u128::from_be_bytes(row.frame_id)),
                         )
@@ -777,11 +846,16 @@ impl TransparencyLogAdapter {
         let names = Names::parse(&dir, &op.staged_names)?;
         let current = dir.join(segment.file_name());
         let manifest = dir.join(segment.manifest_name());
+        // What this very run wrote and fsynced it also hashed as it wrote it: on the straight
+        // path the same bytes are not read back to be hashed again. After a restart nothing is
+        // assumed, and every artifact is checked by digest.
+        let (mut fresh_file, mut fresh_manifest, mut renamed_here) = (false, false, false);
         loop {
             match op.phase {
                 Phase::Shredded => {
                     steps.push("stage_file");
                     let digest = self.stage_file(&segment, &rows, &names, &current)?;
+                    (fresh_file, fresh_manifest) = (true, false);
                     self.reached(Step::AfterFileStaged)?;
                     self.record_phase(&mut op, Phase::Staged, Some(digest), None)?;
                     self.reached(Step::AfterStagedPhase)?;
@@ -792,7 +866,7 @@ impl TransparencyLogAdapter {
                             "a staged operation has no file digest".into(),
                         ));
                     };
-                    if !digest_is(&names.staged, &file) {
+                    if !fresh_file && !digest_is(&names.staged, &file) {
                         // The old file is still the live one in this phase: build again from it.
                         steps.push("restage_after_damage");
                         self.record_phase(&mut op, Phase::Shredded, None, None)?;
@@ -801,6 +875,7 @@ impl TransparencyLogAdapter {
                     steps.push("stage_manifest");
                     let digest =
                         self.stage_manifest(&segment, &rows, &names, &names.staged, &manifest)?;
+                    fresh_manifest = true;
                     self.reached(Step::AfterManifestWritten)?;
                     self.record_phase(&mut op, Phase::ManifestStaged, None, Some(digest))?;
                     self.reached(Step::AfterManifestStagedPhase)?;
@@ -813,10 +888,12 @@ impl TransparencyLogAdapter {
                             "a manifest_staged operation lacks a digest".into(),
                         ));
                     };
-                    let file_renamed = digest_is(&current, &file);
-                    let file_staged = digest_is(&names.staged, &file);
-                    let manifest_renamed = digest_is(&manifest, &sealed_manifest);
-                    let manifest_staged = digest_is(&names.staged_manifest, &sealed_manifest);
+                    let straight = fresh_file && fresh_manifest;
+                    let file_renamed = !straight && digest_is(&current, &file);
+                    let file_staged = straight || digest_is(&names.staged, &file);
+                    let manifest_renamed = !straight && digest_is(&manifest, &sealed_manifest);
+                    let manifest_staged =
+                        straight || digest_is(&names.staged_manifest, &sealed_manifest);
                     if !(file_renamed || file_staged) {
                         // The staged file is gone or damaged and the old one is still the live
                         // file: stage everything again from it.
@@ -855,6 +932,7 @@ impl TransparencyLogAdapter {
                             .map_err(AuditError::Io)?;
                     }
                     sync_dir(&dir).map_err(AuditError::Io)?;
+                    renamed_here = true;
                     self.reached(Step::AfterRenames)?;
                     self.record_phase(&mut op, Phase::Renamed, None, None)?;
                     self.reached(Step::AfterRenamedPhase)?;
@@ -867,18 +945,17 @@ impl TransparencyLogAdapter {
                             "a renamed operation lacks a digest".into(),
                         ));
                     };
-                    if !digest_is(&current, &file) || !digest_is(&manifest, &sealed_manifest) {
+                    let straight = fresh_file && fresh_manifest && renamed_here;
+                    if !straight
+                        && (!digest_is(&current, &file) || !digest_is(&manifest, &sealed_manifest))
+                    {
                         return Err(AuditError::Io(io_error(format!(
                             "segment {} is not the file and manifest this operation recorded",
                             segment.seq
                         ))));
                     }
-                    self.reached(Step::BeforeFinalTransaction)?;
-                    steps.push("final_transaction");
-                    self.finish_reseal(&op, &rows, &sealed_manifest)?;
-                    for leftover in [&names.work, &names.staged, &names.staged_manifest] {
-                        let _ = remove_database(leftover);
-                    }
+                    // Journaled before the final transaction, so a kill after it cannot lose the
+                    // record; a kill before it journals again at recovery (at least once).
                     self.journal(
                         SEGMENT_RESEALED_INTENT,
                         serde_json::json!({
@@ -888,6 +965,12 @@ impl TransparencyLogAdapter {
                             "scrubbed_frames": rows.len(),
                         }),
                     );
+                    self.reached(Step::BeforeFinalTransaction)?;
+                    steps.push("final_transaction");
+                    self.finish_reseal(&op, &rows, &sealed_manifest)?;
+                    for leftover in [&names.work, &names.staged, &names.staged_manifest] {
+                        let _ = remove_database(leftover);
+                    }
                     return Ok(Advanced { rows, steps });
                 }
             }
@@ -979,6 +1062,7 @@ impl TransparencyLogAdapter {
         remove_database(&names.staged).map_err(AuditError::Io)?;
         remove_database(&names.work).map_err(AuditError::Io)?;
         std::fs::copy(current, &names.work).map_err(AuditError::Io)?;
+        self.reached(Step::AfterWorkCopy)?;
         {
             let work = open_log_connection(&names.work, LogRole::Segment)
                 .map_err(AuditError::SqliteWriteFatal)?;
@@ -1123,72 +1207,126 @@ fn digest_is(path: &Path, expected: &[u8; 32]) -> bool {
     sha256_file(path).is_ok_and(|actual| &actual == expected)
 }
 
-/// The staged file maps every rowid to the frame id the old file maps it to, has as many rows, and
-/// holds exactly the replacement of each target (and the scrub constants on a full-body one).
+/// The staged file is the old file with exactly the targets replaced. Two cursors walk the old and
+/// the staged log in rowid order and the four side tables in key order, one row at a time (no
+/// vector of the segment is held): every untouched row and side row is equal in every column; a
+/// target keeps its rowid, frame id, time, pid, nonce, kind and origin and holds exactly its
+/// replacement body (and the scrub constants on a full-body one).
 fn check_staged_file(
     segment: &SegmentRef,
     rows: &[PlannedRow],
     current: &Path,
     staged: &Path,
 ) -> Result<(), AuditError> {
-    let mapping = |path: &Path| -> Result<Vec<(i64, Vec<u8>)>, AuditError> {
-        let conn = open_log_connection(path, LogRole::ReadOnly).map_err(AuditError::SqliteRead)?;
-        let mut statement = conn
-            .prepare("SELECT rowid, frame_id FROM transparency_log ORDER BY rowid")
-            .map_err(AuditError::SqliteRead)?;
-        let found = statement
-            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
-            .map_err(AuditError::SqliteRead)?
-            .collect::<Result<Vec<_>, _>>()
-            .map_err(AuditError::SqliteRead)?;
-        Ok(found)
-    };
-    let old = mapping(current)?;
-    if old != mapping(staged)? || u64::try_from(old.len()).ok() != Some(segment.row_count) {
-        return Err(AuditError::Io(io_error(format!(
-            "the staged file of segment {} does not map its rows as the segment does",
+    use rusqlite::types::Value as Sql;
+    let bad = |what: String| {
+        AuditError::Io(io_error(format!(
+            "the staged file of segment {} {what}",
             segment.seq
-        ))));
+        )))
+    };
+    let old = open_log_connection(current, LogRole::ReadOnly).map_err(AuditError::SqliteRead)?;
+    let new = open_log_connection(staged, LogRole::ReadOnly).map_err(AuditError::SqliteRead)?;
+    let targets: std::collections::HashMap<&[u8], &PlannedRow> = rows
+        .iter()
+        .map(|row| (row.frame_id.as_slice(), row))
+        .collect();
+    // Columns: 0 rowid, 1 frame_id, 2 timestamp_ns, 3 spirit_pid, 4 boot_nonce, 5 kind, 6 origin,
+    // then the five committed columns and the body.
+    const COLUMNS: &str = "rowid, frame_id, timestamp_ns, spirit_pid, boot_nonce, kind, origin, \
+        from_spirit_id, to_spirit_id, capability_token, intent, correlation_id, payload_redacted";
+    let sql = format!("SELECT {COLUMNS} FROM transparency_log ORDER BY rowid");
+    let mut old_statement = old.prepare(&sql).map_err(AuditError::SqliteRead)?;
+    let mut new_statement = new.prepare(&sql).map_err(AuditError::SqliteRead)?;
+    let mut old_rows = old_statement.query([]).map_err(AuditError::SqliteRead)?;
+    let mut new_rows = new_statement.query([]).map_err(AuditError::SqliteRead)?;
+    let (mut count, mut replaced) = (0u64, 0usize);
+    loop {
+        let pair = (
+            old_rows.next().map_err(AuditError::SqliteRead)?,
+            new_rows.next().map_err(AuditError::SqliteRead)?,
+        );
+        let (a, b) = match pair {
+            (None, None) => break,
+            (Some(a), Some(b)) => (a, b),
+            _ => return Err(bad("has another number of rows than the segment".into())),
+        };
+        count += 1;
+        let get = |row: &rusqlite::Row<'_>, i: usize| {
+            row.get::<_, Sql>(i).map_err(AuditError::SqliteRead)
+        };
+        let frame: Vec<u8> = a.get(1).map_err(AuditError::SqliteRead)?;
+        let unchanged = if let Some(target) = targets.get(frame.as_slice()) {
+            replaced += 1;
+            // The seven clear fields stay.
+            for i in 0..=6 {
+                if get(a, i)? != get(b, i)? {
+                    return Err(bad(format!(
+                        "changed a clear field of frame {}",
+                        format_frame_id_hex(&target.frame_id)
+                    )));
+                }
+            }
+            let body: Vec<u8> = b.get(12).map_err(AuditError::SqliteRead)?;
+            let intent: String = b.get(10).map_err(AuditError::SqliteRead)?;
+            let kept_load = target.kind == 7 && intent == "lifecycle.load";
+            let constants = is_dimensional(target.kind)
+                || (get(b, 7)? == Sql::Text(String::new())
+                    && get(b, 8)? == Sql::Text(String::new())
+                    && get(b, 9)? == Sql::Null
+                    && get(b, 11)? == Sql::Null
+                    && (intent == "frame.scrubbed" || kept_load));
+            if body != target.body || !constants {
+                return Err(bad(format!(
+                    "does not hold the replacement of frame {}",
+                    format_frame_id_hex(&target.frame_id)
+                )));
+            }
+            if is_dimensional(target.kind) {
+                (7..=11).all(|i| get(a, i).ok() == get(b, i).ok())
+            } else {
+                true
+            }
+        } else {
+            (0..=12).all(|i| get(a, i).ok() == get(b, i).ok())
+        };
+        if !unchanged {
+            return Err(bad(format!(
+                "differs from the segment in a row that was not scrubbed (rowid {})",
+                a.get::<_, i64>(0).map_err(AuditError::SqliteRead)?
+            )));
+        }
     }
-    let conn = open_log_connection(staged, LogRole::ReadOnly).map_err(AuditError::SqliteRead)?;
-    for row in rows {
-        #[allow(clippy::type_complexity)]
-        let (body, from, to, token, intent, correlation): (
-            Vec<u8>,
-            String,
-            String,
-            Option<Vec<u8>>,
-            String,
-            Option<String>,
-        ) = conn
-            .query_row(
-                "SELECT payload_redacted, from_spirit_id, to_spirit_id, capability_token, intent, \
-                 correlation_id FROM transparency_log WHERE frame_id = ?1",
-                [row.frame_id.as_slice()],
-                |r| {
-                    Ok((
-                        r.get(0)?,
-                        r.get(1)?,
-                        r.get(2)?,
-                        r.get(3)?,
-                        r.get(4)?,
-                        r.get(5)?,
-                    ))
-                },
-            )
-            .map_err(AuditError::SqliteRead)?;
-        let constants = is_dimensional(row.kind)
-            || (from.is_empty()
-                && to.is_empty()
-                && token.is_none()
-                && correlation.is_none()
-                && intent == "frame.scrubbed");
-        if body != row.body || !constants {
-            return Err(AuditError::Io(io_error(format!(
-                "the staged file of segment {} does not hold the replacement of frame {}",
-                segment.seq,
-                format_frame_id_hex(&row.frame_id)
-            ))));
+    if replaced != rows.len() || Some(count) != Some(segment.row_count) {
+        return Err(bad(
+            "does not hold every target or the segment's row count".into()
+        ));
+    }
+    drop((old_rows, new_rows));
+    drop((old_statement, new_statement));
+    for (table, columns, _) in rotation::SIDE_TABLES {
+        let sql = format!("SELECT {columns} FROM {table} ORDER BY {columns}");
+        let mut a_statement = old.prepare(&sql).map_err(AuditError::SqliteRead)?;
+        let mut b_statement = new.prepare(&sql).map_err(AuditError::SqliteRead)?;
+        let width = a_statement.column_count();
+        let mut a_rows = a_statement.query([]).map_err(AuditError::SqliteRead)?;
+        let mut b_rows = b_statement.query([]).map_err(AuditError::SqliteRead)?;
+        loop {
+            match (
+                a_rows.next().map_err(AuditError::SqliteRead)?,
+                b_rows.next().map_err(AuditError::SqliteRead)?,
+            ) {
+                (None, None) => break,
+                (Some(a), Some(b)) => {
+                    for i in 0..width {
+                        let (x, y) = (a.get::<_, Sql>(i), b.get::<_, Sql>(i));
+                        if x.is_err() || x.ok() != y.ok() {
+                            return Err(bad(format!("differs in the side table {table}")));
+                        }
+                    }
+                }
+                _ => return Err(bad(format!("has another number of rows in {table}"))),
+            }
         }
     }
     Ok(())
@@ -1357,4 +1495,14 @@ impl TransparencyLogAdapter {
     pub(super) fn is_unreceipted(evidence: &ScrubEvidence) -> bool {
         matches!(evidence, ScrubEvidence::Unreceipted { .. })
     }
+}
+
+#[cfg(test)]
+pub(super) fn check_staged_file_for_test(
+    segment: &SegmentRef,
+    rows: &[PlannedRow],
+    current: &Path,
+    staged: &Path,
+) -> Result<(), AuditError> {
+    check_staged_file(segment, rows, current, staged)
 }

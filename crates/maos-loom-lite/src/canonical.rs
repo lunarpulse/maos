@@ -183,7 +183,9 @@ fn blob_to_frame_id(blob: &[u8]) -> Result<[u8; 16], String> {
 /// blocked from mutating the source during the read) and extracts ALL 11
 /// production columns.  A non-16-byte `frame_id` is a hard error (B8).
 pub fn read_sqlite_frames(db_path: &std::path::Path) -> Result<Vec<CanonicalFrame>, String> {
-    let conn = maos_tlog::open_log_connection(db_path, maos_tlog::LogRole::ReadOnly)
+    // An operator's path may go through a link, which the opener refuses.
+    let resolved = maos_tlog::canonical_log_path(db_path).unwrap_or_else(|_| db_path.to_path_buf());
+    let conn = maos_tlog::open_log_connection(&resolved, maos_tlog::LogRole::ReadOnly)
         .map_err(|e| format!("sqlite open: {e}"))?;
 
     let mut stmt = conn

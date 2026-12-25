@@ -22,6 +22,11 @@ pub(super) struct Sealed {
 impl Sealed {
     /// The same files under a restarted Host.
     pub fn restart(self) -> Self {
+        self.restart_as(true, true)
+    }
+
+    /// As [`Self::restart`], with the sealer and the evidence key installed or not.
+    pub fn restart_as(self, with_sealer: bool, with_signer: bool) -> Self {
         let Sealed {
             fx,
             full,
@@ -31,7 +36,7 @@ impl Sealed {
             intent,
         } = self;
         Sealed {
-            fx: fx.restart(),
+            fx: fx.restart_as(with_sealer, with_signer),
             full,
             distillate,
             kept,

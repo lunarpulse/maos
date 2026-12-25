@@ -3187,7 +3187,16 @@ impl DoorInner {
             Ok(None) => {}
             Err(detail) => return fail(detail),
         }
-        match tokio::task::block_in_place(|| self.memory.forget_with_reason(principal, reason)) {
+        // The scrub runs on this thread inside `forget_with_reason`; what it has to tell the
+        // operator (unreceipted frames, a pending WAL truncate) is read here, once.
+        let (forgotten, scrub_report) = tokio::task::block_in_place(|| {
+            let forgotten = self.memory.forget_with_reason(principal, reason);
+            (
+                forgotten,
+                maos_iac::adapter::transparency_log::take_scrub_report(),
+            )
+        });
+        match forgotten {
             Err(error) => fail(error.to_string()),
             Ok(outcome @ maos_domain::memory::ForgetOutcome::Erased { .. }) => {
                 let pump = self
@@ -3203,6 +3212,7 @@ impl DoorInner {
                 )
                 .await;
                 body["principal_id"] = serde_json::json!(principal);
+                merge_scrub_report(&mut body, scrub_report.as_ref());
                 let complete = body["frame_sweep_status"] == "complete";
                 body["outcome"] = serde_json::json!(if complete { "erased" } else { "pending" });
                 if complete {
@@ -5273,5 +5283,55 @@ fn acquire_store_lock_set_with(
             }
             std::thread::sleep(Duration::from_millis(25));
         }
+    }
+}
+
+/// Put what the scrubs said into the forget outcome an operator sees: frames scrubbed with no
+/// evidence key (`scrub_unreceipted`, OD-13 A: the erasure happened and its receipt is missing),
+/// a WAL truncate a reader still blocks (`scrub_wal_pending`), and the claim the erasure makes.
+fn merge_scrub_report(
+    body: &mut serde_json::Value,
+    report: Option<&maos_iac::adapter::transparency_log::ScrubReport>,
+) {
+    let mut unreceipted: Vec<String> = body["scrub_unreceipted"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|id| id.as_str().map(str::to_owned))
+        .collect();
+    let mut pending = body["scrub_wal_pending"] == true;
+    if let Some(report) = report {
+        unreceipted.extend(report.scrub_unreceipted.iter().cloned());
+        pending |= report.scrub_wal_pending;
+    }
+    unreceipted.sort_unstable();
+    unreceipted.dedup();
+    body["scrub_unreceipted"] = serde_json::json!(unreceipted);
+    body["scrub_wal_pending"] = serde_json::json!(pending);
+    body["erasure_claim"] = serde_json::json!(maos_iac::adapter::transparency_log::ERASURE_CLAIM);
+}
+
+#[cfg(test)]
+mod scrub_report_tests {
+    use super::merge_scrub_report;
+    use maos_iac::adapter::transparency_log::ScrubReport;
+
+    #[test]
+    fn the_forget_outcome_carries_what_the_scrub_left_unsaid() {
+        let mut body = serde_json::json!({"scrub_unreceipted":["bb"],"scrub_wal_pending":false});
+        let report = ScrubReport {
+            scrub_unreceipted: vec!["aa".into(), "bb".into()],
+            scrub_wal_pending: true,
+        };
+        merge_scrub_report(&mut body, Some(&report));
+        assert_eq!(body["scrub_unreceipted"], serde_json::json!(["aa", "bb"]));
+        assert_eq!(body["scrub_wal_pending"], true);
+        assert!(body["erasure_claim"]
+            .as_str()
+            .is_some_and(|c| c.to_lowercase().contains("not claimed")));
+        let mut clean = serde_json::json!({});
+        merge_scrub_report(&mut clean, None);
+        assert_eq!(clean["scrub_unreceipted"], serde_json::json!([]));
+        assert_eq!(clean["scrub_wal_pending"], false);
     }
 }

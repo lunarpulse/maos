@@ -56,8 +56,8 @@ pub use error::CycleError;
 pub use leaf::{ClearColumns, CommittedColumns, Gap, GapReason, LeafError, RawRow, Salt};
 #[cfg(feature = "store")]
 pub use log_connection::{
-    open_log_connection, open_log_connection_with_busy_timeout, LogRole, DEFAULT_BUSY_TIMEOUT_MS,
-    TLOG_WRITER_FUNCTION,
+    canonical_log_path, open_log_connection, open_log_connection_with_busy_timeout, LogRole,
+    DEFAULT_BUSY_TIMEOUT_MS, TLOG_WRITER_FUNCTION,
 };
 pub use note::{assemble_note, key_hint, note_text, origin_of, NoteError};
 #[cfg(feature = "store")]

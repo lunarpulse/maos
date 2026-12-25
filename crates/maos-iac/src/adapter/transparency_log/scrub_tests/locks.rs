@@ -48,6 +48,26 @@ fn child_process() {
                 .expect("sealer");
             log.scrub_forget_frames(PRINCIPAL).expect("forget");
         }
+        "pause_work_copy" | "pause_between_renames" => {
+            let log = open_adapter(&db);
+            log.install_segment_sealer(TestSealer::new())
+                .expect("sealer");
+            let step = if mode == "pause_work_copy" {
+                scrub_protocol::Step::AfterWorkCopy
+            } else {
+                scrub_protocol::Step::BetweenRenames
+            };
+            log.pause_at(step, flag);
+            let _ = log.scrub_forget_frames(PRINCIPAL);
+        }
+        "recover" => {
+            let log = open_adapter(&db);
+            log.install_segment_sealer(TestSealer::new())
+                .expect("sealer");
+            let report = log.recover_interrupted_scrubs().expect("recover");
+            assert!(report.stalled.is_empty(), "{:?}", report.stalled);
+            assert_eq!(report.completed.len(), 1);
+        }
         other => panic!("unknown mode {other}"),
     }
 }
@@ -204,4 +224,55 @@ fn taking_the_gate_before_the_flock_is_caught_in_a_test_build() {
     let fx = Fx::dormant();
     let _gate = fx.log.gate();
     let _ = fx.log.erasure_flock();
+}
+
+/// A sealed scrub is killed (SIGKILL, nothing runs after it) at `mode`'s step; a fresh process
+/// finishes it from what the dead one left on disk.
+fn killed_then_recovered_by_another_process(mode: &str) {
+    let s = super::sealed::with_segment(false);
+    let flag = s.fx.dir.path().join("paused");
+    let mut child = spawn(mode, &s.fx.db, &flag);
+    wait_for(&flag);
+    child.kill().expect("kill");
+    child.wait().expect("reaped");
+    assert_eq!(
+        maos_tlog::op::pending_ops(&s.fx.reader())
+            .expect("ops")
+            .len(),
+        1,
+        "the dead process left its operation"
+    );
+    let mut recovery = spawn("recover", &s.fx.db, &s.fx.dir.path().join("unused"));
+    assert!(
+        wait_exit(&mut recovery, Duration::from_secs(120)),
+        "recovery"
+    );
+    assert_eq!(s.fx.count("SELECT count(*) FROM tlog_op"), 0);
+    let segment = s.fx.log.segment_registry().expect("registry").remove(0);
+    let dir = s.fx.log.segments_dir.clone().expect("dir");
+    let manifest = std::fs::read(dir.join(segment.manifest_name())).expect("manifest");
+    let file = std::fs::read(dir.join(segment.file_name())).expect("segment");
+    assert_eq!(segment.manifest_sha256, super::sha256_hex(&manifest));
+    let named: serde_json::Value = serde_json::from_slice(&manifest).expect("json");
+    assert_eq!(named["file_sha256"], super::sha256_hex(&file));
+    super::live::assert_scrubbed(&s.fx.stored(&s.full.frame_id));
+    super::live::assert_scrubbed(&s.fx.stored(&s.distillate.frame_id));
+    assert_eq!(s.fx.stored(&s.kept.frame_id).payload, s.kept.payload);
+    for name in std::fs::read_dir(&dir).expect("dir").flatten() {
+        assert!(
+            !name.file_name().to_string_lossy().contains("resealing"),
+            "no staged leftover: {:?}",
+            name.file_name()
+        );
+    }
+}
+
+#[test]
+fn a_process_killed_with_the_work_copy_made_is_finished_by_another_process() {
+    killed_then_recovered_by_another_process("pause_work_copy");
+}
+
+#[test]
+fn a_process_killed_between_the_renames_is_finished_by_another_process() {
+    killed_then_recovered_by_another_process("pause_between_renames");
 }

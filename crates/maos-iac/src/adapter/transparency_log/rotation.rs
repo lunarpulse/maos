@@ -37,7 +37,7 @@ const LOG_COLUMNS: &str = "frame_id, timestamp_ns, spirit_pid, from_spirit_id, t
     boot_nonce, capability_token, kind, intent, correlation_id, payload_redacted, origin";
 const LOG_COLUMN_COUNT: usize = 12;
 /// `(table, columns, frame-key column)` of the frame-keyed side tables that move with their frames.
-const SIDE_TABLES: [(&str, &str, &str); 4] = [
+pub(super) const SIDE_TABLES: [(&str, &str, &str); 4] = [
     (
         "transparency_log_retractions",
         "original_frame_id, retract_frame_id, retracted_at_ns",
@@ -135,7 +135,7 @@ impl TransparencyLogInner {
     /// Try once, without waiting for WAL readers while the audit writer mutex is held.
     /// A busy result (or an I/O error) keeps the debt for the next policy check, even
     /// when there is nothing to seal. SQLite's passive autocheckpoint cannot truncate.
-    fn retry_wal_truncate(&mut self) {
+    pub(super) fn retry_wal_truncate(&mut self) {
         if !self.wal_truncate_owed {
             return;
         }
@@ -1036,16 +1036,29 @@ impl TransparencyLogAdapter {
         if keep_days < KEEP_FLOOR_DAYS {
             return Err(RotationError::KeepBelowFloor(keep_days));
         }
+        // Lock order: the erasure flock, then the gate, as every scrub takes them.
+        let _erasure = self.erasure_flock()?;
         let _gate = self.gate();
         let dir = self
             .segments_dir
             .clone()
             .ok_or(RotationError::NoSegmentDirectory)?;
+        // A segment a sealed scrub has not finished is never expired: the new file no longer
+        // names the principal, so nothing else would keep it, and recovery needs it.
+        let pending: Vec<i64> = {
+            let inner = self.inner.lock();
+            maos_tlog::op::pending_ops(&inner.conn)
+                .map_err(scrub_protocol::evidence_error)?
+                .into_iter()
+                .map(|op| op.seq)
+                .collect()
+        };
         let threshold = now_ns.saturating_sub(keep_days.saturating_mul(DAY_NS)) as i64;
         let segments = self.segment_registry()?;
         let candidates: Vec<&SegmentRef> = segments
             .iter()
             .filter(|s| s.expired_at_ns.is_none() && s.max_timestamp_ns < threshold)
+            .filter(|s| !pending.contains(&(s.seq as i64)))
             .collect();
         if candidates.is_empty() {
             return Ok(Vec::new());
@@ -1145,7 +1158,12 @@ impl TransparencyLogAdapter {
             ))));
         }
         // What it scrubbed belongs in this erasure's report.
-        for (kind, hex) in recovered.rows {
+        // Only what a scrub for THIS forget did: another principal's recovered frames are not
+        // this principal's to report (the tombstones they left seed the scan below either way).
+        for (intent, kind, hex) in recovered.rows {
+            if intent.is_none() || intent != state.forget_intent {
+                continue;
+            }
             state.sources.insert(hex.clone());
             if kind == FrameKind::Distillate as i64 {
                 state.distillates.push((0, hex));
@@ -1185,7 +1203,7 @@ impl TransparencyLogAdapter {
         names.dedup();
         let mut sql = String::from(
             "SELECT frame_id, kind, spirit_pid, boot_nonce, payload_redacted, timestamp_ns, intent \
-             FROM transparency_log WHERE kind IN (11, 28, 29)",
+             FROM transparency_log WHERE kind IN (11, 28, 29) OR intent = 'frame.scrubbed'",
         );
         for index in 0..names.len() {
             sql.push_str(&format!(
@@ -1233,8 +1251,14 @@ impl TransparencyLogAdapter {
         let mut scrubbed: HashSet<String> = state.sources.clone();
         let mut chosen: BTreeSet<usize> = BTreeSet::new();
         for (index, row) in rows.iter().enumerate() {
-            if row.kind == FrameKind::Distillate as i64 && Self::is_kernel_tombstone(&row.body) {
+            // Every row an earlier scrub left a tombstone (kernel tombstones of kind 11 and rows
+            // with the scrub constants) is an erased source, also when the scrub that did it
+            // was cut short and finished by recovery (a distillate that cites it goes too).
+            let tombstoned = Self::is_kernel_tombstone(&row.body)
+                && (row.kind == FrameKind::Distillate as i64 || row.intent == "frame.scrubbed");
+            if tombstoned {
                 scrubbed.insert(row.hex());
+                state.sources.insert(row.hex());
             } else if mentions(row, &state.subjects) {
                 chosen.insert(index);
                 scrubbed.insert(row.hex());

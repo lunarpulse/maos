@@ -2557,7 +2557,9 @@ fn retire_gap_keys(db_path: &Path, sink: &str, through: i64) -> Result<(), Audit
 /// gap/reset row or a retirement to `SQLITE_BUSY`, and commits with a full sync so a cursor
 /// persisted after the commit never outlives the gap row and its key.
 fn open_siem_connection(db_path: &Path) -> Result<rusqlite::Connection, AuditError> {
-    let conn = open_log_connection(db_path, LogRole::Segment).map_err(AuditError::Open)?;
+    let resolved = maos_iac::adapter::transparency_log::canonical_log_path(db_path)
+        .unwrap_or_else(|_| db_path.to_path_buf());
+    let conn = open_log_connection(&resolved, LogRole::Segment).map_err(AuditError::Open)?;
     conn.busy_timeout(Duration::from_secs(5))
         .map_err(AuditError::Open)?;
     conn.pragma_update(None, "synchronous", "FULL")
@@ -2637,7 +2639,13 @@ fn append_raw_row(
         open_siem_connection(db_path)?
     } else {
         // `identity.asserted` keeps its original no-wait behaviour.
-        open_log_connection(db_path, LogRole::Segment).map_err(AuditError::Open)?
+        // No wait: a busy log fails at once, as before the opener (it sets 5 s by default).
+        maos_iac::adapter::transparency_log::open_log_connection_with_busy_timeout(
+            db_path,
+            LogRole::Segment,
+            0,
+        )
+        .map_err(AuditError::Open)?
     };
 
     // Plain INSERT (NOT `INSERT OR IGNORE`): a frame_id PK collision surfaces as
@@ -2766,6 +2774,23 @@ mod available_arm_tests {
         let conn = Connection::open(&path).expect("open");
         conn.execute_batch(SCHEMA_SQL).expect("schema");
         (dir, path)
+    }
+
+    /// `identity.asserted` keeps its no-wait behaviour: a log another writer holds fails at once
+    /// and does not wait the opener's default 5 s.
+    #[test]
+    fn identity_asserted_does_not_wait_for_a_busy_log() {
+        let (_dir, path) = temp_tl();
+        let holder = Connection::open(&path).expect("holder");
+        holder.execute_batch("BEGIN IMMEDIATE").expect("hold");
+        let started = std::time::Instant::now();
+        let result = append_identity_asserted(&path, 1, 1, "s", "i", "k", 1);
+        assert!(result.is_err(), "the log is held");
+        assert!(
+            started.elapsed() < Duration::from_millis(1500),
+            "{:?}",
+            started.elapsed()
+        );
     }
 
     fn verifier() -> Arc<dyn IdentityAssertionPort> {

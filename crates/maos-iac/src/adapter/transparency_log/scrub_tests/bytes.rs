@@ -205,7 +205,13 @@ fn a_log_from_before_the_upgrade_keeps_the_bytes_it_deleted_then() {
     );
 }
 
-struct StepClock(Mutex<Duration>);
+pub(super) struct StepClock(Mutex<Duration>);
+
+impl StepClock {
+    pub fn new() -> Self {
+        Self(Mutex::new(Duration::ZERO))
+    }
+}
 
 impl ScrubClock for StepClock {
     fn now(&self) -> Duration {
@@ -226,7 +232,7 @@ fn a_foreign_reader_leaves_the_erasure_complete_with_the_truncate_pending() {
     }
     fx.cycle();
     fx.log.set_scrub_truncate_wait(Duration::from_secs(1));
-    let clock = Arc::new(StepClock(Mutex::new(Duration::ZERO)));
+    let clock = Arc::new(StepClock::new());
     fx.log.set_scrub_clock(clock.clone());
     let pinned = open_log_connection(&fx.db, LogRole::ReadOnly).expect("reader");
     pinned.execute_batch("BEGIN").expect("begin");
@@ -255,6 +261,35 @@ fn a_foreign_reader_leaves_the_erasure_complete_with_the_truncate_pending() {
     // The policy tick retries.
     fx.log.rotation_due(None, None, 0).expect("tick");
     assert!(!fx.log.erasure_state().expect("state").scrub_wal_pending);
+    assert_eq!(found(&fx, &sentinels(1)), Vec::<String>::new());
+}
+
+/// Finding 2: a truncate a scrub left pending is retried after an unclean restart.
+#[test]
+fn a_pending_wal_truncate_is_retried_after_a_restart() {
+    let fx = Fx::active();
+    for n in 1..=2 {
+        fx.put(&Row::sentinel(n));
+    }
+    fx.cycle();
+    fx.log.set_scrub_truncate_wait(Duration::from_secs(1));
+    fx.log
+        .set_scrub_clock(Arc::new(super::bytes::StepClock::new()));
+    let pinned = open_log_connection(&fx.db, LogRole::ReadOnly).expect("reader");
+    pinned.execute_batch("BEGIN").expect("begin");
+    pinned
+        .query_row("SELECT count(*) FROM transparency_log", [], |r| {
+            r.get::<_, i64>(0)
+        })
+        .expect("pin");
+    scrub(&fx, &Row::sentinel(1).frame_id, 3);
+    assert!(fx.log.erasure_state().expect("state").scrub_wal_pending);
+    // The Host is killed while the reader still holds the database open, so the WAL stays on disk
+    // as a killed process leaves it; the new adapter has no memory of the debt.
+    let fx = fx.restart();
+    pinned.execute_batch("COMMIT").expect("release");
+    drop(pinned);
+    fx.log.rotation_due(None, None, 0).expect("tick");
     assert_eq!(found(&fx, &sentinels(1)), Vec::<String>::new());
 }
 

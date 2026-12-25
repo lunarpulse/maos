@@ -236,3 +236,48 @@ pub fn pending_ops(conn: &Connection) -> Result<Vec<Op>, CycleError> {
     }
     Ok(out)
 }
+
+/// Story 36.2-D calls this BEFORE it creates `tlog_state` (activation, first step after the signer
+/// marker). An operation begun on a dormant store has no receipts, and once `tlog_state` exists
+/// recovery would demand one for every replacement and stall for good, so activation waits until
+/// boot recovery has finished or removed every operation.
+pub fn check_activation_allowed(conn: &Connection) -> Result<(), CycleError> {
+    match pending_ops(conn)?.first() {
+        None => Ok(()),
+        Some(op) => Err(CycleError::Host(format!(
+            "a sealed scrub of segment {} (tlog_op {}, phase {}) is not finished: \
+             the tree store is not activated until recovery completes it",
+            op.seq,
+            op.op_id,
+            op.phase.as_str()
+        ))),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn activation_waits_for_a_pending_operation_begun_on_a_dormant_store() {
+        let conn = Connection::open_in_memory().unwrap();
+        check_activation_allowed(&conn).expect("no table, no operation");
+        let id = insert_op(
+            &conn,
+            &NewOp {
+                seq: 1,
+                first_id: 1,
+                last_id: 2,
+                intent_id: None,
+                replacements: b"x",
+                staged_names: "a\nb\nc",
+                started_ns: 0,
+            },
+        )
+        .unwrap();
+        let refused = check_activation_allowed(&conn).unwrap_err().to_string();
+        assert!(refused.contains("not finished"), "{refused}");
+        assert!(delete_op(&conn, id).unwrap());
+        check_activation_allowed(&conn).expect("the operation is gone");
+    }
+}

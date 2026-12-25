@@ -113,26 +113,49 @@ fn describe(outcome: &RotationOutcome) -> Option<String> {
     }
 }
 
-/// One policy check: rotate when due, then expire when `audit_keep_days` is set.
-pub fn check_once(tl: &TransparencyLogAdapter, policy: &RotationPolicy) -> Result<(), String> {
-    // Story 36.2-B: the wait of the bounded WAL truncate, and boot recovery of a sealed scrub a
-    // kill cut short (E36-REQ-154). Recovery takes the erasure flock first; a scrub that cannot
-    // finish stays pending and shows as `degraded_erasure_recovery`.
+/// Story 36.2-B: the wait of the bounded WAL truncate, and recovery of a sealed scrub a kill cut
+/// short (E36-REQ-154, -195). It runs at boot and every tick BEFORE the rotation policy is read, so
+/// a policy value that is wrong does not keep a half-done scrub from being finished. Recovery takes
+/// the erasure flock first; a scrub that cannot finish stays pending (`degraded_erasure_recovery`)
+/// and is named once per distinct reason, not once a minute.
+pub fn recover_scrubs(tl: &TransparencyLogAdapter) {
+    static LAST_STALL: Mutex<Option<String>> = Mutex::new(None);
     if let Some(value) = std::env::var(ENV_SCRUB_TRUNCATE_WAIT_SECS)
         .ok()
         .filter(|v| !v.is_empty())
     {
-        tl.set_scrub_truncate_wait(parse_scrub_truncate_wait(&value)?);
-    }
-    let _ = ensure_sealer(tl);
-    match tl.recover_interrupted_scrubs() {
-        Ok(report) => {
-            for (op, why) in report.stalled {
-                eprintln!("maos: sealed scrub {op} could not be finished: {why}");
-            }
+        match parse_scrub_truncate_wait(&value) {
+            Ok(wait) => tl.set_scrub_truncate_wait(wait),
+            Err(why) => eprintln!("maos: {why}; the default wait stays"),
         }
-        Err(error) => eprintln!("maos: sealed scrub recovery failed: {error}"),
     }
+    tl.retry_scrub_wal_truncate();
+    let _ = ensure_sealer(tl);
+    let message = match tl.recover_interrupted_scrubs() {
+        Ok(report) => report
+            .stalled
+            .first()
+            .map(|(op, why)| format!("maos: sealed scrub {op} could not be finished: {why}")),
+        Err(error) => Some(format!("maos: sealed scrub recovery failed: {error}")),
+    };
+    if let Some(line) = changed(&LAST_STALL, message) {
+        eprintln!("{line}");
+    }
+}
+
+/// `message` when it differs from the last one kept in `slot` (and keep it), so a stalled scrub is
+/// named once per distinct reason, not once a minute; a recovery that works clears the slot.
+fn changed(slot: &Mutex<Option<String>>, message: Option<String>) -> Option<String> {
+    let mut last = slot.lock().unwrap_or_else(|e| e.into_inner());
+    if *last == message {
+        return None;
+    }
+    last.clone_from(&message);
+    message
+}
+
+/// One policy check: rotate when due, then expire when `audit_keep_days` is set.
+pub fn check_once(tl: &TransparencyLogAdapter, policy: &RotationPolicy) -> Result<(), String> {
     let due = tl
         .rotation_due(
             Some(policy.rotate_bytes),
@@ -170,6 +193,10 @@ pub fn spawn_rotation_task(
     tokio::spawn(async move {
         let mut last_refusal: Option<String> = None;
         loop {
+            {
+                let tl = Arc::clone(&tl);
+                let _ = tokio::task::spawn_blocking(move || recover_scrubs(&tl)).await;
+            }
             let policy = RotationPolicy::from_env();
             let outcome = match policy {
                 Ok(policy) => {
@@ -226,5 +253,29 @@ pub fn rotate_now(tl: &TransparencyLogAdapter) -> OperatorOutcome {
             code: "audit_rotation_failed".into(),
             detail: error.to_string(),
         },
+    }
+}
+
+#[cfg(test)]
+mod stall_message_tests {
+    use super::*;
+
+    #[test]
+    fn a_stalled_scrub_is_named_once_per_reason_and_again_after_it_recovered() {
+        let slot = Mutex::new(None);
+        assert_eq!(changed(&slot, None), None);
+        assert_eq!(changed(&slot, Some("a".into())).as_deref(), Some("a"));
+        assert_eq!(
+            changed(&slot, Some("a".into())),
+            None,
+            "the same reason is not repeated"
+        );
+        assert_eq!(changed(&slot, Some("b".into())).as_deref(), Some("b"));
+        assert_eq!(
+            changed(&slot, None),
+            None,
+            "recovery is silent and clears the slot"
+        );
+        assert_eq!(changed(&slot, Some("b".into())).as_deref(), Some("b"));
     }
 }

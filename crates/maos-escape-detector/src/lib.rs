@@ -417,7 +417,8 @@ fn is_kernel_observed_kill(frame: &SandboxBlockFrame) -> bool {
 /// connection sees a transaction-consistent snapshot, so it tolerates a
 /// half-written frame while the writer is live.
 fn open_read_only(db_path: &Path) -> Result<rusqlite::Connection, DetectorError> {
-    maos_tlog::open_log_connection(db_path, maos_tlog::LogRole::ReadOnly)
+    let resolved = maos_tlog::canonical_log_path(db_path).unwrap_or_else(|_| db_path.to_path_buf());
+    maos_tlog::open_log_connection(&resolved, maos_tlog::LogRole::ReadOnly)
         .map_err(DetectorError::Open)
 }
 

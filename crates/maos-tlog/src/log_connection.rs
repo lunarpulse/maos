@@ -78,6 +78,27 @@ impl LogRole {
     }
 }
 
+/// A path an operator or a configuration names, with every symlink in it resolved, for the sites
+/// that open a file somebody else chose. The opener itself refuses a link anywhere in a path
+/// (`SQLITE_OPEN_NOFOLLOW`), so a database under a symlinked directory would otherwise fail to
+/// open where the old plain open followed the link. A file that does not exist yet is resolved by
+/// its directory.
+pub fn canonical_log_path(path: &Path) -> std::io::Result<std::path::PathBuf> {
+    match path.canonicalize() {
+        Ok(resolved) => Ok(resolved),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            match (path.parent(), path.file_name()) {
+                (Some(parent), Some(name)) if !parent.as_os_str().is_empty() => {
+                    Ok(parent.canonicalize()?.join(name))
+                }
+                (_, Some(_)) => Ok(path.to_path_buf()),
+                _ => Err(error),
+            }
+        }
+        Err(error) => Err(error),
+    }
+}
+
 /// Opens a log or segment database with the settings in the module documentation and the default
 /// busy timeout.
 pub fn open_log_connection(path: &Path, role: LogRole) -> Result<Connection, rusqlite::Error> {
@@ -138,6 +159,26 @@ fn immutable_uri(path: &Path) -> Result<String, rusqlite::Error> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_path_through_a_symlinked_directory_opens_once_it_is_canonical() {
+        let dir = tempfile::tempdir().unwrap();
+        let real = dir.path().join("real");
+        std::fs::create_dir(&real).unwrap();
+        let file = existing_file(&real);
+        let link = dir.path().join("link");
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        let through = link.join(file.file_name().unwrap());
+        assert!(
+            open_log_connection(&through, LogRole::ReadOnly).is_err(),
+            "the opener refuses a link in the path"
+        );
+        let resolved = canonical_log_path(&through).unwrap();
+        open_log_connection(&resolved, LogRole::ReadOnly).unwrap();
+        // A file that is not there yet is resolved by its directory.
+        let new = canonical_log_path(&link.join("new.db")).unwrap();
+        assert_eq!(new, real.canonicalize().unwrap().join("new.db"));
+    }
 
     fn pragma_i64(conn: &Connection, name: &str) -> i64 {
         conn.query_row(&format!("PRAGMA {name}"), [], |row| row.get(0))

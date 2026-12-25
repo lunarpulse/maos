@@ -54,16 +54,16 @@ mod erasure_sweep;
 pub use erasure_sweep::{ErasureSweep, SweepCompletion};
 // E36 story 36.2-B: the one log-connection opener, defined in `maos-tlog` so the read side reaches it without this crate.
 pub use maos_tlog::{
-    open_log_connection, open_log_connection_with_busy_timeout, LogRole, DEFAULT_BUSY_TIMEOUT_MS,
-    TLOG_WRITER_FUNCTION,
+    canonical_log_path, open_log_connection, open_log_connection_with_busy_timeout, LogRole,
+    DEFAULT_BUSY_TIMEOUT_MS, TLOG_WRITER_FUNCTION,
 };
 mod scrub_protocol;
 #[cfg(test)]
 mod scrub_tests;
 pub use scrub_protocol::{
-    parse_scrub_truncate_wait, ErasureState, PendingScrub, RecoveryReport, ScrubClock,
-    SignerAlreadyInstalled, DEFAULT_SCRUB_TRUNCATE_WAIT, ENV_SCRUB_TRUNCATE_WAIT_SECS,
-    ERASURE_CLAIM,
+    parse_scrub_truncate_wait, take_scrub_report, ErasureState, PendingScrub, RecoveryReport,
+    ScrubClock, ScrubReport, SignerAlreadyInstalled, DEFAULT_SCRUB_TRUNCATE_WAIT,
+    ENV_SCRUB_TRUNCATE_WAIT_SECS, ERASURE_CLAIM,
 };
 mod rotation;
 pub use rotation::{
@@ -1197,7 +1197,7 @@ impl TransparencyLogAdapter {
             erasure_holds: Mutex::new(()),
             inner: parking_lot::FairMutex::new(TransparencyLogInner {
                 conn,
-                wal_truncate_owed: false,
+                wal_truncate_owed: true,
                 scrub_truncate_pending: false,
                 next_frame_id_counter: 0,
                 boot_nonce,
@@ -2521,6 +2521,7 @@ impl TransparencyLogAdapter {
     > {
         // The whole sweep, sealed reseals included, is one fenced completion.
         let _fence = self.forget_fence_guard();
+        scrub_protocol::set_scrub_report(None);
         // Story 29.3: an unsettled Worker egress attempt is erased with the frames it becomes.
         self.egress_attempt_scrub(principal)?;
         let mut state = ErasureSweep::new(vec![principal.to_owned()], None);
@@ -2540,7 +2541,15 @@ impl TransparencyLogAdapter {
         }
         // Completion: a reader that blocks the truncate does not keep the erasure open
         // (`scrub_wal_pending`, read through `erasure_state`).
-        self.complete_scrub_truncate();
+        let wal_pending = self.complete_scrub_truncate();
+        scrub_protocol::set_scrub_report(Some(scrub_protocol::ScrubReport {
+            scrub_unreceipted: state
+                .scrub_unreceipted
+                .iter()
+                .map(|(_, id)| id.clone())
+                .collect(),
+            scrub_wal_pending: wal_pending,
+        }));
         state.distillates.sort_unstable();
         state.held.sort_unstable();
         state.malformed.sort_unstable();
