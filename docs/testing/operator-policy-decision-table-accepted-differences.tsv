@@ -1,0 +1,5 @@
+# Accepted differences between the decision table recorded at cedar-policy 4.11.2 and the replay
+# at the workspace version (Story 43.12; ruling: the operator plane, 2026-12-25). The replay fails on
+# any other difference, and fails when an entry here stops being needed.
+# A <case id> <field: load|verdict> <old result> <new result> <reason>
+A	edge-variadic-is-in-range#0	verdict	unavailable	permit	Cedar 4.15.0 stabilised RFC 99 (variadic isInRange; the feature variadic-is-in-range is off by default in 4.11.2). A policy that calls isInRange with two ranges loaded at 4.11.2 but was refused at every evaluation (unavailable, never a permit); at 4.16.0 it evaluates and permits. No policy that evaluated at 4.11.2 changes.

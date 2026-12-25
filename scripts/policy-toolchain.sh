@@ -1,0 +1,117 @@
+#!/usr/bin/env bash
+# Story 43.12 (R13): provision and prove the operator-policy toolchain.
+#
+#   fetch-cvc5 DIR   The ONLY step that uses the network. Downloads the pinned cvc5 release zip
+#                    for this platform (URL and digests from crates/maos-policy-check/pins.json),
+#                    checks the zip digest, extracts the executable, checks ITS digest, and
+#                    installs it as DIR/cvc5. Any mismatch deletes what it fetched and exits 1.
+#   verify-cvc5 FILE Check FILE against the pinned executable digest. No network.
+#   offline-proof    Run `policy-check` with the network namespace emptied (`unshare -rn`, or the
+#                    command in UNSHARE_CMD: hosted Ubuntu 24.04 forbids unprivileged user
+#                    namespaces, so CI sets `UNSHARE_CMD="sudo -E unshare -n"`) over a planted
+#                    forbidden permit and require the counterexample (exit 10) and no secret in
+#                    the output. Needs MAOS_POLICY_CHECK_CVC5 and a built tool (POLICY_CHECK
+#                    names it; default target/debug/policy-check).
+#
+# Planted red for the offline claim: make the tool resolve a name or open a socket; under
+# `unshare -rn` the run then fails instead of returning exit 10.
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+PINS="$ROOT/crates/maos-policy-check/pins.json"
+
+platform_key() {
+  local os arch
+  os="$(uname -s | tr '[:upper:]' '[:lower:]')"
+  arch="$(uname -m)"
+  echo "${os}-${arch}"
+}
+
+pin() { # pin <field> -> value for this platform
+  python3 - "$PINS" "$(platform_key)" "$1" <<'PY'
+import json, sys
+pins = json.load(open(sys.argv[1]))
+platform = pins["cvc5"]["platforms"].get(sys.argv[2])
+if platform is None:
+    sys.exit("no cvc5 executable is pinned for " + sys.argv[2])
+print(platform[sys.argv[3]])
+PY
+}
+
+sha256_of() { sha256sum "$1" | cut -d' ' -f1; }
+
+case "${1:-}" in
+  fetch-cvc5)
+    dir="${2:?usage: fetch-cvc5 DIR}"
+    mkdir -p "$dir"
+    work="$(mktemp -d)"
+    trap 'rm -rf "$work"' EXIT
+    url="$(pin url)"
+    curl --fail --silent --show-error --location --output "$work/cvc5.zip" "$url"
+    if [ "$(sha256_of "$work/cvc5.zip")" != "$(pin archive_sha256)" ]; then
+      echo "the downloaded archive is not the pinned one ($url)" >&2
+      exit 1
+    fi
+    unzip -q -o "$work/cvc5.zip" "$(pin executable)" -d "$work/x"
+    if [ "$(sha256_of "$work/x/$(pin executable)")" != "$(pin executable_sha256)" ]; then
+      echo "the executable inside the archive is not the pinned one" >&2
+      exit 1
+    fi
+    install -m 0755 "$work/x/$(pin executable)" "$dir/cvc5"
+    echo "installed $dir/cvc5 sha256 $(sha256_of "$dir/cvc5")"
+    ;;
+  verify-cvc5)
+    file="${2:?usage: verify-cvc5 FILE}"
+    if [ "$(sha256_of "$file")" != "$(pin executable_sha256)" ]; then
+      echo "$file is not the pinned cvc5 executable" >&2
+      exit 1
+    fi
+    echo "$file matches the pinned digest"
+    ;;
+  offline-proof)
+    : "${MAOS_POLICY_CHECK_CVC5:?set MAOS_POLICY_CHECK_CVC5 to the pinned cvc5}"
+    tool="${POLICY_CHECK:-$ROOT/target/debug/policy-check}"
+    work="$(mktemp -d)"
+    trap 'rm -rf "$work"' EXIT
+    cat > "$work/policy.cedar" <<'CEDAR'
+permit(principal == Operator::Actor::"operator:single-bearer",
+       action == Operator::Action::"spirit.pause", resource);
+permit(principal == Operator::Actor::"operator:single-bearer",
+       action == Operator::Action::"approval.approve", resource);
+CEDAR
+    cat > "$work/matrix.cedar" <<'CEDAR'
+@matrix("forbidden")
+permit(principal, action == Operator::Action::"approval.approve", resource)
+  when { context.actor_kind == "single_bearer" };
+
+@matrix("approved")
+permit(principal == Operator::Actor::"operator:single-bearer",
+       action == Operator::Action::"spirit.pause", resource);
+CEDAR
+    # No interface but a down loopback: any connect or name lookup fails.
+    set +e
+    # shellcheck disable=SC2086  # UNSHARE_CMD is a command line on purpose
+    MAOS_SENTINEL_SECRET="offline-proof-sentinel-do-not-print" \
+      ${UNSHARE_CMD:-unshare -rn} "$tool" analyse \
+        --policy "$work/policy.cedar" \
+        --matrix "$work/matrix.cedar" \
+        --matrix-sha256 "$(sha256_of "$work/matrix.cedar")" \
+        > "$work/out.json" 2> "$work/err.txt"
+    code=$?
+    set -e
+    if [ "$code" -ne 10 ]; then
+      echo "expected the counterexample (exit 10) without a network, got exit $code" >&2
+      cat "$work/out.json" "$work/err.txt" >&2
+      exit 1
+    fi
+    if grep -q "offline-proof-sentinel" "$work/out.json" "$work/err.txt"; then
+      echo "the secret reached the output" >&2
+      exit 1
+    fi
+    echo "offline proof ok: $(cat "$work/out.json")"
+    ;;
+  *)
+    echo "usage: $0 fetch-cvc5 DIR | verify-cvc5 FILE | offline-proof" >&2
+    exit 2
+    ;;
+esac

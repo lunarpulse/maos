@@ -5621,6 +5621,20 @@ jobs:
         run: rustup toolchain install nightly --profile minimal
       - name: Install strace for the three telemetry air-gap controls
         run: sudo apt-get update && sudo apt-get install -y strace
+      # E43 story 43.12 (R13) — the pinned cvc5 the policy-check tests drive. The ONLY networked
+      # step of the policy toolchain: the zip and the executable are held to the digests in
+      # crates/maos-policy-check/pins.json, then everything below runs from the local file.
+      - name: Provision the pinned cvc5 (digest-checked)
+        run: |
+          set -euo pipefail
+          scripts/policy-toolchain.sh fetch-cvc5 "$RUNNER_TEMP/cvc5"
+          echo "MAOS_POLICY_CHECK_CVC5=$RUNNER_TEMP/cvc5/cvc5" >> "$GITHUB_ENV"
+      - name: policy-check runs with no network (E43 43.12 offline proof)
+        run: |
+          set -euo pipefail
+          cargo build --locked -p maos-policy-check --bin policy-check
+          POLICY_CHECK="$PWD/target/debug/policy-check" UNSHARE_CMD="sudo -E unshare -n" \
+            scripts/policy-toolchain.sh offline-proof
       - name: Observe all three telemetry air-gap controls (no green skips)
         run: |
           set -euo pipefail

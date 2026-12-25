@@ -1,0 +1,46 @@
+# Third-party components of `policy-check` (Story 43.12)
+
+Read on 2026-12-25 from the artifacts named in `pins.json`. Digests live in `pins.json`; this
+file records the licences and the closure of the tool.
+
+## Licences
+
+| Component | Version | Licence | Where it was read |
+|---|---|---|---|
+| `cedar-policy`, `cedar-policy-core`, `cedar-policy-formatter` | 4.16.0 | Apache-2.0 | `license` field of each crates.io version record |
+| `cedar-policy-symcc` | 0.10.0 | Apache-2.0 | `license = "Apache-2.0"` in the packaged `Cargo.toml` |
+| cvc5 | 1.3.1 (`git ea1b484`, GCC 11.4.0, built 2025-09-24) | modified BSD (BSD-3-Clause) | `COPYING` in the release zip (sha256 `80db70e4356d36d724054e06c1926846bbf8902f7ef7d0809dbc733cb3e123e2`) |
+
+The cvc5 executable is **not** linked into any MAOS binary and is **not** redistributed by MAOS:
+the operator provisions it from the release named in `pins.json`, and `policy-check` runs it
+as a child process after checking its digest. The pinned build is the static **non-GPL** zip
+(`--show-config`: `glpk: no`, `cryptominisat: no`, `kissat: no`, `gmp: yes`, `poly: yes`,
+`editline: yes`; run on the x86_64 executable only, the arm64 one was digested, not run). Its
+`COPYING` and `licenses/` directory name these third-party terms:
+
+| Library inside the executable | Licence |
+|---|---|
+| GMP, LibPoly | LGPL-3.0 (`licenses/lgpl-3.0.txt`, sha256 `e3a994d8…f23118`) |
+| CaDiCaL, editline | not (L)GPL: `cvc5 --show-config` lists both under "non-(L)GPL'ed" libraries; CaDiCaL is MIT per `COPYING` |
+| MiniSat code | MIT-style (`licenses/minisat-LICENSE`) |
+| libgcc, libstdc++ | GPL-3.0 with the GCC Runtime Library Exception (`licenses/gpl-3.0.txt`, `licenses/GCC-exception-3.1.txt`) |
+
+The GPL zips (`*-static-gpl.zip`, `*-shared-gpl.zip`) link GPL-3.0 libraries (GLPK, CryptoMiniSat)
+and are **not** pinned. Using one needs a licence decision first.
+
+## Closure of the tool
+
+`maos-policy-check` depends on, and only it brings in (nothing in the Host binary does):
+
+- `cedar-policy-symcc` 0.10.0 → `async-recursion`, `itertools 0.15`, `miette`, `nonempty`,
+  `num-bigint 0.5`, `num-traits`, `ref-cast`, `smol_str`, `thiserror 2`, `tokio 1.52+`
+  (features `io-util`, `process`, `sync`, `time`, `rt`), and exactly `cedar-policy`,
+  `cedar-policy-core` 4.16.0 (crates.io dependency records, read 2026-12-25).
+- `cedar-policy` 4.16.0 (shared with `maos-pdp`), `maos-pdp`, `maos-domain`, `serde`,
+  `serde_json`, `sha2 0.10`, `hex`.
+- dev only: `tempfile`, `maos-control`.
+
+`cargo tree -p maos-policy-check --edges normal --prefix none | sort -u` prints the exact list for
+the lock in force; `cargo xtask check-dependency-closure` proves `cedar-policy-symcc`, `cvc5`
+and `maos-policy-check` are absent from the closure of `maos-bin`, `maos-kernel-core` and
+`maos-domain`.

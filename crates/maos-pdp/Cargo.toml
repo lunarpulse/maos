@@ -16,7 +16,7 @@ maos-domain = { path = "../maos-domain" }
 # per-commit gate, not advisory-skipped like an external OPA/Vault leg).
 # FORBIDDEN in maos-domain / maos-kernel-core (kept at the binary edge —
 # nothing depends on this crate except maos-bin; see check-dependency-closure).
-cedar-policy = "4"
+cedar-policy = "=4.16.0"
 
 # Error handling
 thiserror = "2.0"
