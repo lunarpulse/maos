@@ -243,6 +243,9 @@ cargo run --locked --offline -p xtask -- check-outbound-sites
 # E36 story 36.0: frozen golden fixtures (raw bytes, tree digest, no edit of a frozen row, kept versions, dual read) and
 # golden-commit-before-implementation order. Needs full git history and python3; `--print-digest <id>` prints a digest.
 cargo run --locked --offline -p xtask -- check-fixture-frozen
+# E36 story 36.1: the standalone evidence verifier (`tools/verify-evidence/verify.py`) imports only the contract allow-list,
+# loads no code dynamically, names no producer path and shares no source with the fixture generator. Needs python3.
+cargo run --locked --offline -p xtask -- check-verifier-independence
 # Air-gap (Story 29.6): the named compile control, then both posture profiles. The control is compile-only;
 # the posture runs are the executed evidence, so a zero-test pass of `air-gap` alone is not a substitute.
 cargo check --locked --offline -p maos-bin --bin maos --no-default-features --features air-gap
