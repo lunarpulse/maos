@@ -1,0 +1,224 @@
+contract: maos.e44.setup
+status: proposed
+version: "1.1.0"
+updated: "2026-12-25"
+# Companion of arch-epic-epic-44-assisted-setup.md. Code anchors were opened in the main-line tree /home/lunarpulse/dev_ws (HEAD 0ebb5961) on 2026-12-25;
+# E36 anchors in /mnt/build/wt/36.6, E43 in /mnt/build/wt/e43 (both read only). A claim marked unconfirmed was not run.
+# 1.1.0 answers the independent review (agent FableSkills): ready is reachable on a clean machine (profile), the apply approval is the operator's own
+# (no argv digest, no path or budget answers), the privileged set is declared in full, the check judges the service's environment, receipt-derived
+# results are informational, the harness owns its own binary and argv record, slice 44.4 is withdrawn.
+# Each seam names its owning slice. A slice edits only its own seam; a change to another seam is a design amendment.
+consumers:
+  setup_check: [E44, E36, E37, E38, E41, E43]     # each epic that adds a Host key or a control adds its check leg in the story that adds it
+  floors: [E44, E35, E36]
+  setup_skill: [E44, E40]
+
+requirements:                    # one owner each; the slice ids are the integer ids of tickets.toml (44.4 is withdrawn; ids are not renumbered)
+  E44-REQ-01: {owner: "44.0", text: "The golden cases for the plan and the check, the declared prompt list and the timed-run protocol are frozen before any setup code exists, with the clean-machine verify skip list recorded first"}
+  E44-REQ-02: {owner: "44.1", text: "A closed answers document becomes a deterministic plan; a plan that would weaken a floor is refused; every Host key and every environment-only MAOS_ name is classified"}
+  E44-REQ-03: {owner: "44.2", text: "The environment check judges the real files and the service's own environment under the service identity, over a per-profile required list, never the plan, the receipt or the assistant's report"}
+  E44-REQ-04: {owner: "44.3", text: "One privileged, ordered, idempotent apply, confirmed by the operator at the terminal, writes only what the constant profile names, through checked directory descriptors, and never edits an operator-authored file"}
+  E44-REQ-05: {owner: "44.3", text: "The default setup performs no operator-only step: apply needs a controlling terminal and a typed confirmation, modules are proposals, and the starter policy is approved by that same confirmation"}
+  E44-REQ-06: {owner: "44.5", text: "The setup skill names only the declared setup verbs and OS probes, the privileged commands are exactly the declared three, and a scripted follower replays it without a model"}
+  E44-REQ-07: {owner: "44.6", text: "An empty machine reaches a verified package, the default cast's manifests and the skill from a release key the operator typed, and the skill ships as a signed release subject"}
+  E44-REQ-08: {owner: "44.7", text: "The first timed clean-machine run of the scripted follower on a virtual machine is the baseline floor, graded by a check the harness runs itself from its own verified binary, with an executed-argv record; no OKR-8 band is claimed (OD-5, decided 2026-12-25)"}
+
+decisions:                       # the operator's, ruled only when this block says so; until then each row is a register entry in the architecture document section 3
+  operator_register: "OD-2 to OD-7, architecture document section 3; all six decided by the operator on 2026-12-25 (rulings below). OD-1 (the shape of the bootstrap) is settled by design, section 4, because PRD OQ-1 is an architect matter."
+  decided: {OD-2: "Decided by the operator, 2026-12-25: A, declarations and approvals per named connection, default none", OD-3: "Decided by the operator, 2026-12-25: A, a fixed zero budget constant, not an answers field", OD-4: "Decided by the operator, 2026-12-25: D, the operator types the raw release key; the package manager is the root on the package route", OD-5: "Decided by the operator, 2026-12-25, changed from the recommendation: no paid real-agent runs; OKR-8 is measured by the scripted follower only", OD-6: "Decided by the operator, 2026-12-25: D, and the typed confirmation at apply approves the shipped starter", OD-7: "Decided by the operator, 2026-12-25, changed from the recommendation: warn only, no refusal; the report line is on branch pch/skill-gate; the threat is recorded as open"}
+  recommended: {OD-2: "A, declarations and approvals per named connection, default none", OD-3: "A, a fixed zero budget constant, not an answers field", OD-4: "D, the operator types the raw release key; the package manager is the root on the package route", OD-5: "A, scripted follower in CI plus three operator-approved real-agent runs on a virtual machine", OD-6: "D, a Host key for the policy file read through the protected reader, a fixed read-mostly starter written by apply and approved by the operator's confirmation", OD-7: "A, the Host refuses an unprotected Host file that sets a closed or warn key"}
+
+privileged_commands:             # finding 3: the complete set, and the lint allows exactly these
+  install: "sudo apt-get install ./<verified .deb> or sudo dnf install ./<verified .rpm> (docs/maos.dev/install.md:32-52); creates /usr/bin binaries, the unit and the maos account (packaging/deb/rules:21-31)"
+  apply: "sudo -k, then sudo maos setup apply (no arguments)"
+  check: "sudo -u maos maos setup check [--json] [--allow-skip LEG]; --live is run by the operator or the harness, not the assistant"
+  tests: "run as a non-root user with sudo on a virtual machine; a root container hides the home ownership and the account"
+
+verbs:                           # new verb family of the `maos` binary (maos-bin; no kernel crate edit); owner per row
+  setup_inspect: {owner: "44.1", form: "maos setup inspect [--json]", writes: none, output: "maos.setup-state.v1: per known file its existence, parse class and the classified value of each known Host key; never free text, comments or unknown keys"}
+  setup_plan: {owner: "44.1", form: "maos setup plan --answers FILE|-", writes: none, output: "maos.setup-plan.v1 on standard output", pure: "a function of the answers, the inspected state and the tables; no network, no clock, no randomness, no model"}
+  setup_apply: {owner: "44.3", form: "sudo maos setup apply", writes: "the profile's files and the receipt", privileged: true, no_arguments: "no plan file, no digest and no path on argv; apply re-plans itself from the constant profile and the current state", confirmation: "prints its own summary (every path, owner, mode, content digest and the plan digest) to /dev/tty and reads the first 12 hex of the digest typed by the operator from /dev/tty; with no controlling terminal it refuses apply_needs_terminal", environment: "cleared; HOME unset; no input file is read from a caller-owned path"}
+  setup_check: {owner: "44.2", form: "maos setup check [--live] [--json] [--allow-skip LEG]...", writes: "none (the --live boot writes the Host's own rows)", output: "maos.setup-check.v1", identity: "judges the service identity's view: run as the maos account with the unit's resolved environment (check.service_environment)"}
+  withdrawn: "setup_secret, setup_pin and setup_policy (formerly 44.4): the default environment needs no secret and no pin, modules are proposals only (OD-2 A), and the policy starter is written and approved by apply"
+exit_codes: {ready_or_applied: 0, not_ready_or_refused: 1, input_unreadable: 2, host_file_refused_by_the_loader: 78}   # the same four as `maos preflight` (preflight_cmd.rs:39-45)
+
+schemas:
+  answers: "maos.setup-answers.v1"
+  state: "maos.setup-state.v1"
+  plan: "maos.setup-plan.v1"
+  receipt: "maos.setup-receipt.v1"
+  check: "maos.setup-check.v1"
+  skill_steps: "maos.setup-skill-steps.v1"
+  all_strict: "every document has an exact top-level key set and refuses an unknown key, a duplicate key and a value outside its enumeration; sizes are bounded (answers 16 KiB, plan 256 KiB, receipt 256 KiB)"
+
+profile:                         # the one profile; constants of the binary, not answers
+  name: local-default
+  home: "/var/lib/maos (the maos account's; created by the unit's StateDirectory, not by apply)"
+  host_file: "/etc/maos/host.toml"
+  budget_policy: "/etc/maos/budget.json, one entry per cast Spirit at limit 0 (OD-3 A, a constant)"
+  pins_file: "/etc/maos/publisher-pins.json, {\"version\":1,\"pins\":[]}"
+  operator_policy: "/etc/maos/operator-policy.cedar, the fixed read-mostly starter (OD-6 D)"
+  host_file_keys_written: [home, door_bind, budget_policy_file, budget_refusal, publisher_pins_file, operator_policy_file, inference_mode]
+  inference_mode: "written with the value the HOST_SETTINGS row documents as its default for the packaged cast; the classification row names it written_default"
+  cast_manifests: "/usr/share/maos/spirits/{nash,observer}, shipped by the package (44.6); apply never writes them; plan refuses cast_manifests_missing when absent"
+
+answers:                         # the only input an assistant supplies; closed
+  profile: {enum: [local-default]}
+  install: {enum: [system], note: "release builds read the budget file and the pins file only when root owns them and every ancestor (operator_trust.rs:714-735), so a user-owned install cannot be hardened; there is no user mode"}
+  cast: {type: "list<enum>", default: [nash, observer], note: "a subset of the packaged cast; each name is accepted by the Host file's loader"}
+  modules: {type: "list<enum>", default: [], enum: [provider, sso_door, outbound, witness, foreign_agents, tools], note: "a module in answers only adds a proposal and its check legs, never a write"}
+  removed_in_1_1_0: [home, host_file, default_budget_micro_usd]   # a free path or amount let injected text steer a privileged write (review finding 2)
+  forbidden: "any key not listed; any field named like a secret (key, token, secret, password, bearer); any path field"
+
+floors:                          # setup never writes below one and the check re-reads reality against every one; each rule names its source of truth so no number is copied
+  F1_retention: {rule: "audit_keep_days absent, or at least the floor", source: "KEEP_FLOOR_DAYS (crates/maos-iac/src/adapter/transparency_log/rotation.rs:26, 90 on the main line today; 184 in /mnt/build/wt/36.6 rotation.rs:28, the operator's 2026-12-24 ruling, which E36 brings)", never_copied: true}
+  F2_budget_refusal: {rule: "effective budget_refusal is refuse and every cast subject has an explicit entry (zero is an entry)", source: "BudgetGate::standing (budget_gate.rs:126-146), host_config.rs:138"}
+  F3_door: {rule: "door_bind is loopback; an off-host door needs SSO and TLS, which this profile never writes", source: "AD-4; host_config.rs HOST_SETTINGS door_bind"}
+  F4_outbound: {rule: "outbound_private holds only elements the operator declared", source: "contract E35 outbound.declaration", receipt_use: "informational: a receipt may mark an element operator-confirmed; the verdict never depends on it"}
+  F5_pins: {rule: "publisher_pins_file is set and protected", source: "publisher_trust.rs:1-30,119", receipt_use: "informational: a pin the receipt does not list is reported unattested, not failed"}
+  F6_signatures: {rule: "audit_accept_algorithms is a subset of the Host's reviewed list and audit_required_signatures is at least 1", source: "host_config.rs audit_accept_algorithms rows; E36 contract host_keys"}
+  F7_closed_modules: {rule: "keys whose absence means closed (tool_manifests_dir, foreign_agents, audit_witnesses, remote_door, foreign_fs_roots, foreign_tools) are absent unless their module was confirmed by the operator", source: "HOST_SETTINGS Absent::Closed rows"}
+  F8_policy: {rule: "the operator policy is the file the Host key operator_policy_file names, read through the protected reader; the starter is approved by the operator's typed confirmation at apply; the environment variable MAOS_OPERATOR_POLICY_FILE is absent from the service environment", source: "operator_wiring.rs:19-22,35,159-167; E43 contract matrix.baseline, activation"}
+  F9_secrets: {rule: "no secret value is in any file setup wrote or in the Host file", source: "check leg secrets.absent_from_files"}
+  F10_host_file_protection: {rule: "the Host file and its ancestors are owned by root and not group or world writable, and the service account has no $HOME/.config/maos/operator.toml (the loader reads it, host_config.rs:381-383)", source: "operator_trust.rs:55-62 protection rule, reused; the plain read at host_config.rs:422 is closed by OD-7, not by this leg"}
+
+classification:                  # owner 44.1; one row per HOST_SETTINGS key and one per environment-only name
+  classes:
+    written_default: "setup writes it with a default from the profile (home, door_bind, budget_policy_file, budget_refusal, publisher_pins_file, operator_policy_file, inference_mode)"
+    left_absent_default: "an operational key with a documented default; setup writes nothing"
+    closed_module: "absent means closed; only a confirmed module proposes it, and the operator writes it by hand"
+  host_keys_gate: "xtask check-setup-classification: every key of HOST_SETTINGS has exactly one class row and every class row names an existing key; a key added by E36, E37, E38, E41 or E43 without a row fails the build of that epic's story"
+  environment_table:             # review finding 4: the second table
+    purpose: "the service reads MAOS_* names from its process environment over the Host file (host_config.rs:377-380, :634-654), and some switches exist only as environment (outbound_io.rs:295-361)"
+    classes:
+      mirrors_host_key: "the env name of a HOST_SETTINGS key: in the service environment it must be absent or equal the file's value"
+      forbidden_in_service_env: "must be absent: MAOS_OPERATOR_POLICY_FILE, MAOS_KMS_ALLOW_PRIVATE, MAOS_SIEM_ALLOW_PRIVATE and every other environment-only switch that opens a closed control"
+      operational: "may be present: MAOS_HOME"
+    gate: "the same xtask gate fails a MAOS_ literal read from the environment in maos-bin or the outbound code that has no row in either table; an unlisted MAOS_ name found in the service environment fails the check leg service.environment"
+    unconfirmed: "how many environment-only names the scan finds; the first commit of 44.1 lists them"
+
+check:
+  profile: "local-default; the required list is a constant of the binary and an environment cannot shorten it"
+  service_environment: "the environment judged is the service's: `systemctl show maos.service --property=Environment,EnvironmentFiles` (drop-ins included), never the caller's shell; EffectiveSettings is evaluated over that environment with the Host file; with no systemd the check refuses service_unit_unavailable"
+  legs:
+    host_file_loads: {id: "host_file.loads", how: "host_config::resolve_for_serve over the service environment", required: true, owner: "44.2"}
+    host_file_protected: {id: "host_file.protected", how: "owner root, ancestors root-owned, no group or world write; the service account has no operator.toml", required: true, owner: "44.2"}
+    installer_files_protected: {id: "installer_files.protected", how: "operator_trust::read_installer_file over the budget file, the pins file and the policy file", required: true, owner: "44.2"}
+    budget_explicit: {id: "budget.explicit", how: "BudgetPolicy::parse and BudgetGate::standing for every cast subject", required: true, owner: "44.2"}
+    preflight_accepted: {id: "preflight.accepted", how: "preflight_cmd evaluate over the cast (manifests from the package) and the upgrade report with no error-severity finding", required: true, owner: "44.2"}
+    floors_hold: {id: "floors.hold", how: "F1, F2, F3, F6, F7, F8, F9 and F10 over the effective settings under the service environment and the files, never over the plan or the receipt", required: true, owner: "44.2"}
+    service_environment: {id: "service.environment", how: "every MAOS_ name in the unit's resolved environment is in the environment table and satisfies its class; an unlisted name fails", required: true, owner: "44.2"}
+    door_loopback: {id: "door.loopback", how: "effective door_bind and remote_door table", required: true, owner: "44.2"}
+    secrets_absent: {id: "secrets.absent_from_files", how: "no byte string equal to a MAOS_*_KEY / *_TOKEN / *_BEARER value of the service environment, and no key-shaped assignment, in the Host file or the files of the profile", required: true, owner: "44.2"}
+    policy_provisioned: {id: "policy.provisioned", how: "the Host key operator_policy_file names a protected file the operator policy loader accepts; once E43.13 lands, also an approved snapshot", required: true, owner: "44.3 adds the row (the key and the starter are its)", needs: "E43.13"}
+    verify_in_profile: {id: "verify.in_profile", how: "runs maos verify --offline and requires PASS for each leg in the profile list; every other leg is printed out_of_profile with its own result and reason and never changes the verdict", required: true, owner: "44.2", profile_list: "fixed by 44.0 from a recorded clean-machine run (audit.bundle skips with no export, verify.rs:491-504; corpus.enforcement needs a T3 runtime, signed lock and trust anchor, verify_corpus.rs:515-523, so both are out of profile); the list is a binary constant"}
+    live_boot: {id: "live.boot", how: "when the unit is inactive, boots a transient Host from the same file on a loopback port and stops it; when active, reads the unit's health", required_with: "--live", owner: "44.2", unconfirmed: "that a transient boot does not collide with the service's locks"}
+    live_door_read: {id: "live.door_read", how: "an authenticated read verb answers and an unauthenticated request is refused; control.json holds the door bearer (operator_door.rs:37-39), so this leg is run by the operator or the harness, never by the assistant", required_with: "--live", owner: "44.2"}
+    evidence_signer: {id: "evidence.signer", how: "maosctl audit trust-file can be produced and names the origin (E36 contract verifier_trust_file.producer)", owner: "E36 story that adds trust-file", added_by: "the epic that builds it"}
+  informational:                 # printed with the result, never in the verdict (review finding 8)
+    install_attested: {id: "install.attested", how: "installed binaries' sha256 against the signed SHA256SUMS the receipt recorded; result `attested` or `unattested`; binary authenticity is the harness's and the package manager's, not the check's", never_a_verdict_input: true}
+    receipt_notes: "F4 and F5 receipt cross-reference; receipt present or absent; drift of a receipt-listed file"
+    out_of_profile: "the verify legs outside the profile list"
+  verdict:
+    ready: "every required leg PASS, no required leg SKIPPED or unmeasured"
+    skipped_is_never_pass: "a required leg that cannot run is SKIPPED with its reason and fails the run unless its exact id was allowed on this invocation; an allowed skip prints ready_with_allowed_skips and the baseline never counts it as ready"
+    words: [ready, not_ready]
+    derived_from: "the required legs only; the assistant's text, the plan, the receipt and the informational lines are not inputs of the verdict"
+  independent_run: "the timed-run harness runs the check itself from its own read-only verified binary (44.7)"
+
+apply:
+  order: [recheck_ancestors, write_budget_policy, write_pins_file, write_operator_policy, write_host_file, write_receipt, check_gate]
+  removed_in_1_1_0: "maos init (the unit's ExecStartPre and StateDirectory already create the home; a root-run init made root-owned leaves or the wrong home), the install digest step (binary authenticity is the package manager's and the harness's), --plan FILE and --digest"
+  privilege: "one escalation, sudo maos setup apply, after sudo -k so the authentication is fresh; plan and check run unprivileged or as the service identity"
+  files: {host_file: "/etc/maos/host.toml root:root 0644", budget_policy: "/etc/maos/budget.json root:root 0644", pins: "/etc/maos/publisher-pins.json root:root 0644", operator_policy: "/etc/maos/operator-policy.cedar root:root 0644", receipt: "/etc/maos/setup-receipt.json root:root 0644 (hashes only)"}
+  write_rule: "before any write, every ancestor of every target is checked by the installer rule (real directory, root-owned, not group or world writable; operator_trust.rs:55-62); the writer holds /etc/maos by directory descriptor and writes through it with no-follow, exclusive temp files, fsync, rename and directory fsync; the pattern of crates/maos-persistence/src/lib.rs:1-26 plus the descriptor discipline"
+  never: "rewrite a file the receipt does not list as written by setup unless its content already equals the planned content (then it is adopted as done)"
+  half_finished: "one rule for one state: a target that exists with byte-identical planned content is `done` whether or not the receipt lists it; a target that exists with different content and is not in the receipt is file_exists_foreign; the receipt is written last and a missing receipt beside identical files is adopted"
+  codes: [apply_needs_terminal, confirmation_mismatch, privilege_unavailable, floor_violation, file_exists_foreign, path_unsafe, cast_manifests_missing, apply_write_failed]
+
+operator_only:                   # not built by the default profile
+  steps: [secret_set, pin_add, outbound_declare, sso_door, witness_add, foreign_agent_enable, tool_enable]
+  rule: "the default environment needs none (packaging/container/host.toml cast makes no paid call); a module is a proposal printed by plan; no setup verb performs one; apply refuses a plan that contains one (operator_only_step)"
+  claim_boundary: "apply's typed confirmation reads /dev/tty; an assistant that shares the operator's terminal can type at it, and a NOPASSWD sudo rule is the operator's configuration; the control is that a tool without a terminal cannot apply"
+
+skill:
+  location: "kit/setup/ (AGENTS.md, RUN-PROMPT.md, skills/maos-setup/SKILL.md, steps.json), beside kit/spirit-author"
+  steps_document: "maos.setup-skill-steps.v1: an ordered list of {id, command (argv), reads, writes, operator_prompt (bool), run_by (assistant|operator), on_failure}"
+  prompts: "the declared prompt list is frozen by 44.0 (prompts.json: release_key_entry, package_install_authentication, apply_authentication, apply_confirmation); steps.json may mark only those ids as operator prompts"
+  lint: {owner: "44.5", rule: "every command is `maos setup ...`, `python3 <trusted checkout>/packaging/verify-release.py ...`, a read-only OS probe from a closed list (uname, id -u, command -v, df, cat /etc/os-release, systemctl show maos.service), or one of the three privileged commands of `privileged_commands` exactly; no pipe to a shell, no network fetch other than the named release assets, no eval, no other sudo"}
+  routes: "Debian or Ubuntu with apt and RPM-family with dnf only; any other system is route_unsupported (the binary-set and container routes are not used by setup)"
+  scripted_follower: "replays steps.json without a model, in CI and in the harness's control run"
+  ships_as: "release subject class `script` (packaging/release-subjects.json), listed in SHA256SUMS and covered by the signature"
+  operator_runs: "apply and the live check are run by the operator in their terminal (run_by: operator); the assistant shows the exact command"
+
+bootstrap:
+  root: "the operator types the raw 32-byte Ed25519 release key as 64 hex characters (the verifier takes it in that form, verify-release.py:74,:444); no fingerprint comparison by a model; on the package route the package manager is the root"
+  preconditions: "a trusted checkout of the tooling and python3-cryptography (verify-release.py:8-10) are not on an empty machine; the harness pre-bakes both and the timed figure excludes them; the verifier's own root is TLS to the code host"
+  cast_manifests: "the package installs /usr/share/maos/spirits/nash and observer (today only the container image has them, packaging/container/host.toml:2-13)"
+
+timed_run:                       # owner 44.0 freezes the protocol; 44.7 runs it
+  machine: "a virtual machine (systemd, sysusers and sudo are what is measured) of Debian 13 or Ubuntu 24.04 (glibc 2.39 or newer, docs/maos.dev/install.md:8-9) with python3, a trusted checkout and python3-cryptography pre-baked, no MAOS, network allowed only to the release host and the distribution mirror; the run states the image kind"
+  runner: "scripted_follower only (the follower of 44.5, no model, no agent product); a record of any other runner is not admissible in this version of the frozen set (OD-5)"
+  clock_start: "the first command the follower runs"
+  clock_stop: "the harness's own `sudo -u maos <harness binary> setup check --live --json` returns ready in a fresh process"
+  clock_excludes: "pre-baked tooling, and the operator's reading time (the clock is paused while a declared prompt waits for the operator); the report says so"
+  harness_owned_binary: "the check that grades is a read-only copy the harness verified itself; the harness also hashes the installed binaries against SHA256SUMS and records the result"
+  argv_record: "every executed argv of the run is recorded by the machine (audit execve rules); sudoers allows exactly the three privileged commands; a run in which any executed argv is outside the lint list is a failed record"
+  manual_step: "any operator input that is not a declared prompt of prompts.json, counted from the argv record and the input log, not from the responder"
+  bands: {claimable: "none. The PRD's OKR-8 bands are worded for an agent following the skill and a script is not an agent (OD-5)", time_inference: "one-sided only: a follower time over 30 minutes shows Good cannot be reached on this skill, over 10 minutes that Excellent cannot; a time at or under either shows neither band", record: "OKR-8: not scored; scripted-follower floor T, ready, with the number of follower runs", band_claim_in_a_record: "refused by the evaluator"}
+  follower_shows: "the skill's commands in order with only the declared prompts reach ready under the local-default profile by the harness's own check from its own binary; every executed argv is inside the lint list; the installed binaries hash to SHA256SUMS; the journey's three non-default cases hold; on every release in CI; a machine time that is a floor"
+  follower_does_not_show: "that any agent can read and follow the skill; that an agent makes no manual step or out-of-list command; how long an agent takes; that an operator with an agent reaches ready in 30 or 10 minutes; an agent name or version; that one image kind is every machine"
+  baseline: "the first follower run is recorded as the baseline floor whatever it reads; nothing is compared to an earlier figure; the baseline states the follower version and the image kind"
+  recorded: [wall_time, step_times, manual_step_count, executed_argv, follower_version, check_json, installed_binary_hashes, verify_report_digest, receipt_digest, image_kind]
+  not_recorded: [agent_transcript, prompts_text, any_value_typed_at_a_prompt]
+
+controls:                        # AD-11: each row is added by its slice to docs/controls/failure-modes.toml with a fault test; planted_red is the mutation the test must catch
+  setup_plan_floors: {mode: closed, story: "44.1", planted_red: "copy the floor number into the planner (90 or 184) instead of calling the loader's constant, or accept an answer below it"}
+  setup_key_classification: {mode: closed, story: "44.1", planted_red: "add a Host key, or an environment-only MAOS_ read, with no classification row"}
+  setup_plan_purity: {mode: closed, story: "44.1", planted_red: "read the clock, the network or an environment secret inside plan"}
+  setup_check_reality: {mode: closed, story: "44.2", planted_red: "judge a floor from the plan or receipt instead of the effective settings; or report ready when a required leg is SKIPPED"}
+  setup_check_host_file_protection: {mode: closed, story: "44.2", planted_red: "accept a group-writable Host file"}
+  setup_check_service_environment: {mode: closed, story: "44.2", planted_red: "judge the caller's shell environment, or accept a unit drop-in that sets MAOS_BUDGET_REFUSAL=warn, MAOS_KMS_ALLOW_PRIVATE=1 or MAOS_OPERATOR_POLICY_FILE"}
+  setup_apply_foreign_file: {mode: closed, story: "44.3", planted_red: "overwrite a host.toml that is not in the receipt and differs from the planned content"}
+  setup_apply_confirmation: {mode: closed, story: "44.3", planted_red: "accept a digest from argv, an input with no controlling terminal, or a wrong typed digest"}
+  setup_apply_privilege: {mode: closed, story: "44.3", planted_red: "write a root-owned file from an unprivileged run by falling back to a user-owned file"}
+  setup_apply_path_safety: {mode: closed, story: "44.3", planted_red: "write through a symlinked ancestor, a group-writable ancestor or a caller-owned input path"}
+  setup_operator_only_steps: {mode: closed, story: "44.3", planted_red: "carry a module step in a plan that apply accepts"}
+  setup_skill_lint: {mode: closed, story: "44.5", planted_red: "add `curl ... | sh`, an eval, a fourth privileged command or an extra sudo argument to the skill"}
+  setup_skill_injection: {mode: closed, story: "44.5", planted_red: "let a comment in an existing host.toml reach the plan or the steps"}
+  setup_bootstrap_key: {mode: closed, story: "44.6", planted_red: "verify with a key read from the downloaded release, or install a package whose verification failed"}
+  setup_baseline_independence: {mode: closed, story: "44.7", planted_red: "read the follower's final output as the verdict, grade with a binary the run installed, claim a band from a follower record, or pass a run whose executed argv is outside the list"}
+
+claims_and_boundaries:
+  claim: "the scripted follower, replaying the skill's steps with the default answers and only the declared prompts, reaches an environment whose own check, run by the harness from its own binary, reads ready under the local-default profile, with no executed command outside the declared list, on a virtual machine; the time is recorded as a floor. No OKR-8 band is claimed (OD-5)."
+  not_claimed:
+    - "that the host agent (the operator's own, outside MAOS) keeps its transcript from its model provider: what is printed in its terminal reaches it"
+    - "that a tampered skill text is detected before the operator reads it: the skill cannot authenticate itself; the operator's typed key is the root (OD-4)"
+    - "continuous compliance: the check is run, not a monitor; a later edit is found by the next run"
+    - "that the unprotected plain read of the Host file is closed by the check or refused by the Host: the operator ruled warn only (OD-7, 2026-12-25); the report line is on branch pch/skill-gate; the threat (a writer of the Host file weakening a closed or warn key, and a same-uid Worker in user mode) is open"
+    - "that any agent follows the skill, or any OKR-8 band (Passable, Good or Excellent): no real-agent run exists and the operator ruled none is paid for (OD-5)"
+    - "that evidence outside the profile (audit bundle export, T3 corpus enforcement) holds: those legs are printed out_of_profile"
+    - "a user-mode install: release builds need root-owned installer files"
+    - "that a setup done by hand is wrong: it is checked and reported, never rewritten"
+  unconfirmed:
+    - "that the default policy starter is accepted by the operator policy loader and by E43's analysis; E43.13 defines the activation"
+    - "that a transient live boot does not collide with the running service"
+    - "that adding the `setup` verb keeps the frozen `maos --help` shape and tests/verb_table_15_3.rs green without editing them (verbs.rs:58-79 is a closed enum)"
+    - "how long a real agent takes; no real-agent run exists or is planned"
+    - "that the Debian package leaves /etc/maos root-owned with the modes above (the recipe was read, the installed package was not)"
+    - "the content of the clean-machine verify skip list before 44.0 records it"
+    - "whether `sudo -u maos` can read the unit's environment through systemctl show without privilege"
+
+kernel_ledger:
+  forecast_net: 0
+  per_story: {"44.0": 0, "44.1": 0, "44.2": 0, "44.3": 0, "44.5": 0, "44.6": 0, "44.7": 0}
+  basis: "every seam is in maos-bin (a new setup module, verb rows, one Host key and its loader line in operator_wiring), xtask, packaging and kit; no edit of crates/maos-kernel-core or xtask/kernel-core-baseline.toml. The check is path-scoped: no E44 commit touches those paths"
+  measure: "tokei as xtask kloc-check measures"
+
+failure_mode_rows:
+  setup_plan: "44.1"
+  setup_check: "44.2"
+  setup_apply: "44.3"
+  setup_skill: "44.5"
+  setup_bootstrap: "44.6"
+  setup_baseline: "44.7"
