@@ -24,19 +24,25 @@ Rewire `a2a_view` to the table: read the stored view, the durable halt decision 
 - **E39-REQ-03a — Words from the table:** `GetTask`, `ListTasks` and `SendMessage` shall serve the word and fixed phrase from `maos-reach`; the needs-operator metadata shall be served only when the request's `A2A-Extensions` header names the extension URI.
 - **E39-REQ-03b — Blocking ends early:** A blocking send shall return at an interrupted word and at a SUBMITTED task blocked by a held Spirit, re-reading every `blocking_recheck_ms` and on `peer_completed`.
 - **E39-REQ-03c — No reply, no cancel:** A message naming a task shall be `UnsupportedOperation` with the fixed text and `CancelTask` shall be `TaskNotCancelable`; neither shall reach a halt resolver.
-- **E39-REQ-03d — Settle before serve:** The first terminal word shall be settled in the store before it is served and a failed settle shall be an error.
-- **E39-REQ-03e — Order:** The listener shall bind only after E43's pass 1 and the halt carry-over; a test shall assert the order.
+- **E39-REQ-03d — Settle before serve:** The first terminal word shall be settled in E43's `task_outside_word` before it is served; a failed settle shall be an error.
+- **E39-REQ-03e — Order:** The listener shall bind only when `recovery_state()` is `Pass1Done` or later and after the halt carry-over; a test shall assert the order.
 - **E39-REQ-03f — No per-word rows:** The face shall write no row per word or per poll.
 
-## Verification
+## Acceptance from the design
 
-Over a real A2A call with Mira: a halt during a task reads INPUT_REQUIRED (kind halt, resolver operator, callerInput not_accepted, heldSince) and a blocking send returns within `blocking_recheck_ms` plus one poll; a second caller's task behind the held Spirit reads SUBMITTED with blockedBy and its blocking send returns; the operator resolving at the door three ways makes the next read FAILED halt_accepted or FAILED halt_released_task_ended and wakes a waiting call; the word then never changes: after a Spirit stop that drains the halt, after a restart that carries it back, and after a second read. A task read before pass 1 finishes is impossible (the face is not bound). A follow-up message and a cancel are refused with the fixed texts and change nothing. The metadata object is absent without the activation header. Planted reds: read the registry before the durable decision; recompute a settled word; serve when the settle write fails; wait 60 s at INPUT_REQUIRED; bind before the carry-over; let a follow-up reach `ResolveHalt`; serve the metadata without activation. Existing A2A tests pass with the halt expectation edited in the same story.
+- With Mira: a halt reads `INPUT_REQUIRED` with kind, resolver `operator`, `callerInput: not_accepted` and `heldSince`; a second caller's queued task reads `SUBMITTED` with `blockedBy`.
+- The operator's three resolutions give FAILED `halt_accepted` or FAILED `halt_released_task_ended`, and the word never changes afterwards.
+- Control rows `reach_word_settled`, `reach_halt_decision_first` and `reach_caller_input` (A2A half) are added.
 
 ## Invariants & Boundaries
 
 - Binding invariants: `INV-2`, `INV-5`, `INV-6`, `INV-11`.
-- Kernel ledger: forecast 0 tokei.
-- Must not change: the kernel, E36's or E43's frozen bytes, the operator door.
+- Must not change: the kernel (ledger 0), E36's and E43's frozen bytes, the operator door, the outcome of any terminal task.
+- Every control row this story adds goes into `docs/controls/failure-modes.toml` in this story, closed, with its fault test and its planted red.
+
+## Verification
+
+Over a real A2A call with Mira: a halt during a task reads INPUT_REQUIRED (kind halt, resolver operator, callerInput not_accepted, heldSince) and a blocking send returns within `blocking_recheck_ms` plus one poll; a second caller's task behind the held Spirit reads SUBMITTED with blockedBy and its blocking send returns; the operator resolving at the door three ways makes the next read FAILED halt_accepted or FAILED halt_released_task_ended and wakes a waiting call; the word then never changes: after a Spirit stop that drains the halt, after a restart that carries it back, and after a second read. A task read before pass 1 finishes is impossible (the face is not bound). A follow-up message and a cancel are refused with the fixed texts and change nothing. The metadata object is absent without the activation header. Planted reds: read the registry before the durable decision; recompute a settled word; serve when the settle write fails; wait 60 s at INPUT_REQUIRED; bind before the carry-over; let a follow-up reach `ResolveHalt`; serve the metadata without activation. Existing A2A tests pass with the halt expectation edited in the same story.
 
 ## References
 
@@ -47,5 +53,5 @@ Over a real A2A call with Mira: a halt during a task reads INPUT_REQUIRED (kind 
 
 ## Notes
 
-- Open: OD-2. `a2a_view.rs` is edited by E43's 43.6 first; this story starts from that result. The halt word is proved here on Mira, the only halt producer; a foreign agent's wait is the approval hold (39.9). If an E43 ask is not built the story stops and asks Main.
-- Slice context: _bmad-output/initiative-proven-composable-host/tickets/epic-39-reachable-from-other-substrates/arch-epic-epic-39-reachable-from-other-substrates/arch-epic-epic-39-reachable-from-other-substrates.md#17-stories-and-lanes
+- Decided by the operator, 2026-12-25: OD-2 A. `a2a_view.rs` is edited by E43's 43.6 first (it removes `Interrupted`); this story starts from that result. The halt word is proved here on Mira, the only halt producer; a foreign agent's wait is the approval hold. If an E43 ask is not built, the story stops and asks Main. The card's declaration of the extension is 39.4's.
+- Design: _bmad-output/initiative-proven-composable-host/tickets/epic-39-reachable-from-other-substrates/arch-epic-epic-39-reachable-from-other-substrates/arch-epic-epic-39-reachable-from-other-substrates.md#17-stories-and-lanes

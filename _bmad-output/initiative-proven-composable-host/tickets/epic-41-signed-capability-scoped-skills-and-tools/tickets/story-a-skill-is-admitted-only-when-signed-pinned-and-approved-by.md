@@ -74,6 +74,6 @@ Verify: Run the admission tests (all pass), apply each of the five planted edits
 ## Notes
 
 - Code anchors (main tree, HEAD 0ebb5961): the queue writer's rule at `crates/maos-skill/src/store.rs:1-3`, its atomic write at `:279-310`; the serialisation mutex at `crates/maos-bin/src/admission.rs:1518`; the daemon's start-up skill block at `crates/maos-bin/src/main.rs:5711-5765`; the operator door's skill decision at `crates/maos-bin/src/operator_door.rs:4851-4903`; the pins file's protected reader `crates/maos-bin/src/operator_trust.rs` (`read_installer_file`, used at `publisher_trust.rs:126`); the hot-swap successor at `crates/maos-bin/src/spawned_lifecycle.rs:1152-1245`.
-- Held by OD-2 (no warning release), OD-5 D (no special authored path) and OD-6 C (pins removal and the operator command; no imported statement).
+- Decided by the operator, 2026-12-25, and shaping this story: OD-2 (no warning release), OD-5 D (no special authored path) and OD-6 C (pins removal and the operator command; no imported statement).
 - The plan checkpoint confirms that the operator door can carry the full digest without a wire change and that the existing log query returns the newest `SkillAdmission` row at boot; if not it stops and asks Main. It may split revocation into its own slice if the plan exceeds one agent's work.
 - The Host copy is the first Host consumer path for a skill body (`maos_skill::verified::load`); until 41.7 builds the Worker consumer the use-time control protects the accessor only.

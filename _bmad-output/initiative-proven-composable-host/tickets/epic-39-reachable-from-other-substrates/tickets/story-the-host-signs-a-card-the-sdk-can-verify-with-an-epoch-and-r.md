@@ -21,21 +21,27 @@ Issue the Host's cards in the one form both canonical rules agree on (no empty v
 
 ## Requirements
 
-- **E39-REQ-05a — One form:** The Host shall emit each card with no empty value and no default plain field (extension entries with a description and no `required`, every skill with a tag, the mTLS scheme with a description, and under OD-3 B no `securityRequirements`), and a builder test shall canonicalize by both rules and require equal bytes.
-- **E39-REQ-05b — Declarations and epoch:** `capabilities.extensions` shall hold the needs-operator and card-epoch URNs inside the signed bytes; the epoch shall be `max(stored + 1, unix seconds)` and stored before serving when the canonical card set changes; an unwritable store shall refuse the listener's start.
+- **E39-REQ-05a — One form:** The Host shall emit each card with no empty value and no default plain field (extension entries with a description and no `required`, every skill with a tag, the mTLS scheme with a description, no `securityRequirements`), and a builder test shall canonicalize by both rules and require equal bytes.
+- **E39-REQ-05b — Declarations and epoch:** `capabilities.extensions` shall hold the needs-operator and card-epoch URNs inside the signed bytes; the epoch shall be `max(stored + 1, unix seconds)`, stored before serving when the canonical card set changes; an unwritable store shall refuse the listener's start.
 - **E39-REQ-05c — Overlap rotation:** `maos a2a card-key stage|promote|abandon` shall exist; a staged valid key shall make two signatures; an unreadable, loose or non-P-256 staged key shall refuse the listener's start.
 - **E39-REQ-05d — Boot row:** Each boot shall write one `a2a.card_key` row per alias with the epoch, card hash and every key id.
 - **E39-REQ-05e — The SDK gate:** The Host's card shall verify in `a2a-sdk` 1.4.1, in `tools/verify-agent-card` and in the Rust verifier.
 
-## Verification
+## Acceptance from the design
 
-A card this Host signs verifies in the Rust verifier, in `tools/verify-agent-card` and in the a2a-sdk 1.4.1 verifier (the gate of this story, run in CI with the pinned SDK). Two restarts with no change keep the epoch; a changed description raises it; a restore of the data root that lowers the stored epoch still issues an epoch at least the earlier one (it uses the clock). A staged key makes two signatures that verify under either key in all three verifiers; `promote` yields one signature and a new key id; `abandon` removes the staged key; an unreadable, loose or not-P-256 staged key refuses the listener's start; the boot row names every key id and the epoch. Planted reds: serve one signature while a key is staged; start with an unwritable epoch store; keep `required: false`; leave an empty `tags`; emit an empty mTLS scheme; use `stored + 1` alone; leave the epoch outside the signed bytes; skip the boot row.
+- The Host's card verifies in `a2a-sdk` 1.4.1 (the gate), `tools/verify-agent-card` and the Rust verifier.
+- A restore that lowers `card-epoch.json` still issues an epoch at least the earlier one.
+- Control row `a2a_card_issue` is added; the rotation runbook is part of done.
 
 ## Invariants & Boundaries
 
 - Binding invariants: `INV-2`, `INV-5`, `INV-6`, `INV-10`.
-- Kernel ledger: forecast 0 tokei.
-- Must not change: the kernel, E36's or E43's frozen bytes, the operator door.
+- Must not change: the kernel (ledger 0), E36's and E43's frozen bytes, the operator door, the outcome of any terminal task.
+- Every control row this story adds goes into `docs/controls/failure-modes.toml` in this story, closed, with its fault test and its planted red.
+
+## Verification
+
+A card this Host signs verifies in the Rust verifier, in `tools/verify-agent-card` and in the a2a-sdk 1.4.1 verifier (the gate of this story, run in CI with the pinned SDK). Two restarts with no change keep the epoch; a changed description raises it; a restore of the data root that lowers the stored epoch still issues an epoch at least the earlier one (it uses the clock). A staged key makes two signatures that verify under either key in all three verifiers; `promote` yields one signature and a new key id; `abandon` removes the staged key; an unreadable, loose or not-P-256 staged key refuses the listener's start; the boot row names every key id and the epoch. Planted reds: serve one signature while a key is staged; start with an unwritable epoch store; keep `required: false`; leave an empty `tags`; emit an empty mTLS scheme; use `stored + 1` alone; leave the epoch outside the signed bytes; skip the boot row.
 
 ## References
 
@@ -46,5 +52,5 @@ A card this Host signs verifies in the Rust verifier, in `tools/verify-agent-car
 
 ## Notes
 
-- Open: OD-3 holds the `securityRequirements` part. Follows 39.2 and 39.3. The first commit of this story is the fixture `reach-cards-issue-v1`. Cards are built at boot, so every rotation step takes effect at the next start.
-- Slice context: _bmad-output/initiative-proven-composable-host/tickets/epic-39-reachable-from-other-substrates/arch-epic-epic-39-reachable-from-other-substrates/arch-epic-epic-39-reachable-from-other-substrates.md#17-stories-and-lanes
+- Decided by the operator, 2026-12-25: OD-3 B (no empty value, no default plain field, `securityRequirements` omitted). Follows 39.2 (shared `a2a_listener.rs`) and 39.3. Cards are built at boot, so every rotation step takes effect at the next start. No KMS holds the card key (stated boundary).
+- Design: _bmad-output/initiative-proven-composable-host/tickets/epic-39-reachable-from-other-substrates/arch-epic-epic-39-reachable-from-other-substrates/arch-epic-epic-39-reachable-from-other-substrates.md#17-stories-and-lanes

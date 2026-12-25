@@ -1,8 +1,8 @@
 # Epic 39 "Reachable from other substrates": ten stories (39.0 to 39.9), table order is build order. Design version 1.1.0, after the independent review FableReach.
 # PRD sizes the epic at 7; this plan has 10; the architecture document, section 17, gives the reason for each story beyond it. v1.0.0's 39.7 (the foreign agent as a directed-task target) moved to Epic 38 as 38.11 and is a dependency here (asks/entry-38.11.md).
 # Lanes: the A2A lane first (39.0, 39.1, 39.2, then 39.4), the card consume lane beside it (39.3), the MCP lane beside both (39.5, 39.6, 39.7). 39.8 (the Passable case) needs only the A2A lane and never waits for MCP; 39.9 closes the MCP lane.
-# Five operator decisions (architecture document, section 3) are OPEN. Each story builds the cases for the recommended answer and names the decisions it holds. Nothing here is refined for the operator: 39.0 to 39.4 have story files with `refined: false`.
-# Fixtures are frozen in stages so that none depends on unbuilt E38 or E43 behaviour or an open decision: 39.0 freezes only the card, MCP wire and authority cases; each later fixture is the first commit of the story it grades.
+# Five operator decisions (architecture document, section 3) were Decided by the operator, 2026-12-25, each as recommended (OD-1 A, OD-2 A, OD-3 B including the omitted `securityRequirements`, OD-4 A, OD-5 A). E43 answered the asks of asks/ask-e43.md in `e39_asks` of its contract and E38 took 38.11; the stories below follow both answers. Nothing here is refined for the operator: 39.0 to 39.4 have story files with `refined: false`.
+# Fixtures are frozen in stages so that none depends on unbuilt E38 or E43 behaviour or an undecided one: 39.0 freezes only the card, MCP wire and authority cases; each later fixture is the first commit of the story it grades.
 # Ids follow E35, E37 and E43: plain integers, other epics' ids as strings ("43.8" in `after`). Every story names the key result or invariant it moves, the control rows it adds, and one planted red per control in its verify line. Kernel ledger: forecast 0 tokei for every story.
 # The epic's covers are the requirements E39-REQ-01 to E39-REQ-10 written in the architecture document, section 17.
 
@@ -29,13 +29,13 @@ references = [
   "spec — https://github.com/modelcontextprotocol/modelcontextprotocol/tree/5f5440bb26a62e2cf3440b92da5a667efa03b267/docs/specification/2026-07-28 (tag 2026-07-28, read 2026-12-25)",
   "spec — https://github.com/modelcontextprotocol/ext-tasks/blob/cc9aaac1047a9440b07486e38f37060bbebeef4c/specification/2026-07-28/tasks.md (tag v0.2.3, read 2026-12-25)",
 ]
-notes = ["Open: OD-1 (the pins). A correction after the freeze is a new version directory and an explicit regrade. AD-12 is read as binding the set that grades OKR-3; E38's real-case-v1 is that set and E39's real-case-v2 is frozen before the run it grades (39.8), not before 39.0, because it names E38 and E43 behaviour that does not exist yet. This is a reading of the spine, not an amendment."]
+notes = ["Decided by the operator, 2026-12-25: OD-1 A (the pins). A correction after the freeze is a new version directory and an explicit regrade. AD-12 is read as binding the set that grades OKR-3; E38's real-case-v1 is that set and E39's real-case-v2 is frozen before the run it grades (39.8), not before 39.0, because it names E38 and E43 behaviour that does not exist yet. This is a reading of the spine, not an amendment."]
 
 [[entry]]
 id = 1
 type = "story"
 title = "One pure crate says what an outside caller is told, and a terminal word never changes"
-description = "Add `crates/maos-reach` (no `maos-*` dependency, no I/O), words only: `outside_word(view, settled, halt, spirit_block, row_logged)` over the table of the design (stored states, the held-running and queued-behind-a-held-Spirit rows, the halt values read durable-decision-first, the terminal-row condition, the reasons of E43's final set including `interrupted_after_reply`, REJECTED only for pre-dispatch reasons), the fixed phrases, the `retry` field, the MCP class mapping (`failed` with `-32603` for pre-dispatch refusals, `completed` with `isError` for the rest), and the `settle` flag. The first commit of this story is the fixture `reach-words-v1` (generated from the same rows, with `table.json` for the join) and its frozen row, committed before the crate. A test in `maos-bin` compares the reason rows with E43's final reason set and the state rows with `StoredState`. Add the control row `reach_word_table`. The card rules are not here (39.3 owns them)."
+description = "Add `crates/maos-reach` (no `maos-*` dependency, no I/O), words only: `outside_word(view, settled, halt, spirit_block, row_logged)` over the table of the design (stored states, the held-running and queued-behind-a-held-Spirit rows, the halt values read durable-decision-first (from E43's `task_halt_resolution` table), the terminal-row condition, the reasons of E43's final set including `interrupted_after_reply`, REJECTED only for pre-dispatch reasons), the fixed phrases, the `retry` field, the MCP class mapping (`failed` with `-32603` for pre-dispatch refusals, `completed` with `isError` for the rest), and the `settle` flag. The first commit of this story is the fixture `reach-words-v1` (generated from the same rows, with `table.json` for the join) and its frozen row, committed before the crate. A test in `maos-bin` compares the reason rows with E43's final reason set and the state rows with `StoredState`. Add the control row `reach_word_table`. The card rules are not here (39.3 owns them)."
 verify = "Every case of `reach-words-v1` reproduces exactly: word, MCP class, reason, retry, kind, resolver, blockedBy, phrase and settle flag, including the sticky cases (a halt drained by a Spirit stop and carried back after a restart; a resolved halt after a restart). The parity test fails when a reason or state is added to the store without a row. Planted reds, each failing a named case: map `halted` to INPUT_REQUIRED whatever the durable decision says; read the registry before the durable decision; map an undecided absent halt to INPUT_REQUIRED; recompute a settled word; serve a terminal word before its row is logged; give `accept` of a halt REJECTED instead of FAILED; give `deadline_exceeded` retry `safe`; leave a queued task behind a held Spirit as plain SUBMITTED. `cargo tree -p maos-reach` lists no `maos-*` crate. Kernel ledger: 0."
 covers = ["E39-REQ-02"]
 okrs = ["OKR-3"]
@@ -52,7 +52,7 @@ references = [
   "architecture — _bmad-output/initiative-proven-composable-host/arch-spine-proven-composable-host/arch-spine-proven-composable-host.md (AD-13)",
   "spec — https://github.com/a2aproject/A2A/blob/3303592588e388e62e0f69f701af531d2f4e3991/docs/specification.md (sections 4.1.3, 3.3.3; read 2026-12-25)",
 ]
-notes = ["Open: OD-2. Runs after 43.8 because the table is built from E43's final reason set (its contract adds `interrupted_after_reply`, contract.yaml:160) and needs the E43 asks (settled word, durable halt resolution, `attempts_started`); if an ask is refused the table changes in this story. The words fixture is committed first in this story, so no E39 word is frozen against unbuilt behaviour."]
+notes = ["Decided by the operator, 2026-12-25: OD-2 A. Runs after 43.8 because the table is built from E43's final reason set (E43 answered: one list of 22, the 21 plus `interrupted_after_reply`, added to the code in 43.8 with a contract-to-code parity test) and needs E43's answers (`task_halt_resolution`, `task_outside_word` with `settle_outside_word`, `dispatches_possible`, `recovery_state()`); if an ask is refused the table changes in this story. The words fixture is committed first in this story, so no E39 word is frozen against unbuilt behaviour."]
 
 [[entry]]
 id = 2
@@ -75,7 +75,7 @@ references = [
   "architecture — _bmad-output/initiative-proven-composable-host/arch-spine-proven-composable-host/arch-spine-proven-composable-host.md (AD-9, AD-13)",
   "spec — https://github.com/a2aproject/A2A/blob/3303592588e388e62e0f69f701af531d2f4e3991/docs/specification.md (lines 446, 565, 617, 998-1110; read 2026-12-25)",
 ]
-notes = ["Open: OD-2. `a2a_view.rs` is edited by E43's 43.6 first (it removes `Interrupted`); this story starts from that result. The halt word is proved here on Mira, the only halt producer; a foreign agent's wait is the approval hold. If an E43 ask is not built, the story stops and asks Main. The card's declaration of the extension is 39.4's."]
+notes = ["Decided by the operator, 2026-12-25: OD-2 A. `a2a_view.rs` is edited by E43's 43.6 first (it removes `Interrupted`); this story starts from that result. The halt word is proved here on Mira, the only halt producer; a foreign agent's wait is the approval hold. If an E43 ask is not built, the story stops and asks Main. The card's declaration of the extension is 39.4's."]
 
 [[entry]]
 id = 3
@@ -121,7 +121,7 @@ references = [
   "spec — https://github.com/a2aproject/A2A/blob/3303592588e388e62e0f69f701af531d2f4e3991/docs/specification.md (lines 913, 998-1110, 2006-2056; read 2026-12-25)",
   "tool — https://github.com/a2aproject/a2a-python/blob/v1.4.1/src/a2a/utils/signing.py (read 2026-12-25)",
 ]
-notes = ["Open: OD-3 (which form is signed) holds the `securityRequirements` part; the rest of the story can start. Follows 39.2 (shared `a2a_listener.rs`) and 39.3. Cards are built at boot, so every rotation step takes effect at the next start. No KMS holds the card key (stated boundary)."]
+notes = ["Decided by the operator, 2026-12-25: OD-3 B (no empty value, no default plain field, `securityRequirements` omitted). Follows 39.2 (shared `a2a_listener.rs`) and 39.3. Cards are built at boot, so every rotation step takes effect at the next start. No KMS holds the card key (stated boundary)."]
 
 [[entry]]
 id = 5
@@ -145,7 +145,7 @@ references = [
   "spec — https://github.com/modelcontextprotocol/modelcontextprotocol/blob/5f5440bb26a62e2cf3440b92da5a667efa03b267/docs/specification/2026-07-28/basic/transports/streamable-http.mdx (read 2026-12-25)",
   "spec — https://github.com/modelcontextprotocol/ext-tasks/blob/cc9aaac1047a9440b07486e38f37060bbebeef4c/specification/2026-07-28/tasks.md (read 2026-12-25)",
 ]
-notes = ["Open: OD-1, OD-4 (the server is hand-built; `rmcp` is not used). The review split the old 39.5 at authorization; this is the transport and tool half. The key is read from `_meta`, written by client code, because a tool argument is written by the caller's model and changes when the model retries (review, OD-8)."]
+notes = ["Decided by the operator, 2026-12-25: OD-1 A, OD-4 A (the server is hand-built; `rmcp` is not used). The review split the old 39.5 at authorization; this is the transport and tool half. The key is read from `_meta`, written by client code, because a tool argument is written by the caller's model and changes when the model retries (review, OD-8)."]
 
 [[entry]]
 id = 6
@@ -190,7 +190,7 @@ references = [
   "spec — https://github.com/modelcontextprotocol/ext-tasks/blob/cc9aaac1047a9440b07486e38f37060bbebeef4c/specification/2026-07-28/tasks.md (lines 136, 158, 342-410, 511, 835-837; read 2026-12-25)",
   "spec — https://github.com/modelcontextprotocol/modelcontextprotocol/blob/5f5440bb26a62e2cf3440b92da5a667efa03b267/docs/specification/2026-07-28/basic/patterns/mrtr.mdx (line 246; read 2026-12-25)",
 ]
-notes = ["Open: OD-1, OD-2. The halt word is proved here, as in 39.2, on Mira; the held foreign run is 39.9. The review's finding 3 is applied: the extension requires the acknowledgement of cancel, forbids `failed` for non-JSON-RPC errors, and 2026-07-28 closes new codes in -32000..-32099."]
+notes = ["Decided by the operator, 2026-12-25: OD-1 A, OD-2 A. The halt word is proved here, as in 39.2, on Mira; the held foreign run is 39.9. The review's finding 3 is applied: the extension requires the acknowledgement of cancel, forbids `failed` for non-JSON-RPC errors, and 2026-07-28 closes new codes in -32000..-32099."]
 
 [[entry]]
 id = 8
@@ -214,7 +214,7 @@ references = [
   "tool — https://pypi.org/project/a2a-sdk/ (1.4.1, Apache-2.0, read 2026-12-25)",
   "tool — https://github.com/docker/docker-agent/releases/tag/v1.174.0 (read 2026-12-25)",
 ]
-notes = ["Also depends on 38.11 (the directed-task runner, moved from E39's v1.0.0 39.7): the dependency check resolves only entries that exist, so it is recorded here and in the contract until SofiaE38-2 adds the entry. Open: OD-4, OD-5. This is the release journey and the Passable case; it needs the A2A lane only and never waits for MCP. The kill points are named so 'each effect once' is not the trivial case (review finding 7). The user judge's name is recorded by E40 (PRD OQ-14); this story grades nothing. No spend: E38's backend scripts the model turns."]
+notes = ["Also depends on 38.11 (the directed-task runner, moved from E39's v1.0.0 39.7; E38 took it). Decided by the operator, 2026-12-25: OD-4 A, OD-5 A. This is the release journey and the Passable case; it needs the A2A lane only and never waits for MCP. The kill points are named so 'each effect once' is not the trivial case (review finding 7). The user judge's name is recorded by E40 (PRD OQ-14); this story grades nothing. No spend: E38's backend scripts the model turns."]
 
 [[entry]]
 id = 9
@@ -235,4 +235,4 @@ references = [
   "architecture — _bmad-output/initiative-proven-composable-host/tickets/epic-39-reachable-from-other-substrates/arch-epic-epic-39-reachable-from-other-substrates/contract.yaml (case)",
   "tool — https://www.npmjs.com/package/@modelcontextprotocol/ext-tasks (0.2.3, Apache-2.0, read 2026-12-25)",
 ]
-notes = ["Open: OD-4, OD-5. A foreign agent has no halt producer (E38 design D9); the real operator wait of a foreign run is the approval hold, so this case uses it. Needs E38's keyed-by-Spirit read of pending holds (asks/entry-38.11.md). Whether Node is in the CI image is unconfirmed."]
+notes = ["Decided by the operator, 2026-12-25: OD-4 A, OD-5 A. A foreign agent has no halt producer (E38 design D9); the real operator wait of a foreign run is the approval hold, so this case uses it. Needs E38's keyed-by-Spirit read of pending holds (asks/entry-38.11.md). Whether Node is in the CI image is unconfirmed."]

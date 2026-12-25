@@ -66,5 +66,5 @@ Verify: Run the vector tests in `maos-skill` and `maos-audit` (all pass), apply 
 ## Notes
 
 - Code anchors: `Purpose` and `KeyUse` at `36.6:crates/maos-audit/src/signature.rs:86-186`; the index purpose, the shipped-bytes precedent, at `:169-174`; `SignatureList::verify_one` at `:543-565`; `PinKind` at `crates/maos-domain/src/publisher_trust.rs:8-21`; the pins parser at `crates/maos-bin/src/publisher_trust.rs:146-198`; the skill id charset and semver rule at `crates/maos-skill/src/schema.rs:175-191`.
-- OD-1 C holds the local-keys record here and the two-figure report in 41.6. The ambient-authority frontmatter check moved to 41.7 and the `revocation` document kind is dropped (OD-6 C).
+- Decided by the operator, 2026-12-25: OD-1 C holds the local-keys record here and the two-figure report in 41.6. The ambient-authority frontmatter check moved to 41.7 and the `revocation` document kind is dropped (OD-6 C).
 - No new `Scope` variant and no `iac.send` or `tool.call` kind: both are refused `capability_not_enforceable`.

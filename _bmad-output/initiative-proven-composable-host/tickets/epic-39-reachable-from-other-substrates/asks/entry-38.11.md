@@ -1,3 +1,5 @@
+> **Taken by E38 (entry 38.11 exists in its `tickets.toml`), 2026-12-25.** The text below is kept as the ask.
+
 # Entry for Epic 38 (for SofiaE38-2): 38.11, a foreign agent as a directed-task target
 
 Moved from E39's v1.0.0 story 39.7 on the review's finding (it lives in E38's files, needs no E39 face, the door needs it to task a foreign agent too, and E38 has not started). E39 stories 39.8 and 39.9 depend on it (`after = ["38.11"]`). Written as a ready `tickets.toml` entry; ids and `after` follow E38's integer ids.
