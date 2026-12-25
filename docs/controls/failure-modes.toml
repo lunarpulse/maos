@@ -282,8 +282,18 @@ tests = [
   "crates/maos-iac/src/adapter/transparency_log/tests/expiry_tests/proof.rs::scrubbed_rows_of_the_range_verify_from_their_saved_commitment_and_need_no_salt",
   "crates/maos-iac/src/adapter/transparency_log/tests/expiry_tests/proof.rs::a_missing_or_altered_archive_prevents_both_unlinks",
   "crates/maos-bin/tests/expiry_evidence_36_2b2.rs::a_retained_expired_retained_bundle_built_from_a_real_store_verifies",
+  "crates/maos-bin/tests/retention_36_5.rs::an_unset_keep_days_expires_nothing_and_the_status_reads_unbounded_unset",
+  "crates/maos-bin/tests/retention_36_5.rs::a_value_below_the_floor_is_refused_by_the_library_the_policy_and_the_environment",
+  "crates/maos-bin/tests/retention_36_5.rs::the_status_reads_bounded_only_when_nothing_prevents_expiry",
+  "crates/maos-bin/tests/retention_36_5.rs::a_scaled_run_stays_under_the_bound_and_a_hold_says_the_bound_does_not_hold",
+  "crates/maos-cli/tests/retention_active_36_5.rs::expiry_waits_for_the_setting_and_never_for_the_floor",
+  "crates/maos-cli/tests/retention_active_36_5.rs::a_held_segment_stays_and_a_hole_in_the_middle_of_the_history_verifies",
 ]
 fault_injection = [
+  "crates/maos-bin/tests/retention_36_5.rs::something_the_status_could_not_read_is_never_bounded",
+  "crates/maos-bin/tests/retention_36_5.rs::a_due_segment_that_stays_says_why",
+  "crates/maos-bin/tests/retention_36_5.rs::a_step_of_the_wall_clock_expires_nothing_before_the_second_check_an_hour_later",
+  "crates/maos-bin/tests/retention_36_5.rs::a_rotation_refusal_writes_one_row_per_distinct_reason_and_the_log_keeps_growing",
   "crates/maos-iac/src/adapter/transparency_log/tests/expiry_tests/machine.rs::holds_that_cannot_be_read_expire_nothing",
   "crates/maos-iac/src/adapter/transparency_log/tests/expiry_tests/machine.rs::a_hold_acquired_while_an_expiry_is_pending_does_not_stop_its_recovery",
   "crates/maos-iac/src/adapter/transparency_log/tests/expiry_tests/machine.rs::a_segment_waits_for_a_covering_head_the_backfill_the_key_and_a_continuous_tree",
@@ -396,6 +406,9 @@ fault_injection = [
   "crates/maos-tlog/src/tests/evidence.rs::a_marker_of_an_id_that_was_itself_retired_is_a_break",
   "crates/maos-iac/src/adapter/transparency_log/tests/checkpoint_tests/review.rs::a_scrub_with_a_long_backlog_signs_over_what_is_leafed_and_leaves_the_catch_up_to_the_loop",
   "crates/maos-cli/tests/evidence_since_36_4.rs::a_head_inside_an_expired_block_is_proved_from_the_stored_tiles_and_damaged_tiles_refuse_the_export",
+  "crates/maos-iac/src/adapter/transparency_log/tests/export_tests/cleanup.rs::every_scrub_completion_removes_a_dead_exporters_partial_and_reports_it",
+  "crates/maos-iac/src/adapter/transparency_log/tests/export_tests/cleanup.rs::a_partial_that_cannot_be_removed_is_reported_by_the_scrub",
+  "crates/maos-iac/src/adapter/transparency_log/tests/export_tests/cleanup.rs::a_live_exporters_partial_survives_a_scrub",
 ]
 holds = []
 owner = "E36"
@@ -440,7 +453,8 @@ fault_injection = [
   "crates/maos-iac/src/adapter/transparency_log/tests/export_tests/refusals.rs::a_foreign_partial_next_to_the_out_is_never_removed_by_a_refused_tar_export",
   "crates/maos-iac/src/adapter/transparency_log/tests/export_tests/refusals.rs::an_output_that_appears_during_the_export_is_never_replaced",
   "crates/maos-tlog/src/tests/partials.rs::a_cleaner_holding_an_unlinked_marker_never_removes_a_live_exporters_partial",
-  "crates/maos-control/tests/remote_face_35_9.rs::the_export_route_is_refused_on_the_remote_face_and_not_reached",
+  "crates/maos-control/tests/remote_face_35_9.rs::no_spelling_of_the_export_path_reaches_the_verb_from_the_remote_face",
+  "crates/maos-control/tests/remote_face_35_9.rs::the_export_route_is_refused_on_the_remote_face_and_an_unauthenticated_caller_learns_nothing",
   "crates/maos-iac/src/adapter/transparency_log/tests/export_tests/race.rs::the_shared_lock_is_released_at_the_rename_before_the_directory_is_synced",
 ]
 holds = []

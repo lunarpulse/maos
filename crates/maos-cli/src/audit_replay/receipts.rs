@@ -70,7 +70,7 @@ pub(super) struct HeadRef {
     pub boundary: u64,
 }
 
-const SCRUB: &[(&str, &str)] = &[
+pub(super) const SCRUB: &[(&str, &str)] = &[
     ("log_id", "h32"),
     ("insertion_id", "n"),
     ("frame_id", "h32"),
@@ -113,8 +113,9 @@ const RESUME: &[(&str, &str)] = &[
 fn value_fits(kind: &str, text: &str) -> bool {
     kind.split('|').any(|alt| match alt {
         "none" | "unknown" => text == alt,
+        // `0|[1-9][0-9]*` that fits a u64.
         "n" => {
-            !text.is_empty()
+            (text == "0" || (!text.starts_with('0') && !text.is_empty()))
                 && text.bytes().all(|b| b.is_ascii_digit())
                 && text.parse::<u64>().is_ok()
         }
@@ -124,21 +125,50 @@ fn value_fits(kind: &str, text: &str) -> bool {
     })
 }
 
-/// The fields of a receipt body under `grammar`, or `None` for any breach of it.
-fn fields(body: &str, kind: &str, grammar: &[(&str, &str)]) -> Option<HashMap<String, String>> {
-    let lines: Vec<&str> = body.strip_suffix('\n')?.split('\n').collect();
+/// A decimal field (`n` among its alternatives) longer than `limit` digits is an input limit; the
+/// length of a hex field is not (a `log_id` or `frame_id` may be all decimal digits).
+fn over_digits(shape: &str, text: &str, limit: usize) -> bool {
+    shape.split('|').any(|alt| alt == "n")
+        && text.len() > limit
+        && text.bytes().all(|b| b.is_ascii_digit())
+}
+
+/// The fields of a receipt body under `grammar`, or `None` for any breach of it. A number of more
+/// than `digits` digits is an input limit, raised at that field in file order, as the verifier does.
+pub(super) fn fields(
+    body: &str,
+    kind: &str,
+    grammar: &[(&str, &str)],
+    digits: usize,
+) -> Result<Option<HashMap<String, String>>, Early> {
+    let Some(lines) = body
+        .strip_suffix('\n')
+        .map(|b| b.split('\n').collect::<Vec<_>>())
+    else {
+        return Ok(None);
+    };
     if lines.len() != 1 + grammar.len() || lines[0] != format!("maos.receipt.{kind}.v1") {
-        return None;
+        return Ok(None);
     }
     let mut out = HashMap::new();
     for (line, (name, shape)) in lines[1..].iter().zip(grammar) {
-        let value = line.strip_prefix(name)?.strip_prefix('=')?;
+        let Some(value) = line
+            .strip_prefix(name)
+            .and_then(|rest| rest.strip_prefix('='))
+        else {
+            return Ok(None);
+        };
+        if over_digits(shape, value, digits) {
+            return Err(over(format!(
+                "a receipt number of more than {digits} digits"
+            )));
+        }
         if !value_fits(shape, value) {
-            return None;
+            return Ok(None);
         }
         out.insert((*name).to_owned(), value.to_owned());
     }
-    Some(out)
+    Ok(Some(out))
 }
 
 fn num(map: &HashMap<String, String>, name: &str) -> Option<u64> {
@@ -152,21 +182,6 @@ fn text(map: &HashMap<String, String>, name: &str) -> Option<String> {
 fn optional(map: &HashMap<String, String>, name: &str) -> Option<Option<String>> {
     let value = map.get(name)?;
     Some((value != "none" && value != "unknown").then(|| value.clone()))
-}
-
-/// A receipt number of more than `limit` digits is an input limit, in a receipt of any type
-/// (the verifier reads them all).
-fn check_digits(body: &str, limit: usize) -> Result<(), Early> {
-    for line in body.lines() {
-        if let Some((_, value)) = line.split_once('=') {
-            if value.len() > limit && value.bytes().all(|b| b.is_ascii_digit()) {
-                return Err(over(format!(
-                    "a receipt number of more than {limit} digits"
-                )));
-            }
-        }
-    }
-    Ok(())
 }
 
 struct Trust<'a> {
@@ -187,9 +202,6 @@ impl Receipts {
             self.fault(Code::EvidenceIndexUnreadable, "a receipt is not JSON");
             return Ok(());
         };
-        if let Some(body) = value.get("body").and_then(Value::as_str) {
-            check_digits(body, limits_digits)?;
-        }
         let parsed = (|| {
             let object = value.as_object()?;
             if object.len() != 4 {
@@ -209,9 +221,16 @@ impl Receipts {
             if !lower_hex(key_id, 32) || !lower_hex(signature, 128) {
                 return None;
             }
-            Some((kind, fields(body, kind, grammar)?, body, key_id, signature))
+            Some((kind, grammar, body, key_id, signature))
         })();
-        let Some((kind, map, body, key_id, signature)) = parsed else {
+        let Some((kind, grammar, body, key_id, signature)) = parsed else {
+            self.fault(
+                Code::EvidenceIndexUnreadable,
+                "a receipt breaks its grammar",
+            );
+            return Ok(());
+        };
+        let Some(map) = fields(body, kind, grammar, limits_digits)? else {
             self.fault(
                 Code::EvidenceIndexUnreadable,
                 "a receipt breaks its grammar",
@@ -407,16 +426,19 @@ impl Receipts {
             );
         }
         container.lines("unreceipted.jsonl", &mut |line| {
-            let id = serde_json::from_slice::<Value>(line)
-                .ok()
-                .and_then(|v| v.as_object()?.get("id")?.as_i64());
+            // Exactly `{"id": <integer>}`: another shape is a fault of the bundle (`format`).
+            let id = serde_json::from_slice::<Value>(line).ok().and_then(|v| {
+                let object = v.as_object().filter(|o| o.len() == 1)?;
+                let id = object.get("id")?;
+                id.as_i64().or_else(|| id.as_u64().map(|_| -1))
+            });
             match id {
                 Some(id) => {
                     out.unreceipted.insert(id);
                 }
                 None => out.fault(
                     Code::EvidenceIndexUnreadable,
-                    "unreceipted.jsonl holds a line that is no id",
+                    "unreceipted.jsonl holds a line that is not exactly {\"id\": n}",
                 ),
             }
             Ok(())

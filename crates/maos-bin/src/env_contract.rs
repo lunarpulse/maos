@@ -1048,7 +1048,7 @@ pub const MAOS_ENV_REGISTRY: &[EnvVar] = &[
     },
     EnvVar {
         name: "MAOS_AUDIT_KEEP_DAYS",
-        purpose: "Opt-in expiry: sealed audit segments older than this many days (at least 90) are deleted, never one holding a legal-held or open-erasure principal; unset deletes nothing (the Host file's audit_keep_days key; Story 22-6)",
+        purpose: "Opt-in expiry: sealed audit segments older than this many days (at least 184, the retention floor; a lower value refuses the boot with host_config_setting) are deleted, never one holding a legal-held or open-erasure principal; unset keeps every segment and the status reads unbounded_unset (the Host file's audit_keep_days key; Story 22-6, Story 36.5)",
         stability: EnvStability::UserFacing,
     },
     EnvVar {

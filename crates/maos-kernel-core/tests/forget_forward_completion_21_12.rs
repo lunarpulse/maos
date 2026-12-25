@@ -159,7 +159,10 @@ fn completion_frame_counts_only_what_it_deleted_and_names_its_intent() {
     let (memory, log) = fixture.open();
     memory.complete_outstanding_forgets().unwrap();
     let done = &frames(&log, "principal.forget")[0].1;
-    assert_eq!(done["principal_id"], PRINCIPAL);
+    assert!(
+        done.get("principal_id").is_none(),
+        "36.6-B: the completion row names its intent, not the principal"
+    );
     assert_eq!(
         done["deleted_entries"], 0,
         "the failed attempt had already deleted them"
@@ -180,9 +183,8 @@ fn intent_frame_survives_the_principal_scrub() {
     let intent = &frames(&log, "principal.forget.intent");
     assert_eq!(intent.len(), 1);
     assert_eq!(
-        intent[0].1["principal_hex"],
-        TransparencyLogAdapter::grouped_hex(PRINCIPAL.as_bytes()),
-        "not tombstoned by the scrub"
+        intent[0].1["form"], 2,
+        "not tombstoned by the scrub; 36.6-B: it names no principal"
     );
 }
 
@@ -207,9 +209,16 @@ fn pending_scrub_leaves_the_intent_outstanding_and_reported() {
     log.place_legal_hold(PRINCIPAL, "legal-hold", None, 1)
         .expect("place hold");
     let (done, pending) = memory.complete_outstanding_forgets().unwrap();
+    let intent = frames(&log, "principal.forget.intent")[0].0;
     assert_eq!(
         (done, pending),
-        (0, vec![format!("{PRINCIPAL}: erasure pending")])
+        (
+            0,
+            vec![format!(
+                "intent {}: erasure pending",
+                TransparencyLogAdapter::grouped_hex(&intent)
+            )]
+        )
     );
     assert_eq!(log.outstanding_forget_intents(None).unwrap().len(), 1);
     assert!(frames(&log, "principal.forget").is_empty());
@@ -280,10 +289,16 @@ fn token_shaped_principal_id_recovers_its_real_subject() {
     fixture.interrupt(TOKEN_SHAPED, None);
     let (memory, log) = fixture.open();
     let intent = frames(&log, "principal.forget.intent");
+    assert!(
+        !intent[0].1.to_string().contains("0123456789abcdef"),
+        "36.6-B: the row carries no part of the id; the journal redaction cannot touch what is not there"
+    );
     assert_eq!(
-        intent[0].1["principal_hex"],
-        TransparencyLogAdapter::grouped_hex(TOKEN_SHAPED.as_bytes()),
-        "the recovery key survives journal redaction"
+        log.outstanding_forget_intents(Some(TOKEN_SHAPED))
+            .unwrap()
+            .len(),
+        1,
+        "the recovery key survives in forget_open"
     );
     assert_eq!(memory.complete_outstanding_forgets().unwrap(), (1, vec![]));
     assert!(memory.subject_access(TOKEN_SHAPED).unwrap().is_empty());
@@ -302,8 +317,10 @@ fn hold_is_not_recorded_while_the_earlier_erasure_is_unfinished() {
         .expect_err("an unfinished erasure refuses the hold")
         .to_string();
     assert!(
-        message.contains("hold not recorded") && message.contains(PRINCIPAL),
-        "{message}"
+        message.contains("hold not recorded")
+            && message.contains("intent ")
+            && !message.contains(PRINCIPAL),
+        "36.6-B: the refusal names the intent, never the principal: {message}"
     );
     assert!(message.contains("injected"), "the cause is kept: {message}");
     assert!(!log.is_under_legal_hold(PRINCIPAL).unwrap());

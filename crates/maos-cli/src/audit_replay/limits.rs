@@ -114,8 +114,12 @@ impl Limits {
                 }
                 continue;
             }
-            let number_byte =
-                byte.is_ascii_digit() || matches!(byte, b'-' | b'+' | b'.' | b'e' | b'E');
+            // A number starts with a digit or a minus sign; `e` begins nothing (`true`, `false`).
+            let number_byte = if token_start.is_some() {
+                byte.is_ascii_digit() || matches!(byte, b'-' | b'+' | b'.' | b'e' | b'E')
+            } else {
+                byte.is_ascii_digit() || byte == b'-'
+            };
             match (number_byte, token_start) {
                 (true, None) => token_start = Some(at),
                 (false, Some(start)) => {

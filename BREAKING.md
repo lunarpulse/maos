@@ -16,6 +16,28 @@ The ABI Stability Triple and the compatibility window live in
 [`STABILITY.md`](./STABILITY.md) (generated from workspace state). This file is
 the human-authored change ledger that complements it.
 
+## 2026-12-25 — New `principal.forget` and `principal.forget.intent` rows carry no principal id (Story 36.6-B, `pch/36.6`)
+
+**What changed.** The kernel's forget rows no longer name the forgotten principal (operator ruling, 2026-12-25). The
+`principal.forget.intent` row body was `{"principal_hex": "<colon-grouped hex of the id>", "reason": …}` and is now
+`{"reason": …, "form": 2}`; the `principal.forget` row body lost its `principal_id` field and still names its intent in
+`completed_from_intent`. The id is kept in a table of the Host's log database (`forget_open`) from the intent until the
+completion row, and is deleted with it. Rows written before this change are not rewritten: an evidence bundle, an audit export
+or a `maosctl audit query` over such a log still shows both fields on those rows. Readers outside the Host that see the change:
+an auditor's or a SIEM's script that reads `principal_id` from a `principal.forget` row or `principal_hex` from a
+`principal.forget.intent` row finds neither on a new row; the bundle format, the receipts and `tools/verify-evidence/verify.py`
+are unchanged. The stored `completed_report` of an `operator.forget.<op>:completed` row no longer holds `principal_id`
+(top level and the receipt's copy); a replay still answers with both, filled from the caller's request. A new
+`principal.forget.held` row has `hold_id` where it had `principal_id`. A Host older than this change reads a new intent row
+as a malformed intent: it refuses an evidence export,
+keeps every segment at expiry and leaves that forget open (it does not complete or lose it); a current Host completes it.
+
+**Migration:** match a forget by its intent id instead of the principal: the completion row's `completed_from_intent` is the
+colon-grouped hex of the `frame_id` of its `principal.forget.intent` row. A script that must still handle old logs accepts
+both shapes (`principal_id` / `principal_hex` present on rows written before the change, absent after). To find out whether a
+given person was forgotten, repeat the forget at the Host (it is idempotent and answers from the durable report), not the log.
+Do not downgrade the Host while a forget is open.
+
 ## 2026-12-25 — `maosctl audit replay` refuses a schema v1 bundle unless `--accept-legacy` (Story 36.6, `pch/36.6`)
 
 **What changed.** `maosctl audit replay <bundle>` used to replay any JSON bundle with `entries` and exit 0. A bundle of

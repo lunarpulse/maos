@@ -666,6 +666,15 @@ pub enum AuditQuery {
     /// outstanding redistills and each tail's cursor), deletes nothing that is not sealed and
     /// verified, and needs the operator audit key. Exit 0 sealed or nothing to seal, 1 refused.
     Rotate,
+    /// Story 36.5 — the audit store's size, its oldest retained row, the retention floor and
+    /// setting, the latest checkpoint and the retention state with its causes.
+    ///
+    /// Asks the running Host over the operator door; with no Host it reads the files, read-only
+    /// (it also removes the partial exports of exporters that died). Prints JSON on standard
+    /// output and the causes in words on standard error. `bounded` appears only when nothing
+    /// is degraded and everything could be read. Exit 0 `bounded` or `unbounded_unset`, 1 any
+    /// degraded state, 2 the log cannot be opened.
+    Status,
     /// Story 36.2-D — sign a checkpoint head over everything leafed, now.
     ///
     /// Runs offline: it takes the cycle lock itself, so with a Host running it answers

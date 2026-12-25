@@ -430,7 +430,7 @@ crypto_provider = "ring"           # MAOS_CRYPTO_PROVIDER
 inference_mode = "replay"          # MAOS_INFERENCE_MODE: live, record or replay
 audit_rotate_bytes = 268435456     # MAOS_AUDIT_ROTATE_BYTES (default 256 MiB)
 audit_rotate_days = 30             # MAOS_AUDIT_ROTATE_DAYS (default 30)
-# audit_keep_days = 365            # MAOS_AUDIT_KEEP_DAYS (default unset; at least 90)
+# audit_keep_days = 365            # MAOS_AUDIT_KEEP_DAYS (default unset keeps every segment; at least 184)
 # audit_accept_algorithms = ["Ed25519"]  # MAOS_AUDIT_ACCEPT_ALGORITHMS (default Ed25519)
 # audit_required_signatures = 1    # MAOS_AUDIT_REQUIRED_SIGNATURES (default 1; 1 to 16)
 # audit_scrub_truncate_wait_secs = 30   # MAOS_AUDIT_SCRUB_TRUNCATE_WAIT_SECS (default 30; 1 to 3600)
@@ -462,7 +462,7 @@ installed = "researcher"                    # a registry-installed Spirit
 | `inference_mode` | `MAOS_INFERENCE_MODE` | `live`, `record` or `replay`. |
 | `audit_rotate_bytes` | `MAOS_AUDIT_ROTATE_BYTES` | Positive whole number of bytes; default 268435456 (256 MiB). When the live Transparency Log holds this many bytes, its oldest rows are sealed into a signed segment. |
 | `audit_rotate_days` | `MAOS_AUDIT_ROTATE_DAYS` | Positive whole number of days; default 30. Live rows older than this are sealed into a signed segment. |
-| `audit_keep_days` | `MAOS_AUDIT_KEEP_DAYS` | Positive whole number of days, **at least 90** (a lower value refuses the boot with `host_config_setting`, exit 78). Default unset: MAOS deletes no audit record. |
+| `audit_keep_days` | `MAOS_AUDIT_KEEP_DAYS` | Positive whole number of days, **at least 184**, the retention floor (a lower value, in the file or in `MAOS_AUDIT_KEEP_DAYS`, refuses the boot with `host_config_setting`, exit 78; `maos preflight --config <host.toml> --upgrade` lists it as a failure with its fix before you switch binaries). Default unset: MAOS deletes no audit record, and `maosctl audit status` reads `unbounded_unset`. |
 | `audit_accept_algorithms` | `MAOS_AUDIT_ACCEPT_ALGORITHMS` | A TOML array of signature algorithms the Host accepts when it verifies a checkpoint head; joined with `,` into the name. Only `Ed25519` is implemented; an unknown name, an empty array or a repeated name refuses the boot with `host_config_setting`. Absent: `Ed25519`. |
 | `audit_required_signatures` | `MAOS_AUDIT_REQUIRED_SIGNATURES` | Whole number: how many valid signatures from distinct pinned keys a head needs. The Host signs with one checkpoint key, so `1` is the only value it can meet: any other value (above 16, or 2 to 16) refuses the boot with `host_config_setting`. An empty variable is refused, never read as unset. Absent: `1`. `maosctl` reads the policy from its own environment (`MAOS_AUDIT_ACCEPT_ALGORITHMS`, `MAOS_AUDIT_REQUIRED_SIGNATURES`), not from the Host file, so export them to `maosctl` when the Host file sets them. `maosctl audit trust-file` writes the same policy into the trust file it produces. |
 | `audit_scrub_truncate_wait_secs` | `MAOS_AUDIT_SCRUB_TRUNCATE_WAIT_SECS` | Whole seconds, 1 to 3600 (anything else refuses the boot with `host_config_setting`): how long scrub completion waits for the log's WAL truncate. A reader that still blocks it does not keep the erasure open: the erasure completes with status `scrub_wal_pending` and the truncate is retried at every policy tick. Absent: `30`. |
@@ -726,14 +726,15 @@ outstanding re-distillation request or the completed-forget marker the door re-c
 escape-anomaly tail or the Worker progress stamper has yet to read. A segment is deleted from the live log
 only after it is sealed and every copied row has been re-verified against its live twin. Nothing else is
 deleted unless you set `audit_keep_days`: then a whole segment older than that many days (never fewer than
-90) is removed, and never one that holds a frame of a principal under legal hold or with an open erasure.
+184) is removed, and never one that holds a frame of a principal under legal hold or with an open erasure.
 Each expiry is journaled as an `audit.segment.expired` row before the file is removed. A forget scrubs the
 principal's frames in the segments too; each affected segment is re-sealed with a manifest that names the
 digest it supersedes and the frames it scrubbed.
 
 | Command | What it does | Exit codes |
 |---|---|---|
-| `maosctl audit rotate` | Seal the oldest prefix now, over the operator door; with no Host answering, offline. Prints the outcome as JSON. | 0 sealed or nothing to seal; 1 refused (no audit key, bad policy); 75 the door is busy |
+| `maosctl audit rotate` | Seal the oldest prefix now, over the operator door; with no Host answering, offline. Prints the outcome as JSON, and says on standard error why each segment that is due by age stays. | 0 sealed or nothing to seal; 1 refused (no audit key, bad policy); 75 the door is busy |
+| `maosctl audit status` | Bytes held (live log, segments, tree store), the oldest retained row, the floor, the `audit_keep_days` setting, the latest checkpoint and `retention_state` with every cause and its segment span. Asks the Host; with none answering it reads the files read-only. `bounded` appears only when nothing is degraded and everything could be read; an unset `audit_keep_days` reads `unbounded_unset`. A Host with no evidence key says in words that nothing expires. | 0 `bounded` or `unbounded_unset`; 1 any `degraded_*` state or `scrub_wal_pending`; 2 the log cannot be opened |
 | `maosctl audit verify-bundle <manifest> --seed <key>` (or `--pubkey <hex>`, or `--trust <file>` alone: its eligible manifest pins, each tried) | Verify one segment from its manifest and the segment file beside it: the signature, the file digest, the content digest, the Merkle root and the claimed shape. Works on one segment copied alone. A manifest carries its signature twice, in `signature_block` and in the `signatures` list; the list decides when it is present and not empty, an empty list holds no valid signature. A signature or block naming an algorithm outside the accepted list (Ed25519, or the `accept_algorithms` of `--trust`) is refused; with `--trust` the key must be pinned there for use `manifest` and not retired. | 0 verified; 1 verification failed or algorithm refused; 2 input or key error |
 | `maosctl audit verify-segments <dir> (--seed <key>, --pubkey <hex> or --trust <file> with a manifest pin) [--log <db>]` | Check the chain of a segment directory: a missing, reordered or forked segment, each file digest and each signature. A gap is explained only by an `audit.segment.expired` row in the log (`--log`, default `transparency.sqlite` beside the directory). With no key the chain is still checked, but the command exits 2 and says signatures were not checked: no key, no pass. | 0 intact and every signature verified; 1 broken or a signature refused; 2 input error, or no key to check signatures |
 | `maosctl audit trust-file --log-id <32 hex> [--seed <key>] [--region <tag>] [--accept-algorithms <list>] [--required-signatures <n>] [--output <file>]` | Write the `maos.verifier-trust.v1` file of this Host: the evidence key (use `checkpoint` and `receipt`) and the base audit key (use `manifest`) under the origin `maos/tlog/v1/<log id>`, with the Host's signature policy (Ed25519 and one valid signature when no key or flag sets another). Prints the key id of every pinned key. | 0 written; 2 input or key error |
@@ -776,10 +777,12 @@ externally witnessed`. Every resume receipt of the log ships in every later bund
 
 **A bundle contains the payloads, the salts and the five committed columns (`from_spirit_id`, `to_spirit_id`,
 `capability_token`, `intent`, `correlation_id`) of every row that has no shred entry, which includes a row that a dimensional
-scrub changed before a head covered it. Among them are the forget rows: the kernel's `principal.forget` row carries the
-forgotten principal's id, readable, and its intent row carries the same id as hex, in every later bundle; the forget completion
-row's `correlation_id` is an unsalted digest of the forgotten principal and the reason. Keep it private.** The command prints this
-warning.
+scrub changed before a head covered it. Among them are the forget rows: rows written before this change carry the forgotten
+principal's id (the kernel's `principal.forget` and `principal.forget.held` rows readable, its intent row as hex), in every
+later bundle, and rows written after it do not (they name the intent or the hold); the forget completion row's
+`correlation_id` is an unsalted digest of the forgotten principal and the reason and, written before this change, its body also
+holds the forget's report, with the id, as a byte array; a `principal.uninstall.scope` row names the uninstalled Spirit's
+principals readable. Keep it private.** The command prints this warning.
 
 | Code | Meaning | What to do |
 |---|---|---|

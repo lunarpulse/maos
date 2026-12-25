@@ -10,7 +10,7 @@ use maos_audit::segment::{
 };
 use maos_domain::region::Region;
 use maos_iac::adapter::transparency_log::{
-    ExpiryOptions, RotationError, RotationOutcome, SealedSegment, SegmentSealRequest,
+    ExpiryOptions, ExpirySkip, RotationError, RotationOutcome, SealedSegment, SegmentSealRequest,
     SegmentSealer, TransparencyLogAdapter, NEW_SEGMENTS_PER_PASS,
 };
 use std::collections::HashMap;
@@ -23,7 +23,8 @@ pub const ENV_KEEP_DAYS: &str = "MAOS_AUDIT_KEEP_DAYS";
 /// D-22-6-08 A defaults: 256 MiB, 30 days; expiry is off unless `audit_keep_days` is set.
 pub const DEFAULT_ROTATE_BYTES: u64 = 256 * 1024 * 1024;
 pub const DEFAULT_ROTATE_DAYS: u64 = 30;
-/// NFR-Aud-4 / architecture §7.3: nothing younger than 90 days is ever expired.
+/// The retention floor: nothing younger than this many days is ever expired (184, one constant
+/// in `maos-iac`; the environment, the Host file and the library call all read it).
 pub const KEEP_DAYS_FLOOR: u64 = maos_iac::adapter::transparency_log::KEEP_FLOOR_DAYS;
 
 /// The rotation policy: three `[host]` keys, each registered as one environment name.
@@ -57,7 +58,7 @@ impl RotationPolicy {
         }
         if name == ENV_KEEP_DAYS && parsed < KEEP_DAYS_FLOOR {
             return Err(format!(
-                "{name} = {value:?}: expiry never deletes a segment younger than {KEEP_DAYS_FLOOR} days"
+                "{name} = {value:?}: below the retention floor of {KEEP_DAYS_FLOOR} days; set audit_keep_days to {KEEP_DAYS_FLOOR} or more, or leave it unset to keep every segment"
             ));
         }
         Ok(parsed)
@@ -153,6 +154,35 @@ pub fn install_sealer(tl: &TransparencyLogAdapter) -> Result<(), String> {
 pub struct RotationReport {
     pub outcome: Option<RotationOutcome>,
     pub expired: Vec<u64>,
+    /// Why each segment that is due by age stayed: the skips of an expiry pass, or (for the
+    /// manual verb, which does not expire) the outlook of [`explain_due`].
+    pub skipped: Vec<(u64, ExpirySkip)>,
+}
+
+/// One line per segment that is due and stays.
+#[must_use]
+pub fn skip_lines(skipped: &[(u64, ExpirySkip)]) -> Vec<String> {
+    skipped
+        .iter()
+        .filter(|(_, skip)| !matches!(skip, ExpirySkip::NotDue))
+        .map(|(seq, skip)| format!("audit segment {seq} is due and stays: {}", skip.describe()))
+        .collect()
+}
+
+/// Why each segment due by age under the policy would stay, read-only. `holds` are the
+/// principals of the legal holds as the caller read them. Empty when `keep_days` is unset.
+///
+/// # Errors
+/// The log cannot be read; the caller must say so rather than print nothing.
+pub fn explain_due(
+    tl: &TransparencyLogAdapter,
+    policy: &RotationPolicy,
+    holds: &Result<Vec<String>, String>,
+) -> Result<Vec<(u64, ExpirySkip)>, RotationError> {
+    match policy.keep_days {
+        Some(days) => tl.kept_due_segments(days, now_ns(), holds),
+        None => Ok(Vec::new()),
+    }
 }
 
 impl RotationReport {
@@ -174,10 +204,19 @@ impl RotationReport {
             Some(RotationOutcome::Deferred) => ("deferred", serde_json::Value::Null),
             None => ("not_due", serde_json::Value::Null),
         };
+        let kept: Vec<_> = self
+            .skipped
+            .iter()
+            .filter(|(_, skip)| !matches!(skip, ExpirySkip::NotDue))
+            .map(|(seq, skip)| {
+                serde_json::json!({"seq": seq, "reason": skip.word(), "detail": skip.describe()})
+            })
+            .collect();
         serde_json::json!({
             "outcome": word,
             "segment": detail,
             "expired_segments": self.expired,
+            "segments_due_and_kept": kept,
             "terminal_code": 0,
         })
     }
@@ -266,16 +305,24 @@ pub fn rotate_once_gated(
         tl.rotation_due(Some(policy.rotate_bytes), Some(policy.rotate_days), now)?
     };
     let outcome = cut.map(|cut| tl.rotate_through(cut, floor)).transpose()?;
-    let expired = match (expire, policy.keep_days) {
+    let (expired, skipped) = match (expire, policy.keep_days) {
         (true, Some(days)) => {
             let admit = |due: &[u64]| gate.map_or_else(|| due.to_vec(), |g| g.admit(due));
             let options = ExpiryOptions {
                 max_new: NEW_SEGMENTS_PER_PASS,
                 admit: Some(&admit),
             };
-            tl.expire_segments_with(days, now, &options)?
+            let report = tl.expire_segments_report_with(days, now, &options)?;
+            if let Some(error) = report.refusal() {
+                return Err(error);
+            }
+            (report.expired, report.skipped)
         }
-        _ => Vec::new(),
+        _ => (Vec::new(), Vec::new()),
     };
-    Ok(RotationReport { outcome, expired })
+    Ok(RotationReport {
+        outcome,
+        expired,
+        skipped,
+    })
 }

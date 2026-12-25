@@ -123,14 +123,14 @@ impl Container {
             Form::Directory => visit_dir(&self.path, "", f).map(|_| ()),
             Form::Tar => {
                 let file = File::open(&self.path).map_err(|e| unusable(&self.path, e))?;
-                visit_tar(&self.path, &mut BufReader::new(file), f).map(|_| ())
+                visit_tar(&self.path, &mut BufReader::new(file), &self.limits, f).map(|_| ())
             }
             Form::TarGz => {
                 let file = File::open(&self.path).map_err(|e| unusable(&self.path, e))?;
                 let mut raw = BufReader::new(file);
                 let complete = {
                     let mut gz = flate2::bufread::GzDecoder::new(&mut raw);
-                    visit_tar(&self.path, &mut gz, f)?
+                    visit_tar(&self.path, &mut gz, &self.limits, f)?
                 };
                 // A gzip file holds exactly one member: nothing may follow it.
                 if complete
@@ -350,14 +350,22 @@ fn tar_header(block: &[u8; 512]) -> Result<(String, u64), &'static str> {
 /// Walk a ustar stream with the verifier's own rules: regular files only, names on the allow-list,
 /// no repeated name, two zero blocks and then only zero bytes. Returns whether the whole archive
 /// was read (the end checks ran).
-fn visit_tar<R: Read>(path: &Path, reader: &mut R, f: &mut Visit<'_>) -> Result<bool, Early> {
+fn visit_tar<R: Read>(
+    path: &Path,
+    reader: &mut R,
+    limits: &Limits,
+    f: &mut Visit<'_>,
+) -> Result<bool, Early> {
     let bad = |why: &str| unusable(path, why);
     let mut seen = std::collections::HashSet::new();
+    // Bytes read so far: the padding after the end marker is bounded as the verifier bounds it.
+    let mut consumed = 0u64;
     loop {
         let mut block = [0u8; 512];
         reader
             .read_exact(&mut block)
             .map_err(|_| bad("the tar archive is cut or has no end marker"))?;
+        consumed += 512;
         if block.iter().all(|b| *b == 0) {
             break;
         }
@@ -380,6 +388,7 @@ fn visit_tar<R: Read>(path: &Path, reader: &mut R, f: &mut Visit<'_>) -> Result<
         reader
             .read_exact(&mut block[..pad])
             .map_err(|_| bad("the tar archive is cut inside a member"))?;
+        consumed = consumed.saturating_add(size).saturating_add(pad as u64);
     }
     let mut rest = 0u64;
     let mut buffer = vec![0u8; 64 * 1024];
@@ -392,6 +401,9 @@ fn visit_tar<R: Read>(path: &Path, reader: &mut R, f: &mut Visit<'_>) -> Result<
             return Err(bad("data after the end of the tar archive"));
         }
         rest += n as u64;
+        if consumed.saturating_add(rest) > limits.total_bytes.saturating_add(1 << 20) {
+            return Err(over("padding after the archive is too long"));
+        }
     }
     if rest < 512 {
         return Err(bad("the tar archive has no end marker"));

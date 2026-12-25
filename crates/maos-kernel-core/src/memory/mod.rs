@@ -699,6 +699,7 @@ impl MemoryManagerAdapter {
         // 21-12: finish interrupted forgets first. A hold request completes its own
         // principal's earlier erasure (any batch) and records nothing if that fails;
         // a forget leaves its own open intent to its live run, which reuses it.
+        // 36.6-B: `unfinished` names intents, never the principal.
         let (_, unfinished) = self.complete_locked(principal_id, is_legal_hold)?;
         if is_legal_hold && !unfinished.is_empty() {
             return Err(MemoryError::Storage(format!(
@@ -730,20 +731,15 @@ impl MemoryManagerAdapter {
                 )
                 .map_err(|e| MemoryError::Storage(e.to_string()))?;
             let payload = serde_json::json!({
-                "principal_id": principal_id,
                 "scope": "principal",
                 "reason": reason_str,
                 "case_ref": case_ref,
                 "status": "suspended",
             });
-            // P7: journal + capture frame_id atomically.
-            self.transparency_log.insert_kernel_event_returning_id(
-                0,
-                maos_iac::adapter::transparency_log::FrameKind::Decision,
-                None,
-                "principal.forget.held",
-                payload.to_string().as_bytes(),
-            );
+            // P7: journal atomically; the row names the hold, never the principal.
+            self.transparency_log
+                .journal_forget_held(principal_id, payload)
+                .map_err(|e| MemoryError::Storage(e.to_string()))?;
             let hold = LegalHoldRecord {
                 principal_id: principal_id.to_string(),
                 scope: "principal".to_string(),
@@ -769,17 +765,12 @@ impl MemoryManagerAdapter {
         {
             let requested_at_ns = Self::now_ns();
             let payload = serde_json::json!({
-                "principal_id": principal_id,
                 "scope": "principal",
                 "status": "suspended-by-prior-hold",
             });
-            self.transparency_log.insert_kernel_event_returning_id(
-                0,
-                maos_iac::adapter::transparency_log::FrameKind::Decision,
-                None,
-                "principal.forget.held",
-                payload.to_string().as_bytes(),
-            );
+            self.transparency_log
+                .journal_forget_held(principal_id, payload)
+                .map_err(|e| MemoryError::Storage(e.to_string()))?;
             let hold = LegalHoldRecord {
                 principal_id: principal_id.to_string(),
                 scope: "principal".to_string(),
@@ -801,18 +792,14 @@ impl MemoryManagerAdapter {
             .map_err(|e| MemoryError::Storage(e.to_string()))?;
         let (intent, old) = match open.into_iter().next() {
             Some((id, _, old)) => (id, old),
-            None => {
-                let key = TransparencyLogAdapter::grouped_hex(principal_id.as_bytes());
-                let body = serde_json::json!({ "principal_hex": key, "reason": reason });
-                let id = self.transparency_log.insert_kernel_event_returning_id(
-                    0,
-                    maos_iac::adapter::transparency_log::FrameKind::Decision,
-                    None,
-                    "principal.forget.intent",
-                    body.to_string().as_bytes(),
-                );
-                (id, None)
-            }
+            // 36.6-B: the row names no one. The principal goes to the log's `forget_open` table in
+            // the same transaction; the completion row deletes it.
+            None => (
+                self.transparency_log
+                    .begin_forget_intent(principal_id, reason)
+                    .map_err(|e| MemoryError::Storage(e.to_string()))?,
+                None,
+            ),
         };
         self.erase_principal(principal_id, reason.or(old.as_deref()), intent)?
             .ok_or_else(|| MemoryError::Storage(AuditError::ErasurePending.to_string()))
@@ -828,6 +815,8 @@ impl MemoryManagerAdapter {
         reason: Option<&str>,
         intent: [u8; 16],
     ) -> Result<Option<ForgetOutcome>, MemoryError> {
+        #[cfg(any(test, debug_assertions))]
+        spill_test_faults::fail_if_armed(spill_test_faults::FailurePoint::ForgetAfterIntent)?;
         let (
             redacted_distillate_frame_ids,
             redacted_principal_frame_ids,
@@ -847,11 +836,16 @@ impl MemoryManagerAdapter {
             spill_test_faults::FailurePoint::ForgetAfterPrivateDelete,
         )?;
         let deleted_index_rows = self.principal_index.forget(principal_id)?;
+        #[cfg(any(test, debug_assertions))]
+        spill_test_faults::fail_if_armed(
+            spill_test_faults::FailurePoint::ForgetAfterIndexDelete,
+        )?;
 
         // 4. Journal the cascade with the redaction set and reason.  P7: the
         //    frame_id is captured atomically with the insert.
+        // 36.6-B: no principal id. The row names its intent; the intent's `forget_open` row is
+        // deleted in the same transaction as this row is written.
         let payload = serde_json::json!({
-            "principal_id": principal_id,
             "deleted_entries": deleted_entries,
             "deleted_index_rows": deleted_index_rows,
             "redacted_distillate_frame_ids": redacted_distillate_frame_ids,
@@ -859,13 +853,10 @@ impl MemoryManagerAdapter {
             "reason": reason,
             "completed_from_intent": TransparencyLogAdapter::grouped_hex(&intent),
         });
-        let frame_id = self.transparency_log.insert_kernel_event_returning_id(
-            0,
-            maos_iac::adapter::transparency_log::FrameKind::Decision,
-            None,
-            "principal.forget",
-            payload.to_string().as_bytes(),
-        );
+        let frame_id = self
+            .transparency_log
+            .complete_forget_intent(&intent, payload.to_string().as_bytes())
+            .map_err(|e| MemoryError::Storage(e.to_string()))?;
         let timestamp_ns = Self::now_ns();
         let mut receipt = ForgetReceipt::new(
             principal_id,
@@ -916,18 +907,19 @@ impl MemoryManagerAdapter {
             .outstanding_forget_intents(hold.then_some(who))
             .map_err(|e| MemoryError::Storage(e.to_string()))?;
         for (intent, principal, reason) in open {
+            let id = TransparencyLogAdapter::grouped_hex(&intent);
             let Some(p) = principal else {
-                let id = TransparencyLogAdapter::grouped_hex(&intent);
                 unfinished.push(format!("malformed intent {id}"));
                 continue;
             };
             if !hold && p == who {
                 continue;
             }
+            // 36.6-B: an intent is described by its id, never by its principal.
             match self.erase_principal(&p, reason.as_deref(), intent) {
                 Ok(Some(_)) => done += 1,
-                Ok(None) => unfinished.push(format!("{p}: erasure pending")),
-                Err(e) => unfinished.push(format!("{p}: {e}")),
+                Ok(None) => unfinished.push(format!("intent {id}: erasure pending")),
+                Err(e) => unfinished.push(format!("intent {id}: {e}")),
             }
         }
         Ok((done, unfinished))

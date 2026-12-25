@@ -107,6 +107,60 @@ pub struct ExpiryReport {
     pub skipped: Vec<(u64, ExpirySkip)>,
 }
 
+impl ExpiryReport {
+    /// The skips a pass turns into an error once every other segment was handled: a range that
+    /// does not rebuild its signed root, or an unusable archived manifest.
+    pub fn refusal(&self) -> Option<RotationError> {
+        self.skipped.iter().find_map(|(seq, skip)| match skip {
+            ExpirySkip::NodesMismatch(detail) => Some(retention(
+                "retention_nodes_mismatch",
+                Some(*seq),
+                detail.clone(),
+            )),
+            ExpirySkip::ArchiveUnusable(why) => Some(RotationError::Archive(*seq, why.clone())),
+            _ => None,
+        })
+    }
+}
+
+impl ExpirySkip {
+    /// The cause in plain words, for the operator (status, the Host's log, `audit rotate`).
+    pub fn describe(&self) -> String {
+        match self {
+            Self::Held => "a legal hold or an open erasure names it, or the holds cannot be read".into(),
+            Self::ScrubPending => "a sealed scrub of it has not finished".into(),
+            Self::KeyMissing => "no evidence key or no manifest key is installed (retention_key_missing)".into(),
+            Self::BackfillIncomplete => "the backfill has not finished".into(),
+            Self::NoCoveringHead => "no signed head covers it yet".into(),
+            Self::ContinuityBroken => "continuity with the last signed head is broken".into(),
+            Self::SegmentFiles => "a registered segment file is missing or changed".into(),
+            Self::ErasureRecovery => "a sealed scrub is pending recovery".into(),
+            Self::NotDue => "it is not old enough".into(),
+            Self::NotYetAdmitted => "it is due but waits for a second check an hour later (the wall-clock guard)".into(),
+            Self::NodesMismatch(why) => format!("its range does not rebuild the signed root (retention_nodes_mismatch): {why}"),
+            Self::ArchiveUnusable(why) => format!("its archived manifest is unusable: {why}"),
+        }
+    }
+
+    /// A stable word for the cause.
+    pub fn word(&self) -> &'static str {
+        match self {
+            Self::Held => "held",
+            Self::ScrubPending => "scrub_pending",
+            Self::KeyMissing => "key_missing",
+            Self::BackfillIncomplete => "backfill_incomplete",
+            Self::NoCoveringHead => "no_covering_head",
+            Self::ContinuityBroken => "continuity_broken",
+            Self::SegmentFiles => "segment_files",
+            Self::ErasureRecovery => "erasure_recovery",
+            Self::NotDue => "not_due",
+            Self::NotYetAdmitted => "not_yet_admitted",
+            Self::NodesMismatch(_) => "nodes_mismatch",
+            Self::ArchiveUnusable(_) => "archive_unusable",
+        }
+    }
+}
+
 /// The filter of due seqs an [`ExpiryOptions`] carries.
 pub type Admit<'a> = dyn Fn(&[u64]) -> Vec<u64> + 'a;
 
@@ -283,22 +337,10 @@ impl TransparencyLogAdapter {
         options: &ExpiryOptions<'_>,
     ) -> Result<Vec<u64>, RotationError> {
         let report = self.expire_segments_report_with(keep_days, now_ns, options)?;
-        for (seq, skip) in &report.skipped {
-            match skip {
-                ExpirySkip::NodesMismatch(detail) => {
-                    return Err(retention(
-                        "retention_nodes_mismatch",
-                        Some(*seq),
-                        detail.clone(),
-                    ))
-                }
-                ExpirySkip::ArchiveUnusable(why) => {
-                    return Err(RotationError::Archive(*seq, why.clone()))
-                }
-                _ => {}
-            }
+        match report.refusal() {
+            Some(error) => Err(error),
+            None => Ok(report.expired),
         }
-        Ok(report.expired)
     }
 
     /// [`Self::expire_segments`] with the reason every segment that stayed was kept.
@@ -327,7 +369,7 @@ impl TransparencyLogAdapter {
         if keep_days < KEEP_FLOOR_DAYS {
             return Err(RotationError::KeepBelowFloor(keep_days));
         }
-        self.expire_dormant(&dir, keep_days, now_ns)
+        self.expire_dormant(&dir, keep_days, now_ns, options)
     }
 
     /// Before any destructive step: `PRAGMA synchronous` on the writing connection must be FULL
@@ -375,6 +417,87 @@ impl TransparencyLogAdapter {
         Ok(Self::protected_principals(&inner.conn, authority)?)
     }
 
+    /// What an expiry pass at `now_ns` under `keep_days` would find, with nothing locked, written
+    /// or deleted: the reason every segment that is due by age would stay. A segment that would
+    /// expire is not listed. `protected` is the principals of the legal holds and open erasures
+    /// (`None`: unreadable, which keeps every segment, as a pass does). It reads the same gates
+    /// as a pass (`eligible`), so the status and the pass cannot disagree on a cause.
+    pub(super) fn expiry_outlook(
+        &self,
+        keep_days: u64,
+        now_ns: u64,
+        protected: Option<Vec<String>>,
+    ) -> Result<Vec<(u64, ExpirySkip)>, RotationError> {
+        let mut out = Vec::new();
+        let registry = self.segment_registry()?;
+        let threshold = now_ns.saturating_sub(keep_days.saturating_mul(DAY_NS)) as i64;
+        let due: Vec<SegmentRef> = registry
+            .iter()
+            .filter(|s| s.expired_at_ns.is_none() && s.max_timestamp_ns < threshold)
+            .cloned()
+            .collect();
+        if due.is_empty() {
+            return Ok(out);
+        }
+        let pending: Vec<i64> = maos_tlog::op::pending_ops(&self.inner.lock().conn)
+            .map_err(evidence_error)?
+            .into_iter()
+            .map(|op| op.seq)
+            .collect();
+        let active = store_active(&self.inner.lock().conn).map_err(ev)?;
+        if !active {
+            for segment in &due {
+                if pending.contains(&(segment.seq as i64)) {
+                    out.push((segment.seq, ExpirySkip::ScrubPending));
+                } else if self.names_segment_or_unreadable(segment, protected.as_deref()) {
+                    out.push((segment.seq, ExpirySkip::Held));
+                }
+            }
+            return Ok(out);
+        }
+        let dir = self
+            .segments_dir
+            .clone()
+            .ok_or(RotationError::NoSegmentDirectory)?;
+        let reader = self.store_reader()?;
+        let tree = read_state(&reader)
+            .map_err(ev)?
+            .ok_or_else(|| ev(CycleError::StateAbsent))?;
+        let blocker = self.expiry_blocker()?;
+        let pass = Pass {
+            dir,
+            reader,
+            keep_days,
+            now_ns,
+            threshold,
+            protected,
+        };
+        let run = pass.run(
+            registry
+                .into_iter()
+                .filter(|s| s.expired_at_ns.is_none())
+                .collect(),
+        );
+        for segment in &due {
+            if pending.contains(&(segment.seq as i64)) {
+                out.push((segment.seq, ExpirySkip::ScrubPending));
+            } else if let Some(skip) = blocker.clone() {
+                out.push((segment.seq, skip));
+            } else if let Gate::Skip(skip) = self.eligible(&run, segment, &tree)? {
+                out.push((segment.seq, skip));
+            }
+        }
+        Ok(out)
+    }
+
+    /// Whether a legal hold or an open erasure names `segment`, or cannot be told (fail closed).
+    fn names_segment_or_unreadable(&self, segment: &SegmentRef, protected: Option<&[String]>) -> bool {
+        match protected {
+            None => true,
+            Some(principals) => self.names_segment(segment, principals).unwrap_or(true),
+        }
+    }
+
     // ── a Host with no tree store ───────────────────────────────────────────────
 
     /// Today's expiry, in today's order, with the durability check added.
@@ -383,6 +506,7 @@ impl TransparencyLogAdapter {
         dir: &Path,
         keep_days: u64,
         now_ns: u64,
+        options: &ExpiryOptions<'_>,
     ) -> Result<ExpiryReport, RotationError> {
         // Lock order: the erasure flock, then the gate, as every scrub takes them.
         let _erasure = self.erasure_flock()?;
@@ -407,6 +531,19 @@ impl TransparencyLogAdapter {
             } else {
                 candidates.push(segment);
             }
+        }
+        // The Host loop's guard on the wall clock applies to a dormant Host too: a segment starts
+        // its expiry only when it was due on two checks an hour apart by a monotonic clock.
+        if let Some(admit) = options.admit {
+            let due: Vec<u64> = candidates.iter().map(|segment| segment.seq).collect();
+            let admitted = admit(&due);
+            candidates.retain(|segment| {
+                let go = admitted.contains(&segment.seq);
+                if !go {
+                    report.skipped.push((segment.seq, ExpirySkip::NotYetAdmitted));
+                }
+                go
+            });
         }
         if candidates.is_empty() {
             return Ok(report);

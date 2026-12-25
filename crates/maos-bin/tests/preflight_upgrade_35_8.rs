@@ -1507,3 +1507,63 @@ fn a_wrong_typed_a2a_or_remote_door_value_is_never_echoed() {
         assert!(!stderr.contains("CANARY"), "{label}: {stderr}");
     }
 }
+
+// ── Story 36.5: the retention floor in the upgrade report ───────────────────
+
+/// E36-REQ-43 (OD-4 A): a Host file with `audit_keep_days = 90`, or a held `MAOS_AUDIT_KEEP_DAYS`
+/// below the floor, is a failure finding with its fix, first in the list, and the report's exit is
+/// non-zero; a file at 184 or with no key lists none. Boot refuses the same file with exit 78.
+///
+/// PLANTED RED: drop the finding from `upgrade_report::build`: the report lists nothing for
+/// `audit_keep_days` and this test fails.
+#[test]
+fn an_audit_keep_days_below_the_floor_is_a_failure_finding_with_its_fix() {
+    const CODE: &str = "audit_keep_days_below_floor";
+    let write = |s: &Scratch, name: &str, keep: Option<&str>| {
+        let path = s.path(name);
+        let key = keep.map_or(String::new(), |value| format!("audit_keep_days = {value}\n"));
+        std::fs::write(&path, format!("[host]\ninference_mode = 'replay'\n{key}")).unwrap();
+        path
+    };
+    // The file at 90 (and 183): a failure finding, exit 1, listed before every other finding.
+    for value in ["90", "183"] {
+        let s = Scratch::new();
+        let host_file = write(&s, "host.toml", Some(value));
+        let output = s.upgrade(&host_file);
+        assert_exit(&output, 1);
+        let doc = document(&output);
+        assert_eq!(severity_of(&doc, CODE), "failure", "{value}");
+        let fix = fix(&doc, CODE);
+        assert!(
+            fix.contains("184") && fix.contains("audit_keep_days"),
+            "the fix names the key and the floor: {fix}"
+        );
+        assert_eq!(codes(&doc)[0], CODE, "it sorts with the failures at the head");
+        // Boot refuses the same file, with the same code.
+        init(&s);
+        let (status, stderr) = serve_to_exit(&s, &host_file);
+        assert_eq!(status, Some(78), "{value}: {stderr}");
+        assert!(stderr.contains("host_config_setting"), "{stderr}");
+    }
+    // The environment: a fine file and a held variable below the floor.
+    {
+        let mut s = Scratch::new();
+        s.set("MAOS_AUDIT_KEEP_DAYS", "90");
+        let host_file = write(&s, "host.toml", Some("365"));
+        let output = s.upgrade(&host_file);
+        assert_exit(&output, 1);
+        assert_eq!(severity_of(&document(&output), CODE), "failure");
+    }
+    // 184 and unset list none.
+    for keep in [Some("184"), None] {
+        let s = Scratch::new();
+        let host_file = write(&s, "host.toml", keep);
+        let output = s.upgrade(&host_file);
+        let doc = document(&output);
+        assert!(
+            !codes(&doc).iter().any(|code| code == CODE),
+            "{keep:?}: {:?}",
+            codes(&doc)
+        );
+    }
+}

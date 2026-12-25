@@ -50,6 +50,8 @@ decides nothing; name resolution and Host state may change before boot";
 /// The code of a source the report could not read (a file or setting a Host reads at boot): a
 /// failure, never a clean report (INV-5).
 pub const SOURCE_UNREADABLE: &str = "report_source_unreadable";
+/// The code of an `audit_keep_days` below the retention floor (boot refuses it, exit 78).
+pub const AUDIT_KEEP_DAYS_BELOW_FLOOR: &str = "audit_keep_days_below_floor";
 /// The code of a Worker manifest the Host file names that cannot be used as a Worker.
 pub const WORKER_UNUSABLE: &str = "worker_manifest_unusable";
 /// The code of the Ollama default boot leaves unregistered because it is not declared.
@@ -288,6 +290,22 @@ pub fn build(inputs: Inputs<'_>) -> UpgradeReport {
     } = inputs;
     let settings = crate::effective_settings::EffectiveSettings::from_process();
     let mut findings = Vec::new();
+    // First in the list, and a failure: the retention floor is the refusal an upgraded Host meets
+    // before anything else (OD-4 A). The decision is boot's own function, not a copy of it.
+    if let Some(refusal) =
+        crate::host_config::audit_keep_days_refusal(settings.get("MAOS_AUDIT_KEEP_DAYS"))
+    {
+        findings.push(Finding {
+            section: "host_config",
+            subject: "audit_keep_days".to_owned(),
+            code: AUDIT_KEEP_DAYS_BELOW_FLOOR,
+            severity: Severity::Failure,
+            fix: format!(
+                "{refusal}: serve refuses to start (exit 78); set `audit_keep_days = {floor}` or more in the [host] table (or MAOS_AUDIT_KEEP_DAYS={floor}), or remove the key and the variable to keep every audit segment",
+                floor = maos_iac::adapter::transparency_log::KEEP_FLOOR_DAYS
+            ),
+        });
+    }
     let unreadable = |subject: &str, why: String| Finding {
         section: "sources",
         subject: subject.to_owned(),

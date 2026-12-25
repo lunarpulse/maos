@@ -2,7 +2,8 @@
 title: "Epic 36 Evidence core — epic technical design"
 template: arch-epic
 label: "Epic Technical Design"
-version: 1.6.1
+version: 1.6.2
+amended_v1_6_2: "v1.6.2 (2026-12-25), the operator's ruling OD-16 applied by story 36.6-B: new principal.forget and principal.forget.intent rows carry no principal id; the id is held in the log's forget_open table until the completion row deletes it; existing rows and the disclosure texts for them stay. Rulings in contract.yaml story_rulings_v1_6_2."
 category: delivery
 status: final
 created: "2026-12-23"

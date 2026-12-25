@@ -99,6 +99,12 @@ pub use export_since::read_earlier_note;
 mod export_tests;
 mod rotation;
 pub use expiry::{ExpiryOptions, ExpiryReport, ExpirySkip, NEW_SEGMENTS_PER_PASS};
+mod retention_status;
+pub use retention_status::{
+    disk_bound_bytes, BlockerRow, Degraded, RetentionStatus, StatusInputs, BOUND_LIVE_BYTES_PER_ROW,
+    BOUND_LIVE_FLOOR_BYTES, BOUND_MANIFEST_BYTES, BOUND_ROW_BYTES, BOUND_SALT_BYTES,
+    BOUND_TREE_BYTES_PER_ROW, ROTATION_REFUSED_INTENT,
+};
 pub use rotation::{
     group_hex, RotationError, RotationOutcome, SealedSegment, SealerAlreadyInstalled, SegmentRef,
     SegmentSealRequest, SegmentSealer, KEEP_FLOOR_DAYS, SEGMENTS_DIR_NAME, SEGMENT_EXPIRED_INTENT,
@@ -722,6 +728,14 @@ CREATE INDEX IF NOT EXISTS idx_tlog_forget_done
     ON transparency_log(intent) WHERE intent = 'principal.forget';
 CREATE INDEX IF NOT EXISTS idx_tlog_boot_pid_ts
     ON transparency_log(boot_nonce, spirit_pid, timestamp_ns, frame_id);
+
+-- 36.6-B: who an open forget is for. The intent row names no one; this row does, and the
+-- completion row (written in the same transaction) deletes it. Never copied into a segment, a
+-- bundle row or a scrub target: it is outside the tree.
+CREATE TABLE IF NOT EXISTS forget_open (
+    intent_id   BLOB NOT NULL PRIMARY KEY,
+    principal   TEXT NOT NULL
+) WITHOUT ROWID;
 
 -- Story 6.1 — retraction companion table.
 -- Per AC2: original row is APPEND-ONLY-PRESERVED.
@@ -2564,6 +2578,7 @@ impl TransparencyLogAdapter {
         // The whole sweep, sealed reseals included, is one fenced completion.
         let _fence = self.forget_fence_guard();
         scrub_protocol::set_scrub_report(None);
+        scrub_protocol::reset_cleanup();
         // Story 29.3: an unsettled Worker egress attempt is erased with the frames it becomes.
         self.egress_attempt_scrub(principal)?;
         let mut state = ErasureSweep::new(vec![principal.to_owned()], None);
@@ -2585,6 +2600,8 @@ impl TransparencyLogAdapter {
         // (`scrub_wal_pending`, read through `erasure_state`).
         let wal_pending = self.complete_scrub_truncate();
         self.force_after_scrub();
+        let (export_partials_removed, export_partials_cleanup_failed) =
+            scrub_protocol::take_cleanup();
         scrub_protocol::set_scrub_report(Some(scrub_protocol::ScrubReport {
             scrub_unreceipted: state
                 .scrub_unreceipted
@@ -2592,6 +2609,8 @@ impl TransparencyLogAdapter {
                 .map(|(_, id)| id.clone())
                 .collect(),
             scrub_wal_pending: wal_pending,
+            export_partials_removed,
+            export_partials_cleanup_failed,
         }));
         state.distillates.sort_unstable();
         state.held.sort_unstable();
@@ -2657,7 +2676,9 @@ impl TransparencyLogAdapter {
     /// 21-12: kernel `principal.forget.intent` frames no kernel `principal.forget` frame
     /// references via `completed_from_intent`, oldest first (bounded), optionally only
     /// `only`'s. Each is `(frame id, principal, reason)`; a malformed row has no
-    /// principal and never hides the valid ones.
+    /// principal and never hides the valid ones. The principal is the legacy row's
+    /// `principal_hex`, or the intent's `forget_open` row (36.6-B); `only` is matched whole against
+    /// either, never as a substring.
     #[allow(clippy::type_complexity)]
     pub fn outstanding_forget_intents(
         &self,
@@ -2676,11 +2697,13 @@ impl TransparencyLogAdapter {
         let key = only.map(|p| Self::grouped_hex(p.as_bytes()));
         let mut stmt = conn
             .prepare_cached(
-                "SELECT i.frame_id, i.payload_redacted \
+                "SELECT i.frame_id, i.payload_redacted, o.principal \
                  FROM transparency_log i INDEXED BY idx_tlog_forget_intent \
+                 LEFT JOIN forget_open o ON o.intent_id = i.frame_id \
                  WHERE i.intent = 'principal.forget.intent' AND i.origin = ?1 \
                  AND (?2 IS NULL OR CASE WHEN json_valid(CAST(i.payload_redacted AS TEXT),2) \
-                   THEN json_extract(CAST(i.payload_redacted AS TEXT),'$.principal_hex') END = ?2) \
+                   THEN json_extract(CAST(i.payload_redacted AS TEXT),'$.principal_hex') END = ?2 \
+                   OR o.principal = ?3) \
                  AND NOT EXISTS (SELECT 1 FROM transparency_log f INDEXED BY idx_tlog_forget_done \
                    WHERE f.intent = 'principal.forget' AND f.origin = ?1 AND f.rowid > i.rowid \
                    AND CASE WHEN json_valid(CAST(f.payload_redacted AS TEXT),2) \
@@ -2690,18 +2713,26 @@ impl TransparencyLogAdapter {
             )
             .map_err(AuditError::SqliteRead)?;
         let rows = stmt
-            .query_map(rusqlite::params![FrameOrigin::Kernel as i64, key], |row| {
-                Ok((row.get::<_, Vec<u8>>(0)?, row.get::<_, Vec<u8>>(1)?))
-            })
+            .query_map(
+                rusqlite::params![FrameOrigin::Kernel as i64, key, only],
+                |row| {
+                    Ok((
+                        row.get::<_, Vec<u8>>(0)?,
+                        row.get::<_, Vec<u8>>(1)?,
+                        row.get::<_, Option<String>>(2)?,
+                    ))
+                },
+            )
             .map_err(AuditError::SqliteRead)?;
         let mut found = Vec::new();
         for row in rows {
-            let (id, body) = row.map_err(AuditError::SqliteRead)?;
+            let (id, body, held_principal) = row.map_err(AuditError::SqliteRead)?;
             let body = serde_json::from_slice::<serde_json::Value>(&body).ok();
             let text = |k: &str| body.as_ref()?[k].as_str().map(str::to_owned);
             let principal = text("principal_hex")
                 .and_then(|h| Self::from_grouped_hex(&h))
-                .and_then(|b| String::from_utf8(b).ok());
+                .and_then(|b| String::from_utf8(b).ok())
+                .or(held_principal);
             found.push((id.try_into().unwrap_or([0; 16]), principal, text("reason")));
         }
         Ok(found)
@@ -3035,6 +3066,50 @@ impl TransparencyLogAdapter {
         Ok(exists > 0)
     }
 
+    /// 36.6-B: journal a `principal.forget.held` row that names the hold on `principal_id`
+    /// (`hold_id`) and never the principal; the operator who needs the person reads the hold.
+    ///
+    /// # Errors
+    /// The hold lookup or the append failed; nothing is written.
+    pub fn journal_forget_held(
+        &self,
+        principal_id: &str,
+        mut body: serde_json::Value,
+    ) -> Result<[u8; 16], AuditError> {
+        body["hold_id"] = serde_json::json!(self
+            .legal_hold_id(principal_id)?
+            .map(|id| Self::grouped_hex(&id)));
+        self.try_insert_kernel_event_returning_id(
+            0,
+            FrameKind::Decision,
+            None,
+            "principal.forget.held",
+            body.to_string().as_bytes(),
+        )
+    }
+
+    /// The identity of the hold on `principal_id`, if there is one.
+    pub fn legal_hold_id(&self, principal_id: &str) -> Result<Option<[u8; 16]>, AuditError> {
+        let inner = self.inner.lock();
+        let sql = match inner
+            .legal_hold_authority
+            .ok_or(AuditError::LegalHoldAuthorityUnbound)?
+        {
+            LegalHoldAuthority::Main => {
+                "SELECT hold_id FROM main.legal_holds WHERE principal_id=?1"
+            }
+            LegalHoldAuthority::Attached => {
+                "SELECT hold_id FROM maos_host_global.legal_holds WHERE principal_id=?1"
+            }
+        };
+        let id = inner
+            .conn
+            .query_row(sql, [principal_id], |row| row.get::<_, Vec<u8>>(0))
+            .optional()
+            .map_err(AuditError::SqliteRead)?;
+        Ok(id.and_then(|bytes| <[u8; 16]>::try_from(bytes).ok()))
+    }
+
     /// Release only the exact hold observed on entry. An independent process
     /// replacing even identical public fields creates a new identity (ABA-safe).
     pub fn release_legal_hold(&self, principal_id: &str) -> Result<bool, AuditError> {
@@ -3168,30 +3243,139 @@ impl TransparencyLogAdapter {
         let redacted = self.redaction.redact(payload);
         let mut inner = self.inner.lock();
         let frame_id = Self::next_frame_id(&mut inner.next_frame_id_counter);
-        let timestamp_ns = wall_clock_now_ns();
-        inner
-            .conn
-            .execute(
-                "INSERT INTO transparency_log
+        Self::insert_kernel_row(
+            &inner.conn,
+            &frame_id,
+            inner.boot_nonce,
+            spirit_pid,
+            kind,
+            capability_token.as_ref(),
+            intent,
+            &redacted,
+        )?;
+        inner.last_frame_id = frame_id;
+        Ok(frame_id)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn insert_kernel_row(
+        conn: &Connection,
+        frame_id: &[u8; 16],
+        boot_nonce: u64,
+        spirit_pid: u32,
+        kind: FrameKind,
+        capability_token: Option<&[u8; 32]>,
+        intent: &str,
+        payload: &[u8],
+    ) -> Result<(), AuditError> {
+        conn.execute(
+            "INSERT INTO transparency_log
                 (frame_id, timestamp_ns, spirit_pid, from_spirit_id, to_spirit_id, boot_nonce, capability_token,
                  kind, intent, payload_redacted, origin)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
-                rusqlite::params![
-                    &frame_id[..],
-                    timestamp_ns as i64,
-                    spirit_pid as i64,
-                    "",
-                    "",
-                    inner.boot_nonce as i64,
-                    capability_token.as_ref().map(|token| &token[..]),
-                    kind as i64,
-                    intent,
-                    &redacted[..],
-                    FrameOrigin::Kernel as i64,
-                ],
+            rusqlite::params![
+                &frame_id[..],
+                wall_clock_now_ns() as i64,
+                spirit_pid as i64,
+                "",
+                "",
+                boot_nonce as i64,
+                capability_token.map(|token| &token[..]),
+                kind as i64,
+                intent,
+                payload,
+                FrameOrigin::Kernel as i64,
+            ],
+        )
+        .map_err(AuditError::SqliteWriteFatal)?;
+        Ok(())
+    }
+
+    /// 36.6-B: journal the intent to forget `principal_id` and return its frame id. The row names no
+    /// one (`{"reason":…,"form":2}`); the principal is written to `forget_open` in the same
+    /// transaction, so there is never an intent row without its subject. A Host older than this
+    /// reads the row as a malformed intent: its export refuses, its expiry keeps every segment and
+    /// the forget stays open until a current Host completes it.
+    ///
+    /// # Errors
+    /// [`AuditError::SqliteWriteFatal`] when the transaction could not commit; nothing is written.
+    pub fn begin_forget_intent(
+        &self,
+        principal_id: &str,
+        reason: Option<&str>,
+    ) -> Result<[u8; 16], AuditError> {
+        let body = serde_json::json!({ "reason": reason, "form": 2 });
+        let redacted = self.redaction.redact(body.to_string().as_bytes());
+        let mut inner = self.inner.lock();
+        let frame_id = Self::next_frame_id(&mut inner.next_frame_id_counter);
+        let boot_nonce = inner.boot_nonce;
+        let tx = inner
+            .conn
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .map_err(AuditError::SqliteWriteFatal)?;
+        Self::insert_kernel_row(
+            &tx,
+            &frame_id,
+            boot_nonce,
+            0,
+            FrameKind::Decision,
+            None,
+            "principal.forget.intent",
+            &redacted,
+        )?;
+        tx.execute(
+            "INSERT INTO forget_open (intent_id, principal) VALUES (?1, ?2)",
+            rusqlite::params![&frame_id[..], principal_id],
+        )
+        .map_err(AuditError::SqliteWriteFatal)?;
+        tx.commit().map_err(AuditError::SqliteWriteFatal)?;
+        inner.last_frame_id = frame_id;
+        Ok(frame_id)
+    }
+
+    /// 36.6-B: journal the `principal.forget` completion row and delete the intent's `forget_open`
+    /// row in one transaction. A kill leaves both or neither; "neither" is an open intent the next
+    /// run completes. A legacy intent has no `forget_open` row and this deletes nothing. The WAL is
+    /// truncated afterwards (owed, retried like a scrub's) so the id does not outlive the forget in
+    /// the write-ahead log.
+    ///
+    /// # Errors
+    /// [`AuditError::SqliteWriteFatal`] when the transaction could not commit; the intent stays open.
+    pub fn complete_forget_intent(
+        &self,
+        intent: &[u8; 16],
+        payload: &[u8],
+    ) -> Result<[u8; 16], AuditError> {
+        let redacted = self.redaction.redact(payload);
+        let mut inner = self.inner.lock();
+        let frame_id = Self::next_frame_id(&mut inner.next_frame_id_counter);
+        let boot_nonce = inner.boot_nonce;
+        let tx = inner
+            .conn
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .map_err(AuditError::SqliteWriteFatal)?;
+        Self::insert_kernel_row(
+            &tx,
+            &frame_id,
+            boot_nonce,
+            0,
+            FrameKind::Decision,
+            None,
+            "principal.forget",
+            &redacted,
+        )?;
+        let cleared = tx
+            .execute(
+                "DELETE FROM forget_open WHERE intent_id = ?1",
+                rusqlite::params![&intent[..]],
             )
             .map_err(AuditError::SqliteWriteFatal)?;
+        tx.commit().map_err(AuditError::SqliteWriteFatal)?;
         inner.last_frame_id = frame_id;
+        if cleared > 0 {
+            inner.wal_truncate_owed = true;
+            inner.retry_wal_truncate();
+        }
         Ok(frame_id)
     }
 

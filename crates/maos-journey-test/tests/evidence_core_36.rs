@@ -638,9 +638,19 @@ fn evidence_core_36() {
                 .any(|(r, p)| r["kind"] == 3 && contains(p, &halt_id)),
             "the halt hello-spirit raised ({halt_id}) is not in the fresh bundle"
         );
-        // The forgotten principals' ids are readable in the bundle, and only in the rows the kernel
-        // writes for a forget: its `principal.forget` row (the id in clear) and its
-        // `principal.forget.intent` row (the same id as the colon-grouped hex of the principal key).
+        // Story 36.6-B (operator ruling, 2026-12-25): rows the kernel writes for a forget after that
+        // change carry no id. The `principal.forget` row names its intent and the
+        // `principal.forget.intent` row names nobody, so the forgotten principals' ids are in no
+        // row of the bundle, readable or as the colon-grouped hex of the principal key. Rows
+        // written before the change carry the id (claim 36-3.n); this Host wrote none.
+        let completions = rows
+            .iter()
+            .filter(|(r, _)| r["intent"] == "principal.forget")
+            .count();
+        assert!(
+            completions >= 3,
+            "one principal.forget row per forgotten principal, found {completions}"
+        );
         for principal in [PRINCIPAL_LEAFED, PRINCIPAL_UNLEAFED, PRINCIPAL_RACED] {
             let grouped = principal
                 .as_bytes()
@@ -654,10 +664,9 @@ fn evidence_core_36() {
                 .map(|(r, _)| r["intent"].as_str().unwrap_or_default().to_owned())
                 .collect();
             intents.sort();
-            assert_eq!(
-                intents,
-                ["principal.forget", "principal.forget.intent"],
-                "the rows of the fresh bundle that carry {principal} readable"
+            assert!(
+                intents.is_empty(),
+                "the rows of the fresh bundle that carry {principal}: {intents:?}"
             );
         }
     }
@@ -742,6 +751,24 @@ fn evidence_core_36() {
 
     // 6. Two generations of expiry on a simulated clock, over the stopped Host's files.
     j.host.stop();
+    // A forget with no Host running is a one-shot of `maosctl`, not the door: the cleanup of a dead
+    // exporter's partial bundle is the adapter's, so it happens there too.
+    {
+        let dead = j.work.join("dead-offline.tar.partial");
+        std::fs::write(&dead, b"a payload the offline forget is about to scrub").expect("partial");
+        let exports = j.host.journal_path().parent().expect("audit dir").join("exports");
+        std::fs::create_dir_all(&exports).expect("exports dir");
+        std::fs::write(exports.join("9-9-8.marker"), format!("{}\n", dead.display())).expect("marker");
+        let principal = "journey.offline@example.org";
+        j.plant(&[format!("offline forget names {principal}")]);
+        let forget = j.ctl(&["forget", "--principal", principal]);
+        assert!(forget.status.success(), "the offline forget: {}", text(&forget));
+        assert!(
+            !dead.exists(),
+            "an offline forget that completes removes a dead exporter's partial bundle: {}",
+            text(&forget)
+        );
+    }
     {
         let (tl, _signer) = offline_adapter(&j.host, &j.key);
         for _ in 0..40 {

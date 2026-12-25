@@ -60,6 +60,14 @@ Decisions: only `maos.trajectory.v1` is plain; any other JSON with `entries` is 
 
 Planted reds, one per finding, all caught (`/tmp/reds36/run.py F1..F12`): F1 any schema plain; F2 tar trailing data; F3 rejections ignored (golden); F6 kind not compared; F7 repeated key accepted; F10 trace compact (pinned `tests/trace_v1.golden.json`); F12 payload not compared.
 
+## Closure round (N1, N2, finding 3 and 4 rest; written without a compiler)
+
+- N1: the digit limit is tested only on number fields (`over_digits`, `fields`); an all-decimal `log_id`/`frame_id` is a valid hex field. Unit test `strict.rs`. Red N1.
+- N2: (a) `check_strict` starts a number only at a digit or `-`, so `true`/`false` are no numbers (red N2a); (b) receipt numbers are `0|[1-9][0-9]*` (red N2b); (c) a line of `unreceipted.jsonl` is exactly `{"id": n}`, else a fault (red N2c); (d) padding after the archive end is bounded by `total_bytes + 1 MiB` as `input_limit` (red N2d).
+- Finding 3: the golden test compares the failure class where the verifier names one replay has a code for (`replay_codes`: signature/key/policy/expiry classes, required-missing, format, empty head, no verified rows); the row lists of the eight `--consistent-with` exclusions must be equal (a row difference is never excused). Reds G1 (wrong code), G2 (row verdict).
+- Finding 4: the `abandoned` refusal of `--since` says no proof will ever be issued and the resume receipt names the head; pinned in the abandoned test; red A1.
+- Not run: nothing here was compiled or run; the first run may need the `replay_codes` table adjusted to what replay actually raises.
+
 ## Open
 
 Nothing. `check-dependency-closure` allows `maos-cli -> maos-tlog`. The cut-off cases are the eight listed in `EXCLUDED` of the golden test.

@@ -3095,12 +3095,12 @@ impl DoorInner {
             .map_err(|error| format!("invalid durable forget report: {error}"))?;
         let mut report: serde_json::Value = serde_json::from_slice(&saved.completed_report)
             .map_err(|error| format!("invalid completed forget snapshot: {error}"))?;
+        restore_forget_identity(&mut report, principal);
         if row.origin != maos_domain::invariants::i3::FrameOrigin::Kernel
             || row.kind != FrameKind::TelemetryEvent
             || row.intent != format!("operator.forget.{}:completed", saved.operation_id)
             || saved.outcome != "completed"
             || report["operation_id"] != saved.operation_id
-            || report["principal_id"] != principal
             || report["outcome"] != "erased"
             || report["terminal_code"] != 0
             || report["frame_sweep_status"] != "complete"
@@ -3225,18 +3225,6 @@ impl DoorInner {
                 .await;
                 body["principal_id"] = serde_json::json!(principal);
                 merge_scrub_report(&mut body, scrub_report.as_ref());
-                // A killed export leaves a `.partial` that holds payloads this forget has just
-                // scrubbed: its removal is part of the forget, and a failure is part of its report.
-                match tokio::task::block_in_place(|| {
-                    self.transparency_log.remove_stale_export_partials()
-                }) {
-                    Ok(removed) => body["export_partials_removed"] = serde_json::json!(removed),
-                    Err(error) => {
-                        eprintln!("maos: forget: a dead export's partial bundle could not be removed: {error}");
-                        body["export_partials_cleanup_failed"] =
-                            serde_json::json!(error.to_string());
-                    }
-                }
                 let complete = body["frame_sweep_status"] == "complete";
                 body["outcome"] = serde_json::json!(if complete { "erased" } else { "pending" });
                 if complete {
@@ -4178,7 +4166,11 @@ impl DoorInner {
                     report["replayed"] = serde_json::json!(false);
                     // Receipt metadata only; byte serialization preserves real
                     // frame references through the TL's credential redactor.
-                    completed_report = Some(report.to_string().into_bytes());
+                    // The stored copy names no principal (operator ruling 2026-12-25, 36.6-B):
+                    // a replay fills it from the caller's own request.
+                    let mut stored = report.clone();
+                    strip_forget_identity(&mut stored);
+                    completed_report = Some(stored.to_string().into_bytes());
                     Some(key)
                 }
             }
@@ -4513,6 +4505,10 @@ impl OperatorCommandPort for OperatorDoor {
 
     fn skills_status(&self, entry: Option<&str>, roots: &[String]) -> OperatorOutcome {
         skill_operation(&self.0.transparency_log, entry, None, roots)
+    }
+
+    fn audit_status(&self) -> Option<Result<serde_json::Value, String>> {
+        Some(crate::audit_status::door_status(&self.0.transparency_log))
     }
 
     fn pending_repins(&self) -> Option<Vec<maos_control::RepinRequestRow>> {
@@ -5333,7 +5329,83 @@ fn merge_scrub_report(
     unreceipted.dedup();
     body["scrub_unreceipted"] = serde_json::json!(unreceipted);
     body["scrub_wal_pending"] = serde_json::json!(pending);
+    // The cleanup of dead exporters' partial bundles ran where the scrub completed.
+    if let Some(report) = report {
+        body["export_partials_removed"] = serde_json::json!(report.export_partials_removed);
+        if let Some(failed) = &report.export_partials_cleanup_failed {
+            body["export_partials_cleanup_failed"] = serde_json::json!(failed);
+        }
+    }
     body["erasure_claim"] = serde_json::json!(maos_iac::adapter::transparency_log::ERASURE_CLAIM);
+}
+
+/// The report of a completed forget as it is stored: without the principal's id, at the top
+/// level and in the receipt. A stored report keeps no way back to the person.
+fn strip_forget_identity(report: &mut serde_json::Value) {
+    if let Some(object) = report.as_object_mut() {
+        object.remove("principal_id");
+    }
+    if let Some(receipt) = report
+        .get_mut("forget")
+        .and_then(|forget| forget.get_mut("receipt"))
+        .and_then(serde_json::Value::as_object_mut)
+    {
+        receipt.remove("principal_id");
+    }
+}
+
+/// The inverse of [`strip_forget_identity`] for a replay: the caller's own id goes back into the
+/// slots that the first answer had it in. A report stored in the old form already has it, and the
+/// same value is written again.
+fn restore_forget_identity(report: &mut serde_json::Value, principal: &str) {
+    if let Some(object) = report.as_object_mut() {
+        object.insert("principal_id".into(), serde_json::json!(principal));
+    }
+    if let Some(receipt) = report
+        .get_mut("forget")
+        .and_then(|forget| forget.get_mut("receipt"))
+        .and_then(serde_json::Value::as_object_mut)
+    {
+        receipt.insert("principal_id".into(), serde_json::json!(principal));
+    }
+}
+
+#[cfg(test)]
+mod forget_report_identity_tests {
+    use super::{restore_forget_identity, strip_forget_identity};
+
+    const WHO: &str = "user:dora";
+
+    fn first_answer() -> serde_json::Value {
+        serde_json::json!({
+            "operation_id": "op-1", "replayed": false, "outcome": "erased", "terminal_code": 0,
+            "frame_sweep_status": "complete", "principal_id": WHO,
+            "forget": {"outcome": "Erased", "redacted_distillate_frame_ids": ["aa"],
+                "receipt": {"principal_id": WHO, "deleted_entries": 2, "deleted_index_rows": 2,
+                    "timestamp_ns": 7, "frame_id": [1,2,3]}},
+        })
+    }
+
+    /// What the stored copy no longer says, and what a replay says again.
+    #[test]
+    fn a_stored_report_names_no_one_and_its_replay_equals_the_first_answer() {
+        let first = first_answer();
+        let mut stored = first.clone();
+        strip_forget_identity(&mut stored);
+        assert!(!stored.to_string().contains("dora"), "{stored}");
+        let mut replay = stored;
+        restore_forget_identity(&mut replay, WHO);
+        assert_eq!(replay.to_string(), first.to_string(), "byte for byte");
+    }
+
+    /// A row written before the change holds the id; its replay is the same bytes as before.
+    #[test]
+    fn a_report_stored_in_the_old_form_replays_unchanged() {
+        let old = first_answer();
+        let mut replay = old.clone();
+        restore_forget_identity(&mut replay, WHO);
+        assert_eq!(replay.to_string(), old.to_string(), "byte for byte");
+    }
 }
 
 #[cfg(test)]
@@ -5347,8 +5419,12 @@ mod scrub_report_tests {
         let report = ScrubReport {
             scrub_unreceipted: vec!["aa".into(), "bb".into()],
             scrub_wal_pending: true,
+            export_partials_removed: 2,
+            export_partials_cleanup_failed: Some("denied".into()),
         };
         merge_scrub_report(&mut body, Some(&report));
+        assert_eq!(body["export_partials_removed"], 2);
+        assert_eq!(body["export_partials_cleanup_failed"], "denied");
         assert_eq!(body["scrub_unreceipted"], serde_json::json!(["aa", "bb"]));
         assert_eq!(body["scrub_wal_pending"], true);
         assert!(body["erasure_claim"]

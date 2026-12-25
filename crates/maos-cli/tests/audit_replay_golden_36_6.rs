@@ -71,6 +71,42 @@ const EXCLUDED: &[(&str, &str)] = &[
     ),
 ];
 
+/// The typed code replay stops with for a failure class of the verifier. A class not in the table
+/// has no counterpart in replay's vocabulary (a row class, a consistency class, `input_limit`,
+/// which is compared by its own prefix): a refusal alone is agreement there.
+fn replay_codes(class: &str) -> Option<&'static [&'static str]> {
+    Some(match class {
+        "signature" | "key_unknown" | "key_retired" | "policy_threshold" | "policy_algorithm"
+        | "origin_mismatch" | "expiry_unrecorded" | "expiry_unreceipted" => {
+            &["evidence_signature_failed"]
+        }
+        "evidence_required_missing" => &[
+            "evidence_checkpoint_missing",
+            "evidence_row_missing",
+            "evidence_index_unreadable",
+        ],
+        "format" => &["evidence_index_unreadable", "evidence_root_mismatch"],
+        "empty_head" | "no_verified_rows" | "gap_unexplained" => &["evidence_root_mismatch"],
+        _ => return None,
+    })
+}
+
+/// Whether replay's refusal `why` (`<code>: <detail>`) names a class the verifier raised, where the
+/// verifier raised a class replay has a code for.
+fn same_class(verdict: &Value, why: &str) -> bool {
+    let code = why.split(':').next().unwrap_or_default();
+    let mut mapped = false;
+    for class in verdict["classes"].as_array().into_iter().flatten() {
+        if let Some(codes) = class.as_str().and_then(replay_codes) {
+            mapped = true;
+            if codes.contains(&code) {
+                return true;
+            }
+        }
+    }
+    !mapped
+}
+
 #[test]
 fn replay_and_the_standalone_verifier_agree_on_every_case_with_a_bundle() {
     let root = fixture();
@@ -151,7 +187,13 @@ fn replay_and_the_standalone_verifier_agree_on_every_case_with_a_bundle() {
             match ours {
                 // A class the verifier raised beside its rows (a malformed record, say) is a bundle it
                 // rejects; replay refuses it too.
-                Err(_) if classes != "[]" => refused_by_both += 1,
+                Err(why) if classes != "[]" => {
+                    if same_class(&verdict, &why) {
+                        refused_by_both += 1;
+                    } else {
+                        note(format!("replay refused with another class: {why}"));
+                    }
+                }
                 Err(why) => note(format!(
                     "the verifier judged the rows, replay refused: {why}"
                 )),
@@ -165,7 +207,8 @@ fn replay_and_the_standalone_verifier_agree_on_every_case_with_a_bundle() {
                         .collect();
                     let row_level = theirs.iter().any(|(v, _)| v == "failed");
                     if ours != theirs {
-                        note("the verdict of a row differs".into());
+                        // Never excused: an excluded case still has the rows the verifier wrote.
+                        disagreements.push(format!("{id} ({classes}): the verdict of a row differs"));
                     } else if classes != "[]" && !row_level {
                         note("the verifier rejects the bundle, replay verified its rows".into());
                     } else {
@@ -177,7 +220,8 @@ fn replay_and_the_standalone_verifier_agree_on_every_case_with_a_bundle() {
         } else {
             // The verifier stopped before any row: replay must stop too.
             match ours {
-                Err(_) => refused_by_both += 1,
+                Err(why) if same_class(&verdict, &why) => refused_by_both += 1,
+                Err(why) => note(format!("replay refused with another class: {why}")),
                 Ok(rows) => note(format!(
                     "the verifier judged no row, replay judged {}",
                     rows.len()

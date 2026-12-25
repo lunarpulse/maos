@@ -3337,6 +3337,7 @@ fn audit_dispatch(query_kind: &Option<AuditQuery>, color: ColorChoice) -> ExitCo
             trust,
         }) => audit_verify_bundle(bundle, pubkey.as_deref(), seed.as_ref(), trust.as_ref()),
         Some(AuditQuery::Rotate) => audit_rotate(),
+        Some(AuditQuery::Status) => crate::audit_status::status(),
         Some(AuditQuery::Checkpoint) => crate::evidence::checkpoint(),
         Some(AuditQuery::ExportEvidence {
             out,
@@ -4865,7 +4866,22 @@ fn audit_rotate_offline() -> ExitCode {
     };
     eprintln!("maosctl: audit rotate — no Host answered; rotating offline (no tail cursors)");
     match crate::audit_rotation::rotate_once(&tl, &policy, i64::MAX, true, false) {
-        Ok(report) => {
+        Ok(mut report) => {
+            // The verb seals; it does not expire. It says why each due segment stays.
+            let holds = maos_audit::list_legal_holds_readonly(&default_transparency_log_path())
+                .map(|rows| rows.into_iter().map(|row| row.principal_id).collect::<Vec<_>>())
+                .map_err(|error| error.to_string());
+            match crate::audit_rotation::explain_due(&tl, &policy, &holds) {
+                Ok(kept) => {
+                    for line in crate::audit_rotation::skip_lines(&kept) {
+                        eprintln!("maosctl: audit rotate — {line}");
+                    }
+                    report.skipped = kept;
+                }
+                Err(error) => eprintln!(
+                    "maosctl: audit rotate — why due segments stay could not be read: {error}"
+                ),
+            }
             println!("{}", report.to_json());
             ExitCode::SUCCESS
         }

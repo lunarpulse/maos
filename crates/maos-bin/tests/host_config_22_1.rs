@@ -424,7 +424,7 @@ fn audit_policy_keys_reach_their_registered_names_and_keep_days_has_a_floor() {
     let dir = scratch("audit-policy");
     let path = write_config(
         &dir,
-        "[host]\naudit_rotate_bytes = 1048576\naudit_rotate_days = '7'\naudit_keep_days = 90\n",
+        "[host]\naudit_rotate_bytes = 1048576\naudit_rotate_days = '7'\naudit_keep_days = 184\n",
     );
     let config = HostConfig::load(&path).expect("integers and strings are both accepted");
     let overlay = config.env_overlay(&|_| false);
@@ -433,7 +433,7 @@ fn audit_policy_keys_reach_their_registered_names_and_keep_days_has_a_floor() {
         [
             ("MAOS_AUDIT_ROTATE_BYTES", "1048576".to_string()),
             ("MAOS_AUDIT_ROTATE_DAYS", "7".to_string()),
-            ("MAOS_AUDIT_KEEP_DAYS", "90".to_string()),
+            ("MAOS_AUDIT_KEEP_DAYS", "184".to_string()),
         ]
     );
     assert!(
@@ -444,7 +444,8 @@ fn audit_policy_keys_reach_their_registered_names_and_keep_days_has_a_floor() {
         "a set name is never overwritten"
     );
     for (body, why) in [
-        ("audit_keep_days = 89", "expiry floor is 90 days"),
+        ("audit_keep_days = 183", "one day under the 184-day floor"),
+        ("audit_keep_days = 89", "the old 90-day floor is gone"),
         ("audit_keep_days = 0", "zero"),
         ("audit_rotate_bytes = 0", "zero"),
         ("audit_rotate_days = -1", "negative"),
@@ -478,6 +479,74 @@ fn a_keep_days_below_ninety_refuses_the_binary_with_host_config_setting() {
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(stderr.contains("host_config_setting"), "{stderr}");
     assert!(stderr.contains("audit_keep_days"), "{stderr}");
+    assert!(stderr.contains("184"), "the refusal names the floor: {stderr}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// E36-REQ-36 (story 36.5): 183 refuses to boot naming the key and 184; 184 boots; the same two
+/// values arrive through `MAOS_AUDIT_KEEP_DAYS`, and a held variable below the floor refuses a
+/// file that is itself fine (a Host upgraded with the variable set).
+///
+/// PLANTED RED: leave `KEEP_FLOOR_DAYS` at 90: the 183 cases boot and this test fails.
+#[test]
+fn the_retention_floor_is_184_in_the_file_and_in_the_environment() {
+    let dir = scratch("floor-184");
+    let no_env = |_: &str| None::<String>;
+    let held = |value: &'static str| move |name: &str| {
+        (name == "MAOS_AUDIT_KEEP_DAYS").then(|| value.to_string())
+    };
+    let file = |body: &str| write_config(&dir, body);
+
+    for value in [0u64, 90, 183] {
+        let path = file(&format!("[host]\naudit_keep_days = {value}\n"));
+        let error = HostConfig::load_with(&path, &no_env).expect_err("below the floor");
+        assert_eq!(error.kind, HostConfigKind::Setting, "{value}");
+        if value != 0 {
+            let text = error.to_string();
+            assert!(text.contains("audit_keep_days"), "{text}");
+            assert!(text.contains("184"), "{text}");
+        }
+    }
+    let path = file("[host]\naudit_keep_days = 184\n");
+    HostConfig::load_with(&path, &no_env).expect("184 boots");
+    let path = file("[host]\n");
+    HostConfig::load_with(&path, &no_env).expect("unset boots and keeps everything");
+
+    // The environment: the same rule, whether the file is silent or itself fine.
+    for body in ["[host]\n", "[host]\naudit_keep_days = 365\n"] {
+        let path = file(body);
+        for value in ["90", "183"] {
+            let error = HostConfig::load_with(&path, &held(value))
+                .expect_err("a held variable below the floor");
+            assert_eq!(error.kind, HostConfigKind::Setting, "{body} {value}");
+            assert!(error.to_string().contains("184"), "{error}");
+        }
+        HostConfig::load_with(&path, &held("184")).expect("184 in the environment boots");
+        HostConfig::load_with(&path, &held("")).expect("an empty variable is unset");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A Host upgraded with the variable at 90 and a fine file refuses to start.
+#[test]
+fn a_held_keep_days_below_the_floor_refuses_the_binary_even_with_a_fine_file() {
+    let dir = scratch("keep-env-floor");
+    let home = dir.join("home");
+    std::fs::create_dir_all(&home).unwrap();
+    let path = write_config(&dir, "[host]\naudit_keep_days = 365\n");
+    let out = Command::new(maos())
+        .args(["serve", "--config"])
+        .arg(&path)
+        .env("HOME", &dir)
+        .env("MAOS_HOME", &home)
+        .env("XDG_DATA_HOME", dir.join("xdg"))
+        .env("MAOS_AUDIT_KEEP_DAYS", "90")
+        .output()
+        .expect("run maos serve");
+    assert_eq!(out.status.code(), Some(78));
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.contains("host_config_setting"), "{stderr}");
+    assert!(stderr.contains("184"), "{stderr}");
     let _ = std::fs::remove_dir_all(&dir);
 }
 

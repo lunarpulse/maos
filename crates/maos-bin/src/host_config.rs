@@ -18,7 +18,7 @@
 //! inference_mode = "replay"           # MAOS_INFERENCE_MODE
 //! audit_rotate_bytes = 268435456       # MAOS_AUDIT_ROTATE_BYTES (default 256 MiB)
 //! audit_rotate_days = 30               # MAOS_AUDIT_ROTATE_DAYS (default 30)
-//! audit_keep_days = 365                # MAOS_AUDIT_KEEP_DAYS (default unset; at least 90)
+//! audit_keep_days = 365                # MAOS_AUDIT_KEEP_DAYS (default unset keeps every segment; at least 184)
 //! audit_accept_algorithms = ["Ed25519"] # MAOS_AUDIT_ACCEPT_ALGORITHMS (list; default Ed25519)
 //! audit_required_signatures = 1        # MAOS_AUDIT_REQUIRED_SIGNATURES (default 1; 1 to 16)
 //! audit_scrub_truncate_wait_secs = 30  # MAOS_AUDIT_SCRUB_TRUNCATE_WAIT_SECS (default 30; 1 to 3600)
@@ -382,7 +382,33 @@ impl From<HostConfigError> for ResolveError {
 /// # Errors
 /// The Host file is refused, or the registry inventory cannot be read.
 pub fn resolve_for_serve(path: &Path) -> Result<ResolvedHost, ResolveError> {
-    let config = HostConfig::load(path)?;
+    resolve(path, true)
+}
+
+/// [`resolve_for_serve`] for `maos preflight --config --upgrade`: it does not refuse an
+/// `audit_keep_days` below the floor (file or environment), so the report can list it as a
+/// finding with its fix. Every other refusal is boot's, unchanged; the finding itself is made
+/// by the same function boot uses ([`audit_keep_days_refusal`]).
+///
+/// # Errors
+/// As [`resolve_for_serve`], except for the `audit_keep_days` floor.
+pub fn resolve_for_report(path: &Path) -> Result<ResolvedHost, ResolveError> {
+    resolve(path, false)
+}
+
+/// Boot's decision on the `audit_keep_days` this process resolves (the Host file's key reaches
+/// `MAOS_AUDIT_KEEP_DAYS` through the overlay; a held variable wins): the refusal text, or `None`
+/// when it boots (unset, empty, or at least the floor).
+#[must_use]
+pub fn audit_keep_days_refusal(value: Option<&str>) -> Option<String> {
+    let value = value.filter(|v| !v.is_empty())?;
+    validate_setting("audit_keep_days", value)
+        .err()
+        .map(|error| error.to_string())
+}
+
+fn resolve(path: &Path, enforce_keep_days: bool) -> Result<ResolvedHost, ResolveError> {
+    let config = HostConfig::load_inner(path, &|name| std::env::var(name).ok(), enforce_keep_days)?;
     for (name, value) in config.env_overlay(&|name| std::env::var_os(name).is_some()) {
         std::env::set_var(name, value);
     }
@@ -427,6 +453,14 @@ impl HostConfig {
         path: &Path,
         env: &dyn Fn(&str) -> Option<String>,
     ) -> Result<Self, HostConfigError> {
+        Self::load_inner(path, env, true)
+    }
+
+    fn load_inner(
+        path: &Path,
+        env: &dyn Fn(&str) -> Option<String>,
+        enforce_keep_days: bool,
+    ) -> Result<Self, HostConfigError> {
         let text = std::fs::read_to_string(path)
             .map_err(|e| refuse(HostConfigKind::Missing, format!("{}: {e}", path.display())))?;
         let file: HostFile = toml::from_str(&text).map_err(|e| {
@@ -448,8 +482,17 @@ impl HostConfig {
         let mut settings = Vec::new();
         for (key, env_name, _) in HOST_SETTINGS {
             if let Some(value) = setting(&section, key, base)? {
-                validate_setting(key, &value)?;
+                if enforce_keep_days || *key != "audit_keep_days" {
+                    validate_setting(key, &value)?;
+                }
                 settings.push((*env_name, value));
+            }
+        }
+        // A held variable wins over the key, and it is a value this Host would run with: the
+        // floor applies to it as to the key (a Host upgraded with `MAOS_AUDIT_KEEP_DAYS=90`).
+        if enforce_keep_days {
+            if let Some(value) = env("MAOS_AUDIT_KEEP_DAYS").filter(|value| !value.is_empty()) {
+                validate_setting("audit_keep_days", &value)?;
             }
         }
         check_sso_modes(&settings, env)?;

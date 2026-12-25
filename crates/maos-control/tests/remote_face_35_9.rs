@@ -566,33 +566,52 @@ fn every_pre_authentication_refusal_is_reported_even_when_the_reply_cannot_be_wr
 }
 
 /// Story 36.3: `POST /v1/audit/export-evidence` carries paths of the Host's own file system; the
-/// remote face is the same router, so without a rule it would run there. It is refused 403 after the
-/// assertion verified, and no handler runs (the port in this suite panics on `submit`).
+/// remote face is the same router, so without a rule it would run there. The decision is on the
+/// PARSED command, so no spelling of the path reaches it: every target below is refused, either 403
+/// `operator_route_local_only` (the router matched it) or 404 (it did not), and never 500, which is
+/// what a handler reached would answer here (this suite's port panics on `submit`).
 #[test]
-fn the_export_route_is_refused_on_the_remote_face_and_not_reached() {
-    let port = CountingPort::new(Ok(()));
+fn no_spelling_of_the_export_path_reaches_the_verb_from_the_remote_face() {
     let body = r#"{"out":"/tmp/bundle","audit_bundle":"/dev/zero"}"#;
+    let spellings: [(&str, &[u16]); 7] = [
+        ("/v1/audit/export-evidence", &[403]),
+        ("//v1/audit/export-evidence", &[403]),
+        ("///v1/audit/export-evidence", &[403]),
+        ("/v1/audit/export-evidence?x=1", &[403]),
+        ("/v1/audit/export-evidence/", &[403, 404]),
+        ("/v1/audit/export%2Devidence", &[403, 404]),
+        ("http://door.example/v1/audit/export-evidence", &[403, 404]),
+    ];
+    for (target, allowed) in spellings {
+        let port = CountingPort::new(Ok(()));
+        let request = format!(
+            "POST {target} HTTP/1.1\r\n{ASSERTION}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+            body.len()
+        );
+        let (status, answer, _, _) = serve_remote(
+            Some(Arc::clone(&port) as Arc<dyn OperatorCommandPort>),
+            request.as_bytes(),
+        );
+        assert!(allowed.contains(&status), "{target}: {status} {answer}");
+        assert_ne!(status, 500, "{target}: a handler ran");
+        if status == 403 {
+            assert!(answer.contains("operator_route_local_only"), "{target}: {answer}");
+        }
+        assert_eq!(port.remote_calls.load(Ordering::SeqCst), 1, "{target}: authenticated first");
+    }
+}
+
+#[test]
+fn the_export_route_is_refused_on_the_remote_face_and_an_unauthenticated_caller_learns_nothing() {
+    let port = CountingPort::new(Ok(()));
+    let body = r#"{"out":"/tmp/bundle"}"#;
     let request = format!(
-        "POST /v1/audit/export-evidence HTTP/1.1\r\n{ASSERTION}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+        "POST //v1/audit/export-evidence HTTP/1.1\r\nX-Other: 1\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
         body.len()
     );
-    let (status, answer, _, _) = serve_remote(
-        Some(Arc::clone(&port) as Arc<dyn OperatorCommandPort>),
-        request.as_bytes(),
-    );
-    assert_eq!(status, 403, "{answer}");
-    assert!(answer.contains("operator_route_local_only"), "{answer}");
-    assert_eq!(
-        port.remote_calls.load(Ordering::SeqCst),
-        1,
-        "authenticated first"
-    );
-    // An unauthenticated caller learns nothing about the route.
-    let mut bad = request.replace(ASSERTION, "X-Other: 1");
-    bad.push(' ');
     let (status, _, _, _) = serve_remote(
         Some(Arc::clone(&port) as Arc<dyn OperatorCommandPort>),
-        bad.as_bytes(),
+        request.as_bytes(),
     );
     assert_eq!(status, 401);
 }

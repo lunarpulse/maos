@@ -63,10 +63,14 @@ use super::{
 pub const EXPORT_WARNING: &str = "a bundle contains the payloads, the salts and the five \
 committed columns (from_spirit_id, to_spirit_id, capability_token, intent, correlation_id) of \
 every row that has no shred entry, which includes a row that a dimensional scrub changed before a \
-head covered it; among them are the forget rows: the kernel's principal.forget row carries the \
-forgotten principal's id readable and its intent row carries the same id as hex, in every later \
-bundle, and the forget completion row, whose correlation_id is an unsalted digest of the forgotten \
-principal and the reason. Keep the bundle private; it is written mode 0600 (a directory 0700)";
+head covered it; among them are the forget rows: rows written before this change carry the \
+forgotten principal's id (the kernel's principal.forget and principal.forget.held rows readable, \
+its intent row as hex), in every later bundle, and rows written after it do not (they name the \
+intent or the hold); the forget completion row, whose correlation_id is an unsalted digest of \
+the forgotten principal and the reason and which, written before this change, also holds the \
+forget's report, with the id, as a byte array; and a principal.uninstall.scope row, which names \
+the uninstalled Spirit's principals readable. Keep the bundle private; it is written mode 0600 (a \
+directory 0700)";
 
 /// How long an export waits for the evidence store to start and a backfill to finish before it
 /// refuses (the door verb's own wait).

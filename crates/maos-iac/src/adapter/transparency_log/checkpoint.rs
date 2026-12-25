@@ -892,7 +892,7 @@ impl TransparencyLogAdapter {
     /// write (kernel policy for frames that must be logged); a telemetry row of the cycle is not
     /// such a frame, and the cycle is exactly what has to go on through a full disk, so the panic
     /// is caught here and the row is tried again at the next failure.
-    fn try_journal(&self, intent: &str, payload: serde_json::Value) -> bool {
+    pub(super) fn try_journal(&self, intent: &str, payload: serde_json::Value) -> bool {
         let text = payload.to_string();
         std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             let _logged = self.insert_frame_event(

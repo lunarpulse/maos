@@ -193,6 +193,11 @@ fn a_head_a_resume_abandoned_is_never_proved_from_and_the_verifier_cannot_decide
     let error = refusal(rig.export_with("since-abandoned", None, Some(note8.into_bytes())));
     assert_eq!(error.code(), "evidence_since_unavailable", "{error}");
     assert_eq!(reason(&error), "abandoned");
+    let said = error.to_string();
+    assert!(
+        said.contains("no proof will ever be issued") && said.contains("resume receipt"),
+        "the refusal says what an abandoned head means: {said}"
+    );
     nothing_left(&rig, "since-abandoned");
 }
 

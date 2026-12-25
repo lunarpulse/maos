@@ -675,3 +675,48 @@ fn an_archive_or_member_the_verifier_refuses_is_refused_by_replay_before_any_ent
     );
     assert!(seen.is_empty());
 }
+
+/// Two more reading rules of the verifier: a line of `unreceipted.jsonl` is exactly `{"id": n}`, and
+/// the zero padding after the end of an archive is bounded by the total-bytes limit.
+#[test]
+fn an_unreceipted_line_with_another_key_and_unbounded_padding_are_refused() {
+    let (rig, frames) = host_with_rows(4);
+    let file = rig.entries_file("entries", &entries_of(&rig, &frames));
+    let trust = rig.trust();
+
+    let dir = rig.export("extra-key", Some(&file));
+    rig.rewrite(
+        &dir,
+        &[("unreceipted.jsonl", b"{\"id\":1,\"extra\":2}\n".to_vec())],
+    );
+    let (outcome, seen) = run(&dir, Some(&trust), false, false);
+    assert_eq!(outcome.exit, 1, "{}", said(&outcome));
+    assert!(
+        said(&outcome).contains("evidence_index_unreadable"),
+        "{}",
+        said(&outcome)
+    );
+    assert!(seen.is_empty());
+
+    let tar = rig.export("padded.tar", Some(&file));
+    let mut bytes = std::fs::read(&tar).expect("tar");
+    bytes.extend(std::iter::repeat(0u8).take(3 << 20));
+    let padded = rig.dir.path().join("padded-long.tar");
+    std::fs::write(&padded, bytes).expect("write");
+    let limits = Limits {
+        total_bytes: 1 << 20,
+        ..Limits::default()
+    };
+    let outcome = replay(
+        &Options {
+            bundle: padded,
+            trust: Some(trust),
+            accept_tail: false,
+            accept_legacy: false,
+            limits,
+        },
+        &mut |_, _| {},
+    );
+    assert_eq!(outcome.exit, 2, "{}", said(&outcome));
+    assert!(said(&outcome).contains("input_limit"), "{}", said(&outcome));
+}

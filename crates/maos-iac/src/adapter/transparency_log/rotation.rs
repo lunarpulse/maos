@@ -22,8 +22,10 @@ use std::path::{Path, PathBuf};
 
 /// The segment directory name beside the live log.
 pub const SEGMENTS_DIR_NAME: &str = "segments";
-/// The shortest `audit_keep_days` expiry will honour (NFR-Aud-4, architecture §7.3).
-pub const KEEP_FLOOR_DAYS: u64 = 90;
+/// The shortest `audit_keep_days` anything honours: 184 days, the operator's decision of
+/// 2026-12-24 (PRD OD-2 B, `retention.floor_days`). The one constant: boot, `maos preflight
+/// --upgrade`, the environment, the library call and `maosctl audit rotate` all read it.
+pub const KEEP_FLOOR_DAYS: u64 = 184;
 /// Intent of the journal row written before a sealed segment is unlinked.
 pub const SEGMENT_EXPIRED_INTENT: &str = "audit.segment.expired";
 /// Intent of the journal row written before a scrubbed segment replaces its predecessor.
@@ -159,6 +161,14 @@ pub(super) fn segments_dir_for(db_path: &Path) -> Option<PathBuf> {
         .map(|parent| parent.join(SEGMENTS_DIR_NAME))
 }
 
+/// The insertion ids that hold a rotation back (see `rotation_blocker_rowids`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(super) struct BlockerRowids {
+    pub open_forget_intent: Option<i64>,
+    pub outstanding_redistill_request: Option<i64>,
+    pub completed_forget_marker: Option<i64>,
+}
+
 /// One registry row: a sealed segment the live log knows about.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SegmentRef {
@@ -249,7 +259,7 @@ pub enum RotationError {
     Io(#[from] std::io::Error),
     #[error("live rows changed under the rotation after {0} attempts; nothing was deleted")]
     LiveRowsChanged(u32),
-    #[error("audit_keep_days = {0} is below the {KEEP_FLOOR_DAYS}-day expiry floor")]
+    #[error("audit_keep_days = {0} is below the {KEEP_FLOOR_DAYS}-day retention floor")]
     KeepBelowFloor(u64),
     #[error("segment {0} is unavailable: {1}")]
     SegmentUnavailable(u64, String),
@@ -715,6 +725,25 @@ impl TransparencyLogAdapter {
     /// outstanding redistill request and below the newest completed-forget marker.
     pub fn rotation_floor(&self) -> Result<i64, AuditError> {
         let mut floor = self.frame_high_water()? - 1;
+        let blockers = self.rotation_blocker_rowids()?;
+        for protected in [
+            blockers.open_forget_intent,
+            blockers.outstanding_redistill_request,
+            blockers.completed_forget_marker,
+        ]
+        .into_iter()
+        .flatten()
+        {
+            floor = floor.min(protected - 1);
+        }
+        Ok(floor)
+    }
+
+    /// The three insertion ids that hold a rotation back, each `None` when nothing of its kind
+    /// exists: the oldest open `principal.forget.intent`, the oldest outstanding redistill
+    /// request and the newest completed-forget marker. One reader for the rotation floor and for
+    /// the audit status.
+    pub(super) fn rotation_blocker_rowids(&self) -> Result<BlockerRowids, AuditError> {
         let kernel = FrameOrigin::Kernel as i64;
         let open_intent: Option<i64> = {
             let inner = self.inner.lock();
@@ -751,10 +780,11 @@ impl TransparencyLogAdapter {
                 )
                 .map_err(AuditError::SqliteRead)?
         };
-        for protected in [open_intent, oldest_request, marker].into_iter().flatten() {
-            floor = floor.min(protected - 1);
-        }
-        Ok(floor)
+        Ok(BlockerRowids {
+            open_forget_intent: open_intent,
+            outstanding_redistill_request: oldest_request,
+            completed_forget_marker: marker,
+        })
     }
 
     // ── rotation ─────────────────────────────────────────────────────────────

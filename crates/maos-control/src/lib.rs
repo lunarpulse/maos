@@ -627,6 +627,13 @@ impl OperatorCommand {
         }
     }
 
+    /// Whether the command names files of the Host's own file system on the caller's word. The
+    /// remote face never runs such a command (the route layer refuses it).
+    #[must_use]
+    pub fn local_only(&self) -> bool {
+        matches!(self, Self::AuditExportEvidence { .. })
+    }
+
     /// How long the route waits before withdrawing or reporting
     /// `handler_still_running`.
     ///
@@ -1074,6 +1081,14 @@ pub trait OperatorCommandPort: Send + Sync + 'static {
         None
     }
 
+    /// Story 36.5 — the audit status (`GET /v1/audit/status`): bytes, retention state, causes.
+    /// `None`: this process serves no audit status (404); `Some(Err(_))`: the status itself could
+    /// not be composed (503). A condition the Host could not read is inside the body, never an
+    /// error here and never a healthy-looking answer.
+    fn audit_status(&self) -> Option<Result<serde_json::Value, String>> {
+        None
+    }
+
     /// Story 22-5 (AC2) — one Spirit's session page `{spirit_id, pid, boot_nonce, rows}`. `None`
     /// for an id that does not resolve (404); `Some(Err(_))` when the journal cannot be read
     /// (503 `audit_unavailable`).
@@ -1220,6 +1235,7 @@ impl<S: SandboxReportSource> DoorHandler<S> {
             self_identity: self.self_identity.as_deref(),
             commands: self.commands.as_deref(),
             principal: None,
+            remote: false,
         };
         serve_connection(stream, &routes, mode, overloaded, report)
     }
@@ -1243,6 +1259,8 @@ struct Routes<'a, S: SandboxReportSource> {
     /// The authenticated principal of THIS request; `None` only before authentication ran or
     /// when no command port is installed.
     principal: Option<&'a OperatorPrincipal>,
+    /// This request came in on the remote (off-host) face.
+    remote: bool,
 }
 
 impl OperatorHttpServer {
@@ -1608,14 +1626,6 @@ enum Credential {
     Remote,
 }
 
-/// The routes whose paths name files on the Host's own file system. The remote face never runs them.
-const LOCAL_ONLY_ROUTES: [&str; 1] = ["/v1/audit/export-evidence"];
-
-fn is_local_only(path: &str) -> bool {
-    let path = path.split('?').next().unwrap_or(path);
-    LOCAL_ONLY_ROUTES.contains(&path.trim_end_matches('/'))
-}
-
 fn serve_connection<S: SandboxReportSource, St: DoorStream>(
     mut stream: St,
     routes: &Routes<'_, S>,
@@ -1632,12 +1642,6 @@ fn serve_connection<S: SandboxReportSource, St: DoorStream>(
         Ok(_head) if overloaded => Response::new(503, BUSY_BODY),
         Ok(head) => match authenticate(routes, &head) {
             Err(response) => response,
-            // A route that reads and writes files of THIS machine on the caller's word is a
-            // loopback verb: the off-host face reaches the same router, so it is refused here,
-            // after the assertion verified, before any handler runs.
-            Ok(_) if matches!(head.credential, Credential::Remote) && is_local_only(&head.path) => {
-                Response::code_only(403, "operator_route_local_only")
-            }
             Ok((principal, assertion)) => {
                 let scoped = Routes {
                     source: routes.source,
@@ -1646,6 +1650,7 @@ fn serve_connection<S: SandboxReportSource, St: DoorStream>(
                     self_identity: routes.self_identity,
                     commands: routes.commands,
                     principal: principal.as_ref(),
+                    remote: matches!(head.credential, Credential::Remote),
                 };
                 let mut request = Incoming {
                     method: head.method,
@@ -2461,6 +2466,14 @@ fn route<S: SandboxReportSource>(routes: &Routes<'_, S>, request: &mut Incoming<
                 Err(response) => response,
             }
         }
+        // Story 36.5 — `GET /v1/audit/status`: a read, so no operation id and no completion row.
+        ["v1", "audit", "status"] => get_only(method, || {
+            match routes.commands.and_then(|port| port.audit_status()) {
+                Some(Ok(body)) => Response::value(200, body),
+                Some(Err(why)) => Response::error(503, "audit_status_unavailable", &why),
+                None => Response::new(404, NOT_FOUND_BODY),
+            }
+        }),
         // Story 22-6 — `POST /v1/audit/rotate`, no body.
         ["v1", "audit", "rotate"] => {
             if let Err(response) = post_guard(method, request) {
@@ -2681,6 +2694,13 @@ fn submit<S: SandboxReportSource>(routes: &Routes<'_, S>, command: OperatorComma
     let (Some(port), Some(principal)) = (routes.commands, routes.principal) else {
         return Response::new(404, NOT_FOUND_BODY);
     };
+    // The decision is on the PARSED command, never on the spelling of the path that produced it:
+    // a verb that reads and writes files of THIS machine on the caller's word is a loopback verb,
+    // and the remote face reaches the same router. It is refused after the assertion verified and
+    // before the port sees it (no admission, no handler).
+    if routes.remote && command.local_only() {
+        return Response::code_only(403, "operator_route_local_only");
+    }
     match submit_and_wait(port, principal, command) {
         SubmitOutcome::Completed(outcome) => outcome.into_response(),
         SubmitOutcome::Refused(refusal) => refusal.into_response(),

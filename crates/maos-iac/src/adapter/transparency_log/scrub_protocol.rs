@@ -222,10 +222,35 @@ pub struct ScrubReport {
     pub scrub_unreceipted: Vec<String>,
     /// The WAL truncate did not finish in its wait: `scrub_wal_pending`.
     pub scrub_wal_pending: bool,
+    /// Dead exporters' private `.partial` bundles removed when the scrub completed (a killed export
+    /// leaves one, and it may hold what this scrub erased).
+    pub export_partials_removed: usize,
+    /// The first failure to remove one: the file may still hold a scrubbed payload.
+    pub export_partials_cleanup_failed: Option<String>,
+}
+
+/// What the partial-bundle cleanup of the scrubs completed on this thread since the last reset did.
+#[derive(Default)]
+struct Cleanup {
+    removed: usize,
+    failed: Option<String>,
 }
 
 thread_local! {
     static LAST_REPORT: std::cell::RefCell<Option<ScrubReport>> = const { std::cell::RefCell::new(None) };
+    static CLEANUP: std::cell::RefCell<Cleanup> = std::cell::RefCell::new(Cleanup::default());
+}
+
+pub(super) fn reset_cleanup() {
+    CLEANUP.with(|cleanup| *cleanup.borrow_mut() = Cleanup::default());
+}
+
+/// What the cleanups since the last reset removed, and the first one that failed.
+pub(super) fn take_cleanup() -> (usize, Option<String>) {
+    CLEANUP.with(|cleanup| {
+        let done = std::mem::take(&mut *cleanup.borrow_mut());
+        (done.removed, done.failed)
+    })
 }
 
 pub(super) fn set_scrub_report(report: Option<ScrubReport>) {
@@ -665,6 +690,32 @@ impl TransparencyLogAdapter {
     /// is set, and every policy tick retries (`rotation_due`). Returns whether the truncate is
     /// still pending.
     pub(super) fn complete_scrub_truncate(&self) -> bool {
+        let pending = self.truncate_until_done();
+        self.clean_export_partials_after_scrub();
+        pending
+    }
+
+    /// A killed export leaves a private `.partial` that may hold a payload a scrub has just erased.
+    /// Every scrub of this adapter ends in [`Self::complete_scrub_truncate`], so every erasure verb
+    /// (the door's forget, the offline one-shot, uninstall, a collective erase, a sweep) removes the
+    /// files of dead exporters here. A failure is printed and kept for the scrub's report.
+    fn clean_export_partials_after_scrub(&self) {
+        let result = self.remove_stale_export_partials();
+        CLEANUP.with(|cleanup| {
+            let mut cleanup = cleanup.borrow_mut();
+            match result {
+                Ok(removed) => cleanup.removed += removed,
+                Err(error) => {
+                    eprintln!(
+                        "maos: a scrub completed but a dead export's partial bundle could not be removed: {error}"
+                    );
+                    cleanup.failed.get_or_insert_with(|| error.to_string());
+                }
+            }
+        });
+    }
+
+    fn truncate_until_done(&self) -> bool {
         let wait = *self.scrub_rt.wait.lock().unwrap_or_else(|e| e.into_inner());
         let clock = Arc::clone(
             &self

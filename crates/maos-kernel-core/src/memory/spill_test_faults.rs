@@ -28,6 +28,10 @@ pub enum FailurePoint {
     IdentityPublish,
     IdentityLockBadFd,
     ForgetAfterPrivateDelete,
+    /// 36.6-B: killed with the intent journaled, before the scrub.
+    ForgetAfterIntent,
+    /// 36.6-B: killed with both tiers deleted, before the completion row.
+    ForgetAfterIndexDelete,
 }
 
 #[derive(Debug, PartialEq, Eq)]

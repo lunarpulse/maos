@@ -152,6 +152,25 @@ fn an_open_forget_intent_refuses_the_export() {
     ex.assert_nothing_left();
 }
 
+/// 36.6-B: the intent row of a current Host names no principal (`{"reason":…,"form":2}`); the
+/// refusal must not depend on reading one, and an older Host reads such a row as open too.
+#[test]
+fn an_open_forget_intent_that_names_no_one_refuses_the_export() {
+    let ex = Ex::new();
+    ex.put(1..=3);
+    ex.start();
+    ex.settle();
+    ex.fx.put(
+        &Row::sentinel(9)
+            .kernel()
+            .intent("principal.forget.intent")
+            .payload(r#"{"reason":null,"form":2}"#),
+    );
+    let error = refused(ex.export("bundle"));
+    assert_eq!(error.code(), "evidence_export_erasure_open", "{error}");
+    ex.assert_nothing_left();
+}
+
 #[test]
 fn a_tar_member_above_the_limit_is_refused_and_names_the_directory_form() {
     let ex = Ex::new();

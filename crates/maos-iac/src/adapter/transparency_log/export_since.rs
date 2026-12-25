@@ -119,13 +119,21 @@ impl TransparencyLogAdapter {
             rows: AdapterRows(self),
         };
         match answer_for(reader, size, Some(&root), head.clone(), &leaves)? {
-            Since::Unavailable(why) => Err(unavailable(
-                why.as_str(),
-                format!(
-                    "this Host holds no retained head of size {size} that it can prove \
-                     extension from"
-                ),
-            )),
+            Since::Unavailable(why) => {
+                let detail = if why.as_str() == "abandoned" {
+                    format!(
+                        "the head of size {size} was abandoned by a resume: no proof will ever be \
+                         issued from it, and the signed resume receipt in every later bundle \
+                         names that head"
+                    )
+                } else {
+                    format!(
+                        "this Host holds no retained head of size {size} that it can prove \
+                         extension from"
+                    )
+                };
+                Err(unavailable(why.as_str(), detail))
+            }
             Since::Proof {
                 earlier,
                 head,

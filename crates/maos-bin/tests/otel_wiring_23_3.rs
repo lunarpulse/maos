@@ -1100,10 +1100,10 @@ fetch = true
     /// A real sealed Transparency Log segment that expires before the exporter ever read it
     /// becomes an audited gap (`otel.gap` naming the segment and row range), never a trace.
     ///
-    /// Seam: the Host's expiry is `MAOS_AUDIT_KEEP_DAYS >= 90` against the real clock, so a
+    /// Seam: the Host's expiry is `MAOS_AUDIT_KEEP_DAYS >= 184` against the real clock, so a
     /// foreground daemon cannot expire a fresh segment. This case therefore runs the production
     /// `rotate_through` and `expire_segments` offline over the Host's own log between two daemon
-    /// runs, with `expire_segments`' injected `now_ns` set 91 days ahead. The Host's 60 minute
+    /// runs, with `expire_segments`' injected `now_ns` set 185 days ahead. The Host's 60 minute
     /// rotation-floor lapse (`Limits::default().floor_lapse_ns`, driven by the real clock inside
     /// `otel_wiring::install`) has no operator knob, so it is not exercised here.
     #[cfg(feature = "wasm-host")]
@@ -1166,7 +1166,7 @@ fetch = true
                 .unwrap()
                 .as_nanos() as u64;
             let expired = log
-                .expire_segments_report(90, now_ns + 91 * day_ns)
+                .expire_segments_report(184, now_ns + 185 * day_ns)
                 .expect("expire");
             assert_eq!(
                 (expired.expired, expired.skipped),

@@ -13,6 +13,7 @@ use std::process::ExitCode;
 pub mod accessibility;
 pub mod audit_replay;
 pub mod audit_rotation;
+pub mod audit_status;
 pub mod backup;
 pub mod cli;
 pub mod door_client;
