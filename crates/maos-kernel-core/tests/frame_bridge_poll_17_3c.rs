@@ -82,6 +82,55 @@ fn stdout_eof_closes_the_bridge_even_while_stderr_stays_open() {
     assert_eq!(exit.cause, ExitCause::Signaled { signal: 9 });
 }
 
+/// Whether `pid` is gone: absent from `/proc`, or a zombie only awaiting its reaper.
+fn gone(pid: u32) -> bool {
+    std::fs::read_to_string(format!("/proc/{pid}/stat"))
+        .map_or(true, |stat| {
+            stat.rsplit(')')
+                .next()
+                .is_some_and(|rest| rest.trim_start().starts_with('Z'))
+        })
+}
+
+/// A Worker that forks (a real agent CLI does) must not leave its grandchild behind when the
+/// bridge kills it, whether by `kill` or by dropping the bridge.
+#[test]
+fn killing_a_worker_kills_its_forked_grandchild() {
+    for by_drop in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let pid_file = dir.path().join("grandchild.pid");
+        let script = format!("sleep 300 & echo $! > '{}'; wait", pid_file.display());
+        let mut bridge = bridge(&script, CliWrapperStdioShape::NdjsonOverStdio);
+        let until = Instant::now() + Duration::from_secs(10);
+        let grandchild: u32 = loop {
+            if let Some(pid) = std::fs::read_to_string(&pid_file)
+                .ok()
+                .and_then(|text| text.trim().parse().ok())
+            {
+                break pid;
+            }
+            assert!(Instant::now() < until, "the Worker never forked");
+            std::thread::sleep(Duration::from_millis(10));
+        };
+        assert!(!gone(grandchild), "the grandchild runs before the kill");
+        if by_drop {
+            drop(bridge);
+        } else {
+            bridge.kill().unwrap();
+            let journal = TransparencyLogAdapter::open_in_memory(0);
+            bridge.wait_and_finalize(&journal, 3, None, |_| {});
+        }
+        let until = Instant::now() + Duration::from_secs(10);
+        while !gone(grandchild) {
+            assert!(
+                Instant::now() < until,
+                "the grandchild {grandchild} outlived its Worker (by_drop={by_drop})"
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+}
+
 #[test]
 fn malformed_frame_header_is_a_terminal_error_not_eof() {
     let mut bridge = bridge(

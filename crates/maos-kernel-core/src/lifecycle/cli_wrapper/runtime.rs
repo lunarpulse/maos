@@ -615,9 +615,9 @@ impl BridgeChild {
                     std::io::Error::other(format!("container teardown: {residue:?}"))
                 }))
             }
-            Self::Plain(child) => child.kill(),
+            Self::Plain(child) => kill_group(child),
             #[cfg(target_os = "linux")]
-            Self::Sandboxed(guard) => guard.child_mut().kill(),
+            Self::Sandboxed(guard) => kill_group(guard.child_mut()),
         }
     }
 
@@ -661,10 +661,23 @@ fn parse_oom_kills(events: &str) -> u64 {
         .unwrap_or(0)
 }
 
+/// Kill `child`, then its process group (a Worker leads its own). The group is signalled only
+/// when the leader was still unreaped, so a reused group id is never signalled.
+fn kill_group(child: &mut Child) -> std::io::Result<()> {
+    child.kill()?;
+    if let Some(group) = i32::try_from(child.id())
+        .ok()
+        .and_then(rustix::process::Pid::from_raw)
+    {
+        let _ = rustix::process::kill_process_group(group, rustix::process::Signal::KILL);
+    }
+    Ok(())
+}
+
 impl Drop for BridgeChild {
     fn drop(&mut self) {
         if let Self::Plain(child) = self {
-            let _ = child.kill();
+            let _ = kill_group(child);
             let _ = child.wait();
         }
     }
@@ -729,6 +742,7 @@ fn base_command(spec: &BridgeSpawnSpec, argv: &[String]) -> Command {
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .envs(spec.env.iter().map(|(name, value)| (name, value)));
+    std::os::unix::process::CommandExt::process_group(&mut cmd, 0);
     cmd
 }
 

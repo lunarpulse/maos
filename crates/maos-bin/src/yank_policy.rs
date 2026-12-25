@@ -23,6 +23,9 @@ pub struct YankRuntime {
     registry_uri: String,
     clock: fn() -> Result<u64, String>,
     gate: Option<Arc<QuarantineGate>>,
+    /// The `<key>:<nonce>` of every signed authorization applied from this registry, and whether
+    /// the set is persisted beside the cursor ([`Self::with_applied_store`]).
+    applied: Mutex<(std::collections::BTreeSet<String>, bool)>,
 }
 impl YankRuntime {
     pub fn new(
@@ -44,7 +47,46 @@ impl YankRuntime {
             rejected: Mutex::new(BTreeMap::new()),
             registry_uri,
             clock: maos_registry::yank_auth::now_unix_ms,
+            applied: Mutex::new((Default::default(), false)),
         }
+    }
+    /// Keep the applied set beside the yank cursor, and start from what a previous run recorded.
+    /// Without a resolvable path the set stays in memory (the cursor falls back the same way).
+    pub fn with_applied_store(self) -> Self {
+        match maos_registry::yank::load_applied(&self.registry_uri) {
+            Ok(set) => *self.applied.lock().unwrap_or_else(|e| e.into_inner()) = (set, true),
+            Err(error) => {
+                eprintln!("yank applied set unavailable; keeping it in memory only: {error}")
+            }
+        }
+        self
+    }
+    /// Whether `id` (a verified authorization) was already applied: a repeat is a replay of a
+    /// signed entry under a new sequence, which must neither re-impose nor re-run anything,
+    /// including a hold the operator has since released.
+    fn already_applied(&self, id: &str) -> Result<bool, RegistryError> {
+        let applied = self
+            .applied
+            .lock()
+            .map_err(|e| RegistryError::Transport(e.to_string()))?;
+        Ok(applied.0.contains(id))
+    }
+    /// Record `id` as applied, durably first: a failed write leaves it unrecorded, so the
+    /// (idempotent) effect is retried rather than the entry being lost.
+    fn mark_applied(&self, id: String) -> Result<(), RegistryError> {
+        let mut applied = self
+            .applied
+            .lock()
+            .map_err(|e| RegistryError::Transport(e.to_string()))?;
+        let (set, persistent) = &mut *applied;
+        if *persistent {
+            let mut next = set.clone();
+            next.insert(id.clone());
+            maos_registry::yank::save_applied(&self.registry_uri, &next)
+                .map_err(|e| RegistryError::Transport(e.to_string()))?;
+        }
+        set.insert(id);
+        Ok(())
     }
     /// Durable holds: a quarantine outcome persists `(spirit_id, version)` before it fences.
     pub fn with_quarantine(mut self, gate: Arc<QuarantineGate>) -> Self {
@@ -370,8 +412,16 @@ impl YankObserver for YankRuntime {
         ) {
             return Ok(YankDisposition::Rejected(reason));
         }
+        let id = maos_registry::yank::authorization_id(entry).map_err(|reason| {
+            RegistryError::Transport(format!("verified yank without an identity: {reason}"))
+        })?;
+        if self.already_applied(&id)? {
+            self.record("yank-replay", entry)?;
+            return Ok(YankDisposition::Verified);
+        }
         let Some((pkg, directory)) = installed else {
             self.record("yank-verified-not-actionable", entry)?;
+            self.mark_applied(id)?;
             return Ok(YankDisposition::Verified);
         };
         let origin: maos_registry::origin::RegistryOrigin = serde_json::from_slice(
@@ -384,6 +434,7 @@ impl YankObserver for YankRuntime {
             maos_registry::origin::RegistryOrigin::Remote { ref uri } if uri == &self.registry_uri)
         {
             self.record("yank-verified-not-actionable", entry)?;
+            self.mark_applied(id)?;
             return Ok(YankDisposition::Verified);
         }
         self.record("yank-poller:remote-yank-propagated", entry)?;
@@ -423,6 +474,7 @@ impl YankObserver for YankRuntime {
                 )?;
             }
         }
+        self.mark_applied(id)?;
         Ok(YankDisposition::Verified)
     }
     fn on_rejected(&self, entry: &YankEntry, reason: &str) -> Result<(), RegistryError> {

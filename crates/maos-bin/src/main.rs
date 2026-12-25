@@ -5386,7 +5386,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 yank_policy,
                 registry_cfg.uri.clone(),
             )
-            .with_quarantine(Arc::clone(&quarantine)),
+            .with_quarantine(Arc::clone(&quarantine))
+            .with_applied_store(),
         );
         eprintln!(
             "maos: yank cadence={}s policy={} registry-fetch={}",

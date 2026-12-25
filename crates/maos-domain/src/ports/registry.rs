@@ -445,6 +445,12 @@ pub enum RegistryError {
     #[error("registry history rollback: authenticated head {head} is behind cursor {cursor}; cursor unchanged, operator intervention required")]
     HeadBehindCursor { head: u64, cursor: u64 },
 
+    #[error("registry yank list carries no authenticated head; refusing it, because its completeness cannot be judged")]
+    HeadMissing,
+
+    #[error("registry yank list is inconsistent: head {head} is below its own entry {sequence}")]
+    HeadBelowEntries { head: u64, sequence: u64 },
+
     #[error("registry not configured (set MAOS_REGISTRY_URI or [registry].uri in operator.toml)")]
     Unconfigured,
 

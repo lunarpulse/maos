@@ -16,6 +16,33 @@ The ABI Stability Triple and the compatibility window live in
 [`STABILITY.md`](./STABILITY.md) (generated from workspace state). This file is
 the human-authored change ledger that complements it.
 
+## 2026-12-25 — A Worker's whole process group dies with it, and a registry yank list needs a consistent head and cannot replay (`pch/skill-gate`)
+
+**What changed.**
+
+1. Every Worker the Host spawns on the native tiers (T0 to T2, Linux and macOS) now leads its own process group. A stop, an
+   unload, a root shutdown, a timeout, a crash cleanup or a dropped bridge kills the Worker's whole group, so a grandchild that
+   holds the Worker's pipes no longer outlives it (before, the run stayed blocked until the grandchild exited). On Linux with a
+   pidfd the Host also kills the group when it observes the leader's exit. A Worker that calls `setsid` leaves the group and is
+   not reached; the container tier (T3) is unchanged; without a pidfd (macOS) only the bridge's own kill paths reach the group.
+   A Worker no longer receives a terminal's Ctrl-C directly; the Host's own shutdown stops it.
+2. The registry client refuses a yank list that carries no authenticated head (`RegistryError::HeadMissing`) and a head below the
+   list's own last entry (`HeadBelowEntries`); both stop the poll with the error in the Host log and move no cursor. The registry
+   server always sent a head, so only a hostile or broken registry sees the refusal.
+3. A signed yank is applied once per `(publisher key, nonce)`: the Host keeps the applied set beside the yank cursor
+   (`yank_applied.json`, next to `yank_cursor.json`), and a signed entry served again under a new sequence is journaled
+   `yank-replay` and ignored, including after the operator released the hold it imposed and after a restart. A newly signed yank
+   (a new nonce) acts again. Nonces applied before this release are not recorded: the first boot after the upgrade keeps the
+   existing cursor (it is not discarded, so nothing the Host already processed is delivered again), but a hold released
+   before the upgrade can be re-imposed once by a replay under a new sequence; release it again and the nonce stands.
+
+**Detection.** `yank-replay`, `yank-head-inconsistent` and `HeadMissing` lines in the Host log and Transparency Log; a Worker's
+stop now ends its grandchildren (`ps -o pgid` shows one group per Worker).
+
+**Migration:** No manifest or key changes. A Worker that deliberately daemonizes a helper in its own group must `setsid` it (the
+helper is then outside the Host's stop). A registry operator must serve `head` on every yank list (the shipped server does). After
+the upgrade, if a previously released hold comes back, run `quarantine-release` again; no other action is needed.
+
 ## 2026-12-25 — A hot swap runs the launch's skills gate, and a successor that dropped `skill.author.self` can no longer author or propose (`pch/skill-gate`)
 
 **What changed.** Two refusals an operator could not see before:

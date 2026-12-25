@@ -776,6 +776,73 @@ fn signed_entry(sequence: u64, origin: YankOrigin) -> YankEntry {
     entry
 }
 
+/// A registry operator with no signing authority re-serves an applied signed yank under a new
+/// sequence after the operator released the hold: it must not be re-imposed, not even by a Host
+/// that restarted in between (the applied set is persisted beside the cursor).
+#[test]
+fn a_replayed_signed_yank_never_reimposes_a_released_hold() {
+    let _lock = ENV.lock().unwrap();
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()
+        .unwrap();
+    runtime.block_on(async {
+        let tmp = tempfile::tempdir().unwrap();
+        install_fixture(tmp.path(), false);
+        std::env::set_var(
+            "MAOS_REGISTRY_YANK_CURSOR_PATH",
+            tmp.path().join("cursor.json"),
+        );
+        let world = world(&tmp.path().join("world"));
+        let pid = world
+            .scheduler
+            .load("running", manifest_named("running"), Spirit, 1)
+            .await
+            .unwrap();
+        world.scheduler.start(pid).await.unwrap();
+        let runtime = || {
+            maos_bin::yank_policy::YankRuntime::new(
+                world.cap.clone(),
+                world.tl.clone(),
+                world.scheduler.clone(),
+                world.applier.clone(),
+                YankPolicy::Quarantine,
+                REGISTRY.into(),
+            )
+            .with_applied_store()
+        };
+        let observer = runtime();
+        let entry = signed_yank("running", "1.0.0", REGISTRY, &trust::PUBLISHER);
+        observer.on_yank(&entry).unwrap();
+        assert!(world.cap.is_quarantined(pid), "the signed yank holds it");
+        // The operator releases the hold.
+        world.cap.set_quarantined(pid, false);
+        let mut replay = entry.clone();
+        replay.sequence += 1;
+        assert!(matches!(
+            observer.on_yank(&replay).unwrap(),
+            maos_registry::yank::YankDisposition::Verified
+        ));
+        assert!(
+            !world.cap.is_quarantined(pid),
+            "a replay under a new sequence must not re-impose the released hold"
+        );
+        // After a restart the recorded nonce still stands; a newly signed yank acts again.
+        let restarted = runtime();
+        restarted.on_yank(&replay).unwrap();
+        assert!(!world.cap.is_quarantined(pid), "the restart forgot the nonce");
+        let fresh = signed_yank("running", "1.0.0", REGISTRY, &trust::PUBLISHER);
+        restarted.on_yank(&fresh).unwrap();
+        assert!(
+            world.cap.is_quarantined(pid),
+            "a new signed yank is the registry's legitimate power"
+        );
+    });
+    std::env::remove_var("MAOS_REGISTRY_YANK_CURSOR_PATH");
+    std::env::remove_var("MAOS_AUDIT_KEY");
+}
+
 #[test]
 fn rejected_vetter_row_does_not_hide_later_publisher_yank_p1() {
     let _env = ENV.lock().unwrap();
