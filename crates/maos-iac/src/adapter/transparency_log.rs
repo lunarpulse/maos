@@ -945,10 +945,10 @@ pub struct TransparencyLogAdapter {
     scrub_rt: scrub_protocol::ScrubRuntime,
     /// Story 36.2-D — the evidence runtime: the cycle lock, the signer, the cycle state and the status.
     checkpoint_rt: checkpoint::CheckpointRuntime,
-    /// Uninstall runs between their scope row and their terminal row on this adapter: a forget
-    /// the run itself makes keeps the run's `uninstall_open` rows (a rerun after a partial
-    /// uninstall needs its subjects until the uninstall has finished).
-    uninstall_runs: std::sync::atomic::AtomicUsize,
+    /// The spirits whose uninstall runs between its scope row and its terminal row on this
+    /// adapter: a forget such a run makes keeps that spirit's `uninstall_open` rows (a rerun after
+    /// a partial uninstall needs its subjects until the uninstall has finished), and only those.
+    uninstall_runs: Mutex<Vec<String>>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -3135,7 +3135,9 @@ impl TransparencyLogAdapter {
         inner.last_frame_id = frame_id;
         drop(inner);
         self.uninstall_runs
-            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push(spirit_id.to_owned());
         Ok(frame_id)
     }
 
@@ -3187,11 +3189,15 @@ impl TransparencyLogAdapter {
             inner.forget_truncate_pending = inner.wal_truncate_owed;
         }
         drop(inner);
-        let _ = self.uninstall_runs.try_update(
-            std::sync::atomic::Ordering::SeqCst,
-            std::sync::atomic::Ordering::SeqCst,
-            |runs| Some(runs.saturating_sub(1)),
-        );
+        {
+            let mut runs = self
+                .uninstall_runs
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            if let Some(at) = runs.iter().position(|running| running == spirit_id) {
+                runs.remove(at);
+            }
+        }
         Ok(frame_id)
     }
 
@@ -3581,22 +3587,23 @@ impl TransparencyLogAdapter {
         )?;
         // A person erased here is no longer owed to an unfinished uninstall: its `uninstall_open`
         // rows go with the intent, whichever run wrote them.
-        // (Not while an uninstall run on this adapter makes the forget itself: its rerun needs the
-        // subjects until the uninstall has finished.)
-        let uninstall_cleared = if self
-            .uninstall_runs
-            .load(std::sync::atomic::Ordering::SeqCst)
-            > 0
-        {
-            0
-        } else {
-            tx.execute(
+        // (Not the rows of a spirit whose uninstall runs on this adapter: its rerun needs the
+        // subjects until that uninstall has finished. Every other spirit's rows go.)
+        let running = serde_json::to_string(
+            &*self
+                .uninstall_runs
+                .lock()
+                .unwrap_or_else(|e| e.into_inner()),
+        )
+        .map_err(|e| AuditError::Serialization(e.to_string()))?;
+        let uninstall_cleared = tx
+            .execute(
                 "DELETE FROM uninstall_open WHERE principal = \
-                 (SELECT principal FROM forget_open WHERE intent_id = ?1)",
-                rusqlite::params![&intent[..]],
+                 (SELECT principal FROM forget_open WHERE intent_id = ?1) \
+                 AND spirit_id NOT IN (SELECT value FROM json_each(?2))",
+                rusqlite::params![&intent[..], running],
             )
-            .map_err(AuditError::SqliteWriteFatal)?
-        };
+            .map_err(AuditError::SqliteWriteFatal)?;
         let cleared = tx
             .execute(
                 "DELETE FROM forget_open WHERE intent_id = ?1",

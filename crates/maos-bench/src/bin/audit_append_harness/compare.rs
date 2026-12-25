@@ -37,6 +37,27 @@ use serde_json::{json, Value};
 use crate::{base_dir, cmd_out, load_1m, machine_facts, Args};
 
 const FLOOR: f64 = 0.10;
+/// The bounds of the one-time backfill (operator rulings, 2026-12-25, OD-15 amendment): append
+/// P99 at most +30 % and committed appends a second at most -15 % while the Host backfills. Append
+/// P50 of `backfill`, and every measure of `steady`, keeps [`FLOOR`].
+const BACKFILL_P99_FLOOR: f64 = 0.30;
+const BACKFILL_THROUGHPUT_FLOOR: f64 = 0.15;
+
+/// The floor of the allowed regression for a measure of a load group, and the words that say which
+/// bound was used.
+fn floor_for(group: &str, key: &str) -> (f64, &'static str) {
+    if group == "backfill" && key == "p99_ns" {
+        (BACKFILL_P99_FLOOR, "30% P99 during backfill")
+    } else if group == "backfill" && key == "committed_per_s" {
+        (BACKFILL_THROUGHPUT_FLOOR, "15% throughput during backfill")
+    } else {
+        (FLOOR, "10%")
+    }
+}
+
+#[cfg(test)]
+#[path = "tests/bound.rs"]
+mod bound_tests;
 /// The backfill window gap of the cycle code (`maos_tlog::BACKFILL_WINDOW_GAP`): it sizes the
 /// pre-filled log (1,024 rows a window at most every 200 ms) and is no flag.
 const DESIGN_GAP_MS: u64 = 200;
@@ -568,7 +589,8 @@ pub fn cmd_compare(mut args: Args) -> Result<ExitCode, String> {
                 let spread = (b.iter().cloned().fold(f64::MIN, f64::max)
                     - b.iter().cloned().fold(f64::MAX, f64::min))
                     / bm;
-                let allowed = FLOOR.max(spread);
+                let (floor, bound_label) = floor_for(load.group, key);
+                let allowed = floor.max(spread);
                 let regress = |b: f64, s: f64| {
                     if higher_is_better {
                         (b - s) / b
@@ -591,12 +613,12 @@ pub fn cmd_compare(mut args: Args) -> Result<ExitCode, String> {
                         -regression * 100.0
                     ));
                 }
-                let pass = regression <= allowed && paired <= FLOOR && !implausible;
+                let pass = regression <= allowed && paired <= floor && !implausible;
                 if !load.informational {
                     load_ok &= pass;
                 }
                 markdown.push_str(&format!(
-                    "| {} | {name} | {bm:.0} | {sm:.0} | {:.1}% | {:.1}% | {:+.1}% | {:+.1}% | {} |\n",
+                    "| {} | {name} | {bm:.0} | {sm:.0} | {:.1}% | {:.1}% ({bound_label}) | {:+.1}% | {:+.1}% | {} |\n",
                     load.name,
                     spread * 100.0,
                     allowed * 100.0,
@@ -611,7 +633,7 @@ pub fn cmd_compare(mut args: Args) -> Result<ExitCode, String> {
                 ));
                 verdicts.push(json!({
                     "measure": name, "baseline_median": bm, "spike_median": sm,
-                    "baseline_spread": spread, "allowed": allowed, "regression": regression,
+                    "baseline_spread": spread, "allowed": allowed, "floor": floor, "bound": bound_label, "regression": regression,
                     "paired_regression": paired, "implausible": implausible, "within_bound": pass,
                 }));
             }
@@ -692,7 +714,7 @@ pub fn cmd_compare(mut args: Args) -> Result<ExitCode, String> {
         "verdict": verdict,
         "pass": eligible.then_some(overall && stopped.is_none()),
         "stopped": stopped,
-        "rule": "append P50, P99 and committed throughput each no worse than max(10%, baseline run-to-run spread), median per-pair regression at most 10%, and no better than the baseline beyond the same bound; every run of a verdict load must succeed; steady AND backfill (the 200 ms gap of the cycle code) must both run, with at least 5 pairs, and pass",
+        "rule": "append P50, P99 and committed throughput each no worse than max(10%, baseline run-to-run spread) and the median per-pair regression at most 10%, except `backfill`, whose floors are 30% for append P99 and 15% for committed appends a second (OD-15 amendment, 2026-12-25), and no better than the baseline beyond the same bound; every run of a verdict load must succeed; steady AND backfill (the 200 ms gap of the cycle code) must both run, with at least 5 pairs, and pass",
         "pairs": pairs,
         "machine": machine_facts(&base),
         "git": { "head": head, "dirty_files": dirty },

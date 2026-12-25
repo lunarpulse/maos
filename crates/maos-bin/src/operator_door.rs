@@ -5369,8 +5369,11 @@ fn merge_scrub_report(
 /// level and in the receipt. A stored report keeps no way back to the person.
 /// The stored copy of a forget report names no person (see the callers).
 pub fn strip_forget_identity(report: &mut serde_json::Value) {
-    // The objects keep their key order (`remove` would swap the last key into the hole), so a
-    // replay that puts the id back is the first answer byte for byte.
+    // The objects keep their key order (`remove` would swap the last key into the hole). A replay
+    // puts the id back into the slots it had; it is NOT the first answer byte for byte: the door
+    // adds `principal_id` after the pump's body while the restore puts it after
+    // `frame_sweep_status`, and `held_principal_ids` (other people the sweep met) is never
+    // restored. The replay says what was done and whom it was done to, not the first body.
     fn without(object: &mut serde_json::Map<String, serde_json::Value>, drop: &[&str]) {
         let kept: Vec<_> = std::mem::take(object)
             .into_iter()
