@@ -10,13 +10,14 @@
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::Arc;
+use std::time::Duration;
 
 use maos_audit::host_signer::{pins_from_state, HostEvidenceSigner};
 use maos_audit::signature::{KeyUse, PinnedKey, SignaturePolicy};
 use maos_audit::trust_file::TrustFile;
 use maos_iac::adapter::transparency_log::{
-    signer_state, EvidenceError, EvidenceMode, EvidenceStart, ResumeHead, Stop,
-    TransparencyLogAdapter,
+    signer_state, EvidenceError, EvidenceMode, EvidenceStart, ExportError, ExportOutcome,
+    ExportRequest, ResumeHead, Stop, TransparencyLogAdapter, EXPORT_WARNING,
 };
 
 /// The Host's evidence signer over the operator audit key (`MAOS_AUDIT_KEY`, then the default
@@ -45,7 +46,12 @@ pub(crate) fn recorded_pins(origin: &str, have: &[PinnedKey]) -> Vec<PinnedKey> 
     else {
         return Vec::new();
     };
-    match signer_state::read(&dir) {
+    recorded_pins_in(&dir, origin, have)
+}
+
+/// [`recorded_pins`] for the audit directory `dir`.
+fn recorded_pins_in(dir: &Path, origin: &str, have: &[PinnedKey]) -> Vec<PinnedKey> {
+    match signer_state::read(dir) {
         signer_state::ReadOutcome::State(state) => pins_from_state(origin, &state)
             .unwrap_or_default()
             .into_iter()
@@ -53,6 +59,69 @@ pub(crate) fn recorded_pins(origin: &str, have: &[PinnedKey]) -> Vec<PinnedKey> 
             .collect(),
         _ => Vec::new(),
     }
+}
+
+/// The Host's own check of a head note (`verify_head`, which verifies strictly) under the keys
+/// this Host signs with and the policy of this process's environment. Returns the verified size
+/// and root: what an export compares with the head it is about to ship.
+///
+/// # Errors
+/// The note is refused, the key is unavailable or the head does not verify; the text says which.
+pub fn check_own_head(
+    signer: &HostEvidenceSigner,
+    audit_dir: &Path,
+    note: &[u8],
+) -> Result<(u64, [u8; 32]), String> {
+    let parsed = maos_audit::note::Note::parse(note).map_err(|e| e.to_string())?;
+    let origin = parsed.origin().to_owned();
+    let evidence = PinnedKey::new(
+        &origin,
+        signer.evidence_public_key()?,
+        vec![KeyUse::Checkpoint, KeyUse::Receipt],
+    )
+    .map_err(|e| e.to_string())?;
+    let mut pins = recorded_pins_in(audit_dir, &origin, &[]);
+    if !pins.iter().any(|p| p.public_key == evidence.public_key) {
+        pins.push(evidence);
+    }
+    let policy = SignaturePolicy::from_env()?;
+    let trust = TrustFile::for_host(&origin, pins, &policy).map_err(|e| e.to_string())?;
+    let verified =
+        maos_audit::note::verify_head(note, &trust, &policy).map_err(|e| e.to_string())?;
+    Ok((verified.size, verified.root))
+}
+
+/// Export an evidence bundle from `tl`, an adapter whose evidence store is started (the Host's,
+/// or one an offline command attached). Used by the door verb and by the offline command.
+///
+/// # Errors
+/// The refusal, with its code: [`ExportError::code`].
+pub fn export_evidence_on(
+    tl: &TransparencyLogAdapter,
+    audit_dir: &Path,
+    out: &Path,
+    audit_bundle: Option<&Path>,
+    wait: Duration,
+) -> Result<ExportOutcome, ExportError> {
+    let signer = host_evidence_signer(audit_dir).map_err(ExportError::KeyUnavailable)?;
+    let check = |note: &[u8]| check_own_head(&signer, audit_dir, note);
+    let mut request = ExportRequest::new(out.to_path_buf(), &check);
+    request.audit_bundle = audit_bundle.map(Path::to_path_buf);
+    request.wait = wait;
+    tl.export_evidence(&request)
+}
+
+/// The JSON an export reports (stdout of the command, body of the door's answer).
+pub fn export_report(outcome: &ExportOutcome) -> serde_json::Value {
+    serde_json::json!({
+        "path": outcome.path.to_string_lossy(),
+        "form": format!("{:?}", outcome.form).to_ascii_lowercase(),
+        "head_size": outcome.head_size,
+        "head_root": maos_tlog_hex(&outcome.head_root),
+        "members": outcome.members.len(),
+        "attempts": outcome.attempts,
+        "warning": EXPORT_WARNING,
+    })
 }
 
 fn fail(command: &str, why: impl std::fmt::Display, status: u8) -> ExitCode {
@@ -261,4 +330,100 @@ pub(crate) fn new_origin() -> ExitCode {
 
 fn maos_tlog_hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// `maosctl audit export-evidence --out <dir|tar|tar.gz> [--audit-bundle <file>]`: the door verb
+/// with an offline fallback that takes `tlog.cycle.lock` itself.
+pub(crate) fn export_evidence(out: &Path, audit_bundle: Option<&Path>) -> ExitCode {
+    // The daemon resolves a name in ITS working directory, which is not the operator's.
+    let absolute = |label: &str, path: &Path| {
+        std::path::absolute(path).map_err(|e| {
+            fail(
+                "export-evidence",
+                format!("cannot resolve {label} `{}`: {e}", path.display()),
+                2,
+            )
+        })
+    };
+    let out = match absolute("--out", out) {
+        Ok(path) => path,
+        Err(code) => return code,
+    };
+    if std::fs::symlink_metadata(&out).is_ok() {
+        return fail(
+            "export-evidence",
+            format!("`{}` exists; an export never replaces a file", out.display()),
+            2,
+        );
+    }
+    let audit_bundle = match audit_bundle.map(|path| absolute("--audit-bundle", path)).transpose() {
+        Ok(path) => path,
+        Err(code) => return code,
+    };
+    if let Some(path) = audit_bundle.as_deref().filter(|p| !p.is_file()) {
+        return fail(
+            "export-evidence",
+            format!("--audit-bundle `{}` is not a file", path.display()),
+            2,
+        );
+    }
+    let body = serde_json::json!({
+        "out": out.to_string_lossy(),
+        "audit_bundle": audit_bundle.as_deref().map(|p| p.to_string_lossy().into_owned()),
+    })
+    .to_string()
+    .into_bytes();
+    crate::subcommands::durable_verb(
+        "audit export-evidence",
+        |config| {
+            crate::door_client::exchange(
+                config,
+                "POST",
+                "/v1/audit/export-evidence",
+                Some(("application/json", &body)),
+                crate::door_client::LONG_ROUTE_BUDGET,
+            )
+        },
+        || export_offline(&out, audit_bundle.as_deref()),
+    )
+}
+
+fn export_offline(out: &Path, audit_bundle: Option<&Path>) -> ExitCode {
+    let (tl, dir) = match open_log("export-evidence") {
+        Ok(opened) => opened,
+        Err(code) => return code,
+    };
+    let signer = match signer_for("export-evidence", &dir) {
+        Ok(signer) => signer,
+        Err(code) => return code,
+    };
+    let recorder = Arc::clone(&signer);
+    match tl.start_evidence(EvidenceMode::Attach, signer, &move || {
+        recorder.record_keys()
+    }) {
+        Ok(EvidenceStart::Running { .. }) => {}
+        Ok(EvidenceStart::NotActive | EvidenceStart::Waiting(_)) => {
+            return fail(
+                "export-evidence",
+                "evidence_not_active: the evidence store was never activated (`maos serve` does it)",
+                1,
+            )
+        }
+        Ok(EvidenceStart::Broken(broken)) => return fail("export-evidence", broken, 1),
+        Err(error) => return refuse("export-evidence", &error),
+    }
+    eprintln!("maosctl: audit export-evidence — no Host answered; exporting offline");
+    // An offline run cannot advance a backfill: it names the progress at once.
+    match export_evidence_on(&tl, &dir, out, audit_bundle, Duration::ZERO) {
+        Ok(outcome) => {
+            println!("{}", export_report(&outcome));
+            eprintln!("maosctl: audit export-evidence — warning: {EXPORT_WARNING}");
+            ExitCode::SUCCESS
+        }
+        Err(error) => fail(
+            "export-evidence",
+            format!("{}: {error}", error.code()),
+            1,
+        ),
+    }
 }

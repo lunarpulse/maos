@@ -318,6 +318,7 @@ codes = [
   "evidence_since_unavailable",
   "evidence_export_archive_member_too_large",
   "evidence_not_active",
+  "evidence_export_write_failed",
 ]
 tests = [
   "crates/maos-tlog/src/tests/evidence.rs::activation_writes_marker_then_store_then_triggers_and_a_kill_after_each_continues_with_one_log_id",
@@ -329,6 +330,14 @@ tests = [
   "crates/maos-tlog/src/tests/evidence.rs::the_store_answers_a_request_for_proof_or_says_why_it_cannot",
   "crates/maos-iac/src/adapter/transparency_log/tests/checkpoint_tests/cycle.rs::a_started_adapter_signs_heads_over_sealed_segments_and_the_live_log",
   "crates/maos-bin/tests/evidence_serve_36_2d.rs::a_real_start_signs_a_head_that_the_standalone_verifier_accepts",
+  "crates/maos-iac/src/adapter/transparency_log/tests/export_tests/bundle.rs::an_export_covers_every_row_committed_at_its_start_and_writes_the_contracts_members",
+  "crates/maos-iac/src/adapter/transparency_log/tests/export_tests/bundle.rs::a_tar_and_a_tar_gz_carry_the_directory_forms_members_in_the_contracts_order",
+  "crates/maos-iac/src/adapter/transparency_log/tests/export_tests/bundle.rs::a_row_with_a_shred_entry_ships_a_pc_record_and_never_its_committed_columns",
+  "crates/maos-iac/src/adapter/transparency_log/tests/export_tests/bundle.rs::a_bundle_directory_is_private_and_a_partial_one_is_private_and_never_public",
+  "crates/maos-tlog/src/tests/bundle.rs::the_salt_record_is_the_contract_check_line",
+  "crates/maos-bin/tests/evidence_export_36_3.rs::a_fresh_hosts_bundle_with_two_generations_of_expiry_and_a_scrub_verifies_with_exit_0",
+  "crates/maos-bin/tests/evidence_export_36_3.rs::a_resume_receipt_ships_in_every_later_bundle_and_the_verifier_shows_it",
+  "crates/maos-journey-test/tests/evidence_core_36.rs::evidence_core_36",
 ]
 fault_injection = [
   "crates/maos-iac/src/adapter/transparency_log/tests/checkpoint_tests/cycle.rs::a_key_removed_mid_run_keeps_appending_and_writes_one_failed_row_and_one_recovered_row",
@@ -345,6 +354,20 @@ fault_injection = [
   "crates/maos-tlog/src/tests/evidence.rs::only_the_five_signer_cases_break_continuity_and_every_other_state_reconciles",
   "crates/maos-tlog/src/tests/evidence.rs::the_cycle_lock_excludes_a_second_runner_and_a_killed_owner_frees_it",
   "crates/maos-tlog/src/tests/evidence.rs::a_second_writer_and_a_pinned_wal_reader_do_not_stop_the_cycle",
+  "crates/maos-iac/src/adapter/transparency_log/tests/export_tests/refusals.rs::without_the_evidence_key_an_export_with_new_rows_is_refused_and_writes_nothing",
+  "crates/maos-iac/src/adapter/transparency_log/tests/export_tests/refusals.rs::an_export_before_the_first_head_is_refused_no_head",
+  "crates/maos-iac/src/adapter/transparency_log/tests/export_tests/refusals.rs::an_export_during_a_backfill_is_refused_and_names_the_progress",
+  "crates/maos-iac/src/adapter/transparency_log/tests/export_tests/refusals.rs::a_covered_row_replaced_in_place_is_refused_diverged",
+  "crates/maos-iac/src/adapter/transparency_log/tests/export_tests/refusals.rs::a_pending_sealed_operation_refuses_the_export_and_names_the_operation",
+  "crates/maos-iac/src/adapter/transparency_log/tests/export_tests/refusals.rs::an_open_forget_intent_refuses_the_export",
+  "crates/maos-iac/src/adapter/transparency_log/tests/export_tests/refusals.rs::a_tar_member_above_the_limit_is_refused_and_names_the_directory_form",
+  "crates/maos-iac/src/adapter/transparency_log/tests/export_tests/race.rs::a_scrub_that_completes_before_the_shared_lock_discards_the_bundle_and_the_retry_ships_the_scrub",
+  "crates/maos-iac/src/adapter/transparency_log/tests/export_tests/race.rs::two_erasures_in_a_row_end_in_raced_erasure_and_no_bundle",
+  "crates/maos-iac/src/adapter/transparency_log/tests/export_tests/race.rs::a_scrub_that_starts_after_the_lock_waits_for_the_rename_and_the_bundle_holds_the_pre_scrub_row",
+  "crates/maos-iac/src/adapter/transparency_log/tests/export_tests/race.rs::a_killed_exporter_holding_the_lock_does_not_hang_a_scrub_and_its_partial_is_removed",
+  "crates/maos-iac/src/adapter/transparency_log/tests/export_tests/race.rs::a_killed_exporters_tar_partial_is_private_and_the_next_export_removes_it",
+  "crates/maos-bin/tests/evidence_export_36_3.rs::a_head_that_does_not_verify_under_the_hosts_key_is_never_exported",
+  "crates/maos-bin/tests/evidence_export_36_3.rs::a_bundle_without_its_checkpoint_note_fails_the_verifier",
 ]
 holds = []
 owner = "E36"

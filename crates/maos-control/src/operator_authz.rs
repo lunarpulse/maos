@@ -443,6 +443,10 @@ pub enum OperatorAction {
     BudgetRaise,
     /// 24.6 — override a budget. Human-only.
     BudgetOverride,
+    /// 36.3 — export an evidence bundle: the Host forces a checkpoint and writes a file tree or
+    /// archive of the log's rows, salts and receipts. Not human-only (the operator's shared
+    /// credential runs `maosctl`), but sensitive: the bundle holds the payloads of unscrubbed rows.
+    AuditExportEvidence,
 }
 
 /// Actions only an [`OperatorActorKind::HumanSso`] actor may take, even under an explicit
@@ -491,6 +495,7 @@ impl OperatorAction {
             Self::ApprovalDeny => ("approval.deny", "approval"),
             Self::BudgetRaise => ("budget.raise", "budget"),
             Self::BudgetOverride => ("budget.override", "budget"),
+            Self::AuditExportEvidence => ("audit.export_evidence", "host:audit"),
         }
     }
 
@@ -590,6 +595,10 @@ impl OperatorCommand {
             )),
             Self::AuditRotate => Ok((
                 OperatorAction::AuditRotate,
+                OperatorTarget::Host(HostResource::Audit),
+            )),
+            Self::AuditExportEvidence { .. } => Ok((
+                OperatorAction::AuditExportEvidence,
                 OperatorTarget::Host(HostResource::Audit),
             )),
             Self::SkillDecision { entry, approve, .. } => {
@@ -922,7 +931,7 @@ impl<T: Clone> Default for ReplayIndex<T> {
 impl OperatorAction {
     /// Every action, in declaration order. `ordinal` is an exhaustive match, so adding a
     /// variant fails to compile until it is numbered, and `ALL` is then checked against it.
-    pub(crate) const ALL: [Self; 33] = [
+    pub(crate) const ALL: [Self; 34] = [
         Self::SpiritStart,
         Self::SpiritPause,
         Self::SpiritResume,
@@ -956,6 +965,7 @@ impl OperatorAction {
         Self::ApprovalDeny,
         Self::BudgetRaise,
         Self::BudgetOverride,
+        Self::AuditExportEvidence,
     ];
 
     pub(crate) const fn ordinal(self) -> usize {
@@ -993,6 +1003,7 @@ impl OperatorAction {
             Self::ApprovalDeny => 30,
             Self::BudgetRaise => 31,
             Self::BudgetOverride => 32,
+            Self::AuditExportEvidence => 33,
         }
     }
 }

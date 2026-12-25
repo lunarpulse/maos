@@ -738,12 +738,13 @@ digest it supersedes and the frames it scrubbed.
 | `maosctl audit verify-segments <dir> (--seed <key>, --pubkey <hex> or --trust <file> with a manifest pin) [--log <db>]` | Check the chain of a segment directory: a missing, reordered or forked segment, each file digest and each signature. A gap is explained only by an `audit.segment.expired` row in the log (`--log`, default `transparency.sqlite` beside the directory). With no key the chain is still checked, but the command exits 2 and says signatures were not checked: no key, no pass. | 0 intact and every signature verified; 1 broken or a signature refused; 2 input error, or no key to check signatures |
 | `maosctl audit trust-file --log-id <32 hex> [--seed <key>] [--region <tag>] [--accept-algorithms <list>] [--required-signatures <n>] [--output <file>]` | Write the `maos.verifier-trust.v1` file of this Host: the evidence key (use `checkpoint` and `receipt`) and the base audit key (use `manifest`) under the origin `maos/tlog/v1/<log id>`, with the Host's signature policy (Ed25519 and one valid signature when no key or flag sets another). Prints the key id of every pinned key. | 0 written; 2 input or key error |
 | `maosctl audit checkpoint` | Sign a head over everything leafed now. Offline: it takes `tlog.cycle.lock` itself, so with a Host running it answers `checkpoint_cycle_busy`. Prints `{"size", "root"}`. | 0 signed or nothing new; 1 refused (`checkpoint_cycle_busy`, `checkpoint_continuity_broken`, no key); 2 input error |
+| `maosctl audit export-evidence --out <dir\|.tar\|.tar.gz> [--audit-bundle <file>]` | Export an evidence bundle (see "Export an evidence bundle"). A door verb: a running Host forces a head over every row committed at the start and publishes by rename under the erasure lock; with no Host answering it takes `tlog.cycle.lock` itself and does the same offline. `--out` must not exist. Prints `{"path", "form", "head_size", "head_root", "members", "attempts", "warning"}`. | 0 written; 1 refused with a code from the table below; 2 input error |
 | `maosctl audit resume --head <note> [--abandon-later-heads]` | Re-establish the signer at a signed head the database reproduces (see below). Needs the Host stopped. | 0 resumed; 1 refused (`checkpoint_resume_would_abandon`, `checkpoint_cycle_busy`, head not reproduced); 2 input error |
 | `maosctl audit new-origin` | Start a new origin: the only way to a new `log_id`. Keeps the old signer state as a marked copy and runs the backfill under the new id. Continuity with every earlier head ends. Needs the Host stopped. | 0 done; 1 refused; 2 input error |
 
 ### Signed heads over the log
 
-`maos serve` (not `maos run`) switches the evidence store on at its first start, in one step: the signer file `tlog-signer.state` (mode 0600, beside the audit key, outside the log database) is written first with the new `log_id`, then the tree store, then the writer-interlock triggers; the first head follows. A log with rows is backfilled first: windows of 1,024 rows, each at least 200 ms after the previous one ended (about 5,000 rows a second: 17 million rows take about an hour, 56 million about four hours), a head every 100 windows and one backfill receipt at the end. While it runs the typed state is `degraded_backfill` with its progress; rows appended meanwhile are signed after it ends. A steady cycle whose backlog exceeds 16 windows keeps the 200 ms gap until it is down to 16. After that a head is signed at least once per `audit_checkpoint_interval_secs`, computed outside the append transaction. With the audit key unavailable the Host keeps appending, writes one `checkpoint.failed` row and, when signing works again, one `checkpoint.recovered` row.
+`maos serve` (not `maos run`) switches the evidence store on at its first start, in one step: the signer file `tlog-signer.state` (mode 0600, beside the audit key, outside the log database) is written first with the new `log_id`, then the tree store, then the writer-interlock triggers; the first head follows. A Host whose log has no row yet activates before this boot appends its first one, so its first head covers an empty log, `leaf_count_at_backfill` is 0 and the verifier can exit 0 on its bundle (a log that already holds rows is activated over them by the cycle task and the verifier exits 3, see "Export an evidence bundle"). A log with rows is backfilled first: windows of 1,024 rows, each at least 200 ms after the previous one ended (about 5,000 rows a second: 17 million rows take about an hour, 56 million about four hours), a head every 100 windows and one backfill receipt at the end. While it runs the typed state is `degraded_backfill` with its progress; rows appended meanwhile are signed after it ends. A steady cycle whose backlog exceeds 16 windows keeps the 200 ms gap until it is down to 16. After that a head is signed at least once per `audit_checkpoint_interval_secs`, computed outside the append transaction. With the audit key unavailable the Host keeps appending, writes one `checkpoint.failed` row and, when signing works again, one `checkpoint.recovered` row.
 
 The signer remembers its own history: at every start it compares the file with the database. A database ahead of the file (a kill between a head and the file write) is settled by recomputation. A signer ahead of the database, the same size under another root, a missing, torn or corrupt file, or a tree store that vanished while the signer is active gives `checkpoint_continuity_broken` naming which; no head is signed until the operator runs `resume` or `new-origin`. A missing segment file, or one whose size differs from its header, is `degraded_segment_files` (export refuses, expiry waits) and does not end continuity. Back up the signer file first and the database second: a database restored alone breaks continuity, and restoring both together is a silent fork that only an auditor holding a later head can see. The database writer and the signer-file owner should be different OS principals; for a same-user writer an attacker with the database can also edit the file.
 
@@ -751,7 +752,50 @@ Replace the seed and restart to rotate the key: the file records the size at whi
 
 `resume` takes a signed note (a head an auditor or an export gave you), checks its signature under this Host's keys and that the database's tree at that size has the same root, rewinds the tree store to it, stores a signed `maos.receipt.resume.v1` and moves every later checkpoint to an abandoned set (kept, never advertised; a request for proof from one answers `evidence_since_unavailable`, reason `abandoned`). Below the latest signed size it refuses with `checkpoint_resume_would_abandon` unless `--abandon-later-heads` is given. Auditors holding an abandoned head will see `inconsistent_head`. `new-origin` is the last resort: it ends continuity with every earlier head. Both take `tlog.cycle.lock`, so they need the Host stopped.
 
+### Export an evidence bundle
+
+`maosctl audit export-evidence --out <dir|file.tar|file.tar.gz>` writes the evidence a machine that is not this Host can verify
+with `tools/verify-evidence/verify.py`, the bundle's trust file (`maosctl audit trust-file`) and nothing else. The order is
+fixed: refuse while an erasure is open; capture `mutation_epoch`, `registry_generation` and the newest insertion id; catch up
+and force a checkpoint, so the head is signed over every row committed when the export started; verify that head with the
+Host's own key; stream the rows, gap and range records, receipts and signed manifests window by window and rebuild the root
+from what is shipped (it must equal the head's); write `<out>.partial` (mode 0600, a directory 0700) and sign the index in
+private; only then take the erasure lock `<audit dir>/tlog.erasure.lock` shared, re-read eligibility through a read-only
+connection and rename into place. A scrub that starts after the check waits for the rename; an export whose check comes after
+a scrub started waits for the scrub, fails the epoch comparison and discards the bundle, retries once and then refuses
+`evidence_export_raced_erasure`. A refusal leaves no public file and no `.partial`; a killed exporter's `.partial` is removed by
+the next export and by every Host start.
+
+The bundle is `evidence.json` and `evidence.json.sig` (the signed index and its signature, outside the index's own inventory),
+`checkpoint.note`, `rows.jsonl`, `receipts.jsonl`, `unreceipted.jsonl` when a keyless scrub left a hint, the signed
+`manifests/<seq:010>.manifest.json` of the retained and expired segments and, with `--audit-bundle`, `audit-bundle.v1.json`. A
+REAL value ships as `{"real_bits": "<16 hex digits>"}`. A row with a `tlog_shred` entry ships as a `pc` record: its five
+committed columns are never read or shipped, also after a dimensional scrub. A tar or tar.gz member holds at most 8 GiB - 1
+bytes; a larger bundle is written as a directory. The index states `checkpoint_required: true` and, for each note, `not
+externally witnessed`. Every resume receipt of the log ships in every later bundle.
+
+**A bundle contains the payloads, the salts and the five committed columns (`from_spirit_id`, `to_spirit_id`,
+`capability_token`, `intent`, `correlation_id`) of unscrubbed rows; among them the forget completion row, whose
+`correlation_id` is an unsalted digest of the forgotten principal and the reason. Keep it private.** The command prints this
+warning.
+
+| Code | Meaning | What to do |
+|---|---|---|
+| `checkpoint_key_unavailable` | The evidence key (the operator audit key) cannot sign the head or the index, or the head does not verify under it. | Restore the key (`MAOS_AUDIT_KEY` or the default location). |
+| `checkpoint_backfill_incomplete` | The first backfill has not finished; the message names `leafed_through_id` of `backfill_target_id`. The door verb waits 10 seconds first. | Wait for `degraded_backfill` to end (hours for a very large log). |
+| `evidence_export_no_head` | No head has been signed yet. | Wait for the first head (within about 25 seconds of activation). |
+| `checkpoint_store_unreadable` | The store, a sealed segment or a manifest cannot be read. | Check `degraded_segment_files`; restore the file. |
+| `evidence_store_diverged` | The rows the head covers do not rebuild its root: a covered row was replaced or removed. | Do not export; investigate the mutation; `resume` or `new-origin` ends the break. |
+| `evidence_export_erasure_open` | A forget intent is open or a sealed operation is pending (the message names the operation). | Finish the forget or let recovery finish the operation (`degraded_erasure_recovery`), then export again. |
+| `evidence_export_raced_erasure` | An erasure started or finished while the export ran, twice. | Export again. |
+| `evidence_export_archive_member_too_large` | A tar or tar.gz member would exceed 8 GiB - 1 bytes; nothing was written. | Export to a directory. |
+| `evidence_export_write_failed` | The output could not be written (the path exists, the directory is missing or full). | Fix the path; the export never replaces a file. |
+
 Checkpoints are kept for 7 days, then one per UTC day. Windows are also bounded by payload bytes (32 MiB), so a log of very large payloads leafs shorter windows.
+
+Back up the signer state first, then the database: the order is signer state first, then the database, and `maosctl backup`
+copies them in that order. Restoring both together is a silent fork under the same origin, which only an auditor holding a
+later head sees.
 
 Back up the segment directory with the log: `maosctl backup` and `maosctl migrate sqlite-to-postgres` cover the
 live log only, and `maos purge` removes the segment directory it resolves at run time (`--keep-log` keeps it

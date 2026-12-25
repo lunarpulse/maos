@@ -22,6 +22,11 @@ pub const MAOS_ENV_REGISTRY: &[EnvVar] = &[
         stability: EnvStability::HarnessOnly,
     },
     EnvVar {
+        name: "MAOS_JOURNEY_EVIDENCE_OUT",
+        purpose: "Read by the `evidence_core_36` journey test only (story 36.3): a directory the test writes the evidence bundle of its real Host run, the trust file and the expected verdict to, so the `evidence-clean-room` CI job can verify them in a `--network=none` container; unset, the test writes nothing outside its temporary directory",
+        stability: EnvStability::HarnessOnly,
+    },
+    EnvVar {
         // `j1-crosshost-2e` AC4 (F7). The delegated goal was a hardcoded constant
         // ("founder-loop: execute the delegated assignment from <host>") with no
         // override, and codex's completion oracle requires EFFECT evidence — an

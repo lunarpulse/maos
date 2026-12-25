@@ -633,7 +633,7 @@ fn dispatch_a2a(args: &A2aArgs) -> ExitCode {
 /// silent door (69) and a rejected bearer (77) are terminal — never fall
 /// through to offline, because those are exactly the states in which a
 /// daemon may still hold live memory.
-fn durable_verb(
+pub(crate) fn durable_verb(
     verb: &str,
     request: impl FnOnce(&DoorConfig) -> Result<door_client::Response, DoorError>,
     offline: impl FnOnce() -> ExitCode,
@@ -3338,6 +3338,9 @@ fn audit_dispatch(query_kind: &Option<AuditQuery>, color: ColorChoice) -> ExitCo
         }) => audit_verify_bundle(bundle, pubkey.as_deref(), seed.as_ref(), trust.as_ref()),
         Some(AuditQuery::Rotate) => audit_rotate(),
         Some(AuditQuery::Checkpoint) => crate::evidence::checkpoint(),
+        Some(AuditQuery::ExportEvidence { out, audit_bundle }) => {
+            crate::evidence::export_evidence(out, audit_bundle.as_deref())
+        }
         Some(AuditQuery::Resume {
             head,
             abandon_later_heads,

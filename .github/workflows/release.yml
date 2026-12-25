@@ -134,7 +134,8 @@ jobs:
     needs: build
     if: github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.dry_run == true)
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    # Story 36.3: 60, not 30: the job also runs the evidence journey (a real Host under replay) before it publishes.
+    timeout-minutes: 60
     environment: release
     permissions:
       contents: write
@@ -424,6 +425,20 @@ jobs:
           # job before `Create GitHub Release`.
           python3 packaging/verify-release.py --directory dist --pubkey "$MAOS_RELEASE_PUBKEY" --require-evidence
           python3 packaging/release-evidence.py check --dist-dir dist --sums SHA256SUMS --sums SHA256SUMS-packages --targets x86_64-unknown-linux-gnu,aarch64-unknown-linux-gnu,aarch64-apple-darwin
+      - name: Verify a real Host run offline and record the verified share (Story 36.3, E36-REQ-24, E36-REQ-58)
+        env:
+          MAOS_JOURNEY_EVIDENCE_OUT: ${{ runner.temp }}/evidence-real-run
+        run: |
+          set -euo pipefail
+          # The journey runs a real `maos serve` with hello-spirit under strict replay (no paid call), exports bundles
+          # and writes them with their trust files to the directory above. The standalone verifier then checks each
+          # one; below 100% of the denominator for the fresh Host's bundle, or any case that does not match what it
+          # expects, fails the job before it publishes. The share is recorded in the release.
+          cargo build --locked -p maos-bin --bin maos
+          cargo build --locked -p maos-cli --bin maosctl
+          cargo test --locked -p maos-journey-test --test evidence_core_36 -- --test-threads=1
+          python3 packaging/evidence-real-run.py --cases "$MAOS_JOURNEY_EVIDENCE_OUT" --record dist/evidence-real-run.json
+          cat dist/evidence-real-run.json
       - name: Require the release notes file (rc and GA tags only)
         id: notes
         if: steps.tag.outputs.kind == 'rc' || steps.tag.outputs.kind == 'ga'
@@ -497,6 +512,7 @@ jobs:
             dist/maos-verify-evidence.py
             dist/*.cdx.json
             dist/*.provenance.intoto.json
+            dist/evidence-real-run.json
           fail_on_unmatched_files: true
           # The committed notes (`docs/release/<tag>.md`) come first; GitHub's generated
           # notes are appended after them (the action prepends `body` to the generated text).

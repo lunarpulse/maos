@@ -1,0 +1,171 @@
+//! Story 36.3 — the private artifacts of an export and their removal (`writer_interlock.
+//! private_artifacts`).
+//!
+//! An exporter writes `<out>.partial` (and, for a tar form, a work directory beside it) before it
+//! publishes. Those paths are chosen by the operator, so the Host cannot find them from its own
+//! files. Each exporter therefore keeps a marker file `<audit dir>/exports/<unique>.marker` that
+//! lists its artifacts and holds an exclusive flock on it for as long as the exporter lives. A
+//! killed exporter releases the flock with its process; [`remove_stale`] (run by every export and
+//! by every Host start) takes the flock of each marker without waiting, and a marker it can take
+//! belongs to a dead exporter: its artifacts and the marker are removed. A live exporter's marker
+//! is left alone.
+
+use std::fs::{File, OpenOptions};
+use std::io::{self, Read, Write};
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use rustix::fs::{flock, FlockOperation};
+
+/// The directory of the markers, inside the audit directory.
+pub const EXPORTS_DIR: &str = "exports";
+const MARKER_SUFFIX: &str = ".marker";
+/// An artifact the registry removes must carry this in its file name: a marker that names anything
+/// else is not an exporter's marker and its entry is ignored.
+const ARTIFACT_NAME: &str = ".partial";
+
+fn errno(error: rustix::io::Errno) -> io::Error {
+    io::Error::from_raw_os_error(error.raw_os_error())
+}
+
+static COUNTER: AtomicU64 = AtomicU64::new(0);
+
+/// A live exporter's registration. Dropping it releases the flock and removes the marker; the
+/// artifacts are the exporter's own to remove (or to rename into place).
+#[derive(Debug)]
+pub struct Registration {
+    marker: PathBuf,
+    // Held for its flock.
+    _file: File,
+}
+
+impl Registration {
+    /// Record `artifacts` (absolute paths) under a new marker in `audit_dir` and take its flock.
+    /// Call it BEFORE creating the artifacts.
+    ///
+    /// # Errors
+    /// The exports directory or the marker cannot be created or written.
+    pub fn register(audit_dir: &Path, artifacts: &[PathBuf]) -> io::Result<Self> {
+        let dir = audit_dir.join(EXPORTS_DIR);
+        match std::fs::create_dir(&dir) {
+            Ok(()) => {}
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
+            Err(error) => return Err(error),
+        }
+        loop {
+            let unique = format!(
+                "{}-{}-{}",
+                std::process::id(),
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map_or(0, |d| d.as_nanos()),
+                COUNTER.fetch_add(1, Ordering::Relaxed)
+            );
+            let marker = dir.join(format!("{unique}{MARKER_SUFFIX}"));
+            let mut file = OpenOptions::new()
+                .read(true)
+                .write(true)
+                .create_new(true)
+                .mode(0o600)
+                .open(&marker)?;
+            flock(&file, FlockOperation::LockExclusive).map_err(errno)?;
+            // A cleaner may have taken the lock between the create and ours and removed the
+            // marker: then this file is no longer the one at the path, and the lock protects
+            // nothing. Start again.
+            let same = std::fs::metadata(&marker)
+                .map(|on_disk| {
+                    file.metadata()
+                        .is_ok_and(|held| held.dev() == on_disk.dev() && held.ino() == on_disk.ino())
+                })
+                .unwrap_or(false);
+            if !same {
+                continue;
+            }
+            let mut text = String::new();
+            for path in artifacts {
+                text.push_str(&path.to_string_lossy());
+                text.push('\n');
+            }
+            file.write_all(text.as_bytes())?;
+            file.sync_all()?;
+            return Ok(Self {
+                marker,
+                _file: file,
+            });
+        }
+    }
+}
+
+impl Drop for Registration {
+    fn drop(&mut self) {
+        // The flock goes with the file handle; a marker that cannot be removed is found by the
+        // next cleaner, which owns its flock then.
+        let _ = std::fs::remove_file(&self.marker);
+    }
+}
+
+fn remove_artifact(path: &Path) -> io::Result<()> {
+    let named = path
+        .file_name()
+        .is_some_and(|name| name.to_string_lossy().contains(ARTIFACT_NAME));
+    if !named {
+        return Ok(());
+    }
+    let result = match std::fs::symlink_metadata(path) {
+        Ok(meta) if meta.is_dir() => std::fs::remove_dir_all(path),
+        Ok(_) => std::fs::remove_file(path),
+        Err(error) => Err(error),
+    };
+    match result {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+        other => other,
+    }
+}
+
+/// Remove the artifacts of every dead exporter of `audit_dir` and their markers. Returns how many
+/// exporters it cleaned up. A marker whose flock another process holds belongs to a live exporter
+/// and is left alone.
+///
+/// # Errors
+/// The exports directory cannot be read (a missing one is no error).
+pub fn remove_stale(audit_dir: &Path) -> io::Result<usize> {
+    let dir = audit_dir.join(EXPORTS_DIR);
+    let entries = match std::fs::read_dir(&dir) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(0),
+        Err(error) => return Err(error),
+    };
+    let mut cleaned = 0;
+    for entry in entries {
+        let path = entry?.path();
+        if !path
+            .file_name()
+            .is_some_and(|name| name.to_string_lossy().ends_with(MARKER_SUFFIX))
+        {
+            continue;
+        }
+        let Ok(mut file) = OpenOptions::new().read(true).open(&path) else {
+            continue;
+        };
+        match flock(&file, FlockOperation::NonBlockingLockExclusive) {
+            Ok(()) => {}
+            Err(rustix::io::Errno::WOULDBLOCK) => continue,
+            Err(other) => return Err(errno(other)),
+        }
+        let mut text = String::new();
+        if file.read_to_string(&mut text).is_err() {
+            continue;
+        }
+        let mut complete = true;
+        for line in text.lines().filter(|line| !line.is_empty()) {
+            complete &= remove_artifact(Path::new(line)).is_ok();
+        }
+        if complete {
+            // Removed while the flock is still ours.
+            let _ = std::fs::remove_file(&path);
+            cleaned += 1;
+        }
+    }
+    Ok(cleaned)
+}

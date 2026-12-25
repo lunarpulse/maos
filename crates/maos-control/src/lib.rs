@@ -489,6 +489,13 @@ pub enum OperatorCommand {
     /// Story 22-6 (D-22-6-08 A, ADR-062) — seal the oldest prefix of the Transparency Log into
     /// a signed segment now, below every floor the daemon knows. Host-wide: no Spirit key.
     AuditRotate,
+    /// Story 36.3 — export an evidence bundle now (`maosctl audit export-evidence`). Host-wide:
+    /// no Spirit key. Both paths are ABSOLUTE: the daemon resolves them in its own working
+    /// directory, which is not the operator's.
+    AuditExportEvidence {
+        out: String,
+        audit_bundle: Option<String>,
+    },
     /// An authenticated operator decision; Spirits have no decision port.
     SkillDecision {
         entry: String,
@@ -601,6 +608,7 @@ impl OperatorCommand {
             | Self::ForgetMemory { .. }
             | Self::ReleaseLegalHold { .. }
             | Self::AuditRotate
+            | Self::AuditExportEvidence { .. }
             | Self::AdmitGovernanceSchema { .. }
             | Self::SkillDecision { .. }
             // Story 19-7 — a host trust decision has no Spirit. The handler
@@ -649,7 +657,9 @@ impl OperatorCommand {
             | Self::A2aSend { .. }
             // Story 24.5 — one outbound dial to the target Host.
             | Self::CollectiveDigestRead { .. }
-            | Self::AuditRotate => LONG_ROUTE_BUDGET,
+            | Self::AuditRotate
+            // Story 36.3 — an export waits for the store, streams the log and signs an index.
+            | Self::AuditExportEvidence { .. } => LONG_ROUTE_BUDGET,
             // Story 19-7 — explicit, never inherited from `_`: a re-pin
             // decision is a store lookup, one Approval Decision Log row and a
             // non-blocking consent read. Story 19-2's recall is a buffer drain
@@ -2441,6 +2451,29 @@ fn route<S: SandboxReportSource>(routes: &Routes<'_, S>, request: &mut Incoming<
                 return response;
             }
             submit(routes, OperatorCommand::AuditRotate)
+        }
+        // Story 36.3 — `POST /v1/audit/export-evidence` with `{"out": "<absolute path>",
+        // "audit_bundle": "<absolute path>"|null}`.
+        ["v1", "audit", "export-evidence"] => {
+            if let Err(response) = post_guard(method, request) {
+                return response;
+            }
+            let body = match body_json(request) {
+                Ok(body) => body,
+                Err(response) => return response,
+            };
+            let out = match required_str(&body, "out") {
+                Ok(out) => out,
+                Err(response) => return response,
+            };
+            let audit_bundle = match optional_str(&body, "audit_bundle") {
+                Ok(path) => path,
+                Err(response) => return response,
+            };
+            submit(
+                routes,
+                OperatorCommand::AuditExportEvidence { out, audit_bundle },
+            )
         }
         ["v1", "governance", "schemas"] => {
             if let Err(response) = post_guard(method, request) {

@@ -1435,6 +1435,15 @@ impl DoorInner {
             OperatorCommand::AuditRotate => tokio::task::block_in_place(|| {
                 crate::audit_rotation::rotate_now(&self.transparency_log)
             }),
+            OperatorCommand::AuditExportEvidence { out, audit_bundle } => {
+                tokio::task::block_in_place(|| {
+                    crate::evidence_cycle::export_now(
+                        &self.transparency_log,
+                        &out,
+                        audit_bundle.as_deref(),
+                    )
+                })
+            }
             OperatorCommand::AdmitGovernanceSchema { schema } => {
                 self.admit_governance_schema_command(schema).await
             }
@@ -4815,6 +4824,7 @@ fn command_verb(command: &OperatorCommand) -> &'static str {
         OperatorCommand::ForgetMemory { .. } => "forget",
         OperatorCommand::ReleaseLegalHold { .. } => "legal-hold-release",
         OperatorCommand::AuditRotate => "audit-rotate",
+        OperatorCommand::AuditExportEvidence { .. } => "audit-export-evidence",
         OperatorCommand::AdmitGovernanceSchema { .. } => "governance-admit",
         OperatorCommand::SkillDecision { .. } => "skill-decision",
         // Story 19-7 — the completion row reads

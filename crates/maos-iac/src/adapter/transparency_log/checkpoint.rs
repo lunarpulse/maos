@@ -258,7 +258,7 @@ fn in_snapshot<T>(
 }
 
 /// The highest committed insertion id across sealed segments, expired ranges and the live log.
-fn high_water_on(conn: &Connection) -> Result<i64, CycleError> {
+pub(super) fn high_water_on(conn: &Connection) -> Result<i64, CycleError> {
     let live: i64 = conn.query_row(
         "SELECT coalesce(max(rowid), 0) FROM transparency_log",
         [],
@@ -421,13 +421,13 @@ impl CycleHost for AdapterHost<'_> {
 }
 
 impl TransparencyLogAdapter {
-    fn evidence_dir(&self) -> Result<PathBuf, EvidenceError> {
+    pub(super) fn evidence_dir(&self) -> Result<PathBuf, EvidenceError> {
         self.audit_dir()
             .map(Path::to_path_buf)
             .ok_or(EvidenceError::NotFileBacked)
     }
 
-    fn live_path(&self) -> Result<PathBuf, CycleError> {
+    pub(super) fn live_path(&self) -> Result<PathBuf, CycleError> {
         let inner = self.inner.lock();
         inner
             .conn
@@ -724,7 +724,12 @@ impl TransparencyLogAdapter {
         self.checkpoint_rt.stop.store(true, Ordering::SeqCst);
     }
 
-    fn started_signer(&self) -> Result<Arc<dyn Signer + Send + Sync>, EvidenceError> {
+    /// Whether the evidence store is started on this adapter (the export waits for it).
+    pub(super) fn evidence_started(&self) -> bool {
+        self.checkpoint_rt.started.load(Ordering::SeqCst)
+    }
+
+    pub(super) fn started_signer(&self) -> Result<Arc<dyn Signer + Send + Sync>, EvidenceError> {
         if !self.checkpoint_rt.started.load(Ordering::SeqCst) {
             return Err(EvidenceError::NotStarted);
         }

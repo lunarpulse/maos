@@ -142,6 +142,7 @@ fn roster_name(command: &OperatorCommand) -> &'static str {
         OperatorCommand::ForgetMemory { .. } => "forget_memory",
         OperatorCommand::ReleaseLegalHold { .. } => "release_legal_hold",
         OperatorCommand::AuditRotate => "audit_rotate",
+        OperatorCommand::AuditExportEvidence { .. } => "audit_export_evidence",
         OperatorCommand::SkillDecision { .. } => "skill_decision",
         OperatorCommand::AdmitGovernanceSchema { .. } => "admit_governance_schema",
         OperatorCommand::Load { .. } => "load",
@@ -302,6 +303,15 @@ fn expected_table() -> Vec<(OperatorCommand, &'static str, &'static str, &'stati
             OperatorCommand::AuditRotate,
             "audit_rotate",
             "audit.rotate",
+            "host:audit",
+        ),
+        (
+            OperatorCommand::AuditExportEvidence {
+                out: s("/var/lib/maos/bundle"),
+                audit_bundle: None,
+            },
+            "audit_export_evidence",
+            "audit.export_evidence",
             "host:audit",
         ),
         (

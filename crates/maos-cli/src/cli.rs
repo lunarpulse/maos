@@ -673,6 +673,28 @@ pub enum AuditQuery {
     /// must be active (`maos serve` activates it). Prints the size and root of the head. Exit 0
     /// signed or nothing new, 1 refused, 2 input error.
     Checkpoint,
+    /// Story 36.3 — export an evidence bundle that a machine that is not this Host can verify.
+    ///
+    /// A door verb: a running Host forces a checkpoint over every row committed at the start of
+    /// the export, writes `<OUT>.partial` (mode 0600), signs the index and publishes by rename
+    /// under the erasure lock `tlog.erasure.lock`. With no Host answering, the command takes
+    /// `tlog.cycle.lock` itself and does the same offline (it needs the audit key and an active
+    /// evidence store). `--out` names a directory, or a file ending in `.tar` or `.tar.gz`; it
+    /// must not exist. A tar member holds at most 8 GiB - 1 bytes: a larger bundle is written as a
+    /// directory. The bundle holds payloads, salts and the five committed columns of unscrubbed
+    /// rows: keep it private. Prints the head size and root and the path. Exit 0 written, 1
+    /// refused with a code (`checkpoint_key_unavailable`, `checkpoint_backfill_incomplete`,
+    /// `evidence_export_no_head`, `checkpoint_store_unreadable`, `evidence_store_diverged`,
+    /// `evidence_export_erasure_open`, `evidence_export_raced_erasure`,
+    /// `evidence_export_archive_member_too_large`), 2 input error.
+    ExportEvidence {
+        /// Where to write the bundle: a new directory, or a new `.tar` / `.tar.gz` file.
+        #[arg(long)]
+        out: std::path::PathBuf,
+        /// An `audit-bundle.v1.json` (from `sealed-export`) to ship as the optional member.
+        #[arg(long)]
+        audit_bundle: Option<std::path::PathBuf>,
+    },
     /// Story 36.2-D — resume the signer at a head the database reproduces.
     ///
     /// `--head` is a signed checkpoint note. Its signature must verify under the keys of this Host

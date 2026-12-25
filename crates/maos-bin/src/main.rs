@@ -2759,6 +2759,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         "maos: Transparency Log opened on-disk at {}",
         audit_db_path.display()
     );
+    // Story 36.3 — a fresh Host activates its evidence store before this boot appends its first
+    // row, so the first head covers an empty log and a verifier can exit 0 on its bundle.
+    maos_bin::evidence_cycle::activate_before_first_row(&transparency_log, host_boot.is_some());
     // Story 24.6 (FR73) — the budget controller over the ledger in this log. Every driver is
     // wrapped below; the scheduler is bound once it exists.
     let budget_control = match &budget_policy {

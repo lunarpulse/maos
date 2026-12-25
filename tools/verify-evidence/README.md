@@ -76,6 +76,14 @@ is left. The JSON verdict (`--json`) also carries `origin`, `head_signed_at_ns`,
 `undecided`), `shares`, `rows`, `excluded`, `limits` and `message`. Names taken from a bundle are quoted in the text
 report, so a hostile member name cannot add a line or a terminal control.
 
+## Backup order of the Host (for the operator)
+
+The Host's signer state (`tlog-signer.state`) and its database must be backed up in one order: **signer state first,
+then the database.** A database restored alone breaks continuity at the next start (`checkpoint_continuity_broken`).
+A database restored together with the signer state of the same moment is a silent fork under the same origin: nothing
+in the Host sees it, and only an auditor who holds a later head (`--consistent-with`) does. The signer state protects
+the log only when the database writer and the signer-file owner are two different operating-system principals.
+
 ## What a pass proves, and what it does not
 
 A pass (exit 0 or 3) proves, offline:

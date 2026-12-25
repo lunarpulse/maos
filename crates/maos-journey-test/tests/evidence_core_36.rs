@@ -1,0 +1,486 @@
+#![forbid(unsafe_code)]
+
+//! Epic 36 exit journey — `evidence_core_36` (story 36.3, contract `epic_exit`, rulings r10 and n1 to n3).
+//!
+//! ONE test, ONE home. A real `maos serve` over a throw-away home runs `hello-spirit` (with the
+//! standing cast) under strict replay: no paid call, no network. Every step below is a real process
+//! or the production adapter over the Host's own files:
+//!
+//! 1. the Host boots; its evidence store is activated before its first row, so the log is a fresh
+//!    one (`leaf_count_at_backfill` 0);
+//! 2. `audit rotate` through the door verb, twice: two sealed segments (two generations);
+//! 3. a row naming a principal in a sealed segment and one that no head covers yet, both scrubbed by
+//!    `maosctl forget`: a scrub of a leafed row and of a row not yet leafed;
+//! 4. an export raced by a scrub: it ends in a verifying bundle or a typed refusal, and no public
+//!    partial bundle remains;
+//! 5. `export-evidence` and `trust-file`: the fresh Host's bundle (verifier exit 0 at 100%), and the
+//!    same bundle without `checkpoint.note` (exit 1, `evidence_required_missing`);
+//! 6. the simulated-clock two-generation expiry, run by the production adapter over the stopped
+//!    Host's files, then an export that carries both expired ranges (exit 0);
+//! 7. downgrade, mutate, upgrade: a writer that does not know the interlock replaces a covered row;
+//!    the next export is refused `evidence_store_diverged` and `new-origin` ends it;
+//! 8. the export of the log activated over existing rows, with the two expired segments as gaps (exit 3).
+//!
+//! Story 36.4 appends the second export with `--consistent-with` an earlier note; 36.5 runs the whole
+//! journey on the final tree. When `MAOS_JOURNEY_EVIDENCE_OUT` names a directory, each case (bundle,
+//! trust file, expected verdict) is left there for the `evidence-clean-room` CI job, which verifies
+//! them again in `--network=none` containers. Prerequisites are PREBUILT, never built here:
+//! `maos` and `maosctl` in the selected `target/debug`.
+//!
+//! Where the story's wording could not be met as written: the principal-bearing rows are appended by
+//! the test through the same `INSERT` the Host uses (a shell message that carries a principal id was
+//! not confirmed to reach a row body), and the simulated clock is the `now` argument of the
+//! production `expire_segments`, because a real `maos serve` reads the real clock and its floor is 184
+//! days.
+
+#[path = "support/binaries.rs"]
+mod binaries;
+
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output, Stdio};
+use std::sync::Arc;
+
+use maos_audit::host_signer::HostEvidenceSigner;
+use maos_cli::audit_rotation::DaemonSealer;
+use maos_iac::adapter::transparency_log::{
+    EvidenceMode, EvidenceStart, Stop, TransparencyLogAdapter,
+};
+use maos_journey_test::host::{text, workspace_root, Binaries, Host};
+use maos_journey_test::wait_until;
+use rusqlite::{Connection, OpenFlags};
+use serde_json::{json, Value};
+
+const CASSETTE: &str = "crates/maos-journey-test/cassettes/j0/shell-intro.json";
+const KEY_ENV: &str = "MAOS_AUDIT_KEY";
+const OUT_ENV: &str = "MAOS_JOURNEY_EVIDENCE_OUT";
+const PRINCIPAL_LEAFED: &str = "journey.leafed@example.org";
+const PRINCIPAL_UNLEAFED: &str = "journey.unleafed@example.org";
+const PRINCIPAL_RACED: &str = "journey.raced@example.org";
+const DAY_NS: u64 = 86_400_000_000_000;
+const FULL: &str = "100.0000";
+
+struct Journey {
+    host: Host,
+    binaries: Binaries,
+    key: PathBuf,
+    cases: PathBuf,
+    work: PathBuf,
+}
+
+fn read_only(host: &Host) -> Connection {
+    let conn = Connection::open_with_flags(
+        host.journal_path(),
+        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )
+    .expect("the audit store opens read-only");
+    conn.busy_timeout(std::time::Duration::from_secs(10)).unwrap();
+    conn
+}
+
+fn count(host: &Host, sql: &str) -> i64 {
+    read_only(host)
+        .query_row(sql, [], |r| r.get(0))
+        .unwrap_or_else(|e| panic!("{sql}: {e}"))
+}
+
+fn copy_tree(from: &Path, to: &Path) {
+    std::fs::create_dir_all(to).expect("create");
+    for entry in std::fs::read_dir(from).expect("read dir") {
+        let entry = entry.expect("entry");
+        let target = to.join(entry.file_name());
+        if entry.path().is_dir() {
+            copy_tree(&entry.path(), &target);
+        } else {
+            std::fs::copy(entry.path(), target).expect("copy");
+        }
+    }
+}
+
+impl Journey {
+    /// `maosctl args` under the Host's world and the operator audit key.
+    fn ctl(&self, args: &[&str]) -> Output {
+        self.host
+            .command(&self.binaries.maosctl)
+            .env(KEY_ENV, &self.key)
+            .args(args)
+            .output()
+            .expect("maosctl runs")
+    }
+
+    fn boot(&mut self) {
+        self.host.boot();
+        let host = &self.host;
+        assert!(
+            wait_until(120, "the cast and the evidence store", || {
+                let agents = host.agents();
+                agents.len() == 3
+                    && agents.iter().all(|(_, state)| state == "Running")
+                    && Connection::open_with_flags(
+                        host.journal_path(),
+                        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+                    )
+                    .and_then(|c| {
+                        c.query_row("SELECT backfill_done FROM tlog_state", [], |r| {
+                            r.get::<_, i64>(0)
+                        })
+                    })
+                    .is_ok_and(|done| done == 1)
+            }),
+            "the Host never came up with its evidence store active\n{}",
+            self.host.stderr()
+        );
+    }
+
+    /// Rows a Host component would append: kind 3, kernel-visible origin, the given body.
+    fn plant(&self, bodies: &[String]) {
+        let conn = Connection::open(self.host.journal_path()).expect("the live log");
+        conn.busy_timeout(std::time::Duration::from_secs(30)).unwrap();
+        for body in bodies {
+            conn.execute(
+                "INSERT INTO transparency_log
+                    (frame_id, timestamp_ns, spirit_pid, from_spirit_id, to_spirit_id, boot_nonce,
+                     capability_token, kind, intent, correlation_id, payload_redacted, origin)
+                 VALUES (randomblob(16), CAST(strftime('%s','now') AS INTEGER) * 1000000000, 0,
+                         'journey', '', 0, NULL, 3, 'journey.row', NULL, ?1, 1)",
+                [body.as_bytes()],
+            )
+            .expect("plant a row");
+        }
+    }
+
+    fn segments(&self) -> i64 {
+        count(&self.host, "SELECT count(*) FROM transparency_log_segments")
+    }
+
+    /// `audit rotate` through the door until one more segment exists.
+    fn rotate(&self) {
+        let want = self.segments() + 1;
+        assert!(
+            wait_until(90, "a sealed segment", || {
+                let out = self.ctl(&["audit", "rotate"]);
+                assert!(out.status.success(), "audit rotate: {}", text(&out));
+                self.segments() >= want
+            }),
+            "the rotation sealed nothing\n{}",
+            self.host.stderr()
+        );
+    }
+
+    fn export(&self, name: &str) -> (Output, PathBuf) {
+        let out = self.work.join(name);
+        let output = self.ctl(&["audit", "export-evidence", "--out", &out.to_string_lossy()]);
+        (output, out)
+    }
+
+    fn export_ok(&self, name: &str) -> PathBuf {
+        let (output, out) = self.export(name);
+        assert!(output.status.success(), "export {name}: {}", text(&output));
+        let report: Value = serde_json::from_slice(&output.stdout).expect("the export prints JSON");
+        assert!(
+            report["warning"]
+                .as_str()
+                .is_some_and(|w| w.contains("five committed columns") && w.contains("forget completion row")),
+            "the export warns: {report}"
+        );
+        assert!(!out.with_extension("partial").exists());
+        out
+    }
+
+    /// The trust file of this Host's current origin, written beside the bundle, not in it.
+    fn trust(&self, bundle: &Path, name: &str) -> PathBuf {
+        let index: Value =
+            serde_json::from_slice(&std::fs::read(bundle.join("evidence.json")).expect("index"))
+                .expect("index json");
+        let log_id = index["origin"]
+            .as_str()
+            .and_then(|o| o.strip_prefix("maos/tlog/v1/"))
+            .expect("an origin")
+            .to_owned();
+        let path = self.work.join(format!("{name}-trust.json"));
+        let out = self.ctl(&[
+            "audit",
+            "trust-file",
+            "--log-id",
+            &log_id,
+            "--output",
+            &path.to_string_lossy(),
+        ]);
+        assert!(out.status.success(), "trust-file: {}", text(&out));
+        path
+    }
+
+    fn verify(&self, trust: &Path, bundle: &Path) -> (i32, Value, String) {
+        let script = workspace_root().join("tools/verify-evidence/verify.py");
+        let out = Command::new("python3")
+            .arg(script)
+            .arg("--trust")
+            .arg(trust)
+            .arg("--json")
+            .arg(bundle)
+            .output()
+            .expect("python3 runs");
+        let shown = String::from_utf8_lossy(&out.stdout).into_owned();
+        let verdict = serde_json::from_str(&shown).unwrap_or(Value::Null);
+        (out.status.code().expect("an exit status"), verdict, shown)
+    }
+
+    /// Verify one case and leave it for the clean room.
+    fn case(&self, name: &str, bundle: &Path, trust: &Path, expected: Value) -> Value {
+        let (exit, verdict, shown) = self.verify(trust, bundle);
+        assert_eq!(
+            Some(exit),
+            expected["exit"].as_i64().map(|e| e as i32),
+            "case {name}: {shown}"
+        );
+        assert_eq!(verdict["classes"], expected["classes"], "case {name}: {shown}");
+        for share in ["of_head", "of_accounted"] {
+            if let Some(want) = expected.get(share) {
+                assert_eq!(&verdict["shares"][share]["percent"], want, "case {name} {share}: {shown}");
+            }
+        }
+        let case = self.cases.join(name);
+        std::fs::create_dir_all(&case).expect("case dir");
+        copy_tree(bundle, &case.join("bundle"));
+        std::fs::copy(trust, case.join("trust.json")).expect("trust");
+        std::fs::write(case.join("expected.json"), expected.to_string()).expect("expected");
+        verdict
+    }
+}
+
+/// The production adapter over the stopped Host's files, with the operator key: what an offline
+/// `maosctl audit` verb and the Host itself use.
+fn offline_adapter(host: &Host, key: &Path) -> (TransparencyLogAdapter, Arc<HostEvidenceSigner>) {
+    let db = host.journal_path();
+    let seed = maos_domain::audit_key::load_audit_key_seed(&Some(key.to_path_buf()))
+        .expect("the audit key");
+    let tl = TransparencyLogAdapter::open_with_global_legal_holds(&db, &db, 0x36).expect("open");
+    tl.install_segment_sealer(Arc::new(DaemonSealer::new(seed, None, None)))
+        .expect("sealer");
+    let audit = db.parent().expect("audit dir").to_path_buf();
+    let signer = Arc::new(HostEvidenceSigner::new(audit, None, Box::new(move || Ok(seed))));
+    let recorder = Arc::clone(&signer);
+    match tl
+        .start_evidence(EvidenceMode::Attach, Arc::clone(&signer), &move || {
+            recorder.record_keys()
+        })
+        .expect("attach")
+    {
+        EvidenceStart::Running { .. } => {}
+        other => panic!("the evidence store did not attach: {other:?}"),
+    }
+    (tl, signer)
+}
+
+#[test]
+fn evidence_core_36() {
+    let root = workspace_root();
+    let binaries = Binaries {
+        maos: PathBuf::from(binaries::resolve("maos", option_env!("CARGO_BIN_EXE_maos"))),
+        maosctl: PathBuf::from(binaries::resolve("maosctl", None)),
+    };
+    let mut host = Host::new(binaries.clone(), root.join(CASSETTE), "");
+    let key = host.dir.join("audit.key");
+    let keygen = host.ctl(&["audit", "keygen", "--output", &key.to_string_lossy()]);
+    assert!(keygen.status.success(), "keygen: {}", text(&keygen));
+    // One checkpoint a day: the Host signs at boot and then only when an export forces a head, so
+    // a row planted between two exports really is not covered yet.
+    host.write_config_with(
+        "audit_checkpoint_interval_secs = 86400\n",
+        &format!(
+            "[[host.spirits]]\nmanifest = '{}/spirits/hello-spirit/manifest.toml'\n",
+            root.display()
+        ),
+    );
+    host.set_boot_env(KEY_ENV, &key.to_string_lossy());
+    let work = host.dir.join("work");
+    std::fs::create_dir_all(&work).expect("work dir");
+    let cases = std::env::var_os(OUT_ENV)
+        .map(PathBuf::from)
+        .unwrap_or_else(|| host.dir.join("cases"));
+    std::fs::create_dir_all(&cases).expect("cases dir");
+    let mut j = Journey {
+        host,
+        binaries,
+        key,
+        cases,
+        work,
+    };
+
+    // 1. A real Host, a fresh log.
+    j.boot();
+    let backfill: String = read_only(&j.host)
+        .query_row("SELECT body FROM tlog_receipt WHERE kind = 'backfill'", [], |r| r.get(0))
+        .expect("the one backfill receipt");
+    assert!(
+        backfill.contains("leaf_count_at_backfill=0"),
+        "a fresh Host activates before its first row, so nothing is backfilled: {backfill}\n{}",
+        j.host.stderr()
+    );
+
+    // 2. Two generations of sealed segments, a principal row in the first.
+    j.plant(&[
+        format!("generation one names {PRINCIPAL_LEAFED}"),
+        "generation one filler".to_owned(),
+    ]);
+    j.rotate();
+    j.plant(&["generation two filler".to_owned(), "generation two filler b".to_owned()]);
+    j.rotate();
+    assert_eq!(j.segments(), 2);
+
+    // 3. The row that is leafed, then the row no head covers, then a forget that scrubs both.
+    let warmup = j.export_ok("warmup");
+    assert!(warmup.join("evidence.json").is_file());
+    j.plant(&[format!("not yet leafed names {PRINCIPAL_UNLEAFED}")]);
+    let covered_before = count(&j.host, "SELECT signed_size FROM tlog_state");
+    for principal in [PRINCIPAL_LEAFED, PRINCIPAL_UNLEAFED] {
+        let forget = j.ctl(&["forget", "--principal", principal]);
+        assert!(forget.status.success(), "forget {principal}: {}", text(&forget));
+    }
+    let scrubbed = count(&j.host, "SELECT count(*) FROM tlog_shred");
+    assert!(
+        scrubbed >= 1,
+        "a leafed row was scrubbed, its commitment is kept (shred rows: {scrubbed}, signed size {covered_before})"
+    );
+    assert!(
+        count(&j.host, "SELECT count(*) FROM tlog_receipt WHERE kind = 'scrub'") >= 1,
+        "and its scrub is receipted"
+    );
+
+    // 4. An export raced by a scrub.
+    j.plant(&[format!("raced row names {PRINCIPAL_RACED}")]);
+    let raced_out = j.work.join("raced");
+    let exporter = j
+        .host
+        .command(&j.binaries.maosctl)
+        .env(KEY_ENV, &j.key)
+        .args(["audit", "export-evidence", "--out"])
+        .arg(&raced_out)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("the racing export");
+    let forget = j.ctl(&["forget", "--principal", PRINCIPAL_RACED]);
+    assert!(forget.status.success(), "the racing forget: {}", text(&forget));
+    let raced = exporter.wait_with_output().expect("the racing export ends");
+    assert!(
+        !j.work.join("raced.partial").exists(),
+        "no public partial bundle remains: {}",
+        text(&raced)
+    );
+    if raced.status.success() {
+        let trust = j.trust(&raced_out, "raced");
+        let (exit, _, shown) = j.verify(&trust, &raced_out);
+        assert!(matches!(exit, 0 | 3), "a bundle that was published verifies: {shown}");
+    } else {
+        let said = String::from_utf8_lossy(&raced.stderr).into_owned();
+        assert!(
+            ["evidence_export_raced_erasure", "evidence_export_erasure_open"]
+                .iter()
+                .any(|code| said.contains(code)),
+            "a raced export is refused with a typed code: {said}"
+        );
+        assert!(!raced_out.exists(), "a refused export published nothing");
+    }
+
+    // 5. The fresh Host's bundle, the trust file and the clean-room verdict.
+    let fresh = j.export_ok("fresh");
+    let trust = j.trust(&fresh, "fresh");
+    let verdict = j.case(
+        "fresh",
+        &fresh,
+        &trust,
+        json!({"exit": 0, "classes": [], "of_head": FULL, "of_accounted": FULL}),
+    );
+    assert!(verdict["counts"]["scrubbed"].as_i64().unwrap_or(0) >= 1, "{verdict}");
+    // The same bundle without its checkpoint note: a typed failure, not a pass.
+    let headless = j.work.join("headless");
+    copy_tree(&fresh, &headless);
+    std::fs::remove_file(headless.join("checkpoint.note")).expect("remove the note");
+    j.case(
+        "no-note",
+        &headless,
+        &trust,
+        json!({"exit": 1, "classes": ["evidence_required_missing"]}),
+    );
+
+    // 6. Two generations of expiry on a simulated clock, over the stopped Host's files.
+    j.host.stop();
+    {
+        let (tl, _signer) = offline_adapter(&j.host, &j.key);
+        for _ in 0..40 {
+            let report = tl.run_cycle(&|| false).expect("a covering head");
+            if !matches!(report.stop, Stop::AttemptsExhausted | Stop::Interrupted) {
+                break;
+            }
+        }
+        // A year and more later: both generations are older than the 184 day floor.
+        let far = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("clock")
+            .as_nanos() as u64
+            + 400 * DAY_NS;
+        let expired = tl.expire_segments(184, far).expect("the simulated-clock expiry");
+        assert_eq!(expired, vec![1, 2], "both generations expire");
+    }
+    j.boot();
+    let expired_bundle = j.export_ok("expired");
+    let trust = j.trust(&expired_bundle, "expired");
+    let verdict = j.case(
+        "expired",
+        &expired_bundle,
+        &trust,
+        // The expired positions are accounted by their ranges and are not verified rows, so the
+        // share of the head is below 100% and the share of the accounted denominator is not.
+        json!({"exit": 0, "classes": [], "of_accounted": FULL}),
+    );
+    assert!(verdict["counts"]["expired"].as_i64().unwrap_or(0) >= 4, "{verdict}");
+
+    // 7. Downgrade, mutate, upgrade.
+    j.host.stop();
+    {
+        let old_binary = Connection::open(j.host.journal_path()).expect("a writer without the interlock");
+        old_binary.busy_timeout(std::time::Duration::from_secs(30)).unwrap();
+        let update = old_binary.execute("UPDATE transparency_log SET intent = 'x' WHERE rowid = 1", []);
+        assert!(
+            update.as_ref().is_err_and(|e| e.to_string().contains("writer not tlog-aware")),
+            "the interlock stops an UPDATE: {update:?}"
+        );
+        // The one mutation a guard cannot stop: replace a covered row in place.
+        old_binary
+            .execute(
+                "INSERT OR REPLACE INTO transparency_log
+                    (rowid, frame_id, timestamp_ns, spirit_pid, from_spirit_id, to_spirit_id,
+                     boot_nonce, capability_token, kind, intent, correlation_id, payload_redacted, origin)
+                 SELECT rowid, frame_id, timestamp_ns, spirit_pid, from_spirit_id, to_spirit_id,
+                        boot_nonce, capability_token, kind, intent, correlation_id,
+                        X'7265706c6163656420756e646572206120646f776e6772616465', origin
+                 FROM transparency_log WHERE rowid = (SELECT max(rowid) FROM transparency_log WHERE kind = 3)",
+                [],
+            )
+            .expect("an old binary replaces a covered row");
+    }
+    j.boot();
+    let (refused, refused_out) = j.export("replaced");
+    assert!(!refused.status.success(), "{}", text(&refused));
+    assert!(
+        String::from_utf8_lossy(&refused.stderr).contains("evidence_store_diverged"),
+        "the replaced row is found by the export's recompute: {}",
+        text(&refused)
+    );
+    assert!(!refused_out.exists() && !j.work.join("replaced.partial").exists());
+
+    // The operator ends the break explicitly: a new origin, backfilled over the existing rows.
+    j.host.stop();
+    let new_origin = j.ctl(&["audit", "new-origin"]);
+    assert!(new_origin.status.success(), "new-origin: {}", text(&new_origin));
+    j.boot();
+    let backfilled = j.export_ok("backfilled");
+    let trust = j.trust(&backfilled, "backfilled");
+    j.case(
+        "activated-over-rows",
+        &backfilled,
+        &trust,
+        json!({"exit": 3, "classes": [], "of_accounted": FULL}),
+    );
+    j.host.stop();
+}

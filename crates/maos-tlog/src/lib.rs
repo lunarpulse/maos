@@ -17,6 +17,8 @@
 //! * [`signer_state`], [`continuity`], [`activate`], [`resume`], [`cycle_lock`] (story 36.2-D): the
 //!   signer state file, its comparison with the database, activation and `new-origin`, `resume`
 //!   and the cycle flock.
+//! * [`bundle`] (story 36.3): the byte forms of an evidence bundle (the records of `rows.jsonl`, the
+//!   signed index, the tar header), pure like [`leaf`].
 //! * [`prune`], [`since`], [`leaves`]: the checkpoint retention job, the store-side answer to a
 //!   request for proof from an earlier size, and the leaf hashes recomputed from the rows.
 //!
@@ -25,6 +27,7 @@
 //! database on its own, never touches the append path and never sees a private key; it never
 //! hashes or signs while it holds the log mutex or a write transaction.
 
+pub mod bundle;
 #[cfg(feature = "store")]
 pub mod activate;
 #[cfg(feature = "store")]
@@ -49,6 +52,8 @@ pub mod note;
 pub mod op;
 #[cfg(feature = "store")]
 pub mod pace;
+#[cfg(feature = "store")]
+pub mod partials;
 pub mod proof;
 #[cfg(feature = "store")]
 pub mod prune;

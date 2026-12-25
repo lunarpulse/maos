@@ -11,10 +11,12 @@
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
+use std::time::Duration;
 
+use maos_control::OperatorOutcome;
 use maos_iac::adapter::transparency_log::{
-    parse_checkpoint_interval, CheckpointInterval, TransparencyLogAdapter,
-    DEFAULT_CHECKPOINT_INTERVAL, ENV_CHECKPOINT_INTERVAL_SECS,
+    parse_checkpoint_interval, CheckpointInterval, EvidenceError, EvidenceMode, EvidenceStart,
+    ExportError, TransparencyLogAdapter, DEFAULT_CHECKPOINT_INTERVAL, ENV_CHECKPOINT_INTERVAL_SECS,
 };
 
 /// The interval the environment (and so the Host file's `audit_checkpoint_interval_secs`) sets.
@@ -26,6 +28,88 @@ pub fn interval_from_env() -> Result<CheckpointInterval, String> {
         Ok(value) if !value.is_empty() => parse_checkpoint_interval(&value)
             .map_err(|why| format!("{ENV_CHECKPOINT_INTERVAL_SECS}: {why}")),
         _ => Ok(CheckpointInterval::Every(DEFAULT_CHECKPOINT_INTERVAL)),
+    }
+}
+
+/// How long the door verb waits for the evidence store to start and a backfill to end before it
+/// refuses (`checkpoint_backfill_incomplete`, naming the progress). It stays below the route's
+/// own budget, so the refusal reaches the operator instead of a `handler_still_running`.
+const EXPORT_DOOR_WAIT: Duration = Duration::from_secs(10);
+
+/// The `audit export-evidence` door verb: export a bundle through the adapter this Host serves,
+/// whose cycle task owns the cycle lock. The refusals the contract names are `Conflict` (the
+/// operator can act on them); a store that cannot be read, a store that does not reproduce its
+/// head and a write that failed are `Failed`.
+pub fn export_now(
+    tl: &TransparencyLogAdapter,
+    out: &str,
+    audit_bundle: Option<&str>,
+) -> OperatorOutcome {
+    let Some(dir) = tl.segments_dir().and_then(Path::parent) else {
+        return OperatorOutcome::Conflict {
+            code: EvidenceError::NotActive.code().into(),
+            detail: "this Transparency Log is not a file with an audit directory".into(),
+        };
+    };
+    match maos_cli::evidence::export_evidence_on(
+        tl,
+        dir,
+        Path::new(out),
+        audit_bundle.map(Path::new),
+        EXPORT_DOOR_WAIT,
+    ) {
+        Ok(outcome) => OperatorOutcome::Completed(maos_cli::evidence::export_report(&outcome)),
+        Err(error) => {
+            let (code, detail) = (error.code().to_owned(), error.to_string());
+            match error {
+                ExportError::StoreUnreadable(_)
+                | ExportError::StoreDiverged(_)
+                | ExportError::Io(_) => OperatorOutcome::Failed { code, detail },
+                _ => OperatorOutcome::Conflict { code, detail },
+            }
+        }
+    }
+}
+
+/// Activate the evidence store of a Host whose log has no row yet, BEFORE this boot appends its
+/// first one (story 36.3, `E36-REQ-24`). The verifier exits 0 only when `leaf_count_at_backfill` is
+/// 0, so a fresh Host must activate over an empty log; the cycle task activates later and would find
+/// the boot's own rows (the crypto-provider journal row, for one) and backfill them. A log that
+/// holds a row, a segment or a pending operation, a Host that does not serve, an interval of `none`
+/// and any activation step that cannot be taken yet are left to the cycle task, which activates as
+/// it always did (and the bundle then says, truthfully, that history was backfilled).
+pub fn activate_before_first_row(tl: &Arc<TransparencyLogAdapter>, serve: bool) {
+    if !serve {
+        return;
+    }
+    let Some(dir) = tl.segments_dir().and_then(Path::parent).map(Path::to_path_buf) else {
+        return;
+    };
+    if !matches!(interval_from_env(), Ok(CheckpointInterval::Every(_))) {
+        return;
+    }
+    let empty = tl.max_insertion_id().is_ok_and(|id| id == 0)
+        && tl.segment_registry().is_ok_and(|registry| registry.is_empty());
+    if !empty {
+        return;
+    }
+    let Ok(policy) = maos_audit::signature::SignaturePolicy::from_env() else {
+        return;
+    };
+    if policy.check_signers().is_err() {
+        return;
+    }
+    let Ok(signer) = maos_cli::evidence::host_evidence_signer(&dir) else {
+        return;
+    };
+    let signer = Arc::new(signer);
+    let recorder = Arc::clone(&signer);
+    match tl.start_evidence(EvidenceMode::Activate, signer, &move || {
+        recorder.record_keys()
+    }) {
+        Ok(EvidenceStart::Running { .. }) => {}
+        Ok(other) => eprintln!("maos: audit checkpoint: activation is left to the cycle: {other:?}"),
+        Err(error) => eprintln!("maos: audit checkpoint: activation is left to the cycle: {error}"),
     }
 }
 
@@ -69,6 +153,9 @@ pub fn spawn_evidence_cycle(tl: Arc<TransparencyLogAdapter>, serve: bool) -> Opt
         .segments_dir()
         .and_then(Path::parent)
         .map(Path::to_path_buf)?;
+    // A killed export leaves its `.partial`: every start removes the artifacts of dead exporters.
+    // A failure leaves them for the next export, which removes them first.
+    let _ = tl.remove_stale_export_partials();
     let interval = match interval_from_env() {
         Ok(interval) => interval,
         Err(why) => {

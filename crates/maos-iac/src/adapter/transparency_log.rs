@@ -85,6 +85,14 @@ mod expiry;
 #[cfg(test)]
 #[path = "transparency_log/tests/expiry_tests/mod.rs"]
 mod expiry_tests;
+// E36 story 36.3: the evidence exporter.
+mod export;
+pub use export::{
+    BundleForm, ExportError, ExportOutcome, ExportRequest, ExportStage, HeadCheck, EXPORT_WARNING,
+};
+#[cfg(test)]
+#[path = "transparency_log/tests/export_tests/mod.rs"]
+mod export_tests;
 mod rotation;
 pub use expiry::{ExpiryReport, ExpirySkip};
 pub use rotation::{
