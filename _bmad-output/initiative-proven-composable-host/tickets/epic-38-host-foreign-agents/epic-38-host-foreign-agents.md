@@ -49,6 +49,8 @@ Each requirement has exactly one owning story. A prerequisite may provide machin
 - R9 (owner 38.9, AD-13, INV-3): A stop of a foreign run fences its operations first, then revokes run authority, cancels in-flight work and the ACP turn, terminates the process tree and verifies termination, through hooks E42's shared stop sequence calls. A dispatched, unsettled operation is recorded ambiguous, never retried and never reported retracted. This story builds no second stop sequence and declares no timing bound.
 - R10 (owner 38.10, INV-4, INV-6, INV-11): The frozen local real case runs end to end with the real agent and a deterministic local backend. The receiving end matches the expected effects by content and Host-issued operation id: each allowed effect exactly once in order, and none of a denied, held-then-refused, budget-refused or post-stop effect; the exported bundle verifies offline; its decoded rows hold no payload; every unsupported path is a claim boundary in `RELEASE-HOLDS.md`.
 
+- R11 (owner 38.11, INV-2, INV-3, INV-5, INV-11; moved from E39's v1.0.0 39.7): A foreign Spirit is a directed-task target. One task is one fresh ACP session; the run's operation rows carry the task id and attempt id; `end_turn` alone completes a task, every other outcome maps through a closed table of existing reason words, and an unknown one never completes; agent text reaches the artifact only; a pending hold or a native halt keeps the task running and is readable by Spirit; the foreign class is never re-run. E38 builds the runner, E39 the faces.
+
 ## Entry condition
 
 Before E38 starts, the versioned real-case corpus is committed and frozen in the existing fixture register, with an order rule that lists only paths new to E38 (the checker walks the whole history of each listed path), so every implementation commit is a descendant of the freeze commit. Story 38.1 runs the existing `cargo xtask check-fixture-frozen` in its verify line; no gate is written and no story owns the corpus. OD-1 is ruled (operator, 2026-12-25: Docker Agent v1.174.0); the freeze still needs OD-2 (which binary the image carries) and OD-3 (where the image is built and staged), because `agent.lock` records both. The spine's "first story" (AD-6) and "before E38's first story" (AD-12) both hold with 38.1 as the bump. Details are in the contract.
@@ -67,6 +69,7 @@ Before E38 starts, the versioned real-case corpus is committed and frozen in the
 | 38.8 | R8 | 38.1, 38.3, 38.4 | WASM inference and tool imports |
 | 38.9 | R9 | 38.4, 38.5, 38.6 | foreign-run stop hooks |
 | 38.10 | R10 | 38.6 to 38.9; E36 verifier | the real-case journey and claim boundaries |
+| 38.11 | R11 | 38.4, 38.5, 38.6, 38.9; E43.5 | a foreign agent as a directed-task target (moved from E39; E39's 39.8 and 39.9 follow it) |
 
 38.8 may run beside 38.5 to 38.7: it touches `maos-wasm-host` and the router guard, not the proxy or launch code. The cross-epic prerequisites are in the story descriptions and the index entry, not in local `after` numbers.
 
@@ -86,6 +89,7 @@ No E38 story needs a paid model call. The real agent talks to the corpus backend
 | 38.8 | No (WASM guest) | None | A local stub for the model and tool endpoints |
 | 38.9 | One stop of a real run; hostile children are fixtures | None | A scripted turn that holds a tool call open |
 | 38.10 | Yes, every case | None | The full corpus script |
+| 38.11 | Recorded real-agent transcript; stop reasons by fixture | None | The recorded transcript and the corpus backend script |
 
 E40's scoring may use paid calls; that is not an E38 gate.
 

@@ -563,3 +563,59 @@ references = [
   "architecture — _bmad-output/initiative-proven-composable-host/tickets/epic-36-evidence-core/arch-epic-epic-36-evidence-core/contract.yaml (evidence_bundle, verifier)",
 ]
 notes = ["Fact that changed the story: with Docker Agent, the container form cannot be a real-agent case (the agent speaks ACP only), the release binary is unsigned (OD-2) and telemetry is off only by environment; each is a claim boundary here, and the backend must treat an unscripted request as a failure because the agent may send requests (compaction) the script does not expect."]
+
+[[entry]]
+id = 11
+type = "story"
+title = "A directed task reaches a foreign agent as one ACP session and ends by a closed table of stop reasons"
+description = "Moved from E39's v1.0.0 story 39.7 (ask: epic-39 asks/entry-38.11.md). Register a `TaskRunner` (`crates/maos-bin/src/directed_task.rs`, trait at :213, `DirectedTasks::register` :518) per foreign Spirit over 38.6's ACP client so the Spirit is directable (`is_directable` :547) and an alias for it boots on the A2A listener (`a2a_listener.rs:311-316`) and the door. One task is one fresh ACP session in the Spirit's run (`session/new`, `cwd = /tmp`, no MCP servers; the session is closed with `session/close`, which the real agent advertises, when the task ends). Tasks of one Spirit are serialised by its pump (one task at a time), so a task's prompt is the only prompt in flight and never preempts another turn; 38.6's one-prompt-at-a-time rule and the real agent's `a new session/prompt cancels the running turn` therefore never meet. The prompt is the task text; the attempt id and the task id (from E43's `AttemptContext`, `crates/maos-bin/src/task_attempt.rs:85-97` in the E43 tree) are passed to the run so every operation row (decided, dispatched, settled, refused, ambiguous) of that session carries `task_id` and `attempt_id`. `end_turn` completes with the answer through the existing redaction before the store. Every other outcome maps to an existing reason word only (the store writes no others): `refusal` -> `inference_refused`; `max_tokens` and `max_turn_requests` -> `no_answer`; `cancelled`, a stop by the Host, an agent exit or a shim exit -> `session_ended`; the turn budget -> `deadline_exceeded` (it wins over the `cancelled` its own cancel produces); an unknown stop reason -> `no_answer`, never completed; a JSON-RPC error on the prompt (the real agent reports fatal runtime failures as -32603 with a runtime code, docs/features/acp/index.md:167) -> `no_answer` with the code dropped (an inference: the reason-word set is E43's). Agent text reaches the artifact only. A pending approval hold or a native halt keeps the task `running` (38.4 waits and decides again). Expose a read of pending holds keyed by Spirit and by deadline: `ApprovalHold::pending` (`approval_hold.rs:114`) is unkeyed but each `PendingApproval` carries `target = spirit:<id>` and a deadline (`maos-domain approval_hold.rs:108-121`), so the read filters on it. Give the foreign Spirit a pid and an id in the halt registry (`halt_metadata_for_spirit`, `halt/mod.rs:417`; the run's lease is already spawned with a pid, `worker_spawn.rs:1673-1686`). The runner declares class `foreign.<spirit>` with effect `unknown`, so the E43 gate never re-runs a foreign task. Adds the row `foreign_task_runner`."
+verify = "Against the frozen corpus's deterministic backend and a recorded ACP transcript of the real agent (no paid call): each stop reason of the corpus ends in its row; an answer containing a state word (for example INPUT_REQUIRED) changes nothing but the artifact; a held operation keeps the task running and, approved, the same task completes; a native halt raised on the run is visible by Spirit; the turn deadline ends deadline_exceeded; two tasks never share a session and never overlap; the alias boots; operation rows of a run carry the task id and attempt id; a foreign task is never re-run by recovery. Planted reds: treat an unknown stop reason as completed; copy agent text into a status; reuse a session across tasks; complete without the redaction; register no runner while marking the Spirit directable; drop the task id from an operation row; declare the foreign class re-runnable."
+acceptance = [
+  "AC1: registering the runner makes `is_directable(<foreign spirit>)` true and an `expose` alias for it boots on the A2A listener and the door; with no runner registered the same alias refuses at boot (`its Spirit is not directable on this Host`).",
+  "AC2: two tasks submitted to one foreign Spirit open two different ACP sessions (distinct session ordinals in the `acp.session_started` rows), the second opening after the first closed, and no prompt is sent while another is outstanding.",
+  "AC3: for each of end_turn, refusal, max_tokens, max_turn_requests, cancelled, a Host stop, an agent exit, an unknown stop string and a prompt error the task ends in exactly the row of the table above and nothing else; `end_turn` alone is `completed`.",
+  "AC4: an agent answer that contains `INPUT_REQUIRED`, `FAILED` or `COMPLETED` changes no task state; it appears only in the sealed artifact, after redaction.",
+  "AC5: with a held operation the task stays `running` and the pending-hold read, filtered by the Spirit, returns it with its deadline; after approval the same task id completes; after expiry the operation is refused and the task ends by the agent's own stop reason.",
+  "AC6: a native halt raised for the foreign Spirit's pid is returned by `halt_metadata_for_spirit` and keeps its task `running` until resolved.",
+  "AC7: the turn budget elapsing sends `session/cancel` and ends the task `deadline_exceeded`, not `session_ended`.",
+  "AC8: every decided, dispatched, settled, refused and ambiguous row of a task's session carries its `task_id` and `attempt_id`; a second attempt of the same task carries a new attempt id and the same task id.",
+  "AC9: `may_rerun` for the foreign class refuses with the unknown-effect refusal; a recovered foreign task fails typed and is not re-dispatched.",
+]
+anchors = [
+  "crates/maos-bin/src/directed_task.rs:213 — `TaskRunner` (E43 tree: /mnt/build/wt/e43/crates/maos-bin/src/directed_task.rs:274, `run(attempt bytes, text, assertion)`, one task at a time per Spirit :268); :518 — `register`; :547 — `is_directable`",
+  "crates/maos-bin/src/a2a_listener.rs:311-316 — an exposed alias must name a directable Spirit",
+  "crates/maos-bin/src/installed_spirits.rs:517 — `port.turn_budget()` is the installed Spirit's deadline; a foreign Spirit has no port, so the runner takes the same budget value from its configuration (suitability for Docker Agent unconfirmed)",
+  "/mnt/build/wt/e43/crates/maos-bin/src/task_attempt.rs:68-84 — `effect_key` and `is_known_class` (knows only Mira's classes and `installed.<spirit>`: a `foreign.<spirit>` class is an E43 change this story needs); :85-97 — `AttemptContext` (task id, attempt id bytes, attempt number, class, effect key); :119-130 — `may_rerun` inputs",
+  "crates/maos-bin/src/approval_hold.rs:114 — `pending`; crates/maos-domain/src/approval_hold.rs:108-121 — `PendingApproval { target: spirit:<id>, expires_at_secs }`",
+  "crates/maos-kernel-core/src/halt/mod.rs:417 — `halt_metadata_for_spirit`; crates/maos-bin/src/halt_carry.rs:38-60 — `carry_over` takes a `(spirit id, pid)` cast (whether a foreign Spirit joins it is unconfirmed; E39's 39.9 observes it)",
+  "crates/maos-bin/src/worker_spawn.rs:1673-1686 — the egress lease is spawned with `spirit_pid` and the Spirit id",
+  "docker-agent@v1.174.0: pkg/acp/agent.go:402 — session close is advertised; :804-811 — cancelled stop reason; docs/features/acp/index.md:153-167 — the five stop reasons and the -32603 fatal error; :171 — a new prompt cancels the running turn; :321-325 — close joins the turn and background work",
+]
+planted_reds = [
+  "stop-reason table — map an unknown stop string to completed; red",
+  "agent text — copy an answer into a status or reason; red",
+  "session reuse — send a second task on the first task's session; red",
+  "redaction — complete without the redaction; red",
+  "directability — mark the Spirit directable with no runner registered; red",
+  "operation rows — drop the task id from one row kind; E39's join check J7 must fail",
+  "re-run — declare the foreign class `side_effect_free`; the recovery gate test must go red",
+  "deadline — let the cancel's `cancelled` win over the budget; red",
+]
+paid_call = "None. The recorded real-agent transcript and the corpus backend script are the replayed alternative; hostile stop reasons are fixtures."
+covers = ["R11"]
+okrs = ["OKR-3"]
+invariants = ["INV-2", "INV-3", "INV-5", "INV-11"]
+moves = "INV-3 (a directed task is governed like any foreign run), INV-11 (agent text only in the artifact)"
+context = ["crates/maos-bin/src/directed_task.rs", "crates/maos-bin/src/a2a_listener.rs", "crates/maos-bin/src/approval_hold.rs", "crates/maos-domain/src/approval_hold.rs", "crates/maos-kernel-core/src/halt/mod.rs", "crates/maos-bin/src/halt_carry.rs", "crates/maos-bin/src/installed_spirits.rs"]
+needs = ["38.4 holds", "38.5 launch", "38.6 ACP client", "38.9 stop hooks (the Host-stop row)", "E43.5 attempt context and a `foreign.<spirit>` class in `is_known_class` (an E43 change to ask for)", "E39 owns the faces; 39.8 and 39.9 depend on this story"]
+after = [4, 5, 6, 9]
+hitl = false
+risk = "high"
+refine = true
+plan_checkpoint = true
+references = [
+  "ask — _bmad-output/initiative-proven-composable-host/tickets/epic-39-reachable-from-other-substrates/asks/entry-38.11.md",
+  "architecture — _bmad-output/initiative-proven-composable-host/tickets/epic-38-host-foreign-agents/arch-epic-epic-38-host-foreign-agents/contract.yaml (foreign_runner, operation_rows, holds_read, halt_identity)",
+  "architecture — _bmad-output/initiative-proven-composable-host/tickets/epic-38-host-foreign-agents/arch-epic-epic-38-host-foreign-agents/arch-epic-epic-38-host-foreign-agents.md (D13)",
+]
+notes = ["Needs checked against E38's own stories: one session per task meets 38.6's one-prompt-at-a-time rule because tasks of a Spirit are serialised; the hold read needs no store change because `PendingApproval` already names the Spirit; the closed stop-reason table needed one added row (prompt error) and the real agent's budget error has no MAOS meaning; E43's operation-row side is task_attempt.rs, whose class list must learn `foreign.<spirit>`; E38's `okr` note stands: E38 builds the runner, E39 the faces.", "Unconfirmed: a second `session/new` after `session/close` in one real-agent process works; the real agent's turn deadline suits the existing turn budget."]

@@ -8,6 +8,7 @@ consumers:
   operation_gate: [E38, E39, E42]
   real_case: [E38, E39, E40]
   foreign_stop_hooks: [E38, E40, E42]
+  foreign_runner: [E38, E39, E43]
 
 entry_condition:                 # not a story and not a requirement: E38 does not start until it holds
   corpus: "crates/maos-eval/fixtures/real-case-v1/ is committed, its row in xtask/frozen-fixtures.toml is state = frozen with its tree_sha256, and an [[epic_order]] row exists for the subject pattern ^\\w+\\((?:pch/|epic-)?38\\.(?:[1-9]|10)(?:-?[A-Za-z][A-Za-z0-9]*)?\\)!?:"
@@ -164,6 +165,7 @@ operation_gate:                  # owner 38.3 (core), 38.4 (holds); consumed by 
   credential: "A foreign lease carries a credential per exact vetted provider authority (host, port, scheme as vetted) and nothing for any other destination. request_head inserts a credential only when the vetted destination equals such an authority; every other request leaves with no vendor credential. Today a lease holds one credential inserted into every request (egress.rs:201-239, proxy.rs:944-949,1221-1240); the foreign profile replaces that, existing Worker leases keep it."
   operation:
     fields: [run_id, seq, operation_id, kind, method, vetted_authority, vetted_addresses, request_head_effective, body_len, body_sha256]
+    task_binding: "for an operation made inside a directed task (38.11) the row also carries task_id and attempt_id (E43 AttemptContext, crates/maos-bin/src/task_attempt.rs:85-97 in the E43 tree); they are Host-issued identifiers, not agent strings, and are row fields only, not part of the permit digest"
     kind: [net_http, fs_read, fs_write, inference_import, tool_import]
     seq: "per-run monotonic, assigned by the Host"
     operation_id: "random 128-bit, Host-issued at decision; it is the correlation key of every later row for this operation"
@@ -260,10 +262,24 @@ evidence:                        # owner 38.10
   okr: "E38 does not score OKR-3. E39 owns outside calling; E40 owns the three-judge scoring and any local LLM judge."
   unsupported_claims: RELEASE-HOLDS.md
 
+foreign_runner:                  # owner 38.11 (moved from E39's v1.0.0 39.7; ask epic-39 asks/entry-38.11.md)
+  runner: "a TaskRunner registered per foreign Spirit (directed_task.rs:213, register :518) over 38.6's client; the Spirit becomes directable (is_directable :547) and an alias for it boots (a2a_listener.rs:311-316)"
+  session: "one fresh ACP session per task (cwd /tmp, no MCP servers), closed with session/close at the end; tasks of one Spirit are serialised by its pump, so one prompt is in flight and 38.6's one-prompt-at-a-time rule holds against the real agent's 'a new prompt cancels the running turn'"
+  stop_reason_table: {end_turn: completed, refusal: inference_refused, max_tokens: no_answer, max_turn_requests: no_answer, cancelled: session_ended, host_stop: session_ended, agent_or_shim_exit: session_ended, turn_budget: deadline_exceeded, unknown_stop_reason: no_answer, prompt_error: "no_answer (the code is dropped; an inference, the reason words are E43's)"}
+  agent_text: "artifact only, after the existing redaction; never a status, a reason or a row"
+  deadline: "the existing turn budget value (installed_spirits.rs:517 for installed Spirits); suitability for Docker Agent unconfirmed; the deadline wins over the cancelled its own session/cancel produces"
+  class: "foreign.<spirit>, effect unknown, so E43's may_rerun never re-runs a foreign task; is_known_class (task_attempt.rs:74-82) must learn the prefix (E43 change)"
+operation_rows:
+  rule: "each operation row of a task's session carries task_id and attempt_id; E39's join check J7 fails on a row without them, on a completed task lacking decided, dispatched and settled rows for an expected effect, and on a refused effect with a dispatched row"
+holds_read:
+  rule: "pending approval holds readable by Spirit and deadline: ApprovalHold::pending (approval_hold.rs:114) filtered on PendingApproval.target = spirit:<id> (maos-domain approval_hold.rs:108-121); E39 serves INPUT_REQUIRED (A2A) or input_required (MCP) while one is pending, and a queued task behind that Spirit reads SUBMITTED with blockedBy"
+halt_identity:
+  rule: "the foreign Spirit's pid and id resolve in HaltRegistry (halt/mod.rs:417); whether it joins the standing cast of halt carry-over (halt_carry.rs:38-60) is unconfirmed and E39's 39.9 observes it"
+
 kernel_ledger:
   revision: 98d677e7
   forecast_net: 0
-  per_story: {"38.1": 0, "38.2": 0, "38.3": 0, "38.4": 0, "38.5": 0, "38.6": 0, "38.7": 0, "38.8": 0, "38.9": 0, "38.10": 0}
+  per_story: {"38.1": 0, "38.2": 0, "38.3": 0, "38.4": 0, "38.5": 0, "38.6": 0, "38.7": 0, "38.8": 0, "38.9": 0, "38.10": 0, "38.11": 0}
   actual: unmeasured
   basis: "every seam uses an existing public kernel entry (spawn_t3, load_and_verify_lock, resolve_pin, revoke_all_for_pid, ContainerTerminal) from maos-bin, maos-egress, maos-acp, maos-wasm-host or maos-manifest; main.rs:10144 already calls spawn_t3 directly"
   rejected_kernel_alternative: "frame_stream.rejected_kernel_alternative"
@@ -283,3 +299,4 @@ failure_mode_rows:               # AD-11: each story edits its row in docs/contr
   foreign_wasm_imports: 38.8
   foreign_stop_hooks: 38.9
   foreign_evidence: 38.10
+  foreign_task_runner: 38.11
