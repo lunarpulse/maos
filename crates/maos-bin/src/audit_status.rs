@@ -9,11 +9,13 @@ use maos_iac::adapter::transparency_log::TransparencyLogAdapter;
 /// The status body of `tl`, read while the Host runs. A condition that cannot be read is inside
 /// the body (`unreadable`, state `degraded_unreadable`); nothing here reads healthy by default.
 ///
-/// # Errors
-/// Never today: every failed read is part of the body. The `Result` is the door's shape.
-pub fn door_status(tl: &TransparencyLogAdapter) -> Result<serde_json::Value, String> {
+pub fn door_status(tl: &TransparencyLogAdapter) -> serde_json::Value {
     let refusal = crate::audit_rotation::current_refusal()
         .filter(|reason| !reason.starts_with(crate::audit_rotation::KEY_REFUSAL_PREFIX));
-    let inputs = maos_cli::audit_status::status_inputs(tl.legal_hold_principals(), refusal);
-    Ok(maos_cli::audit_status::compose(tl, &inputs))
+    let inputs = maos_cli::audit_status::status_inputs(
+        tl.legal_hold_principals(),
+        refusal,
+        maos_cli::audit_status::PolicySource::Environment,
+    );
+    maos_cli::audit_status::compose(tl, &inputs)
 }

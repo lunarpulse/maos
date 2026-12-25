@@ -465,3 +465,27 @@ fn a_dormant_host_with_a_tree_free_log_finds_the_same_files_after_a_refused_expi
     assert!(fx.source_manifest(1).exists());
     assert_eq!(fx.journal_rows(), 0);
 }
+
+/// Review of 36.5 (finding 5): a library call under the floor authorises nothing, not even a row
+/// a kill left `prepared`: the row is undone and no receipt names a keep under the floor.
+///
+/// PLANTED RED: run the unfinished rows with the caller's threshold before the floor check (the
+/// old order): the `prepared` row becomes `receipted` and the first assertion fails.
+#[test]
+fn a_call_under_the_floor_undoes_a_prepared_row_and_authorises_nothing() {
+    let fx = small();
+    let hook = HookGuard::stop_at(Step::AfterPrepared);
+    assert!(fx.expire().is_err(), "the pass is killed after `prepared`");
+    drop(hook);
+    assert_eq!(fx.state_of(1).as_deref(), Some("prepared"));
+    let fx = fx.restart();
+    match fx.log.expire_segments(KEEP_FLOOR_DAYS - 1, NOW) {
+        Err(RotationError::KeepBelowFloor(refused)) => assert_eq!(refused, KEEP_FLOOR_DAYS - 1),
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(fx.state_of(1), None, "the prepared row is undone, not authorised");
+    assert!(fx.segment_file_exists(1) && fx.source_manifest(1).exists());
+    assert_eq!(fx.journal_rows(), 0);
+    // At the floor the segment expires as before.
+    assert_eq!(fx.expire().expect("expiry"), vec![1]);
+}

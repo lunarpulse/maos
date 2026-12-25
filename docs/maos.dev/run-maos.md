@@ -781,8 +781,9 @@ scrub changed before a head covered it. Among them are the forget rows: rows wri
 principal's id (the kernel's `principal.forget` and `principal.forget.held` rows readable, its intent row as hex), in every
 later bundle, and rows written after it do not (they name the intent or the hold); the forget completion row's
 `correlation_id` is an unsalted digest of the forgotten principal and the reason and, written before this change, its body also
-holds the forget's report, with the id, as a byte array; a `principal.uninstall.scope` row names the uninstalled Spirit's
-principals readable. Keep it private.** The command prints this warning.
+holds the forget's report, with the id, as a byte array; a `principal.uninstall.scope` row written before this change names
+the uninstalled Spirit's principals readable (new ones name the Spirit and a scope id). Keep it private.** The command prints
+this warning.
 
 | Code | Meaning | What to do |
 |---|---|---|

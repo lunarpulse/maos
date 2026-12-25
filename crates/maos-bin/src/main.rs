@@ -12786,6 +12786,15 @@ async fn run_uninstall_cascade(
         Ok(payload) => payload,
         Err(error) => panic!("serialize uninstall terminal for durable audit: {error}"),
     };
+    // 36.6-B: the answer to the operator names the principals; the durable row keeps counts.
+    for (list, count) in [
+        ("held_principal_ids", "held_principals"),
+        ("erased_principal_ids", "erased_principals"),
+    ] {
+        if let Some(ids) = payload.as_object_mut().and_then(|row| row.remove(list)) {
+            payload[count] = serde_json::json!(ids.as_array().map_or(0, Vec::len));
+        }
+    }
     let redistilled_count = redistillation
         .iter()
         .filter(|row| row["outcome"]["status"] == "redistilled")
@@ -12799,13 +12808,16 @@ async fn run_uninstall_cascade(
     // Trap 4: this append remains a fail-fast audit commit point. The adapter
     // panics on durable journal failure; catching unwind after partial erasure
     // would falsely imply a safely recoverable transaction.
-    transparency_log.insert_kernel_event_returning_id(
-        0,
-        maos_iac::adapter::transparency_log::FrameKind::Decision,
-        None,
+    // 36.6-B: the terminal row of a finished uninstall deletes its `uninstall_open` rows in the
+    // same transaction; a held or failed one keeps them for the rerun.
+    if let Err(error) = transparency_log.journal_uninstall_terminal(
+        spirit_id,
         terminal.intent(),
         &payload,
-    );
+        matches!(terminal, UninstallCascadeTerminal::Erased { .. }),
+    ) {
+        panic!("MAOS I2 binding: uninstall terminal audit append failed: {error}");
+    }
     (terminal, report)
     })
     })
@@ -13401,8 +13413,7 @@ async fn run_uninstall_cascade_inner(
         .and_then(|package| package.generation())
         .map(str::to_owned);
     let work=async {
-    transparency_log.insert_kernel_event_returning_id(0,maos_iac::adapter::transparency_log::FrameKind::Decision,None,
-        "principal.uninstall.scope",&serde_json::to_vec(&serde_json::json!({"spirit_id":spirit_id,"principal_ids":subjects}))?);
+    transparency_log.begin_uninstall_scope(spirit_id,&subjects).map_err(|error|error.to_string())?;
     let (halt_evidence,halt_gaps)=close_pending_halts(spirit_id,transparency_log,audit_db_path,door,orphans)?;
     for subject in &subjects {
         match memory.forget_with_reason(subject,None) {
@@ -13430,7 +13441,7 @@ async fn run_uninstall_cascade_inner(
                 }
             }
             Ok(ForgetOutcome::Suspended {..})=>held_principals.push(subject.clone()),
-            Err(error)=>failures.push(Failure::Fatal(format!("forget pending/retained for {subject}: {error}"))),
+            Err(error)=>failures.push(Failure::Fatal(format!("forget pending/retained for a principal of this uninstall: {error}"))),
         }
     }
     for (boot,pid) in &incarnations {
@@ -13509,7 +13520,7 @@ async fn run_uninstall_cascade_inner(
     } else {"no private principal values observed".into()};
     if shared>0 {failures.push(Failure::Fatal(format!("{shared} pre-partition Shared principal rows retained, not erased")));}
     if unheld_private>0 {failures.push(Failure::Fatal(private_reason.clone()));}
-    if !legacy.is_empty() {failures.push(Failure::Fatal(format!("legacy_numeric_owner: ambiguous owners retained: {}",legacy.join(", "))));}
+    if !legacy.is_empty() {failures.push(Failure::Fatal(format!("legacy_numeric_owner: {} ambiguous owner(s) retained",legacy.len())));}
     if !held_frames.is_empty() {failures.push(Failure::Hold(format!("held frame derivations retained: {}",held_frames.join(", "))));}
     if !malformed.is_empty() {failures.push(Failure::Fatal(format!("malformed lineage observations pending final certification: {}; real removals separately evidenced",malformed.join(", "))));}
     if !unattributed.is_empty() {failures.push(Failure::Fatal(format!("unattributed_lineage: {}",unattributed.join(", "))));}
@@ -13527,7 +13538,7 @@ async fn run_uninstall_cascade_inner(
     for (name,ids) in [("principal_frames",&inventory.frames),("intent_lineage",&inventory.distillates)] {
         inventory.removals.insert(name.into(),ids.iter().map(|id|Evidence::Frame {frame_id:hex::encode(id)}).collect());
     }
-    inventory.status("legal_hold",if held_principals.is_empty() && held_frames.is_empty() {Status::VerifiedEmpty} else {gap(format!("durable holds retained: principals={held_principals:?}; frames={held_frames:?}"))});
+    inventory.status("legal_hold",if held_principals.is_empty() && held_frames.is_empty() {Status::VerifiedEmpty} else {gap(format!("durable holds retained: principals={}; frames={held_frames:?}",held_principals.len()))});
     inventory.status("pending_halts",if halt_gaps.is_empty() {removed(halt_evidence.len() as u64)} else {gap(format!("pending halts not fully closed: {}; {} receipt(s) written; IAC-frame intent_lineage audit arrays retained (NFR-Aud-14)",halt_gaps.join("; "),halt_evidence.len()))});
     if halt_gaps.is_empty() && !halt_evidence.is_empty() {inventory.removals.insert("pending_halts".into(),halt_evidence);}
     match door {

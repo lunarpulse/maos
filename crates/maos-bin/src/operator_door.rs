@@ -3051,7 +3051,18 @@ impl DoorInner {
         }
     }
 
-    fn forget_replay_key(principal: &str, reason: Option<&str>) -> String {
+    /// The key an erasure completion row is found by. HMAC-SHA-256 under the secret in the live
+    /// database (story 36.6-B, operator ruling 2026-12-25); `None` when the secret cannot be
+    /// read or created, in which case the forget still runs and simply has no replay key.
+    fn forget_replay_key(&self, principal: &str, reason: Option<&str>) -> Option<String> {
+        self.transparency_log
+            .forget_replay_key(principal, reason)
+            .ok()
+    }
+
+    /// The key written before the HMAC form: an unsalted SHA-256. Read only, so that a forget
+    /// completed by an older Host still replays.
+    fn forget_replay_key_legacy(principal: &str, reason: Option<&str>) -> String {
         use sha2::{Digest as _, Sha256};
         let mut key = Sha256::new();
         key.update(b"maos.operator.forget.v1");
@@ -3073,16 +3084,29 @@ impl DoorInner {
     ) -> Result<Option<serde_json::Value>, String> {
         use maos_kernel_core::iac::transparency_log::{FrameFilter, FrameKind};
         let log = &self.transparency_log;
-        let Some(row) = log
-            .query_frames(FrameFilter {
-                correlation_id: Some(Self::forget_replay_key(principal, reason)),
-                descending: true,
-                limit: Some(1),
-                ..Default::default()
-            })
-            .map_err(|error| error.to_string())?
-            .pop()
-        else {
+        // Both forms are read: the HMAC form first, then the one an older Host wrote.
+        let mut found = None;
+        for key in [
+            self.forget_replay_key(principal, reason),
+            Some(Self::forget_replay_key_legacy(principal, reason)),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            found = log
+                .query_frames(FrameFilter {
+                    correlation_id: Some(key),
+                    descending: true,
+                    limit: Some(1),
+                    ..Default::default()
+                })
+                .map_err(|error| error.to_string())?
+                .pop();
+            if found.is_some() {
+                break;
+            }
+        }
+        let Some(row) = found else {
             return Ok(None);
         };
         #[derive(serde::Deserialize)]
@@ -4082,7 +4106,7 @@ impl DoorInner {
         };
         let replay_key = match &command {
             OperatorCommand::ForgetMemory { principal, reason } => {
-                Some(Self::forget_replay_key(principal, reason.as_deref()))
+                self.forget_replay_key(principal, reason.as_deref())
             }
             OperatorCommand::Ask {
                 spirit_id,
@@ -4508,7 +4532,7 @@ impl OperatorCommandPort for OperatorDoor {
     }
 
     fn audit_status(&self) -> Option<Result<serde_json::Value, String>> {
-        Some(crate::audit_status::door_status(&self.0.transparency_log))
+        Some(Ok(crate::audit_status::door_status(&self.0.transparency_log)))
     }
 
     fn pending_repins(&self) -> Option<Vec<maos_control::RepinRequestRow>> {
@@ -5341,9 +5365,13 @@ fn merge_scrub_report(
 
 /// The report of a completed forget as it is stored: without the principal's id, at the top
 /// level and in the receipt. A stored report keeps no way back to the person.
-fn strip_forget_identity(report: &mut serde_json::Value) {
+/// The stored copy of a forget report names no person (see the callers).
+pub fn strip_forget_identity(report: &mut serde_json::Value) {
     if let Some(object) = report.as_object_mut() {
         object.remove("principal_id");
+        // Other people the sweep met: a principal under legal hold is not the one forgotten, and
+        // the stored report names no one.
+        object.remove("held_principal_ids");
     }
     if let Some(receipt) = report
         .get_mut("forget")

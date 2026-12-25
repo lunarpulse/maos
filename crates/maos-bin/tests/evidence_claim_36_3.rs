@@ -59,7 +59,8 @@ const REQUIRED: &[(&str, &str)] = &[
     ("the forget rows written after 36.6-B carry none", "Rows written after it carry no id"),
     ("the held rows written before 36.6-B carry the id", "`principal.forget.held` rows in clear"),
     ("the operator completion row holds the id as bytes before 36.6-B", "it stores the forget's report, with the id and the receipt's copy of it, as a byte array"),
-    ("the uninstall scope row names the principals", "A `principal.uninstall.scope` row names the uninstalled Spirit's principals in clear"),
+    ("the old uninstall scope row names the principals", "a `principal.uninstall.scope` row written before story 36.6-B names the uninstalled Spirit's principals in clear"),
+    ("the new uninstall scope row does not", "the principals are in the log's `uninstall_open` table until the `principal.uninstall.erased` row deletes them"),
     ("a keyless Host", "A Host without its evidence key"),
     ("erasure limit dimensional_scrub", "A dimensional scrub keeps the five committed columns"),
     ("erasure limit side_tables", "outside the tree and outside this scrub"),
@@ -114,12 +115,12 @@ fn the_export_warning_names_the_five_columns_and_the_forget_completion_row() {
     let source = maos_iac::adapter::transparency_log::EXPORT_WARNING;
     for needle in [
         "from_spirit_id, to_spirit_id, capability_token, intent, correlation_id",
-        "the forget completion row, whose correlation_id is an unsalted digest of the forgotten principal and the reason",
+        "the forget completion row, whose correlation_id is a keyed digest of the forgotten principal and the reason",
         "rows written before this change carry the forgotten principal's id",
         "and rows written after it do not",
         "principal.forget.held rows readable",
         "also holds the forget's report, with the id, as a byte array",
-        "a principal.uninstall.scope row, which names the uninstalled Spirit's principals readable",
+        "a principal.uninstall.scope row written before this change, which names the uninstalled Spirit's principals readable",
         "a row that a dimensional scrub changed before a head covered it",
     ] {
         assert!(source.contains(needle), "the export warning lacks `{needle}`");

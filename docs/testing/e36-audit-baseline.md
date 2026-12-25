@@ -212,14 +212,16 @@ Inputs, with the constants this record supplies (medians of the five steady spik
 | `tree_store` | `tlog_node` + `tlog_checkpoint` + `tlog_state` bytes only (`bytes.disk_bound_inputs.tree_store_bytes`; salts are their own term), forever; per salted row in `tree_store_bytes_per_salted_row` (design estimate about 50 KB per million rows for nodes) | 36,864 bytes over 100,314 salted rows = 0.3675 bytes per salted row (about 367 KB per million rows, above the design's estimate of about 50 KB per million rows for nodes; the figure comes from a 100,000-row log, three tables of 36,864 bytes in all) |
 | `rows_per_day`, `keep_days`, `observed_span_days` | configuration, not measured | operator input |
 
-Worked example: `rows_per_day` = 1,000,000, `keep_days` = 90, `observed_span_days` = `rotate_days` = 30
-(`audit_rotate_days` default, ADR-072), so 120 days of sealed rows and 4 segments retained:
+Worked example (recomputed 2026-12-25 for the 184-day floor; the 90-day figures it replaces are in the
+history of this file): `rows_per_day` = 1,000,000, `keep_days` = 184, `observed_span_days` = `rotate_days` = 30
+(`audit_rotate_days` default, ADR-072), so 214 days of sealed rows and 9 segments retained (the formula
+counts one more than the whole segments):
 
-- sealed rows and salts: 1,000,000 × 120 × (561.46 + 25.12) = 70,389,687,336 bytes
-- live: 5,156,864 + (1,000,000 × 30 rows) × 669.43 = 20,088,031,002 bytes
-- manifests: 816 × 4 = 3,264 bytes
-- tree store: 0.3675 × 1,000,000 × 120 = 44,098,331 bytes
-- **total = 90,521,819,933 bytes, about 90.5 GB** (computed from the unrounded medians; the rounded constants shown reproduce it to within rounding)
+- sealed rows and salts: 1,000,000 × 214 × (561.46 + 25.12) = 125,528,120,000 bytes
+- live: 5,156,864 + (1,000,000 × 30 rows) × 669.43 = 20,088,056,864 bytes
+- manifests: 816 × 9 = 7,344 bytes
+- tree store: 0.3675 × 1,000,000 × 214 = 78,645,000 bytes
+- **total = 145,694,829,208 bytes, about 145.7 GB** (computed from the rounded constants of the table; `disk_bound_bytes` in `retention_status.rs` returns this figure)
 
 The sealed term dominates. The operator inputs are the three configuration values; the constants are
 the ones in the table.

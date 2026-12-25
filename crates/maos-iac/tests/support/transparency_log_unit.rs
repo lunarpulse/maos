@@ -450,9 +450,11 @@ fn approval_log_is_distinct_table() {
             "transparency_log_retractions",
             // Story 22-6 — the sealed-segment registry and the peer-replay id table.
             "transparency_log_sealed_ids",
-            "transparency_log_segments"
+            "transparency_log_segments",
+            // Story 36.6-B — the principals of an unfinished uninstall; deleted by its terminal row.
+            "uninstall_open"
         ],
-        "expected exactly fourteen tables"
+        "expected exactly fifteen tables"
     );
 
     // 2. No foreign keys on transparency_log

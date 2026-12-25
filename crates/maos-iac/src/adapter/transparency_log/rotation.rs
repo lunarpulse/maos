@@ -144,6 +144,7 @@ impl TransparencyLogInner {
         if self.truncate_once() {
             self.wal_truncate_owed = false;
             self.scrub_truncate_pending = false;
+            self.forget_truncate_pending = false;
         }
     }
 }
@@ -677,7 +678,17 @@ impl TransparencyLogAdapter {
     ) -> Result<Option<i64>, AuditError> {
         let mut inner = self.inner.lock();
         inner.retry_wal_truncate();
-        let conn = &inner.conn;
+        Self::rotation_cut(&inner.conn, rotate_bytes, rotate_days, now_ns)
+    }
+
+    /// [`Self::rotation_due`] without the WAL-truncate retry, on any connection that reads the
+    /// log: the audit status uses it on a read-only connection and writes nothing.
+    pub(super) fn rotation_cut(
+        conn: &Connection,
+        rotate_bytes: Option<u64>,
+        rotate_days: Option<u64>,
+        now_ns: u64,
+    ) -> Result<Option<i64>, AuditError> {
         let last_sealed = read_registry(conn)?
             .iter()
             .map(|segment| segment.last_rowid)

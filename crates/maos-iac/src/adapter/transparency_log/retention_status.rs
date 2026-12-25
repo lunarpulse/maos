@@ -20,7 +20,8 @@ use super::checkpoint::{BackfillProgress, SegmentFault};
 use super::*;
 use maos_tlog::continuity::{inspect, Inspection};
 use maos_tlog::TreeState;
-use super::expiry::EXPIRED_DIR_NAME;
+use std::path::PathBuf;
+use super::expiry::{Naming, EXPIRED_DIR_NAME};
 
 const DAY: u64 = 86_400_000_000_000;
 
@@ -62,10 +63,16 @@ pub struct StatusInputs {
     /// The `audit_keep_days` policy as the process resolves it: `Ok(None)` unset, `Err` a value
     /// the policy refuses.
     pub keep_days: Result<Option<u64>, String>,
+    /// The policy is not known to the caller (an offline status that found no Host file): the
+    /// reason. The status then reads `degraded_unreadable`, never `unbounded_unset` or `bounded`.
+    pub policy_unknown: Option<String>,
     /// `audit_rotate_bytes` and `audit_rotate_days`: when rotation is due decides whether a
     /// blocker holds it back, and the days enter the live-bytes term of the bound.
     pub rotate_bytes: u64,
     pub rotate_days: u64,
+    /// The Host loop's gate period in seconds (a segment is due on two checks this far apart):
+    /// a segment due for longer than this and still there is a degraded condition of its own.
+    pub due_gate_secs: u64,
     pub now_ns: u64,
     /// Whether the audit key can be read now.
     pub key: Result<(), String>,
@@ -120,7 +127,7 @@ pub struct RetentionStatus {
     pub summary: Vec<String>,
 }
 
-const STATE_ORDER: [&str; 10] = [
+const STATE_ORDER: [&str; 12] = [
     "degraded_erasure_recovery",
     "degraded_continuity",
     "degraded_segment_files",
@@ -129,11 +136,19 @@ const STATE_ORDER: [&str; 10] = [
     "degraded_open_erasure",
     "degraded_hold",
     "degraded_rotation_blocked",
+    "degraded_expiry_overdue",
+    "degraded_over_bound",
     "scrub_wal_pending",
     "degraded_unreadable",
 ];
 /// The causes that only matter once expiry is on.
-const EXPIRY_ONLY: [&str; 3] = ["degraded_hold", "degraded_open_erasure", "degraded_backfill"];
+const EXPIRY_ONLY: [&str; 5] = [
+    "degraded_hold",
+    "degraded_open_erasure",
+    "degraded_backfill",
+    "degraded_expiry_overdue",
+    "degraded_over_bound",
+];
 
 impl RetentionStatus {
     /// `bounded` and nothing else.
@@ -213,8 +228,16 @@ struct Facts {
     backfill: Option<BackfillProgress>,
     failing: Option<(String, String)>,
     scrub_wal_pending: bool,
+    forget_wal_pending: bool,
     scrub_unreceipted: u64,
     pending_scrub: Option<(u64, i64, i64, i64, String)>,
+}
+
+/// Which principals one retained segment holds a frame of.
+struct SegmentNaming {
+    seq: u64,
+    matched: Vec<bool>,
+    unreadable: Option<String>,
 }
 
 struct Live {
@@ -243,6 +266,9 @@ impl TransparencyLogAdapter {
         let mut unreadable: Vec<String> = Vec::new();
         let mut degraded: Vec<Degraded> = Vec::new();
 
+        if let Some(why) = &inputs.policy_unknown {
+            note(&mut unreadable, "the retention policy", why.clone());
+        }
         let keep = match &inputs.keep_days {
             Ok(keep) => *keep,
             Err(why) => {
@@ -268,16 +294,26 @@ impl TransparencyLogAdapter {
             .filter(|segment| segment.expired_at_ns.is_none())
             .collect();
 
-        let live = match self.read_live() {
-            Ok(live) => Some(live),
+        // The aggregates are read on a read-only connection of their own: no adapter mutex is
+        // taken for a scan, so a status never stalls an append.
+        let reader = match self.status_reader() {
+            Ok(reader) => Some(reader),
             Err(why) => {
-                note(&mut unreadable, "the live log", why);
+                note(&mut unreadable, "the log", why);
                 None
             }
         };
+        let live = match reader.as_ref().map(Self::read_live) {
+            Some(Ok(live)) => Some(live),
+            Some(Err(why)) => {
+                note(&mut unreadable, "the live log", why);
+                None
+            }
+            None => None,
+        };
         let tree = live.as_ref().and_then(|l| l.tree.clone());
 
-        let facts = match self.read_facts(tree.as_ref()) {
+        let facts = match self.read_facts(tree.as_ref(), reader.as_ref()) {
             Ok(facts) => Some(facts),
             Err(why) => {
                 note(&mut unreadable, "the evidence state", why);
@@ -319,11 +355,16 @@ impl TransparencyLogAdapter {
         // A blocker is listed always; it reads degraded only while rotation is due and the cut
         // reaches it (a completed-forget marker, for one, stays in the log for good).
         if let Some(lowest) = blockers.iter().map(|b| b.at_insertion_id).min() {
-            match self.rotation_due(
-                Some(inputs.rotate_bytes),
-                Some(inputs.rotate_days),
-                inputs.now_ns,
-            ) {
+            let due = match reader.as_ref() {
+                Some(conn) => Self::rotation_cut(
+                    conn,
+                    Some(inputs.rotate_bytes),
+                    Some(inputs.rotate_days),
+                    inputs.now_ns,
+                ),
+                None => Ok(None),
+            };
+            match due {
                 Ok(Some(cut)) if cut >= lowest => {
                     let names: Vec<String> = blockers
                         .iter()
@@ -443,34 +484,76 @@ impl TransparencyLogAdapter {
                     });
                 }
             }
-            if facts.scrub_wal_pending {
+            if facts.scrub_wal_pending || facts.forget_wal_pending {
+                let which = match (facts.scrub_wal_pending, facts.forget_wal_pending) {
+                    (true, true) => "a scrub and a forget or uninstall",
+                    (true, false) => "a scrub",
+                    _ => "a forget or an uninstall",
+                };
                 degraded.push(Degraded {
                     state: "scrub_wal_pending",
-                    cause: "the WAL truncate after a scrub did not finish; erased bytes may remain in the WAL until it does".into(),
+                    cause: format!("the WAL truncate after {which} did not finish; erased bytes or ids may remain in the WAL until it does"),
                     span: None,
                     segments: Vec::new(),
                 });
             }
         }
 
-        // Legal holds and open erasures: which segments they keep.
-        let mut protected: Option<Vec<String>> = Some(Vec::new());
+        // Legal holds and open erasures: which segments they keep. The principals of both are
+        // looked for in ONE scan of each retained segment.
+        let hold_principals: Vec<String> = inputs.legal_holds.clone().unwrap_or_default();
+        let mut erasure_principals: Vec<String> = Vec::new();
+        let mut subject_unreadable = false;
+        let mut erasures_read = true;
+        match reader.as_ref().map(|conn| Self::outstanding_forget_intents_on(conn, None)) {
+            Some(Ok(intents)) => {
+                for (_, principal, _) in intents {
+                    match principal {
+                        Some(principal) => erasure_principals.push(principal),
+                        None => subject_unreadable = true,
+                    }
+                }
+            }
+            Some(Err(error)) => {
+                erasures_read = false;
+                let text = error.to_string();
+                let hint = if text.contains("no such table") {
+                    " (this log was never opened read-write by this version: start the Host once)"
+                } else {
+                    ""
+                };
+                note(&mut unreadable, "the open erasures", format!("{text}{hint}"));
+            }
+            None => erasures_read = false,
+        }
+        let mut everyone = hold_principals.clone();
+        everyone.extend(erasure_principals.iter().cloned());
+        let scan = self.naming_scan(&retained, &everyone);
+        for entry in &scan {
+            if let Some(why) = &entry.unreadable {
+                note(&mut unreadable, "a segment checked for holds", why.clone());
+            }
+        }
+        let keeps = |range: std::ops::Range<usize>| -> Vec<u64> {
+            scan.iter()
+                .filter(|e| e.matched[range.clone()].iter().any(|m| *m))
+                .map(|e| e.seq)
+                .collect()
+        };
         match &inputs.legal_holds {
             Ok(principals) => {
-                let (seqs, notes) = self.segments_naming(&retained, principals);
-                for n in notes {
-                    note(&mut unreadable, "a segment held by a legal hold", n);
-                }
+                let seqs = keeps(0..hold_principals.len());
                 if !seqs.is_empty() {
                     degraded.push(Degraded {
                         state: "degraded_hold",
-                        cause: format!("{} legal hold(s) keep {} segment(s)", principals.len(), seqs.len()),
+                        cause: format!(
+                            "{} legal hold(s) keep {} segment(s)",
+                            principals.len(),
+                            seqs.len()
+                        ),
                         span: span_of(&seqs),
                         segments: seqs,
                     });
-                }
-                if let Some(all) = protected.as_mut() {
-                    all.extend(principals.iter().cloned());
                 }
             }
             Err(why) => {
@@ -481,55 +564,48 @@ impl TransparencyLogAdapter {
                     span: span_of(&seqs),
                     segments: seqs,
                 });
-                protected = None;
             }
         }
-        let open = {
-            let inner = self.inner.lock();
-            Self::outstanding_forget_intents_on(&inner.conn, None)
+        if subject_unreadable {
+            let seqs: Vec<u64> = retained.iter().map(|s| s.seq).collect();
+            degraded.push(Degraded {
+                state: "degraded_open_erasure",
+                cause: "an erasure is open whose subject cannot be read; every segment is kept (fail closed)".into(),
+                span: span_of(&seqs),
+                segments: seqs,
+            });
+        } else if !erasure_principals.is_empty() {
+            let seqs = keeps(hold_principals.len()..everyone.len());
+            // An erasure that names no sealed segment prevents nothing yet.
+            if !seqs.is_empty() {
+                degraded.push(Degraded {
+                    state: "degraded_open_erasure",
+                    cause: format!(
+                        "{} open erasure(s); {} segment(s) hold a frame of the principal",
+                        erasure_principals.len(),
+                        seqs.len()
+                    ),
+                    span: span_of(&seqs),
+                    segments: seqs,
+                });
+            }
+        }
+        let naming = if inputs.legal_holds.is_err() || subject_unreadable || !erasures_read {
+            Naming::Unreadable
+        } else {
+            Naming::Segments(
+                scan.iter()
+                    .filter(|e| e.matched.iter().any(|m| *m))
+                    .map(|e| e.seq)
+                    .collect(),
+            )
         };
-        match open {
-            Ok(intents) if intents.is_empty() => {}
-            Ok(intents) => {
-                if intents.iter().any(|(_, principal, _)| principal.is_none()) {
-                    let seqs: Vec<u64> = retained.iter().map(|s| s.seq).collect();
-                    degraded.push(Degraded {
-                        state: "degraded_open_erasure",
-                        cause: "an erasure is open whose subject cannot be read; every segment is kept (fail closed)".into(),
-                        span: span_of(&seqs),
-                        segments: seqs,
-                    });
-                    protected = None;
-                } else {
-                    let principals: Vec<String> = intents.into_iter().filter_map(|(_, p, _)| p).collect();
-                    let (seqs, notes) = self.segments_naming(&retained, &principals);
-                    for n in notes {
-                        note(&mut unreadable, "a segment held by an open erasure", n);
-                    }
-                    degraded.push(Degraded {
-                        state: "degraded_open_erasure",
-                        cause: format!("{} open erasure(s); {} segment(s) hold a frame of the principal", principals.len(), seqs.len()),
-                        span: span_of(&seqs),
-                        segments: seqs,
-                    });
-                    if let Some(all) = protected.as_mut() {
-                        all.extend(principals);
-                    }
-                }
-            }
-            Err(error) => {
-                note(&mut unreadable, "the open erasures", error.to_string());
-                protected = None;
-            }
-        }
-        // A hold or an erasure that names no sealed segment prevents nothing yet.
-        degraded.retain(|d| !(d.state == "degraded_open_erasure" && d.segments.is_empty()));
 
         // What an expiry pass would do with the segments due by age.
         let mut kept_due = Vec::new();
         if let Some(days) = keep {
             if days >= KEEP_FLOOR_DAYS {
-                match self.expiry_outlook(days, inputs.now_ns, protected) {
+                match self.expiry_outlook(days, inputs.now_ns, &naming) {
                     Ok(list) => {
                         for (seq, skip) in &list {
                             let state = match skip {
@@ -567,6 +643,43 @@ impl TransparencyLogAdapter {
                     }
                     Err(error) => note(&mut unreadable, "the expiry outlook", error.to_string()),
                 }
+                // A segment due for longer than one gate period still stands: whatever the cause
+                // (a covering head that never comes, a Host that is stopped), nothing is expiring.
+                let gate_ns = i64::try_from(inputs.due_gate_secs.saturating_mul(1_000_000_000))
+                    .unwrap_or(i64::MAX);
+                let threshold = inputs.now_ns.saturating_sub(days.saturating_mul(DAY)) as i64;
+                let mut overdue: std::collections::BTreeMap<String, Vec<u64>> = Default::default();
+                for segment in retained
+                    .iter()
+                    .filter(|s| s.max_timestamp_ns < threshold && threshold - s.max_timestamp_ns > gate_ns)
+                {
+                    if degraded
+                        .iter()
+                        .any(|d| d.segments.contains(&segment.seq) && d.state != "degraded_unreadable")
+                    {
+                        continue;
+                    }
+                    let why = kept_due
+                        .iter()
+                        .find(|(seq, _)| *seq == segment.seq)
+                        .map_or_else(
+                            || "nothing prevents it, but the Host's policy task has not expired it (the Host is stopped, or its task is not reaching it)".to_owned(),
+                            |(_, skip)| skip.describe(),
+                        );
+                    overdue.entry(why).or_default().push(segment.seq);
+                }
+                for (why, seqs) in overdue {
+                    degraded.push(Degraded {
+                        state: "degraded_expiry_overdue",
+                        cause: format!(
+                            "{} segment(s) have been due for more than {} s and still stay: {why}",
+                            seqs.len(),
+                            inputs.due_gate_secs
+                        ),
+                        span: span_of(&seqs),
+                        segments: seqs,
+                    });
+                }
             }
         }
 
@@ -598,7 +711,6 @@ impl TransparencyLogAdapter {
             .filter(|_| live.is_some());
         let retained_age_days_max =
             oldest.map(|t| inputs.now_ns.saturating_sub(t.max(0) as u64) / DAY);
-        let state = self.state_of(&degraded, keep);
         let disk_bound = self.bound_report(
             inputs,
             keep,
@@ -609,6 +721,20 @@ impl TransparencyLogAdapter {
             observed_span_days_max.unwrap_or(0),
             (live.as_ref().map(|l| l.bytes_live), bytes_segments),
         );
+        // Under the stated conditions the bound is a promise: bytes above it are a degraded
+        // condition of their own.
+        if disk_bound["holds"] == true && disk_bound["within_bound"] == false {
+            degraded.push(Degraded {
+                state: "degraded_over_bound",
+                cause: format!(
+                    "the audit store holds {} bytes, above the {} bytes the baseline formula allows under the stated conditions",
+                    disk_bound["observed"]["audit_bytes_total"], disk_bound["bound_bytes"]
+                ),
+                span: None,
+                segments: Vec::new(),
+            });
+        }
+        let state = self.state_of(&degraded, keep);
         let summary = summarise(state, keep, &degraded, &kept_due, tree.as_ref(), &inputs.key);
 
         RetentionStatus {
@@ -664,21 +790,46 @@ impl TransparencyLogAdapter {
         }
     }
 
-    fn read_live(&self) -> Result<Live, String> {
-        let inner = self.inner.lock();
-        let conn = &inner.conn;
+    /// A read-only connection to the live log, opened for one status call.
+    fn status_reader(&self) -> Result<Connection, String> {
+        let path = self
+            .inner
+            .lock()
+            .conn
+            .path()
+            .map(PathBuf::from)
+            .filter(|path| !path.as_os_str().is_empty())
+            .ok_or_else(|| "the log is not a file".to_owned())?;
+        open_log_connection(&path, LogRole::ReadOnly).map_err(|e| e.to_string())
+    }
+
+    /// The live figures. Row counts are the span of insertion ids (rotation removes a prefix, so
+    /// the live ids are contiguous), and the oldest and newest times are those of the first and
+    /// the last row by insertion order: nothing here scans the table.
+    fn read_live(conn: &Connection) -> Result<Live, String> {
         let text = |e: rusqlite::Error| e.to_string();
         let bytes_live = maos_tlog::counted_used_bytes(conn).map_err(text)?;
-        let (oldest, newest, rows): (Option<i64>, Option<i64>, i64) = conn
+        let (first, last): (Option<i64>, Option<i64>) = conn
             .query_row(
-                "SELECT min(timestamp_ns), max(timestamp_ns), count(*) FROM transparency_log",
+                "SELECT min(rowid), max(rowid) FROM transparency_log",
                 [],
-                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+                |row| Ok((row.get(0)?, row.get(1)?)),
             )
             .map_err(text)?;
+        let at = |sql: &str| -> Result<Option<i64>, String> {
+            conn.query_row(sql, [], |row| row.get(0))
+                .optional()
+                .map_err(text)
+        };
+        let oldest = at("SELECT timestamp_ns FROM transparency_log ORDER BY rowid LIMIT 1")?;
+        let newest = at("SELECT timestamp_ns FROM transparency_log ORDER BY rowid DESC LIMIT 1")?;
+        let rows = match (first, last) {
+            (Some(a), Some(z)) => u64::try_from(z - a + 1).unwrap_or(0),
+            _ => 0,
+        };
         let tree = maos_tlog::read_state(conn).map_err(|e| e.to_string())?;
-        let (checkpoint, unleafed) = match &tree {
-            Some(state) => {
+        let (checkpoint, unleafed) = match (&tree, last) {
+            (Some(state), last) => {
                 let checkpoint: Option<(i64, Option<i64>)> = conn
                     .query_row(
                         "SELECT size, signed_at_ns FROM tlog_checkpoint ORDER BY size DESC LIMIT 1",
@@ -687,25 +838,19 @@ impl TransparencyLogAdapter {
                     )
                     .optional()
                     .map_err(text)?;
-                let unleafed: i64 = conn
-                    .query_row(
-                        "SELECT count(*) FROM transparency_log WHERE rowid > ?1",
-                        [state.leafed_through_id],
-                        |row| row.get(0),
-                    )
-                    .map_err(text)?;
+                let behind = (last.unwrap_or(0) - state.leafed_through_id).max(0);
                 (
                     checkpoint.map(|(size, at)| (u64::try_from(size).unwrap_or(0), at)),
-                    u64::try_from(unleafed).unwrap_or(0),
+                    u64::try_from(behind).unwrap_or(0),
                 )
             }
-            None => (None, 0),
+            (None, _) => (None, 0),
         };
         Ok(Live {
             bytes_live,
             oldest,
             newest,
-            rows: u64::try_from(rows).unwrap_or(0),
+            rows,
             tree,
             checkpoint,
             unleafed,
@@ -715,7 +860,11 @@ impl TransparencyLogAdapter {
     /// The evidence conditions: a Host that runs the store knows them in memory; any other
     /// process reads them from the files (the signer file against the database, the segment
     /// files, `tlog_state`).
-    fn read_facts(&self, tree: Option<&TreeState>) -> Result<Facts, String> {
+    fn read_facts(
+        &self,
+        tree: Option<&TreeState>,
+        reader: Option<&Connection>,
+    ) -> Result<Facts, String> {
         let state = self.evidence_state().map_err(|e| e.to_string())?;
         let pending_scrub = state.erasure.degraded_erasure_recovery.as_ref().map(|p| {
             (p.seq, p.op_id, p.first_id, p.last_id, p.phase.to_owned())
@@ -730,6 +879,7 @@ impl TransparencyLogAdapter {
                 .as_ref()
                 .map(|f| (f.code.to_owned(), f.message.clone())),
             scrub_wal_pending: state.erasure.scrub_wal_pending,
+            forget_wal_pending: self.inner.lock().forget_truncate_pending,
             scrub_unreceipted: state.erasure.scrub_unreceipted,
             pending_scrub,
         };
@@ -744,10 +894,8 @@ impl TransparencyLogAdapter {
             .audit_dir()
             .map(Path::to_path_buf)
             .ok_or_else(|| "the log is not a file with an audit directory".to_owned())?;
-        let inspection = {
-            let inner = self.inner.lock();
-            inspect(&inner.conn, &dir).map_err(|e| e.to_string())?
-        };
+        let conn = reader.ok_or_else(|| "the log cannot be read".to_owned())?;
+        let inspection = inspect(conn, &dir).map_err(|e| e.to_string())?;
         match inspection {
             Inspection::Broken(broken) => facts.continuity = Some(broken.to_string()),
             Inspection::Interrupted { .. } => {
@@ -768,13 +916,9 @@ impl TransparencyLogAdapter {
                 eta_secs: (left == 0).then_some(0),
             });
         }
-        let failing: i64 = {
-            let inner = self.inner.lock();
-            inner
-                .conn
-                .query_row("SELECT failing FROM tlog_state WHERE id = 1", [], |r| r.get(0))
-                .map_err(|e| e.to_string())?
-        };
+        let failing: i64 = conn
+            .query_row("SELECT failing FROM tlog_state WHERE id = 1", [], |r| r.get(0))
+            .map_err(|e| e.to_string())?;
         if failing != 0 && facts.failing.is_none() {
             facts.failing = Some((
                 "checkpoint_store_unreadable".into(),
@@ -813,35 +957,54 @@ impl TransparencyLogAdapter {
         Ok(total)
     }
 
-    /// The retained segments that hold a frame of any of `principals`; a segment that cannot be
-    /// opened counts as holding one (fail closed) and is reported.
-    fn segments_naming(
-        &self,
-        retained: &[&SegmentRef],
-        principals: &[String],
-    ) -> (Vec<u64>, Vec<String>) {
-        let mut seqs = Vec::new();
-        let mut notes = Vec::new();
-        if principals.is_empty() {
-            return (seqs, notes);
-        }
-        for segment in retained {
-            match self.open_segment(segment) {
-                Ok(sealed) => {
-                    if principals
-                        .iter()
-                        .any(|p| Self::segment_mentions(&sealed, p).unwrap_or(true))
-                    {
-                        seqs.push(segment.seq);
+    /// For each of `segments`, which of `principals` it holds a frame of, read in ONE scan of the
+    /// segment for all of them. A segment that cannot be opened or read counts as holding every
+    /// one (fail closed) and says why.
+    fn naming_scan(&self, segments: &[&SegmentRef], principals: &[String]) -> Vec<SegmentNaming> {
+        segments
+            .iter()
+            .map(|segment| {
+                let mut entry = SegmentNaming {
+                    seq: segment.seq,
+                    matched: vec![false; principals.len()],
+                    unreadable: None,
+                };
+                if principals.is_empty() {
+                    return entry;
+                }
+                let scanned = self.open_segment(segment).map_err(|e| e.to_string()).and_then(|sealed| {
+                    let mut statement = sealed
+                        .prepare("SELECT kind, payload_redacted FROM transparency_log")
+                        .map_err(|e| e.to_string())?;
+                    let mut rows = statement.query([]).map_err(|e| e.to_string())?;
+                    while let Some(row) = rows.next().map_err(|e| e.to_string())? {
+                        let kind: i64 = row.get(0).map_err(|e| e.to_string())?;
+                        let body: Vec<u8> = row.get(1).map_err(|e| e.to_string())?;
+                        for (index, principal) in principals.iter().enumerate() {
+                            if entry.matched[index] || principal.is_empty() {
+                                continue;
+                            }
+                            let may = matches!(kind, 28 | 29)
+                                || body
+                                    .windows(principal.len())
+                                    .any(|window| window == principal.as_bytes());
+                            if may && Self::subject_in_frame(kind, &body, principal) {
+                                entry.matched[index] = true;
+                            }
+                        }
+                        if entry.matched.iter().all(|m| *m) {
+                            break;
+                        }
                     }
+                    Ok(())
+                });
+                if let Err(why) = scanned {
+                    entry.matched = vec![true; principals.len()];
+                    entry.unreadable = Some(format!("segment {}: {why}", segment.seq));
                 }
-                Err(error) => {
-                    seqs.push(segment.seq);
-                    notes.push(error.to_string());
-                }
-            }
-        }
-        (seqs, notes)
+                entry
+            })
+            .collect()
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -870,7 +1033,9 @@ impl TransparencyLogAdapter {
             (Some(a), Some(b)) => Some(a.saturating_add(b).saturating_add(tree)),
             _ => None,
         };
-        let unmet: Vec<&str> = if keep.is_none() {
+        let unmet: Vec<&str> = if inputs.policy_unknown.is_some() {
+            vec!["policy_unknown"]
+        } else if keep.is_none() {
             vec!["unbounded_unset"]
         } else {
             let mut states: Vec<&str> = degraded.iter().map(|d| d.state).collect();
@@ -908,6 +1073,7 @@ impl TransparencyLogAdapter {
                 "holds": false,
                 "unmet_conditions": unmet,
                 "bound_bytes": null,
+                "formula_bytes": keep.map(|keep| disk_bound_bytes(rows_per_day, keep, span_days, inputs.rotate_days)),
                 "note": "no bound is promised: a hold, an open erasure, a missing key, an unset key, a rotation blocker or an unfinished backfill keeps the audit store from shrinking",
                 "observed": observed,
                 "constants": constants,
@@ -940,23 +1106,35 @@ impl TransparencyLogAdapter {
         now_ns: u64,
         holds: &Result<Vec<String>, String>,
     ) -> Result<Vec<(u64, ExpirySkip)>, RotationError> {
-        let protected = match holds {
-            Err(_) => None,
+        let naming = match holds {
+            Err(_) => Naming::Unreadable,
             Ok(principals) => {
                 let open = {
                     let inner = self.inner.lock();
                     Self::outstanding_forget_intents_on(&inner.conn, None)?
                 };
                 if open.iter().any(|(_, principal, _)| principal.is_none()) {
-                    None
+                    Naming::Unreadable
                 } else {
                     let mut all = principals.clone();
                     all.extend(open.into_iter().filter_map(|(_, principal, _)| principal));
-                    Some(all)
+                    let threshold = now_ns.saturating_sub(keep_days.saturating_mul(DAY)) as i64;
+                    let registry = self.segment_registry()?;
+                    let due: Vec<&SegmentRef> = registry
+                        .iter()
+                        .filter(|s| s.expired_at_ns.is_none() && s.max_timestamp_ns < threshold)
+                        .collect();
+                    let scan = self.naming_scan(&due, &all);
+                    Naming::Segments(
+                        scan.iter()
+                            .filter(|e| e.matched.iter().any(|m| *m))
+                            .map(|e| e.seq)
+                            .collect(),
+                    )
                 }
             }
         };
-        self.expiry_outlook(keep_days, now_ns, protected)
+        self.expiry_outlook(keep_days, now_ns, &naming)
     }
 
     /// Write the rotation-refused row, once per distinct `reason` the caller tracks (E36-REQ-59).

@@ -461,7 +461,7 @@ fn audit_policy_keys_reach_their_registered_names_and_keep_days_has_a_floor() {
 }
 
 #[test]
-fn a_keep_days_below_ninety_refuses_the_binary_with_host_config_setting() {
+fn a_keep_days_below_the_floor_refuses_the_binary_with_host_config_setting() {
     let dir = scratch("keep-floor");
     let home = dir.join("home");
     std::fs::create_dir_all(&home).unwrap();

@@ -669,12 +669,21 @@ pub enum AuditQuery {
     /// Story 36.5 — the audit store's size, its oldest retained row, the retention floor and
     /// setting, the latest checkpoint and the retention state with its causes.
     ///
-    /// Asks the running Host over the operator door; with no Host it reads the files, read-only
-    /// (it also removes the partial exports of exporters that died). Prints JSON on standard
+    /// Asks the running Host over the operator door; with no Host it reads the files, read-only.
+    /// Prints JSON on standard
     /// output and the causes in words on standard error. `bounded` appears only when nothing
     /// is degraded and everything could be read. Exit 0 `bounded` or `unbounded_unset`, 1 any
     /// degraded state, 2 the log cannot be opened.
-    Status,
+    ///
+    /// With no Host answering the policy (`audit_keep_days`, the rotation limits) is read from
+    /// the Host file given with `--config`, under a set `MAOS_AUDIT_*` variable; without one the
+    /// policy is not known and the status says so (`degraded_unreadable`), never `bounded`.
+    /// It does not remove anything.
+    Status {
+        /// The Host file the Host runs with, for the policy when no Host answers.
+        #[arg(long)]
+        config: Option<std::path::PathBuf>,
+    },
     /// Story 36.2-D — sign a checkpoint head over everything leafed, now.
     ///
     /// Runs offline: it takes the cycle lock itself, so with a Host running it answers

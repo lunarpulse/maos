@@ -1004,7 +1004,7 @@ fn validate_setting(key: &str, value: &str) -> Result<(), HostConfigError> {
                 .map(|_| ())
                 .map_err(|why| refuse(HostConfigKind::Setting, format!("{key}: {why}")))
         }
-        // Story 22-6 (D-22-6-08 A): positive whole numbers; expiry never below 90 days.
+        // Story 22-6 (D-22-6-08 A): positive whole numbers; `audit_keep_days` never below the 184-day floor.
         "audit_rotate_bytes" | "audit_rotate_days" | "audit_keep_days" => {
             let env = HOST_SETTINGS
                 .iter()

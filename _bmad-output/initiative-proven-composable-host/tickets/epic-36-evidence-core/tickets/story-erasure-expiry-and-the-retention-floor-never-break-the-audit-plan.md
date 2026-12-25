@@ -3,7 +3,7 @@ title: 'pch/36.5 Erasure, expiry and the retention floor never break the audit'
 type: design-note
 ticket: '5'
 created: '2026-12-25'
-status: built-not-compiled
+status: in-review
 context:
   - _bmad-output/initiative-proven-composable-host/tickets/epic-36-evidence-core/arch-epic-epic-36-evidence-core/contract.yaml
 ---
@@ -23,13 +23,32 @@ context:
 | Rotation-refused row | `RefusalTracker` (print once, row once per distinct reason, again after the refusal ended); `journal_rotation_refused` uses `try_journal` (panic caught, a full disk never stops the loop; the row is retried next tick). Intent `audit.rotation.refused`. | `maos-bin/src/audit_rotation.rs`, `retention_status.rs`, `checkpoint.rs` (`try_journal` is now `pub(super)`) |
 | `maosctl audit status` | Door verb `GET /v1/audit/status` (a read: no operation id, no completion row; `OperatorCommandPort::audit_status`, default `None` = 404, `Some(Err)` = 503) with an offline fallback that opens the log read-only and writes nothing but dead exporters' partials. Exit 0 `bounded`/`unbounded_unset`, 1 any other state, 2 log cannot be opened. JSON on stdout, causes in words on stderr. | `maos-control/src/lib.rs`, `maos-cli/src/audit_status.rs`, `maos-bin/src/audit_status.rs`, `operator_door.rs` (one method), `cli.rs`, `subcommands.rs` |
 | Status core | `TransparencyLogAdapter::retention_status(&StatusInputs) -> RetentionStatus`, `kept_due_segments`, `legal_hold_principals`, `disk_bound_bytes` with the baseline record's constants. The expiry outlook reuses `eligible()` so status and pass cannot disagree. | new `retention_status.rs`; `expiry.rs` (`expiry_outlook`); `rotation.rs` (`rotation_blocker_rowids`, shared with `rotation_floor`) |
-| Stale partials | `compose()` calls `remove_stale_export_partials` (door and offline); a failure is named in `export_partials.error` and changes nothing else. | `maos-cli/src/audit_status.rs` |
+| Stale partials | **Not removed by status** (review finding 9: a GET is a read). The Host removes them at its start and at every completed scrub; the offline case is served by the next export. The sentences that named status as a remover (contract `private_artifacts`, the arch text, story 36.3, claim row 36-3.l) are corrected. | `maos-cli/src/audit_status.rs`, texts |
 | No key, backfill never ends | `summary` says in words: "Nothing expires: this Host has no evidence key, so its backfill cannot end and no head can be signed ..." when the key probe fails on an active store. | `retention_status.rs::summarise` |
 | Docs / contract text | `RELEASE-HOLDS.md` row 22-6.b (184, no longer "at least 90"); run guide (key table, command table, floor text); `env_contract.rs` purpose text. The claim-row statements of 36.3 were checked: all present, none added (text test below). | |
 
+## Review pass 2026-12-25 (FableExpiry, twelve findings, Main's rulings)
+
+| # | Fix | Test (planted red) |
+|---|---|---|
+| 1 | replay key = HMAC under a random secret in `forget_replay_secret`; both forms read; 36-3.n says what a retry does after a lost database; the 36.6-B plan table corrected | `retention_36_5.rs::the_forget_replay_key_is_an_hmac_under_a_secret_that_lives_only_in_the_live_database` (old SHA-256 again) |
+| 2 | `complete_forget_intent` deletes the person's `uninstall_open` rows | `a_forget_clears_the_person_from_an_unfinished_uninstall` (drop the delete) |
+| 3 | stored report loses `held_principal_ids`; the rest of the report checked, no other person | `the_stored_forget_report_names_no_one` (keep the key) |
+| 4 | offline policy from `--config <host.toml>` (a set variable wins), else `policy_unknown` -> `degraded_unreadable` | `retention_active_36_5.rs::an_offline_status_reads_the_policy_from_the_host_file_and_never_guesses` (environment only) |
+| 5 | below the floor `expire_active` runs with `threshold = i64::MIN`: `prepared` is undone, `receipted` finished, no receipt names a keep under the floor | `expiry_tests/machine.rs::a_call_under_the_floor_undoes_a_prepared_row_and_authorises_nothing` (old order) |
+| 6 | aggregates on a read-only connection (no `count(*)`, no adapter mutex), one scan per segment for all holds and erasures together (`naming_scan`), the outlook reuses it (`Naming`); `rotation_cut` replaces `rotation_due` | `retention_36_5.rs::a_scaled_run_stays_under_the_bound_and_a_hold_says_the_bound_does_not_hold`: 96,000 rows, 39 segments, two holds and an erasure; status under 20 s and no append over 3 s (red: `count(*)` under the mutex again) |
+| 7 | `degraded_expiry_overdue` (due for more than 3600 s and still there, any cause) and `degraded_over_bound`; both added to the contract list | `a_segment_due_for_longer_than_the_gate_period_is_degraded_until_it_expires` (leave the check out), `bytes_above_the_bound_under_its_conditions_are_degraded` (do not push it) |
+| 8 | the hint "start the Host once" on a missing `forget_open` | read in the cause text |
+| 9 | status removes nothing and no longer retries a WAL truncate (`rotation_cut`); the texts corrected | `the_status_removes_nothing_and_answers_on_a_read_only_disk` (call the removal again) |
+| 10 | ADR amendment corrected in place, each correction marked and dated | text |
+| 11 | the texts that said 90 (and the worked example of the baseline record, recomputed for 184) | `the_bound_formula_reproduces_the_baseline_records_worked_example` |
+| 12 | a forget's or uninstall's owed truncate is `scrub_wal_pending`; the cap of four applies on a dormant Host | `a_forget_whose_wal_truncate_is_blocked_reads_scrub_wal_pending_until_it_ran` (leave `forget_truncate_pending` unset), `a_dormant_host_expires_at_most_four_segments_in_a_pass` (drop the truncate) |
+
+Also: `door_status` no longer returns a `Result` (the 503 arm stays in the route for a port that can fail); `ExpiryOptions.max_new` stays (the dormant path reads it now). Still unverified by a compiler: all of the above.
+
 ## Decisions I took (flag for Winston or the operator)
 
-1. **`degraded_unreadable`** is a state added to `retention.status_states`. Without it a read that failed has no honest state (`bounded` would lie). Contract text needs one line; the state is listed in `STATE_ORDER` last and `unreadable` carries the list.
+1. **`degraded_unreadable`** (confirmed by the operator, with choices 2, 8 and 9, 2026-12-25) is a state added to `retention.status_states`. Without it a read that failed has no honest state (`bounded` would lie). Contract text needs one line; the state is listed in `STATE_ORDER` last and `unreadable` carries the list.
 2. **A rotation blocker reads degraded only while rotation is due and its cut reaches the blocker** (`rotation_due(..) >= lowest blocker id`). A completed-forget marker stays in the log for good; reading degraded forever after any uninstall would make the state useless. The blockers are always listed in `rotation_blockers`.
 3. **A hold or open erasure reads degraded only if a retained sealed segment names the principal** (or the hold/intent cannot be read: fail closed, every segment). A hold that names no segment prevents nothing.
 4. **With `audit_keep_days` unset**, `degraded_hold`, `degraded_open_erasure` and `degraded_backfill` are listed but the state stays `unbounded_unset` (they only matter once expiry is on); every other cause (key, continuity, files, erasure recovery, blocked rotation, unreadable) wins over `unbounded_unset`.
@@ -50,7 +69,7 @@ context:
 | E36-REQ-37, -79 | `crates/maos-cli/tests/retention_active_36_5.rs::expiry_waits_for_the_setting_and_never_for_the_floor` | expire at the floor, not the setting |
 | E36-REQ-80 | `retention_active_36_5.rs::a_held_segment_stays_and_a_hole_in_the_middle_of_the_history_verifies` | drop the hold check in `eligible` |
 | E36-REQ-60 | `retention_active_36_5.rs::a_forget_inside_the_floor_scrubs_live_and_sealed_rows_and_expires_nothing` | make the scrub wait for / refuse young rows |
-| E36-REQ-42, -76, -128 | `retention_36_5.rs::the_status_reads_bounded_only_when_nothing_prevents_expiry` (clear, hold, unreadable holds, key, refusal, policy), `an_open_erasure_and_its_rotation_blocker_read_degraded_with_their_cause`, `something_the_status_could_not_read_is_never_bounded`; active: `retention_active_36_5.rs::an_unfinished_backfill_reads_degraded_and_a_host_without_a_key_says_nothing_expires`, `a_status_of_a_stopped_host_reads_continuity_and_segment_files_from_the_files`, `a_status_during_a_rotation_always_answers`, `the_status_removes_dead_exporters_partials_and_answers_on_a_read_only_disk`; door: `crates/maos-control/tests/audit_status_route_36_5.rs::the_audit_status_is_an_authenticated_read_and_a_failed_status_is_not_a_200` | report `bounded` under a hold |
+| E36-REQ-42, -76, -128 | `retention_36_5.rs::the_status_reads_bounded_only_when_nothing_prevents_expiry` (clear, hold, unreadable holds, key, refusal, policy), `an_open_erasure_and_its_rotation_blocker_read_degraded_with_their_cause`, `something_the_status_could_not_read_is_never_bounded`; active: `retention_active_36_5.rs::an_unfinished_backfill_reads_degraded_and_a_host_without_a_key_says_nothing_expires`, `a_status_of_a_stopped_host_reads_continuity_and_segment_files_from_the_files`, `a_status_during_a_rotation_always_answers`, `the_status_removes_nothing_and_answers_on_a_read_only_disk`; door: `crates/maos-control/tests/audit_status_route_36_5.rs::the_audit_status_is_an_authenticated_read_and_a_failed_status_is_not_a_200` | report `bounded` under a hold |
 | E36-REQ-40 | `retention_36_5.rs::a_scaled_run_stays_under_the_bound_and_a_hold_says_the_bound_does_not_hold`, `the_bound_formula_reproduces_the_baseline_records_worked_example` | never expire |
 | E36-REQ-59 | `retention_36_5.rs::a_rotation_refusal_writes_one_row_per_distinct_reason_and_the_log_keeps_growing` | a row per tick |
 | ExpirySkip surfaced | `retention_36_5.rs::a_due_segment_that_stays_says_why` | drop skips in `rotate_once_gated` |
@@ -105,7 +124,9 @@ target/release/audit_append_harness compare ...   # exact line: docs/testing/e36
 #    Record here: run id ______, conclusion ______, date ______.
 ```
 
-## ADR-072 amendment: PROPOSAL, for the operator to adopt, edit or refuse (not written into the ADR)
+## ADR-072 amendment: ADOPTED by the operator, 2026-12-25, and written into `docs/adr/ADR-072-audit-store-rotation.md`
+
+Checked against the code before writing: item 2 was made exact (the cycle leafs sealed segments; rotation and reseal bump `registry_generation`); item 8 named the wrong Decision items (it is items 5 and 7, now struck through in place); item 1 gained the garbage-value sentence and item 7 the route, `degraded_unreadable`, blocker rule and exit codes. Items 3 to 6 were true as stated. The text below is the original proposal.
 
 > **Amendment 2026-12-__ (Epic 36, evidence core) — proposed text.**
 > 1. **Floor.** The expiry floor is 184 days (operator decision OD-2 B, 2026-12-24), replacing 90. `audit_keep_days` below it, in the Host file or in `MAOS_AUDIT_KEEP_DAYS`, refuses the boot (`host_config_setting`); `maos preflight --upgrade` lists it first. Unset keeps every segment and `maosctl audit status` reads `unbounded_unset`.
@@ -131,8 +152,7 @@ target/release/audit_append_harness compare ...   # exact line: docs/testing/e36
 
 ## Open items
 
-- **ADR-072 amendment**: operator. Text above is a proposal only.
+- ADR-072 amendment: done (operator ruling 2026-12-25). BREAKING.md entry and contract `status_states`/`status_command` added the same day.
 - **Hosted `discipline` run** and its id: operator.
 - `check-test-budget`: `maos-iac` lib is already over 60 s (207 s, per the 36.2-B2 report); my additions to that crate are in-crate only in `review.rs` (one constant). No new in-crate test module.
-- Contract text: add `degraded_unreadable` to `retention.status_states`, the `maosctl audit status` GET route and the exit codes to C-6/C-12.
 - Claim-row phrases are read from `RELEASE-HOLDS.md` while WinstonForget edits row 36-3.n; the text test names `forget rows written before story 36.6-B carry the principal's id readable`: re-run it after that edit.

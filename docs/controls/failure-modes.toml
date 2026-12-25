@@ -292,6 +292,10 @@ tests = [
 fault_injection = [
   "crates/maos-bin/tests/retention_36_5.rs::something_the_status_could_not_read_is_never_bounded",
   "crates/maos-bin/tests/retention_36_5.rs::a_due_segment_that_stays_says_why",
+  "crates/maos-bin/tests/retention_36_5.rs::a_segment_due_for_longer_than_the_gate_period_is_degraded_until_it_expires",
+  "crates/maos-bin/tests/retention_36_5.rs::bytes_above_the_bound_under_its_conditions_are_degraded",
+  "crates/maos-bin/tests/retention_36_5.rs::a_dormant_host_expires_at_most_four_segments_in_a_pass",
+  "crates/maos-iac/src/adapter/transparency_log/tests/expiry_tests/machine.rs::a_call_under_the_floor_undoes_a_prepared_row_and_authorises_nothing",
   "crates/maos-bin/tests/retention_36_5.rs::a_step_of_the_wall_clock_expires_nothing_before_the_second_check_an_hour_later",
   "crates/maos-bin/tests/retention_36_5.rs::a_rotation_refusal_writes_one_row_per_distinct_reason_and_the_log_keeps_growing",
   "crates/maos-iac/src/adapter/transparency_log/tests/expiry_tests/machine.rs::holds_that_cannot_be_read_expire_nothing",

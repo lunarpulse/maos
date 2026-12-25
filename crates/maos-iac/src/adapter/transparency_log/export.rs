@@ -66,11 +66,12 @@ every row that has no shred entry, which includes a row that a dimensional scrub
 head covered it; among them are the forget rows: rows written before this change carry the \
 forgotten principal's id (the kernel's principal.forget and principal.forget.held rows readable, \
 its intent row as hex), in every later bundle, and rows written after it do not (they name the \
-intent or the hold); the forget completion row, whose correlation_id is an unsalted digest of \
-the forgotten principal and the reason and which, written before this change, also holds the \
-forget's report, with the id, as a byte array; and a principal.uninstall.scope row, which names \
-the uninstalled Spirit's principals readable. Keep the bundle private; it is written mode 0600 (a \
-directory 0700)";
+intent or the hold); the forget completion row, whose correlation_id is a keyed digest of the forgotten principal \
+and the reason (an unsalted one in rows written before this change, which anyone can confirm \
+by guessing) and which, written before this change, also holds the forget's report, with the id, \
+as a byte array; and a principal.uninstall.scope row written before \
+this change, which names the uninstalled Spirit's principals readable (new ones name the Spirit \
+and a scope id). Keep the bundle private; it is written mode 0600 (a directory 0700)";
 
 /// How long an export waits for the evidence store to start and a backfill to finish before it
 /// refuses (the door verb's own wait).

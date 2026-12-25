@@ -252,6 +252,23 @@ pub(super) fn is_disk_full(error: &RotationError) -> bool {
     }
 }
 
+/// Which segments a legal hold or an open erasure keeps, as one reader of the log found them.
+#[derive(Debug, Clone)]
+pub(super) enum Naming {
+    /// The holds or the erasures could not be read: every segment is kept.
+    Unreadable,
+    Segments(Vec<u64>),
+}
+
+impl Naming {
+    pub(super) fn keeps(&self, seq: u64) -> bool {
+        match self {
+            Self::Unreadable => true,
+            Self::Segments(seqs) => seqs.contains(&seq),
+        }
+    }
+}
+
 /// What a pass knows once, before it takes a lock.
 struct Pass {
     dir: PathBuf,
@@ -319,7 +336,7 @@ enum Gate {
 }
 
 impl TransparencyLogAdapter {
-    /// Delete whole sealed segments older than `keep_days` (floor 90) after they verified against
+    /// Delete whole sealed segments older than `keep_days` (floor 184) after they verified against
     /// a signed root. A segment that holds a frame of a legal-held principal or of a principal
     /// with an open erasure is kept. Returns the expired seqs. A segment whose range does not
     /// rebuild the signed root, or whose archived manifest cannot be used, is kept and the pass
@@ -419,14 +436,14 @@ impl TransparencyLogAdapter {
 
     /// What an expiry pass at `now_ns` under `keep_days` would find, with nothing locked, written
     /// or deleted: the reason every segment that is due by age would stay. A segment that would
-    /// expire is not listed. `protected` is the principals of the legal holds and open erasures
-    /// (`None`: unreadable, which keeps every segment, as a pass does). It reads the same gates
-    /// as a pass (`eligible`), so the status and the pass cannot disagree on a cause.
+    /// expire is not listed. `naming` says which segments a legal hold or an open erasure keeps
+    /// (read once by the caller; unreadable keeps every segment, as a pass does). It reads the
+    /// same gates as a pass (`eligible`), so the status and the pass cannot disagree on a cause.
     pub(super) fn expiry_outlook(
         &self,
         keep_days: u64,
         now_ns: u64,
-        protected: Option<Vec<String>>,
+        naming: &Naming,
     ) -> Result<Vec<(u64, ExpirySkip)>, RotationError> {
         let mut out = Vec::new();
         let registry = self.segment_registry()?;
@@ -449,7 +466,7 @@ impl TransparencyLogAdapter {
             for segment in &due {
                 if pending.contains(&(segment.seq as i64)) {
                     out.push((segment.seq, ExpirySkip::ScrubPending));
-                } else if self.names_segment_or_unreadable(segment, protected.as_deref()) {
+                } else if naming.keeps(segment.seq) {
                     out.push((segment.seq, ExpirySkip::Held));
                 }
             }
@@ -464,13 +481,14 @@ impl TransparencyLogAdapter {
             .map_err(ev)?
             .ok_or_else(|| ev(CycleError::StateAbsent))?;
         let blocker = self.expiry_blocker()?;
+        // The holds are decided from `naming`: the pass's own scan is told there are none.
         let pass = Pass {
             dir,
             reader,
             keep_days,
             now_ns,
             threshold,
-            protected,
+            protected: Some(Vec::new()),
         };
         let run = pass.run(
             registry
@@ -483,19 +501,17 @@ impl TransparencyLogAdapter {
                 out.push((segment.seq, ExpirySkip::ScrubPending));
             } else if let Some(skip) = blocker.clone() {
                 out.push((segment.seq, skip));
-            } else if let Gate::Skip(skip) = self.eligible(&run, segment, &tree)? {
-                out.push((segment.seq, skip));
+            } else {
+                match self.eligible(&run, segment, &tree)? {
+                    Gate::Skip(skip) => out.push((segment.seq, skip)),
+                    Gate::Go(_) if naming.keeps(segment.seq) => {
+                        out.push((segment.seq, ExpirySkip::Held));
+                    }
+                    Gate::Go(_) => {}
+                }
             }
         }
         Ok(out)
-    }
-
-    /// Whether a legal hold or an open erasure names `segment`, or cannot be told (fail closed).
-    fn names_segment_or_unreadable(&self, segment: &SegmentRef, protected: Option<&[String]>) -> bool {
-        match protected {
-            None => true,
-            Some(principals) => self.names_segment(segment, principals).unwrap_or(true),
-        }
     }
 
     // ── a Host with no tree store ───────────────────────────────────────────────
@@ -545,6 +561,9 @@ impl TransparencyLogAdapter {
                 go
             });
         }
+        // At most `max_new` start in one pass, as on a Host with a tree store: a clock that was
+        // wrong for longer than the gate expires four segments, not every unheld one.
+        candidates.truncate(options.max_new);
         if candidates.is_empty() {
             return Ok(report);
         }
@@ -638,8 +657,15 @@ impl TransparencyLogAdapter {
         let reader = self.store_reader()?;
         let index = ex::read_expired_index(&reader).map_err(ev)?;
         let registry = self.segment_registry()?;
-        let threshold = now_ns.saturating_sub(keep_days.saturating_mul(DAY_NS)) as i64;
         let below_floor = keep_days < KEEP_FLOOR_DAYS;
+        // Below the floor nothing starts and nothing is authorised: a `prepared` row is undone
+        // (no segment is due at `i64::MIN`), and a receipted one, whose authorisation is already
+        // durable, is finished. The receipt of a segment never names a keep under the floor.
+        let threshold = if below_floor {
+            i64::MIN
+        } else {
+            now_ns.saturating_sub(keep_days.saturating_mul(DAY_NS)) as i64
+        };
         let unfinished: Vec<(u64, ExpiryState)> = index
             .iter()
             .filter(|(_, state)| *state != ExpiryState::Done)
@@ -676,7 +702,7 @@ impl TransparencyLogAdapter {
         let pass = Pass {
             dir,
             reader,
-            keep_days,
+            keep_days: keep_days.max(KEEP_FLOOR_DAYS),
             now_ns,
             threshold,
             protected: if needs_holds {

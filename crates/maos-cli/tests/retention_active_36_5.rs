@@ -60,8 +60,10 @@ fn started() -> Rig {
 fn inputs(tl: &TransparencyLogAdapter, keep: Option<u64>, now_ns: u64) -> StatusInputs {
     StatusInputs {
         keep_days: Ok(keep),
+        policy_unknown: None,
         rotate_bytes: u64::MAX,
         rotate_days: 30,
+        due_gate_secs: 3600,
         now_ns,
         key: Ok(()),
         // An adapter that only reads the files has no hold authority bound; this world has no holds.
@@ -323,12 +325,13 @@ fn a_status_during_a_rotation_always_answers() {
     });
 }
 
-/// The status verb removes the partial exports of exporters that died (left to this story by
-/// 36.3) and answers on a read-only disk.
+/// The status verb writes nothing (review of 36.5, finding 9): a dead exporter's partial and its
+/// marker are still there after it, and it answers on a read-only disk.
 ///
-/// PLANTED RED: leave `remove_stale_export_partials` out of `compose`: the partial stays.
+/// PLANTED RED: call `remove_stale_export_partials` from `compose`: the partial is gone and the
+/// first assertion fails.
 #[test]
-fn the_status_removes_dead_exporters_partials_and_answers_on_a_read_only_disk() {
+fn the_status_removes_nothing_and_answers_on_a_read_only_disk() {
     let rig = started();
     append_body(&rig, 2, "plain");
     rig.settle();
@@ -336,17 +339,14 @@ fn the_status_removes_dead_exporters_partials_and_answers_on_a_read_only_disk() 
     std::fs::write(&partial, b"a payload a scrub has since erased").unwrap();
     let exports = rig.audit.join("exports");
     std::fs::create_dir_all(&exports).unwrap();
-    std::fs::write(
-        exports.join("dead-1.marker"),
-        format!("{}\n", partial.display()),
-    )
-    .unwrap();
+    let marker = exports.join("dead-1.marker");
+    std::fs::write(&marker, format!("{}\n", partial.display())).unwrap();
     let body = maos_cli::audit_status::compose(
         &rig.tl,
         &inputs(&rig.tl, Some(KEEP_FLOOR_DAYS), evidence_rig::now_ns()),
     );
-    assert_eq!(body["export_partials"]["removed_exporters"], 1, "{body}");
-    assert!(!partial.exists(), "the dead exporter's partial is gone");
+    assert!(partial.exists() && marker.exists(), "a read verb deletes nothing");
+    assert!(body.get("export_partials").is_none(), "{body}");
     assert_eq!(body["retention_state"], "bounded", "{body}");
 
     // A read-only copy of the store: the status either cannot open it (the command then exits 2,
@@ -408,4 +408,41 @@ fn set_readonly(dir: &Path) {
 
 fn make_writable(dir: &Path) {
     walk(dir, 0o755, 0o644);
+}
+
+/// Finding 4: a process that answers for a stopped Host reads the policy from the Host file (a set
+/// variable winning), and with no file says the policy is not known: never `unbounded_unset` and
+/// never `bounded`.
+///
+/// PLANTED RED: read the policy from the environment alone: a file that sets 365 days reads
+/// `unbounded_unset` and the first assertion fails.
+#[test]
+fn an_offline_status_reads_the_policy_from_the_host_file_and_never_guesses() {
+    use maos_cli::audit_status::{policy_from_file, status_inputs, PolicySource};
+    let rig = started();
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("host.toml");
+    std::fs::write(&file, "[host]\naudit_keep_days = 365\naudit_rotate_days = '7'\n").unwrap();
+    let none = |_: &str| None::<String>;
+    let policy = policy_from_file(&file, &none).expect("a file that sets 365");
+    assert_eq!((policy.keep_days, policy.rotate_days), (Some(365), 7));
+    let held = |name: &str| (name == "MAOS_AUDIT_KEEP_DAYS").then(|| "200".to_string());
+    assert_eq!(policy_from_file(&file, &held).unwrap().keep_days, Some(200));
+    std::fs::write(&file, "[host]\naudit_keep_days = 90\n").unwrap();
+    assert!(policy_from_file(&file, &none).unwrap_err().contains("184"));
+    std::fs::write(&file, "[host]\n").unwrap();
+    assert_eq!(policy_from_file(&file, &none).unwrap().keep_days, None);
+
+    // With a file the state is the file's: unset reads unbounded_unset.
+    let holds: Result<Vec<String>, String> = Ok(Vec::new());
+    let inputs = status_inputs(holds.clone(), None, PolicySource::HostFile(&file));
+    assert!(inputs.policy_unknown.is_none());
+    // With no file the policy is not known, whatever else is clear.
+    let unknown = status_inputs(holds, None, PolicySource::Unknown);
+    let status = rig.tl.retention_status(&StatusInputs {
+        key: Ok(()),
+        ..unknown
+    });
+    assert_eq!(status.retention_state, "degraded_unreadable", "{:?}", status.degraded);
+    assert!(status.unreadable.iter().any(|u| u.contains("audit_keep_days is not known")));
 }

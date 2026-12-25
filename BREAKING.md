@@ -16,6 +16,18 @@ The ABI Stability Triple and the compatibility window live in
 [`STABILITY.md`](./STABILITY.md) (generated from workspace state). This file is
 the human-authored change ledger that complements it.
 
+## 2026-12-25 — The audit retention floor is 184 days, and `MAOS_AUDIT_KEEP_DAYS` is validated at boot (Story 36.5, `pch/36.6`)
+
+**What changed.** `audit_keep_days` (Host file) and `MAOS_AUDIT_KEEP_DAYS` below 184 days now refuse the boot with
+`host_config_setting` (exit 78); the floor was 90 (operator decision OD-2 B, 2026-12-24). A Host that ran with 90 to 183 days
+in its file or its environment no longer starts. The variable is now checked at boot like the file key: a value that is not a
+positive whole number refuses the boot too (it used to be refused once a minute by the rotation task while the Host ran).
+An empty variable still means unset. Unset keeps every segment and `maosctl audit status` reads `unbounded_unset`.
+
+**Migration:** before switching binaries run `maos preflight --config <host.toml> --upgrade`: it lists `audit_keep_days_below_floor`
+with its fix. Set `audit_keep_days = 184` or more (or `MAOS_AUDIT_KEEP_DAYS=184`), or remove the key and the variable to keep
+every audit segment. Segments already expired stay expired; segments sealed earlier still verify.
+
 ## 2026-12-25 — New `principal.forget` and `principal.forget.intent` rows carry no principal id (Story 36.6-B, `pch/36.6`)
 
 **What changed.** The kernel's forget rows no longer name the forgotten principal (operator ruling, 2026-12-25). The
@@ -28,7 +40,10 @@ an auditor's or a SIEM's script that reads `principal_id` from a `principal.forg
 `principal.forget.intent` row finds neither on a new row; the bundle format, the receipts and `tools/verify-evidence/verify.py`
 are unchanged. The stored `completed_report` of an `operator.forget.<op>:completed` row no longer holds `principal_id`
 (top level and the receipt's copy); a replay still answers with both, filled from the caller's request. A new
-`principal.forget.held` row has `hold_id` where it had `principal_id`. A Host older than this change reads a new intent row
+`principal.forget.held` row has `hold_id` where it had `principal_id`. A new `principal.uninstall.scope` row is
+`{"spirit_id", "form": 2}` where it had `principal_ids`, and the `principal.uninstall.held` terminal row has
+`held_principals` and `erased_principals` counts where it had `held_principal_ids` and `erased_principal_ids` (the
+operator's answer keeps the lists). A Host older than this change reads a new intent row
 as a malformed intent: it refuses an evidence export,
 keeps every segment at expiry and leaves that forget open (it does not complete or lose it); a current Host completes it.
 

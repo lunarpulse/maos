@@ -2000,7 +2000,8 @@ pub fn uninstall_principal_scope(db_path: &Path, spirit: &str) -> Result<Vec<Str
         let payload: serde_json::Value =
             serde_json::from_slice(&row.map_err(|error| error.to_string())?)
                 .map_err(|error| error.to_string())?;
-        if payload["spirit_id"] != spirit {
+        // A row written by 36.6-B names no principal; the live `uninstall_open` table does.
+        if payload["spirit_id"] != spirit || payload["form"] == 2 {
             continue;
         }
         for subject in payload["principal_ids"]
@@ -2013,6 +2014,25 @@ pub fn uninstall_principal_scope(db_path: &Path, spirit: &str) -> Result<Vec<Str
                     .ok_or("malformed scope principal")?
                     .to_owned(),
             );
+        }
+    }
+    let connection = open_transparency_log_readonly(db_path)?;
+    let has_open = connection
+        .query_row(
+            "SELECT count(*) FROM sqlite_master WHERE type='table' AND name='uninstall_open'",
+            [],
+            |row| row.get::<_, i64>(0),
+        )
+        .map_err(|error| error.to_string())?;
+    if has_open > 0 {
+        let mut statement = connection
+            .prepare("SELECT principal FROM uninstall_open WHERE spirit_id=?1")
+            .map_err(|error| error.to_string())?;
+        for row in statement
+            .query_map([spirit], |row| row.get::<_, String>(0))
+            .map_err(|error| error.to_string())?
+        {
+            subjects.insert(row.map_err(|error| error.to_string())?);
         }
     }
     Ok(subjects.into_iter().collect())
