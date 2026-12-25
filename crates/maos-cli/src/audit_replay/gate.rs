@@ -14,7 +14,7 @@ use maos_audit::trust_file::TrustFile;
 use maos_tlog::bundle::INDEX_SCHEMA;
 use serde::Deserialize;
 
-use super::container::{Container, DOCUMENT_BYTES};
+use super::container::Container;
 use super::rows::hex;
 use super::{Code, Failure, Stop};
 
@@ -110,7 +110,10 @@ fn missing(path: &str) -> Code {
 }
 
 fn lower_hex(text: &str, digits: usize) -> bool {
-    text.len() == digits && text.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    text.len() == digits
+        && text
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
 /// Check the head of the bundle in `container` under `trust`.
@@ -122,7 +125,7 @@ fn lower_hex(text: &str, digits: usize) -> bool {
 pub(super) fn check(container: &Container, trust: &TrustFile) -> Result<Checked, Stop> {
     let inventory = container.inventory()?;
     let read = |name: &str| -> Result<Vec<u8>, Stop> {
-        container.read(name, DOCUMENT_BYTES)?.ok_or_else(|| {
+        container.read(name)?.ok_or_else(|| {
             failed(
                 Code::EvidenceIndexUnreadable,
                 format!("{name} is absent from the bundle"),
@@ -131,6 +134,12 @@ pub(super) fn check(container: &Container, trust: &TrustFile) -> Result<Checked,
     };
     let index_bytes = read("evidence.json")?;
     let signature_bytes = read("evidence.json.sig")?;
+    container
+        .limits()
+        .check_json(&index_bytes, "evidence.json")?;
+    container
+        .limits()
+        .check_json(&signature_bytes, "evidence.json.sig")?;
     let unreadable = |what: &str, why: serde_json::Error| {
         failed(
             Code::EvidenceIndexUnreadable,
@@ -139,8 +148,8 @@ pub(super) fn check(container: &Container, trust: &TrustFile) -> Result<Checked,
     };
     let index: RawIndex =
         serde_json::from_slice(&index_bytes).map_err(|e| unreadable("evidence.json", e))?;
-    let signature: RawSignature = serde_json::from_slice(&signature_bytes)
-        .map_err(|e| unreadable("evidence.json.sig", e))?;
+    let signature: RawSignature =
+        serde_json::from_slice(&signature_bytes).map_err(|e| unreadable("evidence.json.sig", e))?;
     if index.schema != INDEX_SCHEMA
         || !index.checkpoint_required
         || !lower_hex(&signature.key_id, 32)

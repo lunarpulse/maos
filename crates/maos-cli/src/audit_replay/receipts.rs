@@ -39,7 +39,10 @@ pub(super) struct Receipts {
 }
 
 fn lower_hex(text: &str, digits: usize) -> bool {
-    text.len() == digits && text.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    text.len() == digits
+        && text
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
 /// `h64|none` of the grammar: 64 lowercase hex, or the word `none`.
@@ -156,7 +159,15 @@ impl Receipts {
         accept: &[Algorithm],
     ) -> Result<Self, Stop> {
         let mut out = Self::default();
+        let mut count = 0u64;
         container.lines("receipts.jsonl", &mut |line| {
+            count += 1;
+            if count > container.limits().receipts {
+                return Err(super::limits::over(format!(
+                    "more than {} receipts",
+                    container.limits().receipts
+                )));
+            }
             if let Some((joined, receipt)) = scrub_receipt(line, log_id, keys, accept) {
                 out.scrub.entry(joined).or_default().push(receipt);
             }

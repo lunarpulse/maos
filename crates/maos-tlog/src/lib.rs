@@ -27,9 +27,9 @@
 //! database on its own, never touches the append path and never sees a private key; it never
 //! hashes or signs while it holds the log mutex or a write transaction.
 
-pub mod bundle;
 #[cfg(feature = "store")]
 pub mod activate;
+pub mod bundle;
 #[cfg(feature = "store")]
 pub mod continuity;
 #[cfg(feature = "store")]

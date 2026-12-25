@@ -1221,7 +1221,11 @@ fn a_proof_is_built_to_the_head_it_is_given_and_never_to_one_past_it() {
         .expect("the rest");
     let sizes = host.checkpoint_sizes();
     assert!(sizes.len() >= 3, "three heads: {sizes:?}");
-    let (first, middle, last) = (sizes[0] as u64, sizes[1] as u64, sizes[sizes.len() - 1] as u64);
+    let (first, middle, last) = (
+        sizes[0] as u64,
+        sizes[1] as u64,
+        sizes[sizes.len() - 1] as u64,
+    );
 
     // An export proves extension to the head it ships, which a later head may already have passed.
     let leaves = StoreLeaves {
@@ -1235,7 +1239,10 @@ fn a_proof_is_built_to_the_head_it_is_given_and_never_to_one_past_it() {
             head: proved,
             consistency,
         } => {
-            assert_eq!(proved.size, middle, "the head it was given, not the newest ({last})");
+            assert_eq!(
+                proved.size, middle,
+                "the head it was given, not the newest ({last})"
+            );
             assert!(verify_consistency(
                 first,
                 middle,
@@ -1251,4 +1258,45 @@ fn a_proof_is_built_to_the_head_it_is_given_and_never_to_one_past_it() {
         Since::Unavailable(why) => assert_eq!(why, Unavailable::UnknownOrPruned),
         other => panic!("{other:?}"),
     }
+}
+
+#[test]
+fn a_sidecar_that_is_not_the_live_store_is_kept_and_a_new_one_is_written() {
+    let (mut host, signer) = built(30);
+    let dir = dir_of(&host);
+    // A `new-origin` killed after its rename leaves a sidecar of 30 leaves; the Host then goes on.
+    crate::retired_store::keep_retired_store(&host.writer, &dir, &LOG_ID).expect("first copy");
+    host.insert_rows("transparency_log", 31..=60);
+    cycle(&mut host, 10, &signer).expect("more heads");
+    assert_eq!(host.state().signed_size, Some(60));
+
+    new_origin(&mut host.writer, &dir, [7; 16], &mut || Ok(60), &mut |_| {
+        Ok(())
+    })
+    .expect("new");
+    let signed_size = |name: String| -> i64 {
+        open_log_connection(&dir.join(name), LogRole::ReadOnly)
+            .expect("sidecar")
+            .query_row("SELECT signed_size FROM tlog_state", [], |r| r.get(0))
+            .expect("state")
+    };
+    let first = crate::retired_store::retired_store_name(&LOG_ID);
+    let second = first.replace(".sqlite", ".2.sqlite");
+    assert_eq!(signed_size(first), 30, "the stale copy stays as it was");
+    assert_eq!(signed_size(second), 60, "what was signed since is kept too");
+}
+
+#[test]
+fn a_marker_of_an_id_that_was_itself_retired_is_a_break() {
+    let (host, _signer) = built(30);
+    let dir = dir_of(&host);
+    signer_state::write(&dir, &SignerState::bootstrap([0x42; 16])).expect("marker");
+    signer_state::keep_retired(&dir, &state_of_signed(&host)).expect("retired database id");
+    assert!(matches!(
+        inspect(&host.writer, &dir),
+        Ok(Inspection::Interrupted { .. })
+    ));
+    // The marker's own id was retired too: it is an old marker beside an older database.
+    signer_state::keep_retired(&dir, &SignerState::bootstrap([0x42; 16])).expect("retired marker");
+    assert!(is_break(&host, BreakCase::LogIdMismatch));
 }

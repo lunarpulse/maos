@@ -130,7 +130,7 @@ fn root_failure(detail: String) -> Stop {
 
 /// A lowercase hex string as bytes: an even length, no capital, no other character.
 fn unhex(text: &str) -> Option<Vec<u8>> {
-    if text.len() % 2 != 0 {
+    if !text.len().is_multiple_of(2) {
         return None;
     }
     let digit = |b: u8| match b {
@@ -252,7 +252,10 @@ const COMMITTED: [&str; 5] = [
 
 fn has_exactly(object: &Map<String, Json>, always: &[&str], then: &[&str]) -> bool {
     object.len() == always.len() + then.len()
-        && always.iter().chain(then).all(|key| object.contains_key(*key))
+        && always
+            .iter()
+            .chain(then)
+            .all(|key| object.contains_key(*key))
 }
 
 /// A parsed row record: what the leaf is recomputed from and what the row shows.
@@ -473,7 +476,11 @@ impl Walk<'_> {
     ) {
         let id = object.get("id").and_then(Json::as_i64);
         let Some(parsed) = parse_row(object) else {
-            match object.get("leaf").and_then(Json::as_str).and_then(fixed::<32>) {
+            match object
+                .get("leaf")
+                .and_then(Json::as_str)
+                .and_then(fixed::<32>)
+            {
                 Some(leaf) => {
                     self.frontier.append_leaf(leaf);
                 }
@@ -658,9 +665,7 @@ pub(super) fn scan(
         rows: HashMap::new(),
         tail: HashMap::new(),
     };
-    let present = container.lines("rows.jsonl", &mut |line| {
-        walk.record(line, retain, observe)
-    })?;
+    let present = container.lines("rows.jsonl", &mut |line| walk.record(line, retain, observe))?;
     if !present {
         return Err(Stop::Failed(Failure::new(
             Code::EvidenceRowMissing,

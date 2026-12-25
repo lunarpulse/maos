@@ -37,7 +37,10 @@ fn fact(index: u64, verdict: RowVerdict) -> Fact {
 fn scan(rows: Vec<(&str, Fact)>, tail: Vec<(&str, u64)>) -> Scan {
     Scan {
         root_ok: true,
-        rows: rows.into_iter().map(|(f, fact)| (f.to_owned(), fact)).collect::<HashMap<_, _>>(),
+        rows: rows
+            .into_iter()
+            .map(|(f, fact)| (f.to_owned(), fact))
+            .collect::<HashMap<_, _>>(),
         tail: tail.into_iter().map(|(f, i)| (f.to_owned(), i)).collect(),
     }
 }
@@ -63,13 +66,24 @@ fn an_entry_without_a_row_is_missing_evidence_and_never_a_tail() {
 #[test]
 fn a_repeated_entry_and_a_descending_list_are_rejected_and_an_omission_is_reported() {
     let scan = scan(
-        vec![("aa", original(0)), ("bb", original(1)), ("cc", original(2)), ("dd", original(5))],
+        vec![
+            ("aa", original(0)),
+            ("bb", original(1)),
+            ("cc", original(2)),
+            ("dd", original(5)),
+        ],
         vec![],
     );
     let repeated = [entry("aa"), entry("bb"), entry("bb")];
-    assert_eq!(code_of(locate(&repeated, &scan)), Code::EvidenceEntryDuplicate);
+    assert_eq!(
+        code_of(locate(&repeated, &scan)),
+        Code::EvidenceEntryDuplicate
+    );
     let descending = [entry("bb"), entry("aa")];
-    assert_eq!(code_of(locate(&descending, &scan)), Code::EvidenceEntryOrder);
+    assert_eq!(
+        code_of(locate(&descending, &scan)),
+        Code::EvidenceEntryOrder
+    );
 
     let gappy = [entry("aa"), entry("cc"), entry("dd")];
     let (located, notes) = locate(&gappy, &scan).expect("a strictly increasing run");
@@ -94,11 +108,23 @@ fn an_original_row_binds_time_pid_boot_intent_and_payload() {
     let row = original(3);
     assert_eq!(bind(&entry("aa"), &row).expect("binds"), Label::Original);
     for (what, change) in [
-        ("timestamp_ns", Box::new(|e: &mut AuditEntry| e.timestamp_ns += 1) as Box<dyn Fn(&mut AuditEntry)>),
-        ("spirit_pid", Box::new(|e: &mut AuditEntry| e.spirit_pid += 1)),
-        ("boot_nonce", Box::new(|e: &mut AuditEntry| e.boot_nonce += 1)),
+        (
+            "timestamp_ns",
+            Box::new(|e: &mut AuditEntry| e.timestamp_ns += 1) as Box<dyn Fn(&mut AuditEntry)>,
+        ),
+        (
+            "spirit_pid",
+            Box::new(|e: &mut AuditEntry| e.spirit_pid += 1),
+        ),
+        (
+            "boot_nonce",
+            Box::new(|e: &mut AuditEntry| e.boot_nonce += 1),
+        ),
         ("intent", Box::new(|e: &mut AuditEntry| e.intent.push('x'))),
-        ("payload", Box::new(|e: &mut AuditEntry| e.payload.push('x'))),
+        (
+            "payload",
+            Box::new(|e: &mut AuditEntry| e.payload.push('x')),
+        ),
     ] {
         let mut changed = entry("aa");
         change(&mut changed);
@@ -119,7 +145,10 @@ fn a_held_row_says_its_payload_may_be_a_pre_upgrade_redaction() {
 
 #[test]
 fn an_erased_or_replaced_row_compares_clear_columns_only_and_names_intent_with_payload() {
-    for verdict in [RowVerdict::Scrubbed, RowVerdict::Verified(PayloadState::Replaced)] {
+    for verdict in [
+        RowVerdict::Scrubbed,
+        RowVerdict::Verified(PayloadState::Replaced),
+    ] {
         let row = fact(1, verdict);
         let mut stale = entry("aa");
         stale.intent = "an intent the row cannot vouch for".to_owned();
@@ -141,7 +170,11 @@ fn an_erased_or_replaced_row_compares_clear_columns_only_and_names_intent_with_p
 
 #[test]
 fn a_failed_row_stops_the_entry_with_the_code_of_what_failed() {
-    let code = |class| bind(&entry("aa"), &fact(2, RowVerdict::Failed(class))).expect_err(class).code;
+    let code = |class| {
+        bind(&entry("aa"), &fact(2, RowVerdict::Failed(class)))
+            .expect_err(class)
+            .code
+    };
     assert_eq!(code("row_mismatch"), Code::EvidenceRootMismatch);
     assert_eq!(code("format"), Code::EvidenceRootMismatch);
     assert_eq!(code("scrub_unrecorded"), Code::EvidenceSignatureFailed);

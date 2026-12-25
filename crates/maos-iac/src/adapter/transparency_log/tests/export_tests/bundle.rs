@@ -1,8 +1,8 @@
 //! What an export writes: the members, the head over every row committed at its start, the three
 //! container forms, the private artifacts, and the rows of an erased payload.
 
-use super::*;
 use super::super::scrub_tests::{CORRELATION, FROM, INTENT, PAYLOAD, PRINCIPAL, TO, TOKEN};
+use super::*;
 use std::cell::Cell;
 use std::io::Read;
 use std::os::unix::fs::PermissionsExt;
@@ -12,7 +12,11 @@ fn sha256_hex(bytes: &[u8]) -> String {
 }
 
 fn mode(path: &Path) -> u32 {
-    std::fs::metadata(path).expect("metadata").permissions().mode() & 0o777
+    std::fs::metadata(path)
+        .expect("metadata")
+        .permissions()
+        .mode()
+        & 0o777
 }
 
 #[test]
@@ -91,7 +95,11 @@ fn an_export_covers_every_row_committed_at_its_start_and_writes_the_contracts_me
         assert_eq!(row["t"], "row");
         assert_eq!(row["index"], i as u64);
         assert_eq!(row["id"], i as u64 + 1);
-        assert_eq!(row["salt"].as_str().map(str::len), Some(32), "a live row has its salt");
+        assert_eq!(
+            row["salt"].as_str().map(str::len),
+            Some(32),
+            "a live row has its salt"
+        );
     }
     let receipts = bundle.text("receipts.jsonl");
     assert_eq!(receipts.lines().count(), 1);
@@ -112,7 +120,10 @@ fn a_bundle_directory_is_private_and_a_partial_one_is_private_and_never_public()
         let partial = out.join("bundle.partial");
         match stage {
             ExportStage::PartialWritten => {
-                assert!(!out.join("bundle").exists(), "nothing is public before the rename");
+                assert!(
+                    !out.join("bundle").exists(),
+                    "nothing is public before the rename"
+                );
                 assert_eq!(mode(&partial), 0o700, "the partial directory is private");
                 assert_eq!(mode(&partial.join("rows.jsonl")), 0o600);
                 assert_eq!(mode(&partial.join("evidence.json")), 0o600);
@@ -139,7 +150,11 @@ fn a_bundle_directory_is_private_and_a_partial_one_is_private_and_never_public()
         },
     )
     .expect("export");
-    assert_eq!(seen.get(), 4, "every stage between the write and the rename was observed");
+    assert_eq!(
+        seen.get(),
+        4,
+        "every stage between the write and the rename was observed"
+    );
     assert_eq!(mode(&ex.out.join("bundle")), 0o700);
 }
 
@@ -163,7 +178,10 @@ fn read_tar(bytes: &[u8]) -> Vec<(String, Vec<u8>)> {
         assert_eq!(&header[257..263], b"ustar\0", "{name} is ustar");
         assert_eq!(&header[100..107], b"0000644", "{name} mode");
         assert_eq!(&header[136..147], b"00000000000", "{name} mtime is 0");
-        assert!(header[265..329].iter().all(|b| *b == 0), "{name} has no user or group name");
+        assert!(
+            header[265..329].iter().all(|b| *b == 0),
+            "{name} has no user or group name"
+        );
         members.push((name, bytes[at + 512..at + 512 + size].to_vec()));
         at += 512 + size.div_ceil(512) * 512;
     }
@@ -201,14 +219,21 @@ fn a_tar_and_a_tar_gz_carry_the_directory_forms_members_in_the_contracts_order()
     );
     for (name, bytes) in &members {
         if !name.starts_with("evidence.json") {
-            assert_eq!(bytes, &dir.bytes(name), "{name} equals the directory form's member");
+            assert_eq!(
+                bytes,
+                &dir.bytes(name),
+                "{name} equals the directory form's member"
+            );
         }
     }
     // The tar's index lists the members it carries, by digest.
     let index: serde_json::Value = serde_json::from_slice(&members[0].1).expect("index");
     for file in index["files"].as_array().expect("files") {
         let path = file["path"].as_str().expect("path");
-        let member = members.iter().find(|(n, _)| n == path).expect("listed member");
+        let member = members
+            .iter()
+            .find(|(n, _)| n == path)
+            .expect("listed member");
         assert_eq!(file["sha256"], sha256_hex(&member.1), "{path}");
     }
 
@@ -221,7 +246,11 @@ fn a_tar_and_a_tar_gz_carry_the_directory_forms_members_in_the_contracts_order()
         .read_to_end(&mut unzipped)
         .expect("gunzip");
     let isize = u32::from_le_bytes(gz[gz.len() - 4..].try_into().expect("4 bytes"));
-    assert_eq!(isize, unzipped.len() as u32, "one member, the trailer states its size");
+    assert_eq!(
+        isize,
+        unzipped.len() as u32,
+        "one member, the trailer states its size"
+    );
     let inner = read_tar(&unzipped);
     assert_eq!(
         inner.iter().map(|(n, _)| n.as_str()).collect::<Vec<_>>(),
@@ -249,7 +278,10 @@ fn a_row_with_a_shred_entry_ships_a_pc_record_and_never_its_committed_columns() 
     ex.fx.log.sweep_erasure(&mut sweep).expect("sweep");
     // The precondition that makes the test mean something: the database still holds the five
     // columns of the dimensionally scrubbed row.
-    assert_eq!(ex.fx.stored(&dimensional.frame_id).from, format!("{FROM}-2"));
+    assert_eq!(
+        ex.fx.stored(&dimensional.frame_id).from,
+        format!("{FROM}-2")
+    );
     assert_eq!(ex.fx.count("SELECT count(*) FROM tlog_shred"), 2);
 
     ex.export("bundle").expect("export");
@@ -274,8 +306,17 @@ fn a_row_with_a_shred_entry_ships_a_pc_record_and_never_its_committed_columns() 
     let rows = bundle.rows();
     for id in [1u64, 2] {
         let row = rows.iter().find(|r| r["id"] == id).expect("row");
-        assert!(row.get("pc").is_some() && row.get("salt").is_none(), "row {id}");
-        for column in ["from_spirit_id", "to_spirit_id", "capability_token", "intent", "correlation_id"] {
+        assert!(
+            row.get("pc").is_some() && row.get("salt").is_none(),
+            "row {id}"
+        );
+        for column in [
+            "from_spirit_id",
+            "to_spirit_id",
+            "capability_token",
+            "intent",
+            "correlation_id",
+        ] {
             assert!(row.get(column).is_none(), "row {id} ships {column}");
         }
     }
@@ -284,7 +325,13 @@ fn a_row_with_a_shred_entry_ships_a_pc_record_and_never_its_committed_columns() 
     assert!(kept_row.get("salt").is_some());
     // The scrub receipts of both rows ship, by id.
     let receipts = bundle.text("receipts.jsonl");
-    assert_eq!(receipts.lines().filter(|l| l.contains("\"type\":\"scrub\"")).count(), 2);
+    assert_eq!(
+        receipts
+            .lines()
+            .filter(|l| l.contains("\"type\":\"scrub\""))
+            .count(),
+        2
+    );
 }
 
 #[test]
@@ -309,5 +356,8 @@ fn an_export_never_changes_a_leaf_a_receipt_or_a_row() {
     // no receipt and rewrites no row.
     assert_eq!(before.0, after.0[..before.0.len()].to_vec());
     assert_eq!(before.1, after.1, "no receipt is added");
-    assert!(after.2 >= before.2, "salts are only added, for rows the head now covers");
+    assert!(
+        after.2 >= before.2,
+        "salts are only added, for rows the head now covers"
+    );
 }

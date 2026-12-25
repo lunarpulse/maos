@@ -1,6 +1,11 @@
 use serde_json::json;
 
-use crate::audit_replay::input::{detect, Input};
+use crate::audit_replay::input::{detect as detect_with, Input};
+use crate::audit_replay::Limits;
+
+fn detect(path: &std::path::Path) -> Result<Input, crate::audit_replay::input::Early> {
+    detect_with(path, Limits::default())
+}
 
 fn write(dir: &std::path::Path, name: &str, value: serde_json::Value) -> std::path::PathBuf {
     let path = dir.join(name);
@@ -35,10 +40,18 @@ fn the_index_of_an_evidence_bundle_is_not_a_bundle_and_a_missing_file_is_exit_2(
     );
     let early = detect(&index).expect_err("the index alone is refused");
     assert_eq!(early.exit, 2);
-    assert!(early.message.contains("bundle directory"), "{}", early.message);
+    assert!(
+        early.message.contains("bundle directory"),
+        "{}",
+        early.message
+    );
 
     let early = detect(&dir.path().join("absent.json")).expect_err("no such file");
     assert_eq!(early.exit, 2);
-    let early = detect(&write(dir.path(), "no-entries.json", json!({"a": 1}))).expect_err("no entries");
-    assert_eq!(early.exit, 1, "as before: a bundle without entries is exit 1");
+    let early =
+        detect(&write(dir.path(), "no-entries.json", json!({"a": 1}))).expect_err("no entries");
+    assert_eq!(
+        early.exit, 1,
+        "as before: a bundle without entries is exit 1"
+    );
 }

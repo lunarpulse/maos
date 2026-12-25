@@ -69,7 +69,10 @@ fn an_export_during_a_backfill_is_refused_and_names_the_progress() {
     };
     ex.fx.log.run_cycle(&stop).expect("one window");
     let state = ex.fx.state();
-    assert!(!state.backfill_done && state.signed_size.is_some(), "{state:?}");
+    assert!(
+        !state.backfill_done && state.signed_size.is_some(),
+        "{state:?}"
+    );
     let error = refused(ex.export("bundle"));
     assert_eq!(error.code(), "checkpoint_backfill_incomplete", "{error}");
     let message = error.to_string();
@@ -162,7 +165,11 @@ fn a_tar_member_above_the_limit_is_refused_and_names_the_directory_form() {
                 ..Opts::default()
             },
         ));
-        assert_eq!(error.code(), "evidence_export_archive_member_too_large", "{error}");
+        assert_eq!(
+            error.code(),
+            "evidence_export_archive_member_too_large",
+            "{error}"
+        );
         assert!(error.to_string().contains("directory"), "{error}");
         ex.assert_nothing_left();
     }

@@ -1,9 +1,9 @@
 ---
 title: 'pch/36.4 The auditor checks that this month extends last month'
 type: feature
-ticket: 36.4
+ticket: 4
 created: '2026-12-25'
-status: written-not-compiled
+status: built
 route: full
 risk: medium
 context:

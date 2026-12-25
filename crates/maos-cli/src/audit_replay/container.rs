@@ -12,13 +12,8 @@ use std::path::{Path, PathBuf};
 
 use maos_tlog::bundle::digest_stream;
 
+use super::limits::{over, Limits};
 use super::Stop;
-
-/// The bundle members replay reads whole (`evidence.json`, a note, receipts, the entries file):
-/// the verifier's `document_bytes` limit.
-pub(super) const DOCUMENT_BYTES: u64 = 64 << 20;
-/// One line of a JSON-lines member (`line_bytes`).
-pub(super) const LINE_BYTES: usize = 16 << 20;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Form {
@@ -34,6 +29,9 @@ pub(super) struct Member {
     pub bytes: u64,
 }
 
+/// What a walk of the container calls for each member: name, size, reader.
+type Visit<'a> = dyn FnMut(&str, u64, &mut dyn Read) -> Result<Flow, Stop> + 'a;
+
 enum Flow {
     Continue,
     Stop,
@@ -44,6 +42,7 @@ enum Flow {
 pub(super) struct Container {
     path: PathBuf,
     form: Form,
+    limits: Limits,
 }
 
 fn unusable(path: &Path, why: impl std::fmt::Display) -> Stop {
@@ -52,11 +51,12 @@ fn unusable(path: &Path, why: impl std::fmt::Display) -> Stop {
 
 impl Container {
     /// A directory, or a file that starts like a gzip stream or a ustar archive.
-    pub(super) fn open(path: &Path) -> Result<Self, Stop> {
+    pub(super) fn open(path: &Path, limits: Limits) -> Result<Self, Stop> {
         if path.is_dir() {
             return Ok(Self {
                 path: path.to_path_buf(),
                 form: Form::Directory,
+                limits,
             });
         }
         let mut head = Vec::with_capacity(512);
@@ -76,7 +76,12 @@ impl Container {
         Ok(Self {
             path: path.to_path_buf(),
             form,
+            limits,
         })
+    }
+
+    pub(super) fn limits(&self) -> Limits {
+        self.limits
     }
 
     /// Whether `path` names an archive this module reads (a file that starts like one).
@@ -88,6 +93,29 @@ impl Container {
         &self,
         f: &mut dyn FnMut(&str, &mut dyn Read) -> Result<Flow, Stop>,
     ) -> Result<(), Stop> {
+        let limits = self.limits;
+        let (mut members, mut total) = (0u64, 0u64);
+        let mut counted = |name: &str, size: u64, reader: &mut dyn Read| -> Result<Flow, Stop> {
+            members += 1;
+            total = total.saturating_add(size);
+            if members > limits.tar_members {
+                return Err(over(format!("more than {} members", limits.tar_members)));
+            }
+            if size > limits.member_bytes {
+                return Err(over(format!(
+                    "{name} is larger than {} bytes",
+                    limits.member_bytes
+                )));
+            }
+            if total > limits.total_bytes {
+                return Err(over(format!(
+                    "the members hold more than {} bytes",
+                    limits.total_bytes
+                )));
+            }
+            f(name, reader)
+        };
+        let f = &mut counted;
         match self.form {
             Form::Directory => visit_dir(&self.path, "", f).map(|_| ()),
             Form::Tar => {
@@ -110,7 +138,10 @@ impl Container {
         let mut out = BTreeMap::new();
         self.visit(&mut |name, reader| {
             let (digest, bytes) = digest_stream(reader).map_err(|e| unusable(&self.path, e))?;
-            if out.insert(name.to_owned(), Member { digest, bytes }).is_some() {
+            if out
+                .insert(name.to_owned(), Member { digest, bytes })
+                .is_some()
+            {
                 return Err(Stop::Unusable(format!(
                     "{}: the member {name} appears twice",
                     self.path.display()
@@ -123,7 +154,8 @@ impl Container {
 
     /// The bytes of member `name`, or `None` when the container has none. A member above `cap`
     /// bytes is an error.
-    pub(super) fn read(&self, name: &str, cap: u64) -> Result<Option<Vec<u8>>, Stop> {
+    pub(super) fn read(&self, name: &str) -> Result<Option<Vec<u8>>, Stop> {
+        let cap = self.limits.document_bytes;
         let mut found = None;
         self.visit(&mut |member, reader| {
             if member != name {
@@ -135,7 +167,7 @@ impl Container {
                 .read_to_end(&mut bytes)
                 .map_err(|e| unusable(&self.path, e))?;
             if bytes.len() as u64 > cap {
-                return Err(Stop::Unusable(format!(
+                return Err(over(format!(
                     "{name} is larger than {cap} bytes, the most replay reads whole"
                 )));
             }
@@ -146,7 +178,7 @@ impl Container {
     }
 
     /// Call `f` with each line of member `name` (without its LF), in order. Returns whether the
-    /// member exists. A line above [`LINE_BYTES`] is an error.
+    /// member exists. A line above the `line_bytes` limit is an error.
     pub(super) fn lines(
         &self,
         name: &str,
@@ -163,20 +195,22 @@ impl Container {
             loop {
                 line.clear();
                 let n = (&mut reader)
-                    .take(LINE_BYTES as u64 + 1)
+                    .take(self.limits.line_bytes as u64 + 1)
                     .read_until(b'\n', &mut line)
                     .map_err(|e| unusable(&self.path, e))?;
                 if n == 0 {
                     break;
                 }
-                if line.len() > LINE_BYTES {
-                    return Err(Stop::Unusable(format!(
-                        "a line of {name} is longer than {LINE_BYTES} bytes"
+                if line.len() > self.limits.line_bytes {
+                    return Err(over(format!(
+                        "a line of {name} is longer than {} bytes",
+                        self.limits.line_bytes
                     )));
                 }
                 if line.last() == Some(&b'\n') {
                     line.pop();
                 }
+                self.limits.check_json(&line, name)?;
                 f(&line)?;
             }
             Ok(Flow::Stop)
@@ -185,11 +219,7 @@ impl Container {
     }
 }
 
-fn visit_dir(
-    dir: &Path,
-    prefix: &str,
-    f: &mut dyn FnMut(&str, &mut dyn Read) -> Result<Flow, Stop>,
-) -> Result<Flow, Stop> {
+fn visit_dir(dir: &Path, prefix: &str, f: &mut Visit<'_>) -> Result<Flow, Stop> {
     let mut entries: Vec<_> = std::fs::read_dir(dir)
         .map_err(|e| unusable(dir, e))?
         .collect::<Result<_, _>>()
@@ -205,7 +235,7 @@ fn visit_dir(
             }
         } else if meta.is_file() {
             let mut file = File::open(&path).map_err(|e| unusable(&path, e))?;
-            if let Flow::Stop = f(&name, &mut file)? {
+            if let Flow::Stop = f(&name, meta.len(), &mut file)? {
                 return Ok(Flow::Stop);
             }
         } else {
@@ -218,11 +248,7 @@ fn visit_dir(
     Ok(Flow::Continue)
 }
 
-fn visit_tar<R: Read>(
-    path: &Path,
-    reader: R,
-    f: &mut dyn FnMut(&str, &mut dyn Read) -> Result<Flow, Stop>,
-) -> Result<(), Stop> {
+fn visit_tar<R: Read>(path: &Path, reader: R, f: &mut Visit<'_>) -> Result<(), Stop> {
     let mut archive = tar::Archive::new(reader);
     for entry in archive.entries().map_err(|e| unusable(path, e))? {
         let mut entry = entry.map_err(|e| unusable(path, e))?;
@@ -248,7 +274,7 @@ fn visit_tar<R: Read>(
                 path.display()
             )));
         }
-        if let Flow::Stop = f(&name, &mut entry)? {
+        if let Flow::Stop = f(&name, entry.size(), &mut entry)? {
             break;
         }
     }

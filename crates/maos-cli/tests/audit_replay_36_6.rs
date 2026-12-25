@@ -14,7 +14,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use evidence_rig::{hex, Rig};
-use maos_cli::audit_replay::{replay, Options, Outcome};
+use maos_cli::audit_replay::{replay, Limits, Options, Outcome};
 use serde_json::{json, Value};
 
 /// Replay and record each `(frame id, words)` the moment an entry is replayed.
@@ -31,6 +31,7 @@ fn run(
             trust: trust.map(Path::to_path_buf),
             accept_tail,
             accept_legacy,
+            limits: Limits::default(),
         },
         &mut |entry, words| seen.push((entry.frame_id_hex.clone(), words.to_owned())),
     );
@@ -87,14 +88,18 @@ fn a_clean_bundle_replays_each_entry_after_its_check_and_the_trace_is_unchanged(
     // legacy path replays the same file through the same code.
     let (legacy, _) = run(&file, None, false, true);
     assert_eq!(legacy.exit, 5);
-    assert_eq!(outcome.trace, legacy.trace, "labels go beside the shape, never into it");
+    assert_eq!(
+        outcome.trace, legacy.trace,
+        "labels go beside the shape, never into it"
+    );
     assert!(outcome.trace.is_some());
 }
 
 /// Flip one hex digit of the index signature.
 fn damage_signature(bundle: &Path) {
     let path = bundle.join("evidence.json.sig");
-    let mut file: Value = serde_json::from_slice(&std::fs::read(&path).expect("sig")).expect("json");
+    let mut file: Value =
+        serde_json::from_slice(&std::fs::read(&path).expect("sig")).expect("json");
     let signature = file["signature"].as_str().expect("signature").to_owned();
     let flipped = if signature.starts_with('0') { "1" } else { "0" };
     file["signature"] = json!(format!("{flipped}{}", &signature[1..]));
@@ -114,15 +119,32 @@ fn an_entry_that_fails_its_check_stops_replay_before_it_with_a_typed_code() {
     let rows = std::fs::read_to_string(flipped.join("rows.jsonl")).expect("rows");
     let mut lines: Vec<String> = rows.lines().map(str::to_owned).collect();
     let mut record: Value = serde_json::from_str(&lines[2]).expect("a row record");
-    assert_ne!(record["payload"], "AAAA", "the third row carries a payload of its own");
+    assert_ne!(
+        record["payload"], "AAAA",
+        "the third row carries a payload of its own"
+    );
     record["payload"] = json!("AAAA");
     lines[2] = serde_json::to_string(&record).expect("json");
-    rig.rewrite(&flipped, &[("rows.jsonl", format!("{}\n", lines.join("\n")).into_bytes())]);
+    rig.rewrite(
+        &flipped,
+        &[("rows.jsonl", format!("{}\n", lines.join("\n")).into_bytes())],
+    );
     let (outcome, seen) = run(&flipped, Some(&trust), false, false);
     assert_eq!(outcome.exit, 1, "{}", said(&outcome));
-    assert!(said(&outcome).contains("evidence_root_mismatch"), "{}", said(&outcome));
-    assert_eq!(seen.len(), 2, "replay stopped before the failing entry, after the two that verified");
-    assert!(outcome.trace.is_none(), "a stopped replay prints no trace shape");
+    assert!(
+        said(&outcome).contains("evidence_root_mismatch"),
+        "{}",
+        said(&outcome)
+    );
+    assert_eq!(
+        seen.len(),
+        2,
+        "replay stopped before the failing entry, after the two that verified"
+    );
+    assert!(
+        outcome.trace.is_none(),
+        "a stopped replay prints no trace shape"
+    );
 
     // An entry whose spirit_pid is not the row's.
     let mut wrong = entries.clone();
@@ -131,7 +153,11 @@ fn an_entry_that_fails_its_check_stops_replay_before_it_with_a_typed_code() {
     let bundle = rig.export("wrong-pid", Some(&file));
     let (outcome, seen) = run(&bundle, Some(&trust), false, false);
     assert_eq!(outcome.exit, 1, "{}", said(&outcome));
-    assert!(said(&outcome).contains("evidence_entry_mismatch"), "{}", said(&outcome));
+    assert!(
+        said(&outcome).contains("evidence_entry_mismatch"),
+        "{}",
+        said(&outcome)
+    );
     assert_eq!(seen.len(), 2);
 
     // A damaged index signature stops replay before any entry.
@@ -139,8 +165,15 @@ fn an_entry_that_fails_its_check_stops_replay_before_it_with_a_typed_code() {
     damage_signature(&bundle);
     let (outcome, seen) = run(&bundle, Some(&trust), false, false);
     assert_eq!(outcome.exit, 1, "{}", said(&outcome));
-    assert!(said(&outcome).contains("evidence_signature_failed"), "{}", said(&outcome));
-    assert!(seen.is_empty(), "the head is checked before the first entry");
+    assert!(
+        said(&outcome).contains("evidence_signature_failed"),
+        "{}",
+        said(&outcome)
+    );
+    assert!(
+        seen.is_empty(),
+        "the head is checked before the first entry"
+    );
 }
 
 #[test]
@@ -164,14 +197,21 @@ fn entries_beyond_the_head_are_an_unverified_tail_refused_with_4_and_replayed_wi
         &short,
         &[
             ("rows.jsonl", rows.into_bytes()),
-            ("audit-bundle.v1.json", std::fs::read(&seven).expect("entries")),
+            (
+                "audit-bundle.v1.json",
+                std::fs::read(&seven).expect("entries"),
+            ),
         ],
     );
     let trust = rig.trust();
 
     let (refused, seen) = run(&short, Some(&trust), false, false);
     assert_eq!(refused.exit, 4, "{}", said(&refused));
-    assert!(said(&refused).contains("unverified_tail"), "{}", said(&refused));
+    assert!(
+        said(&refused).contains("unverified_tail"),
+        "{}",
+        said(&refused)
+    );
     assert_eq!(seen.len(), 5, "nothing past the head replays");
     assert!(refused.trace.is_none());
 
@@ -198,8 +238,15 @@ fn missing_evidence_in_a_current_bundle_is_never_a_tail_whatever_the_flag() {
         std::fs::remove_file(bundle.join(member)).expect("remove the member");
         let (outcome, seen) = run(&bundle, Some(&trust), true, false);
         assert_eq!(outcome.exit, 1, "{member}: {}", said(&outcome));
-        assert!(said(&outcome).contains(code), "{member}: {}", said(&outcome));
-        assert!(seen.is_empty(), "{member}: rejected before any entry, with --accept-tail too");
+        assert!(
+            said(&outcome).contains(code),
+            "{member}: {}",
+            said(&outcome)
+        );
+        assert!(
+            seen.is_empty(),
+            "{member}: rejected before any entry, with --accept-tail too"
+        );
     }
 
     // An entry whose row the bundle does not ship (an expired range, a gap, a foreign log).
@@ -211,8 +258,15 @@ fn missing_evidence_in_a_current_bundle_is_never_a_tail_whatever_the_flag() {
     let bundle = rig.export("foreign", Some(&file));
     let (outcome, seen) = run(&bundle, Some(&trust), true, false);
     assert_eq!(outcome.exit, 1, "{}", said(&outcome));
-    assert!(said(&outcome).contains("evidence_row_missing"), "{}", said(&outcome));
-    assert!(seen.is_empty(), "the four entries that do have rows are not replayed either");
+    assert!(
+        said(&outcome).contains("evidence_row_missing"),
+        "{}",
+        said(&outcome)
+    );
+    assert!(
+        seen.is_empty(),
+        "the four entries that do have rows are not replayed either"
+    );
 }
 
 fn legacy_file(dir: &Path, schema: &str) -> PathBuf {
@@ -247,7 +301,11 @@ fn a_schema_v1_bundle_is_refused_as_legacy_replays_with_its_flag_and_a_trajector
     assert_eq!(refused.exit, 3, "{}", said(&refused));
     assert!(seen.is_empty());
     assert_eq!(
-        refused.labels.iter().filter(|l| l.contains("legacy")).count(),
+        refused
+            .labels
+            .iter()
+            .filter(|l| l.contains("legacy"))
+            .count(),
         3,
         "every entry is refused as legacy: {}",
         said(&refused)
@@ -263,7 +321,10 @@ fn a_schema_v1_bundle_is_refused_as_legacy_replays_with_its_flag_and_a_trajector
     let (plain, seen) = run(&trajectory, None, false, false);
     assert_eq!(plain.exit, 0, "{}", said(&plain));
     assert_eq!(seen.len(), 3);
-    assert!(plain.labels.is_empty(), "a trajectory bundle prints no label");
+    assert!(
+        plain.labels.is_empty(),
+        "a trajectory bundle prints no label"
+    );
 }
 
 #[test]
@@ -281,7 +342,10 @@ fn the_maosctl_command_exits_3_for_legacy_and_5_with_the_flag() {
     let refused = run(&[]);
     assert_eq!(refused.status.code(), Some(3));
     assert!(String::from_utf8_lossy(&refused.stderr).contains("legacy"));
-    assert!(refused.stdout.is_empty(), "no trace shape for a refused bundle");
+    assert!(
+        refused.stdout.is_empty(),
+        "no trace shape for a refused bundle"
+    );
     let accepted = run(&["--accept-legacy"]);
     assert_eq!(accepted.status.code(), Some(5));
     let shape: Value = serde_json::from_slice(&accepted.stdout).expect("the trace shape");
@@ -310,7 +374,11 @@ fn an_erased_row_is_payload_unverifiable_and_its_time_pid_and_boot_are_still_com
     let (outcome, seen) = run(&bundle, Some(&trust), false, false);
     assert_eq!(outcome.exit, 0, "{}", said(&outcome));
     assert_eq!(seen.len(), 4);
-    assert!(seen[1].1.starts_with("payload_unverifiable"), "{}", seen[1].1);
+    assert!(
+        seen[1].1.starts_with("payload_unverifiable"),
+        "{}",
+        seen[1].1
+    );
     assert!(
         seen[1].1.contains("intent and payload"),
         "the label names intent with the payload: {}",
@@ -325,7 +393,11 @@ fn an_erased_row_is_payload_unverifiable_and_its_time_pid_and_boot_are_still_com
     let bundle = rig.export("erased-moved", Some(&file));
     let (outcome, seen) = run(&bundle, Some(&trust), false, false);
     assert_eq!(outcome.exit, 1, "{}", said(&outcome));
-    assert!(said(&outcome).contains("evidence_entry_mismatch"), "{}", said(&outcome));
+    assert!(
+        said(&outcome).contains("evidence_entry_mismatch"),
+        "{}",
+        said(&outcome)
+    );
     assert_eq!(seen.len(), 1);
 }
 
@@ -342,18 +414,37 @@ fn entries_that_are_not_a_strictly_increasing_run_reject_the_bundle_before_any_r
     let swapped = bundle_of("swapped", &[e[1].clone(), e[0].clone(), e[2].clone()]);
     let (outcome, seen) = run(&swapped, Some(&trust), false, false);
     assert_eq!(outcome.exit, 1, "{}", said(&outcome));
-    assert!(said(&outcome).contains("evidence_entry_order"), "{}", said(&outcome));
-    assert!(seen.is_empty(), "sorted, not rejected, would replay entries");
+    assert!(
+        said(&outcome).contains("evidence_entry_order"),
+        "{}",
+        said(&outcome)
+    );
+    assert!(
+        seen.is_empty(),
+        "sorted, not rejected, would replay entries"
+    );
 
-    let repeated = bundle_of("repeated", &[e[0].clone(), e[1].clone(), e[1].clone(), e[2].clone()]);
+    let repeated = bundle_of(
+        "repeated",
+        &[e[0].clone(), e[1].clone(), e[1].clone(), e[2].clone()],
+    );
     let (outcome, seen) = run(&repeated, Some(&trust), false, false);
     assert_eq!(outcome.exit, 1, "{}", said(&outcome));
-    assert!(said(&outcome).contains("evidence_entry_duplicate"), "{}", said(&outcome));
+    assert!(
+        said(&outcome).contains("evidence_entry_duplicate"),
+        "{}",
+        said(&outcome)
+    );
     assert!(seen.is_empty());
 
     let gappy = bundle_of("gappy", &[e[0].clone(), e[3].clone()]);
     let (outcome, seen) = run(&gappy, Some(&trust), false, false);
-    assert_eq!(outcome.exit, 0, "an omission is reported, not refused: {}", said(&outcome));
+    assert_eq!(
+        outcome.exit,
+        0,
+        "an omission is reported, not refused: {}",
+        said(&outcome)
+    );
     assert_eq!(seen.len(), 2);
     assert!(
         said(&outcome).contains("omit rows 1 to 2"),
@@ -380,7 +471,11 @@ fn a_row_held_at_backfill_is_labelled_and_a_later_row_is_original() {
         "the label says the bytes may not be the original: {}",
         seen[0].1
     );
-    assert!(seen[1].1.starts_with("verified (original)"), "{}", seen[1].1);
+    assert!(
+        seen[1].1.starts_with("verified (original)"),
+        "{}",
+        seen[1].1
+    );
 }
 
 #[test]
@@ -404,7 +499,11 @@ fn an_evidence_bundle_without_entries_has_nothing_to_replay() {
     let bundle = rig.export("bundle", None);
     let (outcome, seen) = run(&bundle, Some(&rig.trust()), false, false);
     assert_eq!(outcome.exit, 2, "{}", said(&outcome));
-    assert!(said(&outcome).contains("nothing to replay"), "{}", said(&outcome));
+    assert!(
+        said(&outcome).contains("nothing to replay"),
+        "{}",
+        said(&outcome)
+    );
     assert!(seen.is_empty());
 }
 
@@ -422,5 +521,73 @@ fn the_tar_and_tar_gz_forms_replay_like_the_directory() {
         assert_eq!(outcome.exit, 0, "{name}: {}", said(&outcome));
         assert_eq!(seen.len(), 4, "{name}");
         assert_eq!(outcome.trace, reference.trace, "{name}");
+    }
+}
+
+#[test]
+fn a_bundle_over_an_input_limit_is_refused_with_input_limit_before_any_entry() {
+    let (rig, frames) = host_with_rows(3);
+    let file = rig.entries_file("entries", &entries_of(&rig, &frames));
+    let bundle = rig.export("bundle", Some(&file));
+    let trust = rig.trust();
+    let tight = |limits: Limits| {
+        let mut seen = 0;
+        let outcome = replay(
+            &Options {
+                bundle: bundle.clone(),
+                trust: Some(trust.clone()),
+                accept_tail: false,
+                accept_legacy: false,
+                limits,
+            },
+            &mut |_, _| seen += 1,
+        );
+        (outcome, seen)
+    };
+    for (what, limits) in [
+        (
+            "json_depth",
+            Limits {
+                json_depth: 1,
+                ..Limits::default()
+            },
+        ),
+        (
+            "member_bytes",
+            Limits {
+                member_bytes: 64,
+                ..Limits::default()
+            },
+        ),
+        (
+            "receipts",
+            Limits {
+                receipts: 0,
+                ..Limits::default()
+            },
+        ),
+        (
+            "tar_members",
+            Limits {
+                tar_members: 2,
+                ..Limits::default()
+            },
+        ),
+        (
+            "line_bytes",
+            Limits {
+                line_bytes: 8,
+                ..Limits::default()
+            },
+        ),
+    ] {
+        let (outcome, seen) = tight(limits);
+        assert_eq!(outcome.exit, 2, "{what}: {}", said(&outcome));
+        assert!(
+            said(&outcome).contains("input_limit"),
+            "{what}: {}",
+            said(&outcome)
+        );
+        assert_eq!(seen, 0, "{what}");
     }
 }

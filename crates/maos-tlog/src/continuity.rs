@@ -157,7 +157,10 @@ pub fn inspect(conn: &Connection, dir: &Path) -> Result<Inspection, CycleError> 
             // from another home) must not make the Host drop a signed store and sign a second
             // history under the origin (E36-REQ-143, -144).
             (Phase::Bootstrap, Some(db)) => {
-                if dir.join(signer_state::retired_name(&db.log_id)).is_file() {
+                // The database's id was retired, and the marker's was not: a marker of an id that
+                // was itself retired is an old one, restored beside an older database.
+                let retired = |id: &[u8; 16]| dir.join(signer_state::retired_name(id)).is_file();
+                if retired(&db.log_id) && !retired(&signer.log_id) {
                     Inspection::Interrupted {
                         log_id: signer.log_id,
                         marker_durable: true,

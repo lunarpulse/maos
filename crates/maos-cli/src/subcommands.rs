@@ -3438,6 +3438,7 @@ fn audit_dispatch(query_kind: &Option<AuditQuery>, color: ColorChoice) -> ExitCo
                 trust: trust.clone(),
                 accept_tail: *accept_tail,
                 accept_legacy: *accept_legacy,
+                limits: crate::audit_replay::Limits::default(),
             },
             output.as_deref(),
         ),

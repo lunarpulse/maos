@@ -13,7 +13,7 @@ use std::fs::File;
 use std::path::{Path, PathBuf};
 
 use rusqlite::types::Value;
-use rusqlite::{params_from_iter, Connection};
+use rusqlite::{params_from_iter, Connection, OptionalExtension};
 
 use crate::error::CycleError;
 use crate::log_connection::{open_log_connection, LogRole};
@@ -45,11 +45,31 @@ pub fn keep_retired_store(
     dir: &Path,
     log_id: &[u8; 16],
 ) -> Result<PathBuf, CycleError> {
-    let target = dir.join(retired_store_name(log_id));
-    if target.is_file() {
-        return Ok(target);
-    }
-    let partial = dir.join(format!("{}.partial", retired_store_name(log_id)));
+    // A sidecar of this id that is already there is kept only when it holds what the live store
+    // holds now (a `new-origin` killed after its rename leaves one, and the Host may have signed
+    // for months since); otherwise the copy goes to the next free name.
+    let live = state_key(conn)?;
+    let mut name = retired_store_name(log_id);
+    let mut attempt = 1;
+    let target = loop {
+        let candidate = dir.join(&name);
+        if !candidate.is_file() {
+            break candidate;
+        }
+        if open_log_connection(&candidate, LogRole::ReadOnly)
+            .ok()
+            .and_then(|kept| state_key(&kept).ok())
+            == Some(live.clone())
+        {
+            return Ok(candidate);
+        }
+        attempt += 1;
+        name = format!(
+            "{}.{attempt}.sqlite",
+            retired_store_name(log_id).trim_end_matches(".sqlite")
+        );
+    };
+    let partial = dir.join(format!("{name}.partial"));
     for stale in [
         partial.clone(),
         dir.join(format!("{}-wal", partial.display())),
@@ -71,7 +91,7 @@ pub fn keep_retired_store(
                     [table],
                     |row| row.get(0),
                 )
-                .ok();
+                .optional()?;
             let Some(sql) = sql else { continue };
             tx.execute_batch(&sql)?;
             copy_rows(conn, &tx, table)?;
@@ -84,6 +104,19 @@ pub fn keep_retired_store(
     std::fs::rename(&partial, &target).map_err(io)?;
     File::open(dir).and_then(|d| d.sync_all()).map_err(io)?;
     Ok(target)
+}
+
+/// What identifies the store a sidecar was copied from: its signed head and leaf count.
+type StateKey = (Option<i64>, Option<Vec<u8>>, i64);
+
+fn state_key(conn: &Connection) -> Result<Option<StateKey>, CycleError> {
+    Ok(conn
+        .query_row(
+            "SELECT signed_size, signed_root, leaf_count FROM tlog_state",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )
+        .optional()?)
 }
 
 fn copy_rows(from: &Connection, to: &Connection, table: &str) -> Result<(), CycleError> {

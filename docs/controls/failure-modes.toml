@@ -339,7 +339,7 @@ tests = [
   "crates/maos-bin/tests/evidence_export_36_3.rs::a_resume_receipt_ships_in_every_later_bundle_and_the_verifier_shows_it",
   "crates/maos-journey-test/tests/evidence_core_36.rs::evidence_core_36",
   "crates/maos-cli/tests/evidence_since_36_4.rs::a_head_saved_before_a_scrub_extends_into_the_bundle_that_shows_the_row_erased",
-  "crates/maos-cli/tests/evidence_since_36_4.rs::a_rewound_history_is_inconsistent_and_the_host_will_not_prove_from_the_abandoned_head",
+  "crates/maos-cli/tests/evidence_since_36_4.rs::a_head_a_resume_abandoned_is_never_proved_from_and_the_verifier_cannot_decide_it",
   "crates/maos-cli/tests/evidence_since_36_4.rs::a_head_the_host_cannot_prove_from_is_refused_with_its_reason_and_no_bundle",
   "crates/maos-cli/tests/evidence_since_36_4.rs::an_earlier_head_of_the_bundles_own_size_needs_no_proof_and_another_root_is_inconsistent",
   "crates/maos-iac/src/adapter/transparency_log/tests/expiry_tests/since.rs::a_size_inside_an_expired_block_is_proved_from_its_tiles_and_not_from_tlog_node_alone",
@@ -388,6 +388,11 @@ fault_injection = [
   "crates/maos-iac/src/adapter/transparency_log/tests/checkpoint_tests/review.rs::a_window_opens_one_sealed_file_and_ends_with_it",
   "crates/maos-iac/src/adapter/transparency_log/tests/checkpoint_tests/review.rs::a_restart_after_a_killed_new_origin_continues_the_new_store_and_never_signs_the_old_id_again",
   "crates/maos-bin/tests/evidence_serve_36_2d.rs::a_host_with_the_cycle_off_still_holds_the_lock_of_an_existing_store",
+  "crates/maos-bin/tests/evidence_export_36_3.rs::activation_before_the_first_row_refuses_while_a_scrub_recovery_is_pending_and_never_stops_the_host",
+  "crates/maos-iac/src/adapter/transparency_log/tests/export_tests/race.rs::a_sealed_operation_that_becomes_pending_before_the_lock_discards_the_bundle",
+  "crates/maos-bin/tests/evidence_serve_36_2d.rs::a_host_with_the_cycle_off_still_holds_the_lock_of_an_existing_store",  "crates/maos-tlog/src/tests/evidence.rs::a_sidecar_that_is_not_the_live_store_is_kept_and_a_new_one_is_written",
+  "crates/maos-tlog/src/tests/evidence.rs::a_marker_of_an_id_that_was_itself_retired_is_a_break",
+  "crates/maos-iac/src/adapter/transparency_log/tests/checkpoint_tests/review.rs::a_scrub_with_a_long_backlog_signs_over_what_is_leafed_and_leaves_the_catch_up_to_the_loop",
   "crates/maos-cli/tests/evidence_since_36_4.rs::a_head_inside_an_expired_block_is_proved_from_the_stored_tiles_and_damaged_tiles_refuse_the_export",
 ]
 holds = []

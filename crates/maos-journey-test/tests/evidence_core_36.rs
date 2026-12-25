@@ -2,8 +2,9 @@
 
 //! Epic 36 exit journey — `evidence_core_36` (story 36.3, contract `epic_exit`, rulings r10 and n1 to n3).
 //!
-//! ONE test, ONE home. A real `maos serve` over a throw-away home runs `hello-spirit` (with the
-//! standing cast) under strict replay: no paid call, no network. Every step below is a real process
+//! ONE test, ONE home. A real `maos serve` over a throw-away home runs its standing cast under
+//! strict replay: no paid call, no network. (`hello-spirit` is a `rust-inproc` class only `maos shell`
+//! admits, and the shell is its own Host over its own world, so a serve journey cannot load it.) Every step below is a real process
 //! or the production adapter over the Host's own files:
 //!
 //! 1. the Host boots; its evidence store is activated before its first row, so the log is a fresh
@@ -32,11 +33,11 @@
 //! which verifies them again in `--network=none` containers. Prerequisites are PREBUILT, never built here:
 //! `maos` and `maosctl` in the selected `target/debug`.
 //!
-//! Where the story's wording could not be met as written: the principal-bearing rows are appended by
-//! the test through the same `INSERT` the Host uses (a shell message that carries a principal id was
-//! not confirmed to reach a row body), and the simulated clock is the `now` argument of the
-//! production `expire_segments`, because a real `maos serve` reads the real clock and its floor is 184
-//! days.
+//! Where the story's wording could not be met as written: `hello-spirit` is not hosted by `maos serve`
+//! (above); the rows that name a principal are appended by the test through the same `INSERT` the Host
+//! uses, and ONE erasure is of a row the Host wrote itself (`provider.ollama:…`, scrubbed by `forget
+//! --principal ollama`); and the simulated clock is the `now` argument of the production
+//! `expire_segments`, because a real `maos serve` reads the real clock and its floor is 184 days.
 
 #[path = "support/binaries.rs"]
 mod binaries;
@@ -78,7 +79,8 @@ fn read_only(host: &Host) -> Connection {
         OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
     )
     .expect("the audit store opens read-only");
-    conn.busy_timeout(std::time::Duration::from_secs(10)).unwrap();
+    conn.busy_timeout(std::time::Duration::from_secs(10))
+        .unwrap();
     conn
 }
 
@@ -116,9 +118,9 @@ impl Journey {
         self.host.boot();
         let host = &self.host;
         assert!(
-            wait_until(120, "the cast and the evidence store", || {
+            wait_until(40, "the cast and the evidence store", || {
                 let agents = host.agents();
-                agents.len() == 3
+                agents.len() == 2
                     && agents.iter().all(|(_, state)| state == "Running")
                     && Connection::open_with_flags(
                         host.journal_path(),
@@ -131,7 +133,13 @@ impl Journey {
                     })
                     .is_ok_and(|done| done == 1)
             }),
-            "the Host never came up with its evidence store active\n{}",
+            "the Host never came up with its evidence store active (agents {:?}, tlog_state {:?})\n{}",
+            self.host.agents(),
+            Connection::open_with_flags(
+                self.host.journal_path(),
+                OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+            )
+            .and_then(|c| c.query_row("SELECT backfill_done FROM tlog_state", [], |r| r.get::<_, i64>(0))),
             self.host.stderr()
         );
     }
@@ -139,7 +147,8 @@ impl Journey {
     /// Rows a Host component would append: kind 3, kernel-visible origin, the given body.
     fn plant(&self, bodies: &[String]) {
         let conn = Connection::open(self.host.journal_path()).expect("the live log");
-        conn.busy_timeout(std::time::Duration::from_secs(30)).unwrap();
+        conn.busy_timeout(std::time::Duration::from_secs(30))
+            .unwrap();
         for body in bodies {
             conn.execute(
                 "INSERT INTO transparency_log
@@ -182,9 +191,9 @@ impl Journey {
         assert!(output.status.success(), "export {name}: {}", text(&output));
         let report: Value = serde_json::from_slice(&output.stdout).expect("the export prints JSON");
         assert!(
-            report["warning"]
-                .as_str()
-                .is_some_and(|w| w.contains("five committed columns") && w.contains("forget completion row")),
+            report["warning"].as_str().is_some_and(
+                |w| w.contains("five committed columns") && w.contains("forget completion row")
+            ),
             "the export warns: {report}"
         );
         assert!(!out.with_extension("partial").exists());
@@ -253,10 +262,16 @@ impl Journey {
             expected["exit"].as_i64().map(|e| e as i32),
             "case {name}: {shown}"
         );
-        assert_eq!(verdict["classes"], expected["classes"], "case {name}: {shown}");
+        assert_eq!(
+            verdict["classes"], expected["classes"],
+            "case {name}: {shown}"
+        );
         for share in ["of_head", "of_accounted"] {
             if let Some(want) = expected.get(share) {
-                assert_eq!(&verdict["shares"][share]["percent"], want, "case {name} {share}: {shown}");
+                assert_eq!(
+                    &verdict["shares"][share]["percent"], want,
+                    "case {name} {share}: {shown}"
+                );
             }
         }
         let case = self.cases.join(name);
@@ -281,12 +296,18 @@ fn offline_adapter(host: &Host, key: &Path) -> (TransparencyLogAdapter, Arc<Host
     tl.install_segment_sealer(Arc::new(DaemonSealer::new(seed, None, None)))
         .expect("sealer");
     let audit = db.parent().expect("audit dir").to_path_buf();
-    let signer = Arc::new(HostEvidenceSigner::new(audit, None, Box::new(move || Ok(seed))));
+    let signer = Arc::new(HostEvidenceSigner::new(
+        audit,
+        None,
+        Box::new(move || Ok(seed)),
+    ));
     let recorder = Arc::clone(&signer);
     match tl
-        .start_evidence(EvidenceMode::Attach, Arc::clone(&signer), &move || {
-            recorder.record_keys()
-        })
+        .start_evidence(
+            EvidenceMode::Attach,
+            Arc::clone(&signer) as Arc<dyn maos_tlog::signer::Signer + Send + Sync>,
+            &move || recorder.record_keys(),
+        )
         .expect("attach")
     {
         EvidenceStart::Running { .. } => {}
@@ -308,13 +329,7 @@ fn evidence_core_36() {
     assert!(keygen.status.success(), "keygen: {}", text(&keygen));
     // One checkpoint a day: the Host signs at boot and then only when an export forces a head, so
     // a row planted between two exports really is not covered yet.
-    host.write_config_with(
-        "audit_checkpoint_interval_secs = 86400\n",
-        &format!(
-            "[[host.spirits]]\nmanifest = '{}/spirits/hello-spirit/manifest.toml'\n",
-            root.display()
-        ),
-    );
+    host.write_config_with("audit_checkpoint_interval_secs = 86400\n", "");
     host.set_boot_env(KEY_ENV, &key.to_string_lossy());
     let work = host.dir.join("work");
     std::fs::create_dir_all(&work).expect("work dir");
@@ -333,7 +348,11 @@ fn evidence_core_36() {
     // 1. A real Host, a fresh log.
     j.boot();
     let backfill: String = read_only(&j.host)
-        .query_row("SELECT body FROM tlog_receipt WHERE kind = 'backfill'", [], |r| r.get(0))
+        .query_row(
+            "SELECT body FROM tlog_receipt WHERE kind = 'backfill'",
+            [],
+            |r| r.get(0),
+        )
         .expect("the one backfill receipt");
     assert!(
         backfill.contains("leaf_count_at_backfill=0"),
@@ -347,7 +366,10 @@ fn evidence_core_36() {
         "generation one filler".to_owned(),
     ]);
     j.rotate();
-    j.plant(&["generation two filler".to_owned(), "generation two filler b".to_owned()]);
+    j.plant(&[
+        "generation two filler".to_owned(),
+        "generation two filler b".to_owned(),
+    ]);
     j.rotate();
     assert_eq!(j.segments(), 2);
 
@@ -361,7 +383,11 @@ fn evidence_core_36() {
     let covered_before = count(&j.host, "SELECT signed_size FROM tlog_state");
     for principal in [PRINCIPAL_LEAFED, PRINCIPAL_UNLEAFED] {
         let forget = j.ctl(&["forget", "--principal", principal]);
-        assert!(forget.status.success(), "forget {principal}: {}", text(&forget));
+        assert!(
+            forget.status.success(),
+            "forget {principal}: {}",
+            text(&forget)
+        );
     }
     let scrubbed = count(&j.host, "SELECT count(*) FROM tlog_shred");
     assert!(
@@ -369,8 +395,33 @@ fn evidence_core_36() {
         "a leafed row was scrubbed, its commitment is kept (shred rows: {scrubbed}, signed size {covered_before})"
     );
     assert!(
-        count(&j.host, "SELECT count(*) FROM tlog_receipt WHERE kind = 'scrub'") >= 1,
+        count(
+            &j.host,
+            "SELECT count(*) FROM tlog_receipt WHERE kind = 'scrub'"
+        ) >= 1,
         "and its scrub is receipted"
+    );
+
+    // A row the Host wrote itself: its boot names the model provider it could not reach
+    // (`provider.ollama:provider_endpoint_undeclared`, a kind 4 row with `"provider":"ollama"`).
+    // The shell-message route to a principal in a row body was not confirmed (a `maos serve` cast has
+    // no hello-spirit and the shell is its own Host), so the Host's own row stands in for the planted ones.
+    let before = count(&j.host, "SELECT count(*) FROM tlog_shred");
+    let forget = j.ctl(&[
+        "forget",
+        "--principal",
+        "ollama",
+        "--reason",
+        "journey: a row the Host wrote",
+    ]);
+    assert!(
+        forget.status.success(),
+        "forget of a Host-written row: {}",
+        text(&forget)
+    );
+    assert!(
+        count(&j.host, "SELECT count(*) FROM tlog_shred") > before,
+        "the Host's own row was scrubbed and keeps its commitment"
     );
 
     // 4. An export raced by a scrub.
@@ -387,7 +438,11 @@ fn evidence_core_36() {
         .spawn()
         .expect("the racing export");
     let forget = j.ctl(&["forget", "--principal", PRINCIPAL_RACED]);
-    assert!(forget.status.success(), "the racing forget: {}", text(&forget));
+    assert!(
+        forget.status.success(),
+        "the racing forget: {}",
+        text(&forget)
+    );
     let raced = exporter.wait_with_output().expect("the racing export ends");
     assert!(
         !j.work.join("raced.partial").exists(),
@@ -397,17 +452,26 @@ fn evidence_core_36() {
     if raced.status.success() {
         let trust = j.trust(&raced_out, "raced");
         let (exit, _, shown) = j.verify(&trust, &raced_out, None);
-        assert!(matches!(exit, 0 | 3), "a bundle that was published verifies: {shown}");
+        assert!(
+            matches!(exit, 0 | 3),
+            "a bundle that was published verifies: {shown}"
+        );
     } else {
         let said = String::from_utf8_lossy(&raced.stderr).into_owned();
         assert!(
-            ["evidence_export_raced_erasure", "evidence_export_erasure_open"]
-                .iter()
-                .any(|code| said.contains(code)),
+            [
+                "evidence_export_raced_erasure",
+                "evidence_export_erasure_open"
+            ]
+            .iter()
+            .any(|code| said.contains(code)),
             "a raced export is refused with a typed code: {said}"
         );
         assert!(!raced_out.exists(), "a refused export published nothing");
     }
+
+    // Two rows that stay in the live log, unscrubbed, for the whole journey.
+    j.plant(&["live filler a".to_owned(), "live filler b".to_owned()]);
 
     // 5. The fresh Host's bundle, the trust file and the clean-room verdict.
     let fresh = j.export_ok("fresh");
@@ -418,7 +482,10 @@ fn evidence_core_36() {
         &trust,
         json!({"exit": 0, "classes": [], "of_head": FULL, "of_accounted": FULL}),
     );
-    assert!(verdict["counts"]["scrubbed"].as_i64().unwrap_or(0) >= 1, "{verdict}");
+    assert!(
+        verdict["counts"]["scrubbed"].as_i64().unwrap_or(0) >= 1,
+        "{verdict}"
+    );
     // The same bundle without its checkpoint note: a typed failure, not a pass.
     let headless = j.work.join("headless");
     copy_tree(&fresh, &headless);
@@ -457,14 +524,19 @@ fn evidence_core_36() {
         Some(&auditor_head),
         json!({"exit": 0, "classes": [], "of_accounted": FULL, "consistency": "consistent"}),
     );
-    assert!(verdict["counts"]["scrubbed"].as_i64().unwrap_or(0) >= 1, "the scrubbed rows show as erased: {verdict}");
+    assert!(
+        verdict["counts"]["scrubbed"].as_i64().unwrap_or(0) >= 1,
+        "the scrubbed rows show as erased: {verdict}"
+    );
     // A planted rewrite: a note of the same size and origin, signed over another root.
     let earlier = std::fs::read(&auditor_head).expect("the saved head");
     let parsed = maos_audit::note::Note::parse(&earlier).expect("a note");
     let mut rewritten_root = *parsed.root();
     rewritten_root[0] ^= 0xff;
-    let seed = maos_domain::audit_key::load_audit_key_seed(&Some(j.key.clone())).expect("the audit key");
-    let evidence_key = maos_audit::evidence_key::EvidenceKey::derive(&seed).expect("the evidence key");
+    let seed =
+        maos_domain::audit_key::load_audit_key_seed(&Some(j.key.clone())).expect("the audit key");
+    let evidence_key =
+        maos_audit::evidence_key::EvidenceKey::derive(&seed).expect("the evidence key");
     let rewritten = maos_audit::note::Note::sign(
         parsed.origin(),
         parsed.size(),
@@ -498,7 +570,9 @@ fn evidence_core_36() {
             .expect("clock")
             .as_nanos() as u64
             + 400 * DAY_NS;
-        let expired = tl.expire_segments(184, far).expect("the simulated-clock expiry");
+        let expired = tl
+            .expire_segments(184, far)
+            .expect("the simulated-clock expiry");
         assert_eq!(expired, vec![1, 2], "both generations expire");
     }
     j.boot();
@@ -512,16 +586,27 @@ fn evidence_core_36() {
         // share of the head is below 100% and the share of the accounted denominator is not.
         json!({"exit": 0, "classes": [], "of_accounted": FULL}),
     );
-    assert!(verdict["counts"]["expired"].as_i64().unwrap_or(0) >= 4, "{verdict}");
+    assert!(
+        verdict["counts"]["expired"].as_i64().unwrap_or(0) >= 4,
+        "{verdict}"
+    );
 
     // 7. Downgrade, mutate, upgrade.
     j.host.stop();
     {
-        let old_binary = Connection::open(j.host.journal_path()).expect("a writer without the interlock");
-        old_binary.busy_timeout(std::time::Duration::from_secs(30)).unwrap();
-        let update = old_binary.execute("UPDATE transparency_log SET intent = 'x' WHERE rowid = 1", []);
+        let old_binary =
+            Connection::open(j.host.journal_path()).expect("a writer without the interlock");
+        old_binary
+            .busy_timeout(std::time::Duration::from_secs(30))
+            .unwrap();
+        let update = old_binary.execute(
+            "UPDATE transparency_log SET intent = 'x' WHERE rowid = 1",
+            [],
+        );
         assert!(
-            update.as_ref().is_err_and(|e| e.to_string().contains("writer not tlog-aware")),
+            update
+                .as_ref()
+                .is_err_and(|e| e.to_string().contains("maos_tlog_writer")),
             "the interlock stops an UPDATE: {update:?}"
         );
         // The one mutation a guard cannot stop: replace a covered row in place.
@@ -533,7 +618,7 @@ fn evidence_core_36() {
                  SELECT rowid, frame_id, timestamp_ns, spirit_pid, from_spirit_id, to_spirit_id,
                         boot_nonce, capability_token, kind, intent, correlation_id,
                         X'7265706c6163656420756e646572206120646f776e6772616465', origin
-                 FROM transparency_log WHERE rowid = (SELECT max(rowid) FROM transparency_log WHERE kind = 3)",
+                 FROM transparency_log WHERE rowid = (SELECT max(rowid) FROM transparency_log WHERE CAST(payload_redacted AS TEXT) = 'live filler b')",
                 [],
             )
             .expect("an old binary replaces a covered row");
@@ -551,7 +636,11 @@ fn evidence_core_36() {
     // The operator ends the break explicitly: a new origin, backfilled over the existing rows.
     j.host.stop();
     let new_origin = j.ctl(&["audit", "new-origin"]);
-    assert!(new_origin.status.success(), "new-origin: {}", text(&new_origin));
+    assert!(
+        new_origin.status.success(),
+        "new-origin: {}",
+        text(&new_origin)
+    );
     j.boot();
     let backfilled = j.export_ok("backfilled");
     let trust = j.trust(&backfilled, "backfilled");

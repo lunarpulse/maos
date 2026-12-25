@@ -30,14 +30,16 @@ mod binding;
 mod container;
 mod gate;
 mod input;
+mod limits;
 mod receipts;
 mod rows;
 #[cfg(test)]
 mod tests;
 
 use binding::{bind, locate, Place};
-use container::{Container, DOCUMENT_BYTES};
+use container::Container;
 use input::{Early, Input, Loaded};
+pub use limits::Limits;
 use receipts::Receipts;
 pub use rows::{PayloadState, RowReport, RowVerdict};
 
@@ -111,6 +113,8 @@ pub struct Options {
     pub accept_tail: bool,
     /// Replay the entries of a schema v1 bundle; the exit is 5.
     pub accept_legacy: bool,
+    /// The input limits; a bundle over one is not read (`input_limit`, exit 2).
+    pub limits: Limits,
 }
 
 /// How a replay ended.
@@ -148,10 +152,7 @@ fn entry_line(number: usize, index: Option<u64>, frame: &str, text: &str) -> Str
 
 /// Replay `options.bundle`. `on_replay` is called for each entry at the moment it is replayed,
 /// with the words that say how it verified, and never for an entry that did not verify.
-pub fn replay(
-    options: &Options,
-    on_replay: &mut dyn FnMut(&AuditEntry, &str),
-) -> Outcome {
+pub fn replay(options: &Options, on_replay: &mut dyn FnMut(&AuditEntry, &str)) -> Outcome {
     let mut out = Outcome::default();
     match run(options, on_replay, &mut out) {
         Ok(exit) => out.exit = exit,
@@ -169,7 +170,7 @@ fn run(
     on_replay: &mut dyn FnMut(&AuditEntry, &str),
     out: &mut Outcome,
 ) -> Result<u8, Early> {
-    match input::detect(&options.bundle)? {
+    match input::detect(&options.bundle, options.limits)? {
         Input::Plain(loaded) => {
             let entries = loaded.entries;
             for entry in &entries {
@@ -232,20 +233,19 @@ fn evidence(
         ));
     };
     let artifact_dir = options.bundle.is_dir().then_some(options.bundle.as_path());
+    check_trust_limits(trust_path, &options.limits)?;
     let trust = crate::subcommands::load_trust(Some(&trust_path.to_path_buf()), artifact_dir)
         .map_err(|why| Early::new(2, why))?
         .ok_or_else(|| Early::new(2, "the trust file was not loaded"))?;
 
     let checked = gate::check(container, &trust)?;
-    let bytes = container
-        .read("audit-bundle.v1.json", DOCUMENT_BYTES)?
-        .ok_or_else(|| {
-            Early::new(
-                2,
-                "the bundle carries no audit-bundle.v1.json: there is nothing to replay",
-            )
-        })?;
-    let loaded = input::load(input::parse(&bytes)?)?;
+    let bytes = container.read("audit-bundle.v1.json")?.ok_or_else(|| {
+        Early::new(
+            2,
+            "the bundle carries no audit-bundle.v1.json: there is nothing to replay",
+        )
+    })?;
+    let loaded = input::load(input::parse(&bytes, &options.limits)?)?;
     let receipts = Receipts::load(
         container,
         &checked.log_id,
@@ -263,7 +263,12 @@ fn evidence(
         boundary: checked.boundary,
         receipts: &receipts,
     };
-    let scan = rows::scan(container, &ctx, &|frame| wanted.contains(frame), &mut |_| {})?;
+    let scan = rows::scan(
+        container,
+        &ctx,
+        &|frame| wanted.contains(frame),
+        &mut |_| {},
+    )?;
     if !scan.root_ok {
         return Err(Early::new(
             1,
@@ -333,10 +338,18 @@ fn evidence(
     Ok(if tail_accepted { 6 } else { 0 })
 }
 
+/// The trust file is read by the shared loader; its JSON is bounded here first.
+fn check_trust_limits(path: &Path, limits: &Limits) -> Result<(), Early> {
+    if let Ok(bytes) = std::fs::read(path) {
+        limits.check_json(&bytes, "the trust file")?;
+    }
+    Ok(())
+}
+
 /// Build the trace shape of the replayed entries (ADR-028, unchanged).
 fn trace(out: &mut Outcome, entries: &[AuditEntry], canonical: &[u8]) -> Result<(), Early> {
-    let shape = maos_audit::replay::replay(entries, canonical)
-        .map_err(|e| Early::new(1, e.to_string()))?;
+    let shape =
+        maos_audit::replay::replay(entries, canonical).map_err(|e| Early::new(1, e.to_string()))?;
     let canonical_bytes = maos_audit::replay::runner::replay_to_canonical_bytes(&shape)
         .map_err(|e| Early::new(1, e.to_string()))?;
     let pretty = serde_json::to_string_pretty(&shape)
@@ -353,14 +366,22 @@ fn trace(out: &mut Outcome, entries: &[AuditEntry], canonical: &[u8]) -> Result<
 ///
 /// # Errors
 /// The text of the failure that stops replay before any row: the trust file, the head, the rows.
-pub fn row_verdicts(bundle: &Path, trust: &Path) -> Result<Vec<RowReport>, String> {
-    let trust = crate::subcommands::load_trust(Some(&trust.to_path_buf()), bundle.is_dir().then_some(bundle))?
-        .ok_or_else(|| "the trust file was not loaded".to_owned())?;
+pub fn row_verdicts(bundle: &Path, trust: &Path, limits: Limits) -> Result<Vec<RowReport>, String> {
     let describe = |stop: Stop| match stop {
         Stop::Failed(f) => format!("{}: {}", f.code.as_str(), f.detail),
         Stop::Unusable(why) => why,
     };
-    let container = Container::open(bundle).map_err(describe)?;
+    if let Ok(bytes) = std::fs::read(trust) {
+        limits
+            .check_json(&bytes, "the trust file")
+            .map_err(describe)?;
+    }
+    let trust = crate::subcommands::load_trust(
+        Some(&trust.to_path_buf()),
+        bundle.is_dir().then_some(bundle),
+    )?
+    .ok_or_else(|| "the trust file was not loaded".to_owned())?;
+    let container = Container::open(bundle, limits).map_err(describe)?;
     let checked = gate::check(&container, &trust).map_err(describe)?;
     let receipts = Receipts::load(
         &container,

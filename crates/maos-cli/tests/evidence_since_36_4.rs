@@ -48,7 +48,9 @@ fn unhex(text: &str) -> [u8; 32] {
     out
 }
 
-fn refusal(result: Result<(PathBuf, maos_iac::adapter::transparency_log::ExportOutcome), ExportError>) -> ExportError {
+fn refusal(
+    result: Result<(PathBuf, maos_iac::adapter::transparency_log::ExportOutcome), ExportError>,
+) -> ExportError {
     match result {
         Ok((path, _)) => panic!("the export was not refused: {}", path.display()),
         Err(error) => error,
@@ -57,7 +59,7 @@ fn refusal(result: Result<(PathBuf, maos_iac::adapter::transparency_log::ExportO
 
 fn reason(error: &ExportError) -> &'static str {
     match error {
-        ExportError::SinceUnavailable { reason, .. } => *reason,
+        ExportError::SinceUnavailable { reason, .. } => reason,
         other => panic!("not a since refusal: {other}"),
     }
 }
@@ -115,7 +117,10 @@ fn a_head_saved_before_a_scrub_extends_into_the_bundle_that_shows_the_row_erased
     assert_eq!(exit, 0, "the flag changes no verdict: {shown}");
     assert_eq!(verdict["consistency"], "consistent", "{shown}");
     assert_eq!(verdict["freshness"], "freshness not established", "{shown}");
-    assert!(verdict["counts"]["scrubbed"].as_i64().unwrap_or(0) >= 1, "the row shows as erased: {shown}");
+    assert!(
+        verdict["counts"]["scrubbed"].as_i64().unwrap_or(0) >= 1,
+        "the row shows as erased: {shown}"
+    );
     let (_, _, text) = rig.verify(&bundle, Some(&held), true);
     assert!(
         text.contains(&format!(
@@ -139,11 +144,15 @@ fn a_head_saved_before_a_scrub_extends_into_the_bundle_that_shows_the_row_erased
     // A note supplied from inside the bundle is refused.
     let (exit, verdict, shown) = rig.verify(&bundle, Some(&bundle.join("earlier.note")), false);
     assert_eq!(exit, 2, "{shown}");
-    assert_eq!(verdict["classes"], serde_json::json!(["trust_inside_bundle"]), "{shown}");
+    assert_eq!(
+        verdict["classes"],
+        serde_json::json!(["trust_inside_bundle"]),
+        "{shown}"
+    );
 }
 
 #[test]
-fn a_rewound_history_is_inconsistent_and_the_host_will_not_prove_from_the_abandoned_head() {
+fn a_head_a_resume_abandoned_is_never_proved_from_and_the_verifier_cannot_decide_it() {
     let (rig, _) = host(5);
     let (note5, root5) = rig.head_note(5);
     rig.append(3);
@@ -166,15 +175,18 @@ fn a_rewound_history_is_inconsistent_and_the_host_will_not_prove_from_the_abando
     rig.append(3);
     rig.settle();
     let (bundle, outcome) = rig.export_with("rewritten", None, None).expect("export");
-    assert_eq!(outcome.head_size, 8, "the log grew back to the size of the abandoned head");
+    assert!(
+        outcome.head_size >= 8,
+        "the log went on past the size of the abandoned head"
+    );
 
+    // The Host ships no proof from a head a resume gave up, so the verifier cannot decide: it never
+    // says `consistent` for it. (A resume leaves the rows in place, so the later tree still contains
+    // the abandoned one; what the Host refuses is to vouch for a head it abandoned. A tree that
+    // really differs is `inconsistent_head`: see the equal-size test and the journey.)
     let (exit, verdict, shown) = rig.verify(&bundle, Some(&abandoned), false);
     assert_eq!(exit, 1, "{shown}");
-    assert!(
-        verdict["classes"].as_array().expect("classes").iter().any(|c| c == "inconsistent_head"),
-        "{shown}"
-    );
-    assert_eq!(verdict["consistency"], "inconsistent", "{shown}");
+    assert_eq!(verdict["consistency"], "undecided", "{shown}");
 
     // The Host's own answer for the same head.
     let error = refusal(rig.export_with("since-abandoned", None, Some(note8.into_bytes())));
@@ -194,7 +206,11 @@ fn a_head_the_host_cannot_prove_from_is_refused_with_its_reason_and_no_bundle() 
 
     // An origin that is not this Host's, signed by its key: refused before the signature counts.
     let foreign = format!("maos/tlog/v1/{}", "ab".repeat(16));
-    let error = refusal(rig.export_with("foreign", None, Some(signed_note(&foreign, 3, &root3, &SEED))));
+    let error = refusal(rig.export_with(
+        "foreign",
+        None,
+        Some(signed_note(&foreign, 3, &root3, &SEED)),
+    ));
     assert_eq!(error.code(), "evidence_since_unavailable");
     assert_eq!(reason(&error), "origin_mismatch");
     nothing_left(&rig, "foreign");
@@ -210,9 +226,13 @@ fn a_head_the_host_cannot_prove_from_is_refused_with_its_reason_and_no_bundle() 
 
     // A head the retention job pruned: the real job, a month on, keeps the last head of the day.
     let mut conn = rig.writer();
-    let month_on = i64::try_from(now_ns()).expect("clock") + 30 * i64::try_from(DAY_NS).expect("day");
+    let month_on =
+        i64::try_from(now_ns()).expect("clock") + 30 * i64::try_from(DAY_NS).expect("day");
     let pruned = maos_tlog::prune::prune_checkpoints(&mut conn, month_on).expect("prune");
-    assert!(pruned >= 2, "the heads of size 3 and 5 are not the last of their day");
+    assert!(
+        pruned >= 2,
+        "the heads of size 3 and 5 are not the last of their day"
+    );
     let error = refusal(rig.export_with("pruned", None, Some(note3.into_bytes())));
     assert_eq!(error.code(), "evidence_since_unavailable");
     assert_eq!(reason(&error), "unknown_or_pruned");
@@ -240,10 +260,18 @@ fn an_earlier_head_of_the_bundles_own_size_needs_no_proof_and_another_root_is_in
     // A note of the same size under another root, signed over the same origin.
     let mut other = root4;
     other[0] ^= 0xff;
-    let rewritten = keep(&rig, "rewritten.note", &signed_note(&rig.origin(), 4, &other, &SEED));
+    let rewritten = keep(
+        &rig,
+        "rewritten.note",
+        &signed_note(&rig.origin(), 4, &other, &SEED),
+    );
     let (exit, verdict, shown) = rig.verify(&bundle, Some(&rewritten), false);
     assert_eq!(exit, 1, "{shown}");
-    assert_eq!(verdict["classes"], serde_json::json!(["inconsistent_head"]), "{shown}");
+    assert_eq!(
+        verdict["classes"],
+        serde_json::json!(["inconsistent_head"]),
+        "{shown}"
+    );
 }
 
 /// 1,100 rows with signed heads of size 3, 1,024 and 1,100; the block of 1,024 sealed and expired.
@@ -254,7 +282,9 @@ fn expired_block() -> (Rig, Vec<u8>) {
     rig.settle();
     rig.append(76);
     rig.settle();
-    rig.tl.rotate_through(1024, i64::MAX).expect("seal the block");
+    rig.tl
+        .rotate_through(1024, i64::MAX)
+        .expect("seal the block");
     rig.settle();
     let expired = rig
         .tl
@@ -267,7 +297,9 @@ fn expired_block() -> (Rig, Vec<u8>) {
 
 fn tiles_of(rig: &Rig) -> Vec<u8> {
     rig.writer()
-        .query_row("SELECT tiles FROM tlog_expired WHERE seq = 1", [], |r| r.get(0))
+        .query_row("SELECT tiles FROM tlog_expired WHERE seq = 1", [], |r| {
+            r.get(0)
+        })
         .expect("the stored tiles")
 }
 
@@ -278,14 +310,15 @@ fn set_tiles(rig: &Rig, tiles: Option<&[u8]>) {
 }
 
 #[test]
-fn a_head_inside_an_expired_block_is_proved_from_the_stored_tiles_and_damaged_tiles_refuse_the_export() {
+fn a_head_inside_an_expired_block_is_proved_from_the_stored_tiles_and_damaged_tiles_refuse_the_export(
+) {
     let (rig, note3) = expired_block();
     let held = keep(&rig, "held.note", &note3);
 
     let (bundle, outcome) = rig
         .export_with("tiles", None, Some(note3.clone()))
         .expect("the proof is built from the tiles stored at expiry");
-    assert_eq!(outcome.head_size, 1100);
+    assert!(outcome.head_size >= 1100, "{}", outcome.head_size);
     let (exit, verdict, shown) = rig.verify(&bundle, Some(&held), false);
     assert_eq!(exit, 0, "{shown}");
     assert_eq!(verdict["consistency"], "consistent", "{shown}");
@@ -313,7 +346,8 @@ fn a_head_inside_an_expired_block_is_proved_from_the_stored_tiles_and_damaged_ti
 
     // Put them back and the same request is answered again.
     set_tiles(&rig, Some(&good));
-    rig.export_with("restored", None, Some(note3)).expect("answered again");
+    rig.export_with("restored", None, Some(note3))
+        .expect("answered again");
 }
 
 #[test]

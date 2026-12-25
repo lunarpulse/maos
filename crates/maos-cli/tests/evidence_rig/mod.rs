@@ -21,7 +21,7 @@ use maos_iac::adapter::transparency_log::{
     EvidenceMode, EvidenceStart, ExportError, ExportOutcome, ExportRequest, FrameKind, Stop,
     TransparencyLogAdapter,
 };
-use maos_tlog::bundle::{index_signed_message, render_index_signature};
+use maos_tlog::bundle::render_index_signature;
 use maos_tlog::receipt::key_id;
 use maos_tlog::signer::{Purpose, Signer};
 use maos_tlog::{open_log_connection, origin_of, read_state, signer_state, LogRole};
@@ -141,7 +141,9 @@ impl Rig {
         request.wait = std::time::Duration::ZERO;
         request.audit_bundle = audit_bundle.map(Path::to_path_buf);
         request.since = since;
-        self.tl.export_evidence(&request).map(|outcome| (out, outcome))
+        self.tl
+            .export_evidence(&request)
+            .map(|outcome| (out, outcome))
     }
 
     pub fn export(&self, name: &str, audit_bundle: Option<&Path>) -> PathBuf {
@@ -193,8 +195,8 @@ impl Rig {
         earlier: Option<&Path>,
         text_report: bool,
     ) -> (i32, Value, String) {
-        let script = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("../../tools/verify-evidence/verify.py");
+        let script =
+            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../tools/verify-evidence/verify.py");
         let mut command = Command::new("python3");
         command.arg(script).arg("--trust").arg(self.trust());
         if !text_report {
@@ -291,7 +293,7 @@ impl Rig {
         std::fs::write(&index_path, &bytes).expect("index");
         let signature = self
             .signer
-            .sign(Purpose::Index, &index_signed_message(&bytes))
+            .sign(Purpose::Index, &bytes)
             .expect("sign")
             .into_iter()
             .next()

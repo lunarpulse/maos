@@ -35,19 +35,31 @@ fn receipts_that_chain_make_a_series_and_a_broken_chain_is_not_one() {
     for (what, broken) in [
         (
             "a sequence gap",
-            vec![receipt(1, Some("pc"), "a", None), receipt(3, Some("pc"), "b", Some("a"))],
+            vec![
+                receipt(1, Some("pc"), "a", None),
+                receipt(3, Some("pc"), "b", Some("a")),
+            ],
         ),
         (
             "a wrong previous replacement",
-            vec![receipt(1, Some("pc"), "a", None), receipt(2, Some("pc"), "b", Some("x"))],
+            vec![
+                receipt(1, Some("pc"), "a", None),
+                receipt(2, Some("pc"), "b", Some("x")),
+            ],
         ),
         (
             "two commitments",
-            vec![receipt(1, Some("pc"), "a", None), receipt(2, Some("other"), "b", Some("a"))],
+            vec![
+                receipt(1, Some("pc"), "a", None),
+                receipt(2, Some("other"), "b", Some("a")),
+            ],
         ),
         (
             "a commitment that goes away",
-            vec![receipt(1, Some("pc"), "a", None), receipt(2, None, "b", Some("a"))],
+            vec![
+                receipt(1, Some("pc"), "a", None),
+                receipt(2, None, "b", Some("a")),
+            ],
         ),
     ] {
         let s = series(&broken, 4);
@@ -60,7 +72,10 @@ fn a_key_bounded_below_the_row_does_not_vouch_for_a_pc_receipt() {
     let mut bounded = receipt(1, Some("pc"), "a", None);
     bounded.key = key(Some(3));
     let joined = [bounded];
-    assert!(!series(&joined, 3).usable, "index 3 is at the bound: not covered");
+    assert!(
+        !series(&joined, 3).usable,
+        "index 3 is at the bound: not covered"
+    );
     assert!(series(&joined, 2).usable, "index 2 is below it");
 
     // A receipt with no pc declares its own signed_at_size, and the key only has to cover that.

@@ -813,6 +813,8 @@ with `resume` and grown differently gives `inconsistent_head` against a head the
 shows nothing about the present** (`freshness not established`; a truncated tail is E37's): a Host able to rewrite its own
 history and every head it ever issued is outside this check.
 
+An export that outlives the door's 30 s route budget exits 75 with `handler_still_running` and an `operation_id`: the Host keeps writing it and publishes the bundle under `--out` by one rename only when it is complete, so the public name never shows a partial bundle. Look for the bundle, or for the operation's row with `maosctl audit query --intent-contains <operation_id>`, and never read `--out` before the row or the file is there.
+
 Checkpoints are kept for 7 days, then one per UTC day. Windows are also bounded by payload bytes (32 MiB), so a log of very large payloads leafs shorter windows.
 
 Back up the signer state first, then the database: the order is signer state first, then the database, and `maosctl backup`

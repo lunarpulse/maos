@@ -10,6 +10,7 @@ use maos_audit::AuditEntry;
 use serde_json::Value;
 
 use super::container::Container;
+use super::limits::Limits;
 use super::Stop;
 
 /// `AuditBundle::schema_version` of a legacy bundle.
@@ -38,7 +39,9 @@ impl Early {
 impl From<Stop> for Early {
     fn from(stop: Stop) -> Self {
         match stop {
-            Stop::Failed(failure) => Self::new(1, format!("{}: {}", failure.code.as_str(), failure.detail)),
+            Stop::Failed(failure) => {
+                Self::new(1, format!("{}: {}", failure.code.as_str(), failure.detail))
+            }
             Stop::Unusable(why) => Self::new(2, why),
         }
     }
@@ -110,14 +113,15 @@ pub(super) fn load(value: Value) -> Result<Loaded, Early> {
 }
 
 /// Parse `bytes` as the JSON of a bundle file.
-pub(super) fn parse(bytes: &[u8]) -> Result<Value, Early> {
+pub(super) fn parse(bytes: &[u8], limits: &Limits) -> Result<Value, Early> {
+    limits.check_json(bytes, "the bundle file")?;
     serde_json::from_slice(bytes).map_err(|e| Early::new(2, format!("invalid JSON: {e}")))
 }
 
 /// Tell the input kinds apart.
-pub(super) fn detect(path: &Path) -> Result<Input, Early> {
+pub(super) fn detect(path: &Path, limits: Limits) -> Result<Input, Early> {
     if path.is_dir() {
-        return Ok(Input::Evidence(Container::open(path)?));
+        return Ok(Input::Evidence(Container::open(path, limits)?));
     }
     let cannot = |e: std::io::Error| Early::new(2, format!("cannot read bundle: {e}"));
     let mut head = Vec::with_capacity(512);
@@ -125,10 +129,10 @@ pub(super) fn detect(path: &Path) -> Result<Input, Early> {
         .and_then(|file| file.take(512).read_to_end(&mut head))
         .map_err(cannot)?;
     if Container::is_archive(&head) {
-        return Ok(Input::Evidence(Container::open(path)?));
+        return Ok(Input::Evidence(Container::open(path, limits)?));
     }
     let bytes = std::fs::read(path).map_err(cannot)?;
-    let value = parse(&bytes)?;
+    let value = parse(&bytes, &limits)?;
     if value.get("schema").and_then(Value::as_str) == Some(maos_tlog::bundle::INDEX_SCHEMA) {
         return Err(Early::new(
             2,

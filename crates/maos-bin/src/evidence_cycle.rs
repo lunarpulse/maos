@@ -84,15 +84,14 @@ pub fn activate_before_first_row(tl: &Arc<TransparencyLogAdapter>, serve: bool) 
     if !serve {
         return;
     }
-    let Some(dir) = tl.segments_dir().and_then(Path::parent).map(Path::to_path_buf) else {
+    let Some(dir) = tl
+        .segments_dir()
+        .and_then(Path::parent)
+        .map(Path::to_path_buf)
+    else {
         return;
     };
     if !matches!(interval_from_env(), Ok(CheckpointInterval::Every(_))) {
-        return;
-    }
-    let empty = tl.max_insertion_id().is_ok_and(|id| id == 0)
-        && tl.segment_registry().is_ok_and(|registry| registry.is_empty());
-    if !empty {
         return;
     }
     let Ok(policy) = maos_audit::signature::SignaturePolicy::from_env() else {
@@ -104,14 +103,37 @@ pub fn activate_before_first_row(tl: &Arc<TransparencyLogAdapter>, serve: bool) 
     let Ok(signer) = maos_cli::evidence::host_evidence_signer(&dir) else {
         return;
     };
-    let signer = Arc::new(signer);
+    activate_empty_log_with(tl, Arc::new(signer));
+}
+
+/// The activation step of [`activate_before_first_row`], with the signer given. Does nothing when the
+/// log already holds a row or a segment. The store itself refuses an activation while a scrub is
+/// pending or a recovery is open (`check_activation_allowed`); that refusal, like any other failure,
+/// is printed and left to the cycle task: it never stops the Host. Returns whether the store runs.
+pub fn activate_empty_log_with(
+    tl: &Arc<TransparencyLogAdapter>,
+    signer: Arc<maos_audit::host_signer::HostEvidenceSigner>,
+) -> bool {
+    let empty = tl.max_insertion_id().is_ok_and(|id| id == 0)
+        && tl
+            .segment_registry()
+            .is_ok_and(|registry| registry.is_empty());
+    if !empty {
+        return false;
+    }
     let recorder = Arc::clone(&signer);
     match tl.start_evidence(EvidenceMode::Activate, signer, &move || {
         recorder.record_keys()
     }) {
-        Ok(EvidenceStart::Running { .. }) => {}
-        Ok(other) => eprintln!("maos: audit checkpoint: activation is left to the cycle: {other:?}"),
-        Err(error) => eprintln!("maos: audit checkpoint: activation is left to the cycle: {error}"),
+        Ok(EvidenceStart::Running { .. }) => true,
+        Ok(other) => {
+            eprintln!("maos: audit checkpoint: activation is left to the cycle: {other:?}");
+            false
+        }
+        Err(error) => {
+            eprintln!("maos: audit checkpoint: activation is left to the cycle: {error}");
+            false
+        }
     }
 }
 

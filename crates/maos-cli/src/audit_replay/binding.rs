@@ -150,9 +150,7 @@ pub(super) fn bind(entry: &AuditEntry, fact: &Fact) -> Result<Label, Failure> {
         return Err(mismatch("boot_nonce"));
     }
     match state {
-        PayloadState::Replaced | PayloadState::Erased => {
-            Ok(Label::PayloadUnverifiable(state))
-        }
+        PayloadState::Replaced | PayloadState::Erased => Ok(Label::PayloadUnverifiable(state)),
         PayloadState::Original | PayloadState::HeldAtBackfill => {
             if shown.intent.as_deref() != Some(entry.intent.as_bytes()) {
                 return Err(mismatch("intent"));

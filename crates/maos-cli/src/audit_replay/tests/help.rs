@@ -30,11 +30,16 @@ fn the_help_lists_exits_0_to_6_and_says_replays_exit_3_is_not_the_verifiers() {
         assert!(help.contains(exit), "the help lists `{exit}`: {help}");
     }
     assert!(
-        help.contains("Replay's exit 3 means legacy refused: it is not the standalone verifier's exit 3"),
+        help.contains(
+            "Replay's exit 3 means legacy refused: it is not the standalone verifier's exit 3"
+        ),
         "{help}"
     );
     for flag in ["--trust", "--accept-tail", "--accept-legacy"] {
         assert!(help.contains(flag), "{flag}");
     }
-    assert!(help.contains("only `tools/verify-evidence/verify.py` is independent"), "{help}");
+    assert!(
+        help.contains("only `tools/verify-evidence/verify.py` is independent"),
+        "{help}"
+    );
 }

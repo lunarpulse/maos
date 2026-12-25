@@ -12,9 +12,7 @@ use crate::leaf::{ClearColumns, CommittedColumns, Gap, GapReason, RawRow};
 use crate::receipt::hex;
 use crate::value::Value;
 
-const FRAME_ID: [u8; 16] = [
-    0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 0xa, 0xb, 0xc, 0xd, 0xe, 0xf,
-];
+const FRAME_ID: [u8; 16] = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 0xa, 0xb, 0xc, 0xd, 0xe, 0xf];
 const SALT: [u8; 16] = [
     0xa0, 0xa1, 0xa2, 0xa3, 0xa4, 0xa5, 0xa6, 0xa7, 0xa8, 0xa9, 0xaa, 0xab, 0xac, 0xad, 0xae, 0xaf,
 ];
@@ -89,7 +87,13 @@ fn the_pc_record_is_the_contract_check_line_and_ships_no_committed_column() {
     );
     let text = String::from_utf8(line).unwrap();
     assert_eq!(text, expected);
-    for column in ["from_spirit_id", "to_spirit_id", "capability_token", "intent", "salt"] {
+    for column in [
+        "from_spirit_id",
+        "to_spirit_id",
+        "capability_token",
+        "intent",
+        "salt",
+    ] {
         assert!(!text.contains(column), "{column} on a pc record");
     }
 }
@@ -115,7 +119,10 @@ fn typed_values_take_their_one_form() {
     assert_eq!(render(Value::Blob(&[1, 2])), "{\"hex\":\"0102\"}");
     let mut payload = Vec::new();
     payload_json(&mut payload, &Value::Text(b"hi"));
-    assert_eq!(String::from_utf8(payload).unwrap(), "{\"text_hex\":\"6869\"}");
+    assert_eq!(
+        String::from_utf8(payload).unwrap(),
+        "{\"text_hex\":\"6869\"}"
+    );
 }
 
 #[test]
@@ -173,7 +180,11 @@ fn the_index_is_sorted_carries_the_marker_and_lists_each_note_unwitnessed() {
         bytes: 3,
     };
     let bytes = render_index(&index(
-        vec![member("rows.jsonl"), member("checkpoint.note"), member("manifests/0000000001.manifest.json")],
+        vec![
+            member("rows.jsonl"),
+            member("checkpoint.note"),
+            member("manifests/0000000001.manifest.json"),
+        ],
         &["checkpoint.note"],
         &root,
     ));
@@ -205,7 +216,11 @@ fn the_index_is_sorted_carries_the_marker_and_lists_each_note_unwitnessed() {
         .collect();
     assert_eq!(
         paths,
-        ["checkpoint.note", "manifests/0000000001.manifest.json", "rows.jsonl"]
+        [
+            "checkpoint.note",
+            "manifests/0000000001.manifest.json",
+            "rows.jsonl"
+        ]
     );
     assert_eq!(value["witness"][0]["status"], "not externally witnessed");
     assert_eq!(value["backfill"]["leaf_count_at_backfill"], 0);
