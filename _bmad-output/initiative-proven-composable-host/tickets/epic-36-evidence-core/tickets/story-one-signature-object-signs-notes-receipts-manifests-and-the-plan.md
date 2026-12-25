@@ -3,7 +3,7 @@ title: 'pch/36.2-C One signature object signs notes, receipts, manifests and the
 type: feature
 ticket: 2C
 created: '2026-12-25'
-status: built
+status: done
 baseline_revision: '98d677e78b3ea82415253cc1e1be72d880cea97b'
 route: full
 route_source: pinned
