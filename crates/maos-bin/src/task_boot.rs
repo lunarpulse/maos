@@ -9,8 +9,13 @@
 //! cutover); report. The interim boot rule (requeue accepted, fail running) runs afterwards, in
 //! [`crate::directed_task::DirectedTasks::recover_interim`], because it needs the registry.
 //!
-//! A store that cannot open is not a crash: the Host boots with [`TaskStoreState::Refused`] and every ask
-//! answers the typed code (`task_store_fenced`, `task_store_unavailable`) and queues nothing.
+//! Only a root that can be asked calls this: one with an operator door bound or an A2A listener, and no
+//! one-shot. The store's lifetime lock is exclusive, so a root that opened it for nothing would take intake from
+//! the daemon of the same home. A daemon waits [`DAEMON_LOCK_WAIT`] for the lock (a predecessor still exiting)
+//! and then fails its start with `task_store_locked`; it never serves with intake silently off.
+//!
+//! A store that cannot open is not a crash for any other root: it boots with [`TaskStoreState::Refused`] and every
+//! ask answers the typed code (`task_store_fenced`, `task_store_unavailable`, `task_store_locked`) and queues nothing.
 //!
 //! **Key custody** (contract `sealing.key_custody`): a configured enterprise KMS is used whenever one is
 //! configured, healthy or not (a store sealed under one custody cannot be opened under another; an unhealthy
@@ -76,6 +81,55 @@ fn traced(store: TaskStore, _dir: &Path) -> TaskStore {
     store
 }
 
+/// How long a daemon waits for the store's lifetime lock before it fails its start: long enough for a predecessor
+/// that is still exiting, short enough that a live `maos run` on the same home is reported at once.
+pub const DAEMON_LOCK_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
+const LOCK_POLL: std::time::Duration = std::time::Duration::from_millis(100);
+
+/// The key custody of the store and its key port. A configured KMS is used whenever one is configured; with none,
+/// the local master key file. A custody that cannot give a key opens the store keyless (reads only).
+fn seal_keys(
+    home: &Path,
+    store_dir: &Path,
+    kms: Option<&ConfiguredPort>,
+    crypto: &Arc<dyn CryptoProvider>,
+) -> (Option<SealKeys>, String) {
+    match kms {
+        Some(ConfiguredPort { port, kind }) => {
+            let id = format!("kms:{kind}");
+            (
+                Some(SealKeys::new(
+                    Arc::clone(port),
+                    Arc::clone(crypto),
+                    id.clone(),
+                )),
+                id,
+            )
+        }
+        None => match local_custody(&home.join(KEY_DIR), !TaskStore::exists(store_dir)) {
+            Ok(local) => {
+                let id = local.key_id.clone();
+                (
+                    Some(SealKeys::new(
+                        Arc::new(local.kms),
+                        Arc::clone(crypto),
+                        id.clone(),
+                    )),
+                    id,
+                )
+            }
+            Err(error) => {
+                // The store opens without keys so its plain columns stay readable; accept refuses.
+                eprintln!(
+                    "maos: the task store has no usable key ({}): {error}",
+                    error.code()
+                );
+                (None, "none".to_owned())
+            }
+        },
+    }
+}
+
 /// Open the store of `home` and import the legacy tasks the log holds.
 ///
 /// `home` is the resolved MAOS home (`None` when neither `MAOS_HOME` nor `HOME` is set: no store can be placed).
@@ -85,6 +139,7 @@ pub fn open_and_import(
     kms: Option<ConfiguredPort>,
     crypto: Arc<dyn CryptoProvider>,
     log: Option<&TaskLog>,
+    lock_wait: std::time::Duration,
 ) -> TaskStoreBoot {
     let refused = |error: StoreError, custody: String| {
         eprintln!(
@@ -106,36 +161,21 @@ pub fn open_and_import(
         );
     };
     let store_dir = home.join(STORE_DIR);
-    let (keys, custody) = match kms {
-        Some(ConfiguredPort { port, kind }) => {
-            let id = format!("kms:{kind}");
-            (Some(SealKeys::new(port, crypto, id.clone())), id)
+    // A daemon started while its predecessor is still exiting waits for the lock; every other opener asks once.
+    let give_up = std::time::Instant::now() + lock_wait;
+    let (store, custody) = loop {
+        let (keys, custody) = seal_keys(home, &store_dir, kms.as_ref(), &crypto);
+        match TaskStore::open(
+            settings.store_config(&store_dir),
+            keys,
+            Arc::new(SystemClock),
+        ) {
+            Ok(store) => break (Arc::new(traced(store, &store_dir)), custody),
+            Err(StoreError::Locked) if std::time::Instant::now() < give_up => {
+                std::thread::sleep(LOCK_POLL);
+            }
+            Err(error) => return refused(error, custody),
         }
-        None => match local_custody(&home.join(KEY_DIR), !TaskStore::exists(&store_dir)) {
-            Ok(local) => {
-                let id = local.key_id.clone();
-                (
-                    Some(SealKeys::new(Arc::new(local.kms), crypto, id.clone())),
-                    id,
-                )
-            }
-            Err(error) => {
-                // The store opens without keys so its plain columns stay readable; accept refuses.
-                eprintln!(
-                    "maos: the task store has no usable key ({}): {error}",
-                    error.code()
-                );
-                (None, "none".to_owned())
-            }
-        },
-    };
-    let store = match TaskStore::open(
-        settings.store_config(&store_dir),
-        keys,
-        Arc::new(SystemClock),
-    ) {
-        Ok(store) => Arc::new(traced(store, &store_dir)),
-        Err(error) => return refused(error, custody),
     };
     let import = match log.map(|log| import_legacy(&store, log)) {
         None => Ok(ImportReport::default()),
@@ -174,7 +214,13 @@ pub fn import_legacy(store: &TaskStore, log: &TaskLog) -> Result<ImportReport, S
         if store.task(task_id)?.is_some() {
             continue;
         }
-        let Some(record) = log.read_back(task_id) else {
+        // A failed read stops the import and leaves the mark where it was: absence is never inferred from it.
+        let read = log.read_back(task_id).map_err(|why| {
+            StoreError::Unavailable(format!(
+                "the log could not be read for the legacy import: {why}"
+            ))
+        })?;
+        let Some(record) = read else {
             continue;
         };
         let (state, reason) = match record.state {

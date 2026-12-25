@@ -166,6 +166,14 @@ fn a_store_that_is_not_open_refuses_the_ask_and_queues_nothing() {
             panic!("the ask finishes");
         };
         assert_eq!(code_of(&refused), code, "{refused:?}");
+        if code == "task_store_fenced" {
+            // A fence raised after the commit can leave the task committed: the refusal does not claim otherwise.
+            let OperatorOutcome::Failed { detail, .. } = &refused else {
+                panic!("a typed failure, got {refused:?}");
+            };
+            assert!(detail.contains("may exist"), "{detail}");
+            assert!(!detail.contains("nothing was queued"), "{detail}");
+        }
         assert_eq!(
             tasks
                 .accept_admitted(&alice(), SPIRIT, "do it", Some("k-r2-3"), None, "op-x")
@@ -175,6 +183,98 @@ fn a_store_that_is_not_open_refuses_the_ask_and_queues_nothing() {
         std::thread::sleep(std::time::Duration::from_millis(200));
         assert_eq!(turns.runs.load(Ordering::SeqCst), 0, "nothing was queued");
     }
+}
+
+/// An identical retry of a committed ask is answered with its original task whatever the Spirit's state is now (paused, unloaded), for
+/// the same actor only: another actor's key lookup never sees it, and a new key on a paused Spirit is still refused.
+#[test]
+fn an_identical_retry_is_answered_while_the_spirit_is_paused_for_its_own_actor_only() {
+    let rig = sso_rig(
+        [
+            permit(&alice(), "task.ask", &format!("spirit:{SPIRIT}")),
+            permit(&bob(), "task.ask", &format!("spirit:{SPIRIT}")),
+            permit(&alice(), "spirit.pause", &format!("spirit:{SPIRIT}")),
+            permit(&alice(), "spirit.unload", &format!("spirit:{SPIRIT}")),
+        ]
+        .concat(),
+    );
+    let (_tasks, turns) = install_log_tasks(&rig);
+    let SubmitOutcome::Completed(OperatorOutcome::Completed(first)) =
+        maos_control::submit_and_wait(&*rig.port, &alice(), ask("k-paused"))
+    else {
+        panic!("the first ask is accepted");
+    };
+    wait_for("the one turn", || turns.runs.load(Ordering::SeqCst) == 1);
+    let SubmitOutcome::Completed(OperatorOutcome::Completed(_)) = maos_control::submit_and_wait(
+        &*rig.port,
+        &alice(),
+        OperatorCommand::Pause {
+            spirit_id: SPIRIT.into(),
+        },
+    ) else {
+        panic!("the Spirit pauses");
+    };
+
+    let SubmitOutcome::Completed(OperatorOutcome::Completed(retry)) =
+        maos_control::submit_and_wait(&*rig.port, &alice(), ask("k-paused"))
+    else {
+        panic!("the retry is answered although the Spirit is paused");
+    };
+    assert_eq!(retry["replayed"], true, "{retry}");
+    assert_eq!(retry["task_id"], first["task_id"], "{retry}");
+    assert_eq!(retry["operation_id"], first["operation_id"], "{retry}");
+
+    // A key nobody used is a new ask and meets the paused Spirit; another actor's own key does not see alice's task.
+    for (who, key) in [(alice(), "k-new"), (bob(), "k-paused")] {
+        let SubmitOutcome::Completed(refused) =
+            maos_control::submit_and_wait(&*rig.port, &who, ask(key))
+        else {
+            panic!("the ask finishes");
+        };
+        assert_eq!(code_of(&refused), "spirit_not_running", "{refused:?}");
+    }
+
+    // Unloaded, the retry is still its task: the key is formed from the Spirit's name, not from a loaded Spirit.
+    let SubmitOutcome::Completed(OperatorOutcome::Completed(_)) = maos_control::submit_and_wait(
+        &*rig.port,
+        &alice(),
+        OperatorCommand::Unload {
+            spirit_id: SPIRIT.into(),
+        },
+    ) else {
+        panic!("the Spirit unloads");
+    };
+    let SubmitOutcome::Completed(OperatorOutcome::Completed(gone)) =
+        maos_control::submit_and_wait(&*rig.port, &alice(), ask("k-paused"))
+    else {
+        panic!("the retry is answered although the Spirit is unloaded");
+    };
+    assert_eq!(gone["task_id"], first["task_id"], "{gone}");
+    assert_eq!(turns.runs.load(Ordering::SeqCst), 1, "no second turn");
+}
+
+/// A task read on a store that cannot be read is the store's typed code, never "no such task": a poller must not
+/// conclude the task is gone.
+#[test]
+fn a_task_read_on_an_unreadable_store_is_the_stores_code_not_not_found() {
+    use maos_bin::directed_task::{DirectedTasks, TaskLimits, TaskStoreState};
+    use maos_task_store::StoreError;
+    let rig = ask_rig();
+    let host = Arc::new(LogHost {
+        log: maos_bin::directed_task::TaskLog::new(Arc::clone(&rig.world.transparency_log)),
+    });
+    let tasks = DirectedTasks::new(
+        host,
+        TaskStoreState::Refused(StoreError::Fenced {
+            reason: "planted".into(),
+        }),
+        TaskLimits::default(),
+    );
+    rig.door.set_directed_tasks(Arc::clone(&tasks));
+    assert_eq!(
+        rig.port.task_status(&alice(), "01JANYTASK0000000000000000"),
+        Err("task_store_fenced".to_owned())
+    );
 }
 
 /// Hands out a distinct task id per send; polling echoes the id.

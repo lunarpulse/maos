@@ -225,9 +225,9 @@ fn a_legacy_digest_finds_an_imported_mapping_and_compares_no_fingerprint() {
     );
     assert_eq!(
         store
-            .lookup("worker", &key)
-            .expect("lookup")
-            .map(|t| t.task_id),
+            .replay_of(&request("whatever the caller sends", Some(key)))
+            .expect("replay_of")
+            .map(|found| found.task_id),
         Some("01LEGACY".to_owned())
     );
     assert_eq!(count(&store, "task"), 1);

@@ -455,10 +455,11 @@ impl TraceSink for Events {
     }
 }
 
-/// Trace: `store_commit` follows an accepted task and nothing else; a replay, a refusal and a fence emit none;
-/// `fail_unstarted` follows the commit that ended a task before it started.
+/// Trace: `store_commit` follows an accepted task and nothing else; an identical retry emits `replay` of the original
+/// task; a conflict, a refusal and a fence emit none; `fail_unstarted` follows the commit that ended a task before it
+/// started.
 #[test]
-fn the_store_emits_store_commit_and_fail_unstarted_and_a_fence_emits_nothing() {
+fn the_store_emits_store_commit_replay_and_fail_unstarted_and_a_fence_emits_nothing() {
     let fixture = Fixture::new();
     let events = Arc::new(Events::default());
     let store = fixture
@@ -489,7 +490,137 @@ fn the_store_emits_store_commit_and_fail_unstarted_and_a_fence_emits_nothing() {
         *events.0.lock().expect("events"),
         vec![
             format!("store_commit:{}", first.task_id),
+            format!("replay:{}", first.task_id),
             format!("fail_unstarted:{}", first.task_id)
+        ]
+    );
+}
+
+/// An imported task is committed to the store like an accepted one: its `store_commit` is in the trace before a retry
+/// replays it, and a repeat of the import adds none.
+#[test]
+fn an_imported_task_is_traced_as_committed_once() {
+    let fixture = Fixture::new();
+    let events = Arc::new(Events::default());
+    let store = fixture
+        .open()
+        .with_trace(Arc::clone(&events) as Arc<dyn TraceSink>);
+    let task = crate::LegacyTask {
+        task_id: "01LEGACYTRACED",
+        spirit_id: "worker",
+        origin: "door",
+        actor: "op:alice",
+        state: crate::StoredState::Failed,
+        reason: Some("legacy_interrupted"),
+        halt: None,
+        accepted_ns: 10,
+        ended_ns: Some(20),
+        result: None,
+        operation_id: None,
+        class_id: "installed.worker",
+        legacy_keys: &[],
+    };
+    assert_eq!(
+        store.import_legacy(&task).expect("first"),
+        crate::Imported::New
+    );
+    assert_eq!(
+        store.import_legacy(&task).expect("repeat"),
+        crate::Imported::Present
+    );
+    assert_eq!(
+        *events.0.lock().expect("events"),
+        vec!["store_commit:01LEGACYTRACED".to_owned()]
+    );
+}
+
+/// The read-only retry answer emits `replay` of the original task; a miss and an unkeyed request emit nothing.
+#[test]
+fn a_replay_read_emits_replay_and_a_miss_emits_nothing() {
+    let fixture = Fixture::new();
+    let events = Arc::new(Events::default());
+    let store = fixture
+        .open()
+        .with_trace(Arc::clone(&events) as Arc<dyn TraceSink>);
+    let first = store
+        .accept(&request("text", Some(door_key("K"))))
+        .expect("accept");
+    let found = store
+        .replay_of(&request("text", Some(door_key("K"))))
+        .expect("replay_of")
+        .expect("the key names the task");
+    assert!(found.replayed && found.task_id == first.task_id);
+    assert!(store
+        .replay_of(&request("text", Some(door_key("unused"))))
+        .expect("miss")
+        .is_none());
+    assert!(store
+        .replay_of(&request("text", None))
+        .expect("unkeyed")
+        .is_none());
+    assert!(store
+        .replay_of(&request("other text", Some(door_key("K"))))
+        .is_err());
+    assert_eq!(
+        *events.0.lock().expect("events"),
+        vec![
+            format!("store_commit:{}", first.task_id),
+            format!("replay:{}", first.task_id)
+        ]
+    );
+}
+
+/// The run the CI gate checks: an accept, an identical retry and the end of a second task, written through the file sink.
+/// With `TASK_STORE_TRACE_OUT` set the file is left at that path for `cargo xtask check-trace`.
+#[test]
+fn a_store_run_writes_the_trace_the_gate_checks() {
+    let dir = tempfile::tempdir().expect("dir");
+    let path = std::env::var_os("TASK_STORE_TRACE_OUT")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| dir.path().join("store-run.jsonl"));
+    let _ = std::fs::remove_file(&path);
+    let fixture = Fixture::new();
+    let sink = Arc::new(JsonLinesTrace::append(&path).expect("sink"));
+    let store = fixture.open().with_trace(sink);
+    store.trace_event("client_request", None);
+    let first = store
+        .accept(&request("text", Some(door_key("K"))))
+        .expect("accept");
+    store.trace_event("client_request", None);
+    let again = store
+        .accept(&request("text", Some(door_key("K"))))
+        .expect("replay");
+    assert!(again.replayed && again.task_id == first.task_id);
+    store.trace_event("client_request", None);
+    let second = store.accept(&request("second", None)).expect("second");
+    store
+        .fail_unstarted(&second.task_id, "spirit_unloaded")
+        .expect("end");
+    // The sink writes `"event":"<name>"` and `"task":"<id>"` as plain strings: no JSON parser is needed.
+    let field = |line: &str, name: &str| {
+        let marker = format!("\"{name}\":\"");
+        let start = line.find(&marker)? + marker.len();
+        Some(line[start..start + line[start..].find('"')?].to_owned())
+    };
+    let events: Vec<(String, Option<String>)> = std::fs::read_to_string(&path)
+        .expect("read")
+        .lines()
+        .map(|line| {
+            assert_eq!(field(line, "schema").as_deref(), Some("maos.task-trace.v1"));
+            (field(line, "event").expect("event"), field(line, "task"))
+        })
+        .collect();
+    let named = |event: &str, task: &str| (event.to_owned(), Some(task.to_owned()));
+    assert_eq!(
+        events,
+        vec![
+            ("client_request".to_owned(), None),
+            named("store_commit", &first.task_id),
+            ("client_request".to_owned(), None),
+            named("replay", &first.task_id),
+            ("client_request".to_owned(), None),
+            named("store_commit", &second.task_id),
+            named("fail_unstarted", &second.task_id),
         ]
     );
 }

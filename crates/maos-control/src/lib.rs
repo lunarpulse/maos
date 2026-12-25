@@ -1041,9 +1041,18 @@ pub trait OperatorCommandPort: Send + Sync + 'static {
     /// such task (or serves no tasks): the route then answers 404 `task_not_found`.
     ///
     /// The authenticated `principal` reads only a task it owns; a task of another operator is
-    /// the same `None` as an absent one.
-    fn task_status(&self, _principal: &OperatorPrincipal, _task_id: &str) -> Option<TaskStatusRow> {
-        None
+    /// the same `None` as an absent one. `Err(code)` is a store that cannot be read (fenced,
+    /// unavailable, no usable key): the route answers 503 with that code, never 404, so a poller
+    /// does not conclude the task is gone.
+    ///
+    /// # Errors
+    /// The store's typed code (`task_store_fenced`, `task_store_unavailable`, ...).
+    fn task_status(
+        &self,
+        _principal: &OperatorPrincipal,
+        _task_id: &str,
+    ) -> Result<Option<TaskStatusRow>, String> {
+        Ok(None)
     }
 
     /// Story 23-5 (D-23-5-25 A) — poll one task a prior `A2aSend` created: the card is fetched
@@ -2122,10 +2131,16 @@ fn route<S: SandboxReportSource>(routes: &Routes<'_, S>, request: &mut Incoming<
                 match routes
                     .commands
                     .zip(routes.principal)
-                    .and_then(|(port, principal)| port.task_status(principal, id))
-                {
-                    Some(row) => task_status_response(row),
-                    None => Response::error(404, "task_not_found", "no such task"),
+                    .map_or(Ok(None), |(port, principal)| {
+                        port.task_status(principal, id)
+                    }) {
+                    Ok(Some(row)) => task_status_response(row),
+                    Ok(None) => Response::error(404, "task_not_found", "no such task"),
+                    Err(code) => Response::error(
+                        503,
+                        &code,
+                        "the task store cannot be read; the task is not gone, retry",
+                    ),
                 }
             })
         }

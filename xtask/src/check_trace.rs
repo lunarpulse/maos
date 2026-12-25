@@ -38,6 +38,8 @@ pub(crate) enum Kind {
 pub(crate) const EVENTS: &[(&str, Kind)] = &[
     ("client_request", Kind::Global),
     ("store_commit", Kind::Task),
+    ("replay", Kind::Task),
+    ("acknowledge", Kind::Task),
     ("acceptance_append", Kind::Task),
     ("acceptance_marker", Kind::Task),
     ("enqueue", Kind::Task),
@@ -103,6 +105,36 @@ pub(crate) const PRECEDENCE: &[Edge] = &[
         id: "store-commit-before-acceptance-row",
         before: &["store_commit"],
         after: "acceptance_append",
+        key: Key::Task,
+    },
+    Edge {
+        id: "store-commit-before-replay",
+        before: &["store_commit"],
+        after: "replay",
+        key: Key::Task,
+    },
+    Edge {
+        id: "store-commit-before-acknowledge",
+        before: &["store_commit"],
+        after: "acknowledge",
+        key: Key::Task,
+    },
+    Edge {
+        id: "store-commit-before-fail-unstarted",
+        before: &["store_commit"],
+        after: "fail_unstarted",
+        key: Key::Task,
+    },
+    Edge {
+        id: "store-commit-before-terminalize",
+        before: &["store_commit"],
+        after: "terminalize",
+        key: Key::Task,
+    },
+    Edge {
+        id: "store-commit-before-terminalize-fail",
+        before: &["store_commit"],
+        after: "terminalize_fail",
         key: Key::Task,
     },
     Edge {
@@ -234,13 +266,23 @@ fn kind_of(event: &str) -> Option<(&'static str, Kind)> {
         .map(|(name, kind)| (*name, *kind))
 }
 
-/// Check the text of one trace. `Ok` carries the number of events accepted.
-pub(crate) fn check_text(text: &str) -> Result<usize, Violation> {
+/// What a trace that passed held.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) struct Report {
+    /// Events accepted.
+    pub(crate) events: usize,
+    /// Precedence edges that were evaluated and held: an event with a row of the table, whose earlier event was there.
+    pub(crate) edges: usize,
+}
+
+/// Check the text of one trace. `Ok` carries what was accepted.
+pub(crate) fn check_text(text: &str) -> Result<Report, Violation> {
     let mut last_seq: Option<u64> = None;
     let mut tasks: BTreeMap<String, TaskState> = BTreeMap::new();
     let mut attempt_task: BTreeMap<String, String> = BTreeMap::new();
     let mut attempt_seen: BTreeMap<(String, &'static str), ()> = BTreeMap::new();
     let mut accepted = 0usize;
+    let mut edges_held = 0usize;
     for (index, raw) in text.lines().enumerate() {
         let line_no = index + 1;
         if raw.trim().is_empty() {
@@ -380,6 +422,7 @@ pub(crate) fn check_text(text: &str) -> Result<usize, Violation> {
                     ),
                 ));
             }
+            edges_held += 1;
         }
         // At most once.
         if ONCE.contains(&event) {
@@ -439,7 +482,10 @@ pub(crate) fn check_text(text: &str) -> Result<usize, Violation> {
         }
         accepted += 1;
     }
-    Ok(accepted)
+    Ok(Report {
+        events: accepted,
+        edges: edges_held,
+    })
 }
 
 pub fn run(root: &Path, json: bool, traces: &[String]) -> Result<(), String> {
@@ -448,17 +494,24 @@ pub fn run(root: &Path, json: bool, traces: &[String]) -> Result<(), String> {
     }
     let mut report = Vec::new();
     let mut failed = 0usize;
+    let mut edges_total = 0usize;
     for name in traces {
         let path = root.join(name);
         let verdict = std::fs::read_to_string(&path)
             .map_err(|e| Violation::new("unreadable", 0, None, format!("{}: {e}", path.display())))
             .and_then(|text| check_text(&text));
         match verdict {
-            Ok(events) => {
+            Ok(ok) => {
+                edges_total += ok.edges;
                 if !json {
-                    println!("{GATE}: {name}: PASSED ({events} events)");
+                    println!(
+                        "{GATE}: {name}: PASSED ({} events, {} edges held)",
+                        ok.events, ok.edges
+                    );
                 }
-                report.push(serde_json::json!({"trace": name, "passed": true, "events": events}));
+                report.push(serde_json::json!({
+                    "trace": name, "passed": true, "events": ok.events, "edges": ok.edges,
+                }));
             }
             Err(v) => {
                 failed += 1;
@@ -476,11 +529,25 @@ pub fn run(root: &Path, json: bool, traces: &[String]) -> Result<(), String> {
             }
         }
     }
+    // A set of traces that exercises no precedence edge proves nothing: it fails. The rule is over the whole
+    // set, not per file: a run whose only events are imports, or that fenced, may hold none by itself.
+    let vacuous = failed == 0 && edges_total == 0;
+    if vacuous && !json {
+        eprintln!(
+            "{GATE}: no precedence edge was exercised by any trace given: nothing was checked"
+        );
+    }
     if json {
         println!(
             "{}",
-            serde_json::json!({"gate": GATE, "passed": failed == 0, "traces": report})
+            serde_json::json!({
+                "gate": GATE, "passed": failed == 0 && !vacuous,
+                "edges_exercised": edges_total, "traces": report,
+            })
         );
+    }
+    if vacuous {
+        return Err(format!("{GATE}: FAILED (no precedence edge exercised)"));
     }
     if failed == 0 {
         Ok(())
@@ -500,6 +567,9 @@ mod tests {
         vec![
             ("client_request", None, None),
             ("store_commit", t, None),
+            ("acknowledge", t, None),
+            ("client_request", None, None),
+            ("replay", t, None),
             ("acceptance_append", t, None),
             ("acceptance_marker", t, None),
             ("enqueue", t, None),
@@ -563,23 +633,30 @@ mod tests {
         out
     }
 
-    fn verdict(events: &[Ev]) -> Result<usize, Violation> {
+    fn verdict(events: &[Ev]) -> Result<Report, Violation> {
         check_text(&render(events))
     }
 
     #[test]
     fn the_good_traces_pass() {
-        assert_eq!(verdict(&good()).map_err(|v| v.detail), Ok(good().len()));
-        assert_eq!(
-            verdict(&good_failures()).map_err(|v| v.detail),
-            Ok(good_failures().len())
-        );
+        let ok = verdict(&good()).map_err(|v| v.detail).expect("good passes");
+        assert_eq!(ok.events, good().len());
+        assert!(ok.edges > 10, "the good trace exercises the table");
+        let ok = verdict(&good_failures())
+            .map_err(|v| v.detail)
+            .expect("passes");
+        assert_eq!(ok.events, good_failures().len());
     }
 
     /// The edge ids of the model's precedence table, written out here so that dropping a row of
     /// `PRECEDENCE` fails this list instead of silently shrinking the test.
     const EXPECTED_EDGES: &[&str] = &[
         "store-commit-before-acceptance-row",
+        "store-commit-before-replay",
+        "store-commit-before-acknowledge",
+        "store-commit-before-fail-unstarted",
+        "store-commit-before-terminalize",
+        "store-commit-before-terminalize-fail",
         "acceptance-row-before-marker",
         "marker-before-enqueue",
         "enqueue-before-attempt",
@@ -671,14 +748,14 @@ mod tests {
     #[test]
     fn a_missing_attempt_id_an_unknown_event_and_a_stuck_sequence_are_refused() {
         let mut t = good();
-        t[5] = ("begin_attempt", Some("T1"), None);
+        t[8] = ("begin_attempt", Some("T1"), None);
         assert_eq!(
             verdict(&t).expect_err("no attempt").edge,
             "missing-attempt-id"
         );
 
         let mut t = good();
-        t[2] = ("acceptance_appended", Some("T1"), None);
+        t[5] = ("acceptance_appended", Some("T1"), None);
         assert_eq!(verdict(&t).expect_err("unknown").edge, "unknown-event");
 
         let mut text = render(&good());
@@ -698,11 +775,11 @@ mod tests {
     #[test]
     fn a_second_terminal_a_stale_attempt_and_work_after_terminal_are_refused() {
         // two terminal writers
-        let mut t: Vec<Ev> = good()[..20].to_vec();
+        let mut t: Vec<Ev> = good()[..23].to_vec();
         t.push(("terminalize_fail", Some("T1"), Some("A2")));
         assert_eq!(verdict(&t).expect_err("second").edge, "second-terminal");
         // a reply of attempt 1 terminalizes while attempt 2 is current
-        let mut t: Vec<Ev> = good()[..18].to_vec();
+        let mut t: Vec<Ev> = good()[..21].to_vec();
         t.push(("reply_produced", Some("T1"), Some("A1")));
         t.push(("terminalize", Some("T1"), Some("A1")));
         assert_eq!(
@@ -714,11 +791,11 @@ mod tests {
         t.push(("assignment_row", Some("TA"), Some("AA1")));
         assert_eq!(verdict(&t).expect_err("late").edge, "work-after-terminal");
         // one delivery per attempt
-        let mut t: Vec<Ev> = good()[..9].to_vec();
+        let mut t: Vec<Ev> = good()[..12].to_vec();
         t.push(("mailbox_delivery", Some("T1"), Some("A1")));
         assert_eq!(verdict(&t).expect_err("twice").edge, "duplicate-event");
         // a second acceptance row
-        let mut t: Vec<Ev> = good()[..3].to_vec();
+        let mut t: Vec<Ev> = good()[..6].to_vec();
         t.push(("acceptance_append", Some("T1"), None));
         assert_eq!(verdict(&t).expect_err("twice").edge, "duplicate-event");
         // one attempt id, two tasks
@@ -735,6 +812,33 @@ mod tests {
             verdict(&t).expect_err("mismatch").edge,
             "attempt-task-mismatch"
         );
+    }
+
+    /// A set of traces that exercises no precedence edge fails; one edge anywhere in the set is enough.
+    #[test]
+    fn a_set_of_traces_that_exercises_no_edge_fails_and_one_edge_in_the_set_is_enough() {
+        let dir = std::env::temp_dir().join(format!("check-trace-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        let write = |name: &str, events: &[Ev]| {
+            let path = dir.join(name);
+            std::fs::write(&path, render(events)).expect("write trace");
+            path.to_string_lossy().into_owned()
+        };
+        let only_requests = write("req.jsonl", &[("client_request", None, None)]);
+        let only_commits = write("commit.jsonl", &[("store_commit", Some("T1"), None)]);
+        let with_edge = write(
+            "edge.jsonl",
+            &[
+                ("store_commit", Some("T1"), None),
+                ("acknowledge", Some("T1"), None),
+            ],
+        );
+        let root = Path::new("/");
+        let err =
+            run(root, true, &[only_requests.clone(), only_commits.clone()]).expect_err("no edge");
+        assert!(err.contains("no precedence edge"), "{err}");
+        assert!(run(root, true, &[only_requests, only_commits, with_edge]).is_ok());
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     /// The names in `docs/formal/transition-map.md` and the events the gate knows are one set, and no

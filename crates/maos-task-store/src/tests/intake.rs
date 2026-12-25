@@ -91,7 +91,8 @@ fn a_task_ends_once_and_a_second_ender_gets_the_stored_outcome() {
     );
     assert_eq!(
         done.replay_until_ns,
-        done.ended_ns.map(|ended| ended + store.replay_window_ns())
+        done.ended_ns
+            .map(|ended| ended + store.config.replay_window_ns)
     );
     assert_eq!(
         store

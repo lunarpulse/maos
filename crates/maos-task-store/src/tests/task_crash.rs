@@ -111,8 +111,8 @@ fn k01_kill_before_commit_leaves_no_task_and_the_retry_is_the_task() {
     assert!(store.non_terminal().expect("tasks").is_empty());
     assert!(
         store
-            .lookup("worker", &door_key("K"))
-            .expect("lookup")
+            .replay_of(&request("child text", Some(door_key("K"))))
+            .expect("replay_of")
             .is_none(),
         "no mapping without a task"
     );

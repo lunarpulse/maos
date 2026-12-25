@@ -6,10 +6,10 @@ delivered, terminated and recovered. TLC checks it offline. The boundary of what
 
 | File | What it is |
 |---|---|
-| `TaskOrdering.tla` | the specification: one operator per action, the fourteen invariants of contract `model.invariants` by name, the fifteen mutants as switches (`Mutant`) |
-| `TaskOrdering-intake.cfg`, `TaskOrdering-recovery.cfg` | the two pinned bounds (see below) |
+| `TaskOrdering.tla` | the specification: one operator per action, the fourteen invariants of contract `model.invariants` by name plus `acknowledged_only_after_commit`, the contract's fifteen mutants and three added after review as switches (`Mutant`) |
+| `TaskOrdering-intake.cfg`, `-recovery.cfg`, `-erase.cfg` | the three pinned bounds (see below) |
 | `TaskOrdering-reach.cfg` | reachability of "delivery done, checkpoint behind"; TLC is expected to violate its one invariant |
-| `mutants.tsv` | the fifteen mutants, the bound each runs under and the invariant TLC must name |
+| `mutants.tsv` | the eighteen mutants, the bound each runs under and the invariant TLC must name |
 | `run.sh` | the runner: `check`, `mutants`, `reach`, `map`, `selftest`, `all`; verifies the tool digests first |
 | `fetch-tools.sh`, `tools.lock` | the only network step, and the pinned digests |
 | `transition-map.md` | each action, its code site, its trace event |
@@ -42,14 +42,18 @@ Run offline: `docs/formal/fetch-tools.sh` once (network), then `docs/formal/run.
 
 ## Bounds
 
-The contract's full product of bounds (two callers, two keys, two tasks, two attempts, two crashes, one rotation, plus
-log restore, erasure and checkpoint) did not finish: TLC had 233 million distinct states, 75 million still queued and a
-growing frontier after 27 minutes with 8 workers, and was stopped. The model is therefore checked as two
-configurations, each under 10 minutes; ADR-090 says what the split leaves unproven.
+The contract's single product of bounds (two callers, two keys, two tasks, two attempts, two crashes, one rotation, plus
+log restore, erasure, checkpoint and now requests and per-Spirit runners) does not fit TLC: an earlier version had 233
+million distinct states and a growing frontier after 27 minutes, and a version with three requests in the intake
+bounds needed 17 minutes with 4 workers. The model is therefore checked as three configurations, each under a minute with 4
+workers; ADR-090 says what the split leaves unproven.
 
-| Configuration | Callers x keys (scopes) | Tasks | Attempts per task | Crashes | Rotations | Log restores | Erasures | Checkpoints |
-|---|---|---|---|---|---|---|---|---|
-| `intake` | 2 x 1 (2) | 2 | 1 | 2 | 1 | 0 | 1 | 1 |
-| `recovery` | 2 x 2 (4) | 1 | 2 | 2 | 1 | 1 | 0 | 1 |
+| Configuration | Scopes (Spirit x key) | Tasks | Requests | Attempts | Crashes | Rotations | Log restores | Erasures | Checkpoints | States generated | Distinct | Depth | Seconds (4 workers) |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| `intake` | 2 x 1 (2) | 2 | 2 | 1 | 2 | 1 | 0 | 0 | 0 | 8,645,983 | 2,804,136 | 36 | 25 |
+| `recovery` | 2 x 2 (4) | 1 | 2 | 2 | 2 | 1 | 1 | 0 | 1 | 5,744,200 | 1,941,204 | 34 | 15 |
+| `erase` | 2 x 1 (2) | 2 | 2 | 1 | 1 | 0 | 0 | 1 | 0 | 1,327,177 | 469,449 | 35 | 4 |
 
-Client requests are one at a time (`pending` holds one scope). Time is not modelled: the replay window never elapses.
+A scope's first component is the target Spirit; a runner is registered per Spirit and chosen per boot. Requests are a bag
+of in-flight counters, so two requests for one key can be in flight together; an acknowledgement is its own action after the
+commit. Time is not modelled: the replay window never elapses.

@@ -113,6 +113,9 @@ impl TaskHost for FakeHost {
         *self.orphan_all.lock().unwrap()
     }
 
+    fn accept_row_written(&self, _task_id: &str) -> Result<bool, String> {
+        Ok(true)
+    }
     fn halt_since(&self, _spirit_id: &str, since_ns: u64) -> Option<TaskHalt> {
         let (registry, pid) = self.halts.lock().unwrap().clone()?;
         let since = if *self.ignore_since.lock().unwrap() {
@@ -843,7 +846,7 @@ fn the_audit_trail_rebuilds_every_end_of_a_task() {
         &reply,
         FrameOrigin::SpiritAuto,
     );
-    let rebuilt = log.read_back(&completed.task_id).unwrap();
+    let rebuilt = log.read_back(&completed.task_id).unwrap().unwrap();
     assert_eq!(rebuilt.state, TaskState::Completed);
     assert_eq!(rebuilt.result.as_deref(), Some("the journaled answer"));
     assert_eq!(rebuilt.spirit_id, "probe");
@@ -873,7 +876,7 @@ fn the_audit_trail_rebuilds_every_end_of_a_task() {
         FrameOrigin::SpiritAuto,
     );
     assert_eq!(
-        log.read_back(&shell_only.task_id).unwrap().state,
+        log.read_back(&shell_only.task_id).unwrap().unwrap().state,
         TaskState::Interrupted
     );
 
@@ -886,13 +889,13 @@ fn the_audit_trail_rebuilds_every_end_of_a_task() {
     });
     halted.ended_ns = Some(2_000);
     log.write_terminal(&halted, 9);
-    assert_eq!(log.read_back(&halted.task_id).unwrap(), halted);
+    assert_eq!(log.read_back(&halted.task_id).unwrap().unwrap(), halted);
     let mut failed = record("probe", TaskState::Failed);
     log.write_accepted(&failed, 9);
     failed.reason = Some("deadline_exceeded".into());
     failed.ended_ns = Some(3_000);
     log.write_terminal(&failed, 9);
-    assert_eq!(log.read_back(&failed.task_id).unwrap(), failed);
+    assert_eq!(log.read_back(&failed.task_id).unwrap().unwrap(), failed);
 
     // Orphaned: the kernel's own `task.orphaned` row, as the crash detector writes it.
     let orphaned = record("probe", TaskState::Queued);
@@ -913,7 +916,7 @@ fn the_audit_trail_rebuilds_every_end_of_a_task() {
         FrameOrigin::Kernel,
     );
     assert!(log.orphan_row(&orphaned.task_id));
-    let rebuilt = log.read_back(&orphaned.task_id).unwrap();
+    let rebuilt = log.read_back(&orphaned.task_id).unwrap().unwrap();
     assert_eq!(rebuilt.state, TaskState::Orphaned);
     assert_eq!(rebuilt.reason.as_deref(), Some("session_ended"));
 
@@ -921,10 +924,13 @@ fn the_audit_trail_rebuilds_every_end_of_a_task() {
     let stopped = record("probe", TaskState::Queued);
     log.write_accepted(&stopped, 9);
     assert_eq!(
-        log.read_back(&stopped.task_id).unwrap().state,
+        log.read_back(&stopped.task_id).unwrap().unwrap().state,
         TaskState::Interrupted
     );
-    assert!(log.read_back(&ulid::Ulid::new().to_string()).is_none());
+    assert!(log
+        .read_back(&ulid::Ulid::new().to_string())
+        .unwrap()
+        .is_none());
 }
 
 #[test]

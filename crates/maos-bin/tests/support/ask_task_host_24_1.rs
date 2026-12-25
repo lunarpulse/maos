@@ -83,6 +83,9 @@ impl TaskHost for LogHost {
     fn orphan_row(&self, task_id: &str) -> bool {
         self.log.orphan_row(task_id)
     }
+    fn accept_row_written(&self, task_id: &str) -> Result<bool, String> {
+        self.log.accept_row_written(task_id)
+    }
     fn halt_since(&self, _spirit_id: &str, _since_ns: u64) -> Option<TaskHalt> {
         None
     }
@@ -166,6 +169,9 @@ impl TaskHost for GatedHost {
     }
     fn orphan_row(&self, task_id: &str) -> bool {
         self.inner.orphan_row(task_id)
+    }
+    fn accept_row_written(&self, task_id: &str) -> Result<bool, String> {
+        self.inner.accept_row_written(task_id)
     }
     fn halt_since(&self, spirit_id: &str, since_ns: u64) -> Option<TaskHalt> {
         self.inner.halt_since(spirit_id, since_ns)

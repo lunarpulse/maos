@@ -6,9 +6,14 @@
 //! ```toml
 //! [host.tasks]
 //! replay_window_days = 7        # a key maps to its task while the task lives, then this many days
-//! result_retention_days = 30    # sealed result and task row are deleted this long after the end
+//! result_retention_days = 30    # validated; nothing deletes a task row or result yet (story 43.10)
 //! max_store_bytes = 1073741824  # accept refuses at this size; nothing live is evicted
 //! ```
+//!
+//! Nothing applies `result_retention_days` yet: the sweep that deletes a task row and its sealed result after
+//! the retention belongs to story 43.10 (`RELEASE-HOLDS.md` 43-3.a, limit 5), so until then the store grows to
+//! `max_store_bytes` and every ask is then refused `task_store_full`. The value is validated now so a Host file
+//! written today stays valid.
 //!
 //! Every key is optional and the absent values are the ones shown (the window is never unbounded).
 //! The Host refuses a configuration whose replay window exceeds the result retention: a key could

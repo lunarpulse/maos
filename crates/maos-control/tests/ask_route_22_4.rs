@@ -26,6 +26,9 @@ impl SandboxReportSource for NoSandbox {
     }
 }
 
+/// A task id the fake port cannot read (a fenced store).
+const UNREADABLE_TASK: &str = "01J9UNREADABLEUNREADABLEUR";
+
 /// Records every submitted command and answers each with `outcome`.
 struct AskPort {
     submitted: Mutex<Vec<OperatorCommand>>,
@@ -104,9 +107,12 @@ impl OperatorCommandPort for AskPort {
         &self,
         principal: &maos_domain::ports::OperatorPrincipal,
         task_id: &str,
-    ) -> Option<TaskStatusRow> {
+    ) -> Result<Option<TaskStatusRow>, String> {
         self.task_readers.lock().unwrap().push(principal.key());
-        self.task.clone().filter(|row| row.task_id == task_id)
+        if task_id == UNREADABLE_TASK {
+            return Err("task_store_fenced".to_owned());
+        }
+        Ok(self.task.clone().filter(|row| row.task_id == task_id))
     }
 }
 
@@ -690,4 +696,18 @@ fn an_ambiguous_head_is_refused_before_route_dispatch_for_every_method() {
         ),
     );
     assert_eq!(status_of(&response), 200, "{response}");
+}
+
+#[test]
+fn a_store_that_cannot_be_read_is_503_with_its_code_never_404() {
+    let (server, _port) = serve(accepted(), None);
+    let response = request(
+        &server,
+        "GET",
+        &format!("/v1/tasks/{UNREADABLE_TASK}"),
+        Some(TOKEN),
+        "",
+    );
+    assert_eq!(status_of(&response), 503, "{response}");
+    assert_eq!(json_of(&response)["error"], "task_store_fenced");
 }

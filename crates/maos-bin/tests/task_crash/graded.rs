@@ -37,6 +37,17 @@ impl Out {
         }
     }
 
+    /// Keep the ordering trace the Host wrote beside its store (`maos.task-trace.v1`, every life of the Host) under
+    /// `traces/<case>.jsonl`, for `cargo xtask check-trace`. It is not evidence the evaluator grades.
+    pub(crate) fn keep_trace(&self, case: &str, host: &Host) {
+        let Ok(bytes) = std::fs::read(host.store_dir().join("task-trace.jsonl")) else {
+            return;
+        };
+        let dir = self.dir.join("traces");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join(format!("{case}.jsonl")), bytes).unwrap();
+    }
+
     /// The evidence every case keeps: the Host's whole standard output and the two ledger reads.
     pub(crate) fn standard_evidence(
         &self,
@@ -45,6 +56,7 @@ impl Out {
         at_kill: &BTreeSet<String>,
         finally: &BTreeSet<String>,
     ) -> Vec<Evidence> {
+        self.keep_trace(case, host);
         vec![
             self.evidence(case, "stdout.txt", host.stdout_text().as_bytes()),
             self.evidence(

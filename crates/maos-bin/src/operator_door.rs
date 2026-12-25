@@ -3451,6 +3451,47 @@ impl DoorInner {
         actor: &OperatorPrincipal,
         operation_id: &str,
     ) -> OperatorOutcome {
+        // An identical retry is answered from the store before the Spirit is looked up or its state is read: a
+        // client that lost its acknowledgement gets its committed task back even when the Spirit is now paused,
+        // quarantined or unloaded (the key's scope is the actor, the Spirit's name and the key: no loaded Spirit is
+        // needed to form it). Only this actor's own key for this Spirit can match.
+        if let (Some(_), Some(tasks), false) = (
+            idempotency_key,
+            installed(&self.directed_tasks),
+            text.trim().is_empty(),
+        ) {
+            let replay = {
+                let (tasks, spirit_id, text, key, assertion, actor) = (
+                    Arc::clone(&tasks),
+                    spirit_id.to_owned(),
+                    text.to_owned(),
+                    idempotency_key.map(str::to_owned),
+                    assertion.cloned(),
+                    actor.clone(),
+                );
+                tokio::task::spawn_blocking(move || {
+                    tasks.replay_admitted(
+                        &actor,
+                        &spirit_id,
+                        &text,
+                        key.as_deref(),
+                        assertion.as_ref(),
+                    )
+                })
+                .await
+            };
+            match replay {
+                Ok(Ok(Some(accepted))) => return self.replayed_ask(spirit_id, &accepted),
+                Ok(Ok(None)) => {}
+                Ok(Err(error)) => return Self::ask_refusal(spirit_id, error),
+                Err(error) => {
+                    return OperatorOutcome::Failed {
+                        code: "task_accept_failed".into(),
+                        detail: error.to_string(),
+                    }
+                }
+            }
+        }
         let Some(pid) = self.scheduler.resolve_pid(spirit_id) else {
             return Self::spirit_not_loaded(spirit_id);
         };
@@ -3545,35 +3586,47 @@ impl DoorInner {
                 "replayed": false,
                 "operation_id": accepted.operation_id,
             })),
-            Err(crate::directed_task::AcceptError::NotDirectable) => {
+            Err(error) => Self::ask_refusal(spirit_id, error),
+        }
+    }
+
+    /// The typed answer of an `ask` the registry refused; none of them queued a task.
+    fn ask_refusal(spirit_id: &str, error: crate::directed_task::AcceptError) -> OperatorOutcome {
+        match error {
+            crate::directed_task::AcceptError::NotDirectable => {
                 Self::not_directable(spirit_id, "no task pump serves it")
             }
-            Err(crate::directed_task::AcceptError::QueueFull { scope, limit }) => Self::conflict(
+            crate::directed_task::AcceptError::QueueFull { scope, limit } => Self::conflict(
                 "task_queue_full",
                 format!("the {scope} task queue holds {limit} queued tasks; retry later"),
             ),
-            Err(crate::directed_task::AcceptError::ShuttingDown) => Self::conflict(
+            crate::directed_task::AcceptError::ShuttingDown => Self::conflict(
                 "host_stopping",
                 "the Host is stopping and accepts no new task; retry on its successor",
             ),
-            Err(crate::directed_task::AcceptError::Log(error)) => OperatorOutcome::Failed {
+            crate::directed_task::AcceptError::Log(error) => OperatorOutcome::Failed {
                 code: "task_log_failed".into(),
                 detail: format!("{error}; nothing was queued"),
             },
             // Typed, and no echo of the assertion or of why it failed (Story 23-2 AC3).
-            Err(crate::directed_task::AcceptError::AssertionInvalid) => OperatorOutcome::Invalid {
+            crate::directed_task::AcceptError::AssertionInvalid => OperatorOutcome::Invalid {
                 code: "sso_assertion_invalid".into(),
                 detail: "the carried assertion was refused; nothing was queued".into(),
             },
             // The key names a different request (Story 43.3): never answered from a replay.
-            Err(crate::directed_task::AcceptError::Conflict) => Self::conflict(
+            crate::directed_task::AcceptError::Conflict => Self::conflict(
                 "key_conflict",
                 "this idempotency key already names a different request; nothing was queued",
             ),
             // The store's own typed code: fenced, unavailable, full, no usable key, an erased key.
-            Err(crate::directed_task::AcceptError::Store { code }) => OperatorOutcome::Failed {
+            crate::directed_task::AcceptError::Store { code } => OperatorOutcome::Failed {
                 code: code.into(),
-                detail: "the task store refused this ask; nothing was queued".into(),
+                // A fence raised after the commit (the durability check) can leave the task committed
+                // though this answer is a refusal: a retry with the same key finds it once the fence is cleared.
+                detail: "the task store refused this ask; nothing was acknowledged, and a task whose commit \
+                         could not be confirmed (task_store_fenced) may exist: retry with the same key \
+                         once the fence is cleared"
+                    .into(),
             },
         }
     }
@@ -4154,6 +4207,8 @@ impl DoorInner {
         // A same-actor retry replays from the audit trail (the key row journaled at acceptance
         // and this completion row), so nothing is cached for it here.
         drop(receipt_pending);
+        // The caller is told of the task only when the receipt stands (the ordering trace's `acknowledge`).
+        let receipt_durable = appended.is_ok();
         if let Err(error) = appended {
             eprintln!("maos: operator completion receipt {operation_id} is not durable: {error}");
             outcome = OperatorOutcome::ReceiptMissing {
@@ -4166,11 +4221,17 @@ impl DoorInner {
         let _ = completion_tx.send(outcome);
         // A first accept is queued only now, after its answer was handed over (Story 43.3): a kill
         // between the two leaves an acknowledged task no turn has started, which the boot rule runs
-        // once. A retry (replayed) queued nothing and releases nothing.
-        if let (Some((Some(task_id), false)), Some(tasks)) =
+        // once. A retry (replayed) queued nothing and releases nothing; it is acknowledged all the same.
+        if let (Some((Some(task_id), replayed)), Some(tasks)) =
             (ask_receipt, installed(&self.directed_tasks))
         {
             let _ = tokio::task::spawn_blocking(move || {
+                if receipt_durable {
+                    tasks.acknowledged(&task_id);
+                }
+                if replayed {
+                    return;
+                }
                 #[cfg(feature = "crash-points")]
                 crate::crash_points::kill_point(crate::crash_points::ACCEPT_AFTER_RESPONSE);
                 tasks.release(&task_id);
@@ -4447,25 +4508,26 @@ impl OperatorCommandPort for OperatorDoor {
     }
 
     /// Only the operator that accepted the task reads it; another operator's task, a peer's task,
-    /// an unattributed legacy task and an unknown id are the same `None`.
+    /// an unattributed legacy task and an unknown id are the same `None`. A store that cannot be
+    /// read is the store's typed code, which the route answers 503: never "no such task".
     fn task_status(
         &self,
         principal: &OperatorPrincipal,
         task_id: &str,
-    ) -> Option<maos_control::TaskStatusRow> {
+    ) -> Result<Option<maos_control::TaskStatusRow>, String> {
         let actor_key = principal.key();
-        // An unreadable store is logged, not read as "no such task": this port has no way to say
-        // "unavailable", and the 404 it returns is the nearest honest answer (see the story's notes).
-        installed(&self.0.directed_tasks)?
-            .get(task_id)
-            .unwrap_or_else(|error| {
-                eprintln!("maos: GET task {task_id}: the task store could not be read ({error})");
-                None
-            })
+        let Some(tasks) = installed(&self.0.directed_tasks) else {
+            return Ok(None);
+        };
+        let record = tasks.get(task_id).map_err(|error| {
+            eprintln!("maos: GET task {task_id}: the task store could not be read ({error})");
+            error.code().to_owned()
+        })?;
+        Ok(record
             .filter(|record| {
                 record.origin == crate::directed_task::ORIGIN_DOOR && record.actor == actor_key
             })
-            .map(|record| record.to_row())
+            .map(|record| record.to_row()))
     }
 
     /// Story 23-5 — poll runs on the connection's own thread; the transport bounds it.

@@ -16,6 +16,20 @@ The ABI Stability Triple and the compatibility window live in
 [`STABILITY.md`](./STABILITY.md) (generated from workspace state). This file is
 the human-authored change ledger that complements it.
 
+## 2026-12-25 — Directed tasks commit to a sealed task store before they are acknowledged: queued tasks run after a restart, a reused key with other text is refused, and the task error vocabulary is closed (Story 43.3, `pch/e43`)
+
+**What changed.** The operator door's `ask` and the A2A `SendMessage` accept a task only through one sealed SQLite store, `<MAOS home>/tasks/`, with its master key in `<MAOS home>/secrets/task-store-master.key` (or the configured KMS). The visible differences from the previous build:
+
+1. A task that was queued and never started when the Host stopped is **run after the restart**; before, it was lost from memory. A task left running is failed `interrupted_effect_unknown` and is never run again.
+2. An idempotency key (door `--key`, A2A `messageId`) is matched with a request fingerprint: the same key with other text, or for another Spirit, is **409 `key_conflict`** (A2A: `-32602`). The retry of an identical request answers the original task even when its Spirit is now paused, quarantined or unloaded. A key names its task for the task's life and `[host.tasks].replay_window_days` (default 7) after it ends.
+3. `ask_in_progress` and `task_log_unreadable` are no longer answered. New refusals: `task_store_fenced`, `task_store_unavailable`, `task_store_locked`, `task_store_full`, `task_store_quota`, `task_store_key_erased`, `task_seal_unavailable`, `task_seal_invalid`. `GET /v1/tasks/{id}` answers 503 with the store's code when the store cannot be read (it was 404 for a task it could not look up).
+4. A task's `reason` is a **closed set** of 21 codes; a reason outside it is shown `dispatch_refused`. `task show` and `ask` answers carry `operation_id` and, once a task ends, `replay_until_ns`.
+5. The rows `task.key.*` and the correlation `operator.ask.replay:<hash>` are no longer written; an older binary's rows are imported once, at the first start, from the audit trail.
+6. New on-disk state: the task store directory and the master key file. They hold the task text and results, sealed. Back up and restore the MAOS home as one unit; a store restored without its key file cannot be opened (`task_seal_unavailable`).
+7. Only a root that serves an operator door or an A2A listener opens the store, and it holds the store lock while it runs: a second root on the same home (`maos run`, `maos shell`) refuses asks with `task_store_locked`, and `maos serve` waits 10 s for its predecessor and then fails its start naming the lock (exit 75).
+
+**Migration:** clients that retried an `ask` with the same `--key` and different text must send a new key; handle 409 `key_conflict` and 503 `task_store_*` and stop matching on `ask_in_progress` or `task_log_unreadable`. Treat `reason` as one of the closed set. Include `<MAOS home>/tasks/` and `<MAOS home>/secrets/task-store-master.key` in backups of the MAOS home. Run one serving root per MAOS home. A store fenced after an uncertain commit stays refused until an operator stops the Host, reviews the task by its key, and overwrites `<MAOS home>/tasks/task-store.fence` in place with the two lines `maos.task-store.fence.v1` and `state=clear` (see `docs/maos.dev/run-maos.md`).
+
 ## 2026-12-25 — A Cedar policy that calls `isInRange` with two or more ranges is refused at load (Story 43.12, `pch/43.12`)
 
 **What changed.** The workspace moves from Cedar 4.11.2 to 4.16.0 (the one version the policy analyser needs), and Cedar 4.15.0

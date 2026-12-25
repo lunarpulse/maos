@@ -11,9 +11,12 @@
 //! inside its accept transaction, so an identical retry returns the original task, its original
 //! operation id and its replay window, and a changed request is a typed conflict. The accept
 //! row `task.<ulid>:accepted` is written after the store commit and before delivery (log before
-//! deliver, I2). A restart reads every task back from the store; until story 43.8 the boot rule
-//! is [`DirectedTasks::recover_interim`]: a task that never started runs once, a task left
-//! running is failed `interrupted_effect_unknown` and is never delivered again.
+//! deliver, I2); a kill between the commit and that row leaves an acknowledged task without one, and
+//! [`DirectedTasks::register`] writes the missing row before it queues the task. A restart reads every task back
+//! from the store; until story 43.8 the boot rule is [`DirectedTasks::recover_interim`]: a task that never
+//! started runs once, a task left running is failed `interrupted_effect_unknown` and is never delivered again.
+//! A recovery that fails refuses intake for the rest of the process, and an accepted task whose Spirit never
+//! registers is ended `spirit_unloaded` ([`DirectedTasks::end_slotless`]).
 
 use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
@@ -376,6 +379,9 @@ pub trait TaskHost: Send + Sync {
     fn orphan_row(&self, task_id: &str) -> bool;
     /// A halt the kernel recorded on `spirit_id` at or after `since_ns`.
     fn halt_since(&self, spirit_id: &str, since_ns: u64) -> Option<TaskHalt>;
+    /// Whether the accept row `task.<id>:accepted` is in the log. `Err` when the log cannot be read: the
+    /// caller then does not know, and writes the row.
+    fn accept_row_written(&self, task_id: &str) -> Result<bool, String>;
 }
 
 /// The legacy door-side key hash: `operator.ask.replay:<sha256(actor, spirit, key)>`. It names a
@@ -474,6 +480,31 @@ struct Inner {
     shutdown: bool,
 }
 
+/// The last line said about each held task: the pump retries a held task every tick, and a line that did not change
+/// is not said again.
+#[derive(Default)]
+pub struct HoldLog(Mutex<HashMap<String, String>>);
+
+impl HoldLog {
+    /// Record `line` for `task_id`; `true` when it differs from the last one recorded (say it).
+    pub fn first_time(&self, task_id: &str, line: &str) -> bool {
+        let mut said = self.0.lock().unwrap_or_else(|error| error.into_inner());
+        if said.get(task_id).map(String::as_str) == Some(line) {
+            return false;
+        }
+        said.insert(task_id.to_owned(), line.to_owned());
+        true
+    }
+
+    /// The task is no longer held: its next hold is new.
+    pub fn forget(&self, task_id: &str) {
+        self.0
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .remove(task_id);
+    }
+}
+
 /// Occupancy, for the tests and the doctor.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TaskCounts {
@@ -500,6 +531,13 @@ pub struct DirectedTasks {
     wake: Condvar,
     threads: Mutex<Vec<std::thread::JoinHandle<()>>>,
     assertion_check: Mutex<Option<Arc<dyn AssertionCheck>>>,
+    /// Whether `register` queues the tasks an earlier process accepted for the Spirit. Only the root the Host file
+    /// describes (`maos serve`) adopts them; any other root leaves them for it.
+    adopts_backlog: std::sync::atomic::AtomicBool,
+    /// Set when the boot recovery failed: every later use of the store answers this error.
+    recovery_failure: Mutex<Option<StoreError>>,
+    /// Why a task stays queued, so a hold that lasts is logged once per change.
+    holds: HoldLog,
     #[cfg(feature = "online-adapters")]
     peer_completed: tokio::sync::Notify,
 }
@@ -517,6 +555,9 @@ impl DirectedTasks {
             wake: Condvar::new(),
             threads: Mutex::new(Vec::new()),
             assertion_check: Mutex::new(None),
+            adopts_backlog: std::sync::atomic::AtomicBool::new(true),
+            recovery_failure: Mutex::new(None),
+            holds: HoldLog::default(),
             #[cfg(feature = "online-adapters")]
             peer_completed: tokio::sync::Notify::new(),
         })
@@ -528,6 +569,14 @@ impl DirectedTasks {
 
     /// The store, or the typed reason there is none.
     fn store(&self) -> Result<&Arc<TaskStore>, StoreError> {
+        if let Some(error) = self
+            .recovery_failure
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .clone()
+        {
+            return Err(error);
+        }
         match &self.store {
             TaskStoreState::Open(store) => Ok(store),
             TaskStoreState::Refused(error) => Err(error.clone()),
@@ -553,29 +602,17 @@ impl DirectedTasks {
     /// registers: the tasks the store holds `accepted` for this Spirit (accepted by an earlier
     /// boot and never started) join its queue in commit order.
     pub fn register(self: &Arc<Self>, spirit_id: &str, runner: Arc<dyn TaskRunner>) {
+        if let Some(slot) = self.lock().spirits.get_mut(spirit_id) {
+            slot.runner = runner;
+            return;
+        }
+        // Read and journal with the registry unlocked: the log write may block.
+        let waiting = self.requeue_candidates(spirit_id);
         let mut inner = self.lock();
         if let Some(slot) = inner.spirits.get_mut(spirit_id) {
             slot.runner = runner;
             return;
         }
-        let waiting = match self.store() {
-            Ok(store) => store
-                .non_terminal()
-                .map(|tasks| {
-                    tasks
-                        .into_iter()
-                        .filter(|task| {
-                            task.spirit_id == spirit_id && task.state == StoredState::Accepted
-                        })
-                        .map(|task| task.task_id)
-                        .collect::<VecDeque<_>>()
-                })
-                .unwrap_or_else(|error| {
-                    eprintln!("maos: tasks of '{spirit_id}' were not requeued ({error})");
-                    VecDeque::new()
-                }),
-            Err(_) => VecDeque::new(),
-        };
         inner.spirits.insert(
             spirit_id.to_owned(),
             SpiritSlot {
@@ -595,6 +632,55 @@ impl DirectedTasks {
             .lock()
             .unwrap_or_else(|error| error.into_inner())
             .push(thread);
+    }
+
+    /// An ad-hoc root (`maos run`, `maos shell`) calls this with `false`: the tasks another process accepted are not
+    /// its to run or to end; the root the Host file describes finds them at its next start.
+    pub fn set_adopts_backlog(&self, adopts: bool) {
+        self.adopts_backlog
+            .store(adopts, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    /// The tasks the store holds `accepted` for `spirit_id`, in commit order, each with its accept row in the
+    /// log. A task committed by a boot that was killed before it wrote the row gets the row here, before it can
+    /// be queued (I2); one whose row cannot be written is ended `accept_audit_unavailable`.
+    fn requeue_candidates(&self, spirit_id: &str) -> VecDeque<String> {
+        if !self
+            .adopts_backlog
+            .load(std::sync::atomic::Ordering::SeqCst)
+        {
+            return VecDeque::new();
+        }
+        let Ok(store) = self.store() else {
+            return VecDeque::new();
+        };
+        let tasks = match store.non_terminal() {
+            Ok(tasks) => tasks,
+            Err(error) => {
+                eprintln!("maos: tasks of '{spirit_id}' were not requeued ({error})");
+                return VecDeque::new();
+            }
+        };
+        let mut waiting = VecDeque::new();
+        for task in tasks
+            .iter()
+            .filter(|task| task.spirit_id == spirit_id && task.state == StoredState::Accepted)
+        {
+            // A log that cannot be read cannot say the row exists: write it. A second accept row of one
+            // task is harmless; a delivery with none is not.
+            if !matches!(self.host.accept_row_written(&task.task_id), Ok(true)) {
+                if let Err(error) = self.host.write_accepted(&TaskRecord::from_view(task, None)) {
+                    eprintln!(
+                        "maos: task {} has no accept row and it could not be written ({error})",
+                        task.task_id
+                    );
+                    end_unstarted(store, &task.task_id);
+                    continue;
+                }
+            }
+            waiting.push_back(task.task_id.clone());
+        }
+        waiting
     }
 
     /// Whether `spirit_id` has a pump (is an installed component under a door root).
@@ -621,8 +707,21 @@ impl DirectedTasks {
     /// process); every other `accepted` task waits to be requeued by its Spirit's `register`.
     ///
     /// # Errors
-    /// The store cannot be read or a commit failed (a fence is then raised by the store).
+    /// The store cannot be read or a commit failed (a fence is then raised by the store). The registry
+    /// then refuses intake with that error for the rest of the process: tasks it could not classify stay
+    /// as they are, and nothing is accepted or started beside them.
     pub fn recover_interim(&self) -> Result<InterimReport, StoreError> {
+        let report = self.recover_all();
+        if let Err(error) = &report {
+            *self
+                .recovery_failure
+                .lock()
+                .unwrap_or_else(|error| error.into_inner()) = Some(error.clone());
+        }
+        report
+    }
+
+    fn recover_all(&self) -> Result<InterimReport, StoreError> {
         let store = self.store()?;
         let mut report = InterimReport::default();
         for task in store.non_terminal()? {
@@ -648,6 +747,76 @@ impl DirectedTasks {
             }
         }
         Ok(report)
+    }
+
+    /// Call once every Spirit of this root has registered: a task the store holds `accepted` whose Spirit has no
+    /// pump (uninstalled, revoked, failed admission) can never run, and is ended `failed/spirit_unloaded`
+    /// rather than shown `queued` for ever while it holds host quota. A refused store holds nothing to end.
+    /// Only the root the Host file describes may call it: another root's cast is not the Host's cast.
+    ///
+    /// # Errors
+    /// The store cannot be read.
+    pub fn end_slotless(&self) -> Result<Vec<String>, StoreError> {
+        let mut ended = Vec::new();
+        for task_id in self.slotless()? {
+            if self.end_unstarted(&task_id, "spirit_unloaded") {
+                ended.push(task_id);
+            }
+        }
+        Ok(ended)
+    }
+
+    /// Ids of the accepted tasks whose Spirit has no pump here.
+    fn slotless(&self) -> Result<Vec<String>, StoreError> {
+        let Ok(store) = self.store() else {
+            return Ok(Vec::new());
+        };
+        Ok(store
+            .non_terminal()?
+            .into_iter()
+            .filter(|task| {
+                task.state == StoredState::Accepted && !self.is_directable(&task.spirit_id)
+            })
+            .map(|task| task.task_id)
+            .collect())
+    }
+
+    /// The boot's settlement of tasks whose Spirit this root did not load. With `end` (the root the Host file
+    /// describes) they are ended ([`Self::end_slotless`]); any other root leaves them alone and says how many there
+    /// are. Says what it did, or why it could not look.
+    pub fn settle_slotless(&self, end: bool) {
+        if end {
+            match self.end_slotless() {
+                Ok(ended) if ended.is_empty() => {}
+                Ok(ended) => eprintln!(
+                    "maos: {} accepted task(s) name a Spirit this root did not load; ended spirit_unloaded: {}",
+                    ended.len(),
+                    ended.join(", ")
+                ),
+                Err(error) => eprintln!(
+                    "maos: accepted tasks of Spirits this root did not load could not be checked ({error})"
+                ),
+            }
+            return;
+        }
+        match self.slotless() {
+            Ok(left) if left.is_empty() => {}
+            Ok(left) => eprintln!(
+                "maos: {} accepted task(s) name a Spirit this root did not load; left for the Host that accepted them",
+                left.len()
+            ),
+            Err(error) => eprintln!(
+                "maos: accepted tasks of Spirits this root did not load could not be checked ({error})"
+            ),
+        }
+    }
+
+    /// The caller was told the task exists (the door or an A2A peer received the acceptance answer): the
+    /// ordering trace's `acknowledge` event. A no-op without a trace sink.
+    pub fn acknowledged(&self, task_id: &str) {
+        if let Ok(store) = self.store() {
+            store.trace_event("acknowledge", Some(task_id));
+        }
     }
 
     /// The Host is stopping: no task is accepted or delivered from here, and a turn the stop
@@ -742,6 +911,89 @@ impl DirectedTasks {
         )
     }
 
+    /// The answer to an identical retry of an `ask`, decided before the Spirit's state is looked at: a
+    /// client that lost its acknowledgement must get its committed task back whether the Spirit is running,
+    /// paused, quarantined or gone. Only the same actor's key for the same Spirit can match (the scoped key
+    /// carries both). `Ok(None)` is no key, or a key that names no live task (take the accept path); a key
+    /// that names another request is [`AcceptError::Conflict`]. Creates nothing and queues nothing. Off the
+    /// async workers, as [`Self::accept_admitted`].
+    ///
+    /// # Errors
+    /// [`AcceptError::AssertionInvalid`] for a carried assertion that fails verification,
+    /// [`AcceptError::Conflict`], or the store's typed refusal.
+    pub fn replay_admitted(
+        &self,
+        actor: &maos_domain::ports::OperatorPrincipal,
+        spirit_id: &str,
+        text: &str,
+        key: Option<&str>,
+        assertion: Option<&Assertion>,
+    ) -> Result<Option<Accepted>, AcceptError> {
+        let Some(key) = key else {
+            return Ok(None);
+        };
+        self.verify_assertion(assertion)?;
+        let Ok(store) = self.store() else {
+            // The accept path answers a store that cannot be read with its typed code.
+            return Ok(None);
+        };
+        let actor_key = actor.key();
+        let who = Submitter::Door(&actor_key);
+        let legacy = ask_replay_digest(&actor_key, spirit_id, key);
+        let request = AcceptRequest {
+            origin: who.origin(),
+            actor: who.actor(),
+            spirit_id,
+            text,
+            requires_assertion: assertion.is_some(),
+            // Not read by a replay: nothing is created.
+            class_id: "",
+            operation_id: "",
+            key: Some(ScopedKey {
+                scope: who.scope(),
+                principal: who.actor(),
+                key,
+                legacy_digest: Some(&legacy[..]),
+            }),
+            limits: self.limits.store_limits(who),
+        };
+        store.trace_event("client_request", None);
+        Ok(store
+            .replay_of(&request)
+            .map_err(|error| AcceptError::from_store(&error))?
+            .map(|acceptance| Self::accepted_of(&acceptance)))
+    }
+
+    fn accepted_of(acceptance: &maos_task_store::Acceptance) -> Accepted {
+        Accepted {
+            task_id: acceptance.task_id.clone(),
+            replayed: acceptance.replayed,
+            state: TaskState::from_stored(acceptance.state),
+            operation_id: acceptance.operation_id.clone(),
+            replay_until_ns: acceptance
+                .replay_until_ns
+                .map(|ns| u64::try_from(ns).unwrap_or_default()),
+            fingerprint_unchecked: acceptance.fingerprint_unchecked,
+        }
+    }
+
+    /// A carried assertion must verify before anything is read or committed under it.
+    fn verify_assertion(&self, assertion: Option<&Assertion>) -> Result<(), AcceptError> {
+        let Some(assertion) = assertion else {
+            return Ok(());
+        };
+        let check = self
+            .assertion_check
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .clone();
+        if check.is_some_and(|check| check.check(assertion).is_ok()) {
+            Ok(())
+        } else {
+            Err(AcceptError::AssertionInvalid)
+        }
+    }
+
     /// Story 23-5 — accept one task for an authenticated A2A peer. The task carries origin
     /// `a2a` and `peer` (the operator's peer NAME, never a subject or token) as its actor; it
     /// carries no assertion (a remote token never governs local capability mints,
@@ -780,16 +1032,7 @@ impl DirectedTasks {
         operation_id: Option<&str>,
         release: bool,
     ) -> Result<Accepted, AcceptError> {
-        if let Some(assertion) = assertion {
-            let check = self
-                .assertion_check
-                .lock()
-                .unwrap_or_else(|error| error.into_inner())
-                .clone();
-            if !check.is_some_and(|check| check.check(assertion).is_ok()) {
-                return Err(AcceptError::AssertionInvalid);
-            }
-        }
+        self.verify_assertion(assertion)?;
         let store = self
             .store()
             .map_err(|error| AcceptError::from_store(&error))?;
@@ -834,16 +1077,7 @@ impl DirectedTasks {
         let acceptance = store
             .accept(&request)
             .map_err(|error| AcceptError::from_store(&error))?;
-        let accepted = Accepted {
-            task_id: acceptance.task_id.clone(),
-            replayed: acceptance.replayed,
-            state: TaskState::from_stored(acceptance.state),
-            operation_id: acceptance.operation_id.clone(),
-            replay_until_ns: acceptance
-                .replay_until_ns
-                .map(|ns| u64::try_from(ns).unwrap_or_default()),
-            fingerprint_unchecked: acceptance.fingerprint_unchecked,
-        };
+        let accepted = Self::accepted_of(&acceptance);
         if acceptance.replayed {
             return Ok(accepted);
         }
@@ -1083,20 +1317,37 @@ impl DirectedTasks {
                 self.pop_front_if(spirit_id, task_id);
                 return None;
             }
+            // Permanent: this task's request never opens under its row, so waiting cannot help and it
+            // would hold its Spirit's queue for ever. Nothing was delivered; it ends with a closed reason.
+            Err(StoreError::SealInvalid(why)) => {
+                eprintln!(
+                    "maos: task {task_id} cannot be read ({why}); it is ended dispatch_refused"
+                );
+                self.pop_front_if(spirit_id, task_id);
+                self.end_unstarted(task_id, "dispatch_refused");
+                return None;
+            }
             Err(error) => {
-                eprintln!("maos: task {task_id} is not readable yet ({error}); it stays queued");
+                self.note_hold(task_id, "is not readable yet", &error);
                 held();
                 return None;
             }
         };
+        // The assertion died with the process that held it: a task that needs one and has none must
+        // not run without it.
+        if view.requires_assertion && !self.lock().assertions.contains_key(task_id) {
+            self.pop_front_if(spirit_id, task_id);
+            self.end_unstarted(task_id, "assertion_not_replayable");
+            return None;
+        }
         match store.start(task_id) {
-            Ok(true) => {}
+            Ok(true) => self.holds.forget(task_id),
             Ok(false) => {
                 self.pop_front_if(spirit_id, task_id);
                 return None;
             }
             Err(error) => {
-                eprintln!("maos: task {task_id} could not be started ({error}); it stays queued");
+                self.note_hold(task_id, "could not be started", &error);
                 held();
                 return None;
             }
@@ -1119,19 +1370,33 @@ impl DirectedTasks {
         }
     }
 
-    /// End a task that never started with a typed reason, and journal its terminal row.
-    fn end_unstarted(&self, task_id: &str, reason: &'static str) {
+    /// End a task that never started with a typed reason, and journal its terminal row. Whether this call
+    /// ended it.
+    fn end_unstarted(&self, task_id: &str, reason: &'static str) -> bool {
         self.lock().assertions.remove(task_id);
+        self.holds.forget(task_id);
         let Ok(store) = self.store() else {
-            return;
+            return false;
         };
         match store.fail_unstarted(task_id, reason) {
             Ok(Ended::Won(view)) => {
                 self.journal_terminal(&view);
                 self.announce_end(&view);
+                true
             }
-            Ok(_) => {}
-            Err(error) => eprintln!("maos: task {task_id} could not be ended {reason} ({error})"),
+            Ok(_) => false,
+            Err(error) => {
+                eprintln!("maos: task {task_id} could not be ended {reason} ({error})");
+                false
+            }
+        }
+    }
+
+    /// Say once per change why a task stays queued: the pump retries every tick and must not repeat the line.
+    fn note_hold(&self, task_id: &str, what: &str, error: &StoreError) {
+        let line = format!("{what} ({error}); it stays queued");
+        if self.holds.first_time(task_id, &line) {
+            eprintln!("maos: task {task_id} {line}");
         }
     }
 
@@ -1381,14 +1646,7 @@ impl TaskLog {
         );
     }
 
-    fn rows(
-        &self,
-        filter: maos_kernel_core::iac::transparency_log::FrameFilter,
-    ) -> Vec<maos_kernel_core::iac::transparency_log::TransparencyLogEntry> {
-        self.try_rows(filter).unwrap_or_default()
-    }
-
-    /// [`Self::rows`] that keeps a failed read distinct from an empty result.
+    /// The rows of `filter`; a failed read is an error, never an empty result.
     fn try_rows(
         &self,
         filter: maos_kernel_core::iac::transparency_log::FrameFilter,
@@ -1398,12 +1656,15 @@ impl TaskLog {
             .map_err(|error| error.to_string())
     }
 
-    /// The reply row of `task_id`: its journaled answer and the row's timestamp.
-    fn reply_row(&self, task_id: &str) -> Option<(String, u64)> {
+    /// The reply row of `task_id`: its journaled answer and the row's timestamp. `Ok(None)` is no reply row;
+    /// a log that cannot be read is an error.
+    fn reply_row(&self, task_id: &str) -> Result<Option<(String, u64)>, String> {
         use maos_kernel_core::iac::transparency_log::{FrameFilter, FrameKind};
-        let id = ulid::Ulid::from_string(task_id).ok()?;
-        let row = self
-            .rows(FrameFilter {
+        let Ok(id) = ulid::Ulid::from_string(task_id) else {
+            return Ok(None);
+        };
+        let Some(row) = self
+            .try_rows(FrameFilter {
                 correlation_id: Some(maos_iac::adapter::mailbox::reply_correlation(
                     maos_iac::adapter::mailbox::ReplyLabel::Task,
                     id.to_bytes(),
@@ -1412,35 +1673,64 @@ impl TaskLog {
                 descending: true,
                 limit: Some(1),
                 ..Default::default()
-            })
-            .pop()?;
-        let value: serde_json::Value = serde_json::from_slice(&row.payload_redacted).ok()?;
-        let result = value["TaskComplete"]["result"]
+            })?
+            .pop()
+        else {
+            return Ok(None);
+        };
+        let Ok(value) = serde_json::from_slice::<serde_json::Value>(&row.payload_redacted) else {
+            return Ok(None);
+        };
+        Ok(value["TaskComplete"]["result"]
             .as_str()
-            .or_else(|| value["result"].as_str())?;
-        Some((result.to_owned(), row.timestamp_ns))
+            .or_else(|| value["result"].as_str())
+            .map(|result| (result.to_owned(), row.timestamp_ns)))
     }
 
     /// The journaled (redacted) answer of `task_id` and its row's timestamp.
     pub fn reply_result(&self, task_id: &str) -> Option<(String, u64)> {
-        self.reply_row(task_id)
+        self.reply_row(task_id).ok().flatten()
+    }
+
+    /// [`Self::orphan_row`] that keeps a failed read distinct from "no row".
+    fn try_orphan_row(&self, task_id: &str) -> Result<bool, String> {
+        use maos_kernel_core::iac::transparency_log::{FrameFilter, FrameKind};
+        let turn = format!("turn:{task_id}");
+        Ok(self
+            .try_rows(FrameFilter {
+                intent: Some("task.orphaned".into()),
+                kind: Some(FrameKind::TaskComplete),
+                ..Default::default()
+            })?
+            .iter()
+            .any(|row| {
+                serde_json::from_slice::<serde_json::Value>(&row.payload_redacted)
+                    .is_ok_and(|payload| payload["task_id"] == turn)
+            }))
     }
 
     /// Whether the kernel journaled `task.orphaned` for `turn:<task_id>` (the crash detector's
-    /// drain of the SCB ledger).
+    /// drain of the SCB ledger). A log that cannot be read reads as no row here; the boot import
+    /// never uses this form.
     pub fn orphan_row(&self, task_id: &str) -> bool {
-        use maos_kernel_core::iac::transparency_log::{FrameFilter, FrameKind};
-        let turn = format!("turn:{task_id}");
-        self.rows(FrameFilter {
-            intent: Some("task.orphaned".into()),
-            kind: Some(FrameKind::TaskComplete),
-            ..Default::default()
-        })
-        .iter()
-        .any(|row| {
-            serde_json::from_slice::<serde_json::Value>(&row.payload_redacted)
-                .is_ok_and(|payload| payload["task_id"] == turn)
-        })
+        self.try_orphan_row(task_id).unwrap_or(false)
+    }
+
+    /// Whether the accept row `task.<id>:accepted` of `task_id` is in the log.
+    ///
+    /// # Errors
+    /// The log cannot be read.
+    pub fn accept_row_written(&self, task_id: &str) -> Result<bool, String> {
+        use maos_kernel_core::iac::transparency_log::FrameFilter;
+        let intent = format!("task.{task_id}:accepted");
+        Ok(!self
+            .try_rows(FrameFilter {
+                correlation_id: Some(Self::correlation(task_id)),
+                intent: Some(intent),
+                limit: Some(1),
+                ..Default::default()
+            })?
+            .is_empty())
     }
 
     /// The legacy scan (Story 43.3): every task an older binary (or the previous run) accepted
@@ -1519,20 +1809,31 @@ impl TaskLog {
     /// A task rebuilt from its rows: the terminal row, else the reply row, else the kernel's
     /// orphan row, else `interrupted` (accepted, never finished, never re-run). Kept for the boot
     /// import of tasks an older binary accepted; nothing reads a task back through it any more.
-    pub fn read_back(&self, task_id: &str) -> Option<TaskRecord> {
+    ///
+    /// # Errors
+    /// The log cannot be read: whether the task finished is then unknown, and the caller must not
+    /// import it as interrupted. `Ok(None)` is a task whose accept row is absent or unreadable text.
+    pub fn read_back(&self, task_id: &str) -> Result<Option<TaskRecord>, String> {
         use maos_kernel_core::iac::transparency_log::FrameFilter;
-        let rows = self.rows(FrameFilter {
+        let rows = self.try_rows(FrameFilter {
             correlation_id: Some(Self::correlation(task_id)),
             order_by_insertion: true,
             ..Default::default()
-        });
+        })?;
         let accepted_intent = format!("task.{task_id}:accepted");
-        let accepted = rows.iter().find(|row| row.intent == accepted_intent)?;
-        let accepted: serde_json::Value =
-            serde_json::from_slice(&accepted.payload_redacted).ok()?;
+        let Some(accepted) = rows.iter().find(|row| row.intent == accepted_intent) else {
+            return Ok(None);
+        };
+        let Ok(accepted) = serde_json::from_slice::<serde_json::Value>(&accepted.payload_redacted)
+        else {
+            return Ok(None);
+        };
+        let Some(spirit_id) = accepted["spirit_id"].as_str() else {
+            return Ok(None);
+        };
         let mut record = TaskRecord {
             task_id: task_id.to_owned(),
-            spirit_id: accepted["spirit_id"].as_str()?.to_owned(),
+            spirit_id: spirit_id.to_owned(),
             origin: accepted["origin"]
                 .as_str()
                 .unwrap_or(ORIGIN_DOOR)
@@ -1555,7 +1856,10 @@ impl TaskLog {
             .iter()
             .find(|row| row.intent.starts_with(&terminal_prefix) && row.intent != accepted_intent);
         if let Some(row) = terminal {
-            let value: serde_json::Value = serde_json::from_slice(&row.payload_redacted).ok()?;
+            let Ok(value) = serde_json::from_slice::<serde_json::Value>(&row.payload_redacted)
+            else {
+                return Ok(None);
+            };
             record.state = value["state"]
                 .as_str()
                 .and_then(TaskState::parse)
@@ -1567,15 +1871,15 @@ impl TaskLog {
                 state: halt["state"].as_str().unwrap_or_default().to_owned(),
             });
             record.ended_ns = value["ended_ns"].as_u64();
-        } else if let Some((result, ended_ns)) = self.reply_row(task_id) {
+        } else if let Some((result, ended_ns)) = self.reply_row(task_id)? {
             record.state = TaskState::Completed;
             record.result = Some(result);
             record.ended_ns = Some(ended_ns);
-        } else if self.orphan_row(task_id) {
+        } else if self.try_orphan_row(task_id)? {
             record.state = TaskState::Orphaned;
             record.reason = Some("session_ended".into());
         }
-        Some(record)
+        Ok(Some(record))
     }
 }
 
@@ -1661,5 +1965,9 @@ impl TaskHost for KernelTaskHost {
     fn halt_since(&self, spirit_id: &str, since_ns: u64) -> Option<TaskHalt> {
         let pid = self.scheduler.resolve_pid(spirit_id)?;
         halt_for_task(&self.halt_registry, pid, since_ns)
+    }
+
+    fn accept_row_written(&self, task_id: &str) -> Result<bool, String> {
+        self.log.accept_row_written(task_id)
     }
 }

@@ -57,6 +57,9 @@ impl TaskHost for Journal {
     fn orphan_row(&self, _task_id: &str) -> bool {
         false
     }
+    fn accept_row_written(&self, _task_id: &str) -> Result<bool, String> {
+        Ok(true)
+    }
     fn halt_since(&self, _spirit_id: &str, _since_ns: u64) -> Option<TaskHalt> {
         None
     }

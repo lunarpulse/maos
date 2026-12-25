@@ -110,6 +110,19 @@ fn the_frozen_cases_k01_k02_k07_k20_and_k23_grade_on_a_real_host() {
     )
     .unwrap();
     eprintln!("results: {}", results_path.display());
+    // The Host wrote its ordering trace in every case that committed a task: the gate (`cargo xtask check-trace
+    // target/.../task-crash-graded/traces/*.jsonl`) reads these, and each holds the commit its edges start from.
+    let traces = std::fs::read_dir(out.dir.join("traces")).expect("the traces the Host wrote");
+    let (mut committed, mut acknowledged, mut replayed) = (0, 0, 0);
+    for trace in traces {
+        let text = std::fs::read_to_string(trace.unwrap().path()).unwrap();
+        committed += usize::from(text.contains("\"event\":\"store_commit\""));
+        acknowledged += usize::from(text.contains("\"event\":\"acknowledge\""));
+        replayed += usize::from(text.contains("\"event\":\"replay\""));
+    }
+    assert!(committed >= 3, "the Host's trace holds no store_commit");
+    assert!(acknowledged >= 2, "the Host's trace holds no acknowledge");
+    assert!(replayed >= 1, "the Host's trace holds no replay");
     let fatal: Vec<_> = report.all_findings().filter(|f| f.fatal).collect();
     assert!(report.ok(), "the graded run failed: {fatal:#?}");
     assert_eq!(report.verdict, "pass");

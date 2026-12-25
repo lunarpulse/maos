@@ -951,7 +951,10 @@ fn ac1_ask_attribution_agrees_with_the_authenticated_operator() {
         assert!(row.allowed);
         // The task record's actor is the verified identity, and the completion receipt joins on
         // the decision's operation id.
-        let record = log.read_back(&task_id).expect("the durable task record");
+        let record = log
+            .read_back(&task_id)
+            .expect("the log reads")
+            .expect("the durable task record");
         assert_eq!(record.actor, alice().key());
         let (_, receipt) = p
             .completion_of(&row.join_key)

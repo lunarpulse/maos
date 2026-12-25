@@ -21,77 +21,103 @@ what each of the three checks (the model, the trace check, the crash suite) prov
 
 Safety, in the modelled finite space, **under atomic durable commits and a single store writer**. Every store transaction
 and every log transaction is atomic and durable once its action completes; one process writes the task store at a time;
-the router, claim table and frame-id index behave as the design says. TLC explored every reachable state of the two
-configurations below, with all fourteen invariants of the contract (`unique_scoped_accept`,
+the router, claim table and frame-id index behave as the design says. TLC explored every reachable state of the three
+configurations below with all fourteen invariants of the contract (`unique_scoped_accept`,
 `one_acceptance_row_per_task`, `store_commit_before_acceptance_row`, `acceptance_row_before_assignment_row`,
 `assignment_row_before_delivery`, `retry_attempt_is_deliverable`, `only_current_attempt_terminalizes`,
 `claimed_dispatch_survives_expiry`, `one_terminal_per_task`, `completed_has_stored_result`, `recovery_never_completes`,
 `no_delivery_after_terminal`, `checkpoint_covers_committed_rows_only`,
-`recovery_classifies_every_task_without_runner`) and found no violation. The checkpoint is an independent action: a state
-with delivery done and the checkpoint behind it is reachable (10 steps), so delivery never waits for a checkpoint (AD-10).
+`recovery_classifies_every_task_without_runner`) and one added after review (`acknowledged_only_after_commit`), and found
+no violation. The checkpoint is an independent action: a state with delivery done and the checkpoint behind it is
+reachable (10 steps), so delivery never waits for a checkpoint (AD-10).
 
-| Configuration | Scopes (callers x keys) | Tasks | Attempts | Crashes | Rotations | Log restores | Erasures | Checkpoints | States generated | Distinct | Depth | Time (8 workers) |
-|---|---|---|---|---|---|---|---|---|---|---|---|---|
-| `intake` | 2 x 1 | 2 | 1 | 2 | 1 | 0 | 1 | 1 | 104,280,722 | 26,079,310 | 37 | 124 s |
-| `recovery` | 2 x 2 | 1 | 2 | 2 | 1 | 1 | 0 | 1 | 995,459 | 317,879 | 33 | 3 s |
+What the model carries beyond the first version (review of 2026-12-25): the acknowledgement is its own action after the
+store commit; requests in flight are a bag of counters, so two requests for one key can be in flight together; a replay is
+its own action; a runner is registered per Spirit and chosen per boot, so an accepted task whose Spirit never registers is
+a state the invariants see.
 
-The contract's single product of bounds (two tasks and two attempts together, with restore and erasure) does not finish:
-TLC had 233 million distinct states and a growing frontier after 27 minutes and was stopped. The split is by concern.
-`intake` carries two tasks but one attempt per task; `recovery` carries two attempts but one task. **Not covered by
-either:** a second task interleaved with a retry of the first (two tasks and two attempts in one run), a log restore
-together with an erasure, and any bound above those in the table. Client requests are one at a time. Time is not
-modelled, so the replay window never elapses and a key's mapping never expires; the late retry that is a new request by
-design is outside the model. Class and assertion requirement are functions of the scope (caller `c1` is a re-runnable
-class, key `k2` carries an assertion).
+| Configuration | Scopes (Spirit x key) | Tasks | Requests | Attempts | Crashes | Rotations | Log restores | Erasures | Checkpoints | States generated | Distinct | Depth | Seconds (4 workers, `nice -n 19`) |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| `intake` | 2 x 1 | 2 | 2 | 1 | 2 | 1 | 0 | 0 | 0 | 8,645,983 | 2,804,136 | 36 | 25 |
+| `recovery` | 2 x 2 | 1 | 2 | 2 | 2 | 1 | 1 | 0 | 1 | 5,744,200 | 1,941,204 | 34 | 15 |
+| `erase` | 2 x 1 | 2 | 2 | 1 | 1 | 0 | 0 | 1 | 0 | 1,327,177 | 469,449 | 35 | 4 |
 
-Each of the fifteen planted mutants of `model.mutants` yields a counterexample, and the invariant TLC names is the one the
-fault should break (`docs/formal/mutants.tsv`; `run.sh mutants` fails on a mutant that passes or breaks another
-invariant). Two mutants break two invariants in one step; the second of `recovery_completes_from_reply_row` is checked
-alone. Two runs name the same invariant (`claimed_dispatch_survives_expiry`): one reaches it through a log restored
-alone, the other through segment expiry, each with the other fault switched off.
+The whole of `run.sh all` (three configurations, eighteen mutants, reachability, self-tests) took 2 min 3 s on this
+machine with 4 workers. The contract's single product of bounds does not finish: an earlier version had 233 million
+distinct states and a growing frontier after 27 minutes, and three requests in the intake bounds needed 17 minutes. The
+split is by concern. **Not covered by any configuration:** two tasks together with two attempts each, a log restore
+together with an erasure or with two tasks, more than two requests in flight, an erasure with a rotation, and any bound
+above the table. Class and assertion requirement are functions of the scope (Spirit `c1` is a re-runnable class, key `k2`
+carries an assertion).
+
+**Unmodelled, with the test that covers each** (the store's tests, `crates/maos-task-store/src/tests/`):
+
+| Not modelled | Why it matters | Covered by |
+|---|---|---|
+| Request fingerprint (a changed text under a known key is a typed conflict) | the model's key lookup ignores text | `accept.rs::a_changed_request_under_a_known_key_is_a_typed_conflict_and_changes_nothing` |
+| Replay-window expiry (a late retry is a new request by design) | time is not modelled: the window never elapses, so a key's mapping never expires | `accept.rs::a_live_task_keeps_its_key_mapping_past_the_replay_window`, `accept.rs::an_erased_key_is_refused_until_its_tombstone_expires` |
+| Legacy digest match (an imported key replays with no fingerprint) | the model has one digest per scope | `accept.rs::a_legacy_digest_finds_an_imported_mapping_and_compares_no_fingerprint`, `intake.rs::a_legacy_import_repeats_safely_and_its_key_replays_unchecked` |
+| The fence (an uncertain commit refuses until an operator clears it) | the model's commits are atomic and durable; an ambiguous one is outside it | `fence.rs::fsync_error_fences_and_refuses_accept`, `fence.rs::a_failed_commit_fences_and_leaves_no_task`, `fence.rs::a_standing_fence_refuses_the_open_before_anything_else`, `task_crash.rs::k02_the_fence_outlives_a_kill_and_the_open_reads_what_committed` |
+
+Each of the eighteen planted mutants (the contract's fifteen and three added after review) yields a counterexample, and
+the invariant TLC names is the one the fault should break (`docs/formal/mutants.tsv`; `run.sh mutants` fails on a mutant
+that passes or breaks another invariant). One mutant breaks two invariants in one step; the second is checked alone. Two
+runs name the same invariant (`claimed_dispatch_survives_expiry`): one reaches it through a log restored alone, the
+other through segment expiry, each with the other fault switched off.
 
 | Mutant | Config | Invariant violated | Trace length | States generated |
 |---|---|---|---|---|
-| `log_only_restore_authorises_redelivery` | recovery | `claimed_dispatch_survives_expiry` | 15 | 12,852 |
-| `stale_attempt_terminalizes` | recovery | `only_current_attempt_terminalizes` | 19 | 138,708 |
-| `live_erase_leaves_mapping_without_deadline` | intake | `unique_scoped_accept` | 6 | 353 |
-| `dispatch_evidence_read_from_frame_id_index` | recovery | `claimed_dispatch_survives_expiry` | 15 | 30,882 |
-| `recovered_dispatch_without_assertion_check` | recovery | `recovery_classifies_every_task_without_runner` | 7 | 710 |
-| `delivery_before_assignment_row` | recovery | `assignment_row_before_delivery` | 10 | 2,757 |
-| `assignment_before_acceptance_row` | recovery | `acceptance_row_before_assignment_row` | 8 | 1,713 |
-| `acceptance_row_before_store_commit` | intake | `store_commit_before_acceptance_row` | 2 | 37 |
-| `split_key_and_task_commit` | intake | `unique_scoped_accept` | 3 | 55 |
-| `retry_reuses_task_id_as_frame_id` | recovery | `retry_attempt_is_deliverable` | 18 | 117,273 |
-| `two_terminal_writers` | recovery | `one_terminal_per_task` | 10 | 2,531 |
-| `recovery_completes_from_reply_row` | recovery | `completed_has_stored_result`, `recovery_never_completes` | 15, 14 | 35,426, 37,847 |
-| `claim_deleted_at_expiry` | intake | `one_acceptance_row_per_task` | 7 | 539 |
-| `checkpoint_covers_uncommitted_row` | intake | `checkpoint_covers_committed_rows_only` | 4 | 117 |
-| `recovery_skipped_without_runner` | recovery | `recovery_classifies_every_task_without_runner` | 7 | 779 |
+| `log_only_restore_authorises_redelivery` | recovery | `claimed_dispatch_survives_expiry` | 15 | 52,920 |
+| `stale_attempt_terminalizes` | recovery | `only_current_attempt_terminalizes` | 19 | 643,417 |
+| `live_erase_leaves_mapping_without_deadline` | erase | `unique_scoped_accept` | 6 | 212 |
+| `dispatch_evidence_read_from_frame_id_index` | recovery | `claimed_dispatch_survives_expiry` | 14 | 153,164 |
+| `recovered_dispatch_without_assertion_check` | recovery | `recovery_classifies_every_task_without_runner` | 6 | 808 |
+| `delivery_before_assignment_row` | recovery | `assignment_row_before_delivery` | 9 | 8,805 |
+| `assignment_before_acceptance_row` | recovery | `acceptance_row_before_assignment_row` | 8 | 2,948 |
+| `acceptance_row_before_store_commit` | intake | `store_commit_before_acceptance_row` | 2 | 17 |
+| `split_key_and_task_commit` | intake | `unique_scoped_accept` | 3 | 12 |
+| `retry_reuses_task_id_as_frame_id` | recovery | `retry_attempt_is_deliverable` | 18 | 456,778 |
+| `two_terminal_writers` | recovery | `one_terminal_per_task` | 10 | 7,932 |
+| `recovery_completes_from_reply_row` | recovery | `completed_has_stored_result`, `recovery_never_completes` | 15; 15 | 134,845; 138,687 |
+| `claim_deleted_at_expiry` | intake | `one_acceptance_row_per_task` | 7 | 541 |
+| `checkpoint_covers_uncommitted_row` | recovery | `checkpoint_covers_committed_rows_only` | 5 | 105 |
+| `recovery_skipped_without_runner` | recovery | `recovery_classifies_every_task_without_runner` | 6 | 1,037 |
+| `acknowledged_before_commit` (added after review) | intake | `acknowledged_only_after_commit` | 4 | 20 |
+| `two_concurrent_identical_requests_commit_two_tasks` (added after review) | intake | `unique_scoped_accept` | 7 | 366 |
+| `spirit_without_runner_leaves_task_open` (added after review) | recovery | `recovery_classifies_every_task_without_runner` | 7 | 1,861 |
 
 Controls of the runner itself (`run.sh selftest`): a mutant that changes nothing is refused; dropping
 `only_current_attempt_terminalizes` leaves `stale_attempt_terminalizes` with no counterexample at all, so that invariant is
 the only thing catching it; a plant that lets delivery ignore a terminal task is caught only by
-`no_delivery_after_terminal`, and dropping that invariant leaves the plant uncaught (none of the fifteen mutants reaches
+`no_delivery_after_terminal`, and dropping that invariant leaves the plant uncaught (none of the mutants reaches
 `no_delivery_after_terminal` first, so this plant is what shows the invariant can fail); a delivery guard on the checkpoint
 makes the independence state unreachable; a jar of another digest, a deleted map row and a duplicated event name are
 refused. Probes outside the committed runner showed the states the invariants guard are reachable in the correct model
 (a completed task, a safe re-run, an abandoned attempt, a second delivered attempt, a recovery failure, a no-runner
 failure, a reply to a superseded attempt, a log restore, a retired claim).
 
-The invariants cover the contract's mutants by names that stretch in three places, so a reader of the model knows: the
-contract's mutant `recovered_dispatch_without_assertion_check` and the re-run class check are held by
-`recovery_classifies_every_task_without_runner` (after recovery, a task that needs an assertion is terminal and a re-run
-attempt is a safe class that needs none); `claimed_dispatch_survives_expiry` also forbids a second delivery for a class that
-may not be re-run; `unique_scoped_accept` also requires that a mapped key names an existing task of that scope.
+Some invariants stretch their names, so a reader of the model knows: the contract's mutant
+`recovered_dispatch_without_assertion_check` and the re-run class check are held by
+`recovery_classifies_every_task_without_runner` (after recovery, a task that needs an assertion is terminal, a re-run
+attempt is a safe class that needs none, and no live task belongs to a Spirit without a runner);
+`claimed_dispatch_survives_expiry` also forbids a second delivery for a class that may not be re-run; `unique_scoped_accept`
+also requires that a mapped key names an existing task of that scope.
 
 ## What the trace check adds
 
-`cargo xtask check-trace <trace.jsonl>` reads JSON lines `maos.task-trace.v1` and fails, naming the first violated edge,
-the file line and the sequence number, on any order the precedence table forbids: an edge reversed (14 rows), a repeated
+`cargo xtask check-trace <trace.jsonl>...` reads JSON lines `maos.task-trace.v1` and fails, naming the first violated edge,
+the file line and the sequence number, on any order the precedence table forbids: an edge reversed (19 rows), a repeated
 once-only event, work after a terminal commit or erasure, a second terminal commit, a terminal commit by a superseded
-attempt, an attempt id claimed by two tasks, an unknown event, a missing id, or a sequence that does not increase. It adds
-one thing the model cannot: **the order of the runs that were executed.** It reads no Host, store or log, and validates only
-the traces it is given. From story 43.2 the crash suite feeds it real traces; before that it checks a committed sample.
+attempt, an attempt id claimed by two tasks, an unknown event, a missing id, or a sequence that does not increase. A set
+of traces that exercises no precedence edge at all fails too (over the whole set, not per file: a run of imports only, or
+one that fenced, holds no edge by itself). It adds one thing the model cannot: **the order of the runs that were
+executed.** It reads no Host, store or log, and validates only the traces it is given.
+
+Today the code emits `client_request`, `store_commit`, `replay`, `acknowledge` and `fail_unstarted`; the edges with both
+ends in a real run are `store_commit` before `replay`, `acknowledge` and `fail_unstarted`. CI checks the committed sample and
+a trace written by a real run of the task store; the graded traces of the crash harness are checked in the crash suite's
+own job when it exists. The transition map lists only transitions the code emits (`emitted`) or that a named later story
+will emit (`planned`). The other edges are validated by the sample traces and the unit tests until their emitters land.
 
 ## What the crash suite proves
 

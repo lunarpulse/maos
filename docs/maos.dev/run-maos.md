@@ -851,11 +851,11 @@ At the next start, before any request is taken:
 
 If the store cannot be opened the Host still starts: every `ask` is refused at once with the typed code
 (`task_store_fenced`, `task_store_unavailable` or `task_seal_unavailable`) and nothing is queued. A store fenced after
-an uncertain commit stays refused until an operator reviews it and clears the fence file. The re-run rule above is
+an uncertain commit stays refused until an operator reviews it and clears the fence: stop the Host, read the task by its key (the commit may have succeeded although the ask was refused), then overwrite `$MAOS_HOME/tasks/task-store.fence` **in place** (do not delete or replace the file) with the two lines `maos.task-store.fence.v1` and `state=clear`, and start the Host. Only a root that serves a door or an A2A listener opens the store; `maos serve` waits 10 s for a previous daemon to release it and then exits 75 naming `task_store_locked`, and a `maos run` or `maos shell` started beside a daemon of the same home refuses asks `task_store_locked`. The re-run rule above is
 the interim rule of this release; a later release recovers by the class of each task.
 
 **Bounds.** Each Spirit holds one running task and up to 32 queued; the Host holds at most 512 queued and running.
-The door never waits on a Spirit: a full queue is refused at once. `task show` reads every task from the task store.
+The door never waits on a Spirit: a full queue is refused at once. `task show` reads every task from the task store, and answers 503 with the store's code when it cannot read it. Nothing deletes a finished task yet (`result_retention_days` is validated and applied by a later release): at `max_store_bytes` every ask is `task_store_full`.
 
 **Limits you should know.** Only the bearer holder can ask, from this machine (loopback); the task text reaches
 the Spirit raw while the audit trail keeps a redacted copy; delivery is at most once (a task that was running when the Host stopped

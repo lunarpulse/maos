@@ -183,6 +183,11 @@ impl A2aAuthority {
             .accept_peer(&auth.peer, &auth.spirit, text, message_id))
     }
 
+    /// The peer was handed the acceptance answer for `task_id` (the ordering trace's `acknowledge`).
+    pub fn acknowledged(&self, task_id: &str) {
+        self.tasks.acknowledged(task_id);
+    }
+
     /// The state of a task this `a2a-task:send` grant just minted, so a blocking `SendMessage`
     /// can answer with it. It is the peer's own task on the authorized alias, else `None`;
     /// it grants no read of any other task (that needs an `a2a-task:read` grant).

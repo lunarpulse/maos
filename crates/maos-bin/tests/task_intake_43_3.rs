@@ -77,6 +77,10 @@ impl TaskHost for Host {
     fn orphan_row(&self, _task_id: &str) -> bool {
         false
     }
+    fn accept_row_written(&self, task_id: &str) -> Result<bool, String> {
+        let wanted = format!("accepted {task_id}");
+        Ok(self.rows.lock().unwrap().iter().any(|row| *row == wanted))
+    }
     fn halt_since(&self, _spirit_id: &str, _since_ns: u64) -> Option<TaskHalt> {
         None
     }
@@ -479,4 +483,290 @@ fn the_interim_boot_rule_fails_running_and_runs_accepted_once() {
         .rows()
         .iter()
         .any(|row| row == &format!("terminal {running_id} failed")));
+}
+
+/// Commit a task straight into the store, as an earlier boot's door did before it was killed.
+fn commit(store: &TaskStore, spirit: &str, text: &str, requires_assertion: bool) -> String {
+    store
+        .accept(&maos_task_store::AcceptRequest {
+            origin: "door",
+            actor: "op:alice",
+            spirit_id: spirit,
+            text,
+            requires_assertion,
+            class_id: "installed.probe",
+            operation_id: "op",
+            key: None,
+            limits: maos_task_store::Limits::default(),
+        })
+        .expect("commit")
+        .task_id
+}
+
+/// A registry over `store` and a quiet host, as a restarted Host builds it.
+fn restarted(store: &Arc<TaskStore>, host: &Arc<Host>) -> Arc<DirectedTasks> {
+    DirectedTasks::new(
+        host.clone(),
+        TaskStoreState::Open(Arc::clone(store)),
+        TaskLimits::default(),
+    )
+}
+
+fn quiet_turns(host: &Arc<Host>) -> Arc<Turns> {
+    Arc::new(Turns {
+        host: Arc::clone(host),
+        runs: AtomicUsize::new(0),
+        hold: AtomicBool::new(false),
+    })
+}
+
+/// An accepted task whose Spirit no registration claims (uninstalled, revoked, failed admission) can never run:
+/// once every Spirit has registered it ends `failed/spirit_unloaded`, and a task of a registered Spirit is left alone.
+#[test]
+fn an_accepted_task_whose_spirit_never_registers_ends_spirit_unloaded() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let clock = Arc::new(ManualClock(AtomicI64::new(1_000 * DAY_NS)));
+    let store = open_store(dir.path(), &clock);
+    let gone = commit(&store, "uninstalled", "orphaned by an uninstall", false);
+    let kept = commit(&store, "probe", "still has a Spirit", false);
+    let host = Arc::new(Host::default());
+    let tasks = restarted(&store, &host);
+    tasks.recover_interim().expect("recover");
+    let turns = quiet_turns(&host);
+    tasks.register("probe", turns.clone());
+    assert_eq!(tasks.end_slotless().expect("settle"), vec![gone.clone()]);
+    let ended = tasks.get(&gone).unwrap().expect("present");
+    assert_eq!(
+        (ended.state, ended.reason.as_deref()),
+        (TaskState::Failed, Some("spirit_unloaded"))
+    );
+    assert!(
+        host.rows().contains(&format!("terminal {gone} failed")),
+        "the terminal row is journaled"
+    );
+    assert_eq!(
+        finished(&tasks, &kept).result.as_deref(),
+        Some("answer to still has a Spirit")
+    );
+}
+
+/// I2 in the kill window: a task committed by a boot that died before it wrote the accept row gets the row when its
+/// Spirit registers, before the task can run; a task whose row exists gets no second one.
+#[test]
+fn register_writes_the_accept_row_a_killed_ask_never_wrote() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let clock = Arc::new(ManualClock(AtomicI64::new(1_000 * DAY_NS)));
+    let store = open_store(dir.path(), &clock);
+    let unlogged = commit(&store, "probe", "killed before its row", false);
+    let logged = commit(&store, "probe", "row written", false);
+    let host = Arc::new(Host::default());
+    host.rows.lock().unwrap().push(format!("accepted {logged}"));
+    let tasks = restarted(&store, &host);
+    tasks.recover_interim().expect("recover");
+    tasks.register("probe", quiet_turns(&host));
+    finished(&tasks, &unlogged);
+    finished(&tasks, &logged);
+    let rows = host.rows();
+    let accepted = |id: &str| {
+        rows.iter()
+            .filter(|row| **row == format!("accepted {id}"))
+            .count()
+    };
+    assert_eq!(
+        accepted(&unlogged),
+        1,
+        "the missing row is written: {rows:?}"
+    );
+    assert_eq!(
+        accepted(&logged),
+        1,
+        "an existing row is not repeated: {rows:?}"
+    );
+}
+
+/// A recovery that cannot read or write the store refuses intake for the run: clearing the cause later does not
+/// reopen it, and nothing it could not classify is queued.
+#[test]
+fn a_failed_recovery_refuses_intake_for_the_run() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let clock = Arc::new(ManualClock(AtomicI64::new(1_000 * DAY_NS)));
+    let store = open_store(dir.path(), &clock);
+    commit(&store, "probe", "waits", false);
+    let host = Arc::new(Host::default());
+    let tasks = restarted(&store, &host);
+    let fence = dir.path().join("tasks/task-store.fence");
+    let clear = std::fs::read(&fence).expect("the fence file");
+    let mut raised = b"maos.task-store.fence.v1\nstate=raised\nreason=planted\n".to_vec();
+    raised.resize(clear.len(), 0);
+    std::fs::write(&fence, raised).expect("raise");
+    assert!(matches!(
+        tasks.recover_interim(),
+        Err(StoreError::Fenced { .. })
+    ));
+    std::fs::write(&fence, clear).expect("clear");
+    let turns = quiet_turns(&host);
+    tasks.register("probe", turns.clone());
+    assert_eq!(
+        tasks.accept(&operator(), "probe", "after the failure", None, None),
+        Err(AcceptError::Store {
+            code: "task_store_fenced"
+        })
+    );
+    assert!(tasks.get("any").is_err(), "reads refuse too");
+    assert_eq!(tasks.counts().queued, 0, "nothing was requeued");
+    std::thread::sleep(Duration::from_millis(600));
+    assert_eq!(turns.runs.load(Ordering::SeqCst), 0, "nothing ran");
+}
+
+/// A task that needs an assertion this process does not hold must not run without it, whichever way it got
+/// queued (here: a recovery that did not run).
+#[test]
+fn a_task_that_needs_an_assertion_and_has_none_ends_assertion_not_replayable() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let clock = Arc::new(ManualClock(AtomicI64::new(1_000 * DAY_NS)));
+    let store = open_store(dir.path(), &clock);
+    let needs = commit(&store, "probe", "needs the caller's assertion", true);
+    let host = Arc::new(Host::default());
+    let tasks = restarted(&store, &host);
+    let turns = quiet_turns(&host);
+    tasks.register("probe", turns.clone());
+    let ended = finished(&tasks, &needs);
+    assert_eq!(
+        (ended.state, ended.reason.as_deref()),
+        (TaskState::Failed, Some("assertion_not_replayable"))
+    );
+    assert_eq!(
+        turns.runs.load(Ordering::SeqCst),
+        0,
+        "it was never delivered"
+    );
+}
+
+/// A task whose sealed request never opens is permanent: it ends with a closed reason and the Spirit's queue moves on.
+#[test]
+fn a_task_whose_request_never_opens_ends_and_does_not_hold_the_queue() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let clock = Arc::new(ManualClock(AtomicI64::new(1_000 * DAY_NS)));
+    let store = open_store(dir.path(), &clock);
+    let damaged = commit(&store, "probe", "will be damaged", false);
+    let behind = commit(&store, "probe", "waits behind it", false);
+    {
+        let conn = rusqlite::Connection::open(dir.path().join("tasks/task-store.sqlite3"))
+            .expect("second connection");
+        conn.busy_timeout(Duration::from_secs(5)).unwrap();
+        conn.execute(
+            "UPDATE task SET sealed_request = zeroblob(64) WHERE task_id = ?1",
+            [&damaged],
+        )
+        .expect("damage");
+    }
+    let host = Arc::new(Host::default());
+    let tasks = restarted(&store, &host);
+    tasks.recover_interim().expect("recover");
+    tasks.register("probe", quiet_turns(&host));
+    let ended = finished(&tasks, &damaged);
+    assert_eq!(
+        (ended.state, ended.reason.as_deref()),
+        (TaskState::Failed, Some("dispatch_refused"))
+    );
+    assert_eq!(
+        finished(&tasks, &behind).result.as_deref(),
+        Some("answer to waits behind it")
+    );
+}
+
+/// A hold that lasts is said once per change, not once per tick.
+#[test]
+fn a_hold_that_lasts_is_logged_once_per_change() {
+    let log = maos_bin::directed_task::HoldLog::default();
+    assert!(log.first_time("t1", "is not readable yet (a); it stays queued"));
+    assert!(!log.first_time("t1", "is not readable yet (a); it stays queued"));
+    assert!(log.first_time("t1", "is not readable yet (b); it stays queued"));
+    assert!(log.first_time("t2", "is not readable yet (b); it stays queued"));
+    log.forget("t1");
+    assert!(log.first_time("t1", "is not readable yet (b); it stays queued"));
+}
+
+/// Events of a store handle, in order, as `name:task`.
+#[derive(Default)]
+struct Events(Mutex<Vec<String>>);
+
+impl maos_task_store::trace::TraceSink for Events {
+    fn event(&self, event: &'static str, task: Option<&str>, _attempt: Option<&str>) {
+        self.0
+            .lock()
+            .unwrap()
+            .push(format!("{event}:{}", task.unwrap_or("")));
+    }
+}
+
+/// The retry answered before any state check (`replay_admitted`): the original task, the typed conflict for another
+/// request, nothing for a key nobody used, and the registry's trace of it: `client_request`, then `replay`, then
+/// `acknowledge` of the task the caller was told of.
+#[test]
+fn a_retry_is_answered_from_the_store_and_traced() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let clock = Arc::new(ManualClock(AtomicI64::new(1_000 * DAY_NS)));
+    let events = Arc::new(Events::default());
+    let store = Arc::new(
+        TaskStore::open(
+            StoreConfig::new(dir.path().join("tasks")),
+            Some(keys()),
+            Arc::clone(&clock) as Arc<dyn Clock>,
+        )
+        .expect("open")
+        .with_trace(events.clone()),
+    );
+    let host = Arc::new(Host::default());
+    let tasks = restarted(&store, &host);
+    tasks.register("probe", quiet_turns(&host));
+    let first = tasks
+        .accept_admitted(&operator(), "probe", "the ask", Some("K"), None, "op-1")
+        .expect("accept");
+    tasks.acknowledged(&first.task_id);
+    tasks.release(&first.task_id);
+    finished(&tasks, &first.task_id);
+
+    let retry = tasks
+        .replay_admitted(&operator(), "probe", "the ask", Some("K"), None)
+        .expect("replay")
+        .expect("the key names the task");
+    assert!(retry.replayed);
+    assert_eq!(
+        (retry.task_id.as_str(), retry.operation_id.as_str()),
+        (first.task_id.as_str(), "op-1")
+    );
+    tasks.acknowledged(&retry.task_id);
+    assert_eq!(
+        tasks.replay_admitted(&operator(), "probe", "another ask", Some("K"), None),
+        Err(AcceptError::Conflict)
+    );
+    assert_eq!(
+        tasks.replay_admitted(&operator(), "probe", "the ask", Some("unused"), None),
+        Ok(None)
+    );
+    assert_eq!(
+        tasks.replay_admitted(&operator(), "probe", "the ask", None, None),
+        Ok(None),
+        "an ask with no key has nothing to replay"
+    );
+    assert_eq!(
+        tasks.replay_admitted(&operator(), "probe-2", "the ask", Some("K"), None),
+        Ok(None),
+        "the key is scoped to its Spirit"
+    );
+
+    let id = &first.task_id;
+    let seen = events.0.lock().unwrap().clone();
+    let mut expected = vec![
+        "client_request:".to_owned(),
+        format!("store_commit:{id}"),
+        format!("acknowledge:{id}"),
+        "client_request:".to_owned(),
+        format!("replay:{id}"),
+        format!("acknowledge:{id}"),
+    ];
+    // The conflict, the unused key and the scoped miss each reached intake and emitted nothing more.
+    expected.extend(["client_request:", "client_request:", "client_request:"].map(str::to_owned));
+    assert_eq!(seen, expected);
 }

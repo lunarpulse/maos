@@ -835,6 +835,7 @@ impl A2aBackend for Backend {
             };
         }
         drop(permit);
+        self.authority.acknowledged(&accepted.task_id);
         Ok(a2a_view::task_view(&record, true))
     }
 

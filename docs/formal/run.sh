@@ -11,15 +11,15 @@
 #   run.sh all            all of the above
 #
 # Environment: FORMAL_TOOLS (default ~/.cache/maos-formal-tools), FORMAL_REPORTS (default $TMPDIR/maos-formal-reports),
-# FORMAL_WORKERS (default 8, never above 8).
+# FORMAL_WORKERS (default 4, never above 4).
 set -euo pipefail
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=tools.lock
 . "$here/tools.lock"
 tools="${FORMAL_TOOLS:-$HOME/.cache/maos-formal-tools}"
 reports="${FORMAL_REPORTS:-${TMPDIR:-/tmp}/maos-formal-reports}"
-workers="${FORMAL_WORKERS:-8}"
-if [ "$workers" -gt 8 ]; then workers=8; fi
+workers="${FORMAL_WORKERS:-4}"
+if [ "$workers" -gt 4 ]; then workers=4; fi
 spec="$here/TaskOrdering.tla"
 mutants_table="${FORMAL_MUTANTS:-$here/mutants.tsv}"
 map_file="${FORMAL_MAP:-$here/transition-map.md}"
@@ -86,7 +86,7 @@ summary() { printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$@" >> "$reports/summary.tsv"; }
 
 check_model() {
   local c
-  for c in intake recovery; do
+  for c in intake recovery erase; do
     tlc "model-$c" "$here/TaskOrdering-$c.cfg"
     if [ "$rc" -eq 0 ] && grep -q 'No error has been found' "$out"; then
       echo "check $c: all invariants hold; $states states generated, $distinct distinct, depth $depth, ${secs}s"
@@ -129,10 +129,10 @@ check_mutants() {
   done < <(table_rows)
   # the contract's fifteen, by name, taken from the specification
   local spec_names expected
-  spec_names=$(sed -n '/^FifteenMutants == {/,/}$/p' "$spec" | grep -oE '"[a-z_]+"' | tr -d '"' | sort | tr '\n' ' ')
+  spec_names=$(sed -n -e '/^FifteenMutants == {/,/}$/p' -e '/^ReviewMutants == {/,/}$/p' "$spec" | grep -oE '"[a-z_]+"' | tr -d '"' | sort | tr '\n' ' ')
   expected=$(printf '%s\n' $names | sort | tr '\n' ' ')
-  if [ "$seen" -ne 15 ] || [ "$spec_names" != "$expected" ]; then
-    red "mutants.tsv covers $seen distinct mutants; the specification names fifteen and they must match: spec=[$spec_names] table=[$expected]"
+  if [ "$seen" -ne 18 ] || [ "$spec_names" != "$expected" ]; then
+    red "mutants.tsv covers $seen distinct mutants; the specification names eighteen (the contract's fifteen and three added after review) and they must match: spec=[$spec_names] table=[$expected]"
   fi
 }
 

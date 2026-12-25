@@ -152,32 +152,15 @@ pub(crate) fn attempt(
         .map_err(db)?;
 
     if let (Some(key), Some(digest)) = (request.key, digest) {
-        if let Some(mapping) = find_mapping(&tx, &key, digest)? {
-            let original = load_original(&tx, &mapping.task_id)?;
-            let expired = original.state.is_terminal()
-                && original.replay_until_ns.is_some_and(|until| until <= now);
-            if !expired {
-                let unchecked = match &original.fingerprint {
-                    Some(stored) if !same(stored, fingerprint) => {
-                        return Err(StoreError::KeyConflict)
-                    }
-                    Some(_) => false,
-                    None => true,
-                };
-                // The transaction drops here and rolls back: a replay writes nothing.
-                return Ok(Attempt::Done(Acceptance {
-                    task_id: mapping.task_id,
-                    state: original.state,
-                    operation_id: original.operation_id,
-                    accepted_ns: original.accepted_ns,
-                    replay_until_ns: original.replay_until_ns,
-                    replayed: true,
-                    fingerprint_unchecked: unchecked,
-                }));
-            }
+        match known(&tx, &key, digest, fingerprint, now)? {
+            // The transaction drops here and rolls back: a replay writes nothing.
+            Known::Replay(acceptance) => return Ok(Attempt::Done(acceptance)),
             // The window closed: the key is a new request. The old task stays until result retention removes it.
-            tx.execute("DELETE FROM idem WHERE rowid = ?1", [mapping.rowid])
-                .map_err(db)?;
+            Known::Expired(rowid) => {
+                tx.execute("DELETE FROM idem WHERE rowid = ?1", [rowid])
+                    .map_err(db)?;
+            }
+            Known::Unmapped => {}
         }
         let tombstone: Option<i64> = tx
             .query_row(
@@ -343,7 +326,64 @@ fn find_mapping(
     .map_err(db)
 }
 
-fn load_original(tx: &Transaction<'_>, task_id: &str) -> Result<Original, StoreError> {
+/// What the key of a request names now.
+enum Known {
+    /// A live task with the same fingerprint (or none stored): the answer of an identical retry.
+    Replay(Acceptance),
+    /// A task whose replay window has closed (the mapping's rowid): the key is free again.
+    Expired(i64),
+    Unmapped,
+}
+
+/// Look the scoped key up and compare the fingerprint.
+fn known(
+    conn: &Connection,
+    key: &ScopedKey<'_>,
+    digest: &[u8],
+    fingerprint: &[u8],
+    now: i64,
+) -> Result<Known, StoreError> {
+    let Some(mapping) = find_mapping(conn, key, digest)? else {
+        return Ok(Known::Unmapped);
+    };
+    let original = load_original(conn, &mapping.task_id)?;
+    if original.state.is_terminal() && original.replay_until_ns.is_some_and(|until| until <= now) {
+        return Ok(Known::Expired(mapping.rowid));
+    }
+    let unchecked = match &original.fingerprint {
+        Some(stored) if !same(stored, fingerprint) => return Err(StoreError::KeyConflict),
+        Some(_) => false,
+        None => true,
+    };
+    Ok(Known::Replay(Acceptance {
+        task_id: mapping.task_id,
+        state: original.state,
+        operation_id: original.operation_id,
+        accepted_ns: original.accepted_ns,
+        replay_until_ns: original.replay_until_ns,
+        replayed: true,
+        fingerprint_unchecked: unchecked,
+    }))
+}
+
+/// The answer an identical retry would get, without creating anything: `None` when the request has no key or its
+/// key names no live task.
+pub(crate) fn replay_of(
+    conn: &Connection,
+    cx: &Context<'_>,
+    request: &AcceptRequest<'_>,
+    plan: &Plan,
+) -> Result<Option<Acceptance>, StoreError> {
+    let (Some(key), Some(digest)) = (request.key, plan.digest.as_deref()) else {
+        return Ok(None);
+    };
+    match known(conn, &key, digest, &plan.fingerprint, cx.clock.now_ns())? {
+        Known::Replay(acceptance) => Ok(Some(acceptance)),
+        Known::Expired(_) | Known::Unmapped => Ok(None),
+    }
+}
+
+fn load_original(tx: &Connection, task_id: &str) -> Result<Original, StoreError> {
     let (state, operation_id, fingerprint, accepted_ns, replay_until_ns) = tx
         .query_row(
             "SELECT state, operation_id, request_fingerprint, accepted_ns, replay_until_ns FROM task WHERE task_id = ?1",

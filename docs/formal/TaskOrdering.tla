@@ -19,7 +19,7 @@
 (* `Mutant` selects exactly one planted fault.  "none" is the design.      *)
 (* Each fault is a switch on one guard or one effect, marked MUTANT.       *)
 (***************************************************************************)
-EXTENDS Naturals, FiniteSets, TLC
+EXTENDS Naturals, Integers, FiniteSets, TLC
 
 CONSTANTS
     Callers,            \* two callers
@@ -33,6 +33,7 @@ CONSTANTS
     MaxRestores,        \* log restored alone to an older point
     MaxErasures,
     MaxCheckpoints,
+    MaxRequests,        \* client requests per run
     Nil,                \* model value: no task, no mapping
     Mutant
 
@@ -53,6 +54,12 @@ FifteenMutants == {
     "checkpoint_covers_uncommitted_row",
     "recovery_skipped_without_runner"}
 
+\* Added after review (story 43.1): faults the first model could not reach.
+ReviewMutants == {
+    "acknowledged_before_commit",
+    "two_concurrent_identical_requests_commit_two_tasks",
+    "spirit_without_runner_leaves_task_open"}
+
 \* Self-test plants of the runner, never part of the contract's fifteen:
 \*   plant_changes_nothing            must be refused by the runner (it passes)
 \*   plant_deliver_ignores_terminal   proves no_delivery_after_terminal is not vacuous
@@ -60,14 +67,14 @@ FifteenMutants == {
 Plants == {"plant_changes_nothing", "plant_deliver_ignores_terminal",
            "plant_delivery_waits_for_checkpoint"}
 
-ASSUME Mutant \in ({"none"} \cup FifteenMutants \cup Plants)
+ASSUME Mutant \in ({"none"} \cup FifteenMutants \cup ReviewMutants \cup Plants)
 ASSUME Cardinality(Tasks) >= 1 /\ MaxAttempts >= 1
 
 VARIABLES
     \* control
     phase, runner, crashes, rotations, restores, erasures, ckpts,
     \* client side (volatile)
-    pending,
+    pending, nreq, acked,
     \* task store (durable)
     idem, tomb, tstate, scopeOf, accLogged, termLogged, retired,
     cur, att, result, erased,
@@ -89,7 +96,8 @@ spirit   == <<delivered, produced>>
 logV     == <<live, claims, rowsEver, accCount, afterLast, ckpt>>
 hist     == <<asgWritten, dupRefused, termCnt, termAtt, completedBy,
               decidedUnsent, lateDeliv>>
-vars     == <<ctl, pending, storeV, volat, spirit, logV, hist>>
+client   == <<pending, nreq, acked>>
+vars     == <<ctl, client, storeV, volat, spirit, logV, hist>>
 
 Scopes == Callers \X Keys
 Attempts == Tasks \X (1..MaxAttempts)
@@ -102,6 +110,7 @@ IsSafe(t)   == scopeOf[t][1] \in SafeCallers
 Needs(t)    == scopeOf[t][2] \in AssertionKeys
 TaskAtts(t) == {<<t, n>> : n \in 1..MaxAttempts}
 CanRetry(t) == cur[t] < MaxAttempts
+HasRunner(t) == IF scopeOf[t] = Nil THEN FALSE ELSE runner[scopeOf[t][1]]  \* a runner is registered per Spirit
 
 \* The frame id of an assignment row.  MUTANT retry_reuses_task_id_as_frame_id.
 Fid(a) == IF IsMut("retry_reuses_task_id_as_frame_id") THEN a[1] ELSE a
@@ -110,6 +119,10 @@ AccRow(t) == <<"acc", t>>
 TermRow(t) == <<"term", t>>
 RepRow(a) == <<"rep", a>>
 
+\* Requests in flight are a bag of (scope, stage) counters.
+Stages == {"sent", "absent", "answered"}
+Bump(f, s, st, d) == [f EXCEPT ![<<s, st>>] = @ + d]
+
 FreeTasks == {t \in Tasks : tstate[t] = "none"
                             /\ \A x \in Scopes : idem[x] # t}
 
@@ -117,9 +130,9 @@ FreeTasks == {t \in Tasks : tstate[t] = "none"
 (* Initial state: a fresh Host, up, with a runner registered.              *)
 (***************************************************************************)
 Init ==
-    /\ phase = "up" /\ runner = TRUE
+    /\ phase = "up" /\ runner = [c \in Callers |-> TRUE]
     /\ crashes = 0 /\ rotations = 0 /\ restores = 0 /\ erasures = 0 /\ ckpts = 0
-    /\ pending = {}
+    /\ pending = [x \in Scopes \X Stages |-> 0] /\ nreq = 0 /\ acked = {}
     /\ idem = [s \in Scopes |-> Nil]
     /\ tomb = [s \in Scopes |-> "none"]
     /\ tstate = [t \in Tasks |-> "none"]
@@ -144,53 +157,111 @@ Init ==
     /\ lateDeliv = FALSE
 
 (***************************************************************************)
+(* Requests in flight are a bag of (scope, stage) counters, so two         *)
+(* concurrent requests with the same key are two units at stage "sent".    *)
+(* Stages: sent (at the store), absent (MUTANT: key looked up, not yet     *)
+(* committed), answered (a positive answer waits to be acknowledged).      *)
+(***************************************************************************)
+(***************************************************************************)
 (* ACTION client_request: a caller sends (or re-sends) a keyed request.    *)
+(* At most MaxRequests requests are sent in a run; any of them may name    *)
+(* a key that another request in flight names.                             *)
 (***************************************************************************)
 ClientRequest(s) ==
-    /\ phase = "up" /\ pending = {}   \* one request in flight at a time
-    /\ pending' = pending \cup {s}
-    /\ UNCHANGED <<ctl, storeV, volat, spirit, logV, hist>>
+    /\ phase = "up" /\ nreq < MaxRequests
+    /\ pending' = Bump(pending, s, "sent", 1)
+    /\ nreq' = nreq + 1
+    /\ UNCHANGED <<ctl, storeV, volat, spirit, logV, hist, acked>>
 
 (***************************************************************************)
-(* ACTION store_commit: one transaction writes the key mapping and the     *)
-(* task row, or answers with the original (replay), or refuses.            *)
+(* ACTION store_commit: one transaction checks the scoped key and writes   *)
+(* the key mapping and the task row together, or refuses.                  *)
 (* MUTANT split_key_and_task_commit: the two writes are separate commits.  *)
+(* MUTANT two_concurrent_identical_requests_commit_two_tasks: the key is   *)
+(*   looked up in one step and the task committed in a later one, with no  *)
+(*   recheck, so two requests that both saw it absent both commit.         *)
 (***************************************************************************)
+Refusable(s) == ~runner[s[1]] \/ tomb[s] = "held" \/ FreeTasks = {}
+
 StoreCommit(s) ==
-    /\ phase = "up" /\ s \in pending
+    /\ phase = "up" /\ pending[<<s, "sent">>] > 0
     /\ ~IsMut("split_key_and_task_commit")
-    /\ pending' = pending \ {s}
-    /\ \/ /\ idem[s] # Nil                                   \* replay
+    /\ ~IsMut("two_concurrent_identical_requests_commit_two_tasks")
+    /\ idem[s] = Nil
+    /\ \/ /\ Refusable(s)                                    \* refused
+          /\ pending' = Bump(pending, s, "sent", -1)
           /\ UNCHANGED storeV
-       \/ /\ idem[s] = Nil
-          /\ (~runner \/ tomb[s] = "held" \/ FreeTasks = {}) \* refused
-          /\ UNCHANGED storeV
-       \/ /\ idem[s] = Nil /\ runner /\ tomb[s] # "held"
+       \/ /\ ~Refusable(s)
           /\ \E t \in FreeTasks :
                 /\ idem'    = [idem EXCEPT ![s] = t]
                 /\ tstate'  = [tstate EXCEPT ![t] = "accepted"]
                 /\ scopeOf' = [scopeOf EXCEPT ![t] = s]
                 /\ UNCHANGED <<tomb, accLogged, termLogged, retired, cur,
                                att, result, erased>>
-    /\ UNCHANGED <<ctl, volat, spirit, logV, hist>>
+          /\ pending' = Bump(Bump(pending, s, "sent", -1), s, "answered", 1)
+    /\ UNCHANGED <<ctl, volat, spirit, logV, hist, nreq, acked>>
+
+(***************************************************************************)
+(* ACTION replay: an identical retry gets the original task; nothing is    *)
+(* written.                                                                *)
+(***************************************************************************)
+Replay(s) ==
+    /\ phase = "up" /\ pending[<<s, "sent">>] > 0 /\ idem[s] # Nil
+    /\ pending' = Bump(Bump(pending, s, "sent", -1), s, "answered", 1)
+    /\ UNCHANGED <<ctl, storeV, volat, spirit, logV, hist, nreq, acked>>
+
+(***************************************************************************)
+(* ACTION acknowledge: the caller receives the answer, after the commit.   *)
+(* MUTANT acknowledged_before_commit: the answer is sent while the request *)
+(*   is still waiting for the store.                                       *)
+(***************************************************************************)
+Acknowledge(s) ==
+    /\ phase = "up" /\ pending[<<s, "answered">>] > 0
+    /\ pending' = Bump(pending, s, "answered", -1)
+    /\ acked' = acked \cup {s}
+    /\ UNCHANGED <<ctl, storeV, volat, spirit, logV, hist, nreq>>
+
+AcknowledgeEarly(s) ==                                       \* MUTANT
+    /\ phase = "up" /\ IsMut("acknowledged_before_commit")
+    /\ pending[<<s, "sent">>] > 0 /\ s \notin acked
+    /\ acked' = acked \cup {s}
+    /\ UNCHANGED <<ctl, pending, storeV, volat, spirit, logV, hist, nreq>>
+
+StoreCheck(s) ==                                             \* MUTANT, step 1
+    /\ phase = "up" /\ pending[<<s, "sent">>] > 0
+    /\ IsMut("two_concurrent_identical_requests_commit_two_tasks")
+    /\ idem[s] = Nil /\ ~Refusable(s)
+    /\ pending' = Bump(Bump(pending, s, "sent", -1), s, "absent", 1)
+    /\ UNCHANGED <<ctl, storeV, volat, spirit, logV, hist, nreq, acked>>
+
+StoreCommitAbsent(s) ==                                      \* MUTANT, step 2
+    /\ phase = "up" /\ pending[<<s, "absent">>] > 0
+    /\ \E t \in FreeTasks :
+          /\ idem'    = [idem EXCEPT ![s] = t]
+          /\ tstate'  = [tstate EXCEPT ![t] = "accepted"]
+          /\ scopeOf' = [scopeOf EXCEPT ![t] = s]
+    /\ pending' = Bump(Bump(pending, s, "absent", -1), s, "answered", 1)
+    /\ UNCHANGED <<ctl, volat, spirit, logV, hist, nreq, acked,
+                   tomb, accLogged, termLogged, retired, cur, att, result,
+                   erased>>
 
 StoreCommitKey(s) ==                                         \* MUTANT first half
-    /\ phase = "up" /\ s \in pending
+    /\ phase = "up" /\ pending[<<s, "sent">>] > 0
     /\ IsMut("split_key_and_task_commit")
-    /\ idem[s] = Nil /\ runner /\ tomb[s] # "held"
+    /\ idem[s] = Nil /\ ~Refusable(s)
     /\ \E t \in FreeTasks : idem' = [idem EXCEPT ![s] = t]
-    /\ UNCHANGED <<ctl, pending, volat, spirit, logV, hist,
+    /\ UNCHANGED <<ctl, client, volat, spirit, logV, hist,
                    tomb, tstate, scopeOf, accLogged, termLogged, retired,
                    cur, att, result, erased>>
 
 StoreCommitTask(s) ==                                        \* MUTANT second half
-    /\ phase = "up" /\ s \in pending
+    /\ phase = "up" /\ pending[<<s, "sent">>] > 0
     /\ IsMut("split_key_and_task_commit")
     /\ idem[s] # Nil /\ tstate[idem[s]] = "none"
     /\ tstate'  = [tstate EXCEPT ![idem[s]] = "accepted"]
     /\ scopeOf' = [scopeOf EXCEPT ![idem[s]] = s]
-    /\ pending' = pending \ {s}
-    /\ UNCHANGED <<ctl, volat, spirit, logV, hist,
+    /\ pending' = Bump(Bump(pending, s, "sent", -1), s, "answered", 1)
+    /\ UNCHANGED <<ctl, volat, spirit, logV, hist, nreq, acked,
                    idem, tomb, accLogged, termLogged, retired,
                    cur, att, result, erased>>
 
@@ -208,7 +279,7 @@ AcceptanceAppend(t) ==
     /\ rowsEver'  = rowsEver \cup {AccRow(t)}
     /\ accCount'  = [accCount EXCEPT ![t] = @ + 1]
     /\ afterLast' = {}
-    /\ UNCHANGED <<ctl, pending, storeV, volat, spirit, ckpt, hist>>
+    /\ UNCHANGED <<ctl, client, storeV, volat, spirit, ckpt, hist>>
 
 (***************************************************************************)
 (* ACTION marker: acceptance_logged = 1, only once the claim exists.       *)
@@ -217,7 +288,7 @@ Marker(t) ==
     /\ phase # "down" /\ tstate[t] # "none"
     /\ ~accLogged[t] /\ AccRow(t) \in claims
     /\ accLogged' = [accLogged EXCEPT ![t] = TRUE]
-    /\ UNCHANGED <<ctl, pending, volat, spirit, logV, hist,
+    /\ UNCHANGED <<ctl, client, volat, spirit, logV, hist,
                    idem, tomb, tstate, scopeOf, termLogged, retired,
                    cur, att, result, erased>>
 
@@ -226,24 +297,24 @@ Marker(t) ==
 (* MUTANT assignment_before_acceptance_row: queued without the marker.     *)
 (***************************************************************************)
 Enqueue(t) ==
-    /\ phase = "up" /\ runner
+    /\ phase = "up" /\ HasRunner(t)
     /\ tstate[t] = "accepted" /\ t \notin queued
     /\ (accLogged[t] \/ IsMut("assignment_before_acceptance_row"))
     /\ queued' = queued \cup {t}
-    /\ UNCHANGED <<ctl, pending, storeV, spirit, logV, hist, inflight, rec>>
+    /\ UNCHANGED <<ctl, client, storeV, spirit, logV, hist, inflight, rec>>
 
 (***************************************************************************)
 (* ACTION begin_attempt: attempt n+1 with a fresh id, committed.           *)
 (***************************************************************************)
 BeginAttempt(t) ==
-    /\ phase = "up" /\ runner
+    /\ phase = "up" /\ HasRunner(t)
     /\ t \in queued /\ tstate[t] = "accepted" /\ CanRetry(t)
     /\ LET a == <<t, cur[t] + 1>> IN
          /\ att' = [att EXCEPT ![a] = "prepared"]
          /\ cur' = [cur EXCEPT ![t] = cur[t] + 1]
     /\ tstate' = [tstate EXCEPT ![t] = "running"]
     /\ queued' = queued \ {t}
-    /\ UNCHANGED <<ctl, pending, spirit, logV, hist, inflight, rec,
+    /\ UNCHANGED <<ctl, client, spirit, logV, hist, inflight, rec,
                    idem, tomb, scopeOf, accLogged, termLogged, retired,
                    result, erased>>
 
@@ -255,7 +326,7 @@ DispatchMarker(a) ==
     /\ phase = "up"
     /\ att[a] = "prepared" /\ tstate[a[1]] = "running" /\ cur[a[1]] = a[2]
     /\ att' = [att EXCEPT ![a] = "marked"]
-    /\ UNCHANGED <<ctl, pending, volat, spirit, logV, hist,
+    /\ UNCHANGED <<ctl, client, volat, spirit, logV, hist,
                    idem, tomb, tstate, scopeOf, accLogged, termLogged,
                    retired, cur, result, erased>>
 
@@ -277,7 +348,7 @@ AssignmentRow(a) ==
             /\ asgWritten' = asgWritten \cup {a}
             /\ inflight'   = inflight \cup {a}
             /\ UNCHANGED dupRefused
-    /\ UNCHANGED <<ctl, pending, storeV, queued, rec, spirit,
+    /\ UNCHANGED <<ctl, client, storeV, queued, rec, spirit,
                    claims, accCount, ckpt, termCnt, termAtt, completedBy,
                    decidedUnsent, lateDeliv>>
 
@@ -300,7 +371,7 @@ MailboxDelivery(a) ==
     /\ (IsMut("plant_delivery_waits_for_checkpoint") => AsgRow(a) \in ckpt)
     /\ delivered' = delivered \cup {a}
     /\ lateDeliv' = (lateDeliv \/ Terminal(a[1]) \/ a[1] \in erased)
-    /\ UNCHANGED <<ctl, pending, storeV, volat, produced, logV,
+    /\ UNCHANGED <<ctl, client, storeV, volat, produced, logV,
                    asgWritten, dupRefused, termCnt, termAtt, completedBy,
                    decidedUnsent>>
 
@@ -315,7 +386,7 @@ ReplyProduced(a) ==
     /\ live'      = live \cup {RepRow(a)}
     /\ rowsEver'  = rowsEver \cup {RepRow(a)}
     /\ afterLast' = afterLast \cup {RepRow(a)}
-    /\ UNCHANGED <<ctl, pending, storeV, volat, delivered, claims, accCount,
+    /\ UNCHANGED <<ctl, client, storeV, volat, delivered, claims, accCount,
                    ckpt, hist>>
 
 \* Effects shared by every terminal commit of task t proposed by attempt n
@@ -343,7 +414,7 @@ Terminalize(a) ==
     /\ (IsMut("stale_attempt_terminalizes") \/ cur[a[1]] = a[2])
     /\ CloseTask(a[1], a[2], "completed", "terminalize")
     /\ att' = [att EXCEPT ![a] = "ended"]
-    /\ UNCHANGED <<ctl, pending, rec, spirit, logV, asgWritten, dupRefused,
+    /\ UNCHANGED <<ctl, client, rec, spirit, logV, asgWritten, dupRefused,
                    decidedUnsent, lateDeliv,
                    idem, tomb, scopeOf, accLogged, termLogged, retired, cur,
                    erased>>
@@ -360,7 +431,7 @@ TerminalizeFail(a) ==
           ELSE {}))
     /\ CloseTask(a[1], a[2], "failed", "terminalize_fail")
     /\ att' = [att EXCEPT ![a] = "ended"]
-    /\ UNCHANGED <<ctl, pending, rec, spirit, logV, asgWritten, dupRefused,
+    /\ UNCHANGED <<ctl, client, rec, spirit, logV, asgWritten, dupRefused,
                    decidedUnsent, lateDeliv,
                    idem, tomb, scopeOf, accLogged, termLogged, retired, cur,
                    erased>>
@@ -377,7 +448,7 @@ TerminalAppend(t) ==
             /\ rowsEver'  = rowsEver \cup {TermRow(t)}
             /\ afterLast' = {}
     /\ termLogged' = [termLogged EXCEPT ![t] = TRUE]
-    /\ UNCHANGED <<ctl, pending, volat, spirit, accCount, ckpt, hist,
+    /\ UNCHANGED <<ctl, client, volat, spirit, accCount, ckpt, hist,
                    idem, tomb, tstate, scopeOf, accLogged, retired, cur, att,
                    result, erased>>
 
@@ -388,8 +459,8 @@ TerminalAppend(t) ==
 Crash ==
     /\ crashes < MaxCrashes
     /\ phase' = "down" /\ crashes' = crashes + 1
-    /\ pending' = {} /\ queued' = {} /\ inflight' = {} /\ rec' = {}
-    /\ UNCHANGED <<runner, rotations, restores, erasures, ckpts, storeV, spirit,
+    /\ pending' = [x \in Scopes \X Stages |-> 0] /\ queued' = {} /\ inflight' = {} /\ rec' = {}
+    /\ UNCHANGED <<runner, rotations, restores, erasures, ckpts, nreq, acked, storeV, spirit,
                    logV, hist>>
 
 (***************************************************************************)
@@ -397,8 +468,8 @@ Crash ==
 (***************************************************************************)
 Boot ==
     /\ phase = "down" /\ phase' = "recovering"
-    /\ runner' \in BOOLEAN
-    /\ UNCHANGED <<crashes, rotations, restores, erasures, ckpts, pending, storeV,
+    /\ runner' \in [Callers -> BOOLEAN]
+    /\ UNCHANGED <<crashes, rotations, restores, erasures, ckpts, client, storeV,
                    volat, spirit, logV, hist>>
 
 (***************************************************************************)
@@ -424,14 +495,14 @@ Recover(t) ==
        IN
        \/ \* nothing to do
           /\ (Terminal(t)
-              \/ (IsMut("recovery_skipped_without_runner") /\ ~runner)
+              \/ (IsMut("recovery_skipped_without_runner") /\ ~HasRunner(t))
               \/ (tstate[t] = "accepted"
                   /\ (~Needs(t)
                       \/ IsMut("recovered_dispatch_without_assertion_check"))))
           /\ UNCHANGED <<storeV, inflight, logV, hist>>
        \/ \* requires_assertion: fail before any recovered dispatch
           /\ Live(t) /\ Needs(t) /\ ~Terminal(t)
-          /\ ~(IsMut("recovery_skipped_without_runner") /\ ~runner)
+          /\ ~(IsMut("recovery_skipped_without_runner") /\ ~HasRunner(t))
           /\ ~IsMut("recovered_dispatch_without_assertion_check")
           /\ tstate'  = [tstate EXCEPT ![t] = "failed"]
           /\ termCnt' = [termCnt EXCEPT ![t] = @ + 1]
@@ -453,11 +524,11 @@ Recover(t) ==
                          dupRefused, decidedUnsent, lateDeliv>>
        \/ \* running, no evidence the dispatch may have happened
           /\ tstate[t] = "running" /\ ~evidence
-          /\ ~(IsMut("recovery_skipped_without_runner") /\ ~runner)
+          /\ ~(IsMut("recovery_skipped_without_runner") /\ ~HasRunner(t))
           /\ ~(Needs(t) /\ ~IsMut("recovered_dispatch_without_assertion_check"))
           /\ ~(IsMut("recovery_completes_from_reply_row") /\ RepRow(a) \in live)
           /\ decidedUnsent' = decidedUnsent \cup {a}
-          /\ IF IsMut("log_only_restore_authorises_redelivery") /\ runner /\ a \in asgWritten
+          /\ IF IsMut("log_only_restore_authorises_redelivery") /\ HasRunner(t) /\ a \in asgWritten
              THEN \* sends the same attempt again and writes its row again
                   /\ inflight'  = inflight \cup {a}
                   /\ live'      = live \cup {AsgRow(a)}
@@ -479,7 +550,7 @@ Recover(t) ==
                                  lateDeliv>>
        \/ \* running, a dispatch may have happened: re-run a safe class, else fail
           /\ tstate[t] = "running" /\ evidence
-          /\ ~(IsMut("recovery_skipped_without_runner") /\ ~runner)
+          /\ ~(IsMut("recovery_skipped_without_runner") /\ ~HasRunner(t))
           /\ ~(Needs(t) /\ ~IsMut("recovered_dispatch_without_assertion_check"))
           /\ ~(IsMut("recovery_completes_from_reply_row") /\ RepRow(a) \in live)
           /\ IF IsSafe(t) /\ CanRetry(t)
@@ -493,7 +564,7 @@ Recover(t) ==
           /\ UNCHANGED <<idem, tomb, scopeOf, accLogged, termLogged, retired,
                          cur, result, erased, inflight, logV, asgWritten,
                          dupRefused, completedBy, decidedUnsent, lateDeliv>>
-    /\ UNCHANGED <<ctl, pending, queued, spirit>>
+    /\ UNCHANGED <<ctl, client, queued, spirit>>
 
 (***************************************************************************)
 (* ACTION fail_unstarted is realised inside recover and boot_complete: an  *)
@@ -505,14 +576,19 @@ BootComplete ==
     /\ phase = "recovering"
     /\ \A t \in Tasks : tstate[t] = "none" \/ t \in rec
     /\ phase' = "up"
-    /\ IF ~runner /\ ~IsMut("recovery_skipped_without_runner")
-       THEN LET q == {t \in Tasks : tstate[t] = "accepted"} IN
-            /\ tstate'  = [t \in Tasks |-> IF t \in q THEN "failed" ELSE tstate[t]]
+    /\ LET unloaded == {t \in Tasks : tstate[t] = "accepted" /\ ~HasRunner(t)}
+           q == IF IsMut("recovery_skipped_without_runner") THEN {}
+                ELSE IF IsMut("spirit_without_runner_leaves_task_open")
+                        /\ \E c \in Callers : runner[c]
+                     THEN {}      \* MUTANT: pass 2 runs only if no Spirit has a runner
+                     ELSE unloaded
+       IN IF q # {}
+       THEN /\ tstate'  = [t \in Tasks |-> IF t \in q THEN "failed" ELSE tstate[t]]
             /\ termCnt' = [t \in Tasks |-> IF t \in q THEN termCnt[t] + 1
                                            ELSE termCnt[t]]
             /\ termAtt' = [t \in Tasks |-> IF t \in q THEN cur[t] ELSE termAtt[t]]
        ELSE UNCHANGED <<tstate, termCnt, termAtt>>
-    /\ UNCHANGED <<runner, crashes, rotations, restores, erasures, ckpts, pending,
+    /\ UNCHANGED <<runner, crashes, rotations, restores, erasures, ckpts, client,
                    idem, tomb, scopeOf, accLogged, termLogged, retired, cur,
                    att, result, erased, volat, spirit, logV, asgWritten,
                    dupRefused, completedBy, decidedUnsent, lateDeliv>>
@@ -527,7 +603,7 @@ RotateExpire ==
     /\ rotations' = rotations + 1
     /\ live' = {} /\ afterLast' = {}
     /\ claims' = IF IsMut("claim_deleted_at_expiry") THEN {} ELSE claims
-    /\ UNCHANGED <<phase, runner, crashes, restores, erasures, ckpts, pending,
+    /\ UNCHANGED <<phase, runner, crashes, restores, erasures, ckpts, client,
                    storeV, volat, spirit, rowsEver, accCount, ckpt, hist>>
 
 (***************************************************************************)
@@ -542,7 +618,7 @@ RestoreLog ==
     /\ live \cap afterLast # {}
     /\ restores' = restores + 1
     /\ live' = live \ afterLast /\ afterLast' = {}
-    /\ UNCHANGED <<phase, runner, crashes, rotations, erasures, ckpts, pending,
+    /\ UNCHANGED <<phase, runner, crashes, rotations, erasures, ckpts, client,
                    storeV, volat, spirit, claims, rowsEver, accCount, ckpt,
                    hist>>
 
@@ -554,7 +630,7 @@ RetireClaims(t) ==
     /\ ~retired[t]
     /\ claims' = claims \ {AccRow(t), TermRow(t)}
     /\ retired' = [retired EXCEPT ![t] = TRUE]
-    /\ UNCHANGED <<ctl, pending, volat, spirit, hist,
+    /\ UNCHANGED <<ctl, client, volat, spirit, hist,
                    live, rowsEver, accCount, afterLast, ckpt,
                    idem, tomb, tstate, scopeOf, accLogged, termLogged,
                    cur, att, result, erased>>
@@ -575,7 +651,7 @@ Checkpoint ==
     /\ ckpt \cup live \cup Staged # ckpt
     /\ ckpt' = ckpt \cup live \cup Staged
     /\ ckpts' = ckpts + 1
-    /\ UNCHANGED <<phase, runner, crashes, rotations, restores, erasures, pending, storeV, volat, spirit, live, claims,
+    /\ UNCHANGED <<phase, runner, crashes, rotations, restores, erasures, client, storeV, volat, spirit, live, claims,
                    rowsEver, accCount, afterLast, hist>>
 
 (***************************************************************************)
@@ -603,13 +679,15 @@ Erase(t) ==
     /\ queued'   = queued \ {t}
     /\ inflight' = IF IsMut("plant_deliver_ignores_terminal")
                    THEN inflight ELSE inflight \ TaskAtts(t)
-    /\ UNCHANGED <<phase, runner, crashes, rotations, restores, ckpts, pending, rec,
+    /\ UNCHANGED <<phase, runner, crashes, rotations, restores, ckpts, client, rec,
                    scopeOf, accLogged, termLogged, retired, cur, att, spirit,
                    logV, asgWritten, dupRefused, completedBy, decidedUnsent,
                    lateDeliv>>
 
 Next ==
-    \/ \E s \in Scopes : ClientRequest(s) \/ StoreCommit(s)
+    \/ \E s \in Scopes : ClientRequest(s) \/ StoreCommit(s) \/ Replay(s)
+                         \/ Acknowledge(s) \/ AcknowledgeEarly(s)
+                         \/ StoreCheck(s) \/ StoreCommitAbsent(s)
                          \/ StoreCommitKey(s) \/ StoreCommitTask(s)
     \/ \E t \in Tasks : AcceptanceAppend(t) \/ Marker(t) \/ Enqueue(t)
                         \/ BeginAttempt(t) \/ TerminalAppend(t) \/ Recover(t)
@@ -685,10 +763,14 @@ checkpoint_covers_committed_rows_only ==
     ckpt \subseteq rowsEver
 
 recovery_classifies_every_task_without_runner ==
-    /\ (phase = "up" /\ ~runner) => \A t \in Tasks : ~Live(t)
+    /\ (phase = "up") => \A t \in Tasks : (tstate[t] # "none" /\ ~HasRunner(t)) => ~Live(t)
     /\ \A t \in rec : tstate[t] # "none" /\ Needs(t) => Terminal(t)
     /\ \A a \in Attempts :
           att[a] = "interrupted" => (IsSafe(a[1]) /\ ~Needs(a[1]))
+
+\* An acknowledgement is sent only for a request the store committed.
+acknowledged_only_after_commit ==
+    \A s \in acked : \E t \in Tasks : tstate[t] # "none" /\ scopeOf[t] = s
 
 \* Independence of the checkpoint (AD-10).  Reachability run: TLC is expected
 \* to VIOLATE this, which shows delivery done with the checkpoint behind.

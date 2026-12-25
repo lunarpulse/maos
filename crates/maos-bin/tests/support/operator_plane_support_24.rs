@@ -355,7 +355,7 @@ impl OperatorCommandPort for Counting {
         &self,
         principal: &OperatorPrincipal,
         task_id: &str,
-    ) -> Option<maos_control::TaskStatusRow> {
+    ) -> Result<Option<maos_control::TaskStatusRow>, String> {
         self.door.task_status(principal, task_id)
     }
 

@@ -115,6 +115,9 @@ impl TaskHost for Quiet {
     fn orphan_row(&self, _: &str) -> bool {
         false
     }
+    fn accept_row_written(&self, _task_id: &str) -> Result<bool, String> {
+        Ok(true)
+    }
     fn halt_since(&self, _: &str, _: u64) -> Option<TaskHalt> {
         None
     }
@@ -214,6 +217,64 @@ fn legacy_tasks_and_keys_import_once_and_an_old_writer_after_the_cutover_is_dete
         (l3.state, l3.reason.as_deref()),
         (StoredState::Failed, Some("legacy_interrupted"))
     );
+}
+
+/// A log that cannot be read is never read as "no row": a task whose rows fail to read is not imported as interrupted,
+/// the import stops with an error and leaves the scan position where it was, and the next boot imports it properly.
+#[test]
+fn a_failed_log_read_stops_the_import_and_leaves_the_mark_where_it_was() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let log_path = dir.path().join("audit.db");
+    let log = Arc::new(TransparencyLogAdapter::open(&log_path, 0x43_04).expect("open the log"));
+    let task_log = TaskLog::new(Arc::clone(&log));
+    let store = Arc::new(
+        TaskStore::open(
+            StoreConfig::new(dir.path().join("tasks")),
+            Some(keys()),
+            Arc::new(SystemClock),
+        )
+        .expect("open"),
+    );
+    let id = ulid::Ulid::new().to_string();
+    old_binary_wrote(
+        &log,
+        &task_log,
+        &id,
+        now_ns().saturating_sub(60_000_000_000),
+    );
+    reply_row(&log, &id, "the old answer");
+
+    // A row of the task's own correlation that does not decode: the scan (telemetry rows) never reads it, the
+    // task's read-back does.
+    let poison = ulid::Ulid::new().to_bytes().to_vec();
+    {
+        let conn = rusqlite::Connection::open(&log_path).expect("second connection");
+        conn.busy_timeout(std::time::Duration::from_secs(5))
+            .unwrap();
+        conn.execute(
+            "INSERT INTO transparency_log (frame_id, timestamp_ns, spirit_pid, boot_nonce, kind, intent,
+                                           correlation_id, payload_redacted, origin)
+             VALUES (?1, 1, 0, 1, 1, 'poison', ?2, x'7b7d', 'not a number')",
+            rusqlite::params![poison, format!("maos.task/{id}")],
+        )
+        .expect("plant the unreadable row");
+    }
+    let refused = maos_bin::task_boot::import_legacy(&store, &task_log)
+        .expect_err("an unreadable log stops the import");
+    assert_eq!(refused.code(), "task_store_unavailable");
+    assert!(store.task(&id).unwrap().is_none(), "nothing was imported");
+    assert_eq!(store.log_high_water().unwrap(), 0, "the mark did not move");
+
+    // Readable again: the same task now imports with its recorded outcome, not as interrupted.
+    {
+        let conn = rusqlite::Connection::open(&log_path).expect("second connection");
+        conn.execute("DELETE FROM transparency_log WHERE intent = 'poison'", [])
+            .expect("remove");
+    }
+    let imported = maos_bin::task_boot::import_legacy(&store, &task_log).expect("import");
+    assert_eq!(imported.imported, vec![id.clone()]);
+    let task = store.task(&id).unwrap().expect("imported");
+    assert_eq!(task.state, StoredState::Completed);
 }
 
 /// A Spirit that never runs a turn here: only the import and the retry matter.

@@ -143,6 +143,9 @@ impl TaskHost for LogHost {
         self.log.orphan_row(task_id)
     }
 
+    fn accept_row_written(&self, task_id: &str) -> Result<bool, String> {
+        self.log.accept_row_written(task_id)
+    }
     fn halt_since(&self, _spirit_id: &str, since_ns: u64) -> Option<TaskHalt> {
         halt_for_task(&self.registry, PID, since_ns)
     }

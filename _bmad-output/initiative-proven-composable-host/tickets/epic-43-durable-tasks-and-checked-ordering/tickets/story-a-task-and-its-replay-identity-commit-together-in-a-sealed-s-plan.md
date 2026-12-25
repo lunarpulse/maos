@@ -73,6 +73,8 @@ New: `crates/maos-task-store/` (`lib.rs`, `store.rs` opener and lifetime lock, `
 
 - 2026-12-26: `deadline_exceeded`, `session_changed`, `no_answer`, `invalid_task`, `inference_refused`, `memory_refused`, `halt_refused` and `extraction_abstained` added to the closed set and the contract's `reasons_kept` (Main): a typed reason an operator or peer sees today must not degrade to `dispatch_refused`. The runner producers are `TurnError::reason` and Mira's `TaskError::code`; the Host's own `dispatch_refused` sites stay.
 
+- 2026-12-25 (43.3 review round): `TaskStore::replay_of` replaces `lookup` (read-only answer of an identical retry, shares `known` with the accept transaction, and emits `replay`); `replay_window_ns()` is deleted (the config field is read directly); the store emits `replay`, and `store_commit` for a task `import_legacy` wrote, so every event that follows a task's commit has one before it; the trace test `a_store_run_writes_the_trace_the_gate_checks` writes the file CI checks (`TASK_STORE_TRACE_OUT`).
+
 ## Verification
 
 `cargo test -p maos-task-store` and with `--features crash-points`: 52 passed each. `cargo test -p xtask check_trace`. clippy and fmt of `maos-task-store`, `maos-secrets`. `check-failure-modes`, `check-ship-gate-completeness`, `check-log-openers`.

@@ -2,11 +2,11 @@
 
 // maos-control: task_store_write
 
-use rusqlite::{params, OptionalExtension as _, Row};
+use rusqlite::{OptionalExtension as _, Row};
 
 use crate::accept::{self, Context};
 use crate::error::{db, StoreError};
-use crate::model::{AcceptRequest, Acceptance, LedgerRow, ScopedKey, StoredState, TaskView};
+use crate::model::{AcceptRequest, Acceptance, LedgerRow, StoredState, TaskView};
 use crate::seal::Kind;
 use crate::store::TaskStore;
 
@@ -95,10 +95,13 @@ impl TaskStore {
             };
             match outcome {
                 accept::Attempt::Done(acceptance) => {
-                    if !acceptance.replayed {
-                        if let Some(sink) = &self.trace {
-                            sink.event("store_commit", Some(&acceptance.task_id), None);
-                        }
+                    if let Some(sink) = &self.trace {
+                        let event = if acceptance.replayed {
+                            "replay"
+                        } else {
+                            "store_commit"
+                        };
+                        sink.event(event, Some(&acceptance.task_id), None);
                     }
                     return Ok(acceptance);
                 }
@@ -125,37 +128,30 @@ impl TaskStore {
             .map_err(db)
     }
 
-    /// The task a scoped key maps to, if the mapping is still alive: for a task that is not terminal always, after
-    /// the terminal commit until `replay_until_ns`. Read-only; the fingerprint is not compared here.
+    /// What an identical retry of `request` would be answered, read-only: the original task, its original operation id
+    /// and its replay window (`replayed`), or `None` when the request has no key or its key names no live task. A key
+    /// that names a request with another fingerprint is [`StoreError::KeyConflict`]. Nothing is created, so the door
+    /// may answer a retry before it looks at the Spirit's state.
     ///
     /// # Errors
-    /// The store cannot be read, or has no digest secret (no key port was given at open).
-    pub fn lookup(
-        &self,
-        spirit_id: &str,
-        key: &ScopedKey<'_>,
-    ) -> Result<Option<TaskView>, StoreError> {
+    /// [`StoreError::Fenced`], [`StoreError::SealUnavailable`] (no digest secret), [`StoreError::KeyConflict`] or
+    /// [`StoreError::Unavailable`].
+    pub fn replay_of(&self, request: &AcceptRequest<'_>) -> Result<Option<Acceptance>, StoreError> {
+        let cx = Context {
+            fence: &self.fence,
+            keys: self.keys.as_ref(),
+            idem: self.idem.as_ref(),
+            clock: self.clock.as_ref(),
+            config: &self.config,
+        };
+        let plan = accept::plan(&cx, request)?;
+        let conn = self.lock();
         self.fence.check()?;
-        let idem = self.idem.as_ref().ok_or_else(|| {
-            StoreError::SealUnavailable("no key port: the store holds no digest secret".to_owned())
-        })?;
-        let digest = idem.scoped_digest(key.scope, key.principal, spirit_id, key.key);
-        let now = self.clock.now_ns();
-        let view = self
-            .lock()
-            .query_row(
-                &format!(
-                    "SELECT {VIEW_COLUMNS} FROM task WHERE task_id =
-                       (SELECT task_id FROM idem WHERE scope = ?1 AND (key_digest = ?2 OR (?3 IS NOT NULL AND legacy_digest = ?3)))"
-                ),
-                params![key.scope.as_str(), digest, key.legacy_digest],
-                view_row,
-            )
-            .optional()
-            .map_err(db)?;
-        Ok(view.filter(|task| {
-            !(task.state.is_terminal() && task.replay_until_ns.is_some_and(|until| until <= now))
-        }))
+        let replay = accept::replay_of(&conn, &cx, request, &plan)?;
+        if let (Some(acceptance), Some(sink)) = (&replay, &self.trace) {
+            sink.event("replay", Some(&acceptance.task_id), None);
+        }
+        Ok(replay)
     }
 
     /// Every task that is not terminal, oldest commit first.

@@ -231,13 +231,17 @@ jobs:
         id: check-log-openers
         if: ${{ !cancelled() && steps.build-xtask.outcome == 'success' }}
         run: cargo run -p xtask -- check-log-openers --json
-      # E43 story 43.1 — `check-trace` over the committed sample trace: the event order of a task run against the precedence
+      # E43 story 43.1 — `check-trace` over the committed sample trace and a trace of a real run of the task store (the graded crash-harness traces join when story 43.14, the owner of the frozen crash suite's run on the release tree, adds that CI job; until then `cargo test -p maos-bin --features crash-points --test task_crash -- --ignored` writes them under `traces/` for a local `check-trace`): the event order of a task run against the precedence
       # table of the ordering model in `docs/formal/`. It validates only the traces it is given; its unit tests (a reversed
       # trace per edge) run in `workspace-test-suite`. Real suite traces are added from story 43.2 on. Hermetic.
       - name: check-trace
         id: check-trace
         if: ${{ !cancelled() && steps.build-xtask.outcome == 'success' }}
-        run: cargo run -p xtask -- check-trace docs/formal/traces/good.jsonl --json
+        run: |
+          set -euo pipefail
+          # A trace of a real run of the task store (accept, an identical retry, a task ended before it started).
+          TASK_STORE_TRACE_OUT="$RUNNER_TEMP/store-run.jsonl" cargo test -p maos-task-store a_store_run_writes_the_trace_the_gate_checks
+          cargo run -p xtask -- check-trace docs/formal/traces/good.jsonl "$RUNNER_TEMP/store-run.jsonl" --json
       # E36 story 36.1 (E36-REQ-21, E36-INV-1) — `tools/verify-evidence/verify.py` is parsed with python3's `ast` module: imports
       # only from the contract allow-list, no dynamic code loading, no producer path or `generate.py`, no source shared with the
       # fixture generator; a missing, empty or unparsable file fails. Hermetic: reads committed files, runs none of them.

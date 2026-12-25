@@ -375,7 +375,7 @@ impl TaskStore {
             .as_ref()
             .map_or("none", |keys| keys.key_id())
             .to_owned();
-        self.write(|tx| {
+        let imported = self.write(|tx| {
             let present = tx
                 .query_row("SELECT 1 FROM task WHERE task_id = ?1", [task.task_id], |_| Ok(()))
                 .optional()
@@ -458,7 +458,12 @@ impl TaskStore {
             )
             .map_err(db)?;
             Ok(Imported::New)
-        })
+        })?;
+        // The imported task is committed to the store like an accepted one: a retry that replays it follows this event.
+        if let (Imported::New, Some(sink)) = (imported, &self.trace) {
+            sink.event("store_commit", Some(task.task_id), None);
+        }
+        Ok(imported)
     }
 
     /// The highest log row id the legacy scan has covered (`meta.log_high_water_rowid`).
@@ -505,12 +510,6 @@ impl TaskStore {
                 |row| row.get(0),
             )
             .map_err(db)
-    }
-
-    /// The configured replay window, in nanoseconds.
-    #[must_use]
-    pub fn replay_window_ns(&self) -> i64 {
-        self.config.replay_window_ns
     }
 }
 
