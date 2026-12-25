@@ -1,5 +1,5 @@
 # Epic 37 "Anchor, algorithms and evidence tail": eleven stories and one deferrable (37.11), table order is build order. Design version 1.1.0, after the independent review FableAnchor.
-# Nothing here is refined or decided for the operator. OD-1 to OD-8 (OD-4 as 4a and 4b) are OPEN (register: the architecture document, section 3, and contract.yaml operator_decisions); a story that waits on one says so in its notes and does not start, or does not freeze, before the answer.
+# Decided by the operator, 2026-12-25: OD-1 A, OD-2 E, OD-3 `ml-dsa` =0.1.3 verify-only, OD-4a yes, OD-4b no for v1.2.0 (37.11 deferred to the next minor), OD-5 A (inclusion-proof export), OD-6 yes, OD-7 decided outside E37, OD-8 B (the I1, I2 and I4 gaps move to 21-10 under OKR-1). Register: the architecture document, section 3, and contract.yaml operator_decisions. Nothing here is refined for the operator: 37.0 to 37.5 have story files with `refined: false` until the operator approves them.
 # The three invariant witness gaps (I1, I2, I4) are not stories here: they are OD-7 and OD-8 questions with the owner 21-10 under OKR-1, and the release journey (37.10) does not wait on them.
 # Ids follow E35 and E43: plain integers, other epics' ids as strings ("36.4" in `after`).
 # Every story names the key result or invariant it moves, the control rows it adds, and a planted red in its verify line.
@@ -30,7 +30,7 @@ references = [
   "vectors — https://github.com/usnistgov/ACVP-Server/tree/master/gen-val/json-files/ML-DSA-sigVer-FIPS204 (listed 2026-12-25)",
   "tool — https://github.com/FiloSottile/torchwood/blob/main/cosignature.go (read 2026-12-25)",
 ]
-notes = ["Waits on OD-1, OD-2, OD-5 and OD-8, all open: the case list is selected for the answers, as E43's 43.0 selected for its rulings; the contract's `fixture.case_groups` lists the cases for the recommended answers. The E36 exit commit the old-verifier leg reads is recorded by 36.5. The Host scenario table and the verifier cases freeze together; a correction is a new version directory and an explicit regrade. Merges the review's 37.0 and 37.1."]
+notes = ["Decided by the operator, 2026-12-25: OD-1 A, OD-2 E, OD-5 A and OD-8 B hold this story no longer; the case list is selected for the rulings, as E43's 43.0 selected for its rulings; the contract's `fixture.case_groups` lists the cases for the recommended answers. The E36 exit commit the old-verifier leg reads is recorded by 36.5. The Host scenario table and the verifier cases freeze together; a correction is a new version directory and an explicit regrade. Merges the review's 37.0 and 37.1."]
 
 [[entry]]
 id = 1
@@ -59,7 +59,7 @@ notes = ["The pure crate keeps depending on `sha2` and `base64` only (E36 `tree_
 id = 2
 type = "story"
 title = "The signature object verifies ML-DSA-44 beside Ed25519 and the dependency passes the gates"
-description = "Add the ML-DSA-44 library to `maos-audit` only (`ml-dsa` pinned `=0.1.3` if OD-3 is A) for verification: `Algorithm::MlDsa44`, `key_id` over the raw key, the 4,840-hex entry signature, `SignaturePolicy.required_algorithms`, the reading of the trust file v2 and the `maos.audit-segment.v2` manifest, and verification of type `0x06` note lines for the witness workers. No signing and no key derivation. Update `deny.toml`, the dependency-closure and export-control checks with the ECCN document, the SBOM inputs and the air-gap shape."
+description = "Add the ML-DSA-44 library to `maos-audit` only (`ml-dsa` pinned `=0.1.3`) for verification: `Algorithm::MlDsa44`, `key_id` over the raw key, the 4,840-hex entry signature, `SignaturePolicy.required_algorithms`, the reading of the trust file v2 and the `maos.audit-segment.v2` manifest, and verification of type `0x06` note lines for the witness workers. No signing and no key derivation. Update `deny.toml`, the dependency-closure and export-control checks with the ECCN document, the SBOM inputs and the air-gap shape."
 verify = "NIST ACVP `sigVer` vectors for ML-DSA-44 and the 37.0 vectors verify here, in `verify.py` (after 37.7) and in torchwood, and a signature made by torchwood verifies here. The Ed25519 paths are byte-identical: the E36 note and manifest tests reproduce the fixture and the 37.0 gate stays green. `cargo deny`, the dependency-closure check, the export-control check and the five feature shapes pass, and the record states the lockfile diff (new crates, the `ctutils` bump) and the advisories of the pinned version. Planted reds: a policy that requires ML-DSA-44 accepts an Ed25519-only head; a signature under the wrong context verifies; a v2 manifest with its ML-DSA entry stripped under a requirement is accepted."
 covers = ["E37-REQ-03"]
 okrs = ["OKR-2"]
@@ -77,7 +77,7 @@ references = [
   "tool — https://crates.io/crates/ml-dsa (0.1.3, Apache-2.0 OR MIT, read 2026-12-25)",
   "advisory — https://rustsec.org/advisories/RUSTSEC-2025-0144.html (opened 2026-12-25)",
 ]
-notes = ["Waits on OD-2, OD-3 and OD-4a (all open). The spine requires a ruling before the story that adds a dependency. The library has not been independently audited by its README's own statement; the cross-implementation vectors are the compensation, and signing-side advisories do not reach a verify-only use. If OD-4a is B this story and 37.7 move and the witness lane runs on Ed25519 and type 0x04 only; 37.4 and 37.5 refuse a type 0x06 key at boot until this story has landed."]
+notes = ["Decided by the operator, 2026-12-25: OD-2 E, OD-3 (`ml-dsa` =0.1.3, verify only) and OD-4a yes. The spine requires a ruling before the story that adds a dependency. The library has not been independently audited by its README's own statement; the cross-implementation vectors are the compensation, and signing-side advisories do not reach a verify-only use. 37.4 and 37.5 refuse a type 0x06 key at boot until this story has landed."]
 
 [[entry]]
 id = 3
@@ -188,7 +188,7 @@ references = [
   "architecture — _bmad-output/initiative-proven-composable-host/tickets/epic-37-anchor-algorithms-and-evidence-tail/arch-epic-epic-37-anchor-algorithms-and-evidence-tail/contract.yaml (algorithm_set, downgrade_refusal)",
   "standard — https://csrc.nist.gov/pubs/fips/204/final",
 ]
-notes = ["Waits on OD-2 and OD-4a (open). Written from FIPS 204, not from the Rust crate: E36's independence gate forbids shared source, and the same discipline applies. `hashlib.shake_128` and `shake_256` are standard library and `hashlib` is already on the import allow-list."]
+notes = ["Decided by the operator, 2026-12-25: OD-2 E and OD-4a yes. Written from FIPS 204, not from the Rust crate: E36's independence gate forbids shared source, and the same discipline applies. `hashlib.shake_128` and `shake_256` are standard library and `hashlib` is already on the import allow-list."]
 
 [[entry]]
 id = 8
@@ -210,7 +210,7 @@ references = [
   "spec — https://c2sp.org/tlog-proof (untagged, last commit 2026-11-11, read 2026-12-25)",
   "tool — https://github.com/FiloSottile/torchwood/blob/main/spicy.go (read 2026-12-25)",
 ]
-notes = ["Waits on OD-5 and OD-6 (both open). The PRD sentence says receipt; the architect and the reviewer both recommend the honest name and amending the sentence. An outside tool verifies the checkpoint, the cosignatures and the inclusion of a leaf hash, not the rows; E37 does not claim OKR-2 Excellent."]
+notes = ["Decided by the operator, 2026-12-25: OD-5 A and OD-6 yes. The PRD sentence says receipt; the architect and the reviewer both recommend the honest name and amending the sentence. An outside tool verifies the checkpoint, the cosignatures and the inclusion of a leaf hash, not the rows; E37 does not claim OKR-2 Excellent."]
 
 [[entry]]
 id = 9
@@ -254,7 +254,7 @@ references = [
   "prd — _bmad-output/initiative-proven-composable-host/prd-proven-composable-host/prd-proven-composable-host.md (OKR-2)",
   "tool — https://github.com/FiloSottile/torchwood/blob/main/cmd/litewitness/README.md (read 2026-12-25)",
 ]
-notes = ["Waits on OD-1 and OD-6 (open). Absorbs the review's reference-witness CI run; the recorded exchange with a witness on a public list is an operator task and a claim boundary, not a build gate: a person registers the log (the participation page says maintainers may ignore requests from AI agents and no production list exists). The journey does not wait on 37.11 or on any invariant story. Whether a litewitness leg fits the 20-minute hermetic budget is unconfirmed; if the ML-DSA leg exists (37.11) it is added then."]
+notes = ["Decided by the operator, 2026-12-25: OD-1 A and OD-6 yes. Absorbs the review's reference-witness CI run; the recorded exchange with a witness on a public list is an operator task and a claim boundary, not a build gate: a person registers the log (the participation page says maintainers may ignore requests from AI agents and no production list exists). The journey does not wait on 37.11 or on any invariant story. Whether a litewitness leg fits the 20-minute hermetic budget is unconfirmed; if the ML-DSA leg exists (37.11) it is added then."]
 
 [[entry]]
 id = 11
@@ -277,4 +277,4 @@ references = [
   "architecture — _bmad-output/initiative-proven-composable-host/tickets/epic-37-anchor-algorithms-and-evidence-tail/arch-epic-epic-37-anchor-algorithms-and-evidence-tail/contract.yaml (algorithm_set, downgrade_refusal, controls)",
   "architecture — _bmad-output/initiative-proven-composable-host/arch-spine-proven-composable-host/arch-spine-proven-composable-host.md (AD-2, AD-6, SQ-3)",
 ]
-notes = ["Waits on OD-2, OD-3 and OD-4b (all open); recommended deferred to the next minor (OD-4b B). Nothing else in the epic depends on it: the witness lane, the verifier and the release journey are complete without it. Table order puts it last; its prerequisites are 37.2, 37.7 and 37.3."]
+notes = ["Deferred to the next minor: OD-4b was decided no for v1.2.0 by the operator, 2026-12-25 (with OD-2 E and OD-3); the entry stays so the work is not lost. Nothing else in the epic depends on it: the witness lane, the verifier and the release journey are complete without it. Table order puts it last; its prerequisites are 37.2, 37.7 and 37.3."]

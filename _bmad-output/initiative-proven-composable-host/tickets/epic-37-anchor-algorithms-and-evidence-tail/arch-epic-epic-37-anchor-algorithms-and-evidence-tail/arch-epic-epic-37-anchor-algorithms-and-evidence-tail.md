@@ -19,7 +19,7 @@ sources:
 
 # Anchor, algorithms and evidence tail: technical design
 
-Winston's design for [the epic](../epic-37-anchor-algorithms-and-evidence-tail.md); [contract.yaml](contract.yaml) holds the shapes and the stories are in [tickets.toml](../tickets/tickets.toml). The binding parents are spine AD-2, AD-6 and AD-10 (with AD-3, AD-11, AD-12 and AD-15) and E36's `maos.e36.seams` v1.6.1, whose frozen items E37 leaves as they are. **Nothing is built and no operator decision is taken here.** Nine operator decisions (OD-1 to OD-8, with OD-4 split into 4a and 4b; section 3) are open; each has options, evidence and the architect's recommendation next to the independent reviewer's. Everything else is the architect's engineering decision inside the spine, with its reason (section 2).
+Winston's design for [the epic](../epic-37-anchor-algorithms-and-evidence-tail.md); [contract.yaml](contract.yaml) holds the shapes and the stories are in [tickets.toml](../tickets/tickets.toml). The binding parents are spine AD-2, AD-6 and AD-10 (with AD-3, AD-11, AD-12 and AD-15) and E36's `maos.e36.seams` v1.6.1, whose frozen items E37 leaves as they are. **Nothing is built.** Nine operator decisions (OD-1 to OD-8, with OD-4 split into 4a and 4b; section 3) were **Decided by the operator, 2026-12-25**, each as recommended; the register keeps the options, the evidence and the architect's recommendation next to the independent reviewer's. Everything else is the architect's engineering decision inside the spine, with its reason (section 2).
 
 **v1.1.0** answers the independent review `FableAnchor` (twelve findings; section 18 says what each changed and where the architect disagrees). Code was read in the read-only worktree `/mnt/build/wt/36.6` (E36 stories 36.4 and 36.6 built, commit e2923b49) and in `tools/verify-evidence/verify.py` on 2026-12-25; paths with no prefix are relative to that worktree. Every outside fact carries its link and the date it was read. Section 17 lists what could not be confirmed. No build, test, benchmark or witness exchange was run.
 
@@ -72,7 +72,7 @@ The architect's decisions inside the spine; each can change without a frozen E36
 
 ## 3. Operator decisions
 
-All open. "Holds" names the stories that cannot start, or for 37.0 cannot freeze the golden set, before the decision. The first recommendation is the architect's, the second the reviewer's (`FableAnchor`); where they differ it says so.
+All nine rows were **Decided by the operator, 2026-12-25** (list after the table); no story waits on an open decision any more. "Holds" below records the stories each row held before the ruling. The first recommendation is the architect's, the second the reviewer's (`FableAnchor`).
 
 | ID | Question | Options and consequence | Evidence | Recommendations | Holds |
 |---|---|---|---|---|---|
@@ -85,6 +85,18 @@ All open. "Holds" names the stories that cannot start, or for 37.0 cannot freeze
 | **OD-6** | May CI use Go and `filippo.io/torchwood` (reference witness and independent reader)? | **A.** Yes, for 37.8 and 37.10 only, pinned by module hash, never in a shipped binary. **B.** No: tests use an in-repo witness (OD-1 D) and "another tool reads it" is not shown by an outside tool. | torchwood's licence read from the GitHub licence API (BSD-3-Clause, 2026-12-25); that a Go toolchain and the witnesses run offline in the CI image is not verified. | Architect **A**. Reviewer **A**. Same. | 37.8, 37.10 |
 | **OD-7** | I1: what a Worker launch does after kernel mediation refuses | **A.** Refuse except the absent `proc.exec` grant. **B.** Keep host-grant authority as a documented exception. **C (the recommendation of both).** Decide outside E37 under the 21-10 owner. | `crates/maos-bin/src/worker_spawn.rs:902-912`, `:1755-1779`, `:908`: the absent grant still spawns with no token, so neither A nor B closes I1; `docs/invariants/I1.md` names the gap as owed. | Architect **C** (changed from A in v1.0.0: the review's evidence is right). Reviewer **C**. Same. | none in E37 |
 | **OD-8** (PRD OQ-16) | Who owns the I1, I2 and I4 witness gaps, and is the slice count right? | **A.** The gaps stay in E37 as three more stories. **B.** They go to the invariant-ledger owner 21-10 under OKR-1; E37 is eleven stories and one deferrable. | The PRD lists the gaps under E37 and sizes the epic at about 10; the gaps are invariant-test witnesses that share no code with the anchor and may touch the kernel (AD-1). | Architect **B** (changed from A in v1.0.0). Reviewer **B** with the merges. Same. | 37.0 |
+
+**Decided by the operator, 2026-12-25:**
+
+* **OD-1 A.** A pinned reference witness (`litewitness`) runs in CI for every automated test, plus one recorded run against a witness on the witness-network testing or staging list; the production witness is named by the operator, no default.
+* **OD-2 E.** ML-DSA-44 is verified everywhere now (standalone verifier, Rust, witness `0x06` lines, trust v2, v2 manifests read); Host signing later.
+* **OD-3.** The `ml-dsa` crate pinned `=0.1.3`, verification only.
+* **OD-4a.** Yes: v1.2.0 carries ML-DSA-44 verification and the reading of the audit v2 schemas.
+* **OD-4b.** No for v1.2.0: Host signing and the v2 writers wait for the next minor; story 37.11 is deferred and stays in the table.
+* **OD-5 A.** One `c2sp.org/tlog-proof` per logged row, under the name **inclusion-proof export**. The PRD and the epic's Done when still say "receipts" and should be amended; neither file is changed here.
+* **OD-6.** Yes: Go and torchwood, CI only, pinned by module hash, never in a shipped binary.
+* **OD-7.** The I1 Worker-launch rule is decided outside E37.
+* **OD-8 B.** The I1, I2 and I4 witness gaps move to 21-10 under OKR-1 (the hand-over is a note in `_bmad-output/implementation-artifacts/21-10-invariant-ledger-proofs.md`); E37 is eleven stories plus the deferred signing story.
 
 ## 4. Seam W1: the witness protocol
 
@@ -329,7 +341,7 @@ Planted reds for the verifier and the golden set live in their stories: a cosign
 
 Table order is build order. Full text, acceptance and planted reds are in [tickets.toml](../tickets/tickets.toml).
 
-| Story | What | After | Waits on |
+| Story | What | After | Held before the ruling (all decided 2026-12-25) |
 |---|---|---|---|
 | 37.0 | Golden set, E36 pin and the fixture-unchanged gate, frozen before any code | 36.5 | OD-1, OD-2, OD-5, OD-8 |
 | 37.1 | Witness wire codecs and cosignature messages (pure, offline) | 37.0 | |
