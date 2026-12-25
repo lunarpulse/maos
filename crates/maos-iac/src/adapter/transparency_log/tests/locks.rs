@@ -11,9 +11,9 @@ use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
-const MODE: &str = "MAOS_SCRUB_TEST_MODE";
-const DB: &str = "MAOS_SCRUB_TEST_DB";
-const FLAG: &str = "MAOS_SCRUB_TEST_FLAG";
+const MODE: &str = "SCRUB_TEST_MODE";
+const DB: &str = "SCRUB_TEST_DB";
+const FLAG: &str = "SCRUB_TEST_FLAG";
 
 /// The body of every child. Run only by [`spawn`].
 #[test]

@@ -3,7 +3,7 @@ title: 'pch/36.2-B A scrub leaves a signed receipt and never changes the tree'
 type: feature
 ticket: '2B'
 created: '2026-12-25'
-status: done
+status: built
 baseline_revision: '26ba3e44'
 route: full
 route_source: auto
