@@ -1,18 +1,56 @@
-# Epic 38 "Host foreign agents": agreed stories in build order (table order is build order).
-# The real-case corpus is frozen before the epic starts (epic entry condition); it is not a story and this index does not create it.
-# Numeric `after` values refer only to E38 stories; cross-epic prerequisites are in the descriptions.
-# Each story's kernel forecast is 0 (design, kernel ledger). `moves` names the invariant or key result a story moves;
-# `fault_witness` names the planted failure for each control the story adds.
+# Epic 38 "Host foreign agents": ten stories in build order (table order is build order). Refined on 2026-12-25 after OD-1 was ruled
+# (operator, 2026-12-25: Docker Agent v1.174.0, Apache-2.0). OD-2 (binary), OD-3 (image staging) and OD-4 (paid recording, default none) are open;
+# they hold the corpus freeze, which is the epic's entry condition and not a story.
+# Numeric `after` values refer only to E38 stories; cross-epic prerequisites are named in `needs`.
+# Each story's kernel forecast is 0 (design, kernel ledger).
+# Fields: `acceptance` = observable results; `anchors` = `path:line` opened in the main-line tree (HEAD 0ebb5961, 2026-12-25), unless a
+# `docker-agent@v1.174.0:` prefix, which names the real agent's source at its tag; `planted_reds` = one planted failure per control, each
+# with the red it must produce; `paid_call` = none for every story, with the replayed alternative; `context` = bare paths as in Epic 43.
+# The real agent speaks ACP only. The `container` form (ADR-032 frames) therefore has no real-agent witness: it is witnessed with a fixture
+# container that speaks ADR-032, and C3 keeps that fixture out of the real case.
 
 [[entry]]
 id = 1
 type = "story"
 title = "Land the single manifest, wrapper and WIT bump"
-description = "Schema 10, `[cli_wrapper]` 3 and `maos:spirit@2.5.0` land once, additively, exactly as the contract states: the `container` class form with its `[container]` table, `protocol = \"acp\"` with `[cli_wrapper.acp]`, the `capabilities.inference` and `capabilities.tool_call` tables, the `inference` and `tool-call` interfaces and the new `spirit-agent` world. The Host registers both interface versions behind one implementation, schema 9, wrapper 2 and 2.4.0 guests need nothing new, `ABI_VERSION` stays 1, and `STABILITY.md`, the ABI baseline and the version-history table are regenerated. It runs after the corpus freeze (epic entry condition) and nothing else in E38 edits these files afterwards."
-verify = "`cargo xtask check-fixture-frozen` passes with the real-case row frozen and fails a planted edit to its frozen tree and a planted pre-freeze listing of a shared path; schema 9 manifests, wrapper 2 and a built WIT 2.4.0 guest load and run unchanged on the new Host; each valid new declaration parses and each malformed one is refused (container with an absolute, `..` or NUL executable, a missing or default-only `image_pin`, `acp` without `[cli_wrapper.acp]`, a model table on schema 9, a foreign enum value in a native manifest, an unknown key); a spirit-agent component without its declaration fails instantiation with `incompatible_world`; the ABI diff shows version 1 unchanged and `stability-matrix --check` passes."
+description = "Schema 10, `[cli_wrapper]` 3 and `maos:spirit@2.5.0` land once, additively, exactly as the contract states: the `container` class form with its `[container]` table, `protocol = \"acp\"` with `[cli_wrapper.acp]`, the `capabilities.inference` and `capabilities.tool_call` tables, the `inference` and `tool-call` interfaces and the new `spirit-agent` world. The Host registers both interface versions behind one implementation, schema 9, wrapper 2 and 2.4.0 guests need nothing new, `ABI_VERSION` stays 1, and `STABILITY.md`, the ABI baseline and the version-history table are regenerated. The component compile check learns the two new interface ids and still refuses an unsupported major. A package for the real agent (an ACP Worker whose `argv_prefix` is `serve acp /agent.yaml`, whose env holds `TELEMETRY_ENABLED=false`, `DOCKER_AGENT_HIDE_TELEMETRY_BANNER=1` and `DOCKER_AGENT_NO_TOUR=1`, and whose fs names are plain names) is one of the valid declarations the parser must accept. It runs after the corpus freeze (epic entry condition) and nothing else in E38 edits these files afterwards."
+verify = "`cargo xtask check-fixture-frozen` passes with the real-case row frozen and fails a planted edit to its frozen tree and a planted pre-freeze listing of a shared path; schema 9 manifests, wrapper 2 and a built WIT 2.4.0 guest load and run unchanged on the new Host with the same verdicts as the pre-change baseline; each valid new declaration parses and each malformed one is refused with a typed error naming the field (container with an absolute, `..` or NUL executable, a missing or default-only `image_pin`, `acp` without `[cli_wrapper.acp]`, a model table on schema 9, a foreign enum value in a native manifest, an unknown key, an env name starting `MAOS_`, 17 env entries); a spirit-agent component without its declaration fails instantiation with `incompatible_world`; the ABI diff shows version 1 unchanged and `stability-matrix --check` passes."
+acceptance = [
+  "AC1: with the real-case row frozen, `cargo xtask check-fixture-frozen` exits 0; after one byte of `crates/maos-eval/fixtures/real-case-v1/` changes it exits non-zero and names the file; after a shared path (`crates/maos-bin/src/main.rs`) is added to the order rule's implementation paths it exits non-zero with `epic-order-weakened` or the order finding for that path.",
+  "AC2: every schema 9 manifest, wrapper 2 manifest and the built 2.4.0 guest in the existing corpus load and run on the new Host with admission verdicts and frame traces equal to the recorded pre-change baseline.",
+  "AC3: the container form, the ACP worker (including the real-agent package shape above), the inference table and the tool table each parse, and re-serialise to the same declaration.",
+  "AC4: each malformed declaration in the verify line is refused with a typed error that names the field; none is accepted by dropping the field.",
+  "AC5: a `spirit-agent` component that imports `inference` or `tool-call` without its manifest table fails instantiation with `incompatible_world` before any call; a 2.4.0 guest still gets world `spirit`; a component importing a `maos:spirit` major other than 2 is still refused.",
+  "AC6: `ABI_VERSION` reads 1; `STABILITY.md`, the ABI baseline snapshot and the version-history row are regenerated and `cargo xtask stability-matrix --check` exits 0.",
+]
+anchors = [
+  "crates/maos-spirit-abi/src/lib.rs:74 — ABI_VERSION = 1 (stays)",
+  "crates/maos-spirit-abi/src/lib.rs:134 — MANIFEST_SCHEMA_VERSION = 9 (becomes 10); :183 and :199 — the max-supported constants that follow it",
+  "crates/maos-manifest/src/manifest.rs:232-247 — ClassSection and its `forms` field",
+  "crates/maos-manifest/src/manifest.rs:502-513 — the form whitelist `rust-inproc | subprocess | wasm-component` that gains `container`",
+  "crates/maos-manifest/src/manifest.rs:94-99 — `[sandbox].image_pin` optional, defaults to the lock default (container makes it required and never default)",
+  "crates/maos-manifest/src/manifest.rs:465-470 — the fail-closed MIN and MAX schema range check; :385-399 — `warn_n_minus_1_degradations` and its `POST_V1_SCHEMA_SECTIONS` list, which the new sections join",
+  "wit/spirit.wit:36 — `package maos:spirit@2.4.0;`",
+  "crates/maos-wasm-host/src/compile.rs:33-38 — the IncompatibleWorld text names 2.4.0; :105-116 — the interface prefixes it recognises (frames, recall, context, skills, lifecycle) and must extend",
+  "crates/maos-bin/src/spirit_session.rs:1268 — the `incompatible_world` refusal code",
+  "xtask/frozen-fixtures.toml:10 and :32 — the first `[[fixture]]` row and the `[[epic_order]]` rule E38 adds one of each",
+  "xtask/src/check_fixture_frozen.rs:743 — `log_hashes` walks `--full-history` of each listed path; :783 — `check_commit_order`",
+  "STABILITY.md (repository root) — regenerated",
+]
+planted_reds = [
+  "frozen fixture — flip one byte under real-case-v1; `check-fixture-frozen` must exit non-zero naming the file",
+  "order rule — list a shared path in the implementation paths; the check must fail the pre-freeze commits that touch it",
+  "manifest declarations — the 14 malformed cases in the verify line, each a separate test that must fail with its own typed error",
+  "world gate — a spirit-agent guest with an undeclared `inference` import must fail `incompatible_world` at instantiation, not at call",
+  "compatibility — a schema 9 manifest carrying `[container]` or a model table must be refused, proving the bump is conditional on schema",
+]
+paid_call = "None. No model, no agent; the real-case row is read, not run."
 covers = ["R1"]
+okrs = ["OKR-3"]
+invariants = ["INV-8", "INV-10"]
 moves = "INV-10 (compatibility), INV-8 (golden set first)"
-fault_witness = "the malformed-declaration set and the undeclared-import instantiation failure above"
+context = ["crates/maos-manifest/src/manifest.rs", "crates/maos-spirit-abi/src/lib.rs", "wit/spirit.wit", "crates/maos-wasm-host/src/compile.rs", "crates/maos-bin/src/spirit_session.rs", "xtask/frozen-fixtures.toml", "xtask/src/check_fixture_frozen.rs", "STABILITY.md"]
+needs = ["corpus frozen in the fixture register (epic entry condition; OD-2 and OD-3 ruled)"]
 after = []
 hitl = true
 risk = "high"
@@ -23,56 +61,170 @@ references = [
   "architecture — _bmad-output/initiative-proven-composable-host/tickets/epic-38-host-foreign-agents/arch-epic-epic-38-host-foreign-agents/arch-epic-epic-38-host-foreign-agents.md (D1, D11, Entry condition)",
   "architecture — _bmad-output/initiative-proven-composable-host/arch-spine-proven-composable-host/arch-spine-proven-composable-host.md (AD-6, AD-12)",
 ]
+notes = ["Decision (operator, 2026-12-25): OD-1 A, Docker Agent v1.174.0, releases this story once OD-2 and OD-3 are ruled and the corpus froze.", "Fact that changed the story: the real agent is an ACP Worker, so the package-shape check uses the ACP form; the manifest env rule (16 entries, no MAOS_ prefix, non-secret) already fits the three variables the agent needs (docker-agent@v1.174.0: pkg/telemetry/utils.go:31-33, cmd/root/root.go:100)."]
 
 [[entry]]
 id = 2
 type = "story"
 title = "Admit a foreign package through the shared launch gate and carry one verified artifact to launch"
-description = "Extend the launch gate list (E35.7) for the `container` and ACP forms: publisher pin (E35.6), signature, manifest, the new `foreign_agents` switch, the verified lock selected by `image_pin` through `resolve_pin` (never the default entry), executable shape, declared scopes, fs-root names mapped by the new `foreign_fs_roots` key and refused when they overlap a protected root, tool names that the new `foreign_tools` catalogue classifies `cost = free`, an image configuration with no declared volume and no health check (judged by `image inspect` on the pinned digest), and the AD-5 budget policy (E35.5) as a gate verdict in both switch positions. The gate builds one `ForeignLaunchArtifact`; the artifact gate dispatches on form so no foreign form needs a WASM engine or a held component. `validate --host` and boot evaluate the same gate. Starting a run and refusing a paid attempt are witnessed in 38.3, 38.5 and 38.8, where launch and dispatch exist. Adds the failure-mode row `foreign_admission`."
-verify = "A signed non-WASM container package and an ACP package pass `maos preflight` and `validate --host` with the same verdict as the boot gate for unchanged state, with no WASM engine and no component held, and yield one artifact whose pin, executable and shim digest the test reads back; a non-default signed pin is selected by name, and an unsigned, unlisted or default-only pin is refused; rewriting package and pin file, an unstaged image, the `foreign_agents` key absent, an unknown fs-root name, a root equal to, containing or inside a protected root, a tool absent from the catalogue, an image declaring a volume, an image declaring a health check and a missing budget under `refuse` each refuse with no container created; under the default switch the verdict is accepted with the `unbudgeted` warning; an explicit zero is accepted."
+description = "Extend the launch gate list (E35.7) for the `container` and ACP forms: publisher pin (E35.6), signature, manifest, the new `foreign_agents` switch, the verified lock selected by `image_pin` through `resolve_pin` (never the default entry), executable shape, declared scopes (a loopback scope needs the existing `outbound_private` declaration), fs-root names mapped by the new `foreign_fs_roots` key and refused when they overlap a protected root, tool names that the new `foreign_tools` catalogue classifies `cost = free`, an image configuration with no declared volume and no health check (judged by `image inspect` on the pinned digest), and the AD-5 budget policy (E35.5) as a gate verdict in both switch positions. The gate builds one `ForeignLaunchArtifact`; the artifact gate dispatches on form so no foreign form needs a WASM engine or a held component. `validate --host` and boot evaluate the same gate. Starting a run and refusing a paid attempt are witnessed in 38.3, 38.5 and 38.8, where launch and dispatch exist. Adds the failure-mode row `foreign_admission`. With the ruled agent the image is `FROM scratch` with the agent binary, `LICENSE` and `agent.yaml`: the volume and health-check refusal is witnessed on the real image's configuration and on fixture images that declare each, and the lock entry is signed by a CI test key (OD-3)."
+verify = "A signed non-WASM container package and an ACP package pass `maos preflight` and `validate --host` with the same verdict as the boot gate for unchanged state, with no WASM engine and no component held, and yield one artifact whose pin, executable, argv, env, shim digest and budget standing the test reads back; a non-default signed pin is selected by name, and an unsigned, unlisted or default-only pin is refused; rewriting package and pin file, an unstaged image, the `foreign_agents` key absent, an unknown fs-root name, a root equal to, containing or inside a protected root, a tool absent from the catalogue, an image declaring a volume, an image declaring a health check, a loopback egress scope with no `outbound_private` declaration and a missing budget under `refuse` each refuse with no container created; under the default switch the verdict is accepted with the `unbudgeted` warning; an explicit zero is accepted; the real image's configuration (from the staged image, OD-3) shows no volume and no health check and is accepted."
+acceptance = [
+  "AC1: for each of the container package and the ACP package, `maos preflight`, `validate --host` and the boot gate return the same disposition and the same ordered gate list for unchanged state, and `wasm_engine` is false in all three.",
+  "AC2: the one `ForeignLaunchArtifact` the gate returns carries pin name, image digest, executable, argv, env, egress scopes, fs roots with mode, tool names, shim sha256 and budget standing; a test reads each back and finds no value re-read from disk by the launch.",
+  "AC3: a lock with two signed entries admits the package that names the non-default one and returns that entry's digest; naming the default entry's pin by omission refuses.",
+  "AC4: each refusal in the verify line returns its typed code and the runtime stub records zero `create` calls.",
+  "AC5: with `budget_refusal = refuse` a subject with no budget entry is refused `budget_absent`; with the key absent the verdict is accepted plus the `unbudgeted` warning; an explicit zero is accepted in both positions.",
+  "AC6: the real image configuration read through `image inspect --format '{{json .Config}}'` has no `Volumes` and no `Healthcheck` keys; a fixture image with `VOLUME /data` and one with `HEALTHCHECK` each refuse, at admission and again just before create.",
+  "AC7: a loopback egress scope in the manifest with `outbound_private` absent refuses at admission before a process exists; with the declaration present the same package is accepted.",
+]
+anchors = [
+  "crates/maos-bin/src/launch_preflight.rs:44-48 — the Gate enum, `LaunchArtifact` the foreign forms must branch before",
+  "crates/maos-bin/src/launch_preflight.rs:163-168 — `Artifact` is the WASM LaunchArtifact (an uninhabited type without the wasm-host feature); becomes an enum of Wasm and Foreign",
+  "crates/maos-bin/src/launch_preflight.rs:229-231 — `deps.wasm_engine`; :507-540 — `launch_artifact`, whose `!deps.wasm_engine` refusal at :527 is the one foreign forms must skip",
+  "crates/maos-kernel-core/src/security/sandbox/t3/image_lock.rs:101-109 and :129 — `default_entry`; :109-124 — `resolve_pin` matches `entry.image_uri == name`; :152 and :163 — `load_and_verify_lock(_at)`",
+  "crates/maos-kernel-core/src/security/sandbox/t3/image_verify.rs:17-27 — the Ed25519 trust anchor read from `MAOS_T3_IMAGE_TRUST_ANCHOR_PUB_HEX`; :107 — `inspect_image_sha`",
+  "crates/maos-kernel-core/src/security/sandbox/t3/spawn.rs:325 — `ensure_rootless`; :375-382 — the digest compare spawn_t3 repeats",
+  "crates/maos-bin/src/worker_spawn.rs:1619-1622 — the Worker launch takes `default_entry()` (the behaviour a foreign run must not inherit)",
+  "crates/maos-bin/src/budget_gate.rs:126-146 — `standing`; :151 — `warn_unbudgeted`; crates/maos-bin/src/host_config.rs:138 — `budget_refusal` absent means warn",
+  "crates/maos-bin/src/publisher_trust.rs:99-146 — pins file read and parse (E35.6)",
+  "docs/controls/failure-modes.toml:15-57 — the row shape `foreign_admission` follows (id, guards, failure_mode, undecidable, codes, tests, holds, owner)",
+]
+planted_reds = [
+  "publisher and signature — a package re-signed by an unpinned key; must refuse before any gate after it",
+  "pin selection — a package naming the default entry by omission, and one naming an unlisted pin; both refuse",
+  "package and pin rewrite — edit the package and its pin file together; must refuse on the signature",
+  "staging — an unstaged image; must refuse, runtime stub sees no create",
+  "foreign_agents switch — key absent; both forms refuse",
+  "fs roots — an unknown name, a root equal to, containing and inside a protected root; four refusals",
+  "tools — a tool absent from `foreign_tools`; must refuse unpriced",
+  "image configuration — fixture images declaring a volume and a health check; each refuses at admission and at pre-create",
+  "egress — a loopback scope with no `outbound_private` declaration; must refuse",
+  "budget — missing budget under `refuse`; must refuse `budget_absent`",
+]
+paid_call = "None. The real image is read through `image inspect` only; no container is started in this story."
 covers = ["R2"]
+okrs = ["OKR-3", "OKR-1"]
+invariants = ["INV-3", "INV-5"]
 moves = "INV-5 (fail closed), INV-3 (same governance), OKR-1 hole 5 parity"
-fault_witness = "each refusal above, with no container created"
+context = ["crates/maos-bin/src/launch_preflight.rs", "crates/maos-bin/src/host_config.rs", "crates/maos-bin/src/budget_gate.rs", "crates/maos-bin/src/publisher_trust.rs", "crates/maos-kernel-core/src/security/sandbox/t3/image_lock.rs", "crates/maos-kernel-core/src/security/sandbox/t3/image_verify.rs", "docs/controls/failure-modes.toml"]
+needs = ["E35.5 (budget gate), E35.6 (publisher pin), E35.7 (launch preflight)", "OD-3 ruled: the staged real image and the signing key of its lock entry", "the digest of the image must reproduce on two machines; if it does not, OD-3 falls to option C"]
 after = [1, "35.5", "35.6", "35.7"]
 hitl = false
 risk = "high"
 refine = true
 plan_checkpoint = true
 references = [
-  "architecture — _bmad-output/initiative-proven-composable-host/tickets/epic-38-host-foreign-agents/arch-epic-epic-38-host-foreign-agents/contract.yaml (admission, host_configuration, durable_operations.protected_roots)",
+  "architecture — _bmad-output/initiative-proven-composable-host/tickets/epic-38-host-foreign-agents/arch-epic-epic-38-host-foreign-agents/contract.yaml (admission, host_configuration, durable_operations.protected_roots, real_agent)",
   "architecture — _bmad-output/initiative-proven-composable-host/tickets/epic-38-host-foreign-agents/arch-epic-epic-38-host-foreign-agents/arch-epic-epic-38-host-foreign-agents.md (D2, D3, D10)",
   "architecture — _bmad-output/initiative-proven-composable-host/arch-spine-proven-composable-host/arch-spine-proven-composable-host.md (AD-5, AD-7, AD-15)",
 ]
+notes = ["Facts that changed the story: the release ships no checksum or signature, so the pin's trust root is the digest in the signed lock entry (OD-2, OD-3), not a publisher signature; the real image is `FROM scratch`, so the volume and health-check refusal has a real positive case.", "The container form has no real-agent witness (the agent speaks ACP only); its admission uses a fixture ADR-032 image."]
 
 [[entry]]
 id = 3
 type = "story"
 title = "Authorize every foreign network send with a permit bound to the actual request"
-description = "A foreign run's proxy is built from a profile whose constructor takes an `OperationGate` by value, and holds credentials per exact vetted provider authority and none for any other destination. Before sending, the proxy builds one operation from the vetted destination, the effective head and the one buffered body it holds; the gate checks run liveness, capability and scope, policy and, as immediate refusals in this story, an active halt and a required approval, appends the decision row (with a Host-issued `operation_id`) and returns a one-use permit over the whole operation. The send recomputes the digest and re-reads halt and stop state at that instant. Free routes (non-POST, non-provider destinations, token counts, anything the meter calls Unmetered) are decided like billable ones. The meter still runs after the gate and reserves before upstream bytes; a zero budget refuses a paid attempt there. Existing CLI Worker proxies are unchanged. Refusals of a foreign lease, including those before the gate, log only a closed reason and Host-owned identifiers through a foreign sink, never the requested destination. The proxy's buffering, transfer-encoding and redirect refusals are preserved. Adds the row `foreign_operation_gate` and the `foreign.<run>.op.<seq>` rows."
-verify = "Against listening stubs, an in-scope GET to a declared tool destination, a POST to a declared provider and a token-count request each reach their stub once with a decision and never without one; with the gate unreachable, the log append failing, a halt active and approval required, the same requests are refused with typed codes and the stubs see zero connections and zero bytes; a halt raised after the permit was issued and before the write stops that request; a same-length replacement body, a changed header, a permit used twice and a permit for another operation are each refused; on one run the synthetic provider credential reaches the provider stub and does not reach the tool stub; a request outside the declared scope is refused `foreign_scope_denied`; a paid POST under a zero budget is refused `budget_zero` with no arrival and a refused row carrying the same `operation_id` as its decided row; a foreign proxy cannot be constructed without a gate (compile-fail test); a marker placed in a requested destination, path and header of refused requests (invalid head, unsafe resolution, out-of-scope, gate refusal) appears in no decoded refusal row; rows hold no path text, query, header or body."
+description = "A foreign run's proxy is built from a profile whose constructor takes an `OperationGate` by value, and holds credentials per exact vetted provider authority and none for any other destination. Before sending, the proxy builds one operation from the vetted destination, the effective head and the one buffered body it holds; the gate checks run liveness, capability and scope, policy and, as immediate refusals in this story, an active halt and a required approval, appends the decision row (with a Host-issued `operation_id`) and returns a one-use permit over the whole operation. The send recomputes the digest and re-reads halt and stop state at that instant. Free routes (non-POST, non-provider destinations, token counts, anything the meter calls Unmetered) are decided like billable ones. The meter still runs after the gate and reserves before upstream bytes; a zero budget refuses a paid attempt there, and a request with no output cap is refused `budget_liability` because the real agent sends `max_tokens` only when its model entry sets it. Existing CLI Worker proxies are unchanged. Refusals of a foreign lease, including those before the gate, log only a closed reason and Host-owned identifiers through a foreign sink, never the requested destination. The proxy's buffering, transfer-encoding and redirect refusals are preserved, and a streamed (server-sent events) reply is still forwarded chunk by chunk and settled from its final usage chunk. Adds the row `foreign_operation_gate` and the `foreign.<run>.op.<seq>` rows."
+verify = "Against listening stubs, an in-scope GET to a declared tool destination, a POST to a declared provider and a token-count request each reach their stub once with a decision and never without one; with the gate unreachable, the log append failing, a halt active and approval required, the same requests are refused with typed codes and the stubs see zero connections and zero bytes; a halt raised after the permit was issued and before the write stops that request; a same-length replacement body, a changed header, a permit used twice and a permit for another operation are each refused; on one run the synthetic provider credential reaches the provider stub and does not reach the tool stub; a request outside the declared scope is refused `foreign_scope_denied`; a paid POST under a zero budget is refused `budget_zero` and one with no output cap `budget_liability`, each with no arrival and a refused row carrying the same `operation_id` as its decided row; a streamed provider reply reaches the client in order and the attempt settles once; a foreign proxy cannot be constructed without a gate (compile-fail test); a marker placed in a requested destination, path and header of refused requests (invalid head, unsafe resolution, out-of-scope, gate refusal) appears in no decoded refusal row; rows hold no path text, query, header or body."
+acceptance = [
+  "AC1: a GET to a declared tool destination, a POST to a declared provider and a token-count POST each arrive at a counting stub exactly once, each preceded by one `foreign.<run>.op.<seq>:decided` row whose operation id the stub received in `X-Maos-Operation-Id` (declared loopback witness destinations only, with `foreign_operation_id_header = on`).",
+  "AC2: with the gate unreachable, with the decision append failing (`foreign_log_unavailable`), with a halt active (`foreign_halt_active`) and with approval required (`foreign_approval_required`), the same three requests are refused with those codes and every stub reports zero connections and zero bytes.",
+  "AC3: a halt raised between permit issuance and the send makes that request fail `foreign_run_not_live` or the halt code with zero bytes at the stub; a body of equal length and different content, a changed header, a second use of a permit and a permit issued for another operation are each refused and the stub sees nothing.",
+  "AC4: in one run the provider stub receives `Authorization` carrying the synthetic credential and the tool stub receives none.",
+  "AC5: a request whose authority matches no declared scope is refused `foreign_scope_denied`.",
+  "AC6: with budget zero a paid POST is refused `budget_zero`; a paid POST whose body has neither `max_tokens` nor `max_completion_tokens` and whose price row has no ceiling is refused `budget_liability`; in both cases the decided row exists, a refused row with the same operation id follows, and no byte reaches the stub.",
+  "AC7: a three-chunk server-sent-events reply with a final usage chunk reaches the client unmodified and in order and leaves one reservation and one settlement.",
+  "AC8: `OperationGate`-less construction of the foreign proxy fails to compile (trybuild-style test).",
+  "AC9: a marker in the requested authority, path and header of a request refused by each of invalid head, unsafe resolution, scope and gate appears in none of the four decoded refusal rows.",
+]
+anchors = [
+  "crates/maos-egress/src/proxy.rs:29-32 — `Credential` (Bearer or ApiKey, no Debug); :60-68 — ProxyConfig carries one `credential` and the `usage` sink",
+  "crates/maos-egress/src/proxy.rs:507-545 — `parse_head`; the reverse route is `/<authority>/<path>` (:533-545) and the Worker's scoped bearer is read from Authorization (:578-630)",
+  "crates/maos-egress/src/proxy.rs:598-607 — transfer-encoding, expect, upgrade, trailer and proxy-authorization refusals that stay",
+  "crates/maos-egress/src/proxy.rs:763-800 — `refuse_with_body` hands the requested destination to the sink (the foreign sink replaces it)",
+  "crates/maos-egress/src/proxy.rs:824 — the bearer check; :948 — `request_head` call; :969-1000 — `usage.begin`; :1001-1024 — `Connection::connect` and `connection.send`",
+  "crates/maos-egress/src/proxy.rs:1184-1245 — `request_head`, credential insertion at :1221-1235 (one credential for every destination today)",
+  "crates/maos-egress/src/proxy.rs:1260-1276 — `vetted_addresses`: a literal loopback destination is plain http and needs an admission",
+  "crates/maos-egress/src/proxy.rs:884, :927, :944 and :1079-1115 — the existing stop checks around the send and the response loop",
+  "crates/maos-bin/src/egress.rs:198-240 — lease spawn takes one `Credential`; :292 — `bearer()`",
+  "crates/maos-bin/src/egress_usage.rs:285-293 — token counting is Unmetered; :465-470 — non-POST and non-provider are Unmetered",
+  "crates/maos-bin/src/egress_budget.rs:560-596 — `judge`: model must equal the bound model, cap from the request or the price ceiling, else `budget_liability`",
+  "crates/maos-egress/src/upstream.rs:209 — upstream protocol upgrade forbidden",
+  "docs/controls/failure-modes.toml:15-57 — the `outbound_policy` row: a loopback destination needs `outbound_private`",
+]
+planted_reds = [
+  "gate availability — the gate returns an error; every route must refuse with zero bytes (one test per route class: GET, POST provider, count-tokens)",
+  "decision log — the append fails; must refuse `foreign_log_unavailable`",
+  "post-issuance halt — raise the halt after the permit; must stop the request",
+  "body binding — swap the body for another of equal length; must refuse `foreign_permit_mismatch`",
+  "header binding — change one header after issuance; must refuse",
+  "permit reuse — send twice on one permit; second must refuse `foreign_permit_reused`",
+  "credential scope — send to the tool stub; the provider key must be absent (red if present)",
+  "refusal sink — destination marker in a refused request; red if it appears in any decoded row",
+  "ungated construction — remove the gate argument; must not compile",
+  "output cap — a provider POST with no cap; must refuse `budget_liability`",
+]
+paid_call = "None. Listening stubs only; no model. The only provider body is synthetic JSON."
 covers = ["R3"]
+okrs = ["OKR-3"]
+invariants = ["INV-2", "INV-3", "INV-11"]
 moves = "INV-2 (mediated or refused), INV-3 (no exempt path)"
-fault_witness = "gate unreachable, failed log append, post-issuance halt, same-length replacement body, reused permit, credential on the wrong destination, each against stubs that count connections"
+context = ["crates/maos-egress/src/proxy.rs", "crates/maos-egress/src/upstream.rs", "crates/maos-bin/src/egress.rs", "crates/maos-bin/src/egress_usage.rs", "crates/maos-bin/src/egress_budget.rs", "docs/controls/failure-modes.toml"]
+needs = ["E35.3 (policed outbound)", "38.2's artifact for the declared scopes and the foreign lease"]
 after = [2, "35.3"]
 hitl = false
 risk = "high"
 refine = true
 plan_checkpoint = true
 references = [
-  "architecture — _bmad-output/initiative-proven-composable-host/tickets/epic-38-host-foreign-agents/arch-epic-epic-38-host-foreign-agents/contract.yaml (operation_gate, debit)",
+  "architecture — _bmad-output/initiative-proven-composable-host/tickets/epic-38-host-foreign-agents/arch-epic-epic-38-host-foreign-agents/contract.yaml (operation_gate, debit, real_agent.request_shape)",
   "architecture — _bmad-output/initiative-proven-composable-host/tickets/epic-38-host-foreign-agents/arch-epic-epic-38-host-foreign-agents/arch-epic-epic-38-host-foreign-agents.md (D4, D10)",
   "architecture — _bmad-output/initiative-proven-composable-host/arch-spine-proven-composable-host/arch-spine-proven-composable-host.md (AD-3, AD-7)",
+  "external — https://github.com/docker/docker-agent/blob/v1.174.0/pkg/model/provider/openai/client.go#L406-L439 (request shape: stream_options.include_usage, max_tokens only when configured; read 2026-12-25)",
 ]
+notes = ["Fact that changed the story: the real agent sends `max_tokens` only when its model entry configures it and always streams, so the uncapped-request refusal and the streamed settlement are acceptance cases here, and the corpus agent YAML must set `max_tokens`.", "The existing worker forwarder (crates/maos-egress/src/forwarder.rs:1) is a credential-free byte pipe; the foreign forwarder that adds the bearer is the shim's, built in 38.5."]
 
 [[entry]]
 id = 4
 type = "story"
 title = "Hold an operation on a pending approval or an active halt, and decide it again after"
-description = "Turn the gate's two immediate refusals into holds. A request needing approval is held on a native approval bound to the operation; during a native halt it is held until the halt resolves. A hold is bound to its run, session and turn (a network operation outside a session binds to run and sequence) and is bounded by `foreign_approval_hold_ms`; it ends in a refusal on denial, expiry, a lost approval store, invalidation by cancellation or stop, or a resolution that arrives afterwards. After approval or halt resolution the operation is decided again from the top. The proxy keeps the agent's connection open during the hold and opens nothing upstream. Approval outcomes are also written as `decided` rows because E36 does not bundle `approval_decision_log`. Adds the row `foreign_hold`."
-verify = "With a halt raised, an in-scope operation waits and the stub sees nothing; after the halt resolves it is decided again and, if still permitted, arrives once; with approval pending, denied, expired or the approval store unavailable it is refused and the stub sees nothing; an approval granted after a stop, or after the hold's turn was invalidated, is refused (`foreign_run_not_live`, `foreign_hold_invalidated`); a hold that outlives `foreign_approval_hold_ms` is refused `foreign_approval_expired` or `foreign_halt_hold_expired`; the decided rows show every outcome in order."
+description = "Turn the gate's two immediate refusals into holds. A request needing approval is held on a native approval bound to the operation; during a native halt it is held until the halt resolves. The native approval store binds a spirit instance, a scope, a ttl, a posture hash, an intent class and an approval class label, not a per-operation digest, and has one fixed 300 s window, so the operation digest is carried in the class label the store already hashes into its binding, and `foreign_approval_hold_ms` (default 30000) is refused above 300000 at configuration. The store's approval is poll-and-consume (`approved` observes, `consume` spends once), so the proxy polls until approval, denial, expiry, invalidation or stop, then consumes at the decision linearization point. A hold is bound to its run, session and turn (a network operation outside a session binds to run and sequence) and ends in a refusal on denial, expiry, a lost approval store, invalidation by cancellation or stop, or a resolution that arrives afterwards. After approval or halt resolution the operation is decided again from the top. The proxy keeps the agent's connection open during the hold, opens nothing upstream, and the number of held operations per run is bounded. Approval outcomes are also written as `decided` rows because E36 does not bundle `approval_decision_log`. Adds the row `foreign_hold`."
+verify = "With a halt raised, an in-scope operation waits and the stub sees nothing; after the halt resolves it is decided again and, if still permitted, arrives once; with approval pending, denied, expired or the approval store unavailable it is refused and the stub sees nothing; an approval granted for one operation cannot release another that differs only in its body digest; an approval granted after a stop, or after the hold's turn was invalidated, is refused (`foreign_run_not_live`, `foreign_hold_invalidated`); a hold that outlives `foreign_approval_hold_ms` is refused `foreign_approval_expired` or `foreign_halt_hold_expired`; a value above 300000 is refused at configuration; the decided rows show every outcome in order."
+acceptance = [
+  "AC1: with a native halt registered for the run's pid, an in-scope POST stays open at the proxy, the stub records zero connections, and after the halt resolves the operation is decided again from the top and arrives once with a new decided row.",
+  "AC2: with approval pending, denied, expired (the clock advanced past the window) and the approval store unavailable, the request is refused (`foreign_approval_required`, `foreign_approval_denied`, `foreign_approval_expired`, `foreign_log_unavailable`) and the stub sees nothing.",
+  "AC3: approving operation A (body digest h1) and then submitting operation B that differs only in the digest leaves B held and refused at expiry; the approval of A is consumed once and a replay of A is refused.",
+  "AC4: an approval resolved after `stop_foreign_run` or after the hold's turn was invalidated is refused `foreign_run_not_live` or `foreign_hold_invalidated`.",
+  "AC5: a hold that outlives `foreign_approval_hold_ms` ends `foreign_approval_expired` (approval) or `foreign_halt_hold_expired` (halt); `foreign_approval_hold_ms = 300001` is refused when the host configuration loads.",
+  "AC6: the decided rows for one run, read in order, show held, resolved and decided-again outcomes with the same operation id on the first decision and a new one on the re-decision.",
+  "AC7: the number of simultaneously held operations of one run is bounded at a stated value and the one over the bound is refused with a closed code and zero bytes at the stub.",
+]
+anchors = [
+  "crates/maos-bin/src/approval_hold.rs:1-7 — the hold is retry-shaped: a human decides, the door mints nothing, only a matching retry mints",
+  "crates/maos-bin/src/approval_hold.rs:43-70 — `ApprovalHold::open` voids every live generation another boot left; :99 — `decide`; :114 — `pending`",
+  "crates/maos-domain/src/approval_hold.rs:17-19 — `HOLD_WINDOW_SECS = 300`, fixed from first observation",
+  "crates/maos-domain/src/approval_hold.rs:24-67 — `ApprovalRequest` and the binding hash (instance, pid, scope, ttl, posture, intent class, approval class)",
+  "crates/maos-domain/src/approval_hold.rs:72-81 — `ApprovalGate::approved` never waits for a human; `consume` spends once",
+  "crates/maos-kernel-core/src/halt/mod.rs:101 — `HaltRegistry` (in memory only); :246 — `resolve`; :417 — `halt_metadata_for_spirit`",
+  "crates/maos-egress/src/proxy.rs:884, :927, :944 — the existing stop-latch checks the hold must also honour",
+  "crates/maos-egress/src/forwarder.rs:13 — `MAX_CONNECTIONS = 16`, the ceiling a held connection counts against",
+]
+planted_reds = [
+  "approval store — make it unavailable; the held request must refuse and the stub see nothing",
+  "hold expiry — advance the clock past `foreign_approval_hold_ms`; must refuse with the expiry code",
+  "late approval — approve after stop and after turn invalidation; both must refuse",
+  "halt resolution between two decisions — resolve the halt, then change the policy to deny; the re-decision must refuse",
+  "cross-operation approval — approve A and send B with another body digest; B must not be released",
+  "hold bound — exceed the per-run hold bound; the excess must refuse",
+]
+paid_call = "None. Stubs only; no model."
 covers = ["R4"]
+okrs = ["OKR-3"]
+invariants = ["INV-3", "INV-5"]
 moves = "INV-3 (approval and halt with no exempt path), INV-5"
-fault_witness = "approval store lost, hold expiry, late approval after stop, halt resolution between two decisions"
+context = ["crates/maos-bin/src/approval_hold.rs", "crates/maos-domain/src/approval_hold.rs", "crates/maos-kernel-core/src/halt/mod.rs", "crates/maos-egress/src/proxy.rs", "crates/maos-bin/src/host_config.rs"]
+needs = ["38.3's gate and permit"]
 after = [3]
 hitl = false
 risk = "high"
@@ -80,78 +232,221 @@ refine = true
 plan_checkpoint = true
 references = [
   "architecture — _bmad-output/initiative-proven-composable-host/tickets/epic-38-host-foreign-agents/arch-epic-epic-38-host-foreign-agents/contract.yaml (operation_gate.holds, host_configuration.foreign_approval_hold_ms)",
-  "architecture — _bmad-output/initiative-proven-composable-host/tickets/epic-38-host-foreign-agents/arch-epic-epic-38-host-foreign-agents/arch-epic-epic-38-host-foreign-agents.md (D9)",
+  "architecture — _bmad-output/initiative-proven-composable-host/tickets/epic-38-host-foreign-agents/arch-epic-epic-38-host-foreign-agents/arch-epic-epic-38-host-foreign-agents.md (D8, D9)",
 ]
+notes = ["Fact that changed the story: the contract allowed `foreign_approval_hold_ms` up to 600000, but the native hold window is a fixed 300 s that nothing extends, so the maximum is 300000; and the native binding has no per-operation digest, so 38.4 carries it in the approval class label (an inference to confirm in the plan: the class label is a free string hashed into the binding at crates/maos-domain/src/approval_hold.rs:57-63).", "A native halt that exists only in the in-memory registry is lost by a Host kill (E43 boundary, E42 owns halt durability); a held operation then fails closed at restart because the store voids other boots' generations (approval_hold.rs:43-70)."]
 
 [[entry]]
 id = 5
 type = "story"
 title = "Launch a foreign container with no host workspace, an authenticated shim and a working provider endpoint"
-description = "A new foreign launch path under `maos-bin/src/foreign/` calls `spawn_t3` directly with the artifact's attestation, no workspace (`worker_workspace::create` is never called), the fixed private scratch as cwd, HOME=/tmp, a per-run proxy lease even when no egress is declared, and the statically linked shim (`crates/maos-foreign-shim`) mounted read-only after its digest is compared. The shim is non-dumpable from its first instruction and spawns the agent with an explicit descriptor allow-list (0, 1, 2 on its own pipes; everything else close-on-exec and closed before exec). The run's scoped proxy bearer reaches only the shim, inside the handshake acknowledgement; the forwarder adds it and speaks the reverse-route form, and the agent never holds it. The image configuration is re-checked before create (no declared volume or health check). The runtime client's stdout and stderr are drained and counted, never journaled. The shim, as PID 1, opens the frame stream on a separate local upgrade route, completes a one-time-secret and nonce handshake with the Host, and only then spawns the agent with a cleared environment; it relays bounded messages both ways (fragmented frames reassembled, truncation and oversize refused), reports the agent's stderr only as a count, and serves the in-container forwarder (`127.0.0.1:18080` to the proxy socket, ADR-061) so the agent's ordinary SDK reaches its provider endpoint. Process exit is confirmed through the Host's container custody, not an `exit` frame. First step, before other work: run the frozen real agent's image under the unchanged T3 posture; if it cannot run, stop and re-forecast rather than loosen confinement. Adds the row `foreign_launch`."
-verify = "The real agent's pinned image starts through the artifact and the Host's unpredictable nonce request, sent after launch, returns through the agent; a real SDK request from the real agent, which carries no bearer, ends in an authorised arrival at the provider stub (decided and dispatched rows, provider credential present, operation id received); the agent process has only descriptors 0, 1 and 2 and cannot read the shim's environ, memory or descriptors; inspecting the effective container shows no host bind mount other than the shim and the proxy socket, no image volume, only runtime-private tmpfs mounts from a named allow-list (/tmp and the runtime's default read-only tmpfs mounts) and no health check; a planted secret in the host home, data root and operator workspace is unreadable from inside and no host file changes, including during a halt; a hostile descendant cannot open a direct socket, reach an undeclared mount, fork past the pids limit or use another run's socket; an agent-originated first upgrade, forged hello, exit and stderr-count frames and a second upgrade are each refused and a cut stream stops the run; a tampered image digest, an unstaged image, a wrong shim digest, a missing executable and an unrootless runtime refuse the start; a non-default signed pin runs; the shim starts in an image with no libc; under the default budget switch the run starts with a `budget.<subject>:unbudgeted` warning row."
+description = "A new foreign launch path under `maos-bin/src/foreign/` calls `spawn_t3` directly with the artifact's attestation, no workspace (`worker_workspace::create` is never called), the fixed private scratch as cwd, HOME=/tmp, a per-run proxy lease even when no egress is declared, and the statically linked shim (`crates/maos-foreign-shim`) mounted read-only after its digest is compared. The shim is non-dumpable from its first instruction and spawns the agent with an explicit descriptor allow-list (0, 1, 2 on its own pipes; everything else close-on-exec and closed before exec). The run's scoped proxy bearer reaches only the shim, inside the handshake acknowledgement; the forwarder adds it and speaks the reverse-route form, and the agent never holds it. The image configuration is re-checked before create (no declared volume or health check). The runtime client's stdout and stderr are drained and counted, never journaled. The shim, as PID 1, opens the frame stream on a separate local upgrade route, completes a one-time-secret and nonce handshake with the Host, creates an empty directory `/tmp/roots/<name>` for each granted root named in the acknowledgement, and only then spawns the agent with a cleared environment (the manifest env plus HOME=/tmp and the provider endpoint). It relays bounded messages both ways (fragmented frames reassembled, truncation and oversize refused), reports the agent's stderr only as a count, and serves the in-container forwarder (`127.0.0.1:18080` to the proxy socket, ADR-061) so the agent's ordinary SDK reaches its provider endpoint. Process exit is confirmed through the Host's container custody, not an `exit` frame. First step, before other work: run the frozen real agent's image (`docker-agent serve acp /agent.yaml`, OD-2 binary, `FROM scratch`) under the unchanged T3 posture (read-only root, user 65534, 64 MiB tmpfs, no network, default 256 MiB, 64 pids, one cpu); if it cannot reach an `initialize` reply there, stop and re-forecast rather than loosen confinement. Adds the row `foreign_launch`."
+verify = "The real agent's pinned image starts through the artifact and answers `initialize`; the Host's unpredictable nonce request, sent after launch, returns through the agent; a real SDK request from the real agent, which carries no bearer, ends in an authorised arrival at the provider stub (decided and dispatched rows, provider credential present, operation id received); the agent process has only descriptors 0, 1 and 2 and cannot read the shim's environ, memory or descriptors; inspecting the effective container shows no host bind mount other than the shim and the proxy socket, no image volume, only runtime-private tmpfs mounts from a named allow-list (/tmp and the runtime's default read-only tmpfs mounts) and no health check; a planted secret in the host home, data root and operator workspace is unreadable from inside and no host file changes, including during a halt; a hostile descendant cannot open a direct socket, reach an undeclared mount, fork past the pids limit or use another run's socket; an agent-originated first upgrade, forged hello, exit and stderr-count frames and a second upgrade are each refused and a cut stream stops the run; a tampered image digest, an unstaged image, a wrong shim digest, a missing executable, an unrootless runtime and a root-directory creation failure refuse the start; a non-default signed pin runs; the shim starts in an image with no libc (the real image); under the default budget switch the run starts with a `budget.<subject>:unbudgeted` warning row."
+acceptance = [
+  "AC0 (first step, recorded in the plan): the real image starts under the unchanged T3 argv and replies to `initialize` with `protocolVersion` 1 within the Host's start deadline; the measured start time and peak memory are written down. If it does not start, the story stops with the observed error and a re-forecast; no flag of `argv.rs` changes.",
+  "AC1: after launch the Host sends a nonce request, the agent's reply derived from it arrives, and the Host's check passes; a process that prints a frame without the handshake fails the check.",
+  "AC2: a scripted reply makes the real agent POST `/v1/chat/completions`; the provider stub sees one request with `stream: true`, `max_tokens` set, `Authorization` carrying only the synthetic provider credential (added by the shim's forwarder), no header the agent chose beginning `Authorization`, and `X-Maos-Operation-Id` equal to the decided row; the rows show decided then dispatched then settled.",
+  "AC3: the agent's `/proc/self/fd` lists only 0, 1 and 2; reads of `/proc/1/environ`, `/proc/1/mem` and `/proc/1/fd` fail.",
+  "AC4: the effective container (runtime inspect) shows binds only for the shim and the proxy socket, no volume, only named tmpfs mounts, `--network none`, no health check, `--read-only`, user 65534 and the default limits.",
+  "AC5: a secret planted in the host home, data root and operator workspace is not readable by the agent (the real agent's `read_file` is not used here; a hostile fixture tries) and no host file changes in a run that includes a halt.",
+  "AC6: a hostile descendant fails direct sockets, an undeclared mount, forking past the pids limit and another run's proxy socket.",
+  "AC7: an agent-originated first upgrade, forged hello, exit and stderr-count frames and a second upgrade are refused; cutting the stream stops the run; fragmented frames are reassembled; a truncated or oversize frame is refused.",
+  "AC8: a tampered image digest, an unstaged image, a wrong shim digest, a missing executable, a rootful runtime and a `/tmp/roots/<name>` creation failure each refuse with the typed code and leave no container.",
+  "AC9: the admitted artifact's agent environment contains `TELEMETRY_ENABLED=false`; a package without it fails a corpus conformance check recorded in `agent.lock`.",
+  "AC10: a real run with two granted root names leaves two empty directories `/tmp/roots/<name>` visible to the agent before its first `initialize`.",
+]
+anchors = [
+  "crates/maos-bin/src/worker_spawn.rs:1619-1622 — Worker image from `default_entry()`; :1655-1693 — the Worker credential, lease and `proxy_env` (bearer in the child's environment at :1692); :1805-1810 — `worker_workspace::create`",
+  "crates/maos-kernel-core/src/security/sandbox/t3/argv.rs:48-62 — default caps 1 cpu, 256m, 64 pids; :70-108 — the whole argv: `--pull=never` (:74), `--entrypoint=/maos/spirit` (:78), `--network=none` (:81), `--read-only` (:83), `--tmpfs=/tmp:rw,size=64m` (:84), `--user=65534:65534` (:85), shim bind (:88), proxy socket bind (:99), workspace bind (:104)",
+  "crates/maos-kernel-core/src/security/sandbox/t3/spawn.rs:343-388 — `spawn_t3`; :375-382 — local digest vs lock; :531-535 — the `start --attach` client with a piped stdin to a container with no stdin",
+  "crates/maos-kernel-core/src/lifecycle/cli_wrapper/runtime.rs:677-683 — the bridge refuses `json_rpc_over_stdio` under T3; :1153-1215 — `pump_to_journal` writes every line as a `CliSubprocessOutput` row (not used)",
+  "crates/maos-bin/src/main.rs:10161 — an existing direct `spawn_t3` call",
+  "crates/maos-egress/src/proxy.rs:533-545 — reverse route `/<authority>/<path>`; :598-607 — `Upgrade` and `Proxy-Authorization` refused (the frame route is separate)",
+  "crates/maos-egress/src/forwarder.rs:1-30 — the in-container forwarder is a credential-free byte pipe bound to loopback, 16 connections; the shim's forwarder adds the bearer and the authority prefix",
+  "docker-agent@v1.174.0: cmd/root/acp.go:21-27 — `serve acp [<agent-file>]`; cmd/root/root.go:100 and :408-420 — banner and first-run marker; pkg/telemetry/utils.go:31-33 — telemetry off only for the text `false`; pkg/modelsdev/store.go:373-407 and :462-471 — the models.dev fetch and embedded fallback; pkg/model/provider/openai/client.go:117-121 — no Authorization without a token key",
+]
+planted_reds = [
+  "image configuration — a fixture image with a volume and one with a health check; each must refuse at create",
+  "workspace — request a workspace; must refuse `workspace_requested`",
+  "digest — tamper the image digest and the shim digest; each must refuse",
+  "descriptors — leak a descriptor into the agent; the `/proc/self/fd` assertion must go red",
+  "shim secrecy — make the shim dumpable; the `/proc/1/environ` read must succeed and the test fail",
+  "handshake — an agent-originated first upgrade, a forged hello, a forged exit and a second upgrade; each must be refused",
+  "frame bounds — a truncated and an oversize frame; each must be refused",
+  "confinement — planted host secret and a hostile descendant (direct socket, fork bomb, foreign socket); each must fail",
+  "root directories — make `/tmp/roots/<name>` creation fail; must refuse `handshake_failed`",
+  "telemetry — an env without `TELEMETRY_ENABLED=false`; the corpus conformance check must go red",
+]
+paid_call = "None. The real agent runs against one scripted reply from the corpus backend; the replayed alternative is that script."
 covers = ["R5"]
+okrs = ["OKR-3"]
+invariants = ["INV-2", "INV-3"]
 moves = "INV-2 (no unmediated channel), INV-3"
-fault_witness = "planted host secret and host file, hostile descendant, leaked-descriptor and /proc probes, agent-originated upgrade and forged frames, digest and shim mismatches"
+context = ["crates/maos-bin/src/worker_spawn.rs", "crates/maos-kernel-core/src/security/sandbox/t3/argv.rs", "crates/maos-kernel-core/src/security/sandbox/t3/spawn.rs", "crates/maos-kernel-core/src/lifecycle/cli_wrapper/runtime.rs", "crates/maos-egress/src/proxy.rs", "crates/maos-egress/src/forwarder.rs"]
+needs = ["38.2's artifact", "38.3's gate and foreign proxy", "OD-2 and OD-3 ruled; the staged real image", "a rootless Podman or Docker on the CI and operator machines"]
 after = [2, 3]
-hitl = false
+hitl = true
 risk = "high"
 refine = true
 plan_checkpoint = true
 references = [
-  "architecture — _bmad-output/initiative-proven-composable-host/tickets/epic-38-host-foreign-agents/arch-epic-epic-38-host-foreign-agents/contract.yaml (launch, frame_stream, kernel_ledger)",
-  "architecture — _bmad-output/initiative-proven-composable-host/tickets/epic-38-host-foreign-agents/arch-epic-epic-38-host-foreign-agents/arch-epic-epic-38-host-foreign-agents.md (D5, D6)",
+  "architecture — _bmad-output/initiative-proven-composable-host/tickets/epic-38-host-foreign-agents/arch-epic-epic-38-host-foreign-agents/contract.yaml (launch, frame_stream, real_agent, kernel_ledger)",
+  "architecture — _bmad-output/initiative-proven-composable-host/tickets/epic-38-host-foreign-agents/arch-epic-epic-38-host-foreign-agents/arch-epic-epic-38-host-foreign-agents.md (D5, D6, The real agent)",
   "architecture — _bmad-output/initiative-proven-composable-host/arch-spine-proven-composable-host/arch-spine-proven-composable-host.md (AD-1, AD-7)",
+  "external — https://github.com/docker/docker-agent/blob/v1.174.0/docs/features/acp/index.md (read 2026-12-25)",
 ]
+notes = ["Facts that changed the story: the agent's disk writes (config, data, cache) all fit the 64 MiB tmpfs under HOME=/tmp; its default network attempts (telemetry, models.dev) are off or fail under `--network none`; it needs no credential; it checks each root with a local `stat`, so the shim makes `/tmp/roots/<name>`.", "Unconfirmed until AC0: that the release binary runs in `FROM scratch` (static linkage is a build-time claim, Dockerfile:41-60); that it starts inside 256 MiB and 64 pids; how long the failing `models.dev` fetch takes with no network; that the OpenAI SDK sends a Content-Length and no Transfer-Encoding. Marked hitl because AC0 can force an operator ruling on raised limits.", "The container form has no real-agent witness; its launch witness uses a fixture ADR-032 image."]
 
 [[entry]]
 id = 6
 type = "story"
 title = "Run the Agent Client Protocol v1 client with parse-before-journal and observation-only tool updates"
-description = "A minimal ACP v1 client in `crates/maos-acp/src/client/` (no SDK; wire version 1, schema v1.39.0) drives an admitted agent through the frame stream: initialize with only the capabilities the granted roots allow, `session/new` with cwd /tmp, no MCP servers and, when the agent advertises it, the granted roots as `additionalDirectories`, prompt, updates, permission requests and cancel. Each line is parsed and size-checked in memory first, and only allow-listed events derived from closed enumerations, counts and lengths are journaled. `session/update` is an observation and triggers no Host action. Permission requests are answered by `foreign_acp_permission` (default reject), choosing only `*_once` options; any other agent request gets -32601; a v2-only agent is refused. `session/cancel` first invalidates the turn's undispatched holds, then answers pending permissions `cancelled`. Adds the row `foreign_acp_stream`. The existing `maos-acp` server is untouched."
-verify = "Against recorded transcripts of the real agent and a hostile-agent fixture: a full session completes; markers planted independently in the agent's stdout message content, its stderr and a tool call's content are absent from the decoded rows of an exported bundle (rows read from the verifier's `rows.jsonl`, not a text search); an agent that never asks permission and one answered `allow_once` leave the stubs with the same zero unlisted effects; `allow_always` is never selected; a replayed permission request id, an unknown method, a version other than 1, an oversize line and a non-ACP line each end the run or return the typed error with no effect; `session/cancel` invalidates a held operation (late approval refused), answers pending permissions `cancelled`, and a `cancelled` stop reason is not recorded as a halt or as process death; an agent without the `additionalDirectories` capability and a run that needs roots is refused at start."
+description = "A minimal ACP v1 client in `crates/maos-acp/src/client/` (no SDK; wire version 1; the real agent is built on schema 0.13.5 and the client requires nothing added after it, the epic baseline being schema v1.39.0) drives an admitted agent through the frame stream: initialize with only the capabilities the granted roots allow (and never `terminal`), `session/new` with cwd /tmp and no MCP servers (granted roots are directories under /tmp, no `additionalDirectories`), prompt, updates, permission requests and cancel. One prompt is in flight at a time, because a new prompt cancels the running turn. Each line is parsed and size-checked in memory first, and only allow-listed events derived from closed enumerations, counts and lengths are journaled. `session/update` is an observation and triggers no Host action. Permission requests are answered by `foreign_acp_permission` (default reject), choosing among the offered options by their `kind` and only `*_once`, never by the agent's option id or name; a request for a tool call the Host never observed (the real agent's `max_iterations` question) gets the same policy answer; any other agent request gets -32601; a v2-only agent is refused; the `authMethods` of the reply are ignored and `authenticate` is never sent. `session/cancel` first invalidates the turn's undispatched holds, then answers pending permissions `cancelled`. Adds the row `foreign_acp_stream`. The existing `maos-acp` server is untouched."
+verify = "Against recorded transcripts of the real agent (schema 0.13.5) and a hostile-agent fixture: a full session completes; markers planted independently in the agent's stdout message content, its stderr and a tool call's content are absent from the decoded rows of an exported bundle (rows read from the verifier's `rows.jsonl`, not a text search); an agent that never asks permission (author-declared `safety: autonomous`) and one answered `allow_once` leave the stubs with the same zero unlisted effects; `allow_always` is never selected even when a fixture gives it the id `allow`; a replayed permission request id, an unknown method, a version other than 1, an oversize line, a non-ACP line and a `-32000` authentication-required reply each end the run or return the typed error with no effect; a second `session/prompt` is not sent while one is pending; `session/cancel` invalidates a held operation (late approval refused), answers pending permissions `cancelled`, and a `cancelled` stop reason is not recorded as a halt or as process death."
+acceptance = [
+  "AC1: replaying the recorded real-agent transcript (initialize, session/new, prompt, updates, a permission request, end_turn) through the client completes; the journal holds only `acp.*` rows of the allow-list.",
+  "AC2: a marker planted in the scripted assistant text, in a tool call title and content, and (hostile fixture) in stderr is absent from every decoded row of the exported bundle read from `rows.jsonl`.",
+  "AC3: for the real agent's request with options of kinds allow_once, allow_always and reject_once, the client sends the id of the `reject_once` option under `reject`, of the `allow_once` option under `allow_once`, and never the `allow_always` id; a fixture that gives `allow_always` the id `allow` and `allow_once` the id `x` still gets the `allow_once` id `x`.",
+  "AC4: the `max_iterations` request (synthetic tool call id, options `continue` and `stop`) is answered by the same policy and journaled as permission kind `other`.",
+  "AC5: with the agent configured `safety: autonomous` (no permission request ever sent) and with `allow_once` answered, the stubs end with identical zero unlisted effects.",
+  "AC6: a replayed permission request id, an unknown method, a `protocolVersion` other than 1, a 1 MiB + 1 byte line, a non-ACP line and a `session/new` error `-32000` each end the run with the typed code or return -32601 with no effect, and `authenticate` is never sent.",
+  "AC7: a second `session/prompt` is refused locally while one is outstanding.",
+  "AC8: `session/cancel` during a held operation invalidates the hold before it is acknowledged; a late approval is refused `foreign_hold_invalidated`; pending permissions are answered `cancelled`; the turn's `cancelled` stop reason is journaled as a stop reason only.",
+  "AC9: the transcript decodes when optional fields of the 1.39 schema are absent, and an unknown optional field in a fixture message is ignored while a missing required field ends the run.",
+]
+anchors = [
+  "crates/maos-acp/src/lib.rs:3-8 — `maos-acp` is the Agent Communication Protocol server (NDJSON over stdio); the new client lives beside it and reuses nothing",
+  "crates/maos-kernel-core/src/lifecycle/cli_wrapper/runtime.rs:1153-1215 — `pump_to_journal` journals every output line; the ACP stream must not use it",
+  "crates/maos-bin/src/approval_hold.rs:99 and crates/maos-domain/src/approval_hold.rs:72-81 — the approval path an `ask` answer waits on",
+  "docker-agent@v1.174.0: pkg/acp/agent.go:339-419 — `initialize` answer and capabilities; :1044-1060 — permission options (allow_once id `allow`, allow_always id `allow-always`, reject_once id `reject`); :1093-1113 — the synthetic `max_iterations` request; :755-771 — `session/cancel` is a notification; :804-811 — cancelled stop reason",
+  "docker-agent@v1.174.0: docs/features/acp/index.md:171 — a new `session/prompt` cancels the running turn; :199-203 — authentication and `-32000`; :87 — unsupported requests return method-not-found; :387 — frames above 10 MiB are rejected by the agent",
+  "docker-agent@v1.174.0: docs/configuration/permissions/index.md:44-57 — the agent author may declare `safety: autonomous` and then never asks",
+  "docker-agent@v1.174.0: go.mod:34 — acp-go-sdk v0.13.5 (schema 0.13.5)",
+]
+planted_reds = [
+  "parse before journal — put a marker in stdout content, stderr and tool content; red if any appears in a decoded row",
+  "permission selection — rename option ids in a fixture so an id match would choose allow_always; red if the client picks it",
+  "remembered grants — offer only allow_always; the client must reply cancelled or reject, never select it",
+  "replayed id — send the same permission request id twice; the run must end",
+  "protocol — an unknown method, version 2 and a non-ACP line each must be refused",
+  "line bound — a line of 1 MiB + 1 byte must end the run",
+  "authentication — a `-32000` reply must end the run and never send `authenticate`",
+  "concurrent prompt — attempt a second prompt; must be refused locally",
+  "cancel ordering — cancel then approve late; the approval must be refused and the file or stub unchanged",
+]
+paid_call = "None. Transcripts are recorded once from the real agent against the scripted backend and replayed into the client; the hostile agent is a fixture."
 covers = ["R6"]
+okrs = ["OKR-3"]
+invariants = ["INV-3", "INV-11"]
 moves = "INV-11 (payloads out of the signed log), INV-3, OQ-13"
-fault_witness = "planted markers in three channels, hostile-agent fixture, permission never asked, replayed id, cancel then late approval"
+context = ["crates/maos-acp/src/lib.rs", "crates/maos-bin/src/approval_hold.rs", "crates/maos-kernel-core/src/lifecycle/cli_wrapper/runtime.rs"]
+needs = ["38.4's holds", "38.5's frame stream and the real image", "E36 export and verifier for the marker assertion"]
 after = [4, 5]
 hitl = true
 risk = "high"
 refine = true
 plan_checkpoint = true
 references = [
-  "architecture — _bmad-output/initiative-proven-composable-host/tickets/epic-38-host-foreign-agents/arch-epic-epic-38-host-foreign-agents/contract.yaml (acp, host_configuration.foreign_acp_permission)",
-  "architecture — _bmad-output/initiative-proven-composable-host/tickets/epic-38-host-foreign-agents/arch-epic-epic-38-host-foreign-agents/arch-epic-epic-38-host-foreign-agents.md (D7, Protocol facts)",
+  "architecture — _bmad-output/initiative-proven-composable-host/tickets/epic-38-host-foreign-agents/arch-epic-epic-38-host-foreign-agents/contract.yaml (acp, host_configuration.foreign_acp_permission, real_agent.permission_requests)",
+  "architecture — _bmad-output/initiative-proven-composable-host/tickets/epic-38-host-foreign-agents/arch-epic-epic-38-host-foreign-agents/arch-epic-epic-38-host-foreign-agents.md (D7, Protocol facts, The real agent)",
   "external — https://agentclientprotocol.com/protocol/v1/tool-calls ; https://agentclientprotocol.com/protocol/v1/prompt-turn ; https://agentclientprotocol.com/protocol/v1/session-setup (read 2026-12-24)",
 ]
+notes = ["Fact that changed the story: the real agent speaks schema 0.13.5 (coder/acp-go-sdk v0.13.5), six months older than the epic's v1.39.0 baseline, so the client accepts what that agent sends; it offers `allow_always` with id `allow-always` and a synthetic `max_iterations` request, so selection by kind is an acceptance case; and `additionalDirectories` is not used (roots are `/tmp/roots/<name>`, D7).", "The official ACP conformance kit drives agents, not clients, so the client is tested against transcripts and the fixture."]
 
 [[entry]]
 id = 7
 type = "story"
 title = "Perform a foreign agent's file reads and writes as held, use-time-checked Host operations"
-description = "For an ACP agent whose manifest names fs roots and whose operator mapped them in `foreign_fs_roots`, advertise `fs.readTextFile` (and `fs.writeTextFile` only with a writable root) and handle `fs/read_text_file` and `fs/write_text_file` as Host operations. The Host holds an open directory handle per root and resolves each virtual `/roots/<name>/...` path beneath it at use (no earlier canonicalisation), refuses a root that equals, contains or lies inside a protected root at configuration and at use, creates a missing file under an existing parent and never a directory, and bounds size at 1 MiB. Each operation is decided and logged first; each write is held on a native approval bound to run, session, turn, request, path, length and content hash, and re-checked at the moment of writing (hold valid, run live and not halted, root mode and identity unchanged). Without roots the methods are not advertised and are refused; `terminal/*` stays refused. This is the only durable file effect. Adds the row `foreign_durable_ops`."
-verify = "With a granted root a read, an approved write of an existing file and an approved write that creates a new file succeed once each and the host files hold exactly the approved bytes; a parent directory replaced while the approval was pending cannot redirect the write; `..`, an absolute path outside `/roots`, a symlink out of the root, a protected descendant, a root containing a protected root, an oversize body, content changed after approval, a denied or expired approval and a write during a halt each leave host files byte-identical and the planted secret unread; cancel then late approval leaves the file unchanged, including in the next turn; with no root, or a read-only root for a write, the methods are not advertised and are refused."
+description = "For an ACP agent whose manifest names fs roots and whose operator mapped them in `foreign_fs_roots`, advertise `fs.readTextFile` (and `fs.writeTextFile` only with a writable root) and handle `fs/read_text_file` and `fs/write_text_file` as Host operations. The real agent sends the absolute path `/tmp/roots/<name>/<relative>` it resolved in its own container, honours optional `line` and `limit` on reads, issues one request per file for `read_multiple_files` and a read then a write for `edit_file`; any other path is refused. The Host holds an open directory handle per root and resolves each path beneath it at use (no earlier canonicalisation), refuses a root that equals, contains or lies inside a protected root at configuration and at use, creates a missing file under an existing parent and never a directory, and bounds content at 128 KiB (so the JSON-escaped line fits the 1 MiB bound). Each operation is decided and logged first; each write is held on a native approval bound to run, session, turn, request, path, length and content hash, and re-checked at the moment of writing (hold valid, run live and not halted, root mode and identity unchanged). The agent's own permission question for a write is answered by `foreign_acp_permission`; with the default `reject` the real agent never reaches the Host write, so the write witnesses run with `allow_once` or `ask`. Without roots the methods are not advertised and are refused; `terminal/*` stays refused. This is the only durable file effect, and the agent's own writes under its private `/tmp` are not one (gone at exit). Adds the row `foreign_durable_ops`."
+verify = "With a granted root a read, an approved write of an existing file and an approved write that creates a new file succeed once each and the host files hold exactly the approved bytes, driven once by the real agent through scripted `read_file` and `write_file` turns; a parent directory replaced while the approval was pending cannot redirect the write; `..`, an absolute path outside `/tmp/roots`, a symlink out of the root, a protected descendant, a root containing a protected root, content above 128 KiB, content changed after approval, a denied or expired approval and a write during a halt each leave host files byte-identical and the planted secret unread; cancel then late approval leaves the file unchanged, including in the next turn; with no root, or a read-only root for a write, the methods are not advertised and are refused."
+acceptance = [
+  "AC1: a scripted turn makes the real agent call `read_file` on `/tmp/roots/work/in.txt`; the Host reads the granted file, the model backend receives the content in the next request, and the decided row precedes the read.",
+  "AC2: a scripted `write_file` of an existing file and of a new file, each approved (`foreign_acp_permission = allow_once` and the Host hold approved), leave the host files with exactly the approved bytes; a second identical request after the approval is spent is held again.",
+  "AC3: replacing the root's parent directory with a symlink while the approval is pending does not redirect the write; the file in the original directory is unchanged or the write is refused.",
+  "AC4: `..`, `/etc/passwd`, `/tmp/other/x`, a symlink escape, a protected descendant, a root containing a protected root and 128 KiB + 1 bytes each refuse with a typed code and leave every host file byte-identical.",
+  "AC5: content changed between approval and write, a denied or expired approval and a write during a halt each leave the file unchanged.",
+  "AC6: after `session/cancel`, a late approval of the cancelled write leaves the file unchanged, and so does a prompt in the next turn.",
+  "AC7: with no root, or a read-only root for a write, the capability is absent from `initialize` and a request for it is answered -32601.",
+  "AC8: `read_multiple_files` of three paths yields three decided rows and three reads; `edit_file` yields one read and one held write.",
+]
+anchors = [
+  "docker-agent@v1.174.0: pkg/acp/filesystem.go:61-89 — which tools exist for each client fs capability; :127-170 — `resolvePathInRoots` and the roots check (EvalSymlinks of every root at :160, so each root must exist in the container); :238-244 and :285-290 — the read request carries the resolved absolute path, optional line and limit",
+  "docker-agent@v1.174.0: pkg/acp/agent.go:1236-1255 — additional directories are stat-ed locally; docs/features/acp/index.md:422-430 — which tools use the client, and that search, listing and directory mutation run in the container",
+  "docker-agent@v1.174.0: pkg/acp/agent.go:1044-1060 — the agent asks permission before a non-read-only tool unless its author set `safety: autonomous`",
+  "crates/maos-egress/src/proxy.rs:1260-1276 — a precedent for a vetted, bounded destination decision the fs operation mirrors",
+  "crates/maos-bin/src/approval_hold.rs:99 and crates/maos-domain/src/approval_hold.rs:72-81 — the approval a write waits on",
+  "crates/maos-kernel-core/src/halt/mod.rs:417 — `halt_metadata_for_spirit`, the halt check at the moment of writing",
+]
+planted_reds = [
+  "directory handle — replace the root's parent with a symlink during the hold; the write must not land outside the root",
+  "protected roots — a descendant, a containing root and an equal root; each must refuse",
+  "path form — `..`, an absolute path outside the prefix and a symlink escape; each must refuse",
+  "size — 128 KiB + 1 content and a read of a file of that size; each must refuse",
+  "approval binding — change the content after approval; the write must refuse",
+  "late approval — cancel, then approve; the file must be unchanged, in the same and in the next turn",
+  "halt — write during a halt; must refuse",
+  "capabilities — no root and a read-only root; the method must be unadvertised and refused",
+]
+paid_call = "None. One read turn and one write turn are scripted at the corpus backend for the real agent; the rest use a fixture agent."
 covers = ["R7"]
+okrs = ["OKR-3"]
+invariants = ["INV-2", "INV-3"]
 moves = "INV-3 (approval and halt), INV-2"
-fault_witness = "replaced parent while held, protected descendant, cancel then late approval, changed content after approval, write during halt"
+context = ["crates/maos-bin/src/approval_hold.rs", "crates/maos-domain/src/approval_hold.rs", "crates/maos-kernel-core/src/halt/mod.rs", "crates/maos-acp/src/lib.rs"]
+needs = ["38.4's holds", "38.6's client", "38.5's shim creating `/tmp/roots/<name>`"]
 after = [4, 6]
 hitl = false
 risk = "high"
 refine = true
 plan_checkpoint = true
 references = [
-  "architecture — _bmad-output/initiative-proven-composable-host/tickets/epic-38-host-foreign-agents/arch-epic-epic-38-host-foreign-agents/contract.yaml (durable_operations)",
+  "architecture — _bmad-output/initiative-proven-composable-host/tickets/epic-38-host-foreign-agents/arch-epic-epic-38-host-foreign-agents/contract.yaml (durable_operations, real_agent.client_fs)",
   "architecture — _bmad-output/initiative-proven-composable-host/tickets/epic-38-host-foreign-agents/arch-epic-epic-38-host-foreign-agents/arch-epic-epic-38-host-foreign-agents.md (D5, D8)",
   "external — https://agentclientprotocol.com/protocol/v1/file-system (read 2026-12-24)",
 ]
+notes = ["Facts that changed the story: virtual `/roots/<name>` with `additionalDirectories` cannot work against the real agent (it stats and resolves roots in its own filesystem), so the prefix is `/tmp/roots/<name>`; the 1 MiB content bound could not fit a 1 MiB JSON line, so it is 128 KiB; the agent's default permission reject stops its writes before the Host sees them.", "Unconfirmed until the real-agent witness: that the agent accepts roots that are subdirectories of its cwd without `additionalDirectories` (read from filesystem.go:152-167, not run)."]
 
 [[entry]]
 id = 8
 type = "story"
 title = "Give WASM guests mediated inference and free-tool imports with one debit owner"
-description = "Implement the `inference` and `tool-call` imports of `spirit-agent` in `maos-wasm-host`. Inference checks the manifest model declaration, the required `max-output-tokens`, policy, halt and approval, charges through the guarded router driver (the one debit owner for a Host-originated attempt; never a run's proxy) and logs before delivery. A tool call checks the manifest declaration, the operator's `foreign_tools` catalogue (only `cost = free`; an unclassified tool is refused `unpriced` at admission and at call), policy, halt and approval, and logs before delivery; no tool is billable in this epic. An unknown outcome after dispatch is `ambiguous` and never retried. AD-5 applies to the guest's start in both switch positions. Adds the row `foreign_wasm_imports`."
-verify = "A guest calls a declared model and a declared free tool and each reaches a local stub once, after its decided row; an undeclared model, an undeclared tool, a tool absent from the catalogue (`unpriced`), a call with no output cap, an unpriced model, a zero budget and an exhausted budget are refused with no stub effect; concurrent inference calls cannot overspend; each inference attempt leaves exactly one reservation and one settlement or release; a 2.4.0 guest and a schema 9 manifest run unchanged; a guest started with no budget under `refuse` is refused and under the default switch starts with a warning row."
+description = "Implement the `inference` and `tool-call` imports of `spirit-agent` in `maos-wasm-host`, following the in-band record pattern the runner already uses for recall (a tagged CBOR record per ADR-032 body to the Host, which does the work). Inference checks the manifest model declaration, the required `max-output-tokens`, policy, halt and approval, charges through the guarded router driver (the one debit owner for a Host-originated attempt; never a run's proxy) and logs before delivery. A tool call checks the manifest declaration, the operator's `foreign_tools` catalogue (only `cost = free`; an unclassified tool is refused `unpriced` at admission and at call), policy, halt and approval, and logs before delivery; no tool is billable in this epic. An unknown outcome after dispatch is `ambiguous` and never retried. AD-5 applies to the guest's start in both switch positions. Adds the row `foreign_wasm_imports`. The real agent plays no part: this story's witnesses are WASM guests, a local stub provider and a local stub tool."
+verify = "A guest calls a declared model and a declared free tool and each reaches a local stub once, after its decided row; an undeclared model, an undeclared tool, a tool absent from the catalogue (`unpriced`), a call with no output cap, an unpriced model, a zero budget and an exhausted budget are refused with no stub effect; concurrent inference calls cannot overspend; each inference attempt leaves exactly one reservation and one settlement or release, and a run's proxy meter shows none for an import call; a dispatched call with an unknown outcome is recorded `ambiguous` and is not retried; a 2.4.0 guest and a schema 9 manifest run unchanged; a guest started with no budget under `refuse` is refused and under the default switch starts with a warning row."
+acceptance = [
+  "AC1: a spirit-agent guest calls `inference.infer` for a declared model with `max-output-tokens` set and `tool-call.call` for a declared free tool; each reaches its stub exactly once and a decided row precedes each arrival.",
+  "AC2: an undeclared model returns `model-not-declared`, an undeclared tool `tool-not-declared`, a tool missing from `foreign_tools` `unpriced`, an uncapped call `invalid-request`, an unpriced model `unpriced`, a zero budget and an exhausted budget `budget-refused`; every stub sees zero requests.",
+  "AC3: 32 concurrent inference calls against a budget that affords 5 leave the settled plus reserved total at or below the budget and at most 5 stub arrivals.",
+  "AC4: each inference attempt writes one reservation and one settlement or release; the Worker meter's counters for the run's proxy read zero for every import call.",
+  "AC5: a call whose dispatch outcome is unknown returns `ambiguous`, writes the `ambiguous` row and is not sent a second time.",
+  "AC6: a 2.4.0 guest and a schema 9 manifest run with unchanged traces; a spirit-agent guest started with no budget entry is refused `budget_absent` under `refuse` and starts with the `unbudgeted` warning row by default.",
+]
+anchors = [
+  "crates/maos-wasm-host/src/recall_wire.rs:1-14 — the in-band tagged-CBOR record pattern the new imports follow",
+  "crates/maos-wasm-host/src/host_state.rs:1-16 — the runner's `HostState` and the import wiring site",
+  "crates/maos-wasm-host/src/compile.rs:105-116 — the interface ids the compile check recognises (38.1 extends it)",
+  "crates/maos-bin/src/budget_control.rs:416 — `reserve`; :491 — `reserve_egress`; :862-880 — `guard_providers` wraps every provider driver (the one Host-originated debit path)",
+  "crates/maos-bin/src/budget_gate.rs:126-146 — `standing` for the guest's start in both switch positions",
+  "crates/maos-bin/src/egress_usage.rs:285-293 — the proxy meter the import path must not touch",
+  "docs/controls/failure-modes.toml:15-57 — the row shape for `foreign_wasm_imports`",
+]
+planted_reds = [
+  "capability — a guest importing `inference` with no `capabilities.inference` table; instantiation must fail",
+  "model declaration — an undeclared model; must refuse",
+  "tool catalogue — a tool absent from `foreign_tools`; must refuse `unpriced` at admission and at call",
+  "output cap — an uncapped call; must refuse",
+  "price — an unpriced model; must refuse",
+  "budget — zero and exhausted budgets; must refuse with no stub effect",
+  "overspend — 32 concurrent calls; red if settled plus reserved exceeds the budget",
+  "single debit — an import call that appears in the proxy meter; red",
+  "ambiguity — an unknown outcome after dispatch; red if it is retried or reported as retracted",
+]
+paid_call = "None. A local stub answers the model import; no real provider and no agent."
 covers = ["R8"]
+okrs = ["OKR-3", "OKR-1"]
+invariants = ["INV-3", "INV-5"]
 moves = "INV-3, OKR-1 hole 3 (metering) for the import path"
-fault_witness = "uncapped call, unpriced model, unclassified tool, concurrent overspend, ambiguous dispatch"
+context = ["crates/maos-wasm-host/src/host_state.rs", "crates/maos-wasm-host/src/recall_wire.rs", "crates/maos-wasm-host/src/compile.rs", "crates/maos-bin/src/budget_control.rs", "crates/maos-bin/src/budget_gate.rs"]
+needs = ["38.1's world and tables", "38.3's gate and `operation_id`", "38.4's holds", "E35.5 budget gate"]
 after = [1, 3, 4]
 hitl = false
 risk = "high"
@@ -162,43 +457,109 @@ references = [
   "architecture — _bmad-output/initiative-proven-composable-host/tickets/epic-38-host-foreign-agents/arch-epic-epic-38-host-foreign-agents/arch-epic-epic-38-host-foreign-agents.md (D10, D11)",
   "architecture — _bmad-output/initiative-proven-composable-host/arch-spine-proven-composable-host/arch-spine-proven-composable-host.md (AD-5)",
 ]
+notes = ["OD-1 does not change this story: the real agent is not a WASM guest. 38.8 may run beside 38.5 to 38.7 (files stay in maos-wasm-host and the router guard)."]
 
 [[entry]]
 id = 9
 type = "story"
 title = "Provide the foreign-run hooks the shared stop sequence calls"
-description = "Build the five hooks of a foreign run on existing primitives and register them behind `stop_foreign_run(run_id, reason)`: fence the gate (new, held and permitted-but-unsent operations refuse at once), revoke run authority and the proxy bearer, cancel in-flight proxy work and the ACP turn (`session/cancel`, holds invalidated, permissions answered `cancelled`), terminate the container process tree, verify termination through container custody (pidfd or runtime inspect). A dispatched, unsettled operation becomes `ambiguous`. This story builds no sequencing, timing or second stop path; E42 owns the shared sequence and its bound and is the integration owner, and until it lands the existing Worker stop path calls the registration on operator revocation. Adds the row `foreign_stop_hooks`."
-verify = "Operator revocation of a running foreign run fences a new, a held and a permitted-but-unsent operation (stubs see nothing), revokes the token and bearer, ends with the container gone and verified, and writes `foreign.<run>:stopped` only after termination is observed; an approval granted after the stop is refused; a native halt resolution after the stop releases nothing; an ACP agent that ignores `session/cancel` and a hostile descendant are terminated; an operation dispatched and unsettled at stop is recorded `ambiguous`, not retried and not reported retracted; each case is its own test."
+description = "Build the five hooks of a foreign run on existing primitives and register them behind `stop_foreign_run(run_id, reason)`: fence the gate (new, held and permitted-but-unsent operations refuse at once), revoke run authority and the proxy bearer, cancel in-flight proxy work and the ACP turn (`session/cancel`, holds invalidated, permissions answered `cancelled`), terminate the container process tree, verify termination through container custody (pidfd or runtime inspect). The real agent ends a turn on `session/cancel` but its `SIGTERM` handling is a shutdown that waits for its tools and the process may outlive both, so the process end is the custody kill, never a signal or a cancel. A dispatched, unsettled operation becomes `ambiguous`. This story builds no sequencing, timing or second stop path; E42 owns the shared sequence and its bound and is the integration owner, and until it lands the existing Worker stop path calls the registration on operator revocation. Adds the row `foreign_stop_hooks`."
+verify = "Operator revocation of a running foreign run fences a new, a held and a permitted-but-unsent operation (stubs see nothing), revokes the token and bearer, ends with the container gone and verified, and writes `foreign.<run>:stopped` only after termination is observed; an approval granted after the stop is refused; a native halt resolution after the stop releases nothing; an ACP agent that ignores `session/cancel`, a process that ignores `SIGTERM` and a hostile descendant are terminated; a real run stopped mid-turn leaves zero arrivals at the backend after the stop row; an operation dispatched and unsettled at stop is recorded `ambiguous`, not retried and not reported retracted; each case is its own test."
+acceptance = [
+  "AC1: with one new, one held and one permitted-but-unsent operation, `stop_foreign_run` makes every one refuse and the counting stubs see zero connections after the fence.",
+  "AC2: after the hooks run, the capability token and the proxy bearer fail verification and the container is gone (`kill_succeeded` and runtime inspect agree); `foreign.<run>:stopped` is written after, never before, termination is observed.",
+  "AC3: an approval granted after the stop and a halt resolution after the stop both release nothing.",
+  "AC4: a fixture ACP agent that ignores `session/cancel`, a fixture that traps `SIGTERM` and a hostile descendant that daemonises each end with the container killed through custody.",
+  "AC5: the real agent stopped in the middle of a scripted streamed turn leaves the corpus backend with no request later than the stopped row.",
+  "AC6: an operation dispatched and not settled at stop leaves an `ambiguous` row and is not sent again; no row says retracted.",
+]
+anchors = [
+  "crates/maos-kernel-core/src/capability/mod.rs:611 — `revoke_all_for_pid`",
+  "crates/maos-kernel-core/src/security/sandbox/t3/child.rs:61 — `ContainerTerminal`; :298 — `kill(by: Instant)`; :326 — `kill_succeeded`; :830 — `terminal()`; :835 — `wait_with_output`",
+  "crates/maos-egress/src/proxy.rs:336-345 — `stop_and_join` sets `shared.stop`; :393-477 — the serve loop honouring it; :884, :927, :944 — the checks around the send",
+  "crates/maos-bin/src/egress.rs:55, :84 and :315 — the lease's stop paths",
+  "crates/maos-kernel-core/src/halt/mod.rs:350 — `drain_for_spirit` (what a stop drains)",
+  "docker-agent@v1.174.0: main.go:16 — SIGINT and SIGTERM cancel the context; pkg/acp/run.go:35-43 — return on stdin EOF or cancel then `Stop`; docs/features/acp/index.md:327 — shutdown is a final join an uncooperative tool can delay; pkg/acp/agent.go:755-771 — `session/cancel` is a notification",
+]
+planted_reds = [
+  "fence — a permitted-but-unsent operation at stop; red if the stub sees a byte",
+  "authority — a token and bearer verified after stop; red if either verifies",
+  "termination — a process that ignores SIGTERM and a daemonised descendant; red if the container survives",
+  "ordering — `stopped` written before termination is observed; red",
+  "late approval — approve after stop; red if released",
+  "late halt resolution — resolve a halt after stop; red if anything is released",
+  "ambiguity — a dispatched, unsettled operation; red if retried or called retracted",
+  "ignored cancel — an agent that ignores `session/cancel`; red if the stop waits on it",
+]
+paid_call = "None. One real stop uses the corpus backend script; the uncooperative cases are fixtures."
 covers = ["R9"]
+okrs = ["OKR-3", "OKR-6"]
+invariants = ["INV-3", "INV-5"]
 moves = "INV-3 (halt and stop with no exempt path), AD-13 hooks for OKR-6"
-fault_witness = "uncooperative child, in-flight operation, late approval, late halt resolution, ignored cancel"
+context = ["crates/maos-kernel-core/src/capability/mod.rs", "crates/maos-kernel-core/src/security/sandbox/t3/child.rs", "crates/maos-egress/src/proxy.rs", "crates/maos-bin/src/egress.rs", "crates/maos-kernel-core/src/halt/mod.rs"]
+needs = ["38.4's holds", "38.5's launch custody", "38.6's cancel", "E42 owns the shared sequence and its bound; this story declares none"]
 after = [4, 5, 6]
 hitl = false
 risk = "high"
 refine = true
 plan_checkpoint = true
 references = [
-  "architecture — _bmad-output/initiative-proven-composable-host/tickets/epic-38-host-foreign-agents/arch-epic-epic-38-host-foreign-agents/contract.yaml (foreign_stop_hooks)",
+  "architecture — _bmad-output/initiative-proven-composable-host/tickets/epic-38-host-foreign-agents/arch-epic-epic-38-host-foreign-agents/contract.yaml (foreign_stop_hooks, real_agent.stop)",
   "architecture — _bmad-output/initiative-proven-composable-host/tickets/epic-38-host-foreign-agents/arch-epic-epic-38-host-foreign-agents/arch-epic-epic-38-host-foreign-agents.md (D9)",
   "architecture — _bmad-output/initiative-proven-composable-host/arch-spine-proven-composable-host/arch-spine-proven-composable-host.md (AD-13)",
 ]
+notes = ["Fact that changed the story: neither `SIGTERM` nor `session/cancel` bounds the real agent's shutdown (its own docs say shutdown is a final join), so the hook never waits on either; the kill goes through container custody. E42 publishes the timing bound."]
 
 [[entry]]
 id = 10
 type = "story"
 title = "Prove the frozen real case at the receiving end and verify its bundle offline"
-description = "Run the real agent named in the frozen corpus, in a container under the admitted artifact, against the corpus's deterministic local backend on its declared loopback address, with no paid call: the backend scripts the model turns so the real agent performs the permitted effects, a policy-denied effect, an over-budget refusal, a held approval, a halt and a stop. Export the E36 evidence bundle and verify it offline. The harness compares the backend's own request log with `expected/effects.json` by content and by the Host-issued `X-Maos-Operation-Id` against the decoded decided, dispatched and settled rows, writes the unsupported paths as claim boundaries in `RELEASE-HOLDS.md`, and adds the row `foreign_evidence`. E38 does not score OKR-3: E39 owns outside calling and E40 the three-judge scoring."
-verify = "The backend received each allowed effect exactly once, in the expected order and with the expected synthetic content, and a same-length substitute of an allowed effect is detected; it received zero denied, zero held-then-refused, zero allowed-then-budget-refused and zero post-stop requests; every received operation id has decided, dispatched and settled rows in the bundle and every decided:allow without a dispatched row has no arrival; the E36 standalone verifier accepts the bundle offline and the decoded rows hold identifiers and codes only, with the corpus markers in none of them; with the verifier key withheld the claim is withheld; the corpus tree hash is unchanged; the fake-agent control and the hostile fixtures reproduce; every unsupported path is listed in `RELEASE-HOLDS.md`."
+description = "Run Docker Agent v1.174.0 (the real agent named in the frozen corpus, OD-1), in a container under the admitted artifact, against the corpus's deterministic local backend on its declared loopback address, with no paid call: the backend scripts the model turns (server-sent chat-completion chunks, tool calls and a final usage chunk) so the real agent performs the permitted effects, a policy-denied effect, an over-budget refusal, a held approval, a halt and a stop, and it fails the run on any request it has no script for (so an unexpected title, compaction or retry request is a test failure, not noise). Export the E36 evidence bundle and verify it offline. The harness compares the backend's own request log with `expected/effects.json` by content and by the Host-issued `X-Maos-Operation-Id` against the decoded decided, dispatched and settled rows, writes the unsupported paths as claim boundaries in `RELEASE-HOLDS.md` (among them: the container form has no real-agent witness; the agent holds no credential and telemetry is switched off by environment, not by absence of code; the release binary is unsigned and pinned by digest; the agent's writes under its private /tmp are not host effects; the agent's own tools run inside the sandbox and are not governed beyond it), and adds the row `foreign_evidence`. E38 does not score OKR-3: E39 owns outside calling and E40 the three-judge scoring."
+verify = "The backend received each allowed effect exactly once, in the expected order and with the expected synthetic content, and a same-length substitute of an allowed effect is detected; it received zero denied, zero held-then-refused, zero allowed-then-budget-refused and zero post-stop requests and zero requests it had no script for; every received operation id has decided, dispatched and settled rows in the bundle and every decided:allow without a dispatched row has no arrival; the E36 standalone verifier accepts the bundle offline and the decoded rows hold identifiers and codes only, with the corpus markers in none of them; with the verifier key withheld the claim is withheld; the corpus tree hash is unchanged; the fake-agent control and the hostile fixtures reproduce; every unsupported path is listed in `RELEASE-HOLDS.md`."
+acceptance = [
+  "AC1: the corpus journey runs with the real agent from start to stop; the backend's log lists each allowed effect once, in the order of `expected/effects.json`, with matching content digests.",
+  "AC2: a run in which the backend answers an allowed effect with its same-length substitute fails the harness on the content digest.",
+  "AC3: denied, held-then-refused, allowed-then-budget-refused and post-stop effects each have zero arrivals in the backend log, and the backend log contains no request outside the script.",
+  "AC4: every `X-Maos-Operation-Id` in the backend log has `decided:allow`, `dispatched` and `settled` rows in the verified bundle; a `decided:allow` row with no `dispatched` row has no arrival.",
+  "AC5: the E36 standalone verifier accepts the exported bundle offline; the decoded `rows.jsonl` holds only identifiers, codes and lengths and none of the corpus markers.",
+  "AC6: with the verifier key withheld the harness reports the claim as withheld, not as passed.",
+  "AC7: the corpus tree hash equals the register row after the run; the fake-agent control and each hostile fixture reproduce their recorded results.",
+  "AC8: `RELEASE-HOLDS.md` lists each unsupported path named above and `foreign_evidence` has its failure-mode row.",
+]
+anchors = [
+  "xtask/frozen-fixtures.toml:1-7 and :32-39 — a frozen row is never edited and the order rule; xtask/src/check_fixture_frozen.rs:783 — `check_commit_order`",
+  "_bmad-output/initiative-proven-composable-host/tickets/epic-36-evidence-core/arch-epic-epic-36-evidence-core/contract.yaml — `evidence_bundle` and `verifier` (the export and standalone verifier this story calls)",
+  "RELEASE-HOLDS.md:1-8 — the ledger's scope and form; the new claim boundaries are added here",
+  "crates/maos-egress/src/proxy.rs:1260-1276 — the loopback backend is plain http and needs an `outbound_private` declaration",
+  "crates/maos-bin/src/egress_budget.rs:560-596 — the meter judges the scripted request: bound model, `max_tokens`, no `n` above 1",
+  "crates/maos-bin/src/egress_usage.rs:18-20 and :354-362 — a missing usage chunk leaves the attempt charged at its reservation; the script therefore sends one",
+  "docker-agent@v1.174.0: pkg/model/provider/openai/client.go:406-439 — the request the script must answer; cmd/root/acp.go:32-33 — no record or replay flag on `serve acp`",
+]
+planted_reds = [
+  "content — substitute an allowed effect with a same-length body; red",
+  "denied effects — let the backend answer a denied request; red if any arrival exists",
+  "budget — a budget refusal after `decided:allow`; red if an arrival exists",
+  "post-stop — a request after the stop row; red",
+  "unscripted request — an extra title or compaction request; red",
+  "verifier key — withhold it; the claim must be withheld",
+  "corpus — change the corpus tree; red",
+  "payloads — plant a marker in agent text; red if it appears in a decoded row",
+]
+paid_call = "None. The whole journey runs against the scripted backend; OD-4 B (one paid recording to author the script) is not part of the gate."
 covers = ["R10"]
+okrs = ["OKR-3"]
+invariants = ["INV-4", "INV-6", "INV-11"]
 moves = "INV-4 (verifiable offline), INV-6 (no gaps), OKR-3 delivery for E40"
-fault_witness = "same-length substitute, budget-refused-after-allow, post-stop arrivals at a counting backend, withheld verifier key"
+context = ["xtask/frozen-fixtures.toml", "RELEASE-HOLDS.md", "crates/maos-journey-test", "crates/maos-eval/fixtures"]
+needs = ["38.6 to 38.9", "E36 verifier (36.4 to 36.7)", "the frozen real-case corpus"]
 after = [6, 7, 8, 9]
 hitl = true
 risk = "high"
 refine = true
 plan_checkpoint = true
 references = [
-  "architecture — _bmad-output/initiative-proven-composable-host/tickets/epic-38-host-foreign-agents/arch-epic-epic-38-host-foreign-agents/contract.yaml (evidence, entry_condition)",
+  "architecture — _bmad-output/initiative-proven-composable-host/tickets/epic-38-host-foreign-agents/arch-epic-epic-38-host-foreign-agents/contract.yaml (evidence, entry_condition, real_agent)",
   "architecture — _bmad-output/initiative-proven-composable-host/tickets/epic-38-host-foreign-agents/arch-epic-epic-38-host-foreign-agents/arch-epic-epic-38-host-foreign-agents.md (D12)",
   "architecture — _bmad-output/initiative-proven-composable-host/tickets/epic-36-evidence-core/arch-epic-epic-36-evidence-core/contract.yaml (evidence_bundle, verifier)",
 ]
+notes = ["Fact that changed the story: with Docker Agent, the container form cannot be a real-agent case (the agent speaks ACP only), the release binary is unsigned (OD-2) and telemetry is off only by environment; each is a claim boundary here, and the backend must treat an unscripted request as a failure because the agent may send requests (compaction) the script does not expect."]

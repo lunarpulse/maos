@@ -51,7 +51,7 @@ Each requirement has exactly one owning story. A prerequisite may provide machin
 
 ## Entry condition
 
-Before E38 starts, the versioned real-case corpus is committed and frozen in the existing fixture register, with an order rule that lists only paths new to E38 (the checker walks the whole history of each listed path), so every implementation commit is a descendant of the freeze commit. Story 38.1 runs the existing `cargo xtask check-fixture-frozen` in its verify line; no gate is written and no story owns the corpus. It needs OD-1 first. The spine's "first story" (AD-6) and "before E38's first story" (AD-12) both hold with 38.1 as the bump. Details are in the contract.
+Before E38 starts, the versioned real-case corpus is committed and frozen in the existing fixture register, with an order rule that lists only paths new to E38 (the checker walks the whole history of each listed path), so every implementation commit is a descendant of the freeze commit. Story 38.1 runs the existing `cargo xtask check-fixture-frozen` in its verify line; no gate is written and no story owns the corpus. OD-1 is ruled (operator, 2026-12-25: Docker Agent v1.174.0); the freeze still needs OD-2 (which binary the image carries) and OD-3 (where the image is built and staged), because `agent.lock` records both. The spine's "first story" (AD-6) and "before E38's first story" (AD-12) both hold with 38.1 as the bump. Details are in the contract.
 
 ## Stories and order
 
@@ -70,6 +70,25 @@ Before E38 starts, the versioned real-case corpus is committed and frozen in the
 
 38.8 may run beside 38.5 to 38.7: it touches `maos-wasm-host` and the router guard, not the proxy or launch code. The cross-epic prerequisites are in the story descriptions and the index entry, not in local `after` numbers.
 
+## Real agent and paid model calls
+
+No E38 story needs a paid model call. The real agent talks to the corpus backend, a local deterministic OpenAI-compatible server that answers `POST /v1/chat/completions` with scripted server-sent events, scripted tool calls and a final usage chunk, and fails the run on a request it has no script for. This is the replayed alternative: the agent's own record and replay flags exist on `run` and not on `serve acp` (`cmd/root/acp.go:32-33`), so replay is at the backend. A paid call can enter only through OD-4 B, once, to author the scripts; it is never a gate.
+
+| Story | Real agent in its witnesses | Paid call | Replayed alternative |
+|---|---|---|---|
+| 38.1 | No | None | Not needed |
+| 38.2 | Its image configuration only (`image inspect`) | None | Not needed |
+| 38.3 | No | None | Listening stubs that count connections and bytes |
+| 38.4 | No | None | The same stubs |
+| 38.5 | Yes: first step, nonce round trip, one real SDK request | None | One scripted reply to one `chat/completions` request |
+| 38.6 | Yes for the recorded transcripts; the hostile agent is a fixture | None | Transcripts recorded from the real agent against the scripted backend, replayed into the client |
+| 38.7 | Yes for one read and one write turn; fixtures for the rest | None | Scripted tool-call turns for `read_file` and `write_file` |
+| 38.8 | No (WASM guest) | None | A local stub for the model and tool endpoints |
+| 38.9 | One stop of a real run; hostile children are fixtures | None | A scripted turn that holds a tool call open |
+| 38.10 | Yes, every case | None | The full corpus script |
+
+E40's scoring may use paid calls; that is not an E38 gate.
+
 ## Constraints
 
 - C1 (INV-2, spine AD-3): No connection opens except through the policed paths; a foreign run's proxy has no pass-through mode and no profile without a gate.
@@ -87,11 +106,14 @@ Before E38 starts, the versioned real-case corpus is committed and frozen in the
 
 | ID | Question | Options and consequences | Recommendation | Holds |
 |---|---|---|---|---|
-| OD-1 | Which real foreign agent, build and licence is the real case, and where may its image be staged? | A: an ACP agent whose licence allows redistribution and CI staging; the witness runs in CI. B: an agent with a private licence, installed on the operator's machine; the witness runs there and CI runs only the fake-agent controls, with that recorded as a claim boundary. C: defer E38 until an agent is chosen; no E38 story starts. | A if a suitable agent exists, else B; the choice and the agent's licence terms go into the corpus provenance before the freeze | The entry condition, so every story |
+| OD-1 | Which real foreign agent, build and licence is the real case, and where may its image be staged? | A: an ACP agent whose licence allows redistribution and CI staging; the witness runs in CI. B: an agent with a private licence, installed on the operator's machine; the witness runs there and CI runs only the fake-agent controls, with that recorded as a claim boundary. C: defer E38 until an agent is chosen; no E38 story starts. | A if a suitable agent exists, else B. Decided by the operator, 2026-12-25: A, Docker Agent v1.174.0 (docker/docker-agent, Apache-2.0, tag commit `314c86f`). Its licence terms go into the corpus provenance before the freeze | Released; the entry condition now waits on OD-2 and OD-3 |
+| OD-2 | Which binary does the staged image carry? The publisher ships no checksum file, no signature and no attestation for the release binaries (contract `real_agent.release`). | A: the linux-amd64 release asset of tag v1.174.0, pinned by its GitHub-computed sha256 (`8cdfd58a…ea1eb`, 171,707,896 bytes) which a reviewer re-reads at freeze and every image build re-checks; the claim is "the published binary with this digest", not "signed by Docker". B: build the binary from the tag commit `314c86f` in MAOS CI with the Dockerfile's `CGO_ENABLED=0` stage and Go 1.27.4 (Dockerfile:3,24-33); needs the Go toolchain as a CI-only build tool, and its output differs from the release asset. C: take the binary out of the official image `docker/docker-agent:v1.174.0` by digest, whose publish build carries buildx provenance and an SBOM (ci.yml:464,520-521); needs a registry pull in CI and verification of that attestation. | A, with C's attestation read as a cross-check only if it verifies offline; B only if the operator wants a build MAOS controls | The entry condition (agent.lock), 38.2, 38.5 |
+| OD-3 | Where is the image built and staged, and what signs its lock entry? T3 never pulls (`--pull=never`, `argv.rs:74`), compares the local image digest with the signed lock (`spawn.rs:375-382`) and trusts only an Ed25519 lock under `MAOS_T3_IMAGE_TRUST_ANCHOR_PUB_HEX` (`image_verify.rs:17-27`). | A: CI builds the image from the frozen recipe (`FROM scratch`, the OD-2 binary, `LICENSE`, `agent.yaml`) with a fixed timestamp, loads it into the local rootless runtime and never pushes it; the lock entry is signed with a CI test key; the operator machine builds the same recipe and signs with the operator key; the image digest must reproduce, which is unconfirmed. B: build once and push to a project registry namespace; CI pulls by digest (needs CI network and credentials). C: commit an OCI archive of about 165 MB to the repository or LFS; no reproduction risk, a heavy tree. | A; if the digest does not reproduce on two machines in 38.2, take C for CI and keep A for the operator | The entry condition (agent.lock), 38.2, 38.5, 38.10 |
+| OD-4 | May the scripted model turns of the corpus be authored from one paid recording? The agent's own record and replay flags are not on `serve acp`, so any recording would be made at the corpus backend. | A: no paid call anywhere in E38; the corpus author scripts the server-sent events and tool calls by hand and the real agent follows them. B: one operator-run session against a real provider under a stated budget cap, captured at the backend, redacted, and committed in the frozen corpus as the basis of the scripts. | A | Only the corpus author, if B is chosen |
 
-Open (2026-12-24): OD-1 is not ruled. A shortlist of ACP agents whose licence allows redistribution and CI staging was delivered 2026-12-24 (recommendation Docker Agent v1.174.0, Apache-2.0; fallback stippi/code-assistant, MIT); the operator's choice is pending; no story starts before the choice and its licence terms are in the corpus provenance.
+Decision (operator, 2026-12-25): OD-1 A. The hosted real agent is Docker Agent v1.174.0 (docker/docker-agent, Apache-2.0). The 2026-12-24 shortlist's fallback, stippi/code-assistant (MIT), is not taken. No story starts before the corpus froze with its provenance and licence terms; the freeze waits on OD-2 and OD-3. OD-4 holds nothing unless the operator chooses B. What the real source and release say, with a link and line for each, is in the architecture document section "The real agent" and the contract's `real_agent`.
 
-Decided here, not operator questions: ACP baseline is wire version 1 pinned to schema v1.39.0 (the spine fixes v1, `:334,:440`; v2 stays deferred until it freezes); the client is written in the repository with no SDK (the spine prefers small pieces, `:338`, so no DEP-1 ruling is sought); foreign budget policy follows AD-5 in both positions (no spine amendment is requested); the corpus is an entry condition, not a story; credentials follow the vetted provider authority; no billable tools in this epic; the user judge's name is E40's (PRD OQ-14, needed before grading), so it holds no E38 story.
+Decided here, not operator questions: ACP baseline is wire version 1 pinned to schema v1.39.0 (the spine fixes v1, `:334,:440`; v2 stays deferred until it freezes; the real agent is built on schema 0.13.5, so the client requires nothing added after it); the granted roots are `/tmp/roots/<name>` made by the shim, not `/roots/<name>` with `additionalDirectories`; the fs content bound is 128 KiB; `foreign_approval_hold_ms` is at most 300000; the client is written in the repository with no SDK (the spine prefers small pieces, `:338`, so no DEP-1 ruling is sought); foreign budget policy follows AD-5 in both positions (no spine amendment is requested); the corpus is an entry condition, not a story; credentials follow the vetted provider authority; no billable tools in this epic; the user judge's name is E40's (PRD OQ-14, needed before grading), so it holds no E38 story.
 
 ## Boundaries
 
@@ -120,7 +142,9 @@ Decided here, not operator questions: ACP baseline is wire version 1 pinned to s
 
 ## Notes
 
-- Open (OD-1, 2026-12-24): which real agent is the real case is not ruled; a shortlist was delivered 2026-12-24 (recommendation Docker Agent v1.174.0, Apache-2.0; fallback stippi/code-assistant, MIT); the operator's choice is pending.
+- Decision (operator, 2026-12-25): OD-1 A, the real agent is Docker Agent v1.174.0 (Apache-2.0). Open: OD-2 (binary), OD-3 (image staging), OD-4 (paid recording, default none).
+- Verified against the real thing (web only, 2026-12-25; links in the architecture document): the release ships bare binaries with no checksum, signature or attestation; the agent speaks ACP schema 0.13.5, not 1.39.0; it checks every root with a local `stat`, so virtual `/roots/<name>` cannot work and the roots become `/tmp/roots/<name>`; it offers `allow_always` and a synthetic `max_iterations` permission request, so options are chosen by kind; telemetry is on unless `TELEMETRY_ENABLED=false`; SIGTERM and `session/cancel` do not bound its shutdown, so the stop is a container kill; the meter needs `max_tokens` in the agent's model entry. Stories 38.1 to 38.10 were refined on these facts.
+- Consequence of OD-1: Docker Agent speaks ACP only, so the `container` form (ADR-032 frames) has no real-agent witness; its controls are witnessed with a fixture ADR-032 container, which C3 keeps out of the real case, and `RELEASE-HOLDS.md` records the limit in 38.10.
 - Decision (design D6): the frame stream rides the run's proxy socket; the T3 `--interactive` alternative is rejected with its +16 forecast and is not taken.
 - Decision (design D1): both foreign forms run in T3 from a locked pin; a host-binary ACP form is not offered because no confinement exists for it.
 - Decision (design D10): a proxy-originated attempt is debited by the Worker meter and a Host-originated one by the guarded router driver; never both.
