@@ -69,7 +69,7 @@ slug = "epic-40-export-and-registry"
 title = "Export and registry"
 description = "A Spirit can leave the Host, and a cloud control plane can see the Host."
 covers = ["R6"]
-after = [{ epic = 38, needs = "Hosted foreign agents, which a registry quarantine must stop" }, { epic = 39, needs = "The A2A face and card an exported Spirit carries" }, { epic = 42, needs = "The shared stop sequence a registry quarantine goes through" }]
+after = [{ epic = 35, needs = "35.1 (the failure-mode table the controls enter) and 35.6 (the publisher pin the import gate uses)" }, { epic = 36, needs = "36.2C (the signature object the attestation extends) and 36.7 (the release subject that vouches the runner)" }, { epic = 38, needs = "38.9 (the foreign-run stop hooks) and 38.10 (the real Docker Agent case a quarantine must stop)" }, { epic = 39, needs = "39.4 (the card form an importer signs) and 39.9 (the last of the three OKR-3 cases the grade reads)" }, { epic = 42, needs = "42.4 (the one stop sequence a registry quarantine goes through) and 42.7 (a foreign agent stopped by container kill)" }]
 
 [[epic]]
 id = 44
