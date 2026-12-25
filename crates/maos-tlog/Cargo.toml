@@ -12,11 +12,17 @@ description = "MAOS transparency-log evidence tree — leaf bytes, RFC 6962 tree
 sha2 = "0.10"
 # The tree-store tables live in the log database. Same version and features as maos-iac,
 # which owns the connection the cycle writes through.
-rusqlite = { version = "0.31", features = ["bundled"] }
+rusqlite = { version = "0.31", features = ["bundled"], optional = true }
 # 16-byte per-row salts from the operating system's CSPRNG (the same crate maos-persistence uses).
-getrandom = "0.3"
+getrandom = { version = "0.3", optional = true }
 # Standard padded base64 for the root line and the signature lines of a checkpoint note.
 base64 = "0.22"
+
+[features]
+default = ["store"]
+# The tree-store tables and the cycle, which need SQLite. Without it the crate is the pure leaf,
+# tree, proof and note code over sha2 and base64 (`contract.tree_store.pure_crate`).
+store = ["dep:rusqlite", "dep:getrandom"]
 
 [dev-dependencies]
 # The fixture's evidence key and the strict note parser of story 36.2-C: the tests reproduce the
@@ -25,3 +31,6 @@ maos-audit = { path = "../maos-audit" }
 serde_json = "1"
 hex = "0.4"
 tempfile = "3"
+# The fixture's tar and tar.gz bundles (both already in Cargo.lock: maos-bin, maos-cli, maos-registry).
+tar = { version = "0.4", default-features = false }
+flate2 = "1"

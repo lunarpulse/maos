@@ -264,7 +264,10 @@ impl Cycler {
         clock: &dyn Clock,
     ) -> Result<Option<PublishedHead>, CycleError> {
         let state = current_state(host)?;
-        if state.signed_size.is_some_and(|signed| state.leaf_count <= signed) {
+        if state
+            .signed_size
+            .is_some_and(|signed| state.leaf_count <= signed)
+        {
             return Ok(None);
         }
         let size = state.leaf_count;
@@ -498,15 +501,13 @@ fn install(
             return Ok(());
         }
         {
-            let mut salt = tx.prepare_cached(
-                "INSERT INTO tlog_salt (insertion_id, salt) VALUES (?1, ?2)",
-            )?;
+            let mut salt =
+                tx.prepare_cached("INSERT INTO tlog_salt (insertion_id, salt) VALUES (?1, ?2)")?;
             for (id, bytes) in &computed.salts {
                 salt.execute(params![id, &bytes[..]])?;
             }
-            let mut node = tx.prepare_cached(
-                "INSERT INTO tlog_node (node_index, hash) VALUES (?1, ?2)",
-            )?;
+            let mut node =
+                tx.prepare_cached("INSERT INTO tlog_node (node_index, hash) VALUES (?1, ?2)")?;
             for done in &computed.nodes {
                 node.execute(params![done.node_index as i64, &done.hash[..]])?;
             }

@@ -660,16 +660,8 @@ impl TransparencyLogAdapter {
             .unwrap_or(0);
         let mut cut: Option<i64> = None;
         if let Some(limit) = rotate_bytes {
-            let pragma = |name: &str| -> Result<i64, AuditError> {
-                conn.query_row(&format!("PRAGMA {name}"), [], |row| row.get(0))
-                    .map_err(AuditError::SqliteRead)
-            };
-            let used = (pragma("page_count")? - pragma("freelist_count")?).max(0) as u64
-                * pragma("page_size")?.max(0) as u64;
-            let used = super::store_counter::live_bytes_outside_store(
-                used,
-                super::store_counter::evidence_store_bytes(conn)?,
-            );
+            // Used pages minus the evidence store (E36-REQ-164); one owner, `maos-tlog`.
+            let used = maos_tlog::counted_used_bytes(conn).map_err(AuditError::SqliteRead)?;
             if used >= limit {
                 cut = Some(i64::MAX);
             }

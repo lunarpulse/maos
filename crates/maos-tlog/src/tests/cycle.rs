@@ -29,7 +29,11 @@ fn run_fresh(host: &mut TestHost, window_rows: usize) -> CycleReport {
     let mut salts = SeqSalts::new(0, host);
     let signer = FakeSigner::new(host);
     let report = run(host, &mut cycler, &mut salts, &signer).expect("cycle");
-    assert_eq!(salts.violations.get(), 0, "a salt was drawn inside the write mutex");
+    assert_eq!(
+        salts.violations.get(),
+        0,
+        "a salt was drawn inside the write mutex"
+    );
     assert_eq!(signer.violations.get(), 0, "signing broke the lock rule");
     report
 }
@@ -109,7 +113,10 @@ fn a_backfill_window_starts_200ms_after_the_previous_one_ended() {
     for start in &starts[1..] {
         let waited = *start - end_before(&host, *start);
         assert!(waited >= BACKFILL_WINDOW_GAP, "waited only {waited:?}");
-        assert_eq!(waited, BACKFILL_WINDOW_GAP, "waited longer than the rule asks");
+        assert_eq!(
+            waited, BACKFILL_WINDOW_GAP,
+            "waited longer than the rule asks"
+        );
     }
 }
 
@@ -123,7 +130,10 @@ fn a_discarded_attempt_counts_as_a_window_for_the_backfill_gap() {
         if seen.get() < 2 {
             seen.set(seen.get() + 1);
             writer
-                .execute("UPDATE tlog_state SET mutation_epoch = mutation_epoch + 1", [])
+                .execute(
+                    "UPDATE tlog_state SET mutation_epoch = mutation_epoch + 1",
+                    [],
+                )
                 .expect("bump");
         }
     }));
@@ -225,7 +235,10 @@ fn a_fresh_host_signs_an_empty_head_in_its_first_cycle() {
     assert_eq!((report.windows, sizes(&report)), (0, vec![0]));
     assert_eq!(report.heads[0].root, empty_root());
     let state = host.state();
-    assert_eq!((state.signed_size, state.signed_root), (Some(0), Some(empty_root())));
+    assert_eq!(
+        (state.signed_size, state.signed_root),
+        (Some(0), Some(empty_root()))
+    );
 }
 
 #[test]
@@ -254,16 +267,25 @@ fn a_stored_head_is_the_note_of_the_frontier_and_the_signer_file_follows_the_com
     let root = expected_root(&host);
     let note: String = host
         .writer
-        .query_row("SELECT note FROM tlog_checkpoint WHERE size = 5", [], |r| r.get(0))
+        .query_row("SELECT note FROM tlog_checkpoint WHERE size = 5", [], |r| {
+            r.get(0)
+        })
         .expect("note");
     let text = note_text(&origin_of(&LOG_ID), 5, &root);
     assert!(note.starts_with(&format!("{text}\n\u{2014} {} ", origin_of(&LOG_ID))));
-    assert_eq!(note.lines().count(), 5, "message, blank line, one signature");
+    assert_eq!(
+        note.lines().count(),
+        5,
+        "message, blank line, one signature"
+    );
     assert_eq!(signer.messages.borrow().as_slice(), [text]);
     assert_eq!(signer.persisted.borrow().as_slice(), [(5, root)]);
     assert_eq!(signer.violations.get(), 0);
     let state = host.state();
-    assert_eq!((state.signed_size, state.signed_root), (Some(5), Some(root)));
+    assert_eq!(
+        (state.signed_size, state.signed_root),
+        (Some(5), Some(root))
+    );
 }
 
 // ── the sequence ────────────────────────────────────────────────────────────
@@ -362,8 +384,14 @@ fn a_window_that_breaks_the_sequence_is_refused() {
     assert!(plan(0, &window(vec![row(3)], vec![range], 4)).is_err());
     assert!(plan(0, &window(vec![row(7)], vec![], 6)).is_err());
     // A trailing hole is a gap leaf; contiguous rows are not.
-    assert_eq!(plan(0, &window(vec![row(1), row(2)], vec![], 2)).ok(), Some(2));
-    assert_eq!(plan(0, &window(vec![row(1), row(2)], vec![], 4)).ok(), Some(3));
+    assert_eq!(
+        plan(0, &window(vec![row(1), row(2)], vec![], 2)).ok(),
+        Some(2)
+    );
+    assert_eq!(
+        plan(0, &window(vec![row(1), row(2)], vec![], 4)).ok(),
+        Some(3)
+    );
 }
 
 // ── backfill target and resume ──────────────────────────────────────────────
@@ -395,7 +423,12 @@ fn a_backfill_killed_after_any_window_resumes_at_leafed_through_id_up_to_the_tar
         let mut salts = SeqSalts::new(0, &host);
         let signer = FakeSigner::new(&host);
         host.fail_reads_after = Some(killed_after);
-        let first = run(&mut host, &mut Cycler::with_window_rows(4), &mut salts, &signer);
+        let first = run(
+            &mut host,
+            &mut Cycler::with_window_rows(4),
+            &mut salts,
+            &signer,
+        );
         assert_eq!(first.is_err(), killed_after < 5);
         let reached = host.state().leafed_through_id;
         assert_eq!(reached, 4 * killed_after as i64);
@@ -404,14 +437,31 @@ fn a_backfill_killed_after_any_window_resumes_at_leafed_through_id_up_to_the_tar
         host.reads.clear();
         // Rows appended while it was down are past the target and stay unleafed.
         host.insert_row("transparency_log", 21, "appended while down");
-        let resumed = run(&mut host, &mut Cycler::with_window_rows(4), &mut salts, &signer)
-            .expect("resume");
+        let resumed = run(
+            &mut host,
+            &mut Cycler::with_window_rows(4),
+            &mut salts,
+            &signer,
+        )
+        .expect("resume");
         if killed_after < 5 {
-            assert_eq!(host.reads.first().copied(), Some(reached), "nothing below it is re-read");
+            assert_eq!(
+                host.reads.first().copied(),
+                Some(reached),
+                "nothing below it is re-read"
+            );
         }
         let state = host.state();
-        assert_eq!((state.leafed_through_id, state.leaf_count), (20, 20), "{resumed:?}");
-        assert_eq!(state.frontier.root(), reference, "killed after {killed_after} windows");
+        assert_eq!(
+            (state.leafed_through_id, state.leaf_count),
+            (20, 20),
+            "{resumed:?}"
+        );
+        assert_eq!(
+            state.frontier.root(),
+            reference,
+            "killed after {killed_after} windows"
+        );
     }
 }
 
@@ -421,10 +471,22 @@ fn windows_leafed_after_the_last_head_reuse_their_stored_salts() {
     let signer = FakeSigner::new(&host);
     let mut salts = SeqSalts::new(0, &host);
     host.fail_reads_after = Some(1);
-    assert!(run(&mut host, &mut Cycler::with_window_rows(4), &mut salts, &signer).is_err());
+    assert!(run(
+        &mut host,
+        &mut Cycler::with_window_rows(4),
+        &mut salts,
+        &signer
+    )
+    .is_err());
     let snapshot = host.state();
     host.fail_reads_after = None;
-    run(&mut host, &mut Cycler::with_window_rows(4), &mut salts, &signer).expect("finish");
+    run(
+        &mut host,
+        &mut Cycler::with_window_rows(4),
+        &mut salts,
+        &signer,
+    )
+    .expect("finish");
     let finished = host.state();
     assert_eq!(host.count("tlog_salt"), 12);
 
@@ -441,10 +503,21 @@ fn windows_leafed_after_the_last_head_reuse_their_stored_salts() {
             ],
         )
         .expect("rewind");
-    host.writer.execute_batch("DELETE FROM tlog_checkpoint").expect("heads");
+    host.writer
+        .execute_batch("DELETE FROM tlog_checkpoint")
+        .expect("heads");
     let mut other = SeqSalts::new(1000, &host);
-    run(&mut host, &mut Cycler::with_window_rows(4), &mut other, &signer).expect("redo");
-    assert_eq!(other.next, 1000, "a fresh salt was drawn for a row that already had one");
+    run(
+        &mut host,
+        &mut Cycler::with_window_rows(4),
+        &mut other,
+        &signer,
+    )
+    .expect("redo");
+    assert_eq!(
+        other.next, 1000,
+        "a fresh salt was drawn for a row that already had one"
+    );
     assert_eq!(host.count("tlog_salt"), 12);
     assert_eq!(host.state().frontier.root(), finished.frontier.root());
 }
@@ -454,7 +527,13 @@ fn a_leafed_row_that_was_scrubbed_keeps_its_leaf_through_its_shredded_commitment
     let mut host = TestHost::active(8, 8);
     let signer = FakeSigner::new(&host);
     let mut salts = SeqSalts::new(0, &host);
-    run(&mut host, &mut Cycler::with_window_rows(4), &mut salts, &signer).expect("cycle");
+    run(
+        &mut host,
+        &mut Cycler::with_window_rows(4),
+        &mut salts,
+        &signer,
+    )
+    .expect("cycle");
     let finished = host.state();
     // The scrub: commitment recorded, salt deleted, body rewritten.
     let (scrubbed, salt) = host.rows_with_salts().remove(5);
@@ -466,7 +545,9 @@ fn a_leafed_row_that_was_scrubbed_keeps_its_leaf_through_its_shredded_commitment
             [&pc[..]],
         )
         .expect("shred");
-    host.writer.execute("DELETE FROM tlog_salt WHERE insertion_id = 6", []).expect("salt");
+    host.writer
+        .execute("DELETE FROM tlog_salt WHERE insertion_id = 6", [])
+        .expect("salt");
     host.writer
         .execute(
             "UPDATE transparency_log SET payload_redacted = X'7b7d', intent = 'frame.scrubbed',
@@ -481,9 +562,17 @@ fn a_leafed_row_that_was_scrubbed_keeps_its_leaf_through_its_shredded_commitment
             [],
         )
         .expect("rewind");
-    host.writer.execute_batch("DELETE FROM tlog_checkpoint").expect("heads");
+    host.writer
+        .execute_batch("DELETE FROM tlog_checkpoint")
+        .expect("heads");
     let mut other = SeqSalts::new(1000, &host);
-    run(&mut host, &mut Cycler::with_window_rows(4), &mut other, &signer).expect("redo");
+    run(
+        &mut host,
+        &mut Cycler::with_window_rows(4),
+        &mut other,
+        &signer,
+    )
+    .expect("redo");
     assert_eq!(other.next, 1000);
     assert_eq!(host.count("tlog_salt"), 7);
     assert_eq!(host.state().frontier.root(), finished.frontier.root());
@@ -503,11 +592,24 @@ fn a_window_blocked_by_a_tlog_op_stops_later_windows_and_heads_not_earlier_ones(
     let mut salts = SeqSalts::new(0, &host);
     let signer = FakeSigner::new(&host);
     let report = run(&mut host, &mut cycler, &mut salts, &signer).expect("cycle");
-    assert_eq!((report.stop, report.windows, report.discarded), (Stop::Stalled, 1, 0));
-    assert_eq!(host.state().leafed_through_id, 4, "ids 1 to 4 are before the operation");
-    assert_eq!(sizes(&report), vec![4], "a head up to the stall, none beyond");
+    assert_eq!(
+        (report.stop, report.windows, report.discarded),
+        (Stop::Stalled, 1, 0)
+    );
+    assert_eq!(
+        host.state().leafed_through_id,
+        4,
+        "ids 1 to 4 are before the operation"
+    );
+    assert_eq!(
+        sizes(&report),
+        vec![4],
+        "a head up to the stall, none beyond"
+    );
     // The operation finishes: the stalled window and everything after it follow.
-    host.writer.execute("DELETE FROM tlog_op", []).expect("op done");
+    host.writer
+        .execute("DELETE FROM tlog_op", [])
+        .expect("op done");
     let report = run(&mut host, &mut cycler, &mut salts, &signer).expect("cycle");
     assert_eq!((report.stop, sizes(&report)), (Stop::CaughtUp, vec![12]));
     assert_eq!(host.checkpoint_sizes(), vec![4, 12]);
@@ -530,7 +632,10 @@ fn rows_changing_between_read_and_write_are_discarded_and_read_again() {
                 )
                 .expect("rewrite");
             writer
-                .execute("UPDATE tlog_state SET mutation_epoch = mutation_epoch + 1", [])
+                .execute(
+                    "UPDATE tlog_state SET mutation_epoch = mutation_epoch + 1",
+                    [],
+                )
                 .expect("epoch");
         }
     }));
@@ -541,7 +646,11 @@ fn rows_changing_between_read_and_write_are_discarded_and_read_again() {
     assert_eq!(host.state().frontier.root(), expected_root(&host));
     let first_salt: Vec<u8> = host
         .writer
-        .query_row("SELECT salt FROM tlog_salt WHERE insertion_id = 1", [], |r| r.get(0))
+        .query_row(
+            "SELECT salt FROM tlog_salt WHERE insertion_id = 1",
+            [],
+            |r| r.get(0),
+        )
         .expect("salt");
     assert_eq!(first_salt[..8], 4u64.to_be_bytes());
 }
@@ -554,7 +663,10 @@ fn a_registry_change_between_read_and_write_discards_the_window() {
     host.after_read = Some(Box::new(move |writer: &Connection| {
         if !once.replace(true) {
             writer
-                .execute("UPDATE tlog_state SET registry_generation = registry_generation + 1", [])
+                .execute(
+                    "UPDATE tlog_state SET registry_generation = registry_generation + 1",
+                    [],
+                )
                 .expect("generation");
         }
     }));
@@ -568,7 +680,10 @@ fn three_discarded_attempts_end_the_tick_and_install_nothing() {
     let mut host = TestHost::active(4, 4);
     host.after_read = Some(Box::new(|writer: &Connection| {
         writer
-            .execute("UPDATE tlog_state SET mutation_epoch = mutation_epoch + 1", [])
+            .execute(
+                "UPDATE tlog_state SET mutation_epoch = mutation_epoch + 1",
+                [],
+            )
             .expect("epoch");
     }));
     let report = run_fresh(&mut host, 4);
@@ -576,7 +691,10 @@ fn three_discarded_attempts_end_the_tick_and_install_nothing() {
         (report.discarded, report.windows, report.stop),
         (ATTEMPTS_PER_TICK, 0, Stop::AttemptsExhausted)
     );
-    assert_eq!((host.count("tlog_salt"), host.count("tlog_checkpoint")), (0, 0));
+    assert_eq!(
+        (host.count("tlog_salt"), host.count("tlog_checkpoint")),
+        (0, 0)
+    );
     assert_eq!(host.state().leaf_count, 0);
 }
 
@@ -638,6 +756,9 @@ fn a_head_signed_while_the_store_moved_is_not_stored() {
     let clock = host.clock.clone();
     let mut salts = SeqSalts::new(0, &host);
     let outcome = Cycler::with_window_rows(4).run(&mut host, &signer, &*clock, &mut salts);
-    assert!(matches!(outcome, Err(CycleError::Continuity(_))), "{outcome:?}");
+    assert!(
+        matches!(outcome, Err(CycleError::Continuity(_))),
+        "{outcome:?}"
+    );
     assert_eq!(host.count("tlog_checkpoint"), 0);
 }

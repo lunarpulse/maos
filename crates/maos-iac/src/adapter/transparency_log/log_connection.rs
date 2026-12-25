@@ -159,8 +159,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let existing = existing_file(dir.path());
         for role in [LogRole::Live, LogRole::Staged] {
-            let conn =
-                open_log_connection(&dir.path().join(format!("{role:?}.db")), role).unwrap();
+            let conn = open_log_connection(&dir.path().join(format!("{role:?}.db")), role).unwrap();
             let one: i64 = conn
                 .query_row("SELECT maos_tlog_writer()", [], |row| row.get(0))
                 .unwrap();
@@ -169,12 +168,15 @@ mod tests {
         let segment = open_log_connection(&existing, LogRole::Segment).unwrap();
         assert_eq!(
             segment
-                .query_row("SELECT maos_tlog_writer() IS 1", [], |row| row.get::<_, i64>(0))
+                .query_row("SELECT maos_tlog_writer() IS 1", [], |row| row
+                    .get::<_, i64>(0))
                 .unwrap(),
             1
         );
         let reader = open_log_connection(&existing, LogRole::ReadOnly).unwrap();
-        assert!(reader.execute_batch("INSERT INTO t VALUES (x'01')").is_err());
+        assert!(reader
+            .execute_batch("INSERT INTO t VALUES (x'01')")
+            .is_err());
     }
 
     #[test]

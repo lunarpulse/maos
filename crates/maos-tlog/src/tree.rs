@@ -45,7 +45,11 @@ pub struct CompletedNode {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum FrontierError {
     /// The stored bytes are not one 32-byte hash per set bit of the size.
-    Length { size: u64, expected: usize, got: usize },
+    Length {
+        size: u64,
+        expected: usize,
+        got: usize,
+    },
     /// A subtree can only be appended where its first leaf position is a multiple of its size.
     Misaligned { size: u64, level: u32 },
     /// The tree would pass 2^64 leaves, or the level is out of range.
@@ -102,14 +106,9 @@ impl Frontier {
                 got: bytes.len(),
             });
         }
-        let hashes = bytes
-            .chunks_exact(32)
-            .map(|chunk| {
-                let mut hash = [0u8; 32];
-                hash.copy_from_slice(chunk);
-                hash
-            })
-            .collect();
+        // The length was checked above: no remainder.
+        let (chunks, _) = bytes.as_chunks::<32>();
+        let hashes = chunks.to_vec();
         Ok(Self { size, hashes })
     }
 

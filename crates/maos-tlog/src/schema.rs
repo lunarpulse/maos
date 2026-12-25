@@ -24,7 +24,9 @@ pub const TABLES: [&str; 11] = [
 ];
 
 /// Overhead counted for every evidence row, on top of its column bytes (`rotation_trigger`).
-pub const ROW_OVERHEAD_BYTES: i64 = 48;
+/// The contract's figure (8); the measured overhead is 1 to 3 bytes, up to 8 for rows inserted out
+/// of order (see [`counted_used_bytes`]).
+pub const ROW_OVERHEAD_BYTES: i64 = 8;
 /// Column bytes of a `tlog_salt` row: the insertion id and the salt.
 pub const SALT_ROW_BYTES: i64 = 8 + 16;
 /// Column bytes of a `tlog_node` row: the node index and the hash.
@@ -137,6 +139,15 @@ pub fn create_tables(conn: &Connection) -> rusqlite::Result<()> {
 /// transactions that change them. A database without a tree store counts all used pages, as
 /// before. A large store, or a million scrubbed rows, does not move the result; a small live
 /// tail above a large store does not rotate.
+///
+/// Disclosure (E36-REQ-164): `store_bytes` is an estimate, not a page count. It adds the column
+/// bytes of each evidence row and [`ROW_OVERHEAD_BYTES`] (8). Measured on a 1,000,000-row store of
+/// appended rows, SQLite spends 25.2 bytes per `tlog_salt` row (24 column bytes), 50.7 per
+/// `tlog_shred` row (48; 56.3 when inserted in random order) and 41.9 per `tlog_node` row (40). The
+/// counter can therefore be a few bytes per row off in either direction, and never by the 48 bytes
+/// an earlier figure assumed, which took out about three times what a salt occupies and made a
+/// byte-triggered rotation fire late. This function is the one owner of the counter: `rotation_due`
+/// in `maos-iac` calls it.
 pub fn counted_used_bytes(conn: &Connection) -> rusqlite::Result<u64> {
     let pragma = |name: &str| -> rusqlite::Result<i64> {
         conn.query_row(&format!("PRAGMA {name}"), [], |row| row.get(0))
@@ -153,10 +164,13 @@ pub fn counted_used_bytes(conn: &Connection) -> rusqlite::Result<u64> {
     if !has_state {
         return Ok(used);
     }
-    let store: Option<i64> = conn
-        .query_row("SELECT store_bytes FROM tlog_state WHERE id = 1", [], |row| {
-            row.get(0)
-        })
+    let store: Option<Option<i64>> = conn
+        .query_row(
+            "SELECT store_bytes FROM tlog_state WHERE id = 1",
+            [],
+            |row| row.get(0),
+        )
         .optional()?;
-    Ok(used.saturating_sub(u64::try_from(store.unwrap_or(0)).unwrap_or(0)))
+    let store = store.flatten().unwrap_or(0);
+    Ok(used.saturating_sub(u64::try_from(store).unwrap_or(0)))
 }

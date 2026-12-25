@@ -47,10 +47,12 @@ impl std::error::Error for NoteError {}
 
 fn hex_lower(bytes: &[u8]) -> String {
     use std::fmt::Write;
-    bytes.iter().fold(String::with_capacity(bytes.len() * 2), |mut s, b| {
-        let _ = write!(s, "{b:02x}");
-        s
-    })
+    bytes
+        .iter()
+        .fold(String::with_capacity(bytes.len() * 2), |mut s, b| {
+            let _ = write!(s, "{b:02x}");
+            s
+        })
 }
 
 /// `maos/tlog/v1/<log_id as 32 lowercase hex>`.
@@ -60,7 +62,10 @@ pub fn origin_of(log_id: &[u8; 16]) -> String {
 
 fn origin_is_well_formed(origin: &str) -> bool {
     origin.strip_prefix(ORIGIN_PREFIX).is_some_and(|id| {
-        id.len() == 32 && id.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+        id.len() == 32
+            && id
+                .bytes()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
     })
 }
 
@@ -96,7 +101,10 @@ pub fn assemble_note(
     }
     let mut ordered: Vec<&KeySignature> = signatures.iter().collect();
     ordered.sort_by_key(|s| s.public_key);
-    if ordered.windows(2).any(|w| w[0].public_key == w[1].public_key) {
+    if ordered
+        .windows(2)
+        .any(|w| w[0].public_key == w[1].public_key)
+    {
         return Err(NoteError::DuplicateKey);
     }
     let mut note = note_text(origin, size, root);

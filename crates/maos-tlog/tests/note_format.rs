@@ -22,7 +22,10 @@ fn sign(key: &EvidenceKey, origin: &str, text: &str) -> KeySignature {
 
 #[test]
 fn the_origin_is_the_log_id_in_lowercase_hex() {
-    assert_eq!(origin_of(&LOG_ID), format!("maos/tlog/v1/{}", "5a".repeat(16)));
+    assert_eq!(
+        origin_of(&LOG_ID),
+        format!("maos/tlog/v1/{}", "5a".repeat(16))
+    );
 }
 
 #[test]
@@ -43,7 +46,10 @@ fn a_note_is_what_the_verifier_note_producer_writes_and_the_strict_reader_accept
     assert_eq!(ours.as_bytes(), &theirs[..]);
 
     let parsed = Note::parse(ours.as_bytes()).expect("strict grammar");
-    assert_eq!((parsed.size(), parsed.origin(), parsed.root()), (7, origin.as_str(), &root));
+    assert_eq!(
+        (parsed.size(), parsed.origin(), parsed.root()),
+        (7, origin.as_str(), &root)
+    );
     assert_eq!(parsed.text(), text.as_bytes());
     // Lines are matched by name and hint: ours carry the origin as the name, so pin under it.
     let pinned: Vec<_> = [&a, &b]
@@ -51,7 +57,9 @@ fn a_note_is_what_the_verifier_note_producer_writes_and_the_strict_reader_accept
         .map(|k| k.pinned(&origin).expect("pin"))
         .collect();
     assert_eq!(
-        parsed.count_valid(&pinned, &[Algorithm::Ed25519], 2).expect("both count"),
+        parsed
+            .count_valid(&pinned, &[Algorithm::Ed25519], 2)
+            .expect("both count"),
         2
     );
 }
@@ -61,7 +69,10 @@ fn a_note_needs_a_signature_one_line_per_key_and_a_well_formed_origin() {
     let key = EvidenceKey::derive(&[3; 32]).expect("key");
     let origin = origin_of(&LOG_ID);
     let sig = sign(&key, &origin, &note_text(&origin, 1, &[0; 32]));
-    assert_eq!(assemble_note(&origin, 1, &[0; 32], &[]), Err(NoteError::NoSignature));
+    assert_eq!(
+        assemble_note(&origin, 1, &[0; 32], &[]),
+        Err(NoteError::NoSignature)
+    );
     assert_eq!(
         assemble_note(&origin, 1, &[0; 32], &[sig, sig]),
         Err(NoteError::DuplicateKey)

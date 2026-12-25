@@ -86,7 +86,11 @@ fn inclusion_into<S: NodeSource>(
     let k = split(n);
     if m < k {
         inclusion_into(source, m, start, k, out)?;
-        out.push(source.subtree(start + k, n - k).map_err(ProofError::Source)?);
+        out.push(
+            source
+                .subtree(start + k, n - k)
+                .map_err(ProofError::Source)?,
+        );
     } else {
         inclusion_into(source, m - k, start + k, n - k, out)?;
         out.push(source.subtree(start, k).map_err(ProofError::Source)?);
@@ -128,7 +132,11 @@ fn consistency_into<S: NodeSource>(
     let k = split(n);
     if m <= k {
         consistency_into(source, m, start, k, on_left_edge, out)?;
-        out.push(source.subtree(start + k, n - k).map_err(ProofError::Source)?);
+        out.push(
+            source
+                .subtree(start + k, n - k)
+                .map_err(ProofError::Source)?,
+        );
     } else {
         consistency_into(source, m - k, start + k, n - k, false, out)?;
         out.push(source.subtree(start, k).map_err(ProofError::Source)?);

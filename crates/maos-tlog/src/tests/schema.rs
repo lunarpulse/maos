@@ -5,7 +5,9 @@ use crate::{counted_used_bytes, Cycler, TABLES};
 
 fn columns(conn: &Connection, table: &str) -> Vec<String> {
     let mut stmt = conn
-        .prepare(&format!("SELECT name FROM pragma_table_info('{table}') ORDER BY cid"))
+        .prepare(&format!(
+            "SELECT name FROM pragma_table_info('{table}') ORDER BY cid"
+        ))
         .expect("pragma");
     stmt.query_map([], |r| r.get(0))
         .expect("query")
@@ -19,29 +21,81 @@ fn columns(conn: &Connection, table: &str) -> Vec<String> {
 fn the_tables_hold_exactly_the_contract_columns() {
     let host = TestHost::active(0, 0);
     let expected: [(&str, &[&str]); 11] = [
-        ("tlog_state", &[
-            "id", "log_id", "leafed_through_id", "leaf_count", "frontier", "signed_size",
-            "signed_root", "signed_frontier", "mutation_epoch", "registry_generation",
-            "backfill_done", "backfill_target_id", "store_bytes", "failing",
-        ]),
+        (
+            "tlog_state",
+            &[
+                "id",
+                "log_id",
+                "leafed_through_id",
+                "leaf_count",
+                "frontier",
+                "signed_size",
+                "signed_root",
+                "signed_frontier",
+                "mutation_epoch",
+                "registry_generation",
+                "backfill_done",
+                "backfill_target_id",
+                "store_bytes",
+                "failing",
+            ],
+        ),
         ("tlog_salt", &["insertion_id", "salt"]),
-        ("tlog_shred", &["insertion_id", "payload_commitment", "shredded_at_ns"]),
-        ("tlog_gap", &["leaf_index", "after_id", "last_id", "reason", "evidence"]),
+        (
+            "tlog_shred",
+            &["insertion_id", "payload_commitment", "shredded_at_ns"],
+        ),
+        (
+            "tlog_gap",
+            &["leaf_index", "after_id", "last_id", "reason", "evidence"],
+        ),
         ("tlog_node", &["node_index", "hash"]),
-        ("tlog_expired", &[
-            "seq", "leaf_index", "leaf_count", "first_id", "last_id", "after_id", "nodes",
-            "tiles", "receipt", "state",
-        ]),
+        (
+            "tlog_expired",
+            &[
+                "seq",
+                "leaf_index",
+                "leaf_count",
+                "first_id",
+                "last_id",
+                "after_id",
+                "nodes",
+                "tiles",
+                "receipt",
+                "state",
+            ],
+        ),
         ("tlog_checkpoint", &["size", "root", "note", "signed_at_ns"]),
         ("tlog_receipt", &["kind", "key", "seq", "body"]),
-        ("tlog_checkpoint_abandoned", &[
-            "size", "root", "note", "signed_at_ns", "abandoned_at_ns", "resume_receipt_seq",
-        ]),
+        (
+            "tlog_checkpoint_abandoned",
+            &[
+                "size",
+                "root",
+                "note",
+                "signed_at_ns",
+                "abandoned_at_ns",
+                "resume_receipt_seq",
+            ],
+        ),
         ("tlog_unreceipted", &["insertion_id", "scrubbed_at_ns"]),
-        ("tlog_op", &[
-            "op_id", "kind", "seq", "first_id", "last_id", "phase", "intent_id", "replacements",
-            "staged_names", "new_file_sha256", "new_manifest_sha256", "started_ns",
-        ]),
+        (
+            "tlog_op",
+            &[
+                "op_id",
+                "kind",
+                "seq",
+                "first_id",
+                "last_id",
+                "phase",
+                "intent_id",
+                "replacements",
+                "staged_names",
+                "new_file_sha256",
+                "new_manifest_sha256",
+                "started_ns",
+            ],
+        ),
     ];
     assert_eq!(expected.map(|(t, _)| t), TABLES);
     for (table, want) in expected {
@@ -64,7 +118,9 @@ fn no_tree_store_table_holds_a_task_text_or_a_payload() {
     let mut salts = SeqSalts::new(0, &host);
     let signer = FakeSigner::new(&host);
     let clock = host.clock.clone();
-    Cycler::new().run(&mut host, &signer, &*clock, &mut salts).expect("cycle");
+    Cycler::new()
+        .run(&mut host, &signer, &*clock, &mut salts)
+        .expect("cycle");
     assert_eq!(host.count("tlog_checkpoint"), 1, "a head was written");
 
     let found_in = |table: &str, sentinel: &str| -> bool {
@@ -81,7 +137,11 @@ fn no_tree_store_table_holds_a_task_text_or_a_payload() {
                 .expect("scan")
         })
     };
-    for sentinel in ["SENTINEL-PAYLOAD-0f9e", "SENTINEL-INTENT-77aa", "SENTINEL-PRINCIPAL-31c2"] {
+    for sentinel in [
+        "SENTINEL-PAYLOAD-0f9e",
+        "SENTINEL-INTENT-77aa",
+        "SENTINEL-PRINCIPAL-31c2",
+    ] {
         // The scan can see a sentinel where one is: the control.
         assert!(found_in("transparency_log", sentinel), "{sentinel} control");
         for table in TABLES {
@@ -94,7 +154,8 @@ fn no_tree_store_table_holds_a_task_text_or_a_payload() {
 fn evidence_tables_do_not_move_the_rotation_byte_counter() {
     let used = |conn: &Connection| -> u64 {
         let pragma = |name: &str| -> i64 {
-            conn.query_row(&format!("PRAGMA {name}"), [], |r| r.get(0)).expect("pragma")
+            conn.query_row(&format!("PRAGMA {name}"), [], |r| r.get(0))
+                .expect("pragma")
         };
         ((pragma("page_count") - pragma("freelist_count")) * pragma("page_size")) as u64
     };
@@ -108,11 +169,16 @@ fn evidence_tables_do_not_move_the_rotation_byte_counter() {
     let mut salts = SeqSalts::new(0, &host);
     let signer = FakeSigner::new(&host);
     let clock = host.clock.clone();
-    Cycler::new().run(&mut host, &signer, &*clock, &mut salts).expect("cycle");
+    Cycler::new()
+        .run(&mut host, &signer, &*clock, &mut salts)
+        .expect("cycle");
     let after = counted_used_bytes(&host.writer).expect("after");
     let raw_after = used(&host.writer);
     // Control: the evidence tables really are in the file, and growing it.
-    assert!(raw_after > dormant + 20_000 * 16, "salts take room: {dormant} -> {raw_after}");
+    assert!(
+        raw_after > dormant + 20_000 * 16,
+        "salts take room: {dormant} -> {raw_after}"
+    );
     // The counter takes them back out: the trigger sees the log, not the evidence.
     let page: i64 = host
         .writer

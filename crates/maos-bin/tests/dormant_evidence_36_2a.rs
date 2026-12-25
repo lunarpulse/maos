@@ -68,8 +68,9 @@ fn files_under(dir: &Path, out: &mut Vec<PathBuf>) {
 
 /// Table and trigger names of one database file that belong to the evidence store or its interlock.
 fn evidence_objects(db: &Path) -> Vec<String> {
-    let conn = rusqlite::Connection::open_with_flags(db, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
-        .unwrap();
+    let conn =
+        rusqlite::Connection::open_with_flags(db, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+            .unwrap();
     let mut statement = conn
         .prepare(
             "SELECT type || ' ' || name FROM sqlite_master \
@@ -93,11 +94,7 @@ fn a_host_that_rotates_scrubs_and_expires_creates_no_evidence_store() {
     tl.install_segment_sealer(Arc::new(DaemonSealer::new(SEED, None, None)))
         .expect("one sealer");
 
-    put(
-        &tl,
-        1,
-        r#"{"principal_id":"user:alice","note":"secret-1"}"#,
-    );
+    put(&tl, 1, r#"{"principal_id":"user:alice","note":"secret-1"}"#);
     put(&tl, 2, "plain");
     put(&tl, 3, "newest, stays live");
     let aged = now_ns() - 200 * DAY_NS;
@@ -127,9 +124,12 @@ fn a_host_that_rotates_scrubs_and_expires_creates_no_evidence_store() {
     }
 
     // Scrub: a forget reaches the sealed row and re-seals the segment.
-    let (_, frames, _, held, malformed) =
-        tl.scrub_forget_frames("user:alice").expect("forget");
-    assert_eq!(frames.len(), 1, "the sealed row of the principal: {frames:?}");
+    let (_, frames, _, held, malformed) = tl.scrub_forget_frames("user:alice").expect("forget");
+    assert_eq!(
+        frames.len(),
+        1,
+        "the sealed row of the principal: {frames:?}"
+    );
     assert!(held.is_empty() && malformed.is_empty());
 
     // Expiry: the aged segment goes at 90 days.
@@ -163,8 +163,9 @@ fn a_host_that_rotates_scrubs_and_expires_creates_no_evidence_store() {
             assert_eq!(evidence_objects(file), Vec::<String>::new(), "{file:?}");
         }
     }
-    let raw = rusqlite::Connection::open_with_flags(&db, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
-        .unwrap();
+    let raw =
+        rusqlite::Connection::open_with_flags(&db, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+            .unwrap();
     let checkpoint_rows: i64 = raw
         .query_row(
             "SELECT count(*) FROM transparency_log WHERE intent LIKE 'checkpoint.%'",

@@ -12,6 +12,8 @@ maos-domain = { path = "../maos-domain" }
 maos-spirit-abi = { path = "../maos-spirit-abi" }
 maos-capability = { path = "../maos-capability" }
 maos-attrs = { path = "../maos-attrs" }
+# The evidence-store byte counter behind `rotation_due` has one owner: `maos_tlog::counted_used_bytes`.
+maos-tlog = { path = "../maos-tlog" }
 tokio = { version = "1", features = ["sync", "rt", "time", "macros", "rt-multi-thread"] }
 dashmap = "6.1"
 parking_lot = "0.12"

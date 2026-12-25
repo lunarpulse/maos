@@ -47,7 +47,8 @@ const REGISTER: &str = "xtask/log-openers.toml";
 const SCHEMA: &str = "maos.log-openers.v1";
 /// The one file that may hold an `opener` site: the log-connection opener module.
 const OPENER_FILE: &str = "crates/maos-iac/src/adapter/transparency_log/log_connection.rs";
-const CLAIM: &str = "freezes today's call sites and rejects new ones; it does not prove E36-REQ-155 or \
+const CLAIM: &str =
+    "freezes today's call sites and rejects new ones; it does not prove E36-REQ-155 or \
     E36-REQ-156 (every log and segment connection sets secure_delete): story 36.2-B migrates the \
     listed legacy sites onto the opener and proves both";
 
@@ -712,7 +713,10 @@ pub fn audit(root: &Path) -> Vec<Finding> {
         );
     }
 
-    let unlisted: Vec<&Key> = hits.keys().filter(|key| !listed.contains_key(*key)).collect();
+    let unlisted: Vec<&Key> = hits
+        .keys()
+        .filter(|key| !listed.contains_key(*key))
+        .collect();
     for key in &unlisted {
         let (path, function, api) = key;
         find(
@@ -733,7 +737,12 @@ pub fn audit(root: &Path) -> Vec<Finding> {
                 let moved = unlisted
                     .iter()
                     .find(|other| other.2 == *api && (other.1 == *function || other.0 == *path))
-                    .map(|other| format!("; it seems to have moved to {}", site_at(&other.0, &other.1)))
+                    .map(|other| {
+                        format!(
+                            "; it seems to have moved to {}",
+                            site_at(&other.0, &other.1)
+                        )
+                    })
                     .unwrap_or_default();
                 find(
                     &mut out,
@@ -746,7 +755,10 @@ pub fn audit(root: &Path) -> Vec<Finding> {
                 &mut out,
                 "count-changed",
                 site_at(path, function),
-                format!("{api} occurs {seen} time(s) but the list says {}", site.count),
+                format!(
+                    "{api} occurs {seen} time(s) but the list says {}",
+                    site.count
+                ),
             ),
             Some(_) => {}
         }
@@ -794,7 +806,8 @@ mod tests {
     const AUDIT_FILE: &str = "crates/audit/src/lib.rs";
     const AUDIT_SRC: &str = "pub fn read(p: &std::path::Path) {\n    \
         let _ = rusqlite::Connection::open_with_flags(p, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY);\n}\n";
-    const OPENER_SRC: &str = "pub fn open_log_connection_with_busy_timeout(p: &std::path::Path) {\n    \
+    const OPENER_SRC: &str =
+        "pub fn open_log_connection_with_busy_timeout(p: &std::path::Path) {\n    \
         let _ = rusqlite::Connection::open_with_flags(p, rusqlite::OpenFlags::default());\n}\n";
 
     fn register(extra: &str) -> String {
@@ -1021,7 +1034,10 @@ why = "it is the opener"
             "crates/audit/build.rs",
         ] {
             let tree = Tree::new();
-            tree.put(path, "pub fn fresh() { let _ = rusqlite::Connection::open(\"x\"); }");
+            tree.put(
+                path,
+                "pub fn fresh() { let _ = rusqlite::Connection::open(\"x\"); }",
+            );
             assert_eq!(
                 tree.at("unlisted-open"),
                 vec![format!("{path} :: fresh")],
@@ -1076,7 +1092,10 @@ why = "it is the opener"
         let tree = Tree::new();
         tree.put(AUDIT_FILE, "pub fn read() {}\n");
         assert_eq!(tree.rules(), vec!["stale-entry"]);
-        assert_eq!(tree.at("stale-entry"), vec![format!("{AUDIT_FILE} :: read")]);
+        assert_eq!(
+            tree.at("stale-entry"),
+            vec![format!("{AUDIT_FILE} :: read")]
+        );
     }
 
     #[test]
@@ -1133,16 +1152,25 @@ why = "it is the opener"
             &register("").replace("maos.log-openers.v1", "maos.log-openers.v0"),
         );
         assert_eq!(tree.rules(), vec!["register-unparsable"]);
-        tree.put(REGISTER, "schema = \"maos.log-openers.v1\"\n[[site]]\npath = 1\n");
+        tree.put(
+            REGISTER,
+            "schema = \"maos.log-openers.v1\"\n[[site]]\npath = 1\n",
+        );
         assert_eq!(tree.rules(), vec!["register-unparsable"]);
     }
 
     #[test]
     fn an_entry_needs_a_purpose_a_reason_and_a_unique_key() {
         let tree = Tree::new();
-        tree.put(REGISTER, &register("").replace("read-only audit query", " "));
+        tree.put(
+            REGISTER,
+            &register("").replace("read-only audit query", " "),
+        );
         assert_eq!(tree.rules(), vec!["register-incomplete"]);
-        tree.put(REGISTER, &register("").replace("migrates in story 36.2-B", ""));
+        tree.put(
+            REGISTER,
+            &register("").replace("migrates in story 36.2-B", ""),
+        );
         assert_eq!(tree.rules(), vec!["register-incomplete"]);
         let twice = register(&format!(
             "\n[[site]]\npath = \"{AUDIT_FILE}\"\nfunction = \"read\"\napi = \"Connection::open_with_flags\"\n\

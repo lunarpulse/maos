@@ -5,6 +5,8 @@
 //! frontier folds them (and the nodes of expired ranges) into the head's root, and the head's
 //! note is written again and compared byte for byte. The fixture is read, never written.
 
+use std::collections::BTreeMap;
+use std::io::Read;
 use std::path::{Path, PathBuf};
 
 use base64::engine::general_purpose::STANDARD;
@@ -82,11 +84,22 @@ fn fold(rows_jsonl: &str, head_size: u64) -> (Frontier, [usize; 3]) {
                 if rec["index"].as_u64().expect("index") >= head_size {
                     continue; // a tail record: counted apart, never part of the head
                 }
-                assert_eq!(rec["index"].as_u64(), Some(frontier.size()), "no hole in the sequence");
-                let cols: Vec<Owned> = ["frame_id", "timestamp_ns", "spirit_pid", "boot_nonce", "kind", "origin"]
-                    .iter()
-                    .map(|k| owned(&rec[*k], false))
-                    .collect();
+                assert_eq!(
+                    rec["index"].as_u64(),
+                    Some(frontier.size()),
+                    "no hole in the sequence"
+                );
+                let cols: Vec<Owned> = [
+                    "frame_id",
+                    "timestamp_ns",
+                    "spirit_pid",
+                    "boot_nonce",
+                    "kind",
+                    "origin",
+                ]
+                .iter()
+                .map(|k| owned(&rec[*k], false))
+                .collect();
                 let clear = ClearColumns {
                     frame_id: cols[0].value(),
                     timestamp_ns: cols[1].value(),
@@ -178,6 +191,39 @@ fn fold(rows_jsonl: &str, head_size: u64) -> (Frontier, [usize; 3]) {
     (frontier, counts)
 }
 
+/// The members a bundle holds, from a directory, a tar or a tar.gz (the three container forms).
+fn members(input: &Path) -> BTreeMap<String, Vec<u8>> {
+    let mut out = BTreeMap::new();
+    if input.is_dir() {
+        for entry in std::fs::read_dir(input).expect("dir") {
+            let path = entry.expect("entry").path();
+            if path.is_file() {
+                let name = path
+                    .file_name()
+                    .expect("name")
+                    .to_string_lossy()
+                    .into_owned();
+                out.insert(name, std::fs::read(&path).expect("read"));
+            }
+        }
+        return out;
+    }
+    let raw = std::fs::read(input).expect("container");
+    let reader: Box<dyn Read> = if input.to_string_lossy().ends_with(".gz") {
+        Box::new(flate2::read::GzDecoder::new(std::io::Cursor::new(raw)))
+    } else {
+        Box::new(std::io::Cursor::new(raw))
+    };
+    for entry in tar::Archive::new(reader).entries().expect("tar") {
+        let mut entry = entry.expect("entry");
+        let name = entry.path().expect("path").to_string_lossy().into_owned();
+        let mut bytes = Vec::new();
+        entry.read_to_end(&mut bytes).expect("member");
+        out.insert(name, bytes);
+    }
+    out
+}
+
 fn evidence_key() -> EvidenceKey {
     let audit_seed: [u8; 32] =
         Sha256::digest(b"maos-golden-evidence-core-v1/seed/audit-base").into();
@@ -210,18 +256,17 @@ fn every_host_case_leaf_root_and_note_is_reproduced_byte_for_byte() {
             continue; // verifier-only: a Host could not have written it
         }
         let id = case["id"].as_str().expect("id");
-        let bundle = root.join(case["inputs"][0].as_str().expect("input"));
-        if !bundle.is_dir() {
-            continue; // a tar or tar.gz container: the rows inside are another case's rows
-        }
-        let evidence: Json =
-            serde_json::from_slice(&std::fs::read(bundle.join("evidence.json")).expect("index"))
-                .expect("json");
+        let files = members(&root.join(case["inputs"][0].as_str().expect("input")));
+        let evidence: Json = serde_json::from_slice(&files["evidence.json"]).expect("json");
         let head_size = evidence["head_size"].as_u64().expect("head_size");
         let origin = evidence["origin"].as_str().expect("origin");
-        let rows_jsonl = std::fs::read_to_string(bundle.join("rows.jsonl")).expect("rows");
+        let rows_jsonl = String::from_utf8(files["rows.jsonl"].clone()).expect("rows");
         let (frontier, counts) = fold(&rows_jsonl, head_size);
-        assert_eq!(frontier.size(), head_size, "{id}: head size is the leaf count");
+        assert_eq!(
+            frontier.size(),
+            head_size,
+            "{id}: head size is the leaf count"
+        );
         assert_eq!(
             hex::encode(frontier.root()),
             evidence["head_root"].as_str().expect("root"),
@@ -231,10 +276,13 @@ fn every_host_case_leaf_root_and_note_is_reproduced_byte_for_byte() {
         gaps += counts[1];
         ranges += counts[2];
 
-        let shipped = std::fs::read(bundle.join("checkpoint.note")).expect("note");
+        let shipped = files["checkpoint.note"].clone();
         let text = note_text(origin, head_size, &frontier.root());
         let shipped_str = std::str::from_utf8(&shipped).expect("utf8");
-        assert!(shipped_str.starts_with(&format!("{text}\n")), "{id}: the signed message");
+        assert!(
+            shipped_str.starts_with(&format!("{text}\n")),
+            "{id}: the signed message"
+        );
         // Every host bundle's head was signed by the Host's evidence key alone: the note is
         // ours byte for byte.
         let line = shipped_str.lines().nth(4).expect("a signature line");
@@ -242,14 +290,23 @@ fn every_host_case_leaf_root_and_note_is_reproduced_byte_for_byte() {
             .decode(line.rsplit(' ').next().expect("payload"))
             .expect("base64");
         assert_eq!(shipped_str.lines().count(), 5, "{id}: one signature line");
-        assert_eq!(payload[..4], key_hint(origin, &key.public_key()), "{id}: key hint");
-        let ours = assemble_note(origin, head_size, &frontier.root(), &[signature_of(&key, origin, &text)])
-            .expect("note");
+        assert_eq!(
+            payload[..4],
+            key_hint(origin, &key.public_key()),
+            "{id}: key hint"
+        );
+        let ours = assemble_note(
+            origin,
+            head_size,
+            &frontier.root(),
+            &[signature_of(&key, origin, &text)],
+        )
+        .expect("note");
         assert_eq!(ours.as_bytes(), &shipped[..], "{id}: note bytes");
         bundles += 1;
     }
     // A silent skip must not pass: the fixture's 35 host cases are 31 directory bundles and 4
-    // containers, and the 31 bundles hold these records below their head sizes.
-    assert_eq!(bundles, 31);
-    assert_eq!((rows, gaps, ranges), (216, 3, 4));
+    // containers (read as tar and tar.gz), and the 35 bundles hold these records below their head sizes.
+    assert_eq!(bundles, 35);
+    assert_eq!((rows, gaps, ranges), (248, 3, 4));
 }

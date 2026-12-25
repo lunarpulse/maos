@@ -161,13 +161,20 @@ impl TestHost {
                          payload_redacted, origin)
                      VALUES (?1, ?2, ?3, 7, 'alpha', 'beta', 42, NULL, 3, 'task.run', NULL, ?4, 1)"
                 ),
-                params![id, &frame_id[..], 1_700_000_000_000_000_000_i64 + id, payload.as_bytes()],
+                params![
+                    id,
+                    &frame_id[..],
+                    1_700_000_000_000_000_000_i64 + id,
+                    payload.as_bytes()
+                ],
             )
             .expect("insert row");
     }
 
     pub fn state(&self) -> crate::TreeState {
-        crate::read_state(&self.writer).expect("read").expect("state row")
+        crate::read_state(&self.writer)
+            .expect("read")
+            .expect("state row")
     }
 
     pub fn checkpoint_sizes(&self) -> Vec<i64> {
@@ -214,7 +221,10 @@ impl TestHost {
                     |r| r.get(0),
                 )
                 .ok();
-            out.push((raw, salt.map(|s| Salt::try_from(s.as_slice()).expect("16 bytes"))));
+            out.push((
+                raw,
+                salt.map(|s| Salt::try_from(s.as_slice()).expect("16 bytes")),
+            ));
         }
         out
     }
@@ -253,11 +263,7 @@ impl CycleHost for TestHost {
             [],
             |r| r.get(0),
         )?;
-        Ok(self
-            .expired
-            .iter()
-            .map(|r| r.last_id)
-            .fold(live, i64::max))
+        Ok(self.expired.iter().map(|r| r.last_id).fold(live, i64::max))
     }
 
     fn read_window(
@@ -294,7 +300,11 @@ impl CycleHost for TestHost {
             }
         }
         let last_row = rows.last().map_or(after_id, RawRow::insertion_id);
-        let bound = if rows.len() == max_rows { last_row } else { target_id };
+        let bound = if rows.len() == max_rows {
+            last_row
+        } else {
+            target_id
+        };
         let expired: Vec<ExpiredRange> = self
             .expired
             .iter()

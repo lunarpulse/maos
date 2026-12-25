@@ -16,25 +16,32 @@
 //! database on its own, never touches the append path and never sees a private key; the cycle
 //! never hashes or signs while it holds the log mutex or a write transaction.
 
+#[cfg(feature = "store")]
 pub mod cycle;
+#[cfg(feature = "store")]
 pub mod error;
 pub mod leaf;
 pub mod note;
+#[cfg(feature = "store")]
 pub mod pace;
 pub mod proof;
+#[cfg(feature = "store")]
 pub mod schema;
 pub mod signer;
+#[cfg(feature = "store")]
 pub mod state;
 pub mod tree;
 pub mod value;
+#[cfg(feature = "store")]
 pub mod window;
 
-pub use cycle::{
-    CycleHost, CycleReport, Cycler, OsSalts, PublishedHead, SaltSource, Stop,
-};
+#[cfg(feature = "store")]
+pub use cycle::{CycleHost, CycleReport, Cycler, OsSalts, PublishedHead, SaltSource, Stop};
+#[cfg(feature = "store")]
 pub use error::CycleError;
 pub use leaf::{ClearColumns, CommittedColumns, Gap, GapReason, LeafError, RawRow, Salt};
 pub use note::{assemble_note, key_hint, note_text, origin_of, NoteError};
+#[cfg(feature = "store")]
 pub use pace::{
     Clock, Mode, SystemClock, ATTEMPTS_PER_TICK, BACKFILL_HEAD_EVERY_WINDOWS, BACKFILL_WINDOW_GAP,
     STEADY_WINDOW_GAP, WINDOW_ROWS,
@@ -43,12 +50,15 @@ pub use proof::{
     consistency_proof, inclusion_proof, verify_consistency, verify_inclusion, LeafHashes,
     NodeSource, ProofError,
 };
+#[cfg(feature = "store")]
 pub use schema::{counted_used_bytes, create_tables, TABLES};
 pub use signer::{KeySignature, Purpose, SignedHead, Signer};
+#[cfg(feature = "store")]
 pub use state::{insert_state, mark_backfill_done, read_state, TreeState};
 pub use tree::{empty_root, hash_leaf_data, hash_node, CompletedNode, Frontier, Hash};
 pub use value::Value;
+#[cfg(feature = "store")]
 pub use window::{ExpiredRange, RawWindow};
 
-#[cfg(test)]
+#[cfg(all(test, feature = "store"))]
 mod tests;

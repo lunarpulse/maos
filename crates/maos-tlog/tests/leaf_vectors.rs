@@ -53,7 +53,8 @@ fn the_contract_check_vector_is_reproduced_byte_for_byte() {
     let pc = row.commitment(&SALT);
     assert_eq!(hex::encode(pc), pc_hex);
 
-    let row_v1_hex = "4d414f53524f57310000000000000065040000000000000010000102030405060708090a0b0c0d0e0f\
+    let row_v1_hex =
+        "4d414f53524f57310000000000000065040000000000000010000102030405060708090a0b0c0d0e0f\
         0117979cfe362a000001000000000000000701000000000000002a010000000000000003010000000000000001\
         0800d6a51704c3236b4e5bffedb12282fe90c7635c4bfec6a5cbc654dc25d12f";
     let row_v1 = row.row_v1(&pc);
@@ -72,7 +73,11 @@ fn the_commitment_is_32_raw_bytes_with_no_tag_and_no_length() {
     // A BLOB tag and a length would make the row 9 bytes longer and give every row another leaf.
     assert_eq!(&row_v1[row_v1.len() - 32..], &pc[..]);
     assert_eq!(row_v1.len(), 118);
-    assert_ne!(row_v1[row_v1.len() - 33], 0x04, "no BLOB tag before the commitment");
+    assert_ne!(
+        row_v1[row_v1.len() - 33],
+        0x04,
+        "no BLOB tag before the commitment"
+    );
 }
 
 #[test]
@@ -99,8 +104,15 @@ fn a_real_value_is_hashed_as_its_8_byte_big_endian_bit_pattern() {
 
     let row_v1 = row.row_v1(&pc);
     // frame_id (25 bytes) then the REAL timestamp: 0x02 and 0x3FF8000000000000.
-    assert_eq!(hex::encode(&row_v1[16 + 25..16 + 25 + 9]), "023ff8000000000000");
-    assert_eq!(row_v1.len(), 118, "a REAL takes the same 9 bytes an INTEGER does");
+    assert_eq!(
+        hex::encode(&row_v1[16 + 25..16 + 25 + 9]),
+        "023ff8000000000000"
+    );
+    assert_eq!(
+        row_v1.len(),
+        118,
+        "a REAL takes the same 9 bytes an INTEGER does"
+    );
 }
 
 #[test]
@@ -115,10 +127,26 @@ fn the_storage_class_the_database_holds_decides_the_bytes() {
         (pc, row.leaf(&pc))
     };
     let base = leaf_with(Value::Integer(1), Value::Text(b"1"));
-    assert_ne!(base, leaf_with(Value::Real(1.0), Value::Text(b"1")), "REAL 1.0 is not INTEGER 1");
-    assert_ne!(base, leaf_with(Value::Text(b"1"), Value::Text(b"1")), "TEXT is not INTEGER");
-    assert_ne!(base.0, leaf_with(Value::Integer(1), Value::Integer(1)).0, "INTEGER is not TEXT");
-    assert_ne!(base.0, leaf_with(Value::Integer(1), Value::Blob(b"1")).0, "BLOB is not TEXT");
+    assert_ne!(
+        base,
+        leaf_with(Value::Real(1.0), Value::Text(b"1")),
+        "REAL 1.0 is not INTEGER 1"
+    );
+    assert_ne!(
+        base,
+        leaf_with(Value::Text(b"1"), Value::Text(b"1")),
+        "TEXT is not INTEGER"
+    );
+    assert_ne!(
+        base.0,
+        leaf_with(Value::Integer(1), Value::Integer(1)).0,
+        "INTEGER is not TEXT"
+    );
+    assert_ne!(
+        base.0,
+        leaf_with(Value::Integer(1), Value::Blob(b"1")).0,
+        "BLOB is not TEXT"
+    );
     // TEXT is raw bytes: SQLite does not promise UTF-8 and the leaf does not repair it.
     let (pc, _) = leaf_with(Value::Integer(1), Value::Text(&[0xff, 0xfe]));
     assert_ne!(pc, base.0);
@@ -129,7 +157,10 @@ fn a_row_that_cannot_be_a_leaf_is_refused() {
     let committed = check_vector_committed();
     let mut wrong_class = clear(&FRAME_ID);
     wrong_class.frame_id = Value::Text(&FRAME_ID);
-    assert_eq!(RawRow::encode(1, &wrong_class, &committed), Err(LeafError::FrameId));
+    assert_eq!(
+        RawRow::encode(1, &wrong_class, &committed),
+        Err(LeafError::FrameId)
+    );
     assert_eq!(
         RawRow::encode(1, &clear(&FRAME_ID[..15]), &committed),
         Err(LeafError::FrameId)

@@ -76,13 +76,23 @@ fn the_frontier_root_equals_the_naive_root_for_every_size_and_survives_storage()
     assert_eq!((frontier.size(), frontier.root()), (0, empty_root()));
     for n in 1..=MAX {
         frontier.append_leaf(leaves[n as usize - 1]);
-        assert_eq!(frontier.root(), naive_root(&leaves[..n as usize]), "size {n}");
+        assert_eq!(
+            frontier.root(),
+            naive_root(&leaves[..n as usize]),
+            "size {n}"
+        );
         let stored = Frontier::from_parts(n, &frontier.to_bytes()).expect("round trip");
         assert_eq!(stored, frontier);
         assert_eq!(frontier.to_bytes().len(), n.count_ones() as usize * 32);
     }
-    assert!(Frontier::from_parts(5, &[0; 32]).is_err(), "5 leaves need two hashes");
-    assert!(Frontier::from_parts(4, &[0; 64]).is_err(), "4 leaves need one hash");
+    assert!(
+        Frontier::from_parts(5, &[0; 32]).is_err(),
+        "5 leaves need two hashes"
+    );
+    assert!(
+        Frontier::from_parts(4, &[0; 64]).is_err(),
+        "4 leaves need one hash"
+    );
 }
 
 #[test]
@@ -96,19 +106,58 @@ fn inclusion_proofs_match_the_naive_path_and_verify_for_every_leaf_of_every_size
         let root = naive_root(&leaves[..size as usize]);
         for index in 0..size {
             let path = inclusion_proof(&source, index, size).expect("proof");
-            assert_eq!(path, naive_inclusion(&leaves[..size as usize], index as usize));
-            assert!(verify_inclusion(index, size, &leaves[index as usize], &path, &root));
+            assert_eq!(
+                path,
+                naive_inclusion(&leaves[..size as usize], index as usize)
+            );
+            assert!(verify_inclusion(
+                index,
+                size,
+                &leaves[index as usize],
+                &path,
+                &root
+            ));
             // Every way to break it is refused.
-            let other = if index + 1 < size { index + 1 } else { index.saturating_sub(1) };
+            let other = if index + 1 < size {
+                index + 1
+            } else {
+                index.saturating_sub(1)
+            };
             if other != index {
-                assert!(!verify_inclusion(other, size, &leaves[index as usize], &path, &root));
+                assert!(!verify_inclusion(
+                    other,
+                    size,
+                    &leaves[index as usize],
+                    &path,
+                    &root
+                ));
             }
-            assert!(!verify_inclusion(index, size, &leaves[index as usize], &path, &[0; 32]));
-            assert!(!verify_inclusion(index, size + 1, &leaves[index as usize], &path, &root));
+            assert!(!verify_inclusion(
+                index,
+                size,
+                &leaves[index as usize],
+                &path,
+                &[0; 32]
+            ));
+            // The size is bound only through the root: an opaque last sibling (leaf 0 of 3 against 4)
+            // legitimately verifies under both, as RFC 9162 states, so it is not asserted here.
+            assert!(!verify_inclusion(
+                index,
+                size,
+                &leaves[index as usize],
+                &path,
+                &naive_root(&leaves[..(size - 1) as usize])
+            ));
             if let Some(first) = path.first() {
                 let mut bad = path.clone();
                 bad[0] = hash_node(first, first);
-                assert!(!verify_inclusion(index, size, &leaves[index as usize], &bad, &root));
+                assert!(!verify_inclusion(
+                    index,
+                    size,
+                    &leaves[index as usize],
+                    &bad,
+                    &root
+                ));
                 assert!(!verify_inclusion(
                     index,
                     size,
@@ -119,16 +168,27 @@ fn inclusion_proofs_match_the_naive_path_and_verify_for_every_leaf_of_every_size
             }
             let mut longer = path.clone();
             longer.push([7; 32]);
-            assert!(!verify_inclusion(index, size, &leaves[index as usize], &longer, &root));
+            assert!(!verify_inclusion(
+                index,
+                size,
+                &leaves[index as usize],
+                &longer,
+                &root
+            ));
         }
     }
-    assert!(inclusion_proof(&source, 3, 3).is_err(), "index must be below the size");
+    assert!(
+        inclusion_proof(&source, 3, 3).is_err(),
+        "index must be below the size"
+    );
 }
 
 #[test]
 fn consistency_proofs_verify_for_every_pair_of_sizes_and_nothing_else_does() {
     let leaves: Vec<Hash> = (0..MAX).map(leaf).collect();
-    let roots: Vec<Hash> = (0..=MAX).map(|n| naive_root(&leaves[..n as usize])).collect();
+    let roots: Vec<Hash> = (0..=MAX)
+        .map(|n| naive_root(&leaves[..n as usize]))
+        .collect();
     let source = Naive {
         leaves,
         cache: RefCell::default(),
@@ -137,26 +197,50 @@ fn consistency_proofs_verify_for_every_pair_of_sizes_and_nothing_else_does() {
         for first in 0..=second {
             let proof = consistency_proof(&source, first, second).expect("proof");
             let (r1, r2) = (&roots[first as usize], &roots[second as usize]);
-            assert!(verify_consistency(first, second, r1, r2, &proof), "{first} to {second}");
+            assert!(
+                verify_consistency(first, second, r1, r2, &proof),
+                "{first} to {second}"
+            );
             if first == 0 || first == second {
                 assert!(proof.is_empty());
                 continue;
             }
             // Exactly the nodes needed: one fewer or one more is refused.
-            assert!(!verify_consistency(first, second, r1, r2, &proof[..proof.len() - 1]));
+            assert!(!verify_consistency(
+                first,
+                second,
+                r1,
+                r2,
+                &proof[..proof.len() - 1]
+            ));
             let mut longer = proof.clone();
             longer.push([9; 32]);
             assert!(!verify_consistency(first, second, r1, r2, &longer));
             // A proof for another root, or another pair of sizes, is refused.
-            assert!(!verify_consistency(first, second, r1, &roots[second as usize - 1], &proof));
-            assert!(!verify_consistency(first, second, &roots[first as usize - 1], r2, &proof));
+            assert!(!verify_consistency(
+                first,
+                second,
+                r1,
+                &roots[second as usize - 1],
+                &proof
+            ));
+            assert!(!verify_consistency(
+                first,
+                second,
+                &roots[first as usize - 1],
+                r2,
+                &proof
+            ));
             let mut bad = proof.clone();
             bad[0] = hash_node(&bad[0], &bad[0]);
             assert!(!verify_consistency(first, second, r1, r2, &bad));
         }
     }
     assert!(consistency_proof(&source, 5, 4).is_err());
-    assert!(!verify_consistency(0, 3, &[1; 32], &roots[3], &[]), "size 0 has the empty root");
+    assert!(
+        !verify_consistency(0, 3, &[1; 32], &roots[3], &[]),
+        "size 0 has the empty root"
+    );
 }
 
 #[test]
@@ -166,7 +250,11 @@ fn completed_1024_leaf_nodes_are_the_roots_of_the_aligned_blocks() {
     let mut nodes = Vec::new();
     for (i, hash) in leaves.iter().enumerate() {
         if let Some(done) = frontier.append_leaf(*hash) {
-            assert_eq!(frontier.size(), (i as u64 + 1), "emitted at the append that completes it");
+            assert_eq!(
+                frontier.size(),
+                (i as u64 + 1),
+                "emitted at the append that completes it"
+            );
             nodes.push(done);
         }
     }
@@ -192,7 +280,10 @@ fn aligned_subtrees_splice_into_the_frontier_like_their_leaves() {
     }
     spliced.append_leaf(leaves[7]);
     let first_block = spliced.append_node(10, naive_root(&leaves[8..8 + 1024]));
-    assert!(first_block.is_err(), "8 + 1024 does not start on a multiple of 1024");
+    assert!(
+        first_block.is_err(),
+        "8 + 1024 does not start on a multiple of 1024"
+    );
 
     let mut spliced = Frontier::new();
     for hash in &leaves[..8] {
@@ -237,7 +328,12 @@ fn hash_of(value: &serde_json::Value) -> Hash {
 }
 
 fn hashes_of(value: &serde_json::Value) -> Vec<Hash> {
-    value.as_array().expect("array").iter().map(hash_of).collect()
+    value
+        .as_array()
+        .expect("array")
+        .iter()
+        .map(hash_of)
+        .collect()
 }
 
 #[test]
@@ -259,7 +355,11 @@ fn the_rfc6962_vectors_of_the_fixture_are_reproduced_and_the_negative_ones_refus
         for hash in &leaves[..size as usize] {
             frontier.append_leaf(*hash);
         }
-        assert_eq!(frontier.root(), hash_of(&entry["root"]), "root of {size} leaves");
+        assert_eq!(
+            frontier.root(),
+            hash_of(&entry["root"]),
+            "root of {size} leaves"
+        );
         roots.insert(size, hash_of(&entry["root"]));
     }
 
@@ -268,10 +368,19 @@ fn the_rfc6962_vectors_of_the_fixture_are_reproduced_and_the_negative_ones_refus
         cache: RefCell::default(),
     };
     for entry in vectors["inclusion"].as_array().expect("inclusion") {
-        let (index, size) = (entry["index"].as_u64().expect("i"), entry["size"].as_u64().expect("n"));
+        let (index, size) = (
+            entry["index"].as_u64().expect("i"),
+            entry["size"].as_u64().expect("n"),
+        );
         let want = hashes_of(&entry["path"]);
         assert_eq!(inclusion_proof(&source, index, size).expect("proof"), want);
-        assert!(verify_inclusion(index, size, &leaves[index as usize], &want, &roots[&size]));
+        assert!(verify_inclusion(
+            index,
+            size,
+            &leaves[index as usize],
+            &want,
+            &roots[&size]
+        ));
     }
     for entry in vectors["consistency"].as_array().expect("consistency") {
         let (first, second) = (
@@ -279,16 +388,32 @@ fn the_rfc6962_vectors_of_the_fixture_are_reproduced_and_the_negative_ones_refus
             entry["second"].as_u64().expect("n"),
         );
         let want = hashes_of(&entry["proof"]);
-        assert_eq!(consistency_proof(&source, first, second).expect("proof"), want);
-        assert!(verify_consistency(first, second, &roots[&first], &roots[&second], &want));
+        assert_eq!(
+            consistency_proof(&source, first, second).expect("proof"),
+            want
+        );
+        assert!(verify_consistency(
+            first,
+            second,
+            &roots[&first],
+            &roots[&second],
+            &want
+        ));
     }
     let negatives = vectors["negative"].as_array().expect("negative");
     assert!(!negatives.is_empty());
     for entry in negatives {
         assert_eq!(entry["valid"], false);
-        let path = hashes_of(if entry["kind"] == "inclusion" { &entry["path"] } else { &entry["proof"] });
+        let path = hashes_of(if entry["kind"] == "inclusion" {
+            &entry["path"]
+        } else {
+            &entry["proof"]
+        });
         let accepted = if entry["kind"] == "inclusion" {
-            let (index, size) = (entry["index"].as_u64().expect("i"), entry["size"].as_u64().expect("n"));
+            let (index, size) = (
+                entry["index"].as_u64().expect("i"),
+                entry["size"].as_u64().expect("n"),
+            );
             verify_inclusion(index, size, &leaves[index as usize], &path, &roots[&size])
         } else {
             let (first, second) = (
