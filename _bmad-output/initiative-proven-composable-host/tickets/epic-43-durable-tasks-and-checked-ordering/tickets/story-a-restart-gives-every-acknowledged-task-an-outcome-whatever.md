@@ -35,6 +35,8 @@ Gives every acknowledged task an outcome after a restart, whatever runners are c
 - **Trace completeness.** Every write added by 43.2 to 43.7 has its trace emitter and its row in the transition-to-code map; this story checks that and adds any that is missing; `check-trace` accepts every suite run.
 - **Rows.** `task_recovery` (fault test `task_recovery::no_runner_still_terminalizes`) and `task_assertion_gate` (`task_recovery::requires_assertion_never_dispatches`), both `closed`.
 
+- **Halt resolution repair, report, reasons (E39 ask).** Pass 1 repairs a missing halt resolution from the `halt.resolve` decision row by halt id (an expired decision row cannot be repaired and is disclosed) and appends the `halt_resolved` row; it returns a `RecoveryReport` and sets `recovery_state()` (`Booting`, `Pass1Done`, `BootComplete`) so a face refuses to bind while `Booting`. `interrupted_after_reply` joins the task store's `FAILURE_REASONS`, giving the contract's 22; a parity test reads the contract list and fails on a difference in either direction (planted red: a word added to one side only).
+
 ## Crash hooks and frozen cases
 
 Hooks this story must declare, exactly as named in `crash-boundary-manifest.json` (`hook_story` 43.8): `recovery.mid_pass` (kill, after the first task of recovery pass 1 is handled and before the second). The points `boot.no_runner` (restart: the harness changes the cast) and `recovery.requires_assertion` (restart: recovery meets a task with `requires_assertion`) need no source hook. The setup point `accept.after_marker` (43.4) is used by K22 and K35.

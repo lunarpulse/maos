@@ -36,6 +36,8 @@ Joins the task store and its key material to the forget flow and to `maos purge`
 - **Disclosure.** Not erased: filesystem snapshots, backups, exported bundles, SSD wear levelling, external systems, raw media, effects already in flight (E42 owns stopping a turn); the log's actor field is E36's forget flow.
 - **Row.** `task_erasure` (`closed`; fault test `task_erasure::unverifiable_completion_is_refused`).
 
+- **Annotations (E39 ask).** The erase intent deletes the task's `task_halt_resolution` and `task_outside_word` rows in the same transaction as the sealed content; the `halt_resolved` claim holds no content and leaves with the other claims at retirement. Planted red: a sentinel word and resolution that survive erasure.
+
 ## Crash hooks and frozen cases
 
 Hooks this story must declare, exactly as named in `crash-boundary-manifest.json` (`hook_story` 43.10): `erase.after_intent` (kill, after the erase intent transaction committed), `erase.after_content_delete` (kill, after the sealed content and wrapped key are deleted), `erase.after_mapping_delete_and_tombstone` (kill, after the transaction that deletes the mappings and inserts their tombstones committed), `erase.before_wal_truncate` (kill, after both erase transactions, before the WAL truncate) and `erase.after_complete` (kill, after erasure was reported complete). The point `erase.live_task` is an input point and needs no hook.

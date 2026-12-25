@@ -35,6 +35,8 @@ Fences a Host whose task store and transparency log were restored out of step. T
 - **Claim rows.** `RELEASE-HOLDS.md` states the two undetectable restores and the downgrade limit.
 - **Row.** `task_restore_check` (`closed`; fault test `task_restore::mismatched_generation_fences_start`).
 
+- **Annotations (E39 ask).** A `halt_resolved` claim with no resolution row, and a logged resolution row with no claim (neither retired nor retiring), fence as the acceptance cases do. A settled outside word has no log copy, so a store restored to before a served word can serve a different one: a disclosed limit like the paired restore, not a detected case. Planted red: a resolution row with a missing claim that does not fence.
+
 ## Crash hooks and frozen cases
 
 This story declares no source hook (every point with `hook_story` 43.11 is a restore point driven by files: `restore.store_behind_log`, `restore.log_behind_store`, `restore.store_missing_with_marker`, `restore.log_only_rolled_back_before_dispatch`, `restore.after_ledger_pruning`; none has `needs_source_hook`). The harness restores or deletes files while the Host is stopped, then starts it.
