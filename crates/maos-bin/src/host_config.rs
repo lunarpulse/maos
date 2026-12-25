@@ -19,6 +19,8 @@
 //! audit_rotate_bytes = 268435456       # MAOS_AUDIT_ROTATE_BYTES (default 256 MiB)
 //! audit_rotate_days = 30               # MAOS_AUDIT_ROTATE_DAYS (default 30)
 //! audit_keep_days = 365                # MAOS_AUDIT_KEEP_DAYS (default unset; at least 90)
+//! audit_accept_algorithms = ["Ed25519"] # MAOS_AUDIT_ACCEPT_ALGORITHMS (list; default Ed25519)
+//! audit_required_signatures = 1        # MAOS_AUDIT_REQUIRED_SIGNATURES (default 1; 1 to 16)
 //! budget_policy_file = "/etc/maos/budget.json"   # MAOS_BUDGET_POLICY_FILE (absent: no budgets)
 //! budget_refusal = "warn"              # MAOS_BUDGET_REFUSAL: warn (absent; v1.2.0) or refuse
 //! publisher_pins_file = "/etc/maos/publisher-pins.json"  # MAOS_PUBLISHER_PINS_FILE (absent: no installed Spirit boots)
@@ -111,6 +113,17 @@ pub const HOST_SETTINGS: &[(&str, &str, Absent)] = &[
         "audit_keep_days",
         maos_cli::audit_rotation::ENV_KEEP_DAYS,
         Absent::Default("unset: no audit record is deleted"),
+    ),
+    // E36 (OD-6 A): absent, a head is accepted with Ed25519 and one valid signature.
+    (
+        "audit_accept_algorithms",
+        maos_audit::signature::ENV_ACCEPT_ALGORITHMS,
+        Absent::Default("Ed25519"),
+    ),
+    (
+        "audit_required_signatures",
+        maos_audit::signature::ENV_REQUIRED_SIGNATURES,
+        Absent::Default("1"),
     ),
     ("budget_policy_file", ENV_BUDGET_POLICY_FILE, Absent::Closed),
     // The one `warn` (E35 SQ-4): in v1.2.0 an absent switch lets an unbudgeted Spirit start with a
@@ -229,6 +242,8 @@ struct HostSection {
     audit_rotate_bytes: Option<SettingValue>,
     audit_rotate_days: Option<SettingValue>,
     audit_keep_days: Option<SettingValue>,
+    audit_accept_algorithms: Option<SettingValue>,
+    audit_required_signatures: Option<SettingValue>,
     budget_policy_file: Option<String>,
     budget_refusal: Option<String>,
     publisher_pins_file: Option<String>,
@@ -281,6 +296,9 @@ pub struct HostConfig {
     /// The keys the file sets, each as its environment name and final text value (lists joined,
     /// the JWKS file read), in `HOST_SETTINGS` order. One conversion, shared by boot and verify.
     settings: Vec<(&'static str, String)>,
+    /// The signature policy (`audit_accept_algorithms`, `audit_required_signatures`), resolved
+    /// once from the environment over the file. The Host applies it whenever it verifies a head.
+    signature_policy: maos_audit::signature::SignaturePolicy,
     cast: Vec<CastSpirit>,
     a2a: Option<crate::host_a2a::A2aHostConfig>,
     #[cfg(feature = "online-adapters")]
@@ -419,6 +437,18 @@ impl HostConfig {
             }
         }
         check_sso_modes(&settings, env)?;
+        // A held variable overrides its key, as the overlay does: an empty one is refused, not
+        // read as absent, so it can never lower a file threshold to the default.
+        let signature_policy = maos_audit::signature::SignaturePolicy::from_lookup(&|name| {
+            env(name).or_else(|| {
+                settings
+                    .iter()
+                    .find(|(set, _)| *set == name)
+                    .map(|(_, value)| value.clone())
+            })
+        })
+        .and_then(|policy| policy.check_signers().map(|()| policy))
+        .map_err(|why| refuse(HostConfigKind::Setting, why))?;
         let mut cast = Vec::with_capacity(section.spirits.len());
         for (index, entry) in section.spirits.iter().enumerate() {
             cast.push(admit_entry(index, entry, base)?);
@@ -459,6 +489,7 @@ impl HostConfig {
             path: path.to_path_buf(),
             section,
             settings,
+            signature_policy,
             cast,
             a2a,
             #[cfg(feature = "online-adapters")]
@@ -477,6 +508,28 @@ impl HostConfig {
 
     pub fn path(&self) -> &Path {
         &self.path
+    }
+
+    /// The accepted algorithms and required valid-signature count the Host applies to a head.
+    pub fn signature_policy(&self) -> &maos_audit::signature::SignaturePolicy {
+        &self.signature_policy
+    }
+
+    /// Verify a checkpoint head under this Host's policy: a thin call of
+    /// [`maos_audit::note::verify_head`], the entry point itself. `maosctl` cannot call this
+    /// method (`maos-bin` depends on `maos-cli`); it calls `maos_audit::note::verify_head` with
+    /// `SignaturePolicy::from_env()`, so a policy set only in the Host file must also be exported
+    /// to `maosctl`. Story 36.2-D's `maosctl audit resume --head` and the Host's checkpoint
+    /// self-check go through that function; neither builds a policy of its own.
+    ///
+    /// # Errors
+    /// The note breaks the grammar, names another origin, or fails the head policy.
+    pub fn verify_head(
+        &self,
+        note: &[u8],
+        trust: &maos_audit::trust_file::TrustFile,
+    ) -> Result<maos_audit::note::VerifiedHead, maos_audit::note::HeadVerifyError> {
+        maos_audit::note::verify_head(note, trust, &self.signature_policy)
     }
 
     /// The validated `[host.a2a]` table; `None` means the Host opens no A2A listener.
@@ -708,6 +761,8 @@ fn setting(
         "audit_rotate_bytes" => scalar(&section.audit_rotate_bytes),
         "audit_rotate_days" => scalar(&section.audit_rotate_days),
         "audit_keep_days" => scalar(&section.audit_keep_days),
+        "audit_accept_algorithms" => list(&section.audit_accept_algorithms),
+        "audit_required_signatures" => scalar(&section.audit_required_signatures),
         "budget_policy_file" => path(&section.budget_policy_file),
         "budget_refusal" => Ok(section.budget_refusal.clone()),
         "publisher_pins_file" => path(&section.publisher_pins_file),
@@ -868,6 +923,16 @@ fn validate_setting(key: &str, value: &str) -> Result<(), HostConfigError> {
         {
             Err(bad("must be a whole number of seconds"))
         }
+        // E36 (OD-6 A): an algorithm the build does not implement, or a count outside 1 to 16,
+        // refuses the boot; the same rule reads the environment names.
+        "audit_accept_algorithms" => maos_audit::signature::SignaturePolicy::parse_accept(value)
+            .map(|_| ())
+            .map_err(|why| refuse(HostConfigKind::Setting, format!("{key}: {why}"))),
+        "audit_required_signatures" => {
+            maos_audit::signature::SignaturePolicy::parse_required(value)
+                .map(|_| ())
+                .map_err(|why| refuse(HostConfigKind::Setting, format!("{key}: {why}")))
+        }
         // Story 22-6 (D-22-6-08 A): positive whole numbers; expiry never below 90 days.
         "audit_rotate_bytes" | "audit_rotate_days" | "audit_keep_days" => {
             let env = HOST_SETTINGS
@@ -992,6 +1057,8 @@ mod tests {
             "audit_keep_days",
             Absent::Default("unset: no audit record is deleted"),
         ),
+        ("audit_accept_algorithms", Absent::Default("Ed25519")),
+        ("audit_required_signatures", Absent::Default("1")),
         ("budget_policy_file", Absent::Closed),
         ("budget_refusal", Absent::Warn),
         ("publisher_pins_file", Absent::Closed),
