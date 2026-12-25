@@ -1284,8 +1284,60 @@ impl TransparencyLogAdapter {
     /// The checkpoint a finished scrub asks for (`forced_at: scrub_completion`). Call it after the
     /// erasure flock and every other lock were released. A failure is the cycle's own failure
     /// episode; it never fails the scrub.
+    ///
+    /// With a backlog of more than the steady limit (a catch-up of minutes) the head covers what
+    /// is leafed and the loop reads the rest: the erasure caller, which may hold the forget fence,
+    /// does not run the catch-up on its own thread.
     pub(super) fn force_after_scrub(&self) {
-        let _ = self.force_checkpoint();
+        let rt = &self.checkpoint_rt;
+        if !rt.started.load(Ordering::SeqCst) {
+            return;
+        }
+        let behind = self.with_reader(|conn| {
+            in_snapshot(conn, || {
+                let state = read_state(conn)?.ok_or(CycleError::StateAbsent)?;
+                Ok(high_water_on(conn)? - state.leafed_through_id)
+            })
+        });
+        let limit = maos_tlog::pace::STEADY_BACKLOG_WINDOWS * maos_tlog::pace::WINDOW_ROWS as i64;
+        if matches!(behind, Ok(rows) if rows > limit) {
+            let _ = self.force_leafed_head();
+        } else {
+            let _ = self.force_checkpoint();
+        }
+    }
+
+    /// A head over what is leafed, with no window read: a running tick yields between two windows
+    /// (the forced counter) and the head is signed on the caller's thread.
+    fn force_leafed_head(&self) -> Result<Option<PublishedHead>, EvidenceError> {
+        let rt = &self.checkpoint_rt;
+        let signer = self.started_signer()?;
+        rt.forced.fetch_add(1, Ordering::SeqCst);
+        let result = (|| {
+            if let Some(broken) = lock(&rt.state).continuity.clone() {
+                return Err(EvidenceError::Continuity(broken));
+            }
+            let dir = self.evidence_dir()?;
+            let mut cycler = lock(&rt.cycler);
+            if let Err(broken) = self.settle(&dir)? {
+                lock(&rt.state).continuity = Some(broken.clone());
+                return Err(EvidenceError::Continuity(broken));
+            }
+            let leafed = self
+                .with_reader(|conn| read_state(conn)?.ok_or(CycleError::StateAbsent))?
+                .leaf_count;
+            if leafed == 0 {
+                return Ok(None);
+            }
+            cycler
+                .publish_head(&mut AdapterHost(self), &*signer, &rt.clock)
+                .map_err(|error| {
+                    self.note_failure(&error);
+                    EvidenceError::from(error)
+                })
+        })();
+        rt.forced.fetch_sub(1, Ordering::SeqCst);
+        result
     }
 
     /// Release the cycle lock this adapter holds (a test, or a command that is done).
