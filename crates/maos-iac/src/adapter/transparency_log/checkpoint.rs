@@ -375,7 +375,7 @@ fn header_size_problem(path: &Path, len: u64) -> std::io::Result<Option<String>>
 }
 
 /// Raw rows by insertion id for the leaf source of the signer-state comparison and `resume`.
-struct AdapterRows<'a>(&'a TransparencyLogAdapter);
+pub(super) struct AdapterRows<'a>(pub(super) &'a TransparencyLogAdapter);
 
 impl RowsById for AdapterRows<'_> {
     fn rows_between(&self, first_id: i64, last_id: i64) -> Result<Vec<RawRow>, CycleError> {

@@ -21,10 +21,15 @@
 //!    the next export is refused `evidence_store_diverged` and `new-origin` ends it;
 //! 8. the export of the log activated over existing rows, with the two expired segments as gaps (exit 3).
 //!
-//! Story 36.4 appends the second export with `--consistent-with` an earlier note; 36.5 runs the whole
-//! journey on the final tree. When `MAOS_JOURNEY_EVIDENCE_OUT` names a directory, each case (bundle,
-//! trust file, expected verdict) is left there for the `evidence-clean-room` CI job, which verifies
-//! them again in `--network=none` containers. Prerequisites are PREBUILT, never built here:
+//! 9. (story 36.4, step 5b, which runs after step 5) a second export with `--since` the head the
+//!    auditor saved before the scrubs: the clean-room verifier, given that note with
+//!    `--consistent-with`, says `consistent`; given a note of the same size and origin signed over
+//!    another root (a planted rewrite) it says `inconsistent_head`.
+//!
+//! 36.5 runs the whole journey on the final tree. When `MAOS_JOURNEY_EVIDENCE_OUT` names a directory,
+//! each case (bundle, trust file, expected verdict, and for the two extension cases the note the
+//! auditor supplies as `consistent-with.note`) is left there for the `evidence-clean-room` CI job,
+//! which verifies them again in `--network=none` containers. Prerequisites are PREBUILT, never built here:
 //! `maos` and `maosctl` in the selected `target/debug`.
 //!
 //! Where the story's wording could not be met as written: the principal-bearing rows are appended by
@@ -209,16 +214,15 @@ impl Journey {
         path
     }
 
-    fn verify(&self, trust: &Path, bundle: &Path) -> (i32, Value, String) {
+    /// The standalone verifier; `earlier` is a head note the auditor holds (`--consistent-with`).
+    fn verify(&self, trust: &Path, bundle: &Path, earlier: Option<&Path>) -> (i32, Value, String) {
         let script = workspace_root().join("tools/verify-evidence/verify.py");
-        let out = Command::new("python3")
-            .arg(script)
-            .arg("--trust")
-            .arg(trust)
-            .arg("--json")
-            .arg(bundle)
-            .output()
-            .expect("python3 runs");
+        let mut command = Command::new("python3");
+        command.arg(script).arg("--trust").arg(trust).arg("--json");
+        if let Some(note) = earlier {
+            command.arg("--consistent-with").arg(note);
+        }
+        let out = command.arg(bundle).output().expect("python3 runs");
         let shown = String::from_utf8_lossy(&out.stdout).into_owned();
         let verdict = serde_json::from_str(&shown).unwrap_or(Value::Null);
         (out.status.code().expect("an exit status"), verdict, shown)
@@ -226,7 +230,24 @@ impl Journey {
 
     /// Verify one case and leave it for the clean room.
     fn case(&self, name: &str, bundle: &Path, trust: &Path, expected: Value) -> Value {
-        let (exit, verdict, shown) = self.verify(trust, bundle);
+        self.case_with(name, bundle, trust, None, expected)
+    }
+
+    /// As [`Self::case`], with the head note the auditor supplies: verified with
+    /// `--consistent-with`, the verdict's `consistency` is compared when `expected` names one, and
+    /// the note is left in the case directory as `consistent-with.note`.
+    fn case_with(
+        &self,
+        name: &str,
+        bundle: &Path,
+        trust: &Path,
+        earlier: Option<&Path>,
+        expected: Value,
+    ) -> Value {
+        let (exit, verdict, shown) = self.verify(trust, bundle, earlier);
+        if let Some(want) = expected.get("consistency") {
+            assert_eq!(&verdict["consistency"], want, "case {name}: {shown}");
+        }
         assert_eq!(
             Some(exit),
             expected["exit"].as_i64().map(|e| e as i32),
@@ -242,6 +263,9 @@ impl Journey {
         std::fs::create_dir_all(&case).expect("case dir");
         copy_tree(bundle, &case.join("bundle"));
         std::fs::copy(trust, case.join("trust.json")).expect("trust");
+        if let Some(note) = earlier {
+            std::fs::copy(note, case.join("consistent-with.note")).expect("the auditor's note");
+        }
         std::fs::write(case.join("expected.json"), expected.to_string()).expect("expected");
         verdict
     }
@@ -330,6 +354,9 @@ fn evidence_core_36() {
     // 3. The row that is leafed, then the row no head covers, then a forget that scrubs both.
     let warmup = j.export_ok("warmup");
     assert!(warmup.join("evidence.json").is_file());
+    // The auditor keeps this head, outside the bundle, before anything is scrubbed (story 36.4).
+    let auditor_head = j.work.join("auditor-head-before-the-scrubs.note");
+    std::fs::copy(warmup.join("checkpoint.note"), &auditor_head).expect("save the head");
     j.plant(&[format!("not yet leafed names {PRINCIPAL_UNLEAFED}")]);
     let covered_before = count(&j.host, "SELECT signed_size FROM tlog_state");
     for principal in [PRINCIPAL_LEAFED, PRINCIPAL_UNLEAFED] {
@@ -369,7 +396,7 @@ fn evidence_core_36() {
     );
     if raced.status.success() {
         let trust = j.trust(&raced_out, "raced");
-        let (exit, _, shown) = j.verify(&trust, &raced_out);
+        let (exit, _, shown) = j.verify(&trust, &raced_out, None);
         assert!(matches!(exit, 0 | 3), "a bundle that was published verifies: {shown}");
     } else {
         let said = String::from_utf8_lossy(&raced.stderr).into_owned();
@@ -401,6 +428,58 @@ fn evidence_core_36() {
         &headless,
         &trust,
         json!({"exit": 1, "classes": ["evidence_required_missing"]}),
+    );
+
+    // 5b. Story 36.4: this month extends last month, across the scrubs of step 3. The second export
+    // names the head saved before them; the clean-room verifier, given that note, finds the proof.
+    let extended = j.work.join("extended");
+    let since = j.ctl(&[
+        "audit",
+        "export-evidence",
+        "--out",
+        &extended.to_string_lossy(),
+        "--since",
+        &auditor_head.to_string_lossy(),
+    ]);
+    assert!(since.status.success(), "export --since: {}", text(&since));
+    for member in ["earlier.note", "consistency.json"] {
+        assert!(extended.join(member).is_file(), "{member} is in the bundle");
+    }
+    let extended_trust = j.trust(&extended, "extended");
+    // Without the flag the verifier counts nothing: the verdict is the bundle's own and says so.
+    let (exit, verdict, shown) = j.verify(&extended_trust, &extended, None);
+    assert_eq!(exit, 0, "{shown}");
+    assert_eq!(verdict["consistency"], "not_checked", "{shown}");
+    let verdict = j.case_with(
+        "extended",
+        &extended,
+        &extended_trust,
+        Some(&auditor_head),
+        json!({"exit": 0, "classes": [], "of_accounted": FULL, "consistency": "consistent"}),
+    );
+    assert!(verdict["counts"]["scrubbed"].as_i64().unwrap_or(0) >= 1, "the scrubbed rows show as erased: {verdict}");
+    // A planted rewrite: a note of the same size and origin, signed over another root.
+    let earlier = std::fs::read(&auditor_head).expect("the saved head");
+    let parsed = maos_audit::note::Note::parse(&earlier).expect("a note");
+    let mut rewritten_root = *parsed.root();
+    rewritten_root[0] ^= 0xff;
+    let seed = maos_domain::audit_key::load_audit_key_seed(&Some(j.key.clone())).expect("the audit key");
+    let evidence_key = maos_audit::evidence_key::EvidenceKey::derive(&seed).expect("the evidence key");
+    let rewritten = maos_audit::note::Note::sign(
+        parsed.origin(),
+        parsed.size(),
+        &rewritten_root,
+        &[evidence_key.signing_key()],
+    )
+    .expect("a signed note over another history");
+    let rewritten_path = j.work.join("auditor-head-rewritten.note");
+    std::fs::write(&rewritten_path, rewritten).expect("write the note");
+    j.case_with(
+        "extended-rewritten",
+        &extended,
+        &extended_trust,
+        Some(&rewritten_path),
+        json!({"exit": 1, "classes": ["inconsistent_head"], "consistency": "inconsistent"}),
     );
 
     // 6. Two generations of expiry on a simulated clock, over the stopped Host's files.

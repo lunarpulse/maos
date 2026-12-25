@@ -16,6 +16,22 @@ The ABI Stability Triple and the compatibility window live in
 [`STABILITY.md`](./STABILITY.md) (generated from workspace state). This file is
 the human-authored change ledger that complements it.
 
+## 2026-12-25 — `maosctl audit replay` refuses a schema v1 bundle unless `--accept-legacy` (Story 36.6, `pch/36.6`)
+
+**What changed.** `maosctl audit replay <bundle>` used to replay any JSON bundle with `entries` and exit 0. A bundle of
+schema `maos.audit-bundle.v1` has no checkpoint marker, so nothing in it is verified against a signed head
+(E36-REQ-82, -132): replay now refuses every entry as legacy and exits **3** without `--accept-legacy`, and with the flag
+replays them and exits **5**. Replay's exit 3 means "legacy refused"; it is not the standalone verifier's exit 3 (a pass on
+the backfill attestation). Trajectory bundles (`maos.trajectory.v1`) replay as before, exit 0. The trace-shape document
+(ADR-028) is byte-identical for the same entries; labels and typed codes are printed on stderr beside it. The command also
+gains `--trust`, `--accept-tail` and `--accept-legacy`, and reads evidence bundles (directory, tar, tar.gz): see
+`docs/maos.dev/run-maos.md`, "Replay an evidence bundle". No other caller of `audit replay` exists in the tree.
+
+**Migration:** a script or pipeline that replays a schema v1 audit bundle (`maos.audit-bundle.v1`, from `sealed-export`) and
+expects exit 0 must pass `--accept-legacy` and accept exit 5 as its success status, or move to an evidence bundle
+(`maosctl audit export-evidence --out <bundle> --audit-bundle <file>`) and replay it with `--trust <trust.json>`, where a
+verified replay exits 0. Replay a trajectory bundle exactly as before.
+
 ## 2026-12-21 — Installed boot runs one launch gate list: a component that cannot compile is refused before a pid, and a revocation list is read before boot (Story 35.7, `pch/35.7`, ships in `v1.2.0`)
 
 **What changed.** Installed boot now evaluates one ordered gate list per cast member before it loads anything

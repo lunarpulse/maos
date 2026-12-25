@@ -338,6 +338,12 @@ tests = [
   "crates/maos-bin/tests/evidence_export_36_3.rs::a_fresh_hosts_bundle_with_two_generations_of_expiry_and_a_scrub_verifies_with_exit_0",
   "crates/maos-bin/tests/evidence_export_36_3.rs::a_resume_receipt_ships_in_every_later_bundle_and_the_verifier_shows_it",
   "crates/maos-journey-test/tests/evidence_core_36.rs::evidence_core_36",
+  "crates/maos-cli/tests/evidence_since_36_4.rs::a_head_saved_before_a_scrub_extends_into_the_bundle_that_shows_the_row_erased",
+  "crates/maos-cli/tests/evidence_since_36_4.rs::a_rewound_history_is_inconsistent_and_the_host_will_not_prove_from_the_abandoned_head",
+  "crates/maos-cli/tests/evidence_since_36_4.rs::a_head_the_host_cannot_prove_from_is_refused_with_its_reason_and_no_bundle",
+  "crates/maos-cli/tests/evidence_since_36_4.rs::an_earlier_head_of_the_bundles_own_size_needs_no_proof_and_another_root_is_inconsistent",
+  "crates/maos-iac/src/adapter/transparency_log/tests/expiry_tests/since.rs::a_size_inside_an_expired_block_is_proved_from_its_tiles_and_not_from_tlog_node_alone",
+  "crates/maos-tlog/src/tests/evidence.rs::a_proof_is_built_to_the_head_it_is_given_and_never_to_one_past_it",
   "crates/maos-bin/tests/evidence_serve_process_36_2d.rs::a_served_host_signs_a_head_is_killed_and_the_next_process_continues_the_same_origin",
   "crates/maos-cli/tests/evidence_cli_36_2d.rs::resume_below_the_latest_head_needs_the_flag_and_names_what_it_abandoned",
   "crates/maos-cli/tests/evidence_cli_36_2d.rs::new_origin_finishes_in_one_command_with_a_signed_head_and_keeps_the_old_store",
@@ -382,6 +388,41 @@ fault_injection = [
   "crates/maos-iac/src/adapter/transparency_log/tests/checkpoint_tests/review.rs::a_window_opens_one_sealed_file_and_ends_with_it",
   "crates/maos-iac/src/adapter/transparency_log/tests/checkpoint_tests/review.rs::a_restart_after_a_killed_new_origin_continues_the_new_store_and_never_signs_the_old_id_again",
   "crates/maos-bin/tests/evidence_serve_36_2d.rs::a_host_with_the_cycle_off_still_holds_the_lock_of_an_existing_store",
+  "crates/maos-cli/tests/evidence_since_36_4.rs::a_head_inside_an_expired_block_is_proved_from_the_stored_tiles_and_damaged_tiles_refuse_the_export",
+]
+holds = []
+owner = "E36"
+
+[[control]]
+id = "replay_verification"
+title = "Replay verification"
+guards = "The claim that `maosctl audit replay` of an evidence bundle replays an entry only after that entry was verified against its row and the signed head (E36 C-7, AD-32): the index signature, the inventory digests, the checkpoint note and the head root recomputed from the shipped rows come first, then each entry is bound to its row by frame id and replayed, and an entry past the head, a missing member or a row the bundle does not ship is never replayed as if it were verified. It guards the claim, not the audit: replay shares the tree and signature code with the Host, and only the standalone verifier is independent."
+failure_mode = "closed"
+undecidable = "Stop before the entry that cannot be decided: a typed code on stderr and exit 1, nothing past it replayed, and no trace shape printed. An evidence bundle with no trust file is not read (exit 2); a current-format bundle that lacks evidence is rejected before any entry whatever the flags; entries beyond the head are refused (exit 4) unless the operator accepts them (exit 6)."
+codes = [
+  "evidence_signature_failed",
+  "evidence_root_mismatch",
+  "evidence_entry_mismatch",
+  "evidence_row_missing",
+  "evidence_checkpoint_missing",
+  "evidence_index_unreadable",
+  "evidence_entry_duplicate",
+  "evidence_entry_order",
+]
+tests = [
+  "crates/maos-cli/tests/audit_replay_36_6.rs::a_clean_bundle_replays_each_entry_after_its_check_and_the_trace_is_unchanged",
+  "crates/maos-cli/tests/audit_replay_36_6.rs::entries_beyond_the_head_are_an_unverified_tail_refused_with_4_and_replayed_with_6",
+  "crates/maos-cli/tests/audit_replay_36_6.rs::a_schema_v1_bundle_is_refused_as_legacy_replays_with_its_flag_and_a_trajectory_is_unchanged",
+  "crates/maos-cli/tests/audit_replay_36_6.rs::an_erased_row_is_payload_unverifiable_and_its_time_pid_and_boot_are_still_compared",
+  "crates/maos-cli/tests/audit_replay_36_6.rs::entries_that_are_not_a_strictly_increasing_run_reject_the_bundle_before_any_replay",
+  "crates/maos-cli/tests/audit_replay_36_6.rs::a_row_held_at_backfill_is_labelled_and_a_later_row_is_original",
+  "crates/maos-cli/tests/audit_replay_golden_36_6.rs::replay_and_the_standalone_verifier_give_every_row_of_every_host_case_the_same_verdict",
+]
+fault_injection = [
+  "crates/maos-cli/tests/audit_replay_36_6.rs::an_entry_that_fails_its_check_stops_replay_before_it_with_a_typed_code",
+  "crates/maos-cli/tests/audit_replay_36_6.rs::missing_evidence_in_a_current_bundle_is_never_a_tail_whatever_the_flag",
+  "crates/maos-cli/tests/audit_replay_36_6.rs::an_evidence_bundle_without_a_trust_file_is_refused_with_2_and_replays_nothing",
+  "crates/maos-cli/tests/audit_replay_36_6.rs::an_evidence_bundle_without_entries_has_nothing_to_replay",
 ]
 holds = []
 owner = "E36"

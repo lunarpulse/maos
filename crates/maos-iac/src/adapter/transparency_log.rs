@@ -89,6 +89,7 @@ mod expiry;
 mod expiry_tests;
 // E36 story 36.3: the evidence exporter.
 mod export;
+mod export_since;
 pub use export::{
     BundleForm, ExportError, ExportOutcome, ExportRequest, ExportStage, HeadCheck, EXPORT_WARNING,
 };

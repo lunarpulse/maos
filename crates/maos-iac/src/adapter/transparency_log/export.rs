@@ -131,6 +131,9 @@ pub struct ExportRequest<'a> {
     pub form: BundleForm,
     /// An `audit-bundle.v1.json` to ship as the optional member of that name.
     pub audit_bundle: Option<PathBuf>,
+    /// An earlier head the auditor holds (`--since`): the bytes of its signed note. The bundle
+    /// then carries `earlier.note` and, when that head is smaller, `consistency.json`.
+    pub since: Option<Vec<u8>>,
     /// How long to wait for the store to start and a backfill to end.
     pub wait: Duration,
     /// The most bytes a tar or tar.gz member may hold ([`MAX_ARCHIVE_MEMBER_BYTES`]).
@@ -147,6 +150,7 @@ impl<'a> ExportRequest<'a> {
             form: BundleForm::of_path(&out),
             out,
             audit_bundle: None,
+            since: None,
             wait: DEFAULT_EXPORT_WAIT,
             archive_member_limit: MAX_ARCHIVE_MEMBER_BYTES,
             observer: None,
@@ -197,6 +201,12 @@ pub enum ExportError {
     StoreDiverged(String),
     #[error("an erasure is open: {0}")]
     ErasureOpen(String),
+    #[error("no proof can be given from the earlier head ({reason}): {detail}")]
+    SinceUnavailable {
+        /// `abandoned`, `unknown_or_pruned`, `origin_mismatch` or `note_refused`.
+        reason: &'static str,
+        detail: String,
+    },
     #[error("an erasure started or finished while the export ran; the bundle was discarded and one retry raced as well")]
     RacedErasure,
     #[error(
@@ -220,6 +230,7 @@ impl ExportError {
             Self::StoreUnreadable(_) => "checkpoint_store_unreadable",
             Self::StoreDiverged(_) => "evidence_store_diverged",
             Self::ErasureOpen(_) => "evidence_export_erasure_open",
+            Self::SinceUnavailable { .. } => "evidence_since_unavailable",
             Self::RacedErasure => "evidence_export_raced_erasure",
             Self::ArchiveMemberTooLarge { .. } => "evidence_export_archive_member_too_large",
             Self::Evidence(error) => error.code(),
@@ -1174,6 +1185,13 @@ impl TransparencyLogAdapter {
         attempt: u32,
     ) -> Result<ExportOutcome, ExportError> {
         let signer = self.started_signer()?;
+        let origin = maos_tlog::origin_of(&state.log_id);
+        // Before anything is written: an earlier head that cannot be answered leaves no file.
+        let since = request
+            .since
+            .as_deref()
+            .map(|note| self.since_members(reader, request.check_head, note, &origin, head))
+            .transpose()?;
         let snapshot = self.snapshot(reader, captured, head.size)?;
         let mut work = Work::create(dir, &request.out, request.form)?;
         let mut spool = Spool {
@@ -1185,6 +1203,12 @@ impl TransparencyLogAdapter {
         // The head and the manifests first: a manifest that disagrees with the registry is the
         // first sign of a sealed scrub in flight.
         spool.whole("checkpoint.note", head.note.as_bytes())?;
+        if let Some(since) = &since {
+            spool.whole("earlier.note", &since.note)?;
+            if let Some(proof) = &since.consistency {
+                spool.whole("consistency.json", proof)?;
+            }
+        }
         self.write_manifests(&mut spool, &snapshot)?;
 
         // rows.jsonl
@@ -1210,7 +1234,6 @@ impl TransparencyLogAdapter {
         }
 
         // The signed index, in private.
-        let origin = maos_tlog::origin_of(&state.log_id);
         let now = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX));
@@ -1222,7 +1245,11 @@ impl TransparencyLogAdapter {
             head_root: &head.root,
             head_signed_at_ns: head.signed_at_ns,
             files: spool.members.clone(),
-            notes: &["checkpoint.note"],
+            notes: if since.is_some() {
+                &["checkpoint.note", "earlier.note"][..]
+            } else {
+                &["checkpoint.note"][..]
+            },
             leaf_count_at_backfill,
             created_at: &created,
             producer_version: &producer,

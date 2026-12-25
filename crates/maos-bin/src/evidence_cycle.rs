@@ -44,6 +44,7 @@ pub fn export_now(
     tl: &TransparencyLogAdapter,
     out: &str,
     audit_bundle: Option<&str>,
+    since: Option<&str>,
 ) -> OperatorOutcome {
     let Some(dir) = tl.segments_dir().and_then(Path::parent) else {
         return OperatorOutcome::Conflict {
@@ -56,6 +57,7 @@ pub fn export_now(
         dir,
         Path::new(out),
         audit_bundle.map(Path::new),
+        since.map(Path::new),
         EXPORT_DOOR_WAIT,
     ) {
         Ok(outcome) => OperatorOutcome::Completed(maos_cli::evidence::export_report(&outcome)),

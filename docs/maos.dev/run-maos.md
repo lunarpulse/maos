@@ -738,7 +738,7 @@ digest it supersedes and the frames it scrubbed.
 | `maosctl audit verify-segments <dir> (--seed <key>, --pubkey <hex> or --trust <file> with a manifest pin) [--log <db>]` | Check the chain of a segment directory: a missing, reordered or forked segment, each file digest and each signature. A gap is explained only by an `audit.segment.expired` row in the log (`--log`, default `transparency.sqlite` beside the directory). With no key the chain is still checked, but the command exits 2 and says signatures were not checked: no key, no pass. | 0 intact and every signature verified; 1 broken or a signature refused; 2 input error, or no key to check signatures |
 | `maosctl audit trust-file --log-id <32 hex> [--seed <key>] [--region <tag>] [--accept-algorithms <list>] [--required-signatures <n>] [--output <file>]` | Write the `maos.verifier-trust.v1` file of this Host: the evidence key (use `checkpoint` and `receipt`) and the base audit key (use `manifest`) under the origin `maos/tlog/v1/<log id>`, with the Host's signature policy (Ed25519 and one valid signature when no key or flag sets another). Prints the key id of every pinned key. | 0 written; 2 input or key error |
 | `maosctl audit checkpoint` | Sign a head over everything leafed now. Offline: it takes `tlog.cycle.lock` itself, so with a Host running it answers `checkpoint_cycle_busy`. Prints `{"size", "root"}`. | 0 signed or nothing new; 1 refused (`checkpoint_cycle_busy`, `checkpoint_continuity_broken`, no key); 2 input error |
-| `maosctl audit export-evidence --out <dir\|.tar\|.tar.gz> [--audit-bundle <file>]` | Export an evidence bundle (see "Export an evidence bundle"). A door verb: a running Host forces a head over every row committed at the start and publishes by rename under the erasure lock; with no Host answering it takes `tlog.cycle.lock` itself and does the same offline. `--out` must not exist. Prints `{"path", "form", "head_size", "head_root", "members", "attempts", "warning"}`. | 0 written; 1 refused with a code from the table below; 2 input error |
+| `maosctl audit export-evidence --out <dir\|.tar\|.tar.gz> [--audit-bundle <file>] [--since <earlier.note>]` | Export an evidence bundle (see "Export an evidence bundle"). A door verb: a running Host forces a head over every row committed at the start and publishes by rename under the erasure lock; with no Host answering it takes `tlog.cycle.lock` itself and does the same offline. `--out` must not exist. Prints `{"path", "form", "head_size", "head_root", "members", "attempts", "warning"}`. | 0 written; 1 refused with a code from the table below; 2 input error |
 | `maosctl audit resume --head <note> [--abandon-later-heads]` | Re-establish the signer at a signed head the database reproduces (see below). Needs the Host stopped. | 0 resumed; 1 refused (`checkpoint_resume_would_abandon`, `checkpoint_cycle_busy`, head not reproduced); 2 input error |
 | `maosctl audit new-origin` | Start a new origin: the only way to a new `log_id`. Keeps the old signer state as a marked copy and runs the backfill under the new id. Continuity with every earlier head ends. Needs the Host stopped. | 0 done; 1 refused; 2 input error |
 
@@ -790,6 +790,28 @@ warning.
 | `evidence_export_raced_erasure` | An erasure started or finished while the export ran, twice. | Export again. |
 | `evidence_export_archive_member_too_large` | A tar or tar.gz member would exceed 8 GiB - 1 bytes; nothing was written. | Export to a directory. |
 | `evidence_export_write_failed` | The output could not be written (the path exists, the directory is missing or full). | Fix the path; the export never replaces a file. |
+| `evidence_since_unavailable` | `--since` named a note this Host cannot prove extension from; the message gives the reason: `abandoned` (a `resume` gave that head up), `unknown_or_pruned` (no retained checkpoint holds that size: pruned by the 7-day rule, never signed by this Host, above this bundle's head, or signed under another root), `origin_mismatch` (the note is under another origin) or `note_refused` (the note cannot be read or does not verify under this Host's keys). | Keep a note an auditor can still be given a proof from (a head of the last 7 days, or the last one of a UTC day); an abandoned head cannot be proved. |
+
+#### Prove that this bundle extends an earlier head (`--since`)
+
+`maosctl audit export-evidence --out <bundle> --since <earlier.note>` takes a signed note an auditor kept from an earlier
+export (`checkpoint.note` of that bundle, or any head note this Host signed). The Host checks the note with its single head
+verifier (grammar, origin before signature, signature under its own keys), finds its size among the retained checkpoints and
+writes two informational members into the signed inventory: `earlier.note` and, when the earlier size is smaller than the
+bundle's head, `consistency.json` (`earlier_size`, `head_size` and `proof`, the RFC 9162 section 2.1.4.1 consistency proof).
+The proof is built from the tree store and from the nodes and tiles kept at expiry, so a head of size 3 inside an expired block
+of 1,024 rows is answered from its tiles; the Host checks the proof against its own two roots before it ships it and refuses
+the export (`evidence_store_diverged`) if its own check fails. An earlier head of the bundle head's size needs no proof file:
+the verifier compares the two roots. A scrub changes no leaf and no head, so a head saved before a scrub still extends into a
+bundle that shows the scrubbed row as erased.
+
+The auditor checks extension with `python3 verify.py --trust <trust.json> --consistent-with <earlier.note> <bundle>`; the
+note must come from the auditor, not from the bundle (a path inside the bundle is refused as `trust_inside_bundle`, and
+without the flag the verifier prints `consistency with an auditor-held head not checked` and counts nothing). A log rewound
+with `resume` and grown differently gives `inconsistent_head` against a head the resume abandoned, and the Host itself answers
+`evidence_since_unavailable` (`abandoned`) for such a head. **Extension shows that a later head contains an earlier one and
+shows nothing about the present** (`freshness not established`; a truncated tail is E37's): a Host able to rewrite its own
+history and every head it ever issued is outside this check.
 
 Checkpoints are kept for 7 days, then one per UTC day. Windows are also bounded by payload bytes (32 MiB), so a log of very large payloads leafs shorter windows.
 
@@ -800,6 +822,38 @@ later head sees.
 Back up the segment directory with the log: `maosctl backup` and `maosctl migrate sqlite-to-postgres` cover the
 live log only, and `maos purge` removes the segment directory it resolves at run time (`--keep-log` keeps it
 with the log and discloses the segment count and bytes).
+
+### Replay an evidence bundle
+
+`maosctl audit replay <bundle> --trust <trust.json> [--accept-tail] [--accept-legacy] [--output <file>]` replays the entries of
+a bundle as the deterministic trace shape of ADR-028 and says which rows were verified. For an evidence bundle (a directory,
+`.tar` or `.tar.gz` that holds `evidence.json` and its signature) it first checks the index signature, the inventory digests,
+the checkpoint note's grammar, origin and signature policy, and the head root recomputed from the shipped rows (it takes the
+pinned trust file the way `verify-bundle` does; with no `--trust` it exits 2 and says signatures were not checked). It then
+checks each entry (from the bundle's `audit-bundle.v1.json`, shipped with `--audit-bundle`) against its row by `frame_id` and
+replays an entry only after that entry verified. An entry must equal its row's `timestamp_ns`, `spirit_pid` and `boot_nonce`
+and, on a row that is `original` or `held_at_backfill`, its `intent` and payload. A row a scrub erased or replaced is
+`payload_unverifiable`: time, pid and boot nonce are still compared. A row below `leaf_count_at_backfill` is labelled
+`held_at_backfill`: its payload is bound to the bytes held at backfill, which may be a pre-upgrade redaction and not the
+original. The labels and typed codes go on stderr, one line per entry with its row index; the trace shape on stdout or
+`--output` is unchanged for entries that verify.
+
+| Exit | Meaning |
+|---|---|
+| 0 | every entry verified and replayed |
+| 1 | a typed failure: `evidence_signature_failed`, `evidence_root_mismatch`, `evidence_entry_mismatch` (replay stopped before that entry; earlier entries were replayed after they verified), or evidence missing before any entry: `evidence_row_missing`, `evidence_checkpoint_missing`, `evidence_index_unreadable`; a repeated or out-of-order entry list: `evidence_entry_duplicate`, `evidence_entry_order` |
+| 2 | cannot read or run (an evidence bundle with no `--trust`, no `audit-bundle.v1.json` to replay) |
+| 3 | a schema v1 bundle refused as legacy (no checkpoint marker) |
+| 4 | entries beyond the signed head (`unverified_tail`) refused |
+| 5 | legacy entries replayed under `--accept-legacy` |
+| 6 | tail entries replayed under `--accept-tail` |
+
+Replay's exit 3 means legacy refused; it is not the standalone verifier's exit 3 (a pass on the backfill attestation).
+Missing evidence in a current-format bundle is never a tail: a bundle without `checkpoint.note`, `rows.jsonl` or its index
+signature, or an entry whose row is not shipped (an expired range, a gap), is rejected before any entry with exit 1, and
+`--accept-tail` changes nothing. Replay shares the tree and signature code with the Host and is not the audit: only
+`tools/verify-evidence/verify.py` is independent. A schema v1 bundle that replayed with exit 0 before story 36.6 now needs
+`--accept-legacy` (see `BREAKING.md`).
 
 ### Send the audit log to a SIEM
 

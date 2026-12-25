@@ -18,7 +18,7 @@ use crate::receipt::{body_of_line, hex};
 use crate::resume::{resume, ResumeError, ResumeHead};
 use crate::schema::{CHECKPOINT_ROW_BYTES, ROW_OVERHEAD_BYTES};
 use crate::signer_state::{self, Head, Phase, ReadOutcome, SignerState};
-use crate::since::{answer, Since, Unavailable};
+use crate::since::{answer, answer_for, Since, StoredCheckpoint, Unavailable};
 use crate::testkit::{expected_root, FakeSigner, HostRows, SeqSalts, TestHost, LOG_ID};
 use crate::{
     mark_backfill_done, open_log_connection, read_state, verify_consistency, CycleError,
@@ -1176,4 +1176,79 @@ fn a_steady_backlog_signs_heads_while_it_reads_and_a_hole_is_counted_in_the_repo
         "one head after 100 windows and one at the end"
     );
     assert_eq!(report.unexplained_gaps, 1);
+}
+
+fn stored_head(host: &TestHost, size: i64) -> StoredCheckpoint {
+    host.reader
+        .query_row(
+            "SELECT size, root, note, signed_at_ns FROM tlog_checkpoint WHERE size = ?1",
+            [size],
+            |r| {
+                let root: Vec<u8> = r.get(1)?;
+                Ok(StoredCheckpoint {
+                    size: r.get::<_, i64>(0)? as u64,
+                    root: root.as_slice().try_into().expect("32 bytes"),
+                    note: r.get(2)?,
+                    signed_at_ns: r.get(3)?,
+                })
+            },
+        )
+        .expect("a stored head")
+}
+
+#[test]
+fn a_proof_is_built_to_the_head_it_is_given_and_never_to_one_past_it() {
+    let mut host = TestHost::dormant();
+    host.insert_rows("transparency_log", 1..=60);
+    host.activate(60);
+    signer_state::write(host.dir.path(), &SignerState::bootstrap(LOG_ID)).expect("marker");
+    let signer = FileSigner::new(&host);
+    let mut cycler = Cycler::with_window_rows(20);
+    let mut salts = SeqSalts::new(0, &host);
+    let clock = host.clock.clone();
+    for _ in 0..2 {
+        let calls = Cell::new(0);
+        let stop = || {
+            calls.set(calls.get() + 1);
+            calls.get() > 1
+        };
+        cycler
+            .run_until(&mut host, &signer, &*clock, &mut salts, &stop)
+            .expect("one window");
+    }
+    cycler
+        .run(&mut host, &signer, &*clock, &mut salts)
+        .expect("the rest");
+    let sizes = host.checkpoint_sizes();
+    assert!(sizes.len() >= 3, "three heads: {sizes:?}");
+    let (first, middle, last) = (sizes[0] as u64, sizes[1] as u64, sizes[sizes.len() - 1] as u64);
+
+    // An export proves extension to the head it ships, which a later head may already have passed.
+    let leaves = StoreLeaves {
+        conn: &host.reader,
+        rows: HostRows(&host.reader),
+    };
+    let head = stored_head(&host, sizes[1]);
+    match answer_for(&host.reader, first, head.clone(), &leaves).expect("answer") {
+        Since::Proof {
+            earlier,
+            head: proved,
+            consistency,
+        } => {
+            assert_eq!(proved.size, middle, "the head it was given, not the newest ({last})");
+            assert!(verify_consistency(
+                first,
+                middle,
+                &earlier.root,
+                &proved.root,
+                &consistency
+            ));
+        }
+        other => panic!("{other:?}"),
+    }
+    // A size above that head is not answered with a proof, though the store holds a head of it.
+    match answer_for(&host.reader, last, head, &NoLeaves).expect("answer") {
+        Since::Unavailable(why) => assert_eq!(why, Unavailable::UnknownOrPruned),
+        other => panic!("{other:?}"),
+    }
 }

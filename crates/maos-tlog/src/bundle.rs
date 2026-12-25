@@ -219,6 +219,54 @@ pub fn unreceipted_line(out: &mut Vec<u8>, id: i64) {
     out.extend_from_slice(format!("{{\"id\":{id}}}\n").as_bytes());
 }
 
+/// `consistency.json` (story 36.4, `verifier.consistency.file`): `{"earlier_size":…,"head_size":…,
+/// "proof":[…]}` and one LF, `proof` the RFC 9162 section 2.1.4.1 nodes as 64 lowercase hex.
+pub fn consistency_json(earlier_size: u64, head_size: u64, proof: &[Hash]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(64 + proof.len() * 67);
+    out.push(b'{');
+    key(&mut out, true, "earlier_size");
+    out.extend_from_slice(earlier_size.to_string().as_bytes());
+    key(&mut out, false, "head_size");
+    out.extend_from_slice(head_size.to_string().as_bytes());
+    key(&mut out, false, "proof");
+    out.push(b'[');
+    for (i, node) in proof.iter().enumerate() {
+        if i > 0 {
+            out.push(b',');
+        }
+        write_json_string(&mut out, &hex(node));
+    }
+    out.extend_from_slice(b"]}\n");
+    out
+}
+
+/// SHA-256 and byte count of everything `reader` yields, read in 64 KiB pieces: what a reader of a
+/// bundle compares with the signed inventory (story 36.6, `maosctl audit replay`).
+///
+/// # Errors
+/// The reader's own error.
+pub fn digest_stream(reader: &mut dyn std::io::Read) -> std::io::Result<(Hash, u64)> {
+    let mut hasher = Sha256::new();
+    let mut buffer = vec![0u8; 64 * 1024];
+    let mut total = 0u64;
+    loop {
+        let n = reader.read(&mut buffer)?;
+        if n == 0 {
+            break;
+        }
+        hasher.update(&buffer[..n]);
+        total += n as u64;
+    }
+    Ok((hasher.finalize().into(), total))
+}
+
+/// The bytes of standard padded base64 `text`, only when `text` is the one canonical form of
+/// them (`encodings.base64_canonical`: no other alphabet, no missing padding, no stray low bits).
+pub fn decode_base64_canonical(text: &str) -> Option<Vec<u8>> {
+    let bytes = STANDARD.decode(text).ok()?;
+    (STANDARD.encode(&bytes) == text).then_some(bytes)
+}
+
 /// One file of the inventory: its path, SHA-256 and byte count.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct IndexMember {

@@ -309,6 +309,7 @@ fn expected_table() -> Vec<(OperatorCommand, &'static str, &'static str, &'stati
             OperatorCommand::AuditExportEvidence {
                 out: s("/var/lib/maos/bundle"),
                 audit_bundle: None,
+                since: None,
             },
             "audit_export_evidence",
             "audit.export_evidence",

@@ -10,8 +10,9 @@
 use rusqlite::{Connection, OptionalExtension};
 
 use crate::error::CycleError;
+use crate::expiry::ExpiredNodes;
 use crate::proof::{consistency_proof, ProofError};
-use crate::store::{LeafSource, StoreNodes};
+use crate::store::LeafSource;
 use crate::tree::Hash;
 
 /// A stored checkpoint.
@@ -87,16 +88,30 @@ pub fn advertised_head(conn: &Connection) -> Result<Option<StoredCheckpoint>, Cy
     )
 }
 
-/// Answer a request for proof from `earlier_size`.
+/// Answer a request for proof from `earlier_size` to the head the Host advertises now.
 pub fn answer(
     conn: &Connection,
     earlier_size: u64,
     leaves: &dyn LeafSource,
 ) -> Result<Since, CycleError> {
-    let earlier_i = i64::try_from(earlier_size).map_err(|e| CycleError::Corrupt(e.to_string()))?;
     let Some(head) = advertised_head(conn)? else {
         return Ok(Since::Unavailable(Unavailable::UnknownOrPruned));
     };
+    answer_for(conn, earlier_size, head, leaves)
+}
+
+/// Answer a request for proof from `earlier_size` to `head`, a checkpoint the store holds (an
+/// export proves extension to the head it ships, which a later head may already have passed).
+///
+/// The proof reads `tlog_node`, the stored nodes and tiles of expired ranges and the leaves the
+/// log still holds ([`ExpiredNodes`]): a size inside an expired block is answered from its tiles.
+pub fn answer_for(
+    conn: &Connection,
+    earlier_size: u64,
+    head: StoredCheckpoint,
+    leaves: &dyn LeafSource,
+) -> Result<Since, CycleError> {
+    let earlier_i = i64::try_from(earlier_size).map_err(|e| CycleError::Corrupt(e.to_string()))?;
     // A size a resume gave up is abandoned also when it lies above the head the Host advertises
     // now (the usual case: the abandoned heads are the ones above the resumed size).
     let abandoned: bool = conn.query_row(
@@ -126,7 +141,7 @@ pub fn answer(
         if other_root {
             return Ok(Since::Unavailable(Unavailable::Abandoned));
         }
-        let source = StoreNodes { conn, leaves };
+        let source = ExpiredNodes::load(conn, leaves)?;
         let consistency =
             consistency_proof(&source, earlier.size, head.size).map_err(|e| match e {
                 ProofError::Source(error) => error,

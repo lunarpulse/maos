@@ -5,7 +5,8 @@ the verified share.
 The input is the directory the `evidence_core_36` journey writes when `MAOS_JOURNEY_EVIDENCE_OUT` is
 set: one sub-directory per case, each holding `bundle` (a directory, or `bundle.tar` / `bundle.tar.gz`),
 `trust.json` and `expected.json` (`exit`, `classes`, and for a case that must verify completely the
-two shares `of_head` and `of_accounted`). Each case is checked by running the standalone verifier,
+two shares `of_head` and `of_accounted`), and optionally `consistent-with.note`, the earlier head an auditor holds
+(the verifier then runs with `--consistent-with` and `expected.json` may name the `consistency` it must print). Each case is checked by running the standalone verifier,
 `tools/verify-evidence/verify.py`, on it and comparing the exit status and the classes with what the
 case expects. The release job records the result in `dist/evidence-real-run.json`; a case that does not
 match, or a case that must verify completely and does not reach 100% of its denominator, fails the job.
@@ -39,8 +40,13 @@ def verify_case(verifier, case_dir):
     bundle = find_bundle(case_dir)
     if bundle is None:
         return None, ["no bundle in " + case_dir]
+    command = [sys.executable, verifier, "--trust", os.path.join(case_dir, "trust.json"), "--json"]
+    # Story 36.4: the head note the auditor holds, delivered beside the bundle (never inside it).
+    earlier = os.path.join(case_dir, "consistent-with.note")
+    if os.path.isfile(earlier):
+        command += ["--consistent-with", earlier]
     run = subprocess.run(
-        [sys.executable, verifier, "--trust", os.path.join(case_dir, "trust.json"), "--json", bundle],
+        command + [bundle],
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
         check=False,
@@ -56,13 +62,14 @@ def verify_case(verifier, case_dir):
         "classes": verdict.get("classes"),
         "of_head": (shares.get("of_head") or {}).get("percent"),
         "of_accounted": (shares.get("of_accounted") or {}).get("percent"),
+        "consistency": verdict.get("consistency"),
     }
     problems = []
     if run.returncode != expected.get("exit"):
         problems.append("exit %s, expected %s" % (run.returncode, expected.get("exit")))
     if "classes" in expected and verdict.get("classes") != expected["classes"]:
         problems.append("classes %s, expected %s" % (verdict.get("classes"), expected["classes"]))
-    for key in ("of_head", "of_accounted"):
+    for key in ("of_head", "of_accounted", "consistency"):
         if key in expected and record[key] != expected[key]:
             problems.append("%s is %s, expected %s" % (key, record[key], expected[key]))
     if expected.get("exit") == 0 and record["of_accounted"] != FULL:

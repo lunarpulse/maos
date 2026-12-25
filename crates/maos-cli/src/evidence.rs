@@ -96,17 +96,29 @@ pub fn check_own_head(
 ///
 /// # Errors
 /// The refusal, with its code: [`ExportError::code`].
+///
+/// `since` is the note of an earlier head the auditor holds (`--since`): the bundle then carries
+/// `earlier.note` and the proof that its head extends that one (story 36.4).
 pub fn export_evidence_on(
     tl: &TransparencyLogAdapter,
     audit_dir: &Path,
     out: &Path,
     audit_bundle: Option<&Path>,
+    since: Option<&Path>,
     wait: Duration,
 ) -> Result<ExportOutcome, ExportError> {
     let signer = host_evidence_signer(audit_dir).map_err(ExportError::KeyUnavailable)?;
     let check = |note: &[u8]| check_own_head(&signer, audit_dir, note);
     let mut request = ExportRequest::new(out.to_path_buf(), &check);
     request.audit_bundle = audit_bundle.map(Path::to_path_buf);
+    request.since = since
+        .map(|path| {
+            std::fs::read(path).map_err(|error| ExportError::SinceUnavailable {
+                reason: "note_refused",
+                detail: format!("cannot read the earlier note {}: {error}", path.display()),
+            })
+        })
+        .transpose()?;
     request.wait = wait;
     tl.export_evidence(&request)
 }
@@ -359,9 +371,13 @@ fn maos_tlog_hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
-/// `maosctl audit export-evidence --out <dir|tar|tar.gz> [--audit-bundle <file>]`: the door verb
-/// with an offline fallback that takes `tlog.cycle.lock` itself.
-pub(crate) fn export_evidence(out: &Path, audit_bundle: Option<&Path>) -> ExitCode {
+/// `maosctl audit export-evidence --out <dir|tar|tar.gz> [--audit-bundle <file>] [--since <note>]`:
+/// the door verb with an offline fallback that takes `tlog.cycle.lock` itself.
+pub(crate) fn export_evidence(
+    out: &Path,
+    audit_bundle: Option<&Path>,
+    since: Option<&Path>,
+) -> ExitCode {
     // The daemon resolves a name in ITS working directory, which is not the operator's.
     let absolute = |label: &str, path: &Path| {
         std::path::absolute(path).map_err(|e| {
@@ -394,9 +410,21 @@ pub(crate) fn export_evidence(out: &Path, audit_bundle: Option<&Path>) -> ExitCo
             2,
         );
     }
+    let since = match since.map(|path| absolute("--since", path)).transpose() {
+        Ok(path) => path,
+        Err(code) => return code,
+    };
+    if let Some(path) = since.as_deref().filter(|p| !p.is_file()) {
+        return fail(
+            "export-evidence",
+            format!("--since `{}` is not a file", path.display()),
+            2,
+        );
+    }
     let body = serde_json::json!({
         "out": out.to_string_lossy(),
         "audit_bundle": audit_bundle.as_deref().map(|p| p.to_string_lossy().into_owned()),
+        "since": since.as_deref().map(|p| p.to_string_lossy().into_owned()),
     })
     .to_string()
     .into_bytes();
@@ -411,11 +439,11 @@ pub(crate) fn export_evidence(out: &Path, audit_bundle: Option<&Path>) -> ExitCo
                 crate::door_client::LONG_ROUTE_BUDGET,
             )
         },
-        || export_offline(&out, audit_bundle.as_deref()),
+        || export_offline(&out, audit_bundle.as_deref(), since.as_deref()),
     )
 }
 
-fn export_offline(out: &Path, audit_bundle: Option<&Path>) -> ExitCode {
+fn export_offline(out: &Path, audit_bundle: Option<&Path>, since: Option<&Path>) -> ExitCode {
     let (tl, dir) = match open_log("export-evidence") {
         Ok(opened) => opened,
         Err(code) => return code,
@@ -441,7 +469,7 @@ fn export_offline(out: &Path, audit_bundle: Option<&Path>) -> ExitCode {
     }
     eprintln!("maosctl: audit export-evidence — no Host answered; exporting offline");
     // An offline run cannot advance a backfill: it names the progress at once.
-    match export_evidence_on(&tl, &dir, out, audit_bundle, Duration::ZERO) {
+    match export_evidence_on(&tl, &dir, out, audit_bundle, since, Duration::ZERO) {
         Ok(outcome) => {
             println!("{}", export_report(&outcome));
             eprintln!("maosctl: audit export-evidence — warning: {EXPORT_WARNING}");

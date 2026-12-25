@@ -495,6 +495,8 @@ pub enum OperatorCommand {
     AuditExportEvidence {
         out: String,
         audit_bundle: Option<String>,
+        /// Story 36.4 — an earlier head note the auditor holds (`--since`), also an absolute path.
+        since: Option<String>,
     },
     /// An authenticated operator decision; Spirits have no decision port.
     SkillDecision {
@@ -2453,7 +2455,7 @@ fn route<S: SandboxReportSource>(routes: &Routes<'_, S>, request: &mut Incoming<
             submit(routes, OperatorCommand::AuditRotate)
         }
         // Story 36.3 — `POST /v1/audit/export-evidence` with `{"out": "<absolute path>",
-        // "audit_bundle": "<absolute path>"|null}`.
+        // "audit_bundle": "<absolute path>"|null, "since": "<absolute path>"|null}`.
         ["v1", "audit", "export-evidence"] => {
             if let Err(response) = post_guard(method, request) {
                 return response;
@@ -2470,9 +2472,17 @@ fn route<S: SandboxReportSource>(routes: &Routes<'_, S>, request: &mut Incoming<
                 Ok(path) => path,
                 Err(response) => return response,
             };
+            let since = match optional_str(&body, "since") {
+                Ok(path) => path,
+                Err(response) => return response,
+            };
             submit(
                 routes,
-                OperatorCommand::AuditExportEvidence { out, audit_bundle },
+                OperatorCommand::AuditExportEvidence {
+                    out,
+                    audit_bundle,
+                    since,
+                },
             )
         }
         ["v1", "governance", "schemas"] => {

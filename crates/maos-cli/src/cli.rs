@@ -686,7 +686,18 @@ pub enum AuditQuery {
     /// refused with a code (`checkpoint_key_unavailable`, `checkpoint_backfill_incomplete`,
     /// `evidence_export_no_head`, `checkpoint_store_unreadable`, `evidence_store_diverged`,
     /// `evidence_export_erasure_open`, `evidence_export_raced_erasure`,
-    /// `evidence_export_archive_member_too_large`), 2 input error.
+    /// `evidence_export_archive_member_too_large`, `evidence_since_unavailable`), 2 input error.
+    ///
+    /// `--since <note>` names a signed head an auditor holds from an earlier export. The bundle
+    /// then carries `earlier.note` and `consistency.json`, the proof that this bundle's head
+    /// extends that head, built from the tree store and the nodes and tiles kept at expiry; the
+    /// Host checks the proof against its own roots before it ships it. A note of another origin
+    /// or one the Host cannot verify, a head a `resume` abandoned (`abandoned`) and a size no
+    /// retained checkpoint holds (`unknown_or_pruned`: pruned by retention, never signed, or above
+    /// this bundle's head) are refused with `evidence_since_unavailable` and no bundle. The
+    /// auditor checks extension with `verify.py --consistent-with <note>`; a note that only
+    /// travels in the bundle counts for nothing. Extension shows that a later head contains an
+    /// earlier one and says nothing about the present.
     ExportEvidence {
         /// Where to write the bundle: a new directory, or a new `.tar` / `.tar.gz` file.
         #[arg(long)]
@@ -694,6 +705,9 @@ pub enum AuditQuery {
         /// An `audit-bundle.v1.json` (from `sealed-export`) to ship as the optional member.
         #[arg(long)]
         audit_bundle: Option<std::path::PathBuf>,
+        /// A signed head note the auditor holds from an earlier export (story 36.4).
+        #[arg(long)]
+        since: Option<std::path::PathBuf>,
     },
     /// Story 36.2-D — resume the signer at a head the database reproduces.
     ///
@@ -896,12 +910,44 @@ pub enum AuditQuery {
     /// v1.0 HARD byte-identity: two replays of the same bundle produce
     /// byte-identical output.  v1.5 extends to cross-platform /
     /// cross-toolchain-version / cross-schema-revision envelope.
+    ///
+    /// Story 36.6 — on an evidence bundle (a directory, `.tar` or `.tar.gz` that holds
+    /// `evidence.json` and `evidence.json.sig`) replay first checks the index signature, the
+    /// inventory, the checkpoint note and the head root recomputed from the shipped rows, then
+    /// checks each entry against its row and the head, and replays an entry only after it
+    /// verified. A failed entry stops replay before it. The entries come from the bundle's
+    /// `audit-bundle.v1.json`. The per-entry labels (`unverified_tail`, `held_at_backfill`,
+    /// `payload_unverifiable`) and the typed codes (`evidence_signature_failed`,
+    /// `evidence_root_mismatch`, `evidence_entry_mismatch`, `evidence_row_missing`,
+    /// `evidence_checkpoint_missing`, `evidence_index_unreadable`, `evidence_entry_duplicate`,
+    /// `evidence_entry_order`) go on stderr, one line per entry with its row index; the trace
+    /// shape on stdout or `--output` is unchanged (ADR-028). Missing evidence in an evidence
+    /// bundle is never a tail: no flag lets it through. Replay shares the tree and signature code
+    /// with the Host and is not the audit: only `tools/verify-evidence/verify.py` is independent.
+    ///
+    /// Exit: 0 every entry verified and replayed; 1 a typed failure; 2 cannot read or run
+    /// (including an evidence bundle with no `--trust`: signatures were not checked); 3 a schema
+    /// v1 bundle refused as legacy; 4 entries beyond the head refused; 5 legacy entries replayed
+    /// under `--accept-legacy`; 6 tail entries replayed under `--accept-tail`. Replay's exit 3
+    /// means legacy refused: it is not the standalone verifier's exit 3 (a pass on the backfill
+    /// attestation).
     Replay {
-        /// Path to the bundle JSON file (audit-bundle.v1 or trajectory.v1).
+        /// Path to the bundle: an evidence bundle (directory, .tar, .tar.gz) or a bundle JSON file
+        /// (audit-bundle.v1 or trajectory.v1).
         bundle: std::path::PathBuf,
         /// Output file path for the trace-shape JSON.
         #[arg(long)]
         output: Option<std::path::PathBuf>,
+        /// The auditor's `maos.verifier-trust.v1` file, delivered outside the bundle (the way
+        /// `verify-bundle` takes one). Required for an evidence bundle.
+        #[arg(long)]
+        trust: Option<std::path::PathBuf>,
+        /// Replay entries beyond the signed head (`unverified_tail`); the exit is 6.
+        #[arg(long)]
+        accept_tail: bool,
+        /// Replay the entries of a schema v1 bundle, which has no checkpoint marker; the exit is 5.
+        #[arg(long)]
+        accept_legacy: bool,
     },
     /// FR64 — cost-reconcile observability report.
     ///

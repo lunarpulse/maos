@@ -1435,15 +1435,18 @@ impl DoorInner {
             OperatorCommand::AuditRotate => tokio::task::block_in_place(|| {
                 crate::audit_rotation::rotate_now(&self.transparency_log)
             }),
-            OperatorCommand::AuditExportEvidence { out, audit_bundle } => {
-                tokio::task::block_in_place(|| {
-                    crate::evidence_cycle::export_now(
-                        &self.transparency_log,
-                        &out,
-                        audit_bundle.as_deref(),
-                    )
-                })
-            }
+            OperatorCommand::AuditExportEvidence {
+                out,
+                audit_bundle,
+                since,
+            } => tokio::task::block_in_place(|| {
+                crate::evidence_cycle::export_now(
+                    &self.transparency_log,
+                    &out,
+                    audit_bundle.as_deref(),
+                    since.as_deref(),
+                )
+            }),
             OperatorCommand::AdmitGovernanceSchema { schema } => {
                 self.admit_governance_schema_command(schema).await
             }

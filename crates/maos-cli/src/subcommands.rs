@@ -3338,9 +3338,11 @@ fn audit_dispatch(query_kind: &Option<AuditQuery>, color: ColorChoice) -> ExitCo
         }) => audit_verify_bundle(bundle, pubkey.as_deref(), seed.as_ref(), trust.as_ref()),
         Some(AuditQuery::Rotate) => audit_rotate(),
         Some(AuditQuery::Checkpoint) => crate::evidence::checkpoint(),
-        Some(AuditQuery::ExportEvidence { out, audit_bundle }) => {
-            crate::evidence::export_evidence(out, audit_bundle.as_deref())
-        }
+        Some(AuditQuery::ExportEvidence {
+            out,
+            audit_bundle,
+            since,
+        }) => crate::evidence::export_evidence(out, audit_bundle.as_deref(), since.as_deref()),
         Some(AuditQuery::Resume {
             head,
             abandon_later_heads,
@@ -3424,7 +3426,21 @@ fn audit_dispatch(query_kind: &Option<AuditQuery>, color: ColorChoice) -> ExitCo
             redaction_policy,
             color,
         ),
-        Some(AuditQuery::Replay { bundle, output }) => audit_replay(bundle, output),
+        Some(AuditQuery::Replay {
+            bundle,
+            output,
+            trust,
+            accept_tail,
+            accept_legacy,
+        }) => crate::audit_replay::command(
+            &crate::audit_replay::Options {
+                bundle: bundle.clone(),
+                trust: trust.clone(),
+                accept_tail: *accept_tail,
+                accept_legacy: *accept_legacy,
+            },
+            output.as_deref(),
+        ),
         Some(AuditQuery::CostReconcile {
             month,
             format,
@@ -4309,7 +4325,7 @@ fn read_pubkey_arg(pubkey_arg: &str) -> Result<[u8; 32], String> {
 /// unless `--trust` names a `maos.verifier-trust.v1` file, whose `accept_algorithms` is then the
 /// list (it may be empty: every signature then fails the policy). The trust file is delivered
 /// outside the artifact: one inside `artifact_dir` is refused (`trust_inside_bundle`).
-fn load_trust(
+pub(crate) fn load_trust(
     trust: Option<&PathBuf>,
     artifact_dir: Option<&std::path::Path>,
 ) -> Result<Option<maos_audit::trust_file::TrustFile>, String> {
@@ -5596,164 +5612,6 @@ fn next_export_seq() -> Result<u64, String> {
         .map_err(|e| format!("cannot write export-seq state: {e}"))?;
 
     Ok(seq)
-}
-
-// ─── ADR-028: Replay ───────────────────────────────────────────────────
-
-/// Maximum recursion depth when canonicalizing an untrusted bundle.
-const REPLAY_SORT_VALUE_MAX_DEPTH: usize = 128;
-
-/// ADR-028 — replay a sealed-export or trajectory bundle as a trace-shape doc.
-fn audit_replay(bundle_path: &PathBuf, output: &Option<PathBuf>) -> ExitCode {
-    // Read bundle file
-    let bundle_bytes = match std::fs::read(bundle_path) {
-        Ok(b) => b,
-        Err(e) => {
-            eprintln!("maosctl: audit replay — cannot read bundle: {e}");
-            return ExitCode::from(2);
-        }
-    };
-
-    let bundle_val: serde_json::Value = match serde_json::from_slice(&bundle_bytes) {
-        Ok(v) => v,
-        Err(e) => {
-            eprintln!("maosctl: audit replay — invalid JSON: {e}");
-            return ExitCode::from(2);
-        }
-    };
-
-    // Extract entries from the bundle
-    let entries_val = match bundle_val.get("entries") {
-        Some(v) => v,
-        None => {
-            eprintln!("maosctl: audit replay — bundle has no 'entries' field");
-            return ExitCode::from(1);
-        }
-    };
-
-    let entries: Vec<maos_audit::AuditEntry> = match serde_json::from_value(entries_val.clone()) {
-        Ok(e) => e,
-        Err(e) => {
-            eprintln!("maosctl: audit replay — cannot parse entries: {e}");
-            return ExitCode::from(1);
-        }
-    };
-
-    // Compute canonical bytes of the bundle (minus signature_block)
-    // for the source_bundle_hash. Reuse the shared sealed_export canonicalizer
-    // with a depth limit to avoid stack overflow on adversarial input.
-    let mut bundle_for_hash = bundle_val.clone();
-    if let Some(obj) = bundle_for_hash.as_object_mut() {
-        obj.remove("signature_block");
-    }
-    let canonical_bytes =
-        match sort_value_with_depth_limit(bundle_for_hash, REPLAY_SORT_VALUE_MAX_DEPTH) {
-            Ok(sorted) => match serde_json::to_string(&sorted) {
-                Ok(s) => s.into_bytes(),
-                Err(e) => {
-                    eprintln!("maosctl: audit replay — canonical serialize failed: {e}");
-                    return ExitCode::from(2);
-                }
-            },
-            Err(e) => {
-                eprintln!("maosctl: audit replay — {e}");
-                return ExitCode::from(2);
-            }
-        };
-
-    // Run replay
-    let trace_shape = match maos_audit::replay::replay(&entries, &canonical_bytes) {
-        Ok(s) => s,
-        Err(e) => {
-            eprintln!("maosctl: audit replay — {e}");
-            return ExitCode::from(1);
-        }
-    };
-
-    let shape_bytes = match maos_audit::replay::runner::replay_to_canonical_bytes(&trace_shape) {
-        Ok(b) => b,
-        Err(e) => {
-            eprintln!("maosctl: audit replay — {e}");
-            return ExitCode::from(1);
-        }
-    };
-
-    // Output pretty-printed for human readability
-    let pretty = match serde_json::to_string_pretty(&trace_shape) {
-        Ok(s) => s.into_bytes(),
-        Err(e) => {
-            eprintln!("maosctl: audit replay — serialization error: {e}");
-            return ExitCode::from(1);
-        }
-    };
-
-    match output {
-        Some(path) => {
-            if let Some(parent) = path.parent() {
-                if let Err(e) = std::fs::create_dir_all(parent) {
-                    eprintln!("maosctl: audit replay — cannot create output dir: {e}");
-                    return ExitCode::from(2);
-                }
-            }
-            if let Err(e) = std::fs::write(path, &pretty) {
-                eprintln!("maosctl: audit replay — write error: {e}");
-                return ExitCode::from(2);
-            }
-            eprintln!(
-                "maosctl: trace-shape written to {} ({} frames, {} canonical bytes)",
-                path.display(),
-                trace_shape.frame_count,
-                shape_bytes.len(),
-            );
-        }
-        None => {
-            use std::io::Write;
-            let stdout = std::io::stdout();
-            if let Err(e) = stdout.lock().write_all(&pretty) {
-                eprintln!("maosctl: audit replay — write error: {e}");
-                return ExitCode::from(2);
-            }
-        }
-    }
-
-    ExitCode::SUCCESS
-}
-
-/// Recursively sort JSON object keys with a depth limit.
-///
-/// Delegates to `maos_audit::sealed_export::sort_value` but guards against
-/// adversarial deeply-nested input that could otherwise stack-overflow the CLI.
-fn sort_value_with_depth_limit(
-    value: serde_json::Value,
-    max_depth: usize,
-) -> Result<serde_json::Value, String> {
-    fn recurse(
-        v: serde_json::Value,
-        depth: usize,
-        max: usize,
-    ) -> Result<serde_json::Value, String> {
-        if depth > max {
-            return Err("bundle nesting exceeds safe depth limit".to_string());
-        }
-        match v {
-            serde_json::Value::Object(map) => {
-                let mut sorted = serde_json::Map::new();
-                for (k, v) in map.into_iter() {
-                    sorted.insert(k, recurse(v, depth + 1, max)?);
-                }
-                Ok(serde_json::Value::Object(sorted))
-            }
-            serde_json::Value::Array(arr) => Ok(serde_json::Value::Array(
-                arr.into_iter()
-                    .map(|v| recurse(v, depth + 1, max))
-                    .collect::<Result<_, _>>()?,
-            )),
-            other => Ok(other),
-        }
-    }
-    Ok(maos_audit::sealed_export::sort_value(recurse(
-        value, 0, max_depth,
-    )?))
 }
 
 /// Resolve the tenancy-aware Transparency Log SQLite path.

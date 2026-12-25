@@ -3586,6 +3586,9 @@ jobs:
             [ -f "${case_dir}expected.json" ] || continue
             name="$(basename "$case_dir")"
             bundle="$(basename "$(ls -d "${case_dir}bundle" "${case_dir}bundle.tar" "${case_dir}bundle.tar.gz" 2>/dev/null | head -n 1)")"
+            # Story 36.4: the head note the auditor holds sits beside the bundle, never inside it.
+            earlier=()
+            if [ -f "${case_dir}consistent-with.note" ]; then earlier=(--consistent-with /case/consistent-with.note); fi
             for pair in "py39 $PY39_IMAGE" "py312 $PY312_IMAGE"; do
               read -r tag image <<< "$pair"
               verdict="$RUNNER_TEMP/journey-$name-$tag.json"
@@ -3594,11 +3597,12 @@ jobs:
                 --tmpfs /tmp:rw,nosuid,size=512m -e HOME=/tmp -e PYTHONDONTWRITEBYTECODE=1 \
                 --mount "type=bind,src=$PWD/tools/verify-evidence/verify.py,dst=/verify/verify.py,readonly" \
                 --mount "type=bind,src=${case_dir%/},dst=/case,readonly" "$image" \
-                python3 /verify/verify.py --trust /case/trust.json --json "/case/$bundle" > "$verdict"
+                python3 /verify/verify.py --trust /case/trust.json --json ${earlier[@]+"${earlier[@]}"} "/case/$bundle" > "$verdict"
               status=$?
               set -e
               jq -e --argjson status "$status" --slurpfile want "${case_dir}expected.json" '
                   $status == $want[0].exit and .exit == $want[0].exit and .classes == $want[0].classes
+                  and ($want[0].consistency == null or .consistency == $want[0].consistency)
                   and ($want[0].exit != 0 or .shares.of_accounted.percent == "100.0000")
                   and ($want[0].of_head == null or .shares.of_head.percent == $want[0].of_head)' \
                 "$verdict" > /dev/null \
