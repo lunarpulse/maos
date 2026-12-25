@@ -76,6 +76,43 @@ fn kind_of(body: &str) -> HostConfigKind {
     error.kind
 }
 
+/// A Host file (or a directory above it) the installer rule would reject, that sets a key which can
+/// weaken a control, is reported by key name and never by value; a protected file is not.
+#[test]
+fn an_unprotected_host_file_that_sets_a_weakening_key_is_reported_by_key_only() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = scratch("exposure");
+    let path = write_config(
+        &dir,
+        "[host]\naudit_keep_days = 4711\nhome = \"/srv/exposure-home\"\n",
+    );
+    let set = |mode: u32| std::fs::set_permissions(&path, std::fs::Permissions::from_mode(mode));
+    let set_dir = |mode: u32| std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(mode));
+    set_dir(0o700).unwrap();
+    set(0o600).unwrap();
+    let config = HostConfig::load(&path).unwrap();
+    assert_eq!(config.exposure(), None, "a protected file is not reported");
+    set(0o666).unwrap();
+    let exposure = config.exposure().expect("a world-writable file is reported");
+    assert_eq!(exposure.keys, ["audit_keep_days"], "`home` weakens nothing");
+    let line = exposure.line();
+    assert!(line.contains("audit_keep_days"), "{line}");
+    assert!(
+        !line.contains("4711") && !line.contains("exposure-home"),
+        "{line}"
+    );
+    // A writable directory above a private file is the same exposure.
+    set(0o600).unwrap();
+    set_dir(0o777).unwrap();
+    assert!(config.exposure().is_some(), "a writable ancestor");
+    set_dir(0o700).unwrap();
+    // A file that sets nothing which weakens a control is never reported.
+    set(0o666).unwrap();
+    std::fs::write(&path, "[host]\nhome = \"/srv/exposure-home\"\n").unwrap();
+    assert_eq!(HostConfig::load(&path).unwrap().exposure(), None);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 // ── AC3: invalid files are typed refusals ───────────────────────────────────
 
 #[test]

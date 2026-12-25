@@ -181,6 +181,9 @@ impl LaunchFacts {
 #[derive(Debug)]
 pub struct Report {
     pub host_file: PathBuf,
+    /// `host_file_unprotected` line when the Host file fails the installer rule and sets a key
+    /// that can weaken a control; names keys, never values.
+    pub host_file_finding: Option<String>,
     pub members: Vec<MemberReport>,
 }
 
@@ -248,6 +251,7 @@ impl Report {
         serde_json::json!({
             "schema": SCHEMA,
             "host_file": self.host_file.display().to_string(),
+            "host_file_finding": self.host_file_finding,
             "members": members,
         })
     }
@@ -515,6 +519,10 @@ fn evaluate_members(args: &Args, host: &HostRun<'_>) -> Result<Report, Failure> 
         .collect();
     Ok(Report {
         host_file: args.config.clone(),
+        host_file_finding: resolved
+            .config
+            .exposure()
+            .map(|exposure| exposure.line()),
         members,
     })
 }

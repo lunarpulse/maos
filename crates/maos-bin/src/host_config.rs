@@ -313,6 +313,47 @@ pub struct HostConfig {
     remote_door: Option<crate::host_remote_door::RemoteDoorHostConfig>,
 }
 
+/// The scalar keys whose value, set by a Host file someone else can write, lowers a control:
+/// the door's bind, the audit signature policy and retention floor, the budget and pins files,
+/// the outbound declarations and every SSO setting. Tables `host.a2a` and `host.remote_door` open
+/// a listener and are reported beside them.
+const WEAKENING_KEYS: &[&str] = &[
+    "door_bind",
+    "audit_keep_days",
+    "audit_accept_algorithms",
+    "audit_required_signatures",
+    "budget_policy_file",
+    "budget_refusal",
+    "publisher_pins_file",
+    "outbound_private",
+    "sso_issuers",
+    "sso_audience",
+    "sso_jwks_file",
+    "sso_discovery_issuer",
+    "sso_algs",
+];
+
+/// A Host file the installer rule would reject that sets keys which can weaken a control
+/// ([`HostConfig::exposure`]). Names keys, never values.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HostFileExposure {
+    pub why: crate::operator_trust::Unprotection,
+    pub keys: Vec<&'static str>,
+}
+
+impl HostFileExposure {
+    /// The one line boot, `maos verify` and `maos preflight` print.
+    #[must_use]
+    pub fn line(&self) -> String {
+        format!(
+            "host_file_unprotected: the Host file or a directory above it fails the installer rule ({:?}) \
+             and sets keys that can weaken a control: {}; whoever can write it can change them, and the environment still wins",
+            self.why,
+            self.keys.join(", ")
+        )
+    }
+}
+
 /// Story 35.9 (D-35.9-01 A) — every Host TABLE and its absent class. `HOST_SETTINGS` holds scalar
 /// keys that map to an environment name; a table maps to none (ADR-071 §2), so its class is
 /// declared here. An absent table opens nothing.
@@ -516,6 +557,40 @@ impl HostConfig {
 
     pub fn path(&self) -> &Path {
         &self.path
+    }
+
+    /// Whether the Host file, or a directory above it, would fail the installer ownership rule
+    /// (`operator_trust::read_installer_file`) while the file sets a key that can weaken a
+    /// control. The file is read with a plain read and its keys fill any variable the process
+    /// does not hold, so whoever can write it can lower those controls. Nothing is refused: a
+    /// user-owned kit file is legitimate. `None` when the file is protected or sets no such key.
+    #[must_use]
+    pub fn exposure(&self) -> Option<HostFileExposure> {
+        let keys = self.weakening_keys();
+        if keys.is_empty() {
+            return None;
+        }
+        let absolute = std::path::absolute(&self.path).unwrap_or_else(|_| self.path.clone());
+        let why = crate::operator_trust::installer_protection(&absolute)?;
+        Some(HostFileExposure { why, keys })
+    }
+
+    /// The keys this file sets that are in [`WEAKENING_KEYS`], in file-table order.
+    fn weakening_keys(&self) -> Vec<&'static str> {
+        let mut keys: Vec<&'static str> = HOST_SETTINGS
+            .iter()
+            .filter(|(key, env, _)| {
+                WEAKENING_KEYS.contains(key) && self.settings.iter().any(|(set, _)| set == env)
+            })
+            .map(|(key, _, _)| *key)
+            .collect();
+        if self.section.a2a.is_some() {
+            keys.push("host.a2a");
+        }
+        if self.section.remote_door.is_some() {
+            keys.push("host.remote_door");
+        }
+        keys
     }
 
     /// The accepted algorithms and required valid-signature count the Host applies to a head.

@@ -15417,6 +15417,10 @@ fn boot_host_config(
         eprintln!("maos serve: {error}");
         std::process::exit(78)
     });
+    // Not a refusal (a user-owned kit file is legitimate): the operator is told once.
+    if let Some(exposure) = resolved.config.exposure() {
+        eprintln!("maos serve: {}", exposure.line());
+    }
     (resolved.config, resolved.installed)
 }
 

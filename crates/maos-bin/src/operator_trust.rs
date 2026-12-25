@@ -728,6 +728,26 @@ pub(crate) fn read_installer_file(
     })
 }
 
+/// Why a file the installer rule governs would be rejected, judged without reading it: the same
+/// ancestor walk and file checks [`read_installer_file`] runs. `None` when it passes, and when it
+/// cannot be judged (missing or unreadable: the reader reports that itself).
+pub(crate) fn installer_protection(path: &Path) -> Option<Unprotection> {
+    let owner = Owner {
+        installer_uid: installer_uid(),
+    };
+    let judged = check_ancestors(path, owner).and_then(|()| {
+        let meta = std::fs::symlink_metadata(path).map_err(|e| fault_of(&e))?;
+        if meta.file_type().is_symlink() {
+            return Err(Fault::Unprotected(Unprotection::Symlink));
+        }
+        check_file(&meta, owner, u64::MAX)
+    });
+    match judged {
+        Err(Fault::Unprotected(why)) => Some(why),
+        Ok(()) | Err(Fault::Missing | Fault::Io) => None,
+    }
+}
+
 #[cfg(debug_assertions)]
 fn installer_uid() -> u32 {
     std::fs::metadata("/proc/self").map_or(0, |meta| meta.uid())
