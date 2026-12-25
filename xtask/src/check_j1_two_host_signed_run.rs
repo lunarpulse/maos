@@ -82,6 +82,8 @@ const WORKFLOW: &str = ".github/workflows/discipline.yml";
 /// (§A6 review 2026-08-18 — the const list was the hand-maintained-shape
 /// failure this leg exists to prevent, re-created one level up).
 const STORY_TEST_SUFFIX: &str = "_2c.rs";
+/// Epic 36 has its own story 2C: its targets end in the same letters and are not two-host vectors.
+const EPIC_36_TEST_SUFFIX: &str = "_36_2c.rs";
 /// `crates/maos-a2a-tcp/tests/` names its targets `t_<story>_<topic>.rs`
 /// (`t_12_4a_digest_read.rs`, `t_12_3_cohort_halt_receipt.rs`), so a suffix-only
 /// derivation would silently miss every file in that directory — the exact
@@ -1236,7 +1238,7 @@ fn leg_vectors_enrolled(root: &Path, findings: &mut Vec<Finding>) -> (LegAudit, 
         let crate_name = member.file_name().to_string_lossy().to_string();
         for entry in entries.flatten() {
             let name = entry.file_name().to_string_lossy().to_string();
-            if name.ends_with(STORY_TEST_SUFFIX)
+            if (name.ends_with(STORY_TEST_SUFFIX) && !name.ends_with(EPIC_36_TEST_SUFFIX))
                 || (name.starts_with(STORY_TEST_PREFIX) && name.ends_with(".rs"))
             {
                 derived.push(format!("{}::{}", crate_name, name.trim_end_matches(".rs")));
