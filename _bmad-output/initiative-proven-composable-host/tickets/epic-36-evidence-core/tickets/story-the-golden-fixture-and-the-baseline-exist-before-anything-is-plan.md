@@ -3,7 +3,7 @@ title: 'The golden fixture and the baseline exist before anything is built'
 type: feature
 ticket: 0
 created: '2026-12-23'
-status: in-progress
+status: built
 baseline_revision: '1e7349fbeaff044611df923da0445efa65fd1aed'
 route: full
 route_source: pinned
@@ -90,7 +90,8 @@ deferred: []
 - 2026-12-24, **tool trap.** In this session the spike counters sit under `interference.spike` in each run report, not under `spike`, so the tool's own "Spike work" table printed NaN. The record's medians were read from `interference.spike`. The patch file was not altered: its digest (sha256 `470687a6...`) identifies the measured build.
 - 2026-12-24, planted red of `cargo xtask check-fixture-frozen`: one space appended to `inputs/cases/abandoned_head_inconsistent_with_supplied_head/bundle/consistency.json` gave exit 1 in 0.40 s with `file-changed ... 312 bytes, sha256 dc2b2c91... on disk; 311 bytes, sha256 9d12b813... in the manifest` and `FAILED (1 finding(s))`; restored, the gate PASSED.
 - 2026-12-24, fixture verification: 30 wrong-verifier mutations each fail a case. An independent blind verifier, and later the real verifier of story 36.1, both match 166 of 166 cases, neither having read the generator.
-- 2026-12-24, CI run 51488442251 was green on commit `e64c3037` after one rerun of a recorded podman-stall flake.
+- 2026-12-24, before the freeze a third review of the 36.1 verifier found contract clauses no case reached. Contract v1.5.1 rules on them and 14 cases were added (180 cases, 1086 files); no byte of the first 166 cases changed. The 36.1 verifier, whose author never opened the generator, returns the expected verdict for 180 of 180 cases and 99 of 99 vectors.
+- 2026-12-24, CI run 51488442251 was green on commit `e64c3037` after one rerun. The first attempt failed two pidfd/OOM timing tests in the same minute: one is a recurring recorded flake, the other had no earlier record.
 - Decision (operator, 2026-12-24): OD-15 A on the FAIL: backfill windows start at least 200 ms after the previous window ended (17M rows about an hour, 56M about four hours); steady catch-up stays 20 ms; the figures hold for the measured machine and load only; 36.2-D re-measures on the real implementation with the committed rule and a failure there stops that story.
 
 ## Plan Change Log
@@ -102,7 +103,7 @@ Four lenses ran: measurement, gate, fixture contract, intent. Evidence the lense
 | Lens | Evidence recorded |
 |---|---|
 | measurement | Spike verdict FAIL with the paired condition deciding; two earlier sessions rejected in the record (section 6); the `interference.spike` NaN trap read around; every figure in the record computed from the run JSON |
-| gate | Planted red of `check-fixture-frozen` (exit 1, 0.40 s, file named, sizes and digests stated), restored and PASSED; CI run 51488442251 green on `e64c3037` after one rerun of a podman-stall flake |
+| gate | Planted red of `check-fixture-frozen` (exit 1, 0.40 s, file named, sizes and digests stated), restored and PASSED; CI run 51488442251 green on `e64c3037` after one rerun (two timing tests, one a recorded flake) |
 | fixture contract | 30 wrong-verifier mutations each fail a case; blind verifier and the real verifier of 36.1 match 166 of 166 cases |
 | intent | Acceptance criteria and the "no measured number that was not measured" rule checked against the record: no `TO BE MEASURED` remains |
 
@@ -114,12 +115,12 @@ The register, not the fixture's own manifest, is what freezes: a manifest can be
 
 ## Auto Run Result
 
-Status: in-progress
+Status: built
 
-- Summary: the golden fixture, its freeze and order gates, the Ed25519 vector file and the baseline harness with the spike patch exist, and the baseline record is filled. The append-cost spike verdict is FAIL (`backfill` at the 20 ms window gap fails the paired condition on P50, P99 and throughput), so the story is not closed: 36.2A, 36.2B, 36.2B2 and 36.2D wait for an operator decision and a design revision.
+- Summary: the golden fixture, its freeze and order gates, the Ed25519 vector file and the baseline harness with the spike patch exist, and the baseline record is filled. The append-cost spike verdict is FAIL (`backfill` at the 20 ms window gap fails the paired condition on P50, P99 and throughput), which design v1.5.0 answers with a 200 ms gap (operator, OD-15 A); 36.2-D re-measures the real implementation.
 - Files changed in the closing step: `docs/testing/e36-audit-baseline.md` (every `TO BE MEASURED` replaced, verdict table, spike work, second writer table, known gaps); `docs/testing/e36-paired-run.json` (copy of `target/e36/paired-run.json`, sha256 `d428871e...`); this plan.
 - Review: four lenses ran (measurement, gate, fixture contract, intent); the evidence is in the Review Triage Log. Patches applied, deferred items and rejected findings are not itemised in this entry. Follow-up review recommended: `false`.
-- Verification performed: planted red and restore of `check-fixture-frozen` (exit 1 in 0.40 s, then PASSED); 30 wrong-verifier mutations each fail a case; blind verifier and the real 36.1 verifier match 166 of 166 cases; CI run 51488442251 green on `e64c3037` after one rerun of a recorded podman-stall flake; the paired run (25 runs, FAIL). The record's figures were computed from the run JSON by a script.
+- Verification performed: planted red and restore of `check-fixture-frozen` (exit 1 in 0.40 s, then PASSED); 30 wrong-verifier mutations each fail a case; blind verifier and the real 36.1 verifier match 166 of 166 cases, the real one also the 180 cases of the frozen set; CI run 51488442251 green on `e64c3037` after one rerun (two timing tests, one a recorded flake); the paired run (25 runs, FAIL). The record's figures were computed from the run JSON by a script.
 - Residual risks: the spike FAIL is ruled (OD-15 A, 2026-12-24); the machine was not quiet during the measurement (load average to 23.6 on 32 CPUs), so absolute numbers inform only and the paired condition decides; the driver recorded one dirty file at the start of the session without its name; the operator's ruling on the FAIL is OD-15 A, 2026-12-24.
 
 ## Verification

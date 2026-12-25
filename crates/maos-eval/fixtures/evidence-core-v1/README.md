@@ -1,8 +1,8 @@
 # evidence-core-v1: the Epic 36 golden fixture
 
-Revision `evidence-core-v1`, written to `contract.yaml` v1.4.1 (`maos.e36.seams`,
+Revision `evidence-core-v1`, written to `contract.yaml` v1.5.1 (`maos.e36.seams`,
 `_bmad-output/initiative-proven-composable-host/tickets/epic-36-evidence-core/arch-epic-epic-36-evidence-core/`).
-It holds the input bytes and one expected verdict for each of the 166 cases named in the contract's
+It holds the input bytes and one expected verdict for each of the 180 cases named in the contract's
 `fixture.cases`. The standalone verifier (story 36.1) and the Rust producer (story 36.2-A) are tested
 against it; neither may change a byte of it.
 
@@ -11,7 +11,8 @@ against it; neither may change a byte of it.
 - **Author:** a build session separate from the story 36.1 verifier builder (Murat, the BMad Test
   Architect agent), so that the verifier cannot choose inputs that match itself (INV-8).
 - **Method:** written from `contract.yaml` before any producer or verifier existed (v1.4.0 first, then
-  v1.4.1, which ruled the readings the first pass had to choose). `generate.py` has its own RFC 8032
+  v1.4.1, which ruled the readings the first pass had to choose, then v1.5.1, whose 14 added cases the
+  last pass appended before the freeze). `generate.py` has its own RFC 8032
   signing, HKDF-SHA-256, typed-value encoder, leaf, tree, note, receipt, manifest, index, tar and JSON-line
   writers. It imports no MAOS code and calls no MAOS tool. For the Host segment manifest it read the
   `SegmentManifest` struct in `crates/maos-audit/src/segment.rs`; the signed projection is now fixed by
@@ -114,21 +115,21 @@ rules), `signature_list.segment_manifest` (projection, verification, failure cla
 
 | group | cases | notes |
 | --- | ---: | --- |
-| pass | 6 | exit 0 with scrub and expiry; exit 3 after backfill without gaps; exit 3 with a pre-tree gap; plain bundle as tar and as tar.gz |
-| signature_and_policy | 32 | head signature, key use and policy; refused trust files; note grammar; manifest signatures and projection vectors |
-| tree | 25 | leaf and commitment bytes, storage classes, retired keys, root, gaps and size, the vector row as salt and pc record |
-| accounting | 23 | backfill receipts, gaps, id continuity, expired ranges, digest vectors, empty and unexplained logs |
+| pass | 8 | exit 0 with scrub and expiry; exit 3 after backfill without gaps; exit 3 with a pre-tree gap; plain bundle as tar and as tar.gz; JSON white space and escapes; a second expiry receipt for one range |
+| signature_and_policy | 34 | head signature, key use and policy; refused trust files; note grammar; manifest signatures and projection vectors |
+| tree | 26 | leaf and commitment bytes, storage classes, retired keys, root, gaps and size, the vector row as salt and pc record |
+| accounting | 25 | backfill receipts, gaps, id continuity, expired ranges, digest vectors, empty and unexplained logs |
 | scrub | 22 | receipt chains and joins, record shapes, replaced rows, saved heads |
-| consistency | 10 | supplied earlier heads, expired blocks, other origin, equal size |
-| resume | 5 | resume receipts, exit 3, abandoned heads |
-| index | 14 | the signed index and its inventory, trust file shape, receipt thresholds |
-| hostile | 24 | strict JSON, encodings, tar and gzip, limits, truncation |
+| consistency | 11 | supplied earlier heads, expired blocks, other origin, equal size |
+| resume | 7 | resume receipts, exit 3, abandoned heads |
+| index | 16 | the signed index and its inventory, trust file shape, receipt thresholds |
+| hostile | 26 | strict JSON, encodings, tar and gzip, limits, truncation |
 | tail | 2 | rows past the head |
 | crypto | 3 | RFC 8032, CCTV and speccheck edge vectors, RFC 6962 |
-| **total** | **166** | |
+| **total** | **180** | |
 
-Six of the 166 cases are vector sets; the other 160 are bundle runs. Total size: about 1.6 MB in 996
-files (`generate.py` about 160 KB, `ed25519-vectors.json` 59 KB; `du` shows more because of block rounding).
+Six of the 180 cases are vector sets; the other 174 are bundle runs. Total size: about 1.8 MB in 1086
+files (`generate.py` about 183 KB, `ed25519-vectors.json` 59 KB; `du` shows more because of block rounding).
 `oversize_total` and `line_too_long` are small generated files run with lowered limits, never 128 GiB or
 16 MiB files.
 

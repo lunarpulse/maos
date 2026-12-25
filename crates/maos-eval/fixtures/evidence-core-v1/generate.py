@@ -7,7 +7,7 @@ locale, no hash-order dependence, no MAOS code and no MAOS tool.
 
 The only source of byte truth is
 _bmad-output/initiative-proven-composable-host/tickets/epic-36-evidence-core/
-arch-epic-epic-36-evidence-core/contract.yaml (v1.4.1).  Every section below
+arch-epic-epic-36-evidence-core/contract.yaml (v1.5.1).  Every section below
 names the contract part it implements.  The RFC 8032 signing, HKDF, typed
 values, leaf, tree, note, receipt, manifest, index, tar and JSON-line writers
 are written from that text; the Host segment manifest shape (a v1 JSON struct,
@@ -39,7 +39,7 @@ import struct
 import zlib
 
 REVISION = "evidence-core-v1"
-CONTRACT_VERSION = "1.4.1"
+CONTRACT_VERSION = "1.5.1"
 MANIFEST_SCHEMA = "maos.golden-fixture.v1"
 HERE = os.path.dirname(os.path.abspath(__file__))
 VECTORS_REL = "inputs/crypto/ed25519-vectors.json"  # authored elsewhere; kept byte for byte
@@ -49,7 +49,7 @@ GENERATOR_AUTHOR = (
     "story 36.1 verifier builder"
 )
 GENERATOR_METHOD = (
-    "written from contract.yaml v1.4.1 (and the Host segment manifest struct in "
+    "written from contract.yaml v1.5.1 (and the Host segment manifest struct in "
     "crates/maos-audit/src/segment.rs) before any producer or verifier existed; stdlib "
     "only; no MAOS code imported or called; reproduces leaf_and_tree.check_vector "
     "and aborts on a disagreement"
@@ -1304,7 +1304,7 @@ class Layout:
 def layout(spec, v=1, opts=None) -> Layout:
     """spec: ("rows", ids) | ("range", ids) | ("items", [Item]).  A range becomes one range record,
     one signed manifest and one expiry receipt; the full leaves are generated here and dropped.
-    opts[seq]: row_count, strip, unknown, nodes, manifest (False = ship none), receipt (False)."""
+    opts[seq]: row_count, strip, unknown, nodes, manifest (False = ship none), receipt (False), edit (manifest bytes -> bytes)."""
     opts = opts or {}
     lay, pos, seq, prev = Layout(), 0, 0, None
     for kind, arg in spec:
@@ -1329,6 +1329,8 @@ def layout(spec, v=1, opts=None) -> Layout:
                 seq, ids[0] - 1, ids[0], ids[-1], o.get("row_count", len(ids)), min(ts), max(ts),
                 prev, strip=o.get("strip", False), unknown=o.get("unknown", False), sigmode=o.get("sigmode", "both"),
             )
+            if "edit" in o:  # a change to the manifest file; the receipt below is made over the changed bytes
+                man = o["edit"](man)
             prev = sha(man).hex()
             if o.get("manifest", True):
                 lay.manifests["manifests/%010d.manifest.json" % seq] = man
@@ -3162,6 +3164,200 @@ def _(cid):
     return Case("Derives from pass_as_tar_gz: the same tar in one gzip member whose deflate stream is really compressed (not stored blocks); the member is a fixed literal (zlib 1.3.1, level 9, noted in generate.py). Exit 0.", PLAIN_X, form="raw:tar.gz", bundle=data)
 
 
+# ---- cases of contract v1.5.1 (cases_added_v1_5_1) ---------------------------
+# Defined last: inside a group the manifest lists cases in definition order, so the earlier cases keep their place.
+
+
+def _loose_json_lines(members):
+    """rows.jsonl and receipts.jsonl as a producer would not write them but any JSON reader accepts: ensure_ascii escapes,
+    ', ' and ': ' separators, every solidus escaped, CR before each LF.  Values, signatures and heads are unchanged."""
+    for name in ("rows.jsonl", "receipts.jsonl"):
+        out = b""
+        for line in members[name].split(b"\n")[:-1]:
+            text = json.dumps(json.loads(line.decode("utf-8")), ensure_ascii=True, separators=(", ", ": "))
+            out += text.replace("/", "\\/").encode("ascii") + b"\r\n"
+        members[name] = out
+
+
+@case("pass", "rows_jsonl_white_space_and_escapes")
+def _(cid):
+    b = plain(8)
+    b.hooks_members.append(_loose_json_lines)
+    return Case(
+        "Derives from %s: rows.jsonl and receipts.jsonl are rewritten as json.dumps(ensure_ascii=True, separators=(', ', ': ')) with every solidus in a string escaped as \\/ and a CR before each LF; keys, values, leaves, receipts, signatures and heads are unchanged; the index is re-issued over the new bytes. "
+        "The verifier reads JSON, not the producer's byte form (contract encodings.json_lines.verifier_reading). Exit 0." % PLAIN,
+        PLAIN_X,
+        b,
+    )
+
+
+@case("pass", "range_two_receipts_bad_then_good")
+def _(cid):
+    lay = layout(RER)
+    r = lay.ranges[0]
+    good = r["receipt"]
+    other = rcpt_expiry(2, 1, 2, 8, 7, 1, sha(b"a manifest no member of this bundle carries"), r["nodes"], KEEP_DAYS, good.at, 8)
+    other.sort = (0,)  # before the genuine receipt in receipts.jsonl
+    lay.receipts.append(other)
+    return Case(
+        "Derives from retained_expired_retained: receipts.jsonl gains, BEFORE the genuine expiry receipt, a second authenticated expiry receipt for the same range (same leaf_index, leaf_count, first_id, last_id and nodes_sha256; seq 2, one higher than the genuine one; "
+        "a manifest_sha256 no member matches, and no manifests/ member carries seq 2); the index is re-issued. Candidates are all matching authenticated receipts and the range passes if any candidate does: order never matters. Exit 0 as the source "
+        "(contract evidence_bundle.accounting.range).",
+        RER_X,
+        lay.apply(Bundle([])),
+    )
+
+
+@case("index", "index_witness_list_empty")
+def _(cid):
+    b = plain(8)
+    b.hooks_index.append(lambda idx: idx.update(witness=[]))
+    return Case("Derives from %s: witness in evidence.json is [] while checkpoint.note is listed in files; the index is re-signed. The witness list must equal the notes listed in files: format, a gate failure with null counts (contract evidence_bundle.index_fields.witness, verifier.procedure b2)." % PLAIN, X(1, ["format"]), b)
+
+
+@case("index", "index_created_at_invalid")
+def _(cid):
+    b = plain(8)
+    b.hooks_index.append(lambda idx: idx.update(created_at="9999-99-99T99:99:99Z"))
+    return Case("Derives from %s: created_at in evidence.json is 9999-99-99T99:99:99Z (the right length and pattern, no real date); the index is re-signed. format, a gate failure with null counts (contract evidence_bundle.index_fields.created_at, verifier.procedure b2)." % PLAIN, X(1, ["format"]), b)
+
+
+@case("accounting", "backfill_receipt_gaps_digest_differs_no_gaps")
+def _(cid):
+    b = plain(8, backfill_count=3)
+    b.backfill_gaps = [(0, 0, 0, 1, bytes(32))]  # the digest of one gap record the bundle does not ship
+    return Case(
+        "Derives from pass_after_backfill_no_gaps_exit_3: the backfill receipt's gaps_sha256 is the SHA-256 of one gap record (u64be(0) || u64be(0) || u64be(0) || u8(1) || 32 zero bytes) instead of the empty-list digest; the receipt is re-signed; the bundle ships no gap. "
+        "The digest is compared whether or not a gap is shipped, so the class stands alone and no count changes: gap_unexplained, verified 8, original 5, held_at_backfill 3 (contract receipts.backfill_receipt_rules).",
+        X(1, ["gap_unexplained"], C(verified=8), S(original=5, held_at_backfill=3)),
+        b,
+    )
+
+
+@case("accounting", "gap_reason_2_with_overlap")
+def _(cid):
+    items = [row_item(std_row(i)) for i in (1, 2, 3)] + [gap_item(2, 5, 2, bytes(32))] + [row_item(std_row(i)) for i in (6, 7, 8)]
+    return Case(
+        "Derives from gap_reason_2: the reason-2 gap's after_id is 2 instead of 3, so its first id (3) is at or below the predecessor (id 3); last_id stays 5; leaves, root, note and index are made over it. "
+        "The id rule is independent of the record's own checks: format (first at or below the predecessor) beside gap_unexplained (reason 2); the gap's position is unaccounted as in gap_reason_2 (contract evidence_bundle.accounting.id_rules.independent, reason_2_beside_id_rule).",
+        X(1, ["format", "gap_unexplained"], C(verified=6, unaccounted=1), S(original=6)),
+        Bundle(items),
+    )
+
+
+def _manifest_edit(fn):
+    def edit(man: bytes) -> bytes:
+        m = json.loads(man.decode("utf-8"))
+        fn(m)
+        return json.dumps(m, indent=2, ensure_ascii=False).encode("utf-8")  # the form make_manifest writes
+
+    return edit
+
+
+def _rer_manifest(fn):
+    return layout(RER, opts={1: {"edit": _manifest_edit(fn)}}).apply(Bundle([]))
+
+
+@case("signature_and_policy", "manifest_signature_algorithm_other")
+def _(cid):
+    b = _rer_manifest(lambda m: m.update(signatures=[{"algorithm": "RSA-PSS-4096", "key_id": KEY_M.key_id, "signature": m["signature_block"]["signature"]}]))
+    return Case(
+        "Derives from retained_expired_retained: in the manifest, signatures is one entry {algorithm: RSA-PSS-4096, key_id: the manifest key's id, signature: the valid hex signature} and signature_block stays; the expiry receipt's manifest_sha256 is updated and the receipt re-signed; the index is re-issued. "
+        "The entry's algorithm string must equal the pinned key's name exactly, so the only entry is invalid and a non-empty list never falls back to the block: expiry_unrecorded (contract signature_list.segment_manifest.verify, precedence).",
+        X(1, ["expiry_unrecorded"], C(verified=3, unaccounted=7), S(original=3)),
+        b,
+    )
+
+
+@case("signature_and_policy", "manifest_signatures_null_with_block")
+def _(cid):
+    b = _rer_manifest(lambda m: m.update(signatures=None))
+    return Case(
+        "Derives from retained_expired_retained: in the manifest, signatures is null and signature_block stays valid; the receipt and the index follow as in manifest_signature_algorithm_other. "
+        "A present non-list is no valid signature and never a fallback to the block: expiry_unrecorded (contract signature_list.segment_manifest.precedence).",
+        X(1, ["expiry_unrecorded"], C(verified=3, unaccounted=7), S(original=3)),
+        b,
+    )
+
+
+@case("hostile", "manifest_unknown_key_with_float")
+def _(cid):
+    b = _rer_manifest(lambda m: m.update(x_future=1.5))
+    return Case(
+        "Derives from retained_expired_retained: the manifest gains the unknown key x_future with the value 1.5 (the signed projection drops it, so the signature stays valid); the receipt and the index follow as above. "
+        "A bare float is refused wherever it stands, also under a key the reader drops: input_unreadable, exit 2 (E36-REQ-170; contract verifier.hostile_input.json, class_exit.strict_json_failure).",
+        STRICT,
+        b,
+    )
+
+
+@case("tree", "payload_blob_hex_object_form")
+def _(cid):
+    b = plain(8)
+    b.hooks_records.append(lambda recs: recs[2].update(payload={"hex": std_row(3).payload[1].hex()}))
+    return Case(
+        "Derives from %s: the payload of the row with id 3 is written as the object {hex: <the same bytes in lowercase hex>} instead of a base64 string; the value, the leaf and the root are unchanged; the index is re-issued. "
+        "A BLOB payload has one form, the base64 string: the row is failed with format (contract evidence_bundle.rows_jsonl.row.payload)." % PLAIN,
+        X(1, ["format"], C(verified=7, failed=1), S(original=7)),
+        b,
+    )
+
+
+def _resume_variant(resumed_size, resumed_root):
+    b = plain(8)
+    b.add(rcpt_resume(resumed_size, resumed_root, None, None, resumed_size))
+    return b
+
+
+@case("resume", "resume_receipt_size_above_head")
+def _(cid):
+    b = _resume_variant(9, sha(b"a root of size 9"))
+    return Case(
+        "Derives from resume_receipt_valid_exit_3: the resume receipt has resumed_size 9 = head_size + 1 (any resumed_root, abandoned fields unknown); signed_at_size follows it; the receipt is re-signed. "
+        "An authenticated resume receipt above the head is format, is not listed in resumed and gives no exit 3 (contract receipts.resume_receipt.content_check, procedure c7).",
+        X(1, ["format"], C(verified=8), S(original=8)),
+        b,
+    )
+
+
+@case("resume", "resume_receipt_same_size_other_root")
+def _(cid):
+    b = _resume_variant(8, sha(b"not the root of the head"))
+    return Case(
+        "Derives from resume_receipt_valid_exit_3: the resume receipt has resumed_size 8 = head_size and a resumed_root that is 64 hex characters other than head_root; abandoned fields unknown; the receipt is re-signed. "
+        "A resume at the head must name the head's root: format, not listed in resumed, no exit 3 (contract receipts.resume_receipt.content_check, procedure c7).",
+        X(1, ["format"], C(verified=8), S(original=8)),
+        b,
+    )
+
+
+@case("hostile", "receipt_number_too_many_digits")
+def _(cid):
+    b = plain(8, backfill_count=3)
+    b.backfill_signed_at = 10**20  # 1 followed by twenty zeros: 21 digits
+    return Case(
+        "Derives from pass_after_backfill_no_gaps_exit_3: in the backfill receipt body signed_at_size is 1 followed by twenty zeros (21 digits); the receipt is re-signed; the default limits are in force. "
+        "The integer_digits limit applies to every number of a receipt body: input_limit, exit 2 (contract receipts.body_grammar).",
+        X2("input_limit"),
+        b,
+    )
+
+
+@case("consistency", "consistent_with_inside_bundle")
+def _(cid):
+    b = plain(8)
+    b.extra["earlier.note"] = _earlier(_plain_leaves(), 5)
+    _cons_member(b, 5)
+    return Case(
+        "Derives from consistent_with_supplied_head: the saved size-5 head (a true prefix, validly signed) is shipped inside the bundle as earlier.note beside consistency.json, and --consistent-with names that bundled note. "
+        "An input the auditor supplies must not come from the bundle it checks: trust_inside_bundle, exit 2, whatever the note holds (contract verifier.procedure a1; the class covers every auditor-supplied input found inside the bundle).",
+        X2("trust_inside_bundle"),
+        b,
+        args=["--consistent-with", "%s/bundle/earlier.note" % cdir(cid)],
+    )
+
+
+
 # ---------------------------------------------------------------------------
 # 13. self test: the contract's check vector, and primitives
 # ---------------------------------------------------------------------------
@@ -3247,6 +3443,7 @@ VERIFIER_ONLY_REASON = {
     "index_signer_bound_equal_head_size": BOUNDED,
     "empty_log": "a Host refuses to export a log with no head (evidence_export_no_head)",
     "trust_inside_bundle": "a trust file is not a bundle member",
+    "consistent_with_inside_bundle": "the auditor's saved head is a bundle member",
 }
 VECTOR_SETS = {"nodes_digest_vectors", "gaps_digest_vectors_incl_empty", "manifest_projection_vectors", "rfc6962_vectors", "rfc8032_vectors", "cctv_edge_vectors"}
 
