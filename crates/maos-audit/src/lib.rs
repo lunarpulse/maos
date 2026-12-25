@@ -22,11 +22,15 @@ pub mod replay;
 pub mod session;
 
 pub mod backup;
+pub mod evidence_key;
 pub mod insertion;
+pub mod note;
 pub mod release_verify;
 pub mod sealed_export;
 pub mod segment;
 pub mod siem_cursor;
+pub mod signature;
+pub mod trust_file;
 
 use std::io::Write;
 use std::path::Path;

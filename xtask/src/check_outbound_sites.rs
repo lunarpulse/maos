@@ -852,14 +852,14 @@ impl<'ast, 'a> Visit<'ast> for FileScan<'a> {
     }
 }
 
-fn rel(root: &Path, path: &Path) -> String {
+pub(crate) fn rel(root: &Path, path: &Path) -> String {
     path.strip_prefix(root)
         .unwrap_or(path)
         .to_string_lossy()
         .replace('\\', "/")
 }
 
-fn members(root: &Path) -> Vec<PathBuf> {
+pub(crate) fn members(root: &Path) -> Vec<PathBuf> {
     let mut out = Vec::new();
     for group in ["crates", "spirits"] {
         let Ok(entries) = std::fs::read_dir(root.join(group)) else {

@@ -227,6 +227,9 @@ fn release_workflow_flattens_and_publishes_the_explicit_artifact_set() {
             "dist/maos.spec",
             "dist/debian-recipes.tar.gz",
             "dist/verify-release.py",
+            "dist/maos-verify-evidence.py",
+            "dist/*.cdx.json",
+            "dist/*.provenance.intoto.json",
         ]
         .into_iter()
         .map(str::to_owned),

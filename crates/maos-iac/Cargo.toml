@@ -12,6 +12,8 @@ maos-domain = { path = "../maos-domain" }
 maos-spirit-abi = { path = "../maos-spirit-abi" }
 maos-capability = { path = "../maos-capability" }
 maos-attrs = { path = "../maos-attrs" }
+# The evidence-store byte counter behind `rotation_due` has one owner: `maos_tlog::counted_used_bytes`.
+maos-tlog = { path = "../maos-tlog" }
 tokio = { version = "1", features = ["sync", "rt", "time", "macros", "rt-multi-thread"] }
 dashmap = "6.1"
 parking_lot = "0.12"
@@ -24,7 +26,8 @@ ring = "0.17"
 arc-swap = "1.7"
 # Story 1b.1 — SQLite audit spine (Transparency Log + Approval Decision Log).
 # Bundled feature statically links libsqlite3-sys; no system libsqlite3 dep.
-rusqlite = { version = "0.31", features = ["bundled"] }
+# `functions`: the log-connection opener registers `maos_tlog_writer()` (E36 story 36.2-A); the feature adds no crate.
+rusqlite = { version = "0.31", features = ["bundled", "functions"] }
 maos-spirit-sdk = { path = "../maos-spirit-sdk", optional = true, features = ["spirit_test"] }
 
 [features]

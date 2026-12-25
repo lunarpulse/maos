@@ -45,7 +45,10 @@ below an old cursor.
 4. **A chain** (D-22-6-05 A). Each manifest names its predecessor's sha256 and the id ranges are contiguous
    (`after_rowid` = the predecessor's `last_rowid`). `maosctl audit verify-segments <dir>` reports a missing,
    reordered or forked segment. A re-seal keeps the chain: the successor's `prev` may name the superseded
-   digest, which the re-sealed manifest lists in `supersedes`.
+   digest, which the re-sealed manifest lists in `supersedes`. Story 36.2-C (OD-5 A): with no key the
+   command still checks the chain but exits 2 and says signatures were not checked; it exits 0 only when
+   every manifest's signature verified. A manifest is dual-written: the schema v1 `signature_block` and a
+   `signatures` list over the same digest, which an older reader ignores.
 5. **Two stages of bounding** (D-22-6-06 A). Rotation is automatic by policy and deletes nothing that is not
    sealed and verified. Expiry is opt-in (`audit_keep_days`, unset by default, floor 90 days) and deletes only
    whole sealed segments, never one that holds a frame of a principal under legal hold or of an open erasure.

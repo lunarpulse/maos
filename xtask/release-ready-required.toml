@@ -114,6 +114,8 @@ jobs = [
     "check-fkcs",
     "check-escape-detector",
     "check-vetting-attestation",
+    # E36 story 36.1 — the clean-room run of the standalone verifier; a skip is a red because `aggregate` and `release-ready` judge every `needs` result.
+    "evidence-clean-room",
 ]
 
 # Every step of the consolidated `xtask-gates` job that stays required (all step ids minus the excluded rows):
@@ -130,6 +132,8 @@ steps = [
     "check-failure-modes",
     "check-outbound-sites",
     "check-fixture-frozen",
+    "check-log-openers",
+    "check-verifier-independence",
     "check-unsafe",
     "check-service-boundary",
     "check-breaking-md",
