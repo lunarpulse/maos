@@ -45,7 +45,10 @@ fn expiry_skips_a_segment_with_a_pending_operation() {
     assert!(s.fx.log.scrub_forget_frames(PRINCIPAL).is_err());
     let s = s.restart();
     let far = u64::MAX / 2;
-    let expired = s.fx.log.expire_segments(crate::adapter::transparency_log::KEEP_FLOOR_DAYS, far).expect("expiry");
+    let expired =
+        s.fx.log
+            .expire_segments(crate::adapter::transparency_log::KEEP_FLOOR_DAYS, far)
+            .expect("expiry");
     assert!(expired.is_empty(), "{expired:?}");
     assert!(s.fx.log.segment_registry().expect("registry")[0]
         .expired_at_ns

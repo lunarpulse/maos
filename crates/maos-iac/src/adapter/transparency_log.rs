@@ -77,8 +77,8 @@ pub use maos_tlog::{signer_state, CycleReport, PublishedHead, Stop};
 mod checkpoint;
 pub use checkpoint::{
     parse_checkpoint_interval, BackfillProgress, CheckpointFailure, CheckpointInterval,
-    EvidenceError, EvidenceMode, EvidenceStart, EvidenceState, Recomputed, SegmentFault,
-    DEFAULT_CHECKPOINT_INTERVAL, ENV_CHECKPOINT_INTERVAL_SECS, WINDOW_BYTES_CAP,
+    CycleWriteStats, EvidenceError, EvidenceMode, EvidenceStart, EvidenceState, Recomputed,
+    SegmentFault, DEFAULT_CHECKPOINT_INTERVAL, ENV_CHECKPOINT_INTERVAL_SECS, WINDOW_BYTES_CAP,
 };
 #[cfg(test)]
 #[path = "transparency_log/tests/checkpoint_tests/mod.rs"]
@@ -101,9 +101,9 @@ mod rotation;
 pub use expiry::{ExpiryOptions, ExpiryReport, ExpirySkip, NEW_SEGMENTS_PER_PASS};
 mod retention_status;
 pub use retention_status::{
-    disk_bound_bytes, BlockerRow, Degraded, RetentionStatus, StatusInputs, BOUND_LIVE_BYTES_PER_ROW,
-    BOUND_LIVE_FLOOR_BYTES, BOUND_MANIFEST_BYTES, BOUND_ROW_BYTES, BOUND_SALT_BYTES,
-    BOUND_TREE_BYTES_PER_ROW, ROTATION_REFUSED_INTENT,
+    disk_bound_bytes, BlockerRow, Degraded, RetentionStatus, StatusInputs,
+    BOUND_LIVE_BYTES_PER_ROW, BOUND_LIVE_FLOOR_BYTES, BOUND_MANIFEST_BYTES, BOUND_ROW_BYTES,
+    BOUND_SALT_BYTES, BOUND_TREE_BYTES_PER_ROW, ROTATION_REFUSED_INTENT,
 };
 pub use rotation::{
     group_hex, RotationError, RotationOutcome, SealedSegment, SealerAlreadyInstalled, SegmentRef,
@@ -945,6 +945,10 @@ pub struct TransparencyLogAdapter {
     scrub_rt: scrub_protocol::ScrubRuntime,
     /// Story 36.2-D — the evidence runtime: the cycle lock, the signer, the cycle state and the status.
     checkpoint_rt: checkpoint::CheckpointRuntime,
+    /// Uninstall runs between their scope row and their terminal row on this adapter: a forget
+    /// the run itself makes keeps the run's `uninstall_open` rows (a rerun after a partial
+    /// uninstall needs its subjects until the uninstall has finished).
+    uninstall_runs: std::sync::atomic::AtomicUsize,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1076,6 +1080,7 @@ impl TransparencyLogAdapter {
             forget_fence: None,
             scrub_rt: Default::default(),
             checkpoint_rt: Default::default(),
+            uninstall_runs: Default::default(),
         }
     }
 
@@ -1286,6 +1291,7 @@ impl TransparencyLogAdapter {
             forget_fence: Some(maos_domain::forget_fence::for_log(path)),
             scrub_rt: Default::default(),
             checkpoint_rt: Default::default(),
+            uninstall_runs: Default::default(),
         }
     }
 
@@ -1348,6 +1354,7 @@ impl TransparencyLogAdapter {
             forget_fence: None,
             scrub_rt: Default::default(),
             checkpoint_rt: Default::default(),
+            uninstall_runs: Default::default(),
         }
     }
 
@@ -3098,7 +3105,8 @@ impl TransparencyLogAdapter {
         principals: &[String],
     ) -> Result<[u8; 16], AuditError> {
         let body = serde_json::json!({ "spirit_id": spirit_id, "form": 2 });
-        let redacted = self.redaction.redact(body.to_string().as_bytes());
+        let text = body.to_string();
+        let redacted = self.redaction.redact(text.as_bytes());
         let mut inner = self.inner.lock();
         let frame_id = Self::next_frame_id(&mut inner.next_frame_id_counter);
         let boot_nonce = inner.boot_nonce;
@@ -3125,6 +3133,9 @@ impl TransparencyLogAdapter {
         }
         tx.commit().map_err(AuditError::SqliteWriteFatal)?;
         inner.last_frame_id = frame_id;
+        drop(inner);
+        self.uninstall_runs
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         Ok(frame_id)
     }
 
@@ -3175,6 +3186,12 @@ impl TransparencyLogAdapter {
             inner.retry_wal_truncate();
             inner.forget_truncate_pending = inner.wal_truncate_owed;
         }
+        drop(inner);
+        let _ = self.uninstall_runs.try_update(
+            std::sync::atomic::Ordering::SeqCst,
+            std::sync::atomic::Ordering::SeqCst,
+            |runs| Some(runs.saturating_sub(1)),
+        );
         Ok(frame_id)
     }
 
@@ -3232,9 +3249,13 @@ impl TransparencyLogAdapter {
             return array(bytes);
         }
         let mut fresh = [0_u8; 32];
-        ring::rand::SystemRandom::new().fill(&mut fresh).map_err(|_| {
-            AuditError::Io(std::io::Error::other("no randomness for the forget replay secret"))
-        })?;
+        ring::rand::SystemRandom::new()
+            .fill(&mut fresh)
+            .map_err(|_| {
+                AuditError::Io(std::io::Error::other(
+                    "no randomness for the forget replay secret",
+                ))
+            })?;
         let tx = inner
             .conn
             .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
@@ -3498,7 +3519,8 @@ impl TransparencyLogAdapter {
         reason: Option<&str>,
     ) -> Result<[u8; 16], AuditError> {
         let body = serde_json::json!({ "reason": reason, "form": 2 });
-        let redacted = self.redaction.redact(body.to_string().as_bytes());
+        let text = body.to_string();
+        let redacted = self.redaction.redact(text.as_bytes());
         let mut inner = self.inner.lock();
         let frame_id = Self::next_frame_id(&mut inner.next_frame_id_counter);
         let boot_nonce = inner.boot_nonce;
@@ -3559,13 +3581,22 @@ impl TransparencyLogAdapter {
         )?;
         // A person erased here is no longer owed to an unfinished uninstall: its `uninstall_open`
         // rows go with the intent, whichever run wrote them.
-        let uninstall_cleared = tx
-            .execute(
+        // (Not while an uninstall run on this adapter makes the forget itself: its rerun needs the
+        // subjects until the uninstall has finished.)
+        let uninstall_cleared = if self
+            .uninstall_runs
+            .load(std::sync::atomic::Ordering::SeqCst)
+            > 0
+        {
+            0
+        } else {
+            tx.execute(
                 "DELETE FROM uninstall_open WHERE principal = \
                  (SELECT principal FROM forget_open WHERE intent_id = ?1)",
                 rusqlite::params![&intent[..]],
             )
-            .map_err(AuditError::SqliteWriteFatal)?;
+            .map_err(AuditError::SqliteWriteFatal)?
+        };
         let cleared = tx
             .execute(
                 "DELETE FROM forget_open WHERE intent_id = ?1",

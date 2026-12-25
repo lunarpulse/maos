@@ -9064,6 +9064,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         // child holding LOCK_EX on the store set.
         if mode == "uninstall" {
             maos_kernel_core::capability::cap_tokens::init_monotonic_base();
+            maos_bin::evidence_cycle::install_oneshot_signer(&transparency_log);
             let spirit_id =
                 std::env::var("MAOS_SPIRIT_ID").unwrap_or_else(|_| "hello-spirit".into());
             let (terminal, redistillation) = run_uninstall_cascade(
@@ -9094,6 +9095,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         // Story 9.2 — FR45 forget one-shot path.
         if mode == "forget" {
             maos_kernel_core::capability::cap_tokens::init_monotonic_base();
+            maos_bin::evidence_cycle::install_oneshot_signer(&transparency_log);
             let principal = std::env::var("MAOS_FORGET_PRINCIPAL")
                 .map_err(|_| "MAOS_FORGET_PRINCIPAL is required for forget")?;
             let reason = std::env::var("MAOS_FORGET_REASON").ok();

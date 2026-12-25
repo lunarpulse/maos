@@ -1521,7 +1521,9 @@ fn an_audit_keep_days_below_the_floor_is_a_failure_finding_with_its_fix() {
     const CODE: &str = "audit_keep_days_below_floor";
     let write = |s: &Scratch, name: &str, keep: Option<&str>| {
         let path = s.path(name);
-        let key = keep.map_or(String::new(), |value| format!("audit_keep_days = {value}\n"));
+        let key = keep.map_or(String::new(), |value| {
+            format!("audit_keep_days = {value}\n")
+        });
         std::fs::write(&path, format!("[host]\ninference_mode = 'replay'\n{key}")).unwrap();
         path
     };
@@ -1538,7 +1540,11 @@ fn an_audit_keep_days_below_the_floor_is_a_failure_finding_with_its_fix() {
             fix.contains("184") && fix.contains("audit_keep_days"),
             "the fix names the key and the floor: {fix}"
         );
-        assert_eq!(codes(&doc)[0], CODE, "it sorts with the failures at the head");
+        assert_eq!(
+            codes(&doc)[0],
+            CODE,
+            "it sorts with the failures at the head"
+        );
         // Boot refuses the same file, with the same code.
         init(&s);
         let (status, stderr) = serve_to_exit(&s, &host_file);

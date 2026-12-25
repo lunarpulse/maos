@@ -91,8 +91,17 @@ fn expiry_waits_for_the_setting_and_never_for_the_floor() {
     let newest = rig.tl.segment_registry().unwrap()[0].max_timestamp_ns as u64;
     let at = |days: u64| newest + days * DAY_NS;
 
-    assert_eq!(rig.tl.expire_segments(365, at(KEEP_FLOOR_DAYS + 1)).unwrap(), vec![]);
-    assert_eq!(rig.tl.expire_segments(365, at(365)).unwrap(), vec![], "day 365");
+    assert_eq!(
+        rig.tl
+            .expire_segments(365, at(KEEP_FLOOR_DAYS + 1))
+            .unwrap(),
+        Vec::<u64>::new()
+    );
+    assert_eq!(
+        rig.tl.expire_segments(365, at(365)).unwrap(),
+        Vec::<u64>::new(),
+        "day 365"
+    );
     let early = status(&rig.tl, Some(365));
     assert_eq!(early.retention_state, "bounded", "{:?}", early.degraded);
     match rig.tl.expire_segments(KEEP_FLOOR_DAYS - 1, at(400)) {
@@ -100,11 +109,19 @@ fn expiry_waits_for_the_setting_and_never_for_the_floor() {
         other => panic!("{other:?}"),
     }
     assert!(
-        rig.tl.segment_registry().unwrap()[0].expired_at_ns.is_none(),
+        rig.tl.segment_registry().unwrap()[0]
+            .expired_at_ns
+            .is_none(),
         "the refused call deleted nothing"
     );
-    assert_eq!(rig.tl.expire_segments(365, at(366)).unwrap(), vec![seq], "day 366");
-    assert!(rig.tl.segment_registry().unwrap()[0].expired_at_ns.is_some());
+    assert_eq!(
+        rig.tl.expire_segments(365, at(366)).unwrap(),
+        vec![seq],
+        "day 366"
+    );
+    assert!(rig.tl.segment_registry().unwrap()[0]
+        .expired_at_ns
+        .is_some());
 }
 
 /// E36-REQ-80: a segment that holds a frame of a principal under legal hold stays whatever its
@@ -133,9 +150,15 @@ fn a_held_segment_stays_and_a_hole_in_the_middle_of_the_history_verifies() {
     let now = middle_newest + 365 * DAY_NS + 1;
     assert_eq!(rig.tl.expire_segments(365, now).unwrap(), vec![middle]);
     let registry = rig.tl.segment_registry().unwrap();
-    assert!(registry[0].expired_at_ns.is_none(), "the held segment stays");
+    assert!(
+        registry[0].expired_at_ns.is_none(),
+        "the held segment stays"
+    );
     assert!(registry[1].expired_at_ns.is_some());
-    assert!(registry[2].expired_at_ns.is_none(), "the young segment stays");
+    assert!(
+        registry[2].expired_at_ns.is_none(),
+        "the young segment stays"
+    );
 
     // The status says what keeps segment 1, and the segment list the hole.
     let held_status = rig.tl.retention_status(&inputs(&rig.tl, Some(365), now));
@@ -148,7 +171,10 @@ fn a_held_segment_stays_and_a_hole_in_the_middle_of_the_history_verifies() {
     let (exit, verdict, shown) = rig.verify(&bundle, None, false);
     assert_eq!(exit, 0, "{shown}");
     assert_eq!(verdict["counts"]["failed"], 0, "{shown}");
-    assert!(verdict["counts"]["expired"].as_u64().unwrap() > 0, "{shown}");
+    assert!(
+        verdict["counts"]["expired"].as_u64().unwrap() > 0,
+        "{shown}"
+    );
 }
 
 /// E36-REQ-60 (OD-9 A): a forget names rows younger than the floor and scrubs them, live and in a
@@ -159,10 +185,18 @@ fn a_held_segment_stays_and_a_hole_in_the_middle_of_the_history_verifies() {
 #[test]
 fn a_forget_inside_the_floor_scrubs_live_and_sealed_rows_and_expires_nothing() {
     let rig = started();
-    append_body(&rig, 2, &format!(r#"{{"principal_id":"{PRINCIPAL}","note":"secret"}}"#));
+    append_body(
+        &rig,
+        2,
+        &format!(r#"{{"principal_id":"{PRINCIPAL}","note":"secret"}}"#),
+    );
     append_body(&rig, 1, "boundary");
     let seq = seal(&rig);
-    append_body(&rig, 2, &format!(r#"{{"principal_id":"{PRINCIPAL}","note":"live"}}"#));
+    append_body(
+        &rig,
+        2,
+        &format!(r#"{{"principal_id":"{PRINCIPAL}","note":"live"}}"#),
+    );
     append_body(&rig, 1, "newest");
     rig.settle();
     let receipts_before: i64 = rig
@@ -194,7 +228,10 @@ fn a_forget_inside_the_floor_scrubs_live_and_sealed_rows_and_expires_nothing() {
         .writer()
         .query_row("SELECT count(*) FROM tlog_receipt", [], |r| r.get(0))
         .unwrap();
-    assert!(receipts_after > receipts_before, "signed scrub receipts were written");
+    assert!(
+        receipts_after > receipts_before,
+        "signed scrub receipts were written"
+    );
     assert_eq!(rig.tl.erasure_state().unwrap().scrub_unreceipted, 0);
     // The floor limits expiry only: nothing is due at the floor and nothing expired.
     assert!(rig
@@ -221,7 +258,11 @@ fn an_unfinished_backfill_reads_degraded_and_a_host_without_a_key_says_nothing_e
     append_body(&rig, 5, "history before activation");
     rig.start(); // activated, not yet backfilled
     let running = status(&rig.tl, Some(KEEP_FLOOR_DAYS));
-    assert_eq!(running.retention_state, "degraded_backfill", "{:?}", running.degraded);
+    assert_eq!(
+        running.retention_state, "degraded_backfill",
+        "{:?}",
+        running.degraded
+    );
     assert!(running.backfill_progress.is_some());
     assert!(running.degraded[0].cause.contains("backfill"));
     assert!(running.to_json()["backfill_progress"]["backfill_target_id"].is_number());
@@ -258,11 +299,17 @@ fn a_status_of_a_stopped_host_reads_continuity_and_segment_files_from_the_files(
     append_body(&rig, 3, "plain");
     append_body(&rig, 1, "boundary");
     let seq = seal(&rig);
-    rig.writer().execute_batch("PRAGMA wal_checkpoint(TRUNCATE)").ok();
+    rig.writer()
+        .execute_batch("PRAGMA wal_checkpoint(TRUNCATE)")
+        .ok();
 
     let offline = || TransparencyLogAdapter::open_read_only(&rig.db).expect("read-only open");
     let clear = status(&offline(), Some(KEEP_FLOOR_DAYS));
-    assert_eq!(clear.retention_state, "bounded", "{:?} {:?}", clear.degraded, clear.unreadable);
+    assert_eq!(
+        clear.retention_state, "bounded",
+        "{:?} {:?}",
+        clear.degraded, clear.unreadable
+    );
     assert!(!clear.running);
 
     let segment = rig.audit.join("segments").join(format!("{seq:010}.sqlite"));
@@ -282,8 +329,16 @@ fn a_status_of_a_stopped_host_reads_continuity_and_segment_files_from_the_files(
     let bytes = std::fs::read(&signer).unwrap();
     std::fs::remove_file(&signer).unwrap();
     let broken = status(&offline(), Some(KEEP_FLOOR_DAYS));
-    assert_eq!(broken.retention_state, "degraded_continuity", "{:?}", broken.degraded);
-    assert!(broken.degraded[0].cause.contains("signer"), "{}", broken.degraded[0].cause);
+    assert_eq!(
+        broken.retention_state, "degraded_continuity",
+        "{:?}",
+        broken.degraded
+    );
+    assert!(
+        broken.degraded[0].cause.contains("signer"),
+        "{}",
+        broken.degraded[0].cause
+    );
     std::fs::write(&signer, bytes).unwrap();
 }
 
@@ -316,7 +371,11 @@ fn a_status_during_a_rotation_always_answers() {
         });
         for _ in 0..25 {
             let state = status(&rig.tl, Some(KEEP_FLOOR_DAYS));
-            assert!(known.contains(&state.retention_state), "{}", state.retention_state);
+            assert!(
+                known.contains(&state.retention_state),
+                "{}",
+                state.retention_state
+            );
             if state.retention_state == "bounded" {
                 assert!(state.unreadable.is_empty());
             }
@@ -345,13 +404,18 @@ fn the_status_removes_nothing_and_answers_on_a_read_only_disk() {
         &rig.tl,
         &inputs(&rig.tl, Some(KEEP_FLOOR_DAYS), evidence_rig::now_ns()),
     );
-    assert!(partial.exists() && marker.exists(), "a read verb deletes nothing");
+    assert!(
+        partial.exists() && marker.exists(),
+        "a read verb deletes nothing"
+    );
     assert!(body.get("export_partials").is_none(), "{body}");
     assert_eq!(body["retention_state"], "bounded", "{body}");
 
     // A read-only copy of the store: the status either cannot open it (the command then exits 2,
     // never a healthy-looking answer) or reads it without writing.
-    rig.writer().execute_batch("PRAGMA wal_checkpoint(TRUNCATE)").ok();
+    rig.writer()
+        .execute_batch("PRAGMA wal_checkpoint(TRUNCATE)")
+        .ok();
     let copy = tempfile::tempdir().unwrap();
     let audit = copy.path().join("audit");
     copy_tree(&rig.audit, &audit);
@@ -370,7 +434,13 @@ fn the_status_removes_nothing_and_answers_on_a_read_only_disk() {
         Err(_) => {}
         Ok(tl) => {
             let state = status(&tl, Some(KEEP_FLOOR_DAYS));
-            assert_eq!(state.retention_state, "bounded", "{:?}", state.degraded);
+            // A WAL database on read-only media may not be readable without its -shm file: then
+            // the status says what it could not read, and never `bounded` over it.
+            match state.retention_state {
+                "bounded" => {}
+                "degraded_unreadable" => assert!(!state.unreadable.is_empty()),
+                other => panic!("{other}: {:?}", state.degraded),
+            }
         }
     }
     make_writable(&audit);
@@ -394,9 +464,11 @@ fn walk(dir: &Path, mode_dir: u32, mode_file: u32) {
         let entry = entry.unwrap();
         if entry.file_type().unwrap().is_dir() {
             walk(&entry.path(), mode_dir, mode_file);
-            std::fs::set_permissions(entry.path(), std::fs::Permissions::from_mode(mode_dir)).unwrap();
+            std::fs::set_permissions(entry.path(), std::fs::Permissions::from_mode(mode_dir))
+                .unwrap();
         } else {
-            std::fs::set_permissions(entry.path(), std::fs::Permissions::from_mode(mode_file)).unwrap();
+            std::fs::set_permissions(entry.path(), std::fs::Permissions::from_mode(mode_file))
+                .unwrap();
         }
     }
     std::fs::set_permissions(dir, std::fs::Permissions::from_mode(mode_dir)).unwrap();
@@ -422,7 +494,11 @@ fn an_offline_status_reads_the_policy_from_the_host_file_and_never_guesses() {
     let rig = started();
     let dir = tempfile::tempdir().unwrap();
     let file = dir.path().join("host.toml");
-    std::fs::write(&file, "[host]\naudit_keep_days = 365\naudit_rotate_days = '7'\n").unwrap();
+    std::fs::write(
+        &file,
+        "[host]\naudit_keep_days = 365\naudit_rotate_days = '7'\n",
+    )
+    .unwrap();
     let none = |_: &str| None::<String>;
     let policy = policy_from_file(&file, &none).expect("a file that sets 365");
     assert_eq!((policy.keep_days, policy.rotate_days), (Some(365), 7));
@@ -443,6 +519,13 @@ fn an_offline_status_reads_the_policy_from_the_host_file_and_never_guesses() {
         key: Ok(()),
         ..unknown
     });
-    assert_eq!(status.retention_state, "degraded_unreadable", "{:?}", status.degraded);
-    assert!(status.unreadable.iter().any(|u| u.contains("audit_keep_days is not known")));
+    assert_eq!(
+        status.retention_state, "degraded_unreadable",
+        "{:?}",
+        status.degraded
+    );
+    assert!(status
+        .unreadable
+        .iter()
+        .any(|u| u.contains("audit_keep_days is not known")));
 }

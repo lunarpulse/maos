@@ -483,7 +483,11 @@ fn a_call_under_the_floor_undoes_a_prepared_row_and_authorises_nothing() {
         Err(RotationError::KeepBelowFloor(refused)) => assert_eq!(refused, KEEP_FLOOR_DAYS - 1),
         other => panic!("{other:?}"),
     }
-    assert_eq!(fx.state_of(1), None, "the prepared row is undone, not authorised");
+    assert_eq!(
+        fx.state_of(1),
+        None,
+        "the prepared row is undone, not authorised"
+    );
     assert!(fx.segment_file_exists(1) && fx.source_manifest(1).exists());
     assert_eq!(fx.journal_rows(), 0);
     // At the floor the segment expires as before.

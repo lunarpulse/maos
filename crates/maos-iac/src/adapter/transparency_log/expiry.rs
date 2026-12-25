@@ -127,17 +127,25 @@ impl ExpirySkip {
     /// The cause in plain words, for the operator (status, the Host's log, `audit rotate`).
     pub fn describe(&self) -> String {
         match self {
-            Self::Held => "a legal hold or an open erasure names it, or the holds cannot be read".into(),
+            Self::Held => {
+                "a legal hold or an open erasure names it, or the holds cannot be read".into()
+            }
             Self::ScrubPending => "a sealed scrub of it has not finished".into(),
-            Self::KeyMissing => "no evidence key or no manifest key is installed (retention_key_missing)".into(),
+            Self::KeyMissing => {
+                "no evidence key or no manifest key is installed (retention_key_missing)".into()
+            }
             Self::BackfillIncomplete => "the backfill has not finished".into(),
             Self::NoCoveringHead => "no signed head covers it yet".into(),
             Self::ContinuityBroken => "continuity with the last signed head is broken".into(),
             Self::SegmentFiles => "a registered segment file is missing or changed".into(),
             Self::ErasureRecovery => "a sealed scrub is pending recovery".into(),
             Self::NotDue => "it is not old enough".into(),
-            Self::NotYetAdmitted => "it is due but waits for a second check an hour later (the wall-clock guard)".into(),
-            Self::NodesMismatch(why) => format!("its range does not rebuild the signed root (retention_nodes_mismatch): {why}"),
+            Self::NotYetAdmitted => {
+                "it is due but waits for a second check an hour later (the wall-clock guard)".into()
+            }
+            Self::NodesMismatch(why) => format!(
+                "its range does not rebuild the signed root (retention_nodes_mismatch): {why}"
+            ),
             Self::ArchiveUnusable(why) => format!("its archived manifest is unusable: {why}"),
         }
     }
@@ -556,7 +564,9 @@ impl TransparencyLogAdapter {
             candidates.retain(|segment| {
                 let go = admitted.contains(&segment.seq);
                 if !go {
-                    report.skipped.push((segment.seq, ExpirySkip::NotYetAdmitted));
+                    report
+                        .skipped
+                        .push((segment.seq, ExpirySkip::NotYetAdmitted));
                 }
                 go
             });

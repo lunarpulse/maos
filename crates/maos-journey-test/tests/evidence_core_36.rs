@@ -756,13 +756,26 @@ fn evidence_core_36() {
     {
         let dead = j.work.join("dead-offline.tar.partial");
         std::fs::write(&dead, b"a payload the offline forget is about to scrub").expect("partial");
-        let exports = j.host.journal_path().parent().expect("audit dir").join("exports");
+        let exports = j
+            .host
+            .journal_path()
+            .parent()
+            .expect("audit dir")
+            .join("exports");
         std::fs::create_dir_all(&exports).expect("exports dir");
-        std::fs::write(exports.join("9-9-8.marker"), format!("{}\n", dead.display())).expect("marker");
+        std::fs::write(
+            exports.join("9-9-8.marker"),
+            format!("{}\n", dead.display()),
+        )
+        .expect("marker");
         let principal = "journey.offline@example.org";
         j.plant(&[format!("offline forget names {principal}")]);
         let forget = j.ctl(&["forget", "--principal", principal]);
-        assert!(forget.status.success(), "the offline forget: {}", text(&forget));
+        assert!(
+            forget.status.success(),
+            "the offline forget: {}",
+            text(&forget)
+        );
         assert!(
             !dead.exists(),
             "an offline forget that completes removes a dead exporter's partial bundle: {}",

@@ -479,7 +479,10 @@ fn a_keep_days_below_the_floor_refuses_the_binary_with_host_config_setting() {
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(stderr.contains("host_config_setting"), "{stderr}");
     assert!(stderr.contains("audit_keep_days"), "{stderr}");
-    assert!(stderr.contains("184"), "the refusal names the floor: {stderr}");
+    assert!(
+        stderr.contains("184"),
+        "the refusal names the floor: {stderr}"
+    );
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -492,8 +495,8 @@ fn a_keep_days_below_the_floor_refuses_the_binary_with_host_config_setting() {
 fn the_retention_floor_is_184_in_the_file_and_in_the_environment() {
     let dir = scratch("floor-184");
     let no_env = |_: &str| None::<String>;
-    let held = |value: &'static str| move |name: &str| {
-        (name == "MAOS_AUDIT_KEEP_DAYS").then(|| value.to_string())
+    let held = |value: &'static str| {
+        move |name: &str| (name == "MAOS_AUDIT_KEEP_DAYS").then(|| value.to_string())
     };
     let file = |body: &str| write_config(&dir, body);
 

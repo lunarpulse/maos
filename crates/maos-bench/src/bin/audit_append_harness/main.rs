@@ -17,6 +17,7 @@
 //! fixed rate through its own adapter, and a connection pinning a WAL read transaction.
 
 mod compare;
+mod stall;
 
 use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader, Write};
@@ -580,6 +581,8 @@ struct Measured {
     rows_after: u64,
     /// `wal_frames` with the reader still pinned.
     wal: (i64, i64),
+    /// Appends over a second, and what the machine and this process were doing meanwhile.
+    stalls: Value,
 }
 
 fn measure(cfg: &Cfg, tl: &Arc<TransparencyLogAdapter>, db: &Path) -> Result<Measured, String> {
@@ -629,11 +632,17 @@ fn measure(cfg: &Cfg, tl: &Arc<TransparencyLogAdapter>, db: &Path) -> Result<Mea
         // is measured; then the counters restart behind the barrier below. An append counts as
         // measured if it STARTED after the barrier.
         let epoch = Instant::now();
+        let watch = stall::StallWatch::new(cfg.producers, epoch);
+        if let Some(second) = second.as_ref() {
+            watch.second_writer_pid(second.child.id());
+        }
+        let watchdog = watch.watch();
         let measured_from_ns = Arc::new(AtomicU64::new(0));
         let measuring = Arc::new(AtomicBool::new(false));
         let warm_committed = Arc::new(AtomicU64::new(0));
         let mut producers = Vec::with_capacity(cfg.producers);
         for worker in 0..cfg.producers {
+            let watch = Arc::clone(&watch);
             let (adapter, stop, timed_out, committed) = (
                 Arc::clone(&adapter),
                 Arc::clone(&stop),
@@ -658,11 +667,13 @@ fn measure(cfg: &Cfg, tl: &Arc<TransparencyLogAdapter>, db: &Path) -> Result<Mea
                     let frame = make_frame(seq, worker, &pad);
                     let measured = measuring.load(Ordering::Acquire);
                     let began = Instant::now();
+                    watch.begin(worker);
                     let result = adapter
                         .deliver_typed(frame, 0, None)
                         .await
                         .map(|write| write.into_inner());
                     let took = began.elapsed();
+                    watch.end(worker, took, measured);
                     match result {
                         // E36-REQ-90: count only after the database commit. `deliver_typed`
                         // reaches `insert_routed_frame_correlated`, whose routed write runs in
@@ -713,6 +724,7 @@ fn measure(cfg: &Cfg, tl: &Arc<TransparencyLogAdapter>, db: &Path) -> Result<Mea
         }
         let elapsed = start.elapsed();
         stop.store(true, Ordering::Relaxed);
+        let stalls = watch.finish(watchdog);
         let received_at_end = received.load(Ordering::Relaxed) - received_mark;
         let second = second.map(SecondWriter::finish).transpose()?;
         let drain_until = Instant::now() + Duration::from_secs(2);
@@ -739,6 +751,7 @@ fn measure(cfg: &Cfg, tl: &Arc<TransparencyLogAdapter>, db: &Path) -> Result<Mea
             rows_before,
             rows_after,
             wal,
+            stalls,
         })
     })
 }
@@ -847,6 +860,8 @@ fn dir_bytes(dir: Option<&Path>, suffix: &str) -> u64 {
 struct CycleTask {
     shutdown: Arc<AtomicBool>,
     thread: std::thread::JoinHandle<()>,
+    /// What the loop reported, with the milliseconds since the task started.
+    lines: Arc<std::sync::Mutex<Vec<Value>>>,
 }
 
 /// The seed of the harness's evidence key: the signature work is real, the key is a test key.
@@ -865,20 +880,39 @@ fn start_cycle(
         Box::new(|| Ok(CYCLE_SEED)),
     ));
     let shutdown = Arc::new(AtomicBool::new(false));
+    let lines = Arc::new(std::sync::Mutex::new(Vec::<Value>::new()));
     let thread = {
-        let (tl, shutdown) = (Arc::clone(tl), Arc::clone(&shutdown));
-        std::thread::spawn(move || {
-            let recorder = Arc::clone(&signer);
-            tl.run_checkpoint_loop(
-                CheckpointInterval::Every(Duration::from_secs(interval_secs)),
-                signer,
-                &move || recorder.record_keys(),
-                &shutdown,
-                &|line| eprintln!("cycle: {line}"),
-            );
-        })
+        let (tl, shutdown, lines) = (Arc::clone(tl), Arc::clone(&shutdown), Arc::clone(&lines));
+        let began = Instant::now();
+        std::thread::Builder::new()
+            .name(stall::CYCLE_THREAD.into())
+            .spawn(move || {
+                let recorder = Arc::clone(&signer);
+                tl.run_checkpoint_loop(
+                    CheckpointInterval::Every(Duration::from_secs(interval_secs)),
+                    signer,
+                    &move || recorder.record_keys(),
+                    &shutdown,
+                    &|line| {
+                        eprintln!("cycle: {line}");
+                        if let Ok(mut lines) = lines.lock() {
+                            if lines.len() < 500 {
+                                lines.push(json!({
+                                    "ms": began.elapsed().as_millis() as u64,
+                                    "line": line,
+                                }));
+                            }
+                        }
+                    },
+                );
+            })
+            .expect("the cycle thread starts")
     };
-    CycleTask { shutdown, thread }
+    CycleTask {
+        shutdown,
+        thread,
+        lines,
+    }
 }
 
 /// Stop the cycle task and read what it did from the database.
@@ -894,6 +928,7 @@ fn finish_cycle(
     task.thread
         .join()
         .map_err(|_| "the cycle task panicked".to_string())?;
+    let stats = tl.cycle_write_stats();
     let conn = open_like_adapter(db)?;
     let count = |sql: &str| -> i64 { conn.query_row(sql, [], |r| r.get(0)).unwrap_or(0) };
     let leafed = count("SELECT coalesce(leafed_through_id, 0) FROM tlog_state");
@@ -908,6 +943,13 @@ fn finish_cycle(
         "checkpoints": count("SELECT count(*) FROM tlog_checkpoint"),
         "receipts": count("SELECT count(*) FROM tlog_receipt WHERE kind = 'backfill'"),
         "failed_rows": count("SELECT count(*) FROM transparency_log WHERE intent = 'checkpoint.failed'"),
+        "write_stats": {
+            "note": "per window write: wait for and hold of the adapter mutex (the hold spans BEGIN IMMEDIATE, the inserts and the commit with its fsync)",
+            "writes": stats.writes,
+            "wait_ns": {"p50": stats.wait_p50_ns, "p99": stats.wait_p99_ns, "max": stats.wait_max_ns},
+            "hold_ns": {"p50": stats.hold_p50_ns, "p99": stats.hold_p99_ns, "max": stats.hold_max_ns, "total": stats.hold_total_ns},
+        },
+        "reported": task.lines.lock().map(|l| l.clone()).unwrap_or_default(),
     }))
 }
 
@@ -1171,6 +1213,8 @@ fn cmd_run(args: Args) -> Result<ExitCode, String> {
             "p50_ns": percentile(&lat, 0.50),
             "p99_ns": percentile(&lat, 0.99),
             "max_ns": lat.last().copied().unwrap_or(0),
+            "over_100ms": lat.iter().filter(|ns| **ns >= 100_000_000).count(),
+            "over_1s": lat.iter().filter(|ns| **ns >= 1_000_000_000).count(),
         },
         "rows": {
             "before": m.rows_before, "after": m.rows_after,
@@ -1183,6 +1227,7 @@ fn cmd_run(args: Args) -> Result<ExitCode, String> {
         },
         "bytes": bytes,
         "cycle": cycle_report,
+        "stalls": m.stalls,
     });
     eprintln!(
         "{}: {} commits in {secs:.1}s = {:.0}/s committed, {:.0}/s delivered; P50 {:.0} us, P99 {:.0} us, max {:.0} us; {} rows; synchronous={} journal_mode={} secure_delete={} page_size={} sqlite {}",

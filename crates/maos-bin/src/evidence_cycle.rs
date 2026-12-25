@@ -137,6 +137,23 @@ pub fn activate_empty_log_with(
     }
 }
 
+/// A one-shot that scrubs (`maos forget`, `maos uninstall`) runs with no cycle task, but on an
+/// active evidence store its scrubs must still be receipted: the evidence signer is installed from
+/// the operator key, as the Host installs it. With no key the scrub proceeds unreceipted and is
+/// reported so (OD-13 A); nothing is installed and nothing is refused here.
+pub fn install_oneshot_signer(tl: &TransparencyLogAdapter) {
+    let Some(dir) = tl
+        .segments_dir()
+        .and_then(Path::parent)
+        .map(Path::to_path_buf)
+    else {
+        return;
+    };
+    if let Ok(signer) = maos_cli::evidence::host_evidence_signer(&dir) {
+        let _ = tl.install_evidence_signer(Arc::new(signer) as _);
+    }
+}
+
 /// The running cycle task. Dropping it asks the task to stop within one window.
 pub struct EvidenceTask {
     shutdown: Arc<AtomicBool>,

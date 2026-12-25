@@ -168,23 +168,24 @@ fn write_distillate_with_canary(
 
 fn count_redaction_markers(
     tl: &Arc<maos_kernel_core::iac::transparency_log::TransparencyLogAdapter>,
-    principal: &str,
+    _principal: &str,
 ) -> usize {
-    // A marker names the forget intent of the principal, never the principal (story 36.2-B,
-    // OD-14 A): find that intent frame, then the markers that name it.
-    let key = maos_kernel_core::iac::transparency_log::TransparencyLogAdapter::grouped_hex(
-        principal.as_bytes(),
-    );
-    let intents: Vec<String> = tl
+    // A marker names the forget intent, never the principal (story 36.2-B, OD-14 A), and since
+    // story 36.6-B the intent row names no one either.
+    // The newest intent in the log is the forget this case just made (ids are minted in order).
+    let newest = tl
         .query_frames(maos_kernel_core::iac::transparency_log::FrameFilter {
             intent: Some("principal.forget.intent".into()),
             ..Default::default()
         })
         .unwrap()
         .into_iter()
-        .filter(|e| String::from_utf8_lossy(&e.payload_redacted).contains(&key))
-        .map(|e| {
-            e.frame_id
+        .map(|e| e.frame_id)
+        .max();
+    let intents: Vec<String> = newest
+        .into_iter()
+        .map(|frame_id| {
+            frame_id
                 .chunks(2)
                 .map(|c| format!("{:02x}{:02x}", c[0], c[1]))
                 .collect::<Vec<_>>()

@@ -45,7 +45,10 @@ fn every_scrub_completion_removes_a_dead_exporters_partial_and_reports_it() {
                 .scrub_frame_body([1; 16], 3, "gdpr-forget")
                 .expect("body scrub");
         }
-        assert!(!dead.exists(), "{verb}: the dead exporter's partial is gone");
+        assert!(
+            !dead.exists(),
+            "{verb}: the dead exporter's partial is gone"
+        );
     }
 }
 
@@ -82,5 +85,8 @@ fn a_partial_that_cannot_be_removed_is_reported_by_the_scrub() {
         report.export_partials_cleanup_failed.is_some(),
         "the failure is in the report: {report:?}"
     );
-    assert!(stuck.exists(), "and the file is still there for the operator to remove");
+    assert!(
+        stuck.exists(),
+        "and the file is still there for the operator to remove"
+    );
 }

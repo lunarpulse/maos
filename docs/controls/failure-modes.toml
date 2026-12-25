@@ -274,6 +274,7 @@ codes = [
   "retention_nodes_mismatch",
   "retention_key_missing",
   "retention_durability",
+  "retention_state",
 ]
 tests = [
   "crates/maos-iac/src/adapter/transparency_log/tests/expiry_tests/machine.rs::a_dormant_host_expires_as_before_and_creates_no_tree_table",

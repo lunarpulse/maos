@@ -85,7 +85,11 @@ fn replay_codes(class: &str) -> Option<&'static [&'static str]> {
             "evidence_row_missing",
             "evidence_index_unreadable",
         ],
-        "format" => &["evidence_index_unreadable", "evidence_root_mismatch"],
+        "format" => &[
+            "evidence_index_unreadable",
+            "evidence_root_mismatch",
+            "evidence_checkpoint_missing",
+        ],
         "empty_head" | "no_verified_rows" | "gap_unexplained" => &["evidence_root_mismatch"],
         _ => return None,
     })
@@ -208,7 +212,8 @@ fn replay_and_the_standalone_verifier_agree_on_every_case_with_a_bundle() {
                     let row_level = theirs.iter().any(|(v, _)| v == "failed");
                     if ours != theirs {
                         // Never excused: an excluded case still has the rows the verifier wrote.
-                        disagreements.push(format!("{id} ({classes}): the verdict of a row differs"));
+                        disagreements
+                            .push(format!("{id} ({classes}): the verdict of a row differs"));
                     } else if classes != "[]" && !row_level {
                         note("the verifier rejects the bundle, replay verified its rows".into());
                     } else {

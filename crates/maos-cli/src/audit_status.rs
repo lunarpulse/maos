@@ -14,6 +14,8 @@
 //! is set, as boot does), and with no file it says the policy is not known.
 
 use std::path::Path;
+// maos-control: audit_retention
+
 use std::process::ExitCode;
 use std::sync::Arc;
 
@@ -60,8 +62,8 @@ pub fn policy_from_file(
     file: &Path,
     env: &dyn Fn(&str) -> Option<String>,
 ) -> Result<RotationPolicy, String> {
-    let text = std::fs::read_to_string(file)
-        .map_err(|error| format!("{}: {error}", file.display()))?;
+    let text =
+        std::fs::read_to_string(file).map_err(|error| format!("{}: {error}", file.display()))?;
     let root: toml::Value = toml::from_str(&text)
         .map_err(|error| format!("{}: not a Host file: {error}", file.display()))?;
     let host = root.get("host");
@@ -105,7 +107,11 @@ pub fn status_inputs(
         ),
     };
     let (keep_days, rotate_bytes, rotate_days) = match policy {
-        Ok(policy) => (Ok(policy.keep_days), policy.rotate_bytes, policy.rotate_days),
+        Ok(policy) => (
+            Ok(policy.keep_days),
+            policy.rotate_bytes,
+            policy.rotate_days,
+        ),
         Err(why) => (Err(why), DEFAULT_ROTATE_BYTES, DEFAULT_ROTATE_DAYS),
     };
     StatusInputs {
@@ -136,7 +142,6 @@ fn state_is_clear(state: &str) -> bool {
 
 /// Print a status body: the JSON on standard output, the plain-words summary on standard error.
 /// The exit code follows the state.
-#[must_use]
 pub fn print_body(body: &serde_json::Value) -> ExitCode {
     println!("{body}");
     for line in body["summary"].as_array().into_iter().flatten() {

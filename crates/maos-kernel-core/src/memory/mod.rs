@@ -837,9 +837,7 @@ impl MemoryManagerAdapter {
         )?;
         let deleted_index_rows = self.principal_index.forget(principal_id)?;
         #[cfg(any(test, debug_assertions))]
-        spill_test_faults::fail_if_armed(
-            spill_test_faults::FailurePoint::ForgetAfterIndexDelete,
-        )?;
+        spill_test_faults::fail_if_armed(spill_test_faults::FailurePoint::ForgetAfterIndexDelete)?;
 
         // 4. Journal the cascade with the redaction set and reason.  P7: the
         //    frame_id is captured atomically with the insert.

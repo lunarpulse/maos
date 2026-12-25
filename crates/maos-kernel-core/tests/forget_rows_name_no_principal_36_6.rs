@@ -148,7 +148,9 @@ fn a_kill_at_every_step_resumes_and_leaves_no_id_behind() {
         arm_failure(point);
         let failed = memory.forget_with_reason(PRINCIPAL, Some("gdpr-36-6"));
         disarm();
-        let error = failed.expect_err("the kill interrupts the forget").to_string();
+        let error = failed
+            .expect_err("the kill interrupts the forget")
+            .to_string();
         assert!(!error.contains(PRINCIPAL), "{point:?}: {error}");
 
         // Killed with the intent durable: one open intent, its row names no one, its subject is
@@ -180,7 +182,11 @@ fn a_kill_at_every_step_resumes_and_leaves_no_id_behind() {
             done[0].1["completed_from_intent"],
             TransparencyLogAdapter::grouped_hex(&intents[0].0)
         );
-        assert_eq!(fixture.forget_open_rows(), 0, "{point:?}: the subject is gone");
+        assert_eq!(
+            fixture.forget_open_rows(),
+            0,
+            "{point:?}: the subject is gone"
+        );
         assert_forget_rows_name_no_one(&fixture, PRINCIPAL);
         assert_eq!(memory.complete_outstanding_forgets().unwrap(), (0, vec![]));
         assert_eq!(frames(&log, "principal.forget").len(), 1, "{point:?}");

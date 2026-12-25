@@ -522,11 +522,13 @@ fn a_killed_exporter_holding_the_lock_does_not_hang_a_scrub_and_its_partial_is_r
         "a killed holder left a waiter hanging"
     );
     assert!(!ex.out.join("bundle").exists(), "nothing was ever public");
+    // Every scrub ends by removing the partial bundles of dead exporters: the file may hold the
+    // payload the scrub has just erased (36.3 N3), so nothing is left for a later cleanup.
     assert!(
-        partial.exists(),
-        "the dead exporter's partial is still there"
+        !partial.exists(),
+        "the scrub removed the dead exporter's partial"
     );
-    assert_eq!(ex.fx.log.remove_stale_export_partials().expect("clean"), 1);
+    assert_eq!(ex.fx.log.remove_stale_export_partials().expect("clean"), 0);
     ex.assert_nothing_left();
 }
 

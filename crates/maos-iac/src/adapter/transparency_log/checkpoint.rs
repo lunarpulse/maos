@@ -227,6 +227,24 @@ pub(super) struct CheckpointRuntime {
     clock: SystemClock,
     reader: Mutex<Option<Connection>>,
     state: Mutex<RuntimeState>,
+    /// `(wait, hold)` in nanoseconds of every window's turn on the adapter mutex.
+    write_probe: Mutex<Vec<(u64, u64)>>,
+}
+
+/// What the cycle's writes cost the appenders: for each window's write, how long it waited for
+/// the adapter mutex and how long it held it. The hold covers the whole transaction (`BEGIN
+/// IMMEDIATE`, the inserts, the commit and its fsync), so it bounds the time the SQLite write
+/// lock is held. Measurement only (the paired benchmark reads it).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct CycleWriteStats {
+    pub writes: u64,
+    pub wait_p50_ns: u64,
+    pub wait_p99_ns: u64,
+    pub wait_max_ns: u64,
+    pub hold_p50_ns: u64,
+    pub hold_p99_ns: u64,
+    pub hold_max_ns: u64,
+    pub hold_total_ns: u64,
 }
 
 impl std::fmt::Debug for CheckpointRuntime {
@@ -433,9 +451,18 @@ impl CycleHost for AdapterHost<'_> {
         &mut self,
         f: &mut dyn FnMut(&mut Connection) -> Result<(), CycleError>,
     ) -> Result<(), CycleError> {
+        let asked = Instant::now();
         let mut inner = self.0.inner.lock();
+        let got = Instant::now();
         let _rank = maos_tlog::erasure_lock::held(maos_tlog::erasure_lock::Rank::Inner);
-        f(&mut inner.conn)
+        let out = f(&mut inner.conn);
+        drop(inner);
+        let (wait, hold) = (got - asked, got.elapsed());
+        let mut probe = lock(&self.0.checkpoint_rt.write_probe);
+        if probe.len() < 1_000_000 {
+            probe.push((wait.as_nanos() as u64, hold.as_nanos() as u64));
+        }
+        out
     }
 }
 
@@ -1343,6 +1370,42 @@ impl TransparencyLogAdapter {
         })();
         rt.forced.fetch_sub(1, Ordering::SeqCst);
         result
+    }
+
+    /// The wait and hold of every cycle write so far (see [`CycleWriteStats`]).
+    pub fn cycle_write_stats(&self) -> CycleWriteStats {
+        let probe = lock(&self.checkpoint_rt.write_probe);
+        let pick = |index: usize| {
+            let mut all: Vec<u64> = probe
+                .iter()
+                .map(|pair| if index == 0 { pair.0 } else { pair.1 })
+                .collect();
+            all.sort_unstable();
+            let at = |q: f64| {
+                if all.is_empty() {
+                    0
+                } else {
+                    all[((q * all.len() as f64).ceil() as usize).clamp(1, all.len()) - 1]
+                }
+            };
+            (
+                at(0.5),
+                at(0.99),
+                all.last().copied().unwrap_or(0),
+                all.iter().sum::<u64>(),
+            )
+        };
+        let (wait, hold) = (pick(0), pick(1));
+        CycleWriteStats {
+            writes: probe.len() as u64,
+            wait_p50_ns: wait.0,
+            wait_p99_ns: wait.1,
+            wait_max_ns: wait.2,
+            hold_p50_ns: hold.0,
+            hold_p99_ns: hold.1,
+            hold_max_ns: hold.2,
+            hold_total_ns: hold.3,
+        }
     }
 
     /// Release the cycle lock this adapter holds (a test, or a command that is done).

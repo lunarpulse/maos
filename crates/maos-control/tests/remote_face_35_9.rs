@@ -595,9 +595,16 @@ fn no_spelling_of_the_export_path_reaches_the_verb_from_the_remote_face() {
         assert!(allowed.contains(&status), "{target}: {status} {answer}");
         assert_ne!(status, 500, "{target}: a handler ran");
         if status == 403 {
-            assert!(answer.contains("operator_route_local_only"), "{target}: {answer}");
+            assert!(
+                answer.contains("operator_route_local_only"),
+                "{target}: {answer}"
+            );
         }
-        assert_eq!(port.remote_calls.load(Ordering::SeqCst), 1, "{target}: authenticated first");
+        assert_eq!(
+            port.remote_calls.load(Ordering::SeqCst),
+            1,
+            "{target}: authenticated first"
+        );
     }
 }
 

@@ -4869,7 +4869,11 @@ fn audit_rotate_offline() -> ExitCode {
         Ok(mut report) => {
             // The verb seals; it does not expire. It says why each due segment stays.
             let holds = maos_audit::list_legal_holds_readonly(&default_transparency_log_path())
-                .map(|rows| rows.into_iter().map(|row| row.principal_id).collect::<Vec<_>>())
+                .map(|rows| {
+                    rows.into_iter()
+                        .map(|row| row.principal_id)
+                        .collect::<Vec<_>>()
+                })
                 .map_err(|error| error.to_string());
             match crate::audit_rotation::explain_due(&tl, &policy, &holds) {
                 Ok(kept) => {

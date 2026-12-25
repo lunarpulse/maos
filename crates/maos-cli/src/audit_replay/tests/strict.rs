@@ -31,9 +31,13 @@ fn a_hex_field_of_decimal_digits_is_no_number_and_is_never_an_input_limit() {
 #[test]
 fn a_receipt_number_with_a_leading_zero_breaks_the_grammar() {
     let body = scrub_body(&"b".repeat(32), &"c".repeat(32), "01");
-    assert!(fields(&body, "scrub", SCRUB, 20).expect("no limit").is_none());
+    assert!(fields(&body, "scrub", SCRUB, 20)
+        .expect("no limit")
+        .is_none());
     let body = scrub_body(&"b".repeat(32), &"c".repeat(32), "0");
-    assert!(fields(&body, "scrub", SCRUB, 20).expect("no limit").is_some());
+    assert!(fields(&body, "scrub", SCRUB, 20)
+        .expect("no limit")
+        .is_some());
 }
 
 #[test]

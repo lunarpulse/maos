@@ -13,8 +13,12 @@
 use std::path::Path;
 
 fn read(path: &str) -> String {
-    std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("../..").join(path))
-        .unwrap_or_else(|error| panic!("{path}: {error}"))
+    std::fs::read_to_string(
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../..")
+            .join(path),
+    )
+    .unwrap_or_else(|error| panic!("{path}: {error}"))
 }
 
 /// `(what the statement is, a phrase the row uses for it)`.
@@ -22,7 +26,7 @@ const CLAIM_ROW: &[(&str, &str)] = &[
     // writer_interlock.erasure_limits, key by key.
     ("erasure_limits.header_only_id", "A principal id that occurs only in a header column is not scrubbed"),
     ("erasure_limits.header_only_id (columns)", "`from_spirit_id`, `to_spirit_id`, `intent`, `correlation_id` or `capability_token`"),
-    ("erasure_limits.forget_completion_row", "The forget completion row keeps a guessable digest"),
+    ("erasure_limits.forget_completion_row", "forget completion row written before story 36.6-B keeps a guessable digest"),
     ("erasure_limits.forget_rows_36_6", "forget rows written before story 36.6-B carry the principal's id readable"),
     ("erasure_limits.dimensional_scrub", "A dimensional scrub keeps the five committed columns"),
     ("erasure_limits.side_tables", "Side tables outside the scrub"),

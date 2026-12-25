@@ -4532,7 +4532,9 @@ impl OperatorCommandPort for OperatorDoor {
     }
 
     fn audit_status(&self) -> Option<Result<serde_json::Value, String>> {
-        Some(Ok(crate::audit_status::door_status(&self.0.transparency_log)))
+        Some(Ok(crate::audit_status::door_status(
+            &self.0.transparency_log,
+        )))
     }
 
     fn pending_repins(&self) -> Option<Vec<maos_control::RepinRequestRow>> {
@@ -5367,18 +5369,26 @@ fn merge_scrub_report(
 /// level and in the receipt. A stored report keeps no way back to the person.
 /// The stored copy of a forget report names no person (see the callers).
 pub fn strip_forget_identity(report: &mut serde_json::Value) {
+    // The objects keep their key order (`remove` would swap the last key into the hole), so a
+    // replay that puts the id back is the first answer byte for byte.
+    fn without(object: &mut serde_json::Map<String, serde_json::Value>, drop: &[&str]) {
+        let kept: Vec<_> = std::mem::take(object)
+            .into_iter()
+            .filter(|(key, _)| !drop.contains(&key.as_str()))
+            .collect();
+        object.extend(kept);
+    }
     if let Some(object) = report.as_object_mut() {
-        object.remove("principal_id");
         // Other people the sweep met: a principal under legal hold is not the one forgotten, and
         // the stored report names no one.
-        object.remove("held_principal_ids");
+        without(object, &["principal_id", "held_principal_ids"]);
     }
     if let Some(receipt) = report
         .get_mut("forget")
         .and_then(|forget| forget.get_mut("receipt"))
         .and_then(serde_json::Value::as_object_mut)
     {
-        receipt.remove("principal_id");
+        without(receipt, &["principal_id"]);
     }
 }
 
@@ -5386,15 +5396,40 @@ pub fn strip_forget_identity(report: &mut serde_json::Value) {
 /// slots that the first answer had it in. A report stored in the old form already has it, and the
 /// same value is written again.
 fn restore_forget_identity(report: &mut serde_json::Value, principal: &str) {
+    let id = serde_json::json!(principal);
+    // The first answer keeps the id where the door put it: after the sweep status at the top
+    // level, first in the receipt. The object keeps its order, so a replay is the same bytes.
     if let Some(object) = report.as_object_mut() {
-        object.insert("principal_id".into(), serde_json::json!(principal));
+        if !object.contains_key("principal_id") {
+            let mut rebuilt = serde_json::Map::new();
+            let mut placed = false;
+            for (key, value) in std::mem::take(object) {
+                let after = key == "frame_sweep_status";
+                rebuilt.insert(key, value);
+                if after {
+                    rebuilt.insert("principal_id".into(), id.clone());
+                    placed = true;
+                }
+            }
+            if !placed {
+                rebuilt.insert("principal_id".into(), id.clone());
+            }
+            *object = rebuilt;
+        }
     }
     if let Some(receipt) = report
         .get_mut("forget")
         .and_then(|forget| forget.get_mut("receipt"))
         .and_then(serde_json::Value::as_object_mut)
     {
-        receipt.insert("principal_id".into(), serde_json::json!(principal));
+        if !receipt.contains_key("principal_id") {
+            let mut rebuilt = serde_json::Map::new();
+            rebuilt.insert("principal_id".into(), id);
+            for (key, value) in std::mem::take(receipt) {
+                rebuilt.insert(key, value);
+            }
+            *receipt = rebuilt;
+        }
     }
 }
 

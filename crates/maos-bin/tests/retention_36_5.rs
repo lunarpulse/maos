@@ -119,7 +119,10 @@ impl Fx {
         fx
     }
 
-    fn status(&self, keep: Result<Option<u64>, String>) -> maos_iac::adapter::transparency_log::RetentionStatus {
+    fn status(
+        &self,
+        keep: Result<Option<u64>, String>,
+    ) -> maos_iac::adapter::transparency_log::RetentionStatus {
         self.tl.retention_status(&self.inputs(keep))
     }
 
@@ -211,7 +214,9 @@ fn a_value_below_the_floor_is_refused_by_the_library_the_policy_and_the_environm
     let lookup = |name: &str| (name == "MAOS_AUDIT_KEEP_DAYS").then(|| "183".to_string());
     assert!(RotationPolicy::from_lookup(&lookup).is_err());
     assert_eq!(
-        fx.tl.expire_segments(KEEP_FLOOR_DAYS, now_ns() as u64).unwrap(),
+        fx.tl
+            .expire_segments(KEEP_FLOOR_DAYS, now_ns() as u64)
+            .unwrap(),
         vec![1],
         "the floor itself expires a 200-day segment"
     );
@@ -296,7 +301,9 @@ fn the_status_reads_bounded_only_when_nothing_prevents_expiry() {
     assert!(status.degraded[0].cause.contains("read-only"));
 
     // A policy the process refuses is a refusal too, never a clear status.
-    let status = fx.status(Err("MAOS_AUDIT_KEEP_DAYS = \"90\": below the retention floor".into()));
+    let status = fx.status(Err(
+        "MAOS_AUDIT_KEEP_DAYS = \"90\": below the retention floor".into(),
+    ));
     assert_eq!(status.retention_state, "degraded_rotation_blocked");
 }
 
@@ -432,7 +439,7 @@ fn a_rotation_refusal_writes_one_row_per_distinct_reason_and_the_log_keeps_growi
         .raw()
         .query_row("SELECT count(*) FROM transparency_log", [], |r| r.get(0))
         .unwrap();
-    fx.put(101, "still appending");
+    fx.put(201, "still appending");
     let after: i64 = fx
         .raw()
         .query_row("SELECT count(*) FROM transparency_log", [], |r| r.get(0))
@@ -464,7 +471,10 @@ fn the_bound_formula_reproduces_the_baseline_records_worked_example() {
     )
     .unwrap();
     for constant in ["561.46", "25.12", "5,156,864", "669.43", "816", "0.3675"] {
-        assert!(text.contains(constant), "the record no longer says {constant}");
+        assert!(
+            text.contains(constant),
+            "the record no longer says {constant}"
+        );
     }
 }
 
@@ -549,7 +559,10 @@ fn a_scaled_run_stays_under_the_bound_and_a_hold_says_the_bound_does_not_hold() 
         "an append waited {slowest_append:?} for the status"
     );
     let before = before.to_json();
-    assert_eq!(before["retention_state"], "degraded_expiry_overdue", "{before}");
+    assert_eq!(
+        before["retention_state"], "degraded_expiry_overdue",
+        "{before}"
+    );
     assert_eq!(before["disk_bound"]["holds"], false);
     let total = before["disk_bound"]["observed"]["audit_bytes_total"]
         .as_u64()
@@ -563,7 +576,10 @@ fn a_scaled_run_stays_under_the_bound_and_a_hold_says_the_bound_does_not_hold() 
     // Expired: the same log, four segments a pass.
     let mut expired = 0;
     loop {
-        let more = fx.tl.expire_segments(keep, now_ns() as u64).expect("expiry");
+        let more = fx
+            .tl
+            .expire_segments(keep, now_ns() as u64)
+            .expect("expiry");
         assert!(more.len() <= 4, "at most four a pass: {more:?}");
         if more.is_empty() {
             break;
@@ -592,7 +608,9 @@ fn a_scaled_run_stays_under_the_bound_and_a_hold_says_the_bound_does_not_hold() 
     fx.tl
         .place_legal_hold(PRINCIPAL, "litigation", None, 1)
         .unwrap();
-    fx.tl.rotate_through(ALL, ALL).expect("seal the live window");
+    fx.tl
+        .rotate_through(ALL, ALL)
+        .expect("seal the live window");
     let held = fx.status(Ok(Some(keep))).to_json();
     assert_ne!(held["retention_state"], "bounded", "{held}");
     assert_eq!(held["disk_bound"]["holds"], false);
@@ -644,13 +662,25 @@ fn a_step_of_the_wall_clock_expires_nothing_before_the_second_check_an_hour_late
 fn a_segment_due_for_longer_than_the_gate_period_is_degraded_until_it_expires() {
     let fx = Fx::with_old_segment();
     let status = fx.status(Ok(Some(KEEP_FLOOR_DAYS)));
-    assert_eq!(status.retention_state, "degraded_expiry_overdue", "{:?}", status.degraded);
+    assert_eq!(
+        status.retention_state, "degraded_expiry_overdue",
+        "{:?}",
+        status.degraded
+    );
     let overdue = &status.degraded[0];
     assert_eq!(overdue.span, Some((1, 1)));
     assert!(overdue.cause.contains("3600"), "{}", overdue.cause);
     assert_eq!(status.to_json()["disk_bound"]["holds"], false);
-    assert_eq!(fx.tl.expire_segments(KEEP_FLOOR_DAYS, now_ns() as u64).unwrap(), vec![1]);
-    assert_eq!(fx.status(Ok(Some(KEEP_FLOOR_DAYS))).retention_state, "bounded");
+    assert_eq!(
+        fx.tl
+            .expire_segments(KEEP_FLOOR_DAYS, now_ns() as u64)
+            .unwrap(),
+        vec![1]
+    );
+    assert_eq!(
+        fx.status(Ok(Some(KEEP_FLOOR_DAYS))).retention_state,
+        "bounded"
+    );
     // Unset: nothing is overdue, the state is the unset one.
     assert_eq!(fx.status(Ok(None)).retention_state, "unbounded_unset");
 }
@@ -662,15 +692,20 @@ fn a_segment_due_for_longer_than_the_gate_period_is_degraded_until_it_expires() 
 #[test]
 fn bytes_above_the_bound_under_its_conditions_are_degraded() {
     let fx = Fx::with_segment_aged(DAY_NS);
-    assert_eq!(fx.status(Ok(Some(KEEP_FLOOR_DAYS))).retention_state, "bounded");
+    assert_eq!(
+        fx.status(Ok(Some(KEEP_FLOOR_DAYS))).retention_state,
+        "bounded"
+    );
     // Twelve megabytes nothing explains: more than the formula allows for this log.
     fx.raw()
-        .execute_batch(
-            "CREATE TABLE junk (x BLOB); INSERT INTO junk VALUES (zeroblob(12000000));",
-        )
+        .execute_batch("CREATE TABLE junk (x BLOB); INSERT INTO junk VALUES (zeroblob(12000000));")
         .unwrap();
     let status = fx.status(Ok(Some(KEEP_FLOOR_DAYS)));
-    assert_eq!(status.retention_state, "degraded_over_bound", "{:?}", status.degraded);
+    assert_eq!(
+        status.retention_state, "degraded_over_bound",
+        "{:?}",
+        status.degraded
+    );
     assert!(status.degraded[0].cause.contains("above"));
     let json = status.to_json();
     assert_eq!(json["disk_bound"]["holds"], true);
@@ -687,17 +722,40 @@ fn a_forget_whose_wal_truncate_is_blocked_reads_scrub_wal_pending_until_it_ran()
     let intent = fx.tl.begin_forget_intent(PRINCIPAL, None).expect("intent");
     // A reader that holds the WAL keeps the truncate from finishing.
     let reader = fx.raw();
-    reader.execute_batch("BEGIN; SELECT count(*) FROM transparency_log;").unwrap();
+    reader
+        .execute_batch("BEGIN; SELECT count(*) FROM transparency_log;")
+        .unwrap();
     fx.tl
-        .complete_forget_intent(&intent, br#"{"completed_from_intent":"x"}"#)
+        .complete_forget_intent(
+            &intent,
+            format!(
+                r#"{{"completed_from_intent":"{}:{}"}}"#,
+                intent[..8]
+                    .iter()
+                    .map(|b| format!("{b:02x}"))
+                    .collect::<String>(),
+                intent[8..]
+                    .iter()
+                    .map(|b| format!("{b:02x}"))
+                    .collect::<String>()
+            )
+            .as_bytes(),
+        )
         .expect("completion");
     let pending = fx.status(Ok(Some(KEEP_FLOOR_DAYS)));
-    assert_eq!(pending.retention_state, "scrub_wal_pending", "{:?}", pending.degraded);
+    assert_eq!(
+        pending.retention_state, "scrub_wal_pending",
+        "{:?}",
+        pending.degraded
+    );
     assert!(pending.degraded.iter().any(|d| d.cause.contains("forget")));
     reader.execute_batch("COMMIT").unwrap();
     drop(reader);
     fx.tl.retry_scrub_wal_truncate();
-    assert_eq!(fx.status(Ok(Some(KEEP_FLOOR_DAYS))).retention_state, "bounded");
+    assert_eq!(
+        fx.status(Ok(Some(KEEP_FLOOR_DAYS))).retention_state,
+        "bounded"
+    );
 }
 
 /// Finding 12: a dormant Host starts at most four expiries in a pass, as a Host with a tree store
@@ -714,15 +772,23 @@ fn a_dormant_host_expires_at_most_four_segments_in_a_pass() {
         fx.put(10 * n + 2, "plain");
         fx.put(10 * n + 3, "boundary, stays live until the next seal");
         let high = fx.tl.max_insertion_id().unwrap();
-        let ids: Vec<String> = ((sealed_through + 1)..high).map(|id| id.to_string()).collect();
+        let ids: Vec<String> = ((sealed_through + 1)..high)
+            .map(|id| id.to_string())
+            .collect();
         fx.age_ns(&ids.join(","), 200 * DAY_NS);
         fx.tl.rotate_through(high - 1, ALL).expect("seal");
         sealed_through = high - 1;
     }
     assert!(fx.tl.segment_registry().unwrap().len() >= 6);
-    let first = fx.tl.expire_segments(KEEP_FLOOR_DAYS, now_ns() as u64).unwrap();
+    let first = fx
+        .tl
+        .expire_segments(KEEP_FLOOR_DAYS, now_ns() as u64)
+        .unwrap();
     assert_eq!(first.len(), 4, "{first:?}");
-    let second = fx.tl.expire_segments(KEEP_FLOOR_DAYS, now_ns() as u64).unwrap();
+    let second = fx
+        .tl
+        .expire_segments(KEEP_FLOOR_DAYS, now_ns() as u64)
+        .unwrap();
     assert!(!second.is_empty() && second.len() <= 4, "{second:?}");
 }
 
@@ -749,9 +815,17 @@ fn the_forget_replay_key_is_an_hmac_under_a_secret_that_lives_only_in_the_live_d
         !key.ends_with(&format!("{:x}", legacy.finalize())),
         "a guess of the principal and the reason no longer confirms the key"
     );
-    assert_eq!(key, one.tl.forget_replay_key(PRINCIPAL, Some("gdpr")).unwrap());
+    assert_eq!(
+        key,
+        one.tl.forget_replay_key(PRINCIPAL, Some("gdpr")).unwrap()
+    );
     assert_ne!(key, one.tl.forget_replay_key(PRINCIPAL, None).unwrap());
-    assert_ne!(key, one.tl.forget_replay_key("user:someone-else", Some("gdpr")).unwrap());
+    assert_ne!(
+        key,
+        one.tl
+            .forget_replay_key("user:someone-else", Some("gdpr"))
+            .unwrap()
+    );
     assert_ne!(
         key,
         other.tl.forget_replay_key(PRINCIPAL, Some("gdpr")).unwrap(),
@@ -760,7 +834,11 @@ fn the_forget_replay_key_is_an_hmac_under_a_secret_that_lives_only_in_the_live_d
     // The secret is one 32-byte row of the live database, and nowhere else.
     let secret: Vec<u8> = one
         .raw()
-        .query_row("SELECT secret FROM forget_replay_secret WHERE id = 1", [], |r| r.get(0))
+        .query_row(
+            "SELECT secret FROM forget_replay_secret WHERE id = 1",
+            [],
+            |r| r.get(0),
+        )
         .unwrap();
     assert_eq!(secret.len(), 32);
     let in_segment = |name: &str| -> bool {
@@ -796,15 +874,27 @@ fn a_forget_clears_the_person_from_an_unfinished_uninstall() {
         .unwrap();
     let open = |who: &str| -> i64 {
         fx.raw()
-            .query_row("SELECT count(*) FROM uninstall_open WHERE principal = ?1", [who], |r| r.get(0))
+            .query_row(
+                "SELECT count(*) FROM uninstall_open WHERE principal = ?1",
+                [who],
+                |r| r.get(0),
+            )
             .unwrap()
     };
-    assert_eq!((open(PRINCIPAL), open("user:other")), (1, 1), "a held run keeps its principals");
+    assert_eq!(
+        (open(PRINCIPAL), open("user:other")),
+        (1, 1),
+        "a held run keeps its principals"
+    );
     let intent = fx.tl.begin_forget_intent(PRINCIPAL, None).unwrap();
     fx.tl
         .complete_forget_intent(&intent, br#"{"completed_from_intent":"x"}"#)
         .unwrap();
-    assert_eq!(open(PRINCIPAL), 0, "the erased person is no longer owed to the uninstall");
+    assert_eq!(
+        open(PRINCIPAL),
+        0,
+        "the erased person is no longer owed to the uninstall"
+    );
     assert_eq!(open("user:other"), 1, "another person's row stays");
 }
 

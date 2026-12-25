@@ -449,6 +449,17 @@ impl Walk<'_> {
                 )))
             }
         };
+        // A boolean stands in no column of a row: the verifier refuses the whole input (strict
+        // JSON, `input_unreadable`), so replay refuses it too instead of judging the rows.
+        if kind == "row" && object.values().any(Json::is_boolean) {
+            return Err(Early::new(
+                2,
+                format!(
+                    "rows.jsonl line {}: a boolean stands where a column value is expected",
+                    self.line
+                ),
+            ));
+        }
         let Some(index) = object.get("index").and_then(Json::as_u64) else {
             self.breach = true;
             self.units_ok = false;

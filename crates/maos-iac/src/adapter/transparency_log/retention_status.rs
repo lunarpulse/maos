@@ -16,12 +16,15 @@
 //! constants. Under a degraded condition no bound is promised: the status says so and shows the
 //! observed figures.
 
+// maos-control: audit_retention
+// maos-control: checkpoint_coverage
+
 use super::checkpoint::{BackfillProgress, SegmentFault};
+use super::expiry::{Naming, EXPIRED_DIR_NAME};
 use super::*;
 use maos_tlog::continuity::{inspect, Inspection};
 use maos_tlog::TreeState;
 use std::path::PathBuf;
-use super::expiry::{Naming, EXPIRED_DIR_NAME};
 
 const DAY: u64 = 86_400_000_000_000;
 
@@ -50,7 +53,8 @@ pub fn disk_bound_bytes(
 ) -> u64 {
     let retained_days = (keep_days + observed_span_days) as f64;
     let sealed = rows_per_day * retained_days * (BOUND_ROW_BYTES + BOUND_SALT_BYTES);
-    let live = BOUND_LIVE_FLOOR_BYTES + rows_per_day * rotate_days as f64 * BOUND_LIVE_BYTES_PER_ROW;
+    let live =
+        BOUND_LIVE_FLOOR_BYTES + rows_per_day * rotate_days as f64 * BOUND_LIVE_BYTES_PER_ROW;
     let segments = (retained_days / rotate_days.max(1) as f64).ceil() + 1.0;
     let manifests = BOUND_MANIFEST_BYTES * segments;
     let tree = BOUND_TREE_BYTES_PER_ROW * rows_per_day * retained_days;
@@ -182,7 +186,9 @@ impl RetentionStatus {
         let blockers: Vec<_> = self
             .rotation_blockers
             .iter()
-            .map(|b| serde_json::json!({"blocker": b.blocker, "at_insertion_id": b.at_insertion_id}))
+            .map(
+                |b| serde_json::json!({"blocker": b.blocker, "at_insertion_id": b.at_insertion_id}),
+            )
             .collect();
         let backfill = self.backfill_progress.as_ref().map(|b| {
             serde_json::json!({
@@ -213,7 +219,7 @@ impl RetentionStatus {
             "segments_due_and_kept": kept,
             "unreadable": self.unreadable,
             "scrub_unreceipted": self.scrub_unreceipted,
-            "evidence_running_in_this_process": self.running,
+            "process_runs_evidence": self.running,
             "disk_bound": self.disk_bound,
             "summary": self.summary,
         })
@@ -449,7 +455,10 @@ impl TransparencyLogAdapter {
                     .collect();
                 degraded.push(Degraded {
                     state: "degraded_segment_files",
-                    cause: format!("registered segment files are damaged: {}; export refuses and expiry waits", what.join("; ")),
+                    cause: format!(
+                        "registered segment files are damaged: {}; export refuses and expiry waits",
+                        what.join("; ")
+                    ),
                     span: span_of(&seqs),
                     segments: seqs,
                 });
@@ -469,7 +478,9 @@ impl TransparencyLogAdapter {
                 if code == "checkpoint_key_unavailable" && inputs.key.is_ok() {
                     degraded.push(Degraded {
                         state: "degraded_key_missing",
-                        cause: format!("the last checkpoint failed for want of the key ({message})"),
+                        cause: format!(
+                            "the last checkpoint failed for want of the key ({message})"
+                        ),
                         span: None,
                         segments: Vec::new(),
                     });
@@ -505,7 +516,10 @@ impl TransparencyLogAdapter {
         let mut erasure_principals: Vec<String> = Vec::new();
         let mut subject_unreadable = false;
         let mut erasures_read = true;
-        match reader.as_ref().map(|conn| Self::outstanding_forget_intents_on(conn, None)) {
+        match reader
+            .as_ref()
+            .map(|conn| Self::outstanding_forget_intents_on(conn, None))
+        {
             Some(Ok(intents)) => {
                 for (_, principal, _) in intents {
                     match principal {
@@ -522,7 +536,11 @@ impl TransparencyLogAdapter {
                 } else {
                     ""
                 };
-                note(&mut unreadable, "the open erasures", format!("{text}{hint}"));
+                note(
+                    &mut unreadable,
+                    "the open erasures",
+                    format!("{text}{hint}"),
+                );
             }
             None => erasures_read = false,
         }
@@ -629,7 +647,10 @@ impl TransparencyLogAdapter {
                                 | ExpirySkip::NotYetAdmitted => None,
                             };
                             if let Some(state) = state {
-                                if !degraded.iter().any(|d| d.state == state && d.segments.contains(seq)) {
+                                if !degraded
+                                    .iter()
+                                    .any(|d| d.state == state && d.segments.contains(seq))
+                                {
                                     degraded.push(Degraded {
                                         state,
                                         cause: format!("segment {seq} stays: {}", skip.describe()),
@@ -649,14 +670,12 @@ impl TransparencyLogAdapter {
                     .unwrap_or(i64::MAX);
                 let threshold = inputs.now_ns.saturating_sub(days.saturating_mul(DAY)) as i64;
                 let mut overdue: std::collections::BTreeMap<String, Vec<u64>> = Default::default();
-                for segment in retained
-                    .iter()
-                    .filter(|s| s.max_timestamp_ns < threshold && threshold - s.max_timestamp_ns > gate_ns)
-                {
-                    if degraded
-                        .iter()
-                        .any(|d| d.segments.contains(&segment.seq) && d.state != "degraded_unreadable")
-                    {
+                for segment in retained.iter().filter(|s| {
+                    s.max_timestamp_ns < threshold && threshold - s.max_timestamp_ns > gate_ns
+                }) {
+                    if degraded.iter().any(|d| {
+                        d.segments.contains(&segment.seq) && d.state != "degraded_unreadable"
+                    }) {
                         continue;
                     }
                     let why = kept_due
@@ -735,7 +754,14 @@ impl TransparencyLogAdapter {
             });
         }
         let state = self.state_of(&degraded, keep);
-        let summary = summarise(state, keep, &degraded, &kept_due, tree.as_ref(), &inputs.key);
+        let summary = summarise(
+            state,
+            keep,
+            &degraded,
+            &kept_due,
+            tree.as_ref(),
+            &inputs.key,
+        );
 
         RetentionStatus {
             bytes_live: live.as_ref().map(|l| l.bytes_live),
@@ -751,9 +777,9 @@ impl TransparencyLogAdapter {
             latest_checkpoint_size: live.as_ref().and_then(|l| l.checkpoint.map(|c| c.0)),
             latest_checkpoint_signed_at: live.as_ref().and_then(|l| l.checkpoint.and_then(|c| c.1)),
             tail_size: live.as_ref().and_then(|l| {
-                l.tree.as_ref().map(|t| {
-                    t.leaf_count.saturating_sub(t.signed_size.unwrap_or(0)) + l.unleafed
-                })
+                l.tree
+                    .as_ref()
+                    .map(|t| t.leaf_count.saturating_sub(t.signed_size.unwrap_or(0)) + l.unleafed)
             }),
             retention_state: state,
             observed_span_days_max,
@@ -779,11 +805,7 @@ impl TransparencyLogAdapter {
         match (first, keep) {
             (None, None) => "unbounded_unset",
             (None, Some(_)) => "bounded",
-            (Some(_), None)
-                if degraded
-                    .iter()
-                    .all(|d| EXPIRY_ONLY.contains(&d.state)) =>
-            {
+            (Some(_), None) if degraded.iter().all(|d| EXPIRY_ONLY.contains(&d.state)) => {
                 "unbounded_unset"
             }
             (Some(state), _) => state,
@@ -866,9 +888,11 @@ impl TransparencyLogAdapter {
         reader: Option<&Connection>,
     ) -> Result<Facts, String> {
         let state = self.evidence_state().map_err(|e| e.to_string())?;
-        let pending_scrub = state.erasure.degraded_erasure_recovery.as_ref().map(|p| {
-            (p.seq, p.op_id, p.first_id, p.last_id, p.phase.to_owned())
-        });
+        let pending_scrub = state
+            .erasure
+            .degraded_erasure_recovery
+            .as_ref()
+            .map(|p| (p.seq, p.op_id, p.first_id, p.last_id, p.phase.to_owned()));
         let mut facts = Facts {
             running: state.running,
             continuity: state.degraded_continuity.as_ref().map(ToString::to_string),
@@ -917,7 +941,9 @@ impl TransparencyLogAdapter {
             });
         }
         let failing: i64 = conn
-            .query_row("SELECT failing FROM tlog_state WHERE id = 1", [], |r| r.get(0))
+            .query_row("SELECT failing FROM tlog_state WHERE id = 1", [], |r| {
+                r.get(0)
+            })
             .map_err(|e| e.to_string())?;
         if failing != 0 && facts.failing.is_none() {
             facts.failing = Some((
@@ -936,8 +962,8 @@ impl TransparencyLogAdapter {
         let mut total = 0u64;
         for segment in retained {
             for name in [segment.file_name(), segment.manifest_name()] {
-                let meta = std::fs::metadata(dir.join(&name))
-                    .map_err(|e| format!("{name}: {e}"))?;
+                let meta =
+                    std::fs::metadata(dir.join(&name)).map_err(|e| format!("{name}: {e}"))?;
                 total = total.saturating_add(meta.len());
             }
         }
@@ -972,32 +998,35 @@ impl TransparencyLogAdapter {
                 if principals.is_empty() {
                     return entry;
                 }
-                let scanned = self.open_segment(segment).map_err(|e| e.to_string()).and_then(|sealed| {
-                    let mut statement = sealed
-                        .prepare("SELECT kind, payload_redacted FROM transparency_log")
-                        .map_err(|e| e.to_string())?;
-                    let mut rows = statement.query([]).map_err(|e| e.to_string())?;
-                    while let Some(row) = rows.next().map_err(|e| e.to_string())? {
-                        let kind: i64 = row.get(0).map_err(|e| e.to_string())?;
-                        let body: Vec<u8> = row.get(1).map_err(|e| e.to_string())?;
-                        for (index, principal) in principals.iter().enumerate() {
-                            if entry.matched[index] || principal.is_empty() {
-                                continue;
+                let scanned = self
+                    .open_segment(segment)
+                    .map_err(|e| e.to_string())
+                    .and_then(|sealed| {
+                        let mut statement = sealed
+                            .prepare("SELECT kind, payload_redacted FROM transparency_log")
+                            .map_err(|e| e.to_string())?;
+                        let mut rows = statement.query([]).map_err(|e| e.to_string())?;
+                        while let Some(row) = rows.next().map_err(|e| e.to_string())? {
+                            let kind: i64 = row.get(0).map_err(|e| e.to_string())?;
+                            let body: Vec<u8> = row.get(1).map_err(|e| e.to_string())?;
+                            for (index, principal) in principals.iter().enumerate() {
+                                if entry.matched[index] || principal.is_empty() {
+                                    continue;
+                                }
+                                let may = matches!(kind, 28 | 29)
+                                    || body
+                                        .windows(principal.len())
+                                        .any(|window| window == principal.as_bytes());
+                                if may && Self::subject_in_frame(kind, &body, principal) {
+                                    entry.matched[index] = true;
+                                }
                             }
-                            let may = matches!(kind, 28 | 29)
-                                || body
-                                    .windows(principal.len())
-                                    .any(|window| window == principal.as_bytes());
-                            if may && Self::subject_in_frame(kind, &body, principal) {
-                                entry.matched[index] = true;
+                            if entry.matched.iter().all(|m| *m) {
+                                break;
                             }
                         }
-                        if entry.matched.iter().all(|m| *m) {
-                            break;
-                        }
-                    }
-                    Ok(())
-                });
+                        Ok(())
+                    });
                 if let Err(why) = scanned {
                     entry.matched = vec![true; principals.len()];
                     entry.unreadable = Some(format!("segment {}: {why}", segment.seq));
@@ -1184,7 +1213,10 @@ fn summarise(
         lines.push(format!("{}: {}", d.state, d.cause));
     }
     for (seq, skip) in kept_due {
-        lines.push(format!("segment {seq} is due and stays: {}", skip.describe()));
+        lines.push(format!(
+            "segment {seq} is due and stays: {}",
+            skip.describe()
+        ));
     }
     lines
 }

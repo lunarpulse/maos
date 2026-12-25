@@ -54,7 +54,7 @@ const REQUIRED: &[(&str, &str)] = &[
     ("scoped erasure claim", "are not recoverable through SQLite, the evidence bundle or the Host's files"),
     ("not claimed: backups", "Not claimed: data deleted before the upgrade"),
     ("erasure limit header_only_id", "A principal id that occurs only in a header column is not scrubbed"),
-    ("erasure limit forget_completion_row", "The forget completion row keeps a guessable digest"),
+    ("erasure limit forget_completion_row", "forget completion row written before story 36.6-B keeps a guessable digest"),
     ("the forget rows written before 36.6-B carry the id readable", "the forgotten principal's id, readable, is in every such bundle"),
     ("the forget rows written after 36.6-B carry none", "Rows written after it carry no id"),
     ("the held rows written before 36.6-B carry the id", "`principal.forget.held` rows in clear"),
