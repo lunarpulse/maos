@@ -16,76 +16,77 @@ risk: high
 
 # Assisted setup
 
+Design version 1.1.0 (2026-12-25), revised after an independent review; the changes are listed in the architecture document, section 0.
+
 ## Description
 
-An operator gets from an empty machine to a ready-to-use environment. This is E44 in the PRD's epic map. The assistant is an agent the operator already uses; it follows a setup skill, but every decision that matters is made by a deterministic `maos setup` command family in the `maos` binary, and the environment's own check, not the assistant, says whether it is ready.
+An operator gets from an empty machine to a ready-to-use environment. This is E44 in the PRD's epic map. The assistant is an agent the operator already uses; it follows a setup skill, but every decision that matters is made by a deterministic `maos setup` command family in the `maos` binary, and the environment's own check, run by the harness from its own binary, not the assistant, says whether it is ready.
 
 ## Outcome
 
-An operator on a clean Debian or Ubuntu machine tells their agent to follow the MAOS setup skill. The agent asks a few questions, shows a plan, and the operator authenticates one `sudo` command. The result is a hardened Host: a loopback door, an approved policy, an explicit budget for every Spirit with refusal on, publisher pins that only the operator added, no secret anywhere and every closed default still closed. `maos setup check` run by someone else reads `ready`, and the time it took is on record.
+An operator on a clean Debian or Ubuntu machine tells their agent to follow the MAOS setup skill. The agent asks a few questions, shows a plan, and the operator types the release key, authenticates the package install and runs one `sudo` command that they confirm at their own terminal. The result is a hardened Host: a loopback door, an operator policy the operator approved, an explicit zero budget for every Spirit with refusal on, an empty publisher-pin list, no secret anywhere and every closed default still closed. `maos setup check` run by someone else reads `ready` under the local-default profile, and the time it took is on record.
 
 ## Key results
 
 | Measure | Passable | Good | Excellent | Read point |
 |---|---|---|---|---|
-| OKR-8 ready environment (PRD) | An agent following the setup skill with defaults reaches an environment whose own check reads ready, with no manual step outside the skill's declared prompts | The same in 30 minutes or less | In 10 minutes or less | Timed clean-machine runs, read when E44 exits |
+| OKR-8 ready environment (PRD) | An agent following the setup skill with defaults reaches an environment whose own check reads ready, with no manual step outside the skill's declared prompts and no command outside the declared list | The same in 30 minutes or less | In 10 minutes or less | Timed clean-machine runs on a virtual machine, read when E44 exits |
 
-How the bands are read over runs, and who pays for a real-agent run, is OD-5 (PRD OQ-4). The reading proposed there is three consecutive ready runs for Passable, a median of 30 minutes or less with none over 45 for Good, and a median of 10 minutes or less for Excellent. The first timed run is the baseline whatever it reads; nothing is compared to an earlier figure.
+How the bands are read over runs, and who pays for a real-agent run, is OD-5 (PRD OQ-4). The reading proposed there is three consecutive ready runs for Passable, a median of 30 minutes or less with none over 45 for Good, and a median of 10 minutes or less for Excellent; operator reading time is excluded and the agent's name and version are stated. The first timed run is the baseline whatever it reads.
 
 ## Requirements
 
 Each requirement has exactly one owning slice. The architecture document and `contract.yaml` give the detail.
 
-- **E44-REQ-01 (44.0, INV-8):** The golden cases for the plan and the check, the timed-run protocol and an evaluator over run records shall be committed and frozen before any setup code, and shall depend on nothing unbuilt.
-- **E44-REQ-02 (44.1, INV-5, AD-15):** A closed answers document shall become a deterministic, side-effect-free plan; a plan that would weaken a floor shall be refused by calling the Host's own constants and loaders; every Host key shall be classified, and a key without a class shall fail the build.
-- **E44-REQ-03 (44.2, INV-5, INV-6):** The environment check shall judge the real files and a live boot over a closed leg list, treat a skipped leg as not ready, and never read the plan, the receipt or the assistant's report as evidence.
-- **E44-REQ-04 (44.3, INV-5):** One privileged, ordered, idempotent apply shall write only what the plan names, refuse a stale plan, and never edit a file the receipt does not list as written by setup.
-- **E44-REQ-05 (44.4, INV-3, INV-11):** Secret entry, publisher pins and policy approval shall be operator-only steps that need a terminal and a typed confirmation, and no secret shall reach a plan, receipt, log, argument or file.
-- **E44-REQ-06 (44.5, INV-5):** The setup skill shall name only setup verbs and read-only OS probes, hostile existing state shall not change the plan, and a scripted follower shall replay the skill with no model.
-- **E44-REQ-07 (44.6, INV-4):** An empty machine shall reach verified binaries and the skill from a release key the operator supplied, and the skill shall ship as a signed release subject.
-- **E44-REQ-08 (44.7, INV-6):** The first timed clean-machine run shall be recorded as the baseline, graded by a check the harness runs itself, with the release journey of a second run, a hand edit and a hand-made Host.
+- **E44-REQ-01 (44.0, INV-8):** The golden cases for the plan and the check, the declared prompt list and the timed-run protocol and an evaluator over run records shall be committed and frozen before any setup code, shall depend on nothing unbuilt, and shall be preceded by a recorded clean-machine `maos verify --offline` skip list.
+- **E44-REQ-02 (44.1, INV-5, AD-15):** A closed answers document, carrying no path, no amount and no secret, shall become a deterministic, side-effect-free plan; a plan that would weaken a floor shall be refused by calling the Host's own constants and loaders; every Host key and every environment-only `MAOS_` name shall be classified, and one without a class shall fail the build.
+- **E44-REQ-03 (44.2, INV-5, INV-6):** The environment check shall judge the real files and the service's own resolved environment under the service identity, over a per-profile required list that is a constant of the binary, treat a skipped required leg as not ready, and never read the plan, the receipt or the assistant's report as evidence.
+- **E44-REQ-04 (44.3, INV-5):** One privileged, ordered, idempotent apply, confirmed by the operator at the terminal, shall write only what the constant profile names, through checked directory descriptors, and shall never edit a file that is neither identical to the plan nor listed by the receipt.
+- **E44-REQ-05 (44.3, INV-3, INV-11):** The default setup shall perform no operator-only step: apply needs a controlling terminal and a typed confirmation, modules are proposals, the starter policy is approved by that confirmation, and no secret verb exists.
+- **E44-REQ-06 (44.5, INV-5):** The setup skill shall name only setup verbs, read-only OS probes and exactly three privileged commands, hostile existing state shall not change the plan, and a scripted follower shall replay the skill with no model.
+- **E44-REQ-07 (44.6, INV-4):** An empty machine shall reach a verified package, the default cast's manifests and the skill from a release key the operator typed, and the skill shall ship as a signed release subject.
+- **E44-REQ-08 (44.7, INV-6):** The first timed clean-machine run on a virtual machine shall be recorded as the baseline, graded by a check the harness runs itself from its own verified binary, with an executed-argv record, the harness's own hashing of the installed binaries, the release journey of a second run, a hand edit and a hand-made Host.
 
 ## Story coverage
 
 | Slice | Owns | After | Delivery |
 |---|---|---|---|
-| 44.0 | E44-REQ-01 | E35 | Frozen golden set, timed-run protocol, evaluator |
-| 44.1 | E44-REQ-02 | 44.0 | Answers, `inspect`, `plan`, floors, key classification gate |
-| 44.2 | E44-REQ-03 | 44.0, 44.1 | The environment check |
-| 44.3 | E44-REQ-04 | 44.1, 44.2 | Privileged idempotent apply and the receipt |
-| 44.4 | E44-REQ-05 | 44.3 | Secrets, pins and the policy hand-off as operator-only steps |
-| 44.5 | E44-REQ-06 | 44.3, 44.4 | The skill, its lint, the injection test, the scripted follower |
-| 44.6 | E44-REQ-07 | 44.5 | Bootstrap routes, key fingerprint check, the skill as a signed subject |
+| 44.0 | E44-REQ-01 | 35.10 | Frozen golden set, prompt list, timed-run protocol, evaluator, recorded clean-machine verify skip list |
+| 44.1 | E44-REQ-02 | 44.0 | Answers, `inspect`, `plan`, floors, the two-table classification gate |
+| 44.2 | E44-REQ-03 | 44.0, 44.1 | The environment check under the service identity |
+| 44.3 | E44-REQ-04, E44-REQ-05 | 44.1, 44.2, 43.13 | Confirmed idempotent apply, the receipt, the policy key and starter |
+| 44.5 | E44-REQ-06 | 44.3 | The skill, its lint, the injection test, the scripted follower |
+| 44.6 | E44-REQ-07 | 44.5, 36.7 | Package route, typed-key verification, cast manifests in the package, the skill as a signed subject |
 | 44.7 | E44-REQ-08 | 44.5, 44.6 | The timed baseline and the release journey |
 
-Eight slices. PRD OQ-3 (not sized) is settled here: the PRD gave no count, E41 took seven and E43 sixteen. Cross-epic prerequisites are named in each slice's `needs`, not in `after`, because the index declares E44 after E35 only: E36 (evidence signer, retention floor 184), E37 (witness module), E38 (foreign-agent module), E41 (tools module) and E43 (policy approval) each add keys and legs through the classification gate in 44.1 and the leg table in 44.2.
+Seven slices (44.4 is withdrawn and ids are not renumbered). PRD OQ-3 (not sized) is settled here. The index declares E44 after E35, E36 and E43: 44.6 waits on 36.7 (the release subjects file and its checker) and 44.3 on 43.13 (policy activation). E37, E38 and E41 each add keys and legs through the classification gate in their own stories and are not waited on.
 
 ## Operator decisions
 
-Six rows, none decided. Options, evidence and consequences are in the architecture document, section 3.
+Six questions, OD-2 to OD-7, none decided. Options, evidence and consequences are in the architecture document, section 3. OD-1 (the shape of the bootstrap, PRD OQ-1) is an architect matter and is settled by design: a skill over a deterministic `maos setup`.
 
 | Id | Question | Recommendation | Holds |
 |---|---|---|---|
-| OD-1 | The shape of the bootstrap (PRD OQ-1) | B: a skill over a deterministic `maos setup` | 44.1 onward |
-| OD-2 | What the "connection red tapes" are (PRD OQ-2) | A: the declarations and approvals the Host already requires, each named and confirmed by the operator, none by default | 44.4, the skill's questions |
-| OD-3 | The default budget setup writes (AD-5) | A: zero until a provider is added, then the operator states the amount | 44.1, 44.0 |
-| OD-4 | The trust root of the bootstrap | A: a fingerprint the operator supplies from a source they trust | 44.6 |
-| OD-5 | How OKR-8 is read over runs and who pays for real-agent runs (PRD OQ-4) | A: scripted follower in CI, three operator-approved real-agent runs for the reading | 44.7, 44.0 |
-| OD-6 | The operator policy of the default environment | B: a fixed read-mostly starter the operator approves | 44.4 |
+| OD-2 | The meaning of the "connection red tapes" (PRD OQ-2) | A: the declarations and approvals the Host already requires, each named by the operator; none by default; proposals only | The skill's questions, the module proposals of 44.1 |
+| OD-3 | The default budget setup writes (AD-5) | A: a fixed zero, a constant of the binary, not an answers field | 44.0, 44.1 |
+| OD-4 | The trust root of the bootstrap | D: the operator types the raw release key; the package manager is the root on the package route | 44.6 |
+| OD-5 | How OKR-8 is read over runs, who pays and where it runs (PRD OQ-4) | A: scripted follower in CI; three operator-approved real-agent runs on a virtual machine | 44.7, 44.0 |
+| OD-6 | The operator policy of the default environment, and whether confirming apply approves the starter | D: a Host key read through the protected reader, a fixed read-mostly starter written by apply; the operator rules that the confirmation approves it | 44.3 |
+| OD-7 | Whether the Host refuses an unprotected Host file that sets a closed or warn key (the plain read at `host_config.rs:422`) | A: refuse; a Host change outside this epic | Nothing in E44; E35's hold records the hole now |
 
 ## Boundaries
 
-- E35 owns the door, policy and metering themselves; this epic only produces a Host file and files that use them, and checks them.
-- E36, E37, E38, E41 and E43 own their controls; this epic owns only that each of their Host keys is classified and that their check legs are added by their own stories.
+- E35 owns the door, policy and metering themselves; this epic produces a Host file and the files that use them, one Host key (`operator_policy_file`) with its loader line, and checks them. The plain read of the Host file is an E35 hold recorded outside this epic.
+- E36, E37, E38, E41 and E43 own their controls; this epic owns only that each of their Host keys and environment switches is classified and that their check legs are added by their own stories.
 - E40's registry and export are not set up here.
-- Out: a user-mode install (release builds read the budget and pins files only when root owns them), a MAOS-hosted setup agent, a network download inside any MAOS binary, continuous compliance monitoring, a Windows or macOS target.
-- Must not change: any fail-closed default, the 184-day retention floor, the `budget_refusal` rule, the publisher pin rule, the closed state of skills, tools, foreign agents and witnesses.
+- Out: a user-mode install, a MAOS-hosted setup agent, a network download inside any MAOS binary, continuous compliance monitoring, a Windows or macOS target, the binary-set and container install routes as setup routes, a secret or pin command, evidence outside the profile (audit bundle export, T3 corpus enforcement), which the check prints as out of profile.
+- Must not change: any fail-closed default, the retention floor, the `budget_refusal` rule, the publisher pin rule, the closed state of skills, tools, foreign agents and witnesses.
 
 ## Done when
 
 - OKR-8 reads Passable or better by the reading OD-5 fixes, with the baseline report committed.
-- The environment it assembles uses the hardened door, policy and metering and writes an explicit default budget (AD-5), and its check reads `ready` in a process the harness starts.
-- Each of the thirteen controls has its failure-mode row and a named fault test; `RELEASE-HOLDS.md` records every not-claimed line of the contract.
+- The environment it assembles uses the hardened door, policy and metering and writes an explicit default budget (AD-5), and its check, started by the harness from its own binary, reads `ready`.
+- Each of the fifteen controls has its failure-mode row and a named fault test; `RELEASE-HOLDS.md` records every not-claimed line of the contract.
 - The kernel ledger shows zero for every slice, by the path-scoped exit test.
 
 ## References
@@ -98,5 +99,5 @@ Six rows, none decided. Options, evidence and consequences are in the architectu
 ## Notes
 
 - The operator's saved notes (PRD E44): "a ready to use environment"; the chicken and egg of providing an agent before a Host exists; "a skill for other agents to follow, interactively, with defaults"; "auto assemble environment with agentic intelligence". The design answers them as: the agent is the operator's own, the skill is its script, and the intelligence is bounded to turning the operator's words into a closed answers document.
-- Lessons carried from the E38 and E41 reviews: no state reads as good when it is not (a skipped leg is not ready); no word changes after it was served (the plan digest is fixed and `apply` refuses a stale plan); no rule a real system cannot pass (the plan is checked against the Host's loaders); no claim with a zero denominator (the baseline states its run count); no golden value frozen against something unbuilt (44.0 holds classes, never a number from E36 or E43); few operator questions (six); few slices (eight).
+- Lessons carried from the E38 and E41 reviews and from this epic's own review: no state reads as good when it is not (a skipped required leg is not ready, and `ready` must be reachable on a clean machine); no word changes after it was served; no rule a real system cannot pass; no claim with a zero denominator; no golden value frozen against something unbuilt; no approval the assistant can give itself; no evidence the agent controls; few operator questions (six); few slices (seven).
 - What Epic 38 adds to a setup: a rootless runtime, a staged image, a signed image lock and its trust anchor, the foreign-agent keys and the agent's own telemetry switch. All of it is a closed module the operator enables; setup never holds the lock-signing key.

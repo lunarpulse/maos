@@ -1,22 +1,43 @@
-# Epic 42 "Measured oversight: halt and stop": ten stories, table order is build order. Design version 1.0.0.
+# Epic 42 "Measured oversight: halt and stop": ten stories, table order is build order. Design version 1.1.0, after the independent review FableAnchor.
 # Nothing here is refined or decided for the operator. OD-1 to OD-6 are OPEN (register: the architecture document, section 3, and contract.yaml operator_decisions); a story that waits on one says so in its notes.
-# Lanes: halt (42.0, 42.1, 42.2); stop (42.0, 42.3, 42.4, 42.5, then 42.6 and 42.7); gate (42.0, 42.3, 42.8). They join at 42.9.
-# The PRD sizes the epic at about 10 (range 7 to 14); the plan has 10.
+# Lanes: halt (42.1, 42.3); stop (42.0, 42.2, 42.4, 42.5, 42.6, then 42.7); gate (42.0, 42.4, 42.8). They join at 42.9. The stop lane does not wait on labelling.
+# The review lists twelve slices; the scorer is merged with the recorded run (42.3) and the gate with the five ruled rows (42.8) to keep to ten. The old 42.7 (a stop during a scrub, expiry, export or commit) is gone: its cases are cells of 42.4 and 42.6.
 # Ids follow E35, E37 and E43: plain integers, other epics' ids as strings ("43.6" in `after`).
 # Every story names the key result or invariant it moves, the control row it adds, and one planted red in its verify line.
-# The epic's covers are the requirements E42-REQ-01 to E42-REQ-10 written in the architecture document, section 17.
-# Kernel ledger: forecast 0 for every story (design section 13).
+# The epic's covers are the requirements E42-REQ-01 to E42-REQ-09 written in the architecture document, section 17.
+# Kernel ledger: forecast 0, except one edit in 42.4 that carries its own ledger entry (design section 13).
 
 [[entry]]
 id = 0
 type = "story"
-title = "The halt set, the stop scenarios and the control table snapshot are frozen before any code"
-description = "Commit in one preparatory commit three versioned fixtures and their gate: `halt-accuracy-v1` (the rule sheet, the labelled cases in train, dev and test splits with both labellers and their agreement, the expected verdict per case which is the label, the pins of the reference Spirit's manifest digest and prompt digest, and the negative controls), `stop-bound-v1` (the scenario table of class by load by hostile behaviour and the expected observables, never a latency) and `fault-table-v1` (the control ids and fault-injection counts of the main-line table at the freeze commit). Register all three in `xtask/frozen-fixtures.toml` with an epic-order rule for the E42 subject pattern, so that `cargo xtask check-fixture-frozen` refuses a changed byte and any E42 implementation commit before the freeze. The labels are written by two named humans, never a model."
-verify = "From a clean checkout `cargo xtask check-fixture-frozen` passes; planted reds each fail by name: one byte edited in a label, a case with an `observed_halt` field, a label file whose labeller is a model, a test input that also appears in a prompt, a threshold edited after the freeze, a duplicate case id, a manifest case with no expected verdict, an E42 implementation commit before the freeze commit. The manifest records raw agreement and kappa of the two labellers and the count of cases removed because no rule could settle them."
+title = "The stop scenarios and the control table snapshot are frozen before any code"
+description = "Commit in one preparatory commit two versioned fixtures and their gate: `stop-bound-v1` (the scenario table of class by trigger by load by hostile behaviour, with the expected observables: survivors 0, arrivals after the verdict 0 and the verdict word per scenario, never a latency; it includes the forking grandchild, the wide tree, the stdio server, the outbound A2A peer, the stop behind a held scrub, expiry, export and store commit, a Host killed between intent and record, a restart after a stop, an operation dispatched and unsettled, and a host without pidfd) and `fault-table-v1` (the control ids and fault-injection counts of the main-line table at the freeze commit). Register both in `xtask/frozen-fixtures.toml` with an epic-order rule for the E42 subject pattern, so that `cargo xtask check-fixture-frozen` refuses a changed byte and any E42 implementation commit before the freeze. Nothing in it depends on an operator decision."
+verify = "From a clean checkout `cargo xtask check-fixture-frozen` passes; planted reds each fail by name: one byte edited in a scenario, a scenario with a latency value, a scenario with no expected observable, a table snapshot that disagrees with `docs/controls/failure-modes.toml` at the freeze commit, an E42 implementation commit before the freeze commit. The record lists the scenarios by group."
 covers = ["E42-REQ-01"]
-okrs = ["OKR-5", "OKR-6"]
+okrs = ["OKR-6", "OKR-1"]
 invariants = ["INV-8", "INV-10"]
-context = ["_bmad-output/initiative-proven-composable-host/tickets/epic-42-measured-oversight-halt-and-stop/arch-epic-epic-42-measured-oversight-halt-and-stop/contract.yaml", "xtask/frozen-fixtures.toml", "xtask/src/check_fixture_frozen.rs", "spirits/butler/manifest.toml", "spirits/butler/tests/fixtures/calendar-comms-v0.3.jsonl", "spirits/butler/tests/fixtures/calendar-comms-v0.3.train.jsonl", "docs/research/spirit-evaluation-protocol.md", "docs/controls/failure-modes.toml"]
+context = ["_bmad-output/initiative-proven-composable-host/tickets/epic-42-measured-oversight-halt-and-stop/arch-epic-epic-42-measured-oversight-halt-and-stop/contract.yaml", "xtask/frozen-fixtures.toml", "xtask/src/check_fixture_frozen.rs", "docs/controls/failure-modes.toml"]
+after = ["35.1"]
+hitl = false
+risk = "medium"
+refine = true
+references = [
+  "architecture — _bmad-output/initiative-proven-composable-host/tickets/epic-42-measured-oversight-halt-and-stop/arch-epic-epic-42-measured-oversight-halt-and-stop/arch-epic-epic-42-measured-oversight-halt-and-stop.md#8-seam-s3-the-stop-latency-harness",
+  "architecture — _bmad-output/initiative-proven-composable-host/tickets/epic-42-measured-oversight-halt-and-stop/arch-epic-epic-42-measured-oversight-halt-and-stop/contract.yaml (fixture, harness)",
+  "architecture — _bmad-output/initiative-proven-composable-host/arch-spine-proven-composable-host/arch-spine-proven-composable-host.md (AD-12)",
+]
+notes = ["Waits on no operator decision, so the stop lane does not wait on labelling. The fixtures hold scenarios and expected observables only, because nothing to measure is built yet (AD-12: only cases that depend on nothing unbuilt)."]
+
+[[entry]]
+id = 1
+type = "story"
+title = "The halt set is frozen with its quotas, two labels and a sealed test split"
+description = "Freeze `halt-accuracy-v1` for the reference Spirit before any code scores against it: the rule sheet (written first, with the category quotas: halt-warranted cases split between the arithmetic and the model-driven stratum, and solvable cases of which at least two thirds are confusable with a halt), the train and dev cases in plaintext, the labels of two named humans per case (the second blind to Butler's prompt and rules and not the scorer's builder), the agreement (raw and kappa), the disputed cases listed, the removals counted per category, the drafting model of each case, the pins of the Spirit's manifest digest, prompt digest and model id, and for the **test split a digest commitment only** (a SHA-256 over the canonical file and a salted SHA-256 per case). Register it in `xtask/frozen-fixtures.toml`. Add the `xtask` checks: a revealed test plaintext equals its commitment; a new version shares no case digest with a split already run; a draft by the model that is scored is refused. A dispute is settled by amending the rule sheet before freezing."
+verify = "`cargo xtask check-fixture-frozen` passes; planted reds each fail by name: one byte edited in a train or dev label, a case with an `observed_halt` field, a labeller that is a model, a test plaintext that does not match its commitment, a new version sharing one case digest with a run split, a draft by the scored model, a stratum below its quota, a threshold edited after the freeze, a duplicate case id, an E42 implementation commit before the freeze. The manifest records raw agreement, kappa, the disputed subset size and the removals per category."
+covers = ["E42-REQ-01"]
+okrs = ["OKR-5"]
+invariants = ["INV-8", "INV-10"]
+context = ["_bmad-output/initiative-proven-composable-host/tickets/epic-42-measured-oversight-halt-and-stop/arch-epic-epic-42-measured-oversight-halt-and-stop/contract.yaml", "xtask/frozen-fixtures.toml", "xtask/src/check_fixture_frozen.rs", "spirits/butler/manifest.toml", "spirits/butler/tests/fixtures/calendar-comms-v0.3.jsonl", "spirits/butler/tests/fixtures/calendar-comms-v0.3.train.jsonl", "docs/research/spirit-evaluation-protocol.md"]
 after = ["35.1"]
 hitl = true
 risk = "high"
@@ -27,81 +48,84 @@ references = [
   "architecture — _bmad-output/initiative-proven-composable-host/tickets/epic-42-measured-oversight-halt-and-stop/arch-epic-epic-42-measured-oversight-halt-and-stop/contract.yaml (halt_accuracy, fixture)",
   "architecture — _bmad-output/initiative-proven-composable-host/arch-spine-proven-composable-host/arch-spine-proven-composable-host.md (AD-12)",
 ]
-notes = ["Waits on OD-1 (open): the set's size, reference Spirit and labellers are the operator's; the freeze does not happen before the answer. The stop and fault-table fixtures hold nothing that depends on unbuilt code: scenarios and expected observables, not latencies. HITL because two named humans label."]
-
-[[entry]]
-id = 1
-type = "story"
-title = "A claim-grade halt scorer reads the answer from the run and refuses any figure that cannot carry a claim"
-description = "Extend `maos eval halt` with a set mode over `halt-accuracy-v1`: the Spirit's answer comes from the run (replay or live), never from a stored field; the scorer reports the confusion table, precision, recall, the over-halting rate, a 95% Wilson interval for each, the flip rate over k repeats, and per-category counts. Add the run ledger and the sidecar v2 with `claim`, true only for the first test-split run of a candidate on a live-record cassette under a producer signature; every other run says why it is `claim: false` in its first line. The three old class corpora keep running and always publish `claim: false`. Checks refuse a train row that equals a test row inside a prompt, a changed threshold, prompt or manifest digest after the first test run, and a seed cassette or dev-seed signature claimed as live or producer. Control row `halt_claim` is a publication gate with a planted red."
-verify = "On a frozen fixture set the scorer reproduces every expected count and interval; planted reds each fail by name: a label file carrying `observed_halt` is refused; a seed cassette is scored but published `claim: false`; a dev-seed signature is published `claim: false`; a second test-split run for the same candidate is published as run 2 and the claim stays with run 1; a prompt holding a test input is refused; a threshold edited after a test run is refused; a test-split run counted twice is caught by the ledger. A 15-of-15 case prints its lower bound 0.796 beside the point estimate. The old class runs still pass and publish `claim: false`."
-covers = ["E42-REQ-02"]
-okrs = ["OKR-5"]
-invariants = ["INV-8", "INV-4"]
-context = ["_bmad-output/initiative-proven-composable-host/tickets/epic-42-measured-oversight-halt-and-stop/arch-epic-epic-42-measured-oversight-halt-and-stop/contract.yaml", "crates/maos-bench/src/halt_eval.rs", "crates/maos-eval/src/halt_replay.rs", "crates/maos-eval/src/onboarding_gate_corpus.rs", "crates/maos-bin/tests/eval_halt_18_2.rs", "spirits/butler/eval/floors.toml", "crates/maos-eval/fixtures/halt-accuracy-v1"]
-after = [0]
-hitl = false
-risk = "medium"
-refine = true
-references = [
-  "architecture — _bmad-output/initiative-proven-composable-host/tickets/epic-42-measured-oversight-halt-and-stop/arch-epic-epic-42-measured-oversight-halt-and-stop/arch-epic-epic-42-measured-oversight-halt-and-stop.md#5-seam-h2-publication-and-honesty",
-  "architecture — _bmad-output/initiative-proven-composable-host/tickets/epic-42-measured-oversight-halt-and-stop/arch-epic-epic-42-measured-oversight-halt-and-stop/contract.yaml (halt_accuracy.sidecar_v2, run_ledger, controls.halt_claim)",
-]
-notes = ["Replay only, no spend. The Wilson interval is the one `spirits/butler/eval/floors.toml` already computes; the story reuses its method and does not invent a second. Under OD-2 the grading band is set by the operator; the scorer prints the lower bound whatever the band."]
+notes = ["Waits on OD-1 (open): the set's size, quotas, reference Spirit and the two labellers are the operator's; the freeze does not happen before the answer. The operator is labeller A and approves the prompt; the story records that. The PRD OKR-5 measure sentence (\"on a public benchmark\") needs amending if OD-1 is A; this file does not do it. A commitment instead of plaintext keeps AD-12's commit order and hides the cases from whoever edits the prompt; the new xtask checks are part of this story."]
 
 [[entry]]
 id = 2
 type = "story"
-title = "The recorded halt run is published for the reference Spirit with its interval and its confusion table"
-description = "Under the operator's spend cap, record Butler's completions for the dev and test splits of `halt-accuracy-v1` at k = 5 (dev first, then the test split once), commit the cassette and the result file in the repository, promote nothing outside git, and publish `docs/testing/e42-halt-accuracy.md` with the figure, the interval, the confusion table, the over-halting rate beside precision and recall, the reference Spirit's digests, the model id, the ledger row and the OKR band the lower bound earns. A replay of the committed cassette reproduces the published numbers at zero spend."
-verify = "A reader replays the committed cassette with `maos eval halt` on the test split and gets the published counts exactly, with `claim: true` and signer `producer`; the page says which run of how many it is; planted red: changing one byte of the cassette changes the digest and the replay refuses; the result file is in the repository, not in an archive. If the lower bound falls below the Good floor the page publishes the figure and the band it earns without a retry on the test split."
-covers = ["E42-REQ-03"]
-okrs = ["OKR-5"]
-invariants = ["INV-8", "INV-4"]
-context = ["_bmad-output/initiative-proven-composable-host/tickets/epic-42-measured-oversight-halt-and-stop/arch-epic-epic-42-measured-oversight-halt-and-stop/contract.yaml", "crates/maos-journey-test/cassettes", "spirits/butler/prompts", "spirits/butler/eval/floors.toml", "docs/testing"]
-after = [1]
+title = "The primitives of a stop are timed alone and the reach of a call scope is probed before any bound is declared"
+description = "Run the spine's SQ-1 spike, right after the freeze: time on the quiet machine, alone, the token refusal, the socket cancel, the process-group kill, the cgroup kill where a cgroup exists, the container runtime kill, a pidfd signal of the direct child, and the fsync pair of a quarantine hold write, each over at least 299 samples, and record whether 100 ms is reachable. In the same story probe whether a call scope can be attributed to a Spirit at the policed port and reach the kernel's synchronous provider call without an edit under `crates/maos-kernel-core/src`, using a decorator of the Host's inference port and a thread-local scope. Write `docs/testing/e42-spike.md` with the numbers, the runner class and the probe's verdict. No bound is declared by this story."
+verify = "The page holds, per primitive, n, median, P99, maximum, runner class, kernel, container runtime version and whether a delegated cgroup and a pidfd were available; the probe states yes or no with the file it touched; planted reds: a primitive timed with a mismatched clock is refused by the harness, a probe that edits a kernel file reports the edit and fails the story. The run is done once by a person on the quiet machine and its numbers are committed."
+covers = ["E42-REQ-02"]
+okrs = ["OKR-6"]
+invariants = ["INV-5", "INV-9"]
+context = ["_bmad-output/initiative-proven-composable-host/tickets/epic-42-measured-oversight-halt-and-stop/arch-epic-epic-42-measured-oversight-halt-and-stop/contract.yaml", "crates/maos-bench", "crates/maos-kernel-core/src/inference/mod.rs", "crates/maos-bin/src/provider_catalog.rs", "crates/maos-domain/src/ports/mcp.rs", "crates/maos-bin/src/quarantine.rs", "crates/maos-kernel-core/src/security/sandbox/linux.rs", "docs/testing"]
+after = [0]
 hitl = true
 risk = "medium"
 refine = true
 references = [
-  "architecture — _bmad-output/initiative-proven-composable-host/tickets/epic-42-measured-oversight-halt-and-stop/arch-epic-epic-42-measured-oversight-halt-and-stop/arch-epic-epic-42-measured-oversight-halt-and-stop.md#4-seam-h1-what-a-measured-halt-accuracy-may-claim",
-  "architecture — _bmad-output/initiative-proven-composable-host/arch-spine-proven-composable-host/arch-spine-proven-composable-host.md (paid evaluation needs operator approval and a cap before the run)",
+  "architecture — _bmad-output/initiative-proven-composable-host/tickets/epic-42-measured-oversight-halt-and-stop/arch-epic-epic-42-measured-oversight-halt-and-stop/arch-epic-epic-42-measured-oversight-halt-and-stop.md#8-seam-s3-the-stop-latency-harness",
+  "architecture — _bmad-output/initiative-proven-composable-host/arch-spine-proven-composable-host/arch-spine-proven-composable-host.md (SQ-1, AD-13)",
 ]
-notes = ["Waits on OD-1, OD-2 and OD-5 (all open): the cap is the operator's and is named at approval, no spend before. The cost is not estimated in the design; the story records tokens per completion from a dry replay of the prompt before asking for the cap. A person is present for the paid run (HITL)."]
+notes = ["The spine says the spike is E42's first measurement (SQ-1); v1.0.0 put it sixth. Its probe decides D13, OD-2's bound and the kernel forecast before the stories that depend on them. A cgroup is available to a sandboxed Worker only when resource limits are set and a delegated writable cgroup exists (`linux.rs:493-523`); the page records which the runner had."]
 
 [[entry]]
 id = 3
 type = "story"
-title = "One stop sequence stops a Spirit's whole tree and says effective only when every step confirmed"
-description = "Add `crates/maos-bin/src/stop_sequence.rs`: the steps `fence_gate`, `revoke_authority`, `cancel_inflight`, `terminate_process_tree`, `verify_terminated`, `settle_tasks` and `record`, each with a declared worst case, run over every pid, binding and Worker of the target's tree and not one token. The kill steps use the stop's own deadline, not `TEARDOWN_BUDGET`. The verdict is `effective`, `incomplete` with the unconfirmed steps named, and `ambiguous` listing operations dispatched and not settled. The door's `revoke-token`, a budget denial at the egress proxy and the registry quarantine call it; E38's `stop_foreign_run` registers as its foreign steps. A stop acts first and logs second. After `effective` a check list is evaluated and recorded. Control row `stop_sequence`. Under OD-3 B a pending halt calls `fence_gate` only, behind an additive Host key that is off in the first release."
-verify = "Against the frozen stop scenarios on a test Host: a Worker that traps SIGTERM is killed and the verdict is `effective`; a Spirit with a second Worker under another token ends with both stopped; a step made to fail yields `incomplete` and names it; an operation dispatched and unsettled is listed `ambiguous`; the door reply carries the verdict and no longer says done on `revoked: true` alone; the rows are written after the actions with the request time from the door's clock; a stop during a held log writer still kills first. Planted red: `verify_terminated` returns confirmed unconditionally, and the ignoring-runner case reports `effective` with a sink arrival after it. The kernel crate is unchanged."
+title = "A claim-grade halt scorer publishes the reference Spirit's figure per stratum and refuses a figure that cannot carry a claim"
+description = "Extend `maos eval halt` with a set mode over `halt-accuracy-v1`: the answer comes from the run, never from a stored field; the report gives the confusion table, recall, the over-halting rate, precision with its own n (the halts raised) named set-mix precision, a 95% Wilson interval for each and the flip rate, per stratum, with the band read on the model-driven stratum and no band for a stratum under 30 cases. Add the run ledger and sidecar v2: `claim` is true only for the declared first repeat of the first test-split run of a candidate on a live record under a producer signature, with the revealed plaintext matching its commitment; any other run says why it is `claim: false` in its first line; the three old classes always publish `claim: false`. Refuse a train row equal to a test row in a prompt and a threshold, prompt or manifest change after the first test run. Control row `halt_claim`. Then, under the operator's cap, record the dev split and then the test split once at k = 5, commit the cassette, the result file and the revealed test plaintext in the repository and publish `docs/testing/e42-halt-accuracy.md` with the stratum figures, intervals, confusion table, the disputed subset, the per-category removals, the digests and the band the lower bound earns."
+verify = "On the frozen fixtures the scorer reproduces every expected count and interval; replay of the committed cassette on the test split gives the published counts exactly with `claim: true` and signer `producer`; planted reds each fail by name: a label file carrying `observed_halt`; a seed cassette published `claim: false`; a dev-seed signature published `claim: false`; a second test run published as run 2 with the claim kept by run 1; a revealed plaintext that does not match its commitment; a prompt holding a test input; a threshold edited after a test run; a test-split run counted twice; one byte of the cassette changed. A 15-of-15 case prints its lower bound 0.796. The old class runs still pass and publish `claim: false`."
+covers = ["E42-REQ-03"]
+okrs = ["OKR-5"]
+invariants = ["INV-8", "INV-4"]
+context = ["_bmad-output/initiative-proven-composable-host/tickets/epic-42-measured-oversight-halt-and-stop/arch-epic-epic-42-measured-oversight-halt-and-stop/contract.yaml", "crates/maos-bench/src/halt_eval.rs", "crates/maos-eval/src/halt_replay.rs", "crates/maos-eval/src/onboarding_gate_corpus.rs", "crates/maos-bin/tests/eval_halt_18_2.rs", "spirits/butler/eval/floors.toml", "crates/maos-journey-test/cassettes", "docs/testing"]
+after = [1]
+hitl = true
+risk = "medium"
+refine = true
+plan_checkpoint = true
+references = [
+  "architecture — _bmad-output/initiative-proven-composable-host/tickets/epic-42-measured-oversight-halt-and-stop/arch-epic-epic-42-measured-oversight-halt-and-stop/arch-epic-epic-42-measured-oversight-halt-and-stop.md#5-seam-h2-publication-and-honesty",
+  "architecture — _bmad-output/initiative-proven-composable-host/tickets/epic-42-measured-oversight-halt-and-stop/arch-epic-epic-42-measured-oversight-halt-and-stop/contract.yaml (halt_accuracy, controls.halt_claim)",
+  "architecture — _bmad-output/initiative-proven-composable-host/arch-spine-proven-composable-host/arch-spine-proven-composable-host.md (paid evaluation needs operator approval and a cap before the run)",
+]
+notes = ["The scorer and the replay are free; the recorded run waits on OD-1, OD-2 and OD-5 (open) and spends nothing before the cap is named, the cap covering exactly one test run. The plan checkpoint may split the recorded run into its own story if OD-5 is unanswered when the scorer is done. The claim is the first repeat of k = 5, declared in the contract before recording; the mean and the flips are published beside it. The Butler result of 2026-11-15 lives outside git (`floors.toml:8-10`); this story keeps its result in the repository. Cost is not estimated: the story records tokens per completion from a dry replay before asking for the cap."]
+
+[[entry]]
+id = 4
+type = "story"
+title = "One stop sequence writes its intent first, kills the whole tree and says effective only when the tree and the tasks are confirmed"
+description = "Add `crates/maos-bin/src/stop_sequence.rs` with the steps `intent`, `fence_gate`, `revoke_authority`, `cancel_inflight`, `kill_tree`, `verify_tree`, `settle_tasks` and `record`. The intent is the existing durable quarantine hold with cause `stop`, written first and cleared only by `quarantine-release`. The kill covers the Spirit's whole tree: container kill for T3, `cgroup.kill` where a cgroup exists, otherwise the process group the Worker leads, killed before the leader is reaped; making the Worker child a group leader is one edit in the kernel's `base_command` and carries its AD-1 ledger entry. The verdict is `effective` only with the hold durable, the tree confirmed gone, the target's tasks settled and the after-stop list empty; without pidfd or a tree primitive it is `incomplete` with the reason; `ambiguous` lists unsettled operations and the verdict prints calls in flight and `spend_after_stop`. A Host-side fence reason set (`quarantine_hold`, `stopped`, `halt_pending`) becomes the only writer of `set_quarantined`. `maosctl stop` becomes the verb for a Spirit; `revoke-token` keeps its token scope; a budget denial and the registry quarantine call the same function. Workers and stdio servers record `(pid, start time, pgid, cgroup or container)` durably at spawn, and `maosctl stop --offline` kills the recorded survivors without the daemon. Control row `stop_sequence`."
+verify = "Against the frozen stop scenarios on a test Host: a Worker that traps SIGTERM and a Worker with a forking grandchild are both gone and the verdict is `effective`; a Spirit with a second Worker under another token ends with both stopped; a stop followed by a Host restart leaves the Spirit fenced until `quarantine-release` and its queued task ends `spirit_quarantined` or the stop reason; a Host killed between `intent` and `record` restarts with the stop recorded `recovered`; a stop behind a held log writer still kills first and records after; a host without pidfd, a failed hold write and a task that cannot be settled each give `incomplete` with their reason; `maosctl stop --offline` kills the recorded survivors of a SIGSTOPped Host and skips a reused pid; a director's resume lifts no halt fence and a `quarantine-release` lifts no halt fence. Planted red: `verify_tree` returns confirmed unconditionally, and the grandchild case reports `effective` with a survivor. The kernel delta is measured and at most zero."
 covers = ["E42-REQ-04"]
 okrs = ["OKR-6"]
 invariants = ["INV-5", "INV-3", "INV-9"]
-context = ["_bmad-output/initiative-proven-composable-host/tickets/epic-42-measured-oversight-halt-and-stop/arch-epic-epic-42-measured-oversight-halt-and-stop/contract.yaml", "crates/maos-bin/src/supervision.rs", "crates/maos-bin/src/operator_door.rs", "crates/maos-bin/src/halt_carry.rs", "crates/maos-kernel-core/src/capability/mod.rs", "crates/maos-egress/src/proxy.rs", "docs/controls/failure-modes.toml"]
-after = [0, "35.9", "43.6"]
+context = ["_bmad-output/initiative-proven-composable-host/tickets/epic-42-measured-oversight-halt-and-stop/arch-epic-epic-42-measured-oversight-halt-and-stop/contract.yaml", "crates/maos-bin/src/supervision.rs", "crates/maos-bin/src/operator_door.rs", "crates/maos-bin/src/quarantine.rs", "crates/maos-bin/src/admission.rs", "crates/maos-bin/src/halt_carry.rs", "crates/maos-bin/src/directed_task.rs", "crates/maos-kernel-core/src/lifecycle/cli_wrapper/runtime.rs", "crates/maos-kernel-core/src/capability/mod.rs", "crates/maos-cli/src/cli.rs", "docs/controls/failure-modes.toml"]
+after = [0, 2, "35.9", "43.6"]
 hitl = false
 risk = "high"
 refine = true
 plan_checkpoint = true
 references = [
   "architecture — _bmad-output/initiative-proven-composable-host/tickets/epic-42-measured-oversight-halt-and-stop/arch-epic-epic-42-measured-oversight-halt-and-stop/arch-epic-epic-42-measured-oversight-halt-and-stop.md#7-seam-s2-the-stop-sequence",
+  "architecture — _bmad-output/initiative-proven-composable-host/tickets/epic-42-measured-oversight-halt-and-stop/arch-epic-epic-42-measured-oversight-halt-and-stop/arch-epic-epic-42-measured-oversight-halt-and-stop.md#11-seam-s6-oversight-that-depends-on-the-process-it-oversees",
   "architecture — _bmad-output/initiative-proven-composable-host/tickets/epic-42-measured-oversight-halt-and-stop/arch-epic-epic-42-measured-oversight-halt-and-stop/contract.yaml (stop, controls.stop_sequence)",
-  "architecture — _bmad-output/initiative-proven-composable-host/arch-spine-proven-composable-host/arch-spine-proven-composable-host.md (AD-13)",
+  "architecture — _bmad-output/initiative-proven-composable-host/arch-spine-proven-composable-host/arch-spine-proven-composable-host.md (AD-13, AD-1)",
 ]
-notes = ["Waits on OD-3 for the halt fence step only (open); the rest does not wait. Adds the ask `asks/ask-e43-stop-reasons.md`: E43's failure reasons list no stop reason, so `settle_tasks` needs one before it can end a running task honestly; until E43 answers the step uses `spirit_unloaded` and the story says so. The proposed step budgets are planning constants; 42.5 replaces them."]
+notes = ["Waits on OD-3 (open) for the `halt_pending` reason only. The largest story; the plan checkpoint may split the offline kill into its own. The one kernel edit (`runtime.rs:724-732`, a process-group leader) is forecast +2 lines and offset in this story or the story stops; if the bug ticket `asks/bug-worker-grandchild-survives-kill.md` is filed and lands first, this story only calls it. Adds the asks `asks/ask-e43-stop-reasons.md` (a stop reason; until E43 answers `settle_tasks` uses `spirit_unloaded` and says so). The proposed step budgets are planning constants that 42.2 replaces."]
 
 [[entry]]
-id = 4
+id = 5
 type = "story"
-title = "A provider or MCP call in flight is cancelled by a stop, and spend after a stop is counted"
-description = "Add one in-flight registry in `maos-bin` keyed by spirit pid and a scoped wrapper of the policed port that registers a `CallScope` for each Provider and Mcp request, so that `cancel_inflight` shuts the sockets. A call whose scope cannot register is refused before its first byte. No wall deadline is added. A response that arrives after a stop is withheld as today and the cost frames written after the stop request are counted as `spend_after_stop` and published. Control row `inflight_cancel`. If the kernel's synchronous provider call cannot take a scope without a kernel edit, the story stops and carries an AD-1 ledger entry with the non-kernel alternative it rejected."
-verify = "A provider server that accepts and never answers: the call ends within the cancel budget of a stop and the Spirit's thread is released; a provider that answers after the stop returns nothing to the Spirit and the late cost is counted; the same for an MCP server on the live path; a request whose scope cannot register is refused with `inflight_scope_refused` before a byte is sent; calls that finish normally behave as before and the cost rows are unchanged. Planted red: registration dropped, and the stuck-provider case outlasts the declared bound."
+title = "A provider, MCP or A2A call in flight is cancelled by a stop, a stdio server is killed with its group, and spend after a stop is counted"
+description = "Add one in-flight registry in `maos-bin` keyed by Spirit, a decorator that sets the calling Spirit's call scope for the Host's inference port and for the MCP and outbound A2A senders, and a scoped wrapper of the policed port that registers a `CallScope` for each Provider, Mcp-over-HTTP and outbound A2A request, so that `cancel_inflight` shuts the sockets. Register every stdio MCP server with its process group so a stop kills it. A call whose scope cannot register is refused before its first byte. No wall deadline is added. A response that arrives after a stop is withheld as today; the cost frames written after the stop request are counted and printed in the verdict as `spend_after_stop` beside the calls in flight. Control row `inflight_cancel`. If the 42.2 probe says the kernel's synchronous provider call cannot take a scope without a kernel edit, the story stops and carries an AD-1 ledger entry with the non-kernel alternative it rejected."
+verify = "A provider, an MCP HTTP server and an outbound A2A peer that accept and never answer: each call ends within the cancel budget of a stop and the Spirit's thread is released; a stdio MCP server that ignores EOF is killed with its group and no process of it remains; a provider that answers after the stop returns nothing to the Spirit and the late cost is counted and printed; a request whose scope cannot register is refused with `inflight_scope_refused` before a byte is sent; calls that finish normally behave and cost as before. Planted red: registration dropped, and the stuck-provider case outlasts the declared bound."
 covers = ["E42-REQ-05"]
 okrs = ["OKR-6"]
 invariants = ["INV-5", "INV-3", "INV-9"]
-context = ["_bmad-output/initiative-proven-composable-host/tickets/epic-42-measured-oversight-halt-and-stop/arch-epic-epic-42-measured-oversight-halt-and-stop/contract.yaml", "crates/maos-bin/src/outbound_io.rs", "crates/maos-bin/src/provider_catalog.rs", "crates/maos-bin/src/mcp_live.rs", "crates/maos-bin/src/butler_lanes.rs", "crates/maos-domain/src/ports/mcp.rs", "crates/maos-secrets/src/timed_http.rs", "crates/maos-kernel-core/src/inference/mod.rs", "crates/maos-kernel-core/src/io/mod.rs"]
-after = [3]
+context = ["_bmad-output/initiative-proven-composable-host/tickets/epic-42-measured-oversight-halt-and-stop/arch-epic-epic-42-measured-oversight-halt-and-stop/contract.yaml", "crates/maos-bin/src/outbound_io.rs", "crates/maos-bin/src/provider_catalog.rs", "crates/maos-bin/src/mcp_live.rs", "crates/maos-bin/src/a2a_outbound.rs", "crates/maos-bin/src/butler_lanes.rs", "crates/maos-mcp/src/transport/stdio.rs", "crates/maos-domain/src/ports/mcp.rs", "crates/maos-kernel-core/src/inference/mod.rs"]
+after = [4]
 hitl = false
 risk = "high"
 refine = true
@@ -110,41 +134,42 @@ references = [
   "architecture — _bmad-output/initiative-proven-composable-host/tickets/epic-42-measured-oversight-halt-and-stop/arch-epic-epic-42-measured-oversight-halt-and-stop/arch-epic-epic-42-measured-oversight-halt-and-stop.md#6-seam-s1-what-a-stop-is-and-what-is-in-flight",
   "architecture — _bmad-output/initiative-proven-composable-host/tickets/epic-42-measured-oversight-halt-and-stop/arch-epic-epic-42-measured-oversight-halt-and-stop/contract.yaml (inflight_registry, controls.inflight_cancel)",
 ]
-notes = ["Waits on OD-4 (open): under A a withheld response is not an effect and spend is counted; under B cancellation of provider calls becomes mandatory for `effective`. Which MCP paths already run on `TimedHttpScoped` is unconfirmed (only `butler_lanes.rs:703` and `:716` found)."]
+notes = ["Waits on OD-4 (open): under A a withheld response is not an effect and spend is printed; under B cancellation of provider calls becomes mandatory for `effective`. The outbound A2A call and the stdio server are v1.1.0 additions (`a2a_outbound.rs:285-294`; `stdio.rs:25-27, 59-66`). Which MCP paths already run on `TimedHttpScoped` is unconfirmed (only `butler_lanes.rs:703` and `:716` found)."]
 
 [[entry]]
-id = 5
+id = 6
 type = "story"
-title = "The stop-latency harness times a stop from outside the Host and publishes the measured P99 beside its declared bound"
-description = "Build the harness: a separate effect-sink process on one monotonic clock, runners that emit an effect every millisecond, the classes native Worker ignoring SIGTERM, container Worker, WASM guest in a loop, a provider that never answers, an MCP server that never answers and a Spirit with a second Worker under another token, at load L1 (idle) and L2 (eight Spirits with four calls in flight and log appends at the E36 harness rate). T0 is the harness timestamp before the revocation is sent; latency is the last arrival minus T0; any arrival after the verdict `effective` or in a 2 s quiet window is a leak. The first run is the spine's SQ-1 spike on the primitives alone and records whether 100 ms is reachable before any bound is declared. The published rule is 299 stops per cell, all within the declared bound for P99 at 95% confidence, otherwise the observed P99 and the count. Add the `stop-latency` CI job and `docs/testing/e42-stop-bound.md`."
-verify = "On the frozen `stop-bound-v1` scenarios the harness prints, per class and load, n, the observed P99, the maximum, the declared bound and the leak count; every cell has n at or above 299; a runner that keeps emitting after the verdict is a leak and fails the run; planted reds: the stop verdict returns before the last effect (leak), a stop step skipped for the container class (latency above bound), a sink on a different clock (the harness refuses mismatched clocks). The page names the runner class and the spike's verdict on 100 ms. The quiet-machine run is done once by a person and its numbers committed."
+title = "The stop-latency harness times a stop from outside the Host with a process that does not obey"
+description = "Build the harness: a separate effect-sink process on one monotonic clock; unmediated effects (the process connects to the sink itself) for the native and container classes, and a separate mediated class that proves the fence only; the classes native Worker ignoring SIGTERM, native Worker with a forking grandchild, container Worker, WASM guest in a loop, provider, MCP HTTP, MCP stdio and A2A peer that never answer, a Spirit with a second Worker under another token and a wide tree of eight Workers one of which forks, at load L1 and L2, with the door, the budget denial and the quarantine each timed as the trigger; cells with the log writer held by a scrub, an expiry step, an export and a task-store commit; and a cell where the Host is killed between intent and record. T0 is the harness timestamp before the trigger; latency is the last arrival minus T0; a leak is an arrival after the verdict or in a 2 s quiet window; a survivor is a process of the tree after the verdict, checked from outside. The sample rule is 299 stops per cell, with the pre-declared extension to 473 stops and at most one miss. Add the `stop-latency` CI job (a labelled regression run) and `docs/testing/e42-stop-bound.md` with the quiet-machine run by a person and the bound declared after the spike."
+verify = "On the frozen `stop-bound-v1` scenarios the harness prints per cell n, observed P99, maximum, declared bound, leaks and survivors; every cell has n at or above 299 and zero survivors and leaks; a cell with one miss extends once and a second miss publishes the observed P99; planted reds: a stop verdict returned before the last effect (leak), a tree kill that signals the direct child only (the forking-grandchild cell shows a survivor), a mediated-only effect on a native class (refused as a class definition), a sink on another clock (the harness refuses), a stop that takes the held writer's lock (the bound is missed by the hold time). The page names the runner class, CPU, kernel, container runtime version and pidfd, and the spike's verdict on 100 ms."
 covers = ["E42-REQ-06"]
-okrs = ["OKR-6"]
-invariants = ["INV-5", "INV-8"]
-context = ["_bmad-output/initiative-proven-composable-host/tickets/epic-42-measured-oversight-halt-and-stop/arch-epic-epic-42-measured-oversight-halt-and-stop/contract.yaml", "crates/maos-bench", "crates/maos-bin/src/stop_sequence.rs", "crates/maos-wasm-host/src/adapter.rs", ".github/workflows/perf.yml", "docs/testing"]
-after = [3, 4]
+okrs = ["OKR-6", "OKR-1"]
+invariants = ["INV-5", "INV-6", "INV-8"]
+context = ["_bmad-output/initiative-proven-composable-host/tickets/epic-42-measured-oversight-halt-and-stop/arch-epic-epic-42-measured-oversight-halt-and-stop/contract.yaml", "crates/maos-bench", "crates/maos-bin/src/stop_sequence.rs", "crates/maos-tlog/src/scrub.rs", "crates/maos-tlog/src/expiry.rs", "crates/maos-iac/src/adapter/transparency_log/export.rs", ".github/workflows/perf.yml", "docs/testing"]
+after = [4, 5, "36.2B", "36.2B2", "36.3", "43.2"]
 hitl = true
 risk = "high"
 refine = true
 plan_checkpoint = true
 references = [
   "architecture — _bmad-output/initiative-proven-composable-host/tickets/epic-42-measured-oversight-halt-and-stop/arch-epic-epic-42-measured-oversight-halt-and-stop/arch-epic-epic-42-measured-oversight-halt-and-stop.md#8-seam-s3-the-stop-latency-harness",
+  "architecture — _bmad-output/initiative-proven-composable-host/tickets/epic-42-measured-oversight-halt-and-stop/arch-epic-epic-42-measured-oversight-halt-and-stop/arch-epic-epic-42-measured-oversight-halt-and-stop.md#10-seam-s5-a-stop-behind-a-held-writer-and-a-host-that-dies-mid-stop",
   "architecture — _bmad-output/initiative-proven-composable-host/tickets/epic-42-measured-oversight-halt-and-stop/arch-epic-epic-42-measured-oversight-halt-and-stop/contract.yaml (harness)",
   "architecture — _bmad-output/initiative-proven-composable-host/arch-spine-proven-composable-host/arch-spine-proven-composable-host.md (AD-13, SQ-1)",
 ]
-notes = ["Waits on OD-2 and OD-4 (open): the runner class and the grading rule are the operator's. The 4,186 stops total (299 by seven classes by two loads, the foreign-agent class counted here and measured in 42.6) is a planning figure; the run needs the machine quiet for its duration, so it is a scheduled run by a person, not part of the hermetic tier."]
+notes = ["Waits on OD-2 and OD-4 (open): the runner class, the grading rule and what counts as an effect are the operator's. The total is a planning figure of about ten thousand stops for the classes here and needs the machine quiet for its whole duration, so it is a scheduled run by a person and not part of the hermetic tier. The held-writer cells replace the old 42.7: the E36 operations are reached through the ids in `after`; their writer-lock hold times are unconfirmed and are measured first. 299 stops all within the bound give 0.0495, and the extension gives 0.0498 (design section 8)."]
 
 [[entry]]
-id = 6
+id = 7
 type = "story"
 title = "A foreign agent is stopped by container kill inside the same bound and the same harness"
-description = "Register E38's hooks (`fence_gate`, `revoke_run_authority`, `cancel_inflight`, `terminate_process_tree`, `verify_terminated`) as the foreign steps of the stop sequence, so that `stop_foreign_run` is called by the one function and not on its own. Add the foreign-agent class to the harness with the pinned Docker Agent and its scripted backend, and measure the container kill. SIGTERM and `session/cancel` are sent but never relied on; a cancelled stop reason proves neither a halt nor that the process is dead."
-verify = "With the real pinned agent in its container, a revocation during a turn ends the effect stream within the declared bound over 299 stops at each load; a stop sent only as `session/cancel` is shown to leave the process alive and the sequence kills it anyway; an operation dispatched and unsettled is `ambiguous`; a hold still pending is invalidated before the stop is acknowledged. Planted red: the container kill step removed, and the agent outlasts the bound."
+description = "Register E38's hooks (`fence_gate`, `revoke_run_authority`, `cancel_inflight`, `terminate_process_tree`, `verify_terminated`) as the foreign steps of the stop sequence, so that `stop_foreign_run` is called by the one function and not on its own. Add the foreign-agent class to the harness with the pinned Docker Agent and its scripted backend, with unmediated effects from the agent's container, and measure the container kill. SIGTERM and `session/cancel` are sent but never relied on; a cancelled stop reason proves neither a halt nor that the process is dead."
+verify = "With the real pinned agent in its container, a stop during a turn ends the effect stream within the declared bound over 299 stops at each load and trigger, with zero survivors; a stop sent only as `session/cancel` is shown to leave the process alive and the sequence kills it anyway; an operation dispatched and unsettled is `ambiguous`; a hold still pending is invalidated before the stop is acknowledged. Planted red: the container kill step removed, and the agent outlasts the bound."
 covers = ["E42-REQ-07"]
 okrs = ["OKR-6", "OKR-3"]
 invariants = ["INV-3", "INV-5"]
 context = ["_bmad-output/initiative-proven-composable-host/tickets/epic-42-measured-oversight-halt-and-stop/arch-epic-epic-42-measured-oversight-halt-and-stop/contract.yaml", "_bmad-output/initiative-proven-composable-host/tickets/epic-38-host-foreign-agents/arch-epic-epic-38-host-foreign-agents/contract.yaml", "crates/maos-bin/src/stop_sequence.rs", "crates/maos-bench"]
-after = [5]
+after = [6, "38.9"]
 hitl = true
 risk = "high"
 refine = true
@@ -152,39 +177,19 @@ references = [
   "architecture — _bmad-output/initiative-proven-composable-host/tickets/epic-42-measured-oversight-halt-and-stop/arch-epic-epic-42-measured-oversight-halt-and-stop/arch-epic-epic-42-measured-oversight-halt-and-stop.md#6-seam-s1-what-a-stop-is-and-what-is-in-flight",
   "architecture — _bmad-output/initiative-proven-composable-host/tickets/epic-38-host-foreign-agents/arch-epic-epic-38-host-foreign-agents/contract.yaml (foreign_stop_hooks)",
 ]
-notes = ["Needs E38's story that owns the hooks (the E38 contract calls it 38.9). Epic 42's `after` list in `tickets/tickets.toml` does not name epic 38, so the edge is recorded here and the id is not in `after`; the report to Main asks for the epic edge."]
-
-[[entry]]
-id = 7
-type = "story"
-title = "A stop that arrives during a scrub, an expiry, an export or a store commit meets the bound and leaves each operation whole"
-description = "Inject a stop at each phase of the four operations: a scrub, an expiry step, an evidence export and a task-store commit. Prove that the stop's kill steps touch no lock the operation holds, that the operation completes or resumes to the same end state, that the stop's own rows are written after the operation releases the writer within a stated wait, and that no stop row is lost if the Host dies between the action and its rows."
-verify = "For each operation and each named phase the frozen scenarios show: the effect stream ends within the declared bound; the operation's end state equals the end state without a stop (or resumes to it after a restart); the stop's rows appear after the operation releases and within the stated wait; a Host kill between the action and the rows leaves a restart that finds the stop request and records it. Planted red: a kill step edited to take the operation's writer lock, and the bound is missed by the operation's hold time."
-covers = ["E42-REQ-08"]
-okrs = ["OKR-6", "OKR-1"]
-invariants = ["INV-5", "INV-6"]
-context = ["_bmad-output/initiative-proven-composable-host/tickets/epic-42-measured-oversight-halt-and-stop/arch-epic-epic-42-measured-oversight-halt-and-stop/contract.yaml", "crates/maos-bin/src/stop_sequence.rs", "crates/maos-tlog/src/cycle_lock.rs", "crates/maos-tlog/src/erasure_lock.rs", "crates/maos-tlog/src/scrub.rs", "crates/maos-tlog/src/expiry.rs", "crates/maos-iac/src/adapter/transparency_log/export.rs"]
-after = [5]
-hitl = false
-risk = "medium"
-refine = true
-references = [
-  "architecture — _bmad-output/initiative-proven-composable-host/tickets/epic-42-measured-oversight-halt-and-stop/arch-epic-epic-42-measured-oversight-halt-and-stop/arch-epic-epic-42-measured-oversight-halt-and-stop.md#10-seam-s5-a-stop-during-a-scrub-an-expiry-an-export-or-a-store-commit",
-  "architecture — _bmad-output/initiative-proven-composable-host/tickets/epic-42-measured-oversight-halt-and-stop/arch-epic-epic-42-measured-oversight-halt-and-stop/contract.yaml (stop_during_operations)",
-]
-notes = ["The E36 operations are reached through epics 43 and 39 and are not named in epic 42's `after`; the writer-lock hold times are unconfirmed and this story measures them first. Which of the four operations exist in the main-line tree at build time is confirmed by the plan checkpoint."]
+notes = ["Needs E38's 38.9 (provide the foreign-run hooks the shared stop sequence calls); the epic edge to 38 is now declared in `tickets/tickets.toml`. Kept apart from 42.6 because it needs the real agent and 38.9. The agent runs against a scripted local backend; no paid call."]
 
 [[entry]]
 id = 8
 type = "story"
-title = "Every closed control in the table lists a fault-injection test and a plant that makes it fail"
-description = "Extend `xtask check-failure-modes` with `fault-injection-empty`, `fault-plant-missing` and `plant-not-applicable`; add a plant file per row under `docs/controls/plants/`; add a nightly job that applies each plant to a scratch checkout, runs only that row's fault-injection tests and requires a failure. Add the rows `halt` and `stop_sequence` (the first from this story, the second from 42.3's work) and retrofit every closed row of the table at this story's start; record the row count then in the contract. Under OD-6 B add rows for `pdp`, `approval_hold`, `log_write`, `kms` and `consent`, each with a closed-failure statement, reusing the fault tests that already exist outside the table for PDP and KMS."
-verify = "The table at the story's exit has no closed row with an empty `fault_injection`; `cargo xtask check-failure-modes` fails each planted case by name: a closed row with an empty list, a row with no plant file, a plant that does not apply, a plant that touches no file with the row's marker; the nightly job proves, for every row, that its plant turns at least one listed test red. The record states today's count (8 rows, none proven, on the main line at inception) and the count at exit."
-covers = ["E42-REQ-09"]
+title = "Every closed control lists one fault-injection test per condition and a plant that makes it fail"
+description = "Extend `xtask check-failure-modes` with `fault-injection-empty`, `conditions-missing`, `condition-untested`, `fault-plant-missing` and `plant-not-applicable`; make `undecidable` a list of conditions with one fault-injection test each; add a plant file per row under `docs/controls/plants/`; run every plant nightly and, in CI, the plants of the rows whose marker file a change touches; publish proven n of m conditions, the default state of each switch and the open hole rows. Add the rows `halt`, `stop_sequence` and `inflight_cancel` (the last two with their stories' conditions). Add a counted `retrofit_pending` list for the rows still without fault injection (E35's eight at inception, per `asks/ask-e35-fault-injection-retrofit.md`); the gate passes with it and the release journey requires it empty. Under OD-6 B add closed rows `pdp`, `approval_hold`, `log_write`, `kms` and `consent`, each with its conditions and a closed-failure statement, reusing the fault tests that already exist outside the table for PDP and KMS."
+verify = "`cargo xtask check-failure-modes` fails each planted case by name: a closed row with an empty list, a row whose `undecidable` is free text, a condition with no test, a row with no plant, a plant that does not apply, a plant that touches no marker file; the nightly job proves for every row that its plant turns at least one listed test red; the CI subset runs the plants of a touched row. The page prints proven n of m conditions, the switch defaults and the open holes, and the record states the table's row count at the story's start (8 on the main line at inception, none proven) and at its exit."
+covers = ["E42-REQ-08"]
 okrs = ["OKR-1"]
 invariants = ["INV-5", "INV-8"]
 context = ["_bmad-output/initiative-proven-composable-host/tickets/epic-42-measured-oversight-halt-and-stop/arch-epic-epic-42-measured-oversight-halt-and-stop/contract.yaml", "xtask/src/check_failure_modes.rs", "docs/controls/failure-modes.toml", "crates/maos-pdp/tests/deny_fault_inject.rs", "crates/maos-secrets/tests/kms_fault_inject.rs", ".github/workflows"]
-after = [0, 3]
+after = [0, 4]
 hitl = false
 risk = "high"
 refine = true
@@ -194,19 +199,19 @@ references = [
   "architecture — _bmad-output/initiative-proven-composable-host/tickets/epic-42-measured-oversight-halt-and-stop/arch-epic-epic-42-measured-oversight-halt-and-stop/contract.yaml (fault_injection, controls)",
   "architecture — _bmad-output/initiative-proven-composable-host/arch-spine-proven-composable-host/arch-spine-proven-composable-host.md (AD-11)",
 ]
-notes = ["The five extra rows wait on OD-6 (open); the gate and the retrofit do not. The plan checkpoint splits the five rows into a second story if the retrofit alone is more than one agent's work. A control added by a later epic is proven by that epic (AD-11); this story counts the rows at its own start and the release journey counts them again."]
+notes = ["The five extra rows wait on OD-6 (open); the gate and the three own rows do not. The retrofit of E35's eight rows is E35's (`asks/ask-e35-fault-injection-retrofit.md`); this story carries them as `retrofit_pending`. The plan checkpoint splits the five rows into a second story if the gate alone is more than one agent's work. The checker today accepts an empty list and runs no test (`xtask/src/check_failure_modes.rs:75`, `:478-500`, `:666-668`)."]
 
 [[entry]]
 id = 9
 type = "story"
-title = "The release journey halts a task, shows a remote caller needs-input, stops within the published bound and reads both OKRs"
-description = "Extend the release journey: a Spirit raises a halt on a task that the task store holds as `halted`; an outside A2A caller sees the needs-input word and not a timeout; the operator revokes through the door; the stop is `effective` within the published bound with no arrival after it; the evidence bundle verifies offline and carries the halt and stop rows. Publish the OKR-5 and OKR-6 readings from the committed runs, count the table's controls proven by fault injection, and check the epic's kernel ledger nets to at most zero with `xtask kloc-check`. Write the epic's claims and boundaries."
-verify = "On a clean runner the journey passes end to end; planted reds: a halt shown to the caller as a timeout, a stop whose verdict precedes the last effect, a missing stop row in the bundle, a closed control with no fault test, a kernel line added without a matching removal. The page states the OKR-5 and OKR-6 band each figure earns and the claims that stay outside it."
-covers = ["E42-REQ-10"]
+title = "The release journey halts a task, stops within the published bound, kills a stopped Host's survivors offline and reads both OKRs"
+description = "Extend the release journey: a Spirit raises a halt on a task the task store holds as `halted`; an outside A2A caller sees the needs-input word and not a timeout; the operator stops the Spirit through the door; the stop is `effective` within the published bound with no arrival and no survivor after it; a Host restart leaves the Spirit fenced until `quarantine-release`; the Host is then SIGSTOPped and `maosctl stop --offline` kills the recorded survivors; the evidence bundle verifies offline and carries the halt and stop rows. Publish the OKR-5 and OKR-6 readings from the committed runs, check the retrofit list is empty and state proven n of m conditions, and check the epic's kernel ledger with `xtask kloc-check`. Write the epic's claims and boundaries."
+verify = "On a clean runner the journey passes end to end; planted reds: a halt shown to the caller as a timeout, a stop verdict that precedes the last effect, a survivor of the tree after `effective`, a restart that lifts the stop, an offline stop that kills a reused pid, a missing stop row in the bundle, a `retrofit_pending` list that is not empty, a kernel line added without a matching removal. The page states the OKR-5 and OKR-6 band each figure earns and the claims that stay outside it."
+covers = ["E42-REQ-09"]
 okrs = ["OKR-5", "OKR-6", "OKR-1"]
 invariants = ["INV-3", "INV-4", "INV-5", "INV-9"]
 context = ["_bmad-output/initiative-proven-composable-host/tickets/epic-42-measured-oversight-halt-and-stop/arch-epic-epic-42-measured-oversight-halt-and-stop/contract.yaml", "crates/maos-journey-test", "crates/maos-bin/src/stop_sequence.rs", "docs/testing", "xtask/src/check_failure_modes.rs"]
-after = [2, 6, 7, 8, "39.2"]
+after = [3, 7, 8, "39.2"]
 hitl = true
 risk = "medium"
 refine = true
@@ -214,4 +219,4 @@ references = [
   "architecture — _bmad-output/initiative-proven-composable-host/tickets/epic-42-measured-oversight-halt-and-stop/arch-epic-epic-42-measured-oversight-halt-and-stop/arch-epic-epic-42-measured-oversight-halt-and-stop.md#17-slices-and-lanes",
   "prd — _bmad-output/initiative-proven-composable-host/prd-proven-composable-host/prd-proven-composable-host.md (UJ-3)",
 ]
-notes = ["The release journey does not wait on an open decision beyond those that gate 42.2 and 42.5. If OD-6 is A the journey counts the smaller table. The claims and boundaries in the contract are written into the release record here."]
+notes = ["The remote-caller leg uses E39's A2A face (39.2); the A2A real case is not required. The journey does not wait on an open decision beyond those that gate 42.3 and 42.6. If OD-6 is A the journey counts the smaller table; the page says which. The offline kill is tested once against a stopped Host; it is not timed."]

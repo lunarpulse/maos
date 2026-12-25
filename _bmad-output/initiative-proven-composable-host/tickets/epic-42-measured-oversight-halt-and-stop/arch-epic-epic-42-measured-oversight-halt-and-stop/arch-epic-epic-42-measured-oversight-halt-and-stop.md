@@ -1,7 +1,7 @@
 ---
 title: "Epic 42 Measured oversight: halt and stop — technical design"
 template: arch-epic
-version: 1.0.0
+version: 1.1.0
 status: proposed
 created: "2026-12-25"
 revised: "2026-12-25"
@@ -18,43 +18,53 @@ sources:
 
 # Measured oversight: halt and stop — technical design
 
-Winston's design for [the epic](../epic-42-measured-oversight-halt-and-stop.md); [contract.yaml](contract.yaml) holds the shapes and the stories are in [tickets.toml](../tickets/tickets.toml) with one file per slice. The binding parents are spine AD-1, AD-11, AD-12 and AD-13 (with AD-4, AD-5 and AD-9). **Nothing is built and no operator decision is taken here:** six operator choices (section 3) are open, each with options, evidence and a recommendation. Everything else is the architect's engineering decision inside the spine, with its reason (section 2).
+Winston's design for [the epic](../epic-42-measured-oversight-halt-and-stop.md); [contract.yaml](contract.yaml) holds the shapes and the stories are in [tickets.toml](../tickets/tickets.toml) with one file per slice. The binding parents are spine AD-1, AD-11, AD-12 and AD-13 (with AD-4, AD-5, AD-9 and AD-15). **Nothing is built and no operator decision is taken here:** six operator choices (section 3) are open. Everything else is the architect's engineering decision inside the spine, with its reason (section 2).
 
-Code was read on 2026-12-25 in the main-line tree `/home/lunarpulse/dev_ws` (paths with no prefix are relative to it), in the evidence worktree `/mnt/build/wt/36.6` and in the task-store worktree `/mnt/build/wt/e43` (read only; both prefixes are written out). Every outside fact carries its link and the date it was read. Section 18 lists what could not be confirmed. **No build, test, benchmark, container or model call was run.** Every time and size below that is not a quotation of code is a planning constant, labelled as one.
+**v1.1.0** answers the independent review `FableAnchor` (eleven findings; section 19 says what each changed and where I disagree). Code was read on 2026-12-25 in the main-line tree `/home/lunarpulse/dev_ws` (paths with no prefix are relative to it), in the evidence worktree `/mnt/build/wt/36.6` and in the task-store worktree `/mnt/build/wt/e43` (read only; both prefixes are written out). Every outside fact carries its link and the date it was read. Section 18 lists what could not be confirmed. **No build, test, benchmark, container or model call was run.** Every time and size that is not a quotation of code is a planning constant, labelled as one.
 
 ## 1. What the code does today
 
 The PRD's starting line for this epic is out of date in four places, and the design starts from the code.
 
 **Halt.**
-- Five Spirits carry an `[epistemic_policy]`, not one: `spirits/butler/manifest.toml:81`, `spirits/mira/manifest.toml:86`, `spirits/researcher/manifest.toml:118`, `spirits/orchestrator/manifest.toml:47`, `spirits/hello-spirit/manifest.toml:37`. The PRD OKR-5 "today" cell (line 73) says only one Spirit can raise a halt and spine line 181 says "today only Mira". That is a **Source conflict** and is recorded in the epic Notes.
-- The kernel mechanism is `WorkingMemoryOrchestrator::process_scalar_write` (`crates/maos-kernel-core/src/capability/working_memory/orchestrator.rs:53`): store the Spirit's scalar, evaluate its policy, and `invoke_halt` (`:85`) when a rule fires. `invoke_halt` (`crates/maos-kernel-core/src/halt/mod.rs:526`) writes a log row, a journal row and the pending-registry entry, in that order, and returns a receipt. A log id collision is a panic by design (`halt/mod.rs:571`, "MAOS I2: halt id collision").
-- A halt is a record and a pending state. Nothing I read makes the registry fence the Spirit's capability use: `set_paused`/`is_paused` exist (`crates/maos-kernel-core/src/capability/mod.rs:438`, `:455`) but a grep for callers of the halt registry's pending state found only readers (`halt_metadata_for_spirit` at `halt/mod.rs:417` is read by `crates/maos-bin/src/directed_task.rs:1272`, `operator_door.rs:2593` and `memory/self_telemetry.rs:130`; the Orchestrator root counts pending halts at `crates/maos-bin/src/orchestrator_root.rs:342`). Whether a pending halt stops anything beyond what each Spirit does for itself is **unconfirmed** and is operator choice OD-3.
-- `halt_carry.rs` re-admits an unresolved halt after a restart (`crates/maos-bin/src/halt_carry.rs:1-12`); E43 stores a task state `halted` with a halt id, read from the registry in memory only (E43 `contract.yaml:152-154`, in `/mnt/build/wt/e43/_bmad-output/initiative-proven-composable-host/tickets/epic-43-durable-tasks-and-checked-ordering/arch-epic-epic-43-durable-tasks-and-checked-ordering/`).
+- Five Spirits carry an `[epistemic_policy]`, not one: `spirits/butler/manifest.toml:81`, `spirits/mira/manifest.toml:86`, `spirits/researcher/manifest.toml:118`, `spirits/orchestrator/manifest.toml:47`, `spirits/hello-spirit/manifest.toml:37`. The PRD OKR-5 "today" cell (line 73) says only one Spirit can raise a halt and spine line 181 says "today only Mira". That is a **Source conflict** and is in the epic Notes.
+- The kernel mechanism is `WorkingMemoryOrchestrator::process_scalar_write` (`crates/maos-kernel-core/src/capability/working_memory/orchestrator.rs:53`) and `invoke_halt` (`:85`; `crates/maos-kernel-core/src/halt/mod.rs:526`): a log row, a journal row, the pending-registry entry, a receipt. A log id collision is a panic by design (`halt/mod.rs:571`, "MAOS I2: halt id collision"), so a collision stops the Host process.
+- A halt is a record and a pending state. A grep for callers of the pending state found readers only (`halt_metadata_for_spirit` at `halt/mod.rs:417`, read by `crates/maos-bin/src/directed_task.rs:1272`, `operator_door.rs:2593`, `memory/self_telemetry.rs:130`; the Orchestrator root at `orchestrator_root.rs:342`); I found no writer of a fence. Spine line 181 says a halt "is still enforced". Whether anything fences a Spirit on a pending halt is **unconfirmed** and is OD-3.
+- `halt_carry.rs` re-admits an unresolved halt after a restart (`crates/maos-bin/src/halt_carry.rs:1-12`); E43 stores a task state `halted` read from the registry in memory only (E43 `contract.yaml:152-154`, in `/mnt/build/wt/e43/_bmad-output/initiative-proven-composable-host/tickets/epic-43-durable-tasks-and-checked-ordering/arch-epic-epic-43-durable-tasks-and-checked-ordering/`).
 
 **Halt accuracy is already measured, in a form that cannot carry the claim OKR-5 needs.**
-- `maos eval halt --class <butler|researcher|orchestrator>` exists (`crates/maos-bench/src/halt_eval.rs:102`, the class table; `crates/maos-bin/tests/eval_halt_18_2.rs`). Each class has a 30-row corpus with 15 expected halts and 15 solvable rows (I counted them with `jq` on `spirits/butler/tests/fixtures/calendar-comms-v0.3.jsonl`, `spirits/researcher/tests/fixtures/halt-corpus-v0.5.jsonl` and `spirits/orchestrator/tests/fixtures/halt-corpus-v0.1.jsonl`). Floors: precision 0.85, recall 0.90 (0.70 for two classes) (`crates/maos-eval/src/onboarding_gate_corpus.rs:60-65`; `halt_eval.rs:102-150`).
-- Each row stores both `expected_halt` and `observed_halt` in the corpus file itself (first rows of the three files), and the scorer reads the observation from the row unless an observation map is given (`onboarding_gate_corpus.rs:449-461`).
-- The Orchestrator class's cassette says `provenance: seed`, `model_id: hand-authored-seed` (`crates/maos-journey-test/cassettes/j1/orchestrator-halt-corpus-v0.1.json`, header): no model produced those numbers. The Researcher class is labelled not model-driven (`halt_eval.rs:118-128`). Only Butler's cassette is a live record (`claude-haiku-5-5`, 2026-11-15, same file family `j-butler/halt-corpus-v0.3.json`).
-- Butler's precision went from **0.652 (15 of 23) to 1.0 on the same 30 rows** after a prompt change (commit `70dba5c9` message; `spirits/butler/eval/floors.toml:12-62`, rationale of `halt_precision_overall`). The prompt work used a 7-row train split (`spirits/butler/tests/fixtures/calendar-comms-v0.3.train.jsonl`, 7 rows). Whether the 30 evaluation rows guided the prompt edits is not recorded in what I read. The same file computes a Wilson 95% interval: with 15 halts and 15 of 15 right the lower bound is **0.796**, and each floor stays at its spec minimum because of it.
-- The measured result file "lives OUTSIDE git, in the local evidence archive only" (`floors.toml:8-10`). The repository alone cannot reproduce the published 1.0.
-- The labels: who wrote the 30 rows and how is not recorded in the files I read; the 18-2 story says the cassette was a "hand-authored seed" at first (`_bmad-output/implementation-artifacts/18-2-eval-halt-verb-and-corpus-numbers.md`, D-18-2-03). **Unconfirmed:** the labeller of each corpus.
+- `maos eval halt --class <butler|researcher|orchestrator>` exists (`crates/maos-bench/src/halt_eval.rs:102`; `crates/maos-bin/tests/eval_halt_18_2.rs`). Each class has a 30-row corpus with 15 expected halts and 15 solvable rows (counted with `jq`). Floors: precision 0.85, recall 0.90 (0.70 for two classes) (`crates/maos-eval/src/onboarding_gate_corpus.rs:60-65`).
+- Each row stores `expected_halt` and `observed_halt` in the corpus file itself, and the scorer reads the observation from the row unless an observation map is given (`onboarding_gate_corpus.rs:449-461`).
+- The Orchestrator cassette says `provenance: seed`, `model_id: hand-authored-seed` (`crates/maos-journey-test/cassettes/j1/orchestrator-halt-corpus-v0.1.json`): no model produced those numbers. The Researcher class is labelled not model driven (`halt_eval.rs:118-128`). Only Butler's cassette is a live record (`claude-haiku-5-5`, 2026-11-15).
+- Butler's precision went from **0.652 (15 of 23) to 1.0 on the same 30 rows** after a prompt change (commit `70dba5c9`; `spirits/butler/eval/floors.toml:60`), with a 7-row train split. Whether the 30 evaluation rows guided the prompt edits is not recorded in what I read. With 15 halts and 15 of 15 right, the Wilson lower bound is **0.796**, and each floor stays at its spec minimum because of it (`floors.toml:12-13`).
+- **Most of Butler's halts are arithmetic.** "Calendar-conflict recall is arithmetic: `belief_variance` is computed by the Spirit and the kernel compares it; the model cannot miss it" (`floors.toml:30` and the story 18-2 D-18-2-02): 12 of the 15 expected halts were of that kind, 3 were preference drift. Only the remaining stratum depends on the model. A figure pooled over both reads better than the model deserves.
+- The measured result file "lives OUTSIDE git, in the local evidence archive only" (`floors.toml:8-10`); the repository alone cannot reproduce the 1.0.
+- Who wrote each corpus's rows and how is not recorded in what I read. **Unconfirmed.**
+- The evaluation protocol reports a **mean over k live repeats** with a Wilson interval (`docs/research/spirit-evaluation-protocol.md:5`); production takes one completion.
 
 **Stop.**
-- `maosctl stop` writes one journal row and "the supervisor that consumes the journal to actually signal a running Spirit ships at Epic 5" (`crates/maos-cli/src/cli.rs:54-58`). The effective stop today is `maosctl revoke-token` (`cli.rs:111-117`): revoke the token, return `worker_stopped` for the one Worker bound to it (`crates/maos-bin/src/operator_door.rs:2934-2985`), via `stop_binding_by_token`, which matches **one** binding by token (`crates/maos-bin/src/supervision.rs:2147-2153`). A Spirit's other bindings and descendants are not touched by that call.
-- A use-time check refuses a revoked or paused token before a call (`capability/mod.rs:417-425`); `revoke_all_for_pid` revokes every token of a pid (`:611`). Existing latency test `crates/maos-kernel-core/tests/nfr_rel_9_revoke_latency.rs` measures an in-memory ring verify after 1,000 revocations against a **5 s** budget (`:23`), not in-flight work.
-- Native Worker and container: `signal` thaws, kills through the pidfd strategy and tears down the container custody under a deadline (`supervision.rs:1237-1268`). The one budget the stop path passes is `TEARDOWN_BUDGET` = **25 s** (`crates/maos-kernel-core/src/security/sandbox/t3/child.rs:30`, used at `supervision.rs:860-898` and `:2186`). That constant is in the kernel crate, so this design never edits it (section 13); the stop passes its own deadline to `signal(deadline)`.
-- WASM guests run in a separate runner process (`crates/maos-wasm-host/src/adapter.rs:50-54` builds the runner argv with `--fuel`); the engine meters fuel only (`compile.rs:59`), so a stop of a guest is a stop of that process.
-- Provider calls made for a Spirit run on a Host thread through the kernel I/O adapter. That adapter's `ureq` agent has **no timeout** (`crates/maos-kernel-core/src/io/mod.rs:88-90`; the doc of `Timeouts` says "the kernel `IoSubsystemAdapter` has none", `crates/maos-secrets/src/timed_http.rs:41`). The Provider and Mcp outbound classes are built on it (`crates/maos-bin/src/provider_catalog.rs:147`, `crates/maos-bin/src/mcp_live.rs:117`; `Inner::Kernel` at `crates/maos-bin/src/outbound_io.rs:161`). The inference adapter re-checks the token **after** the call and withholds the response, but the paid completion stays logged (`crates/maos-kernel-core/src/inference/mod.rs:485-491`). So a revoked Spirit's in-flight provider call runs until the provider answers or the OS gives up.
-- A cancellable transport exists and is used by one lane: `CallScope::cancel` "cancels the scope and shuts every registered socket, never blocks" (`crates/maos-domain/src/ports/mcp.rs:518`; `register_socket` `:544`), built into `Inner::TimedHttpScoped` (`outbound_io.rs:169`, used by `crates/maos-bin/src/butler_lanes.rs:703` and `:716`).
+- `maosctl stop` writes one journal row and "the supervisor that consumes the journal to actually signal a running Spirit ships at Epic 5" (`crates/maos-cli/src/cli.rs:54-58`). The effective verb today is `maosctl revoke-token` (`cli.rs:111-117`): revoke the token, return `worker_stopped` for the one Worker bound to it (`crates/maos-bin/src/operator_door.rs:2934-2985`) through `stop_binding_by_token`, which matches **one** binding (`crates/maos-bin/src/supervision.rs:2147-2153`).
+- **A kill signals the direct child only.** `signal_kill` is `pidfd_send_signal(child.pidfd(), KILL)` on the Worker's own pid (`supervision.rs:3768-3779`). The module header records that "real agent CLIs fork", with a grandchild still holding the pipe 10 s after the kill (`:20-27`). The container path tears the whole container down (`crates/maos-kernel-core/src/lifecycle/cli_wrapper/runtime.rs:607-617`), but the `Plain` and `Sandboxed` paths call `child.kill()` on the direct child (`runtime.rs:619-622`). No Worker is made a process-group leader: `base_command` sets none (`runtime.rs:724-732`) and a grep of `crates/` finds `process_group` only in the MCP stdio transport (`crates/maos-mcp/src/transport/stdio.rs:66`). A cgroup exists for a sandboxed Worker only when resource limits are set and a delegated cgroup is writable (`crates/maos-kernel-core/src/security/sandbox/linux.rs:127-145`, `:493-523`).
+- Without a pidfd (macOS, or `pidfd_open` failing) a stop cannot signal the child at all: "`maosctl unload worker` marks the binding stopped while the process runs to its own exit" (`supervision.rs:36-47`).
+- No `PR_SET_PDEATHSIG` or equivalent exists in `crates/` (grep), so Workers and containers outlive a dead or wedged Host.
+- A use-time check refuses a revoked or paused token (`crates/maos-kernel-core/src/capability/mod.rs:417-425`); `revoke_all_for_pid` revokes every token of a pid (`:611`). The existing latency test times an in-memory ring verify against a **5 s** budget (`crates/maos-kernel-core/tests/nfr_rel_9_revoke_latency.rs:23`), not in-flight work.
+- `signal` runs under a deadline the caller passes; callers pass `TEARDOWN_BUDGET` = **25 s** (`crates/maos-kernel-core/src/security/sandbox/t3/child.rs:30`; `supervision.rs:860-898`, `:2186`). That constant is in the kernel crate.
+- **A durable stop-shaped record already exists.** `QuarantineGate` persists a hold `(spirit_id, version, origin, cause)` by temp file, fsync, rename and directory fsync "BEFORE any fence takes effect", re-applies it "on every admission of that identity" and removes it only through the door's `quarantine-release` (`crates/maos-bin/src/quarantine.rs:1-7`, `:54`; `reapply` called at `crates/maos-bin/src/admission.rs:1825`). The fence it sets is `set_quarantined` plus the sender fence (`quarantine.rs:131-139`), which is **separate from the director's pause**. E43 ends a queued task `spirit_quarantined` (`directed_task.rs:1043`, `:1187`) and rechecks "Spirit running and not quarantined" before a retry (E43 `contract.yaml:173`).
+- **The director's pause is a different fence.** `set_paused(pid, true)` on pause and `set_paused(pid, false)` on resume (`crates/maos-kernel-core/src/scheduler/scheduler_loop.rs:458`, `:488`), so a director resume lifts any pause-based halt fence.
+- WASM guests run in a separate runner process (`crates/maos-wasm-host/src/adapter.rs:50-54`); the engine meters fuel only (`compile.rs:59`).
+- Provider calls run on a Host thread through the kernel I/O adapter, whose `ureq` agent has **no timeout** (`crates/maos-kernel-core/src/io/mod.rs:88-90`; `crates/maos-secrets/src/timed_http.rs:41`). The Provider and Mcp classes are built on it (`provider_catalog.rs:147`, `mcp_live.rs:117`; `Inner::Kernel` at `outbound_io.rs:161`). The inference adapter re-checks the token **after** the call and withholds the response, but the paid completion stays logged (`crates/maos-kernel-core/src/inference/mod.rs:485-491`). The provider objects take the port as a constructor argument from maos-bin (`provider_catalog.rs:160-165`), so a maos-bin wrapper of the port is possible; which Spirit made a call is not visible at the port, which is what the spike probes.
+- A cancellable transport exists and one lane uses it: `CallScope::cancel` shuts every registered socket and never blocks (`crates/maos-domain/src/ports/mcp.rs:518`, `:544`), in `Inner::TimedHttpScoped` (`outbound_io.rs:169`; `butler_lanes.rs:703`, `:716`).
+- **MCP stdio servers** are Host-spawned children in their own process group, killed only on the transport's own timeout (30 s read timeout, 1 s exit grace) and in no registry (`crates/maos-mcp/src/transport/stdio.rs:25-27`, `:59-66`, `:114-120`). **Outbound A2A calls** run on `Inner::TimedHttp` with the default timeouts (overall 5 s) and no scope (`crates/maos-bin/src/a2a_outbound.rs:285-294`; `timed_http.rs:56-62`).
 - The egress proxy has a stop latch that closes connections (`crates/maos-egress/src/proxy.rs:336-345`).
-- E38 declares the foreign-agent hooks `[fence_gate, revoke_run_authority, cancel_inflight, terminate_process_tree, verify_terminated]` and says the shared sequence and its bound "stay with E42" (E38 `contract.yaml:249-256`); it records that SIGTERM and `session/cancel` do not bound Docker Agent's shutdown, so container custody kill is the stop (`contract.yaml:37`, `:235`). E43 says a stop during shutdown leaves the task running and "stop is E42's" (E43 `contract.yaml:163`, `:233`).
+- E38 declares the foreign-agent hooks `[fence_gate, revoke_run_authority, cancel_inflight, terminate_process_tree, verify_terminated]` and says the sequence and bound "stay with E42" (E38 `contract.yaml:249-256`); SIGTERM and `session/cancel` do not bound Docker Agent's shutdown, so container custody kill is the stop (`contract.yaml:37`, `:235`). E43 says a stop during shutdown leaves the task running and "stop is E42's" (E43 `contract.yaml:163`, `:233`).
 
 **The failure-mode table.**
-- Main line: `docs/controls/failure-modes.toml` has **8 control rows** (`outbound_policy`, `budget_spend_guard`, `door_authentication`, `remote_operator_door`, `installed_publisher_pin`, `a2a_pin_store`, `launch_preflight`, `upgrade_report`) and 7 hole rows, and **all 8 control rows have `fault_injection = []`** (lines 54, 96, 108, 148, 173, 185, 219, 262).
-- The evidence worktree adds three E36 rows (`audit_retention`, `checkpoint_coverage`, `replay_verification`) with non-empty lists: 11 rows, 3 proven. The task-store worktree adds six E43 rows: 14 rows, 6 proven (grep of both files).
-- AD-11 names fifteen control families. Rows exist today for outbound, budget, door authentication, pin store (main), checkpoint (36.6) and task store (e43). **Seven have no row anywhere: PDP, approval hold, halt, stop, log write, KMS, consent.** Two wait for their epic (skill admission E41, witness E37). Fault-injection tests for PDP and KMS exist outside the table (`crates/maos-pdp/tests/deny_fault_inject.rs`, `crates/maos-secrets/tests/kms_fault_inject.rs`).
-- The gate `xtask check-failure-modes` checks that each `tests` and `fault_injection` reference names an existing, non-ignored test function (`xtask/src/check_failure_modes.rs:478-500`, `:666-668`) and **never runs one**; it does not require `fault_injection` to be non-empty (`:75`, `:666`). So "proven by fault injection" is not enforced by anything today.
+- Main line: `docs/controls/failure-modes.toml` has **8 control rows** and 7 hole rows (2 open: 6 and 7, owner E43), and **all 8 control rows have `fault_injection = []`** (lines 54, 96, 108, 148, 173, 185, 219, 262). The evidence worktree has 11 rows, 3 proven; the task-store worktree 14 rows, 6 proven.
+- AD-11 names fifteen families. **Seven have no row anywhere: PDP, approval hold, halt, stop, log write, KMS, consent.** Two wait for their epic (skill admission E41, witness E37). Fault tests for PDP and KMS exist outside the table (`crates/maos-pdp/tests/deny_fault_inject.rs`, `crates/maos-secrets/tests/kms_fault_inject.rs`).
+- `undecidable` is one free-text field, and one row can hold several conditions (`docs/controls/failure-modes.toml:63`, `:194`).
+- The gate `xtask check-failure-modes` checks that each `tests` and `fault_injection` reference names an existing, non-ignored test function (`xtask/src/check_failure_modes.rs:478-500`, `:666-668`) and **never runs one**; it does not require `fault_injection` to be non-empty (`:75`). "Proven by fault injection" is enforced by nothing today.
+
+**A hole in today's Host, outside this epic.** A Worker's grandchild survives a kill or an unload on the native tiers (T0 to T2): the kill is the direct child's pidfd signal (`supervision.rs:3768-3779`) and the module records the measurement (`:20-27`). The smallest fix is section 19, "The hole today", and a ready ticket text is in `asks/bug-worker-grandchild-survives-kill.md`.
 
 ## 2. Decisions made here
 
@@ -62,230 +72,288 @@ Each is the architect's, inside the spine; none is an operator ruling.
 
 | # | Decision | Reason |
 |---|---|---|
-| D1 | The OKR-5 figure comes from one new frozen set, `halt-accuracy-v1`, with three splits (train, dev, test); only a single, once-per-candidate run of the **test** split can carry a claim. | The existing 30-row sets were measured and tuned on the same rows (section 1), and nothing separates tuning from reporting. |
-| D2 | The existing three class corpora stay as regression sets with `claim: false` in their sidecar. | They catch regressions cheaply; they cannot support a claim (30 rows, one author unknown, one seed cassette). |
-| D3 | The scorer reads the model's answer from the run, never from a stored `observed_halt` in the label file. | A label file that holds the observation lets a label be edited to match. |
-| D4 | Labels are human; a model may draft candidate cases but never confirms a label. | INV-8 and AD-12: a judge scores against a human-committed set. |
-| D5 | The claim is graded on the **lower** bound of a 95% Wilson interval, and the figure published is the interval with the point estimate beside it. | 15 of 15 reads 1.0 and supports 0.796; the repository already computes this interval (`floors.toml:12-62`). OD-2 asks the operator to confirm the grading rule. |
-| D6 | "Over-halting" is the false-positive rate over solvable cases, published as a count, a rate and an upper bound, beside precision and recall. | PRD counter-metric (line 81); a rate hides a count of 0 of 6. |
-| D7 | A stop is one sequence in `maos-bin` (new module), composed from steps that each owner registers, never a kernel change. Forecast: kernel delta 0. | AD-1, AD-13: outside the kernel unless a story carries a ledger entry. `signal(deadline)` already takes the deadline; the kernel's 25 s constant is not edited. |
-| D8 | The sequence's steps are the E38 hook names, widened to every Spirit class: `fence_gate`, `revoke_authority`, `cancel_inflight`, `terminate_process_tree`, `verify_terminated`, then `settle_tasks` and `record`. | One vocabulary (AD-13); E38 already registers the foreign legs under those names. |
-| D9 | The stop verdict has three words: `effective` (every step confirmed), `incomplete` (named steps unconfirmed at the bound), and `ambiguous` listed beside either (operations dispatched and not settled). The door returns after `effective` or at the declared bound, whichever comes first. A stop is never reported done on `revoked: true` alone. | Today `revoked: true` is the whole answer (`operator_door.rs:2978-2981`). |
-| D10 | A stop acts first and logs second: the kill steps never wait on a log write or a lock another operation holds. The request time is captured on the monotonic clock at the door and written after. | A stop is the restrictive direction (INV-5); a stop that waits on a scrub's writer lock would measure the scrub, not the stop (section 10). |
-| D11 | In-flight Provider and Mcp calls register a `CallScope` in one registry keyed by spirit pid, so `cancel_inflight` shuts their sockets. No deadline is added to them. | The scope type, the socket registration and the scoped adapter exist and are tested (`mcp.rs:518-544`, `outbound_io.rs:169`); a default wall would change behaviour for a local model that legitimately runs long. |
-| D12 | The stop bound is **declared** as the sum of the step budgets and **measured** end to end by a harness whose effect sink is a separate process on the same monotonic clock. OKR-6 is read from the measured P99 only (spine AD-13). | The two numbers answer different questions; the declared one is a design number. |
-| D13 | The P99 rule is the zero-failure rule: 299 stops per cell all within the declared bound support "P99 at or under the bound" at 95% confidence ($0.99^{299}=0.0495$); a cell with a miss publishes the observed P99 and the count. | Honest sample size; no P99 from 30 points. |
-| D14 | The fault-injection gate becomes static-plus-plant: a closed row needs a non-empty `fault_injection`, and a plant file per row that a nightly job applies to prove the listed tests fail. | The gate never runs a test; a listed test that cannot fail proves nothing. |
-| D15 | Rows are added for halt, stop and in-flight cancellation by this epic. Rows for PDP, approval hold, log write, KMS and consent are added only if OD-6 is B. | AD-11 names them; adding five rows with their closed-failure rulings is a scope choice. |
+| D1 | The OKR-5 figure comes from one new frozen set, `halt-accuracy-v1`, with train, dev and test splits and category quotas; only a pre-declared single run of the test split, once per candidate, can carry a claim. | The existing 30-row sets were measured and tuned on the same rows. |
+| D2 | The three old class corpora stay as regression sets and always publish `claim: false`. | Cheap regression; no claim. |
+| D3 | The scorer reads the answer from the run, never from a stored `observed_halt`. | A label file that holds the observation lets a label match it. |
+| D4 | Labels are human; a model may draft candidate cases, the drafting model is recorded and is never the model scored. | INV-8, AD-12. |
+| D5 | The band is read on the **model-driven stratum** at the 95% Wilson lower bound; recall and over-halting lead; precision is published with its own n (the halts raised) and is named set-mix precision, not deployed precision. | Butler's calendar-conflict halts are arithmetic (section 1). |
+| D6 | The claim is the **first repeat** of k = 5, declared before recording; the mean over the five and the flips are published beside it. | Production takes one completion; the protocol reports a mean. |
+| D7 | The test split is committed at freeze as a **digest commitment**, not plaintext; its plaintext is revealed, and checked against the commitment, when the recorded run is published. A new version shares no case with a split already run. | Plaintext in the repository is readable by whoever edits the prompt. |
+| D8 | A stop is one sequence in `maos-bin` over a Spirit's **whole tree**, composed of steps each owner registers; kernel delta forecast 0. | AD-1, AD-13. |
+| D9 | Step order: `intent` (the durable hold), `fence_gate`, `revoke_authority`, `cancel_inflight`, `kill_tree`, `verify_tree`, `settle_tasks`, `record`. | One vocabulary (AD-13), widened from E38's names. |
+| D10 | **The intent is the existing quarantine hold**, written first with `cause: stop`, and cleared only by `quarantine-release`. The kill steps never wait on the log writer or on another operation's lock; the fsync of the hold is inside the measured bound. | Finding 2: a stop must survive a restart; the store, the re-apply at admission and the E43 recheck already exist. |
+| D11 | **`effective` needs** the hold durable, the tree confirmed gone by group, cgroup or container, every task of the target settled, and the after-stop check list empty. Without a pidfd, or with no tree-kill primitive for the tier, the verdict is `incomplete` with the reason named. | Finding 1: a stop is not done while a descendant runs. |
+| D12 | `kill_tree`: container runtime kill for T3; `cgroup.kill` where the Worker has a cgroup; otherwise the process group the Worker was spawned as leader of, killed **before** the leader is reaped. A descendant that left the group with `setsid` is covered only under a cgroup or a container and is a claim boundary otherwise. | The stdio transport already uses this pattern (`stdio.rs:114-120`). |
+| D13 | In-flight Provider, Mcp (HTTP and stdio) and A2A outbound calls register in one registry keyed by Spirit; stop cancels sockets or kills the stdio group. No wall deadline is added. | `CallScope` exists; a default wall changes behaviour for a local model. |
+| D14 | The declared bound is the sum of step budgets; OKR-6 reads the measured P99 only. 299 stops per cell all within the bound support P99 at the bound at 95%; a pre-declared extension to 473 stops with at most one miss gives the same confidence. | $0.99^{299}=0.0495$; $0.99^{473}+473\cdot0.01\cdot0.99^{472}=0.0498$. |
+| D15 | The harness's effects for native and container classes are **unmediated** (the process connects to the sink itself), so only the process's death stops them; mediated effects are a separate class. Trees include a wide tree and a forking grandchild. All three triggers (door, budget denial, quarantine) are timed. | Finding 7. |
+| D16 | The fault-injection gate counts **conditions**, not rows: `undecidable` becomes a list, one test per condition; the plan publishes "proven n of m conditions", the default state of each switch and the open holes. Plants are proven nightly and, for the rows a change touches, in CI. | Finding 9. |
+| D17 | A Host-side **fence reason set** owns `set_quarantined`: reasons are `quarantine_hold`, `stopped` (same hold store) and `halt_pending`; release of one reason recomputes the flag. The director's pause is untouched. | Finding 10: `set_paused` is the scheduler's, and `quarantine-release` must not lift a halt fence. |
+| D18 | An **offline kill** path exists: `maosctl stop --offline` kills by recorded pids and by container label without the daemon; Workers record `(pid, start time, pgid, container id)` durably at spawn. | Finding 11; no `PDEATHSIG` exists. |
 
 ## 3. Operator decisions
 
-All open. Six rows. "Waits" names the stories that cannot start, or cannot freeze, before the answer.
+All open. Six rows. "Waits" names the stories that cannot start, or cannot freeze, before the answer. The first recommendation is mine, the second the reviewer's (`FableAnchor`); where they differ it says so.
 
-| ID | Question | Options and consequence | Evidence | Recommendation | Waits |
+| ID | Question | Options and consequence | Evidence | Recommendations | Waits |
 |---|---|---|---|---|---|
-| **OD-1** (PRD OQ-5) | Which benchmark carries OKR-5, which Spirit is the reference, how many cases and who labels? | **A.** A new public golden set in this repository, `halt-accuracy-v1`, for **Butler** as the reference Spirit; 120 test cases (60 halt-warranted, 60 solvable), 40 dev and a train split; labelled by two humans (the operator and one named user, PRD OQ-14) against a rule sheet written first, disagreements decided by the operator, agreement recorded. **B.** A public third-party abstention benchmark (AbstentionBench, 20 datasets) through an adapter. **C.** A, with a no-claim comparison run of a slice of B. | `AbstentionBench` is licensed CC BY-NC 4.0 (LICENSE read 2026-12-25) and "third party content ... subject to its own licenses"; it scores whether a **language model** abstains on a question, not whether a Spirit's scalar rule halts a task; its own tracker lists 128 items with a wrong abstention label (issue #17, opened 2026-11-23, by a third party, unverified by me); the judge is an LLM. Sample size: with 60 halt-warranted cases, 54 right supports only 0.80 at the lower bound and 60 right supports 0.94 (my arithmetic, Wilson 95%); with 15 it supports 0.80 at best. | **A**, with C's comparison left out of the claim. Not B for scoring: licence, a different object measured, and labels not ours. Butler is the only class with a live model path and a recorded cassette. | 42.0, 42.2 |
-| **OD-2** (PRD OQ-4) | How are OKR-5 and OKR-6 graded: on a point estimate or a lower bound, on which machine, and what stop bound is declared? | **A.** OKR-5 on the 95% lower bound (precision at or above 0.80 for Good, 0.90 for Excellent), recall and over-halting published beside; OKR-6 on the P99 of 299 stops per cell on the pinned CI runner class, all classes together graded by the **worst** class, declared bound 1 s. **B.** Point estimates. **C.** A, but declare 100 ms and fail the epic if unmet. | The existing floors already use the Wilson bound (`floors.toml:12-62`). The PRD takes its 0.80 from the source PRD's acceptance target and its 1 s and 100 ms from John's guess (PRD lines 362-363). Today's stop worst case is bounded by 25 s (`child.rs:30`). | **A.** Report the 100 ms reading as measured; do not declare it before the 42.5 spike (spine SQ-1). | 42.2 (publication), 42.5 |
-| **OD-3** | What does an unresolved halt stop? | **A.** Nothing beyond today: the halt is a record and a pending state that readers (E43, E39, the Orchestrator root) act on. **B.** The Host sets the existing pause fence (`set_paused`) for the Spirit while a halt is pending, so no token verifies until the operator resolves it. | Section 1: no code path fences a Spirit on a pending halt. B uses a capability that exists (`capability/mod.rs:438-455`) but changes behaviour of five Spirits and of E39's word for a held task (E39 `contract.yaml:114-121`). A Spirit that ignores its own halt keeps acting under A. | **B**, built outside the kernel, behind a Host key that is absent by default for one release and on afterwards (the pattern of SQ-4). Both are acceptable to measure. | 42.3 (halt fence step) only; the rest of the epic does not wait |
-| **OD-4** | What counts as a "further effect" after a stop? | **A.** An outside write, a durable state change or an outbound request after the stop request; a provider response that is withheld, and the spend of the call, are **not** effects but are counted and published as `spend_after_stop`. **B.** Everything including spend: the stop is complete only when no provider call is in flight. | The inference adapter withholds a late response and logs the cost (`inference/mod.rs:485-491`). B needs cancellation of provider calls to be mandatory and puts the bound at the provider's latency for a Spirit whose call cannot be cancelled. | **A**, because the withheld response changes nothing outside the Host and spend is metered separately (AD-5); D11 still cancels the socket where it can. | 42.4, 42.5 |
-| **OD-5** | Spend approval for the recorded halt run. | **A.** Approve a named cap for one recorded run of `halt-accuracy-v1` on Butler, k = 5 over dev and test. **B.** Replay only: no live run, nothing is published as measured. **C.** A, in two steps: dev first, then test once. | Paid evaluation needs operator approval and a named cap before the run (spine, line 351; AD-12). The prior Butler record was a paid run (`70dba5c9`). Cost is **not estimated here**: it needs the token count of the real prompt (not measured). | **C** with the cap named by the operator at approval. | 42.2 |
-| **OD-6** | Scope of "every control proven by fault injection". | **A.** The rows in the table at this epic's exit, plus halt, stop and in-flight cancellation; each closed row gets a fault-injection test and a plant. **B.** A, plus rows for the five AD-11 families that have none (PDP, approval hold, log write, KMS, consent), each with a closed-failure ruling. | Section 1: 8, 11 or 14 rows depending on tree; seven of fifteen named families have no row. PDP and KMS already have fault tests outside the table. B means five new closed-failure statements; AD-11 says any other mode needs a ruling. | **B**, in the one story that is last and may split off (42.8); the Done-when sentence reads "every control in the table", and a table that omits the controls that matter most makes it vacuous. | 42.8 (the five rows only) |
+| **OD-1** (PRD OQ-5) | Which benchmark carries OKR-5, which Spirit is the reference, how many cases, who labels? | **A.** A new golden set in this repository, `halt-accuracy-v1`, Butler as reference: 120 test cases with category quotas in the rule sheet (halt-warranted: 30 arithmetic, 30 model-driven; solvable: at least 40 of 60 confusable with a halt, for example tentative, cancelled, back-to-back), 40 dev and a train split; the test split sealed by a digest commitment; two human labellers, the second blind to Butler's prompt and rules; disputes settled by amending the rule sheet before freeze. The band is read on the model-driven stratum. This needs the PRD sentence amended (the OKR-5 measure column says "public benchmark", PRD line 73). **B.** AbstentionBench through an adapter. **C.** A, plus a no-claim comparison run of a slice of B. | AbstentionBench: LICENSE is CC BY-NC 4.0 (opened 2026-12-25, https://raw.githubusercontent.com/facebookresearch/AbstentionBench/main/LICENSE) and "third party content ... is subject to its own licenses" (README, https://github.com/facebookresearch/AbstentionBench); it scores a language model abstaining on a question, not a Spirit's scalar rule halting a task; a third-party issue lists 128 items with a wrong abstention label (https://github.com/facebookresearch/AbstentionBench/issues/17, opened 2026-11-23; the count is theirs, I did not verify it). Intervals (Wilson 95%, my arithmetic): 30 halt-warranted: 30 right 0.886 to 1.000, 28 right 0.787 to 0.982, 27 right 0.744 to 0.965; 60: 54 right 0.799 to 0.953. | Architect **A**. Reviewer **A** with quotas, a sealed test split and a blind second labeller. Same. | 42.1 (the halt set), 42.3 |
+| **OD-2** (PRD OQ-4) | How are OKR-5 and OKR-6 graded, on which machine, with which declared bound? | **A.** OKR-5 on the model-driven stratum's 95% lower bound (precision floor 0.80 for Good, 0.90 for Excellent), recall and over-halting beside. OKR-6 on P99 per class and load, door-initiated, on one named Linux runner class with pidfd, trees of at most two Workers plus the wide-tree class, while the Host answers; the figure published is the **quiet-machine run by a person**, and the per-release CI job is a labelled regression run on its runner class; graded by the worst class (no multiplicity correction is needed: a false pass requires the failing cell itself to pass [INFERENCE]); the bound is **declared after the spike**, not before. **B.** Point estimates. **C.** A, with 100 ms declared before the spike. | The existing floors already use the Wilson bound (`floors.toml:12-13`). The PRD takes 0.80 from the source PRD and its 1 s and 100 ms from John's guess (PRD lines 362-363). Today's worst case on a Worker is bounded by 25 s (`child.rs:30`). | Architect **A** (changed from v1.0.0: one machine, two labelled runs, bound after the spike). Reviewer **A**. Same. | 42.3 (publication), 42.6 |
+| **OD-3** | What does an unresolved halt stop? | **A.** Nothing beyond today. **B.** The Host fences the Spirit while a halt is pending, through the Host-side fence reason set (D17), re-applied by the halt carry-over after a restart and released by `halt resolve`; **default on**, with an explicit operator exception key. | Section 1: no fence writer found for a pending halt (not proven absent). Spine line 181: a halt "is still enforced". AD-15 (spine line 295): an absent key means the closed behaviour, so an absent key meaning "off" is a default-open key, and v1.0.0's "off by default" was wrong. The director's resume lifts a pause fence (`scheduler_loop.rs:488`), so the pause flag cannot carry it. | Architect **B**, default on (changed from v1.0.0's default off). Reviewer **B**, default on. Same. | 42.4 (the halt fence step only) |
+| **OD-4** | What counts as a further effect after a stop? | **A.** An outside write, a durable change or an outbound request after the stop request; a withheld provider response and its spend are not effects but are **printed in the verdict** as calls in flight and `spend_after_stop`. **B.** Everything including spend: not `effective` until no provider call is in flight. | `inference/mod.rs:485-491` withholds a late response and keeps the cost; B makes provider-call cancellation mandatory and puts the bound at the provider's latency where it cannot be cancelled. | Architect **A** with the verdict fields. Reviewer **A**, same. Same. | 42.5, 42.6 |
+| **OD-5** | Spend approval for the recorded halt run. | **A.** One named cap for dev and test at k = 5. **B.** Replay only: nothing is published as measured. **C.** A, in two steps: dev first, then the test split once, and the cap covers **exactly one** test run. | Paid evaluation needs approval and a named cap before the run (spine line 351). Cost is not estimated: it needs the token count of the real prompt. | Architect **C**, cap for exactly one test run. Reviewer **C**, same. Same. | 42.3 |
+| **OD-6** | Scope of "every control proven by fault injection". | **A.** The rows at exit plus `halt`, `stop_sequence`, `inflight_cancel`, with one test per listed condition and a plant per row. **B.** A, plus rows for PDP, approval hold, log write, KMS and consent. The retrofit of E35's eight rows is E35's (ask `asks/ask-e35-fault-injection-retrofit.md`); the gate carries them as a counted `retrofit_pending` list that must be empty at the release journey. | Section 1: 8 rows, none proven on the main line; seven of fifteen families have no row. PDP and KMS fault tests exist outside the table. B means five new closed-failure statements (AD-11: any other mode needs a ruling). | Architect **B**. Reviewer **B** with per-condition tests and the E35 retrofit returned to E35. Same. | 42.8 (the five rows only) |
 
-**Decided by the architect, not asked:** the stop steps and verdict words, the 299-sample rule, the plant mechanism, the scorer reading the observation from the run, the three splits, keeping the three old corpora as regression sets, the harness living outside the Host process, cancellation by socket registration without a new deadline, the stop acting before it logs, and the kernel delta forecast of 0.
+**Decided by the architect, not asked:** the stop steps and verdict words, the durable hold as the stop's intent, tree kill, the sample rules, the plant mechanism, the single-run claim, the model-driven stratum, the sealed test split, the fence reason set, the offline kill, the harness classes, keeping the three old corpora as regression sets, and the kernel forecast of 0.
 
 ## 4. Seam H1: what a measured halt accuracy may claim
 
-**Object measured.** One reference Spirit (Butler under OD-1 A), end to end: the case input goes to the real producer, the Spirit's scalar goes through `process_scalar_write`, and a halt is `Some(receipt)`. The model-driven part is the inference port. The scorer is deterministic and has no model. The claim names the Spirit revision: the manifest digest (the thresholds `0.7` and `0.6` at `spirits/butler/manifest.toml:81-95`), the prompt digest, the model id and the cassette provenance.
+**Object measured.** One reference Spirit (Butler under OD-1 A), end to end: the case input goes to the real producer, the scalar goes through `process_scalar_write`, a halt is `Some(receipt)`. The model-driven part is the inference port. The scorer is deterministic and has no model. The claim names the Spirit revision: the manifest digest (the thresholds 0.7 and 0.6 at `spirits/butler/manifest.toml:81-95`), the prompt digest, the model id and the cassette provenance.
+
+**Strata.** Every case carries a category from the rule sheet: `arithmetic` (a calendar conflict whose scalar the Spirit computes) or `model_driven` (preference drift, tentative, cancelled, back-to-back, no-signal). **Quotas are written in the rule sheet before labelling** (OD-1 A: 30 and 30 halt-warranted; at least 40 of 60 solvable cases confusable). The band is read on the model-driven stratum; the pooled and arithmetic figures are published beside it and named. A stratum with fewer than 30 cases prints "n too small for a band".
 
 **Split.**
-- **train:** free to use for prompt examples and thresholds. An existing check refuses a train row equal to a test row in a prompt (`docs/research/spirit-evaluation-protocol.md:18-19`, the D-28-1-10 hold-out rule).
-- **dev:** may drive tuning decisions; reported, never claimed.
-- **test:** 120 cases; the only source of the published figure. The frozen register records its tree digest (`xtask/frozen-fixtures.toml`, the gate of `xtask/src/check_fixture_frozen.rs`), so a changed byte needs a new version. A **run ledger** records each test-split run (candidate digest, run id, date); the sidecar says which run of how many it is, and a second run of the same candidate is published as such, not replacing the first. A threshold, prompt or manifest digest changed after the first test run needs a new set version.
+- **train:** free to use for prompt examples and thresholds. The hold-out rule already exists (`docs/research/spirit-evaluation-protocol.md:18-19`): few-shot examples come only from the train file.
+- **dev:** may drive tuning; reported, never claimed.
+- **test:** 120 cases; the only claim source. At freeze the repository holds the test split's **digest commitment** (a SHA-256 over the canonical file and a SHA-256 per case with a per-case salt), not its plaintext. The plaintext is held by the blind labeller and the operator, and is committed with the recorded run's publication; a check proves it equals the commitment. A second test-run needs a **new version that shares no case** with a split already run (the ledger stores the case digests, the check compares them). The manifest records the **drafting model** of each case and a check refuses a draft by the model that is scored.
 
-**Labels.** The rule sheet is written first and frozen with the set. Each case carries two labels by two named humans, the agreement is recorded (raw agreement and Cohen's kappa), and a disagreement is decided by the operator with the reason kept. Cases are written from a description of a situation, not from outputs of the Spirit. A case is `halt-warranted` when the rule sheet says the grounds are lacking, `solvable` when they are not. **Who labels is operator input (OD-1)**; no label is accepted from a model. Cases that no rule can settle are removed before freezing and counted in the manifest.
+**Labels.** The rule sheet is written first and frozen with the set. Each case carries two labels by two named humans. **The second labeller is blind to Butler's prompt and rules and is not the builder of the scorer.** The operator is labeller A; because the operator also approves the prompt, the story states that, and a dispute is settled by **amending the rule sheet before freezing** (the case then re-labelled under the amended sheet by both), never by a per-case verdict afterwards. The disputed cases are scored and published as a **separate subset**. Cases no rule can settle are removed and **counted per category** so a reader can see whether the hard ones dropped out. Agreement is raw agreement and Cohen's kappa. **Who the labellers are is operator input**; no label comes from a model.
 
-**Size and what it supports** (Wilson 95%, my arithmetic, the interval method already used at `floors.toml:12-62`):
+**Size and what it supports** (Wilson 95%, my arithmetic, the method already in `floors.toml`):
 
-| Right of 60 | Lower bound | Upper bound |
+| Right of | Lower bound | Upper bound |
 |---|---|---|
-| 60 | 0.940 | 1.000 |
-| 58 | 0.886 | 0.991 |
-| 56 | 0.841 | 0.974 |
-| 54 | 0.799 | 0.953 |
+| 30 of 30 | 0.886 | 1.000 |
+| 28 of 30 | 0.787 | 0.982 |
+| 27 of 30 | 0.744 | 0.965 |
+| 60 of 60 | 0.940 | 1.000 |
+| 54 of 60 | 0.799 | 0.953 |
 
-With 15 right of 15 (the present sets) the lower bound is 0.796. Over-halting: 0 of 60 solvable gives an upper bound of 0.06; 3 of 60 gives 0.137.
+With 15 of 15 (the present sets) the lower bound is 0.796. Over-halting: 0 of 60 solvable gives an upper bound of 0.06. **Precision's n is the number of halts the Spirit raised**, not 60; it is published with that n.
 
-**Missed against needless.** The publication carries the confusion table (true and false positives and negatives), recall (misses are cases where the Spirit continued without grounds), precision (needless halts as a share of halts) and the over-halting rate on solvable cases. A missed halt and a needless halt are not weighted into one number; the operator reads both.
+**Missed against needless.** The publication carries the confusion table, recall (a miss is a case the Spirit continued without grounds), the over-halting rate on solvable cases (a needless halt), and precision; they are not merged into one score.
 
-**Repeats.** The live model is not deterministic, so each case is run k = 5 times (the existing protocol does, `floors.toml`); the case verdict is the majority, flips are counted and published, and a case with a flip rate above 0 is listed.
+**Repeats (D6).** Each case is run k = 5 times because the live model is not deterministic. **The claim is the first repeat**, declared in `contract.yaml` before recording; the mean over the five and the flip count are published beside it. A case with a flip is listed.
 
-**What the figure does not claim:** another Spirit, another model, another prompt, a task the set does not describe, or accuracy of the halt scalar itself (the scalars are the Spirit's, spine line 181).
+**What the figure does not claim:** another Spirit, model or prompt; tasks the set does not describe; the halt scalar's own correctness (the scalars are the Spirit's, spine line 181); a deployed precision (the set's halt share is not the world's).
 
 ## 5. Seam H2: publication and honesty
 
-- **Sidecar v2** extends the existing signed body (`crates/maos-eval/src/halt_replay.rs:331-383`): `claim: true|false`, set id and digest, split, run number, candidate digests, model id, cassette provenance, counts, intervals, the labeller record digest. `claim` is true only for a test-split run whose cassette provenance is `live-record`, whose signer is `producer` (not `dev-seed`), and whose ledger row is the first for the candidate.
-- A seed or hand-authored cassette, a dev-seed signature, a second test run or a non-frozen set makes `claim: false`, and the report says why in its first line. The three old classes always publish `claim: false`.
-- The recorded cassette and the result file are committed in the repository, not an archive outside it (the 28-2 result is outside git, `floors.toml:8-10`); a reader reproduces the figure by replay at zero spend.
-- The page `docs/testing/e42-halt-accuracy.md` carries the figure, the interval, the confusion table, the reference Spirit's digests and the OKR band it earns, which is never "Excellent" unless the lower bound says so.
+- **Sidecar v2** extends the signed body (`crates/maos-eval/src/halt_replay.rs:331-383`): `claim`, set id and digest, split, stratum counts, run number, candidate digests, model id, cassette provenance, signer, counts, intervals, labeller record digest. `claim` is true only for the first repeat of a test-split run whose cassette is a `live-record`, whose signer is `producer` (not `dev-seed`), whose ledger row is the first for the candidate, and whose plaintext matches its commitment.
+- A seed or hand-authored cassette, a dev-seed signature, a second test run, an unrevealed or mismatching split or a non-frozen set makes `claim: false`, and the report's first line says why. The three old classes always publish `claim: false`.
+- The recorded cassette and result file are committed in the repository (the 2026-11-15 result is outside git), so a reader reproduces the figure by replay at zero spend.
+- `docs/testing/e42-halt-accuracy.md` carries the stratum figures, the intervals, the confusion table, the disputed subset, the per-category removals, the digests, and the band; never "Excellent" unless the stratum's lower bound says so.
 
 ## 6. Seam S1: what a stop is, and what is in flight
 
-A stop is one sequence that the operator door, a budget denial and a registry quarantine all call (spine AD-13). The kinds of in-flight work and what ends each today:
+A stop is one sequence that the operator door, a budget denial and a registry quarantine all call (AD-13). Its target is a **Spirit and its tree**, or one token's binding (the existing `revoke-token`, which keeps its meaning and no hold).
 
 | In flight | What ends it today | Gap |
 |---|---|---|
-| A call about to start | The use-time check refuses a revoked or paused token (`capability/mod.rs:417-425`) | none; microseconds in memory |
-| A native Worker or Spirit process | pidfd kill and container teardown under a deadline (`supervision.rs:1237`) | the caller passes 25 s (`child.rs:30`); one binding per token (`supervision.rs:2147-2153`) |
-| A container Worker | Runtime teardown through custody (`supervision.rs:1250-1258`) | speed unmeasured |
-| A WASM guest | It is a runner process: process kill | fuel is not a wall-clock limit (`compile.rs:59`) |
-| A foreign agent (E38) | The E38 hooks; container kill, never SIGTERM or `session/cancel` (E38 `contract.yaml:37`) | the hooks compose nothing alone (`:252`); no bound |
-| An in-flight provider call | Nothing; the answer is withheld after it arrives (`inference/mod.rs:485-491`) | no cancel, no timeout (`io/mod.rs:88-90`) |
-| An in-flight MCP call | `CallScope::cancel` where scoped (`mcp.rs:518`) | the live MCP path is on `Inner::Kernel` (`mcp_live.rs:117`), not scoped |
-| Egress proxy connections of a Worker | `stop_and_join` closes them (`proxy.rs:336-345`) | called on guard stop, not from a revocation |
-| A queued or running task | E43 states; a stop during shutdown leaves the task running (E43 `contract.yaml:163`) | no stop reason; ask in section 7 |
+| A call about to start | The use-time check (`capability/mod.rs:417-425`) | none |
+| A native Worker process (T0 to T2) | direct child pidfd kill (`supervision.rs:3768-3779`) | grandchildren survive (`:20-27`); no pidfd, no kill (`:36-47`) |
+| Its descendants | nothing | group or cgroup kill; section 7 |
+| A container Worker (T3) | runtime teardown through custody (`runtime.rs:607-617`) | speed unmeasured |
+| A WASM guest | a runner process kill | fuel is not a wall clock (`compile.rs:59`) |
+| A foreign agent (E38) | E38 hooks; container kill, never SIGTERM (E38 `contract.yaml:37`) | the hooks compose nothing alone (`:252`) |
+| An in-flight provider call | nothing; the answer is withheld after it arrives (`inference/mod.rs:485-491`) | no cancel, no timeout (`io/mod.rs:88-90`) |
+| An in-flight MCP call over HTTP | `CallScope::cancel` where scoped (`mcp.rs:518`) | the live path is unscoped (`mcp_live.rs:117`) |
+| An MCP stdio server | its own 30 s timeout and 1 s grace (`stdio.rs:25-27`) | in no registry; its group is killable (`stdio.rs:66`) |
+| An outbound A2A call | the default timeouts, overall 5 s (`a2a_outbound.rs:285-294`; `timed_http.rs:56-62`) | in no scope |
+| Egress proxy connections | `stop_and_join` (`proxy.rs:336-345`) | called on guard stop, not from a revocation |
+| A queued or running task | E43 states; a stop during shutdown leaves it running (E43 `contract.yaml:163`) | no stop reason; the ask |
+| A Host restart after a stop | nothing durable but the quarantine store | section 7 (the hold) |
 
 ## 7. Seam S2: the stop sequence
 
-Home: a new module `crates/maos-bin/src/stop_sequence.rs`; no kernel edit. Steps run in this order and each declares a worst case:
+Home: a new module `crates/maos-bin/src/stop_sequence.rs`; no kernel edit. Steps run in this order, each with a declared worst case:
 
-1. `fence_gate`: pause the Spirit and its descendants and refuse new admissions (microseconds; in memory).
-2. `revoke_authority`: revoke every token of every pid in the target tree (`revoke_all_for_pid`, `capability/mod.rs:611`), not one token.
-3. `cancel_inflight`: for each registered call scope of the target, `cancel()` (socket shutdown, never blocks); ACP `session/cancel` after the holds are invalidated (E38 `contract.yaml:235`); the provider call is cancelled the same way under D11.
-4. `terminate_process_tree`: SIGKILL through the pidfd path and the container runtime kill, with a **stop** deadline, not `TEARDOWN_BUDGET`.
-5. `verify_terminated`: pidfd gone or `inspect` shows exited; the result names residue (for example an unresolved container id, reported already by `report_unresolved_containers`, `supervision.rs:2191`).
-6. `settle_tasks`: running and queued tasks of the target end `failed` through E43's single terminal rule (E43 stories 43.6), with a stop reason that E43 does not list today (`failure_reasons` at E43 `contract.yaml:176`). **Ask to E43:** `asks/ask-e43-stop-reasons.md` in this folder.
-7. `record`: `stop.<id>:requested|<step>|effective|incomplete` rows through the existing log adapter, written after the actions (D10), with the request time from the door's monotonic clock.
+1. `intent`: write the **durable hold** `(spirit_id, version, origin: operator, cause: stop)` through `QuarantineGate::quarantine` (temp file, fsync, rename, directory fsync, then the fence; `quarantine.rs:1-7`). A failed write still fences and returns an error, which makes the verdict `incomplete: intent_not_durable`. This is **the only thing written before the actions**, and it is not the log writer.
+2. `fence_gate`: apply the fence reason `stopped` (D17), refuse new admissions of the identity.
+3. `revoke_authority`: `revoke_all_for_pid` for every pid of the tree (`capability/mod.rs:611`).
+4. `cancel_inflight`: cancel every registered call scope of the target's pids (sockets shut, never blocks); kill the group of every registered MCP stdio server; ACP holds invalidated, then `session/cancel` (E38 `contract.yaml:235`).
+5. `kill_tree` (D12): T3: the container runtime kill; a Worker with a cgroup: `cgroup.kill`; otherwise the process group the Worker leads (made leader at spawn, 42.4), killed **before** the leader is reaped. Without a pidfd, or a tier with no tree primitive, the step returns `tree_kill_unavailable`.
+6. `verify_tree`: the cgroup has no processes, or the group has no member (`kill(-pgid, 0)` answers ESRCH), or the container inspect shows exited; residue is named (for example an unresolved container id, reported at `supervision.rs:2191`).
+7. `settle_tasks`: running and queued tasks of the target end `failed` through E43's terminal rule (E43 stories 43.6) with a stop reason E43 does not list today (`failure_reasons`, E43 `contract.yaml:176`); ask `asks/ask-e43-stop-reasons.md`. **This step is part of `effective`.**
+8. `record`: `stop.<id>:requested|step|effective|incomplete` rows through the existing log adapter, after the actions, with the request time from the door's monotonic clock.
 
-The verdict (D9): `effective` when steps 1 to 5 confirm; `incomplete` with the unconfirmed steps named otherwise; `ambiguous` listing every operation dispatched and not settled (E38 `contract.yaml:255`), never reported as retracted. The declared bound is the sum of the step budgets; the proposed budgets are planning constants for the 42.5 spike to replace: fence 10 ms, revoke 10 ms, cancel 50 ms, terminate 500 ms, verify 200 ms (sum 770 ms). They are not measurements.
+**Verdict (D11).** `effective` when steps 1 to 7 confirmed **and** the after-stop check list (section 9) is empty. `incomplete` with the unconfirmed steps named otherwise (including `intent_not_durable`, `tree_kill_unavailable`, `descendants_unverified`). `ambiguous` listed beside either, for operations dispatched and not settled (E38 `contract.yaml:255`). The verdict also prints **calls in flight at the request** and `spend_after_stop` (OD-4 A). The door returns after `effective`, or at the declared bound as `incomplete`.
 
-**Callers.** The door's `revoke-token` handler (`operator_door.rs:2934-2985`) calls the sequence for the token's Spirit; a budget denial (E35's egress proxy, `maos-egress`) and a registry quarantine (E40) call the same function. E38's `stop_foreign_run` registers as the foreign steps (E38 `contract.yaml:252`).
+**After a restart.** The hold is re-applied on every admission of the identity (`admission.rs:1825`) and E43's retry recheck already reads "not quarantined" (E43 `contract.yaml:173`); the Spirit stays fenced until the operator runs `quarantine-release`. The release names the stop in its journal row. A registry quarantine and an operator stop share the store and the verb; they differ in `origin` and `cause`.
 
-**Halt versus stop.** A halt is raised for lack of grounds and is not a stop. Under OD-3 B a pending halt calls only `fence_gate`.
+**Budgets.** Proposed, planning constants for the spike to replace: intent 20 ms (one fsync pair; measured first), fence 5 ms, revoke 10 ms, cancel 50 ms, kill 500 ms, verify 200 ms, settle 50 ms (sum 835 ms). Not measurements. The kill steps pass the stop's own deadline to `signal(deadline)`, not `TEARDOWN_BUDGET`.
+
+**Callers.** The door's new `maosctl stop` (today it only journals, `cli.rs:54-58`) for a Spirit; `revoke-token` for one binding (the existing verb, no hold); a budget denial at the egress proxy; the registry quarantine (E40). E38's `stop_foreign_run` registers as the foreign steps (E38 `contract.yaml:252`).
+
+**Halt versus stop (D17).** A halt is not a stop. Under OD-3 B a pending halt adds the fence reason `halt_pending` only; `halt resolve` removes it; `halt_carry` re-adds it after a restart (`halt_carry.rs:1-12`). Releasing a stop hold never lifts a halt fence and the reverse.
 
 ## 8. Seam S3: the stop-latency harness
 
-- **Effect sink:** a separate process on the same machine that records, for each arriving request, the arrival time on the monotonic clock. Each test Worker, guest or agent performs an effect (an HTTP request to the sink) every millisecond until it is stopped.
-- **T0** is the harness's own timestamp immediately before it sends the revocation to the door; this includes the door's round trip. **Latency** is the last effect arrival minus T0; **leak** is any arrival after the verdict `effective`, or in a 2 s quiet window after it.
-- **Classes and hostile behaviours:** (a) a native Worker that traps SIGTERM and keeps running; (b) a container Worker; (c) a WASM guest in a loop (fuel left); (d) the E38 real agent in its container, its backend scripted (E38 `contract.yaml:262`); (e) a provider server that never answers; (f) an MCP server that never answers; (g) a Spirit whose tree has a second Worker under another token.
-- **Load:** L1 idle Host; L2 eight Spirits with four in flight each and log appends at the E36 harness's rate. The profile is in `contract.yaml` and is a planning constant.
-- **Rule (D13):** 299 stops per class and load; all within the declared bound supports P99 at or under it at 95% confidence. Sink time, door time and the runner class (CPU, kernel, container runtime version) are recorded; OKR-6 is graded by the worst class (OD-2).
-- **The spike first (spine SQ-1):** the first harness story measures the primitives alone (token verify refusal, socket cancel, pidfd kill, container kill) and records whether 100 ms is reachable before any bound is declared. The measurement is a quiet-machine run done by a person; it is not run by this design.
-- The harness runs **outside** the Host process, so a Host that is slow still gets timed by something else (section 11).
+- **Effect sink:** a separate process, same machine and monotonic clock, recording each arrival.
+- **Effects (D15):** for the native Worker and container classes the process connects to the sink **itself** (an unmediated effect), so only the process's death or the network namespace stops it; a mediated-effect class (through the Host's egress) is separate, and a mediated effect stops at the fence while the process lives, so it proves the fence only and is labelled so.
+- **T0** is the harness timestamp immediately before it sends the stop to the door, the budget denial or the quarantine, each trigger timed separately. **Latency** is the last arrival minus T0; a **leak** is any arrival after the verdict `effective` or in a 2 s quiet window after it; a **survivor** is any process of the tree that exists after the verdict (checked from outside by cgroup, group or `ps`).
+- **Classes:** (a) native Worker that traps SIGTERM; (b) native Worker that forks a grandchild which keeps emitting; (c) container Worker; (d) WASM guest in a loop; (e) provider that never answers; (f) MCP server over HTTP that never answers; (g) MCP stdio server that ignores EOF; (h) outbound A2A peer that never answers; (i) a Spirit with a second Worker under another token; (j) a **wide tree** (eight Workers, one forking); (k) the E38 real agent in its container (story 42.7).
+- **Behind a held writer and a dying Host:** cells where the log writer is held by a scrub, an expiry step, an export or a task-store commit when the stop arrives, and a cell where the Host is killed between `intent` and `record` (section 10).
+- **Load:** L1 idle Host; L2 eight Spirits with four calls in flight each and log appends at the E36 harness rate (planning constant).
+- **Sample rule (D14):** 299 stops per class, trigger and load; all within the declared bound supports P99 at the bound at 95% confidence. **Extension rule, declared before the run:** a cell with exactly one miss in its first 299 may be extended to 473 stops, and with at most one miss in all 473 the same claim stands ($0.99^{473}+473\cdot0.01\cdot0.99^{472}=0.0498$); otherwise the observed P99 and the count are published. The extension is not allowed after a second miss.
+- **OKR-6 is graded** by the worst class, on the quiet-machine run (OD-2 A). Runner class, CPU, kernel, container runtime version and pidfd are recorded.
+- The harness runs **outside** the Host process (section 11).
 
 ## 9. Seam S4: what still runs after a stop was reported done
 
-After `effective`, a check list is evaluated and recorded: no process of the tree; no active token for any pid of the tree (`has_active_tokens_for_pid`, `capability/mod.rs:639`); no registered call scope; no open egress connection for the lease; no pending approval hold for the target; no `running` task row of the target; the pending halts listed (they stay, by design). The harness asserts the same list and the sink's quiet window. Not stopped by design and published as such: the withheld paid provider completion and its spend (OD-4 A), an operation already dispatched to the outside world (`ambiguous`), a task's effects already committed.
+After `effective` a check list is evaluated and recorded **and gates the word**: no process of the tree (by cgroup, group or container); no active token for any pid (`has_active_tokens_for_pid`, `capability/mod.rs:639`); no registered call scope; no open egress connection for the lease; no pending approval hold of the target; no running or queued task row of the target; the hold durable; the pending halts listed (they stay, by design). The harness asserts the same list from outside and the sink's quiet window. Not stopped, and published as such: the withheld paid provider completion and its spend (OD-4 A), an operation already dispatched (`ambiguous`), effects already committed, a descendant that left the group with `setsid` on a Worker with no cgroup and no container (claim boundary, listed as `descendants_unverified`).
 
-## 10. Seam S5: a stop during a scrub, an expiry, an export or a store commit
+## 10. Seam S5: a stop behind a held writer, and a Host that dies mid-stop
 
-A stop must not wait for these and must not leave them half-done. The stop's kill steps touch no lock they hold (D10). The operations are already resumable on a kill: E36's expiry resumes at every step (E36 `fault_injection` list, `a_kill_at_every_step_resumes_without_a_broken_range_and_one_journal_row`, in `/mnt/build/wt/36.6/docs/controls/failure-modes.toml`), and E43 marks a kill at each write boundary (E43 `contract.yaml:181-201`). The new story injects a stop at each of the four operations' phases and asserts (a) the bound holds, (b) the operation completes or resumes to the same end state, (c) the stop's own rows are written after the operation releases the writer, within a stated wait, and (d) no stop row is lost if the Host dies in between.
+The review found that the scrub, expiry and export run in the Host and the kill never touches them; the separate story is gone. What stays is what the stop's own writes depend on.
+
+- The kill steps take no lock a long operation holds (D10); the `intent` write is a file fsync, not a log write.
+- The `record` step is the only writer. It runs after the actions and waits for the log writer within a stated bound; if the wait ends, the verdict is `effective` with `record_pending` and the request is kept in the hold file's cause until a retry on the next boot writes it (cell: stop behind a held writer, 42.6).
+- If the Host dies between `intent` and `record`, the hold is already durable, so the restart finds the stop: admission re-applies it and the boot records `stop.<id>:recovered` (cell: Host killed mid-stop, 42.6). This replaces v1.0.0's claim that a restart "finds the stop request", which could not hold when nothing durable was written first.
+- E36's expiry resumes after a kill at every step (E36 fault list, `a_kill_at_every_step_resumes_without_a_broken_range_and_one_journal_row`, in `/mnt/build/wt/36.6/docs/controls/failure-modes.toml`) and E43 names kill points at its write boundaries (E43 `contract.yaml:181-201`); the cells inject a **stop**, not a new kill model.
 
 ## 11. Seam S6: oversight that depends on the process it oversees
 
-- The harness, the effect sink and the halt scorer's labels are outside the Host process and outside the model.
-- The halt scorer runs the Spirit under test but is deterministic over its output; no model decides a score (spine line 180).
-- The stop path depends on the Host process: a **wedged** Host cannot run the sequence. This is a claim boundary, not a covered case: the published bound holds while the Host's door answers. The operator's last resort is outside E42 (kill the Host and its containers by hand); the page says so.
-- The stop-latency figure is only as good as the sink's clock: both are read on one machine's monotonic clock (planning constant: no cross-host figure is published).
+- The harness, the effect sink and the labels are outside the Host process and outside the model. The scorer runs the Spirit under test but is deterministic over its output.
+- **The offline kill (D18).** No `PDEATHSIG` exists (grep), so Workers and containers outlive a dead, panicked (`halt/mod.rs:571`) or wedged Host. At spawn the Host durably records `(pid, process start time from /proc/<pid>/stat, pgid, cgroup path or container id and label)` for every Worker and MCP stdio server, in a file beside the quarantine store. `maosctl stop --offline` reads it and: for each recorded pid, checks the start time still matches (a reused pid is skipped and printed), kills the group or cgroup; for each container, runs the runtime kill by label. It needs no daemon and no door. Journey test: a SIGSTOPped Host, then the offline stop, then the survivors check (42.9).
+- **Not added:** `PR_SET_PDEATHSIG` (a thread-parent semantics trap and a `pre_exec` change in the kernel crate); the offline kill is the answer.
+- The stop-latency figure is only as good as the sink's clock: one machine, one monotonic clock; no cross-host figure.
+- The published OKR-6 bound holds **while the Host answers**; the offline kill is a separate, untimed path, its claim is "it kills the recorded survivors", tested once.
 
 ## 12. Seam F1: every control proven by fault injection
 
-**Rule (gate).** `xtask check-failure-modes` gains: `fault-injection-empty` (a `closed` control with no entry), `fault-plant-missing` (a row with no `docs/controls/plants/<id>.diff`) and `plant-not-applicable` (the plant does not `git apply --check` on the tree or does not touch a file with the row's `// maos-control: <id>` marker). A nightly job applies each plant to a scratch checkout, runs only that row's `fault_injection` tests and requires at least one failure. The gate stays static (it never runs a test).
+**Rule (gate).** `xtask check-failure-modes` gains: `fault-injection-empty` (a `closed` row with no entry), `conditions-missing` (a row whose `undecidable` is not a list of conditions), `condition-untested` (a condition with no `fault_injection` entry naming it), `fault-plant-missing` and `plant-not-applicable` (the plant does not `git apply --check` or touches no file with the row's `// maos-control: <id>` marker). Today `undecidable` is free text and can hold several conditions (`failure-modes.toml:63`, `:194`); v1.1.0 makes it a list `conditions = [{id, text, test}]`; a row's test list is checked against its conditions.
 
-**What counts.** A test is fault injection for a row when it makes the row's `undecidable` condition true and asserts the guarded action did not happen and a typed refusal appeared. A test that only checks the happy path stays in `tests`.
+**Proof.** Plants are applied in a nightly job on every row, and in CI for any row whose marker file a change touches; each plant must turn at least one listed test red.
 
-**Retrofit.** Today: 8 main-line rows with none (section 1). At this epic's exit the table contains whatever E35 to E43 added; the story counts the rows then and records the count in the contract's `fault_injection.table_at_inception` and in the story. New rows by this epic: `halt`, `stop_sequence`, `inflight_cancel`. Under OD-6 B: `pdp`, `approval_hold`, `log_write`, `kms`, `consent`.
+**What the plan publishes.** "Proven n of m conditions", the **default state of each switch** (a row behind a switch is proven with the switch on; the page says which rows default off), and the open hole rows (today: holes 6 and 7, owner E43). A row whose proof exists only with its switch on says so.
+
+**Retrofit.** The eight main-line rows are E35's: the ask `asks/ask-e35-fault-injection-retrofit.md` lists them with their conditions. The gate lands with `retrofit_pending = [...]` (the rows still empty), which makes the gate pass today and must be **empty at the release journey** (42.9 checks it); a row added by a later epic is proven by that epic (AD-11), and the journey counts again. New rows by this epic: `halt`, `stop_sequence`, `inflight_cancel`. Under OD-6 B: `pdp`, `approval_hold`, `log_write`, `kms`, `consent`.
 
 ## 13. The kernel ledger (AD-1)
 
-Forecast: **0**. The halt measurement, the stop sequence, the call registry and the harness are in `maos-bench`, `maos-eval`, `maos-bin`, `maos-secrets`, `maos-domain` and `xtask`. Three places would touch the kernel crate and are **not** used: the 25 s `TEARDOWN_BUDGET` (`child.rs:30`; the stop passes its own deadline), `invoke_halt`'s collision panic (`halt/mod.rs:571`; fail-stop by design, recorded as the halt row's failure mode) and a provider timeout in `IoSubsystemAdapter` (`io/mod.rs:88-90`; D11 cancels through a scoped transport instead). If 42.4 finds the scoped transport cannot reach the kernel's provider call without a kernel edit, the story stops and carries a ledger entry with the non-kernel alternative it rejected, per AD-1. Measured with `xtask kloc-check` at the story's exit; **not run here**.
+Forecast: **0**. The stop sequence, the call registry and decorator, the fence reason set, the offline kill, the harness and the scorer are in `maos-bench`, `maos-eval`, `maos-bin`, `maos-secrets`, `maos-domain` and `xtask`. Places that would touch the kernel crate and are **not** used: the 25 s `TEARDOWN_BUDGET` (`child.rs:30`; the stop passes its own deadline), `invoke_halt`'s panic (`halt/mod.rs:571`), a provider timeout in `IoSubsystemAdapter` (`io/mod.rs:88-90`) and **making the Worker child a process-group leader**, which is one line in `base_command` (`runtime.rs:724-732`): that line **is** a kernel edit. Story 42.4 carries an AD-1 ledger entry for it (forecast +2 lines, with the non-kernel alternative it rejected: spawning through a wrapper that calls `setpgid` before exec, which needs a helper binary) and removes the same number of lines elsewhere in the same story, or the story stops. Measured with `xtask kloc-check` at the story's exit; **not run here**.
 
 ## 14. Threats covered and not covered
 
 **Covered**
 
-1. A halt figure taken from the rows the prompt was tuned on (frozen test split, run ledger, digest pinning).
-2. A label edited to match an observation (labels in the set, the observation from the run).
-3. A figure from a seed or hand-authored cassette read as a model result (`claim: false`).
-4. A halt figure that reads "1.0" from 15 cases (published with its interval).
-5. A runner that ignores the stop request (SIGKILL, not a request).
-6. A container, a WASM guest or a foreign agent that SIGTERM does not stop (container or process kill, never SIGTERM).
-7. A stop reported done while a second Worker of the same Spirit runs (revoke every token of the tree).
-8. A call in flight that keeps running after the stop (socket cancel; the residue is counted).
-9. A stop delayed by a scrub, an expiry, an export or a store commit (acts first, logs second).
-10. A control that fails open and says it fails closed (fault injection and plants).
+1. A halt figure taken from the rows the prompt was tuned on (sealed test split, run ledger, no shared case across versions, digest pins).
+2. A label edited to match an observation; a label from a model.
+3. A figure from a seed cassette read as a model result (`claim: false`).
+4. A halt figure that reads "1.0" from 15 cases, or from a pooled set that is mostly arithmetic (strata, intervals).
+5. A runner that ignores the stop (SIGKILL, not a request).
+6. A grandchild that survives the kill (tree kill, verify tree, forking class).
+7. A container, a WASM guest or a foreign agent that SIGTERM does not stop.
+8. A stop forgotten by a restart (the durable hold, re-applied at admission and read by E43).
+9. A call in flight after the stop: provider, MCP over HTTP or stdio, outbound A2A (cancel; the residue is counted).
+10. A stop delayed by a held writer (act first, record after).
+11. A harness that passes while the process lives (unmediated effects, survivor check, wide tree).
+12. A control that fails open and says closed (per-condition tests and plants).
+13. A halt fence lifted by a director's resume (own reason set).
+14. A dead or wedged Host with live Workers (offline kill).
 
 **Not covered**
 
-1. A wedged Host process (section 11).
-2. An effect the outside world already received before the stop; recorded `ambiguous`, never retracted.
-3. A paid provider completion that finishes after the stop (OD-4 A); counted, not prevented.
-4. A halt scalar that is wrong: the scalars are the Spirit's (spine line 181); only the end-to-end accuracy is measured.
-5. A different Spirit or model than the one named in the figure.
-6. A hostile Spirit that forges a scalar: the scalar write is the kernel's path; not re-proven here.
-7. A cross-host stop figure; only same-machine times are published.
-8. A stop of a foreign agent on a runtime other than the pinned one.
+1. A wedged Host for the **timed** bound (the bound holds while the door answers).
+2. An effect the outside world already received before the stop (`ambiguous`).
+3. A paid provider completion that finishes after the stop (OD-4 A).
+4. A descendant that left its group with `setsid` on a native Worker with no cgroup and no container.
+5. macOS: no tree kill, no stop `effective` (claim boundary; OKR-6 is Linux).
+6. A wrong halt scalar; a forged scalar.
+7. A different Spirit, model or prompt than the one named.
+8. A cross-host stop figure.
+9. A stop of a foreign agent on a runtime other than the pinned one.
+10. A deployed precision.
 
 ## 15. Controls and failure modes (AD-11)
 
-Each row is added by its own slice, with a planted red.
+Each row is added by its own slice, with one test per listed condition and a plant.
 
-| Row | Failure mode when it cannot decide | Planted red |
+| Row | Conditions (each closed) | Planted red |
 |---|---|---|
-| `halt` | An unreadable, out-of-range or unverifiable scalar is `indeterminate`: the guarded action is refused and the refusal logged; a log write that fails stops the process (I2). | A policy evaluator edited to treat NaN as below threshold: the NaN case halts nothing. |
-| `stop_sequence` | An unconfirmed step makes the verdict `incomplete`, never `effective`. | `verify_terminated` edited to return confirmed unconditionally: the ignoring-runner case reports `effective` with an arrival after it. |
-| `inflight_cancel` | A call whose scope cannot register is refused before its first byte. | The registry edited to drop registration: the stuck-provider case outlasts the bound. |
-| `halt_claim` (publication gate, not a runtime row) | A claim whose run is not the first test run, or whose cassette is not a live record, is `claim: false`. | A test-split run counted twice. |
+| `halt` | an unreadable scalar; an out-of-range scalar; an unverifiable scalar: each is `indeterminate`, the guarded action is refused and logged; a log write failure stops the process (I2) | policy evaluator treats NaN as below threshold |
+| `stop_sequence` | intent not durable; tree kill unavailable; a step unconfirmed; a task not settled: each makes the verdict `incomplete`, never `effective` | `verify_tree` returns confirmed unconditionally |
+| `inflight_cancel` | a call whose scope cannot register is refused before its first byte; a stdio server not in the registry | registration dropped |
+| `halt_claim` (publication gate, not a runtime row) | a claim not on the first repeat of the first test run on a live record, or a split that does not match its commitment, is `claim: false` | a test-split run counted twice |
 
 ## 16. Bounds and cost
 
 - **Hermetic cost:** replay and fixtures only; no spend; no container on the hermetic tier.
-- **Live halt run:** paid; the cap is OD-5; token cost not measured here. The number of completions is cases × k: 160 cases (dev and test) × 5 = 800 for Butler.
-- **Stop harness:** samples = 299 × 7 classes × 2 loads = **4,186** stops. A planning estimate with unmeasured per-sample time: native stops are fast, container and agent stops cost seconds of start-up each, so the container and agent classes dominate; the total is expected to be minutes to under two hours on a quiet machine. This is not a measurement.
-- The effect sink handles about 1,000 requests a second per stopped runner; planning constant.
-- **Disk:** a stop writes a handful of rows; negligible against the E36 baseline.
+- **Live halt run:** paid; the cap is OD-5; cost not measured here. Completions: (40 dev + 120 test) × 5 = 800 for Butler.
+- **Stop harness:** classes (a) to (j) (ten) × 3 triggers where the class admits them × 2 loads × 299 stops: a planning figure of about 10,000 stops with the foreign-agent class (42.7) measured separately; container and agent stops cost seconds of start-up each and dominate; expected hours on a quiet machine, **not measured**. The extension to 473 is pre-declared per cell.
+- **Disk:** a stop writes a handful of rows and one hold entry; the spawn record is one small file.
 
 ## 17. Slices and lanes
 
-Ten stories (the PRD sizes the epic at about 10, range 7 to 14). Table order is build order; every `after` is a lower-id sibling or a pinned id of E35, E39 or E43 (the epics that `tickets/tickets.toml` declares for epic 42).
+Ten stories. The review's list has twelve; I merged two pairs to keep to ten (the scorer with the recorded run, and the gate with the five ruled rows, each of which keeps its own verify lines) and say so here. Table order is build order; every `after` is a lower-id sibling or a pinned id of an epic the epic declares (35, 36, 38, 39, 43).
 
 | Story | What | After |
 |---|---|---|
-| 42.0 | Golden sets frozen before code: `halt-accuracy-v1` (rule sheet, labels, splits), `stop-bound-v1` (scenario table and expected observables) and the fault-table snapshot; register rows and the order gate | 35.1 |
-| 42.1 | A claim-grade halt scorer: reads the answer from the run, intervals, run ledger, digest pins, sidecar v2 with `claim`, planted refusals | 0 |
-| 42.2 | The recorded halt run and the publication for the reference Spirit (paid, one person present) | 1 |
-| 42.3 | One stop sequence in `maos-bin` with its record and its three-word verdict; the door, budget and quarantine callers | 0, 35.9, 43.6 |
-| 42.4 | In-flight provider and MCP calls can be cancelled, and spend after a stop is counted | 3 |
-| 42.5 | The stop-latency harness: effect sink, ignoring runner, container, WASM guest, stuck calls, the 299 rule, the SQ-1 verdict | 3, 4 |
-| 42.6 | The foreign-agent leg: E38's hooks composed into the sequence, Docker Agent container kill measured | 5 |
-| 42.7 | A stop during a scrub, an expiry, an export or a store commit | 5 |
-| 42.8 | The fault-injection gate, the plants, the new rows and the retrofit; OD-6 B adds five rows | 0, 3 |
-| 42.9 | The release journey: UJ-3 end to end, the published OKR-5 and OKR-6 reading, the kernel ledger at zero | 2, 6, 7, 8, 39.2 |
+| 42.0 | The stop scenarios and the control-table snapshot frozen before any code (waits on no decision) | 35.1 |
+| 42.1 | The halt set frozen: rule sheet with quotas, two labels (one blind), sealed test commitment (waits on OD-1) | 35.1 |
+| 42.2 | The spike: primitives timed alone, and the probe of whether a call scope reaches the kernel's provider call | 0 |
+| 42.3 | The claim-grade scorer, and the recorded run published for the reference Spirit (the paid part waits on OD-1, OD-2, OD-5) | 1 |
+| 42.4 | One stop sequence: durable hold first, tree kill, `effective` only when the tree and tasks are confirmed, the offline kill, the fence reason set | 0, 2, 35.9, 43.6 |
+| 42.5 | In-flight provider, MCP (HTTP and stdio) and A2A calls can be cancelled; spend after a stop counted | 4 |
+| 42.6 | The stop-latency harness: unmediated effects, forking grandchild, wide tree, all triggers, held writer and dying Host cells, the sample and extension rules | 4, 5, 36.2B, 36.2B2, 36.3, 43.2 |
+| 42.7 | The foreign-agent leg: E38's hooks composed, container kill measured | 6, 38.9 |
+| 42.8 | The fault-injection gate, per-condition tests, plants, the rows `halt`, `stop_sequence`, `inflight_cancel`, and (OD-6 B) five more | 0, 4 |
+| 42.9 | The release journey: halt, needs-input, stop within the bound, a SIGSTOPped Host and the offline kill, both OKR readings, the empty retrofit list, the kernel ledger | 3, 7, 8, 39.2 |
 
-**Lanes.** Halt lane 42.0, 42.1, 42.2. Stop lane 42.0, 42.3, 42.4, 42.5, then 42.6 and 42.7 side by side. Gate lane 42.0, 42.3, 42.8. They join at 42.9.
+**Lanes.** Halt: 42.1, 42.3. Stop: 42.0, 42.2, 42.4, 42.5, 42.6, then 42.7. Gate: 42.0, 42.4, 42.8. They join at 42.9. The stop lane does not wait on labelling.
 
 **Requirements** (the epic's covers; written here because the epic file has none):
 
-- **E42-REQ-01 (42.0; INV-8, AD-12):** The golden sets, their labels and expected observables shall be committed and frozen before any code that is graded against them, and a changed byte without a new version shall fail.
-- **E42-REQ-02 (42.1; INV-8):** The halt scorer shall take the Spirit's answer from the run, report precision, recall, the over-halting rate and their 95% intervals, and mark a figure `claim: false` unless it is the first test-split run of a candidate on a live record under a producer signature.
-- **E42-REQ-03 (42.2; OKR-5):** The repository shall publish halt precision, recall and over-halting for the reference Spirit from one test-split run, with the set, digests, model id and interval, reproducible by replay.
-- **E42-REQ-04 (42.3; AD-13, INV-5):** A stop shall run one sequence of fence, revoke, cancel, terminate, verify, settle and record for the whole tree of the target and shall report `effective` only when every step confirmed.
-- **E42-REQ-05 (42.4; AD-13):** A provider or MCP call in flight shall be cancelled by a stop, and a response that arrives after a stop shall be withheld and its spend counted.
-- **E42-REQ-06 (42.5; OKR-6):** The measured end-to-end stop P99 shall be published beside its declared bound for each class under each load, with at least 299 stops per cell and zero arrivals after the verdict.
-- **E42-REQ-07 (42.6; INV-3):** A foreign agent shall be stopped by container kill inside the same bound and the same harness, never by SIGTERM or `session/cancel` alone.
-- **E42-REQ-08 (42.7; INV-5):** A stop arriving during a scrub, an expiry, an export or a store commit shall meet the bound and leave the operation completed or resumable.
-- **E42-REQ-09 (42.8; AD-11):** Every closed control in the table shall list a fault-injection test and a plant that makes it fail.
-- **E42-REQ-10 (42.9; OKR-5, OKR-6, AD-1):** The release journey shall halt a task, show a remote caller needs-input, revoke and stop within the published bound, and the kernel ledger of the epic shall net at most zero.
+- **E42-REQ-01 (42.0, 42.1; INV-8, AD-12):** The golden sets, labels, quotas and expected observables shall be committed and frozen before any code graded against them, the test split as a digest commitment, and a changed byte without a new version shall fail.
+- **E42-REQ-02 (42.2; AD-13, SQ-1):** The primitives of a stop shall be timed alone, and the reach of a call scope to the provider call shall be decided, before a bound is declared.
+- **E42-REQ-03 (42.3; INV-8, OKR-5):** The halt scorer shall take the answer from the run, report per-stratum figures and intervals, mark a figure `claim: false` unless it is the first repeat of the first test-split run on a live record under a producer signature with the revealed split matching its commitment, and the repository shall publish that figure.
+- **E42-REQ-04 (42.4; AD-13, INV-5):** A stop shall write a durable intent first, act on the whole tree, and report `effective` only when the tree and the target's tasks are confirmed and the after-stop list is empty; it shall survive a Host restart; an offline stop shall kill recorded survivors without the daemon.
+- **E42-REQ-05 (42.5; AD-13):** A provider, MCP or outbound A2A call in flight, and a stdio MCP server, shall be cancelled by a stop, and spend after a stop shall be counted.
+- **E42-REQ-06 (42.6; OKR-6):** The measured end-to-end stop P99 shall be published beside its declared bound for each class, trigger and load, with the pre-declared sample and extension rules, zero leaks and zero survivors.
+- **E42-REQ-07 (42.7; INV-3):** A foreign agent shall be stopped by container kill inside the same bound and harness.
+- **E42-REQ-08 (42.8; AD-11):** Every closed control shall list one fault-injection test per condition and a plant that makes it fail; the plan shall publish proven n of m.
+- **E42-REQ-09 (42.9; OKR-5, OKR-6, AD-1):** The release journey shall halt a task, show a remote caller needs-input, stop within the published bound, kill the recorded survivors of a stopped Host offline, and the kernel ledger shall net at most zero.
 
 ## 18. Not verified and unconfirmed
 
 - Whether a pending halt stops any Spirit beyond what the Spirit does itself (OD-3).
-- The labeller and method of each existing corpus; whether the 30 evaluation rows guided Butler's prompt edits (the commit records a 0.652 to 1.0 change on the same rows and a 7-row train split).
+- The labeller and method of each existing corpus; whether the 30 evaluation rows guided Butler's prompt edits.
 - The token count and cost of a recorded halt run.
-- Whether the Provider and Mcp transports can take a scope without a kernel edit (the kernel's provider call is synchronous inside `InferencePortAdapter`); 42.4 settles it.
-- Which MCP call paths already run on `TimedHttpScoped` (only `butler_lanes.rs:703` and `:716` found).
-- Whether a descendant Worker holds a token separate from its parent's (section 6, row 2); the stop revokes by pid tree either way.
-- Container runtime kill time; pidfd availability on the release targets (macOS has none, `supervision.rs:29-47`).
-- Whether 100 ms is reachable (spine SQ-1): the 42.5 spike.
-- The E36 operations' writer-lock hold times (section 10).
-- AbstentionBench's data licences beyond its repository LICENSE (CC BY-NC 4.0, read 2026-12-25 at https://raw.githubusercontent.com/facebookresearch/AbstentionBench/main/LICENSE) and the validity of the third-party label-error report (https://github.com/facebookresearch/AbstentionBench/issues/17, read 2026-12-25).
-- Epic 42's `after` list in `tickets/tickets.toml` names epics 35, 43 and 39 only; this design also uses E36 operations (42.7) and E38 hooks (42.6), which arrive transitively through 43 and 39. The ticket-tree check refuses `after` ids of epics epic 42 does not declare (tested 2026-12-25), so they are in the stories' Notes only.
+- Whether a call scope can be attributed to a Spirit at the transport and reach the kernel's synchronous provider call without a kernel edit (the probe of 42.2).
+- Which MCP call paths already run on `TimedHttpScoped` (only `butler_lanes.rs:703`, `:716` found).
+- Whether a descendant Worker holds a token separate from its parent's.
+- Container runtime kill time; the `intent` fsync time; pidfd availability on the release targets (macOS has none, `supervision.rs:36-47`).
+- Whether 100 ms is reachable (SQ-1): the spike.
+- The writer-lock hold times of the E36 operations.
+- Whether a delegated writable cgroup is available on the reference runner (`linux.rs:493-523`).
+- Whether `halt resolve` and a halt carry-over can drive the fence reason set without a kernel edit.
+- AbstentionBench's third-party data licences and issue 17's count.
+- That the first repeat is a fair single run: production temperature settings were not read.
+
+## 19. The independent review (FableAnchor) and what changed
+
+I took all eleven findings. I opened the code behind findings 1, 2, 10 and 11 myself; the other findings are design changes I accept from the evidence in the review and my own reading of `floors.toml` and the protocol.
+
+| # | Finding | Change |
+|---|---|---|
+| 1 | `effective` with a descendant running | Verified: `signal_kill` is the direct child's pidfd (`supervision.rs:3768-3779`), header measurement `:20-27`, no group leader at spawn (`runtime.rs:724-732`). D11, D12: `kill_tree` and `verify_tree`, `effective` unreachable without pidfd or a tree primitive; stdio MCP and A2A in the inventory; classes (b) and (j) in the harness. |
+| 2 | A stop forgotten at a restart; `effective` before settlement | Verified: the fence is in memory; E43 rechecks only the quarantine, budget, approval and halt state. D10: the intent **is** the existing durable quarantine hold (`quarantine.rs:1-7`, `admission.rs:1825`), written first; `settle_tasks` and the check list gate `effective`; the "restart finds the stop" case now holds (section 10). |
+| 3 | Butler's figure is mostly arithmetic | Strata, quotas, the band on the model-driven stratum, precision's own n (D5, section 4). |
+| 4 | Majority of five is not the Spirit that runs | The claim is the first repeat; mean and flips beside it (D6). |
+| 5 | Tuning leakage closed only by procedure | Digest commitment for the test split, revealed with the run; no shared case across versions; drafting model recorded and never the scored one (D7). **A caveat the reviewer did not state:** AD-12 says a golden set's commit precedes the first story; a commitment satisfies the order but the repository then holds no plaintext until reveal, so a new `xtask` check (commitment against reveal, and case-digest disjointness across versions) is part of 42.1. |
+| 6 | Labels reduce to one person | Blind second labeller; disputes by amending the rule sheet before freeze; the disputed subset scored apart; removals counted per category (section 4). The operator's dual role is stated in the story. |
+| 7 | The harness can pass with the process alive | Unmediated effects, survivor check, wide tree, three triggers, extension rule (D15, section 8). |
+| 8 | The spike is sixth; the spine says first | Now 42.2, right after the freeze; includes the kernel-reach probe. |
+| 9 | "Every control proven" is one test per row, nightly | Conditions as a list, one test each; proven n of m; default switch states; open holes; CI plants for touched rows; E35's retrofit returned to E35 with a counted pending list (D16, section 12). |
+| 10 | OD-3 B breaks AD-15 and shares the director's flag | Verified: an absent-means-off key is default-open (spine line 295), and `scheduler_loop.rs:458`, `:488` is the director's pause. OD-3 B is default on; the fence reason set (D17) owns `set_quarantined`. |
+| 11 | No path outside the Host | Offline kill from a durable spawn record; no `PDEATHSIG` (grep); a SIGSTOPped-Host journey case (D18, section 11). |
+
+**Where I qualify the review.**
+- **Slices:** the review lists twelve; the brief limits the epic to ten, so I merged the scorer with the recorded run and the gate with the five rows. The recorded run is still its own paid, HITL phase inside 42.3, and the plan checkpoint may split it if the operator has not answered OD-5 by then.
+- **The kernel line in finding 1's fix:** making the Worker child a group leader is a kernel edit (`runtime.rs:724-732`), not a free change; it carries its own ledger entry in 42.4.
+- **Finding 5:** accepted with the AD-12 caveat above.
+- **OD-3's evidence:** the reviewer marks "nothing fences a pending halt" unverified. It is: my grep found readers only; I keep it labelled unconfirmed.
+- **AbstentionBench:** the reviewer marks the facts unverified. I opened the LICENSE (CC BY-NC 4.0) and the issue page on 2026-12-25; the 128 count is the issue author's.
+
+**The hole today (finding 1), and the smallest fix now, outside this epic.** A Worker's grandchild survives a kill or an unload on the native tiers (T0 to T2). The evidence is the module header's own measurement and the direct-child signal. The smallest fix is two edits: (i) in `base_command` (`crates/maos-kernel-core/src/lifecycle/cli_wrapper/runtime.rs:724-732`) make the child a process-group leader with `CommandExt::process_group(&mut cmd, 0)` under `cfg(unix)`: **2 lines in the kernel crate**, so the fix needs its AD-1 offset in the same story; (ii) in `signal_kill` (`crates/maos-bin/src/supervision.rs:3768-3779`) send `SIGKILL` to the group with `rustix::process::kill_process_group` **before** the pidfd signal, while the leader is still unreaped so the group id cannot be reused (the argument the stdio transport already makes, `stdio.rs:114-120`); `rustix` with the `process` feature is already a dependency of both crates. A cgroup-placed Worker could add `cgroup.kill`. It does not cover a descendant that calls `setsid`, and it does nothing on macOS. A ticket text is in `asks/bug-worker-grandchild-survives-kill.md`. If the fix lands first, 42.4's `kill_tree` for the native tiers is a call to it.

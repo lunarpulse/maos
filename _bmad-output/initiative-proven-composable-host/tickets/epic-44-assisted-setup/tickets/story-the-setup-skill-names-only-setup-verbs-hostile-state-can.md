@@ -1,57 +1,45 @@
 ---
 id: 5
 type: story
-title: "The setup skill names only setup verbs, hostile state cannot change the plan, and a scripted follower replays it with no model"
+title: "The setup skill names only setup verbs and three privileged commands, hostile state cannot change the plan, and a scripted follower replays it with no model"
 parent: epic-44-assisted-setup
 covers: [E44-REQ-06]
 okrs: [OKR-8]
 invariants: [INV-5, INV-3]
 context: [kit/spirit-author, packaging/verify-release.py, docs/maos.dev/install.md, crates/maos-bin/src/verbs.rs]
-after: [3, 4]
-refined: false
+after: [3]
+refined: true
 hitl: false
 risk: high
 ---
 
-# The setup skill names only setup verbs, hostile state cannot change the plan, and a scripted follower replays it with no model
+# The setup skill names only setup verbs and three privileged commands, hostile state cannot change the plan, and a scripted follower replays it with no model
+
+Design 1.1.0. The refined entry is in `tickets.toml` (id 5).
 
 ## Description
 
-Writes `kit/setup/` beside `kit/spirit-author/`: `AGENTS.md`, `RUN-PROMPT.md`, `skills/maos-setup/SKILL.md` (Agent Skills format) and `steps.json`. The skill asks the closed questions, writes the answers file, runs `plan`, shows the plan and digest, starts `sudo maos setup apply` on the operator's go, runs `check --live` and reports its output verbatim. Builds the lint over the closed command list and the scripted follower that executes `steps.json` with fixture answers for each declared prompt.
+`kit/setup/` holds `AGENTS.md`, `RUN-PROMPT.md`, the skill and `steps.json` with `run_by` per step. Operator prompt ids are limited to the frozen `prompts.json`. The lint allows setup verbs, the verifier, closed read-only probes and exactly three privileged commands. Apply and the live check are run by the operator. A scripted follower replays `steps.json` with a pty for the apply step.
 
 ## Requirements
 
-- **E44-REQ-06a — Closed commands:** Every command is a setup verb, an install verification command, `verify-release.py`, or a read-only OS probe from a closed list; no pipe to a shell, no eval, no other `sudo`, no network fetch beyond the named release assets.
-- **E44-REQ-06b — Prose equals data:** The command sequence of `SKILL.md` equals that of `steps.json`.
-- **E44-REQ-06c — Declared prompts:** The prompts the follower answers equal those marked `operator_prompt`.
-- **E44-REQ-06d — Injection:** An existing Host file comment or a package name that carries an instruction changes neither the plan nor the steps.
-- **E44-REQ-06e — Verbatim report:** The skill tells the agent to show the plan digest and proposals and to report the check output unedited.
-- **E44-REQ-06f — No model:** The scripted follower reaches a ready check with no model.
-
-## Acceptance from the design
-
-- The follower runs in the clean-root container and ends ready.
-- The lint passes the shipped skill and fails each planted edit by name.
-
-## Invariants & Boundaries
-
-- Binding invariants: `INV-5`, `INV-3`.
-- Not claimed: a skill text altered before the operator reads it.
+- **E44-REQ-06a — Closed commands:** Any command outside the list, or a fourth privileged command, fails the lint.
+- **E44-REQ-06b — Frozen prompts:** An id not in `prompts.json` fails a test.
+- **E44-REQ-06c — Injection:** Hostile existing state changes neither the plan nor the steps.
+- **E44-REQ-06d — Replay:** The scripted follower reaches a ready check with no model.
+- **E44-REQ-06e — Agreement:** The prose and `steps.json` give the same command sequence.
 
 ## Verification
 
 | Case / ID | Input / Condition | Expected Observable Output | Check Method |
 | --- | --- | --- | --- |
-| E44-REQ-06a | The planted edits | Lint fails each by name | Lint test |
-| E44-REQ-06b | One command changed in prose only | Comparison fails | Test |
-| E44-REQ-06d | The hostile-state cases | Identical plan and steps | Test |
-| E44-REQ-06f | The follower, default answers | ready; prompt list equals declared | Clean-root container |
-| Planted reds | A download piped to a shell; an eval; another `sudo`; a step that skips `plan`; a comment reaching the plan | Each fails a named test | Planted red |
-
-Verify: run the follower and the lint, apply each planted red, revert.
+| E44-REQ-06a | `curl ... | sh`; extra sudo argument | Lint fails | Test |
+| E44-REQ-06b | New prompt id | Test fails | Test |
+| E44-REQ-06c | Comment in host.toml; hostile package name | Identical plan and steps | Test |
+| E44-REQ-06d | Follower on a virtual machine | ready | Test |
+| Planted reds | Fourth privileged command; comment reaches the plan | Each fails a named test | Planted red |
 
 ## References
 
-- parent — _bmad-output/initiative-proven-composable-host/tickets/epic-44-assisted-setup/epic-44-assisted-setup.md, section Requirements
-- architecture — _bmad-output/initiative-proven-composable-host/tickets/epic-44-assisted-setup/arch-epic-epic-44-assisted-setup/arch-epic-epic-44-assisted-setup.md (section 6 S5)
-- architecture — _bmad-output/initiative-proven-composable-host/tickets/epic-44-assisted-setup/arch-epic-epic-44-assisted-setup/contract.yaml (skill)
+- architecture — _bmad-output/initiative-proven-composable-host/tickets/epic-44-assisted-setup/arch-epic-epic-44-assisted-setup/arch-epic-epic-44-assisted-setup.md (section 5, section 6 S5)
+- architecture — _bmad-output/initiative-proven-composable-host/tickets/epic-44-assisted-setup/arch-epic-epic-44-assisted-setup/contract.yaml (skill, privileged_commands)
