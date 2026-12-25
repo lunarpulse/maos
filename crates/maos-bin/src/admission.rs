@@ -1558,6 +1558,24 @@ pub fn check_declared_skills(
     Ok(())
 }
 
+/// [`check_declared_skills`] for a hot-swap target's staged text. A minimal in-process successor
+/// omits sections the admission gate requires, so only a manifest that declares `[skills]` is
+/// gated in full; one that does not has nothing for the skills gate to judge.
+pub fn check_staged_skills(
+    manifest_toml: &str,
+    known_class: &dyn Fn(&str) -> bool,
+    tl: &maos_kernel_core::iac::TransparencyLogAdapter,
+) -> Result<(), AdmissionRefusal> {
+    let root: toml::Value =
+        toml::from_str(manifest_toml).map_err(|error| AdmissionRefusal::ManifestParse {
+            detail: crate::toml_reason::position(manifest_toml, &error).unwrap_or_default(),
+        })?;
+    if root.get("skills").is_none() {
+        return Ok(());
+    }
+    check_declared_skills(&gate_manifest(manifest_toml, known_class)?, tl)
+}
+
 /// The whole `provenance → load → admit → start` triple, with rollback.
 ///
 /// `spirit_obj` is already class-dispatched by the caller, which is why the

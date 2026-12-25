@@ -16,6 +16,28 @@ The ABI Stability Triple and the compatibility window live in
 [`STABILITY.md`](./STABILITY.md) (generated from workspace state). This file is
 the human-authored change ledger that complements it.
 
+## 2026-12-25 — A hot swap runs the launch's skills gate, and a successor that dropped `skill.author.self` can no longer author or propose (`pch/skill-gate`)
+
+**What changed.** Two refusals an operator could not see before:
+
+1. A hot swap (`maosctl spirit upgrade`, any policy, spawned or in-process successor) now runs the same skills gate a launch runs
+   (`check_declared_skills`), before anything is fenced. A successor manifest whose `[skills] uses` names a skill the operator has
+   not admitted (never discovered, pending, revoked) is refused `skill_unavailable`, and one that asks for more capability than it
+   declares is refused `skill_escalation`. The predecessor keeps running unchanged. Before, the successor ran.
+2. After a swap, a Spirit whose new manifest no longer declares `[capabilities.required.skill] author_self = true` gets
+   `capability-denied` from the guest `skills.author` and `skills.propose` imports, with the same typed denial a recall it did not
+   declare gets. Before, the call reached the skill port and minted under the predecessor's wider policy, and a Pending queue entry
+   could result.
+
+**Who is affected.** Operators who swap in a successor listing a skill that is not admitted at swap time, and authors whose successor
+drops `author_self`. `ABI_VERSION`, the guest wire and the manifest schema are unchanged.
+
+**Detection.** The swap refusal names `skill_unavailable: <id>` or `skill_escalation: <id>` in the `maosctl spirit upgrade` error; the denial
+shows as `skill.author.refused:capability-denied` in the audit log and as `capability-denied` to the guest.
+
+**Migration:** Before swapping, admit every skill the successor lists (`maosctl skills approve <id>`) or remove it from the successor's
+`[skills] uses`; if the successor must still author skills, keep `[capabilities.required.skill] author_self = true` in its manifest.
+
 ## 2026-12-21 — Installed boot runs one launch gate list: a component that cannot compile is refused before a pid, and a revocation list is read before boot (Story 35.7, `pch/35.7`, ships in `v1.2.0`)
 
 **What changed.** Installed boot now evaluates one ordered gate list per cast member before it loads anything

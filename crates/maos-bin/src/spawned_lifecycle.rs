@@ -1201,6 +1201,9 @@ pub fn spawned_successor(
     let path = staged.ok_or("spawned_swap_unsupported: the successor manifest is not staged")?;
     let gated =
         gate_manifest(&read_manifest(&path).map_err(refused)?, &|_| false).map_err(refused)?;
+    // The launch's skills gate, before any effect: a successor that lists a skill the operator
+    // has not admitted (or that asks for more than it declares) is refused with the launch's code.
+    crate::admission::check_declared_skills(&gated, tl).map_err(refused)?;
     let context = target
         .lifecycle()
         .swap_context()
