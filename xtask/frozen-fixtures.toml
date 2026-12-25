@@ -13,8 +13,8 @@ family = "evidence-core"
 version = 1
 path = "crates/maos-eval/fixtures/evidence-core-v1"
 manifest = "manifest.json"
-tree_sha256 = ""
-state = "draft"
+tree_sha256 = "802051c15acb85a4af8f1da21356052406413b1fef70f354b55150d24d8d3b92"
+state = "frozen"
 dual_read = [
   ["python3", "crates/maos-eval/fixtures/evidence-core-v1/generate.py", "--check"],
 ]
