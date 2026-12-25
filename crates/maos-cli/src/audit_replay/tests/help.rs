@@ -19,10 +19,10 @@ fn help() -> String {
 fn the_help_lists_exits_0_to_6_and_says_replays_exit_3_is_not_the_verifiers() {
     let help = help();
     for exit in [
-        "0 every entry verified and replayed",
+        "0 every entry of an evidence bundle verified and replayed",
         "1 a typed failure",
         "2 cannot read or run",
-        "3 a schema v1 bundle refused as legacy",
+        "3 a JSON audit bundle (any schema but a trajectory's) refused as legacy",
         "4 entries beyond the head refused",
         "5 legacy entries replayed under `--accept-legacy`",
         "6 tail entries replayed under `--accept-tail`",

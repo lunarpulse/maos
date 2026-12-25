@@ -112,12 +112,7 @@ pub fn export_evidence_on(
     let mut request = ExportRequest::new(out.to_path_buf(), &check);
     request.audit_bundle = audit_bundle.map(Path::to_path_buf);
     request.since = since
-        .map(|path| {
-            std::fs::read(path).map_err(|error| ExportError::SinceUnavailable {
-                reason: "note_refused",
-                detail: format!("cannot read the earlier note {}: {error}", path.display()),
-            })
-        })
+        .map(maos_iac::adapter::transparency_log::read_earlier_note)
         .transpose()?;
     request.wait = wait;
     tl.export_evidence(&request)
@@ -296,8 +291,9 @@ pub(crate) fn resume(head: &Path, abandon: bool) -> ExitCode {
                 );
             }
             println!(
-                "auditors holding an abandoned head will see `inconsistent_head`; the signed \
-                 resume receipt (receipt {}) is shipped in every later bundle",
+                "no proof will ever be issued from an abandoned head (`--since` answers \
+                 `evidence_since_unavailable`, the verifier cannot decide it); the signed resume \
+                 receipt (receipt {}) names it and is shipped in every later bundle",
                 done.receipt_seq
             );
             ExitCode::SUCCESS

@@ -321,10 +321,30 @@ fn a_schema_v1_bundle_is_refused_as_legacy_replays_with_its_flag_and_a_trajector
     let (plain, seen) = run(&trajectory, None, false, false);
     assert_eq!(plain.exit, 0, "{}", said(&plain));
     assert_eq!(seen.len(), 3);
-    assert!(
-        plain.labels.is_empty(),
-        "a trajectory bundle prints no label"
+    assert_eq!(
+        plain.labels.len(),
+        1,
+        "a trajectory bundle says on stderr that nothing is verified: {}",
+        said(&plain)
     );
+    assert!(said(&plain).contains("nothing in it is verified"));
+
+    // Editing the schema string of a bundle never turns it into a pass.
+    let renamed = dir.path().join("renamed.json");
+    let text = std::fs::read_to_string(&v1)
+        .expect("v1")
+        .replace("maos.audit-bundle.v1", "maos.unknown");
+    std::fs::write(&renamed, text).expect("write");
+    let (refused, seen) = run(&renamed, None, false, false);
+    assert_eq!(refused.exit, 3, "{}", said(&refused));
+    assert!(seen.is_empty());
+
+    // The flags that mean a signed head are refused on a file that has none.
+    for (trust, tail) in [(Some(renamed.as_path()), false), (None, true)] {
+        let (outcome, seen) = run(&v1, trust, tail, true);
+        assert_eq!(outcome.exit, 2, "{}", said(&outcome));
+        assert!(seen.is_empty());
+    }
 }
 
 #[test]
@@ -590,4 +610,68 @@ fn a_bundle_over_an_input_limit_is_refused_with_input_limit_before_any_entry() {
         );
         assert_eq!(seen, 0, "{what}");
     }
+}
+
+/// The reading rules of the standalone verifier hold in replay: an archive or a member it refuses
+/// is refused here, as an input that cannot be run (exit 2), before any entry.
+#[test]
+fn an_archive_or_member_the_verifier_refuses_is_refused_by_replay_before_any_entry() {
+    let (rig, frames) = host_with_rows(4);
+    let file = rig.entries_file("entries", &entries_of(&rig, &frames));
+    let trust = rig.trust();
+
+    // Bytes after the end of the archive, and a member name nobody listed.
+    let clean = rig.export("strict.tar", Some(&file));
+    let mut bytes = std::fs::read(&clean).expect("tar");
+    bytes.extend_from_slice(b"trailing data");
+    let trailing = rig.dir.path().join("trailing.tar");
+    std::fs::write(&trailing, &bytes).expect("write");
+    let (outcome, seen) = run(&trailing, Some(&trust), false, false);
+    assert_eq!(outcome.exit, 2, "{}", said(&outcome));
+    assert!(
+        said(&outcome).contains("after the end"),
+        "{}",
+        said(&outcome)
+    );
+    assert!(seen.is_empty());
+
+    let mut unknown = tar::Builder::new(Vec::new());
+    let mut header = tar::Header::new_ustar();
+    header.set_size(1);
+    header.set_mode(0o644);
+    header.set_cksum();
+    unknown
+        .append_data(&mut header, "stray.txt", &b"x"[..])
+        .expect("append");
+    let stray = rig.dir.path().join("stray.tar");
+    std::fs::write(&stray, unknown.into_inner().expect("tar")).expect("write");
+    let (outcome, seen) = run(&stray, Some(&trust), false, false);
+    assert_eq!(outcome.exit, 2, "{}", said(&outcome));
+    assert!(seen.is_empty());
+
+    // A pax extended header is not a regular file: the walker refuses it without reading it whole.
+    let mut pax = tar::Builder::new(Vec::new());
+    pax.append_pax_extensions([("path", &b"long"[..])])
+        .expect("pax");
+    let pax_path = rig.dir.path().join("pax.tar");
+    std::fs::write(&pax_path, pax.into_inner().expect("tar")).expect("write");
+    let (outcome, seen) = run(&pax_path, Some(&trust), false, false);
+    assert_eq!(outcome.exit, 2, "{}", said(&outcome));
+    assert!(seen.is_empty());
+
+    // A key repeated in a signed member is refused where the verifier refuses it.
+    let dir = rig.export("dup-key", Some(&file));
+    let rows = std::fs::read_to_string(dir.join("rows.jsonl")).expect("rows");
+    let first = rows.lines().next().expect("a row");
+    let doubled = first.replacen("{\"", "{\"index\":0,\"index\":0,\"", 1);
+    let rewritten = rows.replacen(first, &doubled, 1);
+    rig.rewrite(&dir, &[("rows.jsonl", rewritten.into_bytes())]);
+    let (outcome, seen) = run(&dir, Some(&trust), false, false);
+    assert_eq!(outcome.exit, 2, "{}", said(&outcome));
+    assert!(
+        said(&outcome).contains("repeated object key"),
+        "{}",
+        said(&outcome)
+    );
+    assert!(seen.is_empty());
 }

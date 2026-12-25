@@ -106,6 +106,31 @@ impl Drop for Registration {
     }
 }
 
+/// Open `path` for reading only when it is a regular file that is not a symbolic link: the open
+/// never blocks on a FIFO and never follows a link, and the opened handle itself is checked
+/// (`fstat`), so a swap after a path check changes nothing.
+///
+/// # Errors
+/// The path is a link, a FIFO, a device or a directory (`InvalidInput`), or cannot be opened.
+pub fn open_regular_file(path: &Path) -> io::Result<File> {
+    use rustix::fs::{fstat, openat, FileType, Mode, OFlags, CWD};
+    let fd = openat(
+        CWD,
+        path,
+        OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC,
+        Mode::empty(),
+    )
+    .map_err(errno)?;
+    let stat = fstat(&fd).map_err(errno)?;
+    if FileType::from_raw_mode(stat.st_mode) != FileType::RegularFile {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("`{}` is not a regular file", path.display()),
+        ));
+    }
+    Ok(File::from(fd))
+}
+
 fn remove_artifact(path: &Path) -> io::Result<()> {
     let named = path
         .file_name()

@@ -6,3 +6,4 @@ mod binding;
 mod help;
 mod input;
 mod series;
+mod trace;

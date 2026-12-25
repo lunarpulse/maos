@@ -2,7 +2,7 @@
 //!
 //! The auditor holds a signed head from an earlier month. The exporter checks that note with the
 //! Host's single head verifier, finds its size among the retained `tlog_checkpoint` rows and ships
-//! two informational members: `earlier.note` (the note as the auditor gave it) and, when the
+//! two informational members: `earlier.note` (the Host's stored copy of that signed note) and, when the
 //! earlier size is smaller than the bundle head's, `consistency.json` (the RFC 9162 section 2.1.4.1
 //! proof from that size to the bundle head). An earlier head of the same size needs no proof: the
 //! verifier compares the two roots.
@@ -27,7 +27,7 @@ use super::TransparencyLogAdapter;
 
 /// The members `--since` adds to a bundle.
 pub(super) struct SinceMembers {
-    /// `earlier.note`: the auditor's note, byte for byte.
+    /// `earlier.note`: the Host's stored copy of the signed note the auditor holds.
     pub note: Vec<u8>,
     /// `consistency.json`; `None` when the earlier head has the size of the bundle head.
     pub consistency: Option<Vec<u8>>,
@@ -39,6 +39,49 @@ fn unavailable(reason: &'static str, detail: impl Into<String>) -> ExportError {
         reason,
         detail: detail.into(),
     }
+}
+
+/// The most an earlier note may be: a signed note is a few hundred bytes; the cap only bounds a
+/// path that names something else.
+const NOTE_CAP: u64 = 64 * 1024 * 1024;
+
+/// Read the earlier note the auditor named: an absolute path to a regular file, opened without
+/// following a link or blocking on a FIFO, read up to a cap.
+///
+/// # Errors
+/// [`ExportError::SinceUnavailable`] (`note_refused`) for a relative path, a link, a FIFO, a
+/// device, a directory, a file over the cap, or a read that fails.
+pub fn read_earlier_note(path: &std::path::Path) -> Result<Vec<u8>, ExportError> {
+    use std::io::Read;
+    let refuse = |why: String| unavailable("note_refused", why);
+    if !path.is_absolute() {
+        return Err(refuse(format!(
+            "--since `{}` is not an absolute path",
+            path.display()
+        )));
+    }
+    let file = maos_tlog::partials::open_regular_file(path).map_err(|e| {
+        refuse(format!(
+            "cannot read the earlier note {}: {e}",
+            path.display()
+        ))
+    })?;
+    let mut bytes = Vec::new();
+    file.take(NOTE_CAP + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|e| {
+            refuse(format!(
+                "cannot read the earlier note {}: {e}",
+                path.display()
+            ))
+        })?;
+    if bytes.len() as u64 > NOTE_CAP {
+        return Err(refuse(format!(
+            "the earlier note {} is over {NOTE_CAP} bytes",
+            path.display()
+        )));
+    }
+    Ok(bytes)
 }
 
 /// The origin line of a note: its first line. A note that is not text has none.
@@ -75,7 +118,7 @@ impl TransparencyLogAdapter {
             conn: reader,
             rows: AdapterRows(self),
         };
-        match answer_for(reader, size, head.clone(), &leaves)? {
+        match answer_for(reader, size, Some(&root), head.clone(), &leaves)? {
             Since::Unavailable(why) => Err(unavailable(
                 why.as_str(),
                 format!(
@@ -88,17 +131,12 @@ impl TransparencyLogAdapter {
                 head,
                 consistency,
             } => {
-                if earlier.root != root {
-                    return Err(unavailable(
-                        "unknown_or_pruned",
-                        format!(
-                            "the earlier note's root is not the root this Host holds for size {size}"
-                        ),
-                    ));
-                }
+                // The Host ships its own stored copy of the note, not the caller's bytes: the
+                // checker accepted the caller's note as this head, and the copy is what it signed.
+                let stored = earlier.note.clone().into_bytes();
                 if earlier.size == head.size {
                     return Ok(SinceMembers {
-                        note: note.to_vec(),
+                        note: stored,
                         consistency: None,
                     });
                 }
@@ -116,7 +154,7 @@ impl TransparencyLogAdapter {
                     )));
                 }
                 Ok(SinceMembers {
-                    note: note.to_vec(),
+                    note: stored,
                     consistency: Some(consistency_json(earlier.size, head.size, &consistency)),
                 })
             }

@@ -19,6 +19,7 @@ use maos_audit::note::Note;
 use maos_iac::adapter::transparency_log::{ExportError, FrameKind};
 use maos_tlog::expiry::{decode_tiles, encode_tiles};
 use maos_tlog::resume::ResumeHead;
+use maos_tlog::tree::Frontier;
 use serde_json::Value;
 
 /// A Host with `rows` rows under a signed head.
@@ -368,4 +369,97 @@ fn the_claim_row_says_extension_is_not_freshness_and_names_e37_for_a_truncated_t
     ] {
         assert!(row.contains(sentence), "the row lacks `{sentence}`");
     }
+    // An abandoned head is never answered with `inconsistent_head`: no proof is issued from it.
+    let resume = holds
+        .lines()
+        .find(|line| line.starts_with("| 36-3.g |"))
+        .expect("the resume row");
+    assert!(
+        resume.contains("evidence_since_unavailable")
+            && !resume.contains("sees `inconsistent_head`"),
+        "the resume row must say what an auditor holding an abandoned head is told"
+    );
+}
+
+/// E36-REQ-30 on a log that was really rewritten: a covered row is changed in the bundle's rows, the
+/// head over the changed history is signed again with the same origin and key, and the proof the
+/// honest Host built for the old history is all the rewriter has. The auditor's saved head is
+/// older than the rewrite.
+#[test]
+fn a_covered_row_rewritten_and_the_head_signed_again_is_inconsistent_with_the_saved_head() {
+    let (rig, _) = host(4);
+    let (note4, _) = rig.head_note(4);
+    let held = keep(&rig, "saved.note", note4.as_bytes());
+    rig.append(3);
+    rig.settle();
+    let (bundle, outcome) = rig
+        .export_with("rewritten", None, Some(note4.into_bytes()))
+        .expect("export --since the saved head");
+    let (exit, verdict, shown) = rig.verify(&bundle, Some(&held), false);
+    assert_eq!(exit, 0, "{shown}");
+    assert_eq!(verdict["consistency"], "consistent", "{shown}");
+
+    // Row 1 (covered by the saved head) changes; the new history's root is signed again.
+    let rows = std::fs::read_to_string(bundle.join("rows.jsonl")).expect("rows");
+    let mut lines: Vec<String> = rows.lines().map(str::to_owned).collect();
+    let mut frontier = Frontier::new();
+    for (n, line) in lines.iter_mut().enumerate() {
+        let mut record: Value = serde_json::from_str(line).expect("a record");
+        let mut leaf = unhex(record["leaf"].as_str().expect("a leaf"));
+        if n == 1 {
+            leaf[0] ^= 0xff;
+            record["leaf"] =
+                serde_json::json!(leaf.iter().map(|b| format!("{b:02x}")).collect::<String>());
+            *line = serde_json::to_string(&record).expect("json");
+        }
+        frontier.append_leaf(leaf);
+    }
+    let note = signed_note(&rig.origin(), outcome.head_size, &frontier.root(), &SEED);
+    let index_path = bundle.join("evidence.json");
+    let mut index: Value =
+        serde_json::from_slice(&std::fs::read(&index_path).expect("index")).expect("json");
+    index["head_root"] = serde_json::json!(frontier
+        .root()
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect::<String>());
+    std::fs::write(&index_path, serde_json::to_vec(&index).expect("json")).expect("index");
+    rig.rewrite(
+        &bundle,
+        &[
+            ("rows.jsonl", format!("{}\n", lines.join("\n")).into_bytes()),
+            ("checkpoint.note", note),
+        ],
+    );
+    let (exit, verdict, shown) = rig.verify(&bundle, Some(&held), false);
+    assert_eq!(exit, 1, "{shown}");
+    let classes = verdict["classes"].as_array().expect("classes");
+    assert!(
+        classes.iter().any(|c| c == "inconsistent_head"),
+        "the rewritten history does not extend the saved head: {shown}"
+    );
+    assert_ne!(verdict["consistency"], "consistent", "{shown}");
+}
+
+/// `--since` names a file the auditor holds: a link, a relative path or a FIFO is refused, not read.
+#[test]
+fn an_earlier_note_that_is_a_link_or_relative_or_not_a_file_is_refused_before_it_is_read() {
+    let (rig, _) = host(3);
+    let (note, _) = rig.head_note(3);
+    let held = keep(&rig, "held.note", note.as_bytes());
+    let link = held.with_file_name("link.note");
+    std::os::unix::fs::symlink(&held, &link).expect("a link");
+    for path in [
+        link.as_path(),
+        Path::new("held.note"),
+        held.parent().expect("dir"),
+    ] {
+        let error =
+            maos_iac::adapter::transparency_log::read_earlier_note(path).expect_err("refused");
+        assert_eq!(reason(&error), "note_refused", "{}", path.display());
+    }
+    assert_eq!(
+        maos_iac::adapter::transparency_log::read_earlier_note(&held).expect("a regular file"),
+        note.as_bytes()
+    );
 }

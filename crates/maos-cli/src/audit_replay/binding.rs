@@ -140,14 +140,20 @@ pub(super) fn bind(entry: &AuditEntry, fact: &Fact) -> Result<Label, Failure> {
             format!("the entry's {what} differs from row {index}"),
         )
     };
-    if shown.timestamp_ns != i64::try_from(entry.timestamp_ns).ok() {
+    // A column the row does not show as an integer matches no entry value.
+    let same = |shown: Option<i64>, entry: Option<i64>| shown.is_some() && shown == entry;
+    if !same(shown.timestamp_ns, i64::try_from(entry.timestamp_ns).ok()) {
         return Err(mismatch("timestamp_ns"));
     }
-    if shown.spirit_pid != Some(i64::from(entry.spirit_pid)) {
+    if !same(shown.spirit_pid, Some(i64::from(entry.spirit_pid))) {
         return Err(mismatch("spirit_pid"));
     }
-    if shown.boot_nonce != i64::try_from(entry.boot_nonce).ok() {
+    if !same(shown.boot_nonce, i64::try_from(entry.boot_nonce).ok()) {
         return Err(mismatch("boot_nonce"));
+    }
+    // The trace prints the kind and classes its frame by it.
+    if shown.kind.map(maos_audit::kind_to_string).as_deref() != Some(entry.kind.as_str()) {
+        return Err(mismatch("kind"));
     }
     match state {
         PayloadState::Replaced | PayloadState::Erased => Ok(Label::PayloadUnverifiable(state)),
@@ -155,12 +161,7 @@ pub(super) fn bind(entry: &AuditEntry, fact: &Fact) -> Result<Label, Failure> {
             if shown.intent.as_deref() != Some(entry.intent.as_bytes()) {
                 return Err(mismatch("intent"));
             }
-            let payload = shown
-                .payload
-                .as_deref()
-                .map(String::from_utf8_lossy)
-                .unwrap_or_default();
-            if payload != entry.payload {
+            if shown.payload.as_deref().unwrap_or_default() != entry.payload.as_bytes() {
                 return Err(mismatch("payload"));
             }
             Ok(if state == PayloadState::Original {

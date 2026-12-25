@@ -14,9 +14,9 @@ use maos_audit::trust_file::TrustFile;
 use maos_tlog::bundle::INDEX_SCHEMA;
 use serde::Deserialize;
 
-use super::container::Container;
-use super::rows::hex;
-use super::{Code, Failure, Stop};
+use super::container::{allowed_member, Container};
+use super::rows::{fixed, hex, lower_hex};
+use super::{Code, Early};
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -52,9 +52,7 @@ struct RawIndex {
     checkpoint_required: bool,
     witness: Vec<RawWitness>,
     backfill: RawBackfill,
-    #[allow(dead_code)]
     created_at: String,
-    #[allow(dead_code)]
     producer_version: String,
 }
 
@@ -77,27 +75,8 @@ pub(super) struct Checked {
 }
 
 const ENVELOPE: [&str; 2] = ["evidence.json", "evidence.json.sig"];
-const NAMED: [&str; 7] = [
-    "checkpoint.note",
-    "rows.jsonl",
-    "receipts.jsonl",
-    "unreceipted.jsonl",
-    "earlier.note",
-    "consistency.json",
-    "audit-bundle.v1.json",
-];
-
-fn failed(code: Code, detail: impl Into<String>) -> Stop {
-    Stop::Failed(Failure::new(code, detail.into()))
-}
-
-/// The member the allow-list names (`verifier.allow_list`).
-fn allowed(path: &str) -> bool {
-    NAMED.contains(&path)
-        || path
-            .strip_prefix("manifests/")
-            .and_then(|rest| rest.strip_suffix(".manifest.json"))
-            .is_some_and(|seq| seq.len() == 10 && seq.bytes().all(|b| b.is_ascii_digit()))
+fn failed(code: Code, detail: impl Into<String>) -> Early {
+    Early::coded(code, detail.into())
 }
 
 /// The code for a member the signed inventory lists and the container lacks.
@@ -109,22 +88,15 @@ fn missing(path: &str) -> Code {
     }
 }
 
-fn lower_hex(text: &str, digits: usize) -> bool {
-    text.len() == digits
-        && text
-            .bytes()
-            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
-}
-
 /// Check the head of the bundle in `container` under `trust`.
 ///
 /// # Errors
 /// A typed [`Failure`]: the index or its signature missing or unreadable
 /// ([`Code::EvidenceIndexUnreadable`]), a required member missing, the signature, an inventory
 /// digest or the head's signature policy failing ([`Code::EvidenceSignatureFailed`]).
-pub(super) fn check(container: &Container, trust: &TrustFile) -> Result<Checked, Stop> {
+pub(super) fn check(container: &Container, trust: &TrustFile) -> Result<Checked, Early> {
     let inventory = container.inventory()?;
-    let read = |name: &str| -> Result<Vec<u8>, Stop> {
+    let read = |name: &str| -> Result<Vec<u8>, Early> {
         container.read(name)?.ok_or_else(|| {
             failed(
                 Code::EvidenceIndexUnreadable,
@@ -161,6 +133,19 @@ pub(super) fn check(container: &Container, trust: &TrustFile) -> Result<Checked,
             "evidence.json does not have the shape of maos.evidence-bundle.v1",
         ));
     }
+    if !valid_created_at(&index.created_at)
+        || index.producer_version.is_empty()
+        || index.producer_version.len() > 64
+        || !index
+            .producer_version
+            .bytes()
+            .all(|b| (0x20..0x7f).contains(&b))
+    {
+        return Err(failed(
+            Code::EvidenceIndexUnreadable,
+            "created_at or producer_version of evidence.json breaks its form",
+        ));
+    }
     if index.origin != trust.origin {
         return Err(failed(
             Code::EvidenceSignatureFailed,
@@ -189,7 +174,7 @@ pub(super) fn check(container: &Container, trust: &TrustFile) -> Result<Checked,
     for file in &index.files {
         let sorted = previous.is_none_or(|p| p.as_bytes() < file.path.as_bytes());
         if !sorted
-            || !allowed(&file.path)
+            || !allowed_member(&file.path)
             || ENVELOPE.contains(&file.path.as_str())
             || !lower_hex(&file.sha256, 64)
         {
@@ -232,6 +217,12 @@ pub(super) fn check(container: &Container, trust: &TrustFile) -> Result<Checked,
             ));
         }
     }
+    // The verifier reads every manifest as strict JSON.
+    for path in listed.keys().filter(|p| p.starts_with("manifests/")) {
+        let bytes = read(path)?;
+        container.limits().check_json(&bytes, path)?;
+        container.limits().check_strict(&bytes, path)?;
+    }
     let notes: Vec<&str> = ["checkpoint.note", "earlier.note"]
         .into_iter()
         .filter(|note| listed.contains_key(note))
@@ -250,9 +241,11 @@ pub(super) fn check(container: &Container, trust: &TrustFile) -> Result<Checked,
     }
 
     // The head: the note, under the trust file's policy, and the head the index states.
-    let note = read("checkpoint.note").map_err(|stop| match stop {
-        Stop::Failed(f) => failed(Code::EvidenceCheckpointMissing, f.detail),
-        other => other,
+    let note = container.read("checkpoint.note")?.ok_or_else(|| {
+        failed(
+            Code::EvidenceCheckpointMissing,
+            "checkpoint.note is absent from the bundle",
+        )
     })?;
     let policy = SignaturePolicy {
         accept_algorithms: trust.accept_algorithms.clone(),
@@ -272,7 +265,7 @@ pub(super) fn check(container: &Container, trust: &TrustFile) -> Result<Checked,
             format!("the head does not meet the signature policy: {error}"),
         ),
     })?;
-    let head_root: [u8; 32] = hex_32(&index.head_root).ok_or_else(|| {
+    let head_root: [u8; 32] = fixed::<32>(&index.head_root).ok_or_else(|| {
         failed(
             Code::EvidenceIndexUnreadable,
             "head_root is not 64 lowercase hex",
@@ -297,10 +290,43 @@ pub(super) fn check(container: &Container, trust: &TrustFile) -> Result<Checked,
     })
 }
 
-fn hex_32(text: &str) -> Option<[u8; 32]> {
-    let mut out = [0u8; 32];
-    for (i, byte) in out.iter_mut().enumerate() {
-        *byte = u8::from_str_radix(text.get(2 * i..2 * i + 2)?, 16).ok()?;
+/// `YYYY-MM-DDTHH:MM:SSZ`, 20 characters, naming a real date and time (no leap second).
+fn valid_created_at(text: &str) -> bool {
+    let b = text.as_bytes();
+    if b.len() != 20
+        || b[4] != b'-'
+        || b[7] != b'-'
+        || b[10] != b'T'
+        || b[13] != b':'
+        || b[16] != b':'
+        || b[19] != b'Z'
+    {
+        return false;
     }
-    Some(out)
+    let number = |from: usize, to: usize| -> Option<u32> {
+        let digits = &text[from..to];
+        digits
+            .bytes()
+            .all(|c| c.is_ascii_digit())
+            .then(|| digits.parse().ok())?
+    };
+    let (Some(year), Some(month), Some(day), Some(hour), Some(minute), Some(second)) = (
+        number(0, 4),
+        number(5, 7),
+        number(8, 10),
+        number(11, 13),
+        number(14, 16),
+        number(17, 19),
+    ) else {
+        return false;
+    };
+    let leap = (year % 4 == 0 && year % 100 != 0) || year % 400 == 0;
+    let days = match month {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 if leap => 29,
+        2 => 28,
+        _ => return false,
+    };
+    (1..=days).contains(&day) && hour < 24 && minute < 60 && second < 60
 }

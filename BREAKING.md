@@ -22,7 +22,12 @@ the human-authored change ledger that complements it.
 schema `maos.audit-bundle.v1` has no checkpoint marker, so nothing in it is verified against a signed head
 (E36-REQ-82, -132): replay now refuses every entry as legacy and exits **3** without `--accept-legacy`, and with the flag
 replays them and exits **5**. Replay's exit 3 means "legacy refused"; it is not the standalone verifier's exit 3 (a pass on
-the backfill attestation). Trajectory bundles (`maos.trajectory.v1`) replay as before, exit 0. The trace-shape document
+the backfill attestation). Only a file whose `schema_version` is exactly `maos.trajectory.v1` is replayed without a head, exit 0, and it now prints
+one stderr line, "nothing in it is verified"; every other JSON with `entries` (a renamed schema, no schema) is legacy, one
+stderr line per refused entry. `--trust` and `--accept-tail` on such a file exit 2. The input limits of the standalone
+verifier now apply to every file replay reads (legacy and trajectory files included): JSON nested deeper than 16 levels
+(replay allowed 128), integers of more than 20 digits, documents over 64 MiB, and the other limits of the verifier give exit
+2 with `input_limit`; there are no `--max-*` flags, the limits are fixed. The trace-shape document
 (ADR-028) is byte-identical for the same entries; labels and typed codes are printed on stderr beside it. The command also
 gains `--trust`, `--accept-tail` and `--accept-legacy`, and reads evidence bundles (directory, tar, tar.gz): see
 `docs/maos.dev/run-maos.md`, "Replay an evidence bundle". No other caller of `audit replay` exists in the tree.

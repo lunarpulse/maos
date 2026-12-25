@@ -93,6 +93,7 @@ mod export_since;
 pub use export::{
     BundleForm, ExportError, ExportOutcome, ExportRequest, ExportStage, HeadCheck, EXPORT_WARNING,
 };
+pub use export_since::read_earlier_note;
 #[cfg(test)]
 #[path = "transparency_log/tests/export_tests/mod.rs"]
 mod export_tests;

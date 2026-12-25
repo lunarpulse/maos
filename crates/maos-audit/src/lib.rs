@@ -805,7 +805,7 @@ fn hex_encode(bytes: &[u8]) -> String {
 
 /// Convert a kind integer to a human-readable dot-case string.
 /// Stable format used by `maosctl audit query --format plain`.
-fn kind_to_string(kind: i64) -> String {
+pub fn kind_to_string(kind: i64) -> String {
     match kind {
         0 => "task.assign",
         1 => "task.complete",

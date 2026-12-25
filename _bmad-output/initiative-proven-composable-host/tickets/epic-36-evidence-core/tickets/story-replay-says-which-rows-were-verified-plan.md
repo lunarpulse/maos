@@ -54,6 +54,12 @@ Story: [story-replay-says-which-rows-were-verified.md](story-replay-says-which-r
 10. Remove the exit-3 sentence in the `Replay` doc comment: `help.rs`.
 11. Disagreement with the verifier: in `rows::judge` use `index <= ctx.boundary`: the golden test names the case and row.
 
+## Review round (2026-12-25, FableReplay's twelve findings)
+
+Decisions: only `maos.trajectory.v1` is plain; any other JSON with `entries` is legacy (exit 3, one stderr line per entry), `--trust`/`--accept-tail` on it exit 2, a trajectory prints one "nothing in it is verified" line. The ustar walker is our own (`container.rs`; the `tar` crate is a dev-dependency only): regular files, allow-list, no repeated name, two zero blocks then zeros, one gzip member. Strict JSON for every member (`limits::check_strict`: no BOM, fraction, exponent, `-0`, repeated key). The entry binding gained `kind` (contract `replay.entry_binding`, `kind_note`). Replay is as strict as `verify.py` for a bundle it would call verified: `Receipts::faults` and `rows::rejections` refuse an unauthenticated receipt, a second or wrong backfill receipt, a resume receipt the bundle does not extend, a gap or range no signed receipt/manifest accounts for, an empty head or no verified row. `Stop` and `Early` are one type; `prepare`/`scan_checked` are shared by `evidence()` and `row_verdicts`. The golden test compares every fixture case that has a bundle; only cases given an earlier head (`--consistent-with`, an input replay does not take) are excluded, 8 of them, each named with its reason, and the test fails if one stops disagreeing. No flag was added.
+
+Planted reds, one per finding, all caught (`/tmp/reds36/run.py F1..F12`): F1 any schema plain; F2 tar trailing data; F3 rejections ignored (golden); F6 kind not compared; F7 repeated key accepted; F10 trace compact (pinned `tests/trace_v1.golden.json`); F12 payload not compared.
+
 ## Open
 
-Nothing was compiled. Unsure: closure and lifetime shapes in `container.rs`/`rows.rs`; `tar` entry types for PAX archives; the `ranges` of the golden agreement (19 judged cases, 5 input-limit cases left out, 10 or 11 stopped by both); whether `check-dependency-closure` allows `maos-cli -> maos-tlog`.
+Nothing. `check-dependency-closure` allows `maos-cli -> maos-tlog`. The cut-off cases are the eight listed in `EXCLUDED` of the golden test.

@@ -715,8 +715,9 @@ pub enum AuditQuery {
     /// (the policy is read from this process's environment: `MAOS_AUDIT_ACCEPT_ALGORITHMS`,
     /// `MAOS_AUDIT_REQUIRED_SIGNATURES`) and the database's tree at its size must have its root.
     /// The signer state is rewritten from that head, the tree store rewinds to it, a signed
-    /// resume receipt is stored and every later checkpoint moves to the abandoned set; auditors
-    /// holding an abandoned head will see `inconsistent_head`. Below the latest signed size the
+    /// resume receipt is stored and every later checkpoint moves to the abandoned set; no proof is
+    /// ever issued from an abandoned head (`export-evidence --since` answers `evidence_since_unavailable`,
+    /// reason `abandoned`; the signed resume receipt in every later bundle names it). Below the latest signed size the
     /// command refuses with `checkpoint_resume_would_abandon` unless `--abandon-later-heads`
     /// is given. Needs the Host stopped (`checkpoint_cycle_busy` otherwise).
     Resume {
@@ -925,9 +926,10 @@ pub enum AuditQuery {
     /// bundle is never a tail: no flag lets it through. Replay shares the tree and signature code
     /// with the Host and is not the audit: only `tools/verify-evidence/verify.py` is independent.
     ///
-    /// Exit: 0 every entry verified and replayed; 1 a typed failure; 2 cannot read or run
-    /// (including an evidence bundle with no `--trust`: signatures were not checked); 3 a schema
-    /// v1 bundle refused as legacy; 4 entries beyond the head refused; 5 legacy entries replayed
+    /// Exit: 0 every entry of an evidence bundle verified and replayed (a trajectory bundle also
+    /// exits 0, replayed as before with nothing verified, and says so on stderr); 1 a typed failure; 2 cannot read or run
+    /// (including an evidence bundle with no `--trust`: signatures were not checked); 3 a JSON
+    /// audit bundle (any schema but a trajectory's) refused as legacy; 4 entries beyond the head refused; 5 legacy entries replayed
     /// under `--accept-legacy`; 6 tail entries replayed under `--accept-tail`. Replay's exit 3
     /// means legacy refused: it is not the standalone verifier's exit 3 (a pass on the backfill
     /// attestation).

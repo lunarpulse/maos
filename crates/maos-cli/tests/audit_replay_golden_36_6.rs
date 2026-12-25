@@ -2,8 +2,7 @@
 
 //! Story 36.6: the Rust checks of `maosctl audit replay` and the standalone verifier agree.
 //!
-//! For every case of the golden fixture `evidence-core-v1` that a Host could have written
-//! (`history: host`), `tools/verify-evidence/verify.py --rows` writes one verdict per row record,
+//! For every case of the golden fixture `evidence-core-v1` that has a bundle input, `tools/verify-evidence/verify.py --rows` writes one verdict per row record,
 //! and `maos_cli::audit_replay::row_verdicts` computes the verdict of the replay check. They must be
 //! the same list, row by row, wherever the verifier judged the rows at all; where the verifier stopped
 //! before any row (a refused trust file, a head that fails its policy, a signature that does not
@@ -49,8 +48,31 @@ fn words(line: &Value) -> (String, Option<String>) {
     )
 }
 
+/// The reason of every excluded case: the verifier was given an earlier head (`--consistent-with`), an
+/// input replay does not take. The bundle itself is judged the same by both.
+const CONSISTENT_WITH: &str = "a verifier-only input: --consistent-with";
+
+/// Cases whose verifier verdict replay does not reproduce, each with the reason. The test fails
+/// when a case disagrees that is not listed, and when a listed case stops disagreeing.
+const EXCLUDED: &[(&str, &str)] = &[
+    ("consistent_with_inside_bundle", CONSISTENT_WITH),
+    (
+        "saved_head_then_unrelated_change_inconsistent",
+        CONSISTENT_WITH,
+    ),
+    ("earlier_size_equal", CONSISTENT_WITH),
+    ("earlier_size_larger", CONSISTENT_WITH),
+    ("earlier_note_other_origin", CONSISTENT_WITH),
+    ("earlier_note_bad_signature", CONSISTENT_WITH),
+    ("earlier_smaller_missing_proof", CONSISTENT_WITH),
+    (
+        "abandoned_head_inconsistent_with_supplied_head",
+        CONSISTENT_WITH,
+    ),
+];
+
 #[test]
-fn replay_and_the_standalone_verifier_give_every_row_of_every_host_case_the_same_verdict() {
+fn replay_and_the_standalone_verifier_agree_on_every_case_with_a_bundle() {
     let root = fixture();
     let manifest: Value =
         serde_json::from_slice(&std::fs::read(root.join("manifest.json")).expect("manifest"))
@@ -59,24 +81,27 @@ fn replay_and_the_standalone_verifier_give_every_row_of_every_host_case_the_same
     let script =
         PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../tools/verify-evidence/verify.py");
 
-    let (mut judged, mut rows_compared, mut stopped_by_both, mut limits) = (0, 0, 0, 0);
+    let (mut judged, mut rows_compared, mut refused_by_both) = (0, 0, 0);
+    let mut disagreements: Vec<String> = Vec::new();
+    let mut stood: Vec<String> = Vec::new();
     for case in manifest["cases"].as_array().expect("cases") {
-        if case["history"] != "host" {
-            continue; // verifier-only: a Host could not have written it
-        }
         let id = case["id"].as_str().expect("id");
-        let bundle = root.join(case["inputs"][0].as_str().expect("input"));
         let args: Vec<String> = case["args"]
             .as_array()
             .expect("args")
             .iter()
             .map(|a| a.as_str().expect("arg").to_owned())
             .collect();
-        let trust_at = args
-            .iter()
-            .position(|a| a == "--trust")
-            .expect("a trust file")
-            + 1;
+        let Some(trust_at) = args.iter().position(|a| a == "--trust").map(|i| i + 1) else {
+            continue; // a vector or schema case: no bundle
+        };
+        if args.iter().any(|a| a == "--check-vectors") {
+            continue;
+        }
+        let bundle = root.join(case["inputs"][0].as_str().expect("input"));
+        if !bundle.exists() {
+            continue;
+        }
         let trust = root.join(&args[trust_at]);
 
         let rows_file = scratch.path().join(format!("{id}.rows.jsonl"));
@@ -102,48 +127,80 @@ fn replay_and_the_standalone_verifier_give_every_row_of_every_host_case_the_same
         let verdict: Value = serde_json::from_slice(&out.stdout).unwrap_or(Value::Null);
         let classes = verdict["classes"].to_string();
         let ours = maos_cli::audit_replay::row_verdicts(&bundle, &trust, limits_of(&args));
+        let mut note = |what: String| {
+            if EXCLUDED.iter().any(|(excluded, _)| *excluded == id) {
+                stood.push(id.to_owned());
+            } else {
+                disagreements.push(format!("{id} ({classes}): {what}"));
+            }
+        };
+
         if classes.contains("input_limit") {
             // The verifier's hostile-input limits are replay's too: the same flag values refuse
             // the same bundle, with the same typed error, before any row is judged.
-            let why = ours.expect_err(&format!("{id}: replay ran a bundle over its input limit"));
-            assert!(why.starts_with("input_limit:"), "{id}: {why}");
-            limits += 1;
-            continue;
-        }
-        if rows_file.exists() {
+            match ours {
+                Err(why) if why.starts_with("input_limit:") => refused_by_both += 1,
+                other => note(format!("replay did not refuse with input_limit: {other:?}")),
+            }
+        } else if rows_file.exists() {
             let theirs: Vec<(String, Option<String>)> = std::fs::read_to_string(&rows_file)
                 .expect("rows")
                 .lines()
                 .map(|l| words(&serde_json::from_str(l).expect("row line")))
                 .collect();
-            let ours = ours.unwrap_or_else(|e| {
-                panic!("{id}: the verifier judged the rows, replay refused: {e}")
-            });
-            let ours: Vec<(String, Option<String>)> = ours
-                .iter()
-                .map(|r| {
-                    let (verdict, state) = r.verdict.words();
-                    (verdict.to_owned(), state.map(str::to_owned))
-                })
-                .collect();
-            assert_eq!(ours, theirs, "{id}: the verdict of every row");
-            judged += 1;
-            rows_compared += theirs.len();
+            match ours {
+                // A class the verifier raised beside its rows (a malformed record, say) is a bundle it
+                // rejects; replay refuses it too.
+                Err(_) if classes != "[]" => refused_by_both += 1,
+                Err(why) => note(format!(
+                    "the verifier judged the rows, replay refused: {why}"
+                )),
+                Ok(ours) => {
+                    let ours: Vec<(String, Option<String>)> = ours
+                        .iter()
+                        .map(|r| {
+                            let (verdict, state) = r.verdict.words();
+                            (verdict.to_owned(), state.map(str::to_owned))
+                        })
+                        .collect();
+                    let row_level = theirs.iter().any(|(v, _)| v == "failed");
+                    if ours != theirs {
+                        note("the verdict of a row differs".into());
+                    } else if classes != "[]" && !row_level {
+                        note("the verifier rejects the bundle, replay verified its rows".into());
+                    } else {
+                        judged += 1;
+                        rows_compared += theirs.len();
+                    }
+                }
+            }
         } else {
-            assert!(
-                ours.as_ref().map_or(true, Vec::is_empty),
-                "{id}: the verifier stopped before any row ({classes}) and replay judged rows: {ours:?}"
-            );
-            stopped_by_both += 1;
+            // The verifier stopped before any row: replay must stop too.
+            match ours {
+                Err(_) => refused_by_both += 1,
+                Ok(rows) => note(format!(
+                    "the verifier judged no row, replay judged {}",
+                    rows.len()
+                )),
+            }
         }
     }
-    // A silent skip must not pass: the fixture has 35 host cases, five of them input limits.
-    assert_eq!(limits, 5, "the five input-limit cases");
-    assert_eq!(judged + stopped_by_both + limits, 35);
+    for (id, _) in EXCLUDED {
+        assert!(
+            stood.iter().any(|s| s == id),
+            "{id} no longer disagrees: take it off the list"
+        );
+    }
+    assert!(
+        disagreements.is_empty(),
+        "disagreements:\n{}",
+        disagreements.join("\n")
+    );
+    // An excluded case must still be a disagreement, so the list shrinks as replay catches up.
     assert!(judged >= 19, "judged cases: {judged}");
     assert!(rows_compared >= 120, "rows compared: {rows_compared}");
     assert!(
-        stopped_by_both >= 10,
-        "cases both stopped: {stopped_by_both}"
+        refused_by_both >= 90,
+        "cases both refused: {refused_by_both}"
     );
 }

@@ -28,6 +28,7 @@ fn fact(index: u64, verdict: RowVerdict) -> Fact {
             timestamp_ns: Some(1_000),
             spirit_pid: Some(7),
             boot_nonce: Some(42),
+            kind: Some(0),
             intent: Some(b"test.row".to_vec()),
             payload: Some(b"row".to_vec()),
         },
@@ -37,6 +38,7 @@ fn fact(index: u64, verdict: RowVerdict) -> Fact {
 fn scan(rows: Vec<(&str, Fact)>, tail: Vec<(&str, u64)>) -> Scan {
     Scan {
         root_ok: true,
+        rejected: Vec::new(),
         rows: rows
             .into_iter()
             .map(|(f, fact)| (f.to_owned(), fact))
@@ -121,6 +123,10 @@ fn an_original_row_binds_time_pid_boot_intent_and_payload() {
             Box::new(|e: &mut AuditEntry| e.boot_nonce += 1),
         ),
         ("intent", Box::new(|e: &mut AuditEntry| e.intent.push('x'))),
+        (
+            "kind",
+            Box::new(|e: &mut AuditEntry| e.kind = "task.complete".to_owned()),
+        ),
         (
             "payload",
             Box::new(|e: &mut AuditEntry| e.payload.push('x')),

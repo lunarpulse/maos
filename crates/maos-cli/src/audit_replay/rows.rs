@@ -20,8 +20,10 @@ use maos_tlog::{
 use serde_json::{Map, Value as Json};
 
 use super::container::Container;
+use maos_audit::trust_file::TrustFile;
+
 use super::receipts::{series, Receipts};
-use super::{Code, Failure, Stop};
+use super::{Code, Early};
 
 /// What the bundle can say about a row's payload.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -90,6 +92,8 @@ pub(super) struct Shown {
     pub timestamp_ns: Option<i64>,
     pub spirit_pid: Option<i64>,
     pub boot_nonce: Option<i64>,
+    /// The kind integer: a clear leaf column, printed in the trace as its dotted name.
+    pub kind: Option<i64>,
     /// The intent as the row ships it; meaningful only where the commitment vouches for it.
     pub intent: Option<Vec<u8>>,
     pub payload: Option<Vec<u8>>,
@@ -113,6 +117,9 @@ pub(super) struct Scan {
     pub rows: HashMap<String, Fact>,
     /// The row records at or beyond the head the caller asked to keep: frame id to row index.
     pub tail: HashMap<String, u64>,
+    /// Faults the verifier would reject the bundle for (a gap or range it cannot account for, a
+    /// receipt that does not authenticate, no verified row): refused before any entry.
+    pub rejected: Vec<(Code, String)>,
 }
 
 /// The head and the boundary a scan judges against.
@@ -122,10 +129,11 @@ pub(super) struct Context<'a> {
     /// `leaf_count_at_backfill`: rows below this index are held as at backfill.
     pub boundary: u64,
     pub receipts: &'a Receipts,
+    pub trust: &'a TrustFile,
 }
 
-fn root_failure(detail: String) -> Stop {
-    Stop::Failed(Failure::new(Code::EvidenceRootMismatch, detail))
+fn root_failure(detail: String) -> Early {
+    Early::coded(Code::EvidenceRootMismatch, detail)
 }
 
 /// A lowercase hex string as bytes: an even length, no capital, no other character.
@@ -144,11 +152,19 @@ fn unhex(text: &str) -> Option<Vec<u8>> {
         .collect()
 }
 
-fn fixed<const N: usize>(text: &str) -> Option<[u8; N]> {
+pub(super) fn fixed<const N: usize>(text: &str) -> Option<[u8; N]> {
     if text.len() != 2 * N {
         return None;
     }
     unhex(text)?.try_into().ok()
+}
+
+/// Exactly `digits` characters of lowercase hex.
+pub(super) fn lower_hex(text: &str, digits: usize) -> bool {
+    text.len() == digits
+        && text
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
 pub(super) fn hex(bytes: &[u8]) -> String {
@@ -349,6 +365,7 @@ fn parse_row(object: &Map<String, Json>) -> Option<Parsed> {
             timestamp_ns: timestamp.integer(),
             spirit_pid: pid.integer(),
             boot_nonce: boot.integer(),
+            kind: kind.integer(),
             intent: intent_bytes,
             payload: payload.bytes().map(<[u8]>::to_vec),
         },
@@ -382,6 +399,28 @@ struct Walk<'a> {
     line: u64,
     rows: HashMap<String, Fact>,
     tail: HashMap<String, u64>,
+    gaps: Vec<GapRec>,
+    ranges: Vec<RangeRec>,
+    dropped_scrub: bool,
+    good_rows: u64,
+}
+
+struct GapRec {
+    index: u64,
+    after: i64,
+    last: i64,
+    reason: u64,
+    evidence: [u8; 32],
+    id_failed: bool,
+}
+
+struct RangeRec {
+    index: u64,
+    count: u64,
+    first: i64,
+    last: i64,
+    nodes: Vec<(u64, [u8; 32])>,
+    id_failed: bool,
 }
 
 impl Walk<'_> {
@@ -390,7 +429,7 @@ impl Walk<'_> {
         line: &[u8],
         retain: &dyn Fn(&str) -> bool,
         observe: &mut dyn FnMut(&RowReport),
-    ) -> Result<(), Stop> {
+    ) -> Result<(), Early> {
         self.line += 1;
         let record: Json = serde_json::from_slice(line)
             .map_err(|e| root_failure(format!("rows.jsonl line {} is not JSON: {e}", self.line)))?;
@@ -402,8 +441,13 @@ impl Walk<'_> {
         };
         let kind = match object.get("t").and_then(Json::as_str) {
             Some(kind @ ("row" | "gap" | "range")) => kind,
-            // A record of an unknown kind takes no position.
-            _ => return Ok(()),
+            // A record of an unknown kind is `format` to the verifier, which refuses the bundle.
+            _ => {
+                return Err(root_failure(format!(
+                    "rows.jsonl line {} is a record of an unknown kind",
+                    self.line
+                )))
+            }
         };
         let Some(index) = object.get("index").and_then(Json::as_u64) else {
             self.breach = true;
@@ -460,8 +504,8 @@ impl Walk<'_> {
         };
         match kind {
             "row" => self.row(object, index, id_failed, retain, observe),
-            "gap" => self.gap(object),
-            _ => self.range(object, index, width),
+            "gap" => self.gap(object, index, id_failed),
+            _ => self.range(object, index, width, id_failed),
         }
         Ok(())
     }
@@ -494,11 +538,14 @@ impl Walk<'_> {
             return;
         };
         self.frontier.append_leaf(parsed.shipped_leaf);
-        let verdict = match judge(&parsed, index, self.ctx) {
+        let verdict = match judge(&parsed, index, self.ctx, &mut self.dropped_scrub) {
             RowVerdict::Failed(class) => RowVerdict::Failed(class),
             _ if id_failed => RowVerdict::Failed("id_rule"),
             other => other,
         };
+        if matches!(verdict, RowVerdict::Verified(_) | RowVerdict::Scrubbed) {
+            self.good_rows += 1;
+        }
         observe(&RowReport {
             index,
             id: Some(parsed.id),
@@ -513,7 +560,7 @@ impl Walk<'_> {
         }
     }
 
-    fn gap(&mut self, object: &Map<String, Json>) {
+    fn gap(&mut self, object: &Map<String, Json>, index: u64, id_failed: bool) {
         let want = ["t", "index", "after_id", "last_id", "reason", "evidence"];
         let gap = (|| {
             if object.len() != want.len() || !want.iter().all(|key| object.contains_key(*key)) {
@@ -527,24 +574,35 @@ impl Walk<'_> {
                 _ => return None,
             };
             let evidence = fixed::<32>(object.get("evidence")?.as_str()?)?;
-            Gap::new(after, last, reason, evidence).ok()
+            let code = object.get("reason")?.as_u64()?;
+            Gap::new(after, last, reason, evidence)
+                .ok()
+                .map(|gap| (gap, after, last, code, evidence))
         })();
         match gap {
-            Some(gap) => {
+            Some((gap, after, last, reason, evidence)) => {
                 self.frontier.append_leaf(gap.leaf());
+                self.gaps.push(GapRec {
+                    index,
+                    after,
+                    last,
+                    reason,
+                    evidence,
+                    id_failed,
+                });
             }
             None => self.units_ok = false,
         }
     }
 
-    fn range(&mut self, object: &Map<String, Json>, index: u64, count: u64) {
+    fn range(&mut self, object: &Map<String, Json>, index: u64, count: u64, id_failed: bool) {
         let want = ["t", "index", "count", "first_id", "last_id", "nodes"];
         let nodes = (|| {
             if object.len() != want.len() || !want.iter().all(|key| object.contains_key(*key)) {
                 return None;
             }
-            object.get("first_id")?.as_i64().filter(|n| *n >= 0)?;
-            object.get("last_id")?.as_i64().filter(|n| *n >= 0)?;
+            let first = object.get("first_id")?.as_i64().filter(|n| *n >= 0)?;
+            let last = object.get("last_id")?.as_i64().filter(|n| *n >= 0)?;
             let list = object.get("nodes")?.as_array()?;
             let mut out = Vec::with_capacity(list.len());
             for node in list {
@@ -560,13 +618,15 @@ impl Walk<'_> {
                 .iter()
                 .map(|node| node.size)
                 .collect();
-            (canonical == out.iter().map(|(size, _)| *size).collect::<Vec<_>>()).then_some(out)
+            (canonical == out.iter().map(|(size, _)| *size).collect::<Vec<_>>())
+                .then_some((out, first, last))
         })();
-        let Some(nodes) = nodes else {
+        let Some((nodes, first, last)) = nodes else {
             self.units_ok = false;
             return;
         };
-        for (size, hash) in nodes {
+        for (size, hash) in &nodes {
+            let (size, hash) = (*size, *hash);
             if self
                 .frontier
                 .append_node(size.trailing_zeros(), hash)
@@ -575,6 +635,14 @@ impl Walk<'_> {
                 self.units_ok = false;
             }
         }
+        self.ranges.push(RangeRec {
+            index,
+            count,
+            first,
+            last,
+            nodes,
+            id_failed,
+        });
     }
 }
 
@@ -589,7 +657,7 @@ fn tail_frame(object: &Map<String, Json>) -> Option<String> {
 }
 
 /// `_judge_row` of the verifier: the verdict of a parsed row below the head.
-fn judge(row: &Parsed, index: u64, ctx: &Context<'_>) -> RowVerdict {
+fn judge(row: &Parsed, index: u64, ctx: &Context<'_>, dropped_scrub: &mut bool) -> RowVerdict {
     let joined = if ctx.receipts.scrub.is_empty() {
         &[][..]
     } else {
@@ -599,6 +667,7 @@ fn judge(row: &Parsed, index: u64, ctx: &Context<'_>) -> RowVerdict {
             .map_or(&[][..], Vec::as_slice)
     };
     let series = series(joined, index);
+    *dropped_scrub |= series.dropped;
     if series.usable && row.payload_blob.is_none() {
         return RowVerdict::Failed("format");
     }
@@ -653,7 +722,7 @@ pub(super) fn scan(
     ctx: &Context<'_>,
     retain: &dyn Fn(&str) -> bool,
     observe: &mut dyn FnMut(&RowReport),
-) -> Result<Scan, Stop> {
+) -> Result<Scan, Early> {
     let mut walk = Walk {
         ctx,
         frontier: Frontier::new(),
@@ -664,21 +733,171 @@ pub(super) fn scan(
         line: 0,
         rows: HashMap::new(),
         tail: HashMap::new(),
+        gaps: Vec::new(),
+        ranges: Vec::new(),
+        dropped_scrub: false,
+        good_rows: 0,
     };
     let present = container.lines("rows.jsonl", &mut |line| walk.record(line, retain, observe))?;
     if !present {
-        return Err(Stop::Failed(Failure::new(
+        return Err(Early::coded(
             Code::EvidenceRowMissing,
             "rows.jsonl is absent".into(),
-        )));
+        ));
     }
     let structure_ok = !walk.breach && walk.pos == ctx.head_size && walk.units_ok;
     let root_ok = structure_ok
         && walk.frontier.size() == ctx.head_size
         && walk.frontier.root() == ctx.head_root;
+    let rejected = if root_ok {
+        rejections(container, ctx, &walk)?
+    } else {
+        Vec::new()
+    };
     Ok(Scan {
         root_ok,
         rows: walk.rows,
         tail: walk.tail,
+        rejected,
     })
+}
+
+/// What the verifier raises beside its row verdicts, for a bundle whose root reproduces: faults in
+/// the receipts, a gap or range nothing accounts for, an empty head or no verified row, a scrub
+/// receipt its key does not cover. Replay refuses such a bundle before any entry.
+fn rejections(
+    container: &Container,
+    ctx: &Context<'_>,
+    walk: &Walk<'_>,
+) -> Result<Vec<(Code, String)>, Early> {
+    let mut out: Vec<(Code, String)> = ctx.receipts.faults.clone();
+    let mut reject = |code: Code, why: &str| out.push((code, why.to_owned()));
+    if walk.dropped_scrub {
+        reject(
+            Code::EvidenceSignatureFailed,
+            "key_retired: a scrub receipt lies beyond its key's bound",
+        );
+    }
+    if ctx.head_size == 0 {
+        reject(
+            Code::EvidenceRootMismatch,
+            "empty_head: the head covers no leaf",
+        );
+    } else if walk.good_rows == 0 {
+        reject(
+            Code::EvidenceRootMismatch,
+            "no_verified_rows: no row of the head verifies",
+        );
+    }
+    // Gaps: a gap of reason 1 is accepted when it lies below the boundary and the digest over every
+    // such gap is the one the backfill receipt signed; reason 2 never is.
+    let mut digest_input = Vec::new();
+    for gap in walk.gaps.iter().filter(|g| g.reason == 1) {
+        digest_input.extend_from_slice(&gap.index.to_be_bytes());
+        digest_input.extend_from_slice(&gap.after.to_be_bytes());
+        digest_input.extend_from_slice(&gap.last.to_be_bytes());
+        digest_input.push(1);
+        digest_input.extend_from_slice(&gap.evidence);
+    }
+    let digest_ok = ctx
+        .receipts
+        .backfill
+        .as_ref()
+        .is_some_and(|b| sha256_hex(&digest_input) == b.gaps_sha256);
+    if ctx.receipts.backfill.is_some() && !digest_ok {
+        reject(
+            Code::EvidenceRootMismatch,
+            "gap_unexplained: the gaps are not the ones the backfill receipt lists",
+        );
+    }
+    for gap in &walk.gaps {
+        if gap.id_failed || gap.reason != 1 || gap.index >= ctx.boundary || !digest_ok {
+            reject(
+                Code::EvidenceRootMismatch,
+                "gap_unexplained: a gap nothing accounts for",
+            );
+        }
+    }
+    for range in &walk.ranges {
+        if range.id_failed {
+            reject(
+                Code::EvidenceRootMismatch,
+                "gap_unexplained: a range breaks the id sequence",
+            );
+            continue;
+        }
+        let mut nodes = Vec::new();
+        for (size, hash) in &range.nodes {
+            nodes.extend_from_slice(&size.to_be_bytes());
+            nodes.extend_from_slice(hash);
+        }
+        let nodes_digest = sha256_hex(&nodes);
+        let matching: Vec<_> = ctx
+            .receipts
+            .expiry
+            .iter()
+            .filter(|r| {
+                r.leaf_index == range.index
+                    && r.leaf_count == range.count
+                    && i64::try_from(r.first_id).ok() == Some(range.first)
+                    && i64::try_from(r.last_id).ok() == Some(range.last)
+                    && r.nodes_sha256 == nodes_digest
+            })
+            .collect();
+        if matching.is_empty() {
+            reject(
+                Code::EvidenceSignatureFailed,
+                "expiry_unreceipted: a range with no signed expiry receipt",
+            );
+            continue;
+        }
+        let mut recorded = false;
+        for receipt in matching {
+            recorded |= manifest_ok(container, ctx.trust, receipt)?;
+        }
+        if !recorded {
+            reject(
+                Code::EvidenceSignatureFailed,
+                "expiry_unrecorded: a range whose signed manifest is missing or does not match",
+            );
+        }
+    }
+    Ok(out)
+}
+
+/// The manifest an expiry receipt names: shipped, with the digest the receipt states, signed under
+/// a pinned manifest key, and describing the same ids.
+fn manifest_ok(
+    container: &Container,
+    trust: &TrustFile,
+    receipt: &super::receipts::ExpiryReceipt,
+) -> Result<bool, Early> {
+    if receipt.seq > 9_999_999_999 {
+        return Ok(false);
+    }
+    let Some(bytes) = container.read(&format!("manifests/{:010}.manifest.json", receipt.seq))?
+    else {
+        return Ok(false);
+    };
+    if sha256_hex(&bytes) != receipt.manifest_sha256 {
+        return Ok(false);
+    }
+    container.limits().check_json(&bytes, "a manifest")?;
+    container.limits().check_strict(&bytes, "a manifest")?;
+    let Ok(manifest) = maos_audit::segment::parse_manifest(&bytes) else {
+        return Ok(false);
+    };
+    let signed = trust.manifest_pins().iter().any(|key| {
+        maos_audit::segment::verify_manifest_signature_accepting(
+            &manifest,
+            key,
+            &trust.accept_algorithms,
+        )
+        .is_ok()
+    });
+    let same = i64::try_from(receipt.after_id).ok() == Some(manifest.after_rowid)
+        && i64::try_from(receipt.first_id).ok() == Some(manifest.first_rowid)
+        && i64::try_from(receipt.last_id).ok() == Some(manifest.last_rowid)
+        && receipt.row_count == manifest.row_count;
+    Ok(signed && same)
 }

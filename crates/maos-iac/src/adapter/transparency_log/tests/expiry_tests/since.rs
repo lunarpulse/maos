@@ -31,7 +31,9 @@ fn a_size_inside_an_expired_block_is_proved_from_its_tiles_and_not_from_tlog_nod
     assert_eq!(head.size, 1100);
     let tail = Tail(leaves);
 
-    match answer_for(&reader, 3, head.clone(), &tail).expect("the proof from the stored tiles") {
+    match answer_for(&reader, 3, None, head.clone(), &tail)
+        .expect("the proof from the stored tiles")
+    {
         Since::Proof {
             earlier,
             head: proved,
@@ -65,7 +67,7 @@ fn a_size_inside_an_expired_block_is_proved_from_its_tiles_and_not_from_tlog_nod
         .execute("UPDATE tlog_expired SET tiles = NULL WHERE seq = 1", [])
         .expect("delete the tiles");
     assert!(
-        answer_for(&reader, 3, head, &tail).is_err(),
+        answer_for(&reader, 3, None, head, &tail).is_err(),
         "the nodes of the expired block cannot be rebuilt without its tiles"
     );
 }

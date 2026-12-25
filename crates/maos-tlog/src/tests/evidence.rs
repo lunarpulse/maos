@@ -1159,6 +1159,40 @@ fn a_size_abandoned_and_signed_again_is_not_answered_with_a_proof() {
 }
 
 #[test]
+fn an_abandoned_answer_needs_the_root_of_the_head_the_auditor_holds() {
+    let (host, _signer, root, _note) = two_heads();
+    host.writer
+        .execute(
+            "INSERT INTO tlog_checkpoint_abandoned (size, root, note, signed_at_ns,
+                 abandoned_at_ns, resume_receipt_seq)
+             VALUES (1500, zeroblob(32), 'older', 1, 2, 1)",
+            [],
+        )
+        .expect("an abandoned head of the same size");
+    let head = stored_head(&host, 2100);
+    let leaves = StoreLeaves {
+        conn: &host.reader,
+        rows: HostRows(&host.reader),
+    };
+    // The auditor holds the head the store signed again: a proof, though another head of the size
+    // was abandoned.
+    match answer_for(&host.reader, 1500, Some(&root), head.clone(), &leaves).expect("answer") {
+        Since::Proof { earlier, .. } => assert_eq!(earlier.root, root),
+        other => panic!("{other:?}"),
+    }
+    // The auditor holds the abandoned head: refused as abandoned.
+    match answer_for(&host.reader, 1500, Some(&[0u8; 32]), head.clone(), &leaves).expect("answer") {
+        Since::Unavailable(why) => assert_eq!(why, Unavailable::Abandoned),
+        other => panic!("{other:?}"),
+    }
+    // A root the store never held for that size is no abandoned head of it.
+    match answer_for(&host.reader, 1500, Some(&[9u8; 32]), head, &leaves).expect("answer") {
+        Since::Unavailable(why) => assert_eq!(why, Unavailable::UnknownOrPruned),
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
 fn a_steady_backlog_signs_heads_while_it_reads_and_a_hole_is_counted_in_the_report() {
     let mut host = TestHost::dormant();
     for id in (1..=120).filter(|id| *id != 60) {
@@ -1233,7 +1267,7 @@ fn a_proof_is_built_to_the_head_it_is_given_and_never_to_one_past_it() {
         rows: HostRows(&host.reader),
     };
     let head = stored_head(&host, sizes[1]);
-    match answer_for(&host.reader, first, head.clone(), &leaves).expect("answer") {
+    match answer_for(&host.reader, first, None, head.clone(), &leaves).expect("answer") {
         Since::Proof {
             earlier,
             head: proved,
@@ -1254,7 +1288,7 @@ fn a_proof_is_built_to_the_head_it_is_given_and_never_to_one_past_it() {
         other => panic!("{other:?}"),
     }
     // A size above that head is not answered with a proof, though the store holds a head of it.
-    match answer_for(&host.reader, last, head, &NoLeaves).expect("answer") {
+    match answer_for(&host.reader, last, None, head, &NoLeaves).expect("answer") {
         Since::Unavailable(why) => assert_eq!(why, Unavailable::UnknownOrPruned),
         other => panic!("{other:?}"),
     }

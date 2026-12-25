@@ -11,41 +11,12 @@ use serde_json::Value;
 
 use super::container::Container;
 use super::limits::Limits;
-use super::Stop;
+use super::Early;
 
-/// `AuditBundle::schema_version` of a legacy bundle.
-pub(super) const LEGACY_SCHEMA: &str = "maos.audit-bundle.v1";
+/// `schema_version` of a trajectory export, the only JSON file replayed as before.
+pub(super) const TRAJECTORY_SCHEMA: &str = "maos.trajectory.v1";
 /// Maximum recursion depth when canonicalizing an untrusted bundle.
 const SORT_VALUE_MAX_DEPTH: usize = 128;
-
-/// An early end: the exit status and the message, without the command's prefix.
-#[derive(Debug)]
-pub(super) struct Early {
-    pub exit: u8,
-    pub message: String,
-}
-
-impl Early {
-    pub(super) fn new(exit: u8, message: impl Into<String>) -> Self {
-        Self {
-            exit,
-            message: message.into(),
-        }
-    }
-}
-
-/// A stop of the evidence path as the exit it ends in: a typed failure is exit 1, a bundle that
-/// cannot be read exit 2.
-impl From<Stop> for Early {
-    fn from(stop: Stop) -> Self {
-        match stop {
-            Stop::Failed(failure) => {
-                Self::new(1, format!("{}: {}", failure.code.as_str(), failure.detail))
-            }
-            Stop::Unusable(why) => Self::new(2, why),
-        }
-    }
-}
 
 /// The entries of a bundle and the canonical bytes `source_bundle_hash` is taken over.
 #[derive(Debug)]
@@ -56,9 +27,11 @@ pub(super) struct Loaded {
 
 #[derive(Debug)]
 pub(super) enum Input {
-    /// `maos.audit-bundle.v1` with no `evidence.json`: refused as legacy without the flag.
+    /// Any JSON file with `entries` that is not a trajectory (`maos.audit-bundle.v1`, or a file
+    /// whose schema was changed or removed): it has no checkpoint marker, so nothing in it is
+    /// verified and every entry is refused as legacy without the flag.
     Legacy(Loaded),
-    /// Any other JSON bundle with entries (`maos.trajectory.v1`): replays as before.
+    /// A `maos.trajectory.v1` export: replays as before, and nothing in it is verified.
     Plain(Loaded),
     Evidence(Container),
 }
@@ -142,11 +115,11 @@ pub(super) fn detect(path: &Path, limits: Limits) -> Result<Input, Early> {
             ),
         ));
     }
-    let legacy = value.get("schema_version").and_then(Value::as_str) == Some(LEGACY_SCHEMA);
+    let trajectory = value.get("schema_version").and_then(Value::as_str) == Some(TRAJECTORY_SCHEMA);
     let loaded = load(value)?;
-    Ok(if legacy {
-        Input::Legacy(loaded)
-    } else {
+    Ok(if trajectory {
         Input::Plain(loaded)
+    } else {
+        Input::Legacy(loaded)
     })
 }

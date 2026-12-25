@@ -3,7 +3,7 @@ use serde_json::json;
 use crate::audit_replay::input::{detect as detect_with, Input};
 use crate::audit_replay::Limits;
 
-fn detect(path: &std::path::Path) -> Result<Input, crate::audit_replay::input::Early> {
+fn detect(path: &std::path::Path) -> Result<Input, crate::audit_replay::Early> {
     detect_with(path, Limits::default())
 }
 
@@ -14,7 +14,7 @@ fn write(dir: &std::path::Path, name: &str, value: serde_json::Value) -> std::pa
 }
 
 #[test]
-fn a_schema_v1_file_is_legacy_and_any_other_bundle_with_entries_is_plain() {
+fn only_a_trajectory_is_plain_and_every_other_file_with_entries_is_legacy() {
     let dir = tempfile::tempdir().expect("tempdir");
     let v1 = write(
         dir.path(),
@@ -25,6 +25,20 @@ fn a_schema_v1_file_is_legacy_and_any_other_bundle_with_entries_is_plain() {
         dir.path(),
         "trajectory.json",
         json!({"schema_version": "maos.trajectory.v1", "entries": []}),
+    );
+    let renamed = write(
+        dir.path(),
+        "renamed.json",
+        json!({"schema_version": "x", "entries": []}),
+    );
+    let bare = write(dir.path(), "bare.json", json!({"entries": []}));
+    assert!(
+        matches!(detect(&renamed), Ok(Input::Legacy(_))),
+        "a changed schema is not a trajectory"
+    );
+    assert!(
+        matches!(detect(&bare), Ok(Input::Legacy(_))),
+        "a removed schema is not a trajectory"
     );
     assert!(matches!(detect(&v1), Ok(Input::Legacy(_))));
     assert!(matches!(detect(&trajectory), Ok(Input::Plain(_))));

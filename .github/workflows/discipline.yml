@@ -3582,13 +3582,20 @@ jobs:
           # Each container sees only verify.py and one case (bundle, trust file, expected verdict): no MAOS binary, no
           # Host file, no network.
           ran=0
+          extended=0
           for case_dir in "$cases"/*/; do
             [ -f "${case_dir}expected.json" ] || continue
             name="$(basename "$case_dir")"
             bundle="$(basename "$(ls -d "${case_dir}bundle" "${case_dir}bundle.tar" "${case_dir}bundle.tar.gz" 2>/dev/null | head -n 1)")"
             # Story 36.4: the head note the auditor holds sits beside the bundle, never inside it.
             earlier=()
-            if [ -f "${case_dir}consistent-with.note" ]; then earlier=(--consistent-with /case/consistent-with.note); fi
+            if [ -f "${case_dir}consistent-with.note" ]; then
+              earlier=(--consistent-with /case/consistent-with.note)
+              # An extension case must say what it expects of the proof, or it would pass on any outcome.
+              jq -e '.consistency != null' "${case_dir}expected.json" > /dev/null \
+                || { echo "::error::journey case $name has consistent-with.note and no expected consistency"; exit 1; }
+              extended=$((extended + 1))
+            fi
             for pair in "py39 $PY39_IMAGE" "py312 $PY312_IMAGE"; do
               read -r tag image <<< "$pair"
               verdict="$RUNNER_TEMP/journey-$name-$tag.json"
@@ -3614,7 +3621,9 @@ jobs:
             echo "journey case $name: expected verdict under Python 3.9 and 3.12"
           done
           # fresh (exit 0), activated over existing rows (exit 3) and the bundle without its note (a gate failure).
-          if [ "$ran" -lt 3 ]; then echo "::error::the journey left $ran case(s), expected at least 3"; exit 1; fi
+          if [ "$ran" -lt 4 ]; then echo "::error::the journey left $ran case(s), expected at least 4"; exit 1; fi
+          # Story 36.4: at least one case checks that a later head extends an earlier one.
+          if [ "$extended" -lt 1 ]; then echo "::error::no journey case carries consistent-with.note"; exit 1; fi
       - name: Keep the verdict files
         if: ${{ always() }}
         uses: actions/upload-artifact@v4

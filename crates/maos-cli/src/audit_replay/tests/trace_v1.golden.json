@@ -1,0 +1,32 @@
+{
+  "schema_version": "maos.trace-shape.v1",
+  "source_bundle_hash": "badcc85e7d2e857a9639759639e7d5f8472a0276d5ea47f5e51c30d1e4601de9",
+  "frame_count": 3,
+  "frames": [
+    {
+      "frame_id": "00000000000000000000000000000001",
+      "timestamp_ns": 1700000000000000001,
+      "kind": "task.assign",
+      "intent": "assign",
+      "shape_class": "structural",
+      "placeholder": null
+    },
+    {
+      "frame_id": "00000000000000000000000000000002",
+      "timestamp_ns": 1700000000000000002,
+      "kind": "task.complete",
+      "intent": "complete",
+      "shape_class": "structural",
+      "placeholder": null
+    },
+    {
+      "frame_id": "00000000000000000000000000000003",
+      "timestamp_ns": 1700000000000000003,
+      "kind": "task.assign",
+      "intent": "assign again",
+      "shape_class": "structural",
+      "placeholder": null
+    }
+  ],
+  "determinism_scope": "v1.0-single-platform"
+}

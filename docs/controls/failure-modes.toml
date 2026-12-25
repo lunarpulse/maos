@@ -421,7 +421,7 @@ tests = [
   "crates/maos-cli/tests/audit_replay_36_6.rs::an_erased_row_is_payload_unverifiable_and_its_time_pid_and_boot_are_still_compared",
   "crates/maos-cli/tests/audit_replay_36_6.rs::entries_that_are_not_a_strictly_increasing_run_reject_the_bundle_before_any_replay",
   "crates/maos-cli/tests/audit_replay_36_6.rs::a_row_held_at_backfill_is_labelled_and_a_later_row_is_original",
-  "crates/maos-cli/tests/audit_replay_golden_36_6.rs::replay_and_the_standalone_verifier_give_every_row_of_every_host_case_the_same_verdict",
+  "crates/maos-cli/tests/audit_replay_golden_36_6.rs::replay_and_the_standalone_verifier_agree_on_every_case_with_a_bundle",
 ]
 fault_injection = [
   "crates/maos-cli/tests/audit_replay_36_6.rs::an_entry_that_fails_its_check_stops_replay_before_it_with_a_typed_code",

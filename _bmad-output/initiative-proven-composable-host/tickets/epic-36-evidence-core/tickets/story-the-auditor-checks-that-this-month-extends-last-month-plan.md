@@ -46,3 +46,12 @@ Story: [story-the-auditor-checks-that-this-month-extends-last-month.md](story-th
 5. Origin unchecked: remove the `origin_line` guard: the foreign-origin case answers another reason.
 6. Delete the sentence in 36-3.b: the claim-row text test.
 7. Rewrite a leaf in the store before the proof (REQ-29's red): the export refuses (`evidence_store_diverged`) before the verifier can print `INCONSISTENT`; the verifier's own `INCONSISTENT` is covered by the rewritten-note cases (equal-size test, journey `extended-rewritten`).
+
+## Review round (2026-12-25)
+
+- Finding 4: the three texts that said an auditor holding an abandoned head sees `inconsistent_head` (resume output, `cli.rs`, `run-maos.md`, row 36-3.g) now say no proof is issued, `--since` answers `evidence_since_unavailable` (`abandoned`), the verifier cannot decide (`evidence_required_missing`), and the resume receipt names the head. The 36-3.g text is pinned in the claim-row test.
+- Finding 5: `answer_for(conn, size, earlier_root, head, leaves)`: `abandoned` only when the abandoned table holds that size under that root; a stored head of that size with another root than the auditor's is `unknown_or_pruned`; the `other_root` query is gone.
+- Finding 8: `--since` is read by `read_earlier_note` (absolute, `open_regular_file`: no link, no FIFO, 64 MiB cap), and `earlier.note` ships the Host's stored copy. `open_regular_file` was added to `maos-tlog/src/partials.rs` with the name and signature of the one in the 36.3 tree.
+- Finding 11: the clean-room loop requires a case with `consistent-with.note` and an expected `consistency`; the floor is 4 cases.
+- E36-REQ-30 on a rewritten log: a covered row's leaf changed in the bundle, the head signed again under the same origin and key, the saved head older: the verifier ends `inconsistent_head`.
+- Planted reds F4 (text), F5 (root ignored), F8 (links followed): all caught.
