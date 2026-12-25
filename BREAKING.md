@@ -16,6 +16,28 @@ The ABI Stability Triple and the compatibility window live in
 [`STABILITY.md`](./STABILITY.md) (generated from workspace state). This file is
 the human-authored change ledger that complements it.
 
+## 2026-12-25 — Once an operator policy is approved, the Host boots from the approved snapshot and never from the configured file (Story 43.13, `pch/43.13`)
+
+**What changed.** A new local offline command, `maos policy approve --policy <file> --matrix <file>`, runs the operator-policy analysis
+(Story 43.12: the `policy-check` tool over a pinned cvc5, three checks against the approval matrix) and, only if it passes, records an
+approved snapshot under `<MAOS home>/operator-policy/`. From then on the Host serves the snapshot, **not** the file named by
+`MAOS_OPERATOR_POLICY_FILE`: that file is a candidate, analysed again at every boot, and a candidate that is refused, or that passes but
+was never approved, leaves the snapshot running and is reported at boot (`policy_rejected`, `policy_change_pending`). The workflow
+for a change is: edit the file, run `maos policy approve`, restart the Host. There is no door verb and no live reload.
+
+What does not change on upgrade: a Host with `MAOS_OPERATOR_POLICY_FILE` set and no snapshot boots from that file exactly as before and
+prints `policy_unapproved` until the command is run; a Host with neither stays unprovisioned (every command `operator_unavailable`).
+Choice taken (fail closed): once a snapshot exists, unsetting `MAOS_OPERATOR_POLICY_FILE` no longer unprovisions the Host; the
+snapshot is what runs, and an unreadable, unprotected or altered snapshot refuses the boot (`policy_snapshot_invalid`, exit 78) instead of falling back to the file.
+`maos policy approve` replaces it.
+
+**Migration:** to keep running today's policy, do nothing: it is served from the file with the `policy_unapproved` warning. To
+adopt the gate, install `policy-check` next to `maos` (or set `POLICY_CHECK_BIN`) and the pinned cvc5 (`POLICY_CHECK_CVC5`), write an
+approval matrix (`@matrix("forbidden")` permits describing what must never be allowed, `@matrix("approved")` permits describing the
+allowed baseline), keep the policy and matrix files owner-only (mode 0600, not symlinks, at most 1 MiB), and run
+`maos policy approve --policy <file> --matrix <file>`. A policy that widens the approved baseline is refused until the matrix is edited
+first; each approval appends a metadata row (matrix digests, no text) to `operator-policy/approvals.jsonl`.
+
 ## 2026-12-25 — A Cedar policy that calls `isInRange` with two or more ranges is refused at load (Story 43.12, `pch/43.12`)
 
 **What changed.** The workspace moves from Cedar 4.11.2 to 4.16.0 (the one version the policy analyser needs), and Cedar 4.15.0

@@ -41,3 +41,6 @@ tokio = { version = "1.52", features = ["rt", "time", "process"] }
 tempfile = "3"
 # Drift test only: the tool's action list is checked against the Host's action enum.
 maos-control = { path = "../maos-control" }
+# Story 43.13: the gate's end-to-end tests drive the Host's `policy_gate` over this tool and the pinned
+# cvc5. The edge points this way only: nothing in the Host's closure depends on this crate.
+maos-bin = { path = "../maos-bin" }

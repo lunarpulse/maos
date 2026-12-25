@@ -69,6 +69,7 @@ pub enum VerbName {
     Serve,
     Verify,
     Preflight,
+    Policy,
 }
 
 /// One row of the verb table.
@@ -167,6 +168,12 @@ pub const VERBS: &[Verb] = &[
         argv: "preflight",
         builds: &[Build::Network],
         summary: "Give the verdict boot gives each cast member (preflight --config <host.toml>)",
+    },
+    Verb {
+        name: VerbName::Policy,
+        argv: "policy",
+        builds: &[Build::Network],
+        summary: "Analyse and approve an operator policy offline (policy approve --policy <f> --matrix <f>)",
     },
 ];
 

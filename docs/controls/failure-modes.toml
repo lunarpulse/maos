@@ -335,6 +335,66 @@ fault_injection = [
 holds = ["43-3.a"]
 owner = "E43"
 
+[[control]]
+id = "operator_policy_analysis"
+title = "Operator policy analysis"
+guards = "An operator policy is activated only after out-of-process analysis passes (E43 story 43.13). `maos policy approve --policy <file> --matrix <file>` reads both files once from owner-only regular files (no symlink, no group or other bit, at most 1 MiB), checks that the Host's own loader accepts the policy, stages exactly those bytes for the `policy-check` tool (43.12: cedar-policy-symcc over a digest-pinned cvc5, in its own process group, empty environment) and records the approved snapshot (policy text and digest, matrix text and digest, analyser version) only if the tool answers `safe` for the digest of those same bytes under the Host's empty attribute allowlist: temp file, fsync, atomic rename, directory fsync, after one durable metadata row naming the matrix digests (no text). An exclusive lock refuses a second approval at once. Boot serves the snapshot and never the configured file: a configured file that differs is a candidate, analysed at boot against the snapshot's matrix, and a refusal or a pass only produces a typed notice (policy_rejected, policy_change_pending). A Host with a configured file and no snapshot boots from the file as before and reports policy_unapproved; with neither, every door command stays operator_unavailable. The Host links neither symcc nor cvc5 (check-dependency-closure). The gate proves only the encoded schema, the three checks (no evaluation error, the matrix's forbidden authorizations, no widening against the matrix) and the supported Cedar semantics: not authentication, entity completeness, policy intent or the Rust mapping."
+failure_mode = "closed"
+undecidable = "Every analysis result other than a pass for the same bytes refuses the change and leaves the previous snapshot active: a counterexample, an invalid schema, an unsupported construct, a timeout (the tool's, or the Host's kill), an unknown solver result, an unavailable solver, an unreproduced model, a schema mismatch, a missing or unreadable matrix, no analyser executable, an analyser that crashed or printed a report that does not agree with its exit code, names other bytes or assumes another allowlist. An unreadable, unprotected or altered snapshot refuses the boot (policy_snapshot_invalid) and never falls back to the configured file; `maos policy approve` replaces it."
+codes = [
+  "counterexample",
+  "invalid_schema",
+  "unsupported_construct",
+  "timeout",
+  "solver_unknown",
+  "solver_unavailable",
+  "inconclusive",
+  "schema_mismatch",
+  "matrix_missing",
+  "policy_unapproved",
+  "policy_rejected",
+  "policy_change_pending",
+  "policy_snapshot_invalid",
+  "policy_file_unprotected",
+  "policy_file_unreadable",
+  "policy_invalid",
+  "analyser_unavailable",
+  "analyser_failed",
+  "analyser_report_invalid",
+  "policy_approval_busy",
+  "policy_snapshot_write_failed",
+  "policy_audit_failed",
+  "policy_approval_interrupted",
+  "policy_home_unavailable",
+]
+tests = [
+  "crates/maos-bin/tests/policy_gate.rs::unavailable_solver_keeps_previous_policy",
+  "crates/maos-bin/tests/policy_gate.rs::an_unprovisioned_host_stays_unprovisioned_after_a_bad_approve",
+  "crates/maos-bin/tests/policy_gate.rs::the_first_approval_records_the_baseline_and_the_next_boot_serves_it",
+  "crates/maos-bin/tests/policy_gate.rs::the_upgrade_case_boots_from_the_file_and_reports_policy_unapproved_until_approved",
+  "crates/maos-bin/tests/policy_gate.rs::an_approved_change_is_served_after_a_restart",
+  "crates/maos-bin/tests/policy_gate.rs::a_forbidden_permit_is_refused_and_the_previous_snapshot_stays",
+  "crates/maos-bin/tests/policy_gate.rs::every_refusal_class_is_its_own_typed_result_and_keeps_the_previous_snapshot",
+  "crates/maos-bin/tests/policy_gate.rs::a_timeout_kills_the_analyser_and_keeps_the_previous_snapshot",
+  "crates/maos-bin/tests/policy_gate.rs::a_rejected_candidate_survives_a_restart_without_activating",
+  "crates/maos-bin/tests/policy_gate.rs::a_candidate_that_passes_is_pending_and_a_rollback_does_not_activate",
+  "crates/maos-bin/tests/policy_gate.rs::a_kill_between_analysis_and_replacement_leaves_the_previous_snapshot_whole",
+  "crates/maos-bin/tests/policy_gate.rs::the_files_are_checked_before_analysis",
+  "crates/maos-bin/tests/policy_gate.rs::a_policy_the_hosts_loader_refuses_is_never_recorded",
+  "crates/maos-bin/tests/policy_gate.rs::an_approval_that_cannot_be_audited_does_not_activate",
+  "crates/maos-bin/tests/policy_gate.rs::the_analysed_bytes_are_the_activated_bytes",
+  "crates/maos-bin/tests/policy_gate.rs::a_damaged_snapshot_refuses_the_boot_and_approve_is_the_way_back",
+  "crates/maos-bin/tests/policy_gate.rs::two_approvals_at_once_the_second_is_refused_and_changes_nothing",
+  "crates/maos-policy-check/tests/gate_e2e.rs::a_forbidden_permit_has_a_replayed_counterexample_and_the_previous_snapshot_stays",
+  "crates/maos-policy-check/tests/gate_e2e.rs::a_widening_is_refused_until_the_matrix_is_edited_and_the_edit_is_audited",
+  "crates/maos-policy-check/tests/gate_e2e.rs::a_good_policy_is_approved_by_the_real_analysis_and_served_after_a_restart",
+]
+fault_injection = [
+  "crates/maos-bin/tests/policy_gate.rs::unavailable_solver_keeps_previous_policy",
+]
+holds = []
+owner = "E43"
+
 [[hole]]
 id = 1
 name = "outbound"

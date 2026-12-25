@@ -20,6 +20,10 @@
 //! Provisioning is explicit: `MAOS_OPERATOR_POLICY_FILE` names a Cedar policy file the operator
 //! namespace is evaluated against. Absent, the daemon still serves reads but every command is
 //! refused 503 `operator_unavailable`; present but unreadable or invalid, the boot is refused.
+//!
+//! Story 43.13: once `maos policy approve` has recorded an approved snapshot, boot serves the
+//! snapshot and treats the configured file as a candidate ([`crate::policy_gate`]); a Host with a
+//! configured file and no snapshot boots from the file as before and reports `policy_unapproved`.
 
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -36,8 +40,6 @@ use maos_pdp::{OperatorPolicy, OperatorPolicyQuery, OperatorVerdict};
 pub const POLICY_FILE_ENV: &str = "MAOS_OPERATOR_POLICY_FILE";
 /// The installer-named rule the daemon's own shell is when SSO is explicitly off.
 pub const SHELL_RULE: &str = "shell";
-/// Largest policy file read.
-const MAX_POLICY_BYTES: u64 = 1 << 20;
 
 /// Why an assertion could not be verified. Carries no identity and no assertion bytes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -115,6 +117,7 @@ pub struct OperatorAdmission {
     authorizer: OperatorAuthorizer,
     prefix: String,
     denials: AtomicU64,
+    boot: Option<crate::policy_gate::BootPolicy>,
 }
 
 impl OperatorAdmission {
@@ -154,18 +157,64 @@ impl OperatorAdmission {
             authorizer: OperatorAuthorizer::new(Arc::new(engine), &prefix)?,
             prefix,
             denials: AtomicU64::new(0),
+            boot: None,
         })
     }
 
-    /// Compose admission over the policy provisioned by [`POLICY_FILE_ENV`]. Unset leaves the
-    /// policy unprovisioned: every command is refused `operator_unavailable`.
+    /// Compose admission over what boot decided ([`crate::policy_gate::resolve_boot`]): the
+    /// approved snapshot, the configured file nobody has approved yet, or nothing.
     ///
     /// # Errors
-    /// A typed message (never the policy text) when the named file is unreadable, too large or
-    /// not a valid Cedar policy set.
+    /// A typed message (never the policy text) when the chosen text is not a valid Cedar policy set.
+    pub fn from_boot(
+        verifier: Arc<dyn OperatorVerifier>,
+        boot: crate::policy_gate::BootPolicy,
+    ) -> Result<Self, String> {
+        let policy = Arc::new(OperatorPolicy::new());
+        if let Some(text) = &boot.text {
+            policy.load_policy(text).map_err(|_| match boot.source {
+                crate::policy_gate::PolicySource::Snapshot => format!(
+                    "{}: the approved operator policy no longer loads (run `maos policy approve` to replace it)",
+                    crate::policy_gate::CODE_SNAPSHOT_INVALID
+                ),
+                _ => format!(
+                    "{POLICY_FILE_ENV}: the operator policy is not a valid Cedar policy set"
+                ),
+            })?;
+        }
+        let mut admission = Self::compose(verifier, policy)?;
+        admission.boot = Some(boot);
+        Ok(admission)
+    }
+
+    /// What boot decided and warned about; `None` for an admission composed from a file directly.
+    #[must_use]
+    pub const fn boot_policy(&self) -> Option<&crate::policy_gate::BootPolicy> {
+        self.boot.as_ref()
+    }
+
+    /// Compose admission over the policy provisioned by [`POLICY_FILE_ENV`] and the approved
+    /// snapshot of the MAOS home. Unset, with no snapshot, leaves the policy unprovisioned: every
+    /// command is refused `operator_unavailable`.
+    ///
+    /// # Errors
+    /// A typed message (never the policy text) when the snapshot is invalid, or when no snapshot
+    /// exists and the named file is unreadable, too large or not a valid Cedar policy set.
     pub fn from_env(verifier: Arc<dyn OperatorVerifier>) -> Result<Self, String> {
         let path = std::env::var_os(POLICY_FILE_ENV).filter(|value| !value.is_empty());
-        Self::from_policy_file(verifier, path.as_deref().map(Path::new))
+        let home = maos_domain::operator_door::maos_home().map_err(|error| error.to_string())?;
+        let analyser = crate::policy_gate::Analyser::from_environment(
+            crate::policy_gate::BOOT_ANALYSIS_TIMEOUT,
+        );
+        let boot = crate::policy_gate::resolve_boot(&crate::policy_gate::BootInputs {
+            home: home.as_deref(),
+            configured: path.as_deref().map(Path::new),
+            analyser: &analyser,
+        })?;
+        for notice in &boot.notices {
+            eprintln!("maos: warning: {}: {}", notice.code, notice.detail);
+        }
+        Self::from_boot(verifier, boot)
     }
 
     /// Compose admission over the Cedar policy file at `path`; `None` leaves the policy
@@ -181,6 +230,13 @@ impl OperatorAdmission {
         if let Some(path) = path {
             load_policy_file(&policy, path)?;
         }
+        Self::compose(verifier, policy)
+    }
+
+    fn compose(
+        verifier: Arc<dyn OperatorVerifier>,
+        policy: Arc<OperatorPolicy>,
+    ) -> Result<Self, String> {
         Self::new(verifier, policy, Vec::new()).map_err(|error| error.to_string())
     }
 
@@ -283,24 +339,7 @@ impl OperatorAdmission {
 }
 
 fn load_policy_file(policy: &OperatorPolicy, path: &Path) -> Result<(), String> {
-    use std::io::Read as _;
-    let unreadable = |error: std::io::Error| {
-        format!(
-            "{POLICY_FILE_ENV}: cannot read the operator policy file: {}",
-            error.kind()
-        )
-    };
-    let file = std::fs::File::open(path).map_err(unreadable)?;
-    let meta = file.metadata().map_err(unreadable)?;
-    if !meta.is_file() || meta.len() > MAX_POLICY_BYTES {
-        return Err(format!(
-            "{POLICY_FILE_ENV}: the operator policy must be a regular file of at most {MAX_POLICY_BYTES} bytes"
-        ));
-    }
-    let mut text = String::new();
-    file.take(MAX_POLICY_BYTES)
-        .read_to_string(&mut text)
-        .map_err(unreadable)?;
+    let text = crate::policy_gate::read_configured(path)?;
     policy.load_policy(&text).map_err(|_| {
         format!("{POLICY_FILE_ENV}: the operator policy is not a valid Cedar policy set")
     })

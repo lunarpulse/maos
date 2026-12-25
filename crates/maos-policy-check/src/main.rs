@@ -5,6 +5,8 @@
 //!
 //! Prints one JSON report on stdout and exits with the exit code of its `result`
 //! (`maos_policy_check::Class::exit_code`): `0` only for `safe`. A usage error exits `2`.
+//! Beside the report it prints `policy_sha256`, the SHA-256 of the policy bytes this run read, and
+//! `analyser_version`: the Host (Story 43.13) activates only the bytes whose digest the report names.
 //!
 //! The solver comes from `--solver` or `POLICY_CHECK_CVC5`, as an ABSOLUTE path. Its expected
 //! digest is the pin of this platform in `pins.json`; there is no flag to change it.
@@ -13,7 +15,9 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 use std::time::Duration;
 
-use maos_policy_check::pins::pins;
+use serde::Serialize;
+
+use maos_policy_check::pins::{pins, sha256_hex};
 use maos_policy_check::{analyse, Class, Config, Inputs, MatrixFile, Report};
 
 const SOLVER_ENV: &str = "POLICY_CHECK_CVC5";
@@ -57,8 +61,22 @@ fn parse_args() -> Result<Args, String> {
     Ok(parsed)
 }
 
-fn print(report: &Report) -> ExitCode {
-    match serde_json::to_string(report) {
+/// What is printed: the report, the digest of the policy bytes it is about and the analyser's version.
+#[derive(Serialize)]
+struct Printed<'a> {
+    #[serde(flatten)]
+    report: &'a Report,
+    policy_sha256: &'a str,
+    analyser_version: &'a str,
+}
+
+fn print(report: &Report, policy_sha256: &str, analyser_version: &str) -> ExitCode {
+    let printed = Printed {
+        report,
+        policy_sha256,
+        analyser_version,
+    };
+    match serde_json::to_string(&printed) {
         Ok(json) => println!("{json}"),
         // A report that cannot be written is not a pass.
         Err(_) => return ExitCode::from(Class::Inconclusive.exit_code()),
@@ -95,6 +113,12 @@ fn run() -> Result<ExitCode, String> {
                 (Some(path), Some(sha256)) => Some(MatrixFile { path, sha256 }),
                 _ => None,
             };
+            let policy_sha256 = sha256_hex(policy_text.as_bytes());
+            let version = format!(
+                "policy-check {} cedar-policy 4.16.0 cvc5 {}",
+                env!("CARGO_PKG_VERSION"),
+                pins.cvc5.version
+            );
             let inputs = Inputs {
                 policy_text: &policy_text,
                 matrix,
@@ -108,7 +132,7 @@ fn run() -> Result<ExitCode, String> {
                     solver_sha256: String::new(),
                     timeout: DEFAULT_TIMEOUT,
                 };
-                return Ok(print(&analyse(&config, &inputs)));
+                return Ok(print(&analyse(&config, &inputs), &policy_sha256, &version));
             };
             let config = Config {
                 solver,
@@ -117,7 +141,7 @@ fn run() -> Result<ExitCode, String> {
                     .timeout_ms
                     .map_or(DEFAULT_TIMEOUT, Duration::from_millis),
             };
-            Ok(print(&analyse(&config, &inputs)))
+            Ok(print(&analyse(&config, &inputs), &policy_sha256, &version))
         }
         other => Err(format!("unknown command {other}")),
     }
