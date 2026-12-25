@@ -79,6 +79,12 @@ pub struct RequestValues {
     pub resource_id: String,
 }
 
+/// The verified-attribute names the Host admits into `context.attributes`: none. The schema's
+/// `attributes: {}` and every `safe` rest on it, so every report states it. If the Host ever
+/// admits an attribute, a `safe` made under this assumption no longer holds (43.13 must refuse a
+/// report whose assumption differs from the Host's). `tests/allowlist.rs` holds it to the Host.
+pub const ASSUMED_ATTRIBUTE_ALLOWLIST: &[&str] = &[];
+
 /// What the tool prints on stdout (as JSON) and returns to its caller.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Report {
@@ -96,6 +102,8 @@ pub struct Report {
     /// Request environments (one per action) the checks ran in; `0` for a refusal before
     /// any solver call.
     pub environments: usize,
+    /// The attribute allowlist the proof assumes ([`ASSUMED_ATTRIBUTE_ALLOWLIST`]).
+    pub assumed_attribute_allowlist: &'static [&'static str],
 }
 
 impl Report {
@@ -107,6 +115,7 @@ impl Report {
             check: None,
             request: None,
             environments: 0,
+            assumed_attribute_allowlist: ASSUMED_ATTRIBUTE_ALLOWLIST,
         }
     }
 
@@ -118,6 +127,7 @@ impl Report {
             check: None,
             request: None,
             environments,
+            assumed_attribute_allowlist: ASSUMED_ATTRIBUTE_ALLOWLIST,
         }
     }
 
@@ -133,6 +143,7 @@ impl Report {
             check: Some(check),
             request: Some(request),
             environments,
+            assumed_attribute_allowlist: ASSUMED_ATTRIBUTE_ALLOWLIST,
         }
     }
 }

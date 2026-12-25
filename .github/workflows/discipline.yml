@@ -5624,11 +5624,18 @@ jobs:
       # E43 story 43.12 (R13) — the pinned cvc5 the policy-check tests drive. The ONLY networked
       # step of the policy toolchain: the zip and the executable are held to the digests in
       # crates/maos-policy-check/pins.json, then everything below runs from the local file.
+      # The cache is keyed on the pin file (it holds the digests), and a restored executable is
+      # reused only if it still hashes to the pinned digest (`fetch-cvc5` checks).
+      - name: Cache the pinned cvc5
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/cvc5
+          key: cvc5-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('crates/maos-policy-check/pins.json') }}
       - name: Provision the pinned cvc5 (digest-checked)
         run: |
           set -euo pipefail
           scripts/policy-toolchain.sh fetch-cvc5 "$RUNNER_TEMP/cvc5"
-          echo "MAOS_POLICY_CHECK_CVC5=$RUNNER_TEMP/cvc5/cvc5" >> "$GITHUB_ENV"
+          echo "POLICY_CHECK_CVC5=$RUNNER_TEMP/cvc5/cvc5" >> "$GITHUB_ENV"
       - name: policy-check runs with no network (E43 43.12 offline proof)
         run: |
           set -euo pipefail

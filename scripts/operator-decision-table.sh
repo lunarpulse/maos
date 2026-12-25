@@ -1,22 +1,22 @@
 #!/usr/bin/env bash
-# Story 43.12 (R13): generate, verify and replay the operator-policy decision table.
+# Story 43.12 (R13): generate and replay the policy decision table.
 #
-#   record   Run at the BASELINE Cedar version (4.11.2) only. Writes
-#            docs/testing/operator-policy-decision-table.tsv and its SHA-256 file.
-#            Refuses to run when Cargo.lock holds any other cedar-policy version, and
-#            refuses to overwrite a table that already exists (a recorded table is history).
-#   verify   Check the table file against its recorded digest and its recorded baseline
-#            version. Needs no cargo and no network.
-#   replay   Run the replay test: every row must decide as recorded, at whatever Cedar
-#            version Cargo.lock holds. A difference blocks story 43.12.
+#   record   Run at the BASELINE Cedar version (4.11.2) only, in a checkout whose Cargo.lock holds
+#            it (a scratch worktree at the pre-move lock with the corpus and the load guard on
+#            top). Writes docs/testing/operator-policy-decision-table.tsv. Refuses to run at any
+#            other locked version, and refuses to overwrite an existing table (a recorded table is
+#            history). The test itself repeats both refusals.
+#   replay   Run the replay test: every row must decide as recorded, at whatever Cedar version
+#            Cargo.lock holds. Any difference blocks story 43.12; there is no accepted-difference list.
 #
-# The corpus itself is crates/maos-pdp/tests/operator_decision_table.rs.
+# The corpus is crates/maos-pdp/tests/operator_decision_table.rs: the operator plane
+# (`OperatorPolicy`) and the enterprise adapter (`CedarPolicyAdapter`, local and collective requests).
+# The table's own SHA-256 is recorded in the story plan, not beside the table.
 set -euo pipefail
 
 BASELINE_VERSION="4.11.2"
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 TABLE="$ROOT/docs/testing/operator-policy-decision-table.tsv"
-DIGEST="$TABLE.sha256"
 
 locked_version() {
   awk '$0 == "name = \"cedar-policy\"" { getline; gsub(/version = |"/, ""); print; exit }' "$ROOT/Cargo.lock"
@@ -36,23 +36,15 @@ case "${1:-}" in
     mkdir -p "$(dirname "$TABLE")"
     MAOS_DECISION_TABLE_RECORD="$TABLE" \
       cargo test -p maos-pdp --test operator_decision_table operator_decision_table -- --exact
-    (cd "$(dirname "$TABLE")" && sha256sum "$(basename "$TABLE")" > "$(basename "$DIGEST")")
-    echo "recorded $(grep -c '^D' "$TABLE") decisions at cedar-policy $have"
-    cat "$DIGEST"
-    ;;
-  verify)
-    (cd "$(dirname "$TABLE")" && sha256sum --check --strict "$(basename "$DIGEST")")
-    if ! grep -qx "# recorded-with: cedar-policy $BASELINE_VERSION" "$TABLE"; then
-      echo "the table was not recorded at cedar-policy $BASELINE_VERSION" >&2
-      exit 1
-    fi
+    echo "recorded $(grep -c '^DA\?	' "$TABLE") decisions at cedar-policy $have"
+    sha256sum "$TABLE"
     ;;
   replay)
     echo "replaying at cedar-policy $(locked_version)"
     cargo test -p maos-pdp --test operator_decision_table
     ;;
   *)
-    echo "usage: $0 record|verify|replay" >&2
+    echo "usage: $0 record|replay" >&2
     exit 2
     ;;
 esac

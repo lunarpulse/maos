@@ -1,6 +1,6 @@
-//! Shared helpers. The real cvc5 comes from `MAOS_POLICY_CHECK_CVC5` (the pinned executable,
-//! see `scripts/policy-toolchain.sh fetch-cvc5`); a test that needs it fails loudly without it,
-//! it is never skipped.
+//! Shared helpers. The real cvc5 comes from `POLICY_CHECK_CVC5` (the pinned executable,
+//! see `scripts/policy-toolchain.sh fetch-cvc5`). A test that needs it skips with a printed reason
+//! on a developer machine that has none, and fails in CI.
 
 #![allow(dead_code)]
 
@@ -56,23 +56,32 @@ pub fn pinned_solver_sha256() -> String {
         .to_owned()
 }
 
-/// The pinned cvc5, from the environment.
-pub fn real_solver() -> PathBuf {
-    let path = std::env::var_os("MAOS_POLICY_CHECK_CVC5").unwrap_or_else(|| {
-        panic!(
-            "MAOS_POLICY_CHECK_CVC5 is not set: provision the pinned cvc5 with \
-             `scripts/policy-toolchain.sh fetch-cvc5 <dir>` and point it at <dir>/cvc5"
-        )
-    });
-    PathBuf::from(path)
+/// The pinned cvc5, from the environment. `None` (with the reason printed) only outside CI, where a
+/// developer has not provisioned one or the platform has no pin; in CI the tests never skip.
+pub fn real_solver() -> Option<PathBuf> {
+    let reason = match std::env::var_os("POLICY_CHECK_CVC5") {
+        Some(path) => match pins().expect("pins").solver_sha256() {
+            Ok(_) => return Some(PathBuf::from(path)),
+            Err(error) => error,
+        },
+        None => {
+            "POLICY_CHECK_CVC5 is not set (scripts/policy-toolchain.sh fetch-cvc5 <dir>)".to_owned()
+        }
+    };
+    assert!(
+        std::env::var_os("CI").is_none(),
+        "real-solver tests never skip in CI: {reason}"
+    );
+    eprintln!("SKIPPED: no pinned cvc5 is provisioned: {reason}");
+    None
 }
 
-pub fn real_config() -> Config {
-    Config {
-        solver: real_solver(),
+pub fn real_config() -> Option<Config> {
+    Some(Config {
+        solver: real_solver()?,
         solver_sha256: pinned_solver_sha256(),
         timeout: Duration::from_secs(300),
-    }
+    })
 }
 
 pub struct MatrixOnDisk {

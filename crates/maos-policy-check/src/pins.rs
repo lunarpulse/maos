@@ -1,25 +1,14 @@
-//! The pin file (`pins.json`, embedded at build time) and the solver digest check.
+//! The pin file (`pins.json`, embedded at build time): the cvc5 executable digests.
+//!
+//! Crate checksums are not repeated here: `Cargo.lock` holds them and every gate builds with
+//! `--locked`.
 
 use std::collections::BTreeMap;
-use std::path::Path;
 
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 
 const PINS_JSON: &str = include_str!("../pins.json");
-
-#[derive(Debug, Clone, Deserialize)]
-pub struct CratePin {
-    pub version: String,
-    pub sha256: String,
-    pub license: String,
-}
-
-#[derive(Debug, Clone, Deserialize)]
-pub struct CedarPins {
-    pub workspace_version: String,
-    pub crates: BTreeMap<String, CratePin>,
-}
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct PlatformPin {
@@ -36,12 +25,11 @@ pub struct Cvc5Pins {
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct Pins {
-    pub cedar: CedarPins,
     pub cvc5: Cvc5Pins,
 }
 
 /// The embedded pins. The file is part of the build, so a malformed one is a build defect the
-/// `pins` tests catch, not a run-time condition.
+/// tests catch, not a run-time condition.
 ///
 /// # Errors
 /// The embedded JSON does not match the pin schema.
@@ -76,65 +64,18 @@ pub fn sha256_hex(bytes: &[u8]) -> String {
     hex::encode(Sha256::digest(bytes))
 }
 
-/// Check that the file at `path` is the executable whose digest is `expected_sha256`.
-///
-/// The bytes hashed here are the bytes of the file at this moment; the caller spawns the
-/// path right after. The path must be one only the operator can write, as the pinned solver's
-/// directory is: a hostile writer racing this check could swap the file in between.
-///
-/// # Errors
-/// The file is missing or unreadable, or its digest differs. The message names the path and
-/// both digests, never any file content.
-pub fn verify_solver(path: &Path, expected_sha256: &str) -> Result<(), String> {
-    let bytes = std::fs::read(path)
-        .map_err(|error| format!("solver {} is not readable: {error}", path.display()))?;
-    let actual = sha256_hex(&bytes);
-    if !actual.eq_ignore_ascii_case(expected_sha256) {
-        return Err(format!(
-            "solver {} has sha256 {actual}, not the pinned {expected_sha256}",
-            path.display()
-        ));
-    }
-    Ok(())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
-    fn the_embedded_pins_parse_and_pin_one_cedar() {
+    fn the_embedded_pins_parse_and_pin_cvc5_1_3_1() {
         let pins = pins().expect("pins parse");
-        assert_eq!(pins.cedar.workspace_version, "4.16.0");
-        for name in [
-            "cedar-policy",
-            "cedar-policy-core",
-            "cedar-policy-formatter",
-        ] {
-            assert_eq!(pins.cedar.crates[name].version, "4.16.0", "{name}");
-        }
-        assert_eq!(pins.cedar.crates["cedar-policy-symcc"].version, "0.10.0");
         assert_eq!(pins.cvc5.version, "1.3.1");
         for (platform, pin) in &pins.cvc5.platforms {
             assert_eq!(pin.executable_sha256.len(), 64, "{platform}");
             assert_eq!(pin.archive_sha256.len(), 64, "{platform}");
             assert!(pin.executable_bytes > 1_000_000, "{platform}");
         }
-    }
-
-    #[test]
-    fn verify_solver_refuses_a_missing_file_and_a_changed_byte() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let path = dir.path().join("solver");
-        let missing = verify_solver(&path, &sha256_hex(b"solver"));
-        assert!(missing.is_err(), "a missing solver passed");
-
-        std::fs::write(&path, b"solver").expect("write");
-        let pin = sha256_hex(b"solver");
-        assert!(verify_solver(&path, &pin).is_ok());
-
-        std::fs::write(&path, b"solvfr").expect("write");
-        let error = verify_solver(&path, &pin).expect_err("one changed byte must be refused");
-        assert!(error.contains("not the pinned"), "{error}");
     }
 }

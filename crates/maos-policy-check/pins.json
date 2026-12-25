@@ -1,42 +1,7 @@
 {
   "schema": 1,
   "read_on": "2026-12-25",
-  "note": "Every digest below was computed from the artifact itself on the day above (crates: sha256 of the .crate download, equal to the crates.io index checksum; cvc5: sha256 of the release zip, equal to the GitHub release asset digest, and of the executable inside it). THIRD-PARTY.md records the licences. The tests in tests/pins.rs hold Cargo.lock to the crate rows; `policy-check` holds the solver it spawns to the executable row of its platform.",
-  "cedar": {
-    "workspace_version": "4.16.0",
-    "crates": {
-      "cedar-policy": {
-        "version": "4.16.0",
-        "sha256": "0133c16e9aa589a85f421b127b5bcc50f9a67aeb53bf7e7f7928b59b187cc528",
-        "license": "Apache-2.0",
-        "source": "https://crates.io/crates/cedar-policy/4.16.0",
-        "download": "https://static.crates.io/crates/cedar-policy/cedar-policy-4.16.0.crate"
-      },
-      "cedar-policy-core": {
-        "version": "4.16.0",
-        "sha256": "e29a1aa8dc3605a1b77f5b91c1d13505dd1badec104ec539b7900ab12fc7228d",
-        "license": "Apache-2.0",
-        "source": "https://crates.io/crates/cedar-policy-core/4.16.0",
-        "download": "https://static.crates.io/crates/cedar-policy-core/cedar-policy-core-4.16.0.crate"
-      },
-      "cedar-policy-formatter": {
-        "version": "4.16.0",
-        "sha256": "37944980bc02adb777e724870c4d85185a05fe92baa70ab555f6ac59d487ff10",
-        "license": "Apache-2.0",
-        "source": "https://crates.io/crates/cedar-policy-formatter/4.16.0",
-        "download": "https://static.crates.io/crates/cedar-policy-formatter/cedar-policy-formatter-4.16.0.crate"
-      },
-      "cedar-policy-symcc": {
-        "version": "0.10.0",
-        "sha256": "25d46cf1f4ecd15b8cbe7453fb7b265824a9a613b2053c838c24225073bd02b8",
-        "license": "Apache-2.0",
-        "requires": "cedar-policy and cedar-policy-core exactly =4.16.0",
-        "source": "https://crates.io/crates/cedar-policy-symcc/0.10.0",
-        "download": "https://static.crates.io/crates/cedar-policy-symcc/cedar-policy-symcc-0.10.0.crate",
-        "manifest": "https://raw.githubusercontent.com/cedar-policy/cedar/cedar-policy-symcc-v0.10.0/cedar-policy-symcc/Cargo.toml"
-      }
-    }
-  },
+  "note": "Digests computed on 2026-12-25 from the artifacts themselves: the cvc5 release zip (equal to the GitHub release asset digest) and the executable inside it. Crate checksums live in Cargo.lock and every gate builds with --locked; THIRD-PARTY.md records the crate versions, sources and licences.",
   "cvc5": {
     "version": "1.3.1",
     "license": "BSD-3-Clause (cvc5's modified BSD); the static non-GPL build links GMP and LibPoly (LGPL-3.0), CaDiCaL (MIT), editline, libgcc and libstdc++ (GPL-3.0 with the GCC Runtime Library Exception)",

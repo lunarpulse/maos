@@ -5,7 +5,7 @@
 //! run. The classes that are decided before any solver call do not even start it.
 //!
 //! **Plants (one site each):**
-//! - `analysis.rs`, `run`: drop the `verify_solver(..)` call → red:
+//! - `analysis.rs`, `run`: drop the `StagedSolver::stage(..)` call → red:
 //!   `a_missing_or_altered_solver_is_solver_unavailable`.
 //! - `analysis.rs`, `classify`: map `SolverUnknown` to `Timeout` (or any two classes to one) →
 //!   red: `every_refusal_class_is_a_distinct_typed_result`.

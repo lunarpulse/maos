@@ -29,6 +29,7 @@ fn write(dir: &std::path::Path, name: &str, text: &str) -> std::path::PathBuf {
 
 #[test]
 fn a_counterexample_report_holds_request_values_and_no_secret() {
+    let Some(solver) = real_solver() else { return };
     let dir = tempfile::tempdir().expect("tempdir");
     let policy = write(dir.path(), "policy.cedar", FORBIDDEN_PERMIT);
     let matrix = MatrixOnDisk::write(dir.path(), MATRIX);
@@ -40,7 +41,7 @@ fn a_counterexample_report_holds_request_values_and_no_secret() {
         .arg(&matrix.path)
         .args(["--matrix-sha256", &matrix.sha256])
         .arg("--solver")
-        .arg(real_solver())
+        .arg(&solver)
         .output()
         .expect("run policy-check");
     let stdout = String::from_utf8_lossy(&output.stdout);
@@ -60,6 +61,7 @@ fn a_counterexample_report_holds_request_values_and_no_secret() {
 
 #[test]
 fn a_safe_policy_exits_zero_and_only_a_safe_policy_does() {
+    let Some(solver) = real_solver() else { return };
     let dir = tempfile::tempdir().expect("tempdir");
     let policy = write(dir.path(), "policy.cedar", SAFE_POLICY);
     let matrix = MatrixOnDisk::write(dir.path(), MATRIX);
@@ -71,7 +73,7 @@ fn a_safe_policy_exits_zero_and_only_a_safe_policy_does() {
         .arg(&matrix.path)
         .args(["--matrix-sha256", &matrix.sha256])
         .arg("--solver")
-        .arg(real_solver())
+        .arg(&solver)
         .output()
         .expect("run policy-check");
     assert_eq!(
@@ -105,7 +107,7 @@ fn a_missing_solver_is_solver_unavailable_and_exits_non_zero() {
 
     // No solver named anywhere (the environment variable is not set either).
     let output = tool()
-        .env_remove("MAOS_POLICY_CHECK_CVC5")
+        .env_remove("POLICY_CHECK_CVC5")
         .arg("analyse")
         .arg("--policy")
         .arg(&policy)
@@ -140,13 +142,38 @@ fn a_solver_that_is_not_the_pinned_executable_is_refused_by_the_cli() {
         .output()
         .expect("run policy-check");
     assert_eq!(output.status.code(), Some(15));
-    let checked = tool()
-        .arg("verify-solver")
-        .arg("--solver")
-        .arg(&stand_in.solver)
+}
+
+#[test]
+fn a_relative_solver_path_is_refused_not_searched_for() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let policy = write(dir.path(), "policy.cedar", SAFE_POLICY);
+    let matrix = MatrixOnDisk::write(dir.path(), MATRIX);
+    let output = tool()
+        .current_dir(dir.path())
+        .args(["analyse", "--policy"])
+        .arg(&policy)
+        .arg("--matrix")
+        .arg(&matrix.path)
+        .args(["--matrix-sha256", &matrix.sha256, "--solver", "cvc5"])
         .output()
         .expect("run policy-check");
-    assert_eq!(checked.status.code(), Some(15));
+    assert_eq!(output.status.code(), Some(15));
+    assert!(String::from_utf8_lossy(&output.stdout).contains("must be absolute"));
+}
+
+#[test]
+fn the_report_states_the_attribute_allowlist_the_proof_assumes() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let policy = write(dir.path(), "policy.cedar", SAFE_POLICY);
+    let output = tool()
+        .args(["analyse", "--policy"])
+        .arg(&policy)
+        .output()
+        .expect("run policy-check");
+    let report: serde_json::Value =
+        serde_json::from_str(String::from_utf8_lossy(&output.stdout).trim()).expect("JSON");
+    assert_eq!(report["assumed_attribute_allowlist"], serde_json::json!([]));
 }
 
 #[test]

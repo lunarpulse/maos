@@ -1,7 +1,12 @@
 # Third-party components of `policy-check` (Story 43.12)
 
-Read on 2026-12-25 from the artifacts named in `pins.json`. Digests live in `pins.json`; this
-file records the licences and the closure of the tool.
+Read on 2026-12-25. The cvc5 digests live in `pins.json`; crate checksums live in `Cargo.lock`
+(every gate builds with `--locked`). Sources: `https://crates.io/crates/<name>/<version>` for
+`cedar-policy`, `cedar-policy-core`, `cedar-policy-formatter` (4.16.0) and `cedar-policy-symcc`
+(0.10.0, manifest
+`https://raw.githubusercontent.com/cedar-policy/cedar/cedar-policy-symcc-v0.10.0/cedar-policy-symcc/Cargo.toml`);
+cvc5 from `https://github.com/cvc5/cvc5/releases/tag/cvc5-1.3.1`. This file records the licences and
+the direct closure of the tool; `cargo tree -p maos-policy-check` prints the full one.
 
 ## Licences
 

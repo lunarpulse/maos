@@ -3173,6 +3173,7 @@ dependencies = [
  "cedar-policy",
  "maos-domain",
  "maos-kernel-core",
+ "serde_json",
  "thiserror 2.0.18",
  "tracing",
 ]

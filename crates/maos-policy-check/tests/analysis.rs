@@ -1,7 +1,7 @@
 //! The analysis against the pinned cvc5: a pass, the three counterexamples the real evaluator
 //! reproduces, the model it does not reproduce, and the environment the proof is made in.
 //!
-//! These tests need the pinned solver (`MAOS_POLICY_CHECK_CVC5`).
+//! These tests need the pinned solver (`POLICY_CHECK_CVC5`).
 //!
 //! **Plants (one site each), all in `src/`:**
 //! - `analysis.rs`, `confirm`: return `Report::counterexample(..)` without calling `holds` →
@@ -13,8 +13,6 @@
 mod support;
 
 use maos_pdp::{OperatorPolicy, OperatorPolicyQuery, OperatorVerdict};
-use maos_policy_check::analysis::analyse_in_schema_for_tests;
-use maos_policy_check::schema::operator_schema_text;
 use maos_policy_check::{analyse, Class, Inputs};
 use support::{
     real_config, MatrixOnDisk, BEARER_KEY, FORBIDDEN_PERMIT, MATRIX, NONTRIVIAL_MATRIX,
@@ -31,9 +29,10 @@ fn inputs<'a>(policy: &'a str, matrix: &'a MatrixOnDisk) -> Inputs<'a> {
 
 #[test]
 fn a_policy_equal_to_the_approved_baseline_is_safe() {
+    let Some(config) = real_config() else { return };
     let dir = tempfile::tempdir().expect("tempdir");
     let matrix = MatrixOnDisk::write(dir.path(), MATRIX);
-    let report = analyse(&real_config(), &inputs(SAFE_POLICY, &matrix));
+    let report = analyse(&config, &inputs(SAFE_POLICY, &matrix));
     assert_eq!(report.result, Class::Safe, "{report:?}");
     // One request environment per supported action.
     assert_eq!(report.environments, 33);
@@ -41,9 +40,10 @@ fn a_policy_equal_to_the_approved_baseline_is_safe() {
 
 #[test]
 fn a_planted_forbidden_permit_is_a_counterexample_the_real_evaluator_reproduces() {
+    let Some(config) = real_config() else { return };
     let dir = tempfile::tempdir().expect("tempdir");
     let matrix = MatrixOnDisk::write(dir.path(), MATRIX);
-    let report = analyse(&real_config(), &inputs(FORBIDDEN_PERMIT, &matrix));
+    let report = analyse(&config, &inputs(FORBIDDEN_PERMIT, &matrix));
     assert_eq!(report.result, Class::Counterexample, "{report:?}");
     assert_eq!(report.check, Some("approved_forbidden_authorizations"));
     let request = report
@@ -73,13 +73,14 @@ fn a_planted_forbidden_permit_is_a_counterexample_the_real_evaluator_reproduces(
 
 #[test]
 fn a_permit_beyond_the_approved_baseline_is_a_widening_counterexample() {
+    let Some(config) = real_config() else { return };
     let dir = tempfile::tempdir().expect("tempdir");
     let matrix = MatrixOnDisk::write(dir.path(), MATRIX);
     let wider = format!(
         "{SAFE_POLICY}\npermit(principal == Operator::Actor::\"{BEARER_KEY}\", \
          action == Operator::Action::\"spirit.resume\", resource);"
     );
-    let report = analyse(&real_config(), &inputs(&wider, &matrix));
+    let report = analyse(&config, &inputs(&wider, &matrix));
     assert_eq!(report.result, Class::Counterexample, "{report:?}");
     assert_eq!(report.check, Some("no_unapproved_widening_against_matrix"));
     assert_eq!(
@@ -90,16 +91,18 @@ fn a_permit_beyond_the_approved_baseline_is_a_widening_counterexample() {
 
 #[test]
 fn a_policy_that_errors_on_a_request_the_runtime_can_build_is_a_counterexample() {
+    let Some(config) = real_config() else { return };
     let dir = tempfile::tempdir().expect("tempdir");
     let matrix = MatrixOnDisk::write(dir.path(), MATRIX);
     let erroring = "permit(principal, action, resource) when { 9223372036854775807 + 1 == 0 };";
-    let report = analyse(&real_config(), &inputs(erroring, &matrix));
+    let report = analyse(&config, &inputs(erroring, &matrix));
     assert_eq!(report.result, Class::Counterexample, "{report:?}");
     assert_eq!(report.check, Some("never_errors"));
 }
 
 #[test]
 fn a_model_the_real_evaluator_does_not_reproduce_is_inconclusive_and_prints_nothing() {
+    let Some(config) = real_config() else { return };
     // The solver can pick `resource_kind == "SPIRIT"`; the runtime never builds an upper-case
     // kind, so the real evaluator denies every request the policy was meant to permit.
     let dir = tempfile::tempdir().expect("tempdir");
@@ -109,7 +112,7 @@ fn a_model_the_real_evaluator_does_not_reproduce_is_inconclusive_and_prints_noth
     );
     let policy =
         "permit(principal, action, resource) when { context.resource_kind == \"SPIRIT\" };";
-    let report = analyse(&real_config(), &inputs(policy, &matrix));
+    let report = analyse(&config, &inputs(policy, &matrix));
     assert_eq!(report.result, Class::Inconclusive, "{report:?}");
     assert!(
         report.request.is_none(),
@@ -119,6 +122,7 @@ fn a_model_the_real_evaluator_does_not_reproduce_is_inconclusive_and_prints_noth
 
 #[test]
 fn the_symbolic_environment_is_the_runtime_request_shape() {
+    let Some(config) = real_config() else { return };
     let dir = tempfile::tempdir().expect("tempdir");
     // Everything is forbidden, so any request the candidate can permit is a violation.
     let matrix = MatrixOnDisk::write(
@@ -130,47 +134,32 @@ fn the_symbolic_environment_is_the_runtime_request_shape() {
     // `context.attributes has group` is never true at runtime: the policy permits nothing.
     let needs_attribute =
         "permit(principal, action, resource) when { context.attributes has group };";
-    let report = analyse(&real_config(), &inputs(needs_attribute, &matrix));
+    let report = analyse(&config, &inputs(needs_attribute, &matrix));
     assert_eq!(report.result, Class::Safe, "{report:?}");
-    // In a wider world the same policy is a violation the solver can find; the replay then
-    // refuses to print it, because the runtime cannot build that request.
-    let wider = operator_schema_text().replace("attributes: {}", "attributes: { group?: String }");
-    let widened =
-        analyse_in_schema_for_tests(&real_config(), &inputs(needs_attribute, &matrix), &wider);
-    assert_ne!(widened.result, Class::Safe, "{widened:?}");
-    assert!(
-        widened.request.is_none(),
-        "an unbuildable request was printed"
-    );
 
-    // Entity-store half. The runtime store is empty, so no principal is ever `in` a group.
-    // Against the runtime schema the group type does not exist and the policy is refused;
-    // against a schema with one, the solver builds a store and the policy is not `Safe`.
+    // Entity-store half. The runtime store is empty: against the runtime schema a group type does
+    // not exist and the policy is refused. What a schema that has one would report is the unit
+    // test `a_wider_environment_is_never_safe_and_prints_nothing` in `src/analysis.rs`.
     let needs_group = "permit(principal in Operator::Group::\"admins\", action, resource);";
-    let report = analyse(&real_config(), &inputs(needs_group, &matrix));
+    let report = analyse(&config, &inputs(needs_group, &matrix));
     assert_eq!(report.result, Class::UnsupportedConstruct, "{report:?}");
-    let with_group = operator_schema_text()
-        .replace("entity Actor;", "entity Group;\n  entity Actor in [Group];");
-    let widened =
-        analyse_in_schema_for_tests(&real_config(), &inputs(needs_group, &matrix), &with_group);
-    assert_ne!(widened.result, Class::Safe, "{widened:?}");
-    assert_ne!(widened.result, Class::UnsupportedConstruct, "{widened:?}");
 }
 
 #[test]
 fn a_query_that_needs_the_solver_is_proven_by_it_and_a_widening_is_found_by_it() {
+    let Some(config) = real_config() else { return };
     let dir = tempfile::tempdir().expect("tempdir");
     let matrix = MatrixOnDisk::write(dir.path(), NONTRIVIAL_MATRIX);
     // `sp*` implies `s*`: the solver proves it.
-    let report = analyse(&real_config(), &inputs(NONTRIVIAL_POLICY, &matrix));
+    let report = analyse(&config, &inputs(NONTRIVIAL_POLICY, &matrix));
     assert_eq!(report.result, Class::Safe, "{report:?}");
-    // `s*` does not imply the approved `s*`'s narrower sibling `sp*`: swap the roles.
+    // `s*` does not imply the approved, narrower `sp*`.
     let narrow = MatrixOnDisk::write(
         dir.path(),
         "@matrix(\"approved\")\npermit(principal, action, resource) when { context.resource_kind like \"sp*\" };\n",
     );
     let wide = "permit(principal, action, resource) when { context.resource_kind like \"s*\" };";
-    let report = analyse(&real_config(), &inputs(wide, &narrow));
+    let report = analyse(&config, &inputs(wide, &narrow));
     assert_eq!(report.result, Class::Counterexample, "{report:?}");
     assert_eq!(report.check, Some("no_unapproved_widening_against_matrix"));
     assert!(report

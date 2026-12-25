@@ -10,7 +10,7 @@
 #                    command in UNSHARE_CMD: hosted Ubuntu 24.04 forbids unprivileged user
 #                    namespaces, so CI sets `UNSHARE_CMD="sudo -E unshare -n"`) over a planted
 #                    forbidden permit and require the counterexample (exit 10) and no secret in
-#                    the output. Needs MAOS_POLICY_CHECK_CVC5 and a built tool (POLICY_CHECK
+#                    the output. Needs POLICY_CHECK_CVC5 and a built tool (POLICY_CHECK
 #                    names it; default target/debug/policy-check).
 #
 # Planted red for the offline claim: make the tool resolve a name or open a socket; under
@@ -44,6 +44,11 @@ case "${1:-}" in
   fetch-cvc5)
     dir="${2:?usage: fetch-cvc5 DIR}"
     mkdir -p "$dir"
+    # A cached copy is reused only if it is the pinned executable; otherwise it is fetched again.
+    if [ -f "$dir/cvc5" ] && [ "$(sha256_of "$dir/cvc5")" = "$(pin executable_sha256)" ]; then
+      echo "reusing $dir/cvc5 (pinned digest)"
+      exit 0
+    fi
     work="$(mktemp -d)"
     trap 'rm -rf "$work"' EXIT
     url="$(pin url)"
@@ -69,7 +74,7 @@ case "${1:-}" in
     echo "$file matches the pinned digest"
     ;;
   offline-proof)
-    : "${MAOS_POLICY_CHECK_CVC5:?set MAOS_POLICY_CHECK_CVC5 to the pinned cvc5}"
+    : "${POLICY_CHECK_CVC5:?set POLICY_CHECK_CVC5 to the pinned cvc5}"
     tool="${POLICY_CHECK:-$ROOT/target/debug/policy-check}"
     work="$(mktemp -d)"
     trap 'rm -rf "$work"' EXIT

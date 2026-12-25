@@ -87,6 +87,8 @@ impl OperatorPolicy {
         let policies = policy_text
             .parse::<PolicySet>()
             .map_err(|error| PolicyDecisionError::InvalidPolicy(error.to_string()))?;
+        crate::policy_guard::check(&policies)
+            .map_err(|refusal| PolicyDecisionError::InvalidPolicy(refusal.to_string()))?;
         let mut guard = self.policy.write().map_err(|error| {
             PolicyDecisionError::Transport(format!("policy lock poisoned: {error}"))
         })?;

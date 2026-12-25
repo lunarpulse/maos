@@ -2,6 +2,15 @@
 # recorded-with: cedar-policy 4.11.2
 # P <label> <load: none|ok|invalid_policy> <policy text>
 # D <case> <actor> <action> <resource kind> <resource id> <verdict>
+# PA <label> <load: ok|invalid_policy> <policy text>   (enterprise adapter, `CedarPolicyAdapter`)
+# DA <case> <pid> <capability key> <request: local|collective> <result: allow|deny|err:<kind>>
+# No difference is allowed at replay. One input class changed treatment before the table was
+# recorded: `isInRange` called with two or more ranges (RFC 99, stable from Cedar 4.15.0). At
+# 4.11.2 without the refusal it loaded and errored at every evaluation: the operator plane
+# answered `unavailable`, and the adapter skipped the policy (a local request was decided by the
+# rest, so a permit that errored denied and a forbid that errored allowed). Both loaders now
+# refuse it at load, so the table records it refused at load at every version. Every other row
+# is recorded at 4.11.2 as the code stood, and replays identically.
 P	no-policy	none	
 D	no-policy#0	human|https://idp.example|alice|	spirit.pause	spirit	spirit-a	unavailable
 P	malformed-policy-unfinished	invalid_policy	permit(principal
@@ -598,7 +607,7 @@ P	edge-annotations	ok	@id("first") @advice("why") permit(principal, action, reso
 D	edge-annotations#0	human|https://idp.example|alice|	spirit.pause	spirit	spirit-a	permit
 P	edge-extension-ip	ok	permit(principal, action, resource) when { ip("10.1.2.3").isInRange(ip("10.0.0.0/8")) };
 D	edge-extension-ip#0	human|https://idp.example|alice|	spirit.pause	spirit	spirit-a	permit
-P	edge-variadic-is-in-range	ok	permit(principal, action, resource) when { ip("10.1.2.3").isInRange(ip("192.168.0.0/16"), ip("10.0.0.0/8")) };
+P	edge-variadic-is-in-range	invalid_policy	permit(principal, action, resource) when { ip("10.1.2.3").isInRange(ip("192.168.0.0/16"), ip("10.0.0.0/8")) };
 D	edge-variadic-is-in-range#0	human|https://idp.example|alice|	spirit.pause	spirit	spirit-a	unavailable
 P	edge-extension-decimal	ok	permit(principal, action, resource) when { decimal("1.5").lessThan(decimal("2.0")) };
 D	edge-extension-decimal#0	human|https://idp.example|alice|	spirit.pause	spirit	spirit-a	permit
@@ -618,3 +627,74 @@ P	edge-two-permits-one-erroring	ok	permit(principal, action, resource) when { co
 D	edge-two-permits-one-erroring#0	human|https://idp.example|alice|	spirit.pause	spirit	spirit-a	unavailable
 D	edge-two-permits-one-erroring#1	bearer	audit.rotate	host	audit	unavailable
 D	edge-two-permits-one-erroring#2	rule|nightly	spirit.pause	halt	x	unavailable
+PA	adapter-empty	ok	
+DA	adapter-empty#0	1000	fs.read	local	deny
+DA	adapter-empty#1	1000	net.connect	local	deny
+DA	adapter-empty#2	1000	fs.read	collective|s1|alice|dept=finance	deny
+DA	adapter-empty#3	1000	fs.read	collective|s2|bob|dept=ops	deny
+DA	adapter-empty#4	1000	net.connect	collective|s1|alice|	deny
+PA	adapter-permit-all	ok	permit(principal, action, resource);
+DA	adapter-permit-all#0	1000	fs.read	local	allow
+DA	adapter-permit-all#1	1000	net.connect	local	allow
+DA	adapter-permit-all#2	1000	fs.read	collective|s1|alice|dept=finance	allow
+DA	adapter-permit-all#3	1000	fs.read	collective|s2|bob|dept=ops	allow
+DA	adapter-permit-all#4	1000	net.connect	collective|s1|alice|	allow
+PA	adapter-forbid-one-key	ok	permit(principal, action, resource);\nforbid(principal, action == Action::"net.connect", resource);
+DA	adapter-forbid-one-key#0	1000	fs.read	local	allow
+DA	adapter-forbid-one-key#1	1000	net.connect	local	deny
+DA	adapter-forbid-one-key#2	1000	fs.read	collective|s1|alice|dept=finance	allow
+DA	adapter-forbid-one-key#3	1000	fs.read	collective|s2|bob|dept=ops	allow
+DA	adapter-forbid-one-key#4	1000	net.connect	collective|s1|alice|	deny
+PA	adapter-principal-pid	ok	permit(principal == Spirit::"1000", action, resource);
+DA	adapter-principal-pid#0	1000	fs.read	local	allow
+DA	adapter-principal-pid#1	1000	net.connect	local	allow
+DA	adapter-principal-pid#2	1000	fs.read	collective|s1|alice|dept=finance	deny
+DA	adapter-principal-pid#3	1000	fs.read	collective|s2|bob|dept=ops	deny
+DA	adapter-principal-pid#4	1000	net.connect	collective|s1|alice|	deny
+PA	adapter-collective-operator-attribute	ok	permit(principal, action, resource) when { context.operator.dept == "finance" };
+DA	adapter-collective-operator-attribute#0	1000	fs.read	local	deny
+DA	adapter-collective-operator-attribute#1	1000	net.connect	local	deny
+DA	adapter-collective-operator-attribute#2	1000	fs.read	collective|s1|alice|dept=finance	allow
+DA	adapter-collective-operator-attribute#3	1000	fs.read	collective|s2|bob|dept=ops	deny
+DA	adapter-collective-operator-attribute#4	1000	net.connect	collective|s1|alice|	err:transport
+PA	adapter-erroring-forbid-beside-permit	ok	permit(principal, action, resource);\nforbid(principal, action, resource) when { context.origin.spirit == "s2" };
+DA	adapter-erroring-forbid-beside-permit#0	1000	fs.read	local	allow
+DA	adapter-erroring-forbid-beside-permit#1	1000	net.connect	local	allow
+DA	adapter-erroring-forbid-beside-permit#2	1000	fs.read	collective|s1|alice|dept=finance	allow
+DA	adapter-erroring-forbid-beside-permit#3	1000	fs.read	collective|s2|bob|dept=ops	deny
+DA	adapter-erroring-forbid-beside-permit#4	1000	net.connect	collective|s1|alice|	allow
+PA	adapter-erroring-permit-beside-permit	ok	permit(principal, action == Action::"fs.read", resource) when { context.operator.dept == "ops" };\npermit(principal, action == Action::"net.connect", resource);
+DA	adapter-erroring-permit-beside-permit#0	1000	fs.read	local	deny
+DA	adapter-erroring-permit-beside-permit#1	1000	net.connect	local	allow
+DA	adapter-erroring-permit-beside-permit#2	1000	fs.read	collective|s1|alice|dept=finance	deny
+DA	adapter-erroring-permit-beside-permit#3	1000	fs.read	collective|s2|bob|dept=ops	allow
+DA	adapter-erroring-permit-beside-permit#4	1000	net.connect	collective|s1|alice|	allow
+PA	adapter-extension-single-range-permit	ok	permit(principal, action, resource) when { ip("10.1.2.3").isInRange(ip("10.0.0.0/8")) };
+DA	adapter-extension-single-range-permit#0	1000	fs.read	local	allow
+DA	adapter-extension-single-range-permit#1	1000	net.connect	local	allow
+DA	adapter-extension-single-range-permit#2	1000	fs.read	collective|s1|alice|dept=finance	allow
+DA	adapter-extension-single-range-permit#3	1000	fs.read	collective|s2|bob|dept=ops	allow
+DA	adapter-extension-single-range-permit#4	1000	net.connect	collective|s1|alice|	allow
+PA	adapter-extension-single-range-forbid	ok	permit(principal, action, resource);\nforbid(principal, action, resource) when { ip("10.1.2.3").isInRange(ip("10.0.0.0/8")) };
+DA	adapter-extension-single-range-forbid#0	1000	fs.read	local	deny
+DA	adapter-extension-single-range-forbid#1	1000	net.connect	local	deny
+DA	adapter-extension-single-range-forbid#2	1000	fs.read	collective|s1|alice|dept=finance	deny
+DA	adapter-extension-single-range-forbid#3	1000	fs.read	collective|s2|bob|dept=ops	deny
+DA	adapter-extension-single-range-forbid#4	1000	net.connect	collective|s1|alice|	deny
+PA	adapter-variadic-range-permit	invalid_policy	permit(principal, action, resource) when { ip("10.1.2.3").isInRange(ip("192.168.0.0/16"), ip("10.0.0.0/8")) };
+DA	adapter-variadic-range-permit#0	1000	fs.read	local	err:unreachable
+DA	adapter-variadic-range-permit#1	1000	net.connect	local	err:unreachable
+DA	adapter-variadic-range-permit#2	1000	fs.read	collective|s1|alice|dept=finance	err:unreachable
+DA	adapter-variadic-range-permit#3	1000	fs.read	collective|s2|bob|dept=ops	err:unreachable
+DA	adapter-variadic-range-permit#4	1000	net.connect	collective|s1|alice|	err:unreachable
+PA	adapter-variadic-range-forbid	invalid_policy	permit(principal, action, resource);\nforbid(principal, action, resource) when { ip("10.1.2.3").isInRange(ip("192.168.0.0/16"), ip("10.0.0.0/8")) };
+DA	adapter-variadic-range-forbid#0	1000	fs.read	local	err:unreachable
+DA	adapter-variadic-range-forbid#1	1000	net.connect	local	err:unreachable
+DA	adapter-variadic-range-forbid#2	1000	fs.read	collective|s1|alice|dept=finance	err:unreachable
+DA	adapter-variadic-range-forbid#3	1000	fs.read	collective|s2|bob|dept=ops	err:unreachable
+DA	adapter-variadic-range-forbid#4	1000	net.connect	collective|s1|alice|	err:unreachable
+PA	adapter-decimal-and-like	ok	permit(principal, action, resource) when { decimal("1.5").lessThan(decimal("2.0")) && "fs.read" like "fs.*" };
+DA	adapter-decimal-and-like#0	1000	fs.read	local	allow
+DA	adapter-decimal-and-like#1	1000	net.connect	local	allow
+PA	adapter-malformed	ok	permit(principal, action in [Action::"fs.read",], resource);
+DA	adapter-malformed#0	1000	fs.read	local	allow

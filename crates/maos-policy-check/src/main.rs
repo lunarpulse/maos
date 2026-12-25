@@ -6,20 +6,17 @@
 //! Prints one JSON report on stdout and exits with the exit code of its `result`
 //! (`maos_policy_check::Class::exit_code`): `0` only for `safe`. A usage error exits `2`.
 //!
-//! `policy-check pins` prints the embedded pin file. `policy-check verify-solver --solver FILE`
-//! checks the solver digest alone and exits `15` (`solver_unavailable`) on any problem.
-//!
-//! The solver comes from `--solver` or `MAOS_POLICY_CHECK_CVC5`. Its expected digest is the
-//! pin of this platform in `pins.json`; there is no flag to change it.
+//! The solver comes from `--solver` or `POLICY_CHECK_CVC5`, as an ABSOLUTE path. Its expected
+//! digest is the pin of this platform in `pins.json`; there is no flag to change it.
 
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::time::Duration;
 
-use maos_policy_check::pins::{pins, verify_solver};
+use maos_policy_check::pins::pins;
 use maos_policy_check::{analyse, Class, Config, Inputs, MatrixFile, Report};
 
-const SOLVER_ENV: &str = "MAOS_POLICY_CHECK_CVC5";
+const SOLVER_ENV: &str = "POLICY_CHECK_CVC5";
 const DEFAULT_TIMEOUT: Duration = Duration::from_secs(300);
 
 #[derive(Default)]
@@ -36,9 +33,7 @@ struct Args {
 fn parse_args() -> Result<Args, String> {
     let mut args = std::env::args().skip(1);
     let mut parsed = Args {
-        command: args
-            .next()
-            .ok_or("missing command: analyse, verify-solver or pins")?,
+        command: args.next().ok_or("missing command: analyse")?,
         ..Args::default()
     };
     while let Some(flag) = args.next() {
@@ -81,21 +76,6 @@ fn run() -> Result<ExitCode, String> {
     let args = parse_args()?;
     let pins = pins()?;
     match args.command.as_str() {
-        "pins" => {
-            println!("{}", include_str!("../pins.json"));
-            Ok(ExitCode::SUCCESS)
-        }
-        "verify-solver" => {
-            let report = match (solver_path(&args), pins.solver_sha256()) {
-                (Some(path), Ok(sha)) => match verify_solver(&path, sha) {
-                    Ok(()) => Report::safe(0),
-                    Err(detail) => Report::refusal(Class::SolverUnavailable, detail),
-                },
-                (None, _) => Report::refusal(Class::SolverUnavailable, "no solver path was given"),
-                (_, Err(detail)) => Report::refusal(Class::SolverUnavailable, detail),
-            };
-            Ok(print(&report))
-        }
         "analyse" => {
             let policy_path = args.policy.as_ref().ok_or("--policy is required")?;
             let policy_text = std::fs::read_to_string(policy_path)

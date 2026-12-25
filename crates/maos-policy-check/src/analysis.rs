@@ -20,14 +20,15 @@ use std::time::Duration;
 
 use cedar_policy::{Effect, PolicySet, RequestEnv, Schema, ValidationMode, Validator};
 use cedar_policy_symcc::err::Error as SymccError;
-use cedar_policy_symcc::solver::LocalSolver;
+use cedar_policy_symcc::solver::{LocalSolver, SolverError};
 use cedar_policy_symcc::{CedarSymCompiler, CompiledPolicy, CompiledPolicySet, CompiledSchema};
 use maos_pdp::OperatorVerdict;
 
-use crate::pins::{sha256_hex, verify_solver};
+use crate::pins::sha256_hex;
 use crate::replay::realize;
 use crate::report::{Class, Report};
 use crate::schema;
+use crate::solver::StagedSolver;
 
 const NEVER_ERRORS: &str = "never_errors";
 const FORBIDDEN: &str = "approved_forbidden_authorizations";
@@ -82,23 +83,6 @@ fn refuse<T>(class: Class, detail: impl Into<String>) -> Result<T, Report> {
 pub fn analyse(config: &Config, inputs: &Inputs<'_>) -> Report {
     let outcome =
         runtime_schema(inputs.schema_text).and_then(|schema| run(config, inputs, &schema));
-    match outcome {
-        Ok(report) | Err(report) => report,
-    }
-}
-
-/// Analyse against `schema_text` instead of the runtime schema, for the one test that must show
-/// what a wider environment would report. The CLI never calls this.
-#[doc(hidden)]
-#[must_use]
-pub fn analyse_in_schema_for_tests(
-    config: &Config,
-    inputs: &Inputs<'_>,
-    schema_text: &str,
-) -> Report {
-    let outcome = schema::parse(schema_text)
-        .or_else(|error| refuse(Class::InvalidSchema, error))
-        .and_then(|schema| run(config, inputs, &schema));
     match outcome {
         Ok(report) | Err(report) => report,
     }
@@ -162,6 +146,12 @@ fn load_matrix(file: Option<MatrixFile<'_>>, schema: &Schema) -> Result<Matrix, 
     let text = String::from_utf8(bytes)
         .or_else(|_| refuse(Class::MatrixMissing, "the matrix is not UTF-8 text"))?;
     let all = parse_policy_set(&text, "the matrix", Class::MatrixMissing)?;
+    if all.templates().next().is_some() {
+        return refuse(
+            Class::MatrixMissing,
+            "the matrix holds a template, which no check evaluates",
+        );
+    }
     let (mut forbidden, mut approved) = (Vec::new(), Vec::new());
     for policy in all.policies() {
         match policy.annotation("matrix") {
@@ -218,7 +208,7 @@ fn run(config: &Config, inputs: &Inputs<'_>, schema: &Schema) -> Result<Report, 
         Class::UnsupportedConstruct,
     )?;
     let matrix = load_matrix(inputs.matrix, schema)?;
-    verify_solver(&config.solver, &config.solver_sha256)
+    let staged = StagedSolver::stage(&config.solver, &config.solver_sha256)
         .or_else(|detail| refuse(Class::SolverUnavailable, detail))?;
     if !has_policies(&candidate) {
         // No permit exists, so nothing is allowed, errs or widens.
@@ -230,6 +220,7 @@ fn run(config: &Config, inputs: &Inputs<'_>, schema: &Schema) -> Result<Report, 
         .or_else(|error| refuse(Class::Inconclusive, format!("no async runtime: {error}")))?;
     runtime.block_on(checks(
         config,
+        staged.path(),
         inputs.policy_text,
         &candidate,
         &matrix,
@@ -294,8 +285,28 @@ fn permit(verdict: OperatorVerdict) -> bool {
     verdict == OperatorVerdict::Permit
 }
 
+/// Start the staged solver. The copy was written a moment ago, and another thread's `fork` can
+/// still hold its write descriptor open: that shows as `ETXTBSY`, which clears in milliseconds.
+async fn spawn_solver(command: &mut tokio::process::Command) -> Result<LocalSolver, Report> {
+    let mut last = String::new();
+    for _ in 0..40 {
+        match LocalSolver::from_command(command) {
+            Ok(solver) => return Ok(solver),
+            Err(SolverError::Io(error))
+                if error.kind() == std::io::ErrorKind::ExecutableFileBusy =>
+            {
+                last = error.to_string();
+                tokio::time::sleep(Duration::from_millis(25)).await;
+            }
+            Err(error) => return refuse(Class::SolverUnavailable, error.to_string()),
+        }
+    }
+    refuse(Class::SolverUnavailable, last)
+}
+
 async fn checks(
     config: &Config,
+    solver_path: &Path,
     candidate_text: &str,
     candidate: &PolicySet,
     matrix: &Matrix,
@@ -303,14 +314,13 @@ async fn checks(
 ) -> Result<Report, Report> {
     let deadline = tokio::time::Instant::now() + config.timeout;
 
-    let mut command = tokio::process::Command::new(&config.solver);
+    let mut command = tokio::process::Command::new(solver_path);
     // The solver gets no environment: nothing of the Host's reaches it, and it needs nothing.
     command
         .args(["--lang", "smt"])
         .env_clear()
         .kill_on_drop(true);
-    let solver = LocalSolver::from_command(&mut command)
-        .map_err(|error| Report::refusal(Class::SolverUnavailable, error.to_string()))?;
+    let solver = spawn_solver(&mut command).await?;
     let mut compiler = CedarSymCompiler::new(solver).map_err(classify)?;
     let compiled_schema = CompiledSchema::new(schema).map_err(classify)?;
 
@@ -380,4 +390,85 @@ async fn checks(
         }
     }
     Ok(Report::safe(environments))
+}
+
+#[cfg(test)]
+mod tests {
+    //! What a wider environment would report: the proof is made in the runtime schema only. Needs
+    //! the pinned cvc5; skipped locally with a stated reason when none is provisioned, never in CI.
+
+    use super::*;
+    use crate::pins::pins;
+    use crate::schema::operator_schema_text;
+
+    fn config() -> Option<Config> {
+        let Some(path) = std::env::var_os("POLICY_CHECK_CVC5") else {
+            assert!(
+                std::env::var_os("CI").is_none(),
+                "POLICY_CHECK_CVC5 is not set in CI: the real-solver tests never skip there"
+            );
+            eprintln!("SKIPPED: POLICY_CHECK_CVC5 names no provisioned cvc5 (scripts/policy-toolchain.sh fetch-cvc5)");
+            return None;
+        };
+        Some(Config {
+            solver: PathBuf::from(path),
+            solver_sha256: pins()
+                .expect("pins")
+                .solver_sha256()
+                .expect("pin")
+                .to_owned(),
+            timeout: Duration::from_secs(300),
+        })
+    }
+
+    fn analyse_in(config: &Config, policy: &str, matrix: &str, schema_text: &str) -> Report {
+        let dir = std::env::temp_dir().join(format!(
+            "pc-widened-{}-{}",
+            std::process::id(),
+            policy.len()
+        ));
+        std::fs::create_dir_all(&dir).expect("dir");
+        let path = dir.join("matrix.cedar");
+        std::fs::write(&path, matrix).expect("matrix");
+        let sha = sha256_hex(matrix.as_bytes());
+        let inputs = Inputs {
+            policy_text: policy,
+            matrix: Some(MatrixFile {
+                path: &path,
+                sha256: &sha,
+            }),
+            schema_text: None,
+        };
+        let outcome = schema::parse(schema_text)
+            .or_else(|error| refuse(Class::InvalidSchema, error))
+            .and_then(|schema| run(config, &inputs, &schema));
+        let _ = std::fs::remove_dir_all(&dir);
+        match outcome {
+            Ok(report) | Err(report) => report,
+        }
+    }
+
+    #[test]
+    fn a_wider_environment_is_never_safe_and_prints_nothing() {
+        let Some(config) = config() else { return };
+        let everything = "@matrix(\"forbidden\")\npermit(principal, action, resource);\n";
+        // Attribute half: `context.attributes has group` is never true at runtime.
+        let needs_attribute =
+            "permit(principal, action, resource) when { context.attributes has group };";
+        let wider =
+            operator_schema_text().replace("attributes: {}", "attributes: { group?: String }");
+        let report = analyse_in(&config, needs_attribute, everything, &wider);
+        assert_ne!(report.result, Class::Safe, "{report:?}");
+        assert!(
+            report.request.is_none(),
+            "an unbuildable request was printed"
+        );
+        // Entity-store half: no principal is ever `in` a group in the empty store.
+        let needs_group = "permit(principal in Operator::Group::\"admins\", action, resource);";
+        let with_group = operator_schema_text()
+            .replace("entity Actor;", "entity Group;\n  entity Actor in [Group];");
+        let report = analyse_in(&config, needs_group, everything, &with_group);
+        assert_ne!(report.result, Class::Safe, "{report:?}");
+        assert_ne!(report.result, Class::UnsupportedConstruct, "{report:?}");
+    }
 }

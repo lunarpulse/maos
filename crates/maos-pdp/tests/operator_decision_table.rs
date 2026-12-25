@@ -20,18 +20,19 @@
 //! first `permit` to `deny`. Red: `operator_decision_table` (the replay names the row), and
 //! `a_changed_decision_is_reported_as_a_difference` proves the comparison itself.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fmt::Write as _;
 use std::path::PathBuf;
 
 use maos_domain::ports::{
-    AuthenticatedPrincipal, BearerAdmission, OperatorPrincipal, TrustedRuleLoader, UtcNumericDate,
-    VerifiedOperatorValidity,
+    AuthenticatedPrincipal, BearerAdmission, CollectiveDecision, CollectiveSubject,
+    OperatorPrincipal, PolicyDecisionError, PolicyDecisionPort, PolicyDecisionRequest,
+    PolicyVerdict, TrustedRuleLoader, UtcNumericDate, VerifiedOperatorValidity,
 };
-use maos_pdp::{OperatorPolicy, OperatorPolicyQuery, OperatorVerdict};
+use maos_pdp::{CedarPolicyAdapter, OperatorPolicy, OperatorPolicyQuery, OperatorVerdict};
 
 const TABLE_PATH: &str = "docs/testing/operator-policy-decision-table.tsv";
-const ACCEPTED_PATH: &str = "docs/testing/operator-policy-decision-table-accepted-differences.tsv";
+const BASELINE_VERSION: &str = "4.11.2";
 const RECORD_ENV: &str = "MAOS_DECISION_TABLE_RECORD";
 
 /// Every operator action key with the canonical `(resource kind, resource id)` of its target, as
@@ -591,10 +592,8 @@ fn cases_edges() -> Vec<Group> {
                 .to_owned(),
             one(&alice),
         ),
-        // Cedar 4.15.0 stabilised RFC 99 (variadic `isInRange`); in 4.11.2 it is the experimental
-        // feature `variadic-is-in-range`, off by default. This row is expected to DIFFER between
-        // the baseline and 4.16.0 (the policy is refused, then accepted): it is recorded on
-        // purpose so the move is judged on it, not hidden by leaving it out.
+        // Cedar 4.15.0 stabilised RFC 99 (variadic `isInRange`); both loaders refuse the call at load
+        // (`policy_guard`), so this row is `invalid_policy` then `unavailable` at every version.
         policy_group(
             "edge-variadic-is-in-range",
             "permit(principal, action, resource) when \
@@ -661,6 +660,208 @@ fn corpus() -> Vec<Group> {
     groups
 }
 
+/// One enterprise-adapter request: a local one (the kernel PID is the subject, the context is
+/// empty) or a governed collective one (origin and verified operator in the context).
+struct AdapterQuery {
+    pid: u32,
+    key: &'static str,
+    /// `(spirit, operator subject, attributes)`; the Host, boot and issuer are fixed.
+    collective: Option<(
+        &'static str,
+        &'static str,
+        Vec<(&'static str, &'static str)>,
+    )>,
+}
+
+impl AdapterQuery {
+    fn local(pid: u32, key: &'static str) -> Self {
+        Self {
+            pid,
+            key,
+            collective: None,
+        }
+    }
+
+    fn collective(
+        key: &'static str,
+        spirit: &'static str,
+        subject: &'static str,
+        attrs: &[(&'static str, &'static str)],
+    ) -> Self {
+        Self {
+            pid: 1000,
+            key,
+            collective: Some((spirit, subject, attrs.to_vec())),
+        }
+    }
+
+    fn request(&self) -> PolicyDecisionRequest {
+        let collective = self.collective.as_ref().map(|(spirit, subject, attrs)| {
+            let attributes: BTreeMap<String, String> = attrs
+                .iter()
+                .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
+                .collect();
+            CollectiveDecision::new(
+                CollectiveSubject::new("host-b.example", "0000000000000001:1000", spirit)
+                    .expect("subject"),
+                "https://idp.example",
+                subject,
+                &attributes,
+            )
+            .expect("collective decision")
+        });
+        PolicyDecisionRequest {
+            spirit_pid: self.pid,
+            capability_key: self.key.to_owned(),
+            principal_attributes: None,
+            collective,
+        }
+    }
+
+    fn label(&self) -> String {
+        match &self.collective {
+            None => "local".to_owned(),
+            Some((spirit, subject, attrs)) => {
+                let attrs: Vec<String> = attrs.iter().map(|(k, v)| format!("{k}={v}")).collect();
+                format!("collective|{spirit}|{subject}|{}", attrs.join(","))
+            }
+        }
+    }
+}
+
+struct AdapterGroup {
+    label: &'static str,
+    policy: String,
+    queries: Vec<AdapterQuery>,
+}
+
+/// The enterprise adapter's decisions (`adapter.rs`): permit and forbid forms, local and collective
+/// requests, and the evaluation errors Cedar skips for a local request and the adapter refuses for
+/// a collective one.
+fn adapter_corpus() -> Vec<AdapterGroup> {
+    let local = |keys: &[&'static str]| -> Vec<AdapterQuery> {
+        keys.iter()
+            .map(|key| AdapterQuery::local(1000, key))
+            .collect()
+    };
+    let mixed = || {
+        vec![
+            AdapterQuery::local(1000, "fs.read"),
+            AdapterQuery::local(1000, "net.connect"),
+            AdapterQuery::collective("fs.read", "s1", "alice", &[("dept", "finance")]),
+            AdapterQuery::collective("fs.read", "s2", "bob", &[("dept", "ops")]),
+            AdapterQuery::collective("net.connect", "s1", "alice", &[]),
+        ]
+    };
+    let group = |label, policy: &str, queries| AdapterGroup {
+        label,
+        policy: policy.to_owned(),
+        queries,
+    };
+    let variadic = r#"ip("10.1.2.3").isInRange(ip("192.168.0.0/16"), ip("10.0.0.0/8"))"#;
+    let single = r#"ip("10.1.2.3").isInRange(ip("10.0.0.0/8"))"#;
+    vec![
+        group("adapter-empty", "", mixed()),
+        group("adapter-permit-all", "permit(principal, action, resource);", mixed()),
+        group(
+            "adapter-forbid-one-key",
+            "permit(principal, action, resource);\n\
+             forbid(principal, action == Action::\"net.connect\", resource);",
+            mixed(),
+        ),
+        group(
+            "adapter-principal-pid",
+            "permit(principal == Spirit::\"1000\", action, resource);",
+            mixed(),
+        ),
+        group(
+            "adapter-collective-operator-attribute",
+            "permit(principal, action, resource) when { context.operator.dept == \"finance\" };",
+            mixed(),
+        ),
+        group(
+            "adapter-erroring-forbid-beside-permit",
+            "permit(principal, action, resource);\n\
+             forbid(principal, action, resource) when { context.origin.spirit == \"s2\" };",
+            mixed(),
+        ),
+        group(
+            "adapter-erroring-permit-beside-permit",
+            "permit(principal, action == Action::\"fs.read\", resource) when { context.operator.dept == \"ops\" };\n\
+             permit(principal, action == Action::\"net.connect\", resource);",
+            mixed(),
+        ),
+        group(
+            "adapter-extension-single-range-permit",
+            &format!("permit(principal, action, resource) when {{ {single} }};"),
+            mixed(),
+        ),
+        group(
+            "adapter-extension-single-range-forbid",
+            &format!(
+                "permit(principal, action, resource);\nforbid(principal, action, resource) when {{ {single} }};"
+            ),
+            mixed(),
+        ),
+        group(
+            "adapter-variadic-range-permit",
+            &format!("permit(principal, action, resource) when {{ {variadic} }};"),
+            mixed(),
+        ),
+        group(
+            "adapter-variadic-range-forbid",
+            &format!(
+                "permit(principal, action, resource);\nforbid(principal, action, resource) when {{ {variadic} }};"
+            ),
+            mixed(),
+        ),
+        group(
+            "adapter-decimal-and-like",
+            "permit(principal, action, resource) when { decimal(\"1.5\").lessThan(decimal(\"2.0\")) && \"fs.read\" like \"fs.*\" };",
+            local(&["fs.read", "net.connect"]),
+        ),
+        group(
+            "adapter-malformed",
+            "permit(principal, action in [Action::\"fs.read\",], resource);",
+            local(&["fs.read"]),
+        ),
+    ]
+}
+
+fn adapter_word(result: Result<Vec<PolicyVerdict>, PolicyDecisionError>) -> String {
+    match result {
+        Ok(verdicts) if verdicts == [PolicyVerdict::Allow] => "allow".to_owned(),
+        Ok(verdicts) if verdicts == [PolicyVerdict::Deny] => "deny".to_owned(),
+        Ok(other) => format!("ok:{}", other.len()),
+        Err(PolicyDecisionError::Transport(_)) => "err:transport".to_owned(),
+        Err(PolicyDecisionError::Unreachable { .. }) => "err:unreachable".to_owned(),
+        Err(PolicyDecisionError::Timeout { .. }) => "err:timeout".to_owned(),
+        Err(PolicyDecisionError::InvalidPolicy(_)) => "err:invalid_policy".to_owned(),
+    }
+}
+
+fn render_adapter(out: &mut String) {
+    for group in adapter_corpus() {
+        let adapter = CedarPolicyAdapter::new();
+        let load = match adapter.load_policy(&group.policy) {
+            Ok(()) => "ok",
+            Err(_) => "invalid_policy",
+        };
+        let _ = writeln!(out, "PA\t{}\t{load}\t{}", group.label, esc(&group.policy));
+        for (index, query) in group.queries.iter().enumerate() {
+            let result = adapter_word(adapter.evaluate(&[query.request()]));
+            let _ = writeln!(
+                out,
+                "DA\t{}#{index}\t{}\t{}\t{}\t{result}",
+                group.label,
+                query.pid,
+                query.key,
+                esc(&query.label())
+            );
+        }
+    }
+}
+
 fn verdict_word(verdict: OperatorVerdict) -> &'static str {
     match verdict {
         OperatorVerdict::Permit => "permit",
@@ -720,6 +921,42 @@ fn render(cedar_version: &str) -> String {
         out,
         "# D <case> <actor> <action> <resource kind> <resource id> <verdict>"
     );
+    let _ = writeln!(
+        out,
+        "# PA <label> <load: ok|invalid_policy> <policy text>   (enterprise adapter, `CedarPolicyAdapter`)"
+    );
+    let _ = writeln!(
+        out,
+        "# DA <case> <pid> <capability key> <request: local|collective> <result: allow|deny|err:<kind>>"
+    );
+    let _ = writeln!(
+        out,
+        "# No difference is allowed at replay. One input class changed treatment before the table was"
+    );
+    let _ = writeln!(
+        out,
+        "# recorded: `isInRange` called with two or more ranges (RFC 99, stable from Cedar 4.15.0). At"
+    );
+    let _ = writeln!(
+        out,
+        "# 4.11.2 without the refusal it loaded and errored at every evaluation: the operator plane"
+    );
+    let _ = writeln!(
+        out,
+        "# answered `unavailable`, and the adapter skipped the policy (a local request was decided by the"
+    );
+    let _ = writeln!(
+        out,
+        "# rest, so a permit that errored denied and a forbid that errored allowed). Both loaders now"
+    );
+    let _ = writeln!(
+        out,
+        "# refuse it at load, so the table records it refused at load at every version. Every other row"
+    );
+    let _ = writeln!(
+        out,
+        "# is recorded at 4.11.2 as the code stood, and replays identically."
+    );
     for group in corpus() {
         let policy = OperatorPolicy::new();
         let load = match &group.policy {
@@ -756,6 +993,7 @@ fn render(cedar_version: &str) -> String {
             );
         }
     }
+    render_adapter(&mut out);
     out
 }
 
@@ -767,92 +1005,20 @@ fn rows(table: &str) -> Vec<&str> {
         .collect()
 }
 
-/// One accepted difference: a row whose one result field moved between the baseline and the
-/// replayed version, for a stated reason. Everything else that differs fails the replay, and
-/// so does an entry the replay no longer needs.
-struct Accepted {
-    case: String,
-    field: String,
-    old: String,
-    new: String,
-}
-
-/// `A <case> <field: load|verdict> <old> <new> <reason>`; `#` lines and blank lines are ignored.
-fn parse_accepted(text: &str) -> Result<Vec<Accepted>, String> {
-    let mut out = Vec::new();
-    for line in text
-        .lines()
-        .filter(|l| !l.is_empty() && !l.starts_with('#'))
-    {
-        let f: Vec<&str> = line.split('\t').collect();
-        if f.len() != 6
-            || f[0] != "A"
-            || !["load", "verdict"].contains(&f[2])
-            || f[5].trim().is_empty()
-        {
-            return Err(format!("malformed accepted-difference entry: {line}"));
-        }
-        out.push(Accepted {
-            case: f[1].to_owned(),
-            field: f[2].to_owned(),
-            old: f[3].to_owned(),
-            new: f[4].to_owned(),
-        });
-    }
-    Ok(out)
-}
-
-/// The accepted entry that explains `old` becoming `new`, if the two rows differ in exactly the
-/// one result field of that entry.
-fn explained_by(old: &str, new: &str, accepted: &[Accepted]) -> Option<usize> {
-    let (o, n): (Vec<&str>, Vec<&str>) = (old.split('\t').collect(), new.split('\t').collect());
-    if o.len() != n.len() || o.len() < 3 || o[0] != n[0] || o[1] != n[1] {
-        return None;
-    }
-    let field = match o[0] {
-        "P" => 2,
-        "D" => o.len() - 1,
-        _ => return None,
-    };
-    let name = if o[0] == "P" { "load" } else { "verdict" };
-    let others_equal = (0..o.len()).filter(|i| *i != field).all(|i| o[i] == n[i]);
-    if !others_equal {
-        return None;
-    }
-    accepted
-        .iter()
-        .position(|a| a.case == o[1] && a.field == name && a.old == o[field] && a.new == n[field])
-}
-
-/// `Err` names every row that differs without being accepted, and every accepted entry that
-/// explains no difference, in table order.
-fn compare(recorded: &str, replayed: &str, accepted: &[Accepted]) -> Result<(), String> {
+/// `Err` names every row that differs, in table order. No difference is allowed: the one input
+/// class whose treatment moved, `isInRange` with two or more ranges, is recorded with the refusal
+/// at load already in place (see the table header).
+fn compare(recorded: &str, replayed: &str) -> Result<(), String> {
     let (recorded, replayed) = (rows(recorded), rows(replayed));
     let mut differences = Vec::new();
-    let mut used = vec![false; accepted.len()];
     for index in 0..recorded.len().max(replayed.len()) {
         let (old, new) = (recorded.get(index), replayed.get(index));
-        if old == new {
-            continue;
-        }
-        if let (Some(o), Some(n)) = (old, new) {
-            if let Some(hit) = explained_by(o, n, accepted) {
-                used[hit] = true;
-                continue;
-            }
-        }
-        differences.push(format!(
-            "row {}:\n  recorded: {}\n  replayed: {}",
-            index + 1,
-            old.unwrap_or(&"<missing>"),
-            new.unwrap_or(&"<missing>")
-        ));
-    }
-    for (entry, used) in accepted.iter().zip(&used) {
-        if !used {
+        if old != new {
             differences.push(format!(
-                "accepted difference `{}` ({} {} -> {}) is no longer needed: remove it",
-                entry.case, entry.field, entry.old, entry.new
+                "row {}:\n  recorded: {}\n  replayed: {}",
+                index + 1,
+                old.unwrap_or(&"<missing>"),
+                new.unwrap_or(&"<missing>")
             ));
         }
     }
@@ -877,17 +1043,26 @@ fn operator_decision_table() {
     let version = locked_cedar_version();
     let replayed = render(&version);
     if let Some(path) = std::env::var_os(RECORD_ENV) {
+        // The baseline is history: it is recorded at the version before the move and never again.
+        assert_eq!(
+            version, BASELINE_VERSION,
+            "the table is recorded only at cedar-policy {BASELINE_VERSION}"
+        );
         std::fs::write(&path, &replayed).expect("write the recorded table");
         return;
     }
     let committed = std::fs::read_to_string(workspace_file(TABLE_PATH))
         .expect("the committed decision table is missing: record it with scripts/operator-decision-table.sh record");
-    let accepted = std::fs::read_to_string(workspace_file(ACCEPTED_PATH)).unwrap_or_default();
-    let accepted = parse_accepted(&accepted).expect("the accepted-differences file parses");
-    if let Err(report) = compare(&committed, &replayed, &accepted) {
+    assert!(
+        committed
+            .lines()
+            .any(|line| line == format!("# recorded-with: cedar-policy {BASELINE_VERSION}")),
+        "the committed table was not recorded at cedar-policy {BASELINE_VERSION}"
+    );
+    if let Err(report) = compare(&committed, &replayed) {
         panic!(
-            "BLOCKED: operator decisions at cedar-policy {version} differ from the table recorded \
-             before the version move.\n{report}"
+            "BLOCKED: decisions at cedar-policy {version} differ from the table recorded before the \
+             version move.\n{report}"
         );
     }
 }
@@ -897,7 +1072,7 @@ fn a_changed_decision_is_reported_as_a_difference() {
     let table = render("test");
     let tampered = table.replacen("\tpermit\n", "\tdeny\n", 1);
     assert_ne!(table, tampered, "the corpus holds a permit row");
-    let report = compare(&tampered, &table, &[]).expect_err("a flipped verdict must be reported");
+    let report = compare(&tampered, &table).expect_err("a flipped verdict must be reported");
     assert!(report.starts_with("1 difference(s)"), "{report}");
     // A row that disappears is a difference too, not a shorter table.
     let shorter: String = table
@@ -905,7 +1080,7 @@ fn a_changed_decision_is_reported_as_a_difference() {
         .take(table.lines().count() - 1)
         .collect::<Vec<_>>()
         .join("\n");
-    assert!(compare(&shorter, &table, &[]).is_err());
+    assert!(compare(&shorter, &table).is_err());
 }
 
 #[test]
@@ -927,31 +1102,11 @@ fn the_corpus_exercises_every_verdict_and_every_action() {
         table.contains("\tinvalid_policy\t"),
         "no policy fails to load"
     );
-}
-
-#[test]
-fn only_a_listed_difference_is_accepted_and_an_unneeded_entry_fails() {
-    let old = "P\tcase\tinvalid_policy\tp\nD\tcase#0\ta\tb\tc\td\tunavailable\n";
-    let new = "P\tcase\tok\tp\nD\tcase#0\ta\tb\tc\td\tpermit\n";
-    let entry = |case: &str, field: &str, from: &str, to: &str| {
-        format!("A\t{case}\t{field}\t{from}\t{to}\tbecause\n")
-    };
-    let both = parse_accepted(&format!(
-        "{}{}",
-        entry("case", "load", "invalid_policy", "ok"),
-        entry("case#0", "verdict", "unavailable", "permit")
-    ))
-    .expect("parse");
-    assert!(compare(old, new, &both).is_ok());
-    // A different outcome of the same row is not the accepted one.
-    let other = new.replace("\tpermit\n", "\tdeny\n");
-    assert!(compare(old, &other, &both).is_err());
-    // An entry for a difference that no longer happens must be removed.
-    assert!(compare(old, old, &both).is_err());
-    // Without entries both rows are plain differences.
-    assert!(compare(old, new, &[]).is_err());
-    assert!(
-        parse_accepted("A\tcase\tverdict\ta\tb\t \n").is_err(),
-        "a reason is required"
-    );
+    for result in ["allow", "deny", "err:transport", "err:unreachable"] {
+        assert!(
+            table.contains(&format!("\t{result}\n")),
+            "no adapter row decides `{result}`"
+        );
+    }
+    assert!(table.contains("\tcollective|") && table.contains("\tlocal\t"));
 }
