@@ -1052,6 +1052,11 @@ pub const MAOS_ENV_REGISTRY: &[EnvVar] = &[
         stability: EnvStability::UserFacing,
     },
     EnvVar {
+        name: "MAOS_AUDIT_SCRUB_TRUNCATE_WAIT_SECS",
+        purpose: "Seconds, 1 to 3600, that scrub completion waits for the Transparency Log's WAL truncate before the erasure completes as scrub_wal_pending; unset means 30 (the Host file's audit_scrub_truncate_wait_secs key; Story 36.2-B)",
+        stability: EnvStability::UserFacing,
+    },
+    EnvVar {
         name: "MAOS_AUDIT_REQUIRED_SIGNATURES",
         purpose: "Valid signatures, 1 to 16, a checkpoint head needs from distinct pinned keys when the Host verifies it; unset means 1 (the Host file's audit_required_signatures key; Story 36.2-C)",
         stability: EnvStability::UserFacing,

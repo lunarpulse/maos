@@ -27,6 +27,39 @@ const LOG_TABLE: &str = "(
     intent TEXT NOT NULL, correlation_id TEXT, payload_redacted BLOB NOT NULL,
     origin INTEGER NOT NULL)";
 
+/// Whether a value deleted through `conn` leaves no copy in the bytes of `file`, the database
+/// `schema` of the connection lives in. This is the behaviour `secure_delete` buys and the way the
+/// workspace tests a connection for it: it writes a probe value to a scratch table, shows the value
+/// in the file, deletes it, truncates the WAL and scans the file again. Panics when the probe never
+/// reached the file (then the answer would mean nothing).
+pub fn delete_leaves_no_remnant(conn: &Connection, schema: &str, file: &std::path::Path) -> bool {
+    const PROBE: &[u8] = b"SECURE-DELETE-PROBE-0123456789-abcdefghijklmnopqrstuvwxyz-ABCDEFGHIJ";
+    let has = |bytes: &[u8]| bytes.windows(PROBE.len()).any(|w| w == PROBE);
+    let checkpoint = format!("PRAGMA {schema}.wal_checkpoint(TRUNCATE);");
+    conn.execute_batch(&format!(
+        "CREATE TABLE {schema}.maos_delete_probe(id INTEGER PRIMARY KEY, body BLOB);"
+    ))
+    .expect("create the probe table");
+    conn.execute(
+        &format!("INSERT INTO {schema}.maos_delete_probe(body) VALUES (?1)"),
+        [PROBE],
+    )
+    .expect("insert the probe");
+    conn.execute_batch(&checkpoint).expect("checkpoint");
+    assert!(
+        has(&std::fs::read(file).expect("read the database file")),
+        "the probe never reached {}",
+        file.display()
+    );
+    conn.execute_batch(&format!("DELETE FROM {schema}.maos_delete_probe;"))
+        .expect("delete the probe");
+    conn.execute_batch(&checkpoint).expect("checkpoint");
+    let gone = !has(&std::fs::read(file).expect("read the database file"));
+    conn.execute_batch(&format!("DROP TABLE {schema}.maos_delete_probe;"))
+        .expect("drop the probe table");
+    gone
+}
+
 pub struct ManualClock {
     now: Cell<Duration>,
     pub sleeps: RefCell<Vec<Duration>>,

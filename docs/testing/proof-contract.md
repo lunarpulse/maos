@@ -243,9 +243,10 @@ cargo run --locked --offline -p xtask -- check-outbound-sites
 # E36 story 36.0: frozen golden fixtures (raw bytes, tree digest, no edit of a frozen row, kept versions, dual read) and
 # golden-commit-before-implementation order. Needs full git history and python3; `--print-digest <id>` prints a digest.
 cargo run --locked --offline -p xtask -- check-fixture-frozen
-# E36 story 36.2-A: every place production code opens a SQLite database (`Connection::open*`, `ATTACH`, wrappers) against
-# `xtask/log-openers.toml`. Freezes today's call sites and rejects new ones; it does NOT prove E36-REQ-155 or E36-REQ-156
-# (every log and segment connection sets secure_delete), which story 36.2-B proves after it migrates the sites.
+# E36 story 36.2-B (E36-REQ-155, E36-REQ-156): every place production code opens a SQLite database (`Connection::open*`,
+# `ATTACH`, wrappers) is the one opener (`maos_tlog::open_log_connection`, which sets secure_delete) or a `not_log` entry of
+# `xtask/log-openers.toml` with a reason. A log or segment site has no entry; the gate cannot tell a log from another
+# database, so a `not_log` entry is a reviewed claim.
 cargo run --locked --offline -p xtask -- check-log-openers
 # E36 story 36.1: the standalone evidence verifier (`tools/verify-evidence/verify.py`) imports only the contract allow-list,
 # loads no code dynamically, names no producer path and shares no source with the fixture generator. Needs python3.

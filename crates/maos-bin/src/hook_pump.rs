@@ -1168,6 +1168,11 @@ impl HookPump {
         sweep.principal_frames.sort_unstable();
         sweep.held.sort_unstable();
         sweep.malformed.sort_unstable();
+        let sweep_unreceipted: Vec<String> = sweep
+            .scrub_unreceipted
+            .iter()
+            .map(|(_, id)| id.clone())
+            .collect();
         Ok(serde_json::json!({
             "redistill_outcomes":rows,"redistilled_count":redistilled_count,
             "pending_count":rows.len()-redistilled_count,"purge_undelivered":undelivered,
@@ -1182,6 +1187,8 @@ impl HookPump {
                 "frame_id":hex::encode(marker.frame_id),"through_rowid":marker.through_rowid
             })),
             "frame_sweep_pending":pending,
+            "scrub_unreceipted":sweep_unreceipted,
+            "scrub_wal_pending":sweep.scrub_wal_pending,
         }))
     }
 

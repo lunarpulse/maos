@@ -157,14 +157,8 @@ pub fn ranged_recall(
 
     // 2. Approval Decision Log rows
     {
-        use rusqlite::OpenFlags;
-        let conn = rusqlite::Connection::open_with_flags(
-            audit_db,
-            OpenFlags::SQLITE_OPEN_READ_ONLY
-                | OpenFlags::SQLITE_OPEN_NO_MUTEX
-                | OpenFlags::SQLITE_OPEN_NOFOLLOW,
-        )
-        .map_err(AuditError::Open)?;
+        let conn = maos_tlog::open_log_connection(audit_db, maos_tlog::LogRole::ReadOnly)
+            .map_err(AuditError::Open)?;
 
         let sql = "SELECT timestamp_ns, actor, target, capability, intent, decision, reasoning
                    FROM approval_decision_log

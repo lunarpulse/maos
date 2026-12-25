@@ -284,15 +284,19 @@ pub fn load_1m() -> Option<f64> {
 // ── connections ──────────────────────────────────────────────────────────────
 
 /// A connection opened the way `TransparencyLogAdapter::open_with_policy_and_timeout` opens its
-/// own: default flags plus `NOFOLLOW`, a 5000 ms busy timeout, then `PRAGMA journal_mode=WAL`.
-/// The adapter sets no other pragma, so the per-connection `synchronous` and `secure_delete`
-/// of this connection are the ones its writer connection has. (Spike builds also read both on
-/// the adapter's own connection and refuse a difference.)
+/// own (through `maos_tlog::open_log_connection`, role `Live`): default flags plus `NOFOLLOW`, a
+/// 5000 ms busy timeout, `PRAGMA secure_delete = ON`, then `PRAGMA journal_mode=WAL`. The harness
+/// spells these out and does not call the opener, so that a change of the opener shows up as a
+/// difference in the report (`pragmas`) and not silently in both. The adapter sets no other pragma,
+/// so the per-connection `synchronous` of this connection is the one its writer connection has.
+/// (Spike builds also read both on the adapter's own connection and refuse a difference.)
 fn open_like_adapter(db: &Path) -> Result<Connection, String> {
     let conn =
         Connection::open_with_flags(db, OpenFlags::default() | OpenFlags::SQLITE_OPEN_NOFOLLOW)
             .map_err(|e| format!("open {}: {e}", db.display()))?;
     conn.busy_timeout(Duration::from_millis(5000))
+        .map_err(|e| e.to_string())?;
+    conn.execute_batch("PRAGMA secure_delete = ON;")
         .map_err(|e| e.to_string())?;
     conn.query_row("PRAGMA journal_mode=WAL", [], |row| row.get::<_, String>(0))
         .map_err(|e| e.to_string())?;

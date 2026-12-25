@@ -618,19 +618,32 @@ pub const WRITER_SHAPES: &[WriterShapeEntry] = &[
             ("original_kind", PayloadType::Num),
         ]),
     },
-    // Story 22-6: the same markers, written when a forget scrubs a sealed segment.
+    // Story 36.2-B (OD-14 A): a kind 11 scrub for one principal names the forget intent, never the
+    // principal. The `principal_id` shape above stays for the markers existing logs hold.
     WriterShapeEntry {
-        site: ("rotation.rs", "scrub_segment", 0),
+        site: ("transparency_log.rs", "write_erasure_body", 1),
         kind: 1,
         token: TokenColumn::Absent,
         intent: WriterIntent::Exact("distillate.redacted"),
         shape: Some(&[
-            ("principal_id", PayloadType::Str),
+            ("forget_intent_id", PayloadType::Str),
+            ("redacted_distillate_frame_id", PayloadType::Str),
+        ]),
+    },
+    // Story 22-6, moved by story 36.2-B: the same markers, written in the final transaction of
+    // the sealed scrub protocol.
+    WriterShapeEntry {
+        site: ("scrub_protocol.rs", "finish_reseal", 0),
+        kind: 1,
+        token: TokenColumn::Absent,
+        intent: WriterIntent::Exact("distillate.redacted"),
+        shape: Some(&[
+            ("forget_intent_id", PayloadType::Str),
             ("redacted_distillate_frame_id", PayloadType::Str),
         ]),
     },
     WriterShapeEntry {
-        site: ("rotation.rs", "scrub_segment", 0),
+        site: ("scrub_protocol.rs", "finish_reseal", 0),
         kind: 1,
         token: TokenColumn::Absent,
         intent: WriterIntent::Exact("frame.redacted"),
@@ -640,7 +653,7 @@ pub const WRITER_SHAPES: &[WriterShapeEntry] = &[
         ]),
     },
     WriterShapeEntry {
-        site: ("rotation.rs", "scrub_segment", 0),
+        site: ("scrub_protocol.rs", "finish_reseal", 0),
         kind: 1,
         token: TokenColumn::Absent,
         intent: WriterIntent::Exact("distillate.redacted"),
@@ -648,6 +661,14 @@ pub const WRITER_SHAPES: &[WriterShapeEntry] = &[
             ("redacted_frame_id", PayloadType::Str),
             ("original_kind", PayloadType::Num),
         ]),
+    },
+    // The redistill request a sealed scrub writes in the first transaction of the protocol.
+    WriterShapeEntry {
+        site: ("scrub_protocol.rs", "begin_reseal", 0),
+        kind: 1,
+        token: TokenColumn::Absent,
+        intent: WriterIntent::Exact("distillate.redistill.requested"),
+        shape: Some(&[("request", PayloadType::RedistillRequest)]),
     },
     WriterShapeEntry {
         site: ("transparency_log.rs", "write_erasure_body", 0),
