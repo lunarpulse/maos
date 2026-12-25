@@ -70,6 +70,7 @@ mod check_failure_modes;
 mod check_fixture_frozen;
 mod check_log_openers;
 mod check_outbound_sites;
+mod check_verifier_independence;
 use xtask::check_error_catalog;
 mod check_fr47;
 mod check_judge_config;
@@ -572,6 +573,12 @@ enum Commands {
     /// E36 story 36.2-A — every place production code opens a SQLite database (`Connection::open*`, `ATTACH`, wrappers) against `xtask/log-openers.toml`; freezes today's call sites, does not prove E36-REQ-155 or E36-REQ-156.
     #[command(name = "check-log-openers")]
     CheckLogOpeners {
+        #[arg(long)]
+        json: bool,
+    },
+    /// E36 story 36.1 — `tools/verify-evidence/verify.py` imports only the contract allow-list, loads no code dynamically, names no producer path and shares no source with the fixture generator.
+    #[command(name = "check-verifier-independence")]
+    CheckVerifierIndependence {
         #[arg(long)]
         json: bool,
     },
@@ -1482,6 +1489,10 @@ fn main() {
         Commands::CheckLogOpeners { json } => {
             let workspace_root = std::env::current_dir().expect("failed to get current dir");
             check_log_openers::run(&workspace_root, json)
+        }
+        Commands::CheckVerifierIndependence { json } => {
+            let workspace_root = std::env::current_dir().expect("failed to get current dir");
+            check_verifier_independence::run(&workspace_root, json)
         }
         Commands::CheckPubFieldConstructors { json } => check_pub_field_constructors::run(json),
         Commands::CheckCompositionRootCompleteness {

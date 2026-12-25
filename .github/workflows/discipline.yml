@@ -129,6 +129,7 @@ jobs:
       check-outbound-sites: ${{ steps.check-outbound-sites.outcome }}
       check-fixture-frozen: ${{ steps.check-fixture-frozen.outcome }}
       check-log-openers: ${{ steps.check-log-openers.outcome }}
+      check-verifier-independence: ${{ steps.check-verifier-independence.outcome }}
       check-test-cost: ${{ steps.check-test-cost.outcome }}
       check-test-cost-vectors: ${{ steps.check-test-cost-vectors.outcome }}
       check-env-contract: ${{ steps.check-env-contract.outcome }}
@@ -229,6 +230,13 @@ jobs:
         id: check-log-openers
         if: ${{ !cancelled() && steps.build-xtask.outcome == 'success' }}
         run: cargo run -p xtask -- check-log-openers --json
+      # E36 story 36.1 (E36-REQ-21, E36-INV-1) — `tools/verify-evidence/verify.py` is parsed with python3's `ast` module: imports
+      # only from the contract allow-list, no dynamic code loading, no producer path or `generate.py`, no source shared with the
+      # fixture generator; a missing, empty or unparsable file fails. Hermetic: reads committed files, runs none of them.
+      - name: check-verifier-independence
+        id: check-verifier-independence
+        if: ${{ !cancelled() && steps.build-xtask.outcome == 'success' }}
+        run: cargo run -p xtask -- check-verifier-independence --json
       # Story 20-12 AC2 — no test compiles the tree. A cargo spawn (`Command::new("cargo")`, `env!`/`var`/
       # `var_os("CARGO")`), `rustc` or `trybuild` under any workspace member's tests dir reds here unless the line
       # above says `// expensive: <reason>`, its tests are `#[ignore = "expensive: …"]` and the binary is registered in
@@ -3482,6 +3490,78 @@ jobs:
         run: cargo test -p maos-eval --test onb_1_self_trial -- --nocapture
 
 
+  # E36 story 36.1 (E36-REQ-20, E36-REQ-65, E36-INV-1) — the standalone evidence verifier on a machine that is not the Host.
+  # The runner (`tools/verify-evidence/tests/run_fixture.py`), the manifest and the expected verdicts stay on the runner host.
+  # For each fixture case the runner starts one container with `--network=none`, a read-only root filesystem and a non-root
+  # user that sees only `verify.py` and that case's inputs (bundle, trust file, saved head): no MAOS binary, no `generate.py`,
+  # no expected answer, no other case. Every case runs under Python 3.9 (the floor) and 3.12; the two COMPLETE verdict files
+  # must be byte identical. A run that executed no case, or fewer than the manifest lists, is a failure. Images are pinned by
+  # the digest of their multi-architecture index (read from Docker Hub 2026-12-24); the only network use is pulling them.
+  # `aggregate` and `release-ready` need this job, and both treat any result but `success` (a skip included) as red.
+  evidence-clean-room:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      PY39_IMAGE: python:3.9-slim@sha256:2d97f6910b16bd338d3060f261f53f144965f755599aab1acda1e13cf1731b1b
+      PY312_IMAGE: python:3.12-slim@sha256:df5f432ededef71dda688441d1e57f631b2427541ac6cce5cf65da41745d3f76
+    steps:
+      - uses: actions/checkout@v5
+      - name: Pull the pinned images and prove what they are
+        run: |
+          set -euo pipefail
+          for pair in "3.9 $PY39_IMAGE" "3.12 $PY312_IMAGE"; do
+            read -r version image <<< "$pair"
+            docker pull --quiet "$image"
+            seen="$(docker run --rm --network=none "$image" python3 -c 'import sys; print("%d.%d" % sys.version_info[:2])')"
+            if [ "$seen" != "$version" ]; then echo "::error::image $image runs Python $seen, expected $version"; exit 1; fi
+            # The isolation is real: a connection attempt from inside must fail.
+            if docker run --rm --network=none "$image" python3 -c 'import socket; socket.create_connection(("1.1.1.1", 53), 3)' 2>/dev/null; then
+              echo "::error::a --network=none container reached the network"; exit 1
+            fi
+          done
+      - name: Run the verifier's unit tests (hostile input and forgery suites) under Python 3.9 and 3.12
+        run: |
+          set -euo pipefail
+          for image in "$PY39_IMAGE" "$PY312_IMAGE"; do
+            docker run --rm --network=none --read-only --user 65532 --cap-drop=ALL --security-opt=no-new-privileges \
+              --tmpfs /tmp:rw,nosuid,size=512m -e HOME=/tmp -e PYTHONDONTWRITEBYTECODE=1 \
+              --mount "type=bind,src=$PWD,dst=/repo,readonly" --workdir /repo "$image" \
+              python3 -m unittest discover -s tools/verify-evidence/tests -v 2>&1 | tee "$RUNNER_TEMP/unit-$(echo "$image" | cut -c8-11).log"
+            ran="$(grep -E '^Ran [0-9]+ tests' "$RUNNER_TEMP/unit-$(echo "$image" | cut -c8-11).log" | awk '{print $2}')"
+            if [ -z "$ran" ] || [ "$ran" -eq 0 ]; then echo "::error::no unit test ran under $image"; exit 1; fi
+          done
+      - name: Run every fixture case in a per-case container under Python 3.9 and 3.12
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/clean-room-out"
+          rm -rf "$out"
+          mkdir -p "$out/py39" "$out/py312"
+          fixtures=0
+          for dir in crates/maos-eval/fixtures/evidence-core-v*/; do
+            id="$(basename "$dir")"
+            fixtures=$((fixtures + 1))
+            want="$(jq '.cases | length' "$dir/manifest.json")"
+            for pair in "py39 $PY39_IMAGE" "py312 $PY312_IMAGE"; do
+              read -r tag image <<< "$pair"
+              python3 tools/verify-evidence/tests/run_fixture.py --fixture "$dir" --container "$image" --jobs 4 \
+                --out "$out/$tag/$id.json"
+              jq -e --argjson want "$want" \
+                '$want > 0 and .cases_run == $want and .passed == $want' "$out/$tag/$id.json" > /dev/null \
+                || { echo "::error::$tag/$id: not every one of the $want fixture cases ran and passed"; exit 1; }
+            done
+            cmp "$out/py39/$id.json" "$out/py312/$id.json" \
+              || { echo "::error::$id: Python 3.9 and 3.12 printed different verdicts"; exit 1; }
+            echo "$id: $want cases, identical complete verdicts under Python 3.9 and 3.12"
+          done
+          if [ "$fixtures" -eq 0 ]; then echo "::error::no fixture directory found; nothing to verify"; exit 1; fi
+      - name: Keep the verdict files
+        if: ${{ always() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: evidence-clean-room-verdicts
+          path: ${{ runner.temp }}/clean-room-out
+          if-no-files-found: warn
+
   # Story 10.1b AC2 — OWASP freeze hash-check: SHA-256 from gate-registry.toml.
   # Hash stored in the invariant-locked registry so any OWASP doc edit requires
   # a registry update, which is auditable and protected by review.
@@ -5869,6 +5949,8 @@ jobs:
       - check-owasp-freeze-hash
       - check-trial-attestation
       - check-migration-merkle
+      # E36 story 36.1 — the clean-room run of the standalone verifier; a skipped job is not success, so a skip reds this job.
+      - evidence-clean-room
       - workspace-test-suite
       # Story 20-12 AC4 — the budget gate over the workspace junit; `expensive-tests` is the one job that runs the
       # registered expensive tests and is a plain `aggregate` need again (returned from ci-nightly.yml for GA).
@@ -6028,6 +6110,8 @@ jobs:
             const cos = xg('check-outbound-sites');
             const cff = xg('check-fixture-frozen');
             const clo = xg('check-log-openers');
+            const cvi = xg('check-verifier-independence');
+            const ecr = '${{ needs.evidence-clean-room.result }}';
             const ccrc = '${{ needs.check-composition-root-completeness.result }}';
             const casc = xg('check-a2a-sender-completeness');
             const safc = sm('smoke-a2a-fail-closed-8-8');
@@ -6093,6 +6177,8 @@ jobs:
             | check-outbound-sites | ${icon(cos)} ${cos} |
             | check-fixture-frozen | ${icon(cff)} ${cff} |
             | check-log-openers | ${icon(clo)} ${clo} |
+            | check-verifier-independence | ${icon(cvi)} ${cvi} |
+            | evidence-clean-room | ${icon(ecr)} ${ecr} |
             | check-composition-root-completeness | ${icon(ccrc)} ${ccrc} |
             | check-a2a-sender-completeness | ${icon(casc)} ${casc} |
             | smoke-a2a-fail-closed-8-8 | ${icon(safc)} ${safc} |
@@ -6225,6 +6311,8 @@ jobs:
       - check-owasp-freeze-hash
       - check-trial-attestation
       - check-migration-merkle
+      # E36 story 36.1 — the clean-room run of the standalone verifier; a skipped job is not success, so a skip reds this job.
+      - evidence-clean-room
       - workspace-test-suite
       - release-dry-run
       - air-gap-netns-witness
@@ -6271,7 +6359,7 @@ jobs:
           # EVERY other step of `xtask-gates` (gates and vector steps, build included): each must be PRESENT in the job
           # outputs and `success`, so a dropped output is a red, never an invisible failure. Pinned by
           # `check-ship-gate-completeness` to (all `xtask-gates` step ids) minus `RELEASE_READY_EXCLUDED`.
-          REQUIRED_XTASK_STEPS: "build-xtask check-stability-matrix check-serde-error-handling check-manifest-schema-version check-skill-schema check-coverage-matrix-completeness check-ticket-tree check-failure-modes check-outbound-sites check-fixture-frozen check-log-openers check-unsafe check-service-boundary check-breaking-md check-pub-field-constructors check-dependency-closure coverage-matrix check-empty-kernel check-loom check-fr47 check-a2a-sender-completeness check-judge-config check-security-md check-security-md-vectors example-spirit-drift corpus-staleness check-pentest-gate check-third-party-trial check-red-team-gate nfr-onb-1-gate"
+          REQUIRED_XTASK_STEPS: "build-xtask check-stability-matrix check-serde-error-handling check-manifest-schema-version check-skill-schema check-coverage-matrix-completeness check-ticket-tree check-failure-modes check-outbound-sites check-fixture-frozen check-log-openers check-verifier-independence check-unsafe check-service-boundary check-breaking-md check-pub-field-constructors check-dependency-closure coverage-matrix check-empty-kernel check-loom check-fr47 check-a2a-sender-completeness check-judge-config check-security-md check-security-md-vectors example-spirit-drift corpus-staleness check-pentest-gate check-third-party-trial check-red-team-gate nfr-onb-1-gate"
         run: |
           set -euo pipefail
           excluded="$(jq -c -n --arg s "$EXCLUDED_XTASK_GATES" '$s | split(" ") | map(select(length > 0))')"

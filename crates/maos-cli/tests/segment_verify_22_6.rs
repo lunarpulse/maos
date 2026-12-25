@@ -163,20 +163,37 @@ fn verify_bundle_refuses_a_tampered_segment_row() {
         stderr(&out)
     );
 
-    // 3. One signature character flipped.
+    // 3. One signature character flipped. A sealed manifest carries its signature twice (the
+    //    schema v1 `signature_block` and the `signatures` list); the list decides, so flipping
+    //    the block alone changes nothing, and flipping both fails.
     let (_alone, manifest) = host.isolate(1);
     let mut doc: serde_json::Value =
         serde_json::from_slice(&std::fs::read(&manifest).unwrap()).unwrap();
+    let flip = |signature: &str| {
+        format!(
+            "{}{}",
+            if signature.starts_with('0') { "1" } else { "0" },
+            &signature[1..]
+        )
+    };
     let signature = doc["signature_block"]["signature"]
         .as_str()
         .unwrap()
         .to_owned();
-    let flipped = format!(
-        "{}{}",
-        if signature.starts_with('0') { "1" } else { "0" },
-        &signature[1..]
+    doc["signature_block"]["signature"] = flip(&signature).into();
+    std::fs::write(&manifest, serde_json::to_vec(&doc).unwrap()).unwrap();
+    let out = host.verify_bundle(&manifest);
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "the valid signatures list decides: {}",
+        stderr(&out)
     );
-    doc["signature_block"]["signature"] = flipped.into();
+    let listed = doc["signatures"][0]["signature"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    doc["signatures"][0]["signature"] = flip(&listed).into();
     std::fs::write(&manifest, serde_json::to_vec(&doc).unwrap()).unwrap();
     let out = host.verify_bundle(&manifest);
     assert_eq!(out.status.code(), Some(1), "{}", stderr(&out));
@@ -249,14 +266,19 @@ fn verify_segments_reports_a_missing_middle_segment() {
     assert!(stderr(&out).contains("3 segments"), "{}", stderr(&out));
     assert!(stderr(&out).contains("signatures verified"));
 
-    // Structure only, no key: still intact.
+    // No key, no pass (OD-5 A): the chain is intact, but nothing proved a signature, so the
+    // command exits non-zero and says so.
     let out = maosctl()
         .args(["audit", "verify-segments"])
         .arg(host.segments())
         .output()
         .unwrap();
-    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
-    assert!(stderr(&out).contains("not checked"));
+    assert_eq!(out.status.code(), Some(2), "{}", stderr(&out));
+    assert!(
+        stderr(&out).contains("signatures not checked"),
+        "{}",
+        stderr(&out)
+    );
 
     // Remove the middle segment: the chain is broken and the report names it.
     let gone = host.segments();

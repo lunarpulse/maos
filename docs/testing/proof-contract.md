@@ -247,6 +247,9 @@ cargo run --locked --offline -p xtask -- check-fixture-frozen
 # `xtask/log-openers.toml`. Freezes today's call sites and rejects new ones; it does NOT prove E36-REQ-155 or E36-REQ-156
 # (every log and segment connection sets secure_delete), which story 36.2-B proves after it migrates the sites.
 cargo run --locked --offline -p xtask -- check-log-openers
+# E36 story 36.1: the standalone evidence verifier (`tools/verify-evidence/verify.py`) imports only the contract allow-list,
+# loads no code dynamically, names no producer path and shares no source with the fixture generator. Needs python3.
+cargo run --locked --offline -p xtask -- check-verifier-independence
 # Air-gap (Story 29.6): the named compile control, then both posture profiles. The control is compile-only;
 # the posture runs are the executed evidence, so a zero-test pass of `air-gap` alone is not a substitute.
 cargo check --locked --offline -p maos-bin --bin maos --no-default-features --features air-gap

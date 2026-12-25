@@ -2273,6 +2273,23 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         Err(why) => return Err(why.into()),
     };
 
+    // Story 36.2-C (E36-REQ-70, OD-6 A) — the signature policy (`audit_accept_algorithms`,
+    // `audit_required_signatures`), resolved ONCE per boot like the values above: an unknown
+    // algorithm or a count outside 1 to 16, from the file or from the environment, refuses the
+    // boot (`serve`: `host_config_setting`, exit 78). Unset means Ed25519 and one valid signature.
+    if let Err(why) =
+        maos_audit::signature::SignaturePolicy::from_env().and_then(|policy| policy.check_signers())
+    {
+        if host_boot.is_some() {
+            eprintln!(
+                "maos serve: {}: {why}",
+                maos_bin::host_config::HostConfigKind::Setting.as_str()
+            );
+            std::process::exit(78);
+        }
+        return Err(why.into());
+    }
+
     // Story 8.11 / AC1 — parse the `maos run <manifest> [--live] [--once]`
     // production run surface FIRST. The action is dispatched after the full
     // composition root is built (it reuses the root's scheduler/inference/etc.).

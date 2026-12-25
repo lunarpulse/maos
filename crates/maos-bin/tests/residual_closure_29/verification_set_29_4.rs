@@ -103,6 +103,7 @@ fn required() -> BTreeSet<Selection> {
         Selection::Xtask("check-outbound-sites".into()),
         Selection::Xtask("check-fixture-frozen".into()),
         Selection::Xtask("check-log-openers".into()),
+        Selection::Xtask("check-verifier-independence".into()),
     ]
     .into_iter()
     .collect()
