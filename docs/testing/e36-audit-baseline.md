@@ -1,6 +1,6 @@
 # Epic 36 audit baseline and append-cost spike record (story 36.0)
 
-Status: **measured; the spike verdict is FAIL (section 8 re-measures on the real cycle)** (session of 2026-12-24, commit `98d677e7`, workstation
+Status: **measured; the spike verdict is FAIL (section 9 re-measures on the real cycle)** (session of 2026-12-24, commit `98d677e7`, workstation
 assumption of OD-10). `steady` passes; `backfill` at the 20 ms window gap fails all three measures
 on the paired condition; `backfill@200` (information) stays inside every bound. The machine was
 not quiet during the session (section 2), which is why the rule carries a paired condition
@@ -426,11 +426,24 @@ PY
 - If `cargo fmt` rewraps the harness, regenerate the patch from the formatted tree:
   `git apply docs/testing/e36-append-cost-spike.patch; git add -N crates/maos-bench/src/bin/audit_append_harness/spike.rs; cargo fmt -p maos-bench -p maos-iac; git diff -- Cargo.lock crates/maos-bench/Cargo.toml crates/maos-bench/src/bin/audit_append_harness/main.rs crates/maos-bench/src/bin/audit_append_harness/spike.rs crates/maos-iac/src/adapter/transparency_log.rs > docs/testing/e36-append-cost-spike.patch; git apply -R docs/testing/e36-append-cost-spike.patch` (run with the harness already committed, so the diff holds only the patch).
 
-## 8. Re-measurement on the real cycle (story 36.2-D, load definition)
+## 9. Re-measurement on the real cycle (story 36.2-D, load definition)
 
-Status: **prepared, not yet run.** The paired run is hours long and is made on the named machine of
-OD-10 after the story's code is built; its report is added here and its JSON committed beside
-`e36-paired-run.json`. A failure stops the story for an operator decision; the next lever is a larger
+Status: **one run aborted, no verdict yet.** The paired run is hours long and is made on the named
+machine of OD-10 with no other build running; its report is added here and its JSON committed beside
+`e36-paired-run.json`.
+
+**Aborted run, 2026-12-25 06:01 to 06:43 UTC (commit `7b8376a8`, harness sha256 `e5a0bf7e...`).** It was
+started while compiler jobs of other stories ran on the same machine, against the rule above, and was
+stopped after the first of ten pairs. It gives no verdict and none of its runs is reused. The pair is
+kept here because it was unfavourable, and the repeat must not look like a chosen result:
+
+| Run | Commits/s | P50 | P99 | 1-minute load, start to end |
+|---|---|---|---|---|
+| steady/0/baseline | 156 | 24.3 ms | 46.2 ms | 19.68 to 20.28 |
+| steady/0/steady | 103 | 34.2 ms | 73.6 ms | 20.28 to 27.02 |
+
+Whether the difference is the cycle or the builds cannot be told from this pair. The repeat runs the
+full five pairs of both loads, and its verdict stands whichever way it falls. A failure stops the story for an operator decision; the next lever is a larger
 backfill gap, never the 20 ms.
 
 What changed in the load definition, and nothing else:
