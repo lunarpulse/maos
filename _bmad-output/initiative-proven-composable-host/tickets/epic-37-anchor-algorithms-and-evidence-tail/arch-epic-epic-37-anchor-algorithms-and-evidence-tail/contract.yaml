@@ -1,0 +1,371 @@
+# Epic 37 "Anchor, algorithms and evidence tail" — machine-readable seam contracts.
+# Companion of arch-epic-epic-37-anchor-algorithms-and-evidence-tail.md. Shapes only: names, enums, codes, byte forms and ids that stories and sibling epics must not diverge on.
+# Code was read in the read-only worktree /mnt/build/wt/36.2B2 (story 36.2-B2 of E36) and in /home/lunarpulse/dev_ws/tools/verify-evidence/verify.py on 2026-12-25; E36 contract v1.6.1 (maos.e36.seams) was read the same day.
+# Nothing here is built. A path:line names today's code; an outside claim names its link and the date it was read. Paths with no prefix are relative to the worktree root.
+# Every operator decision below is OPEN. Nothing in this file is refined or decided for the operator.
+contract: maos.e37.seams
+version: "0.1.0"
+status: proposed
+created: "2026-12-25"
+
+parents:
+  e36_contract: "maos.e36.seams v1.6.1 (frozen items in its frozen_at_exit list; E37 must verify E36's fixture unchanged: spine AD-10)"
+  spine: [AD-2, AD-3, AD-6, AD-10, AD-11, AD-12, AD-15]
+  prd: ["Epic map E37", "OKR-2", "R3", "OQ-10", "OQ-12", "INV-4", "INV-5", "INV-8", "INV-10", "INV-11"]
+  e35_contract: "outbound class list and plain_http rule (E35 contract.yaml, outbound.classes and outbound.declaration); this epic amends the class list by one name"
+
+consumers:
+  witness_wire_codec: [E37, E39, E40]
+  witness_policy_file: [E37, E39, E40]
+  signature_algorithm_set: [E38, E40, E41]
+  verifier_trust_v2: [E37, E39, E40]
+  receipt_export: [E37, E40]
+  witness_state_table: [E37, E42]
+
+operator_decisions:             # all open; options and evidence are in the design, section 3
+  OD-1: {question: "which witness to test against, and who runs it (PRD OQ-10, first half)", recommended: "A: a pinned reference witness (litewitness) run by CI for every automated test, plus one recorded run against a witness on the witness-network testing or staging list; the production witness is named by the operator in configuration and has no default", holds: ["37.0", "37.10"], status: "open"}
+  OD-2: {question: "is ML-DSA-44 required on day one (PRD OQ-10, second half)", recommended: "A: yes for verification everywhere (verify.py, Rust) and as an opt-in signing algorithm for heads; no for receipts and the bundle index, which stay Ed25519 in this epic", holds: ["37.0", "37.7", "37.8", "37.9"], status: "open"}
+  OD-3: {question: "new dependency ruling: an ML-DSA-44 library (spine Stack: each new dependency needs a ruling before its story)", recommended: "A: RustCrypto ml-dsa 0.1.3 (Apache-2.0 OR MIT), new transitive crates module-lattice and shake, one lockfile bump of ctutils; behind the audit crate only", holds: ["37.8", "37.9"], status: "open"}
+  OD-4: {question: "does v1.2.0 carry the audit schema v2 and ML-DSA signing (spine SQ-3, PRD OQ-12)", recommended: "A: yes, opt-in; a Host that does not turn ML-DSA signing on writes today's v1 bytes, so the release cost is code only; if the answer is no, stories 37.8 and 37.9 move to the next minor and the witness work is unaffected", holds: ["37.9"], status: "open"}
+  OD-5: {question: "what receipt export means and in which format another tool reads it", recommended: "A: per-row C2SP tlog-proof (c2sp.org/tlog-proof@v1) carrying the row record and its leaf hash in the extra line, with the latest cosigned checkpoint", holds: ["37.0", "37.11"], status: "open"}
+  OD-6: {question: "may CI use Go and filippo.io/torchwood (BSD-3-Clause) as development tooling: the reference witness litewitness and an independent reader of checkpoints and receipts", recommended: "A: approve for 37.10 and 37.11 only; never linked into a shipped binary; pinned by module hash; digest and licence recorded by the story", holds: ["37.10", "37.11"], status: "open"}
+  OD-7: {question: "I1 witness gap: what a Worker launch does after kernel mediation refuses (PRD E37 saved item; docs/invariants/I1.md owner text)", recommended: "A: refuse the spawn in every path except the recorded absent proc.exec grant, and prove it by a property test; the absent-grant exception is written down as a claim boundary", holds: ["37.14"], status: "open"}
+  OD-8: {question: "is the slice count right (PRD sizes E37 at about 10; this cut has 18, three of them the I1, I2 and I4 witness gaps)", recommended: "A: eighteen stories, 37.0 to 37.17; the three invariant stories are independent of the anchor lane and may be scheduled apart", holds: ["37.0"], status: "open"}
+
+engineer_decisions:             # settled here by the architect; reasons in the design, section 2. Not operator rulings.
+  witness_protocol: "C2SP tlog-witness v1.1.0 over HTTPS, cosignatures per tlog-cosignature v1.1.0, notes per signed-note v1.1.0 and tlog-checkpoint v1.1.0"
+  trust_policy_format: "C2SP tlog-policy (untagged; last commit 2026-11-11) read by verify.py through a new flag; E36's trust file is not touched"
+  cosignature_carrier: "extra signature lines of the stored checkpoint note; no new bundle member and no bundle schema bump; an E36 verifier ignores them (E36 contract checkpoint_note.signature_lines)"
+  witness_off_the_append_path: "a worker thread of its own, never inside the cycle thread, never under the gate, the erasure flock or the adapter mutex"
+  second_algorithm: "ML-DSA-44 (FIPS 204), signed-note type 0x06"
+  receipts_and_index_algorithm: "Ed25519 only in this epic"
+  witness_ahead_is_not_unreachable: "a witness that holds a larger or a conflicting head is reported as a conflict state and never as unreachable; the Host still appends and still signs heads (the control row guards the claim of witnessing, not the append)"
+  trust_file_v2: "maos.verifier-trust.v2 adds required_algorithms and the ML-DSA-44 name; v1 files still load unchanged"
+  audit_v2_only_when_ml_dsa_signing_is_on: "a Host with ML-DSA signing off writes v1 artifacts byte for byte"
+  no_bundle_v2: "maos.evidence-bundle.v1 is not bumped; its witness list text stays 'not externally witnessed' (E36 frozen), the verifier derives the witness status"
+
+specs:                          # versions read on 2026-12-25; tag commit b2dd9892338af7009733a4575a6da05811ffae6c (2026-10-07) for the four tagged ones
+  signed_note: {version: "v1.1.0", url: "https://c2sp.org/signed-note@v1.1.0", types_used: ["0x01 Ed25519 log signature", "0x04 timestamped Ed25519 cosignature", "0x06 timestamped ML-DSA-44 cosignature"]}
+  tlog_checkpoint: {version: "v1.1.0", url: "https://c2sp.org/tlog-checkpoint@v1.1.0"}
+  tlog_cosignature: {version: "v1.1.0", url: "https://c2sp.org/tlog-cosignature@v1.1.0", note: "v1.0.1 (2026-03-28) has no ML-DSA-44 text; v1.1.0 adds it (read: the v1.0.1 page has no ML-DSA match)"}
+  tlog_witness: {version: "v1.1.0", url: "https://c2sp.org/tlog-witness@v1.1.0", older_in_the_wild: "the TrustFabric witnesses page says its witnesses conform to tlog-witness@v0.1.0 (https://transparency.dev/witnesses/)"}
+  tlog_policy: {version: "untagged", url: "https://c2sp.org/tlog-policy", last_commit: "2026-11-11T23:54:47Z", pin: "the story that builds the parser records the sha256 of the page text it read"}
+  tlog_proof: {version: "untagged; the page names the format c2sp.org/tlog-proof@v1", url: "https://c2sp.org/tlog-proof", last_commit: "2026-11-11T23:54:47Z", pin: "as tlog_policy"}
+  fips_204: {url: "https://csrc.nist.gov/pubs/fips/204/final"}
+  reference_implementations: {torchwood: "https://github.com/FiloSottile/torchwood (BSD-3-Clause; latest tag v0.11.0 read 2026-12-25; cosignature.go and litewitness)", transparency_dev_witness: "https://github.com/transparency-dev/witness (Apache-2.0)"}
+  witness_network: {url: "https://witness-network.org/", production_list: "not available yet (witness-tables page, read 2026-12-25)", staging_operators: [GDB Security, Geomys, idgipa, IPng Networks GmbH, Markovian Protocol, Mullvad VPN AB, TrustFabric], participation: "by email to a human-read list; the page says maintainers may ignore requests from AI agents (https://witness-network.org/participate/)"}
+
+threat_model:                   # extends maos.e36.seams threat_model; adversary names A1, A2, A3a, A3b are E36's
+  new_adversaries:
+    W: "a witness that is malicious, compromised or merely wrong (signs a fork, refuses, lies about time)"
+    N: "a network attacker between the Host and a witness, or between an operator and a carried file"
+    Q: "a forger who can break Ed25519 and not ML-DSA-44 (a future quantum-capable adversary); stated for the algorithm set"
+  holds_against:
+    row_unchanged_since_witnessed_head: {A1: "holds as in E36", A2: "holds for rows at or below a head an honest witness in the auditor's quorum cosigned, provided the auditor holds that witnessed head or a later one; an A2 cannot produce a consistent history that drops them", W: "nothing holds against a quorum that signs a fork: needs monitors and witness gossip, not built", N: "holds: a cosignature binds origin, size, root and the witness's timestamp"}
+    truncated_tail: {A2: "detected when the auditor supplies a witness-served or later cosigned checkpoint larger than the bundle head (class truncated_tail), or the witness answers the Host with a larger size (state ahead)", beyond_last_witnessed_head: "not detected: rows after the last cosigned head are Host-signed only; the window is the witness cadence plus any outage", w_never_saw_it: "not detected"}
+    fork_or_split_view: {A2: "an equal-size different-root head, or a proof that does not verify, is inconsistent_head; a branch the witness never saw fails a quorum the auditor demands (class witness_quorum)", W: "no"}
+    witness_unreachable: {all: "appends continue, heads are signed, the checkpoint stays not externally witnessed; never claimed witnessed (INV-5)"}
+    paired_restore_of_database_and_signer_state: {A2: "now detected at the next witness exchange when a witness cosigned a larger head (state ahead); not detected when no witness cosigned above the restored point", note: "closes E36's stated silent-fork limit only in that case"}
+    freshness: {all: "still no: a cosignature timestamp is the witness's claim; the verifier never reads its own clock"}
+    algorithm_downgrade: {A3a: "holds when the auditor's trust file requires the algorithm (required_algorithms) or the witness policy requires the ML-DSA key of a witness", Q: "holds for heads and witness cosignatures when ML-DSA-44 is required; does not hold for receipts and the bundle index (Ed25519 only)"}
+    privacy_of_witnessing: {note: "a witness learns the origin string (it contains the log id), the tree size (a count of log rows), the root and the cadence of activity; no row content, principal or payload (INV-11, checkpoint_note.never_in_a_checkpoint)"}
+  stated_in: ["RELEASE-HOLDS.md claim row written by 37.17", "verifier output (verifier_witness.prints)"]
+
+outbound:                       # amends maos.e35.seams outbound.classes
+  new_class: witness
+  classes_after: [provider, registry, mcp, kms, push, otlp, a2a, oidc, siem, cohort, postgres, worker_egress, witness]
+  code_sites: "crates/maos-domain/src/outbound_declaration.rs:27-44 (enum OutboundClass and ALL), :60-74 (as_str), :109-117 (schemes: witness takes http and https)"
+  undeclared: "strict public https (E35)"
+  declaration_for_tests: "outbound_private = witness=http://127.0.0.1:<port> (literal loopback only for plain http)"
+  port: "outbound_io::for_class(Witness, ..) returns a PolicedPort; the worker calls http_post_exchange, which returns a non-2xx status and its capped body as data (crates/maos-kernel-core/src/io/mod.rs:167-175, :218-252; crates/maos-domain/src/outbound.rs:685-700)"
+  never: "http_post (collapses a non-2xx to an error and loses the 409 body)"
+  redirect: "refused (outbound.rs PolicedIo no-follow contract, :606-619); a witness behind a redirect is a configuration error"
+
+witness_protocol:
+  endpoint: "POST <submission prefix>/add-checkpoint"
+  prefix_source: "the url of an audit_witnesses entry; the client appends /add-checkpoint to a prefix with no trailing slash"
+  request_body: "old <N> LF, zero to 63 proof lines (base64 of one 32-byte hash, padded, canonical), an empty line, then the stored checkpoint note exactly as stored (text, blank line, every signature line it holds)"
+  old_size_rule: "N is the size of the witness's latest cosigned checkpoint for the origin as the Host knows it; 0 and no proof lines when the Host knows none"
+  proof: "RFC 6962 section 2.1.2 consistency proof from N to the note size, built by maos_tlog::proof::consistency_proof (crates/maos-tlog/src/proof.rs:103-116); at most 63 lines or the client does not send (code witness_proof_too_long)"
+  responses:
+    "200": {meaning: "cosigned", body: "one or more signature lines (U+2014 SP name SP base64 LF)", host: "keep only lines whose name and id4 match a configured witness key and whose signature verifies over the stored note; drop the rest; store; advance the witness state", content_type: "not read"}
+    "409": {meaning: "old size is not the witness's latest", body: "decimal size LF, Content-Type text/x.tlog.size (the client does not require the header)", host: "set the witness pointer to that size and retry once with a proof from it; if that size is above the note size the state is ahead and nothing is retried"}
+    "422": {meaning: "consistency proof failed, or equal size with another root, or an empty tree with another root", host: "retry once through the 409 path if the pointer was stale; a second 422 is state conflict"}
+    "403": {meaning: "no valid signature of a key the witness trusts for the origin", host: "state rejected, code witness_key_rejected"}
+    "404": {meaning: "the witness does not know the origin", host: "state rejected, code witness_origin_unknown; the operator registers the log"}
+    "400": {meaning: "malformed request or old size above the note size", host: "state rejected, code witness_bad_request"}
+    "429": {meaning: "rate limited", host: "state unreachable, code witness_rate_limited; Retry-After is read through the response_header argument of http_post_exchange and clamps the next try upward only"}
+    "5xx_timeout_refused_reset_dns": {meaning: "the witness cannot be reached or does not answer in time", host: "state unreachable, code witness_unreachable"}
+    "redirect_3xx": {host: "state rejected, code witness_redirect_refused"}
+  limits: {request_timeout_secs: {key: audit_witness_timeout_secs, absent: "default(15)", range: [1, 120], covers: "connect, send and read of one request"}, response_body_bytes: 65536, request_body_bytes: "note bytes + 63 * 45 + 32", in_flight_per_witness: 1}
+  cadence: {key: audit_witness_interval_secs, absent: "default(300)", range: [10, 86400], rule: "at most one request per witness per interval; the request carries the newest stored head, never an older one; heads in between are not submitted and stay unwitnessed, covered by the consistency proof of the next one", export_forces: "export-evidence forces a head (E36 forced_at) and then waits for the witnesses up to audit_witness_export_wait_secs (absent default(20), range [0, 120]; 0 = do not wait); whatever cosignatures arrived are attached, the rest of the bundle is not delayed"}
+  backoff: "after a failure the next try waits 15 s, doubling to a ceiling of 1 hour, reset by a success; constants of the worker, not Host keys, because no other value was measured; 429 Retry-After raises the wait"
+  worker: {home: "crates/maos-iac/src/adapter/transparency_log/witness.rs (new module; checkpoint.rs takes dispatch only)", thread: "one blocking thread beside the cycle thread, started by crates/maos-bin/src/evidence_cycle.rs next to spawn_with (:118) and start_task (:131)", never_holds: ["the rotation gate", "the erasure flock", "the adapter mutex", "a write transaction across a request"], pending_state: "only the newest unsubmitted head per witness; bounded memory", store_write: "one IMMEDIATE transaction per accepted response through the adapter's write path (CycleHost::write, crates/maos-tlog/src/cycle.rs:445), guarded by: stored note body, size and root unchanged"}
+  response_checks:
+    - "each kept line parses (strict note line grammar of maos_audit::note, crates/maos-audit/src/note.rs:250-300) and its payload length is 4+8+64 for type 0x04 and 4+8+2420 for type 0x06"
+    - "name and id4 equal a configured witness key (signed-note: a known key that fails verification rejects the response)"
+    - "the signature verifies over the message of cosignature_formats for the stored note"
+    - "timestamp <= Host clock + 300 s, else the line is dropped and code witness_clock_skew is journaled"
+    - "a line for a key already present in the stored note is not added twice"
+  host_never: ["trusts a line it did not verify", "stores a cosignature for a size other than the stored note's", "advances a witness pointer on anything but a verified 200 or a 409 body"]
+
+cosignature_formats:            # tlog-cosignature v1.1.0 and signed-note v1.1.0 (links in specs)
+  line: "U+2014 SP <witness name> SP base64(id4 || timestamp_u64be || signature) LF"
+  ed25519_type_0x04:
+    id4: "SHA-256(name || 0x0A || 0x04 || 32-byte public key)[:4]"
+    payload_bytes: 76
+    base64_chars: 104
+    message: "the ASCII lines 'cosignature/v1', 'time <decimal timestamp>', then the note text (origin, size, root, each ending LF), then any extension lines (MAOS notes have none)"
+    commits_to_cosigner_name: false
+    consequence: "one public key serves one cosigner role (the spec says so)"
+  ml_dsa_44_type_0x06:
+    id4: "SHA-256(name || 0x0A || 0x06 || 1312-byte public key)[:4]"
+    payload_bytes: 2432
+    base64_chars: 3244
+    message: "CosignedSubtree: label 'subtree/v1' LF NUL (12 bytes), uint8 length + cosigner name, uint64be timestamp, uint8 length + log origin, uint64be start (0), uint64be end (note size), 32-byte root (torchwood cosignature.go subtreeCosignedMessage, read 2026-12-25)"
+    signature: "FIPS 204 ML-DSA.Sign, pure, empty context string (torchwood passes nil options to mldsa.Verify at cosignature.go:342, read 2026-12-25); 2420 bytes"
+    extension_lines: "not signed; a MAOS note carries none, and a signer refuses a note that has one"
+    commits_to_cosigner_name: true
+  host_log_signature_ed25519_type_0x01: {unchanged: true, code: "crates/maos-tlog/src/note.rs:79-86 (key_hint), :90-122 (assemble_note: 4 + 64 byte payload, 68 bytes)"}
+  host_ml_dsa_44_line: {type: "0x06", name: "the origin (the spec: the cosigner name SHOULD be the origin when the log authenticates itself)", timestamp: "the head's signing time in whole seconds", when: "audit_signing_algorithms lists ML-DSA-44"}
+  line_order: "E36 rule kept for the Host's lines (ascending public key bytes); witness lines are appended after them in the order stored; no verifier checks order (E36 head_policy)"
+  note_size_after: {ed25519_host_only_bytes: 245, ml_dsa_host_line_bytes: 3295, ed25519_witness_line_bytes: 158, ml_dsa_witness_line_bytes: 3298, basis: "origin 45 characters, witness name 48 characters, size of 9 digits; arithmetic in the design, section 13"}
+
+storage:
+  table_witness:
+    name: tlog_witness
+    created: "CREATE TABLE IF NOT EXISTS at start of an activated Host (additive); schema.rs TABLES goes from 11 to 12 entries (crates/maos-tlog/src/schema.rs:13-25)"
+    columns: "witness_id BLOB(16) PRIMARY KEY, name TEXT, vkey TEXT, last_size INTEGER, last_root BLOB(32), last_cosigned_unix INTEGER, last_sent_size INTEGER, state TEXT CHECK(state IN ('never','witnessing','unreachable','ahead','conflict','rejected')), state_since_ns INTEGER, last_code TEXT, failures INTEGER, next_try_ns INTEGER"
+    witness_id: "SHA-256('maos.witness-id.v1' || 0x0A || vkey text)[:16]"
+    counter: "every row and every appended note byte is charged to tlog_state.store_bytes in the same transaction (crates/maos-tlog/src/store.rs:25-58: adjust, charge_row, release_bulk); a note grown by appended lines charges the added bytes without a new row overhead"
+    dormant_rule: "a dormant Host (no tlog_state) has no tlog_witness and starts no worker (E36 story_rulings_v1_6_0.r2_dormant_tlog_op)"
+  note_update: "UPDATE tlog_checkpoint SET note = note || :lines WHERE size = :size AND root = :root AND note = :note_as_read; rows_changed must be 1"
+  retention_pin:
+    rule: "a checkpoint whose size equals last_size or last_sent_size of any tlog_witness row is never pruned and is always among the retained sizes at an expiry"
+    code_sites: "crates/maos-tlog/src/prune.rs:22-49 (the delete keeps the newest checkpoint of each UTC day older than 7 days; the pin adds a NOT IN subselect), crates/maos-tlog/src/expiry.rs:413-441 (retained_inside reads tlog_checkpoint, so a pinned row yields tiles)"
+    why: "a proof from the witness's size across an expired 1024-leaf block needs the tiles stored for that exact size; the E36 tile rule stores them only for sizes retained at expiry time"
+  proof_source:
+    today: "crates/maos-tlog/src/since.rs:91-146 builds a consistency proof with StoreNodes (crates/maos-tlog/src/store.rs:270-311), which reads leaf hashes of partial blocks from rows; rows of an expired range are gone, and the leaf source answers CycleError::Corrupt 'row N is in the tree but not in the log' (crates/maos-tlog/src/leaves.rs:149)"
+    needed: "the proof builder of 37.3 uses ExpiredNodes (crates/maos-tlog/src/expiry.rs:361-410) for an old size inside an expired range; no production code in maos-iac, maos-bin, maos-cli or maos-audit uses ExpiredNodes today; two test files do (grep, 2026-12-25)"
+    reads: "read connection plus AdapterRows::rows_between, which takes the rotation gate briefly inside read_range (crates/maos-iac/src/adapter/transparency_log/checkpoint.rs:378-398, :491); the worker calls it with no lock held"
+  adapter_entry_points: {run_cycle: "checkpoint.rs:807", force_checkpoint: "checkpoint.rs:950", run_checkpoint_loop: "checkpoint.rs:1003", evidence_since: "checkpoint.rs:1214", try_journal: "checkpoint.rs:890", reader: "checkpoint.rs:460-475", all_under: "crates/maos-iac/src/adapter/transparency_log/"}
+
+unreachable_witness:
+  rule: "INV-5 and AD-11: the witness is the one control whose failure mode is unwitnessed_continue"
+  on_any_failure: ["the checkpoint stays Host-signed only", "no cosignature line is added", "appends are untouched (the call is off the append path)", "heads keep being signed on the cycle's own cadence", "the state and code are recorded in tlog_witness and shown by audit status"]
+  journal_rows: {opened: "witness.unreachable (telemetry, once per episode, through try_journal)", closed: "witness.recovered (once)", never_evidence: true}
+  marking:
+    artifact: "a checkpoint is externally witnessed by W exactly when its stored note holds a line of W that verifies; nothing else is a mark and nothing is stored as a flag"
+    printed_by: ["maosctl audit status (witness state per configured witness, last cosigned size and time, state since)", "the export summary", "verify.py: 'witness: not externally witnessed' unless a supplied policy is met"]
+    bundle_index: "evidence.json witness entries keep the E36 text 'not externally witnessed' for every note (E36 contract checkpoint_note.witness, frozen); the verifier derives the real status and never reads the entry as a claim of witnessing"
+  never: ["block an append", "delay a head", "claim witnessing for a head with no verified line", "retry without bound (backoff above)", "queue heads"]
+  status_states: [none_configured, never, witnessing, unreachable, ahead, conflict, rejected]
+  codes: [witness_unreachable, witness_rate_limited, witness_ahead, witness_conflict, witness_key_rejected, witness_origin_unknown, witness_bad_request, witness_bad_response, witness_redirect_refused, witness_clock_skew, witness_proof_too_long, witness_size_unprovable]
+
+host_configuration:             # additive keys of the host configuration file (ADR-071, AD-15); the table is crates/maos-bin/src/host_config.rs:105-145
+  - {key: audit_witnesses, env: MAOS_AUDIT_WITNESSES, type: list, item: "<vkey> <submission url>", absent: "closed: no witness, no worker, no network", refused_at_boot: ["a vkey that is not type 0x04 or 0x06", "a url that is not https and not a declared literal-loopback http", "two entries with one public key", "ML-DSA-44 entries when OD-2/OD-3 is not built"]}
+  - {key: audit_witness_interval_secs, env: MAOS_AUDIT_WITNESS_INTERVAL_SECS, type: integer, absent: "default(300)", range: [10, 86400]}
+  - {key: audit_witness_timeout_secs, env: MAOS_AUDIT_WITNESS_TIMEOUT_SECS, type: integer, absent: "default(15)", range: [1, 120]}
+  - {key: audit_witness_export_wait_secs, env: MAOS_AUDIT_WITNESS_EXPORT_WAIT_SECS, type: integer, absent: "default(20)", range: [0, 120]}
+  - {key: audit_signing_algorithms, env: MAOS_AUDIT_SIGNING_ALGORITHMS, type: list, absent: "default(Ed25519)", enum: [Ed25519, ML-DSA-44], note: "ML-DSA-44 is opt-in (AD-2)"}
+  - {key: audit_required_algorithms, env: MAOS_AUDIT_REQUIRED_ALGORITHMS, type: list, absent: "default(none)", enum: [Ed25519, ML-DSA-44], meaning: "every listed algorithm must be present among the valid signatures of a head the Host publishes or an artifact the Host verifies"}
+  - {key: audit_accept_algorithms, change: "enum gains ML-DSA-44 (crates/maos-audit/src/signature.rs:29-62 and host_config.rs:119-124); absent stays default(Ed25519)"}
+
+offline_mode:
+  commands: ["maosctl audit witness export-request --witness <name> [--old <size>] [--out FILE]", "maosctl audit witness import --witness <name> --response FILE (--request FILE | --size N)", "maosctl audit witness status"]
+  opens_a_socket: false
+  builds: "every build including air-gap; the HTTP worker is the only part behind the network feature (crates/maos-bin/Cargo.toml:36-37, the air-gap feature compiles networking out)"
+  request_file: "the exact bytes of the add-checkpoint request body, so a networked machine posts it with a plain HTTP client (curl --data-binary @file); size and root are inside the note"
+  response_file: "the raw body of a 200 answer (signature lines) or of a 409 answer (a size)"
+  import_checks: ["the origin is this Host's", "the size and root are those of a stored checkpoint (from the request file or --size)", "every kept line names a configured witness key and verifies", "a response for a size other than the one the request names is refused", "a 409 body is refused with its size printed and the command to regenerate the request", "a line already in the note is not added again", "a replay of an older response is refused when the stored size is larger (the pointer never moves back)"]
+  codes: [witness_import_origin, witness_import_unknown_size, witness_import_no_valid_line, witness_import_old_size_mismatch, witness_import_stale]
+  air_gapped_host: "with audit_witnesses absent nothing runs and audit status says witness none_configured; bundles verify exactly as in E36"
+
+verifier_witness:               # verify.py additions; E36 verifier.procedure and json_verdict are otherwise untouched
+  home: tools/verify-evidence/verify.py
+  language: "Python >= 3.9, standard library only (unchanged); hashlib.shake_128 and shake_256 are standard library and the import allow-list already names hashlib"
+  new_flags:
+    - {flag: "--witness-policy FILE", meaning: "a C2SP tlog-policy file: log, witness, group and quorum lines", frozen: false}
+    - {flag: "--witness-checkpoint NOTE", meaning: "a cosigned note the auditor obtained outside the bundle (a witness monitoring endpoint, or an earlier bundle); needs --witness-policy", frozen: false}
+    - {flag: "--receipt FILE", meaning: "verify one tlog-proof receipt instead of a bundle", frozen: false}
+  inputs_inside_the_bundle_directory: "trust_inside_bundle (E36 procedure a1 extended to the policy file and the witness note)"
+  policy_grammar:
+    lines: ["log <vkey> [url]", "witness <name> <vkey> [url]", "group <name> (all | any | <k>) <name>...", "quorum <name> | quorum none"]
+    refused: "any line outside the grammar, a repeated name, a group member named twice, k outside 1..n, a witness or log public key listed twice, no quorum line or two, a quorum or group naming a name defined later; all input_unreadable"
+    limits: [32 logs, 32 witnesses, 32 groups]
+    key_types: {witness: ["0x04 Ed25519 cosignature", "0x06 ML-DSA-44 cosignature"], other_types: "loaded, never count (E36 unimplemented-key rule)"}
+    log_lines: "a log line whose public key is not pinned in the trust file with use checkpoint is refused (input_unreadable): a policy copied from elsewhere cannot change which Host key counts"
+  witness_status:
+    policy_absent: "the text 'not externally witnessed' exactly as E36 prints it; fixture unchanged"
+    quorum_none: "'not externally witnessed (the policy requires none)'; exit unchanged"
+    quorum_met_on_head: "'externally witnessed: quorum <name> met by <witness names> (cosignature times as signed by the witnesses)'"
+    quorum_not_met: "class witness_quorum, exit 1; the report lists which witnesses signed and which did not"
+  cosignature_check_order: "per candidate line (name and id4 match a policy witness): type known, else counts nothing; payload length, else format; signature over the message of cosignature_formats, else witness_signature (the note is rejected, as signed-note says a known key that fails rejects the note); timestamp read from the line and printed, never compared with a clock"
+  new_failure_classes:
+    witness_quorum: {exit: 1, when: "a policy with a quorum other than none is not met on the head"}
+    witness_signature: {exit: 1, when: "a line matches a policy witness by name and id4 and its signature fails"}
+    truncated_tail: {exit: 1, when: "--witness-checkpoint is verified (Host signature under head_policy and quorum under the policy) and its size is above the bundle head size"}
+    policy_downgrade: {exit: 1, when: "the head passes E36's head policy and the trust file's required_algorithms names an algorithm that no counted signature carries"}
+  existing_classes_reused: {inconsistent_head: "equal size with another root, or a consistency proof that fails", evidence_required_missing: "a proof is needed and consistency.json is absent or for other sizes", origin_mismatch: "the supplied note has another origin", format: "a note or file that breaks its grammar", input_unreadable: "a refused policy or trust file", trust_inside_bundle: "see above"}
+  json_keys_added: {note: "additive, never compared by an E36 expected file, not frozen", keys: {witness: "'externally witnessed' | 'not externally witnessed' (the E36 constant when no policy)", witnesses: "[{name, key_type, algorithm, size, timestamp_unix}] for every verified line on the head", witnessed_through: "integer size of the latest head in the bundle that meets the policy (the head, or the bundled earlier.note), or null", witness_policy_sha256: "hex or null", truncated_tail: "null, or {witness_size, head_size, prefix: consistent | undecided | inconsistent}"}}
+  prints: ["the E36 always-lines (frozen)", "witness line per above", "'witnessed through size W of H; the last H-W leaves are Host-signed only' when W < H", "cosignature times as the witnesses signed them: a claim, not a clock reading", "freshness is not established (unchanged)"]
+  never_reads: [network, host_files, "its own clock for a verdict", "keys or policy from the bundle"]
+  bundled_earlier_note: "when the bundle ships earlier.note and consistency.json (E36 allow-list members), the verifier evaluates the policy on it as well, reports witnessed_through, and checks the proof as E36 does; it needs no new member"
+  unchanged_proof: "the E36 fixture (crates/maos-eval/fixtures/evidence-core-v1) holds case note_unknown_signer_line_ignored, which shows a witness-style line is ignored today (E36 contract.yaml:692); every E36 case passes with the E37 verifier because no new class is reachable without a new flag or a v2 trust file"
+
+truncated_tail:
+  definition: "a log presented as ending at size H when a witness the auditor trusts cosigned size W > H for the same origin"
+  detection_points:
+    verifier_with_witness_checkpoint: {flag: "--witness-checkpoint", rule: [{case: "W > H", result: "class truncated_tail; prefix: consistent when a --witness-proof style proof verifies, undecided when none is supplied, inconsistent (and class inconsistent_head) when one fails"}, {case: "W == H and roots equal", result: "ok"}, {case: "W == H and roots differ", result: "inconsistent_head"}, {case: "W < H", result: "needs consistency.json with earlier_size W and head_size H as E36 (verifier.consistency.file); absent: evidence_required_missing; fails: inconsistent_head; verifies: ok and witnessed_through = W"}]}
+    verifier_with_the_existing_flag: "E36 --consistent-with already reports a supplied note larger than the head as inconsistent_head (verify.py:2061-2064, case earlier_size_larger). That outcome is frozen and is not reclassified; the new class is reachable only through --witness-checkpoint"
+    host_side: {where: "the witness worker, on a 409 whose size is above the stored head size", result: "state ahead, code witness_ahead, journal row witness.ahead once, status degraded_witness_ahead; appends and heads continue; the pointer is not moved", why: "a Host rolled back (database restored, or a paired restore with the signer file) learns it at its next exchange"}
+    export_attaches: "when no --since is given the export ships the latest witnessed note as earlier.note with consistency.json from it to the head, so an auditor sees witnessed_through without asking"
+  tests_planted: ["a log cut after the last witnessed head and re-signed at a smaller size (A2 simulation) exported and verified with the witness-served note: truncated_tail", "the same with a forked tree at the same size: inconsistent_head", "a restored database and signer state against a witness that cosigned a larger head: state ahead and no new cosignature stored"]
+  not_detected: ["rows after the last cosigned head", "a cut made before any witness saw the rows", "a witness that was never asked", "a quorum of colluding witnesses"]
+  resume_interplay: "maosctl audit resume abandons heads above a size (E36 resume); with a witness that cosigned above the resumed size the abandoned head is the fork a witness exists to catch: resume refuses unless --abandon-witnessed names it, and then prints that this origin cannot be witnessed again and recommends new-origin (story 37.12)"
+
+algorithm_set:
+  names: [Ed25519, ML-DSA-44]
+  second: ML-DSA-44
+  why: ["FIPS 204 is final", "signed-note v1.1.0 assigns exactly one post-quantum type, 0x06, to ML-DSA-44, and tlog-checkpoint and tlog-witness say it SHOULD be used", "the staging TrustFabric witness already publishes an ML-DSA-44 key beside its Ed25519 key (https://transparency.dev/witnesses/, read 2026-12-25)"]
+  rejected: {ecdsa_p256: "not post-quantum; type 0x02 is defined 'as implemented by transparency-dev/witness' only", ml_dsa_65_and_87: "no note type assigned; larger", slh_dsa: "no note type assigned; signatures of several kilobytes more", composite_ml_dsa_ed25519: "no note type assigned; the same assurance comes from two lines and required_algorithms", ed448: "no note type assigned"}
+  parameters_fips_204: {parameter_set: "ML-DSA-44", q: 8380417, d: 13, tau: 39, gamma1: "2^17", gamma2: "(q-1)/88", k: 4, l: 4, eta: 2, beta: 78, omega: 80, lambda: 128, public_key_bytes: 1312, signature_bytes: 2420, seed_bytes: 32, note: "values from FIPS 204 table 1 and 2 as known to the architect; the 37.0 vectors and the library tests pin them"}
+  key_derivation: {from: "the same audit seed that derives the evidence key (crates/maos-audit/src/evidence_key.rs:22-31)", note_key: "HKDF-SHA-256(IKM = seed, salt absent, info = 'maos.evidence.mldsa44.v1', L = 32) is the FIPS 204 seed xi; key pair by ML-DSA.KeyGen_internal(xi)", manifest_key: "info 'maos.manifest.mldsa44.v1' for segment manifests and audit bundles; a note key never signs a manifest and the converse (E36 cross_use refused)", receipts_and_index: "no ML-DSA key; Ed25519 evidence key as in E36"}
+  contexts: {c2sp_note_and_cosignature: "empty (the spec)", manifest_and_audit_bundle: "the ASCII string maos.audit-signature.v2 as the FIPS 204 context, so a note signature is not valid as a manifest signature"}
+  signing_mode: "FIPS 204 hedged (fresh 32 random bytes from the operating system) when the library offers it, else deterministic; recorded by 37.8"
+  signature_object:
+    home: crates/maos-audit/src/signature.rs
+    today: {algorithm_enum: "signature.rs:39-62 enum Algorithm { Ed25519 }", key_id: "signature.rs:204-212 takes a [u8; 32]", entry: "signature.rs:390-397: signature is 128 lowercase hex", policy: "signature.rs:570-660 SignaturePolicy (accept_algorithms, required_signatures)"}
+    after: {algorithm: "Algorithm::MlDsa44, as_str 'ML-DSA-44'", key_id: "hex(SHA-256('maos.key-id.v1' || 0x0A || algorithm || 0x0A || public_key)[:16]) with the raw public key of the algorithm (32 bytes or 1312 bytes); Ed25519 ids unchanged", entry_signature: "lowercase hex of the raw signature: 128 characters for Ed25519, 4840 for ML-DSA-44", policy_added: "required_algorithms"}
+    signer_trait: "crates/maos-tlog/src/signer.rs:20-23 KeySignature holds [u8; 32] and [u8; 64]; 37.9 generalises it to an algorithm-tagged byte vector and keeps the Ed25519 call sites byte-identical (the E36 note tests reproduce the fixture bytes)"
+  library:
+    candidates:
+      - {crate: ml-dsa, version: "0.1.3 (2026-12-09)", licence: "Apache-2.0 OR MIT", in_lock: false, new_transitive: [module-lattice 0.2.7 (Apache-2.0 OR MIT), shake 0.1.0 (MIT OR Apache-2.0)], lock_change: "ctutils 0.4.5 -> >= 0.4.7 (lock: Cargo.lock:1064; ml-dsa wants ^0.4.7)", already_in_lock: "signature 3.0.0 (:4842), hybrid-array 0.4.12 (:1916), crypto-common 0.2.2 (:1055-1057), pkcs8 0.11.0, const-oid 0.10.2, zeroize 1.8.2", msrv: "crates.io says rust 1.87; its README badge says 1.91+; the workspace is 1.88 with toolchain 1.100.0 (Cargo.toml:75, rust-toolchain.toml)", audit: "its README says it has never been independently audited", url: "https://crates.io/crates/ml-dsa"}
+      - {crate: fips204, version: "0.5.2 (2026-12-20)", licence: "MIT OR Apache-2.0", in_lock: false, new_transitive: ["rand_core 0.6.4 (the lock holds 0.9.5 and 0.10.1: deny.toml:55 multiple-versions = deny needs a skip entry)"], already_in_lock: "sha3 0.10.9 (:4791), zeroize", audit: "not read", url: "https://crates.io/crates/fips204"}
+      - {crate: libcrux-ml-dsa, version: "0.0.13 (2026-12-09)", licence: "Apache-2.0", in_lock: false, new_transitive: "not read", audit: "formal-verification claims by its maintainers not read", url: "https://crates.io/crates/libcrux-ml-dsa"}
+      - {crate: aws-lc-rs, version: "1.20.0 (2026-12-12)", licence: "ISC AND (Apache-2.0 OR ISC)", in_lock: false, new_transitive: "a C library build (aws-lc-sys)", note: "air-gap and static build shape not evaluated; ring 0.17.14 (in lock) has no ML-DSA", url: "https://crates.io/crates/aws-lc-rs"}
+    recommended: "ml-dsa 0.1.3 (OD-3 A)"
+    gates_to_touch: ["deny.toml (licences list already allows MIT and Apache-2.0; multiple-versions = deny at :55)", "xtask check-dependency-closure", "xtask check-export-control: REQUIRED_CRYPTO_PRIMITIVES (xtask/src/check_export_control.rs:39-46) and docs/compliance/eccn-classification.md must name ML-DSA-44", "the air-gap feature shape must still compile (spine Stack, Structural seed)", "SBOM (E36 release_evidence) lists the new crates"]
+    containment: "the crate is a dependency of maos-audit only; maos-tlog stays pure over sha2 and base64; maos-iac verifies cosignatures through an injected trait"
+    cross_check: "every ML-DSA-44 vector of 37.0 verifies in the Rust library and in verify.py; a signature made by the Rust crate verifies in verify.py and in torchwood"
+  trust_file_v2:
+    schema: maos.verifier-trust.v2
+    fields: "the five keys of v1 (schema, origin, keys, accept_algorithms, required_signatures) plus required_algorithms (list, may be empty)"
+    differences: {accept_algorithms_enum: [Ed25519, ML-DSA-44], vkey_types: ["0x01 Ed25519", "0x06 ML-DSA-44 (1312-byte key)"], required_algorithms: "each named algorithm must appear among the counted signatures of a head"}
+    v1_files: "load unchanged under the new verifier; an E36 verifier refuses a v2 file as input_unreadable, which is the intended fail-closed answer"
+    producer: "maosctl audit trust-file writes v1 while ML-DSA signing is off and v2 when it is on; the Host key audit_trust_file_version is not added"
+  audit_schema_v2:
+    segment_manifest: {schema: maos.audit-segment.v2, rules: ["fields as v1", "signatures required and non-empty", "no signature_block", "algorithm in {Ed25519, ML-DSA-44}", "signed digest is the same projection with schema_version maos.audit-segment.v2 (E36 signature_list.segment_manifest.projection), signed over the 32 raw digest bytes, ML-DSA with context maos.audit-signature.v2"], written_when: "audit_signing_algorithms lists ML-DSA-44; otherwise v1 exactly as E36", read: "dual: v1 and v2 (N-1 window, spine Consistency conventions)", old_readers: "an E36 verifier reads schema_version v2 as 'no v1 manifest' (expiry_unrecorded for its range) and the E36 Rust command refuses it: fail closed"}
+    audit_bundle: {schema: maos.audit-bundle.v2, home: "schemas/audit-bundle.schema.json (const maos.audit-bundle.v1 today; required list ends with signature_block) and crates/maos-audit/src/sealed_export.rs:257", rules: "signatures list replaces signature_block as in the manifest; v1 stays readable"}
+    release: "OD-4 and spine SQ-3"
+
+downgrade_refusal:
+  attacks:
+    strip_the_pq_line: {control: "trust v2 required_algorithms; Host key audit_required_algorithms on the Rust side", result: "policy_downgrade (verifier); the Rust verify refuses with signature_algorithm_required", test: "bundle whose ML-DSA line is removed and the index re-issued"}
+    present_only_a_weaker_algorithm: {control: "accept_algorithms excludes it", result: "policy_algorithm (E36 class)"}
+    lower_the_threshold_in_the_bundle: {control: "keys and policy come from the auditor only (E36 never_reads)", result: "not possible"}
+    algorithm_confusion_between_types: {control: "id4 includes the type byte; the pinned key's algorithm picks the payload grammar and the message; an entry's algorithm string must equal the pinned key's exactly (E36 v1.5.1 rule kept)", result: "invalid entry"}
+    old_reader_ignores_the_new_line: {control: "intended: E36 verifiers ignore unknown lines, so a v1 verifier still passes a Host-signed head; the auditor who needs the PQ guarantee must use a verifier and trust file that require it", disclosed: "claim row and verifier README"}
+    host_publishes_a_weaker_head: {control: "the signer publishes a head only when every audit_required_algorithms algorithm signed it, else checkpoint_algorithm_required and no head advances (the E36 refusal path: no key, no head, appends continue)", test: "remove the ML-DSA seed use mid-run"}
+    witness_side: {control: "the policy lists a witness's ML-DSA key and groups it with 'all' beside its Ed25519 key", result: "an Ed25519-only forgery of that witness fails the group"}
+  config_validation: "a Host that requires an algorithm it cannot sign refuses to boot (host_config_setting, as E36 audit_keep_days below the floor); preflight --upgrade names it first"
+
+receipt_export:
+  meaning: "one logged action: a row of the Transparency Log, its position in the signed tree and the checkpoint that covers it. This reading of 'receipt' is the architect's (the PRD sentence does not define the word); OD-5 asks the operator"
+  format: "c2sp.org/tlog-proof@v1 (https://c2sp.org/tlog-proof)"
+  file_extension: ".tlog-proof"
+  layout: ["first line: c2sp.org/tlog-proof@v1", "extra <base64 of the receipt record>", "index <leaf index>", "inclusion proof lines (RFC 6962 section 2.1.1; crates/maos-tlog/src/proof.rs:63-99)", "empty line", "the checkpoint note verbatim, with every signature line the Host holds"]
+  receipt_record: {schema: "maos.receipt-record.v1", form: "one canonical JSON object (E36 encodings.json_lines) with keys schema, leaf_index, leaf_hash (64 lowercase hex), record", record: "the row record exactly as E36 rows.jsonl writes it for the same row: the salt form or the pc form; the same payload-privacy as a bundle", trust: "the extra line is not authenticated by the format; verify.py recomputes leaf_hash from record by the E36 leaf rules and compares"}
+  checkpoint_choice: "the newest stored head with size greater than the leaf index that carries a verified witness line when one exists, else the newest head; the receipt says which in the export summary"
+  command: "maosctl audit receipt (--frame-id <hex32> | --insertion-id <n>) [--out FILE]; a door verb on a running Host as export-evidence is"
+  verify: "verify.py --receipt FILE --trust T [--witness-policy P]: Host signature under head_policy, quorum under the policy, leaf recomputed, inclusion proof checked (verify_inclusion, verify.py:341), exit codes as a bundle"
+  third_party_reader: "a pinned torchwood VerifyProof harness (CI only, OD-6) verifies the Host and witness signatures and the inclusion of the receipt's leaf_hash with a tlog-policy; binding leaf_hash to the record needs the MAOS leaf rules, a stated limit"
+  not: ["a per-row signature (AD-10: rows are not signed)", "a MAOS-only format", "a claim that the action was authorised (E36 receipt_semantics)"]
+  alternatives: {agent_receipts_protocol: "per-action signed JSON hash chain, Apache-2.0 reference tools (https://github.com/agent-receipts/obsigna); needs a signature per action and a mapping of log rows to its action taxonomy", ietf_individual_draft: "draft-sahu-agent-action-receipts-01, 2026-11-29, individual, not endorsed by the IETF, expires 2 June 2027 (https://datatracker.ietf.org/doc/draft-sahu-agent-action-receipts/)", scitt_cose_receipts: "needs CBOR and COSE in a standard-library-only verifier; not evaluated beyond that"}
+
+controls:                       # AD-11; each row is added by its own story with its fault test; the planted red names the mutation the test must catch
+  - {id: witness, story: 37.4, failure_mode: unwitnessed_continue, ruling: "INV-5, AD-10, AD-11 and the operator's 2026-12-18 ruling that an unreachable witness never stops the Host", guards: "the claim of external witnessing", undecidable: "keep appending and signing; mark not externally witnessed; never claim witnessing", codes_family: "witness_", fault_tests: ["a witness that never answers for ten request timeouts while appends run: append P99 inside the E36 bound, one head signed per interval, state unreachable, one witness.unreachable row", "a response with a valid line for another size, a bad signature, an unknown key, a timestamp one hour ahead: nothing stored", "409 with a larger size: state ahead, no cosignature stored, appends continue"], planted_red: "run the request inside the cycle thread: the first fault test fails (heads stop for the length of the timeout)"}
+  - {id: witness_import, story: 37.5, failure_mode: closed, guards: "the attachment of a carried cosignature to a stored checkpoint", undecidable: "refuse the import and change nothing", codes_family: "witness_import_", fault_tests: ["a response for another origin, another size, another witness key, a replayed older response, a flipped bit, an empty file"], planted_red: "skip the signature check on import: the flipped-bit case is stored and the test fails"}
+  - {id: signature_algorithm_policy, story: 37.9, failure_mode: closed, guards: "publication of a head and acceptance of a signed artifact under the configured algorithm policy", undecidable: "publish no head and accept no artifact; appends continue", codes: [checkpoint_algorithm_required, signature_algorithm_required], fault_tests: ["the PQ seed unavailable with audit_required_algorithms naming ML-DSA-44: no head advances, one checkpoint.failed row", "a v2 manifest whose ML-DSA entry was stripped under a policy that requires it: refused"], planted_red: "count a missing required algorithm as satisfied: the second test fails"}
+  - {id: witnessed_tail, story: 37.12, failure_mode: closed, guards: "abandoning a head a witness cosigned (resume) and the claim of continuity after a restore", undecidable: "refuse the resume; report state ahead", fault_tests: ["resume below a witnessed size without --abandon-witnessed", "a restored database and signer state against a witness above it"], planted_red: "let resume abandon a witnessed head silently: the first test fails"}
+
+measurement:                    # PROPOSED bands and rule; the operator ratifies them at inception (PRD OQ-4). Nothing here is accepted.
+  okr_2_good_sharpened_proposal:
+    - "an evidence bundle whose head carries a cosignature that satisfies the auditor's tlog-policy verifies offline with the standalone verifier: exit 0, witness 'externally witnessed'"
+    - "the same bundle cut after the last witnessed head and re-signed smaller, verified against a witness-served note, fails with truncated_tail (the planted test)"
+    - "a checkpoint written while every witness is unreachable verifies as 'not externally witnessed' and fails an auditor policy that demands a quorum"
+    - "E36's evidence-core-v1 fixture passes unchanged (digest pinned and every case run)"
+    - "append latency and disk growth with witnessing on stay inside E36's rule"
+  okr_2_excellent: "not claimed by E37: an outside tool (torchwood) verifies the cosigned checkpoint and a receipt's inclusion, but not the rows, whose leaf rules are MAOS-specific"
+  latency_rule: "E36's, unchanged (docs/testing/e36-audit-baseline.md:231-296): five counterbalanced pairs per load; per measure (append P50, append P99, committed appends per second) allowed regression max(10%, baseline spread); median paired regression at most 10%; a run that beats the baseline beyond the allowed bound is no pass"
+  baseline: "the no-evidence-store build of the same harness in the same session (E36's baseline arm); the witness-off cycle is run too and reported as information, so the witness's own increment is visible"
+  loads: ["steady (cycle 10 s, witness interval 10 s, worst case)", "backfill (production gap)"]
+  witness_conditions: ["loopback witness answering at about 1 ms", "loopback witness answering after 2 s", "witness that never answers (client timeout 15 s)", "witness that refuses connections"]
+  disk_rule: "bytes per row after a forced rotation in the same harness (E36: 612.5 with the spike, docs/testing/e36-audit-baseline.md:190-191): at most +2% against the witness-off cycle (proposed threshold); and the closed-form checkpoint-bytes bound of the design, section 13, holds for every configured witness"
+  where_it_runs: "on the machine of E36 OD-10, by the operator or Main, after the code is built; never by the building agent and never in CI (hours long)"
+  report: docs/testing/e37-witness-paired-run.json
+  also_recorded: ["resident memory of the process during a backfill with a hung witness", "threads added", "bytes of tlog_checkpoint at the end of each run"]
+
+fixture:
+  owner: "37.0"
+  location: crates/maos-eval/fixtures/evidence-anchor-v1/
+  contents: [manifest.json, inputs/, expected/, generate.py, README.md]
+  authored_by: "someone other than the builder of 37.6 and 37.7, as E36 required for evidence-core-v1"
+  frozen_together: ["the case list below", "the expected verdicts", "the Host scenario table", "the pin of evidence-core-v1", "the reachable bands of measurement"]
+  after_decisions: ["OD-1", "OD-2", "OD-5", "OD-8"]
+  commit_order: "a distinct preparatory commit; then 37.1's gate; then every code story; cargo xtask check-fixture-frozen (xtask/src/check_fixture_frozen.rs) refuses a changed digest without a new version directory (E36 fixture.freeze_gate)"
+  e36_pin:
+    manifest_field: e36_fixture
+    holds: {directory: crates/maos-eval/fixtures/evidence-core-v1/, tree_sha256: "computed by 37.0 over the sorted file list and bytes", verifier_at_e36_exit: {commit: "the E36 exit commit recorded by 36.5; 37.0 writes it", sha256_of_verify_py: "recorded by 37.0"}}
+    checks: ["the E37 verify.py returns the E36 expected verdict for every evidence-core-v1 case (five compared keys)", "the E36 verify.py at its exit commit returns the E36 expected verdict for every evidence-anchor-v1 case that has no new flag and no v2 trust file, including bundles whose note carries cosignature lines", "the Rust note tests of E36 still reproduce the fixture bytes"]
+  case_groups:
+    crypto: [ed25519_cosignature_vectors, ml_dsa_44_acvp_sigver_subset, ml_dsa_44_torchwood_captured_lines, cosignature_messages, key_id_vectors_type_0x04_0x06, consistency_proof_vectors_across_sizes]
+    witness_wire: [request_old_zero, request_with_proof, request_proof_over_63, response_200_one_line, response_200_two_witnesses, response_200_unknown_key_ignored, response_409_size, response_422, response_403, response_404, response_400, response_429_retry_after, response_oversize, response_noncanonical_base64]
+    host_scenarios: [reachable_first_cosignature, reachable_advances, restart_between_send_and_store, unreachable_refused, unreachable_timeout, unreachable_5xx, recovered_after_outage, stale_pointer_409_then_200, witness_ahead, witness_conflict_422_twice, key_rejected_403, origin_unknown_404, bad_signature_in_200, line_for_other_size, timestamp_in_future, duplicate_line, old_size_inside_expired_block, pinned_checkpoint_survives_prune, proof_over_63_lines, hung_witness_does_not_delay_heads, append_unaffected_by_witness_state]
+    offline: [request_file_roundtrip, import_ok, import_other_origin, import_other_size, import_unknown_key, import_flipped_bit, import_409_body, import_replay_older, import_empty]
+    verifier_witness: [policy_absent_unchanged, policy_quorum_none, single_witness_met, k_of_n_met, nested_groups_met, not_met_one_of_two, bad_cosignature_flipped_bit, cosignature_other_size, cosignature_other_root, unknown_witness_line_ignored, line_wrong_length, policy_dup_key, policy_syntax_errors, policy_log_not_pinned, policy_inside_bundle, mldsa_witness_met, mldsa_and_ed25519_group_all, ed25519_forged_group_all_fails, timestamps_printed_not_judged]
+    tail: [witness_checkpoint_larger_truncated_tail, witness_checkpoint_equal_same_root, witness_checkpoint_equal_other_root, witness_checkpoint_smaller_with_proof, witness_checkpoint_smaller_no_proof, witness_checkpoint_smaller_bad_proof, witness_checkpoint_other_origin, witness_checkpoint_bad_host_signature, witness_checkpoint_inside_bundle, bundled_earlier_note_witnessed_through, restored_pair_against_witness_ahead]
+    algorithms: [trust_v1_loads_unchanged, trust_v2_ml_dsa_head_passes, trust_v2_required_algorithm_missing_policy_downgrade, trust_v2_stripped_pq_line, trust_v2_refused_by_e36_verifier, ml_dsa_signature_one_bit_flip, ml_dsa_wrong_context, ml_dsa_wrong_length, manifest_v2_ml_dsa_entry, manifest_v2_entry_stripped_under_requirement, manifest_v1_unchanged_when_ml_dsa_off]
+    receipts: [receipt_valid_unwitnessed, receipt_valid_witnessed, receipt_wrong_index, receipt_wrong_leaf_hash, receipt_record_tampered, receipt_checkpoint_tampered, receipt_cosignature_missing_under_policy, receipt_extra_not_base64, receipt_proof_too_long, receipt_for_scrubbed_row, receipt_for_row_in_gap_refused]
+    hostile: [policy_line_too_long, policy_nesting_of_groups_deep, note_with_16_signatures_plus_witness_lines, note_with_17_lines, tlog_proof_oversize, response_body_oversize]
+    air_gap: [no_witness_configured_status, air_gap_build_has_no_client, offline_commands_open_no_socket]
+  expected_keys: "the five E36 keys (exit, classes, counts, payload_states, resumed) plus witness and truncated_tail; the E36 runner compares five, the E37 runner compares seven, so both pass the shared cases"
+
+stories:
+  count: 18
+  order: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17]
+  lanes:
+    anchor: [0, 1, 2, 3, 4, 5, 6, 10, 11, 12, 13, 17]
+    algorithms: [0, 1, 7, 8, 9]
+    invariant_witness_gaps: [14, 15, 16]
+  shared_file_rule: "new code in new modules (witness.rs in maos-tlog and maos-iac, cosignature.rs in maos-audit); checkpoint.rs, evidence_cycle.rs, host_config.rs, signature.rs and verify.py take dispatch and keys only, as E36's shared_file_rule says"
+  kernel_forecast: "0 tokei for every story but 37.14, which may reach kernel code; it states its own delta and offsets it in the same story (AD-1)"
+  feature_shapes: "every story that adds code compiles the five shapes of the spine (air-gap, no defaults, network, wasm-host, default); the witness client sits behind the network shape"
+
+claims_and_boundaries:          # for RELEASE-HOLDS.md, written by 37.17
+  - "Witnessed means a witness the operator configured, or an auditor's policy names, held a view of this log consistent with the head at the time it signed; it does not mean the rows are complete, authorised or true."
+  - "Rows after the last cosigned head are Host-signed only; the window is the witness interval plus any outage, and an export forces and waits briefly for a fresh cosignature."
+  - "One witness proves nothing against that witness; a quorum proves nothing against a quorum that signs a fork. No monitor or witness gossip is built."
+  - "A witness learns the origin (it contains the log id), the log size, the root and the cadence of activity."
+  - "A cosignature time is the witness's claim; the verifier reads no clock."
+  - "Receipts and the bundle index stay Ed25519: a quantum-capable forger can forge a scrub, expiry, backfill or resume receipt even when heads and cosignatures are ML-DSA-44."
+  - "The ML-DSA-44 library has not been independently audited by its authors' own statement; the same vectors run against two implementations."
+  - "An outside tool verifies the cosigned checkpoint and a receipt's inclusion of a leaf hash, not the rows."
+  - "Restoring the database and the signer state to one earlier point is detected only when a witness cosigned a larger head."
+  - "A witness the Host never reached sees nothing, and a host in the air-gap build has no witness by construction."
+
+unconfirmed:                    # facts the architect could not confirm; each names where it is checked
+  - {fact: "tlog-witness v1.1.0 versus v1.0.0 differences beyond sign-subtree and the ML-DSA-44 SHOULD", checked_by: "37.0 reads both and records the diff"}
+  - {fact: "whether tlog-witness@v0.1.0 witnesses (the TrustFabric page) accept the v1.1.0 request body unchanged", checked_by: "37.10 against the staging witness"}
+  - {fact: "the ML-DSA context string is empty for every C2SP use", evidence: "torchwood passes nil options to mldsa.Verify; the C2SP text says only 'according to FIPS 204'", checked_by: "37.0 vectors captured from two implementations"}
+  - {fact: "ml-dsa 0.1.3 MSRV (crates.io 1.87, README badge 1.91+) against the workspace's 1.88", checked_by: "37.8"}
+  - {fact: "the effect of bumping ctutils 0.4.5 to 0.4.7 or later on the other users in Cargo.lock", checked_by: "37.8 (cargo tree, no build run by this design)"}
+  - {fact: "cargo deny, check-dependency-closure and the air-gap shape accept ml-dsa, module-lattice and shake", checked_by: "37.8"}
+  - {fact: "ML-DSA-44 verification time in standard-library Python (an estimate of tens to a few hundred milliseconds per signature is an inference, not a measurement)", checked_by: "37.7 measures and fails above 2 s per signature on Python 3.9"}
+  - {fact: "that litewitness and the transparency-dev witness run in the CI image offline, and the Go toolchain version they need", checked_by: "37.10"}
+  - {fact: "whether any public witness accepts a MAOS origin, and what rate it allows (witness-network asks each log to state a rate)", checked_by: "OD-1 and 37.10, by a human operator"}
+  - {fact: "the name of the E36 exit commit or tag that 37.0 pins", checked_by: "36.5 records it"}
+  - {fact: "what the PRD means by 'receipt' in 'Receipt export in a format other tools read'", checked_by: "OD-5"}
+  - {fact: "that the E36 export (36.3) lets a story attach lines to checkpoint.note and choose earlier.note without a change to its frozen index rules", checked_by: "37.4 reads 36.3 once built; E36 contract says E37 adds files and index fields and a breaking change is a v2 bundle"}
+  - {fact: "that E36's since::answer is wired by 36.4 over StoreNodes only; if 36.4 already uses ExpiredNodes the story 37.3 reuses it", checked_by: "37.3"}
+  - {fact: "RFC 3161 and OpenTimestamps properties in the design's comparison are stated from general knowledge; the RFC 3161 text was opened (https://www.rfc-editor.org/rfc/rfc3161.txt) and the OpenTimestamps site (https://opentimestamps.org/) was opened, neither was read in depth", checked_by: "not needed unless the operator wants a freshness anchor added"}
