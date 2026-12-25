@@ -35,6 +35,8 @@ default = []
 spirit_test = ["dep:maos-spirit-sdk"]
 
 [dev-dependencies]
+# The byte-scan probe that tests a connection for secure_delete by behaviour.
+maos-tlog = { path = "../maos-tlog", features = ["test-kit"] }
 # rusqlite: §A6 review P4 — constructs rusqlite errors for the duplicate-
 # discrimination negative; same pinned version as the normal dependency.
 rusqlite = { version = "0.31", features = ["bundled"] }

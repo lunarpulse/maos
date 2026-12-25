@@ -1,7 +1,8 @@
 //! The tree-store tables (`tree_store.tables`) and the rotation byte counter.
 //!
 //! Nothing here runs against a Host's database before story 36.2-D: no production code calls
-//! [`create_tables`]. No table holds a task text or a payload (E36-REQ-14): `tlog_salt` holds
+//! [`create_tables`]; the one exception is `tlog_op`, which a sealed scrub creates alone on a
+//! dormant Host ([`OP_TABLE_SQL`]). No table holds a task text or a payload (E36-REQ-14): `tlog_salt` holds
 //! salts, `tlog_shred` commitments, `tlog_node` and `tlog_checkpoint` hashes and signed notes,
 //! `tlog_receipt` the text of signed receipts (hashes and ids), `tlog_op` the replacement bodies
 //! of a sealed scrub (tombstones, never the original).
@@ -36,9 +37,36 @@ pub const GAP_ROW_BYTES: i64 = 8 + 8 + 8 + 8 + 32;
 /// Column bytes of a `tlog_checkpoint` row besides the note text: size, root and time.
 pub const CHECKPOINT_ROW_BYTES: i64 = 8 + 32 + 8;
 
+/// The `tlog_op` table on its own: the one tree-store table a dormant Host may hold. The first
+/// sealed scrub creates it (`story_rulings_v1_6_0.r2_dormant_tlog_op`); `SCHEMA_SQL` ends with
+/// the same text.
+macro_rules! op_table_sql {
+    () => {
+        "\
+CREATE TABLE IF NOT EXISTS tlog_op (
+    op_id               INTEGER PRIMARY KEY,
+    kind                TEXT,
+    seq                 INTEGER,
+    first_id            INTEGER NOT NULL,
+    last_id             INTEGER NOT NULL,
+    phase               TEXT,
+    intent_id           BLOB,
+    replacements        BLOB,
+    staged_names        TEXT,
+    new_file_sha256     BLOB,
+    new_manifest_sha256 BLOB,
+    started_ns          INTEGER
+);
+"
+    };
+}
+
+pub const OP_TABLE_SQL: &str = op_table_sql!();
+
 /// The DDL, as the contract lists the columns. `IF NOT EXISTS` makes the activation step safe to
 /// repeat after a kill.
-pub const SCHEMA_SQL: &str = "\
+pub const SCHEMA_SQL: &str = concat!(
+    "\
 CREATE TABLE IF NOT EXISTS tlog_state (
     id                  INTEGER PRIMARY KEY CHECK (id = 1),
     log_id              BLOB    NOT NULL CHECK (length(log_id) = 16),
@@ -112,21 +140,9 @@ CREATE TABLE IF NOT EXISTS tlog_unreceipted (
     insertion_id  INTEGER PRIMARY KEY,
     scrubbed_at_ns INTEGER
 );
-CREATE TABLE IF NOT EXISTS tlog_op (
-    op_id               INTEGER PRIMARY KEY,
-    kind                TEXT,
-    seq                 INTEGER,
-    first_id            INTEGER NOT NULL,
-    last_id             INTEGER NOT NULL,
-    phase               TEXT,
-    intent_id           BLOB,
-    replacements        BLOB,
-    staged_names        TEXT,
-    new_file_sha256     BLOB,
-    new_manifest_sha256 BLOB,
-    started_ns          INTEGER
+",
+    op_table_sql!()
 );
-";
 
 /// Create every tree-store table. Called by activation (story 36.2-D), never by a running Host
 /// before it.

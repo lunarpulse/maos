@@ -41,7 +41,6 @@ compile_error!(
 
 use std::path::Path;
 
-use rusqlite::OpenFlags;
 use serde::{Deserialize, Serialize};
 
 /// The `FrameOrigin` discriminator for a kernel-generated frame
@@ -418,11 +417,8 @@ fn is_kernel_observed_kill(frame: &SandboxBlockFrame) -> bool {
 /// connection sees a transaction-consistent snapshot, so it tolerates a
 /// half-written frame while the writer is live.
 fn open_read_only(db_path: &Path) -> Result<rusqlite::Connection, DetectorError> {
-    rusqlite::Connection::open_with_flags(
-        db_path,
-        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
-    )
-    .map_err(DetectorError::Open)
+    maos_tlog::open_log_connection(db_path, maos_tlog::LogRole::ReadOnly)
+        .map_err(DetectorError::Open)
 }
 
 /// The one row decoder shared by both reads (columns `frame_id, timestamp_ns,

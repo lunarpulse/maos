@@ -170,6 +170,27 @@ fn count_redaction_markers(
     tl: &Arc<maos_kernel_core::iac::transparency_log::TransparencyLogAdapter>,
     principal: &str,
 ) -> usize {
+    // A marker names the forget intent of the principal, never the principal (story 36.2-B,
+    // OD-14 A): find that intent frame, then the markers that name it.
+    let key = maos_kernel_core::iac::transparency_log::TransparencyLogAdapter::grouped_hex(
+        principal.as_bytes(),
+    );
+    let intents: Vec<String> = tl
+        .query_frames(maos_kernel_core::iac::transparency_log::FrameFilter {
+            intent: Some("principal.forget.intent".into()),
+            ..Default::default()
+        })
+        .unwrap()
+        .into_iter()
+        .filter(|e| String::from_utf8_lossy(&e.payload_redacted).contains(&key))
+        .map(|e| {
+            e.frame_id
+                .chunks(2)
+                .map(|c| format!("{:02x}{:02x}", c[0], c[1]))
+                .collect::<Vec<_>>()
+                .join(":")
+        })
+        .collect();
     let entries = tl
         .query_frames(maos_kernel_core::iac::transparency_log::FrameFilter {
             kind: Some(maos_kernel_core::iac::transparency_log::FrameKind::TaskComplete),
@@ -180,8 +201,10 @@ fn count_redaction_markers(
         .into_iter()
         .filter(|e| {
             e.intent == "distillate.redacted"
-                && String::from_utf8_lossy(&e.payload_redacted)
-                    .contains(&format!("\"principal_id\":\"{}\"", principal))
+                && intents.iter().any(|id| {
+                    String::from_utf8_lossy(&e.payload_redacted)
+                        .contains(&format!("\"forget_intent_id\":\"{id}\""))
+                })
         })
         .count()
 }

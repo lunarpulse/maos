@@ -11,7 +11,7 @@
 
 use std::path::Path;
 
-use rusqlite::{Connection, OpenFlags};
+use rusqlite::Connection;
 
 use crate::{hex_encode, kind_to_string, truncate, AuditError};
 
@@ -53,13 +53,8 @@ pub struct AgentVitals {
 }
 
 fn open(db: &Path) -> Result<Connection, AuditError> {
-    let conn = Connection::open_with_flags(
-        db,
-        OpenFlags::SQLITE_OPEN_READ_ONLY
-            | OpenFlags::SQLITE_OPEN_NO_MUTEX
-            | OpenFlags::SQLITE_OPEN_NOFOLLOW,
-    )
-    .map_err(AuditError::Open)?;
+    let conn = maos_tlog::open_log_connection(db, maos_tlog::LogRole::ReadOnly)
+        .map_err(AuditError::Open)?;
     conn.busy_timeout(std::time::Duration::from_secs(2))
         .map_err(AuditError::Open)?;
     Ok(conn)

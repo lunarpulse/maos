@@ -12,6 +12,8 @@ description = "MAOS Loom-lite — Postgres+pgvector collective memory tier (user
 maos-domain = { path = "../maos-domain", features = ["tokio"] }
 # Merkle primitives — reuse EXACTLY (Story 10.4a preflight decision §4)
 maos-audit = { path = "../maos-audit" }
+# The one opener of a log or segment connection (E36 story 36.2-B): sets secure_delete.
+maos-tlog = { path = "../maos-tlog" }
 
 # Postgres + pgvector (FORBIDDEN in maos-domain / maos-kernel-core)
 tokio-postgres = "0.7"

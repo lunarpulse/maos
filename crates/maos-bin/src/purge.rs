@@ -2771,8 +2771,11 @@ fn checkpoint_retained_databases(databases: &[PathBuf]) -> Result<(), PurgeError
         if !database.exists() {
             continue;
         }
-        let connection = rusqlite::Connection::open(&database)
-            .map_err(|error| PurgeError::Audit(error.to_string()))?;
+        let connection = maos_iac::adapter::transparency_log::open_log_connection(
+            &database,
+            maos_iac::adapter::transparency_log::LogRole::Segment,
+        )
+        .map_err(|error| PurgeError::Audit(error.to_string()))?;
         connection
             .execute_batch("PRAGMA wal_checkpoint(TRUNCATE);")
             .map_err(|error| PurgeError::Audit(error.to_string()))?;

@@ -23,7 +23,7 @@ use crate::signature::{
 use ed25519_dalek::SigningKey;
 use maos_domain::region::Region;
 use rusqlite::types::Value;
-use rusqlite::{Connection, OpenFlags};
+use rusqlite::Connection;
 use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
 
@@ -221,11 +221,9 @@ fn sha256_hex(bytes: &[u8]) -> String {
 }
 
 fn open_segment_readonly(path: &Path) -> Result<Connection, SegmentError> {
-    Ok(Connection::open_with_flags(
+    Ok(maos_tlog::open_log_connection(
         path,
-        OpenFlags::SQLITE_OPEN_READ_ONLY
-            | OpenFlags::SQLITE_OPEN_NO_MUTEX
-            | OpenFlags::SQLITE_OPEN_NOFOLLOW,
+        maos_tlog::LogRole::ReadOnly,
     )?)
 }
 
@@ -830,26 +828,12 @@ pub fn open_ro_live(path: &Path) -> rusqlite::Result<Connection> {
 }
 
 fn open_ro(path: &Path, immutable: bool) -> rusqlite::Result<Connection> {
-    let flags = OpenFlags::SQLITE_OPEN_READ_ONLY
-        | OpenFlags::SQLITE_OPEN_NO_MUTEX
-        | OpenFlags::SQLITE_OPEN_NOFOLLOW;
-    if !immutable {
-        return Connection::open_with_flags(path, flags);
-    }
-    let mut uri = String::from("file:");
-    let path_text = path
-        .to_str()
-        .ok_or_else(|| rusqlite::Error::InvalidPath(path.to_path_buf()))?;
-    for byte in path_text.bytes() {
-        match byte {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'/' | b'-' | b'_' | b'.' | b'~' => {
-                uri.push(byte as char)
-            }
-            other => uri.push_str(&format!("%{other:02X}")),
-        }
-    }
-    uri.push_str("?immutable=1");
-    Connection::open_with_flags(uri, flags | OpenFlags::SQLITE_OPEN_URI)
+    let role = if immutable {
+        maos_tlog::LogRole::ReadOnlyImmutable
+    } else {
+        maos_tlog::LogRole::ReadOnly
+    };
+    maos_tlog::open_log_connection(path, role)
 }
 
 fn registered_seqs(live: &Connection) -> Result<Vec<i64>, crate::AuditError> {

@@ -72,7 +72,7 @@ gates = [
     "check-outbound-sites",
     # E36 story 36.0 — frozen golden fixtures are byte-identical, never edited, and committed before the code they pin; a step of `xtask-gates` (full-history checkout).
     "check-fixture-frozen",
-    # E36 story 36.2-A — every place production code opens a SQLite database against `xtask/log-openers.toml`; freezes today's call sites only (E36-REQ-155/156 are proved by story 36.2-B); a step of `xtask-gates`.
+    # E36 story 36.2-B (E36-REQ-155, E36-REQ-156) — every place production code opens a SQLite database is the one opener or a `not_log` entry of `xtask/log-openers.toml`, and the opener sets secure_delete; a step of `xtask-gates`.
     "check-log-openers",
     # E36 story 36.1 — the standalone evidence verifier imports only the allow-list, loads no code dynamically, names no producer path and shares no source with the fixture generator; a step of `xtask-gates`.
     "check-verifier-independence",

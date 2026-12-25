@@ -47,6 +47,7 @@ use maos_domain::ports::{
     AuthenticatedPrincipal, CryptoProvider, IdentityAssertionPort, KeyManagementPort,
     SiemProjectionPort,
 };
+use maos_iac::adapter::transparency_log::{open_log_connection, LogRole};
 use maos_loom_lite::seal::AtRestSeal;
 use maos_secrets::{seal_at_rest_opt, LocalMasterKeyKms};
 #[cfg(feature = "online-adapters")]
@@ -57,7 +58,6 @@ use maos_siem::{
     export_report_from_tl, forward_to_file_with_port, SiemExporter, Tick, SIEM_GAP_RETIRE_INTENT,
 };
 use maos_sso::{OidcAlgorithm, OidcVerifier};
-use rusqlite::OpenFlags;
 use tokio_util::sync::CancellationToken;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1042,7 +1042,7 @@ fn forward_file_legacy(
             .ok_or_else(|| down(None))?;
         let path_text = path.to_str().ok_or_else(|| down(None))?;
         let _ = std::fs::remove_file(&path);
-        let connection = rusqlite::Connection::open(db).map_err(|_| down(None))?;
+        let connection = open_log_connection(db, LogRole::Live).map_err(|_| down(None))?;
         if connection.execute("VACUUM INTO ?1", [path_text]).is_err() {
             let _ = std::fs::remove_file(&path);
             return Err(down(None));
@@ -2557,11 +2557,7 @@ fn retire_gap_keys(db_path: &Path, sink: &str, through: i64) -> Result<(), Audit
 /// gap/reset row or a retirement to `SQLITE_BUSY`, and commits with a full sync so a cursor
 /// persisted after the commit never outlives the gap row and its key.
 fn open_siem_connection(db_path: &Path) -> Result<rusqlite::Connection, AuditError> {
-    let conn = rusqlite::Connection::open_with_flags(
-        db_path,
-        OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX,
-    )
-    .map_err(AuditError::Open)?;
+    let conn = open_log_connection(db_path, LogRole::Segment).map_err(AuditError::Open)?;
     conn.busy_timeout(Duration::from_secs(5))
         .map_err(AuditError::Open)?;
     conn.pragma_update(None, "synchronous", "FULL")
@@ -2641,11 +2637,7 @@ fn append_raw_row(
         open_siem_connection(db_path)?
     } else {
         // `identity.asserted` keeps its original no-wait behaviour.
-        rusqlite::Connection::open_with_flags(
-            db_path,
-            OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX,
-        )
-        .map_err(AuditError::Open)?
+        open_log_connection(db_path, LogRole::Segment).map_err(AuditError::Open)?
     };
 
     // Plain INSERT (NOT `INSERT OR IGNORE`): a frame_id PK collision surfaces as
@@ -3315,5 +3307,26 @@ mod issuer_key_binding_24_1_tests {
                 "{token}"
             );
         }
+    }
+}
+
+/// E36-REQ-155: the SIEM journal's write connection erases what it deletes (a delete through it leaves
+/// no copy of the value in the file). The probe is the behaviour; the source is not read.
+#[cfg(test)]
+mod siem_connection_secure_delete {
+    use super::*;
+
+    #[test]
+    fn the_siem_journal_connection_erases_what_it_deletes() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("transparency.sqlite");
+        rusqlite::Connection::open(&path)
+            .unwrap()
+            .execute_batch("CREATE TABLE seed(x);")
+            .unwrap();
+        let conn = open_siem_connection(&path).unwrap();
+        assert!(maos_tlog::testkit::delete_leaves_no_remnant(
+            &conn, "main", &path
+        ));
     }
 }

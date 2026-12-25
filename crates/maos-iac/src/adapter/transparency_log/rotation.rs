@@ -139,25 +139,18 @@ impl TransparencyLogInner {
         if !self.wal_truncate_owed {
             return;
         }
-        let Ok(wait_ms) = self
-            .conn
-            .query_row("PRAGMA busy_timeout", [], |row| row.get::<_, i64>(0))
-        else {
-            return;
-        };
-        if self.conn.busy_timeout(std::time::Duration::ZERO).is_err() {
-            return;
+        if self.truncate_once() {
+            self.wal_truncate_owed = false;
+            self.scrub_truncate_pending = false;
         }
-        let checkpoint = self
-            .conn
-            .query_row("PRAGMA main.wal_checkpoint(TRUNCATE)", [], |row| {
-                row.get::<_, i64>(0)
-            });
-        let _ = self
-            .conn
-            .busy_timeout(std::time::Duration::from_millis(wait_ms.max(0) as u64));
-        self.wal_truncate_owed = !matches!(checkpoint, Ok(0));
     }
+}
+
+/// The rotation gate, held with its place in the lock order registered: taking the erasure flock
+/// while this exists is a bug that the debug and test builds stop at once.
+pub(super) struct GateGuard<'a> {
+    _guard: std::sync::MutexGuard<'a, ()>,
+    _rank: maos_tlog::erasure_lock::HeldRank,
 }
 
 pub(super) fn segments_dir_for(db_path: &Path) -> Option<PathBuf> {
@@ -412,13 +405,7 @@ impl TransparencyLogAdapter {
         let dir = self.segments_dir.as_ref().ok_or_else(|| {
             AuditError::Io(io_error("this Transparency Log has no segment directory"))
         })?;
-        Connection::open_with_flags(
-            dir.join(segment.file_name()),
-            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY
-                | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX
-                | rusqlite::OpenFlags::SQLITE_OPEN_NOFOLLOW,
-        )
-        .map_err(|error| {
+        open_log_connection(&dir.join(segment.file_name()), LogRole::ReadOnly).map_err(|error| {
             AuditError::Io(io_error(format!(
                 "sealed segment {} is unavailable: {error}",
                 segment.seq
@@ -620,7 +607,7 @@ impl TransparencyLogAdapter {
             .collect()
     }
 
-    fn journal(&self, intent: &str, payload: serde_json::Value) {
+    pub(super) fn journal(&self, intent: &str, payload: serde_json::Value) {
         let _ = self.insert_frame_event(
             FrameKind::TelemetryEvent,
             0,
@@ -631,10 +618,16 @@ impl TransparencyLogAdapter {
         );
     }
 
-    fn gate(&self) -> std::sync::MutexGuard<'_, ()> {
-        self.rotation_gate
+    /// Lock order (2): after the erasure flock, before `erasure_holds` and the adapter mutex.
+    pub(super) fn gate(&self) -> GateGuard<'_> {
+        let guard = self
+            .rotation_gate
             .lock()
-            .unwrap_or_else(|error| error.into_inner())
+            .unwrap_or_else(|error| error.into_inner());
+        GateGuard {
+            _guard: guard,
+            _rank: maos_tlog::erasure_lock::held(maos_tlog::erasure_lock::Rank::Gate),
+        }
     }
 
     // ── policy ───────────────────────────────────────────────────────────────
@@ -842,7 +835,7 @@ impl TransparencyLogAdapter {
 
     /// Copy `(after, cut]` window by window; the writer lock is held for one window at a time.
     fn copy_prefix(&self, path: &Path, after: i64, cut: i64) -> Result<CopyStats, RotationError> {
-        let sealed = Connection::open(path)?;
+        let sealed = open_log_connection(path, LogRole::Staged)?;
         sealed.execute_batch("PRAGMA journal_mode=DELETE; PRAGMA synchronous=FULL;")?;
         sealed.execute_batch(SEGMENT_SCHEMA_SQL)?;
         let log_insert = format!(
@@ -1137,9 +1130,29 @@ impl TransparencyLogAdapter {
         if state.subjects.is_empty() || state.sealed_scanned == Some(state.sources.len()) {
             return Ok(());
         }
-        // The gate first: a rotation that is mid-copy finishes (and its segment is then scrubbed
+        // Lock order: the erasure flock (1) is waited for before the gate (2); the exporter and
+        // boot recovery take the same two in the same order.
+        let _erasure = self.erasure_flock()?;
+        // The gate next: a rotation that is mid-copy finishes (and its segment is then scrubbed
         // here); one that starts later defers while this sweep is counted in `active_erasures`.
         let _gate = self.gate();
+        // A sealed scrub an earlier run left unfinished is completed first; if it cannot be, this
+        // erasure is pending, not silently narrower.
+        let recovered = self.recover_pending_locked()?;
+        if let Some((op_id, why)) = recovered.stalled.first() {
+            return Err(AuditError::Io(io_error(format!(
+                "sealed scrub {op_id} is still pending: {why}"
+            ))));
+        }
+        // What it scrubbed belongs in this erasure's report.
+        for (kind, hex) in recovered.rows {
+            state.sources.insert(hex.clone());
+            if kind == FrameKind::Distillate as i64 {
+                state.distillates.push((0, hex));
+            } else {
+                state.principal_frames.push((0, hex));
+            }
+        }
         let segments = self.segment_registry()?;
         if segments
             .iter()
@@ -1202,15 +1215,7 @@ impl TransparencyLogAdapter {
             }
         }
         drop(sealed);
-        let excluded = |row: &SealedRow| {
-            matches!(
-                row.intent.as_str(),
-                "principal.forget"
-                    | "principal.forget.held"
-                    | "principal.forget.intent"
-                    | "distillate.redacted"
-            ) || row.intent.starts_with("principal.uninstall.")
-        };
+        let excluded = |row: &SealedRow| scrub_protocol::is_protected_intent(&row.intent);
         let mentions = |row: &SealedRow, who: &[String]| {
             !excluded(row)
                 && who
@@ -1284,6 +1289,10 @@ impl TransparencyLogAdapter {
         if targets.is_empty() {
             return Ok(());
         }
+        // The first statement of a sealed scrub that changes anything: without the sealer or, on
+        // an active store, the evidence key it is refused here, before a request, a copy, a
+        // receipt or a marker exists (E36-REQ-150, OD-13 A).
+        self.refuse_sealed_scrub_without_keys(segment)?;
         targets.sort_by_key(|row| (row.ts, row.id));
         let reason = "gdpr-forget";
         let mut replacements: Vec<([u8; 16], Vec<u8>)> = Vec::new();
@@ -1319,57 +1328,63 @@ impl TransparencyLogAdapter {
                     .collect(),
             });
         }
-        // The sealed mutation proper: fenced from before the first durable step (requests,
-        // staged copy, rename, registry update) to after the last marker row, and on every
-        // early return or failure, so a SIEM batch materialised in between is refused.
+        // The sealed mutation proper: fenced from before the first durable step to after the final
+        // transaction, and on every early return or failure, so a SIEM batch materialised in
+        // between is refused.
         let _fence = self.forget_fence_guard();
-        // Durable requests before the scrub: a lost request cannot be rediscovered afterwards.
+        // What the first transaction writes: the requests (a lost request cannot be rediscovered
+        // after the scrub) and, per row, the replacement and the marker the final one appends.
+        let mut request_payloads = Vec::with_capacity(requests.len());
         for request in &requests {
-            self.insert_redistill_request(request)?;
+            let mut value = serde_json::json!({ "request": request });
+            Self::redistill_metadata_ids(&mut value, true);
+            let bytes = serde_json::to_vec(&value)
+                .map_err(|error| AuditError::Serialization(error.to_string()))?;
+            request_payloads.push(self.redaction.redact(&bytes).into_owned());
         }
-        let scrubbed_ids: Vec<String> = targets.iter().map(|row| row.hex()).collect();
-        self.reseal_segment(segment, &replacements, &scrubbed_ids)
-            .map_err(|error| match error {
-                RotationError::Audit(audit) => audit,
-                other => AuditError::Io(io_error(format!(
-                    "re-sealing segment {} failed: {other}",
-                    segment.seq
-                ))),
-            })?;
+        let sealed = open_log_connection(
+            &self
+                .segments_dir
+                .clone()
+                .ok_or_else(|| {
+                    AuditError::Io(io_error("this Transparency Log has no segment directory"))
+                })?
+                .join(segment.file_name()),
+            LogRole::ReadOnly,
+        )
+        .map_err(AuditError::SqliteRead)?;
+        let mut rows = Vec::with_capacity(targets.len());
+        let mut raws = Vec::with_capacity(targets.len());
+        for ((id, body), row) in replacements.into_iter().zip(&targets) {
+            let raw = Self::read_raw_row(&sealed, &id)?;
+            let (_, marker) = Self::scrub_marker(
+                row.kind,
+                &id,
+                &state.subjects,
+                None,
+                state.forget_intent.as_ref(),
+            )?;
+            rows.push(scrub_protocol::PlannedRow {
+                frame_id: id,
+                insertion_id: raw.insertion_id(),
+                kind: row.kind,
+                body,
+                marker,
+            });
+            raws.push(raw);
+        }
+        drop(sealed);
+        let plan = scrub_protocol::SealedPlan {
+            segment: segment.clone(),
+            rows,
+            raws,
+            requests: request_payloads,
+            intent: state.forget_intent,
+        };
+        let op = self.begin_reseal(&plan)?;
+        self.advance_reseal(op)?;
         for row in &targets {
             let id = row.hex();
-            // The live pass's marker shape: the colon-grouped id form.
-            let shown = format_frame_id_hex(&row.id);
-            let marker = match (row.kind, state.subjects.first()) {
-                (11, Some(principal)) if state.subjects.len() == 1 => {
-                    serde_json::json!({"principal_id": principal, "redacted_distillate_frame_id": shown})
-                }
-                _ => serde_json::json!({"redacted_frame_id": shown, "original_kind": row.kind}),
-            };
-            let marker = serde_json::to_vec(&marker)
-                .map_err(|error| AuditError::Serialization(error.to_string()))?;
-            {
-                let mut inner = self.inner.lock();
-                let TransparencyLogInner {
-                    conn,
-                    next_frame_id_counter,
-                    boot_nonce,
-                    last_frame_id,
-                    ..
-                } = &mut *inner;
-                *last_frame_id = Self::append_erasure_row(
-                    conn,
-                    next_frame_id_counter,
-                    *boot_nonce,
-                    FrameKind::TaskComplete,
-                    if row.kind == 11 {
-                        "distillate.redacted"
-                    } else {
-                        "frame.redacted"
-                    },
-                    &marker,
-                )?;
-            }
             state.sources.insert(id.clone());
             if row.kind == 11 {
                 state.distillates.push((row.ts, id));
@@ -1378,83 +1393,6 @@ impl TransparencyLogAdapter {
             }
         }
         state.requests.extend(requests);
-        Ok(())
-    }
-
-    /// Replace the bodies of `replacements` in a copy of the segment, sign a manifest that
-    /// supersedes the old one and names the scrubbed ids, journal `audit.segment.resealed`,
-    /// then swap the files. The old file is gone only after the new one verified its digests.
-    fn reseal_segment(
-        &self,
-        segment: &SegmentRef,
-        replacements: &[([u8; 16], Vec<u8>)],
-        scrubbed_ids: &[String],
-    ) -> Result<(), RotationError> {
-        let sealer = self
-            .sealer
-            .get()
-            .ok_or_else(|| RotationError::Unsealed("no audit signing key was loaded".into()))?
-            .clone();
-        let dir = self
-            .segments_dir
-            .clone()
-            .ok_or(RotationError::NoSegmentDirectory)?;
-        let current = dir.join(segment.file_name());
-        let manifest_path = dir.join(segment.manifest_name());
-        let staged = dir.join(format!("{}.resealing", segment.file_name()));
-        let _ = std::fs::remove_file(&staged);
-        std::fs::copy(&current, &staged)?;
-        {
-            let copy = Connection::open(&staged)?;
-            let transaction = copy.unchecked_transaction()?;
-            for (id, body) in replacements {
-                let changed = transaction.execute(
-                    "UPDATE transparency_log SET payload_redacted = ?1 WHERE frame_id = ?2",
-                    rusqlite::params![body, id.as_slice()],
-                )?;
-                if changed != 1 {
-                    return Err(RotationError::SegmentUnavailable(
-                        segment.seq,
-                        "a scrub target is missing from the segment".into(),
-                    ));
-                }
-            }
-            transaction.commit()?;
-        }
-        std::fs::File::open(&staged)?.sync_all()?;
-        let sealed = sealer
-            .seal(&SegmentSealRequest {
-                seq: segment.seq,
-                segment_path: staged.clone(),
-                file_name: segment.file_name(),
-                after_rowid: segment.after_rowid,
-                first_rowid: segment.first_rowid,
-                last_rowid: segment.last_rowid,
-                row_count: segment.row_count,
-                min_timestamp_ns: segment.min_timestamp_ns,
-                max_timestamp_ns: segment.max_timestamp_ns,
-                prev_manifest_sha256: segment.prev_manifest_sha256.clone(),
-                replaces_manifest: Some(manifest_path.clone()),
-                scrubbed_frame_ids: scrubbed_ids.to_vec(),
-            })
-            .map_err(RotationError::Sealer)?;
-        self.journal(
-            SEGMENT_RESEALED_INTENT,
-            serde_json::json!({
-                "seq": segment.seq,
-                "superseded_manifest_sha256": group_hex(&segment.manifest_sha256),
-                "manifest_sha256": group_hex(&sealed.manifest_sha256),
-                "scrubbed_frames": scrubbed_ids.len(),
-            }),
-        );
-        let staged_manifest = dir.join(format!("{}.resealing", segment.manifest_name()));
-        write_synced(&staged_manifest, &sealed.manifest)?;
-        std::fs::rename(&staged, &current)?;
-        std::fs::rename(&staged_manifest, &manifest_path)?;
-        self.inner.lock().conn.execute(
-            "UPDATE transparency_log_segments SET manifest_sha256 = ?1 WHERE seq = ?2",
-            rusqlite::params![sealed.manifest_sha256, segment.seq as i64],
-        )?;
         Ok(())
     }
 
@@ -1495,7 +1433,7 @@ struct CopyStats {
     max_ts: i64,
 }
 
-fn write_synced(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+pub(super) fn write_synced(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     use std::io::Write;
     let mut file = std::fs::File::create(path)?;
     file.write_all(bytes)?;

@@ -16,7 +16,10 @@ use std::time::Duration;
 
 use maos_cli::audit_rotation::{install_sealer, rotate_once, RotationPolicy};
 use maos_control::OperatorOutcome;
-use maos_iac::adapter::transparency_log::{RotationError, RotationOutcome, TransparencyLogAdapter};
+use maos_iac::adapter::transparency_log::{
+    parse_scrub_truncate_wait, RotationError, RotationOutcome, TransparencyLogAdapter,
+    ENV_SCRUB_TRUNCATE_WAIT_SECS,
+};
 
 /// The policy check cadence (D-22-6-08 A).
 pub const ROTATION_CHECK_INTERVAL: Duration = Duration::from_secs(60);
@@ -112,6 +115,24 @@ fn describe(outcome: &RotationOutcome) -> Option<String> {
 
 /// One policy check: rotate when due, then expire when `audit_keep_days` is set.
 pub fn check_once(tl: &TransparencyLogAdapter, policy: &RotationPolicy) -> Result<(), String> {
+    // Story 36.2-B: the wait of the bounded WAL truncate, and boot recovery of a sealed scrub a
+    // kill cut short (E36-REQ-154). Recovery takes the erasure flock first; a scrub that cannot
+    // finish stays pending and shows as `degraded_erasure_recovery`.
+    if let Some(value) = std::env::var(ENV_SCRUB_TRUNCATE_WAIT_SECS)
+        .ok()
+        .filter(|v| !v.is_empty())
+    {
+        tl.set_scrub_truncate_wait(parse_scrub_truncate_wait(&value)?);
+    }
+    let _ = ensure_sealer(tl);
+    match tl.recover_interrupted_scrubs() {
+        Ok(report) => {
+            for (op, why) in report.stalled {
+                eprintln!("maos: sealed scrub {op} could not be finished: {why}");
+            }
+        }
+        Err(error) => eprintln!("maos: sealed scrub recovery failed: {error}"),
+    }
     let due = tl
         .rotation_due(
             Some(policy.rotate_bytes),

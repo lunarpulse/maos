@@ -730,9 +730,10 @@ const AUDIT_PROBE_BUSY_TIMEOUT: std::time::Duration = std::time::Duration::from_
 /// fresh connection (never the adapter's, whose mutex the writer holds), runs
 /// `BEGIN IMMEDIATE`, a same-value `user_version` write and `ROLLBACK`; it writes no row.
 fn audit_store_accepts_write_lock(path: &std::path::Path) -> bool {
-    let Ok(connection) =
-        rusqlite::Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE)
-    else {
+    let Ok(connection) = maos_iac::adapter::transparency_log::open_log_connection(
+        path,
+        maos_iac::adapter::transparency_log::LogRole::Segment,
+    ) else {
         return false;
     };
     // `BEGIN IMMEDIATE` alone succeeds on a WAL store whose main file is read-only (a read-only

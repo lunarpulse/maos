@@ -1278,12 +1278,7 @@ pub fn open_tenant_artifact_readonly(
         Err(error) => return Err(TenantBindingError::Io(error)),
         Ok(_) => {}
     }
-    let conn = rusqlite::Connection::open_with_flags(
-        path,
-        OpenFlags::SQLITE_OPEN_READ_ONLY
-            | OpenFlags::SQLITE_OPEN_NO_MUTEX
-            | OpenFlags::SQLITE_OPEN_NOFOLLOW,
-    )?;
+    let conn = maos_tlog::open_log_connection(path, maos_tlog::LogRole::ReadOnly)?;
     Ok(Some(conn))
 }
 
@@ -1356,14 +1351,10 @@ pub fn write_tenant_binding(
     datname: Option<&str>,
 ) -> Result<(), TenantBindingError> {
     validate_transparency_log_path(path)?;
-    let mut conn = rusqlite::Connection::open_with_flags(
-        path,
-        OpenFlags::default() | OpenFlags::SQLITE_OPEN_NOFOLLOW,
-    )?;
     // The Transparency Log adapter holds its own WAL connection; this writer is
-    // a second connection, so honour the multi-writer busy_timeout contract
-    // (Story 9.7 R3) rather than failing immediately under a transient lock.
-    conn.busy_timeout(std::time::Duration::from_millis(5000))?;
+    // a second connection, and the opener's busy_timeout honours the multi-writer
+    // contract (Story 9.7 R3) rather than failing immediately under a transient lock.
+    let mut conn = maos_tlog::open_log_connection(path, maos_tlog::LogRole::Live)?;
     let tx = conn.transaction()?;
     tx.execute_batch(TENANT_BINDING_SCHEMA)?;
     let bound_at_ns = std::time::SystemTime::now()
@@ -1958,13 +1949,8 @@ fn payload_spirit_id(payload: &[u8]) -> Option<String> {
 /// sqlite lock past the daemon's `busy_timeout` and trip the TL's
 /// panic-on-write-error) plus `NOFOLLOW`.
 fn open_transparency_log_readonly(db_path: &Path) -> Result<rusqlite::Connection, String> {
-    rusqlite::Connection::open_with_flags(
-        db_path,
-        OpenFlags::SQLITE_OPEN_READ_ONLY
-            | OpenFlags::SQLITE_OPEN_NO_MUTEX
-            | OpenFlags::SQLITE_OPEN_NOFOLLOW,
-    )
-    .map_err(|e| format!("failed to open TL: {e}"))
+    maos_tlog::open_log_connection(db_path, maos_tlog::LogRole::ReadOnly)
+        .map_err(|e| format!("failed to open TL: {e}"))
 }
 
 /// Story 22-6 — every readable source of one Transparency Log (sealed segments, then live),
@@ -2059,13 +2045,8 @@ pub fn list_legal_holds_readonly(db_path: &Path) -> Result<Vec<LegalHoldRow>, Au
     if !db_path.exists() {
         return Ok(Vec::new());
     }
-    let conn = rusqlite::Connection::open_with_flags(
-        db_path,
-        OpenFlags::SQLITE_OPEN_READ_ONLY
-            | OpenFlags::SQLITE_OPEN_NO_MUTEX
-            | OpenFlags::SQLITE_OPEN_NOFOLLOW,
-    )
-    .map_err(AuditError::Open)?;
+    let conn = maos_tlog::open_log_connection(db_path, maos_tlog::LogRole::ReadOnly)
+        .map_err(AuditError::Open)?;
     let present: i64 = conn
         .query_row(
             "SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = 'legal_holds'",
@@ -2121,13 +2102,8 @@ pub fn subject_access_query(
     db_path: &Path,
     principal_id: &str,
 ) -> Result<Vec<PrincipalIndexEntry>, AuditError> {
-    let conn = rusqlite::Connection::open_with_flags(
-        db_path,
-        OpenFlags::SQLITE_OPEN_READ_ONLY
-            | OpenFlags::SQLITE_OPEN_NO_MUTEX
-            | OpenFlags::SQLITE_OPEN_NOFOLLOW,
-    )
-    .map_err(AuditError::Open)?;
+    let conn = maos_tlog::open_log_connection(db_path, maos_tlog::LogRole::ReadOnly)
+        .map_err(AuditError::Open)?;
 
     let sql = "SELECT principal_id, writer_spirit_pid, schema, key, timestamp_ns
                FROM principal_index

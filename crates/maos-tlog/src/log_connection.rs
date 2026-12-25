@@ -15,19 +15,23 @@
 //! The live file additionally gets `journal_mode=WAL`. Sealed segments keep the journal mode they
 //! were sealed with.
 //!
-//! **Dormant.** Nothing calls this module yet. Story 36.2-B migrates every call site listed in
-//! `xtask/log-openers.toml` onto it and removes their exemptions; `cargo xtask check-log-openers`
-//! holds the list in the meantime. A role never creates a file except [`LogRole::Live`] and
+//! Every production site that opens a log or segment file calls it; `cargo xtask check-log-openers`
+//! fails a site that does not. A role never creates a file except [`LogRole::Live`] and
 //! [`LogRole::Staged`], and no role follows a symlink in any component of the path
 //! (`SQLITE_OPEN_NOFOLLOW` refuses a link anywhere in it).
+//!
+//! The opener lives in `maos-tlog` and not in the adapter crate because the read side (`maos-audit`,
+//! the escape detector, the loom-lite reader) must reach it without depending on the adapter;
+//! `maos_iac::adapter::transparency_log::open_log_connection` re-exports it. An attached database
+//! takes the `secure_delete` setting of the connection it is attached to (SQLite copies the main
+//! database's setting at `ATTACH`), so a file attached to an opener connection is covered too.
 
-use std::path::Path;
+use std::borrow::Cow;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use rusqlite::functions::FunctionFlags;
 use rusqlite::{Connection, OpenFlags};
-
-use super::AuditError;
 
 /// The SQL function the writer-interlock triggers call. Registered on every connection that may write.
 pub const TLOG_WRITER_FUNCTION: &str = "maos_tlog_writer";
@@ -45,10 +49,15 @@ pub enum LogRole {
     /// A sealed segment that must change in place (a sealed scrub): read-write, never created.
     Segment,
     /// A file this process creates and fills (a staged copy, a reseal intermediate, a segment being
-    /// sealed): read-write, created when missing, journal mode untouched.
+    /// sealed), or the live log opened under a binding check that must find the file unchanged when it
+    /// refuses: read-write, created when missing, journal mode untouched (the caller sets it once
+    /// the check has passed).
     Staged,
     /// The live log or a segment for query only: read-only, never created, no schema or journal work.
     ReadOnly,
+    /// As [`LogRole::ReadOnly`], opened `immutable=1`: SQLite never touches a `-wal` or `-shm`
+    /// sidecar. Only valid while nothing writes the file (a checkpointed snapshot).
+    ReadOnlyImmutable,
 }
 
 impl LogRole {
@@ -58,17 +67,20 @@ impl LogRole {
             Self::Live | Self::Staged => base | OpenFlags::default(),
             Self::Segment => base | OpenFlags::SQLITE_OPEN_READ_WRITE,
             Self::ReadOnly => base | OpenFlags::SQLITE_OPEN_READ_ONLY,
+            Self::ReadOnlyImmutable => {
+                base | OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_URI
+            }
         }
     }
 
     fn can_write(self) -> bool {
-        !matches!(self, Self::ReadOnly)
+        !matches!(self, Self::ReadOnly | Self::ReadOnlyImmutable)
     }
 }
 
 /// Opens a log or segment database with the settings in the module documentation and the default
 /// busy timeout.
-pub fn open_log_connection(path: &Path, role: LogRole) -> Result<Connection, AuditError> {
+pub fn open_log_connection(path: &Path, role: LogRole) -> Result<Connection, rusqlite::Error> {
     open_log_connection_with_busy_timeout(path, role, DEFAULT_BUSY_TIMEOUT_MS)
 }
 
@@ -78,8 +90,14 @@ pub fn open_log_connection_with_busy_timeout(
     path: &Path,
     role: LogRole,
     busy_timeout_ms: u64,
-) -> Result<Connection, AuditError> {
-    let conn = Connection::open_with_flags(path, role.flags())?;
+) -> Result<Connection, rusqlite::Error> {
+    // One `open_with_flags` call: the gate counts the opener's own sites, and only one may exist.
+    let target = if role == LogRole::ReadOnlyImmutable {
+        Cow::Owned(PathBuf::from(immutable_uri(path)?))
+    } else {
+        Cow::Borrowed(path)
+    };
+    let conn = Connection::open_with_flags(target, role.flags())?;
     conn.busy_timeout(Duration::from_millis(busy_timeout_ms))?;
     conn.execute_batch("PRAGMA secure_delete = ON;")?;
     if role.can_write() {
@@ -96,6 +114,25 @@ pub fn open_log_connection_with_busy_timeout(
         conn.execute_batch("PRAGMA journal_mode = WAL;")?;
     }
     Ok(conn)
+}
+
+/// The `file:` URI that opens `path` with `immutable=1`; every byte outside the unreserved set and
+/// `/` is percent-encoded so a path with `?`, `#` or `%` still names the same file.
+fn immutable_uri(path: &Path) -> Result<String, rusqlite::Error> {
+    let text = path
+        .to_str()
+        .ok_or_else(|| rusqlite::Error::InvalidPath(path.to_path_buf()))?;
+    let mut uri = String::from("file:");
+    for byte in text.bytes() {
+        match byte {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'/' | b'-' | b'_' | b'.' | b'~' => {
+                uri.push(byte as char)
+            }
+            other => uri.push_str(&format!("%{other:02X}")),
+        }
+    }
+    uri.push_str("?immutable=1");
+    Ok(uri)
 }
 
 #[cfg(test)]
@@ -130,6 +167,7 @@ mod tests {
             (LogRole::Staged, dir.path().join("staged.db")),
             (LogRole::Segment, existing.clone()),
             (LogRole::ReadOnly, existing.clone()),
+            (LogRole::ReadOnlyImmutable, existing.clone()),
         ] {
             let conn = open_log_connection(&path, role).unwrap();
             assert_eq!(pragma_i64(&conn, "secure_delete"), 1, "{role:?}");
@@ -201,7 +239,11 @@ mod tests {
     #[test]
     fn roles_that_must_not_create_refuse_a_missing_file() {
         let dir = tempfile::tempdir().unwrap();
-        for role in [LogRole::Segment, LogRole::ReadOnly] {
+        for role in [
+            LogRole::Segment,
+            LogRole::ReadOnly,
+            LogRole::ReadOnlyImmutable,
+        ] {
             let missing = dir.path().join(format!("{role:?}.db"));
             assert!(open_log_connection(&missing, role).is_err(), "{role:?}");
             assert!(!missing.exists(), "{role:?} created a file");
@@ -220,29 +262,59 @@ mod tests {
             LogRole::Segment,
             LogRole::Staged,
             LogRole::ReadOnly,
+            LogRole::ReadOnlyImmutable,
         ] {
             assert!(open_log_connection(&link, role).is_err(), "{role:?}");
         }
     }
 
     #[test]
-    fn a_deleted_value_does_not_survive_in_the_database_file() {
+    fn a_deleted_value_does_not_survive_in_the_file_of_any_writing_role() {
         // The reason for the pragma: without it the bytes of a deleted row stay on the page.
         let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("remnant.db");
-        let sentinel = b"SENTINEL-payload-0123456789-abcdefghijklmnopqrstuvwxyz";
-        let conn = open_log_connection(&path, LogRole::Live).unwrap();
-        conn.execute_batch("CREATE TABLE t(id INTEGER PRIMARY KEY, body BLOB);")
+        let existing = existing_file(dir.path());
+        for (role, path) in [
+            (LogRole::Live, dir.path().join("live.db")),
+            (LogRole::Staged, dir.path().join("staged.db")),
+            (LogRole::Segment, existing),
+        ] {
+            let conn = open_log_connection(&path, role).unwrap();
+            assert!(
+                crate::testkit::delete_leaves_no_remnant(&conn, "main", &path),
+                "{role:?} left a deleted value in its file"
+            );
+        }
+    }
+
+    #[test]
+    fn a_file_attached_to_an_opener_connection_erases_too() {
+        // The global legal-hold file is attached to a shard's log connection and a sealed segment is
+        // attached to the live one: neither is opened by the opener, so the setting must carry over.
+        let dir = tempfile::tempdir().unwrap();
+        let attached = dir.path().join("attached.db");
+        Connection::open(&attached)
+            .unwrap()
+            .execute_batch("PRAGMA journal_mode = DELETE; CREATE TABLE keep(x);")
             .unwrap();
-        conn.execute("INSERT INTO t(body) VALUES (?1)", [sentinel.as_slice()])
+        let conn = open_log_connection(&dir.path().join("live.db"), LogRole::Live).unwrap();
+        conn.execute("ATTACH DATABASE ?1 AS other", [attached.to_str().unwrap()])
             .unwrap();
-        conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);")
+        assert!(crate::testkit::delete_leaves_no_remnant(
+            &conn, "other", &attached
+        ));
+    }
+
+    #[test]
+    fn the_immutable_role_reads_a_path_that_needs_escaping() {
+        let dir = tempfile::tempdir().unwrap();
+        let odd = dir.path().join("a b#c?d%e.db");
+        Connection::open(&odd)
+            .unwrap()
+            .execute_batch("CREATE TABLE t(x); INSERT INTO t VALUES (7);")
             .unwrap();
-        let before = std::fs::read(&path).unwrap();
-        assert!(before.windows(sentinel.len()).any(|w| w == sentinel));
-        conn.execute_batch("DELETE FROM t; PRAGMA wal_checkpoint(TRUNCATE);")
-            .unwrap();
-        let after = std::fs::read(&path).unwrap();
-        assert!(!after.windows(sentinel.len()).any(|w| w == sentinel));
+        let conn = open_log_connection(&odd, LogRole::ReadOnlyImmutable).unwrap();
+        let seven: i64 = conn.query_row("SELECT x FROM t", [], |r| r.get(0)).unwrap();
+        assert_eq!(seven, 7);
+        assert!(!odd.with_extension("db-wal").exists());
     }
 }
