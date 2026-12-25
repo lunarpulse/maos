@@ -3381,6 +3381,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "maos-tlog"
+version = "1.1.0"
+dependencies = [
+ "base64",
+ "getrandom 0.3.4",
+ "hex",
+ "maos-audit",
+ "rusqlite",
+ "serde_json",
+ "sha2 0.10.9",
+ "tempfile",
+]
+
+[[package]]
 name = "maos-topology"
 version = "1.1.0"
 dependencies = [

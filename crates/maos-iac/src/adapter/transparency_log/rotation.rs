@@ -641,8 +641,9 @@ impl TransparencyLogAdapter {
 
     /// The policy cut: the highest insertion id the policy would seal (`i64::MAX` = everything
     /// the floors allow), or `None` when no trigger fired. `rotate_bytes` compares USED live
-    /// bytes (pages minus the free list): a rotated file does not shrink, so file size would
-    /// re-trigger forever.
+    /// bytes (pages minus the free list, less the evidence tables counted in
+    /// `tlog_state.store_bytes`): a rotated file does not shrink, so file size would re-trigger
+    /// forever, and evidence tables never move out in a rotation.
     pub fn rotation_due(
         &self,
         rotate_bytes: Option<u64>,
@@ -665,6 +666,10 @@ impl TransparencyLogAdapter {
             };
             let used = (pragma("page_count")? - pragma("freelist_count")?).max(0) as u64
                 * pragma("page_size")?.max(0) as u64;
+            let used = super::store_counter::live_bytes_outside_store(
+                used,
+                super::store_counter::evidence_store_bytes(conn)?,
+            );
             if used >= limit {
                 cut = Some(i64::MAX);
             }

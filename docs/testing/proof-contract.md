@@ -243,6 +243,10 @@ cargo run --locked --offline -p xtask -- check-outbound-sites
 # E36 story 36.0: frozen golden fixtures (raw bytes, tree digest, no edit of a frozen row, kept versions, dual read) and
 # golden-commit-before-implementation order. Needs full git history and python3; `--print-digest <id>` prints a digest.
 cargo run --locked --offline -p xtask -- check-fixture-frozen
+# E36 story 36.2-A: every place production code opens a SQLite database (`Connection::open*`, `ATTACH`, wrappers) against
+# `xtask/log-openers.toml`. Freezes today's call sites and rejects new ones; it does NOT prove E36-REQ-155 or E36-REQ-156
+# (every log and segment connection sets secure_delete), which story 36.2-B proves after it migrates the sites.
+cargo run --locked --offline -p xtask -- check-log-openers
 # Air-gap (Story 29.6): the named compile control, then both posture profiles. The control is compile-only;
 # the posture runs are the executed evidence, so a zero-test pass of `air-gap` alone is not a substitute.
 cargo check --locked --offline -p maos-bin --bin maos --no-default-features --features air-gap

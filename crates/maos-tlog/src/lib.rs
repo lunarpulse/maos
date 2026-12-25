@@ -1,0 +1,54 @@
+#![forbid(unsafe_code)]
+
+//! `maos-tlog` — the evidence tree of the transparency log (Epic 36, story 36.2-A).
+//!
+//! * [`leaf`], [`value`]: leaf bytes and the 32-byte payload commitment (`MAOSROW1`, `MAOSGAP1`,
+//!   REAL as its IEEE-754 bit pattern, the commitment as raw bytes).
+//! * [`tree`], [`proof`]: RFC 6962 hashing, the frontier, completed 1,024-leaf nodes, RFC 9162
+//!   inclusion and consistency proofs.
+//! * [`note`], [`signer`]: the checkpoint note and the signer trait the Host installs.
+//! * [`schema`], [`state`]: the tree-store tables, `tlog_state` and the rotation byte counter.
+//! * [`cycle`], [`window`], [`pace`]: the targeted cycle, the raw window it consumes and the pace
+//!   rule with its injected clock.
+//!
+//! **Dormant.** Nothing in the workspace calls this crate from production code until story
+//! 36.2-D: no table is created, no task runs, no head is signed. The crate never opens a
+//! database on its own, never touches the append path and never sees a private key; the cycle
+//! never hashes or signs while it holds the log mutex or a write transaction.
+
+pub mod cycle;
+pub mod error;
+pub mod leaf;
+pub mod note;
+pub mod pace;
+pub mod proof;
+pub mod schema;
+pub mod signer;
+pub mod state;
+pub mod tree;
+pub mod value;
+pub mod window;
+
+pub use cycle::{
+    CycleHost, CycleReport, Cycler, OsSalts, PublishedHead, SaltSource, Stop,
+};
+pub use error::CycleError;
+pub use leaf::{ClearColumns, CommittedColumns, Gap, GapReason, LeafError, RawRow, Salt};
+pub use note::{assemble_note, key_hint, note_text, origin_of, NoteError};
+pub use pace::{
+    Clock, Mode, SystemClock, ATTEMPTS_PER_TICK, BACKFILL_HEAD_EVERY_WINDOWS, BACKFILL_WINDOW_GAP,
+    STEADY_WINDOW_GAP, WINDOW_ROWS,
+};
+pub use proof::{
+    consistency_proof, inclusion_proof, verify_consistency, verify_inclusion, LeafHashes,
+    NodeSource, ProofError,
+};
+pub use schema::{counted_used_bytes, create_tables, TABLES};
+pub use signer::{KeySignature, Purpose, SignedHead, Signer};
+pub use state::{insert_state, mark_backfill_done, read_state, TreeState};
+pub use tree::{empty_root, hash_leaf_data, hash_node, CompletedNode, Frontier, Hash};
+pub use value::Value;
+pub use window::{ExpiredRange, RawWindow};
+
+#[cfg(test)]
+mod tests;

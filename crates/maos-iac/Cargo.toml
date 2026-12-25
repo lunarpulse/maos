@@ -24,7 +24,8 @@ ring = "0.17"
 arc-swap = "1.7"
 # Story 1b.1 — SQLite audit spine (Transparency Log + Approval Decision Log).
 # Bundled feature statically links libsqlite3-sys; no system libsqlite3 dep.
-rusqlite = { version = "0.31", features = ["bundled"] }
+# `functions`: the log-connection opener registers `maos_tlog_writer()` (E36 story 36.2-A); the feature adds no crate.
+rusqlite = { version = "0.31", features = ["bundled", "functions"] }
 maos-spirit-sdk = { path = "../maos-spirit-sdk", optional = true, features = ["spirit_test"] }
 
 [features]

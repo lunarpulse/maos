@@ -52,6 +52,17 @@ use super::redaction::{CorpusBackedRedactionPolicy, RedactionPolicy};
 
 mod erasure_sweep;
 pub use erasure_sweep::{ErasureSweep, SweepCompletion};
+// E36 story 36.2-A: the one log-connection opener and the evidence-store byte counter; dormant, not called by the Host yet.
+mod log_connection;
+pub use log_connection::{
+    open_log_connection, open_log_connection_with_busy_timeout, LogRole, DEFAULT_BUSY_TIMEOUT_MS,
+    TLOG_WRITER_FUNCTION,
+};
+mod store_counter;
+pub use store_counter::{
+    charge_row, evidence_store_bytes, live_bytes_outside_store, release_row, row_cost,
+    ROW_OVERHEAD_BYTES,
+};
 mod rotation;
 pub use rotation::{
     group_hex, RotationError, RotationOutcome, SealedSegment, SealerAlreadyInstalled, SegmentRef,

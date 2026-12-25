@@ -72,6 +72,8 @@ gates = [
     "check-outbound-sites",
     # E36 story 36.0 — frozen golden fixtures are byte-identical, never edited, and committed before the code they pin; a step of `xtask-gates` (full-history checkout).
     "check-fixture-frozen",
+    # E36 story 36.2-A — every place production code opens a SQLite database against `xtask/log-openers.toml`; freezes today's call sites only (E36-REQ-155/156 are proved by story 36.2-B); a step of `xtask-gates`.
+    "check-log-openers",
     # Story 8.8 AC3 — cross-Host A2A sender-completeness (no unclassified
     # consent_envelope reaches the router-entry seam); GREEN-at-HEAD precondition
     # for the fail-closed flip (never flipped-while-red).

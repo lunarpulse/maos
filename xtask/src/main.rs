@@ -68,6 +68,7 @@ mod check_env_contract;
 mod check_equiv_fixture_provenance;
 mod check_failure_modes;
 mod check_fixture_frozen;
+mod check_log_openers;
 mod check_outbound_sites;
 use xtask::check_error_catalog;
 mod check_fr47;
@@ -567,6 +568,12 @@ enum Commands {
         /// Print the tree digest of the registered fixture with this id (for the author at freeze time).
         #[arg(long, value_name = "ID")]
         print_digest: Option<String>,
+    },
+    /// E36 story 36.2-A — every place production code opens a SQLite database (`Connection::open*`, `ATTACH`, wrappers) against `xtask/log-openers.toml`; freezes today's call sites, does not prove E36-REQ-155 or E36-REQ-156.
+    #[command(name = "check-log-openers")]
+    CheckLogOpeners {
+        #[arg(long)]
+        json: bool,
     },
     /// Epic 4 retro §A4 — pub fields with `Construct via ::new` doc-attr MUST have a matching `::new` impl.
     CheckPubFieldConstructors {
@@ -1471,6 +1478,10 @@ fn main() {
         Commands::CheckFixtureFrozen { json, print_digest } => {
             let workspace_root = std::env::current_dir().expect("failed to get current dir");
             check_fixture_frozen::run(&workspace_root, json, print_digest.as_deref())
+        }
+        Commands::CheckLogOpeners { json } => {
+            let workspace_root = std::env::current_dir().expect("failed to get current dir");
+            check_log_openers::run(&workspace_root, json)
         }
         Commands::CheckPubFieldConstructors { json } => check_pub_field_constructors::run(json),
         Commands::CheckCompositionRootCompleteness {
