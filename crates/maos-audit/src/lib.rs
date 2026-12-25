@@ -23,6 +23,7 @@ pub mod session;
 
 pub mod backup;
 pub mod evidence_key;
+pub mod host_signer;
 pub mod insertion;
 pub mod note;
 pub mod release_verify;

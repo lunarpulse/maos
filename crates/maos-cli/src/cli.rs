@@ -666,6 +666,38 @@ pub enum AuditQuery {
     /// outstanding redistills and each tail's cursor), deletes nothing that is not sealed and
     /// verified, and needs the operator audit key. Exit 0 sealed or nothing to seal, 1 refused.
     Rotate,
+    /// Story 36.2-D — sign a checkpoint head over everything leafed, now.
+    ///
+    /// Runs offline: it takes the cycle lock itself, so with a Host running it answers
+    /// `checkpoint_cycle_busy` (a running Host signs on its own interval). The evidence store
+    /// must be active (`maos serve` activates it). Prints the size and root of the head. Exit 0
+    /// signed or nothing new, 1 refused, 2 input error.
+    Checkpoint,
+    /// Story 36.2-D — resume the signer at a head the database reproduces.
+    ///
+    /// `--head` is a signed checkpoint note. Its signature must verify under the keys of this Host
+    /// (the policy is read from this process's environment: `MAOS_AUDIT_ACCEPT_ALGORITHMS`,
+    /// `MAOS_AUDIT_REQUIRED_SIGNATURES`) and the database's tree at its size must have its root.
+    /// The signer state is rewritten from that head, the tree store rewinds to it, a signed
+    /// resume receipt is stored and every later checkpoint moves to the abandoned set; auditors
+    /// holding an abandoned head will see `inconsistent_head`. Below the latest signed size the
+    /// command refuses with `checkpoint_resume_would_abandon` unless `--abandon-later-heads`
+    /// is given. Needs the Host stopped (`checkpoint_cycle_busy` otherwise).
+    Resume {
+        /// The signed checkpoint note to resume at.
+        #[arg(long)]
+        head: std::path::PathBuf,
+        /// Abandon every checkpoint above the resumed size.
+        #[arg(long)]
+        abandon_later_heads: bool,
+    },
+    /// Story 36.2-D — start a new origin: the only way to a new `log_id`.
+    ///
+    /// Keeps the old signer state as a marked copy, mints a new `log_id`, rebuilds the tree store
+    /// and runs the backfill with a new backfill receipt. Continuity with every earlier head ends:
+    /// an auditor holding an earlier head cannot check this log against it. Needs the Host
+    /// stopped (`checkpoint_cycle_busy` otherwise).
+    NewOrigin,
     /// Story 22-6 — verify the segment chain of an audit segment directory.
     ///
     /// Reports a missing, reordered or forked segment, a digest that does not match its file

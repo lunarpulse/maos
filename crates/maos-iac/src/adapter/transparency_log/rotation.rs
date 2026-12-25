@@ -31,7 +31,7 @@ pub const SEGMENT_RESEALED_INTENT: &str = "audit.segment.resealed";
 
 const COPY_WINDOW: i64 = 4096;
 const RECOPY_ATTEMPTS: u32 = 3;
-const DAY_NS: u64 = 86_400_000_000_000;
+pub(super) const DAY_NS: u64 = 86_400_000_000_000;
 
 const LOG_COLUMNS: &str = "frame_id, timestamp_ns, spirit_pid, from_spirit_id, to_spirit_id, \
     boot_nonce, capability_token, kind, intent, correlation_id, payload_redacted, origin";
@@ -219,6 +219,13 @@ pub struct SealedSegment {
 /// refuses to rotate and the live log simply keeps growing.
 pub trait SegmentSealer: Send + Sync + std::fmt::Debug {
     fn seal(&self, request: &SegmentSealRequest) -> Result<SealedSegment, String>;
+
+    /// Check the signature of a manifest this sealer's key signs (the archived copy an expiry
+    /// keeps, E36-REQ-148). A sealer that cannot check one refuses, so an expiry that needs the
+    /// check never passes it by default.
+    fn verify_manifest(&self, _manifest: &[u8]) -> Result<(), String> {
+        Err("this segment sealer cannot verify a manifest signature".into())
+    }
 }
 
 /// A segment sealer is already installed on this adapter.
@@ -246,6 +253,17 @@ pub enum RotationError {
     KeepBelowFloor(u64),
     #[error("segment {0} is unavailable: {1}")]
     SegmentUnavailable(u64, String),
+    /// An expiry refused with one of the retention codes; nothing of the segment was deleted.
+    #[error("retention refused ({code}, segment {seq:?}): {detail}")]
+    Retention {
+        code: &'static str,
+        seq: Option<u64>,
+        detail: String,
+    },
+    /// The archived manifest is missing, differs from the registry digest or fails its signature:
+    /// neither source was unlinked (E36-REQ-191).
+    #[error("the archived manifest of segment {0} cannot be used: {1}; nothing was unlinked")]
+    Archive(u64, String),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -401,7 +419,7 @@ impl TransparencyLogAdapter {
             .collect())
     }
 
-    fn open_segment(&self, segment: &SegmentRef) -> Result<Connection, AuditError> {
+    pub(super) fn open_segment(&self, segment: &SegmentRef) -> Result<Connection, AuditError> {
         let dir = self.segments_dir.as_ref().ok_or_else(|| {
             AuditError::Io(io_error("this Transparency Log has no segment directory"))
         })?;
@@ -1015,6 +1033,11 @@ impl TransparencyLogAdapter {
                     record.sealed_at_ns,
                 ],
             )?;
+            // The registry changed: a tree window read before this commit is discarded.
+            if maos_tlog::store_active(&transaction).map_err(scrub_protocol::evidence_error)? {
+                maos_tlog::bump_registry_generation(&transaction)
+                    .map_err(scrub_protocol::evidence_error)?;
+            }
             transaction.commit()?;
             Ok(true)
         })();
@@ -1027,99 +1050,9 @@ impl TransparencyLogAdapter {
         Ok(sealed)
     }
 
-    // ── expiry ───────────────────────────────────────────────────────────────
+    // ── expiry: the state machine is in `expiry.rs`; this is its subject scan ──
 
-    /// Delete whole sealed segments older than `keep_days` (floor 90). A segment that holds a
-    /// frame of a legal-held principal or of a principal with an open erasure is kept. Each
-    /// expiry journals `audit.segment.expired` BEFORE the unlink. Returns the expired seqs.
-    pub fn expire_segments(&self, keep_days: u64, now_ns: u64) -> Result<Vec<u64>, RotationError> {
-        if keep_days < KEEP_FLOOR_DAYS {
-            return Err(RotationError::KeepBelowFloor(keep_days));
-        }
-        // Lock order: the erasure flock, then the gate, as every scrub takes them.
-        let _erasure = self.erasure_flock()?;
-        let _gate = self.gate();
-        let dir = self
-            .segments_dir
-            .clone()
-            .ok_or(RotationError::NoSegmentDirectory)?;
-        // A segment a sealed scrub has not finished is never expired: the new file no longer
-        // names the principal, so nothing else would keep it, and recovery needs it.
-        let pending: Vec<i64> = {
-            let inner = self.inner.lock();
-            maos_tlog::op::pending_ops(&inner.conn)
-                .map_err(scrub_protocol::evidence_error)?
-                .into_iter()
-                .map(|op| op.seq)
-                .collect()
-        };
-        let threshold = now_ns.saturating_sub(keep_days.saturating_mul(DAY_NS)) as i64;
-        let segments = self.segment_registry()?;
-        let candidates: Vec<&SegmentRef> = segments
-            .iter()
-            .filter(|s| s.expired_at_ns.is_none() && s.max_timestamp_ns < threshold)
-            .filter(|s| !pending.contains(&(s.seq as i64)))
-            .collect();
-        if candidates.is_empty() {
-            return Ok(Vec::new());
-        }
-        // Fail closed: holds that cannot be read, or an open erasure with no readable subject.
-        let mut protected: Vec<String> = self
-            .list_legal_holds()?
-            .into_iter()
-            .map(|hold| hold.principal_id)
-            .collect();
-        let open = self.outstanding_forget_intents(None)?;
-        if open.iter().any(|(_, principal, _)| principal.is_none()) {
-            return Ok(Vec::new());
-        }
-        protected.extend(open.into_iter().filter_map(|(_, principal, _)| principal));
-        let mut expired = Vec::new();
-        for segment in candidates {
-            let sealed = self.open_segment(segment)?;
-            if protected
-                .iter()
-                .any(|principal| Self::segment_mentions(&sealed, principal).unwrap_or(true))
-            {
-                continue;
-            }
-            drop(sealed);
-            self.journal(
-                SEGMENT_EXPIRED_INTENT,
-                serde_json::json!({
-                    "seq": segment.seq,
-                    "manifest_sha256": group_hex(&segment.manifest_sha256),
-                    "first_rowid": segment.first_rowid,
-                    "last_rowid": segment.last_rowid,
-                    "rows": segment.row_count,
-                }),
-            );
-            for name in [segment.file_name(), segment.manifest_name()] {
-                match std::fs::remove_file(dir.join(name)) {
-                    Ok(()) => {}
-                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-                    Err(error) => return Err(error.into()),
-                }
-            }
-            let mut inner = self.inner.lock();
-            let transaction = inner
-                .conn
-                .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-            transaction.execute(
-                "UPDATE transparency_log_segments SET expired_at_ns = ?1 WHERE seq = ?2",
-                rusqlite::params![now_ns as i64, segment.seq as i64],
-            )?;
-            transaction.execute(
-                "DELETE FROM transparency_log_sealed_ids WHERE segment_seq = ?1",
-                [segment.seq as i64],
-            )?;
-            transaction.commit()?;
-            expired.push(segment.seq);
-        }
-        Ok(expired)
-    }
-
-    fn segment_mentions(sealed: &Connection, principal: &str) -> rusqlite::Result<bool> {
+    pub(super) fn segment_mentions(sealed: &Connection, principal: &str) -> rusqlite::Result<bool> {
         let mut statement = sealed.prepare(
             "SELECT kind, payload_redacted FROM transparency_log \
              WHERE kind IN (28, 29) OR instr(payload_redacted, CAST(?1 AS BLOB)) > 0",

@@ -119,6 +119,11 @@ struct Cfg {
     second_rate: f64,
     wal_reader: bool,
     allow_tmpfs: bool,
+    /// `steady` or `backfill`: run the real checkpoint cycle task of the Host (story 36.2-D) through
+    /// the adapter at the production constants. Absent: the baseline, no evidence store.
+    cycle: Option<String>,
+    /// The signing interval of the cycle task (the heavier 10 s load of the spike by default).
+    cycle_interval_secs: u64,
 }
 
 impl Cfg {
@@ -141,8 +146,21 @@ impl Cfg {
             second_rate: args.take("second-writer-rate", 0.2)?,
             wal_reader: args.take_switch("wal-reader", true)?,
             allow_tmpfs: args.take_switch("allow-tmpfs", false)?,
+            cycle: args.take_opt("cycle"),
+            cycle_interval_secs: args.take("cycle-interval-secs", 10)?,
         };
         args.finish()?;
+        if let Some(load) = &cfg.cycle {
+            if load != "steady" && load != "backfill" {
+                return Err(format!("--cycle: expected steady or backfill, got {load:?}"));
+            }
+            if (load == "backfill") != (cfg.prefill > 0 || cfg.prefill_from.is_some()) {
+                return Err(
+                    "--cycle backfill needs a pre-filled log (--prefill or --prefill-from) and --cycle steady needs none"
+                        .into(),
+                );
+            }
+        }
         if cfg.producers == 0 || cfg.rows == 0 || cfg.second_rate <= 0.0 {
             return Err("--producers, --rows and --second-writer-rate must be positive".into());
         }
@@ -150,7 +168,10 @@ impl Cfg {
     }
 
     fn mode(&self) -> String {
-        "baseline".into()
+        match &self.cycle {
+            None => "baseline".into(),
+            Some(load) => format!("cycle-{load}"),
+        }
     }
 }
 
@@ -820,6 +841,70 @@ fn dir_bytes(dir: Option<&Path>, suffix: &str) -> u64 {
         .sum()
 }
 
+/// The cycle task on its own thread, with the flag that ends it.
+struct CycleTask {
+    shutdown: Arc<AtomicBool>,
+    thread: std::thread::JoinHandle<()>,
+}
+
+/// The seed of the harness's evidence key: the signature work is real, the key is a test key.
+const CYCLE_SEED: [u8; 32] = [0x36; 32];
+
+fn start_cycle(tl: &Arc<TransparencyLogAdapter>, audit_dir: &Path, interval_secs: u64) -> CycleTask {
+    use maos_audit::host_signer::HostEvidenceSigner;
+    use maos_kernel_core::iac::transparency_log::CheckpointInterval;
+    let signer = Arc::new(HostEvidenceSigner::new(
+        audit_dir.to_path_buf(),
+        None,
+        Box::new(|| Ok(CYCLE_SEED)),
+    ));
+    let shutdown = Arc::new(AtomicBool::new(false));
+    let thread = {
+        let (tl, shutdown) = (Arc::clone(tl), Arc::clone(&shutdown));
+        std::thread::spawn(move || {
+            let recorder = Arc::clone(&signer);
+            tl.run_checkpoint_loop(
+                CheckpointInterval::Every(Duration::from_secs(interval_secs)),
+                signer,
+                &move || recorder.record_keys(),
+                &shutdown,
+                &|line| eprintln!("cycle: {line}"),
+            );
+        })
+    };
+    CycleTask { shutdown, thread }
+}
+
+/// Stop the cycle task and read what it did from the database.
+fn finish_cycle(
+    task: CycleTask,
+    tl: &Arc<TransparencyLogAdapter>,
+    db: &Path,
+    load: &str,
+    interval_secs: u64,
+) -> Result<Value, String> {
+    task.shutdown.store(true, Ordering::SeqCst);
+    tl.request_checkpoint_stop();
+    task.thread
+        .join()
+        .map_err(|_| "the cycle task panicked".to_string())?;
+    let conn = open_like_adapter(db)?;
+    let count = |sql: &str| -> i64 { conn.query_row(sql, [], |r| r.get(0)).unwrap_or(0) };
+    let leafed = count("SELECT coalesce(leafed_through_id, 0) FROM tlog_state");
+    Ok(json!({
+        "load": load,
+        "interval_secs": interval_secs,
+        "leafed_through_id": leafed,
+        "rows_leafed": count("SELECT coalesce(leaf_count, 0) FROM tlog_state"),
+        "windows": (count("SELECT coalesce(leaf_count, 0) FROM tlog_state") as f64 / 1024.0).ceil(),
+        "backfill_done": count("SELECT coalesce(backfill_done, 0) FROM tlog_state"),
+        "backfill_target_id": count("SELECT coalesce(backfill_target_id, 0) FROM tlog_state"),
+        "checkpoints": count("SELECT count(*) FROM tlog_checkpoint"),
+        "receipts": count("SELECT count(*) FROM tlog_receipt WHERE kind = 'backfill'"),
+        "failed_rows": count("SELECT count(*) FROM transparency_log WHERE intent = 'checkpoint.failed'"),
+    }))
+}
+
 /// Live bytes per row, then bytes per row after rotating (almost) the whole log into one sealed
 /// segment through the adapter's own `rotate_through`, manifest included, plus the inputs of the
 /// disk-bound formula of contract.yaml `retention.disk_bound`.
@@ -980,7 +1065,18 @@ fn cmd_run(args: Args) -> Result<ExitCode, String> {
     let prefill_rows = count_rows(&db)?;
     let pragmas = effective_pragmas(&open_like_adapter(&db)?)?;
 
+    // The real cycle task: the loop `maos serve` runs, started on this adapter with the Host's own
+    // signer over a fixed seed. It activates the evidence store (a backfill of the pre-filled log
+    // for `backfill`) and runs while the producers append.
+    let cycle_task = cfg
+        .cycle
+        .as_ref()
+        .map(|_| start_cycle(&tl, tmp.path(), cfg.cycle_interval_secs));
     let m = measure(&cfg, &tl, &db)?;
+    let cycle_report = match cycle_task {
+        None => Value::Null,
+        Some(task) => finish_cycle(task, &tl, &db, cfg.cycle.as_deref().unwrap_or(""), cfg.cycle_interval_secs)?,
+    };
     let mut failures: Vec<String> = Vec::new();
     let mut lat = m.lat_ns.clone();
     lat.sort_unstable();
@@ -1074,6 +1170,7 @@ fn cmd_run(args: Args) -> Result<ExitCode, String> {
             "wal_frames": m.wal.0, "wal_frames_copied": m.wal.1,
         },
         "bytes": bytes,
+        "cycle": cycle_report,
     });
     eprintln!(
         "{}: {} commits in {secs:.1}s = {:.0}/s committed, {:.0}/s delivered; P50 {:.0} us, P99 {:.0} us, max {:.0} us; {} rows; synchronous={} journal_mode={} secure_delete={} page_size={} sqlite {}",

@@ -263,6 +263,93 @@ fault_injection = []
 holds = ["35-8.a"]
 owner = "E35"
 
+[[control]]
+id = "audit_retention"
+title = "Segment expiry"
+guards = "Expiry of a sealed audit segment (expiry.rs, E36 C-6, AD-30): one durable state machine (prepared, receipted, unlinking, done) that archives and checks the manifest, recomputes every leaf of the range against a covering signed root, signs an expiry receipt and stores the range's nodes and tiles inside one transaction that re-reads legal holds and open erasures, and only then unlinks. A destructive step needs PRAGMA synchronous at FULL."
+failure_mode = "closed"
+undecidable = "Expire nothing: a range that does not rebuild the signed root (retention_nodes_mismatch), a missing evidence or manifest key (retention_key_missing), a synchronous level below FULL (retention_durability), a hold or an open erasure that cannot be read, a missing covering head, an unfinished backfill or a continuity break each leave every file in place."
+switch = { key = "audit_keep_days", absent = "closed", ruling = "contract retention.host_key: absent means keep everything (PRD OD-3 A); no segment is expired" }
+codes = [
+  "retention_nodes_mismatch",
+  "retention_key_missing",
+  "retention_durability",
+]
+tests = [
+  "crates/maos-iac/src/adapter/transparency_log/tests/expiry_tests/machine.rs::a_dormant_host_expires_as_before_and_creates_no_tree_table",
+  "crates/maos-iac/src/adapter/transparency_log/tests/expiry_tests/machine.rs::a_hold_placed_before_the_authorising_transaction_stops_the_expiry_and_one_after_it_does_not",
+  "crates/maos-iac/src/adapter/transparency_log/tests/expiry_tests/proof.rs::the_tiles_of_a_retained_head_inside_an_aligned_block_are_exact_and_uncapped",
+  "crates/maos-iac/src/adapter/transparency_log/tests/expiry_tests/proof.rs::scrubbed_rows_of_the_range_verify_from_their_saved_commitment_and_need_no_salt",
+  "crates/maos-iac/src/adapter/transparency_log/tests/expiry_tests/proof.rs::a_missing_or_altered_archive_prevents_both_unlinks",
+  "crates/maos-bin/tests/expiry_evidence_36_2b2.rs::a_retained_expired_retained_bundle_built_from_a_real_store_verifies",
+]
+fault_injection = [
+  "crates/maos-iac/src/adapter/transparency_log/tests/expiry_tests/machine.rs::holds_that_cannot_be_read_expire_nothing",
+  "crates/maos-iac/src/adapter/transparency_log/tests/expiry_tests/machine.rs::a_hold_acquired_while_an_expiry_is_pending_does_not_stop_its_recovery",
+  "crates/maos-iac/src/adapter/transparency_log/tests/expiry_tests/machine.rs::a_segment_waits_for_a_covering_head_the_backfill_the_key_and_a_continuous_tree",
+  "crates/maos-iac/src/adapter/transparency_log/tests/expiry_tests/machine.rs::a_kill_at_every_step_resumes_without_a_broken_range_and_one_journal_row",
+  "crates/maos-iac/src/adapter/transparency_log/tests/expiry_tests/proof.rs::a_missing_source_manifest_is_accepted_only_because_the_archive_matches",
+  "crates/maos-iac/src/adapter/transparency_log/tests/expiry_tests/proof.rs::a_damaged_salt_a_missing_salt_or_a_damaged_node_ends_in_nodes_mismatch_before_either_unlink",
+  "crates/maos-iac/src/adapter/transparency_log/tests/expiry_tests/proof.rs::a_partially_backfilled_segment_is_not_expired",
+  "crates/maos-iac/src/adapter/transparency_log/tests/expiry_tests/proof.rs::the_second_expiry_builds_the_covering_root_from_the_first_ones_stored_nodes",
+  "crates/maos-iac/src/adapter/transparency_log/tests/expiry_tests/machine.rs::a_sealed_scrub_in_any_phase_keeps_its_segment_and_the_expiry_resumes_after_it",
+  "crates/maos-iac/src/adapter/transparency_log/tests/expiry_tests/machine.rs::a_synchronous_pragma_below_full_refuses_and_touches_nothing_on_both_paths",
+]
+holds = []
+owner = "E36"
+
+[[control]]
+id = "checkpoint_coverage"
+title = "Checkpoint coverage"
+guards = "The claim of coverage: the signed head over the Transparency Log (E36 C-2 and C-11, AD-26, AD-36) and, from story 36.3, the export of an evidence bundle that carries it. The cycle leafs rows in windows outside the append transaction, signs a head only if it extends the signer's last signed head, and writes the signer state file after the head's transaction. It guards the claim, not the append."
+failure_mode = "closed"
+undecidable = "Refuse the export and advertise no new head; appends continue under the log write control. A key that is unavailable, a store that cannot be read or written, a signer state that disagrees with the database, a segment file that is missing and a pending sealed operation each leave the previous head the latest and sign nothing beyond it."
+switch = { key = "audit_checkpoint_interval_secs", absent = "default", ruling = "contract tree_store.cycle.interval: absent means 60 s; `none` activates no evidence store and runs no cycle (a Host with no active evidence store behaves as before)" }
+codes = [
+  "checkpoint_key_unavailable",
+  "checkpoint_backfill_incomplete",
+  "checkpoint_store_unreadable",
+  "checkpoint_continuity_broken",
+  "checkpoint_cycle_busy",
+  "checkpoint_resume_would_abandon",
+  "evidence_export_erasure_open",
+  "evidence_export_no_head",
+  "evidence_store_diverged",
+  "evidence_export_raced_erasure",
+  "evidence_since_unavailable",
+  "evidence_export_archive_member_too_large",
+  "evidence_not_active",
+]
+tests = [
+  "crates/maos-tlog/src/tests/evidence.rs::activation_writes_marker_then_store_then_triggers_and_a_kill_after_each_continues_with_one_log_id",
+  "crates/maos-tlog/src/tests/evidence.rs::the_first_head_promotes_bootstrap_to_active_and_a_database_ahead_of_the_file_is_settled",
+  "crates/maos-tlog/src/tests/evidence.rs::only_the_five_signer_cases_break_continuity_and_every_other_state_reconciles",
+  "crates/maos-tlog/src/tests/evidence.rs::a_backfill_signs_exactly_one_receipt_and_ends_in_the_same_transaction",
+  "crates/maos-tlog/src/tests/evidence.rs::a_steady_backlog_of_more_than_16_windows_paces_by_the_backfill_gap",
+  "crates/maos-tlog/src/tests/evidence.rs::resume_rewinds_abandons_and_the_next_cycle_leafs_the_same_positions_again",
+  "crates/maos-tlog/src/tests/evidence.rs::the_store_answers_a_request_for_proof_or_says_why_it_cannot",
+  "crates/maos-iac/src/adapter/transparency_log/tests/checkpoint_tests/cycle.rs::a_started_adapter_signs_heads_over_sealed_segments_and_the_live_log",
+  "crates/maos-bin/tests/evidence_serve_36_2d.rs::a_real_start_signs_a_head_that_the_standalone_verifier_accepts",
+]
+fault_injection = [
+  "crates/maos-iac/src/adapter/transparency_log/tests/checkpoint_tests/cycle.rs::a_key_removed_mid_run_keeps_appending_and_writes_one_failed_row_and_one_recovered_row",
+  "crates/maos-tlog/src/tests/evidence.rs::a_database_that_does_not_reproduce_its_signed_root_is_not_reconciled",
+  "crates/maos-tlog/src/tests/cycle.rs::a_backfill_killed_after_any_window_resumes_at_leafed_through_id_up_to_the_target",
+  "crates/maos-tlog/src/tests/evidence.rs::the_first_head_promotes_bootstrap_to_active_and_a_database_ahead_of_the_file_is_settled",
+  "crates/maos-tlog/src/tests/evidence.rs::a_full_disk_at_a_window_keeps_the_previous_head_and_advertises_no_new_one",
+  "crates/maos-tlog/src/tests/cycle.rs::counters_are_read_before_the_rows_so_a_scrub_in_between_discards_the_window",
+  "crates/maos-tlog/src/tests/cycle.rs::a_leafed_row_that_was_scrubbed_keeps_its_leaf_through_its_shredded_commitment",
+  "crates/maos-tlog/src/tests/cycle.rs::a_window_blocked_by_a_tlog_op_stops_later_windows_and_heads_not_earlier_ones",
+  "crates/maos-tlog/src/tests/evidence.rs::a_head_covers_the_captured_target_under_a_saturating_append_load",
+  "crates/maos-iac/src/adapter/transparency_log/tests/checkpoint_tests/cycle.rs::a_forced_checkpoint_waits_for_neither_the_erasure_flock_nor_a_backfill",
+  "crates/maos-iac/src/adapter/transparency_log/tests/checkpoint_tests/downgrade.rs::the_five_downgrade_cases_land_at_their_documented_detection_points",
+  "crates/maos-tlog/src/tests/evidence.rs::only_the_five_signer_cases_break_continuity_and_every_other_state_reconciles",
+  "crates/maos-tlog/src/tests/evidence.rs::the_cycle_lock_excludes_a_second_runner_and_a_killed_owner_frees_it",
+  "crates/maos-tlog/src/tests/evidence.rs::a_second_writer_and_a_pinned_wal_reader_do_not_stop_the_cycle",
+]
+holds = []
+owner = "E36"
+
 [[hole]]
 id = 1
 name = "outbound"
@@ -365,3 +452,17 @@ ignore = []
 [[family]]
 prefix = "host_config_remote_door_"
 ignore = []
+
+[[family]]
+prefix = "retention_"
+ignore = []
+
+[[family]]
+prefix = "checkpoint_"
+# Not refusal codes: a measurement key of the append harness and the cycle's own metric names.
+ignore = ["checkpoint_txn_ns", "checkpoint_required"]
+
+[[family]]
+prefix = "evidence_"
+# Not refusal codes: names of counters and reports of the evidence tooling.
+ignore = ["evidence_passed", "evidence_runs", "evidence_rate"]

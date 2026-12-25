@@ -1057,6 +1057,11 @@ pub const MAOS_ENV_REGISTRY: &[EnvVar] = &[
         stability: EnvStability::UserFacing,
     },
     EnvVar {
+        name: "MAOS_AUDIT_CHECKPOINT_INTERVAL_SECS",
+        purpose: "Seconds, 10 to 86400, between the signed checkpoint heads `maos serve` writes over the Transparency Log, or `none` to run no checkpoint cycle and activate no evidence store; unset means 60 (the Host file's audit_checkpoint_interval_secs key; Story 36.2-D)",
+        stability: EnvStability::UserFacing,
+    },
+    EnvVar {
         name: "MAOS_AUDIT_REQUIRED_SIGNATURES",
         purpose: "Valid signatures, 1 to 16, a checkpoint head needs from distinct pinned keys when the Host verifies it; unset means 1 (the Host file's audit_required_signatures key; Story 36.2-C)",
         stability: EnvStability::UserFacing,

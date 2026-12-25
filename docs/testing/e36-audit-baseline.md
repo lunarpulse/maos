@@ -1,6 +1,6 @@
 # Epic 36 audit baseline and append-cost spike record (story 36.0)
 
-Status: **measured; the spike verdict is FAIL** (session of 2026-12-24, commit `98d677e7`, workstation
+Status: **measured; the spike verdict is FAIL (section 8 re-measures on the real cycle)** (session of 2026-12-24, commit `98d677e7`, workstation
 assumption of OD-10). `steady` passes; `backfill` at the 20 ms window gap fails all three measures
 on the paired condition; `backfill@200` (information) stays inside every bound. The machine was
 not quiet during the session (section 2), which is why the rule carries a paired condition
@@ -425,3 +425,40 @@ PY
 - Operator decision on the FAIL (section 6), 2026-12-24: OD-15 A: backfill windows start at least 200 ms after the previous window ended (17M rows about an hour, 56M about four hours); steady catch-up stays 20 ms; the figures hold for the measured machine and load only; 36.2-D re-measures on the real implementation with the committed rule and a failure there stops that story.
 - If `cargo fmt` rewraps the harness, regenerate the patch from the formatted tree:
   `git apply docs/testing/e36-append-cost-spike.patch; git add -N crates/maos-bench/src/bin/audit_append_harness/spike.rs; cargo fmt -p maos-bench -p maos-iac; git diff -- Cargo.lock crates/maos-bench/Cargo.toml crates/maos-bench/src/bin/audit_append_harness/main.rs crates/maos-bench/src/bin/audit_append_harness/spike.rs crates/maos-iac/src/adapter/transparency_log.rs > docs/testing/e36-append-cost-spike.patch; git apply -R docs/testing/e36-append-cost-spike.patch` (run with the harness already committed, so the diff holds only the patch).
+
+## 8. Re-measurement on the real cycle (story 36.2-D, load definition)
+
+Status: **prepared, not yet run.** The paired run is hours long and is made on the named machine of
+OD-10 after the story's code is built; its report is added here and its JSON committed beside
+`e36-paired-run.json`. A failure stops the story for an operator decision; the next lever is a larger
+backfill gap, never the 20 ms.
+
+What changed in the load definition, and nothing else:
+
+| Item | Spike (section 6) | Real cycle (this section) |
+|---|---|---|
+| What runs beside the producers | the patched spike code, `--spike steady\|backfill` | the cycle task `maos serve` runs (`TransparencyLogAdapter::run_checkpoint_loop`), started by the committed harness with `--cycle steady\|backfill` over the Host's own signer (a fixed test seed): activation, the raw reader over sealed segments and the live log, one transaction per window under the fair mutex, heads, the backfill receipt and the signer file |
+| Binaries of a pair | a baseline build and a patched build | any build of the harness without `--cycle` (the baseline: no evidence store) and the committed harness with it; both may be the same binary |
+| `steady` | a cycle every 10 s | the same: `--cycle steady --cycle-interval-secs 10` (the production default is 60 s, so the measured load is the heavier one); the log starts empty, so every window is steady, and the production steady gap (20 ms start to start) and the backlog rule (a backlog of more than 16 windows paces by the backfill gap) apply |
+| `backfill` | windows at a 20 ms gap, informational variants `backfill@<ms>` | windows at the production backfill gap, 200 ms after the end of the previous window; no variant: the gap is a constant of the cycle code and no flag changes it. The log is pre-filled by the harness's formula (`--backfill-prefill`, default 1.1 x 5,120 rows/s x the slowest run, about 6 million rows) and the cycle backfills it while the producers append |
+| Interference | a second writer process and a pinned WAL reader | unchanged |
+| Rule | five pairs, counterbalanced, allowed regression max(10%, baseline spread) per measure, median paired regression at most 10%, no pass beyond the bound in the other direction | unchanged |
+| Report of the cycle | `spike` object (windows, mutex wait, transaction times) | `cycle` object: `windows`, `rows_leafed`, `checkpoints`, `backfill_done`, `leafed_through_id`, `backfill_target_id`, `receipts`, `failed_rows` (a run with a `checkpoint.failed` row fails the row-count check) |
+
+Commands (replace the build steps of section 3 step 3: no patch is applied):
+
+```sh
+cargo build --release -p maos-bench --features kernel_measurement --bin audit_append_harness
+cp target/release/audit_append_harness target/e36/harness-real
+# baseline: the same binary, run without --cycle
+target/e36/harness-real compare \
+  --baseline target/e36/harness-real --spike target/e36/harness-real \
+  --pairs 5 --loads steady,backfill --cycle-interval-secs 10 \
+  --dir /mnt/build/e36-run --out docs/testing/e36-paired-run-real-cycle.json
+```
+
+Also recorded with the report: resident memory of the cycle process while it backfills (the
+window holds up to 1,024 rows with no bound by bytes in the contract; the committed reader stops a
+window at 32 MiB of payload, `WINDOW_BYTES_CAP`, and the measurement says whether that figure is
+needed), the interval and the catch-up gap the run used, and the bytes per row including
+checkpoint data against the disk bound of section 5.

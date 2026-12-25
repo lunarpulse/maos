@@ -65,7 +65,27 @@ pub use scrub_protocol::{
     ScrubClock, ScrubReport, SignerAlreadyInstalled, DEFAULT_SCRUB_TRUNCATE_WAIT,
     ENV_SCRUB_TRUNCATE_WAIT_SECS, ERASURE_CLAIM,
 };
+// E36 story 36.2-D: what the Host, `maosctl` and the benchmark need of the evidence store, at one path.
+pub use maos_tlog::activate::NewOrigin;
+pub use maos_tlog::continuity::{BreakCase, ContinuityBreak};
+pub use maos_tlog::resume::{ResumeHead, ResumeOutcome};
+pub use maos_tlog::since::{Since, Unavailable};
+pub use maos_tlog::{signer_state, CycleReport, PublishedHead, Stop};
+mod checkpoint;
+pub use checkpoint::{
+    parse_checkpoint_interval, BackfillProgress, CheckpointFailure, CheckpointInterval,
+    EvidenceError, EvidenceMode, EvidenceStart, EvidenceState, Recomputed, SegmentFault,
+    DEFAULT_CHECKPOINT_INTERVAL, ENV_CHECKPOINT_INTERVAL_SECS, WINDOW_BYTES_CAP,
+};
 mod rotation;
+mod expiry;
+#[cfg(test)]
+#[path = "transparency_log/tests/expiry_tests/mod.rs"]
+mod expiry_tests;
+#[cfg(test)]
+#[path = "transparency_log/tests/checkpoint_tests/mod.rs"]
+mod checkpoint_tests;
+pub use expiry::{ExpiryReport, ExpirySkip};
 pub use rotation::{
     group_hex, RotationError, RotationOutcome, SealedSegment, SealerAlreadyInstalled, SegmentRef,
     SegmentSealRequest, SegmentSealer, KEEP_FLOOR_DAYS, SEGMENTS_DIR_NAME, SEGMENT_EXPIRED_INTENT,
@@ -882,6 +902,8 @@ pub struct TransparencyLogAdapter {
     forget_fence: Option<std::sync::Arc<maos_domain::forget_fence::ForgetFence>>,
     /// Story 36.2-B — the evidence signer, the truncate wait and the recovery state of scrubs.
     scrub_rt: scrub_protocol::ScrubRuntime,
+    /// Story 36.2-D — the evidence runtime: the cycle lock, the signer, the cycle state and the status.
+    checkpoint_rt: checkpoint::CheckpointRuntime,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1008,6 +1030,7 @@ impl TransparencyLogAdapter {
             active_erasures: Default::default(),
             forget_fence: None,
             scrub_rt: Default::default(),
+            checkpoint_rt: Default::default(),
         }
     }
 
@@ -1213,6 +1236,7 @@ impl TransparencyLogAdapter {
             active_erasures: Default::default(),
             forget_fence: Some(maos_domain::forget_fence::for_log(path)),
             scrub_rt: Default::default(),
+            checkpoint_rt: Default::default(),
         }
     }
 
@@ -1273,6 +1297,7 @@ impl TransparencyLogAdapter {
             active_erasures: Default::default(),
             forget_fence: None,
             scrub_rt: Default::default(),
+            checkpoint_rt: Default::default(),
         }
     }
 
@@ -2620,10 +2645,18 @@ impl TransparencyLogAdapter {
         &self,
         only: Option<&str>,
     ) -> Result<Vec<([u8; 16], Option<String>, Option<String>)>, AuditError> {
+        Self::outstanding_forget_intents_on(&self.inner.lock().conn, only)
+    }
+
+    /// [`Self::outstanding_forget_intents`] on a connection the caller already holds (inside a
+    /// transaction, for the expiry that re-reads open erasures where it authorises).
+    #[allow(clippy::type_complexity)]
+    pub(super) fn outstanding_forget_intents_on(
+        conn: &Connection,
+        only: Option<&str>,
+    ) -> Result<Vec<([u8; 16], Option<String>, Option<String>)>, AuditError> {
         let key = only.map(|p| Self::grouped_hex(p.as_bytes()));
-        let inner = self.inner.lock();
-        let mut stmt = inner
-            .conn
+        let mut stmt = conn
             .prepare_cached(
                 "SELECT i.frame_id, i.payload_redacted \
                  FROM transparency_log i INDEXED BY idx_tlog_forget_intent \

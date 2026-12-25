@@ -2798,6 +2798,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         Arc::clone(&transparency_log),
         tokio_util::sync::CancellationToken::new(),
     );
+    // Story 36.2-D — the evidence store: activation, backfill and the checkpoint cycle, in
+    // `maos serve` only. It activates once boot recovery has finished every sealed scrub.
+    let _evidence_cycle = maos_bin::evidence_cycle::spawn_evidence_cycle(
+        Arc::clone(&transparency_log),
+        host_boot.is_some(),
+    );
 
     // Story 13.5c — single composition root.  A `cohort-a2a-daemon` process
     // already ran this entire root; it must NOT open a second Transparency Log

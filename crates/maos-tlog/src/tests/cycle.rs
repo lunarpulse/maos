@@ -725,9 +725,16 @@ struct MovingSigner(std::path::PathBuf);
 impl crate::Signer for MovingSigner {
     fn sign(
         &self,
-        _purpose: crate::Purpose<'_>,
+        purpose: crate::Purpose<'_>,
         _message: &[u8],
     ) -> Result<Vec<crate::KeySignature>, String> {
+        // The backfill receipt of the cycle is signed first; only the head is moved under.
+        if !matches!(purpose, crate::Purpose::Note { .. }) {
+            return Ok(vec![crate::KeySignature {
+                public_key: [1; 32],
+                signature: [2; 64],
+            }]);
+        }
         Connection::open(&self.0)
             .and_then(|conn| {
                 conn.execute(

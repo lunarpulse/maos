@@ -77,6 +77,72 @@ impl ScrubReceipt<'_> {
     }
 }
 
+/// Domain prefix of the backfill receipt.
+pub const BACKFILL_PREFIX: &str = "maos.receipt.backfill.v1\n";
+/// Domain prefix of the resume receipt.
+pub const RESUME_PREFIX: &str = "maos.receipt.resume.v1\n";
+
+/// What the one backfill receipt binds: the leaf count when the backfill reached its target and
+/// the digest of every reason-1 gap (E36-REQ-121, `receipts.digests.gaps_sha256`).
+#[derive(Debug, Clone, Copy)]
+pub struct BackfillReceipt<'a> {
+    pub log_id: &'a [u8; 16],
+    pub leaf_count_at_backfill: u64,
+    pub gaps_sha256: &'a Hash,
+    pub signed_at_size: u64,
+}
+
+impl BackfillReceipt<'_> {
+    pub fn body(&self) -> String {
+        format!(
+            "{BACKFILL_PREFIX}log_id={}\nleaf_count_at_backfill={}\ngaps_sha256={}\n\
+             signed_at_size={}\n",
+            hex(self.log_id),
+            self.leaf_count_at_backfill,
+            hex(self.gaps_sha256),
+            self.signed_at_size,
+        )
+    }
+}
+
+/// What a resume receipt binds (E36-REQ-209): the resumed head, the last abandoned one (`unknown`
+/// when the database holds none) and, as `signed_at_size`, the resumed size.
+#[derive(Debug, Clone, Copy)]
+pub struct ResumeReceipt<'a> {
+    pub log_id: &'a [u8; 16],
+    pub resumed_size: u64,
+    pub resumed_root: &'a Hash,
+    pub abandoned: Option<(u64, &'a Hash)>,
+}
+
+impl ResumeReceipt<'_> {
+    pub fn body(&self) -> String {
+        let (size, root) = match self.abandoned {
+            Some((size, root)) => (size.to_string(), hex(root)),
+            None => ("unknown".to_owned(), "unknown".to_owned()),
+        };
+        format!(
+            "{RESUME_PREFIX}log_id={}\nresumed_size={}\nresumed_root={}\nabandoned_size={size}\n\
+             abandoned_root={root}\nsigned_at_size={}\n",
+            hex(self.log_id),
+            self.resumed_size,
+            hex(self.resumed_root),
+            self.resumed_size,
+        )
+    }
+}
+
+/// Lowercase hex to bytes, for the stores that keep a key or a digest as text.
+pub fn unhex(text: &str) -> Option<Vec<u8>> {
+    if text.len() % 2 != 0 || !text.is_ascii() {
+        return None;
+    }
+    text.as_bytes()
+        .chunks(2)
+        .map(|pair| u8::from_str_radix(std::str::from_utf8(pair).ok()?, 16).ok())
+        .collect()
+}
+
 /// The canonical `receipts.jsonl` line of a signed receipt, without its LF.
 pub fn receipt_line(kind: &str, body: &str, key_id: &str, signature: &[u8; 64]) -> String {
     format!(

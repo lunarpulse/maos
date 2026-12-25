@@ -5,7 +5,9 @@
 //! seed (region-derived when the Host has a region). With no key, rotation is refused with a
 //! typed line and the live log keeps growing; logging never fails because of sealing.
 
-use maos_audit::segment::{seal_segment, SealParams};
+use maos_audit::segment::{
+    expected_pubkey, parse_manifest, seal_segment, verify_manifest_signature, SealParams,
+};
 use maos_domain::region::Region;
 use maos_iac::adapter::transparency_log::{
     RotationError, RotationOutcome, SealedSegment, SegmentSealRequest, SegmentSealer,
@@ -124,6 +126,15 @@ impl SegmentSealer for DaemonSealer {
                 manifest_sha256,
             })
             .map_err(|error| error.to_string())
+    }
+
+    /// The signature check of a manifest this Host's audit key signs, for the copy an expiry
+    /// archives: the key is the one that signs for the region the manifest claims.
+    fn verify_manifest(&self, manifest: &[u8]) -> Result<(), String> {
+        let parsed = parse_manifest(manifest).map_err(|error| error.to_string())?;
+        let key = expected_pubkey(&self.seed, parsed.region.as_deref())
+            .map_err(|error| error.to_string())?;
+        verify_manifest_signature(&parsed, &key).map_err(|error| error.to_string())
     }
 }
 

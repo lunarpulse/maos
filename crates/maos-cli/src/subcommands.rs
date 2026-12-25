@@ -3337,6 +3337,12 @@ fn audit_dispatch(query_kind: &Option<AuditQuery>, color: ColorChoice) -> ExitCo
             trust,
         }) => audit_verify_bundle(bundle, pubkey.as_deref(), seed.as_ref(), trust.as_ref()),
         Some(AuditQuery::Rotate) => audit_rotate(),
+        Some(AuditQuery::Checkpoint) => crate::evidence::checkpoint(),
+        Some(AuditQuery::Resume {
+            head,
+            abandon_later_heads,
+        }) => crate::evidence::resume(head, *abandon_later_heads),
+        Some(AuditQuery::NewOrigin) => crate::evidence::new_origin(),
         Some(AuditQuery::VerifySegments {
             dir,
             log,
@@ -4746,10 +4752,14 @@ fn audit_trust_file(
                 .map_err(|e| e.to_string())?,
         ])
     })();
-    let keys = match pinned {
+    let mut keys = match pinned {
         Ok(keys) => keys,
         Err(why) => return fail(why),
     };
+    // Keys this Host stopped signing with (a replaced seed): `valid_through_size` for an
+    // evidence key, `retired` with no size for a manifest key (E36-REQ-184).
+    let retired = crate::evidence::recorded_pins(&origin, &keys);
+    keys.extend(retired);
     let file = match maos_audit::trust_file::TrustFile::for_host(&origin, keys, &policy) {
         Ok(file) => file,
         Err(e) => return fail(e.to_string()),
@@ -5748,7 +5758,7 @@ fn sort_value_with_depth_limit(
 /// Tenant routing is explicit: only an active collective tier plus a
 /// non-empty canonical home team selects a shard. Untenanted commands retain
 /// the historical global path.
-fn default_transparency_log_path() -> PathBuf {
+pub(crate) fn default_transparency_log_path() -> PathBuf {
     let home_team = std::env::var("MAOS_LOOM_HOME_TEAM").ok();
     let collective_configured = std::env::var_os("MAOS_LOOM_POSTGRES").is_some();
     let path = maos_audit::transparency_log_path_for_tenant_mode(
