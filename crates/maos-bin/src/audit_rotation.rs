@@ -133,7 +133,7 @@ pub fn recover_scrubs(tl: &TransparencyLogAdapter) {
     }
     tl.retry_scrub_wal_truncate();
     let _ = ensure_sealer(tl);
-    let message = match tl.recover_interrupted_scrubs() {
+    let scrub = match tl.recover_interrupted_scrubs() {
         Ok(report) => report
             .stalled
             .first()
@@ -141,15 +141,20 @@ pub fn recover_scrubs(tl: &TransparencyLogAdapter) {
         Err(error) => Some(format!("maos: sealed scrub recovery failed: {error}")),
     };
     // An expiry whose receipt is committed is finished whatever `audit_keep_days` says now
-    // (E36-REQ-190): a kill in the middle of an unlink must not wait for the setting.
-    let message = message.or_else(|| match tl.resume_pending_expiries() {
+    // (E36-REQ-190): a kill in the middle of an unlink must wait neither for the setting nor for a
+    // scrub of another segment that cannot finish.
+    let expiry = match tl.resume_pending_expiries() {
         Ok(report) => report.skipped.first().map(|(seq, skip)| {
             format!(
                 "maos: audit segment {seq} has an unfinished expiry that cannot continue: {skip:?}"
             )
         }),
         Err(error) => Some(format!("maos: finishing an audit expiry failed: {error}")),
-    });
+    };
+    let message = match (scrub, expiry) {
+        (Some(scrub), Some(expiry)) => Some(format!("{scrub}\n{expiry}")),
+        (scrub, expiry) => scrub.or(expiry),
+    };
     if let Some(line) = changed(&LAST_STALL, message) {
         eprintln!("{line}");
     }
