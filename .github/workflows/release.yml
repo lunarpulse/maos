@@ -330,11 +330,27 @@ jobs:
           merge-multiple: true
       - name: Generate SHA256SUMS and sign
         run: |
-          cargo run -p xtask -- release-dry-run --manifest-only --dist-dir dist --targets x86_64-unknown-linux-gnu,aarch64-unknown-linux-gnu,aarch64-apple-darwin
+          set -euo pipefail
+          # Story 36.7 (OD-7 A, OD-8 A): `--evidence-phase binaries` lists every binary's CycloneDX
+          # SBOM and the step's SLSA provenance in SHA256SUMS before it is signed, and fails on an
+          # empty or unclassified subject inventory or a digest that disagrees. The recipes pin the
+          # hash of SHA256SUMS and its signature, so this must precede rendering.
+          cargo run -p xtask -- release-dry-run --manifest-only --evidence-phase binaries --release-name "$TAG" --dist-dir dist --targets x86_64-unknown-linux-gnu,aarch64-unknown-linux-gnu,aarch64-apple-darwin
           cargo run -p xtask -- release-verify --sign --key-env RELEASE_SIGNING_KEY --sha256sums dist/SHA256SUMS --output dist/SHA256SUMS.sig
         env:
+          TAG: ${{ steps.tag.outputs.tag }}
           RELEASE_SIGNING_KEY: ${{ secrets.RELEASE_SIGNING_KEY }}
           MAOS_RELEASE_PUBKEY: ${{ secrets.MAOS_RELEASE_PUBKEY }}
+      - name: Verify the binary evidence offline (first phase)
+        env:
+          MAOS_RELEASE_PUBKEY: ${{ secrets.MAOS_RELEASE_PUBKEY }}
+        run: |
+          set -euo pipefail
+          # The shipped verifier, scoped explicitly to the binary manifest: this phase has no
+          # packages yet. The full release is required again before publishing.
+          sudo apt-get update
+          sudo apt-get install -y python3-cryptography
+          python3 packaging/verify-release.py --directory dist --pubkey "$MAOS_RELEASE_PUBKEY" --require-evidence --binaries-only
       - name: "Guardrail: production pubkey must differ from dev seed"
         run: |
           cargo test -p maos-audit production_pubkey_must_differ_from_dev_seed
@@ -387,6 +403,18 @@ jobs:
             '
           done
           python3 packaging/assemble-release-packaging.py dist
+      - name: Generate SBOMs and provenance for packages, scripts and recipes
+        env:
+          TAG: ${{ steps.tag.outputs.tag }}
+        run: |
+          set -euo pipefail
+          # Story 36.7: packages (the binaries their archives install, compared with the signed
+          # inventory here on the producer; payload digests and their SBOM digests), both verifier scripts (zero
+          # third-party components) and recipes (provenance only) are listed in
+          # SHA256SUMS-packages with their companions, before that file is signed below. A missing
+          # standalone verifier already failed the assembly above.
+          sudo apt-get install -y rpm zstd
+          cargo run -p xtask -- release-dry-run --evidence-phase packages --release-name "$TAG" --dist-dir dist --targets x86_64-unknown-linux-gnu,aarch64-unknown-linux-gnu,aarch64-apple-darwin
       - name: Sign and self-verify package metadata and payloads
         env:
           RELEASE_SIGNING_KEY: ${{ secrets.RELEASE_SIGNING_KEY }}
@@ -394,6 +422,17 @@ jobs:
         run: |
           cargo run --locked -p xtask -- release-verify --sign --key-env RELEASE_SIGNING_KEY --sha256sums dist/SHA256SUMS-packages --output dist/SHA256SUMS-packages.sig
           cargo run --locked -p xtask -- release-verify --verify --sha256sums dist/SHA256SUMS-packages --sig dist/SHA256SUMS-packages.sig --artifacts-dir dist
+      - name: Verify release evidence offline (fails the release before publishing)
+        env:
+          MAOS_RELEASE_PUBKEY: ${{ secrets.MAOS_RELEASE_PUBKEY }}
+        run: |
+          set -euo pipefail
+          # Story 36.7 E36-REQ-49/50/51/52: the shipped offline verifier checks both signed sums
+          # files and every companion binding; the generator's own check then re-derives each
+          # binary SBOM through cargo and fails on a crate the SBOM lacks. Any failure stops the
+          # job before `Create GitHub Release`.
+          python3 packaging/verify-release.py --directory dist --pubkey "$MAOS_RELEASE_PUBKEY" --require-evidence
+          python3 packaging/release-evidence.py check --dist-dir dist --sums SHA256SUMS --sums SHA256SUMS-packages --targets x86_64-unknown-linux-gnu,aarch64-unknown-linux-gnu,aarch64-apple-darwin
       - name: Require the release notes file (rc and GA tags only)
         id: notes
         if: steps.tag.outputs.kind == 'rc' || steps.tag.outputs.kind == 'ga'
@@ -464,6 +503,9 @@ jobs:
             dist/maos.spec
             dist/debian-recipes.tar.gz
             dist/verify-release.py
+            dist/maos-verify-evidence.py
+            dist/*.cdx.json
+            dist/*.provenance.intoto.json
           fail_on_unmatched_files: true
           # The committed notes (`docs/release/<tag>.md`) come first; GitHub's generated
           # notes are appended after them (the action prepends `body` to the generated text).

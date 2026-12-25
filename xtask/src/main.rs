@@ -821,6 +821,22 @@ enum Commands {
         targets: Vec<String>,
         #[arg(long)]
         json: bool,
+        /// Story 36.7 rehearsal: build, then cover all four subject classes (binaries,
+        /// deb/rpm packages, both verifier scripts, recipes), sign with a throw-away key
+        /// generated for the run, run the shipped `verify-release.py --require-evidence` over
+        /// the full release and plant a changed SBOM it must refuse. Fails on an empty
+        /// inventory, an unclassified subject or a missing standalone verifier source.
+        /// Needs the host's native deb/rpm tooling. Publishes nothing.
+        #[arg(long, conflicts_with = "evidence_phase")]
+        evidence: bool,
+        /// One phase of the tag workflow, which owns the signing key and the package builds:
+        /// `binaries` writes and checks the binary companions beside the manifest; `packages`
+        /// writes the packages-step companions beside an assembled `SHA256SUMS-packages`.
+        #[arg(long, value_parser = ["binaries", "packages"])]
+        evidence_phase: Option<String>,
+        /// Release name carried in the provenance file names (`<name>.binaries.provenance...`).
+        #[arg(long, default_value = "dry-run")]
+        release_name: String,
     },
     /// Story 20-2: render recipes from a verified signed release.
     #[command(name = "render-packages")]
@@ -1589,7 +1605,27 @@ fn main() {
             dist_dir,
             targets,
             json,
-        } => release_dry_run::run(manifest_only, &dist_dir, &targets, json),
+            evidence,
+            evidence_phase,
+            release_name,
+        } => {
+            let phase = match (evidence, evidence_phase.as_deref()) {
+                (true, _) => Some(release_dry_run::EvidencePhase::Rehearsal),
+                (false, Some("binaries")) => Some(release_dry_run::EvidencePhase::Binaries),
+                (false, Some(_)) => Some(release_dry_run::EvidencePhase::Packages),
+                (false, None) => None,
+            };
+            release_dry_run::run(
+                manifest_only,
+                &dist_dir,
+                &targets,
+                json,
+                phase.map(|phase| release_dry_run::Evidence {
+                    phase,
+                    release_name: release_name.as_str(),
+                }),
+            )
+        }
         Commands::RenderPackages {
             dist_dir,
             output,
