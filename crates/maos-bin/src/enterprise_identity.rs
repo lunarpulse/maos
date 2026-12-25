@@ -2638,14 +2638,9 @@ fn append_raw_row(
     let conn = if busy_wait.is_some() {
         open_siem_connection(db_path)?
     } else {
-        // `identity.asserted` keeps its original no-wait behaviour.
-        // No wait: a busy log fails at once, as before the opener (it sets 5 s by default).
-        maos_iac::adapter::transparency_log::open_log_connection_with_busy_timeout(
-            db_path,
-            LogRole::Segment,
-            0,
-        )
-        .map_err(AuditError::Open)?
+        // The Host's own adapter writes this log at the same time: wait for it (5 s), as every plain
+        // rusqlite open does. A mint must not fail because another commit is under way.
+        open_log_connection(db_path, LogRole::Segment).map_err(AuditError::Open)?
     };
 
     // Plain INSERT (NOT `INSERT OR IGNORE`): a frame_id PK collision surfaces as
@@ -2776,21 +2771,18 @@ mod available_arm_tests {
         (dir, path)
     }
 
-    /// `identity.asserted` keeps its no-wait behaviour: a log another writer holds fails at once
-    /// and does not wait the opener's default 5 s.
+    /// Another writer holds the log for a moment: the row is written once it lets go.
     #[test]
-    fn identity_asserted_does_not_wait_for_a_busy_log() {
+    fn identity_asserted_waits_for_a_short_writer() {
         let (_dir, path) = temp_tl();
         let holder = Connection::open(&path).expect("holder");
         holder.execute_batch("BEGIN IMMEDIATE").expect("hold");
-        let started = std::time::Instant::now();
-        let result = append_identity_asserted(&path, 1, 1, "s", "i", "k", 1);
-        assert!(result.is_err(), "the log is held");
-        assert!(
-            started.elapsed() < Duration::from_millis(1500),
-            "{:?}",
-            started.elapsed()
-        );
+        let release = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(300));
+            holder.execute_batch("COMMIT").expect("release");
+        });
+        append_identity_asserted(&path, 1, 1, "s", "i", "k", 1).expect("the row is written");
+        release.join().expect("holder");
     }
 
     fn verifier() -> Arc<dyn IdentityAssertionPort> {
