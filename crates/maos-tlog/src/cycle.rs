@@ -119,6 +119,9 @@ pub struct CycleReport {
     pub stop: Stop,
     /// This tick signed the one backfill receipt and set `backfill_done`.
     pub backfill_receipt: bool,
+    /// Gap leaves of reason 2 signed by this cycle: ids that were in no row and no registry entry
+    /// (`gap_unexplained` to an auditor). Zero on a healthy log.
+    pub unexplained_gaps: u64,
 }
 
 /// The state a cycle keeps between ticks: the pace and the count of windows since the last head.
@@ -150,7 +153,9 @@ struct Computed {
 }
 
 enum Attempt {
-    Installed(Box<TreeState>),
+    /// The state after the window, and how many gap leaves of reason 2 (an id with no row and no
+    /// registry entry) it signed.
+    Installed(Box<TreeState>, u64),
     Discarded,
     Blocked,
     Empty,
@@ -235,6 +240,7 @@ impl Cycler {
             heads: Vec::new(),
             stop: Stop::CaughtUp,
             backfill_receipt: false,
+            unexplained_gaps: 0,
         };
         'windows: while state.leafed_through_id < target_id {
             let mut attempts = 0;
@@ -257,10 +263,13 @@ impl Cycler {
                 );
                 self.pacer.wait(clock, pace);
                 self.pacer.started(clock.now());
-                let outcome = self.attempt(host, salts, &state, target_id, mode);
+                let outcome = self.attempt(host, salts, &state, target_id);
                 self.pacer.ended(clock.now());
                 match outcome? {
-                    Attempt::Installed(next) => break *next,
+                    Attempt::Installed(next, unexplained) => {
+                        report.unexplained_gaps += unexplained;
+                        break *next;
+                    }
                     Attempt::Discarded => {
                         report.discarded += 1;
                         state = current_state(host)?;
@@ -282,7 +291,7 @@ impl Cycler {
             report.leaves += next.leaf_count - state.leaf_count;
             state = next;
             self.windows_since_head += 1;
-            if mode == Mode::Backfill && self.windows_since_head >= BACKFILL_HEAD_EVERY_WINDOWS {
+            if self.windows_since_head >= BACKFILL_HEAD_EVERY_WINDOWS {
                 report.heads.extend(self.publish_head(host, signer, clock)?);
             }
         }
@@ -485,34 +494,33 @@ impl Cycler {
         salts: &mut dyn SaltSource,
         state: &TreeState,
         target_id: i64,
-        mode: Mode,
     ) -> Result<Attempt, CycleError> {
         let after_id = state.leafed_through_id;
-        let mut reads = 0;
-        let (counters, window) = loop {
-            // Counters first, in a snapshot of their own that ends before the rows are read:
-            // anything that changes either afterwards makes the commit guard discard.
-            let counters = read_counters(host)?;
-            let window = host.read_window(after_id, target_id, self.window_rows)?;
-            reads += 1;
-            if window.rows.is_empty() && window.expired.is_empty() && window.last_id == after_id {
-                return Ok(Attempt::Empty);
-            }
-            if window.last_id > target_id {
-                return Err(CycleError::Window(format!(
-                    "the window ends at id {} above the target {target_id}",
-                    window.last_id
-                )));
-            }
-            // A reason-2 gap is permanent evidence of `gap_unexplained`. In a steady cycle ids
-            // are never legitimately missing, so a hole is first read once more: a rotation
-            // moving rows between the registry and the live log can show one for an instant.
-            if mode == Mode::Steady && reads == 1 && plan_has_hole(after_id, &window)? {
-                continue;
-            }
-            break (counters, window);
-        };
+        // Counters first, in a snapshot of their own that ends before the rows are read:
+        // anything that changes either afterwards makes the commit guard discard. A rotation
+        // moving rows between the registry and the live log holds the gate for the whole read and
+        // bumps `registry_generation`, so a hole in a window is never transient.
+        let counters = read_counters(host)?;
+        let window = host.read_window(after_id, target_id, self.window_rows)?;
+        if window.rows.is_empty() && window.expired.is_empty() && window.last_id == after_id {
+            return Ok(Attempt::Empty);
+        }
+        if window.last_id > target_id {
+            return Err(CycleError::Window(format!(
+                "the window ends at id {} above the target {target_id}",
+                window.last_id
+            )));
+        }
         let stored = load_stored(host, after_id + 1, window.last_id)?;
+        let unexplained = u64::try_from(
+            plan(after_id, &window)?
+                .iter()
+                .filter(|step| {
+                    matches!(step, Step::Gap(gap) if gap.reason == crate::leaf::GapReason::Unexplained)
+                })
+                .count(),
+        )
+        .unwrap_or(u64::MAX);
         // Hashing: no lock, no transaction.
         let computed = compute(state, &window, &stored, salts)?;
         match install(host, state, &window, counters, &computed)? {
@@ -524,18 +532,12 @@ impl Cycler {
                 next.mutation_epoch = counters.0;
                 next.registry_generation = counters.1;
                 next.store_bytes += added;
-                Ok(Attempt::Installed(Box::new(next)))
+                Ok(Attempt::Installed(Box::new(next), unexplained))
             }
             Install::Discarded => Ok(Attempt::Discarded),
             Install::Blocked => Ok(Attempt::Blocked),
         }
     }
-}
-
-fn plan_has_hole(after_id: i64, window: &RawWindow) -> Result<bool, CycleError> {
-    Ok(plan(after_id, window)?.iter().any(
-        |step| matches!(step, Step::Gap(gap) if gap.reason == crate::leaf::GapReason::Unexplained),
-    ))
 }
 
 /// `(mutation_epoch, registry_generation)`.

@@ -10,9 +10,12 @@ use maos_audit::segment::{
 };
 use maos_domain::region::Region;
 use maos_iac::adapter::transparency_log::{
-    RotationError, RotationOutcome, SealedSegment, SegmentSealRequest, SegmentSealer,
-    TransparencyLogAdapter,
+    ExpiryOptions, RotationError, RotationOutcome, SealedSegment, SegmentSealRequest,
+    SegmentSealer, TransparencyLogAdapter, NEW_SEGMENTS_PER_PASS,
 };
+use std::collections::HashMap;
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
 
 pub const ENV_ROTATE_BYTES: &str = "MAOS_AUDIT_ROTATE_BYTES";
 pub const ENV_ROTATE_DAYS: &str = "MAOS_AUDIT_ROTATE_DAYS";
@@ -196,6 +199,66 @@ pub fn rotate_once(
     force: bool,
     expire: bool,
 ) -> Result<RotationReport, RotationError> {
+    rotate_once_gated(tl, policy, floor, force, expire, None)
+}
+
+/// How long a segment must have been due, by a monotonic clock, before the Host's loop starts
+/// its expiry: a step of the wall clock authorises nothing by itself.
+pub const DUE_GATE_MIN_GAP: Duration = Duration::from_secs(3600);
+
+/// The Host loop's guard on the wall clock: a segment is admitted to expiry only when it was due
+/// on two checks at least [`DUE_GATE_MIN_GAP`] apart by this clock (`Instant`, which a step of
+/// the wall clock does not move). The clock is injected so a test needs no hour of waiting.
+pub struct DueGate {
+    clock: Box<dyn Fn() -> Instant + Send + Sync>,
+    min_gap: Duration,
+    first_due: Mutex<HashMap<u64, Instant>>,
+}
+
+impl Default for DueGate {
+    fn default() -> Self {
+        Self::with_clock(Box::new(Instant::now), DUE_GATE_MIN_GAP)
+    }
+}
+
+impl DueGate {
+    pub fn with_clock(clock: Box<dyn Fn() -> Instant + Send + Sync>, min_gap: Duration) -> Self {
+        Self {
+            clock,
+            min_gap,
+            first_due: Mutex::new(HashMap::new()),
+        }
+    }
+
+    /// Record this check and return the due seqs that have been due for `min_gap`. A seq that is
+    /// not due now loses its first sighting: the two checks must both find it due.
+    pub fn admit(&self, due: &[u64]) -> Vec<u64> {
+        let now = (self.clock)();
+        let mut seen = self
+            .first_due
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        seen.retain(|seq, _| due.contains(seq));
+        due.iter()
+            .copied()
+            .filter(|seq| {
+                let first = *seen.entry(*seq).or_insert(now);
+                now.saturating_duration_since(first) >= self.min_gap
+            })
+            .collect()
+    }
+}
+
+/// [`rotate_once`] with the Host loop's guard on the wall clock: expiry starts only the segments
+/// `gate` admits, and at most [`NEW_SEGMENTS_PER_PASS`] of them.
+pub fn rotate_once_gated(
+    tl: &TransparencyLogAdapter,
+    policy: &RotationPolicy,
+    floor: i64,
+    force: bool,
+    expire: bool,
+    gate: Option<&DueGate>,
+) -> Result<RotationReport, RotationError> {
     let now = now_ns();
     let cut = if force {
         Some(i64::MAX)
@@ -204,7 +267,14 @@ pub fn rotate_once(
     };
     let outcome = cut.map(|cut| tl.rotate_through(cut, floor)).transpose()?;
     let expired = match (expire, policy.keep_days) {
-        (true, Some(days)) => tl.expire_segments(days, now)?,
+        (true, Some(days)) => {
+            let admit = |due: &[u64]| gate.map_or_else(|| due.to_vec(), |g| g.admit(due));
+            let options = ExpiryOptions {
+                max_new: NEW_SEGMENTS_PER_PASS,
+                admit: Some(&admit),
+            };
+            tl.expire_segments_with(days, now, &options)?
+        }
         _ => Vec::new(),
     };
     Ok(RotationReport { outcome, expired })

@@ -403,6 +403,7 @@ fn resume_rewinds_abandons_and_the_next_cycle_leafs_the_same_positions_again() {
     let old_root = host.state().frontier.root();
     let dir = dir_of(&host);
     let head = ResumeHead {
+        log_id: LOG_ID,
         size: 1500,
         root,
         note: &note,
@@ -481,6 +482,7 @@ fn a_forged_or_unreachable_head_is_refused() {
         rows: HostRows(&host.reader),
     };
     let forged = ResumeHead {
+        log_id: LOG_ID,
         size: 20,
         root: [7; 32],
         note: "forged",
@@ -490,6 +492,7 @@ fn a_forged_or_unreachable_head_is_refused() {
         Err(ResumeError::NotReproduced(_))
     ));
     let beyond = ResumeHead {
+        log_id: LOG_ID,
         size: 500,
         root: [7; 32],
         note: "beyond",
@@ -944,4 +947,233 @@ fn the_interlock_triggers_abort_a_connection_that_lacks_the_writer_function() {
             [],
         )
         .expect("INSERT OR REPLACE succeeds on an old binary");
+}
+
+// ── review findings 2, 3, 4 and 11: no second history without the command ───
+
+#[test]
+fn a_bootstrap_marker_of_another_id_never_makes_a_signed_store_be_rebuilt() {
+    let (host, _signer) = built(30);
+    let dir = dir_of(&host);
+    assert_eq!(host.state().signed_size, Some(30));
+
+    // A marker of another origin (an early backup restored, a file from another home): the signed
+    // store is not dropped and not backfilled again under the marker's id.
+    signer_state::write(&dir, &SignerState::bootstrap([0x42; 16])).expect("stale marker");
+    assert!(is_break(&host, BreakCase::LogIdMismatch));
+    let mut host = host;
+    let refused = activate_with(&mut host, [0x43; 16], None);
+    assert!(
+        matches!(&refused, Err(CycleError::Continuity(why)) if why.contains("log_id_mismatch")),
+        "{refused:?}"
+    );
+    assert_eq!(host.state().log_id, LOG_ID);
+    assert_eq!(host.state().signed_size, Some(30));
+
+    // The same marker is an interrupted `new-origin` once the Host's own id was retired.
+    signer_state::keep_retired(&dir, &state_of_signed(&host)).expect("retired copy");
+    assert!(matches!(
+        inspect(&host.writer, &dir),
+        Ok(Inspection::Interrupted {
+            marker_durable: true,
+            ..
+        })
+    ));
+}
+
+fn state_of_signed(host: &TestHost) -> SignerState {
+    let db = host.state();
+    SignerState {
+        phase: Phase::Active,
+        retired: false,
+        log_id: db.log_id,
+        last: Some(Head {
+            size: db.signed_size.expect("signed"),
+            root: db.signed_root.expect("root"),
+            frontier: db.signed_frontier.expect("frontier").to_bytes(),
+        }),
+        keys: Vec::new(),
+    }
+}
+
+#[test]
+fn new_origin_keeps_the_nodes_the_receipts_and_the_heads_of_the_origin_it_ends() {
+    let (mut host, _signer) = built(2100);
+    let dir = dir_of(&host);
+    let counts = |conn: &Connection| -> Vec<i64> {
+        ["tlog_node", "tlog_checkpoint", "tlog_receipt", "tlog_state"]
+            .iter()
+            .map(|t| {
+                conn.query_row(&format!("SELECT count(*) FROM {t}"), [], |r| r.get(0))
+                    .expect("count")
+            })
+            .collect()
+    };
+    let before = counts(&host.writer);
+    assert!(before.iter().all(|n| *n > 0), "{before:?}");
+    let root_before = host.state().signed_root.expect("signed");
+
+    new_origin(
+        &mut host.writer,
+        &dir,
+        [7; 16],
+        &mut || Ok(2100),
+        &mut |_| Ok(()),
+    )
+    .expect("new");
+    assert_eq!(host.count("tlog_node"), 0, "the live store starts again");
+
+    let retired = dir.join(crate::retired_store::retired_store_name(&LOG_ID));
+    let kept = open_log_connection(&retired, LogRole::ReadOnly).expect("the retired store");
+    assert_eq!(counts(&kept), before);
+    let root: Vec<u8> = kept
+        .query_row("SELECT signed_root FROM tlog_state", [], |r| r.get(0))
+        .expect("root");
+    assert_eq!(root, root_before.to_vec());
+
+    // A second run (a repeat after a kill) leaves the kept store as it was.
+    new_origin(
+        &mut host.writer,
+        &dir,
+        [8; 16],
+        &mut || Ok(2100),
+        &mut |_| Ok(()),
+    )
+    .expect("again");
+    let kept = open_log_connection(&retired, LogRole::ReadOnly).expect("still there");
+    assert_eq!(counts(&kept), before);
+}
+
+#[test]
+fn new_origin_over_an_unreadable_signer_file_still_retires_the_id_it_ends() {
+    let (mut host, _signer) = built(30);
+    let dir = dir_of(&host);
+    std::fs::remove_file(dir.join(signer_state::SIGNER_STATE_NAME)).expect("lose the file");
+    assert!(is_break(&host, BreakCase::SignerAbsent));
+    new_origin(&mut host.writer, &dir, [9; 16], &mut || Ok(30), &mut |_| {
+        Ok(())
+    })
+    .expect("new");
+    let retired = signer_state::read_path(&dir.join(signer_state::retired_name(&LOG_ID)));
+    assert!(matches!(
+        &retired,
+        ReadOutcome::State(s) if s.retired && s.last.as_ref().map(|h| h.size) == Some(30)
+    ));
+}
+
+#[test]
+fn resume_reads_the_signers_last_head_and_abandons_it_with_the_receipt_naming_it() {
+    let (mut host, signer, root, note) = two_heads();
+    let dir = dir_of(&host);
+    // The signer file is ahead of a database restored to size 1500: the file says 2100.
+    host.writer
+        .execute("DELETE FROM tlog_checkpoint WHERE size = 2100", [])
+        .expect("restore");
+    let leaves = StoreLeaves {
+        conn: &host.reader,
+        rows: HostRows(&host.reader),
+    };
+    let frontier = crate::continuity::recompute_frontier(&host.reader, &leaves, 1500)
+        .expect("frontier")
+        .to_bytes();
+    host.writer
+        .execute(
+            "UPDATE tlog_state SET signed_size = 1500, signed_root = ?1, signed_frontier = ?2
+             WHERE id = 1",
+            rusqlite::params![&root[..], frontier],
+        )
+        .expect("restore the state row");
+    let signer_head = state_file(&host).last.expect("the file holds a head");
+    assert_eq!(signer_head.size, 2100);
+    let head = ResumeHead {
+        log_id: LOG_ID,
+        size: 1500,
+        root,
+        note: &note,
+    };
+    // Only the database's own rows are compared, so it needs no flag: the signer's head counts.
+    let refused = resume(&mut host.writer, &dir, &head, false, &leaves, &signer, 5);
+    assert!(
+        matches!(refused, Err(ResumeError::WouldAbandon { latest: 2100, .. })),
+        "{refused:?}"
+    );
+    let done = resume(&mut host.writer, &dir, &head, true, &leaves, &signer, 6).expect("resume");
+    assert_eq!(done.last_abandoned.map(|(size, _)| size), Some(2100));
+    assert_eq!(done.abandoned, 1);
+    let body = body_of_line(&done.receipt_line).expect("body");
+    assert!(body.contains("abandoned_size=2100\n"), "{body}");
+    assert!(body.contains(&format!("abandoned_root={}\n", hex(&signer_head.root))));
+    match answer(&host.reader, 2100, &NoLeaves).expect("answer") {
+        Since::Unavailable(why) => assert_eq!(why, Unavailable::Abandoned),
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn resume_refuses_a_head_of_another_origin_and_notes_a_lost_key_list() {
+    let (mut host, signer, root, note) = two_heads();
+    let dir = dir_of(&host);
+    let leaves = StoreLeaves {
+        conn: &host.reader,
+        rows: HostRows(&host.reader),
+    };
+    let foreign = ResumeHead {
+        log_id: [0xEE; 16],
+        size: 1500,
+        root,
+        note: &note,
+    };
+    assert!(matches!(
+        resume(&mut host.writer, &dir, &foreign, true, &leaves, &signer, 1),
+        Err(ResumeError::ForeignOrigin)
+    ));
+    assert_eq!(host.checkpoint_sizes(), vec![1500, 2100], "nothing moved");
+
+    std::fs::write(dir.join(signer_state::SIGNER_STATE_NAME), b"garbage").expect("tear the file");
+    let head = ResumeHead {
+        log_id: LOG_ID,
+        size: 1500,
+        root,
+        note: &note,
+    };
+    let done = resume(&mut host.writer, &dir, &head, true, &leaves, &signer, 2).expect("resume");
+    assert!(done.keys_lost);
+    assert_eq!(state_file(&host).last.map(|h| h.size), Some(1500));
+}
+
+#[test]
+fn a_size_abandoned_and_signed_again_is_not_answered_with_a_proof() {
+    let (host, _signer, _root, _note) = two_heads();
+    host.writer
+        .execute(
+            "INSERT INTO tlog_checkpoint_abandoned (size, root, note, signed_at_ns,
+                 abandoned_at_ns, resume_receipt_seq)
+             VALUES (1500, zeroblob(32), 'older', 1, 2, 1)",
+            [],
+        )
+        .expect("an abandoned head of the same size");
+    match answer(&host.reader, 1500, &NoLeaves).expect("answer") {
+        Since::Unavailable(why) => assert_eq!(why, Unavailable::Abandoned),
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn a_steady_backlog_signs_heads_while_it_reads_and_a_hole_is_counted_in_the_report() {
+    let mut host = TestHost::dormant();
+    for id in (1..=120).filter(|id| *id != 60) {
+        host.insert_row("transparency_log", id, "x");
+    }
+    host.activate(0);
+    mark_backfill_done(&host.writer).expect("done");
+    let signer = FakeSigner::new(&host);
+    let report = cycle(&mut host, 1, &signer).expect("cycle");
+    let heads: Vec<u64> = report.heads.iter().map(|h| h.size).collect();
+    // The hole is a gap leaf of its own: 100 windows are 101 leaves.
+    assert_eq!(
+        heads,
+        vec![101, 120],
+        "one head after 100 windows and one at the end"
+    );
+    assert_eq!(report.unexplained_gaps, 1);
 }

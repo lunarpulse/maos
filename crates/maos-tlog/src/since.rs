@@ -93,10 +93,20 @@ pub fn answer(
     earlier_size: u64,
     leaves: &dyn LeafSource,
 ) -> Result<Since, CycleError> {
+    let earlier_i = i64::try_from(earlier_size).map_err(|e| CycleError::Corrupt(e.to_string()))?;
     let Some(head) = advertised_head(conn)? else {
         return Ok(Since::Unavailable(Unavailable::UnknownOrPruned));
     };
-    let earlier_i = i64::try_from(earlier_size).map_err(|e| CycleError::Corrupt(e.to_string()))?;
+    // A size a resume gave up is abandoned also when it lies above the head the Host advertises
+    // now (the usual case: the abandoned heads are the ones above the resumed size).
+    let abandoned: bool = conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM tlog_checkpoint_abandoned WHERE size = ?1)",
+        [earlier_i],
+        |row| row.get(0),
+    )?;
+    if abandoned && earlier_size > head.size {
+        return Ok(Since::Unavailable(Unavailable::Abandoned));
+    }
     if earlier_size > head.size {
         return Ok(Since::Unavailable(Unavailable::UnknownOrPruned));
     }
@@ -105,6 +115,17 @@ pub fn answer(
         "SELECT size, root, note, signed_at_ns FROM tlog_checkpoint WHERE size = ?1",
         &[&earlier_i],
     )? {
+        // A size that was abandoned and then signed again names two heads; a request carries only
+        // the size, so the store cannot say which one the auditor holds.
+        let other_root: bool = conn.query_row(
+            "SELECT EXISTS (SELECT 1 FROM tlog_checkpoint_abandoned
+                            WHERE size = ?1 AND root IS NOT ?2)",
+            rusqlite::params![earlier_i, &earlier.root[..]],
+            |row| row.get(0),
+        )?;
+        if other_root {
+            return Ok(Since::Unavailable(Unavailable::Abandoned));
+        }
         let source = StoreNodes { conn, leaves };
         let consistency =
             consistency_proof(&source, earlier.size, head.size).map_err(|e| match e {
@@ -117,13 +138,9 @@ pub fn answer(
             consistency,
         });
     }
-    let abandoned: bool = conn.query_row(
-        "SELECT EXISTS (SELECT 1 FROM tlog_checkpoint_abandoned WHERE size = ?1)",
-        [earlier_i],
-        |row| row.get(0),
-    )?;
-    if abandoned {
-        return Ok(Since::Unavailable(Unavailable::Abandoned));
-    }
-    Ok(Since::Unavailable(Unavailable::UnknownOrPruned))
+    Ok(Since::Unavailable(if abandoned {
+        Unavailable::Abandoned
+    } else {
+        Unavailable::UnknownOrPruned
+    }))
 }

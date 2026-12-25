@@ -127,6 +127,17 @@ impl Signer for HostEvidenceSigner {
                 if state.log_id != *head.log_id {
                     return Err("the signer state names another log id".into());
                 }
+                // The signer's own refusal (E36-REQ-142): the file never goes back, and never
+                // takes a second root for a size it already signed, whatever the caller did.
+                if let Some(last) = &state.last {
+                    if head.size < last.size || (head.size == last.size && *head.root != last.root)
+                    {
+                        return Err(format!(
+                            "the head of size {} does not extend the signer's head of size {}",
+                            head.size, last.size
+                        ));
+                    }
+                }
                 let before = state.last_size();
                 if let Some(current) = &current {
                     state.reconcile_keys(current, before);

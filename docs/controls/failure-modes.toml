@@ -329,6 +329,12 @@ tests = [
   "crates/maos-tlog/src/tests/evidence.rs::the_store_answers_a_request_for_proof_or_says_why_it_cannot",
   "crates/maos-iac/src/adapter/transparency_log/tests/checkpoint_tests/cycle.rs::a_started_adapter_signs_heads_over_sealed_segments_and_the_live_log",
   "crates/maos-bin/tests/evidence_serve_36_2d.rs::a_real_start_signs_a_head_that_the_standalone_verifier_accepts",
+  "crates/maos-bin/tests/evidence_serve_process_36_2d.rs::a_served_host_signs_a_head_is_killed_and_the_next_process_continues_the_same_origin",
+  "crates/maos-cli/tests/evidence_cli_36_2d.rs::resume_below_the_latest_head_needs_the_flag_and_names_what_it_abandoned",
+  "crates/maos-cli/tests/evidence_cli_36_2d.rs::new_origin_finishes_in_one_command_with_a_signed_head_and_keeps_the_old_store",
+  "crates/maos-tlog/src/tests/evidence.rs::resume_reads_the_signers_last_head_and_abandons_it_with_the_receipt_naming_it",
+  "crates/maos-tlog/src/tests/evidence.rs::new_origin_keeps_the_nodes_the_receipts_and_the_heads_of_the_origin_it_ends",
+  "crates/maos-iac/src/adapter/transparency_log/tests/checkpoint_tests/review.rs::the_loop_says_when_a_backfill_starts_and_ends_and_when_it_signed_a_hole",
 ]
 fault_injection = [
   "crates/maos-iac/src/adapter/transparency_log/tests/checkpoint_tests/cycle.rs::a_key_removed_mid_run_keeps_appending_and_writes_one_failed_row_and_one_recovered_row",
@@ -345,6 +351,14 @@ fault_injection = [
   "crates/maos-tlog/src/tests/evidence.rs::only_the_five_signer_cases_break_continuity_and_every_other_state_reconciles",
   "crates/maos-tlog/src/tests/evidence.rs::the_cycle_lock_excludes_a_second_runner_and_a_killed_owner_frees_it",
   "crates/maos-tlog/src/tests/evidence.rs::a_second_writer_and_a_pinned_wal_reader_do_not_stop_the_cycle",
+  "crates/maos-tlog/src/tests/evidence.rs::a_bootstrap_marker_of_another_id_never_makes_a_signed_store_be_rebuilt",
+  "crates/maos-tlog/src/tests/evidence.rs::a_steady_backlog_signs_heads_while_it_reads_and_a_hole_is_counted_in_the_report",
+  "crates/maos-iac/src/adapter/transparency_log/tests/checkpoint_tests/cycle.rs::a_real_kill_during_a_backfill_is_continued_with_the_same_log_id_and_one_receipt",
+  "crates/maos-iac/src/adapter/transparency_log/tests/checkpoint_tests/review.rs::a_full_disk_writes_no_failed_row_and_so_no_lone_recovered_row",
+  "crates/maos-iac/src/adapter/transparency_log/tests/checkpoint_tests/review.rs::a_finished_scrub_forces_a_checkpoint_over_what_is_committed",
+  "crates/maos-iac/src/adapter/transparency_log/tests/checkpoint_tests/review.rs::a_window_opens_one_sealed_file_and_ends_with_it",
+  "crates/maos-iac/src/adapter/transparency_log/tests/checkpoint_tests/review.rs::a_restart_after_a_killed_new_origin_continues_the_new_store_and_never_signs_the_old_id_again",
+  "crates/maos-bin/tests/evidence_serve_36_2d.rs::a_host_with_the_cycle_off_still_holds_the_lock_of_an_existing_store",
 ]
 holds = []
 owner = "E36"

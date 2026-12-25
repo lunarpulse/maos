@@ -65,6 +65,25 @@ pub fn spawn_evidence_cycle(tl: Arc<TransparencyLogAdapter>, serve: bool) -> Opt
     if !serve {
         return None;
     }
+    let task = resolve_and_spawn(&tl);
+    if task.is_none() {
+        guard_existing_store(&tl);
+    }
+    task
+}
+
+/// A Host that serves holds `tlog.cycle.lock` whenever the evidence store exists, also when the
+/// cycle is off or could not start (a bad interval, a policy the Host cannot meet, no key): an
+/// offline `resume` or `new-origin` must find the lock held, or it would rewrite the store under a
+/// running Host.
+fn guard_existing_store(tl: &TransparencyLogAdapter) {
+    if let Err(error) = tl.hold_lock_for_existing_store() {
+        eprintln!("maos: the evidence store cannot be guarded: {error}");
+    }
+}
+
+fn resolve_and_spawn(tl: &Arc<TransparencyLogAdapter>) -> Option<EvidenceTask> {
+    let tl = Arc::clone(tl);
     let dir = tl
         .segments_dir()
         .and_then(Path::parent)
@@ -90,7 +109,7 @@ pub fn spawn_evidence_cycle(tl: Arc<TransparencyLogAdapter>, serve: bool) -> Opt
             return None;
         }
     };
-    spawn_with(tl, &policy, interval, signer)
+    start_task(&tl, &policy, interval, signer)
 }
 
 /// [`spawn_evidence_cycle`] with its inputs resolved. Activation checks the signature policy
@@ -102,6 +121,20 @@ pub fn spawn_with(
     interval: CheckpointInterval,
     signer: Arc<maos_audit::host_signer::HostEvidenceSigner>,
 ) -> Option<EvidenceTask> {
+    let task = start_task(&tl, policy, interval, signer);
+    if task.is_none() {
+        guard_existing_store(&tl);
+    }
+    task
+}
+
+fn start_task(
+    tl: &Arc<TransparencyLogAdapter>,
+    policy: &maos_audit::signature::SignaturePolicy,
+    interval: CheckpointInterval,
+    signer: Arc<maos_audit::host_signer::HostEvidenceSigner>,
+) -> Option<EvidenceTask> {
+    let tl = Arc::clone(tl);
     if let Err(why) = policy.check_signers() {
         eprintln!("maos: {why}; the evidence store is not activated");
         return None;

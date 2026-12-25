@@ -22,7 +22,7 @@ use crate::error::CycleError;
 use crate::proof::{mth, split, NodeSource};
 use crate::receipt::hex;
 use crate::schema::SALT_ROW_BYTES;
-use crate::store::{charge_row, release_row, LeafSource, SHRED_ROW_BYTES};
+use crate::store::{charge_row, release_row, LeafSource, SHRED_ROW_BYTES, UNRECEIPTED_ROW_BYTES};
 use crate::tree::{aligned_decomposition, hash_node, Hash, NODE_HEIGHT};
 
 /// Domain prefix of an expiry receipt (`evidence_subkey.domain_prefixes.receipt`).
@@ -242,13 +242,23 @@ impl Material {
 }
 
 /// The ranges whose nodes and tiles are stored (state `receipted` or later), except `skip_seq`.
-fn load_materials(conn: &Connection, skip_seq: Option<i64>) -> Result<Vec<Material>, CycleError> {
+///
+/// A range that starts and ends on a 1,024-leaf boundary is served by `tlog_node` alone, so a
+/// verification (`ragged_only`) leaves its blobs on disk; a consumer that rebuilds a head inside
+/// such a range loads everything.
+fn load_materials(
+    conn: &Connection,
+    skip_seq: Option<i64>,
+    ragged_only: bool,
+) -> Result<Vec<Material>, CycleError> {
     let mut statement = conn.prepare(
         "SELECT leaf_index, leaf_count, nodes, tiles FROM tlog_expired
          WHERE state IN ('receipted', 'unlinking', 'done') AND nodes IS NOT NULL
-           AND seq IS NOT ?1 ORDER BY leaf_index",
+           AND seq IS NOT ?1
+           AND (?2 = 0 OR leaf_index % 1024 != 0 OR (leaf_index + leaf_count) % 1024 != 0)
+         ORDER BY leaf_index",
     )?;
-    let mut rows = statement.query([skip_seq])?;
+    let mut rows = statement.query(params![skip_seq, i64::from(ragged_only)])?;
     let mut out = Vec::new();
     while let Some(row) = rows.next()? {
         let start = u64::try_from(row.get::<_, i64>(0)?).map_err(|_| corrupt("leaf_index"))?;
@@ -297,7 +307,7 @@ impl<'a, L: LeafSource> ExpiredNodes<'a, L> {
         Ok(Self {
             conn,
             outside,
-            materials: load_materials(conn, None)?,
+            materials: load_materials(conn, None, false)?,
             range: None,
         })
     }
@@ -311,7 +321,7 @@ impl<'a, L: LeafSource> ExpiredNodes<'a, L> {
         Ok(Self {
             conn,
             outside,
-            materials: load_materials(conn, Some(seq))?,
+            materials: load_materials(conn, Some(seq), true)?,
             range: Some(range),
         })
     }
@@ -399,8 +409,6 @@ impl<L: LeafSource> NodeSource for ExpiredNodes<'_, L> {
 /// What a range that verified keeps.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Verified {
-    /// The covering head the root was compared with.
-    pub head_size: u64,
     pub nodes: Vec<RangeNode>,
     /// `(m, tiles)` for each retained checkpoint size `m` strictly inside the range.
     pub tiles: Vec<(u64, Vec<RangeNode>)>,
@@ -493,7 +501,6 @@ pub fn verify_range<L: LeafSource>(
         .map(|m| (m, tree.tiles(m)))
         .collect();
     Ok(Ok(Verified {
-        head_size: head.0,
         nodes: tree.nodes(),
         tiles,
     }))
@@ -547,16 +554,30 @@ pub struct ExpiredRow {
     pub state: ExpiryState,
 }
 
-pub fn read_expired(conn: &Connection) -> Result<Vec<ExpiredRow>, CycleError> {
+/// `(seq, state)` of every expiry, without the blobs: what a pass needs to find unfinished work.
+pub fn read_expired_index(conn: &Connection) -> Result<Vec<(i64, ExpiryState)>, CycleError> {
+    let mut statement = conn.prepare("SELECT seq, state FROM tlog_expired ORDER BY seq")?;
+    let rows = statement.query_map([], |row| {
+        Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?))
+    })?;
+    rows.map(|row| {
+        let (seq, state) = row?;
+        Ok((seq, ExpiryState::parse(&state)?))
+    })
+    .collect()
+}
+
+/// One expiry with its blobs.
+pub fn read_expired_one(conn: &Connection, seq: i64) -> Result<Option<ExpiredRow>, CycleError> {
     let mut statement = conn.prepare(
         "SELECT seq, leaf_index, leaf_count, first_id, last_id, after_id, nodes, tiles, receipt, state
-         FROM tlog_expired ORDER BY seq",
+         FROM tlog_expired WHERE seq = ?1",
     )?;
-    let mut rows = statement.query([])?;
-    let mut out = Vec::new();
-    while let Some(row) = rows.next()? {
+    let mut rows = statement.query([seq])?;
+    let mut out = None;
+    if let Some(row) = rows.next()? {
         let receipt: Option<Vec<u8>> = row.get(8)?;
-        out.push(ExpiredRow {
+        out = Some(ExpiredRow {
             seq: row.get(0)?,
             leaf_index: u64::try_from(row.get::<_, i64>(1)?).map_err(|_| corrupt("leaf_index"))?,
             leaf_count: u64::try_from(row.get::<_, i64>(2)?).map_err(|_| corrupt("leaf_count"))?,
@@ -694,6 +715,14 @@ pub fn release_range(conn: &Connection, first_id: i64, last_id: i64) -> Result<(
         "DELETE FROM tlog_receipt WHERE kind = 'scrub' AND key BETWEEN ?1 AND ?2",
         [first_id, last_id],
     )?;
+    // The unsigned hints of keyless scrubs name rows that no longer exist.
+    let hints = conn.execute(
+        "DELETE FROM tlog_unreceipted WHERE insertion_id BETWEEN ?1 AND ?2",
+        [first_id, last_id],
+    )?;
+    for _ in 0..hints {
+        release_row(conn, UNRECEIPTED_ROW_BYTES)?;
+    }
     for _ in 0..salts {
         release_row(conn, SALT_ROW_BYTES)?;
     }

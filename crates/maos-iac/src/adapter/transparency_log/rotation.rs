@@ -264,6 +264,10 @@ pub enum RotationError {
     /// neither source was unlinked (E36-REQ-191).
     #[error("the archived manifest of segment {0} cannot be used: {1}; nothing was unlinked")]
     Archive(u64, String),
+    /// The disk is full. An expiry writes its archive, nodes, receipt and a journal row BEFORE it
+    /// frees anything, so a full disk is relieved by the operator, not by the expiry.
+    #[error("the disk is full: {0}; an expiry must write its archive, nodes, receipt and journal row before it frees any space, so nothing was deleted; free space and the expiry resumes")]
+    DiskFull(String),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1104,6 +1108,9 @@ impl TransparencyLogAdapter {
                 state.principal_frames.push((0, hex));
             }
         }
+        // An expiry whose receipt is committed is finished before any segment is scrubbed: a
+        // reseal never starts beside an authorised unlink.
+        self.finish_authorised_expiries_locked()?;
         let segments = self.segment_registry()?;
         if segments
             .iter()

@@ -19,7 +19,7 @@ use std::sync::Arc;
 mod child;
 mod machine;
 mod proof;
-
+mod review;
 /// Far enough past the rows (November 2023) that every segment is older than `KEEP`.
 pub(super) const NOW: u64 = 1_800_000_000_000_000_000;
 pub(super) const KEEP: u64 = 184;
@@ -29,6 +29,8 @@ pub(super) const PRINCIPAL: &str = "principal-9b4c@example.org";
 pub(super) struct TestSigner {
     pair: Ed25519KeyPair,
     pub available: AtomicBool,
+    /// Sign with a signature that does not verify.
+    pub garbage: AtomicBool,
 }
 
 impl TestSigner {
@@ -36,6 +38,7 @@ impl TestSigner {
         Arc::new(Self {
             pair: Ed25519KeyPair::from_seed_unchecked(&[seed; 32]).expect("seed"),
             available: AtomicBool::new(true),
+            garbage: AtomicBool::new(false),
         })
     }
 
@@ -53,14 +56,18 @@ impl Signer for TestSigner {
         if !self.available.load(Ordering::SeqCst) {
             return Err("the evidence key was removed".into());
         }
+        let mut signature: [u8; 64] = self
+            .pair
+            .sign(message)
+            .as_ref()
+            .try_into()
+            .expect("64 bytes");
+        if self.garbage.load(Ordering::SeqCst) {
+            signature[0] ^= 1;
+        }
         Ok(vec![KeySignature {
             public_key: self.public(),
-            signature: self
-                .pair
-                .sign(message)
-                .as_ref()
-                .try_into()
-                .expect("64 bytes"),
+            signature,
         }])
     }
 
@@ -74,12 +81,15 @@ impl Signer for TestSigner {
 #[derive(Debug)]
 pub(super) struct TestSealer {
     pub reject: AtomicBool,
+    /// Seal manifests that name another first id than the registry does.
+    pub misname: AtomicBool,
 }
 
 impl TestSealer {
     pub fn new() -> Arc<Self> {
         Arc::new(Self {
             reject: AtomicBool::new(false),
+            misname: AtomicBool::new(false),
         })
     }
 }
@@ -93,8 +103,9 @@ impl SegmentSealer for TestSealer {
             "file": request.file_name,
             "file_sha256": sha256_hex(&file),
             "after_rowid": request.after_rowid,
-            "first_rowid": request.first_rowid,
+            "first_rowid": request.first_rowid + i64::from(self.misname.load(Ordering::SeqCst)),
             "last_rowid": request.last_rowid,
+            "row_count": request.row_count,
             "test_signature": "valid",
         }))
         .map_err(|e| e.to_string())?;
@@ -520,6 +531,18 @@ impl CycleHost for AdapterHost<'_> {
     ) -> Result<(), CycleError> {
         f(&mut self.writer)
     }
+}
+
+/// Eleven rows: segment 1 holds ids 1 to 10, a head of size 3 lies inside it and a head of size 11
+/// covers it. Most tests need a covering head, not a block.
+pub(super) fn small() -> Fx {
+    let fx = Fx::active();
+    fx.plain(3);
+    fx.cycle();
+    fx.plain(8);
+    fx.rotate(10);
+    fx.cycle();
+    fx
 }
 
 /// An aligned block of 1,024 rows with heads of size 3 and 1,024, sealed into segment 1, and 76

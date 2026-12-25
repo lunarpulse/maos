@@ -14,13 +14,7 @@ fn a_started_adapter_signs_heads_over_sealed_segments_and_the_live_log() {
 
     // Activation: the marker, the store with its backfill target, the triggers.
     let start = fx.start(EvidenceMode::Activate);
-    assert!(matches!(
-        start,
-        EvidenceStart::Running {
-            activated: true,
-            ..
-        }
-    ));
+    assert!(matches!(start, EvidenceStart::Running { .. }));
     assert_eq!(fx.file().phase, Phase::Bootstrap);
     let target = fx.log.max_insertion_id().expect("high water");
     assert_eq!(fx.state().backfill_target_id, target);

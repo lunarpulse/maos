@@ -21,9 +21,10 @@ use rusqlite::{Connection, TransactionBehavior};
 use crate::continuity::{inspect, Inspection};
 use crate::error::CycleError;
 use crate::op::check_activation_allowed;
+use crate::retired_store::keep_retired_store;
 use crate::schema::{create_tables, TABLES};
-use crate::signer_state::{self, ReadOutcome, SignerState};
-use crate::state::insert_state;
+use crate::signer_state::{self, Head, Phase, ReadOutcome, SignerState};
+use crate::state::{insert_state, read_state};
 
 /// The writer-interlock triggers: name, event, table. Each aborts when the connection lacks
 /// `maos_tlog_writer()`. A guard, not a barrier (`writer_interlock.status`).
@@ -216,13 +217,51 @@ pub fn new_origin(
     check_activation_allowed(conn)?;
     let mut marker = SignerState::bootstrap(new_log_id);
     let mut old_log_id = None;
-    if let ReadOutcome::State(old) = signer_state::read(dir) {
-        if old.log_id == new_log_id {
-            return Err(CycleError::Host("a new origin needs a new log id".into()));
+    let db = read_state(conn)?;
+    if db.as_ref().is_some_and(|db| db.log_id == new_log_id) {
+        return Err(CycleError::Host("a new origin needs a new log id".into()));
+    }
+    // What the origin being ended leaves is kept before anything is dropped: its tree store
+    // (`kept_forever`) and its signer state, marked retired. The retired state is what lets a
+    // restart tell a killed `new-origin` from a stale marker (`inspect`); when the state file is
+    // not readable it is written from the database's own signed head.
+    if let Some(db) = &db {
+        keep_retired_store(conn, dir, &db.log_id)?;
+    }
+    match signer_state::read(dir) {
+        ReadOutcome::State(old) => {
+            if old.log_id == new_log_id {
+                return Err(CycleError::Host("a new origin needs a new log id".into()));
+            }
+            signer_state::keep_retired(dir, &old).map_err(io_error)?;
+            marker.keys = old.keys.clone();
+            old_log_id = Some(old.log_id);
         }
-        signer_state::keep_retired(dir, &old).map_err(io_error)?;
-        marker.keys = old.keys.clone();
-        old_log_id = Some(old.log_id);
+        _ => {
+            if let Some(db) = &db {
+                let last = match (db.signed_size, db.signed_root, &db.signed_frontier) {
+                    (Some(size), Some(root), Some(frontier)) => Some(Head {
+                        size,
+                        root,
+                        frontier: frontier.to_bytes(),
+                    }),
+                    _ => None,
+                };
+                let from_database = SignerState {
+                    phase: if last.is_some() {
+                        Phase::Active
+                    } else {
+                        Phase::Bootstrap
+                    },
+                    retired: true,
+                    log_id: db.log_id,
+                    last,
+                    keys: Vec::new(),
+                };
+                signer_state::keep_retired(dir, &from_database).map_err(io_error)?;
+                old_log_id = Some(db.log_id);
+            }
+        }
     }
     signer_state::write(dir, &marker).map_err(io_error)?;
     let activation = finish(conn, new_log_id, high_water, hook, false)?;

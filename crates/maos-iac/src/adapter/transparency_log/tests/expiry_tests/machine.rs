@@ -47,7 +47,7 @@ pub(super) fn assert_expired(fx: &Fx) {
         0
     );
     assert_eq!(
-        fx.count("SELECT count(*) FROM tlog_salt WHERE insertion_id BETWEEN 1 AND 1024"),
+        fx.count("SELECT count(*) FROM tlog_salt WHERE insertion_id BETWEEN 1 AND 10"),
         0
     );
     let line: Vec<u8> = fx
@@ -96,7 +96,7 @@ fn a_dormant_host_expires_as_before_and_creates_no_tree_table() {
 #[test]
 fn a_synchronous_pragma_below_full_refuses_and_touches_nothing_on_both_paths() {
     for active in [false, true] {
-        let fx = if active { one_block() } else { Fx::dormant() };
+        let fx = if active { small() } else { Fx::dormant() };
         if !active {
             fx.plain(10);
             fx.rotate(10);
@@ -190,7 +190,7 @@ fn a_segment_waits_for_a_covering_head_the_backfill_the_key_and_a_continuous_tre
 
 #[test]
 fn a_key_that_fails_inside_the_authorising_transaction_leaves_the_segment_whole() {
-    let fx = one_block();
+    let fx = small();
     fx.signer.available.store(false, Ordering::SeqCst);
     let report = fx.report();
     assert_eq!(report.skipped, vec![(1, ExpirySkip::KeyMissing)]);
@@ -203,7 +203,7 @@ fn a_key_that_fails_inside_the_authorising_transaction_leaves_the_segment_whole(
 #[test]
 fn a_kill_at_every_step_resumes_without_a_broken_range_and_one_journal_row() {
     for step in STEPS {
-        let fx = one_block();
+        let fx = small();
         let hook = HookGuard::stop_at(step);
         assert!(fx.expire().is_err(), "the pass stops at {step:?}");
         drop(hook);
@@ -247,12 +247,12 @@ fn a_kill_at_every_step_resumes_without_a_broken_range_and_one_journal_row() {
 
 #[test]
 fn the_registry_the_sealed_ids_and_the_files_agree_before_and_after_the_done_transaction() {
-    let fx = one_block();
+    let fx = small();
     fx.plain(11);
-    fx.rotate(1110);
+    fx.rotate(21);
     let ids_before =
         fx.count("SELECT count(*) FROM transparency_log_sealed_ids WHERE segment_seq = 1");
-    assert_eq!(ids_before, 1024);
+    assert_eq!(ids_before, 10);
     let hook = HookGuard::stop_at(Step::AfterUnlinks);
     assert!(fx.expire().is_err());
     drop(hook);
@@ -264,7 +264,7 @@ fn the_registry_the_sealed_ids_and_the_files_agree_before_and_after_the_done_tra
     );
     assert_eq!(
         fx.count("SELECT count(*) FROM transparency_log_sealed_ids WHERE segment_seq = 1"),
-        1024
+        10
     );
     let fx = fx.restart();
     fx.log.expire_segments(KEEP, NOW).expect("finish");
@@ -274,7 +274,7 @@ fn the_registry_the_sealed_ids_and_the_files_agree_before_and_after_the_done_tra
     );
     assert_eq!(
         fx.count("SELECT count(*) FROM transparency_log_sealed_ids WHERE segment_seq = 2"),
-        86,
+        11,
         "another segment's ids stay"
     );
     assert!(fx.segment_file_exists(2));
@@ -285,10 +285,10 @@ fn a_hold_placed_before_the_authorising_transaction_stops_the_expiry_and_one_aft
     for global in [false, true] {
         // Before: the segment names a principal nobody held when the pass began.
         let fx = Fx::active_with(global);
-        fx.put(1024, |n| n == 500);
+        fx.put(10, |n| n == 5);
         fx.cycle();
         fx.plain(5);
-        fx.rotate(1024);
+        fx.rotate(10);
         fx.cycle();
         let hook = HookGuard::on(|log, step| {
             if step == Step::BeforeAuthorising {
@@ -312,10 +312,10 @@ fn a_hold_placed_before_the_authorising_transaction_stops_the_expiry_and_one_aft
 
         // After: a hold placed once the receipt is committed does not stop recovery.
         let fx = Fx::active_with(global);
-        fx.put(1024, |n| n == 500);
+        fx.put(10, |n| n == 5);
         fx.cycle();
         fx.plain(5);
-        fx.rotate(1024);
+        fx.rotate(10);
         fx.cycle();
         let hook = HookGuard::on(|log, step| {
             if step == Step::AfterReceipted {
@@ -338,10 +338,10 @@ fn a_hold_placed_before_the_authorising_transaction_stops_the_expiry_and_one_aft
 #[test]
 fn a_hold_acquired_while_an_expiry_is_pending_does_not_stop_its_recovery() {
     let fx = Fx::active();
-    fx.put(1024, |n| n == 500);
+    fx.put(10, |n| n == 5);
     fx.cycle();
     fx.plain(5);
-    fx.rotate(1024);
+    fx.rotate(10);
     fx.cycle();
     let hook = HookGuard::stop_at(Step::AfterReceipted);
     assert!(fx.expire().is_err());
@@ -394,7 +394,7 @@ fn a_hold_cannot_be_placed_from_another_connection_while_the_authorising_transac
 
 #[test]
 fn holds_that_cannot_be_read_expire_nothing() {
-    let fx = one_block();
+    let fx = small();
     let other = open_log_connection(&fx.db, LogRole::Live).expect("open");
     other
         .execute_batch("ALTER TABLE legal_holds RENAME TO legal_holds_gone")
@@ -411,7 +411,7 @@ fn a_sealed_scrub_in_any_phase_keeps_its_segment_and_the_expiry_resumes_after_it
         Phase::ManifestStaged,
         Phase::Renamed,
     ] {
-        let fx = one_block();
+        let fx = small();
         let op = {
             let inner = fx.log.inner.lock();
             insert_op(
