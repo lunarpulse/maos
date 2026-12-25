@@ -1,26 +1,33 @@
 #![forbid(unsafe_code)]
 
-//! Story 43.13 (R14, INV-5) — an operator policy is activated only after out-of-process analysis
-//! passes, and a rejection survives a restart.
+//! Story 43.13 (R14, INV-5) — an operator policy is served only after out-of-process analysis
+//! passed and the Host's user approved it, and an analysis refusal survives a restart.
 //!
 //! The Host links no solver. `maos policy approve` ([`crate::policy_cmd`]) reads the candidate
 //! policy and the approval matrix once each from owner-only files, stages exactly those bytes for
 //! the `policy-check` tool (Story 43.12), and only if the tool answers `safe` for the digest of
-//! those same bytes records the approved snapshot: policy text, its digest, the matrix text and
-//! digest and the analyser version, by temp file, `fsync`, atomic rename and directory `fsync`.
-//! Boot ([`resolve_boot`]) loads the snapshot, never the configured file:
+//! those same bytes records the approved snapshot: policy text and digest, matrix text and digest,
+//! and the analyser's version, path and sha256, by temp file, `fsync`, atomic rename and directory
+//! `fsync`. A refusal that judged the policy (a counterexample, an unsupported construct) is
+//! recorded by policy digest and code. Boot ([`resolve_boot`]) decides from these files:
 //!
 //! | configured file | snapshot | boot serves | notice |
 //! |---|---|---|---|
-//! | none | none | nothing: every command `operator_unavailable` | — |
-//! | some | none | the file, as before this story | `policy_unapproved` |
-//! | none | some | the snapshot | — |
+//! | none | none, never adopted | nothing: every command `operator_unavailable` | — |
+//! | some | none, never adopted | the file, as before this story | `policy_unapproved` |
+//! | some, digest with a recorded refusal | none, never adopted | nothing | `policy_rejected` |
+//! | any | none, but a policy was once approved | boot refused | `policy_snapshot_invalid` |
+//! | none | some | the snapshot | `policy_file_not_configured` |
 //! | same digest | some | the snapshot | — |
-//! | differs | some | the snapshot | `policy_rejected` (analysis refused it) or `policy_change_pending` (analysis passed; run the command) |
+//! | differs | some | the snapshot | `policy_rejected` (recorded or just judged), `policy_change_pending`, or the code of whatever stopped the analysis |
 //!
-//! A configured file is never activated by a restart once a snapshot exists, so a rejected
-//! replacement cannot be activated by one, and the notice is derived again at every boot from the
-//! file that is still there. There is no door verb and no live reload.
+//! A configured file is never activated once a snapshot exists. The only unapproved policy ever
+//! served is the upgrade case: a file the operator enabled before this story, whose digest no
+//! analysis has refused. There is no door verb and no live reload.
+//!
+//! Integrity rests on file ownership: the snapshot, the analyser and the solver must be owned by
+//! root or by the Host's user and writable by no one else. A process running as the Host's user can
+//! replace them; this gate does not defend against that user.
 
 // maos-control: operator_policy_analysis
 
@@ -29,6 +36,7 @@ use std::os::unix::fs::{DirBuilderExt as _, MetadataExt as _, OpenOptionsExt as 
 use std::os::unix::process::CommandExt as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 use maos_pdp::OperatorPolicy;
@@ -43,17 +51,28 @@ pub const MAX_POLICY_BYTES: u64 = 1 << 20;
 pub const SNAPSHOT_DIR: &str = "operator-policy";
 /// The snapshot file inside [`SNAPSHOT_DIR`].
 pub const SNAPSHOT_FILE: &str = "approved.json";
-/// The append-only metadata rows of approvals inside [`SNAPSHOT_DIR`]: matrix digests, never text.
+/// The append-only metadata rows of approvals inside [`SNAPSHOT_DIR`]: digests and the approver,
+/// never policy or matrix text.
 pub const AUDIT_FILE: &str = "approvals.jsonl";
+/// The refusals recorded by policy digest and code inside [`SNAPSHOT_DIR`].
+pub const REFUSALS_FILE: &str = "refused.json";
+/// Written by the first successful approval: a snapshot missing after it is an invalid boot, not
+/// the unadopted upgrade state.
+pub const ADOPTED_FILE: &str = "adopted";
 const LOCK_FILE: &str = ".lock";
 const SNAPSHOT_SCHEMA: &str = "maos.operator-policy-snapshot.v1";
+const REFUSALS_SCHEMA: &str = "maos.operator-policy-refusals.v1";
 /// Snapshot file cap: a policy and a matrix at their caps, plus the JSON framing.
 const MAX_SNAPSHOT_BYTES: u64 = 3 * MAX_POLICY_BYTES;
 /// Most the analyser may print: a report is one short JSON line.
 const MAX_REPORT_BYTES: u64 = 64 * 1024;
+/// Most of the analyser's stderr kept for the reason of a failure.
+const MAX_STDERR_BYTES: u64 = 4 * 1024;
+/// Refusals kept (the newest win).
+const MAX_REFUSALS: usize = 64;
 
 /// The verified-attribute names the Host admits into operator policy: none. The tool's every
-/// `safe` assumes it, so a report that assumes anything else is refused.
+/// `safe` assumes it, so a report that assumes anything else, or says nothing, is refused.
 pub const HOST_ATTRIBUTE_ALLOWLIST: &[&str] = &[];
 
 /// The wall-clock limit of the candidate analysis at boot.
@@ -65,11 +84,13 @@ pub const APPROVE_ANALYSIS_TIMEOUT: Duration = Duration::from_secs(330);
 pub const CODE_UNAPPROVED: &str = "policy_unapproved";
 pub const CODE_REJECTED: &str = "policy_rejected";
 pub const CODE_CHANGE_PENDING: &str = "policy_change_pending";
+pub const CODE_NO_FILE: &str = "policy_file_not_configured";
 pub const CODE_SNAPSHOT_INVALID: &str = "policy_snapshot_invalid";
 pub const CODE_FILE_UNPROTECTED: &str = "policy_file_unprotected";
 pub const CODE_FILE_UNREADABLE: &str = "policy_file_unreadable";
 pub const CODE_INVALID: &str = "policy_invalid";
 pub const CODE_ANALYSER_UNAVAILABLE: &str = "analyser_unavailable";
+pub const CODE_ANALYSER_UNTRUSTED: &str = "analyser_untrusted";
 pub const CODE_ANALYSER_FAILED: &str = "analyser_failed";
 pub const CODE_REPORT_INVALID: &str = "analyser_report_invalid";
 pub const CODE_BUSY: &str = "policy_approval_busy";
@@ -77,6 +98,8 @@ pub const CODE_WRITE_FAILED: &str = "policy_snapshot_write_failed";
 pub const CODE_AUDIT_FAILED: &str = "policy_audit_failed";
 pub const CODE_INTERRUPTED: &str = "policy_approval_interrupted";
 pub const CODE_HOME_UNAVAILABLE: &str = "policy_home_unavailable";
+pub const CODE_HOME_NOT_YOURS: &str = "policy_home_not_yours";
+pub const CODE_MATRIX_UNACCEPTED: &str = "policy_matrix_change_unaccepted";
 
 /// The tool's refusal classes, by its exit code (`maos_policy_check::Class::exit_code`). A report
 /// whose `result` disagrees with its exit code is refused, never trusted.
@@ -91,6 +114,11 @@ const TOOL_CLASSES: &[(i32, &str)] = &[
     (17, "schema_mismatch"),
     (18, "matrix_missing"),
 ];
+
+/// The refusals in which the analysis judged the policy itself. Only these are recorded and only
+/// these are reported as `policy_rejected`: every other outcome (a timeout, an unavailable solver,
+/// a crash) says nothing about the policy and is reported under its own code.
+const JUDGED: &[&str] = &["counterexample", "unsupported_construct"];
 
 /// One typed refusal: a stable code, the process exit code for it, and a detail that names no
 /// policy text and no secret.
@@ -133,6 +161,12 @@ impl Refusal {
     pub fn detail(&self) -> &str {
         &self.detail
     }
+
+    /// Whether the analysis judged the policy (see [`JUDGED`]).
+    #[must_use]
+    pub fn judged_the_policy(&self) -> bool {
+        JUDGED.contains(&self.code.as_str())
+    }
 }
 
 impl std::fmt::Display for Refusal {
@@ -145,19 +179,70 @@ fn sha256_hex(bytes: &[u8]) -> String {
     hex::encode(Sha256::digest(bytes))
 }
 
+fn short(digest: &str) -> &str {
+    digest.get(..12).unwrap_or(digest)
+}
+
+fn euid() -> u32 {
+    rustix::process::geteuid().as_raw()
+}
+
+/// The login name of `uid`, from `/etc/passwd`; `None` when it has none there.
+fn user_name(uid: u32) -> Option<String> {
+    let passwd = std::fs::read_to_string("/etc/passwd").ok()?;
+    passwd.lines().find_map(|line| {
+        let mut fields = line.split(':');
+        let name = fields.next()?;
+        let _password = fields.next()?;
+        let id = fields.next()?;
+        (id.parse::<u32>().ok() == Some(uid)).then(|| name.to_owned())
+    })
+}
+
 // ---------------------------------------------------------------------------------------------
 // Files
 
-/// Why an owner-only read failed.
+/// Who may own a file the Host trusts, and what may be set on it.
+#[derive(Debug, Clone, Copy)]
+enum Trust {
+    /// An input the caller hands `approve`: owned by the Host's user, no group or other bit at all.
+    Caller,
+    /// A file the Host serves or runs: owned by root or the Host's user, writable by no one else.
+    Served,
+}
+
+fn trusted(meta: &std::fs::Metadata, trust: Trust) -> Result<(), &'static str> {
+    match trust {
+        Trust::Caller => {
+            if meta.uid() != euid() {
+                return Err("it is not owned by the Host's user");
+            }
+            if meta.mode() & 0o077 != 0 {
+                return Err("a group or other permission bit is set (use mode 0600)");
+            }
+        }
+        Trust::Served => {
+            if meta.uid() != euid() && meta.uid() != 0 {
+                return Err("it is owned by neither root nor the Host's user");
+            }
+            if meta.mode() & 0o022 != 0 {
+                return Err("group or other can write it");
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Why a trusted read failed.
 #[derive(Debug, PartialEq, Eq)]
 enum FileFault {
     Unreadable(std::io::ErrorKind),
     Unprotected(&'static str),
 }
 
-/// Read `path` once, through one descriptor, only if it is a regular file (never a symlink) owned by
-/// the effective user, with no group or other permission bit, of at most `limit` bytes.
-fn read_owner_only(path: &Path, limit: u64) -> Result<Vec<u8>, FileFault> {
+/// Read `path` once, through one descriptor, only if it is a regular file (never a symlink)
+/// trusted as `trust` asks, of at most `limit` bytes.
+fn read_trusted(path: &Path, limit: u64, trust: Trust) -> Result<Vec<u8>, FileFault> {
     let unreadable = |error: std::io::Error| FileFault::Unreadable(error.kind());
     let walked = std::fs::symlink_metadata(path).map_err(unreadable)?;
     if walked.file_type().is_symlink() {
@@ -177,14 +262,7 @@ fn read_owner_only(path: &Path, limit: u64) -> Result<Vec<u8>, FileFault> {
             "it was replaced while it was opened",
         ));
     }
-    if opened.uid() != rustix::process::geteuid().as_raw() {
-        return Err(FileFault::Unprotected("it is not owned by the Host's user"));
-    }
-    if opened.mode() & 0o077 != 0 {
-        return Err(FileFault::Unprotected(
-            "a group or other permission bit is set (use mode 0600)",
-        ));
-    }
+    trusted(&opened, trust).map_err(FileFault::Unprotected)?;
     if opened.len() > limit {
         return Err(FileFault::Unprotected("it is over the size cap"));
     }
@@ -289,11 +367,12 @@ impl Drop for Staging {
 /// Where the out-of-process analyser and its solver are, and how long the Host waits for them.
 #[derive(Debug, Clone)]
 pub struct Analyser {
-    /// The `policy-check` executable, as an absolute path. `None`, a relative path or a missing
-    /// file is `analyser_unavailable`: the Host never searches `PATH` for it.
+    /// The `policy-check` executable, as an absolute path owned by root or the Host's user and
+    /// writable by no one else. `None`, a relative path or a missing file is
+    /// `analyser_unavailable`: the Host never searches `PATH` for it.
     pub binary: Option<PathBuf>,
-    /// The cvc5 executable handed to the tool (`--solver`); `None` leaves the tool to its own
-    /// `POLICY_CHECK_CVC5`, which the Host does not forward.
+    /// The cvc5 executable handed to the tool (`--solver`), held to the same ownership rule;
+    /// `None` leaves the tool without one (`solver_unavailable`).
     pub solver: Option<PathBuf>,
     /// Wall-clock limit of one analysis. The tool gets 80% of it as its own limit.
     pub timeout: Duration,
@@ -322,11 +401,12 @@ impl Analyser {
     }
 }
 
-/// What the tool proved, for the bytes it was given.
+/// What the tool proved, for the bytes it was given, and which tool said so.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Analysed {
     pub analyser_version: String,
-    pub environments: usize,
+    pub analyser_path: String,
+    pub analyser_sha256: String,
 }
 
 #[derive(Debug, Deserialize)]
@@ -338,8 +418,6 @@ struct ToolReport {
     check: Option<String>,
     #[serde(default)]
     request: Option<serde_json::Value>,
-    #[serde(default)]
-    environments: usize,
     #[serde(default)]
     assumed_attribute_allowlist: Option<Vec<String>>,
     #[serde(default)]
@@ -356,12 +434,94 @@ fn report_invalid(detail: impl Into<String>) -> Refusal {
     Refusal::new(CODE_REPORT_INVALID, 24, detail)
 }
 
+fn untrusted(what: &str, why: &str) -> Refusal {
+    Refusal::new(
+        CODE_ANALYSER_UNTRUSTED,
+        31,
+        format!("the {what} is not trusted: {why}"),
+    )
+}
+
+/// The sha256 of the analyser executable, taken from one descriptor after its owner and mode were
+/// checked on that descriptor.
+fn fingerprint_analyser(path: &Path) -> Result<String, Refusal> {
+    let unavailable = |error: std::io::Error| {
+        Refusal::new(
+            CODE_ANALYSER_UNAVAILABLE,
+            22,
+            format!("cannot read policy-check: {}", error.kind()),
+        )
+    };
+    let mut file = std::fs::File::open(path).map_err(unavailable)?;
+    let meta = file.metadata().map_err(unavailable)?;
+    if !meta.is_file() {
+        return Err(untrusted("analyser", "it is not a regular file"));
+    }
+    trusted(&meta, Trust::Served).map_err(|why| untrusted("analyser", why))?;
+    let mut hasher = Sha256::new();
+    let mut buffer = vec![0_u8; 64 * 1024];
+    loop {
+        let read = file.read(&mut buffer).map_err(unavailable)?;
+        if read == 0 {
+            break;
+        }
+        hasher.update(&buffer[..read]);
+    }
+    Ok(hex::encode(hasher.finalize()))
+}
+
+fn check_solver(path: &Path) -> Result<(), Refusal> {
+    let meta = std::fs::metadata(path).map_err(|error| {
+        Refusal::new(
+            "solver_unavailable",
+            15,
+            format!("cannot stat the solver: {}", error.kind()),
+        )
+    })?;
+    trusted(&meta, Trust::Served).map_err(|why| untrusted("solver", why))
+}
+
+fn signal_group(child: &std::process::Child, signal: rustix::process::Signal) {
+    if let Some(pid) = i32::try_from(child.id())
+        .ok()
+        .and_then(rustix::process::Pid::from_raw)
+    {
+        let _ = rustix::process::kill_process_group(pid, signal);
+    }
+}
+
+/// Ask the tool's process group to stop, then end it.
+fn terminate(child: &mut std::process::Child) {
+    signal_group(child, rustix::process::Signal::TERM);
+    std::thread::sleep(Duration::from_millis(200));
+    signal_group(child, rustix::process::Signal::KILL);
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
+fn spawn_reader<R: Read + Send + 'static>(
+    pipe: Option<R>,
+    limit: u64,
+) -> mpsc::Receiver<std::io::Result<Vec<u8>>> {
+    let (sender, receiver) = mpsc::channel();
+    std::thread::spawn(move || {
+        let mut bytes = Vec::new();
+        let result = match pipe {
+            Some(pipe) => pipe.take(limit).read_to_end(&mut bytes).map(|_| bytes),
+            None => Ok(bytes),
+        };
+        let _ = sender.send(result);
+    });
+    receiver
+}
+
 /// Run the tool over exactly `policy` and `matrix`. Only `safe`, for the digest of these policy
-/// bytes, under the Host's attribute assumption, is `Ok`; everything else is a typed refusal.
+/// bytes, under the Host's attribute assumption, from a trusted executable, is `Ok`; everything
+/// else is a typed refusal.
 ///
 /// # Errors
-/// The tool's refusal classes by their own code, or `analyser_unavailable`, `analyser_failed` (it
-/// crashed or was killed) or `analyser_report_invalid`.
+/// The tool's refusal classes by their own code, or `analyser_unavailable`, `analyser_untrusted`,
+/// `analyser_failed` (it crashed or was killed) or `analyser_report_invalid`.
 pub fn analyse(analyser: &Analyser, policy: &[u8], matrix: &[u8]) -> Result<Analysed, Refusal> {
     let binary =
         match &analyser.binary {
@@ -372,6 +532,10 @@ pub fn analyse(analyser: &Analyser, policy: &[u8], matrix: &[u8]) -> Result<Anal
                 "no policy-check executable is installed (an absolute path to an existing file)",
             )),
         };
+    let analyser_sha256 = fingerprint_analyser(binary)?;
+    if let Some(solver) = &analyser.solver {
+        check_solver(solver)?;
+    }
     let policy_sha256 = sha256_hex(policy);
     let staging = Staging::new()?;
     let policy_path = staging.put("policy.cedar", policy)?;
@@ -395,9 +559,13 @@ pub fn analyse(analyser: &Analyser, policy: &[u8], matrix: &[u8]) -> Result<Anal
         .env_clear()
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        // Its own process group: a timeout kills the tool and the solver it started.
+        .stderr(Stdio::piped())
+        // Its own process group: a timeout ends the tool and the solver it started.
         .process_group(0);
+    // The tool stages the solver where `TMPDIR` says: that variable alone is forwarded.
+    if let Some(tmpdir) = std::env::var_os("TMPDIR") {
+        command.env("TMPDIR", tmpdir);
+    }
     let mut child = command.spawn().map_err(|error| {
         Refusal::new(
             CODE_ANALYSER_UNAVAILABLE,
@@ -405,18 +573,8 @@ pub fn analyse(analyser: &Analyser, policy: &[u8], matrix: &[u8]) -> Result<Anal
             format!("cannot start policy-check: {}", error.kind()),
         )
     })?;
-    let Some(stdout) = child.stdout.take() else {
-        let _ = child.kill();
-        let _ = child.wait();
-        return Err(analyser_failed("no output pipe"));
-    };
-    let reader = std::thread::spawn(move || {
-        let mut bytes = Vec::new();
-        stdout
-            .take(MAX_REPORT_BYTES)
-            .read_to_end(&mut bytes)
-            .map(|_| bytes)
-    });
+    let stdout = spawn_reader(child.stdout.take(), MAX_REPORT_BYTES);
+    let stderr = spawn_reader(child.stderr.take(), MAX_STDERR_BYTES);
     let deadline = Instant::now() + analyser.timeout;
     let status = loop {
         match child.try_wait() {
@@ -425,21 +583,15 @@ pub fn analyse(analyser: &Analyser, policy: &[u8], matrix: &[u8]) -> Result<Anal
                 std::thread::sleep(Duration::from_millis(10));
             }
             Ok(None) => {
-                kill_group(&child);
-                let _ = child.kill();
-                let _ = child.wait();
-                let _ = reader.join();
+                terminate(&mut child);
                 return Err(Refusal::new(
                     "timeout",
                     13,
-                    "the analysis outlived the Host's time limit and was killed",
+                    "the analysis outlived the Host's time limit and was ended",
                 ));
             }
             Err(error) => {
-                kill_group(&child);
-                let _ = child.kill();
-                let _ = child.wait();
-                let _ = reader.join();
+                terminate(&mut child);
                 return Err(analyser_failed(format!(
                     "cannot wait for policy-check: {}",
                     error.kind()
@@ -448,28 +600,49 @@ pub fn analyse(analyser: &Analyser, policy: &[u8], matrix: &[u8]) -> Result<Anal
         }
     };
     // The tool's solver child may outlive a tool that crashed.
-    kill_group(&child);
-    let printed = reader
-        .join()
-        .map_err(|_| analyser_failed("the report reader failed"))?
+    signal_group(&child, rustix::process::Signal::KILL);
+    let printed = stdout
+        .recv_timeout(Duration::from_secs(5))
+        .map_err(|_| analyser_failed("the report pipe was held open after the tool ended"))?
         .map_err(|error| analyser_failed(format!("cannot read the report: {}", error.kind())))?;
-    interpret(status.code(), &printed, &policy_sha256)
-}
-
-fn kill_group(child: &std::process::Child) {
-    if let Some(pid) = i32::try_from(child.id())
+    let note = stderr
+        .recv_timeout(Duration::from_millis(500))
         .ok()
-        .and_then(rustix::process::Pid::from_raw)
-    {
-        let _ = rustix::process::kill_process_group(pid, rustix::process::Signal::KILL);
-    }
+        .and_then(Result::ok)
+        .map(|bytes| {
+            String::from_utf8_lossy(&bytes)
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ")
+        })
+        .unwrap_or_default();
+    let analyser_version = interpret(status.code(), &printed, &policy_sha256, &note)?;
+    Ok(Analysed {
+        analyser_version,
+        analyser_path: binary.display().to_string(),
+        analyser_sha256,
+    })
 }
 
 /// The decision, from the tool's exit code and its printed report. Only exit `0` with a `safe`
-/// report about these policy bytes passes.
-fn interpret(code: Option<i32>, printed: &[u8], policy_sha256: &str) -> Result<Analysed, Refusal> {
+/// report about these policy bytes, that names its assumed allowlist, passes.
+fn interpret(
+    code: Option<i32>,
+    printed: &[u8],
+    policy_sha256: &str,
+    note: &str,
+) -> Result<String, Refusal> {
+    let reason = |text: String| {
+        if note.is_empty() {
+            text
+        } else {
+            format!("{text}: {note}")
+        }
+    };
     let Some(code) = code else {
-        return Err(analyser_failed("policy-check was killed by a signal"));
+        return Err(analyser_failed(reason(
+            "policy-check was killed by a signal".to_owned(),
+        )));
     };
     let report: Option<ToolReport> = serde_json::from_slice(printed).ok();
     if code == 0 {
@@ -482,7 +655,9 @@ fn interpret(code: Option<i32>, printed: &[u8], policy_sha256: &str) -> Result<A
                 "the report is about other policy bytes than were given",
             ));
         }
-        let assumed = report.assumed_attribute_allowlist.unwrap_or_default();
+        let assumed = report.assumed_attribute_allowlist.ok_or_else(|| {
+            report_invalid("the report does not state the attribute allowlist it assumes")
+        })?;
         if assumed
             .iter()
             .map(String::as_str)
@@ -496,13 +671,12 @@ fn interpret(code: Option<i32>, printed: &[u8], policy_sha256: &str) -> Result<A
             .analyser_version
             .filter(|version| !version.is_empty())
             .ok_or_else(|| report_invalid("the report names no analyser version"))?;
-        return Ok(Analysed {
-            analyser_version,
-            environments: report.environments,
-        });
+        return Ok(analyser_version);
     }
     let Some((_, class)) = TOOL_CLASSES.iter().find(|(exit, _)| *exit == code) else {
-        return Err(analyser_failed(format!("policy-check exited {code}")));
+        return Err(analyser_failed(reason(format!(
+            "policy-check exited {code}"
+        ))));
     };
     let report = report.ok_or_else(|| report_invalid("the report is not JSON"))?;
     if report.result != *class {
@@ -533,11 +707,17 @@ pub struct Snapshot {
     pub matrix_sha256: String,
     pub matrix_text: String,
     pub analyser_version: String,
+    pub analyser_path: String,
+    pub analyser_sha256: String,
 }
 
 fn snapshot_invalid(detail: impl AsRef<str>) -> String {
     format!(
-        "{CODE_SNAPSHOT_INVALID}: {} (run `maos policy approve` to replace the snapshot)",
+        "{CODE_SNAPSHOT_INVALID}: {}. Way back: as the Host's user, run `maos policy approve --policy <file> \
+         --matrix <file>`; it needs both files owner-only (mode 0600), a `policy-check` executable beside \
+         `maos` (or POLICY_CHECK_BIN), the pinned cvc5 (POLICY_CHECK_CVC5) and a TMPDIR (default /tmp) that \
+         allows executables, with 40 MB free. To drop the approved policy instead, remove \
+         `operator-policy/approved.json` and `operator-policy/adopted` from the MAOS home",
         detail.as_ref()
     )
 }
@@ -548,39 +728,8 @@ pub fn snapshot_dir(home: &Path) -> PathBuf {
     home.join(SNAPSHOT_DIR)
 }
 
-/// The snapshot in `dir`: `Ok(None)` when there is none.
-///
-/// # Errors
-/// `policy_snapshot_invalid` for a snapshot that is unreadable, unprotected, not this schema or whose
-/// text does not match its digests. The Host does not fall back to the configured file then.
-pub fn load_snapshot(dir: &Path) -> Result<Option<Snapshot>, String> {
-    match std::fs::symlink_metadata(dir) {
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(error) => return Err(snapshot_invalid(format!("the directory: {}", error.kind()))),
-        Ok(meta) => {
-            if !meta.is_dir()
-                || meta.uid() != rustix::process::geteuid().as_raw()
-                || meta.mode() & 0o077 != 0
-            {
-                return Err(snapshot_invalid(
-                    "the snapshot directory must be a real directory of the Host's user, mode 0700",
-                ));
-            }
-        }
-    }
-    let bytes = match read_owner_only(&dir.join(SNAPSHOT_FILE), MAX_SNAPSHOT_BYTES) {
-        Err(FileFault::Unreadable(std::io::ErrorKind::NotFound)) => return Ok(None),
-        Err(FileFault::Unreadable(kind)) => {
-            return Err(snapshot_invalid(format!("unreadable: {kind}")))
-        }
-        Err(FileFault::Unprotected(why)) => {
-            return Err(snapshot_invalid(format!(
-                "the snapshot file is unprotected: {why}"
-            )))
-        }
-        Ok(bytes) => bytes,
-    };
-    let snapshot: Snapshot = serde_json::from_slice(&bytes)
+fn parse_snapshot(bytes: &[u8]) -> Result<Snapshot, String> {
+    let snapshot: Snapshot = serde_json::from_slice(bytes)
         .map_err(|_| snapshot_invalid("the snapshot is not a snapshot of this schema"))?;
     if snapshot.schema != SNAPSHOT_SCHEMA {
         return Err(snapshot_invalid("the snapshot schema is not known"));
@@ -595,23 +744,75 @@ pub fn load_snapshot(dir: &Path) -> Result<Option<Snapshot>, String> {
             "the matrix text does not match its digest",
         ));
     }
-    Ok(Some(snapshot))
+    Ok(snapshot)
+}
+
+fn check_dir(dir: &Path) -> Result<bool, String> {
+    match std::fs::symlink_metadata(dir) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(snapshot_invalid(format!(
+            "the snapshot directory: {}",
+            error.kind()
+        ))),
+        Ok(meta) => {
+            if !meta.is_dir() {
+                return Err(snapshot_invalid(
+                    "the snapshot directory is not a real directory",
+                ));
+            }
+            trusted(&meta, Trust::Served)
+                .map_err(|why| snapshot_invalid(format!("the snapshot directory: {why}")))?;
+            Ok(true)
+        }
+    }
+}
+
+/// The snapshot in `dir`: `Ok(None)` when there is none.
+///
+/// # Errors
+/// `policy_snapshot_invalid` for a snapshot that is unreadable, not owned by root or the Host's
+/// user, writable by others, not this schema or whose text does not match its digests. The Host
+/// does not fall back to the configured file then.
+pub fn load_snapshot(dir: &Path) -> Result<Option<Snapshot>, String> {
+    if !check_dir(dir)? {
+        return Ok(None);
+    }
+    let bytes = match read_trusted(&dir.join(SNAPSHOT_FILE), MAX_SNAPSHOT_BYTES, Trust::Served) {
+        Err(FileFault::Unreadable(std::io::ErrorKind::NotFound)) => return Ok(None),
+        Err(FileFault::Unreadable(kind)) => {
+            return Err(snapshot_invalid(format!("unreadable: {kind}")))
+        }
+        Err(FileFault::Unprotected(why)) => {
+            return Err(snapshot_invalid(format!(
+                "the snapshot file is untrusted: {why}"
+            )))
+        }
+        Ok(bytes) => bytes,
+    };
+    parse_snapshot(&bytes).map(Some)
 }
 
 fn fsync_dir(dir: &Path) -> std::io::Result<()> {
     std::fs::File::open(dir)?.sync_all()
 }
 
+fn write_failed(detail: impl Into<String>) -> Refusal {
+    Refusal::new(CODE_WRITE_FAILED, 26, detail)
+}
+
 fn ensure_private_dir(dir: &Path) -> Result<(), Refusal> {
-    let failed = |error: std::io::Error| {
-        Refusal::new(
-            CODE_WRITE_FAILED,
-            26,
-            format!("the snapshot directory: {}", error.kind()),
-        )
-    };
+    let failed =
+        |error: std::io::Error| write_failed(format!("the snapshot directory: {}", error.kind()));
     if let Some(parent) = dir.parent() {
         std::fs::create_dir_all(parent).map_err(failed)?;
+        let home = std::fs::metadata(parent).map_err(failed)?;
+        if home.uid() != euid() {
+            return Err(Refusal::new(
+                CODE_HOME_NOT_YOURS,
+                32,
+                "the MAOS home is not owned by the user running this command: run it as the Host's user",
+            ));
+        }
     }
     match std::fs::DirBuilder::new().mode(0o700).create(dir) {
         Ok(()) => {
@@ -623,18 +824,121 @@ fn ensure_private_dir(dir: &Path) -> Result<(), Refusal> {
         Err(error) => return Err(failed(error)),
     }
     let meta = std::fs::symlink_metadata(dir).map_err(failed)?;
-    if !meta.is_dir()
-        || meta.uid() != rustix::process::geteuid().as_raw()
-        || meta.mode() & 0o077 != 0
-    {
-        return Err(Refusal::new(
-            CODE_WRITE_FAILED,
-            26,
+    if !meta.is_dir() || trusted(&meta, Trust::Caller).is_err() {
+        return Err(write_failed(
             "the snapshot directory must be a real directory of the Host's user, mode 0700",
         ));
     }
     Ok(())
 }
+
+/// Temp file, `fsync`, atomic rename, directory `fsync` for a small file of the snapshot directory.
+fn write_small(dir: &Path, name: &str, bytes: &[u8]) -> Result<(), Refusal> {
+    let failed = |error: std::io::Error| write_failed(format!("{name}: {}", error.kind()));
+    let temp = dir.join(format!("{name}.tmp-{}", std::process::id()));
+    match std::fs::remove_file(&temp) {
+        Ok(()) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => return Err(failed(error)),
+    }
+    let written = (|| {
+        let mut file = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&temp)?;
+        file.write_all(bytes)?;
+        file.sync_all()
+    })();
+    if let Err(error) = written {
+        let _ = std::fs::remove_file(&temp);
+        return Err(failed(error));
+    }
+    if let Err(error) = std::fs::rename(&temp, dir.join(name)) {
+        let _ = std::fs::remove_file(&temp);
+        return Err(failed(error));
+    }
+    fsync_dir(dir).map_err(failed)
+}
+
+// ---------------------------------------------------------------------------------------------
+// Recorded refusals
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RefusalEntry {
+    policy_sha256: String,
+    code: String,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RefusalFile {
+    schema: String,
+    entries: Vec<RefusalEntry>,
+}
+
+fn refusals_invalid(detail: &str) -> String {
+    snapshot_invalid(format!("the record of refused policies: {detail}"))
+}
+
+/// The refusals recorded in `dir`.
+fn load_refusals(dir: &Path) -> Result<Vec<RefusalEntry>, String> {
+    let bytes = match read_trusted(&dir.join(REFUSALS_FILE), 64 * 1024, Trust::Served) {
+        Err(FileFault::Unreadable(std::io::ErrorKind::NotFound)) => return Ok(Vec::new()),
+        Err(FileFault::Unreadable(kind)) => {
+            return Err(refusals_invalid(&format!("unreadable: {kind}")))
+        }
+        Err(FileFault::Unprotected(why)) => return Err(refusals_invalid(why)),
+        Ok(bytes) => bytes,
+    };
+    let file: RefusalFile = serde_json::from_slice(&bytes)
+        .map_err(|_| refusals_invalid("not a record of this schema"))?;
+    if file.schema != REFUSALS_SCHEMA {
+        return Err(refusals_invalid("the schema is not known"));
+    }
+    Ok(file.entries)
+}
+
+fn store_refusals(dir: &Path, entries: Vec<RefusalEntry>) -> Result<(), Refusal> {
+    let file = RefusalFile {
+        schema: REFUSALS_SCHEMA.to_owned(),
+        entries,
+    };
+    let encoded = serde_json::to_vec(&file)
+        .map_err(|_| write_failed("the record of refused policies cannot be encoded"))?;
+    write_small(dir, REFUSALS_FILE, &encoded)
+}
+
+/// Record that the analysis judged the policy `digest` with `code` (the newest [`MAX_REFUSALS`] are
+/// kept). An unreadable earlier record is replaced: a fresh one is no weaker than a damaged one.
+fn record_refusal(dir: &Path, digest: &str, code: &str) -> Result<(), Refusal> {
+    let mut entries = load_refusals(dir).unwrap_or_default();
+    entries.retain(|entry| entry.policy_sha256 != digest);
+    entries.push(RefusalEntry {
+        policy_sha256: digest.to_owned(),
+        code: code.to_owned(),
+    });
+    if entries.len() > MAX_REFUSALS {
+        let excess = entries.len() - MAX_REFUSALS;
+        entries.drain(..excess);
+    }
+    store_refusals(dir, entries)
+}
+
+/// Forget a refusal of `digest`: it was analysed again and passed.
+fn clear_refusal(dir: &Path, digest: &str) -> Result<(), Refusal> {
+    let mut entries = load_refusals(dir).unwrap_or_default();
+    let before = entries.len();
+    entries.retain(|entry| entry.policy_sha256 != digest);
+    if entries.len() == before {
+        return Ok(());
+    }
+    store_refusals(dir, entries)
+}
+
+// ---------------------------------------------------------------------------------------------
+// Approval
 
 /// The points of an approval a test may stop at, to prove what a kill there leaves.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -650,7 +954,11 @@ pub enum Stage {
 pub struct Approved {
     pub policy_sha256: String,
     pub matrix_sha256: String,
+    /// The matrix digest of the snapshot this one replaced, if there was a readable one.
+    pub previous_matrix_sha256: Option<String>,
     pub analyser_version: String,
+    pub analyser_path: String,
+    pub analyser_sha256: String,
 }
 
 /// What `maos policy approve` is given.
@@ -660,6 +968,9 @@ pub struct ApproveInputs<'a> {
     pub policy: &'a Path,
     pub matrix: &'a Path,
     pub analyser: &'a Analyser,
+    /// `--accept-matrix-change <sha256>`: required when the matrix differs from the approved one,
+    /// and must equal the digest of the matrix given.
+    pub accept_matrix_change: Option<&'a str>,
 }
 
 fn read_input(
@@ -668,7 +979,7 @@ fn read_input(
     missing_code: &str,
     missing_exit: i32,
 ) -> Result<Vec<u8>, Refusal> {
-    read_owner_only(path, MAX_POLICY_BYTES).map_err(|fault| match fault {
+    read_trusted(path, MAX_POLICY_BYTES, Trust::Caller).map_err(|fault| match fault {
         FileFault::Unreadable(kind) => Refusal::new(
             missing_code,
             missing_exit,
@@ -683,9 +994,10 @@ fn read_input(
 }
 
 /// Analyse the policy against the matrix and, only if the analysis passes, record the approved
-/// snapshot. A refusal records nothing and leaves the previous snapshot as it was. `stage_hook`
-/// is called at each [`Stage`]; returning `false` stops the approval there as a kill would
-/// (production passes a hook that always returns `true`).
+/// snapshot. A refusal records no snapshot and leaves the previous one as it was; a refusal that
+/// judged the policy is recorded by its digest. `stage_hook` is called at each [`Stage`];
+/// returning `false` stops the approval there as a kill would (production passes a hook that
+/// always returns `true`).
 ///
 /// The bytes analysed are the bytes recorded: each file is read once, the digest is taken over
 /// those bytes, those bytes are staged for the tool, and the tool's report must name that digest.
@@ -713,39 +1025,76 @@ pub fn approve(
         })?;
     let matrix_text = String::from_utf8(matrix_bytes)
         .map_err(|_| Refusal::new("matrix_missing", 18, "the matrix is not UTF-8 text"))?;
+    let policy_sha256 = sha256_hex(policy_text.as_bytes());
+    let matrix_sha256 = sha256_hex(matrix_text.as_bytes());
 
     let dir = snapshot_dir(inputs.home);
     ensure_private_dir(&dir)?;
     let _lock = lock_dir(&dir)?;
     let previous = load_snapshot(&dir).ok().flatten();
+    let previous_matrix = previous.as_ref().map(|p| p.matrix_sha256.clone());
 
-    let analysed = analyse(
+    // The matrix is what the analysis is measured against: a changed one is read and accepted by
+    // its digest before it can widen anything.
+    if let Some(approved) = &previous_matrix {
+        if !approved.eq_ignore_ascii_case(&matrix_sha256)
+            && inputs.accept_matrix_change != Some(matrix_sha256.as_str())
+        {
+            return Err(Refusal::new(
+                CODE_MATRIX_UNACCEPTED,
+                30,
+                format!(
+                    "the matrix differs from the approved one (approved sha256 {approved}, given sha256 \
+                     {matrix_sha256}); review it, then rerun with --accept-matrix-change {matrix_sha256}"
+                ),
+            ));
+        }
+    }
+
+    let analysed = match analyse(
         inputs.analyser,
         policy_text.as_bytes(),
         matrix_text.as_bytes(),
-    )?;
+    ) {
+        Ok(analysed) => analysed,
+        Err(mut refusal) => {
+            if refusal.judged_the_policy() {
+                if let Err(error) = record_refusal(&dir, &policy_sha256, refusal.code()) {
+                    refusal.detail = format!(
+                        "{}; the refusal could not be recorded ({})",
+                        refusal.detail, error.detail
+                    );
+                }
+            }
+            return Err(refusal);
+        }
+    };
+    clear_refusal(&dir, &policy_sha256)?;
     if !stage_hook(Stage::Analysed) {
         return Err(interrupted());
     }
 
     let snapshot = Snapshot {
         schema: SNAPSHOT_SCHEMA.to_owned(),
-        policy_sha256: sha256_hex(policy_text.as_bytes()),
+        policy_sha256,
         policy_text,
-        matrix_sha256: sha256_hex(matrix_text.as_bytes()),
+        matrix_sha256,
         matrix_text,
         analyser_version: analysed.analyser_version,
+        analyser_path: analysed.analyser_path,
+        analyser_sha256: analysed.analyser_sha256,
     };
-    append_audit_row(
-        &dir,
-        &snapshot,
-        previous.as_ref().map(|p| p.matrix_sha256.as_str()),
-    )?;
+    append_audit_row(&dir, "approving", &snapshot, previous_matrix.as_deref())?;
     replace_snapshot(&dir, &snapshot, stage_hook)?;
+    write_small(&dir, ADOPTED_FILE, b"adopted\n")?;
+    append_audit_row(&dir, "approved", &snapshot, previous_matrix.as_deref())?;
     Ok(Approved {
         policy_sha256: snapshot.policy_sha256,
         matrix_sha256: snapshot.matrix_sha256,
+        previous_matrix_sha256: previous_matrix,
         analyser_version: snapshot.analyser_version,
+        analyser_path: snapshot.analyser_path,
+        analyser_sha256: snapshot.analyser_sha256,
     })
 }
 
@@ -765,13 +1114,7 @@ fn lock_dir(dir: &Path) -> Result<std::fs::File, Refusal> {
         .write(true)
         .mode(0o600)
         .open(dir.join(LOCK_FILE))
-        .map_err(|error| {
-            Refusal::new(
-                CODE_WRITE_FAILED,
-                26,
-                format!("the approval lock: {}", error.kind()),
-            )
-        })?;
+        .map_err(|error| write_failed(format!("the approval lock: {}", error.kind())))?;
     rustix::fs::flock(&file, rustix::fs::FlockOperation::NonBlockingLockExclusive).map_err(
         |_| {
             Refusal::new(
@@ -784,11 +1127,13 @@ fn lock_dir(dir: &Path) -> Result<std::fs::File, Refusal> {
     Ok(file)
 }
 
-/// One metadata row per approval, naming the matrix digests (this one and the previous
-/// snapshot's) and never any policy or matrix text. It is durable before the snapshot is replaced:
-/// an approval that cannot be audited does not activate.
+/// One metadata row per step of an approval (`approving` before the snapshot is replaced,
+/// `approved` after it was), naming who ran it, both matrix digests and the analyser, and never any
+/// policy or matrix text. The `approving` row is durable before the snapshot is replaced: an
+/// approval that cannot be audited does not activate.
 fn append_audit_row(
     dir: &Path,
+    event: &str,
     snapshot: &Snapshot,
     previous_matrix: Option<&str>,
 ) -> Result<(), Refusal> {
@@ -796,19 +1141,24 @@ fn append_audit_row(
         Refusal::new(
             CODE_AUDIT_FAILED,
             27,
-            format!("the approval row: {}", error.kind()),
+            format!("the {event} row: {}", error.kind()),
         )
     };
     let at_unix = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |elapsed| elapsed.as_secs());
+    let uid = euid();
     let row = serde_json::json!({
-        "event": "operator_policy_approved",
+        "event": format!("operator_policy_{event}"),
         "at_unix": at_unix,
+        "uid": uid,
+        "user": user_name(uid),
         "policy_sha256": snapshot.policy_sha256,
         "matrix_sha256": snapshot.matrix_sha256,
         "previous_matrix_sha256": previous_matrix,
         "matrix_changed": previous_matrix != Some(snapshot.matrix_sha256.as_str()),
+        "analyser_path": snapshot.analyser_path,
+        "analyser_sha256": snapshot.analyser_sha256,
         "analyser_version": snapshot.analyser_version,
     });
     let mut line = serde_json::to_vec(&row)
@@ -830,41 +1180,73 @@ fn append_audit_row(
     Ok(())
 }
 
-/// Temp file, `fsync`, atomic rename, directory `fsync`: the previous snapshot is whole until the
-/// rename, and the new one is whole after it.
+/// Remove every temp file a killed approval left behind (the caller holds the approval lock).
+fn sweep_temps(dir: &Path) {
+    let prefix = format!("{SNAPSHOT_FILE}.tmp-");
+    if let Ok(entries) = std::fs::read_dir(dir) {
+        for entry in entries.flatten() {
+            if entry.file_name().to_string_lossy().starts_with(&prefix) {
+                let _ = std::fs::remove_file(entry.path());
+            }
+        }
+    }
+}
+
+/// Temp file, `fsync`, a read-back of the temp file through the boot's own checks, atomic rename,
+/// directory `fsync`: the previous snapshot is whole until the rename, the new one is whole after
+/// it, and a snapshot boot would refuse is never renamed into place.
 fn replace_snapshot(
     dir: &Path,
     snapshot: &Snapshot,
     stage_hook: &mut dyn FnMut(Stage) -> bool,
 ) -> Result<(), Refusal> {
-    let failed = |error: std::io::Error| {
-        Refusal::new(
-            CODE_WRITE_FAILED,
-            26,
-            format!("the snapshot: {}", error.kind()),
-        )
-    };
+    let failed = |error: std::io::Error| write_failed(format!("the snapshot: {}", error.kind()));
     let encoded = serde_json::to_vec_pretty(snapshot)
-        .map_err(|_| Refusal::new(CODE_WRITE_FAILED, 26, "the snapshot cannot be encoded"))?;
-    let temp = dir.join(format!("{SNAPSHOT_FILE}.tmp-{}", std::process::id()));
-    match std::fs::remove_file(&temp) {
-        Ok(()) => {}
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-        Err(error) => return Err(failed(error)),
+        .map_err(|_| write_failed("the snapshot cannot be encoded"))?;
+    if encoded.len() as u64 > MAX_SNAPSHOT_BYTES {
+        return Err(write_failed(
+            "the snapshot would be larger than the Host reads: shorten the policy or the matrix",
+        ));
     }
-    let mut file = std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .open(&temp)
-        .map_err(failed)?;
-    file.write_all(&encoded).map_err(failed)?;
-    file.sync_all().map_err(failed)?;
-    drop(file);
+    sweep_temps(dir);
+    let temp = dir.join(format!("{SNAPSHOT_FILE}.tmp-{}", std::process::id()));
+    let written = (|| {
+        let mut file = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&temp)?;
+        file.write_all(&encoded)?;
+        file.sync_all()
+    })();
+    if let Err(error) = written {
+        let _ = std::fs::remove_file(&temp);
+        return Err(failed(error));
+    }
+    let verified = read_trusted(&temp, MAX_SNAPSHOT_BYTES, Trust::Served)
+        .map_err(|_| "the new snapshot cannot be read back".to_owned())
+        .and_then(|bytes| {
+            parse_snapshot(&bytes)
+                .map_err(|_| "the new snapshot does not pass the boot's checks".to_owned())
+        })
+        .and_then(|read| {
+            if read == *snapshot {
+                Ok(())
+            } else {
+                Err("the new snapshot differs from what was approved".to_owned())
+            }
+        });
+    if let Err(why) = verified {
+        let _ = std::fs::remove_file(&temp);
+        return Err(write_failed(why));
+    }
     if !stage_hook(Stage::TempWritten) {
         return Err(interrupted());
     }
-    std::fs::rename(&temp, dir.join(SNAPSHOT_FILE)).map_err(failed)?;
+    if let Err(error) = std::fs::rename(&temp, dir.join(SNAPSHOT_FILE)) {
+        let _ = std::fs::remove_file(&temp);
+        return Err(failed(error));
+    }
     fsync_dir(dir).map_err(failed)
 }
 
@@ -874,7 +1256,7 @@ fn replace_snapshot(
 /// Which policy a boot serves.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PolicySource {
-    /// No file and no snapshot: every command is refused `operator_unavailable`.
+    /// No policy is served: every command is refused `operator_unavailable`.
     Unprovisioned,
     /// The approved snapshot.
     Snapshot,
@@ -882,11 +1264,39 @@ pub enum PolicySource {
     UnapprovedFile,
 }
 
-/// A typed warning boot reports and keeps.
+impl PolicySource {
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Unprovisioned => "unprovisioned",
+            Self::Snapshot => "snapshot",
+            Self::UnapprovedFile => "unapproved_file",
+        }
+    }
+}
+
+/// A typed warning boot reports.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Notice {
-    pub code: &'static str,
+    pub code: String,
     pub detail: String,
+}
+
+impl Notice {
+    fn new(code: &str, detail: String) -> Self {
+        Self {
+            code: code.to_owned(),
+            detail,
+        }
+    }
+}
+
+/// What the served policy is, for the boot row.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Served {
+    pub policy_sha256: String,
+    pub matrix_sha256: Option<String>,
+    pub analyser_version: Option<String>,
 }
 
 /// What one boot decided.
@@ -896,6 +1306,21 @@ pub struct BootPolicy {
     pub text: Option<String>,
     pub source: PolicySource,
     pub notices: Vec<Notice>,
+    pub served: Option<Served>,
+}
+
+/// The one Transparency Log row of a boot: which source was served, and the digests and analyser
+/// that approved it.
+#[must_use]
+pub fn boot_row(boot: &BootPolicy) -> serde_json::Value {
+    serde_json::json!({
+        "event": "operator_policy_boot",
+        "source": boot.source.as_str(),
+        "policy_sha256": boot.served.as_ref().map(|s| s.policy_sha256.as_str()),
+        "matrix_sha256": boot.served.as_ref().and_then(|s| s.matrix_sha256.as_deref()),
+        "analyser_version": boot.served.as_ref().and_then(|s| s.analyser_version.as_deref()),
+        "notices": boot.notices.iter().map(|n| n.code.as_str()).collect::<Vec<_>>(),
+    })
 }
 
 /// What boot is given.
@@ -908,85 +1333,212 @@ pub struct BootInputs<'a> {
     pub analyser: &'a Analyser,
 }
 
-fn short(digest: &str) -> &str {
-    digest.get(..12).unwrap_or(digest)
+/// A configured file that differs from the snapshot and whose digest has no recorded refusal: the
+/// analysis of it is left to [`judge_candidate`], which a caller may run off its main path.
+#[derive(Debug, Clone)]
+pub struct Candidate {
+    bytes: Vec<u8>,
+    digest: String,
+    matrix_text: String,
+    snapshot_sha256: String,
 }
 
-/// Decide which policy this boot serves (see the module table).
+/// The notice for one candidate, from one analysis against the snapshot's matrix.
+#[must_use]
+pub fn judge_candidate(analyser: &Analyser, candidate: &Candidate) -> Notice {
+    match analyse(analyser, &candidate.bytes, candidate.matrix_text.as_bytes()) {
+        Ok(_) => Notice::new(
+            CODE_CHANGE_PENDING,
+            format!(
+                "the configured file {} passes analysis but is not approved; the approved snapshot {} \
+                 stays active until `maos policy approve` records it",
+                short(&candidate.digest),
+                short(&candidate.snapshot_sha256)
+            ),
+        ),
+        Err(refusal) if refusal.judged_the_policy() => Notice::new(
+            CODE_REJECTED,
+            format!(
+                "the configured file {} was refused by analysis ({refusal}); the approved snapshot {} \
+                 stays active",
+                short(&candidate.digest),
+                short(&candidate.snapshot_sha256)
+            ),
+        ),
+        // Nothing judged the policy: the analysis did not finish, and says why under its own code.
+        Err(refusal) => Notice::new(
+            refusal.code(),
+            format!(
+                "the configured file {} could not be analysed ({refusal}); the approved snapshot {} stays active",
+                short(&candidate.digest),
+                short(&candidate.snapshot_sha256)
+            ),
+        ),
+    }
+}
+
+fn rejected_without_snapshot(digest: &str, code: &str) -> Notice {
+    Notice::new(
+        CODE_REJECTED,
+        format!(
+            "the configured operator policy {} was refused by analysis ({code}); no policy is active and \
+             every door command is operator_unavailable. Ways back: run `maos policy approve --policy \
+             <another file> --matrix <file>`, or approve this file again after the matrix or the \
+             analyser changed",
+            short(digest)
+        ),
+    )
+}
+
+/// Decide which policy this boot serves (see the module table), leaving the analysis of a new
+/// candidate to the caller ([`judge_candidate`]).
 ///
 /// # Errors
-/// A typed message when boot must be refused: the snapshot is invalid, or no snapshot exists and the
-/// configured file cannot be read (as before this story).
-pub fn resolve_boot(inputs: &BootInputs<'_>) -> Result<BootPolicy, String> {
-    let snapshot = match inputs.home {
-        Some(home) => load_snapshot(&snapshot_dir(home))?,
-        None => None,
+/// A typed message when boot must be refused: the snapshot or the record of refusals is invalid, a
+/// policy was approved before and its snapshot is gone, or no snapshot exists and the configured
+/// file cannot be read (as before this story).
+pub fn resolve_boot_deferred(
+    inputs: &BootInputs<'_>,
+) -> Result<(BootPolicy, Option<Candidate>), String> {
+    let dir = inputs.home.map(snapshot_dir);
+    let (snapshot, refusals, adopted) = match &dir {
+        Some(dir) => {
+            let snapshot = load_snapshot(dir)?;
+            let refusals = if check_dir(dir)? {
+                load_refusals(dir)?
+            } else {
+                Vec::new()
+            };
+            let adopted = std::fs::symlink_metadata(dir.join(ADOPTED_FILE)).is_ok();
+            (snapshot, refusals, adopted)
+        }
+        None => (None, Vec::new(), false),
     };
     let configured = inputs.configured;
     let Some(snapshot) = snapshot else {
-        return Ok(match configured {
-            None => BootPolicy {
-                text: None,
-                source: PolicySource::Unprovisioned,
-                notices: Vec::new(),
-            },
-            Some(path) => BootPolicy {
-                text: Some(read_configured(path)?),
-                source: PolicySource::UnapprovedFile,
-                notices: vec![Notice {
-                    code: CODE_UNAPPROVED,
-                    detail: "the configured operator policy was never analysed; it stays in use \
-                             until `maos policy approve --policy <file> --matrix <file>` records an \
-                             approved snapshot"
-                        .to_owned(),
-                }],
-            },
-        });
-    };
-    let mut notices = Vec::new();
-    if let Some(path) = configured {
-        let bytes = match read_configured(path) {
-            Ok(text) => Some(text.into_bytes()),
-            Err(error) => {
-                notices.push(Notice {
-                    code: CODE_REJECTED,
-                    detail: format!(
-                        "the configured file cannot be read ({error}); the approved snapshot {} stays active",
-                        short(&snapshot.policy_sha256)
-                    ),
-                });
-                None
-            }
+        if adopted {
+            return Err(snapshot_invalid(
+                "a policy was approved on this Host but its approved snapshot is missing",
+            ));
+        }
+        let Some(path) = configured else {
+            return Ok((
+                BootPolicy {
+                    text: None,
+                    source: PolicySource::Unprovisioned,
+                    notices: Vec::new(),
+                    served: None,
+                },
+                None,
+            ));
         };
-        if let Some(candidate) = bytes {
-            let digest = sha256_hex(&candidate);
-            if !digest.eq_ignore_ascii_case(&snapshot.policy_sha256) {
-                match analyse(inputs.analyser, &candidate, snapshot.matrix_text.as_bytes()) {
-                    Ok(_) => notices.push(Notice {
-                        code: CODE_CHANGE_PENDING,
-                        detail: format!(
-                            "the configured file {} passes analysis but is not approved; the approved \
-                             snapshot {} stays active until `maos policy approve` records it",
-                            short(&digest),
-                            short(&snapshot.policy_sha256)
-                        ),
-                    }),
-                    Err(refusal) => notices.push(Notice {
-                        code: CODE_REJECTED,
-                        detail: format!(
-                            "the configured file {} was refused by analysis ({refusal}); the approved \
-                             snapshot {} stays active",
-                            short(&digest),
-                            short(&snapshot.policy_sha256)
-                        ),
-                    }),
+        let text = read_configured(path)?;
+        let digest = sha256_hex(text.as_bytes());
+        if let Some(entry) = refusals.iter().find(|entry| entry.policy_sha256 == digest) {
+            return Ok((
+                BootPolicy {
+                    text: None,
+                    source: PolicySource::Unprovisioned,
+                    notices: vec![rejected_without_snapshot(&digest, &entry.code)],
+                    served: None,
+                },
+                None,
+            ));
+        }
+        return Ok((
+            BootPolicy {
+                text: Some(text),
+                source: PolicySource::UnapprovedFile,
+                notices: vec![Notice::new(
+                    CODE_UNAPPROVED,
+                    format!(
+                        "the configured operator policy {} has not been approved: no approved snapshot \
+                         exists, and no analysis has refused it. It stays in use until `maos policy \
+                         approve --policy <file> --matrix <file>` records an approved snapshot",
+                        short(&digest)
+                    ),
+                )],
+                served: Some(Served {
+                    policy_sha256: digest,
+                    matrix_sha256: None,
+                    analyser_version: None,
+                }),
+            },
+            None,
+        ));
+    };
+
+    let mut notices = Vec::new();
+    let mut candidate = None;
+    match configured {
+        None => notices.push(Notice::new(
+            CODE_NO_FILE,
+            format!(
+                "serving the approved snapshot {}; {POLICY_FILE_ENV} is not set, and unsetting it does \
+                 not disable commands (to drop the approved policy, remove operator-policy/approved.json \
+                 and operator-policy/adopted from the MAOS home)",
+                short(&snapshot.policy_sha256)
+            ),
+        )),
+        Some(path) => match read_configured(path) {
+            Err(error) => notices.push(Notice::new(
+                CODE_FILE_UNREADABLE,
+                format!(
+                    "the configured file cannot be read ({error}); the approved snapshot {} stays active",
+                    short(&snapshot.policy_sha256)
+                ),
+            )),
+            Ok(text) => {
+                let digest = sha256_hex(text.as_bytes());
+                if !digest.eq_ignore_ascii_case(&snapshot.policy_sha256) {
+                    if let Some(entry) = refusals.iter().find(|entry| entry.policy_sha256 == digest) {
+                        notices.push(Notice::new(
+                            CODE_REJECTED,
+                            format!(
+                                "the configured file {} was refused by analysis ({}); the approved \
+                                 snapshot {} stays active",
+                                short(&digest),
+                                entry.code,
+                                short(&snapshot.policy_sha256)
+                            ),
+                        ));
+                    } else {
+                        candidate = Some(Candidate {
+                            bytes: text.into_bytes(),
+                            digest,
+                            matrix_text: snapshot.matrix_text.clone(),
+                            snapshot_sha256: snapshot.policy_sha256.clone(),
+                        });
+                    }
                 }
             }
-        }
+        },
     }
-    Ok(BootPolicy {
-        text: Some(snapshot.policy_text),
-        source: PolicySource::Snapshot,
-        notices,
-    })
+    let served = Served {
+        policy_sha256: snapshot.policy_sha256.clone(),
+        matrix_sha256: Some(snapshot.matrix_sha256.clone()),
+        analyser_version: Some(snapshot.analyser_version.clone()),
+    };
+    Ok((
+        BootPolicy {
+            text: Some(snapshot.policy_text),
+            source: PolicySource::Snapshot,
+            notices,
+            served: Some(served),
+        },
+        candidate,
+    ))
+}
+
+/// [`resolve_boot_deferred`] and, for a candidate, its analysis in line.
+///
+/// # Errors
+/// As [`resolve_boot_deferred`].
+pub fn resolve_boot(inputs: &BootInputs<'_>) -> Result<BootPolicy, String> {
+    let (mut boot, candidate) = resolve_boot_deferred(inputs)?;
+    if let Some(candidate) = candidate {
+        boot.notices
+            .push(judge_candidate(inputs.analyser, &candidate));
+    }
+    Ok(boot)
 }

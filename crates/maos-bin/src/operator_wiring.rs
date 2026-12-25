@@ -25,7 +25,6 @@
 //! snapshot and treats the configured file as a candidate ([`crate::policy_gate`]); a Host with a
 //! configured file and no snapshot boots from the file as before and reports `policy_unapproved`.
 
-use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
@@ -117,7 +116,6 @@ pub struct OperatorAdmission {
     authorizer: OperatorAuthorizer,
     prefix: String,
     denials: AtomicU64,
-    boot: Option<crate::policy_gate::BootPolicy>,
 }
 
 impl OperatorAdmission {
@@ -157,12 +155,12 @@ impl OperatorAdmission {
             authorizer: OperatorAuthorizer::new(Arc::new(engine), &prefix)?,
             prefix,
             denials: AtomicU64::new(0),
-            boot: None,
         })
     }
 
     /// Compose admission over what boot decided ([`crate::policy_gate::resolve_boot`]): the
-    /// approved snapshot, the configured file nobody has approved yet, or nothing.
+    /// approved snapshot, the configured file nobody has approved yet, or nothing. This is the only
+    /// way a policy reaches the door: it is called once, at boot.
     ///
     /// # Errors
     /// A typed message (never the policy text) when the chosen text is not a valid Cedar policy set.
@@ -181,54 +179,6 @@ impl OperatorAdmission {
                     "{POLICY_FILE_ENV}: the operator policy is not a valid Cedar policy set"
                 ),
             })?;
-        }
-        let mut admission = Self::compose(verifier, policy)?;
-        admission.boot = Some(boot);
-        Ok(admission)
-    }
-
-    /// What boot decided and warned about; `None` for an admission composed from a file directly.
-    #[must_use]
-    pub const fn boot_policy(&self) -> Option<&crate::policy_gate::BootPolicy> {
-        self.boot.as_ref()
-    }
-
-    /// Compose admission over the policy provisioned by [`POLICY_FILE_ENV`] and the approved
-    /// snapshot of the MAOS home. Unset, with no snapshot, leaves the policy unprovisioned: every
-    /// command is refused `operator_unavailable`.
-    ///
-    /// # Errors
-    /// A typed message (never the policy text) when the snapshot is invalid, or when no snapshot
-    /// exists and the named file is unreadable, too large or not a valid Cedar policy set.
-    pub fn from_env(verifier: Arc<dyn OperatorVerifier>) -> Result<Self, String> {
-        let path = std::env::var_os(POLICY_FILE_ENV).filter(|value| !value.is_empty());
-        let home = maos_domain::operator_door::maos_home().map_err(|error| error.to_string())?;
-        let analyser = crate::policy_gate::Analyser::from_environment(
-            crate::policy_gate::BOOT_ANALYSIS_TIMEOUT,
-        );
-        let boot = crate::policy_gate::resolve_boot(&crate::policy_gate::BootInputs {
-            home: home.as_deref(),
-            configured: path.as_deref().map(Path::new),
-            analyser: &analyser,
-        })?;
-        for notice in &boot.notices {
-            eprintln!("maos: warning: {}: {}", notice.code, notice.detail);
-        }
-        Self::from_boot(verifier, boot)
-    }
-
-    /// Compose admission over the Cedar policy file at `path`; `None` leaves the policy
-    /// unprovisioned (every command is refused `operator_unavailable`).
-    ///
-    /// # Errors
-    /// As [`Self::from_env`].
-    pub fn from_policy_file(
-        verifier: Arc<dyn OperatorVerifier>,
-        path: Option<&Path>,
-    ) -> Result<Self, String> {
-        let policy = Arc::new(OperatorPolicy::new());
-        if let Some(path) = path {
-            load_policy_file(&policy, path)?;
         }
         Self::compose(verifier, policy)
     }
@@ -338,19 +288,12 @@ impl OperatorAdmission {
     }
 }
 
-fn load_policy_file(policy: &OperatorPolicy, path: &Path) -> Result<(), String> {
-    let text = crate::policy_gate::read_configured(path)?;
-    policy.load_policy(&text).map_err(|_| {
-        format!("{POLICY_FILE_ENV}: the operator policy is not a valid Cedar policy set")
-    })
-}
-
 /// The composition root's one call: build the admission for this boot (the daemon's
 /// `EnterpriseRuntime` verifies assertions when SSO is configured; no runtime means SSO is
 /// explicitly off) over the provisioned policy, and install it on `door`.
 ///
 /// # Errors
-/// The typed message from [`OperatorAdmission::from_env`]: the boot must be refused.
+/// The typed message of [`crate::policy_gate::resolve_boot_deferred`] or [`OperatorAdmission::from_boot`]: the boot must be refused.
 #[cfg(feature = "network")]
 pub fn install(
     door: &crate::operator_door::OperatorDoor,
@@ -360,7 +303,34 @@ pub fn install(
         Some(runtime) => Arc::new(RuntimeVerifier(Arc::clone(runtime))),
         None => Arc::new(SsoOff),
     };
-    door.set_operator_admission(Arc::new(OperatorAdmission::from_env(verifier)?));
+    let configured = std::env::var_os(POLICY_FILE_ENV).filter(|value| !value.is_empty());
+    let home = maos_domain::operator_door::maos_home().map_err(|error| error.to_string())?;
+    let analyser =
+        crate::policy_gate::Analyser::from_environment(crate::policy_gate::BOOT_ANALYSIS_TIMEOUT);
+    let (boot, candidate) =
+        crate::policy_gate::resolve_boot_deferred(&crate::policy_gate::BootInputs {
+            home: home.as_deref(),
+            configured: configured.as_deref().map(std::path::Path::new),
+            analyser: &analyser,
+        })?;
+    for notice in &boot.notices {
+        eprintln!("maos: warning: {}: {}", notice.code, notice.detail);
+    }
+    door.record_policy_boot(&crate::policy_gate::boot_row(&boot));
+    // A new candidate is analysed off the boot path: the solver never delays the door, and the
+    // snapshot is what runs whatever the answer.
+    if let Some(candidate) = candidate {
+        let spawned = std::thread::Builder::new()
+            .name("policy-candidate".to_owned())
+            .spawn(move || {
+                let notice = crate::policy_gate::judge_candidate(&analyser, &candidate);
+                eprintln!("maos: warning: {}: {}", notice.code, notice.detail);
+            });
+        if let Err(error) = spawned {
+            eprintln!("maos: warning: the configured policy candidate was not analysed: {error}");
+        }
+    }
+    door.set_operator_admission(Arc::new(OperatorAdmission::from_boot(verifier, boot)?));
     Ok(())
 }
 

@@ -923,7 +923,7 @@ pub const MAOS_ENV_REGISTRY: &[EnvVar] = &[
     },
     EnvVar {
         name: "MAOS_OPERATOR_POLICY_FILE",
-        purpose: "Cedar policy file the operator door authorizes every command against (separate Operator namespace, never the Spirit PDP policy); unset leaves the door refusing every command with 503 operator_unavailable, set but unreadable or invalid refuses the boot (Story 24.1)",
+        purpose: "Cedar policy file the operator door authorizes every command against (separate Operator namespace, never the Spirit PDP policy). With no approved snapshot (maos policy approve, Story 43.13): unset leaves the door refusing every command with 503 operator_unavailable, set but unreadable or invalid refuses the boot, and a valid file is served with a policy_unapproved warning unless an analysis refused it. With an approved snapshot the Host serves the snapshot and treats this file only as a candidate; unsetting it does not disable commands (Story 24.1, 43.13)",
         stability: EnvStability::UserFacing,
     },
     EnvVar {

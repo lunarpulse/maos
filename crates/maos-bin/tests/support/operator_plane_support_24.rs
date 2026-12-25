@@ -487,11 +487,18 @@ fn rig_with(setup: Setup, injected: Option<Arc<dyn OperatorVerifier>>) -> Rig {
             path
         });
         let admission = Arc::new(
-            OperatorAdmission::from_policy_file(
+            OperatorAdmission::from_boot(
                 injected
                     .clone()
                     .unwrap_or_else(|| Arc::clone(&verifier) as Arc<dyn OperatorVerifier>),
-                path.as_deref(),
+                maos_bin::policy_gate::BootPolicy {
+                    text: path.as_deref().map(|path| {
+                        std::fs::read_to_string(path).expect("read the Cedar policy file")
+                    }),
+                    source: maos_bin::policy_gate::PolicySource::UnapprovedFile,
+                    notices: Vec::new(),
+                    served: None,
+                },
             )
             .expect("operator admission"),
         );

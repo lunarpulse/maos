@@ -13,16 +13,68 @@ namespace. This runbook is the provisioning and upgrade checklist.
 ## 1. Provision the operator policy (daemon)
 
 Set `MAOS_OPERATOR_POLICY_FILE` in the daemon's environment to the path of a Cedar policy file.
+From Story 43.13 on, what the daemon serves also depends on an **approved snapshot** (section 1a):
 
-- **Unset (unprovisioned).** The daemon boots and serves reads, but **every command** (all
-  mutating verbs, including `ask`) is refused `503 operator_unavailable`. Nothing is queued,
-  started or changed. This is the safe state of a fresh or just-upgraded installation.
-- **Set but unreadable, larger than 1 MiB, not a regular file, or not a valid Cedar policy set.**
-  The boot is refused with a message naming `MAOS_OPERATOR_POLICY_FILE`; the policy text is never
-  printed.
-- **Set and valid.** A command is permitted only if a `permit` matches its actor, action and
-  target, and no `forbid` does. No matching permit is `403 operator_forbidden`; the denial is
-  journaled before the 403 is returned.
+- **No approved snapshot, variable unset (unprovisioned).** The daemon boots and serves reads, but
+  **every command** (all mutating verbs, including `ask`) is refused `503 operator_unavailable`.
+  Nothing is queued, started or changed. This is the safe state of a fresh installation.
+- **No approved snapshot, file set but unreadable, larger than 1 MiB, not a regular file, or not a
+  valid Cedar policy set.** The boot is refused with a message naming `MAOS_OPERATOR_POLICY_FILE`;
+  the policy text is never printed.
+- **No approved snapshot, file set and valid (an upgraded Host).** The daemon serves the file as
+  before and prints `policy_unapproved` at boot until `maos policy approve` records it. If an
+  analysis already refused this exact file (`maos policy approve` printed a counterexample or an
+  unsupported construct), the boot prints `policy_rejected` and serves **nothing**: every command is
+  `503 operator_unavailable` until another file is approved or this one is approved again after the
+  matrix or the analyser changed.
+- **An approved snapshot exists.** The daemon serves the snapshot and treats the file only as a
+  candidate. **Unsetting the variable does not disable commands**; the boot prints
+  `policy_file_not_configured`. See section 1a to remove or roll back.
+- **Whatever is served, set and valid.** A command is permitted only if a `permit` matches its actor,
+  action and target, and no `forbid` does. No matching permit is `403 operator_forbidden`; the
+  denial is journaled before the 403 is returned.
+
+### 1a. Approve a policy change (`maos policy approve`)
+
+A change is: edit the file, run the command as the Host's OS user, restart the Host. There is no door
+verb and no live reload.
+
+```
+maos policy approve --policy operator.cedar --matrix matrix.cedar
+```
+
+- `docs/samples/operator-policy/` ships a sample matrix and a policy that passes it. The matrix says
+  what no policy may allow (`@matrix("forbidden")` permits) and the baseline everything must stay
+  inside (`@matrix("approved")` permits). Keep both files owner-only (mode 0600, not symlinks, at most
+  1 MiB) and run the command as the user that runs the Host, with the MAOS home that user owns.
+- It needs `policy-check` beside `maos` (or `POLICY_CHECK_BIN`), the pinned cvc5 (`POLICY_CHECK_CVC5`)
+  and a `TMPDIR` (default `/tmp`) that allows executables, with 40 MB free. Both must be owned by root
+  or the Host's user and writable by no one else; their path and sha256 are recorded.
+- A pass records `operator-policy/approved.json` and appends two rows (`approving`, `approved`) to
+  `operator-policy/approvals.jsonl` with the approving user, the policy, matrix and analyser digests.
+  A matrix that differs from the approved one is refused until the command is rerun with
+  `--accept-matrix-change <sha256 printed in the refusal>`.
+- A counterexample or an unsupported construct is refused and recorded by the file's digest; the
+  previous snapshot stays. Every other failure (no solver, a timeout, a crash) is refused under its own
+  code and recorded nowhere.
+- At boot the Host writes one Transparency Log row (`operator.policy_boot`) with the source, the policy,
+  matrix and analyser digests, and analyses a differing file in the background, reporting
+  `policy_rejected` or `policy_change_pending`.
+
+**Roll back** by approving the older file again (it must still pass the matrix): the newest approval
+is what the next boot serves.
+
+**Remove the approved policy** (return to "no approved snapshot") by stopping the Host, then removing
+`operator-policy/approved.json` **and** `operator-policy/adopted` from the MAOS home. With only the first
+removed the boot is refused (`policy_snapshot_invalid`): a policy was approved and its snapshot is gone.
+To leave the door with no policy at all, also unset `MAOS_OPERATOR_POLICY_FILE` (or remove the file).
+
+**Boot refused with `policy_snapshot_invalid`.** The snapshot is damaged, owned by someone else, writable
+by others, or missing after an approval. Run `maos policy approve` again as the Host's user, or remove the
+two files as above.
+
+Not gated by any of this: the installer-pinned trust record's policy that the one-shots
+(`legal-hold-release`, `collective-erase`) evaluate, and the enterprise PDP policy.
 
 The policy uses its **own** namespace. A Spirit policy (`MAOS_PDP_POLICY_FILE`) is never consulted
 for an operator request, and this file is never consulted for a Spirit.

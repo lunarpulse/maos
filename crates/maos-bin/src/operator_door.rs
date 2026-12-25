@@ -976,6 +976,20 @@ impl OperatorDoor {
         let _ = self.0.admission.set(admission);
     }
 
+    /// Story 43.13 — the one Transparency Log row of a boot that says which operator policy it
+    /// serves (source, policy digest, matrix digest, analyser version), so a restored or replaced
+    /// snapshot leaves a trace. It carries digests and codes, never policy text.
+    pub fn record_policy_boot(&self, row: &serde_json::Value) {
+        let _ = self.0.transparency_log.insert_frame_event(
+            maos_kernel_core::iac::transparency_log::FrameKind::CapabilityInvocation,
+            self.0.daemon_pid,
+            None,
+            "operator.policy_boot",
+            row.to_string().as_bytes(),
+            maos_domain::invariants::i3::FrameOrigin::Kernel,
+        );
+    }
+
     /// Story 24.1 — the installed operator admission, for the daemon's own surfaces (the shell
     /// authenticates its caller through it). `None` until installed.
     pub fn operator_admission(&self) -> Option<Arc<crate::operator_wiring::OperatorAdmission>> {

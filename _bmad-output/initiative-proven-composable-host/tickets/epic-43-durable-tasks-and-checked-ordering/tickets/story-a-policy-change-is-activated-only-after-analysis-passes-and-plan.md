@@ -65,7 +65,7 @@ Read at HEAD `0f6d3c2d` plus this story's tree.
 - [x] Gate module, command, boot wiring, verb row, tool report fields.
 - [x] Tests per criterion (see the matrix); planted red per control, restored and `cmp`-checked.
 - [x] Row `operator_policy_analysis`, BREAKING.md.
-- [ ] Hosted CI: `policy-check` and the pinned cvc5 must sit beside `maos` in the release package (`POLICY_CHECK_BIN`, `POLICY_CHECK_CVC5` otherwise) for `approve` to run on an operator's machine; not packaged by this story.
+- [ ] Packaging `policy-check` and the pinned cvc5 beside `maos`: no story owns it (see the review fixes); until one does, `approve` needs `POLICY_CHECK_BIN` and `POLICY_CHECK_CVC5`.
 
 ## Implementation Notes
 
@@ -73,6 +73,18 @@ Read at HEAD `0f6d3c2d` plus this story's tree.
 - The audit row is an append-only JSON line file (`operator-policy/approvals.jsonl`, mode 0600, fsynced before the snapshot is replaced), not a Transparency Log row: the command opens no store and starts no Host. A kill after the row and before the rename leaves a row whose digests do not match the snapshot; the snapshot is the truth.
 - The matrix text is stored in the snapshot so boot can analyse a candidate; it is operator-edited policy, not a secret.
 - The one-shot operator admission (`operator_oneshot.rs`, installer-pinned trust record) and the enterprise PDP adapter read their own policy sources and are not changed by this story.
+
+## Review fixes (session 2, FablePolicy-2 and Main's rulings; written, NOT yet compiled or run: the machine is reserved for a cost run)
+
+- **Ruling 1.** A refusal that judged the policy (`counterexample`, `unsupported_construct`) is recorded by policy digest and code in `operator-policy/refused.json`, with or without a snapshot. Boot never serves a digest with a recorded refusal: with no snapshot it serves nothing and reports `policy_rejected` naming the two ways back; with a snapshot it reports `policy_rejected` with the recorded code and runs no analysis. A digest nobody refused still boots with `policy_unapproved` (the upgrade path). `operator-policy/adopted` is written by the first approval; a missing snapshot after it is `policy_snapshot_invalid`. The false "never analysed" text is gone. Choice: only the two judging classes are recorded, so an absent solver, a timeout or a crash can never lock a Host out of its own file.
+- **Rulings 2, 3.** The snapshot and the row record the analyser's path and sha256; the analyser, the solver and the snapshot (file and directory) must be owned by root or the Host user with no group or other write; `--analyser` is deleted. The row says integrity rests on that ownership.
+- **Ruling 4.** Two rows per approval (`approving` before the replace, `approved` after it), each with uid and user name and the analyser; the Host writes one `operator.policy_boot` Transparency Log row at boot (`OperatorDoor::record_policy_boot`).
+- **Rulings 5, 6.** Control row, BREAKING.md, the ENT-2 runbook (section 1 and new 1a) and the `MAOS_OPERATOR_POLICY_FILE` text in `env_contract.rs` are corrected; a snapshot served with no file configured prints `policy_file_not_configured`; the two ungated sources (one-shot trust-record policy, enterprise PDP) are named; rollback and removal are documented (remove `approved.json` and `adopted`; the marker then no longer blocks the boot).
+- **Ruling 7.** Only `TMPDIR` is forwarded to the tool; the `policy_snapshot_invalid` message lists the prerequisites; `approve` refuses (`policy_home_not_yours`) when the MAOS home is not the caller's. **Packaging of `policy-check` and cvc5: no story in the contract owns it** (searched `contract.yaml`, `tickets.toml`, the 43.14 and 43.15 entries: nothing names it). It needs an owner.
+- **Ruling 8.** `policy_rejected` only for a judging analysis; every other outcome carries its own code (`solver_unavailable`, `timeout`, `analyser_unavailable`, `policy_file_unreadable`, ...). **Ruling 9.** The refusal prints both digests; a changed matrix needs `--accept-matrix-change <sha256>`. **Findings 10-12.** A report must state its allowlist; the snapshot is encoded-size checked and read back through the boot's checks before the rename, the temp file is removed on error and stale ones are swept; the tool gets SIGTERM before SIGKILL, the report read is bounded, 4 KiB of stderr is kept in the reason.
+- **Deleted.** `OperatorAdmission::boot`/`boot_policy`, `from_env`, `from_policy_file` (three test call sites now use `from_boot`), `--analyser`, `Analysed.environments`. Kept, bounded: the boot-time candidate analysis now runs in a named background thread after boot has decided, so it never delays the door.
+- **Shipped sample.** `docs/samples/operator-policy/matrix.cedar` and `operator.cedar`, held by `gate_e2e.rs::the_shipped_sample_matrix_approves_the_shipped_sample_policy`.
+- **Not done:** Ctrl-C on `approve` still leaves the tool running to its own deadline and the staged inputs in `TMPDIR`; the Host's SIGKILL still leaks the tool's solver copy; no memory limit on the solver. Findings 2/3's TOCTOU between hashing the analyser and executing it is covered only by the ownership rule.
 
 ## Verification
 

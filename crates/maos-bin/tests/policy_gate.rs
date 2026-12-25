@@ -16,7 +16,7 @@
 //! - `approve`: analyse the re-read file instead of the staged bytes → `the_analysed_bytes_are_the_activated_bytes`.
 //! - `resolve_boot`: fall back to the configured file when the snapshot is invalid → `a_damaged_snapshot_refuses_the_boot_and_approve_is_the_way_back`.
 
-use std::os::unix::fs::{symlink, PermissionsExt as _};
+use std::os::unix::fs::{symlink, MetadataExt as _, PermissionsExt as _};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
@@ -25,7 +25,8 @@ use maos_bin::operator_wiring::{OperatorAdmission, SsoOff};
 use maos_bin::policy_cmd;
 use maos_bin::policy_gate::{
     approve, load_snapshot, resolve_boot, snapshot_dir, Analyser, ApproveInputs, BootInputs,
-    BootPolicy, PolicySource, Refusal, Stage, AUDIT_FILE, MAX_POLICY_BYTES, SNAPSHOT_FILE,
+    BootPolicy, PolicySource, Refusal, Stage, ADOPTED_FILE, AUDIT_FILE, MAX_POLICY_BYTES,
+    SNAPSHOT_FILE,
 };
 use maos_control::{Admission, OperatorCommand};
 use maos_domain::ports::BearerAdmission;
@@ -109,11 +110,32 @@ impl Rig {
         self.approve_with(policy, matrix, analyser, &mut |_| true)
     }
 
+    fn approve_accepting(
+        &self,
+        policy: &Path,
+        matrix: &Path,
+        analyser: &Analyser,
+        accept: Option<&str>,
+    ) -> Result<(), Refusal> {
+        self.approve_inner(policy, matrix, analyser, accept, &mut |_| true)
+    }
+
     fn approve_with(
         &self,
         policy: &Path,
         matrix: &Path,
         analyser: &Analyser,
+        hook: &mut dyn FnMut(Stage) -> bool,
+    ) -> Result<(), Refusal> {
+        self.approve_inner(policy, matrix, analyser, None, hook)
+    }
+
+    fn approve_inner(
+        &self,
+        policy: &Path,
+        matrix: &Path,
+        analyser: &Analyser,
+        accept: Option<&str>,
         hook: &mut dyn FnMut(Stage) -> bool,
     ) -> Result<(), Refusal> {
         approve(
@@ -122,6 +144,7 @@ impl Rig {
                 policy,
                 matrix,
                 analyser,
+                accept_matrix_change: accept,
             },
             hook,
         )
@@ -307,7 +330,9 @@ fn the_first_approval_records_the_baseline_and_the_next_boot_serves_it() {
 
     let restarted = rig.boot(None, &analyser).expect("boot");
     assert_eq!(restarted.source, PolicySource::Snapshot);
-    assert!(restarted.notices.is_empty());
+    // No file is configured: the Host says that the snapshot is what it serves.
+    assert_eq!(restarted.notices.len(), 1);
+    assert_eq!(restarted.notices[0].code, "policy_file_not_configured");
     let door = admission(restarted);
     assert_eq!(verdict(&door, &pause()), Verdict::Permit);
     assert_eq!(verdict(&door, &resume()), Verdict::Deny);
@@ -456,6 +481,12 @@ fn every_refusal_class_is_its_own_typed_result_and_keeps_the_previous_snapshot()
             "analyser_report_invalid",
         ),
         (
+            "a pass that does not state its allowlist",
+            r#"printf '{"result":"safe","policy_sha256":"%s","analyser_version":"x"}\n' "$hash""#
+                .to_owned(),
+            "analyser_report_invalid",
+        ),
+        (
             "a pass that is not safe",
             r#"printf '{"result":"counterexample","policy_sha256":"%s"}\n' "$hash""#.to_owned(),
             "analyser_report_invalid",
@@ -519,7 +550,8 @@ fn unavailable_solver_keeps_previous_policy() {
     assert_eq!(boot.source, PolicySource::Snapshot);
     assert_eq!(boot.text.as_deref(), Some(PAUSE_ONLY));
     assert_eq!(boot.notices.len(), 1);
-    assert_eq!(boot.notices[0].code, "policy_rejected");
+    // The analysis never judged the file: it is not called a rejection.
+    assert_eq!(boot.notices[0].code, "solver_unavailable");
     assert!(
         boot.notices[0].detail.contains("solver_unavailable"),
         "{:?}",
@@ -591,11 +623,11 @@ fn a_rejected_candidate_survives_a_restart_without_activating() {
         );
     }
 
-    // An unreadable configured file is a rejected candidate too, never a boot from nothing.
+    // An unreadable configured file is not a rejection (nothing judged it) and never a boot from nothing.
     let gone = rig.dir.path().join("gone.cedar");
     let boot = rig.boot(Some(&gone), &analyser).expect("boot");
     assert_eq!(boot.text.as_deref(), Some(PAUSE_ONLY));
-    assert_eq!(boot.notices[0].code, "policy_rejected");
+    assert_eq!(boot.notices[0].code, "policy_file_unreadable");
 }
 
 #[test]
@@ -817,7 +849,7 @@ fn a_damaged_snapshot_refuses_the_boot_and_approve_is_the_way_back() {
         ("an edit in place", tampered.into_bytes(), 0o600),
         ("a torn file", good[..good.len() / 2].to_vec(), 0o600),
         ("an empty file", Vec::new(), 0o600),
-        ("a group-readable file", good.clone(), 0o640),
+        ("a group-writable file", good.clone(), 0o660),
     ] {
         std::fs::write(rig.snapshot_path(), &bytes).expect("damage");
         std::fs::set_permissions(rig.snapshot_path(), std::fs::Permissions::from_mode(mode))
@@ -867,4 +899,246 @@ fn two_approvals_at_once_the_second_is_refused_and_changes_nothing() {
         rig.boot(None, &quick).expect("boot").text.as_deref(),
         Some(PAUSE_ONLY)
     );
+}
+
+fn audit_rows(rig: &Rig) -> Vec<serde_json::Value> {
+    std::fs::read_to_string(snapshot_dir(&rig.home()).join(AUDIT_FILE))
+        .unwrap_or_default()
+        .lines()
+        .map(|line| serde_json::from_str(line).expect("a JSON row"))
+        .collect()
+}
+
+#[test]
+fn a_refused_file_with_no_snapshot_is_not_served_after_a_restart() {
+    let _guard = serial();
+    let rig = Rig::new();
+    let matrix = rig.file("matrix.cedar", MATRIX);
+    let analyser = rig.analyser(&forbidden_aware());
+    let configured = rig.file("operator.cedar", FORBIDDEN_PERMIT);
+
+    // The upgrade state: nobody has refused the file yet, so it is served as before.
+    let first = rig.boot(Some(&configured), &analyser).expect("boot");
+    assert_eq!(first.source, PolicySource::UnapprovedFile);
+
+    let refusal = rig
+        .approve(&configured, &matrix, &analyser)
+        .expect_err("a counterexample");
+    assert_eq!(refusal.code(), "counterexample");
+    assert!(rig.snapshot_bytes().is_none());
+
+    // Restarted twice, the refused digest is never served: no policy is active, and the notice names the ways back.
+    for _restart in 0..2 {
+        let never_run = rig.analyser("exit 99");
+        let boot = rig.boot(Some(&configured), &never_run).expect("boot");
+        assert_eq!(boot.source, PolicySource::Unprovisioned);
+        assert_eq!(boot.text, None, "the refused policy is live");
+        assert_eq!(boot.notices.len(), 1);
+        assert_eq!(boot.notices[0].code, "policy_rejected");
+        assert!(
+            boot.notices[0].detail.contains("counterexample"),
+            "{:?}",
+            boot.notices
+        );
+        assert!(
+            boot.notices[0].detail.contains("another file"),
+            "{:?}",
+            boot.notices
+        );
+        assert!(
+            boot.notices[0]
+                .detail
+                .contains("matrix or the analyser changed"),
+            "{:?}",
+            boot.notices
+        );
+        let door = admission(boot);
+        for command in commands() {
+            assert_eq!(
+                verdict(&door, &command),
+                Verdict::Unavailable,
+                "{command:?}"
+            );
+        }
+    }
+
+    // A way back: approve another file. The refused one then stays refused as a candidate, with no analysis.
+    let fixed = rig.file("fixed.cedar", PAUSE_ONLY);
+    rig.approve(&fixed, &matrix, &analyser)
+        .expect("another file");
+    let boot = rig
+        .boot(Some(&configured), &rig.analyser("exit 99"))
+        .expect("boot");
+    assert_eq!(boot.text.as_deref(), Some(PAUSE_ONLY));
+    assert_eq!(boot.notices[0].code, "policy_rejected");
+    assert!(boot.notices[0].detail.contains("counterexample"));
+}
+
+#[test]
+fn an_analysis_that_judged_nothing_records_no_refusal() {
+    let _guard = serial();
+    let rig = Rig::new();
+    let matrix = rig.file("matrix.cedar", MATRIX);
+    let configured = rig.file("operator.cedar", FORBIDDEN_PERMIT);
+    let down = rig.analyser(&refuse(15, "solver_unavailable"));
+    assert_eq!(
+        rig.approve(&configured, &matrix, &down)
+            .expect_err("no solver")
+            .code(),
+        "solver_unavailable"
+    );
+    let boot = rig.boot(Some(&configured), &down).expect("boot");
+    assert_eq!(boot.source, PolicySource::UnapprovedFile);
+    assert_eq!(boot.notices[0].code, "policy_unapproved");
+}
+
+#[test]
+fn a_missing_snapshot_after_the_first_approval_refuses_the_boot_until_the_marker_is_removed_too() {
+    let _guard = serial();
+    let rig = Rig::new();
+    let matrix = rig.file("matrix.cedar", MATRIX);
+    let analyser = rig.safe();
+    rig.approve(&rig.file("v1.cedar", PAUSE_ONLY), &matrix, &analyser)
+        .expect("baseline");
+    let configured = rig.file("operator.cedar", PAUSE_AND_RESUME);
+
+    std::fs::remove_file(rig.snapshot_path()).expect("remove the snapshot");
+    let error = rig
+        .boot(Some(&configured), &analyser)
+        .expect_err("a snapshot that was approved and is gone is not the upgrade state");
+    assert!(error.starts_with("policy_snapshot_invalid"), "{error}");
+    assert!(
+        error.contains("operator-policy/adopted"),
+        "removal is not named: {error}"
+    );
+
+    // The documented removal: both files. The Host is then as it was before any approval.
+    std::fs::remove_file(snapshot_dir(&rig.home()).join(ADOPTED_FILE)).expect("remove the marker");
+    let upgrade = rig.boot(Some(&configured), &analyser).expect("boot");
+    assert_eq!(upgrade.source, PolicySource::UnapprovedFile);
+    assert_eq!(upgrade.notices[0].code, "policy_unapproved");
+    let none = rig.boot(None, &analyser).expect("boot");
+    assert_eq!(none.source, PolicySource::Unprovisioned);
+    assert!(none.notices.is_empty());
+}
+
+#[test]
+fn a_changed_matrix_needs_its_digest_accepted_and_the_row_says_so() {
+    let _guard = serial();
+    let rig = Rig::new();
+    let analyser = rig.safe();
+    let policy = rig.file("v1.cedar", PAUSE_ONLY);
+    rig.approve(&policy, &rig.file("matrix.cedar", MATRIX), &analyser)
+        .expect("baseline");
+    let before = rig.snapshot_bytes().expect("recorded");
+
+    let edited = format!("// reviewed\n{MATRIX}");
+    let matrix = rig.file("matrix2.cedar", &edited);
+    let (old, new) = (sha256(MATRIX.as_bytes()), sha256(edited.as_bytes()));
+    let refusal = rig
+        .approve(&policy, &matrix, &analyser)
+        .expect_err("not accepted");
+    assert_eq!(refusal.code(), "policy_matrix_change_unaccepted");
+    assert_eq!(refusal.exit_code(), 30);
+    assert!(
+        refusal.detail().contains(&old) && refusal.detail().contains(&new),
+        "{refusal}"
+    );
+    let wrong = rig
+        .approve_accepting(&policy, &matrix, &analyser, Some(&old))
+        .expect_err("the wrong digest");
+    assert_eq!(wrong.code(), "policy_matrix_change_unaccepted");
+    assert_eq!(rig.snapshot_bytes().expect("still there"), before);
+
+    rig.approve_accepting(&policy, &matrix, &analyser, Some(&new))
+        .expect("accepted");
+    let snapshot = load_snapshot(&snapshot_dir(&rig.home()))
+        .expect("valid")
+        .expect("recorded");
+    assert_eq!(snapshot.matrix_sha256, new);
+    let rows = audit_rows(&rig);
+    let last = rows.last().expect("rows");
+    assert_eq!(last["event"], "operator_policy_approved");
+    assert_eq!(last["matrix_changed"], true);
+    assert_eq!(last["previous_matrix_sha256"], old);
+}
+
+#[test]
+fn the_rows_name_the_approver_and_the_analyser() {
+    let _guard = serial();
+    let rig = Rig::new();
+    let analyser = rig.safe();
+    rig.approve(
+        &rig.file("v1.cedar", PAUSE_ONLY),
+        &rig.file("matrix.cedar", MATRIX),
+        &analyser,
+    )
+    .expect("baseline");
+    let binary = analyser.binary.clone().expect("a stand-in");
+    let analyser_sha = sha256(&std::fs::read(&binary).expect("read"));
+    let uid = std::fs::metadata(rig.dir.path()).expect("stat").uid();
+
+    let rows = audit_rows(&rig);
+    let events: Vec<_> = rows.iter().map(|row| row["event"].clone()).collect();
+    assert_eq!(
+        events,
+        ["operator_policy_approving", "operator_policy_approved"]
+    );
+    for row in &rows {
+        assert_eq!(row["uid"], uid);
+        assert_eq!(row["analyser_sha256"], analyser_sha);
+        assert_eq!(row["analyser_path"], binary.display().to_string());
+    }
+    let snapshot = load_snapshot(&snapshot_dir(&rig.home()))
+        .expect("valid")
+        .expect("recorded");
+    assert_eq!(snapshot.analyser_sha256, analyser_sha);
+    assert_eq!(snapshot.analyser_path, binary.display().to_string());
+}
+
+#[test]
+fn an_analyser_or_solver_others_can_write_is_not_trusted() {
+    let _guard = serial();
+    let rig = Rig::new();
+    let matrix = rig.file("matrix.cedar", MATRIX);
+    let policy = rig.file("v1.cedar", PAUSE_ONLY);
+    let writable = rig.safe();
+    let binary = writable.binary.clone().expect("a stand-in");
+    std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o775)).expect("chmod");
+    let refusal = rig
+        .approve(&policy, &matrix, &writable)
+        .expect_err("group-writable analyser");
+    assert_eq!(refusal.code(), "analyser_untrusted");
+    assert_eq!(refusal.exit_code(), 31);
+
+    let mut with_solver = rig.safe();
+    with_solver.solver = Some(rig.file_mode("cvc5", "not a solver", 0o666));
+    let refusal = rig
+        .approve(&policy, &matrix, &with_solver)
+        .expect_err("world-writable solver");
+    assert_eq!(refusal.code(), "analyser_untrusted");
+    assert!(rig.snapshot_bytes().is_none());
+}
+
+#[test]
+fn a_snapshot_boot_would_refuse_is_never_renamed_into_place() {
+    let _guard = serial();
+    let rig = Rig::new();
+    let pad = |head: &str| {
+        let fill = usize::try_from(MAX_POLICY_BYTES).expect("fits") - head.len();
+        format!("{head}{}", "\n".repeat(fill))
+    };
+    let policy = rig.file("big-policy.cedar", &pad(PAUSE_ONLY));
+    let matrix = rig.file("big-matrix.cedar", &pad(MATRIX));
+    let refusal = rig
+        .approve(&policy, &matrix, &rig.safe())
+        .expect_err("the encoded snapshot is over the Host's read cap");
+    assert_eq!(refusal.code(), "policy_snapshot_write_failed");
+    assert!(rig.snapshot_bytes().is_none());
+    let strays: Vec<_> = std::fs::read_dir(snapshot_dir(&rig.home()))
+        .expect("dir")
+        .flatten()
+        .filter(|entry| entry.file_name().to_string_lossy().contains(".tmp-"))
+        .collect();
+    assert!(strays.is_empty(), "{strays:?}");
 }

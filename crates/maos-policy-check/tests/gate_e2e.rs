@@ -23,6 +23,10 @@ use maos_control::{Admission, OperatorCommand};
 use maos_domain::ports::BearerAdmission;
 use support::{real_solver, FORBIDDEN_PERMIT, MATRIX, SAFE_POLICY};
 
+/// The files `docs/samples/operator-policy/` ships: what an operator starts from.
+const SAMPLE_MATRIX: &str = include_str!("../../../docs/samples/operator-policy/matrix.cedar");
+const SAMPLE_POLICY: &str = include_str!("../../../docs/samples/operator-policy/operator.cedar");
+
 const PAUSE_AND_RESUME_MATRIX: &str = r#"
 @matrix("forbidden")
 permit(principal, action == Operator::Action::"approval.approve", resource)
@@ -73,12 +77,22 @@ impl World {
     }
 
     fn approve(&self, policy: &Path, matrix: &Path) -> Result<(), Refusal> {
+        self.approve_accepting(policy, matrix, None)
+    }
+
+    fn approve_accepting(
+        &self,
+        policy: &Path,
+        matrix: &Path,
+        accept: Option<&str>,
+    ) -> Result<(), Refusal> {
         approve(
             &ApproveInputs {
                 home: &self.home(),
                 policy,
                 matrix,
                 analyser: &self.analyser,
+                accept_matrix_change: accept,
             },
             &mut |_| true,
         )
@@ -185,7 +199,7 @@ fn a_forbidden_permit_has_a_replayed_counterexample_and_the_previous_snapshot_st
     assert_eq!(world.snapshot_bytes(), before);
     assert_eq!(
         world.audit_rows().len(),
-        1,
+        2,
         "a refusal wrote an approval row"
     );
     assert!(!permits(
@@ -225,12 +239,18 @@ fn a_widening_is_refused_until_the_matrix_is_edited_and_the_edit_is_audited() {
 
     // The operator edits the matrix first, then approves.
     let widened_matrix = world.file("matrix.cedar", PAUSE_AND_RESUME_MATRIX);
-    world
+    let accepted = sha256(PAUSE_AND_RESUME_MATRIX);
+    let refusal = world
         .approve(&wider, &widened_matrix)
+        .expect_err("a changed matrix is not taken silently");
+    assert_eq!(refusal.code(), "policy_matrix_change_unaccepted");
+    world
+        .approve_accepting(&wider, &widened_matrix, Some(&accepted))
         .expect("the matrix now approves it");
     let rows = world.audit_rows();
-    assert_eq!(rows.len(), 2);
-    let last = &rows[1];
+    assert_eq!(rows.len(), 4, "approving and approved, twice");
+    let last = &rows[3];
+    assert_eq!(last["event"], "operator_policy_approved");
     assert_eq!(last["matrix_sha256"], sha256(PAUSE_AND_RESUME_MATRIX));
     assert_eq!(last["previous_matrix_sha256"], sha256(MATRIX));
     assert_eq!(last["matrix_changed"], true);
@@ -265,4 +285,17 @@ fn a_rejected_candidate_left_in_the_configured_file_is_judged_by_the_real_analys
             boot.notices
         );
     }
+}
+
+#[test]
+fn the_shipped_sample_matrix_approves_the_shipped_sample_policy() {
+    let Some(world) = World::new() else { return };
+    let matrix = world.file("matrix.cedar", SAMPLE_MATRIX);
+    let policy = world.file("operator.cedar", SAMPLE_POLICY);
+    world
+        .approve(&policy, &matrix)
+        .expect("the files an operator starts from pass");
+    let boot = world.boot(Some(&policy));
+    assert_eq!(boot.source, PolicySource::Snapshot);
+    assert!(boot.notices.is_empty(), "{:?}", boot.notices);
 }
