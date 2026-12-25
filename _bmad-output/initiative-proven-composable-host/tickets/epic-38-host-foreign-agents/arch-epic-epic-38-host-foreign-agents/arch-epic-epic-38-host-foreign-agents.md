@@ -47,7 +47,7 @@ Exact field lists, WIT signatures and codes are in [contract.yaml](contract.yaml
 
 The corpus is frozen before E38 starts (contract `entry_condition`). It is not a story. The existing register `xtask/frozen-fixtures.toml` already carries the rule: a frozen row is never edited, a changed fixture is a new version, and an `[[epic_order]]` row makes every implementation commit a strict descendant of the freeze commit (`frozen-fixtures.toml:1-7,28-39`). E38 adds one row and one order rule to that register; it writes no gate. The order rule lists only paths that do not exist before E38, because the checker walks the whole history of every listed path (`check_fixture_frozen.rs:727-752`); edits to shared files such as `proxy.rs`, `manifest.rs` and `wit/spirit.wit` are covered by the subject pattern alone. Spine AD-6 (`:226`, "first story") and AD-12 (`:277`, "before E38's first story") agree once 38.1 is the bump and the freeze precedes it, so the spine stands.
 
-The agent identity is ruled: OD-1, operator, 2026-12-25, Docker Agent v1.174.0 (Apache-2.0). Which binary becomes the image's agent and where the image is built and staged are still open (OD-2, OD-3) and are fixed in the corpus provenance before the freeze. The user judge's name is not needed to freeze or to build; E40 records it before grading (PRD OQ-14, `:341`).
+Decided by the operator, 2026-12-25: OD-1 A (Docker Agent v1.174.0, Apache-2.0), OD-2 A (the pinned v1.174.0 release asset; the trust root is the digest MAOS records, because the publisher signs nothing), OD-3 A (CI builds the image from the frozen recipe and never pushes it; a CI test key signs the lock entry in CI and the operator key on the operator machine; the digest must reproduce, which is unconfirmed), OD-4 B (one paid recording is allowed; its plan is below and it runs only on the operator's go). Nothing is open; the freeze is the buildable task below. The user judge's name is not needed to freeze or to build; E40 records it before grading (PRD OQ-14, `:341`).
 
 ## The real agent: Docker Agent v1.174.0 (OD-1, ruled 2026-12-25)
 
@@ -119,6 +119,53 @@ Statements this table corrects in earlier notes (the 2026-12-24 shortlist and th
 **D12 — Evidence at the receiving end.** Each guarded step writes a row through the existing log adapter before delivery, in the tree the E36 bundle covers; no new frame kind. Every operation row carries a Host-issued `operation_id`; rows hold identifiers, codes and lengths only. The deterministic local backend records, per request, arrival order, the `X-Maos-Operation-Id` header (added only to declared witness destinations by `foreign_operation_id_header`), method, path and the hash of the synthetic body. The harness requires the received sequence to equal the corpus's expected effects by content, so equal-length substitutes are caught; it requires each received `operation_id` to have decided, dispatched and settled rows in the verified bundle; and it requires zero arrivals for a decision that a later budget refusal stopped, for denied and held-then-refused operations, and after stop. The agent is real; the provider is a local script. E38 does not score OKR-3.
 
 **D13 — A directed task is one ACP session (38.11).** Epic 39 moved the foreign agent as a directed-task target here because it lives in E38's files and the door needs it too. The runner is a `TaskRunner` over 38.6's client. Needs checked against D7 and D9: tasks of a Spirit are serialised by the Spirit's pump, so each task's session is opened after the previous closed and one prompt is in flight, which keeps 38.6's rule against the real agent's "a new prompt cancels the running turn"; `PendingApproval` already carries `spirit:<id>` and a deadline, so the hold read is a filter; the stop-reason table maps ACP's five reasons to the store's existing words and adds the prompt error and the unknown reason as `no_answer`, with the turn budget winning over its own cancel; operation rows gain `task_id` and `attempt_id` from E43's `AttemptContext`; the foreign class is `foreign.<spirit>` with unknown effect, which needs `is_known_class` in E43's `task_attempt.rs` to accept the prefix. Agent text is artifact only (INV-11).
+
+## The corpus freeze task
+
+Not a story and not a requirement (epic entry condition). It produces `crates/maos-eval/fixtures/real-case-v1/` and one freeze commit, in this order. Nothing under the order rule's implementation paths is committed before the freeze commit.
+
+1. **Draft the recipe and the generator.** Files: `image/Containerfile` (`FROM scratch`; `COPY` the binary as `docker-agent`, `agent.yaml`, `LICENSE`; no `VOLUME`, no `HEALTHCHECK`), `image/agent.yaml` (custom provider with `base_url http://127.0.0.1:18080/v1`, `api_type openai_chatcompletions`, no `token_key`, a synthetic priced model name, `max_tokens` set, the filesystem toolset only, `safety` unset), `image/LICENSE` (verbatim `LICENSE` of tag v1.174.0, its sha256 recorded), `image/build.sh` (downloads the asset from `https://github.com/docker/docker-agent/releases/download/v1.174.0/docker-agent-linux-amd64`, refuses unless its sha256 is `8cdfd58a2cbebddeb702204c17cf0185740d4c51d06e65dc6cbc5a75180ea1eb` and its size 171707896, builds with a fixed timestamp and `--no-cache`, never pushes), and `generate.py` with `--check` and `--against-contract`. Add a draft `[[fixture]]` row to `xtask/frozen-fixtures.toml` (the register's draft state skips the digest checks).
+2. **First acceptance: the digest reproduces.** Build the image twice on clean CI runners and once on the operator machine with `build.sh`; compare the value T3 compares, the one `inspect_image_sha` returns (`image_verify.rs:107`), plus the manifest digest and each layer's diff id. Write the three results in `repro/RESULT.md`. Pass: all equal; the digest goes into `agent.lock`. Fail: stop and ask OD-5 (record the reproducible inputs and no image digest, with each machine signing its own lock entry from its local digest; or fix the build and repeat; or a committed archive for CI). The freeze waits on that ruling; hand-written backend work may proceed meanwhile because it does not depend on the digest.
+3. **Backend, turns and expectations.** `backend/server.py` (deterministic `POST /v1/chat/completions` answering server-sent chunks, tool calls and a final usage chunk, `X-Maos-Operation-Id` logging, failing on any unscripted request), `backend/turns/*` (hand-written turns; a recording replaces them only through a new corpus version, see the OD-4 plan), `task/` (the task text and synthetic files for `/tmp/roots/<name>`), `expected/effects.json` (ordered effects with `body_sha256`, including same-length pairs and the denied, held-then-refused, budget-refused and post-stop effects at zero arrivals), `redaction_markers.json`, `rubric.md`.
+4. **Provenance and licence.** `PROVENANCE.md` (upstream name, tag, commit `314c86f5063c06e5a1c87ca4949d363be9baf5a8`, asset name, sha256, size, the release API URL and the date read, how the digest was checked, the OD rulings, the turns' origin: hand-written), `LICENCE-NOTES.md` (Apache-2.0 text location and sha256, the section 4 duty to ship the licence text with the binary and how the image does it, no `NOTICE` file in the tag, the MIT `pkg/fuzzy/LICENSE.fzf` third-party file, that Apache-2.0 allows redistribution and CI staging, and the telemetry statement: on by default, off by `TELEMETRY_ENABLED=false`), `agent.lock` (name, tag, commit, asset, sha256, size, licence id, recipe digest, image digest or the OD-5 outcome, telemetry switch, provider transport) and `manifest.json` (every file with its sha256, the case list, versions).
+5. **Freeze.** Run `cargo xtask check-fixture-frozen --print-digest real-case-v1` (the builder runs it; this plan does not), set `tree_sha256`, `state = "frozen"` and the `dual_read` readers in the row, and add the order rule. Both rows, as the register shape requires:
+
+```toml
+[[fixture]]
+id = "real-case-v1"
+family = "real-case"
+version = 1
+path = "crates/maos-eval/fixtures/real-case-v1"
+manifest = "manifest.json"
+tree_sha256 = "<from --print-digest>"
+state = "frozen"
+dual_read = [["python3", "crates/maos-eval/fixtures/real-case-v1/generate.py", "--check"]]
+
+[[epic_order]]
+golden = "real-case-v1"
+subject_patterns = ['^\w+\((?:pch/|epic-)?38\.(?:[1-9]|1[01])(?:-?[A-Za-z][A-Za-z0-9]*)?\)!?:']
+implementation_paths = [
+  "crates/maos-bin/src/foreign/",
+  "crates/maos-foreign-shim/",
+  "crates/maos-acp/src/client/",
+  "crates/maos-egress/src/foreign.rs",
+  "crates/maos-journey-test/tests/foreign_hosting_38.rs",
+]
+```
+
+6. **Commit** the corpus and both rows in one freeze commit, then run `cargo xtask check-fixture-frozen`; it must pass. The order rule lists only paths new to E38, because the checker walks the whole history of each listed path (`check_fixture_frozen.rs:743`). The pattern now covers 38.11.
+
+## The OD-4 recording plan (ruled B; runs only on the operator's go)
+
+Purpose: one paid session to author more realistic scripted turns. Nothing in E38 waits for it; hand-written turns are the default and the gate never needs a provider.
+
+- **Model:** a tool-calling model reachable over Chat Completions, the cheapest the operator's provider offers; the operator names it in the go message and it is written at the top of `backend/recorded/PLAN.md` before the first call. [Unconfirmed: the model name and its price are the operator's to give; the plan fixes everything else.]
+- **Turns and ceilings:** at most 12 model turns in one session, `max_tokens` 1024 per turn, input at most 8,000 tokens per turn, so at most 108,288 tokens in all. Money ceiling USD 2.00, enforced twice: a spend limit on a dedicated provider key, and the recording proxy aborting the session at 100,000 tokens or on the 13th request.
+- **How:** a recording pass-through in `backend/record.py` sits between the real agent (running as in 38.5, against the loopback endpoint) and the provider; it is the only code that holds the key, and it is run by the operator on the operator machine, outside CI.
+- **Credential:** `MAOS_RECORD_API_KEY` in the operator's shell for that session only, a key created for this purpose and revoked after. It is never written to a file, a log, an agent YAML, a manifest, the image or the corpus; `Authorization` is not recorded; the harness greps the corpus tree for the key's first and last eight characters before the freeze and fails on any hit.
+- **Recorded:** per turn, its index, the model name, `max_tokens`, a sha256 of the request messages, and the response's assistant text, tool calls (name and arguments) and usage chunk. Not recorded: request bodies, headers, provider ids, `created`, `system_fingerprint`, rate-limit headers.
+- **Scrubbed:** the operator reads every recorded turn; assistant text and tool arguments are replaced by synthetic text of the same shape (same tool names, same argument keys, synthetic values from `redaction_markers.json`); any value that came from the provider and is not a tool name or a count is removed. The raw capture stays on the operator machine and is deleted after review. What is committed is `backend/recorded/turns.jsonl` plus `PLAN.md` with the real token count and cost.
+- **Entry into the corpus:** a recording replaces hand-written turns only in a new corpus version with a new register row; the frozen `real-case-v1` is never edited.
 
 ## Failure modes and witnesses
 

@@ -1,6 +1,8 @@
 # Epic 38 "Host foreign agents": ten stories in build order (table order is build order). Refined on 2026-12-25 after OD-1 was ruled
-# (operator, 2026-12-25: Docker Agent v1.174.0, Apache-2.0). OD-2 (binary), OD-3 (image staging) and OD-4 (paid recording, default none) are open;
-# they hold the corpus freeze, which is the epic's entry condition and not a story.
+# (operator, 2026-12-25: Docker Agent v1.174.0, Apache-2.0). Decided by the operator, 2026-12-25: OD-2 A (pinned release asset, trust root is the
+# digest MAOS records), OD-3 A (CI builds from the frozen recipe, never pushes; CI test key, operator key; digest reproduction unconfirmed, its proof is
+# the first acceptance of the corpus work, OD-5 if it fails), OD-4 B (one paid recording on the operator's go; hand-written turns until then).
+# Nothing holds the corpus freeze but the corpus work (architecture document, "The corpus freeze task"), which is the epic's entry condition and not a story.
 # Numeric `after` values refer only to E38 stories; cross-epic prerequisites are named in `needs`.
 # Each story's kernel forecast is 0 (design, kernel ledger).
 # Fields: `acceptance` = observable results; `anchors` = `path:line` opened in the main-line tree (HEAD 0ebb5961, 2026-12-25), unless a
@@ -50,7 +52,7 @@ okrs = ["OKR-3"]
 invariants = ["INV-8", "INV-10"]
 moves = "INV-10 (compatibility), INV-8 (golden set first)"
 context = ["crates/maos-manifest/src/manifest.rs", "crates/maos-spirit-abi/src/lib.rs", "wit/spirit.wit", "crates/maos-wasm-host/src/compile.rs", "crates/maos-bin/src/spirit_session.rs", "xtask/frozen-fixtures.toml", "xtask/src/check_fixture_frozen.rs", "STABILITY.md"]
-needs = ["corpus frozen in the fixture register (epic entry condition; OD-2 and OD-3 ruled)"]
+needs = ["corpus frozen in the fixture register (epic entry condition; OD-1 to OD-4 decided by the operator, 2026-12-25; the freeze task is buildable)"]
 after = []
 hitl = true
 risk = "high"
@@ -61,7 +63,7 @@ references = [
   "architecture — _bmad-output/initiative-proven-composable-host/tickets/epic-38-host-foreign-agents/arch-epic-epic-38-host-foreign-agents/arch-epic-epic-38-host-foreign-agents.md (D1, D11, Entry condition)",
   "architecture — _bmad-output/initiative-proven-composable-host/arch-spine-proven-composable-host/arch-spine-proven-composable-host.md (AD-6, AD-12)",
 ]
-notes = ["Decision (operator, 2026-12-25): OD-1 A, Docker Agent v1.174.0, releases this story once OD-2 and OD-3 are ruled and the corpus froze.", "Fact that changed the story: the real agent is an ACP Worker, so the package-shape check uses the ACP form; the manifest env rule (16 entries, no MAOS_ prefix, non-secret) already fits the three variables the agent needs (docker-agent@v1.174.0: pkg/telemetry/utils.go:31-33, cmd/root/root.go:100)."]
+notes = ["Decided by the operator, 2026-12-25: OD-1 A (Docker Agent v1.174.0), OD-2 A, OD-3 A, OD-4 B; this story starts once the corpus froze.", "Fact that changed the story: the real agent is an ACP Worker, so the package-shape check uses the ACP form; the manifest env rule (16 entries, no MAOS_ prefix, non-secret) already fits the three variables the agent needs (docker-agent@v1.174.0: pkg/telemetry/utils.go:31-33, cmd/root/root.go:100)."]
 
 [[entry]]
 id = 2
@@ -108,7 +110,7 @@ okrs = ["OKR-3", "OKR-1"]
 invariants = ["INV-3", "INV-5"]
 moves = "INV-5 (fail closed), INV-3 (same governance), OKR-1 hole 5 parity"
 context = ["crates/maos-bin/src/launch_preflight.rs", "crates/maos-bin/src/host_config.rs", "crates/maos-bin/src/budget_gate.rs", "crates/maos-bin/src/publisher_trust.rs", "crates/maos-kernel-core/src/security/sandbox/t3/image_lock.rs", "crates/maos-kernel-core/src/security/sandbox/t3/image_verify.rs", "docs/controls/failure-modes.toml"]
-needs = ["E35.5 (budget gate), E35.6 (publisher pin), E35.7 (launch preflight)", "OD-3 ruled: the staged real image and the signing key of its lock entry", "the digest of the image must reproduce on two machines; if it does not, OD-3 falls to option C"]
+needs = ["E35.5 (budget gate), E35.6 (publisher pin), E35.7 (launch preflight)", "OD-3 A (decided by the operator, 2026-12-25): the image CI builds from the frozen recipe, its lock entry signed by a CI test key (operator key on the operator machine)", "the digest reproduction proof (first acceptance of the corpus work) passed; if it did not, OD-5 is ruled first"]
 after = [1, "35.5", "35.6", "35.7"]
 hitl = false
 risk = "high"
@@ -283,7 +285,7 @@ okrs = ["OKR-3"]
 invariants = ["INV-2", "INV-3"]
 moves = "INV-2 (no unmediated channel), INV-3"
 context = ["crates/maos-bin/src/worker_spawn.rs", "crates/maos-kernel-core/src/security/sandbox/t3/argv.rs", "crates/maos-kernel-core/src/security/sandbox/t3/spawn.rs", "crates/maos-kernel-core/src/lifecycle/cli_wrapper/runtime.rs", "crates/maos-egress/src/proxy.rs", "crates/maos-egress/src/forwarder.rs"]
-needs = ["38.2's artifact", "38.3's gate and foreign proxy", "OD-2 and OD-3 ruled; the staged real image", "a rootless Podman or Docker on the CI and operator machines"]
+needs = ["38.2's artifact", "38.3's gate and foreign proxy", "OD-2 A and OD-3 A (decided by the operator, 2026-12-25); the image built from the frozen recipe", "a rootless Podman or Docker on the CI and operator machines"]
 after = [2, 3]
 hitl = true
 risk = "high"
@@ -545,7 +547,7 @@ planted_reds = [
   "corpus — change the corpus tree; red",
   "payloads — plant a marker in agent text; red if it appears in a decoded row",
 ]
-paid_call = "None. The whole journey runs against the scripted backend; OD-4 B (one paid recording to author the script) is not part of the gate."
+paid_call = "None in the gate. The journey runs against the scripted backend with hand-written turns. OD-4 B (decided by the operator, 2026-12-25) allows one paid recording to author better turns; its plan is fixed, it waits for the operator's go, and a recording enters only in a new corpus version."
 covers = ["R10"]
 okrs = ["OKR-3"]
 invariants = ["INV-4", "INV-6", "INV-11"]
@@ -568,7 +570,7 @@ notes = ["Fact that changed the story: with Docker Agent, the container form can
 id = 11
 type = "story"
 title = "A directed task reaches a foreign agent as one ACP session and ends by a closed table of stop reasons"
-description = "Moved from E39's v1.0.0 story 39.7 (ask: epic-39 asks/entry-38.11.md). Register a `TaskRunner` (`crates/maos-bin/src/directed_task.rs`, trait at :213, `DirectedTasks::register` :518) per foreign Spirit over 38.6's ACP client so the Spirit is directable (`is_directable` :547) and an alias for it boots on the A2A listener (`a2a_listener.rs:311-316`) and the door. One task is one fresh ACP session in the Spirit's run (`session/new`, `cwd = /tmp`, no MCP servers; the session is closed with `session/close`, which the real agent advertises, when the task ends). Tasks of one Spirit are serialised by its pump (one task at a time), so a task's prompt is the only prompt in flight and never preempts another turn; 38.6's one-prompt-at-a-time rule and the real agent's `a new session/prompt cancels the running turn` therefore never meet. The prompt is the task text; the attempt id and the task id (from E43's `AttemptContext`, `crates/maos-bin/src/task_attempt.rs:85-97` in the E43 tree) are passed to the run so every operation row (decided, dispatched, settled, refused, ambiguous) of that session carries `task_id` and `attempt_id`. `end_turn` completes with the answer through the existing redaction before the store. Every other outcome maps to an existing reason word only (the store writes no others): `refusal` -> `inference_refused`; `max_tokens` and `max_turn_requests` -> `no_answer`; `cancelled`, a stop by the Host, an agent exit or a shim exit -> `session_ended`; the turn budget -> `deadline_exceeded` (it wins over the `cancelled` its own cancel produces); an unknown stop reason -> `no_answer`, never completed; a JSON-RPC error on the prompt (the real agent reports fatal runtime failures as -32603 with a runtime code, docs/features/acp/index.md:167) -> `no_answer` with the code dropped (an inference: the reason-word set is E43's). Agent text reaches the artifact only. A pending approval hold or a native halt keeps the task `running` (38.4 waits and decides again). Expose a read of pending holds keyed by Spirit and by deadline: `ApprovalHold::pending` (`approval_hold.rs:114`) is unkeyed but each `PendingApproval` carries `target = spirit:<id>` and a deadline (`maos-domain approval_hold.rs:108-121`), so the read filters on it. Give the foreign Spirit a pid and an id in the halt registry (`halt_metadata_for_spirit`, `halt/mod.rs:417`; the run's lease is already spawned with a pid, `worker_spawn.rs:1673-1686`). The runner declares class `foreign.<spirit>` with effect `unknown`, so the E43 gate never re-runs a foreign task. Adds the row `foreign_task_runner`."
+description = "Moved from E39's v1.0.0 story 39.7 (ask: epic-39 asks/entry-38.11.md). Register a `TaskRunner` (`crates/maos-bin/src/directed_task.rs`, trait at :213, `DirectedTasks::register` :518) per foreign Spirit over 38.6's ACP client so the Spirit is directable (`is_directable` :547) and an alias for it boots on the A2A listener (`a2a_listener.rs:311-316`) and the door. One task is one fresh ACP session in the Spirit's run (`session/new`, `cwd = /tmp`, no MCP servers; the session is closed with `session/close`, which the real agent advertises, when the task ends). Tasks of one Spirit are serialised by its pump (one task at a time), so a task's prompt is the only prompt in flight and never preempts another turn; 38.6's one-prompt-at-a-time rule and the real agent's `a new session/prompt cancels the running turn` therefore never meet. The prompt is the task text; the attempt id and the task id (from E43's `AttemptContext`, `crates/maos-bin/src/task_attempt.rs:85-97` in the E43 tree) are passed to the run so every operation row (decided, dispatched, settled, refused, ambiguous) of that session carries `task_id` and `attempt_id`. `end_turn` completes with the answer through the existing redaction before the store. Every other outcome maps to a word of E43's closed list of 22 failure reasons (E43 contract `failure_reasons`; the store writes no others): `refusal` -> `inference_refused`; `max_tokens` and `max_turn_requests` -> `no_answer`; `cancelled`, a stop by the Host, an agent exit or a shim exit -> `session_ended`; the turn budget -> `deadline_exceeded` (it wins over the `cancelled` its own cancel produces); an unknown stop reason -> `no_answer`, never completed; a JSON-RPC error on the prompt (the real agent reports fatal runtime failures as -32603 with a runtime code, docs/features/acp/index.md:167) -> `no_answer` with the code dropped. Agent text reaches the artifact only. A pending approval hold or a native halt keeps the task `running` (38.4 waits and decides again). Expose a read of pending holds keyed by Spirit and by deadline: `ApprovalHold::pending` (`approval_hold.rs:114`) is unkeyed but each `PendingApproval` carries `target = spirit:<id>` and a deadline (`maos-domain approval_hold.rs:108-121`), so the read filters on it. Give the foreign Spirit a pid and an id in the halt registry (`halt_metadata_for_spirit`, `halt/mod.rs:417`; the run's lease is already spawned with a pid, `worker_spawn.rs:1673-1686`). The runner declares class `foreign.<spirit>` with effect `unknown`, so the E43 gate never re-runs a foreign task; `is_known_class` must accept that prefix, which is a written ask for E43 (`asks/ask-e43-foreign-class.md`), not an edit made here. Adds the row `foreign_task_runner`."
 verify = "Against the frozen corpus's deterministic backend and a recorded ACP transcript of the real agent (no paid call): each stop reason of the corpus ends in its row; an answer containing a state word (for example INPUT_REQUIRED) changes nothing but the artifact; a held operation keeps the task running and, approved, the same task completes; a native halt raised on the run is visible by Spirit; the turn deadline ends deadline_exceeded; two tasks never share a session and never overlap; the alias boots; operation rows of a run carry the task id and attempt id; a foreign task is never re-run by recovery. Planted reds: treat an unknown stop reason as completed; copy agent text into a status; reuse a session across tasks; complete without the redaction; register no runner while marking the Spirit directable; drop the task id from an operation row; declare the foreign class re-runnable."
 acceptance = [
   "AC1: registering the runner makes `is_directable(<foreign spirit>)` true and an `expose` alias for it boots on the A2A listener and the door; with no runner registered the same alias refuses at boot (`its Spirit is not directable on this Host`).",
@@ -607,7 +609,7 @@ okrs = ["OKR-3"]
 invariants = ["INV-2", "INV-3", "INV-5", "INV-11"]
 moves = "INV-3 (a directed task is governed like any foreign run), INV-11 (agent text only in the artifact)"
 context = ["crates/maos-bin/src/directed_task.rs", "crates/maos-bin/src/a2a_listener.rs", "crates/maos-bin/src/approval_hold.rs", "crates/maos-domain/src/approval_hold.rs", "crates/maos-kernel-core/src/halt/mod.rs", "crates/maos-bin/src/halt_carry.rs", "crates/maos-bin/src/installed_spirits.rs"]
-needs = ["38.4 holds", "38.5 launch", "38.6 ACP client", "38.9 stop hooks (the Host-stop row)", "E43.5 attempt context and a `foreign.<spirit>` class in `is_known_class` (an E43 change to ask for)", "E39 owns the faces; 39.8 and 39.9 depend on this story"]
+needs = ["38.4 holds", "38.5 launch", "38.6 ACP client", "38.9 stop hooks (the Host-stop row)", "E43.5 attempt context, and E43's answer to the written ask asks/ask-e43-foreign-class.md (`is_known_class` accepts `foreign.<spirit>`)", "E39 owns the faces; 39.8 and 39.9 depend on this story"]
 after = [4, 5, 6, 9]
 hitl = false
 risk = "high"
