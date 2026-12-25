@@ -827,9 +827,9 @@ and, for a task that gave no answer, the terminal row `task.<id>:<state>`.
 | `queued`, `running` | Waiting in the Spirit's queue, or its turn is in progress. |
 | `completed` | The Spirit answered. `result` is the answer as journaled (redacted), the same bytes after a restart. |
 | `halted` | The kernel recorded a halt on the Spirit while the task ran; `halt` is `{halt_id, state}`. |
-| `failed` | No answer; `reason` is one of `deadline_exceeded`, `session_ended`, `session_changed`, `no_answer`, `dispatch_refused`, `spirit_unloaded`, `spirit_quarantined`, or, for Mira, `invalid_task` (the text is not a signal and no provider is bound), `inference_refused`, `memory_refused` or `halt_refused`. |
+| `failed` | No answer; `reason` is one of `deadline_exceeded`, `session_ended`, `session_changed`, `no_answer`, `dispatch_refused`, `spirit_unloaded`, `spirit_quarantined`, `reply_unavailable`, `accept_audit_unavailable` (the accept row could not be written; nothing was delivered), `interrupted_effect_unknown` (see below), or, for Mira, `invalid_task` (the text is not a signal and no provider is bound), `inference_refused`, `memory_refused`, `halt_refused` or `extraction_abstained`. The set is closed: the store also writes `retry_exhausted`, `dispatch_evidence_unavailable`, `assertion_not_replayable`, `legacy_interrupted`, `erased` and `peer_origin_unsupported`, and a reason outside the set is shown as `dispatch_refused`. |
 | `orphaned` | The Spirit crashed during the task; the kernel's `task.orphaned` row names it. |
-| `interrupted` | The Host stopped (SIGTERM or SIGKILL) while the task was queued or running. It is never delivered again. |
+| `interrupted` | Only for a task an older binary accepted and left no outcome for; the Host that now accepts tasks never writes it. |
 
 **Refusals mint no task id.** `ask` exits 1 for each of: `spirit_not_loaded` (404), `spirit_not_running` (409; the
 Spirit is Loaded, Paused or quarantined), `spirit_not_directable` (409; Nash or another native class, a `cli_wrapper` Worker or
@@ -838,14 +838,30 @@ over 64 KiB (413). `task_queue_full` (409) exits **75**, as does a `--wait` that
 retry. Other exits are the door's: 2 for a local id check, 69 for no daemon, 77 for a rejected bearer and 78 for
 an uninitialised home.
 
+**What a restart does.** A task is committed to the task store (a sealed SQLite file under `$MAOS_HOME/tasks/`)
+before `ask` answers, together with its idempotency key, so a task the Host acknowledged is still there after a crash.
+At the next start, before any request is taken:
+
+- a task that was **queued and never started** is queued again and runs once;
+- a task that was **running** is ended `failed` with `reason: interrupted_effect_unknown` and is **never delivered
+  again**: the Host cannot know whether its turn had an effect, so it does not repeat it (`task show` says so; it is
+  not `interrupted` and not `completed`);
+- a task an older binary accepted is imported from the audit trail (its recorded outcome, else `failed`
+  `legacy_interrupted`), and a task such a binary accepts after the upgrade is imported at the next start.
+
+If the store cannot be opened the Host still starts: every `ask` is refused at once with the typed code
+(`task_store_fenced`, `task_store_unavailable` or `task_seal_unavailable`) and nothing is queued. A store fenced after
+an uncertain commit stays refused until an operator reviews it and clears the fence file. The re-run rule above is
+the interim rule of this release; a later release recovers by the class of each task.
+
 **Bounds.** Each Spirit holds one running task and up to 32 queued; the Host holds at most 512 queued and running.
-The door never waits on a Spirit: a full queue is refused at once. `task show` keeps the last 1024 finished
-tasks in memory and reads older ones from the audit trail.
+The door never waits on a Spirit: a full queue is refused at once. `task show` reads every task from the task store.
 
 **Limits you should know.** Only the bearer holder can ask, from this machine (loopback); the task text reaches
-the Spirit raw while the audit trail keeps a redacted copy; delivery is at most once and queued work is lost,
-not re-run, when the Host stops; an idempotency key is not crash-safe between the accept row and delivery; and
-`task show` reads only the live audit segment. The release's claim boundaries B1 to B7 are in `RELEASE-HOLDS.md`.
+the Spirit raw while the audit trail keeps a redacted copy; delivery is at most once (a task that was running when the Host stopped
+is failed, not re-run); a retry of an `ask` with the same `--key` and text returns the original task, and a retry
+with other text is refused as a conflict; an `ask` without a key that lost its answer can create a second task; and
+`task show` shows what the store holds, not the audit trail. The release's claim boundaries B1 to B7 are in `RELEASE-HOLDS.md`.
 
 ## Agents and sessions
 

@@ -19,6 +19,8 @@ use super::results::{CaseResult, HostInfo, Results, Status, TaskResult};
 pub const REPORT_SCHEMA: &str = "maos.task-crash.report.v1";
 /// How a case that has no hook on the revision under test is reported.
 pub const NOT_REACHABLE_TEXT: &str = "not reachable on this revision";
+/// The point of the case whose tasks an older binary accepted: the only case that may carry legacy deliveries.
+pub const LEGACY_IMPORT_POINT: &str = "migrate.mid_import";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -38,6 +40,9 @@ pub struct Options {
     pub hooks_declared: Option<BTreeSet<String>>,
     /// The directory the result's evidence files are in. Required to grade.
     pub evidence_dir: Option<PathBuf>,
+    /// Grade only these entry ids (a harness that implements part of the set). Every other entry is reported
+    /// `not_selected` and its result, if any, is ignored; the run reads as a subset, never as the whole set.
+    pub only: Option<BTreeSet<String>>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -121,12 +126,17 @@ pub struct Report {
     pub host: HostInfo,
     pub denominator: Denominator,
     pub outcomes_by_code: BTreeMap<String, u32>,
+    /// Runner count plus legacy count, per task.
     pub deliveries_per_task: BTreeMap<String, u32>,
+    /// The part of `deliveries_per_task` the previous binary made.
+    pub legacy_deliveries_per_task: BTreeMap<String, u32>,
     pub effect_observations: BTreeMap<String, u32>,
     pub unknown_outcomes: Vec<String>,
     pub boundaries_exercised: Vec<String>,
     pub boundaries_not_reachable: Vec<String>,
     pub bands: BTreeMap<String, String>,
+    /// Entry ids left out by `only`; empty when the whole set was graded.
+    pub not_selected: Vec<String>,
     pub run_findings: Vec<Finding>,
     pub cases: Vec<CaseReport>,
     pub findings: usize,
@@ -161,6 +171,7 @@ struct Aggregate {
     acknowledged: BTreeSet<String>,
     outcomes_by_code: BTreeMap<String, u32>,
     deliveries: BTreeMap<String, u32>,
+    legacy: BTreeMap<String, u32>,
     effects: BTreeMap<String, u32>,
     unknown: BTreeSet<String>,
     boundaries: BTreeSet<String>,
@@ -339,7 +350,33 @@ pub fn evaluate(fixture: &Fixture, results: &Results, options: &Options) -> Repo
     }
 
     let mut cases = Vec::new();
+    let mut not_selected = Vec::new();
+    if let Some(only) = &options.only {
+        for id in only {
+            if !known.contains(id.as_str()) {
+                run.integrity(
+                    "only-unknown",
+                    format!("--only names {id}, which is not an entry of the fixture"),
+                );
+            }
+        }
+    }
     for entry in &fixture.cases.entries {
+        if options
+            .only
+            .as_ref()
+            .is_some_and(|only| !only.contains(&entry.id))
+        {
+            not_selected.push(entry.id.clone());
+            cases.push(CaseReport {
+                id: entry.id.clone(),
+                status: "not_selected".into(),
+                committed: Vec::new(),
+                acknowledged: Vec::new(),
+                findings: Vec::new(),
+            });
+            continue;
+        }
         match by_id.get(entry.id.as_str()) {
             None => {
                 run.integrity(
@@ -381,7 +418,12 @@ pub fn evaluate(fixture: &Fixture, results: &Results, options: &Options) -> Repo
         (Mode::Grade, 0) => "pass",
         (Mode::Grade, _) => "fail",
     };
-    let bands = band_reading(fixture, mode, fatal_findings == 0);
+    let bands = band_reading(
+        fixture,
+        mode,
+        fatal_findings == 0 && options.only.is_none(),
+        options.only.is_some(),
+    );
     let committed_not_acknowledged: Vec<String> = agg
         .committed
         .difference(&agg.acknowledged)
@@ -406,11 +448,13 @@ pub fn evaluate(fixture: &Fixture, results: &Results, options: &Options) -> Repo
         },
         outcomes_by_code: agg.outcomes_by_code,
         deliveries_per_task: agg.deliveries,
+        legacy_deliveries_per_task: agg.legacy,
         effect_observations: agg.effects,
         unknown_outcomes: agg.unknown.into_iter().collect(),
         boundaries_exercised: agg.boundaries.into_iter().collect(),
         boundaries_not_reachable: agg.not_reachable.into_iter().collect(),
         bands,
+        not_selected,
         run_findings: run.list,
         cases,
         findings,
@@ -420,7 +464,12 @@ pub fn evaluate(fixture: &Fixture, results: &Results, options: &Options) -> Repo
 
 /// What each OKR-7 band reads. A baseline reads none. A graded run reads Passable and Good from the cases
 /// and says plainly that Excellent needs the ordering model and trace check, which this fixture cannot give.
-fn band_reading(fixture: &Fixture, mode: Mode, clean: bool) -> BTreeMap<String, String> {
+fn band_reading(
+    fixture: &Fixture,
+    mode: Mode,
+    clean: bool,
+    subset: bool,
+) -> BTreeMap<String, String> {
     let mut out = BTreeMap::new();
     for band in &fixture.bands.bands {
         let text = match (mode, band.band.as_str()) {
@@ -430,6 +479,7 @@ fn band_reading(fixture: &Fixture, mode: Mode, clean: bool) -> BTreeMap<String, 
                 format!("not_graded_here: needs {}", band.outside_fixture.join("; "))
             }
             (Mode::Grade, _) if clean => "met".to_owned(),
+            (Mode::Grade, _) if subset => "not_graded_subset".to_owned(),
             (Mode::Grade, _) => "not_met".to_owned(),
         };
         out.insert(band.band.clone(), text);
@@ -734,7 +784,22 @@ fn grade_case(
                 _ => {}
             }
         }
-        let total: u32 = task.deliveries.values().sum();
+        let runner_total: u32 = task.deliveries.values().sum();
+        let legacy = task.legacy_deliveries;
+        if legacy > 0 {
+            agg.legacy.insert((*id).to_owned(), legacy);
+            if entry.point != LEGACY_IMPORT_POINT {
+                f.integrity(
+                    "legacy-deliveries-undeclared",
+                    format!(
+                        "{}: {id} carries {legacy} legacy deliveries and the case is not a legacy import",
+                        entry.id
+                    ),
+                );
+            }
+        }
+        // A delivery by the previous binary is one more attempt delivered, beside the ones this Host's runner took.
+        let total = runner_total + legacy;
         agg.deliveries.insert((*id).to_owned(), total);
         for (attempt, n) in &task.deliveries {
             if *n > 1 {
@@ -752,12 +817,13 @@ fn grade_case(
                 f.expect(
                     "deliveries-mismatch",
                     format!(
-                        "{}: {id} ({label}) was delivered {total} times; the case says exactly {}",
+                        "{}: {id} ({label}) was delivered {total} times ({runner_total} at the runner, {legacy} by the previous binary); the case says exactly {}",
                         entry.id, e.deliveries
                     ),
                 );
             }
-            let attempts = task.deliveries.values().filter(|n| **n > 0).count() as u32;
+            let attempts =
+                task.deliveries.values().filter(|n| **n > 0).count() as u32 + u32::from(legacy > 0);
             if attempts != e.attempts {
                 f.expect(
                     "attempts-mismatch",

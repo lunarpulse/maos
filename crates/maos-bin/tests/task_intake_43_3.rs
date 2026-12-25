@@ -399,7 +399,7 @@ fn the_accept_row_precedes_delivery_and_a_failed_row_ends_the_task_undelivered()
         .tasks
         .accept(&operator(), "probe", "never delivered", Some("K2"), None);
     assert!(matches!(refused, Err(AcceptError::Log(_))), "{refused:?}");
-    let view = w.store.non_terminal().expect("read").into_iter().count();
+    let view = w.store.non_terminal().expect("read").len();
     assert_eq!(view, 0, "nothing stays queued");
     let ended = w
         .store

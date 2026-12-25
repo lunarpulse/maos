@@ -631,12 +631,18 @@ fn a_key_survives_a_restart() {
          AND CAST(payload_redacted AS TEXT) LIKE '%\"replayed\":true%'",
         [],
     );
-    assert_eq!(replay_rows, 2, "one completion row per retry, both marked replayed");
+    assert_eq!(
+        replay_rows, 2,
+        "one completion row per retry, both marked replayed"
+    );
     let key_rows = host.count(
         "SELECT COUNT(*) FROM transparency_log WHERE intent LIKE 'task.key.%:accepted'",
         [],
     );
-    assert_eq!(key_rows, 0, "the key lives in the task store, not in a log row");
+    assert_eq!(
+        key_rows, 0,
+        "the key lives in the task store, not in a log row"
+    );
     // A different Spirit-scoped key is a new task.
     assert_ne!(host.ask(&["once", "--key", "retry.2"]), first);
     host.stop("-TERM");
@@ -698,11 +704,17 @@ fn task_show_reads_the_store_after_a_restart() {
     let (code, _, json) = host.show(&slow);
     assert_eq!(code, Some(0));
     assert_eq!(json["state"], "failed", "{slow}: {json}");
-    assert_eq!(json["reason"], "interrupted_effect_unknown", "{slow}: {json}");
+    assert_eq!(
+        json["reason"], "interrupted_effect_unknown",
+        "{slow}: {json}"
+    );
     assert_eq!(json["spirit_id"], ID);
     assert!(json.get("result").is_none());
     let (_, ended) = host.finished(&queued);
-    assert_eq!(ended["state"], "completed", "the queued task runs after the restart: {ended}");
+    assert_eq!(
+        ended["state"], "completed",
+        "the queued task runs after the restart: {ended}"
+    );
     std::thread::sleep(Duration::from_secs(3));
     assert_eq!(
         host.task_assigns(&queued),

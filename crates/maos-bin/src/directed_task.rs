@@ -442,7 +442,7 @@ impl AcceptError {
         match error {
             StoreError::KeyConflict => Self::Conflict,
             StoreError::QuotaExceeded { scope, limit } => Self::QueueFull {
-                scope: *scope,
+                scope,
                 limit: usize::try_from(*limit).unwrap_or(usize::MAX),
             },
             other => Self::Store { code: other.code() },
@@ -868,14 +868,14 @@ impl DirectedTasks {
         // The log writer may unwind instead of returning; either way a committed task whose accept
         // row is missing must be ended, never left accepted and unqueued.
         let mut unstarted = EndUnstartedOnDrop {
-            store: &store,
+            store,
             task_id: &acceptance.task_id,
             armed: true,
         };
         let written = self.host.write_accepted(&record);
         unstarted.armed = false;
         if let Err(error) = written {
-            end_unstarted(&store, &acceptance.task_id);
+            end_unstarted(store, &acceptance.task_id);
             return Err(AcceptError::Log(error));
         }
         if let Some(assertion) = assertion {

@@ -409,7 +409,8 @@ fn a_failure_reason_outside_the_closed_set_is_refused() {
     for reason in FAILURE_REASONS {
         assert!(is_failure_reason(reason));
     }
-    assert!(!is_failure_reason("deadline_exceeded"));
+    assert!(is_failure_reason("deadline_exceeded"));
+    assert!(!is_failure_reason("free text from an older binary"));
     assert!(matches!(
         store.fail_unstarted(&accepted.task_id, "spirit_unloaded"),
         Ok(crate::Ended::Won(_))
@@ -528,4 +529,31 @@ fn the_file_sink_writes_trace_lines_and_continues_the_sequence() {
             && lines[1].contains("\"task\":\"")
     );
     assert!(lines[2].contains("\"seq\":3") && lines[3].contains("\"seq\":4"));
+}
+
+/// The task, its data key, its key mapping and its ledger row commit together: a mapping the store cannot write leaves
+/// no task behind (a mapping written in a second transaction would leave a task no retry can find).
+#[test]
+fn a_key_mapping_that_cannot_be_written_leaves_no_task() {
+    let fixture = Fixture::new();
+    let store = fixture.open();
+    store
+        .lock()
+        .execute_batch(
+            "CREATE TRIGGER planted_no_idem BEFORE INSERT ON idem BEGIN SELECT RAISE(ABORT, 'planted'); END;",
+        )
+        .expect("plant the trigger");
+    let refused = store.accept(&request("keyed", Some(door_key("K"))));
+    assert!(refused.is_err(), "{refused:?}");
+    for table in ["task", "task_key", "idem", "ledger"] {
+        assert_eq!(
+            count(&store, table),
+            0,
+            "{table} holds a row of an accept that failed"
+        );
+    }
+    assert!(
+        read_fence_reason(&fixture.dir()).expect("read").is_none(),
+        "a failure before COMMIT is a known state and fences nothing"
+    );
 }

@@ -17,11 +17,30 @@ pub(crate) fn private_options() -> OpenOptions {
 }
 
 /// Create `dir` (and missing parents) mode 0700, or accept the existing directory if no group or other bit is set.
+/// The parent of every directory this call created is synced, outermost first, so no new entry of the chain is lost
+/// to a power cut.
 pub(crate) fn private_dir(dir: &Path) -> std::io::Result<()> {
+    private_dir_syncing(dir, &mut sync_dir)
+}
+
+/// [`private_dir`] with the directory sync passed in, so a test can see which directories were synced.
+pub(crate) fn private_dir_syncing(
+    dir: &Path,
+    sync: &mut dyn FnMut(&Path) -> std::io::Result<()>,
+) -> std::io::Result<()> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::{DirBuilderExt as _, PermissionsExt as _};
-        let created = std::fs::symlink_metadata(dir).is_err();
+        // The directories that do not exist yet, innermost first.
+        let mut missing: Vec<&Path> = Vec::new();
+        let mut at = Some(dir);
+        while let Some(path) = at.filter(|p| !p.as_os_str().is_empty()) {
+            if std::fs::symlink_metadata(path).is_ok() {
+                break;
+            }
+            missing.push(path);
+            at = path.parent();
+        }
         std::fs::DirBuilder::new()
             .recursive(true)
             .mode(0o700)
@@ -39,15 +58,18 @@ pub(crate) fn private_dir(dir: &Path) -> std::io::Result<()> {
                 "the directory is accessible to group or other",
             ));
         }
-        if created {
-            // The entry of a directory this call made must survive a power cut, or the files in it are lost.
-            if let Some(parent) = dir.parent().filter(|parent| !parent.as_os_str().is_empty()) {
-                sync_dir(parent)?;
+        // The entry of each directory this call made must survive a power cut, or the files in it are lost.
+        for created in missing.iter().rev() {
+            if let Some(parent) = created.parent().filter(|p| !p.as_os_str().is_empty()) {
+                sync(parent)?;
             }
         }
     }
     #[cfg(not(unix))]
-    std::fs::create_dir_all(dir)?;
+    {
+        let _ = sync;
+        std::fs::create_dir_all(dir)?;
+    }
     Ok(())
 }
 

@@ -19,21 +19,19 @@
 mod support;
 
 use maos_eval::task_crash::fixture::{Entry, Trigger};
-use maos_eval::task_crash::kill::{kill_when, KillError};
+use maos_eval::task_crash::kill::KillError;
 use maos_eval::task_crash::results::{
     CaseResult, HostInfo, LedgerEntry, Results, Status, TaskResult, RESULTS_SCHEMA,
 };
 use maos_eval::task_crash::Fixture;
-use rusqlite::{Connection, OpenFlags};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
-use std::process::{Child, Command, Output, Stdio};
-use std::time::{Duration, Instant};
-use support::{publish_artifact, root, sibling, InProcessServer, Scratch};
+use std::process::Command;
+use support::root;
 
 #[path = "support/task_crash_host.rs"]
 mod host;
-use host::{text, Cast, Host, ID, PROBE, WAIT};
+use host::{text, Cast, Host, ID};
 
 // ---- the cases ----
 
@@ -141,8 +139,8 @@ fn k07(entry: &Entry) -> CaseResult {
     host.boot();
     let id = host.ask(&["k07"]);
     let none = BTreeSet::new();
-    let killed = host.kill_at(Trigger::AcceptRow, &[id.clone()], &none);
-    let rows_at_kill = host.rows_for(&[id.clone()]);
+    let killed = host.kill_at(Trigger::AcceptRow, std::slice::from_ref(&id), &none);
+    let rows_at_kill = host.rows_for(std::slice::from_ref(&id));
     let ledger_at_kill = host.ledger_entries(&labels_of(&[(id.as_str(), "t1")]), &none);
     host.boot();
     let acked = BTreeSet::from([id.clone()]);
@@ -180,8 +178,12 @@ fn k11_installed(entry: &Entry) -> CaseResult {
     Host::signal_pids(&runners, "-STOP");
     let id = host.ask(&["recalls 300000"]);
     let preparation = BTreeSet::from([warm]);
-    let killed = host.kill_at(Trigger::AssignmentRow, &[id.clone()], &preparation);
-    let rows_at_kill = host.rows_for(&[id.clone()]);
+    let killed = host.kill_at(
+        Trigger::AssignmentRow,
+        std::slice::from_ref(&id),
+        &preparation,
+    );
+    let rows_at_kill = host.rows_for(std::slice::from_ref(&id));
     let ledger_at_kill = host.ledger_entries(&labels_of(&[(id.as_str(), "t1")]), &preparation);
     host.boot();
     let acked = BTreeSet::from([id.clone()]);
@@ -214,8 +216,8 @@ fn k12_unsafe(entry: &Entry) -> CaseResult {
     host.boot();
     let id = host.ask(&["k12"]);
     let none = BTreeSet::new();
-    let killed = host.kill_at(Trigger::ReplyRow, &[id.clone()], &none);
-    let rows_at_kill = host.rows_for(&[id.clone()]);
+    let killed = host.kill_at(Trigger::ReplyRow, std::slice::from_ref(&id), &none);
+    let rows_at_kill = host.rows_for(std::slice::from_ref(&id));
     let ledger_at_kill = host.ledger_entries(&labels_of(&[(id.as_str(), "t1")]), &none);
     host.boot();
     let acked = BTreeSet::from([id.clone()]);
@@ -315,7 +317,7 @@ fn k22_control() -> String {
     host.boot();
     let id = host.ask(&["k22 control"]);
     let none = BTreeSet::new();
-    let killed = host.kill_at(Trigger::AcceptRow, &[id.clone()], &none);
+    let killed = host.kill_at(Trigger::AcceptRow, std::slice::from_ref(&id), &none);
     host.boot();
     let shown = host.ctl(&["task", "show", &id]);
     host.stop("-TERM");
@@ -340,8 +342,8 @@ fn k22_native_only(entry: &Entry) -> CaseResult {
     host.boot();
     let id = host.ask(&["k22"]);
     let none = BTreeSet::new();
-    let killed = host.kill_at(Trigger::AcceptRow, &[id.clone()], &none);
-    let rows_at_kill = host.rows_for(&[id.clone()]);
+    let killed = host.kill_at(Trigger::AcceptRow, std::slice::from_ref(&id), &none);
+    let rows_at_kill = host.rows_for(std::slice::from_ref(&id));
     let ledger_at_kill = host.ledger_entries(&labels_of(&[(id.as_str(), "t1")]), &none);
     host.set_cast(Cast {
         installed: false,

@@ -2,7 +2,7 @@
 //!
 //! ```text
 //! task_crash_eval --fixture DIR --results FILE [--mode baseline|grade] [--out FILE]
-//!                 [--expect-tree-sha256 HEX] [--source-root DIR] [--evidence-dir DIR]
+//!                 [--expect-tree-sha256 HEX] [--source-root DIR] [--evidence-dir DIR] [--only ID,ID]
 //! task_crash_eval --fixture DIR --print-tree-digest
 //! ```
 //!
@@ -19,7 +19,7 @@ use maos_eval::task_crash::evaluate::{evaluate, hooks_declared_in, Mode, Options
 use maos_eval::task_crash::{Fixture, Results};
 
 const USAGE: &str = "usage: task_crash_eval --fixture DIR --results FILE [--mode baseline|grade] [--out FILE] \
-[--expect-tree-sha256 HEX] [--source-root DIR] [--evidence-dir DIR]\n       task_crash_eval --fixture DIR --print-tree-digest";
+[--expect-tree-sha256 HEX] [--source-root DIR] [--evidence-dir DIR] [--only ID,ID]\n       task_crash_eval --fixture DIR --print-tree-digest";
 
 struct Args {
     fixture: PathBuf,
@@ -29,6 +29,7 @@ struct Args {
     expect_tree: Option<String>,
     source_root: Option<PathBuf>,
     evidence_dir: Option<PathBuf>,
+    only: Option<std::collections::BTreeSet<String>>,
     print_digest: bool,
 }
 
@@ -42,6 +43,7 @@ fn parse(mut argv: impl Iterator<Item = String>) -> Result<Args, String> {
         expect_tree: None,
         source_root: None,
         evidence_dir: None,
+        only: None,
         print_digest: false,
     };
     while let Some(flag) = argv.next() {
@@ -52,6 +54,9 @@ fn parse(mut argv: impl Iterator<Item = String>) -> Result<Args, String> {
             "--out" => args.out = Some(PathBuf::from(value("--out")?)),
             "--expect-tree-sha256" => args.expect_tree = Some(value("--expect-tree-sha256")?),
             "--source-root" => args.source_root = Some(PathBuf::from(value("--source-root")?)),
+            "--only" => {
+                args.only = Some(value("--only")?.split(',').map(str::to_owned).collect());
+            }
             "--evidence-dir" => args.evidence_dir = Some(PathBuf::from(value("--evidence-dir")?)),
             "--mode" => {
                 args.mode = match value("--mode")?.as_str() {
@@ -116,6 +121,7 @@ fn main() -> ExitCode {
         expect_tree_sha256: args.expect_tree,
         hooks_declared,
         evidence_dir: args.evidence_dir,
+        only: args.only,
     };
     let report = evaluate(&fixture, &results, &options);
     let text = match serde_json::to_string_pretty(&report) {

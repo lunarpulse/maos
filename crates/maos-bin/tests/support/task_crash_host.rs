@@ -176,6 +176,7 @@ impl Host {
             .env_remove("MAOS_LOOM_HOME_TEAM")
             .env_remove("MAOS_CROSS_TEAM_SHARE_PEER")
             .env_remove("MAOS_AUDIT_KEY")
+            .env_remove("MAOS_CRASH_POINT")
             .current_dir(root());
         for (name, _) in std::env::vars_os() {
             if name.to_string_lossy().starts_with("MAOS_SSO_") {
@@ -192,25 +193,115 @@ impl Host {
     }
 
     pub(crate) fn boot(&mut self) {
+        self.boot_armed(None, true);
+    }
+
+    /// Start `maos serve`. With `point` the Host is armed to stop (kill point) or fail (fault point) there; its
+    /// standard output is appended to `serve.stdout` for the whole life of the scratch home, so the announce
+    /// line and the delivery lines of every Host life are in one file. `ready` waits for the cast to run.
+    pub(crate) fn boot_armed(&mut self, point: Option<&str>, ready: bool) {
         let log = std::fs::OpenOptions::new()
             .create(true)
             .append(true)
             .open(self.scratch.0.join("serve.stderr"))
             .unwrap();
-        let child = self
-            .command(std::path::Path::new(env!("CARGO_BIN_EXE_maos")))
+        let out = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(self.stdout_path())
+            .unwrap();
+        let mut command = self.command(std::path::Path::new(env!("CARGO_BIN_EXE_maos")));
+        command
             .args(["serve", "--config"])
             .arg(&self.config)
             .env(
                 "MAOS_REPLAY_CASSETTE",
                 root().join("crates/maos-journey-test/cassettes/j-butler/on-idle-halt.json"),
             )
-            .stdout(Stdio::null())
-            .stderr(log)
-            .spawn()
-            .expect("spawn maos serve");
-        self.child = Some(child);
-        self.await_running();
+            .stdout(Stdio::from(out))
+            .stderr(log);
+        if let Some(point) = point {
+            command.env("MAOS_CRASH_POINT", point);
+        }
+        self.child = Some(command.spawn().expect("spawn maos serve"));
+        if ready {
+            self.await_running();
+        }
+    }
+
+    pub(crate) fn stdout_path(&self) -> PathBuf {
+        self.scratch.0.join("serve.stdout")
+    }
+
+    /// Everything the Host printed on standard output, every life of it.
+    pub(crate) fn stdout_text(&self) -> String {
+        std::fs::read_to_string(self.stdout_path()).unwrap_or_default()
+    }
+
+    /// Whether the Host has printed the announce line of `point`.
+    pub(crate) fn announced(&self, point: &str) -> bool {
+        let wanted = maos_eval::task_crash::kill::announce(point);
+        self.stdout_text()
+            .lines()
+            .any(|line| line.trim_end() == wanted)
+    }
+
+    /// Wait for the announce line of `point`. A fault point is waited for and the Host is left running.
+    pub(crate) fn wait_announce(&self, point: &str, timeout: Duration) -> bool {
+        let until = Instant::now() + timeout;
+        while Instant::now() < until {
+            if self.announced(point) {
+                return true;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        false
+    }
+
+    /// Deliveries of task `id` counted at the receiving end of the Host's delivery: the `task-delivery <id>`
+    /// lines the session loop prints when it takes the frame for the runner, over every life of the Host.
+    pub(crate) fn runner_deliveries(&self, id: &str) -> u32 {
+        let wanted = format!("task-delivery {id}");
+        self.stdout_text()
+            .lines()
+            .filter(|line| line.trim_end() == wanted)
+            .count() as u32
+    }
+
+    /// The task store's directory in this home.
+    pub(crate) fn store_dir(&self) -> PathBuf {
+        self.scratch.0.join("home/.maos/tasks")
+    }
+
+    /// The ids in the task store's ledger, read from its file; empty when there is no store file. Safe on a dead
+    /// Host (the read at the kill) and on a live one.
+    pub(crate) fn store_ledger(&self) -> BTreeSet<String> {
+        let path = self.store_dir().join("task-store.sqlite3");
+        if !path.exists() {
+            return BTreeSet::new();
+        }
+        let conn = Connection::open_with_flags(
+            path,
+            OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        )
+        .expect("the task store opens read-only");
+        conn.busy_timeout(Duration::from_secs(5)).unwrap();
+        let mut stmt = conn.prepare("SELECT task_id FROM ledger").unwrap();
+        let ids: BTreeSet<String> = stmt
+            .query_map([], |row| row.get::<_, String>(0))
+            .unwrap()
+            .filter_map(Result::ok)
+            .collect();
+        ids
+    }
+
+    /// SIGKILL the Host (and its Spirit sessions) once it has printed the announce line of kill point `point`.
+    pub(crate) fn kill_at_point(&mut self, point: &str) -> Result<(), KillError> {
+        let runners = self.runners();
+        let mut child = self.child.take().expect("a running host");
+        let killed = kill_when(&mut child, WAIT, || self.announced(point));
+        Host::signal_pids(&runners, "-KILL");
+        killed.map(|_| ())
     }
 
     pub(crate) fn stderr(&self) -> String {
@@ -445,7 +536,12 @@ impl Host {
     }
 
     /// Whether the kill event is readable in the log now.
-    pub(crate) fn seen(&self, trigger: Trigger, watch: &[String], ignore: &BTreeSet<String>) -> bool {
+    pub(crate) fn seen(
+        &self,
+        trigger: Trigger,
+        watch: &[String],
+        ignore: &BTreeSet<String>,
+    ) -> bool {
         match trigger {
             Trigger::AcceptRow => self
                 .accepted_ids()
@@ -525,6 +621,7 @@ impl Host {
                 BTreeMap::new()
             },
             effect_observations: None,
+            legacy_deliveries: 0,
         }
     }
 
@@ -592,4 +689,3 @@ impl Drop for Host {
         }
     }
 }
-

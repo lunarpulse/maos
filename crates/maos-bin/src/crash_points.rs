@@ -18,3 +18,12 @@ pub const MIGRATE_MID_IMPORT: &str = "migrate.mid_import";
 pub fn kill_point(point: &str) {
     maos_task_store::crash::kill_point(point);
 }
+
+/// Print `task-delivery <id>` on standard output: the session loop has taken the frame whose id is `frame_id`
+/// (the task id, until attempts exist) for the runner. The graded harness counts deliveries from these lines.
+pub fn announce_delivery(frame_id: [u8; 16]) {
+    use std::io::Write as _;
+    let mut out = std::io::stdout().lock();
+    let _ = writeln!(out, "task-delivery {}", ulid::Ulid::from_bytes(frame_id));
+    let _ = out.flush();
+}

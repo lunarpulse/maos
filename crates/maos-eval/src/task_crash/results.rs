@@ -126,6 +126,11 @@ pub struct TaskResult {
     /// Deliveries per attempt id (the task id itself on a revision with no attempts).
     #[serde(default)]
     pub deliveries: BTreeMap<String, u32>,
+    /// Deliveries made by the previous binary, read from the legacy log the case seeded (the assignment rows that
+    /// were already there before this Host ran). Only a case that is a legacy import may carry one; the evaluator
+    /// refuses it anywhere else. It is graded added to the runner count, and both numbers are reported.
+    #[serde(default)]
+    pub legacy_deliveries: u32,
     /// Effect observations at a receiver that enforces the effect key; `None` when there is no receiver.
     #[serde(default)]
     pub effect_observations: Option<u32>,

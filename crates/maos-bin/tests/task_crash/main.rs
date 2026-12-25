@@ -1,0 +1,116 @@
+//! Story 43.3 — the graded task-crash run: the frozen cases K01, K02, K07, K20 and K23 over a real `maos serve` Host built
+//! with `--features crash-points`, killed (or, at a fault point, never killed) at the point the case names, and graded
+//! by the evaluator in `--mode grade` terms.
+//!
+//! What makes it graded and not a measurement:
+//! * the Host is armed at the case's own point (`MAOS_CRASH_POINT`) and the harness waits for its announce line on the
+//!   Host's captured standard output; a kill point is then SIGKILLed, a fault point is left running;
+//! * the ledger is read from the task store's file, once while the Host is dead (`ledger_at_kill`) and once after the
+//!   final restart, never from an answer;
+//! * deliveries are the `task-delivery <id>` lines the session loop prints when it takes a frame for the runner, over
+//!   every life of the Host, never log rows;
+//! * the result carries evidence files and their digests, which the evaluator recomputes.
+//!
+//! K23's `l1` has one delivery, made by the previous binary: it is read from the assignment row of the seeded legacy log
+//! into `legacy_deliveries` (allowed only in a legacy import) and graded added to the runner's count.
+//!
+//! The run boots several real Hosts, so it is `#[ignore]`d:
+//! `cargo test -p maos-bin --features crash-points --test task_crash -- --ignored --nocapture`.
+//! Inference runs in replay mode, so no paid call is made. The result, report and evidence are written under
+//! the cargo target's tmp directory (`task-crash-graded/`).
+#![cfg(all(
+    target_os = "linux",
+    feature = "network",
+    feature = "wasm-host",
+    feature = "crash-points"
+))]
+#![forbid(unsafe_code)]
+
+#[path = "../../../../tests/harness/registry_20_1.rs"]
+mod support;
+
+#[path = "../support/task_crash_host.rs"]
+mod host;
+
+mod cases;
+mod graded;
+
+use std::collections::BTreeSet;
+use std::path::PathBuf;
+use std::process::Command;
+
+use maos_eval::task_crash::evaluate::{evaluate, hooks_declared_in, Mode, Options};
+use maos_eval::task_crash::results::{HostInfo, Results, RESULTS_SCHEMA};
+use maos_eval::task_crash::Fixture;
+
+/// The entries this harness implements.
+const GRADED: [&str; 5] = ["K01", "K02", "K07", "K20", "K23"];
+
+fn commit_of_tree() -> String {
+    Command::new("git")
+        .args(["rev-parse", "HEAD"])
+        .current_dir(support::root())
+        .output()
+        .ok()
+        .filter(|o| o.status.success())
+        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_owned())
+        .unwrap_or_else(|| "unknown".to_owned())
+}
+
+#[test]
+#[ignore = "boots several real Hosts; run with --features crash-points -- --ignored"]
+fn the_frozen_cases_k01_k02_k07_k20_and_k23_grade_on_a_real_host() {
+    let root = support::root();
+    let fixture = Fixture::load(&root.join("crates/maos-eval/fixtures/task-crash-v1"))
+        .expect("the frozen task-crash fixture loads");
+    let out =
+        graded::Out::new(PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("task-crash-graded"));
+
+    let cases = vec![
+        cases::k01::run(&out),
+        cases::k02::run(&out),
+        cases::k07::run(&out),
+        cases::k20::run(&out),
+        cases::k23::run(&out),
+    ];
+    let results = Results {
+        schema: RESULTS_SCHEMA.to_owned(),
+        revision: fixture.revision.clone(),
+        host: HostInfo {
+            commit: commit_of_tree(),
+            build: "crash-points".to_owned(),
+            ledger_source: "task_store_ledger".to_owned(),
+            delivery_count_source: "runner".to_owned(),
+        },
+        cases,
+    };
+    let results_path = out.dir.join("results.json");
+    std::fs::write(&results_path, serde_json::to_vec_pretty(&results).unwrap()).unwrap();
+
+    // The register holds no digest while the row is a draft, so the in-test grade proves the fixture against itself;
+    // the command-line grade (`task_crash_eval --mode grade --expect-tree-sha256 ...`) uses the register's.
+    let options = Options {
+        mode: Mode::Grade,
+        expect_tree_sha256: Some(fixture.tree_sha256.clone()),
+        hooks_declared: Some(
+            hooks_declared_in(&root, &fixture).expect("scan the sources for hooks"),
+        ),
+        evidence_dir: Some(out.evidence_dir()),
+        only: Some(
+            GRADED
+                .iter()
+                .map(|id| (*id).to_owned())
+                .collect::<BTreeSet<_>>(),
+        ),
+    };
+    let report = evaluate(&fixture, &results, &options);
+    std::fs::write(
+        out.dir.join("report.json"),
+        serde_json::to_vec_pretty(&report).unwrap(),
+    )
+    .unwrap();
+    eprintln!("results: {}", results_path.display());
+    let fatal: Vec<_> = report.all_findings().filter(|f| f.fatal).collect();
+    assert!(report.ok(), "the graded run failed: {fatal:#?}");
+    assert_eq!(report.verdict, "pass");
+}

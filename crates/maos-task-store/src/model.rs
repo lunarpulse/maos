@@ -156,9 +156,9 @@ pub struct LedgerRow {
 }
 
 /// The closed set of codes a task's `failed` (or `orphaned`) reason may be: the reasons of the epic's outcome
-/// vocabulary, and `peer_origin_unsupported`, the refusal of a peer task whose Spirit cannot take one. The store
-/// writes no other text into `task.reason` or `ledger.terminal_code`.
-pub const FAILURE_REASONS: [&str; 13] = [
+/// vocabulary, `peer_origin_unsupported` (the refusal of a peer task whose Spirit cannot take one), and the eight typed reasons
+/// runners produced before the store. The store writes no other text into `task.reason` or `ledger.terminal_code`.
+pub const FAILURE_REASONS: [&str; 21] = [
     "interrupted_effect_unknown",
     "retry_exhausted",
     "accept_audit_unavailable",
@@ -172,6 +172,17 @@ pub const FAILURE_REASONS: [&str; 13] = [
     "reply_unavailable",
     "erased",
     "peer_origin_unsupported",
+    // The typed reasons a runner already produced before the store: a turn that ran out of time or lost its
+    // session, a Spirit that gave no answer, and Mira's typed task errors. An operator or peer that sees one
+    // today must still see it; only a reason outside this set takes the caller's fallback.
+    "deadline_exceeded",
+    "session_changed",
+    "no_answer",
+    "invalid_task",
+    "inference_refused",
+    "memory_refused",
+    "halt_refused",
+    "extraction_abstained",
 ];
 
 /// Whether `reason` is in [`FAILURE_REASONS`].

@@ -204,3 +204,34 @@ fn reopening_keeps_the_store_id_and_the_digest_secret() {
     assert!(retry.replayed);
     assert_eq!(retry.task_id, first.task_id);
 }
+
+/// `private_dir` syncs the parent of every directory it creates, outermost first: a chain of new directories survives a
+/// power cut whole, not only its last link.
+#[test]
+fn private_dir_syncs_the_parent_of_every_directory_it_creates() {
+    let root = tempfile::tempdir().expect("temp dir");
+    let target = root.path().join("a").join("b").join("c");
+    let mut synced: Vec<std::path::PathBuf> = Vec::new();
+    crate::fs::private_dir_syncing(&target, &mut |dir| {
+        synced.push(dir.to_path_buf());
+        Ok(())
+    })
+    .expect("create the chain");
+    assert!(target.is_dir());
+    assert_eq!(
+        synced,
+        vec![
+            root.path().to_path_buf(),
+            root.path().join("a"),
+            root.path().join("a").join("b"),
+        ]
+    );
+    // An existing directory is accepted and nothing is synced.
+    synced.clear();
+    crate::fs::private_dir_syncing(&target, &mut |dir| {
+        synced.push(dir.to_path_buf());
+        Ok(())
+    })
+    .expect("accept the existing chain");
+    assert!(synced.is_empty(), "{synced:?}");
+}

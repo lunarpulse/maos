@@ -34,8 +34,6 @@ struct FakeHost {
     terminals: Mutex<HashMap<String, TaskRecord>>,
     /// The reply rows: task id -> journaled answer.
     replies: Mutex<HashMap<String, String>>,
-    /// key hash -> task id, as the door's completion rows would answer after a restart.
-    journaled_keys: Mutex<HashMap<String, String>>,
     /// Every task ends with a `task.orphaned` row.
     orphan_all: Mutex<bool>,
     fail_accept_row: Mutex<bool>,

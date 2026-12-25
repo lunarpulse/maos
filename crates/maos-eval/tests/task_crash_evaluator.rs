@@ -275,7 +275,13 @@ fn conforming(fx: &Fixture, baseline: bool) -> Value {
             let id = id_of(&e.id, &t.label);
             ledger.push(json!({"id": id, "label": t.label}));
             let mut deliveries = serde_json::Map::new();
-            for attempt in 1..=t.deliveries {
+            // A legacy import's one delivery was made by the previous binary and is read from the seeded log.
+            let legacy = if e.point == "migrate.mid_import" {
+                t.deliveries
+            } else {
+                0
+            };
+            for attempt in 1..=(t.deliveries - legacy) {
                 deliveries.insert(format!("attempt-{attempt}"), json!(1));
             }
             tasks.push(json!({
@@ -284,6 +290,7 @@ fn conforming(fx: &Fixture, baseline: bool) -> Value {
                 "outcomes": [t.permitted[0]],
                 "last_state": "terminal",
                 "deliveries": deliveries,
+                "legacy_deliveries": legacy,
                 "effect_observations": if e.effect_receiver { json!(1) } else { Value::Null },
             }));
         }
@@ -329,6 +336,7 @@ fn baseline() -> Options {
         expect_tree_sha256: None,
         hooks_declared: None,
         evidence_dir: None,
+        only: None,
     }
 }
 
@@ -371,6 +379,7 @@ fn grade_with(fx: &Fixture, declared: BTreeSet<String>) -> Options {
         expect_tree_sha256: Some(fx.tree_sha256.clone()),
         hooks_declared: Some(declared),
         evidence_dir: Some(evidence_dir()),
+        only: None,
     }
 }
 
@@ -870,6 +879,7 @@ fn a_graded_run_needs_the_register_digest_and_the_source_root() {
         expect_tree_sha256: None,
         hooks_declared: None,
         evidence_dir: None,
+        only: None,
     };
     let report = evaluate(&fx, &results, &bare);
     assert!(report.has("evidence-dir-required"));
@@ -999,4 +1009,97 @@ fn a_vocabulary_blind_evaluator_accepts_interrupted_and_the_real_one_does_not() 
     case_mut(&mut results, "K10")["tasks"][0]["outcomes"] = json!(["interrupted"]);
     assert!(wrong_vocabulary_blind(&results));
     assert!(grade(&fx, &results).has("unknown-outcome"));
+}
+
+#[test]
+fn a_subset_run_grades_only_what_it_names_and_never_reads_as_the_whole_set() {
+    let fx = load();
+    let subset = |ids: &[&str]| {
+        let mut options = grade_with(&fx, all_points(&fx));
+        options.only = Some(ids.iter().map(|s| (*s).to_owned()).collect());
+        options
+    };
+    // The harness implements K03 and K04 and reports nothing else.
+    let mut results = conforming(&fx, false);
+    results["cases"]
+        .as_array_mut()
+        .unwrap()
+        .retain(|c| c["id"] == "K03" || c["id"] == "K04");
+    let report = evaluate(&fx, &parse(&results), &subset(&["K03", "K04"]));
+    assert!(
+        report.ok(),
+        "{:#?}",
+        report.all_findings().collect::<Vec<_>>()
+    );
+    assert_eq!(report.case("K03").unwrap().status, "passed");
+    assert_eq!(report.case("K10").unwrap().status, "not_selected");
+    assert_eq!(report.not_selected.len(), fx.cases.entries.len() - 2);
+    assert_eq!(report.bands["passable"], "not_graded_subset");
+
+    // A selected case that is wrong fails; a case outside the selection is ignored even when wrong.
+    case_mut(&mut results, "K03")["tasks"][0]["outcomes"] = json!(["failed:erased"]);
+    assert!(!evaluate(&fx, &parse(&results), &subset(&["K03", "K04"])).ok());
+    assert!(evaluate(&fx, &parse(&results), &subset(&["K04"])).ok());
+
+    // A selected case with no result is missing; an unknown selection is refused.
+    let missing = evaluate(&fx, &parse(&results), &subset(&["K05"]));
+    assert!(missing.has("case-missing"));
+    assert!(evaluate(&fx, &parse(&results), &subset(&["K99"])).has("only-unknown"));
+}
+
+#[test]
+fn a_legacy_delivery_is_graded_added_to_the_runner_count_and_only_in_a_legacy_import() {
+    let fx = load();
+    // K23's l1 was delivered once by the previous binary and not by this Host: 1 + 0.
+    let clean = grade(&fx, &conforming(&fx, false));
+    assert!(
+        clean.ok(),
+        "{:#?}",
+        clean.all_findings().collect::<Vec<_>>()
+    );
+    let l1 = id_of("K23", "l1");
+    assert_eq!(clean.legacy_deliveries_per_task.get(&l1), Some(&1));
+    assert_eq!(clean.deliveries_per_task.get(&l1), Some(&1));
+
+    // A second delivery by this Host (1 legacy + 1 runner = 2) fails, and the message prints both numbers.
+    let mut results = conforming(&fx, false);
+    case_mut(&mut results, "K23")["tasks"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|t| t["id"] == l1.as_str())
+        .unwrap()["deliveries"] = json!({"attempt-1": 1});
+    let graded = grade(&fx, &results);
+    assert!(graded.has("deliveries-mismatch"));
+    let detail = graded
+        .all_findings()
+        .find(|f| f.kind == "deliveries-mismatch")
+        .unwrap()
+        .detail
+        .clone();
+    assert!(
+        detail.contains("1 at the runner") && detail.contains("1 by the previous binary"),
+        "{detail}"
+    );
+    assert!(graded.has("attempts-mismatch"));
+    assert!(!graded.ok());
+
+    // The legacy count is refused anywhere else, in a baseline too.
+    for baseline in [false, true] {
+        let mut results = conforming(&fx, baseline);
+        let case = case_mut(&mut results, if baseline { "K07" } else { "K03" });
+        case["tasks"][0]["legacy_deliveries"] = json!(1);
+        let report = if baseline {
+            record(&fx, &results)
+        } else {
+            grade(&fx, &results)
+        };
+        assert!(
+            report.has("legacy-deliveries-undeclared"),
+            "baseline {baseline}"
+        );
+        assert!(!report.ok());
+    }
+    // A legacy count of zero in the legacy case is the plain runner count: the l2 task has none.
+    assert_eq!(clean.deliveries_per_task.get(&id_of("K23", "l2")), Some(&0));
 }
