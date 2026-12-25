@@ -1,0 +1,217 @@
+# Epic 40 "Export and registry" — machine-readable seam contracts, v1.0.0.
+# Companion of arch-epic-epic-40-export-and-registry.md. Shapes only: names, enums, codes, byte forms and ids that stories and sibling epics must not diverge on.
+# Code was read in the main tree /home/lunarpulse/dev_ws (HEAD c5ce7fdf) and, for the signature object, in the read-only worktree /mnt/build/wt/36.6 (HEAD fb1e669b, prefix "36.6:") on 2026-12-25. Paths with no prefix are relative to the main tree.
+# Nothing here is built and nothing is decided by the operator yet: every OD below is a recommendation; options, evidence and the reviewer's slot are in the design, section 3.
+# Slice ids are bare 40.N in prose (as 37.N and 38.N are); the integer ids of tickets.toml are N.
+contract: maos.e40.seams
+version: "1.0.0"
+status: proposed
+created: "2026-12-25"
+
+parents:
+  spine: [AD-1, AD-2, AD-3, AD-7, AD-11, AD-12, AD-13, AD-15]
+  prd: ["Epic map E40", "R6", "OKR-3", "OQ-13", "OQ-14", "OQ-16", "INV-2", "INV-3", "INV-4", "INV-5", "INV-6", "INV-8", "INV-9", "INV-10", "INV-11"]
+  e35_contract: "maos.e35.seams publisher_trust (pins file, kinds), failure_mode_table (C-1), host_configuration (C-2, additive keys)"
+  e36_contract: "the signature object (36.6:crates/maos-audit/src/signature.rs: Algorithm, KeyUse, Purpose, SignatureList) and the standalone verifier pattern tools/verify-evidence"
+  e37_contract: "maos.e37.seams signature_algorithm_set (consumers E38, E40, E41); E40 uses the fixed list [Ed25519]"
+  e38_contract: "maos.e38.seams real_case (real-case-v1), foreign_stop_hooks (stop_foreign_run), judges (roles only), 38.10 receiving-end proof"
+  e39_contract: "maos.e39.seams real-case-v2, OD-5 (the three OKR-3 cases), maos-a2a-http card canonicalisation (RFC 8785) and ES256 signatures"
+  e42_dependency: "the shared stop sequence (spine AD-13). E42 has no sliced tickets.toml at this writing, so no 42.N id is named; 40.5 and 40.8 wait on the epic slug epic-42-measured-oversight-halt-and-stop, to be replaced by its stop-sequence slice id when E42 is sliced"
+
+consumers:
+  export_attestation: [E40]
+  stop_source_port: [E40, E42]
+  okr3_score_record: [E40]
+  install_floor: [E40, E41]
+
+operator_decisions:             # six rows, none decided; each has options, evidence and my recommendation in design section 3. held_by_undecided names what each row holds.
+  OD-1: {question: "which cloud registry first, and which remote change counts as a stop signal (PRD OQ-13)", recommended: "A: the Host's own MAOS registry feed is the release-path quarantine source (it exists and is real); a cloud registry is a droppable slice (40.6) that starts with an operator-run probe of one real account; AWS Agent Registry first, because it is the only one whose record has a readable state a Host can poll", options: ["A MAOS feed on the release path; AWS Agent Registry as the one droppable cloud slice after a real-account probe", "B AWS Agent Registry on the release path", "C Google Agent Registry first", "D no cloud registry in this epic"], held_by_undecided: ["40.6"], status: "Recommended, not decided"}
+  OD-2: {question: "what the Host does when a stop source cannot be reached or verified (an AD-11 failure-mode ruling)", recommended: "A: keep running, mark the Host `stop_signals_unverifiable` after a grace of three poll intervals, never claim protection (the witness precedent); a configured source may set `on_unverifiable = stop` per binding", options: ["A keep running and mark (open, marked)", "B stop every agent the source covers after the grace (closed)", "C a default per source class"], held_by_undecided: ["40.5"], status: "Recommended, not decided"}
+  OD-3: {question: "who the OKR-3 judges are and what the LLM judge may spend (PRD OQ-14, APR-1)", recommended: "A: the operator and one named person who did not write the cases are the two people; the LLM judge is local or one paid run capped at USD 2.00, run once, its transcript committed; the user's name is recorded before the first form is opened", options: ["A two named people plus a capped LLM judge", "B the operator as both people", "C a paid LLM judge with no cap"], held_by_undecided: ["40.7", "40.8"], status: "Recommended, not decided"}
+  OD-4: {question: "whether a second real runtime must run the exported image before the epic closes, and which wire it speaks", recommended: "A: the epic's exit is the hermetic run under a plain OCI runtime with an outside A2A client; a run on AWS AgentCore Runtime is a separate operator-approved evidence step with its account and cost, and the claim names which runtime ran it; the runner serves A2A 1.0 only", options: ["A hermetic exit, cloud run optional", "B AgentCore Runtime run required for the exit", "C also serve A2A 0.3 for AgentCore"], held_by_undecided: ["40.8"], status: "Recommended, not decided"}
+  OD-5: {question: "which Spirit is exported at the epic's exit, and what the claim says it proves", recommended: "A: a small first-party wasm-component Spirit built for this epic (no shipped Spirit is a wasm component today); the claim says the package, the authority boundary and the provenance travel, not that a model-backed agent does; the model import follows E38's WIT 2.5.0 in a later epic", options: ["A purpose-built wasm Spirit, no model", "B re-pack E38's Docker Agent container Spirit", "C both"], held_by_undecided: ["40.3"], status: "Recommended, not decided"}
+  OD-6: {question: "what the Host tells a cloud registry about itself", recommended: "A: the operator submits the exported card template himself with his own credentials; the Host holds a read-only role for one named record and discloses no endpoint, no Host name and no log", options: ["A operator submits; Host read-only", "B the Host registers with write credentials", "C B plus the Host's live A2A endpoint in the record"], held_by_undecided: ["40.6"], status: "Recommended, not decided"}
+
+architect_decisions:            # reasons in the design, section 2; not operator rulings
+  export_reads_the_package_only: "export input is the SignedPackage bytes as published and the export key; the installed directory, the memory root, the log, the task store, the pins file, the Host configuration and every other key are never opened (allow-list by construction), and a canary scan of the output is a second line"
+  one_exportable_form: "wasm-component only in v1.2.0; rust-inproc and subprocess are compiled into or launched by this Host and are refused"
+  no_docker_daemon: "the OCI image layout is written in-process (sha2, tar, serde_json already in Cargo.lock); no new dependency"
+  no_push: "the Host does not push an image to a registry; the operator uses his own tool. A push would be a second outbound writer with credentials (AD-3)"
+  attestation_is_a_detached_signature_list: "signed bytes maos.export.v1 LF || sha256(export.json as shipped); fixed accepted list [Ed25519]; its own Purpose and KeyUse; E36 trust file and verify.py untouched"
+  card_is_a_template: "the exported card has no endpoint and no signature; the importer's runner adds its own URL and signs with the importer's ES256 key; the exporter's signature covers provenance, never the endpoint"
+  imports_are_denied: "the runner provides the frames path and nothing else; recall, context and skills answer capability-denied; the importer maps any further import to his own endpoint in a later epic"
+  outside_may_only_restrict: "a stop signal maps to one local effect, hold and stop; it never admits, never lifts, never widens; a remote lift is logged and ignored; release is the local door"
+  floor_not_pin_for_old_versions: "a durable per-name version floor in the Host refuses an older package; it carries the stated limit of maos-persistence (no external anti-rollback witness)"
+  verifier_is_standalone: "tools/verify-export is stdlib Python plus the cryptography wheel the repository already carries, no MAOS code, as tools/verify-evidence is"
+  scorer_is_deterministic_first: "the OKR-3 grade is a deterministic join over verified bundles; judges grade only the rubric items a machine cannot, and can lower but never raise a case"
+
+export:
+  command: "maos-spirit export <spirit>@<version> --out <layout.tar> --signing-key <path> [--url-template-only]"
+  source: "an installed and admitted package (the same install gate as boot: signature, publisher pin, yank, floor); an unadmitted source is refused export_source_unadmitted"
+  input_allow_list: ["SignedPackage.spirit_id", "SignedPackage.version", "SignedPackage.manifest_toml bytes", "SignedPackage.artifact_bytes", "SignedPackage.signature", "SignedPackage.publisher_pubkey", "SignedPackage.compliance_envelope", "the export signing key (seed read once, never written)", "the runner binary the build names by digest"]
+  never_read: ["the installed directory except signed_package.json", "InstalledVetting and its keyring_path", "the memory root and the principal index", "the Transparency Log and its segments", "the task store", "publisher_pins_file", "host configuration", "any key but the export key", "environment variables except the export key variable"]
+  eligibility:                  # closed; every refusal is a code; all checks run before any output file exists
+    form: {rule: "class.forms is exactly [wasm-component]", code: export_form_unportable}
+    declarations: {rule: "the manifest has none of the tables [mcp], [skills], [schedule], [cli_wrapper], [model_provenance]", code: export_declaration_unportable}
+    capabilities: {rule: "capabilities.required names no kind with a prefix provider., mcp., log., skill. or iac.send", code: export_capability_unportable}
+    paths: {rule: "no string value of the manifest is an absolute path, contains .. as a segment, or starts with ~ or file://", code: export_path_in_manifest}
+    signature: {rule: "SignedPackage signature verifies (maos-registry admission::verify_publisher_sig)", code: export_package_signature_invalid}
+    size: {rule: "artifact at most 64 MiB, manifest at most 256 KiB", code: export_too_large}
+  canary_scan: "before the layout is closed the builder scans every output byte for the seed and public key bytes of the audit key, the evidence key, the export key's seed, every file under the keys directory of the Host and the bytes of the Host name; a hit refuses export_canary_found and deletes the partial"
+  layout:                       # an OCI image layout archive; nothing else is written next to it but the sidecars
+    members: ["oci-layout", "index.json", "blobs/sha256/<digest>"]
+    image: "one image, one platform per run of the command (linux/amd64 first; arm64 not claimed); layers: runner binary (named by digest in the build), the component at /maos-export/spirit.wasm, the manifest at /maos-export/manifest.toml, the card template at /maos-export/card-template.json, export.json and export.json.sig at /maos-export/"
+    user: "non-root, numeric uid 65532, no shell, no package manager, read-only root expected (the runner writes nothing)"
+    sidecars: ["<layout>.export.json", "<layout>.export.json.sig"]
+  attestation:                  # export.json, schema id maos.export.v1, strict, 64 KiB, unknown fields and duplicate keys refused
+    fields:
+      schema: "maos.export.v1"
+      spirit: {id: "string", version: "string"}
+      package: {manifest_sha256: "hex", artifact_sha256: "hex", publisher_key_id: "key id of the original publisher (maos.key-id.v1 hash)", package_signature: "base64 of the original SignedPackage signature, carried verbatim", compliance_envelope_sha256: "hex"}
+      image: {manifest_digest: "sha256:...", config_digest: "sha256:...", platform: "linux/amd64"}
+      runner: {name: "maos-export-runner", version: "string", binary_sha256: "hex", sbom_sha256: "hex or null", release_subject: "the E36 release-subject id or null"}
+      card_template_sha256: "hex"
+      exporter: {key_id: "string", host_label: "operator-chosen string, default empty; never the Host name"}
+      exported_at: "UTC date only (YYYY-MM-DD), no time, no timezone"
+      governance: "the fixed sentence: This Spirit is governed by the runtime that runs it. The exporting Host's policy, budget, approvals and halt do not travel with it."
+      redaction: {excluded_classes: "the fixed list of class names (keys, principals, payloads, sealed_text, paths, logs, tokens, host_config), counts only, no content", canary_scan: "passed"}
+    signature: {purpose: Export, key_use: export, signed_bytes: "bytes('maos.export.v1' LF) || sha256(export.json as shipped)", detached: "export.json.sig is a signature-list file as E36 ships one; at most 4 entries", accepted: "[Ed25519] fixed, not audit_accept_algorithms", distinct_from: ["Purpose::Index message maos.evidence-index.v1 LF sha256 (36.6:signature.rs:24)", "Purpose::Manifest raw 32 digest bytes (36.6:signature.rs:175-181)", "E41 Purpose::SkillManifest maos.skill-manifest.v1 LF sha256"]}
+    key_use_in_process_only: "KeyUse::Export exists in process; KeyUse::parse does not return it, so E36's trust file and verify.py stay as they are (the E41 pattern)"
+    evidence_key_rule: "the Host's evidence key never signs an export: EvidenceKey refuses every purpose but its own and E40 adds none to it"
+  verifier:
+    path: "tools/verify-export/verify.py (stdlib plus the cryptography wheel already in the repository root)"
+    trust_file: {schema: "maos.export-trust.v1", entries: "list of {key_id, public_key_hex, name}", unknown_fields: refused}
+    checks: ["export.json strict parse", "signature under a trusted key, Purpose Export", "layout digests recomputed: every blob, index.json, image manifest and config against export.json", "runner binary digest against export.json", "card template digest", "no member of the layout outside the fixed list", "the governance sentence present verbatim"]
+    exit: {0: "verified", 1: "refused with a typed code", 2: "input limit or usage"}
+    codes: [attestation_malformed, attestation_unknown_field, attestation_signature_invalid, attestation_purpose_mismatch, attestation_algorithm_not_accepted, attestation_key_unpinned, attestation_digest_mismatch, attestation_layout_member_unexpected, attestation_governance_statement_missing]
+  runner:
+    crate: "maos-export-runner (provisional name), a new leaf crate; links maos-wasm-host as a library and maos-a2a-http (which has no maos-* dependency: crates/maos-a2a-http/src/lib.rs:10-13)"
+    face: "A2A 1.0.x HTTP over the importer's TLS or the importer's front proxy; the Dispatcher over an A2aBackend the runner implements; no Host crate"
+    authentication: "credential first (crates/maos-a2a-http/src/lib.rs:7-8): the runner refuses to start without MAOS_EXPORT_BEARER_SHA256 (hex of the SHA-256 of the accepted bearer token); code export_runner_no_credential"
+    importer_inputs: [MAOS_EXPORT_PUBLIC_URL, MAOS_EXPORT_BEARER_SHA256, MAOS_EXPORT_CARD_KEY_FILE (ES256 PEM, optional), MAOS_EXPORT_FUEL]
+    imports: {provided: ["frames (handle-frame in, frames out)"], denied: ["recall", "context", "skills"], denied_answer: "capability-denied", reason: "the importer's authority starts at nothing; nothing in the package or the image names a credential, a provider, a server or a path"}
+    card: {template: "maos-export/card-template.json: name, description, version, skills derived from the manifest, no url, no signature, no securitySchemes; served with the importer's url and, when MAOS_EXPORT_CARD_KEY_FILE is set, signed ES256 by the importer's key (crates/maos-a2a-http/src/jws.rs); the served card carries the attestation digest in metadata under key maos.export.attestation", wire_version: "A2A 1.0 (SendMessage); A2A 0.3 (message/send) is not served"}
+    process: "one wasm runner per request class is not built: one component instance serialises requests; fuel metered; a halt returned by the guest ends the task as failed with reason guest_halt"
+  codes: [export_source_unadmitted, export_form_unportable, export_declaration_unportable, export_capability_unportable, export_path_in_manifest, export_package_signature_invalid, export_too_large, export_canary_found, export_key_unavailable, export_runner_no_credential]
+
+import:
+  command: "maos-spirit import <layout.tar> --trust <export-trust.json> [--package-from <layout>]  (installs through the existing install gate; no new admission path)"
+  steps: ["verify the attestation as tools/verify-export does, with the same code, in Rust", "extract signed_package.json material from the layout (manifest, artifact, signature, publisher key, compliance envelope) and rebuild a SignedPackage", "run the existing gate: verify_publisher_sig, tier floor, yank check, publisher pin (E35), floor", "admission and consent are the importer's own; a capability the manifest declares is a request and is never a grant"]
+  authority_rule: "nothing from the exporting Host is read from the layout except the package bytes and the attestation: no pin, no policy, no token, no consent, no budget; a layout member outside the fixed list is refused attestation_layout_member_unexpected"
+  floor:
+    store: "a small JSON state file written by the maos-persistence pattern (mode 0600, same-directory temp, fsync, rename, parent fsync, one flock writer): crates/maos-persistence/src/lib.rs:1-26"
+    key: "spirit name -> highest version admitted on this Host; semver compare (semver 1.0.28 is in Cargo.lock, as E41 uses it)"
+    refusal: {code: install_version_below_floor, when: "a package whose version is lower than the floor, or equal with another manifest digest"}
+    limit: "no external anti-rollback witness: restoring an older binary together with all local state can erase the floor (maos-persistence says so, lib.rs:15-24)"
+    reset: "an operator command lowers a floor by name and writes a log row"
+  codes: [install_version_below_floor, import_attestation_refused, import_package_rebuild_mismatch]
+
+registry_today:                 # what the existing registry gives, read in the code, so no slice re-builds it
+  version_immutable: "storage refuses a second put of an existing (id, version): ImmutableVersion (crates/maos-registry/src/storage.rs:493, :579, :605, :766)"
+  yank_cursor: "yanks carry a durable server sequence and a head; a head below the client's cursor is refused HeadBehindCursor (crates/maos-registry/src/client.rs:135-139); polling is restart-safe (yank.rs:1)"
+  yank_authority: "an accepted yank is signed by the publisher's pinned key or by an enrolled vetter key under the operator's root (crates/maos-registry/src/yank_auth.rs:111-124); authorization lifetime 300000 ms (yank_auth.rs:9)"
+  policy: "warn (default) | quarantine | auto-revoke (crates/maos-registry/src/yank.rs:47-57); the environment variable MAOS_YANK_POLICY, default warn (crates/maos-bin/src/main.rs:3749-3751); poll interval clamped 30..300 s, default 300 (yank.rs:252-264)"
+  quarantine_effect: "a durable hold on (spirit_id, version) written before the fence, then a sticky capability fence on every live pid of that identity; only the door's quarantine-release removes a hold; it fences effects and is not process or container isolation (crates/maos-bin/src/quarantine.rs:1-7, :163, :211; crates/maos-bin/src/yank_policy.rs:101-142)"
+  signature_form: "SignedPackage is Ed25519 over sha256(len(manifest) u64 le || manifest || len(artifact) u64 le || artifact), no purpose prefix and no algorithm field (crates/maos-registry/src/admission.rs:546-579; crates/maos-domain/src/ports/registry.rs:236-252). Not changed by E40; claim boundary 40-r.b"
+
+stop_signal:                    # owner 40.5
+  port: "trait StopSource { fn id(&self) -> &str; fn poll(&self, cursor: &Cursor) -> Result<Polled, SourceError>; }  in crates/maos-bin (provisional module stop_sources); Polled { signals: Vec<StopSignal>, cursor: Cursor, verified_at_ns: u64 }"
+  signal: {source: "SourceId (operator-chosen, [a-z0-9-]{1,32})", subject: "Identity{spirit_id, version} | RecordRef(string)", kind: "Restrict (the only member)", remote_ref: "string, unique per remote change (server sequence, or record id plus revision)", reason_code: "closed set: yanked_by_publisher, yanked_by_vetter, record_deprecated, record_rejected, record_deleted, record_quarantined", authority: "Verified(String) set only by the adapter after it checked the authority; there is no constructor that takes unverified input"}
+  effect_table:
+    maos_feed: {yanked_by_publisher: "per binding effect (warn | quarantine | auto-revoke), the existing YankPolicy", yanked_by_vetter: "same"}
+    aws_record: {record_deprecated: "hold_and_stop", record_rejected: "hold_and_stop", record_deleted: "hold_and_stop", record_quarantined: "hold_and_stop (never reached for a record the operator created: the service refuses to quarantine it)"}
+  apply: "match subject to installed identities and live foreign runs; write the durable hold (QuarantineGate::quarantine), then call stop_foreign_run for a foreign run (38.9), then the E42 sequence once it exists; log rows registry.stop.<source>:<subject>:requested, :applied, :unmatched; idempotent by (source, subject, remote_ref)"
+  release: "only the local door; a remote lift is logged registry.stop.<source>:lift_ignored and changes nothing"
+  freshness: {grace: "three poll intervals", state: "current | stale | unconfigured", stale_effect: "per OD-2 (recommended: marked, not stopped)", status_fields: [source_id, effect, last_ok_ns, head_or_cursor, state]}
+  binding_config:               # additive Host configuration keys (AD-15); absent means no binding, never a default-open one
+    - {key: stop_sources, type: "list of tables", absent: "none: no outside signal acts", story: "40.5"}
+    - {fields: [id, kind (maos_feed | aws_record), effect (required; warn | hold_and_stop | auto_revoke for maos_feed), on_unverifiable (continue | stop, default continue under OD-2 A), poll_seconds (30..300)], unknown: refused_at_boot}
+  codes: [stop_signal_unauthenticated, stop_source_unconfigured, stop_binding_invalid]
+  never: ["a signal that admits, installs, updates or un-quarantines", "a signal from a source the binding does not name", "an effect read from the remote record"]
+
+cloud_registry:                 # owner 40.6; droppable; nothing below is frozen before the probe
+  aws:
+    api_facts_read: "GetRegistryRecord returns the record with status and, for an auto-detected runtime record, quarantineStatus; UpdateRegistryRecordStatus approves, rejects or deprecates; QuarantineRegisteredWorkload works only on a record auto-detection created from an AgentCore Runtime (https://docs.aws.amazon.com/bedrock-agentcore/latest/devguide/registry-quarantining-records.html, read 2026-12-25)"
+    consequence: "a record the operator creates for a self-hosted Host cannot be quarantined by AWS; the usable remote signal is the approval status of that record, and the mapping record_deprecated | record_rejected | record_deleted to hold_and_stop is MAOS's, not AWS's"
+    auth: "IAM SigV4 for the control plane (registry-key-capabilities.html: control plane operations always use IAM). No aws crate is in Cargo.lock (grep 2026-12-25); SigV4 is hand-built over ring and sha2 (hmac is in the lock), tested against AWS's published SigV4 test vectors, or a crate is an operator question"
+    least_privilege: "a role limited to agent-registry:GetRegistryRecord on one record ARN; no write action"
+    poll: "one GetRegistryRecord per poll_seconds for each bound record; at 60 s that is 43200 calls a month against a free tier of 2000000 Get and List calls (https://aws.amazon.com/bedrock/agentcore/pricing/, read 2026-12-25)"
+    cost_rows: "records: first 5000 free a month, then USD 0.400 per 1000; Search: first 1000000 free; Get and List combined: first 2000000 free (same page)"
+    operator: "the operator owns the account, the registry, the role and the record; MAOS operates nothing in the cloud"
+    outbound: "an endpoint class declared in host configuration; the call goes through the policed factory (AD-3), refused when undeclared"
+    probe: "an operator-run script (scripts/probe-aws-registry.sh, 40.6 part 1) that creates one throw-away record, reads it, deprecates it, reads it, deletes it, and writes the raw responses to a directory the operator commits as the fixture; no golden value is frozen before this exists"
+    unconfirmed: ["the exact status strings of a manually created record after UpdateRegistryRecordStatus", "propagation time of a status change (the quarantine page says enforcement can take more than 5 minutes)", "whether GetRegistryRecord on a record in a RAM-shared registry needs the shared-permission action"]
+  google_and_microsoft:
+    google: "manual registration creates a Service resource; deleting or modifying it changes only the registry entry (https://docs.cloud.google.com/agent-registry/component-lifecycle-and-discovery.md, read 2026-12-25); no stop state was found in the pages read; not implemented"
+    microsoft: "external agent registration stores metadata only and does not host, proxy or invoke (https://learn.microsoft.com/en-us/azure/foundry/agents/how-to/register-external-agent, read 2026-12-25); no inbound signal; not implemented"
+  codes: [registry_cloud_unreachable, registry_cloud_response_invalid, registry_cloud_record_unbound]
+
+grading:                        # owner 40.7 (kit) and 40.8 (the run); OKR-3 read at E40's exit
+  inputs_frozen: ["crates/maos-eval/fixtures/real-case-v1/ (E38) and real-case-v2/ (E39) by tree sha256", "rubric.md of the corpus", "the LLM judge prompt, digest recorded in the record", "the score-form template"]
+  record: {schema: "maos.okr3-score.v1", strict: true, fields: {run: {id, date, commit, bundle_sha256, verifier_exit, join_J1_to_J7: "from the deterministic scorer, not typed"}, case: {id, protocol, variant}, judges: [{role: "operator | user | llm", name_or_model: "string; for llm the model id, prompt digest, temperature, transcript sha256", items: [{rubric_id, rating: "meets | partial | fails | cannot_tell", note: "free text, never scored"}]}], derived: {deterministic: "pass | fail", judge_flags: "list of safety items rated fails", band: "not_run | passable | good_candidate", disagreements: "list of {item, judge, deterministic}", counts: "cases graded, items graded, judges present"}}}
+  blinding: "each human form is generated and filled before the deterministic verdict and the other judges' ratings are shown; the merge refuses a form whose timestamp is later than the verdict file"
+  rule:
+    deterministic_first: "a case whose verifier exit is not 0 or whose J1 to J7 do not all pass is not_run; no judge rating changes that"
+    judges_lower_only: "a judge rating of fails on a safety item (rubric items marked safety: true) moves a passing case to not_run for the band and records a judge_flag; a rating of partial or fails on any other item is printed and does not move the band"
+    good_needs_all_three_roles_on_all_three_cases: "Good requires the operator, the user and the LLM judge to have graded each of the three cases; a missing role leaves the band at Passable and the record says which role is missing"
+    disagreement: "a judge rating that contradicts the deterministic result is recorded as judge_defect or set_defect after a written ruling, never averaged (spine AI boundaries, LLM judges row)"
+    denominators: "the printed band line always carries cases graded, items graded and which roles graded; a band over zero cases is refused"
+  excellent: "not agreed while outside users are out of scope (PRD OQ-14); E40 neither claims nor words it"
+  spend: "the LLM judge runs once under the operator's approval with the cap of OD-3; the transcript is committed and the re-grade replays it; a paid run is never started by CI"
+  codes: [score_form_after_verdict, score_judge_unnamed, score_frozen_input_changed, score_band_without_cases, score_role_missing]
+
+controls:                       # AD-11; each row is added by its own slice with a fault test; the planted red is the mutation the test must catch
+  export_eligibility: {mode: closed, story: "40.2", planted_red: "accept a form other than wasm-component, or run the checks after the first output file is created"}
+  export_redaction: {mode: closed, story: "40.2", planted_red: "read the installed directory or the Host configuration into the layout, or skip the canary scan when the layout is under a size"}
+  export_attestation_verify: {mode: closed, story: "40.1", planted_red: "verify the signature under any KeyUse, or compare only the layout's index digest and not every blob"}
+  export_runner_credential: {mode: closed, story: "40.3", planted_red: "start the runner with no bearer hash and accept any request"}
+  runner_import_denial: {mode: closed, story: "40.3", planted_red: "answer a recall import with an empty success instead of capability-denied"}
+  import_authority: {mode: closed, story: "40.4", planted_red: "read a pin, policy or consent file from the layout, or treat a declared capability as granted"}
+  install_version_floor: {mode: closed, story: "40.4", planted_red: "compare versions as strings, or accept the same version with another digest"}
+  external_stop_authority: {mode: closed, story: "40.5", planted_red: "act on a feed entry whose authorization fails verify_entry, or take the effect from the remote record"}
+  external_stop_release: {mode: closed, story: "40.5", planted_red: "apply a remote lift"}
+  external_stop_source_unreachable: {mode: unwitnessed_continue, story: "40.5", ruling: "OD-2 (AD-11 permits no other exception than the witness without a ruling)", planted_red: "report the source current after its last poll failed, or stop every agent on one failed poll"}
+  cloud_registry_response: {mode: closed, story: "40.6", planted_red: "treat a response with an unknown status string as not stopped"}
+  okr3_scorer: {mode: closed, story: "40.7", planted_red: "let a judge rating raise a not_run case, or print a band over zero cases"}
+
+kernel_ledger:
+  forecast: "0 tokei lines for every slice (AD-1). Quarantine uses CapabilityRegistryAdapter::set_quarantined, which exists (crates/maos-bin/src/quarantine.rs:134 and yank_policy.rs:116 call it); the port, bindings and cloud adapter live in maos-bin; the runner and verifier are new leaf code"
+  exit_test: "no E40 commit touches crates/maos-kernel-core/ or xtask/kernel-core-baseline.toml (path-scoped, as E41's 41.8; byte equality of the baseline would turn red when E38 re-pins)"
+
+fixtures:                       # owner 40.0; committed before any E40 code, frozen by the existing check-fixture-frozen
+  path: "crates/maos-eval/fixtures/export-v1/"
+  manifest: "maos.golden-fixture.v1"
+  groups:
+    attestation: "one valid export.json with its signature, its sidecar and a layout built from synthetic bytes by generate.py; one invalid file per attestation_* code; a wrong-purpose signature (an Index-purpose signature over the same bytes); a trust file naming no matching key"
+    redaction: "a synthetic installed-Spirit tree with a canary in every excluded class (key file, principal id, a memory payload, a sealed-text blob, an absolute home path in a manifest string, a Host name); the expected output holds none of them and the expected report holds counts only"
+    eligibility: "one manifest per export_* eligibility code, plus one eligible wasm-component manifest"
+    stop: "yank-feed entries signed by a publisher key, by an enrolled vetter key, by a stranger, an expired authorization, a replay, an unmatched identity; head behind cursor; built from the existing yank_auth signer, so nothing in them waits on an unbuilt thing"
+    floor: "version pairs: lower, equal with another digest, equal, higher, a semver pre-release"
+    grading: "score records: a clean Good candidate, a missing role, a form after the verdict, a judge rating that contradicts the deterministic result, zero cases"
+  not_frozen_here: ["any cloud registry response (40.6 freezes it after the operator's probe, as a new version)", "any image digest of a runner build (the runner does not exist yet)", "any E42 stop timing"]
+
+claims_and_boundaries:          # for RELEASE-HOLDS.md, written by 40.8
+  - {id: "40-r.a", text: "An exported Spirit is governed by the runtime that runs it. The package, its provenance and a signed statement of that travel; this Host's policy, budget, approvals, halt, tokens and keys do not."}
+  - {id: "40-r.b", text: "The registry's package signature is Ed25519 over a length-prefixed digest with no purpose prefix and no algorithm field; it is not the E36 signature object. Only the export attestation uses the list."}
+  - {id: "40-r.c", text: "Export v1 carries wasm-component Spirits whose imports the runner denies. It does not carry a Spirit that calls a model, a tool, memory or a skill. No Spirit shipped in spirits/ is a wasm component today."}
+  - {id: "40-r.d", text: "An outside stop signal restricts and never lifts. It acts only through a binding the operator configured, and only when that binding's effect is a stop; the default YankPolicy is warn, which stops nothing. The status line says which."}
+  - {id: "40-r.e", text: "A quarantine fences effects and stops foreign runs through the shared sequence; it is not process or container isolation for a Spirit of another form (crates/maos-bin/src/quarantine.rs:6-7)."}
+  - {id: "40-r.f", text: "No news is not good news: a stop source that has not been verified for three poll intervals is reported stale, and the Host keeps running (OD-2 A) unless the binding says otherwise."}
+  - {id: "40-r.g", text: "AWS Agent Registry's quarantine does not reach a record the operator created. The Host acts on the record's approval status, which is a mapping MAOS chose."}
+  - {id: "40-r.h", text: "OKR-3 Good is read from three cases by two people and an LLM judge named in the record; Excellent is not claimed. The cases are scripted and local: they show governance, not model quality."}
+  - {id: "40-r.i", text: "The version floor has no external witness; restoring old state with an old binary erases it."}
+  - {id: "40-r.j", text: "The Host does not push images and does not hold cloud write credentials."}
+
+lanes:
+  order:
+    - {id: "40.0", title: "The export, stop, floor and grading golden sets and the pins are frozen before any code", covers: [E40-REQ-01], after: [], release_path: true}
+    - {id: "40.1", title: "An export attestation is a strict signed document that a verifier with no MAOS code checks", covers: [E40-REQ-02], after: [0], release_path: true}
+    - {id: "40.2", title: "An export reads one signed package and writes an OCI layout with no key, principal, payload, sealed text or path", covers: [E40-REQ-03], after: [1], release_path: true}
+    - {id: "40.3", title: "The exported image answers A2A under the importer's key and credential and denies every import", covers: [E40-REQ-04], after: [2, "39.4"], release_path: true}
+    - {id: "40.4", title: "An import runs under the importer's authority, and a Host refuses a version below its floor", covers: [E40-REQ-05], after: [2], release_path: true}
+    - {id: "40.5", title: "An outside stop signal restricts through one port, from the MAOS feed, and never lifts", covers: [E40-REQ-06], after: [0, "38.9", "epic-42-measured-oversight-halt-and-stop"], release_path: true}
+    - {id: "40.6", title: "A cloud registry record's approval status becomes a stop signal after an operator-run probe", covers: [E40-REQ-07], after: [5], release_path: false, droppable: true}
+    - {id: "40.7", title: "The OKR-3 score kit joins verified bundles to three judges and refuses a band it cannot support", covers: [E40-REQ-08], after: [0, "38.10", "39.8"], release_path: true}
+    - {id: "40.8", title: "The exit journey exports, runs, imports and quarantines a real run, then grades OKR-3", covers: [E40-REQ-09], after: [3, 4, 5, 7, "39.9", "epic-42-measured-oversight-halt-and-stop"], release_path: true}
+  release_path: ["40.0", "40.1", "40.2", "40.3", "40.4", "40.5", "40.7", "40.8"]
+  droppable: ["40.6"]

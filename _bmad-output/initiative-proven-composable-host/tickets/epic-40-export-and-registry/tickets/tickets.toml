@@ -1,0 +1,198 @@
+# Epic 40 "Export and registry": nine entries, table order is build order. Design version 1.0.0.
+# Prose names a slice 40.N (as 37.N and 38.N are named); the integer id of an entry is N.
+# The release path is 40.0, 40.1, 40.2, 40.3, 40.4, 40.5, 40.7, 40.8: eight slices. 40.6 (the cloud registry adapter) is droppable and off the release path; it changes no OKR-3 band.
+# The six operator decisions (design section 3) are recommended and not decided; each slice says which one holds it.
+# The epic declares after E38, E39 and E42 only (root tickets.toml), so no slice waits on an E35, E36, E37 or E41 id (check-ticket-tree: undeclared-after); those waits are in `notes`. 40.5 and 40.8 also wait on E42's stop-sequence slice, which has no id yet.
+# Every slice names the key result or invariant it moves, the control rows it adds, an observable acceptance and one planted red per control in its verify line. Kernel forecast: 0 tokei for every slice (AD-1; design section 11).
+# The epic's covers are the requirements E40-REQ-01 to E40-REQ-09 written in the stories.
+
+[[entry]]
+id = 0
+type = "story"
+title = "The export, stop, floor and grading golden sets and the pins are frozen before any code"
+description = "Commit the versioned fixture `crates/maos-eval/fixtures/export-v1/` in a preparatory commit, from a Python generator and the existing yank signer, so that nothing in it waits on an unbuilt thing: attestation vectors (one valid, one invalid file per `attestation_*` code, an Index-purpose signature over the same bytes, a trust file naming no matching key), a redaction tree with a canary in every excluded class, one manifest per `export_*` eligibility code plus one eligible `wasm-component` manifest, yank-feed entries (publisher, enrolled vetter, stranger, expired, replay, unmatched, head behind cursor), version-floor pairs and score records. Record the pins: the spine decisions, the E36 signature file and commit, the OCI layout tag read in 40.2. Freeze the tree in `xtask/frozen-fixtures.toml` with an `[[epic_order]]` row."
+verify = "Run the manifest runner (every case id and the tree digest print) and `cargo xtask check-fixture-frozen` (pass). Apply the planted edits (a one-byte change, a case with no expected file, a cloud case); each fails; revert."
+covers = ["E40-REQ-01"]
+okrs = ["OKR-3"]
+invariants = ["INV-4", "INV-8", "INV-10"]
+context = ["_bmad-output/initiative-proven-composable-host/tickets/epic-40-export-and-registry/arch-epic-epic-40-export-and-registry/contract.yaml", "crates/maos-registry/src/yank_auth.rs", "crates/maos-eval/fixtures", "xtask/frozen-fixtures.toml", "tools/verify-evidence"]
+after = []
+hitl = true
+risk = "medium"
+refine = true
+plan_checkpoint = false
+references = [
+  "architecture — _bmad-output/initiative-proven-composable-host/tickets/epic-40-export-and-registry/arch-epic-epic-40-export-and-registry/arch-epic-epic-40-export-and-registry.md#14-slices-and-lanes",
+  "architecture — _bmad-output/initiative-proven-composable-host/arch-spine-proven-composable-host/arch-spine-proven-composable-host.md (AD-12)",
+]
+notes = ["The case list is selected for the recommended answers of OD-1 to OD-5; a different answer is a new version and an explicit regrade. Pins are recorded here and cited by later slices; the E36 signature object is read at `/mnt/build/wt/36.6` (HEAD fb1e669b) and moves to the main tree when E36 merges."]
+
+[[entry]]
+id = 1
+type = "story"
+title = "An export attestation is a strict signed document that a verifier with no MAOS code checks"
+description = "Add the `maos.export.v1` codec (strict, 64 KiB, unknown fields and duplicate keys refused) to `maos-spirit-cli`, `Purpose::Export` with its own prefix and an in-process `KeyUse::Export` to the E36 signature object, offline sign and verify under the fixed list `[Ed25519]`, and `tools/verify-export/verify.py` (stdlib plus the `cryptography` wheel already in the repository root) that checks an attestation, recomputes every layout digest and refuses a member outside the fixed list."
+verify = "Run the Rust vectors and `verify.py` over the frozen fixture (every vector reproduces). Apply the planted edits (any key use accepted; blob digests not recomputed); the purpose and swapped-blob cases fail; revert."
+covers = ["E40-REQ-02"]
+okrs = ["OKR-3"]
+invariants = ["INV-4", "INV-10"]
+context = ["_bmad-output/initiative-proven-composable-host/tickets/epic-40-export-and-registry/arch-epic-epic-40-export-and-registry/contract.yaml", "_bmad-output/initiative-proven-composable-host/tickets/epic-37-anchor-algorithms-and-evidence-tail/arch-epic-epic-37-anchor-algorithms-and-evidence-tail/contract.yaml", "_bmad-output/initiative-proven-composable-host/tickets/epic-41-signed-capability-scoped-skills-and-tools/arch-epic-epic-41-signed-capability-scoped-skills-and-tools/contract.yaml", "36.6:crates/maos-audit/src/signature.rs", "tools/verify-evidence"]
+after = [0]
+hitl = false
+risk = "high"
+refine = true
+plan_checkpoint = true
+references = [
+  "architecture — _bmad-output/initiative-proven-composable-host/tickets/epic-40-export-and-registry/arch-epic-epic-40-export-and-registry/arch-epic-epic-40-export-and-registry.md#5-seam-s1-the-attestation-the-signature-and-the-verifier",
+  "architecture — _bmad-output/initiative-proven-composable-host/tickets/epic-40-export-and-registry/arch-epic-epic-40-export-and-registry/contract.yaml (export.attestation, export.verifier)",
+]
+notes = ["The signature object is in the worktree at fb1e669b, not the main tree; this slice merges after E36's. Merge order with 37.2 and 41.1 (all edit `signature.rs`): 37.2, 41.1, then this. The OCI layout bytes the verifier recomputes are those of 40.0's synthetic layout until 40.2 builds a real one."]
+
+[[entry]]
+id = 2
+type = "story"
+title = "An export reads one signed package and writes an OCI layout with no key, principal, payload, sealed text or path"
+description = "Add `maos-spirit export <spirit>@<version> --out <layout.tar> --signing-key <path>`. The source is an installed, admitted package (the boot gate's checks); the input is the `SignedPackage` bytes and the export key only; every eligibility check of contract `export.eligibility` runs before any output file exists; the OCI image layout is written in-process; the canary scan runs before the layout is closed; the attestation of 40.1 is written beside it. The runner binary is named by digest and supplied by the caller until 40.3 builds it (a fixture binary stands in the tests)."
+verify = "Run the export tests (pass) and `tools/verify-export` over a built layout (exit 0). Apply the planted edits (read the install directory; run the eligibility checks after the first file; skip the canary scan below a size); each is caught; revert."
+covers = ["E40-REQ-03"]
+okrs = ["OKR-3"]
+invariants = ["INV-2", "INV-11"]
+context = ["_bmad-output/initiative-proven-composable-host/tickets/epic-40-export-and-registry/arch-epic-epic-40-export-and-registry/contract.yaml", "crates/maos-spirit-cli/src/publish.rs", "crates/maos-spirit-cli/src/signing.rs", "crates/maos-registry/src/install.rs", "crates/maos-manifest/src/manifest.rs", "docs/controls/failure-modes.toml"]
+after = [1]
+hitl = false
+risk = "high"
+refine = true
+plan_checkpoint = true
+references = [
+  "architecture — _bmad-output/initiative-proven-composable-host/tickets/epic-40-export-and-registry/arch-epic-epic-40-export-and-registry/arch-epic-epic-40-export-and-registry.md#4-what-leaves-the-host-in-an-exported-spirit-and-what-must-not",
+  "architecture — _bmad-output/initiative-proven-composable-host/tickets/epic-40-export-and-registry/arch-epic-epic-40-export-and-registry/contract.yaml (export)",
+]
+notes = ["Needs one real eligible package: until 40.3 builds the exemplar Spirit (OD-5 A) the tests use the `echo-spirit` guest from `crates/maos-wasm-host/guests/`, which is a test guest, not a shipped Spirit (claim 40-r.c). The source must be admitted by this Host's own gate; an unadmitted source is `export_source_unadmitted`."]
+
+[[entry]]
+id = 3
+type = "story"
+title = "The exported image answers A2A under the importer's key and credential and denies every import"
+description = "Build the new leaf crate `maos-export-runner` over `maos-wasm-host` (as a library) and `maos-a2a-http`: it implements `A2aBackend`, refuses to start without `MAOS_EXPORT_BEARER_SHA256`, serves the card template with the importer's URL and, when given, signs it ES256 with the importer's key, provides the frames path and denies `recall`, `context` and `skills`. Build the exemplar first-party `wasm-component` Spirit (OD-5 A, no model) and one image from them with 40.2. Add the runner as a release subject so E36.7's SBOM and provenance cover it."
+verify = "Run the image under a plain OCI runtime with the outside client (card verifies, a message returns a task, an import call is denied, a start with no credential refuses). Apply the planted edits; each case fails; revert."
+covers = ["E40-REQ-04"]
+okrs = ["OKR-3"]
+invariants = ["INV-3", "INV-5"]
+context = ["_bmad-output/initiative-proven-composable-host/tickets/epic-40-export-and-registry/arch-epic-epic-40-export-and-registry/contract.yaml", "_bmad-output/initiative-proven-composable-host/tickets/epic-39-reachable-from-other-substrates/arch-epic-epic-39-reachable-from-other-substrates/contract.yaml", "crates/maos-a2a-http/src/lib.rs", "crates/maos-a2a-http/src/jws.rs", "crates/maos-wasm-host/src/runner.rs", "wit/spirit.wit", "packaging/release-subjects.json"]
+after = [2, "39.4"]
+hitl = false
+risk = "high"
+refine = true
+plan_checkpoint = true
+references = [
+  "architecture — _bmad-output/initiative-proven-composable-host/tickets/epic-40-export-and-registry/arch-epic-epic-40-export-and-registry/arch-epic-epic-40-export-and-registry.md#6-seam-s2-the-exported-image-and-why-an-import-runs-under-the-importers-authority",
+  "architecture — _bmad-output/initiative-proven-composable-host/tickets/epic-39-reachable-from-other-substrates/arch-epic-epic-39-reachable-from-other-substrates/contract.yaml (OD-1, OD-3: the A2A pin and the card forms)",
+]
+notes = ["Needs a container runtime on the machine that runs the acceptance; that is a hermetic-CI job (the journey-hermetic tier), not a developer cost run, and nothing is run to write this plan. ARM64 is not claimed; whether AgentCore accepts A2A 1.0 is unconfirmed (OD-4). The slice waits on 39.4 for the card canonical form (RFC 8785 and ES256) it reuses."]
+
+[[entry]]
+id = 4
+type = "story"
+title = "An import runs under the importer's authority, and a Host refuses a version below its floor"
+description = "Add `maos-spirit import <layout> --trust <export-trust.json>`: verify the attestation (the Rust codec of 40.1), rebuild the `SignedPackage` from the layout's package material, and run the existing install gate unchanged (signature, tier floor, yank check, publisher pin) so admission and consent stay the importer's. Add the durable per-name version floor (a small JSON file by the `maos-persistence` pattern, semver compare) to the install path and an operator command that lowers a floor and writes a log row."
+verify = "Run the import and floor tests (pass). Apply the planted edits (read a pin from the layout; compare versions as strings); the two named cases fail; revert."
+covers = ["E40-REQ-05"]
+okrs = ["OKR-3"]
+invariants = ["INV-3", "INV-5"]
+context = ["_bmad-output/initiative-proven-composable-host/tickets/epic-40-export-and-registry/arch-epic-epic-40-export-and-registry/contract.yaml", "_bmad-output/initiative-proven-composable-host/tickets/epic-35-claims-that-hold/arch-epic-epic-35-claims-that-hold/contract.yaml", "crates/maos-registry/src/install.rs", "crates/maos-registry/src/admission.rs", "crates/maos-persistence/src/lib.rs", "docs/controls/failure-modes.toml"]
+after = [2]
+hitl = false
+risk = "medium"
+refine = true
+plan_checkpoint = false
+references = [
+  "architecture — _bmad-output/initiative-proven-composable-host/tickets/epic-40-export-and-registry/arch-epic-epic-40-export-and-registry/arch-epic-epic-40-export-and-registry.md#8-seam-s4-a-registry-that-serves-an-old-a-yanked-or-a-swapped-version",
+  "architecture — _bmad-output/initiative-proven-composable-host/tickets/epic-35-claims-that-hold/arch-epic-epic-35-claims-that-hold/contract.yaml (publisher_trust)",
+]
+notes = ["The floor is not a pin: a pin says who may publish and run; the floor says which version is the lowest this Host will take. Merge order with E41's version floor for skills (41.2) is independent: different files. The unpinned-publisher code is the existing E35 code; the slice adds none."]
+
+[[entry]]
+id = 5
+type = "story"
+title = "An outside stop signal restricts through one port, from the MAOS feed, and never lifts"
+description = "Add the `StopSource` port and the `stop_sources` host configuration key (absent means none; a binding names its effect; unknown fields refused at boot). Wire the existing MAOS yank feed as the first source: the entry's authority is verified by the existing `verify_entry`, the effect comes from the binding, the subject is matched to installed identities and live foreign runs, the durable hold is written first, and a foreign run is stopped through 38.9's `stop_foreign_run` (E42's sequence once it exists). A remote lift is logged and ignored. Add the status fields (source id, effect, last verified poll, cursor, state `current`, `stale` or `unconfigured`)."
+verify = "Run the stop tests with the frozen feed fixture and the real-case harness (pass). Apply the planted edits (effect from the record; `current` after a failed poll; a remote lift applied); each case fails; revert."
+covers = ["E40-REQ-06"]
+okrs = ["OKR-3"]
+invariants = ["INV-3", "INV-5"]
+context = ["_bmad-output/initiative-proven-composable-host/tickets/epic-40-export-and-registry/arch-epic-epic-40-export-and-registry/contract.yaml", "_bmad-output/initiative-proven-composable-host/tickets/epic-38-host-foreign-agents/arch-epic-epic-38-host-foreign-agents/contract.yaml", "crates/maos-bin/src/yank_policy.rs", "crates/maos-bin/src/quarantine.rs", "crates/maos-registry/src/yank.rs", "crates/maos-registry/src/yank_auth.rs", "crates/maos-bin/src/host_config.rs", "docs/controls/failure-modes.toml"]
+after = [0, "38.9", "epic-42-measured-oversight-halt-and-stop"]
+hitl = false
+risk = "high"
+refine = true
+plan_checkpoint = true
+references = [
+  "architecture — _bmad-output/initiative-proven-composable-host/tickets/epic-40-export-and-registry/arch-epic-epic-40-export-and-registry/arch-epic-epic-40-export-and-registry.md#9-seam-s5-a-stop-from-outside-who-may-send-it-and-what-the-cloud-costs",
+  "architecture — _bmad-output/initiative-proven-composable-host/arch-spine-proven-composable-host/arch-spine-proven-composable-host.md (AD-11, AD-13)",
+  "architecture — _bmad-output/initiative-proven-composable-host/tickets/epic-38-host-foreign-agents/arch-epic-epic-38-host-foreign-agents/contract.yaml (foreign_stop_hooks)",
+]
+notes = ["Waits on E42 by its epic slug in `after`; replace the slug with E42's stop-sequence slice id when E42 is sliced. `MAOS_YANK_POLICY` stays as it is (default `warn`); a binding supersedes it for the sources it names. Needs OD-2 for the unreachable-source mode; the story is built as A and a one-key change makes it B."]
+
+[[entry]]
+id = 6
+type = "story"
+title = "A cloud registry record's approval status becomes a stop signal after an operator-run probe"
+description = "Droppable. Part 1 (operator): run `scripts/probe-aws-registry.sh`, which creates one throw-away record in the operator's account, reads it, deprecates it, reads it, deletes it and writes the raw responses to a directory; the operator commits the output as a new version of the fixture. Part 2 (after part 1): add the `aws_record` source: a SigV4 `GetRegistryRecord` read of each bound record with a role limited to that action, through the policed outbound factory and a declared endpoint class, mapping `deprecated`, `rejected` or a deleted record to `hold_and_stop`."
+verify = "After the probe fixture is committed, run the adapter tests (pass). Apply the planted edit (unknown status read as not stopped); the unknown-status case fails; revert."
+covers = ["E40-REQ-07"]
+okrs = ["OKR-3"]
+invariants = ["INV-2", "INV-5"]
+context = ["_bmad-output/initiative-proven-composable-host/tickets/epic-40-export-and-registry/arch-epic-epic-40-export-and-registry/contract.yaml", "crates/maos-domain/src/outbound.rs", "crates/maos-bin/src/outbound_io.rs", "docs/controls/failure-modes.toml"]
+after = [5]
+hitl = true
+risk = "medium"
+refine = true
+plan_checkpoint = false
+references = [
+  "architecture — _bmad-output/initiative-proven-composable-host/tickets/epic-40-export-and-registry/arch-epic-epic-40-export-and-registry/arch-epic-epic-40-export-and-registry.md#9-seam-s5-a-stop-from-outside-who-may-send-it-and-what-the-cloud-costs",
+  "external — https://docs.aws.amazon.com/bedrock-agentcore/latest/devguide/registry-quarantining-records.html (read 2026-12-25)",
+  "external — https://aws.amazon.com/bedrock/agentcore/pricing/ (read 2026-12-25)",
+]
+notes = ["Droppable: dropping it leaves OKR-3 Good and the MAOS-feed quarantine intact and the claim row says no cloud registry is supported. Holds for OD-1 (which registry) and OD-6 (what the Host discloses). The probe needs the operator's AWS account and its cost is on that page's pricing; the operator runs it, not an agent. The AWS facts in the contract are documents, not responses, until the probe."]
+
+[[entry]]
+id = 7
+type = "story"
+title = "The OKR-3 score kit joins verified bundles to three judges and refuses a band it cannot support"
+description = "Add the score kit: `maos.okr3-score.v1` (strict), a form generator that writes the blank score forms from the frozen `rubric.md` before any verdict exists, a merge command that takes the verifier exit and J1 to J7 results as files (never typed), the three judges' forms and the LLM judge's committed transcript, applies the contract's grading rule, and prints the band line with its denominators. The LLM judge's prompt is frozen and digested; the kit never starts a paid run."
+verify = "Run the kit over the grading fixture (every case yields its expected record). Apply the planted edits; the raise case and the zero-case test fail; revert."
+covers = ["E40-REQ-08"]
+okrs = ["OKR-3"]
+invariants = ["INV-8", "INV-6"]
+context = ["_bmad-output/initiative-proven-composable-host/tickets/epic-40-export-and-registry/arch-epic-epic-40-export-and-registry/contract.yaml", "_bmad-output/initiative-proven-composable-host/tickets/epic-38-host-foreign-agents/arch-epic-epic-38-host-foreign-agents/contract.yaml", "_bmad-output/initiative-proven-composable-host/tickets/epic-39-reachable-from-other-substrates/arch-epic-epic-39-reachable-from-other-substrates/contract.yaml", "crates/maos-eval/fixtures", "tools/verify-evidence"]
+after = [0, "38.10", "39.8"]
+hitl = true
+risk = "medium"
+refine = true
+plan_checkpoint = false
+references = [
+  "architecture — _bmad-output/initiative-proven-composable-host/tickets/epic-40-export-and-registry/arch-epic-epic-40-export-and-registry/arch-epic-epic-40-export-and-registry.md#10-okr-3-at-this-epics-exit-the-grade-and-what-the-judge-of-prd-oq-14-has-to-do",
+  "architecture — _bmad-output/initiative-proven-composable-host/tickets/epic-39-reachable-from-other-substrates/arch-epic-epic-39-reachable-from-other-substrates/contract.yaml (OD-5, measurement.okr_3)",
+]
+notes = ["Holds for OD-3 (who the judges are, the LLM judge's cap). A paid LLM judge is never started by CI or by this slice; the transcript committed in 40.8 is replayed by a re-grade. The frozen `rubric.md` and the case trees are E38's and E39's; the kit only pins them by digest."]
+
+[[entry]]
+id = 8
+type = "story"
+title = "The exit journey exports, runs, imports and quarantines a real run, then grades OKR-3"
+description = "Add one journey on one hermetic Host: export the exemplar Spirit and verify the layout with the standalone verifier; run the image under a plain OCI runtime and call it from an outside A2A client; re-import it on a Host that pins the publisher and on one that does not; quarantine the real Docker Agent case through a publisher-signed yank and show zero arrivals afterwards in the verified bundle; print the stop-source status; then run the OKR-3 grading on the three real cases of E38 and E39 with the named judges, and commit the record. Write the claim rows 40-r.a to 40-r.j into `RELEASE-HOLDS.md`."
+verify = "Run the journey (pass); run the path check (empty); run the kit over the committed record (the band line prints). Apply the planted edits; each is caught; revert."
+covers = ["E40-REQ-09"]
+okrs = ["OKR-3"]
+invariants = ["INV-6", "INV-9"]
+context = ["_bmad-output/initiative-proven-composable-host/tickets/epic-40-export-and-registry/arch-epic-epic-40-export-and-registry/contract.yaml", "_bmad-output/initiative-proven-composable-host/tickets/epic-38-host-foreign-agents/arch-epic-epic-38-host-foreign-agents/contract.yaml", "_bmad-output/initiative-proven-composable-host/tickets/epic-39-reachable-from-other-substrates/arch-epic-epic-39-reachable-from-other-substrates/contract.yaml", "crates/maos-journey-test", "RELEASE-HOLDS.md", "xtask/kernel-core-baseline.toml"]
+after = [3, 4, 5, 7, "39.9", "epic-42-measured-oversight-halt-and-stop"]
+hitl = true
+risk = "medium"
+refine = true
+plan_checkpoint = false
+references = [
+  "architecture — _bmad-output/initiative-proven-composable-host/tickets/epic-40-export-and-registry/arch-epic-epic-40-export-and-registry/arch-epic-epic-40-export-and-registry.md#11-the-kernel-ledger-ad-1",
+  "architecture — _bmad-output/initiative-proven-composable-host/arch-spine-proven-composable-host/arch-spine-proven-composable-host.md (AD-1, AD-7, AD-13)",
+]
+notes = ["Waits on E42's stop-sequence slice for the stop leg to go through the shared sequence; until then it goes through 38.9's hook and the claim says so. The grading run needs the named user and the LLM judge's approved run (OD-3); the operator and the user fill their forms before the verdict is shown. The band text is the operator's to ratify (PRD OQ-4); this story prints the reading and does not assert a band the record does not support."]

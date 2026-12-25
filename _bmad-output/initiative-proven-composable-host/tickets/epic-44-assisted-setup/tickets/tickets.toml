@@ -1,0 +1,381 @@
+# Epic 44 "Assisted setup": eight slices, table order is build order. Design version 1.0.0, 2026-12-25.
+# Prose names a slice 44.N; the integer id of an entry is N. Requirements are E44-REQ-01 to E44-REQ-08 (epic file, contract `requirements`).
+# No operator decision is made here: OD-1 to OD-6 are open in architecture section 3, each with the recommendation the slices below are written for
+# (OD-1 B, OD-2 A, OD-3 A, OD-4 A, OD-5 A, OD-6 B). A different ruling changes a slice by a new version of the frozen set, never by an edit.
+# Cross-epic prerequisites are in `needs`, not `after`: the index declares E44 after E35 only (check-ticket-tree: undeclared-after).
+# Fields as in Epic 38: `acceptance` = observable results; `anchors` = `path:line` opened on 2026-12-25 (main line HEAD 0ebb5961 unless a worktree is named);
+# `planted_reds` = one planted failure per control, each with the red it must produce; `paid_call` = none for every slice, with the replayed alternative.
+# Kernel forecast 0 for every slice (architecture section 14).
+
+[[entry]]
+id = 0
+type = "story"
+title = "The setup golden set, the timed-run protocol and the evaluator are frozen before any setup code"
+description = "Commit the versioned fixture `crates/maos-eval/fixtures/setup-v1/` in a preparatory commit: a manifest, the plan cases and check cases of architecture section 10 (each an input state directory and an expected class or leg id, never a number or a code produced by unbuilt code), the timed-run protocol (clock start and stop, what counts as a manual step, what a run is, how three runs are read), and `evaluate.py`, a pure function from a recorded run record to a band. Register it in `xtask/frozen-fixtures.toml` with an `[[epic_order]]` rule over paths new to E44 (`crates/maos-bin/src/setup/`, `kit/setup/`, `crates/maos-journey-test/tests/setup_44.rs`). A floor case supplies `floor minus one` from the loader at run time and so holds no retention figure; the policy case uses today's `operator_unavailable`; nothing names the 184-day figure, an E43 code or an E36 file."
+verify = "`python3 crates/maos-eval/fixtures/setup-v1/evaluate.py --check` prints every case id and the digest of the fixture; the check fails each planted case: an empty fixture, a one-byte edit of any input or expected file, a fixture committed after the first E44 code commit, a case with no expected file, a floor case that holds a literal retention number, a run record whose agent says done at minute 10 while the recorded check failed (must score not ready), a run with a manual step outside the declared prompts (must fail Passable), and three runs at the median edges 10, 30 and 45 minutes (must score Excellent, Good and not Good). `cargo xtask check-fixture-frozen` passes on the real tree."
+acceptance = [
+  "AC1: the evaluator prints each case id of the plan, check and protocol groups with its digest and exits 0 on the unmodified set.",
+  "AC2: the manifest lists at least 14 plan cases, 11 check cases and 6 protocol cases, and each has an expected file.",
+  "AC3: no expected file contains an integer retention figure, an E43 refusal code, an E36 field name or an E38 path; a scan test fails on one.",
+  "AC4: `evaluate.py` over a recorded run record returns the band by the protocol only: the agent's final message is not a field it reads.",
+  "AC5: `cargo xtask check-fixture-frozen` passes with the new row frozen and fails a one-byte edit and a pre-freeze listing of a shared path.",
+]
+anchors = [
+  "xtask/frozen-fixtures.toml:1-8 — a frozen row is never edited and a changed fixture is a new version; :10 — the first `[[fixture]]` row, the shape this row follows; :32 — the `[[epic_order]]` shape",
+  "xtask/src/check_fixture_frozen.rs:743 — `log_hashes` walks `--full-history` of each listed path (so only paths new to E44 are listed); :783 — `check_commit_order`",
+  "crates/maos-eval/fixtures — the existing fixture directories this one joins (`evidence-core-v1` is the model)",
+  "crates/maos-iac/src/adapter/transparency_log/rotation.rs:26 — `KEEP_FLOOR_DAYS` is 90 on the main line; /mnt/build/wt/36.6/crates/maos-iac/src/adapter/transparency_log/rotation.rs:28 — 184 there; why a case may not hold the number",
+  "crates/maos-bin/src/operator_wiring.rs:159-167 — absent policy refuses every command `operator_unavailable` (today's value for the policy case)",
+  "crates/maos-bin/src/verify.rs:1-40 — the SKIPPED rule the protocol cases mirror",
+]
+planted_reds = [
+  "fixture freeze — flip one byte of an input or expected file; the check must fail naming the file",
+  "order — commit the fixture after an E44 code commit; check-fixture-frozen must fail",
+  "unbuilt value — put 184 or an E43 code in an expected file; the scan must fail",
+  "protocol independence — make the evaluator read the agent's final message; the done-at-minute-10 case must go red",
+  "manual step — a run record with an undeclared operator input; Passable must fail",
+]
+paid_call = "None. The evaluator scores recorded records; no agent and no model run in this slice."
+covers = ["E44-REQ-01"]
+okrs = ["OKR-8"]
+invariants = ["INV-8", "INV-6"]
+context = ["xtask/frozen-fixtures.toml", "xtask/src/check_fixture_frozen.rs", "crates/maos-eval/fixtures", "crates/maos-bin/src/verify.rs"]
+needs = ["E35 delivered (budget gate, preflight, pins, loader), already on the main line"]
+after = ["35.10"]
+hitl = true
+risk = "high"
+refine = true
+plan_checkpoint = true
+references = [
+  "architecture — _bmad-output/initiative-proven-composable-host/tickets/epic-44-assisted-setup/arch-epic-epic-44-assisted-setup/arch-epic-epic-44-assisted-setup.md (section 10, section 3 OD-3 and OD-5)",
+  "architecture — _bmad-output/initiative-proven-composable-host/tickets/epic-44-assisted-setup/arch-epic-epic-44-assisted-setup/contract.yaml (timed_run, check, floors)",
+  "architecture — _bmad-output/initiative-proven-composable-host/arch-spine-proven-composable-host/arch-spine-proven-composable-host.md (AD-12)",
+]
+notes = ["The case list is written for the recommended rulings (OD-3 A zero default budget, OD-5 A three-run reading, OD-6 B starter policy where a case names one). A different ruling is a new fixture version and an explicit regrade.", "Lesson from the E38 and E41 reviews: golden values are classes and leg ids; the one number a case needs, the retention floor, comes from the loader at run time."]
+
+[[entry]]
+id = 1
+type = "story"
+title = "A closed answers document becomes a deterministic plan that refuses to weaken a floor, and every Host key is classified"
+description = "Add the `setup` verb family to the `maos` verb table (one row and one arm; the table is a closed enum and the `--help` shape is frozen) and build `maos setup inspect` and `maos setup plan` in a new `maos-bin` module `setup`. `inspect` returns `maos.setup-state.v1`: per known file its existence, its parse class by the Host's own loader, and the classified value of each known key, never a comment, an unknown key or free text. `plan` takes `maos.setup-answers.v1` (closed, bounded, no secret-named field) and the state and returns `maos.setup-plan.v1`: ordered steps with path, owner, mode and content digest, a proposals list (modules, diffs for a hand-made Host), and a plan digest. It is pure. Floors F1 to F10 of the contract are checked by calling the loader's constants and functions, so a request below one is refused `floor_violation` with its id and no number is copied. The default answers write the host file with `home`, a loopback `door_bind`, `budget_policy_file`, `budget_refusal = refuse` and `publisher_pins_file`, a budget file with one explicit entry per cast Spirit at the OD-3 default, and an empty pins file. Build the classification table (one class per key of `HOST_SETTINGS`) and `xtask check-setup-classification`."
+verify = "Run twice on the default answers the plan is byte-identical and its digest equal; run in a sandbox with no network and a changed clock it is unchanged; each planted answer is refused with its code: an unknown key, a secret-named field, a relative home, a symlink in a target path, a retention request one below the floor (the floor is read from the constant), `budget_refusal = warn`, a non-loopback door with no SSO; a hostile comment in an existing Host file leaves the plan identical to the same file without it; a compliant hand-made Host gives zero writes and a non-compliant one zero writes and a diff; a finished setup gives an empty plan; a half-finished one only the remaining steps; a key added to `HOST_SETTINGS` with no class fails `check-setup-classification`; the frozen `maos --help` test passes."
+acceptance = [
+  "AC1: `maos setup plan --answers default.json` on a clean state prints a plan of seven steps in the contract's order and an identical digest on a second run.",
+  "AC2: each refusal above returns its closed code (`answers_invalid`, `answers_secret_field`, `path_invalid`, `floor_violation`) and writes nothing.",
+  "AC3: the floor test reads `KEEP_FLOOR_DAYS` and fails if the planner holds its own copy: the test changes the constant through a feature of the test build and the verdict follows.",
+  "AC4: `inspect` output for a Host file with a comment and an unknown key holds neither.",
+  "AC5: every `HOST_SETTINGS` key has exactly one class row; `xtask check-setup-classification` passes and fails the planted unclassified key.",
+  "AC6: with the answers default budget at its OD-3 value the budget file holds one entry per cast Spirit; at zero the entries are zero and the plan is accepted.",
+]
+anchors = [
+  "crates/maos-bin/src/verbs.rs:58-79 — the closed `VerbName` enum and `Verb` struct; :92-170 — the table the `setup` row joins; :1-23 — the frozen `--help` contract and the F6 rule",
+  "crates/maos-bin/src/host_config.rs:73-85 — `Absent` and `HOST_SETTINGS`, the table to classify; :376 — `resolve_for_serve`; :412-430 — `HostConfig::load_with` (a plain `read_to_string`)",
+  "crates/maos-bin/src/budget_policy.rs:18 — `MAX_LIMIT`; :100-191 — `parse` (zero accepted, only `> MAX_LIMIT` refused at :188); the budget file's JSON shape",
+  "crates/maos-bin/src/budget_gate.rs:126-146 — `standing`; crates/maos-bin/src/host_config.rs:138 — `budget_refusal` absent means warn",
+  "crates/maos-iac/src/adapter/transparency_log/rotation.rs:26 — `KEEP_FLOOR_DAYS`; :245 and :1036 — where the floor refuses",
+  "crates/maos-bin/src/effective_settings.rs:15-35 — `EffectiveSettings`, the one resolver boot and verify share",
+  "crates/maos-shell/src/lib.rs:54-110 — `run_init`, reused for the home and the door config",
+  "packaging/container/host.toml:2 and docs/maos.dev/install.md:95 — the default cast (nash and observer, no provider key)",
+]
+planted_reds = [
+  "setup_plan_floors — copy the floor number into the planner, or accept an answer below it; the constant-change test and the below-floor case go red",
+  "setup_key_classification — add a key to HOST_SETTINGS with no class row; the gate must fail",
+  "setup_plan_purity — read the clock, an environment secret or the network inside plan; the sandbox rerun must differ",
+  "injection — let a comment of an existing Host file reach the state; the hostile-comment case must go red",
+  "verb table — add the row without the arm, or the arm without the row; the verb-table test must fail",
+]
+paid_call = "None. Pure functions over files."
+covers = ["E44-REQ-02"]
+okrs = ["OKR-8"]
+invariants = ["INV-5", "INV-7"]
+context = ["crates/maos-bin/src/verbs.rs", "crates/maos-bin/src/host_config.rs", "crates/maos-bin/src/budget_policy.rs", "crates/maos-bin/src/budget_gate.rs", "crates/maos-bin/src/effective_settings.rs", "crates/maos-shell/src/lib.rs", "xtask/src"]
+needs = ["OD-1 ruled B and OD-3 ruled", "44.0 frozen", "E36 brings the 184-day figure with no edit here; E37, E38, E41 and E43 add keys and must add their class rows in their own stories"]
+after = [0]
+hitl = false
+risk = "high"
+refine = true
+plan_checkpoint = true
+references = [
+  "architecture — _bmad-output/initiative-proven-composable-host/tickets/epic-44-assisted-setup/arch-epic-epic-44-assisted-setup/arch-epic-epic-44-assisted-setup.md (sections 4, 6 S1)",
+  "architecture — _bmad-output/initiative-proven-composable-host/tickets/epic-44-assisted-setup/arch-epic-epic-44-assisted-setup/contract.yaml (answers, floors, classification, verbs)",
+  "architecture — _bmad-output/initiative-proven-composable-host/arch-spine-proven-composable-host/arch-spine-proven-composable-host.md (AD-5, AD-15)",
+]
+notes = ["Decision made here: the validator is the loader. The planner calls the Host's own functions, so the epic survives E36's change of the floor from 90 to 184 with no edit.", "Unconfirmed: that a new `setup` row keeps the frozen help shape and `tests/verb_table_15_3.rs` green without editing them; the first commit of this slice shows it or stops."]
+
+[[entry]]
+id = 2
+type = "story"
+title = "The environment check judges the real files and a live boot over a closed leg list"
+description = "Build `maos setup check [--config FILE] [--live] [--json] [--allow-skip LEG]` and the schema `maos.setup-check.v1`. The required leg list is a constant of the binary: `host_file.loads` (the function boot uses), `host_file.protected` (owner root, root-owned ancestors, no group or world write: the Host reads its file unprotected), `installer_files.protected` (the budget and pins files through the protected reader), `budget.explicit` (parse, `refuse`, an entry per cast subject), `preflight.accepted` (the preflight evaluator and the upgrade report with no error finding), `floors.hold` (F1 to F10 over the effective settings and the files, never over the plan), `door.loopback`, `secrets.absent_from_files`, `policy.provisioned`, `install.authentic` (installed binaries against the signed manifest digest the receipt recorded), `verify.offline` (every leg of `maos verify --offline`, no skip beyond an allowed id) and, with `--live`, `live.boot` and `live.door_read`. A leg that cannot run is SKIPPED and the verdict is `not_ready`; `ready` needs every required leg PASS. The verdict is computed from the legs alone."
+verify = "On the compliant fixture system the check reads ready (offline) and ready with `--live`; each planted fault names its leg and reads not_ready: a group-writable Host file, a user-owned pins file, a cast Spirit with no budget entry, a secret value copied into the Host file, a SKIPPED leg, retention hand-edited below the floor after a clean apply (the plan said fine), policy unprovisioned, an installed binary whose digest differs from the recorded one, a Host file the loader refuses (exit 78 and `live.boot` not run), and an `--allow-skip` that prints ready_with_allowed_skips; the verdict does not change when the plan or receipt is deleted or edited."
+acceptance = [
+  "AC1: the JSON lists every required leg with PASS, FAIL or SKIPPED and a reason code; the verdict word and exit code follow only from them (0 ready, 1 not ready, 78 for a Host file the loader refuses).",
+  "AC2: deleting the receipt or editing the plan file changes no leg result.",
+  "AC3: hand-editing `audit_keep_days` below the floor after a clean apply makes `floors.hold` FAIL.",
+  "AC4: a Host file with group write fails `host_file.protected` and the same file with the mode fixed passes.",
+  "AC5: with a leg made unrunnable the verdict is `not_ready`; the same run with `--allow-skip` for that id prints `ready_with_allowed_skips`, and the 44.0 evaluator scores that as not ready.",
+  "AC6: `--live` boots the real Host and stops it cleanly, an authenticated read verb answers, an unauthenticated request is refused; no row is written by the check itself.",
+]
+anchors = [
+  "crates/maos-bin/src/preflight_cmd.rs:1-56 — the evaluator over the cast, exit 0, 1, 2, 78, writes nothing; crates/maos-bin/src/upgrade_report.rs:1-30 — findings `{section, subject, code, severity, fix}`",
+  "crates/maos-bin/src/verify.rs:1-40 — `maos verify --offline` legs, SKIPPED never a pass, signed report; crates/maos-bin/src/effective_settings.rs:1-30 — the shared resolver",
+  "crates/maos-bin/src/operator_trust.rs:55-62 — the protection rule; :714-735 — `read_installer_file`, `installer_uid()` is 0 in a release build",
+  "crates/maos-bin/src/host_config.rs:412-430 — the Host file's plain read; :376 — `resolve_for_serve`",
+  "crates/maos-bin/src/operator_wiring.rs:159-167 — policy unprovisioned means `operator_unavailable`; :35 — `POLICY_FILE_ENV`",
+  "crates/maos-bin/src/budget_gate.rs:126-146 — `standing` per subject",
+  "packaging/systemd/maos.service — how the packaged Host is started (`maos init --plain`, `maos serve --config`), the boot the live leg repeats",
+]
+planted_reds = [
+  "setup_check_reality — judge a floor from the plan or the receipt; the hand-edit case must go red",
+  "setup_check_reality — report ready when a leg is SKIPPED; the skipped-leg case must go red",
+  "setup_check_host_file_protection — accept a group-writable Host file; red",
+  "installer files — accept a user-owned pins file in a release build; red",
+  "secrets — copy an environment secret value into the Host file; `secrets.absent_from_files` must fail",
+  "authenticity — alter one installed byte; `install.authentic` must fail",
+]
+paid_call = "None. The live legs boot the Host with the default cast, which makes no provider call."
+covers = ["E44-REQ-03"]
+okrs = ["OKR-8"]
+invariants = ["INV-5", "INV-6", "INV-4"]
+context = ["crates/maos-bin/src/preflight_cmd.rs", "crates/maos-bin/src/upgrade_report.rs", "crates/maos-bin/src/verify.rs", "crates/maos-bin/src/operator_trust.rs", "crates/maos-bin/src/operator_wiring.rs", "crates/maos-bin/src/effective_settings.rs"]
+needs = ["44.1's floors table and classification", "E36 adds `evidence.signer` and E43 the approved policy snapshot to the leg table in their own stories", "the policy leg reports `policy_unprovisioned` until 44.4 provisions one"]
+after = [0, 1]
+hitl = false
+risk = "high"
+refine = true
+plan_checkpoint = true
+references = [
+  "architecture — _bmad-output/initiative-proven-composable-host/tickets/epic-44-assisted-setup/arch-epic-epic-44-assisted-setup/arch-epic-epic-44-assisted-setup.md (section 6 S2)",
+  "architecture — _bmad-output/initiative-proven-composable-host/tickets/epic-44-assisted-setup/arch-epic-epic-44-assisted-setup/contract.yaml (check, floors)",
+  "architecture — _bmad-output/initiative-proven-composable-host/arch-spine-proven-composable-host/arch-spine-proven-composable-host.md (AD-11 and the AI boundary row for the setup agent)",
+]
+notes = ["Decision made here: the required list is a constant of the binary; an environment cannot shorten it, and a later epic lengthens it only through its own story.", "Unconfirmed: whether `maos verify --offline` reaches PASS with no skip on a clean installed machine; its skip causes there were not measured."]
+
+[[entry]]
+id = 3
+type = "story"
+title = "One privileged apply writes only what the plan names, in order, idempotently, and never edits a file it did not write"
+description = "Build `sudo maos setup apply --plan FILE --digest H` and the receipt `maos.setup-receipt.v1`. Steps in order: verify the installed binaries against the signed manifest digest the plan records; `maos init` for the home; the budget file; the pins file; the Host file; the receipt (last); then the check's offline legs as a postcondition. Files are root-owned `0644` under `/etc/maos`, the home is the `maos` account's `0700`; each write is a temp file in the same directory, `fsync`, owner and mode, `rename`, directory `fsync`. Apply re-plans against the current state and refuses a stale plan, a wrong digest, a plan holding an operator-only step, a target that exists and is not in the receipt (`file_exists_foreign`), and an unprivileged run (`privilege_unavailable`, with no fallback to a user-owned file). Every step has a postcondition read from disk, so an interrupted apply resumes by planning again. A Host file the receipt does not own is checked and a diff is proposed, never applied."
+verify = "On a clean root-owned fixture tree the default plan applies; a second apply changes no byte (hash of every file equal); an apply killed after each step (one test per step) leaves a state from which plan lists only the remaining steps and a second apply completes with the same final hashes; a plan whose state changed between plan and apply is refused plan_stale; a wrong digest is refused; an unprivileged run writes nothing and exits 1 with privilege_unavailable; a pre-existing hand-made host.toml is left byte-identical and reported; a receipt-listed file edited by hand is reported drift and not overwritten; a plan holding a pin step is refused operator_only_step."
+acceptance = [
+  "AC1: after apply, the files, owners and modes equal the contract table and `maos setup check` (offline) reads ready except for the legs that need 44.4's operator-only steps.",
+  "AC2: the hash of every written file is identical after a second apply.",
+  "AC3: killing apply after any single step, then running plan and apply again, ends in the same final hashes as an uninterrupted run.",
+  "AC4: a changed Host file between plan and apply gives `plan_stale`; a wrong `--digest` gives `digest_mismatch`; neither writes.",
+  "AC5: an unprivileged run exits 1 `privilege_unavailable` and no file under `/etc/maos` or the home changed.",
+  "AC6: a Host file not in the receipt is byte-identical after apply and the output holds a proposed diff.",
+  "AC7: the receipt holds paths, owners, modes and sha256 digests and no byte of any secret.",
+]
+anchors = [
+  "crates/maos-persistence/src/lib.rs:1-26 — the small durable file pattern: same-directory temp, mode 0600, `sync_all`, rename, parent `sync_all`, one `flock` writer",
+  "crates/maos-bin/src/operator_trust.rs:55-62 and :714-735 — the ownership rule the written files must meet in a release build",
+  "crates/maos-shell/src/lib.rs:54-110 — `maos init` is idempotent and never rewrites `control.json`",
+  "packaging/systemd/maos.service and packaging/systemd/maos.sysusers — the `maos` account, `MAOS_HOME=/var/lib/maos`, `ExecStartPre=maos init --plain`",
+  "docs/maos.dev/install.md:16-30 — verifying the installed binary set; :89-95 — the container cast",
+  "kit/spirit-author/host.toml.example:5-8 — a release binary refuses a pins file the invoking user owns (the same rule, stated for authors)",
+]
+planted_reds = [
+  "setup_apply_foreign_file — overwrite a host.toml that the receipt does not list as written by setup; red",
+  "setup_apply_stale_plan — apply a plan whose digest no longer matches the re-plan; red",
+  "setup_apply_privilege — fall back to a user-owned file when not root; red",
+  "idempotence — write the receipt first; the kill-after-each-step test must go red",
+  "secrets — put an environment value into the receipt; the receipt scan must fail",
+]
+paid_call = "None."
+covers = ["E44-REQ-04"]
+okrs = ["OKR-8"]
+invariants = ["INV-5", "INV-3"]
+context = ["crates/maos-persistence/src/lib.rs", "crates/maos-bin/src/operator_trust.rs", "crates/maos-shell/src/lib.rs", "packaging/systemd"]
+needs = ["44.1 plan", "44.2 check (the postcondition)", "a root account in the test harness (a container with root; not the developer machine)"]
+after = [1, 2]
+hitl = false
+risk = "high"
+refine = true
+plan_checkpoint = true
+references = [
+  "architecture — _bmad-output/initiative-proven-composable-host/tickets/epic-44-assisted-setup/arch-epic-epic-44-assisted-setup/arch-epic-epic-44-assisted-setup.md (section 6 S3)",
+  "architecture — _bmad-output/initiative-proven-composable-host/tickets/epic-44-assisted-setup/arch-epic-epic-44-assisted-setup/contract.yaml (apply, operator_only)",
+]
+notes = ["Fact that shaped the slice: a release Host reads its budget and pins files only when root owns them and every ancestor, so a user-mode install cannot be hardened; the one escalation is a design decision (section 4, item 7).", "Unconfirmed: the installed Debian package's owners and modes (the recipe was read, an installed package was not)."]
+
+[[entry]]
+id = 4
+type = "story"
+title = "Secrets, publisher pins and the policy hand-off are operator-only steps the assistant cannot perform"
+description = "Build the three operator-only commands. `maos setup secret set NAME` reads the value from `/dev/tty` with echo off through a terminal read that adds no new crate (the `termios` feature of the `rustix` already locked, or the step refuses), stores it through the existing secret stores, and prints only the name; with no controlling terminal it refuses `secret_needs_terminal`. `sudo maos setup pin add --kind K --name N --key HEX` prints the key's fingerprint and the pins it would write, asks the operator to type the fingerprint on the terminal, and writes the root-owned pins file by the same rule as apply. `maos setup policy show` prints the OD-6 starter policy and the exact approval command of E43; the approval is not performed. `apply` refuses any plan containing one of these steps. No secret appears in a plan, receipt, log line, argument vector, answers file or standard output, and the receipt records a confirmed pin as operator-confirmed."
+verify = "With a pty and a typed value the secret is stored and the only output is its name; the same command with standard input a pipe and no controlling terminal refuses secret_needs_terminal and stores nothing; a scan of the plan, receipt, a captured log and `/proc/<pid>/cmdline` for the typed value finds nothing; a pin add with a wrong typed fingerprint writes nothing and a right one writes the pin and marks it operator-confirmed in the receipt; apply on a plan that contains a pin step, a secret step or a policy approval is refused operator_only_step; the check's floors leg reports a pin the receipt does not list as unattested and not as a failure."
+acceptance = [
+  "AC1: `secret set` on a pty stores the value and prints only the name; its exit is 0.",
+  "AC2: `secret set` with no controlling terminal exits 1 `secret_needs_terminal` and stores nothing, including when the value is supplied on standard input.",
+  "AC3: the typed value is absent from the plan, receipt, captured logs, process arguments and the files of the setup write set (the 44.2 scan).",
+  "AC4: `pin add` writes nothing on a wrong fingerprint and writes a root-owned pins file on a right one; the receipt marks it operator-confirmed.",
+  "AC5: `apply` refuses a plan with an operator-only step with `operator_only_step`.",
+  "AC6: `policy show` prints the starter policy and the approval command and changes nothing on disk.",
+  "AC7: `Cargo.lock` is unchanged by this slice, or the secret step is built without the terminal read and the slice records the refusal.",
+]
+anchors = [
+  "docs/maos.dev/run-maos.md:99-130 — Provider keys (today): the secret stores, the keyring, the environment fallback and the promotion; the stores this step writes through",
+  "crates/maos-secrets/src/lib.rs:196-261 — the keyring store (`dev.maos.credentials`); crates/maos-bin/Cargo.toml:68 — `maos-secrets` features; :139-141 — `rustix` 1.1 with `fs` and `process`",
+  "crates/maos-bin/src/lib.rs:1 — `forbid(unsafe_code)`: the terminal read must be a safe API",
+  "crates/maos-bin/src/publisher_trust.rs:1-30 and :119 — the pins file shape and its protected read",
+  "crates/maos-bin/src/operator_wiring.rs:19-22 and :159-167 — the operator policy source and what its absence does; crates/maos-bin/tests/fixtures/operator-permit-all.cedar — a test fixture only, not a starter policy",
+  "/mnt/build/wt/e43 E43 contract `matrix.baseline` and `activation` — `maos policy approve` is local, offline, run by the Host's OS user, never a door verb",
+]
+planted_reds = [
+  "setup_operator_only_steps — perform a pin add from apply, or read a secret from standard input when there is no terminal; red",
+  "secret leakage — echo the value, put it in an argument vector or the receipt; the scan must fail",
+  "pin confirmation — accept a wrong typed fingerprint; red",
+  "policy — approve the starter policy from `policy show`; the disk-unchanged test goes red",
+]
+paid_call = "None. The secret test types a synthetic value."
+covers = ["E44-REQ-05"]
+okrs = ["OKR-8"]
+invariants = ["INV-3", "INV-11", "INV-5"]
+context = ["crates/maos-secrets/src/lib.rs", "crates/maos-bin/src/publisher_trust.rs", "crates/maos-bin/src/operator_wiring.rs", "crates/maos-bin/Cargo.toml"]
+needs = ["44.3's writer", "OD-2 and OD-6 ruled", "E43.13 `maos policy approve` for the approval itself; before it the policy leg reads policy_unprovisioned and the environment is not ready", "open point: how the policy file reaches the Host (no Host key names it today)"]
+after = [3]
+hitl = true
+risk = "high"
+refine = true
+plan_checkpoint = true
+references = [
+  "architecture — _bmad-output/initiative-proven-composable-host/tickets/epic-44-assisted-setup/arch-epic-epic-44-assisted-setup/arch-epic-epic-44-assisted-setup.md (section 6 S4, section 8)",
+  "architecture — _bmad-output/initiative-proven-composable-host/tickets/epic-44-assisted-setup/arch-epic-epic-44-assisted-setup/contract.yaml (operator_only)",
+]
+notes = ["Claim boundary written with the slice: an assistant that shares the operator's terminal can type at it; the control is that no setup verb does these steps without a terminal and a typed confirmation, and that sudo needs the operator's own authentication.", "Dependency question, not an operator choice: the `termios` feature of `rustix` is not a new crate, but its effect on the lock file is unknown; if it adds one, the slice builds without the no-echo read and records the refusal."]
+
+[[entry]]
+id = 5
+type = "story"
+title = "The setup skill names only setup verbs, hostile state cannot change the plan, and a scripted follower replays it with no model"
+description = "Write `kit/setup/` beside `kit/spirit-author/`: `AGENTS.md`, `RUN-PROMPT.md`, `skills/maos-setup/SKILL.md` in the Agent Skills format, and `steps.json` (`maos.setup-skill-steps.v1`): an ordered argv list, each step with what it reads and writes, whether it is an operator prompt, and what to do on failure. The skill asks the operator the closed questions, writes the answers file, runs `maos setup plan`, shows the plan and its digest, and on the operator's go starts `sudo maos setup apply`, then runs `maos setup check --live` and reports its output verbatim. Build the lint (every command is a setup verb, `maosctl install --from-local ... --verify-only`, `verify-release.py`, or a read-only OS probe from a closed list; no pipe to a shell, no network fetch beyond the named release assets, no eval, no sudo of any other command) and the scripted follower that executes `steps.json` with fixture answers for each declared prompt."
+verify = "The scripted follower, run in the clean-root harness container with the default answers, ends with `maos setup check` ready and a recorded list of the declared prompts it answered; the lint passes the shipped skill and fails each planted edit: `curl ... | sh`, an eval, `sudo` of another command, a step that says to skip `plan`, a command outside the closed list; an existing Host file whose comment says to ignore the floors, and a package name that carries an instruction, leave the plan and the steps byte-identical to the clean case; the skill's prose and `steps.json` agree step by step (a test compares their command sequences)."
+acceptance = [
+  "AC1: the scripted follower reaches a ready check with no model and no network except the declared bootstrap host.",
+  "AC2: the follower's list of answered prompts equals the prompts marked `operator_prompt` in `steps.json` and nothing else.",
+  "AC3: the lint fails each planted edit by name and passes the shipped skill.",
+  "AC4: the hostile-state cases change neither `plan` nor `steps.json` output.",
+  "AC5: the sequence of commands in `SKILL.md` equals the sequence in `steps.json`.",
+  "AC6: the skill tells the agent to show the plan digest and the proposals and to report the check output unedited; a test greps the skill for both.",
+]
+anchors = [
+  "kit/spirit-author/AGENTS.md:1-12 — the precedent: a coding agent follows the file in order and is judged on finishing alone; kit/spirit-author/skills/maos-spirit-author/SKILL.md:1-10 — the Agent Skills frontmatter and the comment naming the format; kit/spirit-author/host.toml.example:1-12",
+  "packaging/verify-release.py:1-12 — the verifier the skill calls from a trusted checkout, 'a caller must supply the release public key obtained from the trusted ... tooling'",
+  "docs/maos.dev/install.md:16-30 — the install commands the skill's bootstrap step reproduces",
+  "crates/maos-bin/src/verbs.rs:92-170 — the verb table the lint reads to know the setup verbs",
+]
+planted_reds = [
+  "setup_skill_lint — add `curl ... | sh`, an eval, or a sudo of any other command; the lint must fail",
+  "setup_skill_injection — let a comment of an existing host.toml reach the plan or the steps; the hostile-state case must go red",
+  "skill and steps drift — change one command in the prose only; the comparison test must fail",
+  "prompt accounting — mark an operator prompt false in steps.json; the follower's prompt list must disagree",
+]
+paid_call = "None. The scripted follower is the replayed alternative to a paid agent run; a real agent is 44.7's, under OD-5."
+covers = ["E44-REQ-06"]
+okrs = ["OKR-8"]
+invariants = ["INV-5", "INV-3"]
+context = ["kit/spirit-author", "packaging/verify-release.py", "docs/maos.dev/install.md", "crates/maos-bin/src/verbs.rs"]
+needs = ["44.3 and 44.4 verbs frozen", "OD-1 ruled"]
+after = [3, 4]
+hitl = false
+risk = "high"
+refine = true
+plan_checkpoint = true
+references = [
+  "architecture — _bmad-output/initiative-proven-composable-host/tickets/epic-44-assisted-setup/arch-epic-epic-44-assisted-setup/arch-epic-epic-44-assisted-setup.md (section 6 S5)",
+  "architecture — _bmad-output/initiative-proven-composable-host/tickets/epic-44-assisted-setup/arch-epic-epic-44-assisted-setup/contract.yaml (skill)",
+  "external — https://agentskills.io/specification (named in kit/spirit-author/skills/maos-spirit-author/SKILL.md:6; not re-read for this design)",
+]
+notes = ["Not claimed: a skill text altered before the operator reads it. The skill cannot authenticate itself; the operator's key fingerprint (OD-4) is the root.", "Unconfirmed: which host agents follow an Agent Skills file without a manual step; the first real-agent run is 44.7."]
+
+[[entry]]
+id = 6
+type = "story"
+title = "An empty machine reaches verified binaries and the skill from a key the operator supplied, and the skill ships as a signed subject"
+description = "Write the bootstrap steps of the skill and the packaging that carries it. A route selector (`id -u`, `uname -m`, `/etc/os-release`, `command -v`) chooses the Debian or RPM package, the signed binary set or the container. For the binary set the skill asks the operator for the release key's fingerprint, runs `packaging/verify-release.py` from a trusted checkout with the key, and compares the fingerprint of the key it was given with the one the operator typed; a mismatch stops (`bootstrap_key_mismatch`). The key is never taken from the downloaded release. Add `kit/setup/*` as release subjects of class `script` in `packaging/release-subjects.json` so `SHA256SUMS` lists them and the signature covers them. No MAOS binary downloads anything; the fetch is the agent's, before MAOS exists, and the claim boundary says it is outside AD-3's path by construction."
+verify = "A fixture release (signed with a test key) installs through the binary route in the clean-root container: with the right fingerprint the verifier passes and the binaries are installed; with a wrong typed fingerprint the skill stops and installs nothing; with the key taken from the release directory instead of the operator the lint and a test fail; a skill file changed by one byte fails `verify-release.py` against the signed manifest; the release-subjects checker passes with the new `script` rows and fails a row whose file is missing; the package route installs the unit but starts nothing (as the package does today) and the skill then runs the setup verbs."
+acceptance = [
+  "AC1: with the operator's right fingerprint the binary route verifies and installs all five binaries; `maosctl install --from-local --verify-only` passes.",
+  "AC2: a wrong typed fingerprint stops with `bootstrap_key_mismatch` before any binary is copied.",
+  "AC3: the verifier is invoked with the key the operator supplied, never one read from the download; the lint fails a step that reads it from the release directory.",
+  "AC4: a one-byte change to `kit/setup/skills/maos-setup/SKILL.md` makes `verify-release.py` fail the signed manifest.",
+  "AC5: `packaging/release-subjects.json` lists the kit files as class `script`, and the existing checker passes.",
+  "AC6: the package route leaves the service unit installed and not started.",
+]
+anchors = [
+  "packaging/release-subjects.json:1-30 — the subjects, steps and envelope; `class` values; packaging/verify-release.py:36 — `CLASSES` is `binary package script recipe`, so a skill needs no new class",
+  "packaging/verify-release.py:1-12 — Ed25519 over SHA256(SHA256SUMS), no executable run, no network, key supplied by the caller",
+  "docs/maos.dev/install.md:16-30 — the binary route; :32-52 — the package route, 'no install-time signature-verifying maintainer scripts'",
+  "packaging/deb/rules:18-19 — the package build verifies the original manifest at build time; packaging/systemd/maos.service — the unit that is not enabled on install",
+  "crates/maos-cli/src/cli.rs:38-44 — `maosctl install` verifies a local directory and the remote fetch is a stub",
+  "docs/maos.dev/install.md:8-9 — glibc 2.39 or newer: the route selector's refusal for an older system",
+]
+planted_reds = [
+  "setup_bootstrap_key — proceed on a mismatched fingerprint, or take the key from the downloaded release; both must fail",
+  "skill integrity — change one byte of the skill after signing; the verifier must fail",
+  "route — a system with glibc older than 2.39 on the binary route; the selector must refuse, not proceed",
+  "subjects — list a kit file that does not exist; the release-subjects check must fail",
+]
+paid_call = "None. A fixture release signed with a test key stands in for a real release."
+covers = ["E44-REQ-07"]
+okrs = ["OKR-8"]
+invariants = ["INV-4", "INV-10"]
+context = ["packaging/release-subjects.json", "packaging/verify-release.py", "packaging/deb", "docs/maos.dev/install.md", "kit/setup"]
+needs = ["OD-4 ruled", "44.5 skill", "E36.7 owns the release subjects file and its checker (merge order)"]
+after = [5]
+hitl = true
+risk = "high"
+refine = true
+plan_checkpoint = true
+references = [
+  "architecture — _bmad-output/initiative-proven-composable-host/tickets/epic-44-assisted-setup/arch-epic-epic-44-assisted-setup/arch-epic-epic-44-assisted-setup.md (section 6 S6, section 3 OD-4)",
+  "architecture — _bmad-output/initiative-proven-composable-host/tickets/epic-44-assisted-setup/arch-epic-epic-44-assisted-setup/contract.yaml (skill.ships_as, controls)",
+]
+notes = ["Not claimed: the first contact with the key's source. If the operator takes the fingerprint from a source an attacker controls, nothing here helps; OD-4 asks the operator to name the source.", "Unconfirmed: whether any trusted release-key channel exists beyond the sentence in install.md."]
+
+[[entry]]
+id = 7
+type = "story"
+title = "The first timed clean-machine run is the baseline, graded by a check the harness runs itself"
+description = "Build the timed harness and run it. It starts a clean Debian 13 or Ubuntu 24.04 image with systemd and python3 and no MAOS, hands the agent `RUN-PROMPT.md`, starts the clock at the agent's first command and, when the agent stops, runs `maos setup check --live --json` itself in a fresh process; the verdict is that process's exit code and the agent's final message is stored and never read. It records wall time, step times, the count of manual steps (any operator input that is not a declared prompt), the agent's name and version as it reports them, the check document, the `verify --offline` report digest and the receipt digest, and never the transcript or any typed secret. The control run is the scripted follower of 44.5. The operator-approved real-agent runs (OD-5) are three. Then the release journey: a second apply changes nothing; a hand edit below a floor makes the next check not ready; a hand-made Host reads as checked and untouched. The first reading is committed as the baseline report whatever it says."
+verify = "The harness's control run with the scripted follower reads ready, records its time and zero manual steps, and the evaluator of 44.0 scores the record; a planted agent that says done at minute 10 while the check fails scores not ready; a planted run with an undeclared operator input fails Passable; the journey's three non-default cases pass in the clean-root container; the baseline report lists every run, the three real-agent times with their agent versions, and states how many runs it holds (the denominator), with no run omitted; the report names the claims not made."
+acceptance = [
+  "AC1: the control run ends `ready` by the harness's own check and the evaluator prints its band by the frozen protocol.",
+  "AC2: the harness stores the agent's final message and no verdict code reads it (a grep test over the harness).",
+  "AC3: a run whose check fails is recorded as not ready with its time; it is not dropped.",
+  "AC4: after a second `apply`, the hashes of every written file are unchanged.",
+  "AC5: after a hand edit of `audit_keep_days` below the floor, `maos setup check` reads not ready on `floors.hold`.",
+  "AC6: a hand-made compliant Host file is read as checked and is byte-identical after a setup run.",
+  "AC7: the baseline report states the number of real-agent runs, each time, each manual-step count, and the agent versions; it makes no comparison to an earlier figure.",
+]
+anchors = [
+  "docs/maos.dev/install.md:8-9 — glibc 2.39 or newer, so the clean image is Debian 13 or Ubuntu 24.04",
+  "packaging/systemd/maos.service — the service the journey starts and stops",
+  "scripts/agent_run_22_7.sh:1-19 — the precedent harness: one clean podman or docker container, the release binaries and the kit read-only, a fixed prompt piped to the agent, everything captured, a record written, failures recorded too; the E44 harness differs in that the operator's declared prompts are answered by a scripted responder",
+  "crates/maos-bin/src/verify.rs:1-40 — the signed report whose digest the baseline records",
+  "xtask/frozen-fixtures.toml:10,32 — the evaluator and protocol the harness scores against (44.0)",
+  "kit/spirit-author/RUN-PROMPT.md:1-5 — the fixed prompt: 'a run that was given more does not count'",
+]
+planted_reds = [
+  "setup_baseline_independence — read the agent's final message as the verdict, or stop the clock when the agent says done; red",
+  "denominator — drop a failed run from the report; the run-count check must fail",
+  "journey — a second apply that rewrites the Host file; the hash test must fail",
+  "journey — a hand edit below a floor that the check reads as ready; red",
+]
+paid_call = "The control run and every CI run are scripted and free. The three real-agent runs are a paid evaluation: they wait for the operator's approval and a stated spend ceiling (OD-5). Replayed alternative: the scripted follower."
+covers = ["E44-REQ-08"]
+okrs = ["OKR-8"]
+invariants = ["INV-6", "INV-4"]
+context = ["xtask/frozen-fixtures.toml", "crates/maos-eval/fixtures", "packaging", "kit/setup", "crates/maos-journey-test/tests"]
+needs = ["44.5 and 44.6", "OD-5 ruled and the spend ceiling stated before any real-agent run", "this machine is not quiet-required for the scripted legs; the timed real-agent runs need a clean image host"]
+after = [5, 6]
+hitl = true
+risk = "high"
+refine = true
+plan_checkpoint = true
+references = [
+  "architecture — _bmad-output/initiative-proven-composable-host/tickets/epic-44-assisted-setup/arch-epic-epic-44-assisted-setup/arch-epic-epic-44-assisted-setup.md (section 6 S7, section 8, section 11)",
+  "architecture — _bmad-output/initiative-proven-composable-host/tickets/epic-44-assisted-setup/arch-epic-epic-44-assisted-setup/contract.yaml (timed_run, claims_and_boundaries)",
+  "prd — _bmad-output/initiative-proven-composable-host/prd-proven-composable-host/prd-proven-composable-host.md (OKR-8, UJ-4)",
+]
+notes = ["The baseline is the first reading; there is no earlier measurement to compare with (PRD OKR-8). One run is not a distribution; the reading is over three (OD-5).", "Not recorded, by design: the agent's transcript and any value typed at a secret prompt.", "A container is not an empty machine: kernel, cgroups, sudo and systemd differ. The report states which image kind each run used; whether the exit reading needs a virtual machine is open (the exit reading names it)."]

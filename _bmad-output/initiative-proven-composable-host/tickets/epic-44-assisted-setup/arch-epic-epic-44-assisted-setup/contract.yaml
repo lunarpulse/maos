@@ -1,0 +1,175 @@
+contract: maos.e44.setup
+status: proposed
+version: "1.0.0"
+updated: "2026-12-25"
+# Companion of arch-epic-epic-44-assisted-setup.md. Code anchors were opened in the main-line tree /home/lunarpulse/dev_ws (HEAD 0ebb5961) on 2026-12-25;
+# E36 anchors in /mnt/build/wt/36.6, E43 in /mnt/build/wt/e43 (both read only). A claim marked unconfirmed was not run.
+# Each seam names its owning slice. A slice edits only its own seam; a change to another seam is a design amendment.
+consumers:
+  setup_check: [E44, E36, E37, E38, E41, E43]     # each epic that adds a Host key or a control adds its check leg in the story that adds it
+  floors: [E44, E35, E36]
+  setup_skill: [E44, E40]
+
+requirements:                    # one owner each; the slice ids are the integer ids of tickets.toml
+  E44-REQ-01: {owner: "44.0", text: "The golden cases for the plan and the check, and the timed-run protocol, are frozen before any setup code exists"}
+  E44-REQ-02: {owner: "44.1", text: "A closed answers document becomes a deterministic plan; a plan that would weaken a floor is refused; every Host key is classified"}
+  E44-REQ-03: {owner: "44.2", text: "The environment check judges the real files and a live boot, never the plan and never the assistant's report"}
+  E44-REQ-04: {owner: "44.3", text: "One privileged, ordered, idempotent apply writes only what the plan names and never edits an operator-authored file"}
+  E44-REQ-05: {owner: "44.4", text: "Secrets, publisher pins and policy approval are operator-only steps the assistant cannot perform"}
+  E44-REQ-06: {owner: "44.5", text: "The setup skill names only the setup verbs and OS probes, and a scripted follower replays it without a model"}
+  E44-REQ-07: {owner: "44.6", text: "An empty machine reaches verified binaries and the skill from a key the operator supplied, and the skill ships as a signed release subject"}
+  E44-REQ-08: {owner: "44.7", text: "The first timed clean-machine run is the baseline, graded by a check the harness runs itself"}
+
+decisions:                       # the operator's, ruled on 2026-12-25 only when this block says so; until then each row is a register entry in the architecture document section 3
+  operator_register: "OD-1 to OD-6, architecture document section 3; none is decided here"
+  recommended: {OD-1: "B, a skill over a deterministic maos setup", OD-2: "A, declarations and approvals per named connection, default none", OD-3: "A, zero until a provider is added", OD-4: "A, a fingerprint the operator supplies", OD-5: "A, scripted follower in CI plus three operator-approved real-agent timed runs", OD-6: "B, a fixed read-mostly starter policy the operator approves"}
+
+verbs:                           # new verb family of the `maos` binary (maos-bin; no kernel crate edit); owner per row
+  setup_inspect: {owner: "44.1", form: "maos setup inspect [--config FILE] [--json]", writes: none, output: "maos.setup-state.v1: per known file its existence, parse class and the classified value of each known Host key; never free text, comments or unknown keys"}
+  setup_plan: {owner: "44.1", form: "maos setup plan --answers FILE|- [--config FILE] [--out FILE]", writes: "only --out, mode 0600", output: "maos.setup-plan.v1", pure: "a function of the answers, the inspected state and the tables; no network, no clock, no randomness, no model"}
+  setup_apply: {owner: "44.3", form: "sudo maos setup apply --plan FILE --digest <first 12 hex of the plan digest>", writes: "the plan's steps and the receipt", privileged: true}
+  setup_check: {owner: "44.2", form: "maos setup check [--config FILE] [--live] [--json] [--allow-skip LEG]...", writes: "none (the --live boot writes the Host's own rows)", output: "maos.setup-check.v1"}
+  setup_pin: {owner: "44.4", form: "sudo maos setup pin add --kind K --name N --key HEX", operator_only: true}
+  setup_secret: {owner: "44.4", form: "maos setup secret set NAME", operator_only: true, input: "/dev/tty only, no echo; refused with secret_needs_terminal when there is no controlling terminal"}
+  setup_policy: {owner: "44.4", form: "maos setup policy show; the approval itself is E43's `maos policy approve`", operator_only: true}
+exit_codes: {ready_or_applied: 0, not_ready_or_refused: 1, input_unreadable: 2, host_file_refused_by_the_loader: 78}   # the same four as `maos preflight` (preflight_cmd.rs:39-45)
+
+schemas:
+  answers: "maos.setup-answers.v1"
+  state: "maos.setup-state.v1"
+  plan: "maos.setup-plan.v1"
+  receipt: "maos.setup-receipt.v1"
+  check: "maos.setup-check.v1"
+  skill_steps: "maos.setup-skill-steps.v1"
+  all_strict: "every document has an exact top-level key set and refuses an unknown key, a duplicate key and a value outside its enumeration; sizes are bounded (answers 16 KiB, plan 256 KiB, receipt 256 KiB)"
+
+answers:                         # the only input an assistant supplies; closed
+  profile: {enum: [local-default], note: "one profile in this epic"}
+  install: {enum: [system], note: "release builds read the budget file and the pins file only when root owns them and every ancestor (operator_trust.rs:714-735), so a user-owned install cannot be hardened; there is no user mode"}
+  home: {type: path, default: "/var/lib/maos", rule: "absolute, no symlink component"}
+  host_file: {type: path, default: "/etc/maos/host.toml"}
+  cast: {type: "list<enum>", default: [nash, observer], note: "the packaged container Host file's cast (docs/maos.dev/install.md:95, packaging/container/host.toml:2); each member is a name the Host file's loader accepts"}
+  default_budget_micro_usd: {type: integer, default: 0, rule: "0 to the budget policy's own maximum (budget_policy.rs:18); the value of the default is OD-3"}
+  modules: {type: "list<enum>", default: [], enum: [provider, sso_door, outbound, witness, foreign_agents, tools], note: "each module is operator-only after the default environment is ready; a module in answers only adds a proposal and its check legs, never a silent write"}
+  forbidden: "any key not listed; any field named like a secret (key, token, secret, password, bearer); any path field containing .."
+
+floors:                          # setup never writes below one and the check re-reads reality against every one; each rule names its source of truth so no number is copied
+  F1_retention: {rule: "audit_keep_days absent, or at least the floor", source: "KEEP_FLOOR_DAYS (crates/maos-iac/src/adapter/transparency_log/rotation.rs:26, 90 on the main line today; 184 in /mnt/build/wt/36.6 rotation.rs:28, the operator's 2026-12-24 ruling, which E36 brings)", never_copied: true}
+  F2_budget_refusal: {rule: "effective budget_refusal is refuse and every cast subject has an explicit entry (zero is an entry)", source: "BudgetGate::standing (budget_gate.rs:126-146), host_config.rs:138"}
+  F3_door: {rule: "door_bind is loopback; an off-host door needs SSO and TLS, which this profile never writes", source: "AD-4; host_config.rs HOST_SETTINGS door_bind"}
+  F4_outbound: {rule: "outbound_private holds only elements the receipt records as operator-confirmed", source: "contract E35 outbound.declaration"}
+  F5_pins: {rule: "publisher_pins_file is set, protected, and holds only pins the receipt records as operator-confirmed; a hand-made pin is reported unattested, not rewritten", source: "publisher_trust.rs:1-30,119"}
+  F6_signatures: {rule: "audit_accept_algorithms is a subset of the Host's reviewed list and audit_required_signatures is at least 1", source: "host_config.rs audit_accept_algorithms rows; E36 contract host_keys"}
+  F7_closed_modules: {rule: "keys whose absence means closed (tool_manifests_dir, foreign_agents, audit_witnesses, remote_door, foreign_fs_roots, foreign_tools) are absent unless their module was confirmed by the operator", source: "HOST_SETTINGS Absent::Closed rows"}
+  F8_policy: {rule: "the operator policy is provisioned by the operator's own command; setup never approves one", source: "operator_wiring.rs:19-22,159-167; E43 contract matrix.baseline"}
+  F9_secrets: {rule: "no secret value is in any file setup wrote or in the Host file", source: "check leg secrets.absent_from_files"}
+  F10_host_file_protection: {rule: "the Host file and its ancestors are owned by root and not group or world writable (the Host reads it unprotected, host_config.rs:422, so a writer of it can weaken every other floor)", source: "operator_trust.rs:55-62 protection rule, reused"}
+
+classification:                  # owner 44.1; one row per HOST_SETTINGS key (host_config.rs:85 and the rows later epics add)
+  classes:
+    written_default: "setup writes it with a default from the plan tables (home, door_bind, budget_policy_file, budget_refusal, publisher_pins_file, inference_mode)"
+    left_absent_default: "an operational key with a documented default; setup writes nothing"
+    closed_module: "absent means closed; only a confirmed module proposes it, and the operator-only step writes it"
+  gate: "xtask check-setup-classification: every key of HOST_SETTINGS has exactly one class row and every class row names an existing key; a key added by E36, E37, E38, E41 or E43 without a row fails the build of that epic's story"
+
+check:
+  legs:                          # the required list is a constant of the binary, not of the environment
+    host_file_loads: {id: "host_file.loads", how: "host_config::resolve_for_serve (the function boot uses)", owner: "44.2"}
+    host_file_protected: {id: "host_file.protected", how: "owner root, ancestors root-owned, no group or world write", owner: "44.2"}
+    installer_files_protected: {id: "installer_files.protected", how: "operator_trust::read_installer_file over the budget file and the pins file", owner: "44.2"}
+    budget_explicit: {id: "budget.explicit", how: "BudgetPolicy::parse and BudgetGate::standing for every cast subject", owner: "44.2"}
+    preflight_accepted: {id: "preflight.accepted", how: "preflight_cmd evaluate over the cast and the upgrade report with no error-severity finding", owner: "44.2"}
+    floors_hold: {id: "floors.hold", how: "F1 to F10 over EffectiveSettings (effective_settings.rs) and the files, never over the plan", owner: "44.2"}
+    door_closed_or_loopback: {id: "door.loopback", how: "effective door_bind and remote_door table", owner: "44.2"}
+    secrets_absent: {id: "secrets.absent_from_files", how: "no byte string equal to a MAOS_*_KEY / *_TOKEN / *_BEARER environment value, and no key-shaped assignment, in the Host file or any file the receipt lists", owner: "44.2"}
+    policy_provisioned: {id: "policy.provisioned", how: "the operator policy source is provisioned (today MAOS_OPERATOR_POLICY_FILE, operator_wiring.rs:35; E43's approved snapshot when it lands)", owner: "44.2", unconfirmed: "no Host key names the policy file today, so how setup provisions it is 44.4's open point"}
+    install_authentic: {id: "install.authentic", how: "the installed binaries' sha256 equal the signed SHA256SUMS the receipt recorded", owner: "44.2"}
+    verify_offline: {id: "verify.offline", how: "every leg of maos verify --offline PASS with no skip beyond an --allow-skip id (verify.rs:1-40)", owner: "44.2"}
+    live_boot: {id: "live.boot", how: "maos serve --config boots and stops cleanly", owner: "44.2", needs: "--live"}
+    live_door_read: {id: "live.door_read", how: "an authenticated read verb answers and an unauthenticated request is refused", owner: "44.2", needs: "--live"}
+    evidence_signer: {id: "evidence.signer", how: "maosctl audit trust-file can be produced and names the origin (E36 contract verifier_trust_file.producer)", owner: "E36 story that adds trust-file", added_by: "the epic that builds it"}
+  verdict:
+    ready: "every required leg PASS, no leg SKIPPED, no leg unmeasured"
+    skipped_is_never_pass: "a leg that cannot run is SKIPPED with its reason and fails the run unless its exact id was allowed on this invocation (the maos verify rule); an allowed skip prints ready_with_allowed_skips and the baseline report never counts it as ready"
+    words: [ready, not_ready]
+    derived_from: "the legs only; the assistant's text, the plan and the receipt are not inputs of the verdict"
+  independent_run: "the timed-run harness runs maos setup check itself in a fresh process after the agent stops (44.7)"
+
+apply:
+  order: [verify_install_digest, init_home, write_budget_policy, write_pins_file, write_host_file, write_receipt, check_gate]
+  privilege: "one escalation, sudo maos setup apply; the plan, its digest and the files it writes are shown first; plan and check run unprivileged"
+  files: {host_file: "/etc/maos/host.toml root:root 0644", budget_policy: "/etc/maos/budget.json root:root 0644", pins: "/etc/maos/publisher-pins.json root:root 0644", receipt: "/etc/maos/setup-receipt.json root:root 0644 (no secrets, hashes only)", home: "/var/lib/maos owned by the maos account, 0700 (maos init)"}
+  write_rule: "temp file in the same directory, fsync, rename, directory fsync, final owner and mode before rename; the pattern of crates/maos-persistence/src/lib.rs:1-26 (spine conventions)"
+  never: "rewrite a file the receipt does not list as written by setup; a hand-made Host file is checked and a diff is proposed, never applied"
+  stale_plan: "apply re-plans against the current state and refuses plan_stale when the digest differs"
+  half_finished: "every step has a precondition and a postcondition read from disk; re-running plan after an interruption lists only the steps not yet true; the receipt is written last and a missing receipt with present files is adopted by check, not by rewrite"
+  codes: [plan_stale, digest_mismatch, privilege_unavailable, operator_only_step, floor_violation, file_exists_foreign, install_unverified, apply_write_failed]
+
+operator_only:
+  steps: [secret_set, pin_add, policy_approve, outbound_declare, sso_door, witness_add, foreign_agent_enable, tool_enable]
+  rule: "apply refuses a plan that contains one (operator_only_step); each has its own command that needs a controlling terminal, reads its confirmation from /dev/tty and prints what it will do and the first 12 hex of the object digest before it asks"
+  claim_boundary: "an assistant that shares the operator's terminal can type at it; the control is that no setup verb performs these steps without a terminal and a typed confirmation, and that sudo needs the operator's own authentication; a NOPASSWD sudo rule or a shared pty is the operator's configuration"
+  secrets: {default_environment_needs_none: true, source: "packaging/container/host.toml cast runs with no provider key", store: "the existing secret stores (docs/maos.dev/run-maos.md, Provider keys); never a plan, a receipt, a log line or an answers file"}
+
+skill:
+  location: "kit/setup/ (AGENTS.md, RUN-PROMPT.md, skills/maos-setup/SKILL.md, steps.json), beside kit/spirit-author"
+  steps_document: "maos.setup-skill-steps.v1: an ordered list of {id, command (argv), reads, writes, operator_prompt (bool), on_failure}"
+  lint: {owner: "44.5", rule: "every command is `maos setup ...`, `maosctl install --from-local ... --verify-only`, `python3 <trusted checkout>/packaging/verify-release.py ...`, or a read-only OS probe from a closed list (uname, id -u, command -v, df, cat /etc/os-release); no pipe to a shell, no network fetch other than the bootstrap's named release assets, no eval, no sudo except `sudo maos setup apply` and `sudo maos setup pin add`"}
+  scripted_follower: "replays steps.json without a model, in CI and in the timed harness's control run"
+  ships_as: "release subject class `script` (packaging/release-subjects.json), listed in SHA256SUMS and covered by the signature"
+
+timed_run:                       # owner 44.0 freezes the protocol; 44.7 runs it
+  machine: "a clean Debian 13 or Ubuntu 24.04 image (glibc 2.39 or newer, docs/maos.dev/install.md:8-9) with systemd, python3, no MAOS, network allowed only to the release host"
+  clock_start: "the first command the agent runs"
+  clock_stop: "the harness's own `maos setup check --live --json` returns ready in a fresh process"
+  manual_step: "any operator input that is not a prompt the skill declares (operator_prompt true in steps.json): the sudo authentication, the release key fingerprint and the pin confirmations are declared; anything else counts"
+  run_counts: {passable: "3 consecutive real-agent runs, each ready with zero manual steps", good: "the median of those 3 is 30 minutes or less and none exceeds 45", excellent: "the median is 10 minutes or less"}
+  note: "the bands are the PRD's OKR-8; reading them over three runs is OD-5"
+  baseline: "the first timed run is recorded as the baseline whatever it reads (PRD OKR-8 'Never measured'); nothing is compared to an earlier figure"
+  recorded: [wall_time, step_times, manual_step_count, agent_name_and_version_as_reported, check_json, verify_report_digest, receipt_digest]
+  not_recorded: [agent_transcript, prompts, any value typed into a secret prompt]
+
+controls:                        # AD-11: each row is added by its slice to docs/controls/failure-modes.toml with a fault test; planted_red is the mutation the test must catch
+  setup_plan_floors: {mode: closed, story: "44.1", planted_red: "copy the floor number into the planner (90 or 184) instead of calling the loader's constant, or accept an answer below it"}
+  setup_key_classification: {mode: closed, story: "44.1", planted_red: "add a Host key to HOST_SETTINGS with no classification row"}
+  setup_plan_purity: {mode: closed, story: "44.1", planted_red: "read the clock, the network or an environment secret inside plan"}
+  setup_check_reality: {mode: closed, story: "44.2", planted_red: "judge a floor from the plan or receipt instead of the effective settings; or report ready when a leg is SKIPPED"}
+  setup_check_host_file_protection: {mode: closed, story: "44.2", planted_red: "accept a group-writable Host file"}
+  setup_apply_foreign_file: {mode: closed, story: "44.3", planted_red: "overwrite a host.toml that the receipt does not list as written by setup"}
+  setup_apply_stale_plan: {mode: closed, story: "44.3", planted_red: "apply a plan whose digest no longer matches the re-plan"}
+  setup_apply_privilege: {mode: closed, story: "44.3", planted_red: "write a root-owned file from an unprivileged run by falling back to a user-owned file"}
+  setup_operator_only_steps: {mode: closed, story: "44.4", planted_red: "perform a pin add or a secret set from apply, or read a secret from stdin when there is no terminal"}
+  setup_skill_lint: {mode: closed, story: "44.5", planted_red: "add `curl ... | sh`, an eval, or a sudo of any other command to the skill"}
+  setup_skill_injection: {mode: closed, story: "44.5", planted_red: "let a comment in an existing host.toml reach the plan or the steps"}
+  setup_bootstrap_key: {mode: closed, story: "44.6", planted_red: "proceed when the fingerprint of the key does not match the one the operator typed, or take the key from the downloaded release"}
+  setup_baseline_independence: {mode: closed, story: "44.7", planted_red: "read the agent's final message as the verdict, or stop the clock when the agent says done"}
+
+claims_and_boundaries:
+  claim: "an agent following the skill with the default answers reaches an environment whose own check reads ready, with no manual step outside the skill's declared prompts, on a clean machine; the time is recorded as the baseline"
+  not_claimed:
+    - "that the host agent (the operator's own, outside MAOS) keeps its transcript from its model provider: what is printed in its terminal reaches it"
+    - "that a tampered skill text is detected before the operator reads it: the skill cannot authenticate itself; the operator's key fingerprint is the root (OD-4)"
+    - "continuous compliance: the check is run, not a monitor; a later edit is found by the next run"
+    - "a user-mode install: release builds need root-owned installer files"
+    - "that a setup done by hand is wrong: it is checked and reported, never rewritten"
+  unconfirmed:
+    - "how the operator policy file reaches the Host (no Host key today; E43 may add one)"
+    - "the rustix `termios` feature for a no-echo terminal read: no new crate is expected (rustix is in Cargo.lock and a dependency of maos-bin), but the lock file diff is not known"
+    - "that adding the `setup` verb keeps the frozen `maos --help` shape and tests/verb_table_15_3.rs green without editing them (verbs.rs:58-79 is a closed enum)"
+    - "how long a real agent takes; no timed run exists"
+    - "that the Debian package leaves /etc/maos root-owned with the modes above (the recipe was read, the installed package was not)"
+
+kernel_ledger:
+  forecast_net: 0
+  per_story: {"44.0": 0, "44.1": 0, "44.2": 0, "44.3": 0, "44.4": 0, "44.5": 0, "44.6": 0, "44.7": 0}
+  basis: "every seam is in maos-bin (a new setup module and verbs table rows), maos-cli (none) or xtask and packaging; no edit of crates/maos-kernel-core or xtask/kernel-core-baseline.toml. The check is path-scoped: no E44 commit touches those paths"
+  measure: "tokei as xtask kloc-check measures"
+
+failure_mode_rows:
+  setup_plan: "44.1"
+  setup_check: "44.2"
+  setup_apply: "44.3"
+  setup_operator_only: "44.4"
+  setup_skill: "44.5"
+  setup_bootstrap: "44.6"
+  setup_baseline: "44.7"
