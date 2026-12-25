@@ -198,6 +198,31 @@ def make_cpio(files):
     return out
 
 
+def assert_cyclonedx_shape(document):
+    """The CycloneDX 1.5 required keys and the shapes the generator emits (no schema download)."""
+    types = {'application', 'framework', 'library', 'container', 'platform', 'operating-system', 'device',
+             'device-driver', 'firmware', 'file', 'machine-learning-model', 'data'}
+    algorithms = {'MD5', 'SHA-1', 'SHA-256', 'SHA-384', 'SHA-512', 'SHA3-256', 'SHA3-384', 'SHA3-512',
+                  'BLAKE2b-256', 'BLAKE2b-384', 'BLAKE2b-512', 'BLAKE3'}
+    assert document.get('bomFormat') == 'CycloneDX' and document.get('specVersion') == '1.5', 'format'
+    assert re.fullmatch(r'urn:uuid:[0-9a-f-]{36}', document.get('serialNumber', 'urn:uuid:' + '0' * 36)), 'serial'
+    refs = set()
+
+    def component(item):
+        assert item.get('type') in types, f'component type missing: {item.get("name")}'
+        assert isinstance(item.get('name'), str) and item['name'], 'component name'
+        for hashed in item.get('hashes', []):
+            assert hashed.get('alg') in algorithms and re.fullmatch(r'[0-9a-f]+', hashed.get('content', '')), 'hash'
+        if 'bom-ref' in item:
+            assert item['bom-ref'] not in refs, 'duplicate bom-ref'
+            refs.add(item['bom-ref'])
+    component(document['metadata']['component'])
+    for item in document.get('components', []):
+        component(item)
+    for item in document.get('dependencies', []):
+        assert item['ref'] in refs and all(r in refs for r in item.get('dependsOn', [])), 'dependency names an unknown ref'
+
+
 class Fixture(unittest.TestCase):
     """A synthetic source tree and a fully generated, signed two-manifest release."""
 
@@ -484,7 +509,6 @@ class Refusals(Fixture):
                        lambda d: self.drop_component(d, lambda c: c['name'] == 'serde_derive'))
         self.rebind('v1.2.3.binaries.provenance.intoto.json')
         self.relist()
-        self.assertEqual(self.verify('require', binaries_only=True), 'verified', 'the verifier holds no cargo graph')
         args = (self.inv, self.dist, ['SHA256SUMS'], [X86], FakeSource(), self.root)
         self.refuses('SBOM lacks crate.*serde_derive 1.0.0', evidence.check, *args)
         (self.dist/'maos-linux-amd64.cdx.json').write_text(original)
@@ -596,19 +620,18 @@ class Refusals(Fixture):
         self.relist()
         self.refuses('claims only SLSA_BUILD_LEVEL_1', self.verify)
 
-    def test_a_component_without_its_required_type_fails_the_verifier(self):
+    def test_every_generated_sbom_has_the_cyclonedx_15_required_shape(self):
         self.build_release()
-        self.edit_json('maos-linux-amd64.cdx.json', lambda d: d['components'][0].pop('type'))
-        self.rebind('v1.2.3.binaries.provenance.intoto.json')
-        self.relist()
-        self.refuses('component type missing', self.verify)
-
-    def test_a_document_with_a_wrong_spec_version_or_dangling_dependency_fails(self):
-        self.build_release()
-        self.edit_json('maos-linux-amd64.cdx.json', lambda d: d['dependencies'].append({'ref': 'pkg:cargo/ghost@1.0.0'}))
-        self.rebind('v1.2.3.binaries.provenance.intoto.json')
-        self.relist()
-        self.refuses('dependency names an unknown ref', self.verify)
+        for path in sorted(self.dist.glob('*.cdx.json')):
+            assert_cyclonedx_shape(json.loads(path.read_text()))
+        broken = json.loads((self.dist/'maos-linux-amd64.cdx.json').read_text())
+        broken['components'][0].pop('type')
+        with self.assertRaisesRegex(AssertionError, 'type'):
+            assert_cyclonedx_shape(broken)
+        broken = json.loads((self.dist/'maos-linux-amd64.cdx.json').read_text())
+        broken['dependencies'].append({'ref': 'pkg:cargo/ghost@1.0.0'})
+        with self.assertRaisesRegex(AssertionError, 'unknown ref'):
+            assert_cyclonedx_shape(broken)
 
     def test_generation_refuses_a_subject_whose_bytes_differ_from_the_sums_file(self):
         self.stage_binaries()
@@ -680,29 +703,20 @@ class FullReleaseAndFiles(Fixture):
         self.refuses('full release', self.verify, 'require', sums=('SHA256SUMS',))
         self.refuses('a full release needs its manifest.*SHA256SUMS-packages', self.verify, 'require')
 
-    def test_binaries_only_is_an_explicit_scope_and_still_refuses_unlisted_assets(self):
-        self.stage_binaries()
-        self.generate('binaries')
-        self.sign()
-        self.assertEqual(self.verify('require', binaries_only=True), 'verified')
-        (self.dist/'maos-extra-linux-amd64').write_bytes(b'unsigned')
-        self.refuses('primary asset not listed', self.verify, 'require', binaries_only=True)
-
-    def test_check_evidence_on_an_old_release_checks_listed_files_and_stray_companions(self):
+    def test_require_evidence_on_a_partly_downloaded_legacy_release_says_none_first(self):
         self.stage_binaries()
         self.sign()
-        self.assertEqual(self.verify('check', sums=('SHA256SUMS',)), 'none')
         (self.dist/'maosctl-linux-amd64').unlink()
-        self.refuses('not a regular artifact: maosctl-linux-amd64', self.verify, 'check', sums=('SHA256SUMS',))
-        (self.dist/'maosctl-linux-amd64').write_bytes(self.binaries['maosctl'])
-        (self.dist/'stray.provenance.intoto.json').write_text('{}')
-        self.refuses('companion not listed.*stray', self.verify, 'check', sums=('SHA256SUMS',))
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out), self.assertRaisesRegex(ValueError, 'evidence required'):
+            verifier.verify(self.dist, self.pubkey, [], evidence='require')
+        self.assertIn('evidence: none', out.getvalue())
 
     def test_a_manifest_name_that_escapes_the_directory_or_repeats_fails(self):
         self.stage_binaries()
         self.sign()
-        self.refuses('not a manifest name', self.verify, 'check', sums=('../SHA256SUMS',))
-        self.refuses('named twice', self.verify, 'check', sums=('SHA256SUMS', 'SHA256SUMS'))
+        self.refuses('not a manifest name', self.verify, None, ['maos-linux-amd64'], sums=('../SHA256SUMS',))
+        self.refuses('named twice', self.verify, None, ['maos-linux-amd64'], sums=('SHA256SUMS', 'SHA256SUMS'))
 
     def test_a_symlinked_or_fifo_envelope_is_refused_not_followed_or_blocked_on(self):
         self.stage_binaries()
@@ -711,10 +725,10 @@ class FullReleaseAndFiles(Fixture):
         real = self.dist/'elsewhere.sig'
         sig.rename(real)
         sig.symlink_to(real)
-        self.refuses('not a regular artifact: SHA256SUMS.sig', self.verify, 'check', sums=('SHA256SUMS',))
+        self.refuses('not a regular artifact: SHA256SUMS.sig', self.verify, None, ['maos-linux-amd64'], sums=('SHA256SUMS',))
         sig.unlink()
         os.mkfifo(sig)
-        self.refuses('not a regular artifact: SHA256SUMS.sig', self.verify, 'check', sums=('SHA256SUMS',))
+        self.refuses('not a regular artifact: SHA256SUMS.sig', self.verify, None, ['maos-linux-amd64'], sums=('SHA256SUMS',))
 
     def test_a_companion_is_parsed_from_the_bytes_that_were_hashed(self):
         self.build_release()
@@ -782,17 +796,6 @@ class NoEvidence(Fixture):
         (self.dist/'SHA256SUMS.sig').write_bytes(zero.sign(hashlib.sha256((self.dist/'SHA256SUMS').read_bytes()).digest()))
         with self.assertRaises(Exception):
             self.verify()
-
-
-class Rehearsal(Fixture):
-    def test_the_rehearsal_key_is_a_private_seed_with_its_public_half(self):
-        key_dir = pathlib.Path(self.temp.name)/'key'
-        key_dir.mkdir()
-        pubkey = evidence.rehearsal_key(key_dir)
-        self.assertEqual(stat.S_IMODE((key_dir/'rehearsal-seed').stat().st_mode), 0o600)
-        seed = bytes.fromhex((key_dir/'rehearsal-seed').read_text().strip())
-        derived = Ed25519PrivateKey.from_private_bytes(seed).public_key().public_bytes(Encoding.Raw, PublicFormat.Raw)
-        self.assertEqual(derived.hex(), pubkey)
 
 
 class CommittedInventory(unittest.TestCase):

@@ -215,7 +215,9 @@ class ReleaseControls(unittest.TestCase):
             manifest.append(f'{hashlib.sha256(content).hexdigest()}  {name}\n')
         data = ''.join(manifest).encode()
         signature = self.key.sign(hashlib.sha256(data).digest())
-        (stage/'SHA256SUMS').write_bytes(data)
+        # makepkg links every source into $srcdir, the manifest included.
+        (cache/'SHA256SUMS').write_bytes(data)
+        (stage/'SHA256SUMS').symlink_to(cache/'SHA256SUMS')
         (stage/'SHA256SUMS.sig').write_bytes(signature)
         (stage/'SHA256SUMS.ed25519').write_bytes(signature)
         with self.assertRaisesRegex(ValueError, 'not a regular artifact'):
@@ -230,7 +232,7 @@ class ReleaseControls(unittest.TestCase):
                                 env=environment, capture_output=True, text=True)
         self.assertEqual(result.returncode, 0, result.stdout+result.stderr)
         self.assertTrue(all((stage/name).is_file() and not (stage/name).is_symlink()
-                            for name in names))
+                            for name in names + ['SHA256SUMS']))
         verifier.verify(stage, self.pubkey, names)
         regular = subprocess.run(['bash', '-euc', 'source "$1"; CARCH=x86_64; prepare',
                                   'bash', str(stage/'PKGBUILD')], cwd=stage,

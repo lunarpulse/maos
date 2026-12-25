@@ -20,7 +20,7 @@ RELEASE-HOLDS row states. Package SBOMs are written only after the finished `.de
 `.rpm` is opened and the binaries it installs equal the signed inventory. Output is
 deterministic: sorted keys and no wall clock.
 
-Subcommands: `preflight`, `generate`, `check`, `rehearsal-key`.
+Subcommands: `preflight`, `generate`, `check`.
 """
 import argparse
 import hashlib
@@ -702,22 +702,6 @@ def check(inv, dist, sums_names, triples, source, root):
             require_tree_covered(crates, source.tree(subject["cargo_package"], subject["target"]), name)
 
 
-# ---------------------------------------------------------------- rehearsal
-
-
-def rehearsal_key(out_dir):
-    """A throw-away Ed25519 key: seed written 0600 in `out_dir`, public key hex returned."""
-    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
-    from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
-
-    seed = os.urandom(32)
-    path = pathlib.Path(out_dir) / "rehearsal-seed"
-    descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-    with os.fdopen(descriptor, "w") as handle:
-        handle.write(seed.hex() + "\n")
-    return Ed25519PrivateKey.from_private_bytes(seed).public_key().public_bytes(Encoding.Raw, PublicFormat.Raw).hex()
-
-
 # --------------------------------------------------------------------- CLI
 
 
@@ -737,8 +721,6 @@ def main(argv=None):
     chk.add_argument("--dist-dir", default="dist")
     chk.add_argument("--sums", action="append", required=True)
     chk.add_argument("--targets", required=True)
-    key = commands.add_parser("rehearsal-key", help="write a throw-away signing seed; print its public key")
-    key.add_argument("--out", required=True)
     args = parser.parse_args(argv)
     try:
         inv = load_inventory(args.inventory)
@@ -753,8 +735,6 @@ def main(argv=None):
         elif args.command == "check":
             check(inv, args.dist_dir, args.sums, requested_triples(inv, args.targets), CargoSource(args.root), args.root)
             print("release evidence check: PASS")
-        else:
-            print(rehearsal_key(args.out))
     except Exception as error:
         print(f"release evidence refused: {type(error).__name__}: {error}", file=sys.stderr)
         return 1

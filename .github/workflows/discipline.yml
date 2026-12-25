@@ -5178,20 +5178,22 @@ jobs:
         # E36-REQ-53: all four subject classes in a staging directory the command creates, signed
         # with a throw-away key generated before the build and embedded in it, checked by the
         # shipped `verify-release.py --require-evidence`. A missing standalone verifier source
-        # fails here, by name. Then one SBOM is replaced in a hard-linked copy and the verifier
-        # must refuse it. Nothing is published.
+        # fails here, by name. The positive run and a planted changed SBOM both run offline
+        # (`unshare -n`). Nothing is published.
         run: |
           set -euo pipefail
           stage="$RUNNER_TEMP/evidence-rehearsal"
           cargo run --locked -p xtask -- release-dry-run --targets ${{ matrix.target }} --json --evidence --dist-dir "$stage"
           chmod +x "$stage/maosctl-${{ matrix.suffix }}"
           pubkey="$("$stage/maosctl-${{ matrix.suffix }}" release-pubkey)"
+          # E36-REQ-52: the verifier needs no network. Both runs happen in a network-less namespace.
+          sudo unshare -n python3 packaging/verify-release.py --directory "$stage" --pubkey "$pubkey" --require-evidence
           planted="$RUNNER_TEMP/evidence-planted"
           cp -al "$stage" "$planted"
           sbom="$(ls "$planted"/maos-*.cdx.json | head -n 1)"
           rm "$sbom"
           printf '{}' > "$sbom"
-          if refusal="$(python3 packaging/verify-release.py --directory "$planted" --pubkey "$pubkey" --require-evidence 2>&1)"; then
+          if refusal="$(sudo unshare -n python3 packaging/verify-release.py --directory "$planted" --pubkey "$pubkey" --require-evidence 2>&1)"; then
             echo "planted-mismatch control failed: verify-release.py accepted a changed SBOM"
             exit 1
           fi

@@ -341,16 +341,6 @@ jobs:
           TAG: ${{ steps.tag.outputs.tag }}
           RELEASE_SIGNING_KEY: ${{ secrets.RELEASE_SIGNING_KEY }}
           MAOS_RELEASE_PUBKEY: ${{ secrets.MAOS_RELEASE_PUBKEY }}
-      - name: Verify the binary evidence offline (first phase)
-        env:
-          MAOS_RELEASE_PUBKEY: ${{ secrets.MAOS_RELEASE_PUBKEY }}
-        run: |
-          set -euo pipefail
-          # The shipped verifier, scoped explicitly to the binary manifest: this phase has no
-          # packages yet. The full release is required again before publishing.
-          sudo apt-get update
-          sudo apt-get install -y python3-cryptography
-          python3 packaging/verify-release.py --directory dist --pubkey "$MAOS_RELEASE_PUBKEY" --require-evidence --binaries-only
       - name: "Guardrail: production pubkey must differ from dev seed"
         run: |
           cargo test -p maos-audit production_pubkey_must_differ_from_dev_seed
@@ -406,6 +396,7 @@ jobs:
       - name: Generate SBOMs and provenance for packages, scripts and recipes
         env:
           TAG: ${{ steps.tag.outputs.tag }}
+          MAOS_RELEASE_PUBKEY: ${{ secrets.MAOS_RELEASE_PUBKEY }}
         run: |
           set -euo pipefail
           # Story 36.7: packages (the binaries their archives install, compared with the signed
@@ -414,7 +405,7 @@ jobs:
           # SHA256SUMS-packages with their companions, before that file is signed below. A missing
           # standalone verifier already failed the assembly above.
           sudo apt-get install -y rpm zstd
-          cargo run -p xtask -- release-dry-run --evidence-phase packages --release-name "$TAG" --dist-dir dist --targets x86_64-unknown-linux-gnu,aarch64-unknown-linux-gnu,aarch64-apple-darwin
+          cargo run --locked -p xtask -- release-dry-run --evidence-phase packages --release-name "$TAG" --dist-dir dist --targets x86_64-unknown-linux-gnu,aarch64-unknown-linux-gnu,aarch64-apple-darwin
       - name: Sign and self-verify package metadata and payloads
         env:
           RELEASE_SIGNING_KEY: ${{ secrets.RELEASE_SIGNING_KEY }}

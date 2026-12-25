@@ -260,6 +260,11 @@ Run these checks against the exact commit that will be tagged:
    result, and a green `macos-check` is evidence about the diff it ran on,
    never about the tagged SHA.
 
+   Since story 36.7 the dispatch rehearsal is also the only run of the three-target
+   SBOM and provenance path and of the two-architecture package evidence (the
+   discipline `release-dry-run` rehearses the host target only): a `workflow_dispatch`
+   run with `dry_run=true` at the SHA to be tagged must be green before any tag.
+
    **6a — before the merge (preferred).** Label the pull request
    `release-rehearsal`. `release.yml` triggers on `pull_request` into `main` and
    its `build` job runs only when that label is present

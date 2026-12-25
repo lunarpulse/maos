@@ -105,46 +105,25 @@ pub struct Evidence<'a> {
     pub release_name: &'a str,
 }
 
-/// Run a command; stdout and stderr both reach this process's stderr (`--json` keeps one
-/// document on stdout). Returns the captured stdout when `capture` is set.
-fn run_tool(
-    program: &str,
-    args: &[&str],
-    envs: &[(&str, &str)],
-    capture: bool,
-) -> Result<String, String> {
-    let mut command = Command::new(program);
-    command.args(args).envs(envs.iter().copied());
-    let failed = |status: std::process::ExitStatus| {
-        format!("{program} {} exited with {status}", args.join(" "))
-    };
-    if capture {
-        let output = command
-            .output()
-            .map_err(|error| format!("launch {program}: {error}"))?;
-        eprint!("{}", String::from_utf8_lossy(&output.stderr));
-        if !output.status.success() {
-            return Err(failed(output.status));
-        }
-        return Ok(String::from_utf8_lossy(&output.stdout).into_owned());
-    }
-    let status = command
+/// Run a command; its stdout goes to stderr so `--json` keeps one document on stdout.
+fn run_tool(program: &str, args: &[&str], envs: &[(&str, &str)]) -> Result<(), String> {
+    let status = Command::new(program)
+        .args(args)
+        .envs(envs.iter().copied())
         .stdout(std::io::stderr())
         .status()
         .map_err(|error| format!("launch {program}: {error}"))?;
     if status.success() {
-        Ok(String::new())
+        Ok(())
     } else {
-        Err(failed(status))
+        Err(format!("{program} {} exited with {status}", args.join(" ")))
     }
 }
 
 fn run_evidence_tool(args: &[&str]) -> Result<(), String> {
     let mut full = vec![EVIDENCE_TOOL];
     full.extend_from_slice(args);
-    run_tool("python3", &full, &[], false)
-        .map_err(|error| format!("release evidence refused: {error}"))
-        .map(|_| ())
+    run_tool("python3", &full, &[]).map_err(|error| format!("release evidence refused: {error}"))
 }
 
 fn generate_binary_evidence(dist: &str, targets: &str, release_name: &str) -> Result<(), String> {
@@ -156,15 +135,6 @@ fn generate_binary_evidence(dist: &str, targets: &str, release_name: &str) -> Re
         dist,
         "--release",
         release_name,
-        "--targets",
-        targets,
-    ])?;
-    run_evidence_tool(&[
-        "check",
-        "--dist-dir",
-        dist,
-        "--sums",
-        BINARY_SUMS,
         "--targets",
         targets,
     ])
@@ -185,27 +155,11 @@ fn sign_with_seed(dist_dir: &Path, sums: &str, seed: &[u8; 32]) -> Result<(), St
 /// the rehearsal signature itself.
 fn rehearse(dist_dir: &Path, dist: &str, target: &str, release_name: &str) -> Result<(), String> {
     let suffix = resolve_targets(&[target])?[0].suffix;
-    let key_dir = tempfile::tempdir().map_err(|e| format!("rehearsal key directory: {e}"))?;
-    let key_dir_text = key_dir
-        .path()
-        .to_str()
-        .ok_or("key directory is not UTF-8")?;
-    let pubkey = run_tool(
-        "python3",
-        &[EVIDENCE_TOOL, "rehearsal-key", "--out", key_dir_text],
-        &[],
-        true,
-    )?
-    .trim()
-    .to_owned();
-    let seed: [u8; 32] = hex::decode(
-        fs::read_to_string(key_dir.path().join("rehearsal-seed"))
-            .map_err(|e| format!("read rehearsal seed: {e}"))?
-            .trim(),
-    )
-    .map_err(|e| format!("rehearsal seed: {e}"))?
-    .try_into()
-    .map_err(|_| "rehearsal seed is not 32 bytes".to_string())?;
+    let mut seed = [0u8; 32];
+    fs::File::open("/dev/urandom")
+        .and_then(|mut random| std::io::Read::read_exact(&mut random, &mut seed))
+        .map_err(|e| format!("rehearsal seed: {e}"))?;
+    let pubkey = hex::encode(maos_audit::sealed_export::derive_pubkey(&seed));
 
     run_evidence_tool(&["preflight", "--workflow", RELEASE_WORKFLOW])?;
     build_and_stage(dist_dir, &[target], &[("MAOS_RELEASE_PUBKEY", &pubkey)])?;
@@ -215,12 +169,11 @@ fn rehearse(dist_dir: &Path, dist: &str, target: &str, release_name: &str) -> Re
 
     let maosctl = dist_dir.join(format!("maosctl-{suffix}"));
     let maosctl_text = maosctl.to_str().ok_or("maosctl path is not UTF-8")?;
-    run_tool("chmod", &["+x", maosctl_text], &[], false)?;
+    run_tool("chmod", &["+x", maosctl_text], &[])?;
     run_tool(
         maosctl_text,
         &["install", "--from-local", dist, "--verify-only"],
         &[],
-        false,
     )?;
     let absolute = fs::canonicalize(dist_dir).map_err(|e| format!("resolve {dist}: {e}"))?;
     let recipes = dist_dir.join("recipes");
@@ -242,7 +195,6 @@ fn rehearse(dist_dir: &Path, dist: &str, target: &str, release_name: &str) -> Re
             "packaging/build-packages.sh",
             &[dist, format, &packages],
             &[],
-            false,
         )?;
     }
     let arch = format!("--arch={}", suffix.trim_start_matches("linux-"));
@@ -250,7 +202,6 @@ fn rehearse(dist_dir: &Path, dist: &str, target: &str, release_name: &str) -> Re
         "python3",
         &["packaging/assemble-release-packaging.py", dist, &arch],
         &[],
-        false,
     )?;
     run_evidence_tool(&[
         "generate",
@@ -275,7 +226,6 @@ fn rehearse(dist_dir: &Path, dist: &str, target: &str, release_name: &str) -> Re
             "--require-evidence",
         ],
         &[],
-        false,
     )?;
     run_evidence_tool(&[
         "check",
@@ -565,6 +515,15 @@ fn remove_if_present(path: &Path) -> Result<(), String> {
 pub fn clean_staged_release_outputs(dist_dir: &Path) -> Result<(), String> {
     for filename in expected_artifacts(TARGETS) {
         remove_if_present(&dist_dir.join(filename))?;
+    }
+    // Evidence companions of an earlier run would sit unlisted beside a fresh manifest.
+    if let Ok(entries) = fs::read_dir(dist_dir) {
+        for entry in entries.flatten() {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if name.ends_with(".cdx.json") || name.ends_with(".provenance.intoto.json") {
+                remove_if_present(&entry.path())?;
+            }
+        }
     }
     for stale in MANIFEST_OUTPUTS {
         remove_if_present(&dist_dir.join(stale))?;

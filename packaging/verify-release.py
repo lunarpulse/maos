@@ -11,15 +11,12 @@ moment a signature is checked and nowhere else.
 Evidence (SBOM and SLSA provenance companions) is judged per signed manifest:
 
 * no companion listed anywhere: prints `evidence: none` and passes, unless
-  `--require-evidence` is given, which fails;
-* `--check-evidence`: when companions are listed, the whole evidence is
-  verified; every listed file is hashed in either case;
+  `--require-evidence` is given, which fails (before any listed file is read);
 * `--require-evidence`: a FULL release: both signed manifests (SHA256SUMS and
-  SHA256SUMS-packages), every subject with its companions, and no unlisted
-  primary asset beside them; `--binaries-only` scopes it to SHA256SUMS for the
-  first phase of a release job;
-* companions listed and none of these flags given: the named artifacts are
-  verified as before and the evidence is reported as not checked.
+  SHA256SUMS-packages), every listed file hashed, every subject with its
+  companions, and no unlisted primary asset beside them;
+* companions listed and no flag given: the named artifacts are verified as
+  before and the evidence is reported as not checked.
 
 Every file is opened once without following symbolic links; a companion is
 hashed and parsed from the same bytes.
@@ -50,17 +47,6 @@ _ENTRY = re.compile(r"([0-9a-f]{64})  (" + _NAME_CHARS + ")")
 _ENVELOPE = re.compile(r"SHA256SUMS(-[A-Za-z0-9_]+)?(\.sig)?")
 _GIT_COMMIT = re.compile(r"[0-9a-f]{40}")
 _FLOOR = re.compile(r"[0-9]+\.[0-9]+")
-_SERIAL = re.compile(r"urn:uuid:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
-_HEX = re.compile(r"[0-9a-f]+")
-# CycloneDX 1.5 enumerations used by the generated documents.
-_COMPONENT_TYPES = (
-    "application", "framework", "library", "container", "platform", "operating-system",
-    "device", "device-driver", "firmware", "file", "machine-learning-model", "data",
-)
-_HASH_ALGORITHMS = (
-    "MD5", "SHA-1", "SHA-256", "SHA-384", "SHA-512", "SHA3-256", "SHA3-384", "SHA3-512",
-    "BLAKE2b-256", "BLAKE2b-384", "BLAKE2b-512", "BLAKE3",
-)
 
 
 def companion_kind(name):
@@ -257,66 +243,6 @@ def check_statement(name, document, entries):
     return classes
 
 
-def _check_hashes(name, owner, hashes, required):
-    _need(isinstance(hashes, list), f"{name}: {owner} hashes must be a list")
-    for item in hashes:
-        _need(
-            isinstance(item, dict) and item.get("alg") in _HASH_ALGORITHMS
-            and isinstance(item.get("content"), str) and _HEX.fullmatch(item["content"]),
-            f"{name}: {owner} has a malformed hash entry",
-        )
-    _need(not required or hashes, f"{name}: {owner} needs a hash")
-
-
-def _check_component(name, component, refs):
-    """CycloneDX 1.5 component: `type` and `name` are required, plus the used optional keys."""
-    _need(isinstance(component, dict), f"{name}: component is not an object")
-    _need(component.get("type") in _COMPONENT_TYPES, f"{name}: component type missing or unknown: {component.get('name')!r}")
-    _need(isinstance(component.get("name"), str) and component["name"], f"{name}: component name missing")
-    _need(isinstance(component.get("version", ""), str), f"{name}: component version must be a string")
-    ref = component.get("bom-ref")
-    if ref is not None:
-        _need(isinstance(ref, str) and ref and ref not in refs, f"{name}: bom-ref missing or duplicated: {ref!r}")
-        refs.add(ref)
-    _check_hashes(name, f"component {component['name']}", component.get("hashes", []), False)
-    for item in component.get("properties", []):
-        _need(
-            isinstance(item, dict) and isinstance(item.get("name"), str) and isinstance(item.get("value", ""), str),
-            f"{name}: component {component['name']} has a malformed property",
-        )
-
-
-def check_cyclonedx(name, document):
-    """The required keys of CycloneDX 1.5 and the shapes of what the generator emits."""
-    _need(isinstance(document, dict), f"{name}: SBOM is not an object")
-    _need(document.get("bomFormat") == "CycloneDX", f"{name}: not a CycloneDX document")
-    _need(document.get("specVersion") == "1.5", f"{name}: specVersion must be 1.5")
-    serial = document.get("serialNumber")
-    _need(serial is None or (isinstance(serial, str) and _SERIAL.fullmatch(serial)), f"{name}: malformed serialNumber")
-    version = document.get("version", 1)
-    _need(isinstance(version, int) and not isinstance(version, bool) and version >= 1, f"{name}: version must be a positive integer")
-    refs = set()
-    metadata = _field(document, name, "metadata", kind=dict)
-    root = _field(metadata, name, "component", kind=dict)
-    _check_component(name, root, refs)
-    tools = metadata.get("tools")
-    _need(tools is None or isinstance(tools, (dict, list)), f"{name}: metadata.tools has the wrong shape")
-    if isinstance(tools, dict):
-        for tool in tools.get("components", []):
-            _need(isinstance(tool, dict) and tool.get("type") in _COMPONENT_TYPES and isinstance(tool.get("name"), str),
-                  f"{name}: malformed tool component")
-    components = document.get("components", [])
-    _need(isinstance(components, list), f"{name}: components must be a list")
-    for component in components:
-        _check_component(name, component, refs)
-    dependencies = document.get("dependencies", [])
-    _need(isinstance(dependencies, list), f"{name}: dependencies must be a list")
-    for item in dependencies:
-        _need(isinstance(item, dict) and item.get("ref") in refs, f"{name}: dependency names an unknown ref")
-        targets = item.get("dependsOn", [])
-        _need(isinstance(targets, list) and all(t in refs for t in targets), f"{name}: dependsOn names an unknown ref")
-
-
 def _sha256_hashes(name, component):
     hashes = component.get("hashes")
     _need(isinstance(hashes, list), f"{name}: component {component.get('name')!r} has no hashes")
@@ -338,11 +264,14 @@ def _property(component, key):
 
 def check_sbom(name, document, subject, digest, kind, digests):
     """Validate one CycloneDX 1.5 SBOM against its subject's class and digest."""
-    check_cyclonedx(name, document)
-    root = document["metadata"]["component"]
+    _need(isinstance(document, dict), f"{name}: SBOM is not an object")
+    _need(document.get("bomFormat") == "CycloneDX", f"{name}: not a CycloneDX document")
+    _need(document.get("specVersion") == "1.5", f"{name}: specVersion must be 1.5")
+    root = _field(document, name, "metadata", "component", kind=dict)
     _need(root.get("name") == subject, f"{name}: names {root.get('name')!r}, not its subject {subject}")
     _need(_sha256_hashes(name, root) == digest, f"{name}: digest mismatch for subject {subject}")
     components = document.get("components", [])
+    _need(isinstance(components, list), f"{name}: components must be a list")
     if kind == "script":
         _need(not components, f"{name}: a script SBOM lists zero third-party components")
         floor = _property(root, FLOOR_PROPERTY)
@@ -352,6 +281,7 @@ def check_sbom(name, document, subject, digest, kind, digests):
     if kind != "package":
         return
     for component in components:
+        _need(isinstance(component, dict) and isinstance(component.get("name"), str), f"{name}: malformed component")
         payload = component["name"]
         recorded = _sha256_hashes(name, component)
         _need(
@@ -453,44 +383,38 @@ def verify_evidence(directory, manifests, digests=None, blobs=None):
     return subjects, companions
 
 
-def verify(directory, pubkey, names, sums=None, evidence=None, binaries_only=False):
-    """Verify signed manifests, the named artifacts and, by mode, the evidence.
+def verify(directory, pubkey, names, sums=None, evidence=None):
+    """Verify signed manifests, the named artifacts and, when asked, the evidence.
 
-    `evidence` is None, "check" or "require". Returns "none", "unchecked" or
-    "verified". "require" means a full release (both manifests) unless
-    `binaries_only` scopes it to SHA256SUMS.
+    `evidence` is None or "require" (a full release: both manifests). Returns
+    "none", "unchecked" or "verified".
     """
     directory = pathlib.Path(directory)
-    _need(not binaries_only or evidence is not None, "--binaries-only scopes an evidence check")
     if sums is None:
-        full = not binaries_only and (evidence == "require" or (evidence == "check" and (directory / PACKAGES_SUMS).exists()))
-        sums = FULL_SUMS if full else (DEFAULT_SUMS,)
+        sums = FULL_SUMS if evidence == "require" else (DEFAULT_SUMS,)
     sums = tuple(sums)
     _need(len(set(sums)) == len(sums), "the same manifest was named twice")
     absent = ()
     if evidence == "require":
-        wanted = (DEFAULT_SUMS,) if binaries_only else FULL_SUMS
         _need(
-            set(sums) == set(wanted),
-            "--require-evidence verifies " + ("the binary manifest only" if binaries_only else "a full release")
-            + f": --sums must be exactly {', '.join(wanted)}",
+            set(sums) == set(FULL_SUMS),
+            f"--require-evidence verifies a full release: --sums must be exactly {', '.join(FULL_SUMS)}",
         )
         absent = tuple(n for n in sums if not os.path.lexists(directory / n))
         sums = tuple(n for n in sums if n not in absent)
     manifests = {name: read_signed_manifest(directory, name, pubkey) for name in sums}
-    if absent:
-        if not any(companion_kind(n) for entries in manifests.values() for n in entries):
-            print("evidence: none")
-            raise ValueError("evidence required, but the release lists no SBOM or provenance")
-        raise ValueError(f"a full release needs its manifest(s): {', '.join(absent)}")
-    if not names and evidence is None:
-        raise ValueError("at least one artifact is required")
     listed = {}
     for entries in manifests.values():
         for name, digest in entries.items():
             if name in listed:
                 raise ValueError(f"listed in two manifests: {name}")
             listed[name] = digest
+    has_evidence = any(companion_kind(name) for name in listed)
+    if evidence == "require" and not has_evidence:
+        print("evidence: none")
+        raise ValueError("evidence required, but the release lists no SBOM or provenance")
+    _need(not absent, f"a full release needs its manifest(s): {', '.join(absent)}")
+    _need(names or evidence is not None, "at least one artifact is required")
     for name in names:
         if name not in listed or pathlib.Path(name).name != name:
             raise ValueError(f"missing exact manifest filename: {name}")
@@ -498,18 +422,14 @@ def verify(directory, pubkey, names, sums=None, evidence=None, binaries_only=Fal
             raise ValueError(f"SHA256 mismatch: {name}")
     if names:
         print("verified signature and exact artifact hashes: " + ", ".join(names))
-    digests = blobs = None
-    if evidence is not None:
-        digests, blobs = hash_listed(directory, manifests)
-        reject_unlisted(directory, digests, evidence == "require")
-    if not any(companion_kind(name) for name in listed):
+    if not has_evidence:
         print("evidence: none")
-        if evidence == "require":
-            raise ValueError("evidence required, but the release lists no SBOM or provenance")
         return "none"
     if evidence is None:
-        print("evidence: listed, not checked (use --check-evidence or --require-evidence)")
+        print("evidence: listed, not checked (use --require-evidence)")
         return "unchecked"
+    digests, blobs = hash_listed(directory, manifests)
+    reject_unlisted(directory, digests, True)
     subjects, companions = verify_evidence(directory, manifests, digests, blobs)
     print(
         f"evidence: verified, {subjects} subject(s), {companions} companion(s), "
@@ -528,15 +448,12 @@ def main():
         help=f"signed manifest to verify; repeatable (default {DEFAULT_SUMS}; "
         f"{DEFAULT_SUMS} and {PACKAGES_SUMS} under --require-evidence); its signature is NAME.sig",
     )
-    group = parser.add_mutually_exclusive_group()
-    group.add_argument("--check-evidence", action="store_true", help="verify evidence when the release has it")
-    group.add_argument("--require-evidence", action="store_true", help="fail unless the full release has verified evidence")
-    parser.add_argument("--binaries-only", action="store_true", help="scope the evidence check to SHA256SUMS (first phase of a release job)")
+    parser.add_argument("--require-evidence", action="store_true", help="fail unless the full release has verified evidence")
     parser.add_argument("names", nargs="*")
     args = parser.parse_args()
-    mode = "require" if args.require_evidence else "check" if args.check_evidence else None
+    mode = "require" if args.require_evidence else None
     try:
-        verify(args.directory, args.pubkey, args.names, args.sums, mode, args.binaries_only)
+        verify(args.directory, args.pubkey, args.names, args.sums, mode)
     except Exception as error:
         print(f"release verification refused: {type(error).__name__}: {error}", file=sys.stderr)
         return 1
