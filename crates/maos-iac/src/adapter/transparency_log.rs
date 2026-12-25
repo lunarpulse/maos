@@ -52,6 +52,20 @@ use super::redaction::{CorpusBackedRedactionPolicy, RedactionPolicy};
 
 mod erasure_sweep;
 pub use erasure_sweep::{ErasureSweep, SweepCompletion};
+// E36 story 36.2-B: the one log-connection opener, defined in `maos-tlog` so the read side reaches it without this crate.
+pub use maos_tlog::{
+    canonical_log_path, open_log_connection, open_log_connection_with_busy_timeout, LogRole,
+    DEFAULT_BUSY_TIMEOUT_MS, TLOG_WRITER_FUNCTION,
+};
+mod scrub_protocol;
+#[cfg(test)]
+#[path = "transparency_log/tests/mod.rs"]
+mod scrub_tests;
+pub use scrub_protocol::{
+    parse_scrub_truncate_wait, take_scrub_report, ErasureState, PendingScrub, RecoveryReport,
+    ScrubClock, ScrubReport, SignerAlreadyInstalled, DEFAULT_SCRUB_TRUNCATE_WAIT,
+    ENV_SCRUB_TRUNCATE_WAIT_SECS, ERASURE_CLAIM,
+};
 mod rotation;
 pub use rotation::{
     group_hex, RotationError, RotationOutcome, SealedSegment, SealerAlreadyInstalled, SegmentRef,
@@ -255,11 +269,16 @@ struct ErasureTarget<'a> {
     spirit: Option<&'a str>,
     reason: &'a str,
     request: Option<&'a RedistillRequest>,
+    /// The `principal.forget.intent` this scrub completes, when one is known (OD-14 A).
+    intent: Option<[u8; 16]>,
 }
 enum ErasureWrite {
     Retry,
     Held,
-    Redacted,
+    /// `unreceipted`: the store is active and no evidence key signed this scrub (OD-13 A).
+    Redacted {
+        unreceipted: bool,
+    },
 }
 
 /// Payload-free row metadata. The raw kind is deliberately not decoded through
@@ -862,6 +881,8 @@ pub struct TransparencyLogAdapter {
     /// Story 23-4 — the forget-completion fence of this log file (`None` for an in-memory or
     /// read-only log, which never scrubs): a SIEM handoff compares against it.
     forget_fence: Option<std::sync::Arc<maos_domain::forget_fence::ForgetFence>>,
+    /// Story 36.2-B — the evidence signer, the truncate wait and the recovery state of scrubs.
+    scrub_rt: scrub_protocol::ScrubRuntime,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -884,6 +905,9 @@ impl rusqlite::types::FromSql for HoldIdentity {
 struct TransparencyLogInner {
     conn: Connection,
     wal_truncate_owed: bool,
+    /// Story 36.2-B — a scrub's WAL truncate did not finish within its wait (`scrub_wal_pending`);
+    /// every policy tick retries it.
+    scrub_truncate_pending: bool,
     next_frame_id_counter: u64,
     boot_nonce: u64,
     last_frame_id: [u8; 16],
@@ -942,12 +966,7 @@ impl TransparencyLogAdapter {
     /// SQLite enforces read-only mode and `NOFOLLOW`; no schema migration,
     /// journal-mode change, or file creation is attempted.
     pub fn open_read_only(path: &Path) -> Result<Self, AuditError> {
-        let conn = Connection::open_with_flags(
-            path,
-            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY
-                | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX
-                | rusqlite::OpenFlags::SQLITE_OPEN_NOFOLLOW,
-        )?;
+        let conn = open_log_connection(path, LogRole::ReadOnly)?;
         let mut adapter = Self::from_read_only_connection(conn);
         adapter.segments_dir = rotation::segments_dir_for(path);
         Ok(adapter)
@@ -975,6 +994,7 @@ impl TransparencyLogAdapter {
             inner: parking_lot::FairMutex::new(TransparencyLogInner {
                 conn,
                 wal_truncate_owed: false,
+                scrub_truncate_pending: false,
                 next_frame_id_counter: 0,
                 boot_nonce: 0,
                 last_frame_id: [0; 16],
@@ -988,6 +1008,7 @@ impl TransparencyLogAdapter {
             rotation_gate: Mutex::new(()),
             active_erasures: Default::default(),
             forget_fence: None,
+            scrub_rt: Default::default(),
         }
     }
 
@@ -1026,11 +1047,9 @@ impl TransparencyLogAdapter {
         bind: &mut dyn FnMut(OpenStage) -> Result<(), String>,
     ) -> Result<Self, AuditError> {
         bind(OpenStage::BeforeMainOpen).map_err(AuditError::ArtifactBinding)?;
-        let mut conn = Connection::open_with_flags(
-            path,
-            rusqlite::OpenFlags::default() | rusqlite::OpenFlags::SQLITE_OPEN_NOFOLLOW,
-        )?;
-        conn.busy_timeout(std::time::Duration::from_millis(5000))?;
+        // `Staged`, not `Live`: a refusal at `AfterMainOpen` or `AfterGlobalAttach` must leave the file
+        // byte for byte as it was, so the switch to WAL waits for `initialize_main` below.
+        let mut conn = open_log_connection(path, LogRole::Staged)?;
         bind(OpenStage::AfterMainOpen).map_err(AuditError::ArtifactBinding)?;
         if !same_artifact {
             bind(OpenStage::BeforeGlobalAttach).map_err(AuditError::ArtifactBinding)?;
@@ -1133,16 +1152,12 @@ impl TransparencyLogAdapter {
         redaction: Box<dyn RedactionPolicy + Send + Sync>,
         busy_timeout_ms: u64,
     ) -> Result<Self, AuditError> {
-        let conn = Connection::open_with_flags(
-            path,
-            rusqlite::OpenFlags::default() | rusqlite::OpenFlags::SQLITE_OPEN_NOFOLLOW,
-        )?;
         // Story 9.7 R3 — multi-writer SQLite contract: the CLI may write to
         // the TL concurrently with the daemon. busy_timeout lets the second
         // writer BLOCK-then-succeed instead of failing immediately with
         // SQLITE_BUSY; the residual true-race after the timeout is the only
         // accepted limitation.
-        conn.busy_timeout(std::time::Duration::from_millis(busy_timeout_ms))?;
+        let conn = open_log_connection_with_busy_timeout(path, LogRole::Live, busy_timeout_ms)?;
         Self::initialize_main(&conn, false)?;
         Ok(Self::from_initialized_connection(
             path, boot_nonce, redaction, conn,
@@ -1183,7 +1198,8 @@ impl TransparencyLogAdapter {
             erasure_holds: Mutex::new(()),
             inner: parking_lot::FairMutex::new(TransparencyLogInner {
                 conn,
-                wal_truncate_owed: false,
+                wal_truncate_owed: true,
+                scrub_truncate_pending: false,
                 next_frame_id_counter: 0,
                 boot_nonce,
                 last_frame_id: [0u8; 16],
@@ -1197,6 +1213,7 @@ impl TransparencyLogAdapter {
             rotation_gate: Mutex::new(()),
             active_erasures: Default::default(),
             forget_fence: Some(maos_domain::forget_fence::for_log(path)),
+            scrub_rt: Default::default(),
         }
     }
 
@@ -1242,6 +1259,7 @@ impl TransparencyLogAdapter {
             inner: parking_lot::FairMutex::new(TransparencyLogInner {
                 conn,
                 wal_truncate_owed: false,
+                scrub_truncate_pending: false,
                 next_frame_id_counter: 0,
                 boot_nonce,
                 last_frame_id: [0u8; 16],
@@ -1255,6 +1273,7 @@ impl TransparencyLogAdapter {
             rotation_gate: Mutex::new(()),
             active_erasures: Default::default(),
             forget_fence: None,
+            scrub_rt: Default::default(),
         }
     }
 
@@ -2008,13 +2027,17 @@ impl TransparencyLogAdapter {
                     spirit: None,
                     reason,
                     request: None,
+                    intent: None,
                 },
                 &holds,
                 &protected,
             )? {
                 ErasureWrite::Retry => continue,
                 ErasureWrite::Held => return Ok(false),
-                ErasureWrite::Redacted => return Ok(true),
+                ErasureWrite::Redacted { .. } => {
+                    self.complete_scrub_truncate();
+                    return Ok(true);
+                }
             }
         }
         Err(AuditError::ErasurePending)
@@ -2036,13 +2059,19 @@ impl TransparencyLogAdapter {
             })
             .transpose()?;
         let payload = payload.as_ref().map(|bytes| self.redaction.redact(bytes));
+        // Lock order (1): the erasure flock, waited for before anything else is held, so the
+        // lock the exporter and boot recovery take is never behind one this scrub holds.
+        let _erasure = self.erasure_flock()?;
         // Begun before the lock and dropped after the commit (locals drop in reverse order).
         let _fence = self.forget_fence_guard();
         let _hold_guard = self
             .erasure_holds
             .lock()
             .unwrap_or_else(|error| error.into_inner());
+        let _holds_rank = maos_tlog::erasure_lock::held(maos_tlog::erasure_lock::Rank::Holds);
+        let signing = self.live_signing();
         let mut inner = self.inner.lock();
+        let _inner_rank = maos_tlog::erasure_lock::held(maos_tlog::erasure_lock::Rank::Inner);
         let authority = inner
             .legal_hold_authority
             .ok_or(AuditError::LegalHoldAuthorityUnbound)?;
@@ -2064,7 +2093,21 @@ impl TransparencyLogAdapter {
         if protected.contains(target.id) {
             return Ok(ErasureWrite::Held);
         }
-        let replacement = if matches!(target.kind, 28 | 29) {
+        // The row as the tree commits to it, read before anything changes: the commitment is
+        // computed from these values, so the rewrite below never changes a leaf (E36-REQ-93).
+        let active =
+            maos_tlog::store_active(&transaction).map_err(scrub_protocol::evidence_error)?;
+        let stored = Self::read_scrub_target(&transaction, target.frame_id, target.kind, active)?
+            .ok_or_else(|| {
+            AuditError::Serialization("erasure target disappeared or changed kind".into())
+        })?;
+        // The forget's own records and the uninstall trail are never rewritten, whoever asks.
+        if scrub_protocol::is_protected_intent(&stored.intent) {
+            return Err(AuditError::Serialization(
+                "a forget record is never a scrub target".into(),
+            ));
+        }
+        let replacement = if scrub_protocol::is_dimensional(target.kind) {
             if target.principals.is_empty() {
                 return Err(AuditError::Serialization(
                     "dimensional redaction requires a subject".into(),
@@ -2103,9 +2146,27 @@ impl TransparencyLogAdapter {
                 payload,
             )?;
         }
+        // Shred, receipt and epoch come before the rewrite and in its transaction (E36-REQ-34).
+        let evidence = match stored.raw.as_ref() {
+            Some(raw) => maos_tlog::scrub::record_scrub(
+                &transaction,
+                raw,
+                target.frame_id,
+                &replacement,
+                signing,
+                wall_clock_now_ns() as i64,
+            )
+            .map_err(scrub_protocol::evidence_error)?,
+            None => maos_tlog::scrub::ScrubEvidence::Dormant,
+        };
+        // One statement: the body and, on a full-body scrub, the five committed columns.
         let changed = transaction
             .execute(
-                "UPDATE transparency_log SET payload_redacted=?1 WHERE frame_id=?2 AND kind=?3",
+                if scrub_protocol::is_dimensional(target.kind) {
+                    scrub_protocol::DIMENSIONAL_UPDATE_SQL
+                } else {
+                    scrub_protocol::FULL_BODY_UPDATE_SQL
+                },
                 rusqlite::params![replacement, target.frame_id.as_slice(), target.kind],
             )
             .map_err(AuditError::SqliteWriteFatal)?;
@@ -2114,33 +2175,27 @@ impl TransparencyLogAdapter {
                 "erasure target disappeared or changed kind".into(),
             ));
         }
-        let id = format_frame_id_hex(target.frame_id);
-        let marker = match (target.kind, target.spirit, target.principals.first()) {
-            (11, Some(spirit), _) => {
-                serde_json::json!({"spirit_id":spirit,"redacted_distillate_frame_id":id})
-            }
-            (11, None, Some(principal)) if target.principals.len() == 1 => {
-                serde_json::json!({"principal_id":principal,"redacted_distillate_frame_id":id})
-            }
-            _ => serde_json::json!({"redacted_frame_id":id,"original_kind":target.kind}),
-        };
-        let marker = serde_json::to_vec(&marker)
-            .map_err(|error| AuditError::Serialization(error.to_string()))?;
+        let (marker_intent, marker) = Self::scrub_marker(
+            target.kind,
+            target.frame_id,
+            target.principals,
+            target.spirit,
+            target.intent.as_ref(),
+        )?;
         let marker_id = Self::append_erasure_row(
             &transaction,
             next_frame_id_counter,
             *boot_nonce,
             FrameKind::TaskComplete,
-            if target.kind == 11 {
-                "distillate.redacted"
-            } else {
-                "frame.redacted"
-            },
+            marker_intent,
             &marker,
         )?;
         transaction.commit().map_err(AuditError::SqliteWriteFatal)?;
         *last_frame_id = marker_id;
-        Ok(ErasureWrite::Redacted)
+        inner.wal_truncate_owed = true;
+        Ok(ErasureWrite::Redacted {
+            unreceipted: Self::is_unreceipted(&evidence),
+        })
     }
 
     /// Story 9.2 — return every frame_id in the Transparency Log, sorted.
@@ -2467,6 +2522,7 @@ impl TransparencyLogAdapter {
     > {
         // The whole sweep, sealed reseals included, is one fenced completion.
         let _fence = self.forget_fence_guard();
+        scrub_protocol::set_scrub_report(None);
         // Story 29.3: an unsettled Worker egress attempt is erased with the frames it becomes.
         self.egress_attempt_scrub(principal)?;
         let mut state = ErasureSweep::new(vec![principal.to_owned()], None);
@@ -2484,6 +2540,17 @@ impl TransparencyLogAdapter {
         if !state.held_principals.is_empty() {
             return Err(AuditError::ErasurePending);
         }
+        // Completion: a reader that blocks the truncate does not keep the erasure open
+        // (`scrub_wal_pending`, read through `erasure_state`).
+        let wal_pending = self.complete_scrub_truncate();
+        scrub_protocol::set_scrub_report(Some(scrub_protocol::ScrubReport {
+            scrub_unreceipted: state
+                .scrub_unreceipted
+                .iter()
+                .map(|(_, id)| id.clone())
+                .collect(),
+            scrub_wal_pending: wal_pending,
+        }));
         state.distillates.sort_unstable();
         state.held.sort_unstable();
         state.malformed.sort_unstable();
@@ -4397,6 +4464,91 @@ mod bound_open_tests {
                 )
                 .unwrap();
             assert_eq!(count, 1);
+        }
+    }
+}
+
+/// E36-REQ-155: every connection the adapter holds on a log file erases what it deletes. The test
+/// lists the constructors and, for each, deletes a value through the connection it built and scans the
+/// file; it does not read the source.
+#[cfg(test)]
+mod secure_delete_connections {
+    use super::*;
+    use maos_tlog::testkit::delete_leaves_no_remnant;
+
+    fn erases(adapter: &TransparencyLogAdapter, schema: &str, file: &Path) -> bool {
+        let inner = adapter.inner.lock();
+        delete_leaves_no_remnant(&inner.conn, schema, file)
+    }
+
+    #[test]
+    fn every_writing_constructor_builds_a_connection_that_erases() {
+        let dir = tempfile::tempdir().unwrap();
+        let global = dir.path().join("global.db");
+        let redaction = || Box::new(CorpusBackedRedactionPolicy::new());
+
+        let path = dir.path().join("open.db");
+        let adapter = TransparencyLogAdapter::open(&path, 1).unwrap();
+        assert!(erases(&adapter, "main", &path), "open");
+
+        let path = dir.path().join("policy.db");
+        let adapter = TransparencyLogAdapter::open_with_policy(&path, 1, redaction()).unwrap();
+        assert!(erases(&adapter, "main", &path), "open_with_policy");
+
+        let path = dir.path().join("timeout.db");
+        let adapter =
+            TransparencyLogAdapter::open_with_policy_and_timeout(&path, 1, redaction(), 0).unwrap();
+        assert!(
+            erases(&adapter, "main", &path),
+            "open_with_policy_and_timeout"
+        );
+
+        let path = dir.path().join("attached.db");
+        let adapter =
+            TransparencyLogAdapter::open_with_global_legal_holds(&path, &global, 1).unwrap();
+        assert!(erases(&adapter, "main", &path), "legal holds: main");
+        assert!(
+            erases(&adapter, "maos_host_global", &global),
+            "legal holds: attached file"
+        );
+
+        let path = dir.path().join("bound.db");
+        let global = dir.path().join("bound-global.db");
+        let adapter = TransparencyLogAdapter::open_with_global_legal_holds_bound(
+            &path,
+            &global,
+            false,
+            1,
+            &mut |_| Ok(()),
+        )
+        .unwrap();
+        assert!(erases(&adapter, "main", &path), "bound: main");
+        assert!(
+            erases(&adapter, "maos_host_global", &global),
+            "bound: attached file"
+        );
+    }
+
+    #[test]
+    fn the_read_only_constructor_builds_an_opener_connection() {
+        // A reader deletes nothing; it must still come from the opener: secure_delete on and a
+        // symlinked path refused.
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("log.db");
+        drop(TransparencyLogAdapter::open(&path, 1).unwrap());
+        let reader = TransparencyLogAdapter::open_read_only(&path).unwrap();
+        let inner = reader.inner.lock();
+        let on: i64 = inner
+            .conn
+            .query_row("PRAGMA secure_delete", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(on, 1);
+        #[cfg(unix)]
+        {
+            let link = dir.path().join("link.db");
+            std::os::unix::fs::symlink(&path, &link).unwrap();
+            assert!(TransparencyLogAdapter::open_read_only(&link).is_err());
+            assert!(TransparencyLogAdapter::open(&link, 1).is_err());
         }
     }
 }

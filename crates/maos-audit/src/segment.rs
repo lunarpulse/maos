@@ -16,10 +16,14 @@
 use crate::sealed_export::{
     canonicalize_value, derive_pubkey, derive_region_signing_seed, SignatureBlock,
 };
-use ed25519_dalek::{Signer, SigningKey, Verifier, VerifyingKey};
+use crate::signature::{
+    self, Algorithm, KeyUse, PinnedKey, Purpose, SignatureEntry, SignatureError, SignatureList,
+    DEFAULT_ACCEPT,
+};
+use ed25519_dalek::SigningKey;
 use maos_domain::region::Region;
 use rusqlite::types::Value;
-use rusqlite::{Connection, OpenFlags};
+use rusqlite::Connection;
 use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
 
@@ -69,6 +73,10 @@ pub enum SegmentError {
     Key(String),
     #[error("signature verification failed")]
     Signature,
+    #[error("algorithm `{0}` is not in the accepted list")]
+    AlgorithmNotAccepted(String),
+    #[error("no valid signature: {0}")]
+    NoValidSignature(String),
     #[error("segment file `{0}` is missing beside its manifest")]
     MissingFile(String),
     #[error("segment file digest mismatch (manifest {manifest}, file {actual})")]
@@ -89,8 +97,11 @@ impl From<rusqlite::Error> for SegmentError {
     }
 }
 
-/// The signed manifest. `signature_block` is absent while signing and verifying (the digest
-/// covers every other field, so a tamper of any of them, the region included, breaks it).
+/// The signed manifest. `signature_block` and `signatures` are absent while signing and
+/// verifying (the digest covers every other field, so a tamper of any of them, the region
+/// included, breaks it). A manifest is dual-written: `signature_block` is the schema v1 block an
+/// older reader checks, `signatures` the shared signature list beside it. The signed digest is
+/// the one schema v1 has always had: an older reader drops `signatures` when it parses.
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct SegmentManifest {
     pub schema_version: String,
@@ -121,6 +132,23 @@ pub struct SegmentManifest {
     pub host: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub signature_block: Option<SignatureBlock>,
+    /// The signature list (contract `signature_list.segment_manifest`). When present and not
+    /// empty it decides; an empty list holds no valid signature and never falls back to
+    /// `signature_block`; absent, the block decides.
+    #[serde(
+        default,
+        deserialize_with = "present_signature_list",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub signatures: Option<SignatureList>,
+}
+
+/// A missing `signatures` field is `None`; a present one must be a list. JSON `null` is not a
+/// list, so it is refused here instead of reading as "absent" and falling back to the block.
+fn present_signature_list<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<SignatureList>, D::Error> {
+    <SignatureList as serde::Deserialize>::deserialize(deserializer).map(Some)
 }
 
 /// What `seal_segment` needs beyond the file itself.
@@ -193,11 +221,9 @@ fn sha256_hex(bytes: &[u8]) -> String {
 }
 
 fn open_segment_readonly(path: &Path) -> Result<Connection, SegmentError> {
-    Ok(Connection::open_with_flags(
+    Ok(maos_tlog::open_log_connection(
         path,
-        OpenFlags::SQLITE_OPEN_READ_ONLY
-            | OpenFlags::SQLITE_OPEN_NO_MUTEX
-            | OpenFlags::SQLITE_OPEN_NOFOLLOW,
+        maos_tlog::LogRole::ReadOnly,
     )?)
 }
 
@@ -247,7 +273,12 @@ pub fn merkle_root(conn: &Connection) -> Result<String, SegmentError> {
     ))
 }
 
-fn signing_seed(seed: &[u8; 32], region: Option<&str>) -> Result<[u8; 32], SegmentError> {
+/// The seed that signs manifests (and, through the evidence subkey derivation, notes, receipts and
+/// the index): the base seed, or the region-derived seed when the Host has a region.
+pub(crate) fn signing_seed(
+    seed: &[u8; 32],
+    region: Option<&str>,
+) -> Result<[u8; 32], SegmentError> {
     match region {
         Some(tag) => {
             let region = Region::canonicalize(tag)
@@ -266,6 +297,7 @@ pub fn expected_pubkey(seed: &[u8; 32], region: Option<&str>) -> Result<[u8; 32]
 fn signed_bytes(manifest: &SegmentManifest) -> Result<[u8; 32], SegmentError> {
     let mut unsigned = manifest.clone();
     unsigned.signature_block = None;
+    unsigned.signatures = None;
     let canonical =
         canonicalize_value(&unsigned).map_err(|e| SegmentError::Parse(e.to_string()))?;
     Ok(Sha256::digest(canonical).into())
@@ -309,6 +341,7 @@ pub fn seal_segment(
         region: params.region.as_ref().map(|r| r.as_str().to_string()),
         host: params.host.clone(),
         signature_block: None,
+        signatures: None,
     };
     sign_manifest(&mut manifest, seed)?;
     let bytes =
@@ -317,52 +350,143 @@ pub fn seal_segment(
     Ok((bytes, sha))
 }
 
-/// Sign `manifest` over every field but the signature, with the base `seed` (the key is
-/// region-derived when the manifest claims a region).
+/// Sign `manifest` over every field but the signatures, with the base `seed` (the key is
+/// region-derived when the manifest claims a region). Both forms are written: the schema v1
+/// `signature_block` and the `signatures` list, over the same digest. Ed25519 is deterministic,
+/// so the two carry the same signature bytes.
 pub fn sign_manifest(manifest: &mut SegmentManifest, seed: &[u8; 32]) -> Result<(), SegmentError> {
     let digest = signed_bytes(manifest)?;
     let key = SigningKey::from_bytes(&signing_seed(seed, manifest.region.as_deref())?);
+    let entry = SignatureEntry::sign(&Purpose::Manifest, &digest, &key)
+        .map_err(|e| SegmentError::Key(e.to_string()))?;
     manifest.signature_block = Some(SignatureBlock {
-        algorithm: "Ed25519".to_string(),
+        algorithm: Algorithm::Ed25519.as_str().to_string(),
         attester_pubkey: hex::encode(key.verifying_key().to_bytes()),
-        signature: hex::encode(key.sign(&digest).to_bytes()),
+        signature: entry.signature.clone(),
     });
+    manifest.signatures = Some(SignatureList(vec![entry]));
     Ok(())
 }
 
 /// Parse a manifest, refusing any other schema.
 pub fn parse_manifest(bytes: &[u8]) -> Result<SegmentManifest, SegmentError> {
-    let manifest: SegmentManifest =
+    // A derived struct also reads a positional array, which no manifest is: the file and its
+    // signature block must be JSON objects.
+    let value: serde_json::Value =
         serde_json::from_slice(bytes).map_err(|e| SegmentError::Parse(e.to_string()))?;
+    let block_ok = value
+        .get("signature_block")
+        .is_none_or(|block| block.is_null() || block.is_object());
+    if !value.is_object() || !block_ok {
+        return Err(SegmentError::Parse(
+            "the manifest and its signature_block must be JSON objects".into(),
+        ));
+    }
+    let manifest: SegmentManifest =
+        serde_json::from_value(value).map_err(|e| SegmentError::Parse(e.to_string()))?;
     if manifest.schema_version != SEGMENT_SCHEMA {
         return Err(SegmentError::Schema(manifest.schema_version));
     }
     Ok(manifest)
 }
 
-/// The signature check alone: `pubkey` must be the key that signs for the manifest's claimed region.
+/// The 32 bytes a manifest signature covers: SHA-256 of the canonical JSON (sorted keys, compact)
+/// of the manifest struct without `signature_block` and `signatures`. It is the digest schema v1
+/// has always signed, so every manifest issued before the signature list still verifies.
+pub fn manifest_digest(manifest: &SegmentManifest) -> Result<[u8; 32], SegmentError> {
+    signed_bytes(manifest)
+}
+
+fn signature_failure(error: SignatureError) -> SegmentError {
+    match error {
+        SignatureError::BadSignature => SegmentError::Signature,
+        SignatureError::AlgorithmNotAccepted(name) => SegmentError::AlgorithmNotAccepted(name),
+        SignatureError::Key(why) => SegmentError::Key(why),
+        other => SegmentError::NoValidSignature(other.to_string()),
+    }
+}
+
+/// The signature check alone: `pubkey` must be the key that signs for the manifest's claimed
+/// region. Only Ed25519 is accepted; see [`verify_manifest_signature_accepting`].
 pub fn verify_manifest_signature(
     manifest: &SegmentManifest,
     pubkey: &[u8; 32],
 ) -> Result<(), SegmentError> {
-    let verifying =
-        VerifyingKey::from_bytes(pubkey).map_err(|e| SegmentError::Key(e.to_string()))?;
-    let block = manifest
-        .signature_block
-        .as_ref()
-        .ok_or_else(|| SegmentError::Key("manifest carries no signature_block".into()))?;
-    let signature: [u8; 64] = hex::decode(&block.signature)
-        .map_err(|e| SegmentError::Key(format!("signature hex: {e}")))?
-        .try_into()
-        .map_err(|v: Vec<u8>| {
-            SegmentError::Key(format!("signature must be 64 bytes, got {}", v.len()))
-        })?;
-    verifying
-        .verify(
-            &signed_bytes(manifest)?,
-            &ed25519_dalek::Signature::from_bytes(&signature),
+    verify_manifest_signature_accepting(manifest, pubkey, &DEFAULT_ACCEPT)
+}
+
+/// The signature check under an accepted-algorithm list (E36-REQ-62). One valid signature from
+/// `pubkey`, pinned for use `manifest`, is enough:
+/// - `signatures` present and not empty: an entry is valid when its key id selects `pubkey`, its
+///   algorithm is accepted and its signature verifies over the manifest digest;
+/// - `signatures` present and empty: no valid signature, whatever `signature_block` holds;
+/// - `signatures` absent: `signature_block` is the one signature; the algorithm it names must be
+///   accepted.
+///
+/// A manifest with neither field has no valid signature, so stripping them never passes.
+pub fn verify_manifest_signature_accepting(
+    manifest: &SegmentManifest,
+    pubkey: &[u8; 32],
+    accept: &[Algorithm],
+) -> Result<(), SegmentError> {
+    let digest = signed_bytes(manifest)?;
+    if let Some(list) = &manifest.signatures {
+        let pinned = PinnedKey::new("manifest", *pubkey, vec![KeyUse::Manifest])
+            .map_err(|e| SegmentError::Key(e.to_string()))?;
+        return list
+            .verify_one(&Purpose::Manifest, &digest, &[pinned], accept, None)
+            .map_err(signature_failure);
+    }
+    // A block-only document is what a legacy (schema v1) manifest looks like. That is why the
+    // block path exists: it is the one signature of a manifest issued before the list. The
+    // "stripping cannot raise a count" guarantee therefore holds for dual-written manifests:
+    // removing their list leaves the same one signature (never a second), and removing both
+    // fields leaves none.
+    let block = manifest.signature_block.as_ref().ok_or_else(|| {
+        SegmentError::NoValidSignature(
+            "the manifest carries neither signatures nor signature_block".into(),
         )
-        .map_err(|_| SegmentError::Signature)
+    })?;
+    check_declared_algorithm(block, accept)?;
+    let attester: [u8; 32] =
+        signature::decode_lower_hex(&block.attester_pubkey).ok_or_else(|| {
+            SegmentError::NoValidSignature(
+                "attester_pubkey is not 64 lowercase hex characters".into(),
+            )
+        })?;
+    if attester != *pubkey {
+        return Err(SegmentError::NoValidSignature(
+            "attester_pubkey is not the pinned key".into(),
+        ));
+    }
+    let signature: [u8; 64] = signature::decode_lower_hex(&block.signature).ok_or_else(|| {
+        SegmentError::NoValidSignature("signature is not 128 lowercase hex characters".into())
+    })?;
+    signature::verify_ed25519(pubkey, &digest, &signature).map_err(signature_failure)
+}
+
+fn check_declared_algorithm(
+    block: &SignatureBlock,
+    accept: &[Algorithm],
+) -> Result<(), SegmentError> {
+    if Algorithm::parse(&block.algorithm).is_ok_and(|named| accept.contains(&named)) {
+        Ok(())
+    } else {
+        Err(SegmentError::AlgorithmNotAccepted(block.algorithm.clone()))
+    }
+}
+
+/// E36-REQ-62 at the verb boundary: a `signature_block` naming an algorithm outside `accept` is
+/// refused even when the `signatures` list carries a valid entry. This is a gate on what the
+/// document declares; which signature decides is still [`verify_manifest_signature_accepting`].
+pub fn check_declared_algorithms(
+    manifest: &SegmentManifest,
+    accept: &[Algorithm],
+) -> Result<(), SegmentError> {
+    match &manifest.signature_block {
+        Some(block) => check_declared_algorithm(block, accept),
+        None => Ok(()),
+    }
 }
 
 /// Verify one segment from its manifest and sibling file: the signature, then the file digest,
@@ -371,15 +495,26 @@ pub fn verify_segment(
     manifest_path: &Path,
     pubkey: &[u8; 32],
 ) -> Result<SegmentManifest, SegmentError> {
+    verify_segment_accepting(manifest_path, pubkey, &DEFAULT_ACCEPT)
+}
+
+/// [`verify_segment`] under an accepted-algorithm list.
+pub fn verify_segment_accepting(
+    manifest_path: &Path,
+    pubkey: &[u8; 32],
+    accept: &[Algorithm],
+) -> Result<SegmentManifest, SegmentError> {
     let bytes = std::fs::read(manifest_path)
         .map_err(|e| SegmentError::Io(format!("{}: {e}", manifest_path.display())))?;
     let manifest = parse_manifest(&bytes)?;
-    verify_manifest_signature(&manifest, pubkey)?;
+    check_declared_algorithms(&manifest, accept)?;
+    verify_manifest_signature_accepting(&manifest, pubkey, accept)?;
     verify_segment_file(manifest_path, &manifest)?;
     Ok(manifest)
 }
 
-/// Everything except the signature (also what `verify-segments` runs without a key).
+/// Everything except the signature (also the structural check `verify-segments` runs when it has
+/// no key, before it reports that signatures were not checked).
 pub fn verify_segment_file(
     manifest_path: &Path,
     manifest: &SegmentManifest,
@@ -498,6 +633,16 @@ pub fn verify_chain(
     expired: &[ExpiredSegment],
     key_for: &dyn Fn(&SegmentManifest) -> Option<[u8; 32]>,
 ) -> ChainReport {
+    verify_chain_accepting(dir, expired, key_for, &DEFAULT_ACCEPT)
+}
+
+/// [`verify_chain`] under an accepted-algorithm list.
+pub fn verify_chain_accepting(
+    dir: &Path,
+    expired: &[ExpiredSegment],
+    key_for: &dyn Fn(&SegmentManifest) -> Option<[u8; 32]>,
+    accept: &[Algorithm],
+) -> ChainReport {
     let mut problems = Vec::new();
     let mut found: Vec<(PathBuf, Vec<u8>, SegmentManifest)> = Vec::new();
     match std::fs::read_dir(dir) {
@@ -543,9 +688,12 @@ pub fn verify_chain(
                 path.display()
             ));
         }
+        if let Err(error) = check_declared_algorithms(manifest, accept) {
+            problems.push(format!("segment {seq}: {error}"));
+        }
         match key_for(manifest) {
             Some(key) => {
-                if let Err(error) = verify_manifest_signature(manifest, &key)
+                if let Err(error) = verify_manifest_signature_accepting(manifest, &key, accept)
                     .and_then(|()| verify_segment_file(path, manifest))
                 {
                     problems.push(format!("segment {seq}: {error}"));
@@ -680,26 +828,12 @@ pub fn open_ro_live(path: &Path) -> rusqlite::Result<Connection> {
 }
 
 fn open_ro(path: &Path, immutable: bool) -> rusqlite::Result<Connection> {
-    let flags = OpenFlags::SQLITE_OPEN_READ_ONLY
-        | OpenFlags::SQLITE_OPEN_NO_MUTEX
-        | OpenFlags::SQLITE_OPEN_NOFOLLOW;
-    if !immutable {
-        return Connection::open_with_flags(path, flags);
-    }
-    let mut uri = String::from("file:");
-    let path_text = path
-        .to_str()
-        .ok_or_else(|| rusqlite::Error::InvalidPath(path.to_path_buf()))?;
-    for byte in path_text.bytes() {
-        match byte {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'/' | b'-' | b'_' | b'.' | b'~' => {
-                uri.push(byte as char)
-            }
-            other => uri.push_str(&format!("%{other:02X}")),
-        }
-    }
-    uri.push_str("?immutable=1");
-    Connection::open_with_flags(uri, flags | OpenFlags::SQLITE_OPEN_URI)
+    let role = if immutable {
+        maos_tlog::LogRole::ReadOnlyImmutable
+    } else {
+        maos_tlog::LogRole::ReadOnly
+    };
+    maos_tlog::open_log_connection(path, role)
 }
 
 fn registered_seqs(live: &Connection) -> Result<Vec<i64>, crate::AuditError> {

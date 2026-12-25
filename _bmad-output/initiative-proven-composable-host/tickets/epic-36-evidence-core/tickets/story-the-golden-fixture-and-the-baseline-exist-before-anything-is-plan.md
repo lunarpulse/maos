@@ -3,7 +3,7 @@ title: 'The golden fixture and the baseline exist before anything is built'
 type: feature
 ticket: 0
 created: '2026-12-23'
-status: built
+status: done
 baseline_revision: '1e7349fbeaff044611df923da0445efa65fd1aed'
 route: full
 route_source: pinned

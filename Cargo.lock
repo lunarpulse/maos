@@ -2574,6 +2574,7 @@ dependencies = [
  "hkdf 0.12.4",
  "maos-domain",
  "maos-kernel-core",
+ "maos-tlog",
  "proc-macro2",
  "rusqlite",
  "serde",
@@ -2671,6 +2672,7 @@ dependencies = [
  "maos-spirit-sdk",
  "maos-sso",
  "maos-telemetry",
+ "maos-tlog",
  "maos-topology",
  "maos-wasm-host",
  "mira",
@@ -2893,6 +2895,7 @@ dependencies = [
  "libc",
  "maos-domain",
  "maos-kernel-core",
+ "maos-tlog",
  "rusqlite",
  "serde",
  "serde_json",
@@ -2963,6 +2966,7 @@ dependencies = [
  "maos-domain",
  "maos-spirit-abi",
  "maos-spirit-sdk",
+ "maos-tlog",
  "parking_lot",
  "ring",
  "rusqlite",
@@ -3067,6 +3071,7 @@ dependencies = [
  "hkdf 0.12.4",
  "maos-audit",
  "maos-domain",
+ "maos-tlog",
  "pgvector",
  "rusqlite",
  "serde",
@@ -3378,6 +3383,23 @@ dependencies = [
  "opentelemetry_sdk",
  "serde_json",
  "tokio",
+]
+
+[[package]]
+name = "maos-tlog"
+version = "1.1.0"
+dependencies = [
+ "base64",
+ "flate2",
+ "getrandom 0.3.4",
+ "hex",
+ "maos-audit",
+ "rusqlite",
+ "rustix",
+ "serde_json",
+ "sha2 0.10.9",
+ "tar",
+ "tempfile",
 ]
 
 [[package]]

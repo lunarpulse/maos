@@ -163,7 +163,7 @@ attempts_and_recovery:
 crash_points:                   # one case per row in the design's crash table; names exist only under feature crash-points
   mechanism: "the process stops at the named point, prints it, and the harness sends SIGKILL; fault points inject an I/O error instead"
   shipped_build: "built without the feature; a release check fails if any crash-point symbol is present"
-  case_owner: {"43.2": [K02], "43.3": [K01, K07, K20, K23], "43.4": [K03, K04, K05, K06, K19, K36], "43.6": [K14, K15, K16, K17, K34], "43.8": [K08, K09, K10, K11, K12, K13, K18, K21, K22, K32, K33, K35], "43.10": [K24, K25, K26, K27, K28, K38], "43.11": [K29, K30, K31, K37, K39]}
+  case_owner: {"43.3": [K01, K02, K07, K20, K23], "43.4": [K03, K04, K05, K06, K19, K36], "43.6": [K14, K15, K16, K17, K34], "43.8": [K08, K09, K10, K11, K12, K13, K18, K21, K22, K32, K33, K35], "43.10": [K24, K25, K26, K27, K28, K38], "43.11": [K29, K30, K31, K37, K39]}
   interim_rule: "from 43.3 until 43.8 lands, boot requeues accepted tasks and fails any task left running as interrupted_effect_unknown; 43.8 replaces that rule"
   external_assertions: "K12, K15 and K17 also assert from outside the process that no caller saw a terminal answer before the commit and that an answer already seen survives the restart unchanged"
   cases:

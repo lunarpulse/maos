@@ -418,9 +418,17 @@ fn every_noncall_writer_shape_classifies_from_its_measured_payload() {
             "task.complete",
             None,
             "distillate.redacted",
-            r#"{"principal_id":"operator","redacted_distillate_frame_id":"01ab:01ab:01ab:01ab:01ab:01ab:01ab:01ab"}"#,
+            r#"{"forget_intent_id":"01ab:01ab:01ab:01ab:01ab:01ab:01ab:01ab","redacted_distillate_frame_id":"02cd:02cd:02cd:02cd:02cd:02cd:02cd:02cd"}"#,
             0,
-            "sealed-segment distillate redaction, one principal (22-6)",
+            "atomic distillate redaction, one principal, names the forget intent (36.2-B)",
+        ),
+        (
+            "task.complete",
+            None,
+            "distillate.redacted",
+            r#"{"forget_intent_id":"01ab:01ab:01ab:01ab:01ab:01ab:01ab:01ab","redacted_distillate_frame_id":"02cd:02cd:02cd:02cd:02cd:02cd:02cd:02cd"}"#,
+            0,
+            "sealed-segment distillate redaction, one principal, names the forget intent (36.2-B)",
         ),
         (
             "task.complete",
@@ -437,6 +445,14 @@ fn every_noncall_writer_shape_classifies_from_its_measured_payload() {
             r#"{"redacted_frame_id":"01ab:01ab:01ab:01ab:01ab:01ab:01ab:01ab","original_kind":11}"#,
             0,
             "sealed-segment distillate redaction (22-6)",
+        ),
+        (
+            "task.complete",
+            None,
+            "distillate.redistill.requested",
+            r#"{"request":{"redacted_distillate_frame_id":"01ab01ab01ab01ab01ab01ab01ab01ab","writer_spirit_pid":7,"writer_boot_nonce":[42,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0],"surviving_source_log_ref":[]}}"#,
+            0,
+            "sealed scrub request in the first transaction (36.2-B)",
         ),
         (
             "task.complete",
@@ -1292,7 +1308,11 @@ fn real_forget_tombstones_survive_replay_sealed_and_trajectory_export() {
     }
     let entries =
         maos_audit::query_with_redaction(&db, maos_audit::AuditFilter::default()).unwrap();
-    let tombstone = entries.iter().find(|row| row.intent == "fixture").unwrap();
+    // A full-body scrub rewrites the intent column too (story 36.2-B).
+    let tombstone = entries
+        .iter()
+        .find(|row| row.intent == "frame.scrubbed")
+        .unwrap();
     assert_eq!(classify_fr4_row(tombstone), Fr4RowDisposition::Redacted);
     assert!(tombstone.redaction.is_some());
     assert!(!tombstone.payload.contains("CANARY"));

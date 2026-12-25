@@ -17,7 +17,7 @@ prepare() {
     local suffix=linux-amd64
     [[ "$CARCH" = aarch64 ]] && suffix=linux-arm64
     local f
-    for f in "maos-$suffix" "maosctl-$suffix" "maos-spirit-$suffix" "maos-registry-server-$suffix" "maos-wasm-runner-$suffix"; do
+    for f in SHA256SUMS "maos-$suffix" "maosctl-$suffix" "maos-spirit-$suffix" "maos-registry-server-$suffix" "maos-wasm-runner-$suffix"; do
         if [[ -L "$f" ]]; then
             cp --remove-destination "$(readlink -f "$f")" "$f"
         fi

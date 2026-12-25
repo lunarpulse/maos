@@ -632,26 +632,32 @@ pub enum AuditQuery {
     },
     /// Verify a sealed-export bundle.
     ///
-    /// Exactly one key source is required. `--pubkey` must already BE the key
+    /// One key source is required: `--pubkey`, `--seed`, or `--trust` alone (the trust file's
+    /// eligible manifest pins, each tried). `--pubkey` must already BE the key
     /// that signed: for a region-pinned bundle that is the region-derived key,
     /// not the operator's base audit key. `--seed` takes the base seed and
     /// DERIVES the expected key from the bundle's *claimed* region, which is the
     /// rule a third-party verifier should follow — never trust the
     /// `attester_pubkey` the artifact carries (R-RG1).
     #[command(group(
-        clap::ArgGroup::new("verify_key").required(true).args(["pubkey", "seed"])
+        clap::ArgGroup::new("verify_key").required(true).multiple(true).args(["pubkey", "seed", "trust"])
     ))]
     VerifyBundle {
         /// Path to bundle JSON file.
         bundle: std::path::PathBuf,
         /// Hex-encoded Ed25519 public key, or path to a .hex file. For a
         /// region-pinned bundle this MUST be the region-derived key.
-        #[arg(long)]
+        #[arg(long, conflicts_with = "seed")]
         pubkey: Option<String>,
         /// Path to the base audit signing key/seed. The verify key is derived
         /// from it and the bundle's claimed region.
         #[arg(long)]
         seed: Option<std::path::PathBuf>,
+        /// A `maos.verifier-trust.v1` file, kept outside the bundle's directory. Its
+        /// `accept_algorithms` is the list of signature algorithms the verifier accepts; without
+        /// it only Ed25519 is accepted. A signature block naming any other algorithm is refused. The key from `--seed`/`--pubkey` must also be pinned in it for use `manifest` and not retired.
+        #[arg(long)]
+        trust: Option<std::path::PathBuf>,
     },
     /// Story 22-6 — seal the oldest prefix of the Transparency Log into a signed segment now.
     ///
@@ -665,7 +671,10 @@ pub enum AuditQuery {
     /// Reports a missing, reordered or forked segment, a digest that does not match its file
     /// and, when a key is given, a signature that does not verify. A gap is explained only by
     /// an `audit.segment.expired` row in the Transparency Log (`--log`, default the
-    /// `transparency.sqlite` beside the directory). Exit 0 intact, 1 broken, 2 input error.
+    /// `transparency.sqlite` beside the directory). Exit 0 intact with every signature
+    /// verified, 1 broken or a signature refused, 2 input error. With no key (`--seed` or
+    /// `--pubkey`) the structure is still checked, but the command exits 2 and states that
+    /// signatures were not checked: no key, no pass.
     VerifySegments {
         /// The `segments` directory (manifests and segment files).
         dir: std::path::PathBuf,
@@ -678,6 +687,42 @@ pub enum AuditQuery {
         /// Path to the base audit signing key; each manifest's key is derived from its region.
         #[arg(long)]
         seed: Option<std::path::PathBuf>,
+        /// A `maos.verifier-trust.v1` file, kept outside the segment directory. Its
+        /// `accept_algorithms` is the list of signature algorithms the verifier accepts; without
+        /// it only Ed25519 is accepted. The key from `--seed`/`--pubkey` must also be pinned in it for
+        /// use `manifest` and not retired.
+        #[arg(long)]
+        trust: Option<std::path::PathBuf>,
+    },
+    /// Story 36.2-C — write the verifier trust file (`maos.verifier-trust.v1`) of this Host.
+    ///
+    /// Pins the evidence key (use `checkpoint` and `receipt`: it signs notes, receipts and the
+    /// bundle index) and the base audit key (use `manifest`: it signs segment manifests), under the
+    /// origin `maos/tlog/v1/<log id>`. The policy is Ed25519 and one valid signature unless
+    /// `--accept-algorithms` / `--required-signatures` or the Host's
+    /// `MAOS_AUDIT_ACCEPT_ALGORITHMS` / `MAOS_AUDIT_REQUIRED_SIGNATURES` set another. The key
+    /// pair comes from the audit seed (`--seed`, `MAOS_AUDIT_KEY` or the default location), with
+    /// the region derivation when the Host has a region (`--region`, else `MAOS_REGION_HOME`).
+    /// Prints the path and key id of every pinned key. Exit 0 written, 2 input or key error.
+    TrustFile {
+        /// The log id: 32 lowercase hex characters.
+        #[arg(long)]
+        log_id: String,
+        /// Path to the audit signing key/seed (default: `MAOS_AUDIT_KEY`, then the default location).
+        #[arg(long)]
+        seed: Option<std::path::PathBuf>,
+        /// The Host's home region tag; the keys are region-derived when it is set.
+        #[arg(long)]
+        region: Option<String>,
+        /// Comma-separated accepted signature algorithms (default Ed25519).
+        #[arg(long)]
+        accept_algorithms: Option<String>,
+        /// Valid signatures a head needs, 1 to 16 (default 1).
+        #[arg(long)]
+        required_signatures: Option<String>,
+        /// Where to write the file (default: standard output).
+        #[arg(long)]
+        output: Option<std::path::PathBuf>,
     },
     /// `j1-crosshost-2c` AC2.2 — reconcile two independently-signed halves of one
     /// cross-host run and, optionally, emit a signed two-host receipt.

@@ -9,7 +9,7 @@ use std::fs;
 use std::path::Path;
 use std::process::Command;
 
-use maos_audit::release_verify::{generate_sha256sums, sha256_hex};
+use maos_audit::release_verify::{generate_sha256sums, sha256_hex, sign_sha256sums};
 use serde::Serialize;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -77,11 +77,192 @@ pub struct Report {
     pub manifest: String,
 }
 
+/// Story 36.7: the generator and checker of SBOM and SLSA provenance companions. It reads
+/// the committed subject inventory; see its module docstring for the rules it enforces.
+const EVIDENCE_TOOL: &str = "packaging/release-evidence.py";
+const VERIFIER_TOOL: &str = "packaging/verify-release.py";
+const RELEASE_WORKFLOW: &str = ".github/workflows/release.yml";
+const BINARY_SUMS: &str = "SHA256SUMS";
+const PACKAGE_SUMS: &str = "SHA256SUMS-packages";
+
+/// What `--evidence` covers.
+///
+/// * `Rehearsal` (`--evidence`): the whole release on this host, all four subject classes,
+///   signed with a throw-away key that is generated first and embedded in the built binaries,
+///   then checked by the shipped `verify-release.py --require-evidence`. Publishes nothing.
+/// * `Binaries` and `Packages` (`--evidence-phase`): the two phases of the tag workflow, which
+///   owns the signing key and the native package builds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EvidencePhase {
+    Rehearsal,
+    Binaries,
+    Packages,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct Evidence<'a> {
+    pub phase: EvidencePhase,
+    pub release_name: &'a str,
+}
+
+/// Run a command; its stdout goes to stderr so `--json` keeps one document on stdout.
+fn run_tool(program: &str, args: &[&str], envs: &[(&str, &str)]) -> Result<(), String> {
+    let status = Command::new(program)
+        .args(args)
+        .envs(envs.iter().copied())
+        .stdout(std::io::stderr())
+        .status()
+        .map_err(|error| format!("launch {program}: {error}"))?;
+    if status.success() {
+        Ok(())
+    } else {
+        Err(format!("{program} {} exited with {status}", args.join(" ")))
+    }
+}
+
+fn run_evidence_tool(args: &[&str]) -> Result<(), String> {
+    let mut full = vec![EVIDENCE_TOOL];
+    full.extend_from_slice(args);
+    run_tool("python3", &full, &[]).map_err(|error| format!("release evidence refused: {error}"))
+}
+
+fn generate_binary_evidence(dist: &str, targets: &str, release_name: &str) -> Result<(), String> {
+    run_evidence_tool(&[
+        "generate",
+        "--step",
+        "binaries",
+        "--dist-dir",
+        dist,
+        "--release",
+        release_name,
+        "--targets",
+        targets,
+    ])
+}
+
+/// Sign `sums` with the release signer (`sign_sha256sums`, as `release-verify --sign`).
+fn sign_with_seed(dist_dir: &Path, sums: &str, seed: &[u8; 32]) -> Result<(), String> {
+    let bytes = fs::read(dist_dir.join(sums)).map_err(|e| format!("read {sums}: {e}"))?;
+    fs::write(
+        dist_dir.join(format!("{sums}.sig")),
+        sign_sha256sums(&bytes, seed),
+    )
+    .map_err(|e| format!("write {sums}.sig: {e}"))
+}
+
+/// The whole release on this host, rehearsed. The throw-away key exists before the build and
+/// its public half is embedded in the five binaries, so the staged native `maosctl` verifies
+/// the rehearsal signature itself.
+fn rehearse(dist_dir: &Path, dist: &str, target: &str, release_name: &str) -> Result<(), String> {
+    let suffix = resolve_targets(&[target])?[0].suffix;
+    let mut seed = [0u8; 32];
+    fs::File::open("/dev/urandom")
+        .and_then(|mut random| std::io::Read::read_exact(&mut random, &mut seed))
+        .map_err(|e| format!("rehearsal seed: {e}"))?;
+    let pubkey = hex::encode(maos_audit::sealed_export::derive_pubkey(&seed));
+
+    run_evidence_tool(&["preflight", "--workflow", RELEASE_WORKFLOW])?;
+    build_and_stage(dist_dir, &[target], &[("MAOS_RELEASE_PUBKEY", &pubkey)])?;
+    generate_manifest(dist_dir, &[target])?;
+    generate_binary_evidence(dist, target, release_name)?;
+    sign_with_seed(dist_dir, BINARY_SUMS, &seed)?;
+
+    let maosctl = dist_dir.join(format!("maosctl-{suffix}"));
+    let maosctl_text = maosctl.to_str().ok_or("maosctl path is not UTF-8")?;
+    run_tool("chmod", &["+x", maosctl_text], &[])?;
+    run_tool(
+        maosctl_text,
+        &["install", "--from-local", dist, "--verify-only"],
+        &[],
+    )?;
+    let absolute = fs::canonicalize(dist_dir).map_err(|e| format!("resolve {dist}: {e}"))?;
+    let recipes = dist_dir.join("recipes");
+    crate::render_packages::run(
+        dist,
+        recipes.to_str().ok_or("recipes path is not UTF-8")?,
+        maosctl_text,
+        Some(&format!("file://{}", absolute.display())),
+    )?;
+    fs::copy(
+        recipes.join("verify-release.py"),
+        dist_dir.join("verify-release.py"),
+    )
+    .map_err(|e| format!("stage verify-release.py: {e}"))?;
+    let packages = format!("{dist}/packages");
+    fs::create_dir_all(&packages).map_err(|e| format!("create {packages}: {e}"))?;
+    for format in ["deb", "rpm-ubuntu"] {
+        run_tool(
+            "packaging/build-packages.sh",
+            &[dist, format, &packages],
+            &[],
+        )?;
+    }
+    let arch = format!("--arch={}", suffix.trim_start_matches("linux-"));
+    run_tool(
+        "python3",
+        &["packaging/assemble-release-packaging.py", dist, &arch],
+        &[],
+    )?;
+    run_evidence_tool(&[
+        "generate",
+        "--step",
+        "packages",
+        "--dist-dir",
+        dist,
+        "--release",
+        release_name,
+        "--targets",
+        target,
+    ])?;
+    sign_with_seed(dist_dir, PACKAGE_SUMS, &seed)?;
+    run_tool(
+        "python3",
+        &[
+            VERIFIER_TOOL,
+            "--directory",
+            dist,
+            "--pubkey",
+            &pubkey,
+            "--require-evidence",
+        ],
+        &[],
+    )?;
+    run_evidence_tool(&[
+        "check",
+        "--dist-dir",
+        dist,
+        "--sums",
+        BINARY_SUMS,
+        "--sums",
+        PACKAGE_SUMS,
+        "--targets",
+        target,
+    ])
+}
+
+/// A rehearsal builds and packages natively and stages in a directory it creates itself.
+fn refuse_unsupported_rehearsal(targets: &[&str], dist_dir: &Path) -> Result<(), String> {
+    let host = host_target()?;
+    if targets != [host.as_str()] || !host.contains("linux") {
+        return Err(format!(
+            "--evidence rehearses natively: request exactly the host's Linux target (host is {host})"
+        ));
+    }
+    if fs::read_dir(dist_dir).is_ok_and(|mut entries| entries.next().is_some()) {
+        return Err(format!(
+            "--evidence stages in a directory it creates: {} is not empty; pass a new --dist-dir",
+            dist_dir.display()
+        ));
+    }
+    Ok(())
+}
+
 pub fn run(
     manifest_only: bool,
     dist_dir: &str,
     requested_targets: &[String],
     json: bool,
+    evidence: Option<Evidence<'_>>,
 ) -> Result<(), String> {
     let targets = if requested_targets.is_empty() {
         vec![host_target()?]
@@ -89,13 +270,50 @@ pub fn run(
         requested_targets.to_vec()
     };
     let target_refs: Vec<&str> = targets.iter().map(String::as_str).collect();
-    let dist_dir = Path::new(dist_dir);
+    let dist_path = Path::new(dist_dir);
+    let csv = target_refs.join(",");
+
+    if let Some(evidence) = evidence {
+        match evidence.phase {
+            EvidencePhase::Rehearsal => {
+                if manifest_only {
+                    return Err("--evidence rehearses a build; it cannot be --manifest-only".into());
+                }
+                refuse_unsupported_rehearsal(&target_refs, dist_path)?;
+                rehearse(dist_path, dist_dir, target_refs[0], evidence.release_name)?;
+                eprintln!("release-dry-run: PASS — full release evidence rehearsed in {dist_dir}");
+                return Ok(());
+            }
+            EvidencePhase::Packages => {
+                run_evidence_tool(&["preflight", "--workflow", RELEASE_WORKFLOW])?;
+                run_evidence_tool(&[
+                    "generate",
+                    "--step",
+                    "packages",
+                    "--dist-dir",
+                    dist_dir,
+                    "--release",
+                    evidence.release_name,
+                    "--targets",
+                    &csv,
+                ])?;
+                eprintln!("release-dry-run: PASS — packages evidence written in {dist_dir}");
+                return Ok(());
+            }
+            EvidencePhase::Binaries => {
+                run_evidence_tool(&["preflight", "--workflow", RELEASE_WORKFLOW])?;
+            }
+        }
+    }
 
     if !manifest_only {
-        build_and_stage(dist_dir, &target_refs)?;
+        build_and_stage(dist_path, &target_refs, &[])?;
     }
-    let mut report = generate_manifest(dist_dir, &target_refs)?;
+    let mut report = generate_manifest(dist_path, &target_refs)?;
     report.manifest_only = manifest_only;
+    if let Some(evidence) = evidence {
+        generate_binary_evidence(dist_dir, &csv, evidence.release_name)?;
+    }
 
     if json {
         println!(
@@ -164,7 +382,12 @@ pub fn generate_manifest(dist_dir: &Path, requested_targets: &[&str]) -> Result<
     })
 }
 
-fn build_and_stage(dist_dir: &Path, requested_targets: &[&str]) -> Result<(), String> {
+/// `envs` reach every cargo build (the rehearsal embeds its throw-away public key this way).
+fn build_and_stage(
+    dist_dir: &Path,
+    requested_targets: &[&str],
+    envs: &[(&str, &str)],
+) -> Result<(), String> {
     let targets = resolve_targets(requested_targets)?;
     fs::create_dir_all(dist_dir)
         .map_err(|error| format!("create dist directory {}: {error}", dist_dir.display()))?;
@@ -175,6 +398,7 @@ fn build_and_stage(dist_dir: &Path, requested_targets: &[&str]) -> Result<(), St
     for target in targets {
         for artifact in ARTIFACTS {
             let mut command = Command::new("cargo");
+            command.envs(envs.iter().copied());
             command.args([
                 "build",
                 "--release",
@@ -291,6 +515,15 @@ fn remove_if_present(path: &Path) -> Result<(), String> {
 pub fn clean_staged_release_outputs(dist_dir: &Path) -> Result<(), String> {
     for filename in expected_artifacts(TARGETS) {
         remove_if_present(&dist_dir.join(filename))?;
+    }
+    // Evidence companions of an earlier run would sit unlisted beside a fresh manifest.
+    if let Ok(entries) = fs::read_dir(dist_dir) {
+        for entry in entries.flatten() {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if name.ends_with(".cdx.json") || name.ends_with(".provenance.intoto.json") {
+                remove_if_present(&entry.path())?;
+            }
+        }
     }
     for stale in MANIFEST_OUTPUTS {
         remove_if_present(&dist_dir.join(stale))?;

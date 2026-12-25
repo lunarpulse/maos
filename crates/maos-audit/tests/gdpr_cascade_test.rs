@@ -121,6 +121,27 @@ fn count_redaction_markers(
     tl: &Arc<maos_kernel_core::iac::transparency_log::TransparencyLogAdapter>,
     principal: &str,
 ) -> usize {
+    // A marker names the forget intent of the principal, never the principal (story 36.2-B,
+    // OD-14 A): find that intent frame, then the markers that name it.
+    let key = maos_kernel_core::iac::transparency_log::TransparencyLogAdapter::grouped_hex(
+        principal.as_bytes(),
+    );
+    let intents: Vec<String> = tl
+        .query_frames(maos_kernel_core::iac::transparency_log::FrameFilter {
+            intent: Some("principal.forget.intent".into()),
+            ..Default::default()
+        })
+        .unwrap()
+        .into_iter()
+        .filter(|e| String::from_utf8_lossy(&e.payload_redacted).contains(&key))
+        .map(|e| {
+            e.frame_id
+                .chunks(2)
+                .map(|c| format!("{:02x}{:02x}", c[0], c[1]))
+                .collect::<Vec<_>>()
+                .join(":")
+        })
+        .collect();
     let entries = tl
         .query_frames(maos_kernel_core::iac::transparency_log::FrameFilter {
             kind: Some(maos_kernel_core::iac::transparency_log::FrameKind::TaskComplete),
@@ -131,8 +152,10 @@ fn count_redaction_markers(
         .into_iter()
         .filter(|e| {
             e.intent == "distillate.redacted"
-                && String::from_utf8_lossy(&e.payload_redacted)
-                    .contains(&format!("\"principal_id\":\"{}\"", principal))
+                && intents.iter().any(|id| {
+                    String::from_utf8_lossy(&e.payload_redacted)
+                        .contains(&format!("\"forget_intent_id\":\"{id}\""))
+                })
         })
         .count()
 }
@@ -189,8 +212,26 @@ fn forget_removes_principal_and_marks_distillate() {
         "principal data must be removed from queryable surface"
     );
 
-    // Redaction marker present.
+    // Redaction marker present, naming the forget intent and no principal (story 36.2-B, OD-14 A).
     assert_eq!(count_redaction_markers(&tl, principal), 1);
+    let rows = maos_audit::query(&db_path, maos_audit::AuditFilter::default()).unwrap();
+    let markers: Vec<_> = rows
+        .iter()
+        .filter(|row| row.intent == "distillate.redacted")
+        .collect();
+    assert_eq!(markers.len(), 1);
+    assert!(
+        !markers[0].payload.contains(principal),
+        "{}",
+        markers[0].payload
+    );
+    // The writer-shape table names the field: a marker of another shape would read as a call.
+    assert_eq!(
+        maos_audit::classify_fr4_row(markers[0]),
+        maos_audit::Fr4RowDisposition::NonCallKernelEvent,
+        "{}",
+        markers[0].payload
+    );
 
     // Canary must not survive in any distillate body bytes.
     assert!(

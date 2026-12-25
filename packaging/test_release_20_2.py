@@ -106,12 +106,17 @@ class ReleaseControls(unittest.TestCase):
         for source, target in [('homebrew/maos.rb', 'maos.rb'), ('aur/PKGBUILD', 'PKGBUILD'),
                                ('rpm/maos.spec', 'maos.spec'), ('verify-release.py', 'verify-release.py')]:
             shutil.copyfile(ROOT/'packaging'/source, recipes/target)
-        assembly.assemble(self.dist)
+        # The standalone evidence verifier is a separate story's file; its bytes here are a
+        # labelled stand-in for the test only, never committed under tools/.
+        evidence_verifier = self.dist/'synthetic-evidence-verifier.py'
+        evidence_verifier.write_bytes(b'# synthetic stand-in for the test\n')
+        assembly.assemble(self.dist, verifier_source=evidence_verifier)
         manifest = (self.dist/'SHA256SUMS-packages').read_bytes()
         self.sign(manifest)
         names = [line.split('  ')[1] for line in manifest.decode().splitlines()]
-        verifier.verify(self.dist, self.pubkey, names)
-        for name in ['verify-release.py', 'maos.rb', 'PKGBUILD', 'maos.spec', 'debian-recipes.tar.gz']:
+        self.assertIn('maos-verify-evidence.py', names)
+        verifier.verify(self.dist, self.pubkey, names, sums=('SHA256SUMS',))
+        for name in ['verify-release.py', 'maos-verify-evidence.py', 'maos.rb', 'PKGBUILD', 'maos.spec', 'debian-recipes.tar.gz']:
             with self.subTest(asset=name):
                 original = (self.dist/name).read_bytes()
                 (self.dist/name).write_bytes(original+b'changed asset')
@@ -210,7 +215,9 @@ class ReleaseControls(unittest.TestCase):
             manifest.append(f'{hashlib.sha256(content).hexdigest()}  {name}\n')
         data = ''.join(manifest).encode()
         signature = self.key.sign(hashlib.sha256(data).digest())
-        (stage/'SHA256SUMS').write_bytes(data)
+        # makepkg links every source into $srcdir, the manifest included.
+        (cache/'SHA256SUMS').write_bytes(data)
+        (stage/'SHA256SUMS').symlink_to(cache/'SHA256SUMS')
         (stage/'SHA256SUMS.sig').write_bytes(signature)
         (stage/'SHA256SUMS.ed25519').write_bytes(signature)
         with self.assertRaisesRegex(ValueError, 'not a regular artifact'):
@@ -225,7 +232,7 @@ class ReleaseControls(unittest.TestCase):
                                 env=environment, capture_output=True, text=True)
         self.assertEqual(result.returncode, 0, result.stdout+result.stderr)
         self.assertTrue(all((stage/name).is_file() and not (stage/name).is_symlink()
-                            for name in names))
+                            for name in names + ['SHA256SUMS']))
         verifier.verify(stage, self.pubkey, names)
         regular = subprocess.run(['bash', '-euc', 'source "$1"; CARCH=x86_64; prepare',
                                   'bash', str(stage/'PKGBUILD')], cwd=stage,

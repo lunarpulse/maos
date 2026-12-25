@@ -3334,14 +3334,37 @@ fn audit_dispatch(query_kind: &Option<AuditQuery>, color: ColorChoice) -> ExitCo
             bundle,
             pubkey,
             seed,
-        }) => audit_verify_bundle(bundle, pubkey.as_deref(), seed.as_ref()),
+            trust,
+        }) => audit_verify_bundle(bundle, pubkey.as_deref(), seed.as_ref(), trust.as_ref()),
         Some(AuditQuery::Rotate) => audit_rotate(),
         Some(AuditQuery::VerifySegments {
             dir,
             log,
             pubkey,
             seed,
-        }) => audit_verify_segments(dir, log.as_ref(), pubkey.as_deref(), seed.as_ref()),
+            trust,
+        }) => audit_verify_segments(
+            dir,
+            log.as_ref(),
+            pubkey.as_deref(),
+            seed.as_ref(),
+            trust.as_ref(),
+        ),
+        Some(AuditQuery::TrustFile {
+            log_id,
+            seed,
+            region,
+            accept_algorithms,
+            required_signatures,
+            output,
+        }) => audit_trust_file(
+            log_id,
+            seed.as_ref(),
+            region.as_deref(),
+            accept_algorithms.as_deref(),
+            required_signatures.as_deref(),
+            output.as_ref(),
+        ),
         Some(AuditQuery::ReconcileHosts {
             bundle_a,
             pubkey_a,
@@ -4071,9 +4094,9 @@ fn journal_run_capture_row(
     boot_nonce: u64,
     payload: &[u8],
 ) -> Result<[u8; 16], String> {
-    let conn = rusqlite::Connection::open_with_flags(
+    let conn = maos_iac::adapter::transparency_log::open_log_connection(
         db_path,
-        rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        maos_iac::adapter::transparency_log::LogRole::Segment,
     )
     .map_err(|e| {
         format!(
@@ -4273,11 +4296,82 @@ fn read_pubkey_arg(pubkey_arg: &str) -> Result<[u8; 32], String> {
         })
 }
 
+/// Story 36.2-C (E36-REQ-62) — the signature algorithms a verify verb accepts: Ed25519 alone
+/// unless `--trust` names a `maos.verifier-trust.v1` file, whose `accept_algorithms` is then the
+/// list (it may be empty: every signature then fails the policy). The trust file is delivered
+/// outside the artifact: one inside `artifact_dir` is refused (`trust_inside_bundle`).
+fn load_trust(
+    trust: Option<&PathBuf>,
+    artifact_dir: Option<&std::path::Path>,
+) -> Result<Option<maos_audit::trust_file::TrustFile>, String> {
+    let Some(path) = trust else {
+        return Ok(None);
+    };
+    // The rule is about a directory artifact (a segment directory, or the directory a segment
+    // manifest sits in); a single-file audit bundle has no directory of its own.
+    if let Some(artifact_dir) = artifact_dir {
+        let dir = if artifact_dir.as_os_str().is_empty() {
+            std::path::Path::new(".")
+        } else {
+            artifact_dir
+        };
+        if let (Ok(trust_abs), Ok(dir_abs)) =
+            (std::fs::canonicalize(path), std::fs::canonicalize(dir))
+        {
+            if trust_abs.starts_with(&dir_abs) {
+                return Err(format!(
+                    "trust_inside_bundle: the trust file {} lies inside {}; a trust file is delivered outside the artifact",
+                    path.display(),
+                    dir.display()
+                ));
+            }
+        }
+    }
+    maos_audit::trust_file::TrustFile::load(path)
+        .map(Some)
+        .map_err(|e| match e {
+            maos_audit::trust_file::TrustFileError::Unreadable(why) => {
+                format!("input_unreadable: trust file {}: {why}", path.display())
+            }
+            maos_audit::trust_file::TrustFileError::Limit(why) => {
+                format!("input_limit: trust file {}: {why}", path.display())
+            }
+        })
+}
+
+/// The accepted algorithms: the trust file's list, else Ed25519 alone.
+fn accepted_algorithms(
+    trust: Option<&maos_audit::trust_file::TrustFile>,
+) -> Vec<maos_audit::signature::Algorithm> {
+    trust.map_or_else(
+        || maos_audit::signature::DEFAULT_ACCEPT.to_vec(),
+        |file| file.accept_algorithms.clone(),
+    )
+}
+
+/// With `--trust`, the operator's key must be a pin of use `manifest` that is not retired:
+/// the file, not the command line, says which keys it vouches for.
+fn manifest_pin_problem(
+    trust: Option<&maos_audit::trust_file::TrustFile>,
+    key: &[u8; 32],
+) -> Option<String> {
+    let file = trust?;
+    if file.pins_manifest_key(key) {
+        None
+    } else {
+        Some(format!(
+            "key {} is not pinned for use manifest (or is retired) in the trust file",
+            maos_audit::signature::key_id(maos_audit::signature::Algorithm::Ed25519, key)
+        ))
+    }
+}
+
 /// FR44 — verify a sealed-export bundle.
 fn audit_verify_bundle(
     bundle: &PathBuf,
     pubkey_arg: Option<&str>,
     seed_path: Option<&PathBuf>,
+    trust: Option<&PathBuf>,
 ) -> ExitCode {
     // Read bundle
     let bundle_bytes = match std::fs::read_to_string(bundle) {
@@ -4289,13 +4383,29 @@ fn audit_verify_bundle(
     };
     // Story 22-6 (D-22-6-03 A): a `maos.audit-segment.v1` manifest is verified against its
     // sibling segment file; every other document takes the unchanged bundle path below.
-    if serde_json::from_str::<serde_json::Value>(&bundle_bytes)
+    let is_segment = serde_json::from_str::<serde_json::Value>(&bundle_bytes)
         .ok()
         .and_then(|doc| doc.get("schema_version")?.as_str().map(str::to_owned))
         .as_deref()
-        == Some(maos_audit::segment::SEGMENT_SCHEMA)
-    {
-        return audit_verify_segment(bundle, &bundle_bytes, pubkey_arg, seed_path);
+        == Some(maos_audit::segment::SEGMENT_SCHEMA);
+    let artifact_dir = is_segment.then(|| bundle.parent().unwrap_or(std::path::Path::new("")));
+    let trust_file = match load_trust(trust, artifact_dir) {
+        Ok(file) => file,
+        Err(e) => {
+            eprintln!("maosctl: audit verify-bundle — {e}");
+            return ExitCode::from(2);
+        }
+    };
+    let accept = accepted_algorithms(trust_file.as_ref());
+    if is_segment {
+        return audit_verify_segment(
+            bundle,
+            &bundle_bytes,
+            pubkey_arg,
+            seed_path,
+            &accept,
+            trust_file.as_ref(),
+        );
     }
 
     let bundle: maos_audit::sealed_export::AuditBundle = match serde_json::from_str(&bundle_bytes) {
@@ -4306,28 +4416,57 @@ fn audit_verify_bundle(
         }
     };
 
-    let pubkey_bytes = match resolve_verify_key(&bundle, pubkey_arg, seed_path) {
-        Ok(k) => k,
-        Err(e) => {
-            eprintln!("maosctl: audit verify-bundle — {e}");
-            return ExitCode::from(2);
+    let keys: Vec<[u8; 32]> = if pubkey_arg.is_some() || seed_path.is_some() {
+        match resolve_verify_key(&bundle, pubkey_arg, seed_path) {
+            Ok(key) => {
+                if let Some(problem) = manifest_pin_problem(trust_file.as_ref(), &key) {
+                    eprintln!("maosctl: audit verify-bundle — verification failed: {problem}");
+                    return ExitCode::from(1);
+                }
+                vec![key]
+            }
+            Err(e) => {
+                eprintln!("maosctl: audit verify-bundle — {e}");
+                return ExitCode::from(2);
+            }
+        }
+    } else {
+        match trust_pins(trust_file.as_ref()) {
+            Some(pins) => pins,
+            None => {
+                eprintln!("{NO_VERIFY_KEY}");
+                return ExitCode::from(2);
+            }
         }
     };
-
-    match maos_audit::sealed_export::verify_bundle(&bundle, &pubkey_bytes) {
-        Ok(()) => {
-            eprintln!(
-                "maosctl: audit verify-bundle — OK ({} entries, seq {})",
-                bundle.entries.len(),
-                bundle.freshness.export_seq,
-            );
-            ExitCode::SUCCESS
-        }
-        Err(e) => {
-            eprintln!("maosctl: audit verify-bundle — verification failed: {e}");
-            ExitCode::from(1)
+    // Every pinned manifest key is tried: one of them may be the one that signed.
+    let mut last = None;
+    for key in &keys {
+        match maos_audit::sealed_export::verify_bundle_accepting(&bundle, key, &accept) {
+            Ok(()) => {
+                eprintln!(
+                    "maosctl: audit verify-bundle — OK ({} entries, seq {})",
+                    bundle.entries.len(),
+                    bundle.freshness.export_seq,
+                );
+                return ExitCode::SUCCESS;
+            }
+            Err(e) => last = Some(e.to_string()),
         }
     }
+    eprintln!(
+        "maosctl: audit verify-bundle — verification failed: {}",
+        last.unwrap_or_default()
+    );
+    ExitCode::from(1)
+}
+
+const NO_VERIFY_KEY: &str = "maosctl: audit verify-bundle — one of --pubkey, --seed or --trust (a file with a manifest pin) is required";
+
+/// The eligible manifest pins of a trust file, or `None` when there is no file or it pins none.
+fn trust_pins(trust: Option<&maos_audit::trust_file::TrustFile>) -> Option<Vec<[u8; 32]>> {
+    let pins = trust?.manifest_pins();
+    (!pins.is_empty()).then_some(pins)
 }
 
 /// Story 22-6 — the verification key for a manifest claiming `region`, from exactly one
@@ -4352,6 +4491,8 @@ fn audit_verify_segment(
     text: &str,
     pubkey_arg: Option<&str>,
     seed_path: Option<&PathBuf>,
+    accept: &[maos_audit::signature::Algorithm],
+    trust: Option<&maos_audit::trust_file::TrustFile>,
 ) -> ExitCode {
     let manifest = match maos_audit::segment::parse_manifest(text.as_bytes()) {
         Ok(manifest) => manifest,
@@ -4360,34 +4501,59 @@ fn audit_verify_segment(
             return ExitCode::from(2);
         }
     };
-    let key = match segment_verify_key(manifest.region.as_deref(), pubkey_arg, seed_path) {
-        Ok(key) => key,
-        Err(e) => {
-            eprintln!("maosctl: audit verify-bundle — {e}");
-            return ExitCode::from(2);
+    let keys: Vec<[u8; 32]> = if pubkey_arg.is_some() || seed_path.is_some() {
+        match segment_verify_key(manifest.region.as_deref(), pubkey_arg, seed_path) {
+            Ok(key) => {
+                if let Some(problem) = manifest_pin_problem(trust, &key) {
+                    eprintln!("maosctl: audit verify-bundle — verification failed: {problem}");
+                    return ExitCode::from(1);
+                }
+                vec![key]
+            }
+            Err(e) => {
+                eprintln!("maosctl: audit verify-bundle — {e}");
+                return ExitCode::from(2);
+            }
+        }
+    } else {
+        match trust_pins(trust) {
+            Some(pins) => pins,
+            None => {
+                eprintln!("{NO_VERIFY_KEY}");
+                return ExitCode::from(2);
+            }
         }
     };
-    match maos_audit::segment::verify_segment(manifest_path, &key) {
-        Ok(manifest) => {
-            eprintln!(
-                "maosctl: audit verify-bundle — OK (segment {}, {} rows, insertion ids {}..={})",
-                manifest.seq, manifest.row_count, manifest.first_rowid, manifest.last_rowid
-            );
-            ExitCode::SUCCESS
-        }
-        Err(e) => {
-            eprintln!("maosctl: audit verify-bundle — verification failed: {e}");
-            ExitCode::from(1)
+    // Every pinned manifest key is tried: one of them may be the one that signed.
+    let mut last = None;
+    for key in &keys {
+        match maos_audit::segment::verify_segment_accepting(manifest_path, key, accept) {
+            Ok(manifest) => {
+                eprintln!(
+                    "maosctl: audit verify-bundle — OK (segment {}, {} rows, insertion ids {}..={})",
+                    manifest.seq, manifest.row_count, manifest.first_rowid, manifest.last_rowid
+                );
+                return ExitCode::SUCCESS;
+            }
+            Err(e) => last = Some(e.to_string()),
         }
     }
+    eprintln!(
+        "maosctl: audit verify-bundle — verification failed: {}",
+        last.unwrap_or_default()
+    );
+    ExitCode::from(1)
 }
 
-/// Story 22-6 (D-22-6-05 A) — `maosctl audit verify-segments <dir>`.
+/// Story 22-6 (D-22-6-05 A) — `maosctl audit verify-segments <dir>`. Story 36.2-C (OD-5 A):
+/// no key, no pass. The chain is still checked without a key, but the command then exits 2 and
+/// says signatures were not checked; it exits 0 only when every manifest's signature verified.
 fn audit_verify_segments(
     dir: &std::path::Path,
     log: Option<&PathBuf>,
     pubkey_arg: Option<&str>,
     seed_path: Option<&PathBuf>,
+    trust: Option<&PathBuf>,
 ) -> ExitCode {
     if !dir.is_dir() {
         eprintln!(
@@ -4396,6 +4562,14 @@ fn audit_verify_segments(
         );
         return ExitCode::from(2);
     }
+    let trust_file = match load_trust(trust, Some(dir)) {
+        Ok(file) => file,
+        Err(e) => {
+            eprintln!("maosctl: audit verify-segments — {e}");
+            return ExitCode::from(2);
+        }
+    };
+    let accept = accepted_algorithms(trust_file.as_ref());
     let seed = match seed_path {
         Some(path) => match maos_domain::audit_key::load_audit_key_seed(&Some(path.clone())) {
             Ok(seed) => Some(seed),
@@ -4431,28 +4605,190 @@ fn audit_verify_segments(
         },
         None => Vec::new(),
     };
-    let checked = seed.is_some() || fixed.is_some();
+    // Manifests no key could be found for (no key given, or a region the seed cannot derive).
+    let unchecked = std::cell::Cell::new(0usize);
+    let unpinned = std::cell::RefCell::new(Vec::<String>::new());
+    let keyed = seed.is_some() || fixed.is_some();
+    // `--trust` alone: the file's eligible manifest pins are the keys, all tried per manifest.
+    let pins = if keyed {
+        Vec::new()
+    } else {
+        trust_pins(trust_file.as_ref()).unwrap_or_default()
+    };
     let key_for = |manifest: &maos_audit::segment::SegmentManifest| -> Option<[u8; 32]> {
-        seed.as_ref()
+        if !keyed && !pins.is_empty() {
+            return pins
+                .iter()
+                .copied()
+                .find(|key| {
+                    maos_audit::segment::verify_manifest_signature_accepting(manifest, key, &accept)
+                        .is_ok()
+                })
+                .or_else(|| pins.first().copied());
+        }
+        let key = seed
+            .as_ref()
             .and_then(|seed| {
                 maos_audit::segment::expected_pubkey(seed, manifest.region.as_deref()).ok()
             })
-            .or(fixed)
+            .or(fixed);
+        match key {
+            None => {
+                unchecked.set(unchecked.get() + 1);
+                None
+            }
+            Some(key) => match manifest_pin_problem(trust_file.as_ref(), &key) {
+                // A key the trust file does not vouch for checks nothing: the segment is
+                // reported, and verified no further.
+                Some(problem) => {
+                    unpinned
+                        .borrow_mut()
+                        .push(format!("segment {}: {problem}", manifest.seq));
+                    None
+                }
+                None => Some(key),
+            },
+        }
     };
-    let report = maos_audit::segment::verify_chain(dir, &expired, &key_for);
-    if report.problems.is_empty() {
-        eprintln!(
-            "maosctl: audit verify-segments — OK ({} segments, {} expired gap(s) explained, signatures {})",
-            report.segments,
-            report.explained_gaps,
-            if checked { "verified" } else { "not checked (no --seed/--pubkey)" }
-        );
-        ExitCode::SUCCESS
-    } else {
-        for problem in &report.problems {
+    let report = maos_audit::segment::verify_chain_accepting(dir, &expired, &key_for, &accept);
+    let no_key = !keyed && pins.is_empty();
+    if !report.problems.is_empty() || !unpinned.borrow().is_empty() {
+        for problem in report.problems.iter().chain(unpinned.borrow().iter()) {
             eprintln!("maosctl: audit verify-segments — {problem}");
         }
-        ExitCode::from(1)
+        // Decided by the key, not by a counter: with no manifest that parses nothing is counted.
+        if no_key {
+            eprintln!(
+                "maosctl: audit verify-segments — signatures not checked: give --seed, --pubkey or --trust (with a manifest pin)"
+            );
+        }
+        return ExitCode::from(1);
+    }
+    if unchecked.get() > 0 || no_key {
+        if no_key {
+            eprintln!(
+                "maosctl: audit verify-segments — signatures not checked: give --seed, --pubkey or --trust (with a manifest pin) (the chain is intact: {} segments, {} expired gap(s) explained)",
+                report.segments, report.explained_gaps
+            );
+        } else {
+            eprintln!(
+                "maosctl: audit verify-segments — signatures not checked for {} segment(s): no key could be derived for their region (the chain is intact: {} segments, {} expired gap(s) explained)",
+                unchecked.get(), report.segments, report.explained_gaps
+            );
+        }
+        return ExitCode::from(2);
+    }
+    eprintln!(
+        "maosctl: audit verify-segments — OK ({} segments, {} expired gap(s) explained, signatures verified)",
+        report.segments, report.explained_gaps
+    );
+    ExitCode::SUCCESS
+}
+
+/// Story 36.2-C (contract `verifier_trust_file.producer`) — `maosctl audit trust-file`: write the
+/// trust file of this Host. Retired keys and their `valid_through_size` come from the signer
+/// state of the checkpoint activation story and are not written here.
+fn audit_trust_file(
+    log_id: &str,
+    seed_path: Option<&PathBuf>,
+    region: Option<&str>,
+    accept: Option<&str>,
+    required: Option<&str>,
+    output: Option<&PathBuf>,
+) -> ExitCode {
+    use maos_audit::signature::{origin_is_well_formed, KeyUse, PinnedKey, SignaturePolicy};
+    let fail = |why: String| {
+        eprintln!("maosctl: audit trust-file — {why}");
+        ExitCode::from(2)
+    };
+    let origin = format!("{}{log_id}", maos_audit::signature::ORIGIN_PREFIX);
+    if !origin_is_well_formed(&origin) {
+        return fail(format!(
+            "--log-id `{log_id}` is not 32 lowercase hex characters"
+        ));
+    }
+    let mut policy = match SignaturePolicy::from_env() {
+        Ok(policy) => policy,
+        Err(why) => return fail(why),
+    };
+    if let Some(value) = accept {
+        match SignaturePolicy::parse_accept(value) {
+            Ok(list) => policy.accept_algorithms = list,
+            Err(why) => return fail(format!("--accept-algorithms: {why}")),
+        }
+    }
+    if let Some(value) = required {
+        match SignaturePolicy::parse_required(value) {
+            Ok(count) => policy.required_signatures = count,
+            Err(why) => return fail(format!("--required-signatures: {why}")),
+        }
+    }
+    let seed = match maos_domain::audit_key::load_audit_key_seed(&seed_path.cloned()) {
+        Ok(seed) => seed,
+        Err(e) => return fail(format!("cannot load base seed: {e}")),
+    };
+    // The region the sealer uses: the flag, else `MAOS_REGION_HOME` over `operator.toml`.
+    let region = match region {
+        Some(tag) => Some(tag.to_owned()),
+        None => match resolve_region_home() {
+            Ok(home) => home.map(|region| region.as_str().to_owned()),
+            Err(e) => return fail(format!("invalid region config: {e}")),
+        },
+    };
+    let pinned = (|| -> Result<Vec<PinnedKey>, String> {
+        let evidence = maos_audit::evidence_key::EvidenceKey::for_host(&seed, region.as_deref())
+            .map_err(|e| e.to_string())?;
+        let manifest_key = maos_audit::segment::expected_pubkey(&seed, region.as_deref())
+            .map_err(|e| e.to_string())?;
+        Ok(vec![
+            evidence.pinned(&origin).map_err(|e| e.to_string())?,
+            PinnedKey::new(&origin, manifest_key, vec![KeyUse::Manifest])
+                .map_err(|e| e.to_string())?,
+        ])
+    })();
+    let keys = match pinned {
+        Ok(keys) => keys,
+        Err(why) => return fail(why),
+    };
+    let file = match maos_audit::trust_file::TrustFile::for_host(&origin, keys, &policy) {
+        Ok(file) => file,
+        Err(e) => return fail(e.to_string()),
+    };
+    let bytes = match file.render() {
+        Ok(bytes) => bytes,
+        Err(e) => return fail(e.to_string()),
+    };
+    // A new file only: `--output` naming the seed (or any existing file) must never truncate it.
+    let written = match output {
+        Some(path) => {
+            use std::io::Write;
+            std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(path)
+                .and_then(|mut file| file.write_all(&bytes))
+                .map(|()| path.display().to_string())
+        }
+        None => {
+            use std::io::Write;
+            std::io::stdout()
+                .write_all(&bytes)
+                .map(|()| "<standard output>".to_owned())
+        }
+    };
+    match written {
+        Ok(path) => {
+            for key in &file.keys {
+                let uses: Vec<&str> = key.uses.iter().map(|u| u.as_str()).collect();
+                eprintln!(
+                    "maosctl: audit trust-file — {path}: key_id {} use {}",
+                    key.key_id,
+                    uses.join(",")
+                );
+            }
+            ExitCode::SUCCESS
+        }
+        Err(e) => fail(format!("cannot write the trust file: {e}")),
     }
 }
 
@@ -6925,10 +7261,12 @@ mod tests {
                     bundle,
                     pubkey,
                     seed,
+                    trust,
                 }) => {
                     assert_eq!(bundle.to_str(), Some("/tmp/bundle.json"));
                     assert_eq!(pubkey.as_deref(), Some("abc123"));
                     assert!(seed.is_none());
+                    assert!(trust.is_none());
                 }
                 _ => panic!("expected AuditQuery::VerifyBundle"),
             },

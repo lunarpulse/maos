@@ -28,6 +28,14 @@ pub struct ErasureSweep {
     pub held_principals: Vec<String>,
     pub unattributed: Vec<String>,
     pub completion: Option<SweepCompletion>,
+    /// OD-13 A: frames this sweep scrubbed while the store was active and no evidence key signed
+    /// (`scrub_unreceipted`): `(timestamp_ns, frame id)`.
+    pub scrub_unreceipted: Vec<(i64, String)>,
+    /// The WAL truncate of the last completion did not finish in its wait (`scrub_wal_pending`).
+    pub scrub_wal_pending: bool,
+    /// The forget intent the markers name (OD-14 A), resolved once from the single subject.
+    pub(super) forget_intent: Option<[u8; 16]>,
+    intent_resolved: bool,
 }
 impl ErasureSweep {
     pub fn new(subjects: Vec<String>, spirit: Option<String>) -> Self {
@@ -47,6 +55,10 @@ impl ErasureSweep {
             held_principals: Vec::new(),
             unattributed: Vec::new(),
             completion: None,
+            scrub_unreceipted: Vec::new(),
+            scrub_wal_pending: false,
+            forget_intent: None,
+            intent_resolved: false,
         }
     }
     pub fn include_sources(&mut self, sources: impl Iterator<Item = String>) {
@@ -135,6 +147,10 @@ impl TransparencyLogAdapter {
     }
     /// One finite range; callers dispatch its real requests before certification.
     pub fn sweep_erasure(&self, state: &mut ErasureSweep) -> Result<(), AuditError> {
+        if !state.intent_resolved {
+            state.forget_intent = self.forget_intent_of(&state.subjects)?;
+            state.intent_resolved = true;
+        }
         // Story 22-6 (D-22-6-07 A): sealed segments first, so live distillates that cite a
         // sealed principal frame are found through `sources`.
         if state.active.is_none() {
@@ -223,6 +239,7 @@ impl TransparencyLogAdapter {
                             "gdpr-forget"
                         },
                         request: request.as_ref(),
+                        intent: state.forget_intent,
                     },
                     &holds,
                     &protected,
@@ -236,7 +253,12 @@ impl TransparencyLogAdapter {
                         written = true;
                         break;
                     }
-                    ErasureWrite::Redacted => {
+                    ErasureWrite::Redacted { unreceipted } => {
+                        if unreceipted {
+                            state
+                                .scrub_unreceipted
+                                .push((frame.timestamp_ns, id.clone()));
+                        }
                         if frame.kind == 11 {
                             state.distillates.push((frame.timestamp_ns, id.clone()));
                         } else {
@@ -274,7 +296,12 @@ impl TransparencyLogAdapter {
     /// Return false only for a NEW matching tail; a tail larger than one bounded
     /// page returns pending instead of following a sustained writer forever.
     pub fn certify_erasure(&self, state: &mut ErasureSweep) -> Result<bool, AuditError> {
-        self.certify_frame_scope(state, true)
+        let certified = self.certify_frame_scope(state, true)?;
+        if certified {
+            // Completion: the erasure does not stay open for a reader that blocks the truncate.
+            state.scrub_wal_pending = self.complete_scrub_truncate();
+        }
+        Ok(certified)
     }
 
     pub(super) fn certify_frame_scope(

@@ -1,0 +1,115 @@
+# E36 story 36.2-B — every place production code opens a SQLite database, checked by `cargo xtask check-log-openers`.
+#
+# One entry per (file, enclosing function, API): `count` is how often the API occurs in that function. `status = "opener"`
+# is the one connection opener (`open_log_connection`, crates/maos-tlog/src/log_connection.rs). Every log and segment
+# connection in production code is built by it, so a log or segment site has no entry here. `status = "not_log"` is a
+# database that holds no log or segment (or an attachment to a connection the opener built), with the reason.
+#
+# A new site is not added here to make the gate pass: open through `open_log_connection`. A database that is not a
+# log needs a purpose and a reason in this file, reviewed with the change. There is no exemption status.
+
+schema = "maos.log-openers.v1"
+
+[[site]]
+path = "crates/maos-tlog/src/log_connection.rs"
+function = "open_log_connection_with_busy_timeout"
+api = "Connection::open_with_flags"
+status = "opener"
+purpose = "The one opener of a log or segment connection: sets secure_delete, a busy timeout, WAL for the live file and maos_tlog_writer()."
+why = "It is the opener. Re-exported by maos_iac::adapter::transparency_log; defined in maos-tlog so the read side (maos-audit) reaches it without the adapter crate."
+
+[[site]]
+path = "crates/maos-audit/src/lib.rs"
+function = "shared_tier_principal_row_count"
+api = "Connection::open_with_flags"
+status = "not_log"
+purpose = "Counts principal rows in the shared memory tier database; not a log."
+why = "Not a log or segment database (the shared memory tier); read-only. Listed because the gate cannot tell databases apart."
+
+[[site]]
+path = "crates/maos-bench/src/bin/audit_append_harness/main.rs"
+function = "open_like_adapter"
+api = "Connection::open_with_flags"
+status = "not_log"
+purpose = "The append-cost harness opens its writer the way the adapter opens its own, to measure the same settings."
+why = "Benchmark harness on a throw-away database, built with the `kernel_measurement` feature; it deliberately copies the adapter's settings and must not use the opener, which would change what it measures."
+
+[[site]]
+path = "crates/maos-bench/src/bin/audit_append_harness/main.rs"
+function = "count_rows"
+api = "Connection::open_with_flags"
+status = "not_log"
+purpose = "The append-cost harness counts rows in its throw-away log."
+why = "Benchmark harness, read-only, on a throw-away database."
+
+[[site]]
+path = "crates/maos-bench/src/bin/audit_append_harness/main.rs"
+function = "pin_wal_reader"
+api = "Connection::open_with_flags"
+status = "not_log"
+purpose = "The append-cost harness holds a WAL read snapshot to measure a pinned reader."
+why = "Benchmark harness, read-only, on a throw-away database."
+
+[[site]]
+path = "crates/maos-bin/src/workflow.rs"
+function = "Home::database"
+api = "Connection::open"
+status = "not_log"
+purpose = "Opens the workflow deployments database for writing."
+why = "Not a log or segment database (`workflow-deployments.sqlite`). Listed because the gate cannot tell databases apart."
+
+[[site]]
+path = "crates/maos-bin/src/workflow.rs"
+function = "Home::database"
+api = "Connection::open_with_flags"
+status = "not_log"
+purpose = "Opens the workflow deployments database for reading."
+why = "Not a log or segment database (`workflow-deployments.sqlite`), read-only. Listed because the gate cannot tell databases apart."
+
+[[site]]
+path = "crates/maos-iac/src/adapter/transparency_log.rs"
+function = "TransparencyLogAdapter::open_with_global_legal_holds_bound"
+api = "ATTACH"
+status = "not_log"
+purpose = "Attaches the Host-global legal-hold database to a team shard's log connection."
+why = "Not a log or segment database (the Host-global legal-hold file). It is attached to a connection the opener built, and an attached file takes that connection's secure_delete setting; the opener's tests delete a value in an attached file and scan its bytes."
+
+[[site]]
+path = "crates/maos-iac/src/adapter/transparency_log.rs"
+function = "TransparencyLogAdapter::open_in_memory_with_policy"
+api = "Connection::open_in_memory"
+status = "not_log"
+purpose = "Opens an in-memory log for tests and verification exercises."
+why = "Holds no file and no data that survives the process; nothing to erase. Stays listed."
+
+[[site]]
+path = "crates/maos-iac/src/adapter/transparency_log/rotation.rs"
+function = "TransparencyLogAdapter::delete_sealed_prefix"
+api = "ATTACH"
+status = "not_log"
+purpose = "Attaches the segment just copied to the live connection, to compare every copied row with its live twin and delete the prefix in one transaction."
+why = "It is a segment file attached to a connection the opener built, and an attached file takes that connection's secure_delete setting; the opener's tests delete a value in an attached file and scan its bytes."
+
+[[site]]
+path = "crates/maos-iac/src/adapter/transparency_log.rs"
+function = "TransparencyLogAdapter::attach_global_legal_holds"
+api = "ATTACH"
+status = "not_log"
+purpose = "Attaches the Host-global legal-hold database to an open log connection."
+why = "Not a log or segment database (the Host-global legal-hold file). It is attached to a connection the opener built, and an attached file takes that connection's secure_delete setting; the opener's tests delete a value in an attached file and scan its bytes."
+
+[[site]]
+path = "crates/maos-kernel-core/src/memory/principal.rs"
+function = "PrincipalNamespaceIndex::open"
+api = "Connection::open"
+status = "not_log"
+purpose = "Opens the principal namespace index of the memory tier; not a log."
+why = "Not a log or segment database (memory tier). Listed because the gate cannot tell databases apart."
+
+[[site]]
+path = "crates/maos-kernel-core/src/memory/shared.rs"
+function = "SharedMemoryStore::open"
+api = "Connection::open"
+status = "not_log"
+purpose = "Opens the shared memory store; not a log."
+why = "Not a log or segment database (memory tier). Listed because the gate cannot tell databases apart."

@@ -24,6 +24,8 @@
 //! external anti-rollback witness: restoring an older binary together with all local
 //! state can erase the floor.
 
+pub mod advisory_lock;
+
 use maos_a2a_core::identity::{PeerCertFingerprint, PeerId};
 use maos_a2a_core::tofu::{
     DurableManifest, Invalidated, ManifestBlock, ManifestFloor, ManifestWriteError, PinPersistence,

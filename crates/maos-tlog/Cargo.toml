@@ -1,0 +1,44 @@
+[package]
+name = "maos-tlog"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+description = "MAOS transparency-log evidence tree — leaf bytes, RFC 6962 tree, proofs, checkpoint notes, tree-store tables and the targeted cycle (dormant until story 36.2-D)"
+
+[dependencies]
+# RFC 6962 hashing and the leaf and commitment bytes. Already used across the workspace.
+sha2 = "0.10"
+# The tree-store tables live in the log database; `functions` registers `maos_tlog_writer()` in the opener. Same version as maos-iac,
+# which owns the connection the cycle writes through.
+rusqlite = { version = "0.31", features = ["bundled", "functions"], optional = true }
+# 16-byte per-row salts from the operating system's CSPRNG (the same crate maos-persistence uses).
+getrandom = { version = "0.3", optional = true }
+# Standard padded base64 for the root line and the signature lines of a checkpoint note.
+base64 = "0.22"
+tempfile = { version = "3", optional = true }
+# The erasure flock `tlog.erasure.lock` (story 36.2-B). Already in the workspace (maos-domain, maos-persistence,
+# maos-registry, maos-kernel-core, maos-bin: MIT OR Apache-2.0 WITH LLVM-exception). `std::fs::File::lock` is stable
+# only since Rust 1.89 and the workspace MSRV is 1.88; `libc::flock` needs `unsafe`, which this crate forbids.
+rustix = { version = "1.1", features = ["fs"], optional = true }
+
+[features]
+default = ["store"]
+# The tree-store tables and the cycle, which need SQLite. Without it the crate is the pure leaf,
+# tree, proof and note code over sha2 and base64 (`contract.tree_store.pure_crate`).
+store = ["dep:rusqlite", "dep:getrandom", "dep:rustix"]
+# `maos_tlog::testkit`: a CycleHost over a temporary SQLite file with a manual clock, for the tests of
+# the stories that build on the cycle. Enable it in `[dev-dependencies]` only.
+test-kit = ["store", "dep:tempfile"]
+
+[dev-dependencies]
+# The fixture's evidence key and the strict note parser of story 36.2-C: the tests reproduce the
+# fixture's notes byte for byte and parse every note this crate writes with the verifier's grammar.
+maos-audit = { path = "../maos-audit" }
+serde_json = "1"
+hex = "0.4"
+tempfile = "3"
+# The fixture's tar and tar.gz bundles (both already in Cargo.lock: maos-bin, maos-cli, maos-registry).
+tar = { version = "0.4", default-features = false }
+flate2 = "1"

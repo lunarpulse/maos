@@ -1047,6 +1047,21 @@ pub const MAOS_ENV_REGISTRY: &[EnvVar] = &[
         stability: EnvStability::UserFacing,
     },
     EnvVar {
+        name: "MAOS_AUDIT_ACCEPT_ALGORITHMS",
+        purpose: "Comma-separated signature algorithms the Host accepts when it verifies a checkpoint head; only Ed25519 is implemented and an unknown name refuses the boot; unset means Ed25519 (the Host file's audit_accept_algorithms key; Story 36.2-C)",
+        stability: EnvStability::UserFacing,
+    },
+    EnvVar {
+        name: "MAOS_AUDIT_SCRUB_TRUNCATE_WAIT_SECS",
+        purpose: "Seconds, 1 to 3600, that scrub completion waits for the Transparency Log's WAL truncate before the erasure completes as scrub_wal_pending; unset means 30 (the Host file's audit_scrub_truncate_wait_secs key; Story 36.2-B)",
+        stability: EnvStability::UserFacing,
+    },
+    EnvVar {
+        name: "MAOS_AUDIT_REQUIRED_SIGNATURES",
+        purpose: "Valid signatures, 1 to 16, a checkpoint head needs from distinct pinned keys when the Host verifies it; unset means 1 (the Host file's audit_required_signatures key; Story 36.2-C)",
+        stability: EnvStability::UserFacing,
+    },
+    EnvVar {
         name: "MAOS_REGISTRY_TIER_FLOOR",
         purpose: "Override the registry trust-tier floor of operator.toml for one boot",
         stability: EnvStability::UserFacing,
