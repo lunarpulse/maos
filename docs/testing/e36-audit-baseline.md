@@ -1,6 +1,6 @@
 # Epic 36 audit baseline and append-cost spike record (story 36.0)
 
-Status: **measured; the spike verdict is FAIL (section 8 re-measures on the real cycle)** (session of 2026-12-24, commit `98d677e7`, workstation
+Status: **measured; the spike verdict is FAIL (section 9 re-measures on the real cycle)** (session of 2026-12-24, commit `98d677e7`, workstation
 assumption of OD-10). `steady` passes; `backfill` at the 20 ms window gap fails all three measures
 on the paired condition; `backfill@200` (information) stays inside every bound. The machine was
 not quiet during the session (section 2), which is why the rule carries a paired condition
