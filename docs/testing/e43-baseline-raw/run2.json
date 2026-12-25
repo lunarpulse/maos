@@ -1,0 +1,852 @@
+{
+  "schema": "maos.task-crash.result.v1",
+  "revision": "task-crash-v1",
+  "host": {
+    "commit": "1e29394e04a0f1063a6a3805e57f21af3a6f9884",
+    "build": "shipped",
+    "ledger_source": "transparency_log_accept_rows",
+    "delivery_count_source": "task_assign_rows"
+  },
+  "cases": [
+    {
+      "id": "K01",
+      "status": "not_reachable",
+      "trigger": null,
+      "preparation_ids": [],
+      "ledger": [],
+      "ledger_at_kill": null,
+      "evidence": [],
+      "tasks": [],
+      "observed": [],
+      "not_measured": [],
+      "rows_at_kill": [],
+      "note": "needs the crash-point hook task_store.accept.before_commit, which no code declares on this revision"
+    },
+    {
+      "id": "K02",
+      "status": "not_reachable",
+      "trigger": null,
+      "preparation_ids": [],
+      "ledger": [],
+      "ledger_at_kill": null,
+      "evidence": [],
+      "tasks": [],
+      "observed": [],
+      "not_measured": [],
+      "rows_at_kill": [],
+      "note": "needs the crash-point hook task_store.commit.sync_fault, which no code declares on this revision"
+    },
+    {
+      "id": "K03",
+      "status": "not_reachable",
+      "trigger": null,
+      "preparation_ids": [],
+      "ledger": [],
+      "ledger_at_kill": null,
+      "evidence": [],
+      "tasks": [],
+      "observed": [],
+      "not_measured": [],
+      "rows_at_kill": [],
+      "note": "needs the crash-point hook accept.after_store_commit, which no code declares on this revision"
+    },
+    {
+      "id": "K04",
+      "status": "not_reachable",
+      "trigger": null,
+      "preparation_ids": [],
+      "ledger": [],
+      "ledger_at_kill": null,
+      "evidence": [],
+      "tasks": [],
+      "observed": [],
+      "not_measured": [],
+      "rows_at_kill": [],
+      "note": "needs the crash-point hook audit.append_once.before_commit, which no code declares on this revision"
+    },
+    {
+      "id": "K05",
+      "status": "not_reachable",
+      "trigger": null,
+      "preparation_ids": [],
+      "ledger": [],
+      "ledger_at_kill": null,
+      "evidence": [],
+      "tasks": [],
+      "observed": [],
+      "not_measured": [],
+      "rows_at_kill": [],
+      "note": "needs the crash-point hook audit.append_once.after_commit, which no code declares on this revision"
+    },
+    {
+      "id": "K06",
+      "status": "not_reachable",
+      "trigger": null,
+      "preparation_ids": [],
+      "ledger": [],
+      "ledger_at_kill": null,
+      "evidence": [],
+      "tasks": [],
+      "observed": [],
+      "not_measured": [],
+      "rows_at_kill": [],
+      "note": "needs the crash-point hook accept.after_marker, which no code declares on this revision"
+    },
+    {
+      "id": "K07",
+      "status": "reached",
+      "trigger": "accept_row",
+      "preparation_ids": [],
+      "ledger": [
+        {
+          "id": "01MANJN9G414X0FCMSDGP6RPN8",
+          "label": "t1"
+        }
+      ],
+      "ledger_at_kill": [
+        {
+          "id": "01MANJN9G414X0FCMSDGP6RPN8",
+          "label": "t1"
+        }
+      ],
+      "evidence": [],
+      "tasks": [
+        {
+          "id": "01MANJN9G414X0FCMSDGP6RPN8",
+          "acknowledged": true,
+          "outcomes": [
+            "interrupted"
+          ],
+          "last_state": "interrupted",
+          "deliveries": {},
+          "effect_observations": null
+        }
+      ],
+      "observed": [],
+      "not_measured": [],
+      "rows_at_kill": [
+        "accept_row:01MANJN9G414X0FCMSDGP6RPN8"
+      ],
+      "note": "the client holds the acknowledgement and the harness kills as soon as the accept row is readable; the exact point (after the response) cannot be told from outside on this revision"
+    },
+    {
+      "id": "K08",
+      "status": "not_reachable",
+      "trigger": null,
+      "preparation_ids": [],
+      "ledger": [],
+      "ledger_at_kill": null,
+      "evidence": [],
+      "tasks": [],
+      "observed": [],
+      "not_measured": [],
+      "rows_at_kill": [],
+      "note": "needs the crash-point hook attempt.after_begin_commit, which no code declares on this revision"
+    },
+    {
+      "id": "K09",
+      "status": "not_reachable",
+      "trigger": null,
+      "preparation_ids": [],
+      "ledger": [],
+      "ledger_at_kill": null,
+      "evidence": [],
+      "tasks": [],
+      "observed": [],
+      "not_measured": [],
+      "rows_at_kill": [],
+      "note": "needs the crash-point hook dispatch.after_marker, which no code declares on this revision; the replay-safe list and a class declaration exist only from story 43.5"
+    },
+    {
+      "id": "K10",
+      "status": "not_reachable",
+      "trigger": null,
+      "preparation_ids": [],
+      "ledger": [],
+      "ledger_at_kill": null,
+      "evidence": [],
+      "tasks": [],
+      "observed": [],
+      "not_measured": [],
+      "rows_at_kill": [],
+      "note": "needs the crash-point hook dispatch.after_marker, which no code declares on this revision"
+    },
+    {
+      "id": "K11/installed_unknown",
+      "status": "reached",
+      "trigger": "assignment_row",
+      "preparation_ids": [
+        "01MANJNN4QM6JYVKQYVBATYD32"
+      ],
+      "ledger": [
+        {
+          "id": "01MANJNNKBPF13GKY56DBZBX9H",
+          "label": "t1"
+        }
+      ],
+      "ledger_at_kill": [
+        {
+          "id": "01MANJNNKBPF13GKY56DBZBX9H",
+          "label": "t1"
+        }
+      ],
+      "evidence": [],
+      "tasks": [
+        {
+          "id": "01MANJNNKBPF13GKY56DBZBX9H",
+          "acknowledged": true,
+          "outcomes": [
+            "interrupted"
+          ],
+          "last_state": "interrupted",
+          "deliveries": {
+            "01MANJNNKBPF13GKY56DBZBX9H": 1
+          },
+          "effect_observations": null
+        }
+      ],
+      "observed": [
+        "no_redelivery_after_restart"
+      ],
+      "not_measured": [],
+      "rows_at_kill": [
+        "accept_row:01MANJNNKBPF13GKY56DBZBX9H",
+        "assignment_row:01MANJNNKBPF13GKY56DBZBX9H"
+      ],
+      "note": "the runner is frozen with SIGSTOP once the session is warm, the task is asked, and the harness kills as soon as the TaskAssign row is readable: a turn is running and unanswered"
+    },
+    {
+      "id": "K11/native_peer_signal",
+      "status": "not_reachable",
+      "trigger": null,
+      "preparation_ids": [],
+      "ledger": [],
+      "ledger_at_kill": null,
+      "evidence": [],
+      "tasks": [],
+      "observed": [],
+      "not_measured": [],
+      "rows_at_kill": [],
+      "note": "needs the crash-point hook runner.mid_turn, which no code declares on this revision; a peer signal task needs an A2A peer and the replay-safe list of story 43.5"
+    },
+    {
+      "id": "K12/peer_signal_safe",
+      "status": "not_reachable",
+      "trigger": null,
+      "preparation_ids": [],
+      "ledger": [],
+      "ledger_at_kill": null,
+      "evidence": [],
+      "tasks": [],
+      "observed": [],
+      "not_measured": [],
+      "rows_at_kill": [],
+      "note": "needs the crash-point hook reply.after_reply_row, which no code declares on this revision; a peer signal task needs an A2A peer and the replay-safe list of story 43.5"
+    },
+    {
+      "id": "K12/unsafe_class",
+      "status": "reached",
+      "trigger": "reply_row",
+      "preparation_ids": [],
+      "ledger": [
+        {
+          "id": "01MANJP1M5YS7JH22H8W2RT792",
+          "label": "t1"
+        }
+      ],
+      "ledger_at_kill": [
+        {
+          "id": "01MANJP1M5YS7JH22H8W2RT792",
+          "label": "t1"
+        }
+      ],
+      "evidence": [],
+      "tasks": [
+        {
+          "id": "01MANJP1M5YS7JH22H8W2RT792",
+          "acknowledged": true,
+          "outcomes": [
+            "completed"
+          ],
+          "last_state": "completed",
+          "deliveries": {
+            "01MANJP1M5YS7JH22H8W2RT792": 1
+          },
+          "effect_observations": null
+        }
+      ],
+      "observed": [],
+      "not_measured": [
+        "no_caller_saw_terminal_answer_before_commit"
+      ],
+      "rows_at_kill": [
+        "accept_row:01MANJP1M5YS7JH22H8W2RT792",
+        "assignment_row:01MANJP1M5YS7JH22H8W2RT792",
+        "reply_row:01MANJP1M5YS7JH22H8W2RT792"
+      ],
+      "note": "the harness kills as soon as the reply row of the task is readable; the terminal commit of this revision is a later, separate step"
+    },
+    {
+      "id": "K13",
+      "status": "not_reachable",
+      "trigger": null,
+      "preparation_ids": [],
+      "ledger": [],
+      "ledger_at_kill": null,
+      "evidence": [],
+      "tasks": [],
+      "observed": [],
+      "not_measured": [],
+      "rows_at_kill": [],
+      "note": "needs the crash-point hook terminal.before_commit, which no code declares on this revision"
+    },
+    {
+      "id": "K14",
+      "status": "not_reachable",
+      "trigger": null,
+      "preparation_ids": [],
+      "ledger": [],
+      "ledger_at_kill": null,
+      "evidence": [],
+      "tasks": [],
+      "observed": [],
+      "not_measured": [],
+      "rows_at_kill": [],
+      "note": "needs the crash-point hook terminal.sync_fault, which no code declares on this revision"
+    },
+    {
+      "id": "K15/completed",
+      "status": "not_reachable",
+      "trigger": null,
+      "preparation_ids": [],
+      "ledger": [],
+      "ledger_at_kill": null,
+      "evidence": [],
+      "tasks": [],
+      "observed": [],
+      "not_measured": [],
+      "rows_at_kill": [],
+      "note": "needs the crash-point hook terminal.after_commit, which no code declares on this revision"
+    },
+    {
+      "id": "K15/halted",
+      "status": "not_reachable",
+      "trigger": null,
+      "preparation_ids": [],
+      "ledger": [],
+      "ledger_at_kill": null,
+      "evidence": [],
+      "tasks": [],
+      "observed": [],
+      "not_measured": [],
+      "rows_at_kill": [],
+      "note": "needs the crash-point hook terminal.after_commit, which no code declares on this revision"
+    },
+    {
+      "id": "K15/failed",
+      "status": "not_reachable",
+      "trigger": null,
+      "preparation_ids": [],
+      "ledger": [],
+      "ledger_at_kill": null,
+      "evidence": [],
+      "tasks": [],
+      "observed": [],
+      "not_measured": [],
+      "rows_at_kill": [],
+      "note": "needs the crash-point hook terminal.after_commit, which no code declares on this revision"
+    },
+    {
+      "id": "K16",
+      "status": "not_reachable",
+      "trigger": null,
+      "preparation_ids": [],
+      "ledger": [],
+      "ledger_at_kill": null,
+      "evidence": [],
+      "tasks": [],
+      "observed": [],
+      "not_measured": [],
+      "rows_at_kill": [],
+      "note": "needs the crash-point hook audit.terminal_row.after_commit, which no code declares on this revision"
+    },
+    {
+      "id": "K17",
+      "status": "not_reachable",
+      "trigger": null,
+      "preparation_ids": [],
+      "ledger": [],
+      "ledger_at_kill": null,
+      "evidence": [],
+      "tasks": [],
+      "observed": [],
+      "not_measured": [],
+      "rows_at_kill": [],
+      "note": "needs the crash-point hook publish.after_marker, which no code declares on this revision"
+    },
+    {
+      "id": "K18",
+      "status": "not_reachable",
+      "trigger": null,
+      "preparation_ids": [],
+      "ledger": [],
+      "ledger_at_kill": null,
+      "evidence": [],
+      "tasks": [],
+      "observed": [],
+      "not_measured": [],
+      "rows_at_kill": [],
+      "note": "needs the crash-point hook recovery.mid_pass, which no code declares on this revision"
+    },
+    {
+      "id": "K19",
+      "status": "not_reachable",
+      "trigger": null,
+      "preparation_ids": [],
+      "ledger": [],
+      "ledger_at_kill": null,
+      "evidence": [],
+      "tasks": [],
+      "observed": [],
+      "not_measured": [],
+      "rows_at_kill": [],
+      "note": "needs the crash-point hook rotation.mid_seal_and_after_expiry, which no code declares on this revision"
+    },
+    {
+      "id": "K20",
+      "status": "reached",
+      "trigger": "accept_row",
+      "preparation_ids": [],
+      "ledger": [
+        {
+          "id": "01MANJPDZF4Q2DXRQY86JWMSFJ",
+          "label": "?"
+        }
+      ],
+      "ledger_at_kill": [
+        {
+          "id": "01MANJPDZF4Q2DXRQY86JWMSFJ",
+          "label": "?"
+        }
+      ],
+      "evidence": [],
+      "tasks": [
+        {
+          "id": "01MANJPDZF4Q2DXRQY86JWMSFJ",
+          "acknowledged": false,
+          "outcomes": [
+            "interrupted"
+          ],
+          "last_state": "interrupted",
+          "deliveries": {},
+          "effect_observations": null
+        }
+      ],
+      "observed": [],
+      "not_measured": [],
+      "rows_at_kill": [
+        "accept_row:01MANJPDZF4Q2DXRQY86JWMSFJ"
+      ],
+      "note": "two identical keyed asks are in flight, the harness kills as soon as an accept row is readable, then retries the key once after the restart ask 1: stdout:  | stderr: maosctl: ask — DoorUnresponsive: the door accepted the connection but sent no well-formed HTTP response: no header terminator |  ask 2: stdout:  | stderr: maosctl: ask — DoorUnresponsive: the door accepted the connection but sent no well-formed HTTP response: no header terminator |  retry under the key after the restart: stdout:  | stderr: maosctl: ask — operator audit failure (HTTP 500): the operator decision or its receipt could not be made durable; operation_id op-d39e12b10dfdc689ebd9f152-0000000000000000; the action may or may not have taken effect — do not assume a retry is safe | "
+    },
+    {
+      "id": "K21",
+      "status": "not_reachable",
+      "trigger": null,
+      "preparation_ids": [],
+      "ledger": [],
+      "ledger_at_kill": null,
+      "evidence": [],
+      "tasks": [],
+      "observed": [],
+      "not_measured": [],
+      "rows_at_kill": [],
+      "note": "needs the crash-point hook attempt.second_dispatch_marker_commit, which no code declares on this revision"
+    },
+    {
+      "id": "K22/installed_only",
+      "status": "not_reachable",
+      "trigger": null,
+      "preparation_ids": [],
+      "ledger": [],
+      "ledger_at_kill": null,
+      "evidence": [],
+      "tasks": [],
+      "observed": [],
+      "not_measured": [],
+      "rows_at_kill": [],
+      "note": "the harness has no verified way to hand a native Spirit a task through the door, so the task whose target disappears cannot be made; story 43.8 builds the recovery this variant grades"
+    },
+    {
+      "id": "K22/native_only",
+      "status": "reached",
+      "trigger": "accept_row",
+      "preparation_ids": [],
+      "ledger": [
+        {
+          "id": "01MANJPSQA89H6FT2E991HGSND",
+          "label": "t1"
+        }
+      ],
+      "ledger_at_kill": [
+        {
+          "id": "01MANJPSQA89H6FT2E991HGSND",
+          "label": "t1"
+        }
+      ],
+      "evidence": [],
+      "tasks": [
+        {
+          "id": "01MANJPSQA89H6FT2E991HGSND",
+          "acknowledged": true,
+          "outcomes": [],
+          "last_state": "unreadable:Some(1)",
+          "deliveries": {},
+          "effect_observations": null
+        }
+      ],
+      "observed": [],
+      "not_measured": [],
+      "rows_at_kill": [
+        "accept_row:01MANJPSQA89H6FT2E991HGSND"
+      ],
+      "note": "the harness kills as soon as the accept row of a task for the installed Spirit is readable, then restarts a cast that holds only the native Spirit, so the task's target is gone task show after the restart: stdout:  | stderr: maosctl: task show — task_not_found: no such task (HTTP 404) |  control, same cast after the restart (kill landed): stdout: {\"task_id\":\"01MANJQ559P05R0JW08PXFDP32\",\"spirit_id\":\"probe-d\",\"origin\":\"door\",\"state\":\"interrupted\",\"accepted_ns\":1798168089769252801} |  | stderr: operator: single-bearer | "
+    },
+    {
+      "id": "K22/no_target",
+      "status": "not_reachable",
+      "trigger": null,
+      "preparation_ids": [],
+      "ledger": [],
+      "ledger_at_kill": null,
+      "evidence": [],
+      "tasks": [],
+      "observed": [],
+      "not_measured": [],
+      "rows_at_kill": [],
+      "note": "a Host with an empty cast is not known to start on this revision; story 43.8 builds the boot path this variant grades"
+    },
+    {
+      "id": "K23",
+      "status": "not_reachable",
+      "trigger": null,
+      "preparation_ids": [],
+      "ledger": [],
+      "ledger_at_kill": null,
+      "evidence": [],
+      "tasks": [],
+      "observed": [],
+      "not_measured": [],
+      "rows_at_kill": [],
+      "note": "needs the crash-point hook migrate.mid_import, which no code declares on this revision"
+    },
+    {
+      "id": "K24",
+      "status": "not_reachable",
+      "trigger": null,
+      "preparation_ids": [],
+      "ledger": [],
+      "ledger_at_kill": null,
+      "evidence": [],
+      "tasks": [],
+      "observed": [],
+      "not_measured": [],
+      "rows_at_kill": [],
+      "note": "needs the crash-point hook erase.after_intent, which no code declares on this revision"
+    },
+    {
+      "id": "K25",
+      "status": "not_reachable",
+      "trigger": null,
+      "preparation_ids": [],
+      "ledger": [],
+      "ledger_at_kill": null,
+      "evidence": [],
+      "tasks": [],
+      "observed": [],
+      "not_measured": [],
+      "rows_at_kill": [],
+      "note": "needs the crash-point hook erase.after_content_delete, which no code declares on this revision"
+    },
+    {
+      "id": "K26",
+      "status": "not_reachable",
+      "trigger": null,
+      "preparation_ids": [],
+      "ledger": [],
+      "ledger_at_kill": null,
+      "evidence": [],
+      "tasks": [],
+      "observed": [],
+      "not_measured": [],
+      "rows_at_kill": [],
+      "note": "needs the crash-point hook erase.after_mapping_delete_and_tombstone, which no code declares on this revision"
+    },
+    {
+      "id": "K27",
+      "status": "not_reachable",
+      "trigger": null,
+      "preparation_ids": [],
+      "ledger": [],
+      "ledger_at_kill": null,
+      "evidence": [],
+      "tasks": [],
+      "observed": [],
+      "not_measured": [],
+      "rows_at_kill": [],
+      "note": "needs the crash-point hook erase.before_wal_truncate, which no code declares on this revision"
+    },
+    {
+      "id": "K28",
+      "status": "not_reachable",
+      "trigger": null,
+      "preparation_ids": [],
+      "ledger": [],
+      "ledger_at_kill": null,
+      "evidence": [],
+      "tasks": [],
+      "observed": [],
+      "not_measured": [],
+      "rows_at_kill": [],
+      "note": "needs the crash-point hook erase.after_complete, which no code declares on this revision"
+    },
+    {
+      "id": "K29",
+      "status": "not_reachable",
+      "trigger": null,
+      "preparation_ids": [],
+      "ledger": [],
+      "ledger_at_kill": null,
+      "evidence": [],
+      "tasks": [],
+      "observed": [],
+      "not_measured": [],
+      "rows_at_kill": [],
+      "note": "needs the crash-point hook restore.store_behind_log, which no code declares on this revision"
+    },
+    {
+      "id": "K30",
+      "status": "not_reachable",
+      "trigger": null,
+      "preparation_ids": [],
+      "ledger": [],
+      "ledger_at_kill": null,
+      "evidence": [],
+      "tasks": [],
+      "observed": [],
+      "not_measured": [],
+      "rows_at_kill": [],
+      "note": "needs the crash-point hook restore.log_behind_store, which no code declares on this revision"
+    },
+    {
+      "id": "K31",
+      "status": "not_reachable",
+      "trigger": null,
+      "preparation_ids": [],
+      "ledger": [],
+      "ledger_at_kill": null,
+      "evidence": [],
+      "tasks": [],
+      "observed": [],
+      "not_measured": [],
+      "rows_at_kill": [],
+      "note": "needs the crash-point hook restore.store_missing_with_marker, which no code declares on this revision"
+    },
+    {
+      "id": "K32",
+      "status": "not_reachable",
+      "trigger": null,
+      "preparation_ids": [],
+      "ledger": [],
+      "ledger_at_kill": null,
+      "evidence": [],
+      "tasks": [],
+      "observed": [],
+      "not_measured": [],
+      "rows_at_kill": [],
+      "note": "needs the crash-point hook attempt.second_begin_commit, which no code declares on this revision"
+    },
+    {
+      "id": "K33",
+      "status": "not_reachable",
+      "trigger": null,
+      "preparation_ids": [],
+      "ledger": [],
+      "ledger_at_kill": null,
+      "evidence": [],
+      "tasks": [],
+      "observed": [],
+      "not_measured": [],
+      "rows_at_kill": [],
+      "note": "needs the crash-point hook dispatch.after_marker_then_expiry, which no code declares on this revision"
+    },
+    {
+      "id": "K34/late_wire_reply",
+      "status": "not_reachable",
+      "trigger": null,
+      "preparation_ids": [],
+      "ledger": [],
+      "ledger_at_kill": null,
+      "evidence": [],
+      "tasks": [],
+      "observed": [],
+      "not_measured": [],
+      "rows_at_kill": [],
+      "note": "needs the crash-point hook terminal.stale_attempt, which no code declares on this revision"
+    },
+    {
+      "id": "K34/stale_store_proposal",
+      "status": "not_reachable",
+      "trigger": null,
+      "preparation_ids": [],
+      "ledger": [],
+      "ledger_at_kill": null,
+      "evidence": [],
+      "tasks": [],
+      "observed": [],
+      "not_measured": [],
+      "rows_at_kill": [],
+      "note": "needs the crash-point hook terminal.stale_attempt, which no code declares on this revision"
+    },
+    {
+      "id": "K35",
+      "status": "not_reachable",
+      "trigger": null,
+      "preparation_ids": [],
+      "ledger": [],
+      "ledger_at_kill": null,
+      "evidence": [],
+      "tasks": [],
+      "observed": [],
+      "not_measured": [],
+      "rows_at_kill": [],
+      "note": "needs the crash-point hook recovery.requires_assertion, which no code declares on this revision"
+    },
+    {
+      "id": "K36/after_step_1",
+      "status": "not_reachable",
+      "trigger": null,
+      "preparation_ids": [],
+      "ledger": [],
+      "ledger_at_kill": null,
+      "evidence": [],
+      "tasks": [],
+      "observed": [],
+      "not_measured": [],
+      "rows_at_kill": [],
+      "note": "needs the crash-point hook claims.retirement_step, which no code declares on this revision"
+    },
+    {
+      "id": "K36/after_step_2",
+      "status": "not_reachable",
+      "trigger": null,
+      "preparation_ids": [],
+      "ledger": [],
+      "ledger_at_kill": null,
+      "evidence": [],
+      "tasks": [],
+      "observed": [],
+      "not_measured": [],
+      "rows_at_kill": [],
+      "note": "needs the crash-point hook claims.retirement_step, which no code declares on this revision"
+    },
+    {
+      "id": "K36/after_step_3",
+      "status": "not_reachable",
+      "trigger": null,
+      "preparation_ids": [],
+      "ledger": [],
+      "ledger_at_kill": null,
+      "evidence": [],
+      "tasks": [],
+      "observed": [],
+      "not_measured": [],
+      "rows_at_kill": [],
+      "note": "needs the crash-point hook claims.retirement_step, which no code declares on this revision"
+    },
+    {
+      "id": "K37",
+      "status": "not_reachable",
+      "trigger": null,
+      "preparation_ids": [],
+      "ledger": [],
+      "ledger_at_kill": null,
+      "evidence": [],
+      "tasks": [],
+      "observed": [],
+      "not_measured": [],
+      "rows_at_kill": [],
+      "note": "needs the crash-point hook restore.log_only_rolled_back_before_dispatch, which no code declares on this revision"
+    },
+    {
+      "id": "K38/late_runner_result",
+      "status": "not_reachable",
+      "trigger": null,
+      "preparation_ids": [],
+      "ledger": [],
+      "ledger_at_kill": null,
+      "evidence": [],
+      "tasks": [],
+      "observed": [],
+      "not_measured": [],
+      "rows_at_kill": [],
+      "note": "needs the crash-point hook erase.live_task, which no code declares on this revision"
+    },
+    {
+      "id": "K38/retry_during_window",
+      "status": "not_reachable",
+      "trigger": null,
+      "preparation_ids": [],
+      "ledger": [],
+      "ledger_at_kill": null,
+      "evidence": [],
+      "tasks": [],
+      "observed": [],
+      "not_measured": [],
+      "rows_at_kill": [],
+      "note": "needs the crash-point hook erase.live_task, which no code declares on this revision"
+    },
+    {
+      "id": "K39",
+      "status": "not_reachable",
+      "trigger": null,
+      "preparation_ids": [],
+      "ledger": [],
+      "ledger_at_kill": null,
+      "evidence": [],
+      "tasks": [],
+      "observed": [],
+      "not_measured": [],
+      "rows_at_kill": [],
+      "note": "needs the crash-point hook restore.after_ledger_pruning, which no code declares on this revision"
+    },
+    {
+      "id": "K40",
+      "status": "not_reachable",
+      "trigger": null,
+      "preparation_ids": [],
+      "ledger": [],
+      "ledger_at_kill": null,
+      "evidence": [],
+      "tasks": [],
+      "observed": [],
+      "not_measured": [],
+      "rows_at_kill": [],
+      "note": "needs the crash-point hook audit.append_once.fault, which no code declares on this revision"
+    },
+    {
+      "id": "K41",
+      "status": "not_reachable",
+      "trigger": null,
+      "preparation_ids": [],
+      "ledger": [],
+      "ledger_at_kill": null,
+      "evidence": [],
+      "tasks": [],
+      "observed": [],
+      "not_measured": [],
+      "rows_at_kill": [],
+      "note": "needs the crash-point hook dispatch.assignment_row_fault, which no code declares on this revision"
+    }
+  ]
+}

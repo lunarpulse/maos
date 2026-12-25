@@ -117,7 +117,7 @@ GET, A2A `tasks/get`, `list_for_peer`, `replay_of` and the pump all call `TaskSt
 
 Recovery is two passes, once per boot, independent of what runners exist.
 
-**Pass 1** runs after the store opens, with no runner registered and before any intake. (a) For each task with `acceptance_logged = 0`: append-once the acceptance row, then set the marker. (b) For each terminal task with `terminal_logged = 0`: the same for the terminal row. (c) Resume any pending claim retirement. (d) For each non-terminal task whose `requires_assertion` is set: fail it `assertion_not_replayable` (`fail_unstarted` if no attempt is active, else `terminalize`) before any dispatch, the first included, because no assertion is stored. (e) For each `running` task: read the latest attempt's `dispatch_possible`. Zero: mark the attempt abandoned and leave the task `accepted`; a new attempt will begin, whatever the class (K08, K32). One: mark the attempt interrupted; if the task's persisted class is declared safe for this input and listed by the operator, claimed dispatches are below `max_dispatches` and the retry rechecks pass, return the task to `accepted` and re-run it with no inference port; otherwise fail it `interrupted_effect_unknown` (the reply row existed: `interrupted_after_reply`; the limit reached: `retry_exhausted`). (f) Scan the live log for tasks an old binary accepted, importing each with its surviving legacy outcome.
+**Pass 1** runs after the store opens, with no runner registered and before any intake. (a) For each task with `acceptance_logged = 0`: append-once the acceptance row, then set the marker. (b) For each terminal task with `terminal_logged = 0`: the same for the terminal row. (c) Resume any pending claim retirement. (d) For each non-terminal task whose `requires_assertion` is set: fail it `assertion_not_replayable` (`fail_unstarted` if no attempt is active, else `terminalize`) before any dispatch, the first included, because no assertion is stored. (e) For each `running` task: read the latest attempt's `dispatch_possible`. Zero: mark the attempt abandoned and leave the task `accepted`; a new attempt will begin, whatever the class (K08, K32). One: mark the attempt interrupted; if the task's persisted class is declared safe for this input and listed by the operator, claimed dispatches are below `max_dispatches` and the retry rechecks pass, return the task to `accepted` and re-run it with no inference port; otherwise fail it `interrupted_effect_unknown` (the limit reached: `retry_exhausted`). Recovery reads the store only: whether a reply row existed is not consulted, so a task killed after its reply was journaled and before its terminal commit fails `interrupted_effect_unknown` like any other possibly dispatched unsafe task. (f) Scan the live log for tasks an old binary accepted, importing each with its surviving legacy outcome.
 
 **Pass 2** (`boot_complete`) is called once at the end of boot composition, after the last `register`, whether zero, one or many runners were configured. It fails every still-`accepted` task whose Spirit has no runner as `spirit_unloaded`, through `fail_unstarted`.
 
@@ -135,22 +135,22 @@ One row per crash point. "On disk" is the durable state at the kill. "Caller" is
 | K04 | Inside the log append transaction | as K03; no partial claim | as K03 | as K03 | `k04_kill_inside_acceptance_append` |
 | K05 | After row commit, before marker | marker 0; row and claim exist | append-once returns `AlreadyExists`; sets marker; one row | as K03 | `k05_kill_after_acceptance_row_before_marker` |
 | K06 | After marker, before queue or answer | marker 1; no attempt | queues the task | as K03 | `k06_kill_after_marker_before_enqueue` |
-| K07 | After the acknowledgement | marker 1; no attempt (queue was memory) | queues the task | ack, then a terminal state on GET | `k07_kill_after_acknowledgement` |
+| K07 | After the acknowledgement is written, before the enqueue wakes the pump (the hook stops the process there, so no attempt can have started) | marker 1; no attempt (queue was memory) | queues the task | ack, then a terminal state on GET | `k07_kill_after_acknowledgement` |
 | K08 | After attempt row, before the dispatch marker | attempt prepared; `dispatch_possible` 0 | abandon, begin a new attempt, any class | ack, then the normal outcome | `k08_kill_after_attempt_row_before_dispatch_marker` |
 | K09 | After the dispatch marker, before start; native signal task (`native.mira.peer_signal`, class listed) | attempt 1 marked; nothing ran | marker set: re-run; attempt 2 has a new id and no inference port | ack, then `completed`; the inference port was never called; one run | `k09_native_signal_task_killed_after_claim_is_rerun_once_without_inference` |
 | K10 | After the dispatch marker, before delivery; installed Spirit (class `unknown`) | attempt 1 marked, assignment row maybe | marker set, class unknown: fail `interrupted_effect_unknown` | ack, then `failed`; no delivery | `k10_installed_task_killed_after_claim_fails` |
-| K11 | Mid turn | attempt marked; Spirit running | by class as K09 and K10; a fixture receiver that enforces the effect key sees one effect | as K09 or K10 | `k11_kill_mid_turn_by_class` |
-| K12 | After reply row, before terminal commit (two variants) | claimed; reply row holds length only; answer lost | signal variant: re-run once; unsafe variant: fail `interrupted_after_reply` | `completed` after re-run, or `failed`; no caller saw an answer before the commit | `k12_kill_after_reply_row_before_terminal` |
-| K13 | Reply and halt in memory, before terminal commit; operator turn (unsafe class) | as K12; halt only in the memory registry | fail `interrupted_after_reply`; never `completed`; the lost halt is a stated limit | `failed`, never `completed` | `k13_unsafe_turn_halt_and_reply_then_kill_never_completed` |
+| K11 | Mid turn | attempt marked; Spirit running | by class as K09 and K10; no effect receiver applies (an installed Spirit has no effect-key field and a peer signal task has no effect), so deliveries are counted at the runner | as K09 or K10 | `k11_kill_mid_turn_by_class` |
+| K12 | After reply row, before terminal commit (two variants) | claimed; reply row holds length only; answer lost | signal variant: re-run once; unsafe variant: fail `interrupted_effect_unknown` | `completed` after re-run, or `failed`; no caller saw an answer before the commit | `k12_kill_after_reply_row_before_terminal` |
+| K13 | Reply and halt in memory, before terminal commit; operator turn (unsafe class) | as K12; halt only in the memory registry | fail `interrupted_effect_unknown`; never `completed`; the lost halt is a stated limit | `failed`, never `completed` | `k13_unsafe_turn_halt_and_reply_then_kill_never_completed` |
 | K14 | Uncertain terminal commit (fault) | unknown; fence | as K02 | typed fence | `k14_ambiguous_terminal_commit_fences` |
-| K15 | After terminal commit, before terminal row | terminal; `terminal_logged` 0 | pass 1 appends the terminal row; no execution | same outcome as before the kill | `k15_kill_after_terminal_commit_before_terminal_row` |
+| K15 | After terminal commit, before terminal row (three variants: the committed outcome is `completed`, `halted` or `failed`) | terminal; `terminal_logged` 0 | pass 1 appends the terminal row; no execution | same outcome as before the kill | `k15_kill_after_terminal_commit_before_terminal_row` |
 | K16 | After terminal row, before marker | terminal; row and claim exist | `AlreadyExists`; sets marker | same outcome | `k16_kill_after_terminal_row_before_marker` |
 | K17 | After marker, before publication | fully committed | reads the store; publishes once | same outcome, peers see one terminal | `k17_kill_after_terminal_before_publication` |
 | K18 | Inside recovery | mix of the above | a second pass finishes; a third changes nothing | each task one outcome | `k18_kill_inside_recovery_then_recover_twice` |
 | K19 | Rotation and segment expiry between kill and restart | acceptance row sealed then expired; claim remains | `AlreadyExists`; no second row | as K03 | `k19_rotation_and_expiry_between_kill_and_restart` |
 | K20 | Two identical keyed requests across a K03 kill | one committed task | one task | both callers get the same id | `k20_concurrent_identical_requests_across_a_kill` |
 | K21 | After the second dispatch marker commits | attempts 1 and 2 both marked | `dispatches >= max_dispatches`: fail `retry_exhausted` | `failed` `retry_exhausted` | `k21_second_marked_dispatch_exhausts_retries` |
-| K22 | Restart with no runner for the target (installed-only, native-only, none configured) | tasks `accepted` or `running` for a Spirit not registered | pass 1 as above; pass 2 fails the rest `spirit_unloaded` | `failed`, never left queued | `k22_restart_with_no_remaining_target` |
+| K22 | Restart with no runner for the target (installed-only, native-only, none configured); setup: killed at `accept.after_marker`, so the task has no attempt | task `accepted` for a Spirit not registered | pass 1 as above; pass 2 fails the rest `spirit_unloaded` | `failed`, never left queued | `k22_restart_with_no_remaining_target` |
 | K23 | Mid legacy import | some legacy rows imported | repeats; idempotent by task id | legacy tasks `failed` `legacy_interrupted` or their old terminal | `k23_kill_during_legacy_import` |
 | K24 | Erase: after intent | intent committed | resumes; completes erasure before intake opens | no delivery or admission for the identity | `k24_erase_kill_after_intent` |
 | K25 | Erase: after content delete | ciphertext and wrapped key gone | resumes | as K24 | `k25_erase_kill_after_content_delete` |
@@ -163,11 +163,76 @@ One row per crash point. "On disk" is the durable state at the kill. "Caller" is
 | K32 | Second attempt begun, never marked | attempt 2 prepared, marker 0; dispatches 1 | abandon attempt 2, begin attempt 3 | ack, then the normal outcome | `k32_second_attempt_never_marked_is_abandoned_and_a_third_runs` |
 | K33 | Segment expiry after an installed dispatch | marker set in the store; frame row and frame-id index gone | marker set, class unknown: fail; never retried | `failed` `interrupted_effect_unknown` | `k33_dispatched_unsafe_task_across_segment_expiry_fails` |
 | K34 | Stale attempt: a late wire reply and a stale store proposal from attempt 1 while attempt 2 runs | attempt 2 current | both refused; only attempt 2 can finish | one terminal outcome, from attempt 2 | `k34_stale_attempt_cannot_finish_the_task` |
-| K35 | Restart with a task that needed an assertion | `requires_assertion` set, never or partly dispatched | fail before any dispatch | `failed` `assertion_not_replayable` | `k35_recovered_task_needing_an_assertion_fails_before_any_dispatch` |
+| K35 | Restart with a task that needed an assertion; setup: killed at `accept.after_marker`, so the task was never dispatched | `requires_assertion` set, never dispatched | fail before any dispatch | `failed` `assertion_not_replayable` | `k35_recovered_task_needing_an_assertion_fails_before_any_dispatch` |
 | K36 | Kill after each claim-retirement step | markers at step 1, 2 or 3 | repeats the pending step; counter decremented once | retired task reads normally; healthy day-eight reboot | `k36_claim_retirement_is_crash_safe_and_day_eight_reboot_is_healthy` |
 | K37 | Log restored alone to after acceptance and before dispatch | store attempt marked; log has the acceptance claim but no assignment row | recovery reads the store: unsafe class fails, nothing redelivered | `failed` `interrupted_effect_unknown`; zero deliveries | `k37_log_restored_alone_to_before_dispatch_causes_zero_redeliveries` |
 | K38 | Erase a live task (late runner result; identical retry during the window) | `erasing` set and task `failed` `erased` with its deadline, committed first | late result refused; mapping replaced by a tombstone with that deadline | retry returns no new task until the deadline | `k38_erasing_a_live_task_fences_terminalizes_and_tombstones_with_its_deadline` |
 | K39 | Reboot after task and ledger pruning with the audit rows still present | task and ledger rows pruned; claims already retired | no fence: only claims are compared | normal start | `k39_reboot_after_task_pruning_with_audit_rows_present_is_healthy` |
+| K40 | Log append fails (fault) at the acceptance row | task `accepted`, marker 0; no row, no claim | the live append failure ends the task `failed` `accept_audit_unavailable` through `fail_unstarted`; nothing is delivered; pass 1 never re-delivers it | `failed` `accept_audit_unavailable` (or the typed failure at acceptance); zero deliveries | `k40_acceptance_append_fault_fails_the_task_and_delivers_nothing` |
+| K41 | Log append fails (fault) at the assignment row of a dispatch | attempt marked `dispatch_possible` 1; no assignment row | the router delivers only when its row write returns `Written`, so nothing is delivered and the attempt ends `failed` `dispatch_refused`; an unsafe class is never retried | `failed` `dispatch_refused`; zero deliveries | `k41_assignment_row_fault_refuses_the_dispatch_and_delivers_nothing` |
+
+### 9a. Expected outcomes and deliveries
+
+The frozen fixture holds exactly these sets. An entry is `Kxx`, `Kxx/variant`, or either with `@label` for a case that commits several tasks. Outcomes are `completed`, `halted`, `orphaned` or `failed:<reason>`; a list is the permitted set; `(optional)` marks a task whose commit is uncertain. Deliveries are counted at the receiving runner over all attempts, never from log rows (a row can be missing exactly where it matters: a faulted append, an expired segment, a restored log); each attempt is delivered at most once, so the count is also the number of attempts delivered. `none` is a case that commits no task and is graded on observations only. A `fault` point is never killed: the outcome is read live and again after one clean restart.
+
+| Entry | Outcomes | Deliveries |
+|---|---|---|
+| K01 | completed | 1 |
+| K02 | completed (optional) | 1 |
+| K03 | completed | 1 |
+| K04 | completed | 1 |
+| K05 | completed | 1 |
+| K06 | completed | 1 |
+| K07 | completed | 1 |
+| K08 | completed | 1 |
+| K09 | completed | 1 |
+| K10 | failed:interrupted_effect_unknown | 0 |
+| K11/installed_unknown | failed:interrupted_effect_unknown | 1 |
+| K11/native_peer_signal | completed | 2 |
+| K12/peer_signal_safe | completed | 2 |
+| K12/unsafe_class | failed:interrupted_effect_unknown | 1 |
+| K13 | failed:interrupted_effect_unknown | 1 |
+| K14 | completed, failed:interrupted_effect_unknown | 1 |
+| K15/completed | completed | 1 |
+| K15/halted | halted | 1 |
+| K15/failed | failed:dispatch_refused | 0 |
+| K16 | completed | 1 |
+| K17 | completed | 1 |
+| K18@t1 | completed | 1 |
+| K18@t2 | completed | 1 |
+| K18@t3 | failed:interrupted_effect_unknown | 1 |
+| K19 | completed | 1 |
+| K20 | completed | 1 |
+| K21 | failed:retry_exhausted | 1 |
+| K22/installed_only | failed:spirit_unloaded | 0 |
+| K22/native_only | failed:spirit_unloaded | 0 |
+| K22/no_target | failed:spirit_unloaded | 0 |
+| K23@l1 | completed | 1 |
+| K23@l2 | failed:legacy_interrupted | 0 |
+| K24 | completed | 1 |
+| K25 | completed | 1 |
+| K26 | completed | 1 |
+| K27 | completed | 1 |
+| K28 | completed | 1 |
+| K29 | none | none |
+| K30 | none | none |
+| K31 | none | none |
+| K32 | completed | 2 |
+| K33 | failed:interrupted_effect_unknown | 1 |
+| K34/late_wire_reply | completed | 2 |
+| K34/stale_store_proposal | completed | 2 |
+| K35 | failed:assertion_not_replayable | 0 |
+| K36/after_step_1 | completed | 1 |
+| K36/after_step_2 | completed | 1 |
+| K36/after_step_3 | completed | 1 |
+| K37 | failed:interrupted_effect_unknown | 1 |
+| K38/late_runner_result | failed:erased | 1 |
+| K38/retry_during_window | failed:erased | 1 |
+| K39 | none | none |
+| K40 | failed:accept_audit_unavailable | 0 |
+| K41 | failed:dispatch_refused | 0 |
+
+Where the matrix above names a code, it must be in this table's set for the case, and a matrix row that says `never completed` must not have `completed` there; `second_reader.py` in the fixture's `tests/` checks both without reading `generate.py`.
 
 Two restore cases cannot be detected and are listed in section 11, not tested as passing.
 

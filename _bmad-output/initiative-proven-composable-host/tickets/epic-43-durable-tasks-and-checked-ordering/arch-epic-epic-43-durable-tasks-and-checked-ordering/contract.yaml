@@ -3,7 +3,7 @@
 # Shapes only: names, enums, codes and ids that stories and sibling epics must not diverge on.
 # Nothing here is built yet. Every file:line names today's code; every external tool claim is dated.
 contract: maos.e43.seams
-version: "0.4.0"
+version: "0.4.1"
 status: proposed
 consumers:
   task_store: [E39, E42, E43]
@@ -157,13 +157,13 @@ attempts_and_recovery:
   rechecked_on_retry: ["Spirit running and not quarantined", "budget", "approval", "halt state"]
   recovery_runs: {pass_1: "once at Host start, after the store opens, before any intake, with no runner registered: acceptance rows, terminal rows, claim retirement, classification of every non-terminal task, failing the ones that cannot run", pass_2: "TaskRegistry::boot_complete, called once at the end of boot composition whatever runners were configured: fails every still-queued task whose Spirit has no runner as spirit_unloaded"}
   composition: "store, log writer and recovery are built at one point in main.rs before the installed-manifests condition at main.rs:5261-5278 and the native registration at main.rs:7345-7372; both sites call register on the one registry"
-  reasons_added: [interrupted_effect_unknown, interrupted_after_reply, retry_exhausted, accept_audit_unavailable, dispatch_evidence_unavailable, assertion_not_replayable, legacy_interrupted]
+  reasons_added: [interrupted_effect_unknown, retry_exhausted, accept_audit_unavailable, dispatch_evidence_unavailable, assertion_not_replayable, legacy_interrupted]
   reasons_kept: [dispatch_refused, session_ended, spirit_unloaded, spirit_quarantined, reply_unavailable]
 
 crash_points:                   # one case per row in the design's crash table; names exist only under feature crash-points
   mechanism: "the process stops at the named point, prints it, and the harness sends SIGKILL; fault points inject an I/O error instead"
   shipped_build: "built without the feature; a release check fails if any crash-point symbol is present"
-  case_owner: {"43.2": [K02], "43.3": [K01, K07, K20, K23], "43.4": [K03, K04, K05, K06, K19, K36], "43.6": [K14, K15, K16, K17, K34], "43.8": [K08, K09, K10, K11, K12, K13, K18, K21, K22, K32, K33, K35], "43.10": [K24, K25, K26, K27, K28, K38], "43.11": [K29, K30, K31, K37, K39]}
+  case_owner: {"43.2": [K02], "43.3": [K01, K07, K20, K23], "43.4": [K03, K04, K05, K06, K19, K40], "43.5": [K41], "43.6": [K14, K15, K16, K17, K36], "43.8": [K08, K09, K10, K11, K12, K13, K18, K21, K22, K32, K33, K34, K35], "43.10": [K24, K25, K26, K27, K28, K38], "43.11": [K29, K30, K31, K37, K39]}
   interim_rule: "from 43.3 until 43.8 lands, boot requeues accepted tasks and fails any task left running as interrupted_effect_unknown; 43.8 replaces that rule"
   external_assertions: "K12, K15 and K17 also assert from outside the process that no caller saw a terminal answer before the commit and that an answer already seen survives the restart unchanged"
   cases:
@@ -181,7 +181,7 @@ crash_points:                   # one case per row in the design's crash table; 
     K12: {point: reply.after_reply_row, variants: [peer_signal_safe, unsafe_class], test: "task_crash::k12_kill_after_reply_row_before_terminal"}
     K13: {point: terminal.before_commit, class: "native.mira.operator_turn", with: halt_and_reply, test: "task_crash::k13_unsafe_turn_halt_and_reply_then_kill_never_completed"}
     K14: {point: terminal.sync_fault, test: "task_crash::k14_ambiguous_terminal_commit_fences"}
-    K15: {point: terminal.after_commit, test: "task_crash::k15_kill_after_terminal_commit_before_terminal_row"}
+    K15: {point: terminal.after_commit, variants: [completed, halted, failed], test: "task_crash::k15_kill_after_terminal_commit_before_terminal_row"}
     K16: {point: audit.terminal_row.after_commit, test: "task_crash::k16_kill_after_terminal_row_before_marker"}
     K17: {point: publish.after_marker, test: "task_crash::k17_kill_after_terminal_before_publication"}
     K18: {point: recovery.mid_pass, test: "task_crash::k18_kill_inside_recovery_then_recover_twice"}
@@ -205,6 +205,8 @@ crash_points:                   # one case per row in the design's crash table; 
     K37: {point: restore.log_only_rolled_back_before_dispatch, test: "task_crash::k37_log_restored_alone_to_before_dispatch_causes_zero_redeliveries"}
     K38: {point: erase.live_task, variants: [late_runner_result, retry_during_window], test: "task_crash::k38_erasing_a_live_task_fences_terminalizes_and_tombstones_with_its_deadline"}
     K39: {point: restore.after_ledger_pruning, test: "task_crash::k39_reboot_after_task_pruning_with_audit_rows_present_is_healthy"}
+    K40: {point: audit.append_once.fault, test: "task_crash::k40_acceptance_append_fault_fails_the_task_and_delivers_nothing"}
+    K41: {point: dispatch.assignment_row_fault, test: "task_crash::k41_assignment_row_fault_refuses_the_dispatch_and_delivers_nothing"}
     K36: {point: claims.retirement_step, variants: [after_step_1, after_step_2, after_step_3], test: "task_crash::k36_claim_retirement_is_crash_safe_and_day_eight_reboot_is_healthy"}
 
 erasure:

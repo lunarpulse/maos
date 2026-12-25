@@ -640,14 +640,20 @@ pub enum AuditQuery {
     /// rule a third-party verifier should follow — never trust the
     /// `attester_pubkey` the artifact carries (R-RG1).
     #[command(group(
-        clap::ArgGroup::new("verify_key").required(true).multiple(true).args(["pubkey", "seed", "trust"])
+        clap::ArgGroup::new("verify_key").args(["pubkey", "seed"])
+    ))]
+    #[command(group(
+        clap::ArgGroup::new("verify_key_source")
+            .args(["pubkey", "seed", "trust"])
+            .required(true)
+            .multiple(true)
     ))]
     VerifyBundle {
         /// Path to bundle JSON file.
         bundle: std::path::PathBuf,
         /// Hex-encoded Ed25519 public key, or path to a .hex file. For a
         /// region-pinned bundle this MUST be the region-derived key.
-        #[arg(long, conflicts_with = "seed")]
+        #[arg(long)]
         pubkey: Option<String>,
         /// Path to the base audit signing key/seed. The verify key is derived
         /// from it and the bundle's claimed region.
