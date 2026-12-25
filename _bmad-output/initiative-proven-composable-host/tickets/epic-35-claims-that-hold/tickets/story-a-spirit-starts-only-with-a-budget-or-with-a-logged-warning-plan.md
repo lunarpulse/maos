@@ -3,7 +3,7 @@ title: 'pch/35.4 A Spirit starts only with a budget, or with a logged warning in
 type: feature
 ticket: 4
 created: '2026-12-21'
-status: built
+status: done
 baseline_revision: '97de5f06f6f59525d62b6634b674b87d825e8004'
 route: full
 route_source: pinned

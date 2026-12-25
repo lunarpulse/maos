@@ -101,6 +101,7 @@ fn required() -> BTreeSet<Selection> {
         target("maos-bin", "tls_async_35_10"),
         Selection::Xtask("check-failure-modes".into()),
         Selection::Xtask("check-outbound-sites".into()),
+        Selection::Xtask("check-fixture-frozen".into()),
     ]
     .into_iter()
     .collect()

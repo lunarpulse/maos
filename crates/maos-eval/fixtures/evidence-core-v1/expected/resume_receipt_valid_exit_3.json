@@ -1,0 +1,27 @@
+{
+  "exit": 3,
+  "classes": [],
+  "counts": {
+    "verified": 8,
+    "scrubbed": 0,
+    "failed": 0,
+    "expired": 0,
+    "gap": 0,
+    "unaccounted": 0,
+    "tail": 0
+  },
+  "payload_states": {
+    "original": 8,
+    "held_at_backfill": 0,
+    "replaced": 0,
+    "erased": 0
+  },
+  "resumed": [
+    {
+      "resumed_size": 5,
+      "resumed_root": "01b952d0f3b76582690dd66e5c047a166d9d64df638250f9f19e044ece87ff78",
+      "abandoned_size": 7,
+      "abandoned_root": "a10c832deea267023ef06cf35fe7de532e89473dd5adaaa26e70ab572dd2a827"
+    }
+  ]
+}

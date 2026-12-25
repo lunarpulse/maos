@@ -1,0 +1,155 @@
+{
+  "schema": "maos-golden-vectors/v1",
+  "kind": "nodes_sha256",
+  "rule": "receipts.digests.nodes_sha256: SHA-256 over, for each node in leaf order, u64be(size) || 32-byte hash. valid is whether the claimed sha256 equals that digest of nodes.",
+  "vectors": [
+    {
+      "name": "empty list",
+      "nodes": [],
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "valid": true
+    },
+    {
+      "name": "one node of size 1",
+      "nodes": [
+        {
+          "size": 1,
+          "hash": "54ac9c62c987d6652da06741e15a2e95f78aabfeb04c8abad928ae75a5a33586"
+        }
+      ],
+      "sha256": "587fe1d36b78823d97dd46de4aa67ad3d7ef04f11c9e7bb4dfa89b09b5764de7",
+      "valid": true
+    },
+    {
+      "name": "canonical decomposition of leaves 1-7 (sizes 1, 2, 4): the retained_expired_retained range",
+      "nodes": [
+        {
+          "size": 1,
+          "hash": "3acf22880cecde22ac02bf8efc86d49d5958efce2c274a031b1749f1f1ec5f75"
+        },
+        {
+          "size": 2,
+          "hash": "e5f034228b6cd986e44cbe5c578f67bd81d4bda5060ec9f3a19feb2e0519bcc6"
+        },
+        {
+          "size": 4,
+          "hash": "896df88890210723fe83305ca9e2414b95fc1d75fca70de129128e6260f3afa4"
+        }
+      ],
+      "sha256": "dcbe1cef9ba20363ac11ee88e861e7948c92fb492f1807ccb82e7dbbeaa4b5da",
+      "valid": true
+    },
+    {
+      "name": "two_generation_expiry first range, leaves 0-4 (sizes 4, 1)",
+      "nodes": [
+        {
+          "size": 4,
+          "hash": "79ab6f755d8c9e3efd0f786d8358c5df83f4d85c5c2ababe4cbbb2b5d8dc0d59"
+        },
+        {
+          "size": 1,
+          "hash": "dc751e220082c506f22186599b29d03b83f80c4f3e80e940c148b9d2d4fe0d27"
+        }
+      ],
+      "sha256": "397b139f6d5197c5ef4e33f590936e42d22e0b1d54852299768c0ca749547fab",
+      "valid": true
+    },
+    {
+      "name": "two_generation_expiry second range, leaves 5-10 (sizes 1, 2, 2, 1)",
+      "nodes": [
+        {
+          "size": 1,
+          "hash": "21bebc37e67f2e7d8da1379c90ec29d2cb731a9a941f01f9d9cc2d08c6ce98d5"
+        },
+        {
+          "size": 2,
+          "hash": "1006919e0df0c21d02eb12d356b8340f7d2a5090ff2e2c16efd9c97a74f991e9"
+        },
+        {
+          "size": 2,
+          "hash": "f45e96bb5ddb9eb531b53eaded1d95cd5bc1cd3f394d91e8a294b20ec5112098"
+        },
+        {
+          "size": 1,
+          "hash": "769d171e15ac2984f39bfcb25359a7043c9a8bd8250f2643abd39256b496ac8f"
+        }
+      ],
+      "sha256": "848961ca76ea207ab684932fb79d378140ee41460778d2d0654e9cada0984d96",
+      "valid": true
+    },
+    {
+      "name": "one aligned block of 1024 leaves",
+      "nodes": [
+        {
+          "size": 1024,
+          "hash": "cf13adba229283a12b532d823515ae041e9277de4cac61ba2e001cf5c2597a31"
+        }
+      ],
+      "sha256": "a8f16c8c8d4d6630654c7a486c1154d14c1c8168fbc82c200b2e89e772b93146",
+      "valid": true
+    },
+    {
+      "name": "nodes in the wrong order, digest of the leaf order claimed",
+      "nodes": [
+        {
+          "size": 4,
+          "hash": "896df88890210723fe83305ca9e2414b95fc1d75fca70de129128e6260f3afa4"
+        },
+        {
+          "size": 2,
+          "hash": "e5f034228b6cd986e44cbe5c578f67bd81d4bda5060ec9f3a19feb2e0519bcc6"
+        },
+        {
+          "size": 1,
+          "hash": "3acf22880cecde22ac02bf8efc86d49d5958efce2c274a031b1749f1f1ec5f75"
+        }
+      ],
+      "sha256": "dcbe1cef9ba20363ac11ee88e861e7948c92fb492f1807ccb82e7dbbeaa4b5da",
+      "valid": false
+    },
+    {
+      "name": "size encoded as u32 instead of u64",
+      "nodes": [
+        {
+          "size": 1,
+          "hash": "3acf22880cecde22ac02bf8efc86d49d5958efce2c274a031b1749f1f1ec5f75"
+        },
+        {
+          "size": 2,
+          "hash": "e5f034228b6cd986e44cbe5c578f67bd81d4bda5060ec9f3a19feb2e0519bcc6"
+        },
+        {
+          "size": 4,
+          "hash": "896df88890210723fe83305ca9e2414b95fc1d75fca70de129128e6260f3afa4"
+        }
+      ],
+      "sha256": "0c5024664174d4c41f92d26e6da879719bd703ff890f1d6824c56d6013e173a5",
+      "valid": false
+    },
+    {
+      "name": "hash of the first node flipped by one bit",
+      "nodes": [
+        {
+          "size": 1,
+          "hash": "3bcf22880cecde22ac02bf8efc86d49d5958efce2c274a031b1749f1f1ec5f75"
+        },
+        {
+          "size": 2,
+          "hash": "e5f034228b6cd986e44cbe5c578f67bd81d4bda5060ec9f3a19feb2e0519bcc6"
+        },
+        {
+          "size": 4,
+          "hash": "896df88890210723fe83305ca9e2414b95fc1d75fca70de129128e6260f3afa4"
+        }
+      ],
+      "sha256": "dcbe1cef9ba20363ac11ee88e861e7948c92fb492f1807ccb82e7dbbeaa4b5da",
+      "valid": false
+    },
+    {
+      "name": "empty list claimed with a non-empty digest",
+      "nodes": [],
+      "sha256": "dcbe1cef9ba20363ac11ee88e861e7948c92fb492f1807ccb82e7dbbeaa4b5da",
+      "valid": false
+    }
+  ]
+}

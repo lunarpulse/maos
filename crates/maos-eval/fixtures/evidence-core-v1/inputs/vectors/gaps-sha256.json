@@ -1,0 +1,103 @@
+{
+  "schema": "maos-golden-vectors/v1",
+  "kind": "gaps_sha256",
+  "rule": "receipts.digests.gaps_sha256: SHA-256 over, for each reason-1 gap in leaf order, u64be(leaf_index) || u64be(after_id) || u64be(last_id) || u8(reason) || 32-byte evidence. valid is whether the claimed sha256 equals that digest of gaps.",
+  "vectors": [
+    {
+      "name": "empty list",
+      "gaps": [],
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "valid": true
+    },
+    {
+      "name": "one reason-1 gap (pass_with_pre_tree_gap_exit_3)",
+      "gaps": [
+        {
+          "leaf_index": 0,
+          "after_id": 0,
+          "last_id": 4,
+          "reason": 1,
+          "evidence": "eb59106a5c1c464337a72b426524183827b3fc605998d5e60a5f0f15248b8ae6"
+        }
+      ],
+      "sha256": "a96fc2eb50a9f7628099cb471a14af844adfe6c3e0bef951b352176e5837b849",
+      "valid": true
+    },
+    {
+      "name": "two gaps in leaf order",
+      "gaps": [
+        {
+          "leaf_index": 0,
+          "after_id": 0,
+          "last_id": 100,
+          "reason": 1,
+          "evidence": "ca978112ca1bbdcafac231b39a23dc4da786eff8147c4e72b9807785afee48bb"
+        },
+        {
+          "leaf_index": 3,
+          "after_id": 105,
+          "last_id": 130,
+          "reason": 1,
+          "evidence": "3e23e8160039594a33894f6564e1b1348bbd7a0088d42c4acb73eeaed59c009d"
+        }
+      ],
+      "sha256": "a72b913dde32de58d3233f747e91f7ed795d0ec7bac707c949df87069da6ac0c",
+      "valid": true
+    },
+    {
+      "name": "u64 fields above 2^32",
+      "gaps": [
+        {
+          "leaf_index": 4294967296,
+          "after_id": 18446744073709551000,
+          "last_id": 18446744073709551614,
+          "reason": 1,
+          "evidence": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f"
+        }
+      ],
+      "sha256": "c8f83c8bdae37df0867e66386d10af07ae2047df5406f976063bec47ddfabcf6",
+      "valid": true
+    },
+    {
+      "name": "two gaps in the wrong order, digest of the leaf order claimed",
+      "gaps": [
+        {
+          "leaf_index": 3,
+          "after_id": 105,
+          "last_id": 130,
+          "reason": 1,
+          "evidence": "3e23e8160039594a33894f6564e1b1348bbd7a0088d42c4acb73eeaed59c009d"
+        },
+        {
+          "leaf_index": 0,
+          "after_id": 0,
+          "last_id": 100,
+          "reason": 1,
+          "evidence": "ca978112ca1bbdcafac231b39a23dc4da786eff8147c4e72b9807785afee48bb"
+        }
+      ],
+      "sha256": "a72b913dde32de58d3233f747e91f7ed795d0ec7bac707c949df87069da6ac0c",
+      "valid": false
+    },
+    {
+      "name": "empty list claimed with the digest of one gap",
+      "gaps": [],
+      "sha256": "a96fc2eb50a9f7628099cb471a14af844adfe6c3e0bef951b352176e5837b849",
+      "valid": false
+    },
+    {
+      "name": "reason written as u32",
+      "gaps": [
+        {
+          "leaf_index": 0,
+          "after_id": 0,
+          "last_id": 4,
+          "reason": 1,
+          "evidence": "eb59106a5c1c464337a72b426524183827b3fc605998d5e60a5f0f15248b8ae6"
+        }
+      ],
+      "sha256": "6b1c696e926f8a53f1cd7e8f309603637c9191825dba909ef3053f35daf29c73",
+      "valid": false
+    }
+  ]
+}

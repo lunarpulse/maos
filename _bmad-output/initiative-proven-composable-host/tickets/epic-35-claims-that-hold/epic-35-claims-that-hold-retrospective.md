@@ -209,7 +209,8 @@ Process: run the branch in CI before the epic is closed. An unpushed branch had 
 - **Fix, on this branch.** All four gates now treat every result except `success` as red; the one exemption is still `macos-check` skipped as not applicable. The executed gate tests cover `abandoned`, and two of them fail when the old `aggregate` rule is put back. From here on a missing macOS runner makes `aggregate` and `release-ready` red.
 - **Ruling (operator, 2026-12-23).** If `macos-check` gets no runner again, PR #78 merges on the Linux cross-check. A red `aggregate` caused only by `macos-check=abandoned` is accepted for this merge; any other red job is not.
 - **Linux cross-check.** On the tree of the gate fix, with rustc 1.100.0 on x86_64 Linux and stub `cc` and `ar`, the job's two commands exit 0: `cargo check --locked --workspace --all-targets --target aarch64-apple-darwin` and `cargo check --locked -p maos-bin -p maos-wasm-host --all-targets --target aarch64-apple-darwin`. Before `398f9aa5` they failed with E0425 on `libc::__rlimit_resource_t`.
-- **What it does not show.** No C or assembly was compiled for macOS, nothing was linked or run there, and the job's `recall_wire` tests ran on Linux only (7 passed). The open boundary is row 35-0.a in `RELEASE-HOLDS.md`.
+- **What it does not show.** No C or assembly was compiled for macOS, nothing was linked or run there, and the job's `recall_wire` tests ran on Linux only (7 passed).
+- **Outcome.** The ruling was not needed. Run 51334479728 (`bb3b83bf`) passed all 124 jobs: a hosted macOS runner took `macos-check`, and both `cargo check` commands and the `recall_wire` tests passed on it. PR #78 merged on that run as `611b6aa1` (2026-12-23). Row 35-0.a, added to `RELEASE-HOLDS.md` before that run, is removed. The release rehearsal before a tag stays mandatory.
 
 ## Open questions
 

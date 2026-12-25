@@ -70,6 +70,8 @@ gates = [
     "check-failure-modes",
     # E35 C-3 / AD-18 — every connect, listen, resolve and inner-adapter site against `xtask/outbound-sites.toml`; a step of `xtask-gates`.
     "check-outbound-sites",
+    # E36 story 36.0 — frozen golden fixtures are byte-identical, never edited, and committed before the code they pin; a step of `xtask-gates` (full-history checkout).
+    "check-fixture-frozen",
     # Story 8.8 AC3 — cross-Host A2A sender-completeness (no unclassified
     # consent_envelope reaches the router-entry seam); GREEN-at-HEAD precondition
     # for the fail-closed flip (never flipped-while-red).

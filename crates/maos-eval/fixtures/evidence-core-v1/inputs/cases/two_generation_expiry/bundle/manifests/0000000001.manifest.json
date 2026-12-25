@@ -1,0 +1,27 @@
+{
+  "schema_version": "maos.audit-segment.v1",
+  "seq": 1,
+  "file": "0000000001.sqlite",
+  "after_rowid": 0,
+  "first_rowid": 1,
+  "last_rowid": 5,
+  "row_count": 5,
+  "min_timestamp_ns": 1700000000250000919,
+  "max_timestamp_ns": 1700000001250000595,
+  "file_sha256": "80edc8274fbbad61f27d92f5ccc34d6b4d18d683047664ced40fe673ce0680f4",
+  "content_digest": "e66d1d875302e4dcd119f80a0e9b55f8349eae91acf254209c85cc4f0187a6c3",
+  "merkle_root": "3cb44fe2e714e617735fbd74c8a0ca1e9f27b23a8d52dd1f9b6484f0ff632ebb",
+  "host": "golden-host",
+  "signature_block": {
+    "algorithm": "Ed25519",
+    "attester_pubkey": "7544415108965b2a7953447c1b39b8c693609d5c2bc99b4e95321794e7831f09",
+    "signature": "4e66d609b45683716a4545ae1999a4e366df7a7487af8b68ffe7b9f2c29e16f0a6c381a6f2d2ef8e40b80e78d0382f26598220ed0c0fd29bd2bbbee5c7b1880f"
+  },
+  "signatures": [
+    {
+      "algorithm": "Ed25519",
+      "key_id": "fc38ada24225e8d2f3fe7b9260ad9328",
+      "signature": "4e66d609b45683716a4545ae1999a4e366df7a7487af8b68ffe7b9f2c29e16f0a6c381a6f2d2ef8e40b80e78d0382f26598220ed0c0fd29bd2bbbee5c7b1880f"
+    }
+  ]
+}

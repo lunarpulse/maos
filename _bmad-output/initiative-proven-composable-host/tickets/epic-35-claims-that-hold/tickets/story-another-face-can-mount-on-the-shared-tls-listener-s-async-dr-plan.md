@@ -3,7 +3,7 @@ title: 'pch/35.10 Another face can mount on the shared TLS listener''s async dri
 type: feature
 ticket: 10
 created: '2026-12-22'
-status: built
+status: done
 baseline_revision: '78b0e3b01b4642d99bbfec292e283bc5147e6650'
 route: full
 route_source: pinned

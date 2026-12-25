@@ -1,0 +1,427 @@
+# Epic 36 audit baseline and append-cost spike record (story 36.0)
+
+Status: **measured; the spike verdict is FAIL** (session of 2026-12-24, commit `98d677e7`, workstation
+assumption of OD-10). `steady` passes; `backfill` at the 20 ms window gap fails all three measures
+on the paired condition; `backfill@200` (information) stays inside every bound. The machine was
+not quiet during the session (section 2), which is why the rule carries a paired condition
+(section 6). Every number below was computed by a script from `docs/testing/e36-paired-run.json`
+(a copy of `target/e36/paired-run.json`, sha256 `d428871e44ccaa86815809a637a1c480a0ce135ba08c8a9ad57749f48bbccc94`;
+its run log is `target/e36/paired-run.runs.jsonl`) and the machine's own tools; a JSON path
+accompanies the figures. This is the file named by `contract.yaml` `retention.baseline_record`;
+E36-REQ-01, E36-REQ-03 to E36-REQ-05 and E36-REQ-90 point at it.
+
+## 1. What was measured
+
+| Item | Value |
+|---|---|
+| Harness | `crates/maos-bench/src/bin/audit_append_harness/` (`main.rs`: run, second writer; `compare.rs`: paired driver). Spike mode: `spike.rs`, delivered only as `docs/testing/e36-append-cost-spike.patch` |
+| Harness revision | `audit_append_harness` r1 |
+| Commit hash of the measured tree | `98d677e78b3ea82415253cc1e1be72d880cea97b` (`git.head`). The driver recorded `git.dirty_files` = 1 at the start of the session and not the file's name; the baseline binary has sha256 `fa15d3f5c2e181029902d81244b69ecb4fc748e14cd649c1c465963aae8084c0` and the spike binary `4ae97fed25b2e1f3738380249f86151765f7f87381b12f5331942f7e11d87d10` (`binaries.*.sha256`) |
+| Spike patch digest | sha256 `470687a66bf38d15186fd093a14f2a830bd3389e566cd3ae9d702ff575ecd8e1` (`sha256sum docs/testing/e36-append-cost-spike.patch`; the patch is unchanged since the spike binary was built, and its digest identifies the measured build) |
+| Workload | The NFR-Perf-2 workload (`benches/iac_throughput_nfr_perf_2.rs`) on a real file: 4 producers, routed `TaskAssign` frames of one fixed payload size (256-byte goal, `--payload-bytes`), the real `IacBusAdapter` into a real `TransparencyLogAdapter::open(path)` (WAL SQLite file) |
+| Length of a run | Until at least 100,000 rows are committed (`--rows`, the PRD floor) and at least 30 s have passed (`--min-secs`, so the 10 s steady spike cycle runs at least three times); a run that reaches `--max-secs` (3600) first, or commits fewer than `--rows`, **fails**. Commits are bound by fsync (`synchronous=FULL`): at 150 commits/s a 100,000-row run takes about 11 minutes, so `--max-secs` defaults to 3600; a smoke on this workstation (busy, btrfs, about 6 ms per fsync) is the reason for the figure |
+| Counting rule (E36-REQ-90) | An append is counted only after its database commit. `deliver_typed` reaches `insert_routed_frame_correlated`; the routed write runs in one `BEGIN IMMEDIATE` transaction and returns `Written` only after `transaction.commit()` has returned, and a failed commit panics (the I2 halt) instead of returning. So a returned `Written` is a committed row. At the end of every run the harness counts rows through a fresh connection (the pinned reader still open): `rows after - rows before` must equal committed appends plus the second writer's rows, else the run exits non-zero |
+| Latency | Per append, from just before `deliver_typed` to its return (includes the mailbox hand-off); P50, P99, max by nearest rank over all appends of the run |
+| Throughput | Committed appends per second (`committed_per_s`) and, as its own metric, delivered frames per second (`delivered_per_s`: frames received by the worker mailboxes) |
+| Warm-up | `--warmup-secs 5`, the same on both builds: producers and the second writer run untimed; then the counters restart behind a barrier (an append counts as measured if it started after it) and, on a spike build, the first spike cycle starts with the measured window. Warm-up appends are rows in the database and are counted in the row check, not in the results |
+| Interference (every run, both builds, on by default) | A second OS process (the binary re-executing itself as `second-writer`) making one append attempt per 5 s tick (`--second-writer-rate 0.2`) through its own adapter with the adapter's default 5000 ms busy timeout (a missed tick is skipped, never caught up: a catch-up burst starves the producers); a connection holding a read transaction for the whole run (`--wal-reader`), its snapshot taken after one committed page so that it never holds read lock 0 (a run whose reader blocked every checkpoint fails). Only SQLITE_BUSY and SQLITE_LOCKED count as busy; any other error fails the run. Reported inside the measured window: attempts, commits, busy attempts and busy time (`interference.second_writer_window`). **Predeclared:** a run needs at least one attempt per 20 s on average, else it fails; commits are reported and compared between the builds as information. SQLite's lock is not fair between processes, so under four saturating producers the second process is often refused; a starved second process is a property of the Host under saturation, and this record states it with the numbers (section 4) |
+| Run directory | `.e36-audit-harness/` in the repository checkout (the checkout's own disk; never `/tmp`, and not `target/`, which may be a symlink to the build disk, which SQLite's NOFOLLOW open also refuses). Each run's database sits in a temporary subdirectory removed at the end; `--dir` changes the place. The harness prints the filesystem and refuses tmpfs unless `--allow-tmpfs on` |
+| Bytes per row | After the run, the pinned reader released and `PRAGMA wal_checkpoint(TRUNCATE)`: live bytes per row = (`page_count` − `freelist_count`) × `page_size` over all rows (ADR-072's count). Then a forced rotation through the adapter's own `rotate_through` with a throw-away sealer that calls the production `seal_segment` with a throw-away key (the production manifest type and serializer, real digests, an Ed25519 signature block, no `region`, `host` or predecessor): bytes per row = (live pages used + segment file + manifest) over all rows |
+
+### Pragmas (read by the harness in every run; the same in all 30 runs)
+
+`PRAGMA synchronous` and `secure_delete` are per connection, `journal_mode` is stored in the file.
+The adapter sets no pragma of its own except `journal_mode=WAL`, so the harness reads them on a
+second connection opened exactly the way `open_with_policy_and_timeout` opens the adapter's (same
+flags, same 5000 ms busy timeout, then `journal_mode=WAL`). Spike builds additionally read them on
+the adapter's own writer connection through the spike accessor and stop the run if the two differ
+(`pragmas.on_adapter_connection` in the JSON).
+
+| Pragma | Effective value |
+|---|---|
+| `synchronous` | 2 (FULL) (`pragmas.synchronous`, `synchronous_name`) |
+| `journal_mode` | `wal` (`pragmas.journal_mode`) |
+| `secure_delete` | 0 (`pragmas.secure_delete`) |
+| `page_size` | 4096 (`pragmas.page_size`) |
+| `wal_autocheckpoint` | 1000 pages (`pragmas.wal_autocheckpoint`) |
+| SQLite version | 3.45.0 (`pragmas.sqlite_version`) |
+
+Every spike run also carries `pragmas.on_adapter_connection`, read on the adapter's own writer
+connection; its values equal the ones above in all 15 spike runs (the harness stops a run if they differ).
+
+## 2. Machine and toolchain
+
+Source: `machine` in the paired-run JSON (the same in every run) and the commands in the last column.
+
+| Fact | Value | How collected |
+|---|---|---|
+| CPU | AMD Ryzen 9 7950X 16-Core Processor, 32 logical CPUs | `grep -m1 'model name' /proc/cpuinfo`; `nproc` (`machine.cpu`, `machine.logical_cpus`) |
+| Memory | 65,554,076 kiB (about 62.5 GiB) | `grep MemTotal /proc/meminfo` (`machine.mem_total_kib`) |
+| Disk (model, interface) | Samsung SSD 990 PRO 1TB, NVMe, not rotational (`ROTA` 0); the run report's `disk_model` is null | `lsblk -d -o NAME,MODEL,ROTA,TRAN` for `nvme1n1` |
+| Filesystem and device of the run directory | btrfs on `/dev/nvme1n1p2`, directory `/home/lunarpulse/dev_ws/.e36-audit-harness` | `machine.filesystem`; `lsblk` shows `nvme1n1p2` mounted at `/home/lunarpulse/dev_ws` |
+| Kernel | `Linux 7.3.9-2-cachyos #1 SMP PREEMPT_DYNAMIC Wed, 16 Dec 2026 12:40:33 +0000 x86_64` | `uname -srvm`; `machine.kernel` |
+| CPU governor | `performance` | `cat /sys/devices/system/cpu/cpu0/cpufreq/scaling_governor`; `machine.governor` |
+| Load during the runs | **Not quiet.** The 1-minute load average at the start and end of the 30 runs (`load_1m`) ranged from 1.55 to 23.57 on 32 logical CPUs; steady baseline runs started at 5.28, 7.13, 15.78, 10.52 and 8.89. Other load shared the machine during the 357-minute session. The five steady baseline runs range from 171 to 103 commits/s and their spread is 37 to 88%; the load average shows the machine, not the harness, moved | `load_1m` of every run in the JSON; the session log `target/e36/paired-run.log` prints the load at each run |
+| Toolchain | rustc 1.100.0 (0ef1bc386 2026-11-09), LLVM 23.1.5, host x86_64-unknown-linux-gnu; cargo 1.100.0 (3acc79c0c 2026-11-05); `rust-toolchain.toml` pins channel 1.100.0 | `rustc -Vv`, `cargo -V`, `rust-toolchain.toml` |
+| Lock file | sha256 `73b1e68bb7c1f6039e5494eab01182822f72a7be6bc1cbe9b475fe69093068fc` (read on 2026-12-24, after the session, from the working tree) | `sha256sum Cargo.lock` |
+
+## 3. Command lines
+
+Binaries are copied out of the target directory because the spike build overwrites the baseline
+build. `T` is the target directory (`${CARGO_TARGET_DIR:-target}`).
+
+```sh
+# 0. A clean tree at the measured commit.
+git status --porcelain            # must print nothing
+mkdir -p target/e36
+
+# 1. Baseline build (release profile, locked lock file).
+cargo build --release --locked -p maos-bench --features kernel_measurement --bin audit_append_harness
+cp "$T/release/audit_append_harness" target/e36/harness-baseline
+
+# 2. Five baseline runs, one JSON file each (summary lines go to stderr).
+for i in 1 2 3 4 5; do
+  target/e36/harness-baseline run > target/e36/baseline-run-$i.json
+done
+
+# 3. The spike build: apply the patch, build with the feature, reverse the patch.
+git apply --check docs/testing/e36-append-cost-spike.patch
+git apply docs/testing/e36-append-cost-spike.patch
+cargo build --release --locked -p maos-bench --features kernel_measurement --bin audit_append_harness
+cp "$T/release/audit_append_harness" target/e36/harness-spike
+git apply -R docs/testing/e36-append-cost-spike.patch
+git status --porcelain            # must print nothing
+
+# 4. The paired run: steady, backfill (20 ms) and backfill@200 (information), five pairs,
+#    alternating builds, fresh databases. Hours long (357 minutes in the recorded session);
+#    the recorded JSON is kept as docs/testing/e36-paired-run.json. Every finished run is appended to
+#    target/e36/paired-run.runs.jsonl, so an interrupted session continues with --resume on.
+#    The table goes to a file by redirection, so the driver's exit status is the command's:
+#    0 = no measured load beyond its bound, 1 = a bound failed or a verdict run failed,
+#    2 = the harness could not run.
+target/e36/harness-baseline compare \
+  --baseline target/e36/harness-baseline --spike target/e36/harness-spike \
+  --pairs 5 --out target/e36/paired-run.json > target/e36/paired-run.md
+echo "compare exit status: $?"
+# After an INTERRUPTION only: the same command line plus  --resume on . A session with a failed
+# verdict run stays failed and is never retried (start a new session, new --out); a run log
+# written for other binaries or flags is refused; a torn last line is recovered.
+```
+
+`run` flags (all optional): `--dir`, `--rows 100000`, `--min-secs 30`, `--max-secs 3600`,
+`--warmup-secs 5`, `--producers 4`, `--payload-bytes 256`, `--prefill 0`, `--prefill-from <template>`,
+`--bytes on|off`, `--second-writer on|off`, `--second-writer-rate 0.2`, `--wal-reader on|off`,
+`--allow-tmpfs off`; spike build only: `--spike none|steady|backfill`, `--spike-interval-secs 10`,
+`--spike-gap-ms 20`. Every run's JSON records the 1-minute load average at its start and end
+(`load_1m`). `prepare-prefill --out <file> --rows N` builds a pre-filled database once.
+
+`compare` flags: `--baseline`, `--spike` (binaries), `--pairs 5`, `--out`, `--loads`
+(default `steady,backfill,backfill@200`; `backfill@<ms>` is the same spike code with a window gap of
+that many ms), `--resume on`, `--min-commit-rate 100`, `--backfill-prefill N`,
+`--spike-interval-secs`; every other flag is handed unchanged to both builds. It prints the git
+HEAD and the sha256 of both binaries (and stores them in the JSON), prints one progress line per
+run (load average, commits/s, latencies). Positions are counterbalanced: the steady pair
+alternates (baseline first on even pairs, last on odd ones); the backfill group (baseline, 20 ms,
+200 ms) rotates cyclically per pair, so each scored run takes every position.
+
+The story verdict is printed only when `steady` and `backfill` (20 ms) both ran with at least 5
+pairs; any other subset prints `exploratory, no verdict` (its per-load tables still print, and
+the exit status is 1 if a measured load is beyond its bound). A failed verdict run ends the
+session at once and the session's verdict is FAIL; a failed run of an information-only load
+(`backfill@200`) is recorded and the session goes on.
+
+How the backfill load is fed: the backfill spike leafs up to 1,024 rows per gap (51,200 rows/s at
+20 ms), so the log must hold more rows than it can consume in the slowest run. The default
+prefill is 1.1 x 51,200 rows/s x max(`--rows` / `--min-commit-rate`, `--min-secs`) = 1.1 x 51,200 x
+1,000 s, about 56 million rows (about 28 GB at about 500 B per row), sized for a disk that commits
+only 100 appends/s; a faster disk simply leaves rows unread. The database is built once
+(`prepare-prefill`, in the run directory, reused by name) and every backfill run, baseline included,
+starts from a copy of it (`cp --reflink=auto`: instant on btrfs and xfs, a full copy elsewhere, and
+the driver warns when reflink is unavailable). Backfill runs skip the bytes-per-row phase
+(`--bytes off`), because rotating tens of millions of rows would dominate them; bytes per row come
+from the steady runs. `--backfill-prefill` overrides the size.
+
+All backfill variants of a pair share one baseline run (same prefill). Verdict loads are
+`steady` and `backfill` (20 ms); `backfill@200` shows what the obvious design lever (a slower
+backfill) would cost and **never changes the verdict**.
+
+Bytes per row on its own (for example after a change to the append path): any `run` prints it; the
+JSON has `bytes.live_bytes_per_row`, `bytes.after_rotation.bytes_per_row` and
+`bytes.disk_bound_inputs`.
+
+```sh
+target/e36/harness-baseline run | jq '.bytes'
+```
+
+## 4. Baseline results (five runs, no spike)
+
+Source: `loads.steady.baseline_runs[0..4].run` in `docs/testing/e36-paired-run.json`; the five steady
+baseline runs are the story's five baseline runs (they ran alternately with the spike runs, in
+pairs). Spread = (max − min) / median over the five runs. Each run had `config.rows` 100,000, a
+warm-up of 5 s, four producers, a 256-byte payload, the second writer and the pinned reader.
+
+| Run | Committed appends | Elapsed s | Committed/s | Delivered frames/s | P50 µs | P99 µs | Max µs | Second-writer rows |
+|---|---|---|---|---|---|---|---|---|
+| 1 | 100,003 | 584.6 | 171.1 | 171.1 | 23,045 | 29,782 | 72,509 | 4 |
+| 2 | 100,003 | 720.2 | 138.8 | 139.0 | 29,897 | 40,583 | 89,052 | 4 |
+| 3 | 100,003 | 816.4 | 122.5 | 122.6 | 33,118 | 47,346 | 359,042 | 18 |
+| 4 | 100,003 | 974.7 | 102.6 | 102.8 | 34,755 | 70,784 | 245,776 | 8 |
+| 5 | 100,003 | 791.4 | 126.4 | 126.6 | 31,680 | 46,607 | 113,342 | 0 |
+| **Median** | 100,003 | 791.4 | 126.4 | 126.6 | 31,680 | 46,607 | 113,342 | 4 |
+| **Spread** | 0.0% | 49.3% | 54.2% | 53.9% | 37.0% | 88.0% | 252.8% | n/a |
+
+Allowed regression for the paired comparison = max(10%, spread) per measure (PRD, Regression
+bounds). For `steady`: append P50 37.0%, append P99 88.0%, committed throughput 54.2%
+(`loads.steady.verdicts[*].allowed`); for `backfill` (its own baseline runs, `loads.backfill.verdicts[*].allowed`):
+35.3%, 80.5%, 46.7%. These are wide because the machine was busy (section 2), and the paired condition (section 6) does
+not depend on them. The row check of E36-REQ-90 holds in the five runs: rows added to the database
+(`rows.after - rows.before`) = counted appends + `rows.second_writer` + `rows.warm_up_committed`
+(for run 1, 100,847 = 100,003 + 4 + 840); all 30 runs of the session have `ok` true and no `failures`.
+
+## 5. Bytes per row and the disk bound
+
+Source: `loads.steady.baseline_runs[*].bytes` (the baseline build, no salts, no tree store) and
+`loads.steady.spike_runs[*].bytes` (the spike build, which writes `tlog_salt` and tree rows);
+backfill runs skip the phase (`bytes` is null).
+
+| Measure | Median of five runs | Notes |
+|---|---|---|
+| Rows in the database | 100,665 (baseline); 100,659 (spike) | all rows, second writer's and warm-up's included; `bytes.rows` |
+| Live bytes per row (pages used − free list, after checkpoint) | 644.0 (baseline); 669.4 (spike) | `bytes.live_bytes_per_row` |
+| Bytes per row after forced rotation (live + segment + manifest) | 587.1 (baseline); 612.5 (spike) | `bytes.after_rotation.bytes_per_row` |
+| Segment file bytes per sealed row | 561.41 (baseline); 561.46 (spike) | `bytes.disk_bound_inputs.row_bytes_sealed` |
+| Manifest bytes per segment (production shape: `seal_segment`, first segment, no region or host) | 816 | `bytes.disk_bound_inputs.manifest_bytes_per_segment` |
+| Live bytes left after rotation (one row, registry, free pages excluded) | 2,592,768 (baseline); 5,156,864 (spike, which also holds the tree store and salt tables' pages) | `bytes.disk_bound_inputs.live_bytes_floor_after_rotation` |
+
+The disk bound (`contract.yaml` `retention.disk_bound`, conditional on no hold, no open erasure, key
+present, keep set, no rotation blocker, backfill done):
+
+```
+total_bytes = rows_per_day * (keep_days + observed_span_days) * (row_bytes + salt_bytes)
+              + live_bytes + manifests + tree_store
+```
+
+Inputs, with the constants this record supplies (medians of the five steady spike runs, `loads.steady.spike_runs[*].bytes`, because only the spike build writes salts and the tree store):
+
+| Symbol | Meaning | Value |
+|---|---|---|
+| `row_bytes` | sealed bytes per row (`row_bytes_sealed`) | 561.46 |
+| `salt_bytes` | `tlog_salt` bytes per SALTED row: `bytes.disk_bound_inputs.salt_bytes_per_row` (table bytes over the actual `tlog_salt` row count, `salt_rows`; `salt_coverage` reports salted rows over all rows, since a steady cycle leaves later appends unleafed at shutdown); the store counter's design value is 16 + 48 = 64 | 25.12 (`salt_bytes_per_row`; `salt_coverage` 0.9967, `salt_rows` 100,314); the measured value is below the design's 64 |
+| `live_bytes` | live file used pages: `live_bytes_floor_after_rotation` plus one rotation window of rows × `live_bytes_per_row` | 5,156,864 + rotation window rows × 669.43 |
+| `manifests` | manifest bytes per segment × segments retained | 816 × segments retained |
+| `tree_store` | `tlog_node` + `tlog_checkpoint` + `tlog_state` bytes only (`bytes.disk_bound_inputs.tree_store_bytes`; salts are their own term), forever; per salted row in `tree_store_bytes_per_salted_row` (design estimate about 50 KB per million rows for nodes) | 36,864 bytes over 100,314 salted rows = 0.3675 bytes per salted row (about 367 KB per million rows, above the design's estimate of about 50 KB per million rows for nodes; the figure comes from a 100,000-row log, three tables of 36,864 bytes in all) |
+| `rows_per_day`, `keep_days`, `observed_span_days` | configuration, not measured | operator input |
+
+Worked example: `rows_per_day` = 1,000,000, `keep_days` = 90, `observed_span_days` = `rotate_days` = 30
+(`audit_rotate_days` default, ADR-072), so 120 days of sealed rows and 4 segments retained:
+
+- sealed rows and salts: 1,000,000 × 120 × (561.46 + 25.12) = 70,389,687,336 bytes
+- live: 5,156,864 + (1,000,000 × 30 rows) × 669.43 = 20,088,031,002 bytes
+- manifests: 816 × 4 = 3,264 bytes
+- tree store: 0.3675 × 1,000,000 × 120 = 44,098,331 bytes
+- **total = 90,521,819,933 bytes, about 90.5 GB** (computed from the unrounded medians; the rounded constants shown reproduce it to within rounding)
+
+The sealed term dominates. The operator inputs are the three configuration values; the constants are
+the ones in the table.
+
+The 10% bytes-per-row bound of the PRD is judged on the baseline against the candidate revision's
+bytes per row in the same way, separately from the latency verdict. The spike's bytes per row are
+printed by `compare` as information only: salts add bytes by design.
+
+## 6. The append-cost spike (verdict FAIL)
+
+What it is: the design's checkpoint cycle (C-2) driven beside the append path, with a second
+writer process and a pinned WAL reader present, recording the effective `synchronous` and
+`secure_delete` (section 1) in the same runs. Because its window transaction must run under the
+adapter's fair mutex, which production code must not expose, the spike is a patch
+(`docs/testing/e36-append-cost-spike.patch`, `git apply --check` clean on this tree): it adds
+`TransparencyLogAdapter::e36_spike_with_writer` in `maos-iac`, `spike.rs` and its hooks in the
+harness's `main.rs` and the
+`sha2` and `ed25519-dalek` dependencies (already in `Cargo.lock`) with their lock entries. The
+committed tree contains no spike code, feature or `cfg`, so `cargo fmt --all` and `--all-features`
+builds are unaffected.
+A plain second connection was rejected as the writer: SQLite's busy back-off would measure
+something the design does not do.
+
+Per window (up to 1,024 rows, at most one per 20 ms): read raw rows on a separate read connection
+outside any lock; compute, per row, the two hashes of contract.yaml v1.4.1 `leaf_and_tree` (the
+salted commitment `pc` over the salt, the six committed columns and the payload, then the leaf over
+the clear fields and `pc`, in the contract's typed-value encoding; the check vector is asserted at
+spike start), the aligned 1,024-leaf subtree roots and the frontier; then ONE write transaction under the fair mutex
+that re-reads `tlog_state` and the overlapping `tlog_op` rows and writes `tlog_salt` rows,
+`tlog_node` rows and the `tlog_state` update (discard and redo, three attempts a tick). At the end
+of a cycle: an Ed25519-signed note, then one transaction under the mutex inserts the
+`tlog_checkpoint` row and sets `tlog_state.signed_*`, then the signer file is written in the run
+directory (temporary file, fsync, rename, fsync of the directory). Mutex wait and transaction time
+are timestamped separately for windows and checkpoints; the signer file has its own timer.
+
+| Load | Definition |
+|---|---|
+| `steady` | A cycle every 10 s (`audit_checkpoint_interval_secs` minimum), the first at the start of the measured window, each catching up to the target id it captured at its start |
+| `backfill` | Windows back to back at the 20 ms cadence for the whole run over a log pre-filled with `--backfill-prefill` rows so it never runs dry; an intermediate head every 100 windows (contract `intermediate_heads`) |
+| `backfill@200` | The same code with a 200 ms gap (`--spike-gap-ms 200`): information for the operator if the 20 ms cadence fails the bound, never part of the verdict |
+
+Every spike run prints windows committed, rows leafed, mutex wait, window transaction time,
+checkpoint transaction time, signer-file time, checkpoints and discarded windows (`interference.spike`
+in this session's JSON; the tool's own "Spike work" table looks under `spike`, so it printed NaN, and the medians below were computed from `interference.spike` instead). A run with zero windows, a steady run with
+no checkpoint (or a backfill run of 100 or more windows with none), or a backfill run that caught
+up with the log is an error and fails the comparison.
+
+### Rule and verdict
+
+All loads are reported. **The story's rule applies to BOTH `steady` and `backfill` (20 ms gap): each
+must pass, with at least 5 pairs.** `backfill@200` is reported as information and never changes the
+verdict; a subset of loads or fewer pairs prints `exploratory, no verdict`. For each load and for each of append P50, append P99 and committed throughput: median of the
+five baseline runs, median of the five spike runs, the baseline's run-to-run spread, allowed
+regression = max(10%, spread); the measure passes if the spike's median is no worse than the
+baseline's by more than the allowed regression. Two conditions were added before the recorded
+session, both stricter: the median of the five per-pair regressions must be at most 10% (runs of a pair
+are neighbours in time, so drift of the machine cancels), and a spike that beats the baseline beyond
+the allowed regression is no pass, because the baseline then pays a cost the spike does not. The rule is deliberately conservative: any measure
+failing fails the load, any load failing fails the spike, and any failed run fails the comparison
+(positions are counterbalanced: steady alternates, the backfill group rotates cyclically; each run uses a fresh database; a failed verdict run ends the session as FAIL and is never retried).
+A failed spike stops 36.2A, 36.2B, 36.2B2 and 36.2D for an operator decision and design revision;
+it does not adopt per-window salts or give up per-row shredding silently.
+
+The table is the one `compare` printed (`target/e36/paired-run.md`), from `loads.<load>.verdicts[*]`
+of `docs/testing/e36-paired-run.json` (the run log is `target/e36/paired-run.runs.jsonl`). Five
+pairs per load; the baseline of `backfill` and `backfill@200` is the same five backfill baseline runs.
+
+| Load | Measure | Baseline median | Spike median | Baseline spread | Allowed | Regression | Paired regression | Verdict |
+|---|---|---|---|---|---|---|---|---|
+| steady | append P50 (ns) | 31,680,375 | 31,496,660 | 37.0% | 37.0% | -0.6% | -3.6% | pass |
+| steady | append P99 (ns) | 46,607,028 | 42,112,192 | 88.0% | 88.0% | -9.6% | -4.9% | pass |
+| steady | committed appends/s | 126 | 130 | 54.2% | 54.2% | -2.5% | -5.8% | pass |
+| backfill (20 ms) | append P50 (ns) | 32,511,767 | 41,212,072 | 35.3% | 35.3% | +26.8% | +24.1% | **FAIL** |
+| backfill (20 ms) | append P99 (ns) | 43,896,365 | 57,805,606 | 80.5% | 80.5% | +31.7% | +41.0% | **FAIL** |
+| backfill (20 ms) | committed appends/s | 127 | 98 | 46.7% | 46.7% | +22.7% | +20.0% | **FAIL** |
+| backfill@200 (information) | append P50 (ns) | 32,511,767 | 33,207,529 | 35.3% | 35.3% | +2.1% | -1.0% | within bound |
+| backfill@200 (information) | append P99 (ns) | 43,896,365 | 51,941,521 | 80.5% | 80.5% | +18.3% | +6.9% | within bound |
+| backfill@200 (information) | committed appends/s | 127 | 118 | 46.7% | 46.7% | +7.0% | +1.7% | within bound |
+
+Reading the table. `steady` passes, and the spike is slightly better than the baseline on every
+measure, which is noise on a busy machine (no measure is better than the baseline beyond its allowed
+bound). `backfill` fails because the median of the five per-pair regressions is above the 10% limit
+on all three measures (+24.1%, +41.0%, +20.0%). The plain rule alone (median against median, bound
+max(10%, spread)) would have passed `backfill` at 20 ms: its regressions of +26.8%, +31.7% and
++22.7% are inside the allowed 35.3%, 80.5% and 46.7%, because the baseline's spread over the five
+runs was 33 to 88% (the machine was not quiet, section 2). The paired condition, added before the
+session, decides: the two runs of a pair are neighbours in time, so the machine's drift cancels
+inside a pair, and what is left is the spike's own cost, which at the 20 ms cadence is 20% to 41%.
+`backfill@200` stays inside every bound of the same rule, plain and paired.
+
+Spike work done, medians of the five spike runs of each load, from `loads.<load>.spike_runs[*].interference.spike`
+(times in ms; each counter's median is taken separately):
+
+| Load | Windows committed | Rows leafed | Checkpoints | Mutex wait | Window txn | Checkpoint txn | Signer file |
+|---|---|---|---|---|---|---|---|
+| steady | 155 | 100,314 | 78 | 6,879 | 1,229 | 613 | 1,465 |
+| backfill (20 ms) | 24,493 | 25,080,832 | 244 | 717,647 | 206,822 | 2,011 | 5,405 |
+| backfill@200 | 4,251 | 4,353,024 | 42 | 123,320 | 36,218 | 354 | 1,006 |
+
+No window was discarded in any run (`windows_discarded` 0). At 20 ms the spike committed 24,493
+windows in the median run against 4,251 at 200 ms: a window holds at most 1,024 rows, so the 20 ms
+cadence leafed 25 million rows and its window transactions took 207 s in total. Spike bytes per row (information, steady runs; salts add bytes by design): live 669.4
+against 644.0 for the baseline (+3.9%), after forced rotation 612.5 against 587.1 (+4.3%), both
+inside the PRD's 10%.
+
+**Verdict: FAIL** (`verdict` and `pass` false in the JSON; five pairs, both verdict loads ran).
+`steady` passes; `backfill` at the 20 ms gap fails append P50, append P99 and committed throughput.
+
+What the FAIL means. The story's rule stops 36.2A, 36.2B, 36.2B2 and 36.2D for an operator decision
+and a design revision; none of them starts on this result, and per-row shredding is not given up
+silently nor are per-window salts adopted. The information load says where the lever is: the same
+spike code with a 200 ms window gap costs +2.1%, +18.3% and +7.0% (medians) and -1.0%, +6.9% and
++1.7% (paired), inside every bound, at one tenth of the leafing rate (at most 5,120 rows/s against
+51,200 rows/s). That measurement never changes the verdict; it informs the decision and is
+no ruling.
+
+Second writer, inside the measured window (medians of the five runs of each build, from
+`interference.second_writer_window`; busy time is the time spent waiting on SQLITE_BUSY):
+
+| Load | Baseline attempts | Spike attempts | Baseline commits | Spike commits | Baseline busy ms | Spike busy ms |
+|---|---|---|---|---|---|---|
+| steady | 79 | 77 | 4 | 3 | 360,408 | 375,477 |
+| backfill | 83 | 111 | 8 | 13 | 375,345 | 460,476 |
+| backfill@200 | 83 | 89 | 8 | 10 | 375,345 | 400,473 |
+
+Under four saturating producers the second process is refused most of the time on both builds
+(commits are 3 to 13 of 77 to 111 attempts); the spike does not change that materially, and the
+predeclaration of section 1 (at least one attempt per 20 s) holds: 77 to 111 attempts in runs of
+roughly 585 to 1,060 s.
+
+### Two earlier sessions, and why neither counts
+
+Both ran on 2026-12-24 with a fault in this harness, and neither gives a verdict.
+
+1. Commit `e64c3037`, second writer at 20 attempts/s: stopped after 9 of 25 runs because the backfill
+   baseline (78 commits/s) was slower than the spike it was compared with (125 to 140). The second
+   writer committed 23,762 rows in that run and 60 to 264 in the others, and was taken for the
+   cause. That was wrong: it was a symptom of the fault below.
+2. Commit `2faac157`, second writer at one attempt per 5 s: 25 of 25 runs, and the tool printed
+   "pass". The verdict is rejected. The backfill spike had 39% MORE throughput than its baseline (96
+   against 69 commits/s), which work added on top of the same appends cannot do.
+
+The fault: on a pre-filled log the baseline's pinned reader took its snapshot while the WAL was
+empty. Such a reader holds SQLite's read lock 0, and then the automatic checkpoint after each commit
+sorts the whole WAL index before it finds the lock taken and gives up (`walCheckpoint` in SQLite 3.45.0
+builds its iterator first). The cost grows with the WAL. The spike build creates its own tables
+first, so its reader pinned a WAL frame and it never paid. Both builds now commit one page before the
+reader pins, a run fails if its reader blocked every checkpoint, and two short baseline runs over the
+56,320,000-row log then gave 170 and 166 commits/s against 175 and 165 on an empty one.
+
+The rule was made stricter before the next session (section above): the median per-pair regression
+must be at most 10%, and a spike that beats its baseline beyond the bound is no pass.
+
+Two facts about the Host stand on their own. A long read that starts when the log is fully
+checkpointed (an export, an open shell query) slows every commit more and more until it ends. A second process
+that writes without pause for more than 5 s halts the Host (the I2 panic after the busy timeout).
+
+### Where the spike departs from the design's cycle
+
+- The leaf is the frozen v1.4.1 encoding (two hashes per row, typed values); the salt is stored in
+  `tlog_salt` but no `tlog_shred` row is written.
+- The raw reader is a read-only connection of the harness, not the `maos-iac` raw reader; no
+  sealed segment is read (the log is live-only during a run).
+- `mutation_epoch` and `registry_generation` stay 0 and `tlog_op` is empty, so the commit guard runs
+  its three reads but never discards; the redo path costs nothing here and is not exercised.
+- Salts come from `/dev/urandom`; stored-salt reuse for rows leafed but not yet signed is not
+  exercised (no row is leafed twice).
+- No gap leaves (backfill reasons 1 and 2), no receipts, no `tlog_shred`, no cycle `flock` (none of
+  these is on the append path's cost).
+- The checkpoint note is synthetic and signed with one Ed25519 key (threshold 1), not the frozen
+  note; the signer file carries a small JSON body, not the C-11 fields and checksum.
+- Backfill's 51,200 rows/s comes from the 20 ms window cadence alone; no further rate limiter.
+
+## 7. Reproducing the baseline in minutes
+
+1. Quiet machine, clean tree at the commit above, same disk for the repository.
+2. Section 3 step 1 (one build), then five `run`s with `run > target/e36/baseline-run-$i.json`; each takes `rows / commits-per-second` (see section 1 for the fsync caveat).
+3. Compare each run with the record: committed/s, P50 and P99 inside the recorded spread
+   (the paired run is the arbiter, absolute numbers only inform on a different machine).
+
+```sh
+python3 - <<'PY'
+import json, statistics as st
+runs = [r["run"] for r in json.load(open("docs/testing/e36-paired-run.json"))["loads"]["steady"]["baseline_runs"]]
+for key in ("committed_per_s", "delivered_per_s", "p50_ns", "p99_ns"):
+    v = [r[key] for r in runs]; m = st.median(v)
+    print(f"{key:16} median {m:14.1f}  spread {(max(v) - min(v)) / m:6.1%}")
+PY
+```
+
+## 8. Known gaps and open items
+
+- The machine was not quiet (section 2); absolute numbers inform only. The paired condition, not the
+  absolute baseline, decides the verdict; a rerun on a quiet machine is not part of this record.
+- The driver recorded one dirty file at the start of the session and not its name; the measured
+  binaries are identified by their sha256 (section 1).
+- The tool's "Spike work" table printed NaN for this session because the counters sit under
+  `interference.spike` in the run reports; section 6 gives the medians read from there. The patch
+  file is not altered, because its digest identifies the measured build.
+- The run report's `disk_model` is null; the disk model in section 2 comes from `lsblk`.
+- The baseline runs of the steady load were interleaved with the spike runs, not run as a separate
+  block of five; their commit rate fell from 171 to 103 per second as the machine got busier.
+- Operator decision on the FAIL (section 6), 2026-12-24: OD-15 A: backfill windows start at least 200 ms after the previous window ended (17M rows about an hour, 56M about four hours); steady catch-up stays 20 ms; the figures hold for the measured machine and load only; 36.2-D re-measures on the real implementation with the committed rule and a failure there stops that story.
+- If `cargo fmt` rewraps the harness, regenerate the patch from the formatted tree:
+  `git apply docs/testing/e36-append-cost-spike.patch; git add -N crates/maos-bench/src/bin/audit_append_harness/spike.rs; cargo fmt -p maos-bench -p maos-iac; git diff -- Cargo.lock crates/maos-bench/Cargo.toml crates/maos-bench/src/bin/audit_append_harness/main.rs crates/maos-bench/src/bin/audit_append_harness/spike.rs crates/maos-iac/src/adapter/transparency_log.rs > docs/testing/e36-append-cost-spike.patch; git apply -R docs/testing/e36-append-cost-spike.patch` (run with the harness already committed, so the diff holds only the patch).

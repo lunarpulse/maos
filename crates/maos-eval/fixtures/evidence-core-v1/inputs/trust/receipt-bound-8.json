@@ -1,0 +1,30 @@
+{
+  "schema": "maos.verifier-trust.v1",
+  "origin": "maos/tlog/v1/00112233445566778899aabbccddeeff",
+  "keys": [
+    {
+      "vkey": "maos/tlog/v1/00112233445566778899aabbccddeeff+63380acd+AY8mfW5RioOCnHAZmvGWMRYFAn4+qFQAO1kawKI8wCOd",
+      "use": [
+        "checkpoint",
+        "receipt"
+      ]
+    },
+    {
+      "vkey": "maos/tlog/v1/00112233445566778899aabbccddeeff+56ec4256+AXVEQVEIllsqeVNEfBs5uMaTYJ1cK8mbTpUyF5Tngx8J",
+      "use": [
+        "manifest"
+      ]
+    },
+    {
+      "vkey": "maos/tlog/v1/00112233445566778899aabbccddeeff+f0f5a3b2+AUzFd2fwN/j6JScGjroXOvwnSsvgpzvMXt2lMCPE8crm",
+      "use": [
+        "receipt"
+      ],
+      "valid_through_size": 8
+    }
+  ],
+  "accept_algorithms": [
+    "Ed25519"
+  ],
+  "required_signatures": 1
+}

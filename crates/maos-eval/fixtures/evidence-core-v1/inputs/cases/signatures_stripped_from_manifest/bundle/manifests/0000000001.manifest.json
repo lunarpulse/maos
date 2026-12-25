@@ -1,0 +1,15 @@
+{
+  "schema_version": "maos.audit-segment.v1",
+  "seq": 1,
+  "file": "0000000001.sqlite",
+  "after_rowid": 1,
+  "first_rowid": 2,
+  "last_rowid": 8,
+  "row_count": 7,
+  "min_timestamp_ns": 1700000000500000838,
+  "max_timestamp_ns": 1700000002000000352,
+  "file_sha256": "80edc8274fbbad61f27d92f5ccc34d6b4d18d683047664ced40fe673ce0680f4",
+  "content_digest": "e66d1d875302e4dcd119f80a0e9b55f8349eae91acf254209c85cc4f0187a6c3",
+  "merkle_root": "3cb44fe2e714e617735fbd74c8a0ca1e9f27b23a8d52dd1f9b6484f0ff632ebb",
+  "host": "golden-host"
+}

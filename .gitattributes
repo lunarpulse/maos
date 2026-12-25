@@ -34,3 +34,5 @@
 *.ttf   binary
 *.otf   binary
 *.der   binary
+# E36 golden fixture: its bytes are hashed raw by `cargo xtask check-fixture-frozen`; never normalise them.
+crates/maos-eval/fixtures/evidence-core-v1/** -text

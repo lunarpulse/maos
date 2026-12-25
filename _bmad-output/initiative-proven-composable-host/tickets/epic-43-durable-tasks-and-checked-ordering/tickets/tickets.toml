@@ -1,0 +1,345 @@
+# Epic 43 "Durable tasks and checked ordering": sixteen stories, table order is build order.
+# OD-1 to OD-5 were decided by the operator on 2026-12-24 (register in the epic); no story is held by a decision.
+# Ids follow E35: plain integers, E36 ids as strings ("36.2A" in `after`).
+# Every story names the key result or invariant it moves (okrs, invariants), the control rows it adds, and a fault witness for each new control in its verify line.
+# A = "architecture — _bmad-output/initiative-proven-composable-host/tickets/epic-43-durable-tasks-and-checked-ordering/arch-epic-epic-43-durable-tasks-and-checked-ordering/"
+
+[[entry]]
+id = 0
+type = "story"
+title = "The task crash golden set is frozen, for the ruled decisions, before the evaluator exists"
+description = "With OD-1 B, OD-2 B and OD-3 A ruled (operator, 2026-12-24), select the cases and reachable bands for those rulings (the contract's `fixture.case_selection`), then commit the versioned fixture `crates/maos-eval/fixtures/task-crash-v1/` in a preparatory commit: the selected case list from K01 to K36, the crash-boundary manifest, each case's permitted outcome set, the safe-class list the retry cases use, and the erasure and restore expectations, all frozen together. Then build the evaluator: it reads the fixture, rejects an empty or modified set, computes the denominator as the set of committed task ids from the store ledger independently of any response, requires that set to equal the manifest's declared committed set and the set of ids with exactly one permitted outcome, and reports committed, acknowledged and unacknowledged-committed separately. Add the `xtask` freeze and commit-order check. Record the baseline on today's tree by killing at log-observable events only (accept row, assignment row, reply row); it is a record of today's interrupted and non-retried behaviour and is never declared passing. Policy cases are not in this fixture; every story that moves an OKR-1 leg starts only after the fixture commit."
+verify = "The baseline report names every acknowledged task and every selected case id and carries no passing verdict; the check fails each planted case: an empty fixture, a one-byte fixture edit, a fixture committed after the evaluator, a manifest point with no case, a case whose point was never reached, a committed id that no caller saw acknowledged and that has no outcome, an acknowledged id missing from the ledger, and a fixture whose selected cases contradict the recorded OD-1 or OD-2 ruling (a mandatory retry case under OD-1 A); the unmodified frozen fixture passes."
+covers = ["R1"]
+okrs = ["OKR-7"]
+invariants = ["INV-7", "INV-8"]
+context = ["_bmad-output/initiative-proven-composable-host/tickets/epic-43-durable-tasks-and-checked-ordering/arch-epic-epic-43-durable-tasks-and-checked-ordering/contract.yaml", "crates/maos-eval/fixtures", "xtask/src/check_corpus.rs"]
+after = ["35.1"]
+hitl = true
+risk = "high"
+refine = true
+references = [
+  "architecture — _bmad-output/initiative-proven-composable-host/tickets/epic-43-durable-tasks-and-checked-ordering/arch-epic-epic-43-durable-tasks-and-checked-ordering/arch-epic-epic-43-durable-tasks-and-checked-ordering.md#3-identities-and-the-measurement (denominator)",
+  "architecture — _bmad-output/initiative-proven-composable-host/tickets/epic-43-durable-tasks-and-checked-ordering/arch-epic-epic-43-durable-tasks-and-checked-ordering/arch-epic-epic-43-durable-tasks-and-checked-ordering.md#9-crash-matrix",
+  "architecture — _bmad-output/initiative-proven-composable-host/tickets/epic-43-durable-tasks-and-checked-ordering/arch-epic-epic-43-durable-tasks-and-checked-ordering/contract.yaml (measurement, fixture, crash_points)",
+  "architecture — _bmad-output/initiative-proven-composable-host/arch-spine-proven-composable-host/arch-spine-proven-composable-host.md (AD-12)",
+]
+notes = ["Decision (operator, 2026-12-24): OD-1 B with the empty replay-safe list as the default, OD-2 B and OD-3 A (sixteen stories) release this story. The slice count is decided before the manifest freezes, so a re-cut can never change a frozen manifest. The crash points are named in the manifest; the story that builds a point adds its feature-gated hook, and the evaluator fails a manifest point that no code declares once that story has landed."]
+
+[[entry]]
+id = 1
+type = "story"
+title = "Ordering models find every reversed edge, split commit, stale attempt and double terminal"
+description = "With OD-4 A ruled (operator, 2026-12-24): obtain and pin TLC v1.8.0 (`tla2tools.jar`) with a compatible JRE and run it offline from `docs/formal/`. Specify the finite model with store commit, acceptance append, marker, enqueue, attempt begin, dispatch marker, assignment row, mailbox delivery, reply, terminalize by attempt, terminal append, crash, recovery without a runner, rotation with expiry, claim retirement and an independent checkpoint as separate actions; write the transition-to-code map; build `xtask check-trace`, which validates the event order of real suite runs against the model's precedence table; write the proof-boundary ADR. Plant the mutants in the contract. Settle any design flaw the model exposes before 43.2 starts."
+verify = "The pinned offline command passes every invariant in the contract; each planted mutant (a log restored alone authorises redelivery, a live erase leaves a mapping with no deadline, stale attempt terminalizes, dispatch evidence read from the frame-id index, recovered dispatch without the assertion check, delivery before assignment row, assignment before acceptance row, acceptance row before store commit, split key and task commit, retry reusing the task id as frame id, two terminal writers, recovery completing from a reply row, a claim deleted at expiry, a checkpoint over an uncommitted row, recovery skipped without a runner) yields a counterexample trace; the reachability run shows delivery with the checkpoint behind; `check-trace` accepts a synthetic good trace and rejects a reversed one; the jar digest, license and JRE are recorded and the run needs no network."
+covers = ["R2"]
+okrs = ["OKR-7"]
+invariants = ["INV-1", "INV-8"]
+context = ["_bmad-output/initiative-proven-composable-host/tickets/epic-43-durable-tasks-and-checked-ordering/arch-epic-epic-43-durable-tasks-and-checked-ordering/contract.yaml", "crates/maos-iac/src/adapter.rs", "crates/maos-bin/src/directed_task.rs"]
+after = [0]
+hitl = false
+risk = "high"
+refine = true
+plan_checkpoint = true
+references = [
+  "architecture — _bmad-output/initiative-proven-composable-host/tickets/epic-43-durable-tasks-and-checked-ordering/arch-epic-epic-43-durable-tasks-and-checked-ordering/arch-epic-epic-43-durable-tasks-and-checked-ordering.md#12-seam-c8-ordering-models",
+  "architecture — _bmad-output/initiative-proven-composable-host/tickets/epic-43-durable-tasks-and-checked-ordering/arch-epic-epic-43-durable-tasks-and-checked-ordering/contract.yaml (model)",
+  "architecture — _bmad-output/initiative-proven-composable-host/arch-spine-proven-composable-host/arch-spine-proven-composable-host.md (AD-9, AD-10)",
+  "tool — https://api.github.com/repos/tlaplus/tlaplus/releases/tags/v1.8.0 (read 2026-12-24)",
+]
+notes = ["Decision (operator, 2026-12-24): OD-4 A approves TLC and a Java runtime for this story only. The assignment row and the mailbox delivery are separate model actions, and each reversed edge is a mutant. A refusal of OD-4 does not waive the PRD's model-checking requirement; another checker must be ruled before this story."]
+
+[[entry]]
+id = 2
+type = "story"
+title = "A task and its replay identity commit together in a sealed standalone store"
+description = "Build `maos-task-store` and the AD-8 opener: WAL, verified FULL, mode 0600, one writer, a lifetime flock that is ownership and not an audit lock, a durable fence on a failed commit, fsync, directory sync or synchronous check, and `crash-points` hooks compiled out of release. Add the sealing path: `seal_at_rest` through a key port (enterprise KMS when healthy, else `LocalMasterKeyKms` over a master key created at first open and held in the Host secret store), a variant that binds task id, kind and schema version as associated data, per-task data keys, and refusal when no healthy key exists; never the optional variants that pass plaintext. Build the schema (including `requires_assertion`, `class_id`, `current_attempt`, `replay_until_ns` and the retirement markers) and the `BEGIN IMMEDIATE` accept transaction (task, key, scoped key digest, request fingerprint, operation id, ledger, quotas from non-terminal rows, the `max_store_bytes` cap), conflict detection and the read view. Add the failure-mode rows `task_store_write` and `task_seal`. This story builds the library and proves it by its own crate tests; intake is wired in 43.3."
+verify = "Library tests: concurrent identical accepts yield one task; a changed fingerprint under the same scope is a typed conflict; a kill before and after commit leaves respectively no task and the original; WAL, FULL, mode 0600 and a second opener refused by the lifetime flock are asserted on the file; an injected fsync error fences (K02), the next open refuses, and clearing the fence reads what committed; a missing or unhealthy key refuses accept; a ciphertext copied to another task fails to open; accept at the size cap refuses and evicts nothing; a unique request sentinel is absent from the database and WAL bytes and present after decrypt; a release build fails the check if any crash-point symbol exists."
+covers = ["R3"]
+okrs = ["OKR-7"]
+invariants = ["INV-5", "INV-11"]
+context = ["_bmad-output/initiative-proven-composable-host/tickets/epic-43-durable-tasks-and-checked-ordering/arch-epic-epic-43-durable-tasks-and-checked-ordering/contract.yaml", "crates/maos-secrets/src/lib.rs", "crates/maos-persistence/src/lib.rs", "docs/controls/failure-modes.toml"]
+after = [1]
+hitl = false
+risk = "high"
+refine = true
+plan_checkpoint = true
+references = [
+  "architecture — _bmad-output/initiative-proven-composable-host/tickets/epic-43-durable-tasks-and-checked-ordering/arch-epic-epic-43-durable-tasks-and-checked-ordering/arch-epic-epic-43-durable-tasks-and-checked-ordering.md#4-seam-c1-the-store-sealing-and-acceptance",
+  "architecture — _bmad-output/initiative-proven-composable-host/tickets/epic-43-durable-tasks-and-checked-ordering/arch-epic-epic-43-durable-tasks-and-checked-ordering/contract.yaml (store, sealing, identities)",
+  "architecture — _bmad-output/initiative-proven-composable-host/arch-spine-proven-composable-host/arch-spine-proven-composable-host.md (AD-8, AD-9)",
+]
+notes = ["Where the master key lives on each supported install is chosen here from the secret stores and is unverified until then."]
+
+[[entry]]
+id = 3
+type = "story"
+title = "The door and A2A accept only through the store, and the store opens once at start"
+description = "Make `DirectedTasks::accept_as` call the store and remove the in-memory key map, the live record, the finished queue and the accepted flag; queues hold ids. Persist `requires_assertion` and `class_id` at accept. Remove the replay lookup from `admit` for `ask`; the store checks the fingerprint inside its transaction and returns the original task, original operation id and the replay window. Reconcile the receipt by the original operation id and let a retry whose first operation never wrote its row succeed through its own completion row; new completion rows carry no key-hash correlation. A live task's key mapping never expires; the window starts at the terminal commit and is published in the ask answer, on GET, in the A2A task view metadata (field chosen from `a2a_view.rs`) and in the claim rows; the Host refuses a configuration whose replay window exceeds result retention. Move the A2A messageId onto the same path and map a key conflict to `A2aError::InvalidParams` in `a2a_listener.rs` `accept_error` (which sends everything but queue-full to Internal today). Open the store, create the registry and run the migration at one boot point before the door, installed-manifest and native conditions, so those sites only register. Import legacy tasks, results and door keys from the live log with the legacy outcome precedence, write the sidecar marker, fence on a marker with no store, and detect tasks an older binary accepted after cutover from surviving log rows. Add the row `task_idempotency`. Migrate every `TaskHost` implementer and test double the change touches, and add the `xtask` check that only the store writes task, key and message-id records. Until 43.4 and 43.8 land the existing accept-row write stays and boot requeues accepted tasks and fails any task left running as `interrupted_effect_unknown`; those stories replace the interim rule."
+verify = "A retry with changed text is a typed conflict and is never answered from a replay; an identical retry returns the original id, operation id and window; a retry of a key whose task is still running on day eight returns the original task; after a kill that lost the first completion row the retry succeeds and its row names the original operation; no new log row contains the replay-key hash; a changed A2A message body returns `InvalidParams`, not Internal; the registry exists and the store is open in an installed-only, a native-only and a no-door boot; a legacy key still in the log replays with the fingerprint unchecked and a rotated-away key does not; a task an older binary accepted after cutover keeps its surviving legacy outcome or fails `legacy_interrupted`, and one that rotated away before upgrade is not seen (disclosed); a missing store with its marker fences; the check fails a planted second writer of key records; K01, K07, K20 and K23 reach their stated outcomes; fault: an unreadable store refuses the ask and queues nothing."
+covers = ["R4"]
+okrs = ["OKR-7", "OKR-1"]
+invariants = ["INV-5", "INV-6", "INV-10"]
+context = ["crates/maos-bin/src/directed_task.rs", "crates/maos-bin/src/operator_door.rs", "crates/maos-bin/src/a2a_authority.rs", "crates/maos-bin/src/a2a_listener.rs", "crates/maos-bin/src/a2a_view.rs", "crates/maos-bin/src/main.rs", "crates/maos-bin/tests/a2a_listener_23_5.rs"]
+after = [2]
+hitl = false
+risk = "high"
+refine = true
+plan_checkpoint = true
+references = [
+  "architecture — _bmad-output/initiative-proven-composable-host/tickets/epic-43-durable-tasks-and-checked-ordering/arch-epic-epic-43-durable-tasks-and-checked-ordering/arch-epic-epic-43-durable-tasks-and-checked-ordering.md#5-seam-c2-intake-and-migration",
+  "architecture — _bmad-output/initiative-proven-composable-host/tickets/epic-43-durable-tasks-and-checked-ordering/arch-epic-epic-43-durable-tasks-and-checked-ordering/contract.yaml (intake, identities, store.late_retry)",
+  "architecture — _bmad-output/initiative-proven-composable-host/arch-spine-proven-composable-host/arch-spine-proven-composable-host.md (AD-9)",
+]
+notes = ["Moves the production cutover here; the independent witness for holes 6 and 7 is 43.9."]
+
+[[entry]]
+id = 4
+type = "story"
+title = "Recovery writes one acceptance row before any delivery, and claims retire safely"
+description = "Build the fallible append-once operation in the E36-aware log adapter: under the rotation gate and an IMMEDIATE transaction it inserts the frame row, whose id is a deterministic function of task id and event kind, and a claim in `transparency_log_task_events` modelled on `transparency_log_apply_completion`; it returns Written or AlreadyExists and never panics, and the existing panicking writers are unchanged. Count the claim bytes in E36's `store_bytes` from insert. Replace the swallowed success witness in the accept path with the new call; a live append failure ends the task `failed` `accept_audit_unavailable` and delivers nothing. Add the `acceptance_logged` and `terminal_logged` markers, the boot reconciliation of both rows at the boot step 43.3 created, and the `store_opened` claim written at first open (and backfilled for an existing store). Build the one claim-retirement rule (three idempotent steps: store marks retiring, one log transaction deletes the claims, decrements the counter and writes a `claims_retired` row, store marks retired) with its byte budget, and make the restore condition read the retirement markers. The ledger row of a task is pruned only after `claims_retired` and result retention. Event kinds are `accepted`, `terminal` and `store_opened`; the log carries no dispatch claim. Observe E36's lock order. Add the rows `task_acceptance_log` and `task_claim_retirement`."
+verify = "K03 to K06, K19 and K36 reach their stated outcomes: a kill on either side of the audit commit leaves exactly one redacted acceptance row and no delivery before it; a rotation and segment expiry between the kill and the restart leave no second insert and a claim naming the original frame id with E36's expiry evidence (the test never expects the expired row to be readable); a kill after each retirement step repeats safely, the counter falls by the deleted bytes, and a day-eight reboot of a retired task is healthy; a claim index of a million rows does not move the rotation trigger and a long run leaves the claim table bounded; a forced append error ends the task failed and delivers nothing; an uncertain claim table fences delivery for that task and inserts nothing; the lock-order check passes with the store's lifetime flock held; a mutant that deletes the claim at expiry produces a second row."
+covers = ["R5"]
+okrs = ["OKR-7"]
+invariants = ["INV-1", "INV-5", "INV-11"]
+context = ["crates/maos-iac/src/adapter/transparency_log.rs", "crates/maos-iac/src/adapter/transparency_log/rotation.rs", "crates/maos-bin/src/directed_task.rs", "_bmad-output/initiative-proven-composable-host/tickets/epic-36-evidence-core/arch-epic-epic-36-evidence-core/contract.yaml"]
+after = [3, "36.2A", "36.2D"]
+hitl = false
+risk = "high"
+refine = true
+plan_checkpoint = true
+references = [
+  "architecture — _bmad-output/initiative-proven-composable-host/tickets/epic-43-durable-tasks-and-checked-ordering/arch-epic-epic-43-durable-tasks-and-checked-ordering/arch-epic-epic-43-durable-tasks-and-checked-ordering.md#6-seam-c3-the-log",
+  "architecture — _bmad-output/initiative-proven-composable-host/tickets/epic-43-durable-tasks-and-checked-ordering/arch-epic-epic-43-durable-tasks-and-checked-ordering/contract.yaml (log.append_once, log.claim_retirement)",
+  "architecture — _bmad-output/initiative-proven-composable-host/tickets/epic-36-evidence-core/arch-epic-epic-36-evidence-core/contract.yaml (writer_interlock, rotation_trigger)",
+]
+notes = ["36.2D supplies only the interlock and 36.2A the byte counter; this story builds the append-once API itself."]
+
+[[entry]]
+id = 5
+type = "story"
+title = "Each dispatch has its own id and a store marker, so an authorised retry is really delivered and no log loss can look like never sent"
+description = "With OD-1 B ruled (operator, 2026-12-24): add `begin_attempt` (a committed attempt row with a fresh id and `current_attempt` before dispatch), make the attempt id the `TaskAssign` frame id, the reply correlation and the `turn:` and orphan keys, and pass `TaskRunner::run` an attempt context (task id, attempt id, effect key, class). `mark_dispatching` commits and syncs `attempt.dispatch_possible` in the store before the router (installed) or `handle_task` (native) is called; dispatch evidence is that marker, never a log row or the frame-id index, so there is no dispatch claim in the log. Add `TaskRunner::class_for(input)`: `native.mira.peer_signal` is side-effect-free only when the peer text parses as a valid `AnomalySignal`, and a re-run attempt of it is given no inference port; free text, the operator turn and every installed Spirit are `unknown`. Add the host keys `replay_safe_classes` and `max_dispatches` and the pure re-run gate (declared effect, listed class, marked dispatches, `requires_assertion`) that 43.8's recovery calls. Add the row `task_attempt`. Recovery-driven end-to-end retries are graded in 43.8."
+verify = "With the first attempt's marker and assignment row committed and nothing delivered, a second attempt begun through `begin_attempt` has a new frame id, the router writes and delivers it, the Spirit receives exactly one assignment and its reply correlates to the second attempt; the same holds for native Mira; a segment expiry after the marker leaves the store marker intact and the frame-id lookup empty, and a log restored alone to before the assignment row leaves recovery's decision unchanged; no attempt id is ever reused (a mutant that reuses the task id delivers nothing and fails the test); a peer text that is not a valid signal is classed `peer_free_text` and never eligible, and a retry of a signal task with an inference port that fails when called passes; a fixture receiver that enforces the effect key sees one effect across two attempts; fault: the gate refuses an unlisted class, an `unknown` effect, a `requires_assertion` task and a count at `max_dispatches`; the marker is committed and synced before the router is called (a kill between them restarts as marker set)."
+covers = ["R6"]
+okrs = ["OKR-7"]
+invariants = ["INV-1", "INV-2", "INV-5"]
+context = ["crates/maos-bin/src/directed_task.rs", "crates/maos-bin/src/installed_spirits.rs", "crates/maos-bin/src/native_task.rs", "crates/maos-bin/src/spirit_session.rs", "crates/maos-iac/src/adapter.rs", "spirits/mira/src/task.rs"]
+after = [4]
+hitl = false
+risk = "high"
+refine = true
+plan_checkpoint = true
+references = [
+  "architecture — _bmad-output/initiative-proven-composable-host/tickets/epic-43-durable-tasks-and-checked-ordering/arch-epic-epic-43-durable-tasks-and-checked-ordering/arch-epic-epic-43-durable-tasks-and-checked-ordering.md#7-seam-c4-attempts-delivery-and-the-terminal-commit",
+  "architecture — _bmad-output/initiative-proven-composable-host/tickets/epic-43-durable-tasks-and-checked-ordering/arch-epic-epic-43-durable-tasks-and-checked-ordering/contract.yaml (identities, attempts_and_recovery, log.dispatch_claim)",
+]
+notes = ["Decision (operator, 2026-12-24): OD-1 B releases this story, with the empty replay-safe list as the default. Attempt identity precedes the terminal commit and the row projection because both name the attempt. No installed Spirit has a field to receive an effect key, so none is effect-keyed here; that limit is a claim boundary."]
+
+[[entry]]
+id = 6
+type = "story"
+title = "A task ends once, by one rule, for its current attempt, and is read from one place"
+description = "Add two conditional updates and no other route to a terminal state. `fail_unstarted(task_id, reason)` is `WHERE state = accepted` (running holds exactly while an attempt is active) and ends a never-started task for `spirit_unloaded`, `spirit_quarantined`, `assertion_not_replayable` and `accept_audit_unavailable` without inventing an attempt. `terminalize` is the conditional update from running that names the current attempt id, refuses a task being erased, writes state, reason, halt, the sealed redacted caller-facing result, attempt end, `terminal_logged = 0`, `replay_until_ns` and the ledger code in one transaction, and returns the existing outcome to a later caller or `StaleAttempt` to a superseded one. Implement the single pure precedence function (halted over completed over orphaned over failed) used by the pump. Make `publish` read the committed row and change nothing on a second call; append the terminal audit row afterwards for every terminal state including completed. Route GET, A2A `tasks/get`, `list_for_peer`, `replay_of` and the pump through `TaskStore::view`; remove the `TaskHost` read-back, reply-result and key lookups, `TaskState::Interrupted` and its arms in `a2a_view.rs`, so a peer is never told a recovering task failed. Expose the log's redaction policy so the stored result is exactly the caller-facing text the peer sees today and the raw answer is never stored. Add the row `task_terminal`. Results are still also in the old reply row until 43.7 removes them."
+verify = "K14 to K17 and K34 reach their stated outcomes; a task with a reply and a halt in the same turn commits halted and the answer is not exposed; a second terminal proposal returns the first and publishes nothing new; a late wire reply and a stale store proposal from attempt 1 both fail to finish a task whose attempt 2 is running, and only attempt 2 can; an A2A peer task never receives the runner's raw answer and a task whose redaction fails reads `reply_unavailable`; a kill after the terminal commit and before the terminal row restarts to the same outcome with no execution; GET and the A2A view return identical records before and after a restart; from outside the process no caller sees a terminal answer before the commit and an answer already seen survives the restart unchanged; a recovering task is reported queued or running to a peer, never failed; a kill before the terminal commit never restarts as completed; a never-started task with a missing runner and one that needs an assertion both fail through `fail_unstarted` with no attempt row; fault: a failed terminal commit fences and leaves the task running."
+covers = ["R7"]
+okrs = ["OKR-7"]
+invariants = ["INV-5", "INV-7"]
+context = ["crates/maos-bin/src/directed_task.rs", "crates/maos-bin/src/a2a_view.rs", "crates/maos-bin/src/native_task.rs", "crates/maos-iac/src/adapter/redaction.rs", "crates/maos-bin/tests/native_task_22_8.rs"]
+after = [5]
+hitl = false
+risk = "high"
+refine = true
+plan_checkpoint = true
+references = [
+  "architecture — _bmad-output/initiative-proven-composable-host/tickets/epic-43-durable-tasks-and-checked-ordering/arch-epic-epic-43-durable-tasks-and-checked-ordering/arch-epic-epic-43-durable-tasks-and-checked-ordering.md#7-seam-c4-attempts-delivery-and-the-terminal-commit",
+  "architecture — _bmad-output/initiative-proven-composable-host/tickets/epic-43-durable-tasks-and-checked-ordering/arch-epic-epic-43-durable-tasks-and-checked-ordering/contract.yaml (terminal)",
+]
+notes = ["A halt held only in the in-memory registry is lost across a kill; the task then reads failed, never completed. Halt durability belongs to E42."]
+
+[[entry]]
+id = 7
+type = "story"
+title = "Task text and answers leave every audit row"
+description = "Give directed-task assignment and reply writers metadata-only audit projections (attempt id, kind, byte length, scope count) selected by a trusted `DirectedTaskDelivery {task_id, attempt_id}` argument that this story adds to the router's `deliver_typed_inner` and to the scheduled write path (`drr_scheduler.submit_correlated`), because `deliver_typed(frame, pid, token)` carries no task label or attempt today; the router checks frame id equals attempt id, kind `TaskAssign` and the shell pseudo-address, and only `run_turn` with `ReplyLabel::Task` builds it, so `ReplyLabel::Shell` and every other caller pass none and are unchanged. The delivered frame is unchanged. A payload the projection cannot describe refuses the write. The caller-facing redacted result built in 43.6 is separate from the audit row and unchanged for peers. Native Mira writes a length-only reply row and returns the answer to the pump alone. List and migrate every reader of the old row shapes, including the FR4 classifier and the tests that read `task.reply`. Remove the answer from `task.reply` for new rows; historic rows are not changed. Add the row `task_audit_projection`."
+verify = "Distinct text and answer sentinels, run through the installed WASM runner and through native Mira, appear in no log row, no segment, no WAL and no evidence bundle exported after the run, and appear only after decrypt in the task store; a shell REPL turn through the same pseudo-address still journals as before on the direct and the scheduled write path, and an assignment written on the scheduled path is projected too; a frame whose id differs from the supplied attempt id is refused; GET and the A2A view still return the caller-facing answer after a restart and an A2A peer still gets the redacted text exactly as before; the delivered frame the Spirit receives still carries the text; fault: a planted payload shape the projection cannot describe refuses the write and nothing is delivered."
+covers = ["R8"]
+okrs = ["OKR-7"]
+invariants = ["INV-11", "INV-5"]
+context = ["crates/maos-iac/src/adapter.rs", "crates/maos-bin/src/installed_spirits.rs", "crates/maos-bin/src/native_task.rs", "crates/maos-audit/src/fr4_classifier.rs", "RELEASE-HOLDS.md"]
+after = [6]
+hitl = false
+risk = "high"
+refine = true
+plan_checkpoint = true
+references = [
+  "architecture — _bmad-output/initiative-proven-composable-host/tickets/epic-43-durable-tasks-and-checked-ordering/arch-epic-epic-43-durable-tasks-and-checked-ordering/arch-epic-epic-43-durable-tasks-and-checked-ordering.md#6-seam-c3-the-log",
+  "architecture — _bmad-output/initiative-proven-composable-host/tickets/epic-43-durable-tasks-and-checked-ordering/arch-epic-epic-43-durable-tasks-and-checked-ordering/contract.yaml (log.assignment_and_reply_projection)",
+  "architecture — _bmad-output/initiative-proven-composable-host/initiative-proven-composable-host.md (C11)",
+]
+notes = ["Rewrites the RELEASE-HOLDS.md row B6 in this story. Delegation and Spirit-to-Spirit frames are outside this change."]
+
+[[entry]]
+id = 8
+type = "story"
+title = "A restart gives every acknowledged task an outcome, whatever runners exist"
+description = "With OD-1 B and OD-2 B ruled (operator, 2026-12-24): build recovery as two passes run once per boot. Pass 1 runs after the store opens, with no runner registered and before intake, extending the boot step 43.4 added (which writes missing acceptance and terminal rows and runs claim retirement): fail any `requires_assertion` task as `assertion_not_replayable` (through `fail_unstarted` when no attempt is active) before any recovered dispatch, the first included; classify each running task from its latest attempt's store `dispatch_possible` and persisted class (zero abandons the attempt and queues a new one; one re-runs only a declared and listed safe class within `max_dispatches`, else fails with `interrupted_effect_unknown`, `interrupted_after_reply` or `retry_exhausted`); recheck authorisation, quarantine, budget, approvals and halt before a retry, and keep 43.3's old-binary scan in pass 1. Pass 2 runs once at the end of boot composition and fails, through `fail_unstarted`, every still-queued task whose Spirit has no runner as `spirit_unloaded`. Recovery never produces completed or halted. Add the rows `task_recovery` and `task_assertion_gate`. Check that every write added by 43.2 to 43.7 has its trace emitter and its row in the transition-to-code map, and add any that is missing."
+verify = "K08 to K13, K18, K21, K22, K32, K33 and K35 reach their stated outcomes: K09 re-runs a native signal task exactly once and its inference port is never called; K10 and K33 fail an installed task whose marker is set, K33 after its segment expired; K12 re-runs the signal variant and fails the unsafe variant; K13 on the operator turn never restarts as completed; a task needing an assertion fails before any dispatch; recovery run twice, and killed inside itself, changes nothing the second time; restart with an installed-only, a native-only and a no-target configuration leaves no acknowledged task non-terminal; `check-trace` accepts every suite run; fault: with no runner configured pass 1 and pass 2 still terminalize, and a planted skipped pass 2 leaves a task non-terminal and fails the suite."
+covers = ["R9"]
+okrs = ["OKR-7"]
+invariants = ["INV-2", "INV-5", "INV-7"]
+context = ["crates/maos-bin/src/directed_task.rs", "crates/maos-bin/src/main.rs", "crates/maos-bin/src/assertion_supply.rs", "crates/maos-eval/fixtures/task-crash-v1", "docs/formal"]
+after = [7]
+hitl = true
+risk = "high"
+refine = true
+plan_checkpoint = true
+references = [
+  "architecture — _bmad-output/initiative-proven-composable-host/tickets/epic-43-durable-tasks-and-checked-ordering/arch-epic-epic-43-durable-tasks-and-checked-ordering/arch-epic-epic-43-durable-tasks-and-checked-ordering.md#8-seam-c5-recovery",
+  "architecture — _bmad-output/initiative-proven-composable-host/tickets/epic-43-durable-tasks-and-checked-ordering/arch-epic-epic-43-durable-tasks-and-checked-ordering/arch-epic-epic-43-durable-tasks-and-checked-ordering.md#9-crash-matrix",
+  "architecture — _bmad-output/initiative-proven-composable-host/tickets/epic-43-durable-tasks-and-checked-ordering/arch-epic-epic-43-durable-tasks-and-checked-ordering/contract.yaml (attempts_and_recovery, crash_points)",
+]
+notes = ["Decision (operator, 2026-12-24): OD-1 B and OD-2 B release this story."]
+
+[[entry]]
+id = 9
+type = "story"
+title = "Door and peer retries survive every boundary: the external witness for holes 6 and 7"
+description = "One external witness build with two independently failing legs. Hole 6: concurrent and post-restart keyed door asks at every acceptance and receipt boundary (K01 to K07, K15 to K20), a changed-request retry, an unreadable store, a lost completion row and a retry after the window. Hole 7: a peer repeats one messageId concurrently and across a kill and gets one task; another peer or Spirit is a distinct scope; changed content is `InvalidParams`; consent, quotas and the no-assertion rule are unchanged. Both legs also witness the published window: a live task's key never expires and a key retried after the post-terminal window is a new request, as published. Add the offline legs `claim.hole6.door_idempotency` and `claim.hole7.a2a_message_id`, close both holes in the failure-mode table with their witnesses and rewrite the `RELEASE-HOLDS.md` rows (B5's key sentence and the hole rows) in this story. The witness asserts from the store ledger and the log, not from the handler's own answer."
+verify = "`maos verify --offline` reports `claim.hole6.door_idempotency` and `claim.hole7.a2a_message_id` each passing and the table shows both holes closed; each leg fails alone when its own path is broken (a planted second accept path or a pre-store replay lookup fails hole 6; a planted in-memory-only message-id dedupe fails hole 7); one task per key across the kills, a conflict for changed content, a refusal for an unreadable store, a successful retry after a lost completion row, and the day-eight retry behaviour as published."
+covers = ["R10"]
+okrs = ["OKR-1"]
+invariants = ["INV-5", "INV-6"]
+context = ["crates/maos-bin/src/operator_door.rs", "crates/maos-bin/src/a2a_authority.rs", "crates/maos-bin/src/verify_exercises.rs", "docs/controls/failure-modes.toml", "RELEASE-HOLDS.md"]
+after = [8]
+hitl = false
+risk = "high"
+refine = true
+references = [
+  "architecture — _bmad-output/initiative-proven-composable-host/tickets/epic-43-durable-tasks-and-checked-ordering/arch-epic-epic-43-durable-tasks-and-checked-ordering/arch-epic-epic-43-durable-tasks-and-checked-ordering.md#5-seam-c2-intake-and-migration",
+  "architecture — _bmad-output/initiative-proven-composable-host/tickets/epic-35-claims-that-hold/arch-epic-epic-35-claims-that-hold/arch-epic-epic-35-claims-that-hold.md#c-8--claim-legs-in-maos-verify---offline-each-holes-area",
+  "architecture — _bmad-output/initiative-proven-composable-host/tickets/epic-43-durable-tasks-and-checked-ordering/arch-epic-epic-43-durable-tasks-and-checked-ordering/contract.yaml (release.control_map, intake)",
+]
+
+[[entry]]
+id = 10
+type = "story"
+title = "Forgetting and purge remove sealed task content and keep no resurrectable retry"
+description = "Join the store and its key material to the forget flow and `maos purge` with a durable erase intent whose first transaction sets `erasing`, ends a live task as `failed` `erased` with its replay deadline and so refuses any late runner result, then content and key deletion with secure delete, one transaction that deletes the idem rows and inserts their tombstones (digest read from the idem row, expiry the task's deadline) and a verified WAL truncate; recovery finishes an intent before intake opens. Implement the replay-window, result-retention and ledger-pruning sweeps. Disclose what is not erased. Add the row `task_erasure`."
+verify = "A sentinel decrypts from the store before erasure; kills at each of K24 to K28 restart to a completed erasure, K38 erases a running task and a late runner result is refused and a retry during the window creates no task, and a kill between mapping deletion and tombstone is impossible because they commit together (K26); afterwards the ciphertext, wrapped key, index row and sentinel are absent from the database, the WAL and a byte scan, with a retry under the tombstone creating no task before the window ends and a new task after it, on both sides of the window; purge includes the store; fault: an erasure whose verification fails is not reported complete."
+covers = ["R11"]
+okrs = ["OKR-7"]
+invariants = ["INV-5", "INV-11"]
+context = ["crates/maos-bin/src/purge.rs", "crates/maos-bin/src/purge_runtime.rs", "crates/maos-task-store/src", "docs/controls/failure-modes.toml"]
+after = [8]
+hitl = false
+risk = "high"
+refine = true
+references = [
+  "architecture — _bmad-output/initiative-proven-composable-host/tickets/epic-43-durable-tasks-and-checked-ordering/arch-epic-epic-43-durable-tasks-and-checked-ordering/arch-epic-epic-43-durable-tasks-and-checked-ordering.md#10-seam-c6-erasure-and-purge",
+  "architecture — _bmad-output/initiative-proven-composable-host/tickets/epic-43-durable-tasks-and-checked-ordering/arch-epic-epic-43-durable-tasks-and-checked-ordering/contract.yaml (erasure, engineer_decisions)",
+]
+
+[[entry]]
+id = 11
+type = "story"
+title = "A restore that leaves the task store and the log out of step fences the Host"
+description = "Add the task store to the existing backup path with one generation manifest (store id, commit sequence and ledger digest, log row count and head, signer-state digest, segment-registry digest, sealing key id), a restore command that checks it before start, and the boot check that fences on a store older than the log, a log older than a store task that is neither retired nor retiring and has `acceptance_logged = 1` (store-older-than-log is judged from claims only, never plain log rows, so ledger pruning cannot false-fence), a missing or replaced store and a missing key. Write the claim boundary for the restores that cannot be detected, state the downgrade as unsupported and not prevented with detection limited to surviving evidence, and add both to `RELEASE-HOLDS.md`. Add the row `task_restore_check`."
+verify = "K29, K30 and K31 each fence start with a typed code and create nothing; K37 restores the log alone to before dispatch and nothing is redelivered; K39 reboots after task and ledger pruning with the audit rows present and does not fence; a retired task never fences; a consistent restore from a manifest boots; a manifest with a segment or key custody mismatch is refused; the paired restore of store, log, signer state and marker is shown to boot, and the claim row says so rather than the test passing it; the old-binary case is shown to be detected at the next start when its rows survive and not detected when they rotated away, and the claim row says both."
+covers = ["R12"]
+okrs = ["OKR-7"]
+invariants = ["INV-5", "INV-10"]
+context = ["crates/maos-cli/src/backup.rs", "crates/maos-cli/src/subcommands.rs", "crates/maos-audit/src/backup.rs", "RELEASE-HOLDS.md"]
+after = [10]
+hitl = false
+risk = "high"
+refine = true
+references = [
+  "architecture — _bmad-output/initiative-proven-composable-host/tickets/epic-43-durable-tasks-and-checked-ordering/arch-epic-epic-43-durable-tasks-and-checked-ordering/arch-epic-epic-43-durable-tasks-and-checked-ordering.md#11-seam-c7-backup-restore-and-downgrade",
+  "architecture — _bmad-output/initiative-proven-composable-host/tickets/epic-43-durable-tasks-and-checked-ordering/arch-epic-epic-43-durable-tasks-and-checked-ordering/contract.yaml (restore)",
+  "architecture — _bmad-output/initiative-proven-composable-host/tickets/epic-36-evidence-core/arch-epic-epic-36-evidence-core/contract.yaml (threat_model.holds_against.paired_restore_of_database_and_signer_state)",
+]
+
+[[entry]]
+id = 12
+type = "story"
+title = "The policy toolchain is pinned and proven offline against the real request environment"
+description = "With OD-5 A ruled (operator, 2026-12-24) and after the 43.0 fixture commit: move the workspace to the Cedar version SymCC requires exactly and replay the operator-policy corpus for identical decisions; if that fails the story blocks. Pin `cedar-policy-symcc`, the cvc5 executable and their digests, record licenses, prove the dependency closure and an offline run, and build the out-of-process `policy-check` tool that links symcc and cvc5 so the Host links neither. Encode the operator schema and constrain the symbolic environment to the empty entity store and the request shape the runtime builds, with counterexample replay through the real evaluator."
+verify = "The workspace builds on the new Cedar version and the operator-policy corpus decisions are identical; the pinned tool runs with no network; a planted forbidden permit gives a counterexample that the real evaluator reproduces and that shows no secret; the Host binary's dependency closure contains neither symcc nor cvc5; an unavailable or wrong-digest solver is reported unavailable."
+covers = ["R13"]
+okrs = ["OKR-1"]
+invariants = ["INV-5"]
+context = ["crates/maos-pdp/src/operator_policy.rs", "Cargo.lock", "xtask"]
+after = [0]
+hitl = false
+risk = "high"
+refine = true
+plan_checkpoint = true
+references = [
+  "architecture — _bmad-output/initiative-proven-composable-host/tickets/epic-43-durable-tasks-and-checked-ordering/arch-epic-epic-43-durable-tasks-and-checked-ordering/arch-epic-epic-43-durable-tasks-and-checked-ordering.md#13-seam-c9-the-policy-gate",
+  "architecture — _bmad-output/initiative-proven-composable-host/tickets/epic-43-durable-tasks-and-checked-ordering/arch-epic-epic-43-durable-tasks-and-checked-ordering/contract.yaml (policy)",
+  "tool — https://raw.githubusercontent.com/cedar-policy/cedar/cedar-policy-symcc-v0.10.0/cedar-policy-symcc/Cargo.toml (read 2026-12-24)",
+]
+notes = ["Decision (operator, 2026-12-24): OD-5 A releases this story. Runs beside the 43.3 to 43.11 chain; it edits the policy crate, `xtask` and Cargo files only. It starts only after the 43.0 fixture commit (AD-12)."]
+
+[[entry]]
+id = 13
+type = "story"
+title = "A policy change is activated only after analysis passes, and a rejection survives a restart"
+description = "Add the local offline command `maos policy approve`, run by the Host's OS user over owner-only policy and matrix files: it runs the analysis and records the first approved snapshot (and later ones). It is not a door verb, needs no Cedar action and starts nothing, so it enables no ordinary command; a Host with no policy file and no snapshot stays unprovisioned and refuses every command, and a Host upgraded with a configured file keeps booting from it and reports `policy_unapproved` until the command runs. Add the three checks (no evaluation errors, approved forbidden authorizations, no unapproved widening; an absent matrix refuses any change; a widening is an operator edit to the matrix first, audited), the stored approved snapshot (text, digest, matrix digest, analyser version) and activation by atomic replacement. Boot loads the snapshot; a configured file that differs is a candidate analysed at boot, and on refusal the snapshot stays active with a typed warning. Add the row `operator_policy_analysis`."
+verify = "An unprovisioned Host refuses every door command before and after `maos policy approve` is attempted with a bad matrix, and the command enables no door command by itself; a successful approval records the baseline; a Host with a configured file and no snapshot boots as today and reports `policy_unapproved`; an approved change passes and activates; a forbidden permit yields a replayable counterexample and the previous policy stays active; an erroring forbid, an unsupported construct, a timeout, an unknown solver result, an unavailable solver and a missing matrix each refuse; after a restart with a rejected candidate in the configured file the Host serves the previous approved snapshot and reports the rejection; fault: killing the activation between analysis and replacement leaves the previous snapshot."
+covers = ["R14"]
+okrs = ["OKR-1"]
+invariants = ["INV-5", "INV-7"]
+context = ["crates/maos-bin/src/operator_wiring.rs", "crates/maos-bin/src/operator_door.rs", "crates/maos-pdp/src/operator_policy.rs", "docs/controls/failure-modes.toml"]
+after = [12]
+hitl = false
+risk = "high"
+refine = true
+references = [
+  "architecture — _bmad-output/initiative-proven-composable-host/tickets/epic-43-durable-tasks-and-checked-ordering/arch-epic-epic-43-durable-tasks-and-checked-ordering/arch-epic-epic-43-durable-tasks-and-checked-ordering.md#13-seam-c9-the-policy-gate",
+  "architecture — _bmad-output/initiative-proven-composable-host/tickets/epic-43-durable-tasks-and-checked-ordering/arch-epic-epic-43-durable-tasks-and-checked-ordering/contract.yaml (policy)",
+]
+notes = ["Decision (operator, 2026-12-24): OD-5 A releases this story. A change is edit the file, run the command, restart; there is no live reload."]
+
+[[entry]]
+id = 14
+type = "story"
+title = "The crash and model report is a release subject the current verifier accepts"
+description = "Build the report producer: it aggregates the crash suite, trace, model and mutant, policy, erasure, restore and kernel-ledger results and limits into `maos-okr-report.json`, adds it to the committed release subject inventory under E36's existing recipe class (provenance, no SBOM) unless 36.7's owner adds a report class, lists it in `SHA256SUMS-packages` signed by the release key, and proves that `packaging/verify-release.py` and `release-dry-run --evidence` accept it. The report names the release key's algorithm. It is not signed with E36's evidence key, which refuses cross-use. It states the crash-points feature caveat."
+verify = "`release-dry-run --evidence` and `verify-release.py` accept the report offline; a one-byte change to the report, a missing companion and an unclassified report subject each fail; the report names its signing algorithm and its limits and lists every result section; the shipped binary check for crash-point symbols is included."
+covers = ["R15"]
+okrs = ["OKR-7", "OKR-1"]
+invariants = ["INV-4", "INV-6"]
+context = ["packaging/verify-release.py", "packaging/release-evidence.py", ".github/workflows/release.yml", "_bmad-output/initiative-proven-composable-host/tickets/epic-36-evidence-core/arch-epic-epic-36-evidence-core/contract.yaml"]
+after = [9, 10, 11, 13, "36.7"]
+hitl = false
+risk = "medium"
+refine = true
+references = [
+  "architecture — _bmad-output/initiative-proven-composable-host/tickets/epic-43-durable-tasks-and-checked-ordering/arch-epic-epic-43-durable-tasks-and-checked-ordering/arch-epic-epic-43-durable-tasks-and-checked-ordering.md#14-release-journey-4315",
+  "architecture — _bmad-output/initiative-proven-composable-host/tickets/epic-43-durable-tasks-and-checked-ordering/arch-epic-epic-43-durable-tasks-and-checked-ordering/contract.yaml (release.report_subject)",
+  "architecture — _bmad-output/initiative-proven-composable-host/tickets/epic-36-evidence-core/arch-epic-epic-36-evidence-core/contract.yaml (release_evidence, evidence_subkey)",
+]
+notes = ["Depends on E36 contract v1.4.2 and story 36.7. If E36 prefers a dedicated report class, that change is E36's and this story consumes it."]
+
+[[entry]]
+id = 15
+type = "story"
+title = "The release journey proves crash recovery, both idempotency claims and all seven control-map legs"
+description = "Verification only; it builds no feature. On the integrated release tree, run the frozen crash suite at every declared boundary including rotation, the trace check, the model and its mutants, the erasure, restore and policy cases, and record the kernel ledger. Re-run all seven control-map legs `claim.hole1` to `claim.hole7` and fail on a missing or failed leg, keeping hole 3's configuration qualifier. Check the report built by 43.14 verifies offline. Grade the operator-approved bands without an external exactly-once claim, and state separately what E43 closed and what the initiative's OKR-1 band reads."
+verify = "The report verifies offline with `verify-release.py` and shows a non-empty denominator, committed ids equal to ids with one permitted outcome, zero duplicates, every boundary and mutant result, trace conformance, the erasure, restore and policy results and a non-positive epic kernel delta; a planted missing or failing hole leg, a missing crash-point case and a crash-point symbol in the shipped binary each fail the journey."
+covers = ["R16"]
+okrs = ["OKR-7", "OKR-1"]
+invariants = ["INV-1", "INV-4", "INV-6", "INV-8", "INV-9", "INV-11"]
+context = ["crates/maos-eval/fixtures/task-crash-v1", "RELEASE-HOLDS.md", "docs/controls/failure-modes.toml", "docs/formal"]
+after = [14]
+hitl = true
+risk = "high"
+refine = true
+references = [
+  "architecture — _bmad-output/initiative-proven-composable-host/tickets/epic-43-durable-tasks-and-checked-ordering/arch-epic-epic-43-durable-tasks-and-checked-ordering/arch-epic-epic-43-durable-tasks-and-checked-ordering.md#14-release-journey-4315",
+  "architecture — _bmad-output/initiative-proven-composable-host/tickets/epic-43-durable-tasks-and-checked-ordering/arch-epic-epic-43-durable-tasks-and-checked-ordering/contract.yaml (release, measurement)",
+  "prd — _bmad-output/initiative-proven-composable-host/prd-proven-composable-host/prd-proven-composable-host.md (OKR-1, OKR-7)",
+]
+notes = ["Grades existing artifacts only; the report producer is 43.14."]

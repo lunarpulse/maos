@@ -1,0 +1,3 @@
+# `cargo xtask <gate>` runs the workspace automation crate.
+[alias]
+xtask = "run --quiet --locked --package xtask --"

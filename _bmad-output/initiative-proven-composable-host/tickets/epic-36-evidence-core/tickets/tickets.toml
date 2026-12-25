@@ -1,0 +1,288 @@
+# Epic 36 "Evidence core": the twelve stories of the PRD's chunky story slice map, in build order (table order is build order).
+# Ids are the PRD's story names with the hyphen dropped (36.2-A is id 2A), because `tickets.py` accepts only letters and digits in an id; the table in the epic file maps each id to the PRD and design name.
+# 36.0, 36.1, 36.2-A, 36.2-C and 36.7 are detailed; the other seven stay `refine = true` because the append-cost spike in 36.0 can still change their design.
+# A story that waits on an operator decision carries it as `unknown`; the register is in the epic file, section Operator decisions.
+
+[[entry]]
+id = 0
+type = "story"
+title = "The golden fixture and the baseline exist before anything is built"
+description = "The baseline record and the golden fixture are committed, the append-cost spike has shown whether the design stays inside the append bounds, and a gate fails any later edit to the fixture without a new version id. Every later story reads them and none may change them."
+verify = "`cargo xtask check-fixture-frozen` passes on the tree and fails a planted one-byte edit to a fixture input; regenerating the fixture reproduces its bytes; the command line in `docs/testing/e36-audit-baseline.md` reproduces its results within the recorded spread; the spike's paired run passes or fails the append bound and a fail stops 36.2A, 36.2B, 36.2B2 and 36.2D; a planted reversed commit order fails the `xtask` commit-order check; the kernel tokei count has zero delta against the pre-story baseline."
+covers = ["E36-REQ-01", "E36-REQ-02", "E36-REQ-31", "E36-REQ-33", "E36-REQ-71", "E36-REQ-75", "E36-REQ-78", "E36-REQ-89", "E36-REQ-90", "E36-REQ-115", "E36-REQ-116", "E36-REQ-171", "E36-REQ-216"]
+invariants = ["INV-4", "INV-7", "INV-8", "INV-10"]
+context = ["_bmad-output/initiative-proven-composable-host/tickets/epic-36-evidence-core/arch-epic-epic-36-evidence-core/contract.yaml", "_bmad-output/initiative-proven-composable-host/tickets/epic-36-evidence-core/arch-epic-epic-36-evidence-core/arch-epic-epic-36-evidence-core.md", "_bmad-output/initiative-proven-composable-host/tickets/epic-36-evidence-core/prd-epic-epic-36-evidence-core/prd-epic-epic-36-evidence-core.md", "crates/maos-bench/benches/iac_throughput_nfr_perf_2.rs", "docs/adr/ADR-072-audit-store-rotation.md"]
+after = ["35.1"]
+hitl = false
+risk = "medium"
+references = [
+  "architecture — _bmad-output/initiative-proven-composable-host/tickets/epic-36-evidence-core/arch-epic-epic-36-evidence-core/arch-epic-epic-36-evidence-core.md#c-1--what-a-leaf-commits-to-ad-25 (C-1, AD-25)",
+  "architecture — _bmad-output/initiative-proven-composable-host/tickets/epic-36-evidence-core/arch-epic-epic-36-evidence-core/arch-epic-epic-36-evidence-core.md#c-2--tree-store-cycle-backfill-and-append-path-cost-ad-26 (C-2, AD-26)",
+  "architecture — _bmad-output/initiative-proven-composable-host/tickets/epic-36-evidence-core/arch-epic-epic-36-evidence-core/arch-epic-epic-36-evidence-core.md#story-acceptance (per-story acceptance table)",
+  "architecture — _bmad-output/initiative-proven-composable-host/tickets/epic-36-evidence-core/arch-epic-epic-36-evidence-core/contract.yaml (fixture, frozen_at_exit, retention.baseline_record)",
+  "prd — _bmad-output/initiative-proven-composable-host/tickets/epic-36-evidence-core/prd-epic-epic-36-evidence-core/prd-epic-epic-36-evidence-core.md#chunky-story-slice-map (story map and requirement ownership)",
+  "prd — _bmad-output/initiative-proven-composable-host/tickets/epic-36-evidence-core/prd-epic-epic-36-evidence-core/prd-epic-epic-36-evidence-core.md#instrumentation (the baseline, regression bounds)",
+]
+notes = ["Name in the PRD and the design: story 36.0."]
+refine = true
+
+[[entry]]
+id = 1
+type = "story"
+title = "The auditor verifies the golden sample with a tool that has no MAOS code"
+description = "A standard-library-only Python verifier, written against the committed fixture and not allowed to change it, prints the expected verdict and exit status for every fixture case in a no-network container with no MAOS. It applies the signature policy and threshold, accounts every position and refuses hostile input."
+verify = "`python3 tools/verify-evidence/verify.py` returns the expected verdict, class and exit status for every fixture case; the `evidence-clean-room` job passes in a `--network=none` container; `cargo xtask check-verifier-independence` passes and fails a planted outside import; the shared Ed25519 vector file passes in Python."
+covers = ["E36-REQ-09", "E36-REQ-18", "E36-REQ-20", "E36-REQ-21", "E36-REQ-22", "E36-REQ-23", "E36-REQ-25", "E36-REQ-26", "E36-REQ-27", "E36-REQ-28", "E36-REQ-35", "E36-REQ-61", "E36-REQ-64", "E36-REQ-65", "E36-REQ-68", "E36-REQ-72", "E36-REQ-73", "E36-REQ-74", "E36-REQ-84", "E36-REQ-95", "E36-REQ-99", "E36-REQ-100", "E36-REQ-101", "E36-REQ-102", "E36-REQ-103", "E36-REQ-104", "E36-REQ-106", "E36-REQ-107", "E36-REQ-108", "E36-REQ-109", "E36-REQ-110", "E36-REQ-112", "E36-REQ-113", "E36-REQ-114", "E36-REQ-135", "E36-REQ-136", "E36-REQ-138", "E36-REQ-158", "E36-REQ-159", "E36-REQ-160", "E36-REQ-161", "E36-REQ-170", "E36-REQ-185", "E36-REQ-214", "E36-REQ-215"]
+invariants = ["INV-4", "INV-5", "INV-6", "INV-8", "INV-10", "E36-INV-1", "E36-INV-2"]
+context = ["_bmad-output/initiative-proven-composable-host/tickets/epic-36-evidence-core/arch-epic-epic-36-evidence-core/contract.yaml", "_bmad-output/initiative-proven-composable-host/tickets/epic-36-evidence-core/arch-epic-epic-36-evidence-core/arch-epic-epic-36-evidence-core.md", "_bmad-output/initiative-proven-composable-host/tickets/epic-36-evidence-core/prd-epic-epic-36-evidence-core/prd-epic-epic-36-evidence-core.md", "tools/verify-audit-bundle/verify.py", "tools/verify-audit-bundle/README.md"]
+after = [0, "35.1"]
+hitl = false
+risk = "high"
+references = [
+  "architecture — _bmad-output/initiative-proven-composable-host/tickets/epic-36-evidence-core/arch-epic-epic-36-evidence-core/arch-epic-epic-36-evidence-core.md#c-5--the-standalone-verifier-ad-29 (C-5, AD-29)",
+  "architecture — _bmad-output/initiative-proven-composable-host/tickets/epic-36-evidence-core/arch-epic-epic-36-evidence-core/arch-epic-epic-36-evidence-core.md#c-3--the-note-the-evidence-subkey-key-ids-the-trust-file-and-the-policy-ad-27 (C-3, AD-27)",
+  "architecture — _bmad-output/initiative-proven-composable-host/tickets/epic-36-evidence-core/arch-epic-epic-36-evidence-core/arch-epic-epic-36-evidence-core.md#c-4--the-bundle-receipts-and-accounting-ad-28-ad-34 (C-4, AD-28, AD-34)",
+  "architecture — _bmad-output/initiative-proven-composable-host/tickets/epic-36-evidence-core/arch-epic-epic-36-evidence-core/arch-epic-epic-36-evidence-core.md#story-acceptance (per-story acceptance table)",
+  "architecture — _bmad-output/initiative-proven-composable-host/tickets/epic-36-evidence-core/arch-epic-epic-36-evidence-core/contract.yaml (verifier, verifier_trust_file, fixture)",
+  "prd — _bmad-output/initiative-proven-composable-host/tickets/epic-36-evidence-core/prd-epic-epic-36-evidence-core/prd-epic-epic-36-evidence-core.md#chunky-story-slice-map (story map and requirement ownership)",
+]
+notes = ["Name in the PRD and the design: story 36.1.", "Decision (operator, 2026-12-23): OD-6 A: Ed25519 and one valid signature; trust-file writes this policy and absent Host keys mean it.", "Decision (Winston, architect, 2026-12-24; design v1.4.2): the independence gate allows the strings the contract gives the verifier and checks shared source, not shared imports; the fixture runner is tests/run_fixture.py; one gzip member is checked by the ISIZE rule with its stated limit; the clean room runs one container per case under Python 3.9 and 3.12; the 64 MiB cap becomes the limit document_bytes with --max-document-bytes; E36-REQ-23 is met by the row report and --rows (contract verifier.row_report)."]
+refine = true
+plan_checkpoint = true
+
+[[entry]]
+id = "2A"
+type = "story"
+title = "Dormant evidence infrastructure"
+description = "The tree crate, table definitions, cycle code, signer trait and the one log-connection opener with a gate that freezes today's call sites exist and reproduce the fixture's bytes, with nothing wired into a running Host. After this story alone no head is signed, no row is leafed and the append path is untouched."
+verify = "A Rust unit test reproduces the fixture's note and leaf bytes; a dormancy test shows no `tlog_state`, signer file, cycle task, trigger or advertised head and unchanged rotation, scrub and expiry behaviour; `cargo xtask check-log-openers` freezes today's call sites and fails a planted new outside `Connection::open` (it does not prove E36-REQ-155 or E36-REQ-156, which 36.2B proves); the kernel tokei count has zero delta against the pre-story baseline."
+covers = ["E36-REQ-10", "E36-REQ-14", "E36-REQ-32", "E36-REQ-137", "E36-REQ-164", "E36-REQ-168", "E36-REQ-202"]
+invariants = ["INV-4", "INV-6", "INV-7", "INV-11"]
+context = ["_bmad-output/initiative-proven-composable-host/tickets/epic-36-evidence-core/arch-epic-epic-36-evidence-core/contract.yaml", "_bmad-output/initiative-proven-composable-host/tickets/epic-36-evidence-core/arch-epic-epic-36-evidence-core/arch-epic-epic-36-evidence-core.md", "_bmad-output/initiative-proven-composable-host/tickets/epic-36-evidence-core/prd-epic-epic-36-evidence-core/prd-epic-epic-36-evidence-core.md", "crates/maos-iac/src/adapter/transparency_log.rs", "crates/maos-iac/src/adapter/transparency_log/rotation.rs", "crates/maos-audit/src/segment.rs", "docs/controls/failure-modes.toml"]
+after = [0, "35.1"]
+hitl = false
+risk = "medium"
+references = [
+  "architecture — _bmad-output/initiative-proven-composable-host/tickets/epic-36-evidence-core/arch-epic-epic-36-evidence-core/arch-epic-epic-36-evidence-core.md#c-1--what-a-leaf-commits-to-ad-25 (C-1, AD-25)",
+  "architecture — _bmad-output/initiative-proven-composable-host/tickets/epic-36-evidence-core/arch-epic-epic-36-evidence-core/arch-epic-epic-36-evidence-core.md#c-2--tree-store-cycle-backfill-and-append-path-cost-ad-26 (C-2, AD-26)",
+  "architecture — _bmad-output/initiative-proven-composable-host/tickets/epic-36-evidence-core/arch-epic-epic-36-evidence-core/arch-epic-epic-36-evidence-core.md#c-10--mutation-protocol-erasure-hardening-and-publication-ad-35 (C-10, AD-35)",
+  "architecture — _bmad-output/initiative-proven-composable-host/tickets/epic-36-evidence-core/arch-epic-epic-36-evidence-core/arch-epic-epic-36-evidence-core.md#codebase-grounding (codebase grounding)",
+  "architecture — _bmad-output/initiative-proven-composable-host/tickets/epic-36-evidence-core/arch-epic-epic-36-evidence-core/arch-epic-epic-36-evidence-core.md#story-acceptance (per-story acceptance table)",
+  "architecture — _bmad-output/initiative-proven-composable-host/tickets/epic-36-evidence-core/arch-epic-epic-36-evidence-core/contract.yaml (leaf_and_tree, tree_store, writer_interlock)",
+  "architecture — _bmad-output/initiative-proven-composable-host/tickets/epic-36-evidence-core/arch-epic-epic-36-evidence-core/arch-epic-epic-36-evidence-core.md#story-map (story map and order)",
+]
+notes = ["Name in the PRD and the design: story 36.2-A.", "Decision (operator, 2026-12-24): OD-15 A: backfill windows start at least 200 ms after the previous window ended (17M rows about an hour, 56M about four hours); steady catch-up stays 20 ms; the figures hold for the measured machine and load only; 36.2-D re-measures on the real implementation with the committed rule and a failure there stops that story.", "Design v1.5.0 (2026-12-24): backfill pace is tested with an injected clock (a backfill window starts at least 200 ms after the previous one ended) and a backfill resumes through `tlog_state.backfill_target_id`."]
+refine = true
+
+[[entry]]
+id = "2B"
+type = "story"
+title = "A scrub leaves a signed receipt and never changes the tree"
+description = "Scrubs and their recovery follow one lock order: an erasure signs chained scrub receipts when the evidence key is available, records the payload commitment once, shreds the salt and leaves every leaf and head alone. Without the evidence key a live scrub proceeds unreceipted with non-pass `scrub_unreceipted`, while a sealed scrub is refused up front. A started sealed scrub keeps a durable record and resumes by phase at boot. It also moves every existing log and segment connection onto the one opener and removes the gate's exemptions."
+verify = "A deterministic interleaving test races a scrub against a checkpoint window for an unleafed and a leafed row; a kill before and after each sealed-scrub phase and between the two renames recovers to the exact receipted replacement; `cargo xtask check-log-openers` passes with no exemption once every existing log and segment connection is migrated onto the one opener, and fails an unlisted open; a raw byte scan finds no scrubbed payload or salt after a post-upgrade scrub; each lock holder killed in turn leaves no hung waiter."
+covers = ["E36-REQ-34", "E36-REQ-92", "E36-REQ-93", "E36-REQ-94", "E36-REQ-126", "E36-REQ-127", "E36-REQ-139", "E36-REQ-140", "E36-REQ-150", "E36-REQ-151", "E36-REQ-152", "E36-REQ-153", "E36-REQ-154", "E36-REQ-155", "E36-REQ-156", "E36-REQ-157", "E36-REQ-186", "E36-REQ-192", "E36-REQ-193", "E36-REQ-195", "E36-REQ-198", "E36-REQ-199"]
+invariants = ["INV-1", "INV-4", "INV-5", "INV-6", "INV-11"]
+context = ["_bmad-output/initiative-proven-composable-host/tickets/epic-36-evidence-core/arch-epic-epic-36-evidence-core/contract.yaml", "_bmad-output/initiative-proven-composable-host/tickets/epic-36-evidence-core/arch-epic-epic-36-evidence-core/arch-epic-epic-36-evidence-core.md", "_bmad-output/initiative-proven-composable-host/tickets/epic-36-evidence-core/prd-epic-epic-36-evidence-core/prd-epic-epic-36-evidence-core.md"]
+after = ["2A"]
+hitl = false
+risk = "high"
+references = [
+  "architecture — _bmad-output/initiative-proven-composable-host/tickets/epic-36-evidence-core/arch-epic-epic-36-evidence-core/arch-epic-epic-36-evidence-core.md#c-1--what-a-leaf-commits-to-ad-25 (C-1, AD-25)",
+  "architecture — _bmad-output/initiative-proven-composable-host/tickets/epic-36-evidence-core/arch-epic-epic-36-evidence-core/arch-epic-epic-36-evidence-core.md#c-10--mutation-protocol-erasure-hardening-and-publication-ad-35 (C-10, AD-35)",
+  "architecture — _bmad-output/initiative-proven-composable-host/tickets/epic-36-evidence-core/arch-epic-epic-36-evidence-core/arch-epic-epic-36-evidence-core.md#c-2--tree-store-cycle-backfill-and-append-path-cost-ad-26 (C-2, AD-26)",
+  "architecture — _bmad-output/initiative-proven-composable-host/tickets/epic-36-evidence-core/arch-epic-epic-36-evidence-core/arch-epic-epic-36-evidence-core.md#story-acceptance (per-story acceptance table)",
+  "architecture — _bmad-output/initiative-proven-composable-host/tickets/epic-36-evidence-core/arch-epic-epic-36-evidence-core/contract.yaml (receipts, writer_interlock, leaf_and_tree.scrub)",
+  "prd — _bmad-output/initiative-proven-composable-host/tickets/epic-36-evidence-core/prd-epic-epic-36-evidence-core/prd-epic-epic-36-evidence-core.md#chunky-story-slice-map (story map and requirement ownership)",
+]
+notes = ["Name in the PRD and the design: story 36.2-B.", "Decision (operator, 2026-12-23): OD-9 A: erasure overrides the retention floor with a signed scrub receipt. OD-13 A: a keyless live scrub proceeds unreceipted and reads scrub_unreceipted (non-pass); a keyless sealed scrub is refused up front. OD-14: A if 36.2-B's search finds no consumer of principal_id in kind-11 markers, else B, keep it and disclose it in the export warning.", "Decision (Winston, architect, 2026-12-23; design v1.4.0, after the 36.0 gate): this story must (1) compute the commitment before the rewrite, from the salt and the six committed values as leafed; (2) make a full-body scrub, live and sealed, set from_spirit_id and to_spirit_id to the empty string, capability_token and correlation_id to NULL and intent to frame.scrubbed in the same UPDATE as the payload, dormant or active, and leave the five columns alone on a dimensional scrub (kinds 28 and 29); (3) pin with a test that no row whose intent is principal.forget, principal.forget.held, principal.forget.intent or distillate.redacted, or begins principal.uninstall., is rewritten; (4) audit each reader in contract leaf_and_tree.scrub.lookups_after_scrub.audit_in_36_2_B with one test, and stop for a design revision if a reader needs a column; (5) extend the raw byte scan to the five original column values, index pages included; (6) keep as documented negative cases, not fixes: a principal id only in a header column triggers no scrub, and the forget completion row keeps its replay-key correlation id. Limits disclosed and not handled here: contract writer_interlock.erasure_limits. The forget sweep is not redesigned in this epic.", "Decision (operator, 2026-12-24): OD-15 A: backfill windows start at least 200 ms after the previous window ended (17M rows about an hour, 56M about four hours); steady catch-up stays 20 ms; the figures hold for the measured machine and load only; 36.2-D re-measures on the real implementation with the committed rule and a failure there stops that story."]
+refine = true
+plan_checkpoint = true
+
+[[entry]]
+id = "2B2"
+type = "story"
+title = "Expiry verifies against a signed root before it deletes"
+description = "An expiry runs one durable authorising transaction that re-reads holds, verifies every leaf of the range, archives the manifest, stores proof material, signs an expiry receipt, releases the sealed ids and stops on a new hold. It checks `synchronous` is FULL before it unlinks a file."
+verify = "A kill at each expiry state recovers without a broken range; a missing source manifest at unlinking and a missing or mismatched archive each prevent both unlinks; a damaged ragged edge or salt is rejected with `retention_nodes_mismatch` before either unlink; a hold before the authorising transaction stops expiry and a hold after it does not; `retention_durability` refuses below FULL."
+covers = ["E36-REQ-38", "E36-REQ-39", "E36-REQ-97", "E36-REQ-98", "E36-REQ-122", "E36-REQ-146", "E36-REQ-147", "E36-REQ-148", "E36-REQ-149", "E36-REQ-166", "E36-REQ-167", "E36-REQ-189", "E36-REQ-190", "E36-REQ-191"]
+invariants = ["INV-4", "INV-5", "INV-10"]
+context = ["_bmad-output/initiative-proven-composable-host/tickets/epic-36-evidence-core/arch-epic-epic-36-evidence-core/contract.yaml", "_bmad-output/initiative-proven-composable-host/tickets/epic-36-evidence-core/arch-epic-epic-36-evidence-core/arch-epic-epic-36-evidence-core.md", "_bmad-output/initiative-proven-composable-host/tickets/epic-36-evidence-core/prd-epic-epic-36-evidence-core/prd-epic-epic-36-evidence-core.md"]
+after = ["2A", "2B"]
+hitl = false
+risk = "high"
+references = [
+  "architecture — _bmad-output/initiative-proven-composable-host/tickets/epic-36-evidence-core/arch-epic-epic-36-evidence-core/arch-epic-epic-36-evidence-core.md#c-6--retention-expiry-and-the-disk-bound-ad-30 (C-6, AD-30)",
+  "architecture — _bmad-output/initiative-proven-composable-host/tickets/epic-36-evidence-core/arch-epic-epic-36-evidence-core/arch-epic-epic-36-evidence-core.md#c-2--tree-store-cycle-backfill-and-append-path-cost-ad-26 (C-2, AD-26)",
+  "architecture — _bmad-output/initiative-proven-composable-host/tickets/epic-36-evidence-core/arch-epic-epic-36-evidence-core/arch-epic-epic-36-evidence-core.md#c-10--mutation-protocol-erasure-hardening-and-publication-ad-35 (C-10, AD-35)",
+  "architecture — _bmad-output/initiative-proven-composable-host/tickets/epic-36-evidence-core/arch-epic-epic-36-evidence-core/arch-epic-epic-36-evidence-core.md#story-acceptance (per-story acceptance table)",
+  "architecture — _bmad-output/initiative-proven-composable-host/tickets/epic-36-evidence-core/arch-epic-epic-36-evidence-core/contract.yaml (retention, receipts.expiry)",
+  "prd — _bmad-output/initiative-proven-composable-host/tickets/epic-36-evidence-core/prd-epic-epic-36-evidence-core/prd-epic-epic-36-evidence-core.md#chunky-story-slice-map (story map and requirement ownership)",
+]
+notes = ["Name in the PRD and the design: story 36.2-B2.", "Decision (operator, 2026-12-24): OD-15 A: backfill windows start at least 200 ms after the previous window ended (17M rows about an hour, 56M about four hours); steady catch-up stays 20 ms; the figures hold for the measured machine and load only; 36.2-D re-measures on the real implementation with the committed rule and a failure there stops that story."]
+refine = true
+plan_checkpoint = true
+
+[[entry]]
+id = "2C"
+type = "story"
+title = "One signature object signs notes, receipts, manifests and the index"
+description = "The signature-list type, the derived evidence key, the Rust verifier algorithm checks and the `verify-segments` no-key exit land, and the Rust key loader rejects bad keys. Manifests are dual-written so an old reader still verifies them."
+verify = "A dual-written manifest verifies under an old reader; stripping `signatures` from a dual-written manifest cannot raise a signature count and an empty list is no valid signature, never a fallback to the block; `maosctl audit verify-segments` with no key exits non-zero and says signatures were not checked (OD-5); the Rust loader rejects a key whose y is not below p; the evidence key differs from the manifest key."
+covers = ["E36-REQ-08", "E36-REQ-62", "E36-REQ-63", "E36-REQ-70", "E36-REQ-111", "E36-REQ-162"]
+invariants = ["INV-4", "INV-5", "INV-10"]
+context = ["_bmad-output/initiative-proven-composable-host/tickets/epic-36-evidence-core/arch-epic-epic-36-evidence-core/contract.yaml", "_bmad-output/initiative-proven-composable-host/tickets/epic-36-evidence-core/arch-epic-epic-36-evidence-core/arch-epic-epic-36-evidence-core.md", "_bmad-output/initiative-proven-composable-host/tickets/epic-36-evidence-core/prd-epic-epic-36-evidence-core/prd-epic-epic-36-evidence-core.md", "crates/maos-audit/src/segment.rs"]
+after = [0, "35.1"]
+hitl = false
+risk = "medium"
+references = [
+  "architecture — _bmad-output/initiative-proven-composable-host/tickets/epic-36-evidence-core/arch-epic-epic-36-evidence-core/arch-epic-epic-36-evidence-core.md#c-3--the-note-the-evidence-subkey-key-ids-the-trust-file-and-the-policy-ad-27 (C-3, AD-27)",
+  "architecture — _bmad-output/initiative-proven-composable-host/tickets/epic-36-evidence-core/arch-epic-epic-36-evidence-core/arch-epic-epic-36-evidence-core.md#story-acceptance (per-story acceptance table)",
+  "architecture — _bmad-output/initiative-proven-composable-host/tickets/epic-36-evidence-core/arch-epic-epic-36-evidence-core/arch-epic-epic-36-evidence-core.md#ad-27--evidence-subkey-name-free-key-ids-purposes-and-bounds-dual-written-manifests (AD-27)",
+  "architecture — _bmad-output/initiative-proven-composable-host/tickets/epic-36-evidence-core/arch-epic-epic-36-evidence-core/contract.yaml (evidence_subkey, signature_list, verifier_trust_file)",
+  "prd — _bmad-output/initiative-proven-composable-host/tickets/epic-36-evidence-core/prd-epic-epic-36-evidence-core/prd-epic-epic-36-evidence-core.md#chunky-story-slice-map (story map and requirement ownership)",
+]
+notes = ["Name in the PRD and the design: story 36.2-C.", "Decision (operator, 2026-12-23): OD-5 A: no key exits non-zero and says signatures were not checked. OD-6 A: Ed25519 and one valid signature; trust-file writes this policy and absent Host keys mean it.", "Decision (Winston, architect, 2026-12-24; design v1.4.2): an empty signatures list is no valid signature and never a fallback to signature_block; it is not the class format. The stripping guarantee holds for dual-written manifests only."]
+refine = true
+
+[[entry]]
+id = "2D"
+type = "story"
+title = "A running Host signs a head over its log between rotations"
+description = "A real `maos serve` emits signed checkpoints in the frozen encoding at the configured interval and reproduces the fixture's bytes. It activates the cycle, backfill, signer state, continuity checks, resume and key rotation only once the hooks and the signature object are installed, with the append path inside its bounds."
+verify = "Activation on existing data and a restart sign a head only after it; a kill between each first-activation write completes or restarts the activation with the same `log_id`; the signer-state matrix, the five downgrade outcomes and `resume` behave as the acceptance table says; a paired benchmark with a second writer and a pinned WAL reader stays inside the bound; the `checkpoint_coverage` row and its fault-injection tests exist."
+covers = ["E36-REQ-03", "E36-REQ-04", "E36-REQ-05", "E36-REQ-06", "E36-REQ-07", "E36-REQ-11", "E36-REQ-12", "E36-REQ-13", "E36-REQ-85", "E36-REQ-86", "E36-REQ-117", "E36-REQ-118", "E36-REQ-120", "E36-REQ-121", "E36-REQ-123", "E36-REQ-124", "E36-REQ-125", "E36-REQ-133", "E36-REQ-134", "E36-REQ-141", "E36-REQ-142", "E36-REQ-143", "E36-REQ-144", "E36-REQ-165", "E36-REQ-172", "E36-REQ-173", "E36-REQ-174", "E36-REQ-175", "E36-REQ-176", "E36-REQ-177", "E36-REQ-178", "E36-REQ-179", "E36-REQ-180", "E36-REQ-181", "E36-REQ-182", "E36-REQ-183", "E36-REQ-184", "E36-REQ-187", "E36-REQ-200", "E36-REQ-204", "E36-REQ-207", "E36-REQ-208", "E36-REQ-209", "E36-REQ-211", "E36-REQ-212", "E36-REQ-213"]
+okrs = ["OKR-2"]
+invariants = ["INV-1", "INV-4", "INV-5", "INV-6", "INV-7", "INV-9", "INV-10"]
+context = ["_bmad-output/initiative-proven-composable-host/tickets/epic-36-evidence-core/arch-epic-epic-36-evidence-core/contract.yaml", "_bmad-output/initiative-proven-composable-host/tickets/epic-36-evidence-core/arch-epic-epic-36-evidence-core/arch-epic-epic-36-evidence-core.md", "_bmad-output/initiative-proven-composable-host/tickets/epic-36-evidence-core/prd-epic-epic-36-evidence-core/prd-epic-epic-36-evidence-core.md", "docs/controls/failure-modes.toml"]
+after = ["2A", "2B", "2B2", "2C"]
+hitl = false
+risk = "high"
+references = [
+  "architecture — _bmad-output/initiative-proven-composable-host/tickets/epic-36-evidence-core/arch-epic-epic-36-evidence-core/arch-epic-epic-36-evidence-core.md#c-2--tree-store-cycle-backfill-and-append-path-cost-ad-26 (C-2, AD-26)",
+  "architecture — _bmad-output/initiative-proven-composable-host/tickets/epic-36-evidence-core/arch-epic-epic-36-evidence-core/arch-epic-epic-36-evidence-core.md#c-11--signer-state-continuity-and-downgrade-ad-36 (C-11, AD-36)",
+  "architecture — _bmad-output/initiative-proven-composable-host/tickets/epic-36-evidence-core/arch-epic-epic-36-evidence-core/arch-epic-epic-36-evidence-core.md#c-12--activation-order-and-epic-exit-ad-36 (C-12, AD-36)",
+  "architecture — _bmad-output/initiative-proven-composable-host/tickets/epic-36-evidence-core/arch-epic-epic-36-evidence-core/arch-epic-epic-36-evidence-core.md#c-8--control-rows-ad-31 (C-8, AD-31)",
+  "architecture — _bmad-output/initiative-proven-composable-host/tickets/epic-36-evidence-core/arch-epic-epic-36-evidence-core/arch-epic-epic-36-evidence-core.md#c-3--the-note-the-evidence-subkey-key-ids-the-trust-file-and-the-policy-ad-27 (C-3, AD-27)",
+  "architecture — _bmad-output/initiative-proven-composable-host/tickets/epic-36-evidence-core/arch-epic-epic-36-evidence-core/arch-epic-epic-36-evidence-core.md#story-acceptance (per-story acceptance table)",
+  "architecture — _bmad-output/initiative-proven-composable-host/tickets/epic-36-evidence-core/arch-epic-epic-36-evidence-core/contract.yaml (signer_state, control_rows, signature_list.host_keys)",
+  "prd — _bmad-output/initiative-proven-composable-host/tickets/epic-36-evidence-core/prd-epic-epic-36-evidence-core/prd-epic-epic-36-evidence-core.md#chunky-story-slice-map (story map and requirement ownership)",
+]
+notes = ["Name in the PRD and the design: story 36.2-D.", "Decision (operator, 2026-12-24): OD-15 A: backfill windows start at least 200 ms after the previous window ended (17M rows about an hour, 56M about four hours); steady catch-up stays 20 ms; the figures hold for the measured machine and load only; 36.2-D re-measures on the real implementation with the committed rule and a failure there stops that story.", "Design v1.5.0 (2026-12-24): this story re-measures `steady` and `backfill` with the committed harness and the unchanged pass rule on the real cycle task, with a prefill of about 6M rows; a failure stops the story. It updates the load definition in `docs/testing/e36-audit-baseline.md`. It calls `HostConfig::verify_head` as the one checkpoint-verification entry point."]
+refine = true
+plan_checkpoint = true
+
+[[entry]]
+id = 3
+type = "story"
+title = "A real Host run is verified on a machine that is not the Host"
+description = "A native Spirit completes a task on a real Host with no paid call, the log rotates, the operator exports, and the bundle verifies at 100% of the denominator in a clean container with no network. This is the OKR-2 Passable witness."
+verify = "The hermetic journey `evidence_core_36` exports a bundle from a real `maos serve` run and the `evidence-clean-room` job verifies it at 100% of the denominator; removing a checkpoint file from the bundle fails; an export races a scrub through the publication lock and leaves no public partial bundle; the export refuses without a head; an export while an erasure is open is refused with a typed code (OD-12 A)."
+covers = ["E36-REQ-15", "E36-REQ-16", "E36-REQ-17", "E36-REQ-24", "E36-REQ-58", "E36-REQ-83", "E36-REQ-91", "E36-REQ-119", "E36-REQ-145", "E36-REQ-163", "E36-REQ-169", "E36-REQ-194", "E36-REQ-201", "E36-REQ-210", "E36-REQ-217"]
+okrs = ["OKR-2"]
+invariants = ["INV-4", "INV-5", "INV-6", "INV-7", "INV-10"]
+context = ["_bmad-output/initiative-proven-composable-host/tickets/epic-36-evidence-core/arch-epic-epic-36-evidence-core/contract.yaml", "_bmad-output/initiative-proven-composable-host/tickets/epic-36-evidence-core/arch-epic-epic-36-evidence-core/arch-epic-epic-36-evidence-core.md", "_bmad-output/initiative-proven-composable-host/tickets/epic-36-evidence-core/prd-epic-epic-36-evidence-core/prd-epic-epic-36-evidence-core.md"]
+after = [1, "2D"]
+hitl = false
+risk = "high"
+references = [
+  "architecture — _bmad-output/initiative-proven-composable-host/tickets/epic-36-evidence-core/arch-epic-epic-36-evidence-core/arch-epic-epic-36-evidence-core.md#c-4--the-bundle-receipts-and-accounting-ad-28-ad-34 (C-4, AD-28, AD-34)",
+  "architecture — _bmad-output/initiative-proven-composable-host/tickets/epic-36-evidence-core/arch-epic-epic-36-evidence-core/arch-epic-epic-36-evidence-core.md#c-10--mutation-protocol-erasure-hardening-and-publication-ad-35 (C-10, AD-35)",
+  "architecture — _bmad-output/initiative-proven-composable-host/tickets/epic-36-evidence-core/arch-epic-epic-36-evidence-core/arch-epic-epic-36-evidence-core.md#c-12--activation-order-and-epic-exit-ad-36 (C-12, AD-36)",
+  "architecture — _bmad-output/initiative-proven-composable-host/tickets/epic-36-evidence-core/arch-epic-epic-36-evidence-core/arch-epic-epic-36-evidence-core.md#c-5--the-standalone-verifier-ad-29 (C-5, AD-29)",
+  "architecture — _bmad-output/initiative-proven-composable-host/tickets/epic-36-evidence-core/arch-epic-epic-36-evidence-core/arch-epic-epic-36-evidence-core.md#story-acceptance (per-story acceptance table)",
+  "architecture — _bmad-output/initiative-proven-composable-host/tickets/epic-36-evidence-core/arch-epic-epic-36-evidence-core/contract.yaml (evidence_bundle, epic_exit, writer_interlock)",
+  "prd — _bmad-output/initiative-proven-composable-host/tickets/epic-36-evidence-core/prd-epic-epic-36-evidence-core/prd-epic-epic-36-evidence-core.md#chunky-story-slice-map (story map and requirement ownership)",
+]
+notes = ["Name in the PRD and the design: story 36.3.", "Design v1.4.0 (2026-12-23): the export warning and the claim row carry the limits of C-10 and C-12: the forget sweep matches payload bodies only, a forget completion row keeps a derived key of the principal in correlation_id, a dimensional scrub keeps the header columns, frame_id stays clear and a peer chooses it on cross-host frames.", "Decision (operator, 2026-12-24): OD-11: the real case for OKR-2 is `hello-spirit`. OD-12 A: export refuses with a typed code while an erasure is open.", "Design v1.5.0 (2026-12-24): the claim row states that rows appended during a backfill stay unleafed until it ends."]
+refine = true
+plan_checkpoint = true
+
+[[entry]]
+id = 4
+type = "story"
+title = "The auditor checks that this month extends last month"
+description = "An export that names an earlier checkpoint includes the proof, and the verifier confirms the later head extends it, reports a rewritten history, and still confirms extension after a lawful scrub. The freshness limit is printed and recorded as a claim boundary."
+verify = "`--consistent-with` confirms extension across a lawful scrub and reports `inconsistent_head` for an unrelated row change; a bundled earlier note without the flag counts as no evidence; an earlier head inside an expired subtree verifies; a pruned or abandoned checkpoint answers `evidence_since_unavailable`."
+covers = ["E36-REQ-19", "E36-REQ-29", "E36-REQ-30", "E36-REQ-105"]
+invariants = ["INV-4", "INV-5", "INV-6"]
+context = ["_bmad-output/initiative-proven-composable-host/tickets/epic-36-evidence-core/arch-epic-epic-36-evidence-core/contract.yaml", "_bmad-output/initiative-proven-composable-host/tickets/epic-36-evidence-core/arch-epic-epic-36-evidence-core/arch-epic-epic-36-evidence-core.md", "_bmad-output/initiative-proven-composable-host/tickets/epic-36-evidence-core/prd-epic-epic-36-evidence-core/prd-epic-epic-36-evidence-core.md"]
+after = [3]
+hitl = false
+risk = "medium"
+references = [
+  "architecture — _bmad-output/initiative-proven-composable-host/tickets/epic-36-evidence-core/arch-epic-epic-36-evidence-core/arch-epic-epic-36-evidence-core.md#c-4--the-bundle-receipts-and-accounting-ad-28-ad-34 (C-4, AD-28, AD-34)",
+  "architecture — _bmad-output/initiative-proven-composable-host/tickets/epic-36-evidence-core/arch-epic-epic-36-evidence-core/arch-epic-epic-36-evidence-core.md#c-5--the-standalone-verifier-ad-29 (C-5, AD-29)",
+  "architecture — _bmad-output/initiative-proven-composable-host/tickets/epic-36-evidence-core/arch-epic-epic-36-evidence-core/arch-epic-epic-36-evidence-core.md#c-6--retention-expiry-and-the-disk-bound-ad-30 (C-6, AD-30)",
+  "architecture — _bmad-output/initiative-proven-composable-host/tickets/epic-36-evidence-core/arch-epic-epic-36-evidence-core/arch-epic-epic-36-evidence-core.md#story-acceptance (per-story acceptance table)",
+  "architecture — _bmad-output/initiative-proven-composable-host/tickets/epic-36-evidence-core/arch-epic-epic-36-evidence-core/contract.yaml (verifier.consistency, evidence_bundle)",
+  "prd — _bmad-output/initiative-proven-composable-host/tickets/epic-36-evidence-core/prd-epic-epic-36-evidence-core/prd-epic-epic-36-evidence-core.md#chunky-story-slice-map (story map and requirement ownership)",
+]
+notes = ["Name in the PRD and the design: story 36.4."]
+refine = true
+
+[[entry]]
+id = 5
+type = "story"
+title = "Erasure, expiry and the retention floor never break the audit"
+description = "Scrub records and expired ranges stay covered, erasure overrides the retention floor with a signed scrub receipt (OD-9), and a value below the floor refuses to boot and is named first in `preflight --upgrade` (OD-4 A). Audit status reports its figures and reads degraded with its cause; this story also runs the epic's exit checks on the final tree."
+verify = "A simulated-clock test shows nothing expires at the 184-day floor (OD-2 B) plus one day under a 365-day setting, an eligible whole segment expires after 365 days, a held segment stays, and a hole in the middle still verifies; a value below the floor refuses to boot and is named in `maos preflight --upgrade` first (OD-4 A); the full `discipline` workflow is green with no skipped job on the reviewed revision."
+covers = ["E36-REQ-36", "E36-REQ-37", "E36-REQ-40", "E36-REQ-41", "E36-REQ-42", "E36-REQ-43", "E36-REQ-54", "E36-REQ-55", "E36-REQ-56", "E36-REQ-57", "E36-REQ-59", "E36-REQ-60", "E36-REQ-67", "E36-REQ-76", "E36-REQ-79", "E36-REQ-80", "E36-REQ-128", "E36-REQ-205", "E36-REQ-206"]
+invariants = ["INV-1", "INV-5", "INV-6", "INV-7", "INV-9", "INV-10", "INV-11"]
+context = ["_bmad-output/initiative-proven-composable-host/tickets/epic-36-evidence-core/arch-epic-epic-36-evidence-core/contract.yaml", "_bmad-output/initiative-proven-composable-host/tickets/epic-36-evidence-core/arch-epic-epic-36-evidence-core/arch-epic-epic-36-evidence-core.md", "_bmad-output/initiative-proven-composable-host/tickets/epic-36-evidence-core/prd-epic-epic-36-evidence-core/prd-epic-epic-36-evidence-core.md", "docs/adr/ADR-072-audit-store-rotation.md", "RELEASE-HOLDS.md"]
+after = ["2B2", 3, 4, 6, 7]
+hitl = false
+risk = "high"
+references = [
+  "architecture — _bmad-output/initiative-proven-composable-host/tickets/epic-36-evidence-core/arch-epic-epic-36-evidence-core/arch-epic-epic-36-evidence-core.md#c-6--retention-expiry-and-the-disk-bound-ad-30 (C-6, AD-30)",
+  "architecture — _bmad-output/initiative-proven-composable-host/tickets/epic-36-evidence-core/arch-epic-epic-36-evidence-core/arch-epic-epic-36-evidence-core.md#c-8--control-rows-ad-31 (C-8, AD-31)",
+  "architecture — _bmad-output/initiative-proven-composable-host/tickets/epic-36-evidence-core/arch-epic-epic-36-evidence-core/arch-epic-epic-36-evidence-core.md#c-2--tree-store-cycle-backfill-and-append-path-cost-ad-26 (C-2, AD-26)",
+  "architecture — _bmad-output/initiative-proven-composable-host/tickets/epic-36-evidence-core/arch-epic-epic-36-evidence-core/arch-epic-epic-36-evidence-core.md#c-12--activation-order-and-epic-exit-ad-36 (exit journey and claim row)",
+  "architecture — _bmad-output/initiative-proven-composable-host/tickets/epic-36-evidence-core/arch-epic-epic-36-evidence-core/arch-epic-epic-36-evidence-core.md#story-acceptance (per-story acceptance table)",
+  "architecture — _bmad-output/initiative-proven-composable-host/tickets/epic-36-evidence-core/arch-epic-epic-36-evidence-core/contract.yaml (retention, epic_exit, control_rows)",
+  "prd — _bmad-output/initiative-proven-composable-host/tickets/epic-36-evidence-core/prd-epic-epic-36-evidence-core/prd-epic-epic-36-evidence-core.md#chunky-story-slice-map (story map and requirement ownership)",
+]
+notes = ["Name in the PRD and the design: story 36.5.", "Decision (operator, 2026-12-23): OD-9 A: erasure overrides the retention floor with a signed scrub receipt.", "Decision (Winston, architect, 2026-12-23; design v1.4.0): the exit checks confirm that the RELEASE-HOLDS.md claim row states each key of contract writer_interlock.erasure_limits and the cost in leaf_and_tree.retained_after_scrub.cost (the five committed columns of an erased row cannot be verified).", "Decision (operator, 2026-12-24): OD-1 A: a measured bound under stated conditions with an explicit degraded status. OD-2 B: the floor is 184 days. OD-3 A: an unset `audit_keep_days` keeps forever and status reads unbounded. OD-4 A: a value below the floor refuses to boot and `maos preflight --upgrade` names it first."]
+refine = true
+plan_checkpoint = true
+
+[[entry]]
+id = 6
+type = "story"
+title = "Replay says which rows were verified"
+description = "`maosctl audit replay` checks the bundle signature and each entry against its covering checkpoint, stops on a failure, labels tail entries, takes legacy bundles only with the legacy flag and rejects a current-format bundle whose evidence is missing even with the tail flag."
+verify = "Replay of a clean bundle verifies each entry before replaying it; a failed entry stops replay with a typed code; tail entries exit 4 without the accept flag and 6 with it; a legacy bundle exits 3 and 5 with its flag; a current-format bundle with its checkpoint files removed is rejected before any entry; a `held_at_backfill` row is labelled as held at backfill."
+covers = ["E36-REQ-44", "E36-REQ-45", "E36-REQ-46", "E36-REQ-81", "E36-REQ-82", "E36-REQ-129", "E36-REQ-130", "E36-REQ-131", "E36-REQ-132", "E36-REQ-203"]
+invariants = ["INV-4", "INV-5", "INV-6", "INV-10"]
+context = ["_bmad-output/initiative-proven-composable-host/tickets/epic-36-evidence-core/arch-epic-epic-36-evidence-core/contract.yaml", "_bmad-output/initiative-proven-composable-host/tickets/epic-36-evidence-core/arch-epic-epic-36-evidence-core/arch-epic-epic-36-evidence-core.md", "_bmad-output/initiative-proven-composable-host/tickets/epic-36-evidence-core/prd-epic-epic-36-evidence-core/prd-epic-epic-36-evidence-core.md"]
+after = [3]
+hitl = false
+risk = "medium"
+references = [
+  "architecture — _bmad-output/initiative-proven-composable-host/tickets/epic-36-evidence-core/arch-epic-epic-36-evidence-core/arch-epic-epic-36-evidence-core.md#c-7--verification-on-replay-ad-32 (C-7, AD-32)",
+  "architecture — _bmad-output/initiative-proven-composable-host/tickets/epic-36-evidence-core/arch-epic-epic-36-evidence-core/arch-epic-epic-36-evidence-core.md#story-acceptance (per-story acceptance table)",
+  "architecture — _bmad-output/initiative-proven-composable-host/tickets/epic-36-evidence-core/arch-epic-epic-36-evidence-core/contract.yaml (replay)",
+  "prd — _bmad-output/initiative-proven-composable-host/tickets/epic-36-evidence-core/prd-epic-epic-36-evidence-core/prd-epic-epic-36-evidence-core.md#chunky-story-slice-map (story map and requirement ownership)",
+]
+notes = ["Name in the PRD and the design: story 36.6."]
+refine = true
+
+[[entry]]
+id = 7
+type = "story"
+title = "A release carries an SBOM and SLSA provenance that verify offline"
+description = "A committed subject inventory names each primary subject and evidence companion, and the release dry run generates an SBOM and provenance for each primary subject, the standalone verifier included. The signed sums files (`SHA256SUMS` and `SHA256SUMS-packages`) list them and the release script verifies them with no network."
+verify = "`release-dry-run --evidence` generates and verifies evidence for every primary subject and publishes nothing; it fails on an empty inventory, an unclassified subject or a primary subject without its SBOM and provenance; `python3 packaging/verify-release.py` verifies the companions offline and fails a planted digest mismatch; `--require-evidence` fails a release with none."
+covers = ["E36-REQ-47", "E36-REQ-48", "E36-REQ-49", "E36-REQ-50", "E36-REQ-51", "E36-REQ-52", "E36-REQ-53", "E36-REQ-87", "E36-REQ-88"]
+invariants = ["INV-4", "INV-5", "INV-6"]
+context = ["_bmad-output/initiative-proven-composable-host/tickets/epic-36-evidence-core/arch-epic-epic-36-evidence-core/contract.yaml", "_bmad-output/initiative-proven-composable-host/tickets/epic-36-evidence-core/arch-epic-epic-36-evidence-core/arch-epic-epic-36-evidence-core.md", "_bmad-output/initiative-proven-composable-host/tickets/epic-36-evidence-core/prd-epic-epic-36-evidence-core/prd-epic-epic-36-evidence-core.md", ".github/workflows/release.yml", "packaging/verify-release.py"]
+after = ["35.1"]
+hitl = false
+risk = "medium"
+references = [
+  "architecture — _bmad-output/initiative-proven-composable-host/tickets/epic-36-evidence-core/arch-epic-epic-36-evidence-core/arch-epic-epic-36-evidence-core.md#c-9--release-evidence-ad-33 (C-9, AD-33)",
+  "architecture — _bmad-output/initiative-proven-composable-host/tickets/epic-36-evidence-core/arch-epic-epic-36-evidence-core/arch-epic-epic-36-evidence-core.md#story-acceptance (per-story acceptance table)",
+  "architecture — _bmad-output/initiative-proven-composable-host/tickets/epic-36-evidence-core/arch-epic-epic-36-evidence-core/contract.yaml (release_evidence)",
+  "prd — _bmad-output/initiative-proven-composable-host/tickets/epic-36-evidence-core/prd-epic-epic-36-evidence-core/prd-epic-epic-36-evidence-core.md#chunky-story-slice-map (story map and requirement ownership)",
+]
+notes = ["Name in the PRD and the design: story 36.7.", "Decision (operator, 2026-12-23): OD-7 A: the offline layer claims SLSA Build L1; hosted attestation and L2 are a separate later decision. OD-8 A: SBOM and provenance are listed in SHA256SUMS signed by the release key.", "Decision (Winston, architect, 2026-12-24; design v1.4.2): release evidence is generated by packaging/release-evidence.py, called by xtask; binaries are listed in SHA256SUMS and packages, scripts and recipes in SHA256SUMS-packages; verify-release.py needs cryptography for Ed25519 only. Owed: a script SBOM states that script own Python floor (3.9 for maos-verify-evidence.py), not 3.11."]
+refine = true

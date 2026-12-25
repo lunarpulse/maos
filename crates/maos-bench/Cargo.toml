@@ -29,6 +29,11 @@ nash = { path = "../../spirits/nash" }
 # Story 28.4 — current-UTC stamp of a capture (the formatting feature only).
 time = { version = "0.3", features = ["formatting"] }
 tempfile = "3"
+# Story 36.0 — the audit-append harness opens its own SQLite connections (pragmas, row counts,
+# the pinned WAL reader); the benches below already use the same dependency.
+rusqlite = { version = "0.31", features = ["bundled"] }
+# Story 36.0 — `seal_segment` gives the bytes-per-row phase a production-shape manifest.
+maos-audit = { path = "../maos-audit" }
 # Story 18-2 (D-18-2-01 B) — the halt-eval composition: the kernel-free scorer +
 # signed sidecar, the class manifests' tables, and the replay driver's trait.
 maos-eval = { path = "../maos-eval", features = ["benchmark-sidecar"] }
@@ -36,7 +41,6 @@ maos-providers = { path = "../maos-providers" }
 toml = "0.8"
 
 [dev-dependencies]
-maos-audit = { path = "../maos-audit" }
 # Story 11.2b (F7): cross-region round-trip SLO probe lives in the maos-bench
 # test file; it pulls maos-loom-lite as a dev-dep (keeps loom-lite's manifest
 # free of a leak-risk toggle — the slo-fault-inject feature is HERE, not there).
@@ -49,7 +53,6 @@ tokio = { version = "1", features = ["rt-multi-thread", "macros", "time"] }
 # raw tokio_postgres::connect for the round-trip probe's leaf reads (the probe
 # mirrors cross_region_live.rs: raw NoTls connect, not the deadpool wrapper).
 tokio-postgres = "0.7"
-rusqlite = { version = "0.31", features = ["bundled"] }
 criterion = "0.5"
 smallvec = { version = "1", features = ["serde"] }
 parking_lot = "0.12"
@@ -105,6 +108,13 @@ required-features = ["kernel_measurement"]
 [[bench]]
 name = "orchestrator_inproc_dispatch"
 harness = false
+required-features = ["kernel_measurement"]
+
+# Story 36.0 — the file-backed audit-append harness and its paired driver
+# (docs/testing/e36-audit-baseline.md).
+[[bin]]
+name = "audit_append_harness"
+path = "src/bin/audit_append_harness/main.rs"
 required-features = ["kernel_measurement"]
 
 # Story 20-7 AC4 — NFR-Perf-2 sustained IAC frame throughput.

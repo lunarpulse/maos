@@ -21,7 +21,7 @@ slug = "epic-43-durable-tasks-and-checked-ordering"
 title = "Durable tasks and checked ordering"
 description = "An accepted task survives a restart, and the orderings that claim rests on are checked by machine."
 covers = ["R9"]
-after = [{ epic = 35, needs = "35.1: the failure-mode table and host configuration shape that E35's first control story creates" }]
+after = [{ epic = 35, needs = "35.1: the failure-mode table and host configuration shape that E35's first control story creates" }, { epic = 36, needs = "36.2A, 36.2D and 36.7: the byte counter and the writer interlock that 43.4 builds its append-once operation on, and the release subject inventory that 43.14 adds the OKR report to" }]
 
 [[epic]]
 id = 37
@@ -37,7 +37,7 @@ slug = "epic-38-host-foreign-agents"
 title = "Host foreign agents"
 description = "An operator can run an agent MAOS did not define under policy and metering."
 covers = ["R4"]
-after = [{ epic = 35, needs = "35.3 and 35.5: every outbound path policed, raw streams included, and CLI provider spend held at the egress proxy; a foreign agent adds outbound and billable paths" }]
+after = [{ epic = 35, needs = "35.3, 35.5, 35.6 and 35.7: every outbound path policed, raw streams included, CLI provider spend held at the egress proxy, the publisher pin and the shared launch gate; a foreign agent adds outbound and billable paths" }]
 
 [[epic]]
 id = 39

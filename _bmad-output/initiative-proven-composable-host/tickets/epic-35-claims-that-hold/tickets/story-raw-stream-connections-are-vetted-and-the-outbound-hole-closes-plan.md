@@ -3,7 +3,7 @@ title: 'pch/35.3 Raw-stream connections are vetted, and the outbound hole closes
 type: feature
 ticket: 3
 created: '2026-12-21'
-status: built
+status: done
 baseline_revision: '1224f9aec0ab7b6c44cb92b054b4ce8720811c6d'
 route: full
 route_source: auto

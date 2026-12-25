@@ -1,0 +1,268 @@
+contract: maos.e38.seams
+status: proposed
+updated: "2026-12-24"
+# Companion of arch-epic-epic-38-host-foreign-agents.md. Code read at 98d677e7 (working tree of 2026-12-24).
+# Each seam names its one owning story. A story edits only its own seam; a change to another seam is a design amendment.
+consumers:
+  foreign_admission: [E38, E39, E41]
+  operation_gate: [E38, E39, E42]
+  real_case: [E38, E39, E40]
+  foreign_stop_hooks: [E38, E40, E42]
+
+entry_condition:                 # not a story and not a requirement: E38 does not start until it holds
+  corpus: "crates/maos-eval/fixtures/real-case-v1/ is committed, its row in xtask/frozen-fixtures.toml is state = frozen with its tree_sha256, and an [[epic_order]] row exists for the subject pattern ^\\w+\\((?:pch/|epic-)?38\\.(?:[1-9]|10)(?:-?[A-Za-z][A-Za-z0-9]*)?\\)!?:"
+  epic_order_paths: "only paths that do not exist before E38 (the checker walks the whole history of every listed path, check_fixture_frozen.rs:727-752, so a shared file would reject pre-E38 commits): crates/maos-bin/src/foreign/, crates/maos-foreign-shim/, crates/maos-acp/src/client/, crates/maos-egress/src/foreign.rs, crates/maos-journey-test/tests/foreign_hosting_38.rs. Edits to shared files (proxy.rs, manifest.rs, wit/spirit.wit, launch_preflight.rs, failure-modes.toml) are covered by the subject pattern only."
+  check: "cargo xtask check-fixture-frozen (existing gate); 38.1 runs it in its verify line, no new gate is written"
+  holds: [OD-1]
+  spine_wording: "AD-6 :226 'first story of E38' and AD-12 :277 'before E38's first story' agree once 38.1 is the bump and the corpus is frozen before it; no spine amendment"
+  corpus_contents: [manifest.json, PROVENANCE.md, LICENCE-NOTES.md, agent.lock, task/, backend/, expected/effects.json, redaction_markers.json, rubric.md, generate.py]
+  agent_lock: "upstream name and version, source commit, OCI image digest, licence id, how the image is staged, and which provider transport the agent uses (HTTP SDK to a base URL); the agent is real, never a stand-in"
+  backend: "deterministic local provider and tool endpoint on a declared loopback address; it scripts the model turns, so the real agent performs the same permitted and denied operations on every run"
+  expected_effects: "ordered synthetic effects, each as (method, authority, path, body_sha256 of the synthetic body); the corpus includes pairs of effects with equal length and different content; denied, held-then-refused, budget-refused and post-stop effects expected at zero arrivals"
+  judges: "roles only (operator, user, LLM judge); the user's name is recorded by E40 before grading, not in the frozen set"
+
+versions:
+  spirit_manifest: {old: 9, new: 10, additive: true, owner: 38.1}
+  cli_wrapper: {old: 2, new: 3, additive: true, owner: 38.1}
+  wit_package: {old: "maos:spirit@2.4.0", new: "maos:spirit@2.5.0", additive: true, owner: 38.1}
+  abi_version: 1
+  window: "Schema 9 manifests, wrapper 2 and WIT 2.4.0 guests keep loading and running; no old input requires a new field or import"
+  baselines: ["STABILITY.md regenerated", "abi-baseline snapshot added", "maos-spirit-abi version-history table row"]
+  skill_manifests: "Separate documents owned by E41 (AD-14); no E41 field is defined here"
+
+manifest:                        # owner 38.1. Parsers use deny_unknown_fields as the existing sections do.
+  class_forms:
+    existing: [rust-inproc, subprocess, wasm-component]
+    added: container
+    rules: ["container must be the only form (as wasm-component is)", "container requires manifest_schema_version >= 10", "class.artifact is forbidden with container"]
+    acp_worker_is_not_a_class_form: "An ACP agent is a [cli_wrapper] Worker with protocol = acp, as the effort design specifies (solution design :159-161)"
+  container:                     # section [container]; required with forms = [container], forbidden otherwise
+    image_pin: {type: string, required: true, meaning: "name of one entry in the verified T3 lock, matched by VerifiedImageLock::resolve_pin; never the default entry"}
+    executable: {type: string, required: true, rule: "relative, at most 255 bytes, no leading slash, no empty or dot segment, no .., no NUL"}
+    argv: {type: "list<string>", default: [], rule: "at most 16 items, each at most 256 bytes, no NUL"}
+    env: {type: "table<string,string>", default: {}, rule: "at most 16 entries; name matches [A-Z_][A-Z0-9_]* and does not start with MAOS_; value at most 256 bytes; non-secret by contract"}
+    wire: {type: enum, values: [adr032], required: true, meaning: "Content-Length plus CBOR frames over the child's stdio (ADR-032)"}
+    egress: {type: "list<EgressDestination>", default: [], meaning: "the existing [cli_wrapper].egress type and rule: requested authorities bounded by the host grant, absent denies all"}
+  cli_wrapper_protocol:          # [cli_wrapper] schema 3
+    protocol: {type: enum, values: [acp], optional: true, meaning: "absent is today's wrapper; schema 2 wrappers never carry it"}
+    when_acp:
+      command: "the in-image executable under the container.executable rule; it is not resolved on the host PATH"
+      argv_prefix: "the fixed argv, container.argv rule"
+      posture: {stdio_shape: json_rpc_over_stdio, control_channel: signals}
+      output_shape_version: "acp-v1"
+      egress: "existing type and rule"
+      acp:                       # section [cli_wrapper.acp], required with protocol = acp
+        protocol_version: {type: integer, values: [1], meaning: "the wire integer of the ACP initialize request, not a schema release"}
+        image_pin: {type: string, required: true}
+        env: "container.env rule"
+        fs: {read_roots: "list<name>, at most 8", write_roots: "list<name>, at most 8", meaning: "names only; the operator maps a name to a host path in foreign_fs_roots; a name with no operator entry, or a write name mapped read-only, refuses admission"}
+  capabilities:                  # additive tables beside capabilities.required.loom/iac/log/skill; schema >= 10
+    inference: {models: "list<string 'provider/model'>, 1..16, each at most 128 bytes", meaning: "WASM inference import allow-list; also the models a foreign Worker's proxy grant may bind"}
+    tool_call: {tools: "list<string>, 1..32, each matching [a-z0-9_.-]{1,64}", meaning: "WASM tool-call import allow-list; each name must be in the operator's foreign_tools catalogue with cost = free, else admission refuses"}
+  forbidden_in_manifest: [permission_policy, approval_policy, budget_limit, host_path, credential, tool_cost]   # operator-owned; a publisher never sets its own governance
+  unsupported: refuse
+
+host_configuration:              # ADR-071 additive keys; every absent key is closed (AD-15); owner 38.2 unless noted
+  foreign_agents: {absent: "off: container and acp forms refuse admission", values: [on]}
+  foreign_fs_roots: {absent: "none", shape: "table name -> {path: absolute, mode: ro|rw}", owner: 38.2, used_by: 38.7, rule: "see durable_operations.protected_roots: refused when the path equals, contains or lies inside any protected root"}
+  foreign_tools: {absent: "none", shape: "table tool name -> {cost: free}", owner: 38.2, used_by: 38.8, meaning: "cost is the operator's classification; no other value is accepted in this epic, so a tool without a provable cost class cannot be admitted"}
+  foreign_acp_permission: {absent: reject, values: [reject, allow_once, ask], owner: 38.6, meaning: "how the Host answers session/request_permission; it grants the agent nothing outside its sandbox (see arch D7)"}
+  foreign_approval_hold_ms: {absent: 30000, max: 600000, owner: 38.4, meaning: "longest a held operation waits for approval or halt resolution before it is refused"}
+  foreign_operation_id_header: {absent: off, values: [on], owner: 38.3, meaning: "when on, requests to a declared loopback (witness) destination carry X-Maos-Operation-Id; used by the 38.10 harness"}
+  existing_keys_used: [budget_refusal, budget_policy_file, outbound_private, publisher_pins_file]
+
+wit:                             # owner 38.1; package maos:spirit@2.5.0
+  unchanged: "interfaces frames, recall, context, skills, lifecycle and world spirit keep their 2.4.0 shape"
+  added_interfaces: |
+    interface inference {
+        record model-ref { provider: string, model: string }
+        record chat-message { role: chat-role, content: string }
+        enum chat-role { system, user, assistant }
+        record infer-request {
+            request-id: string,           // guest-chosen, 1..64 bytes [A-Za-z0-9_-]; the Host also assigns its own sequence
+            model: model-ref,
+            messages: list<chat-message>, // 1..64 messages, 256 KiB total
+            max-output-tokens: u32,       // required, 1..; no default (E35-Q3)
+        }
+        record infer-response { text: string, input-tokens: u32, output-tokens: u32 }
+        variant infer-error {
+            capability-denied,            // the manifest declares no inference table
+            model-not-declared,
+            invalid-request(string),
+            budget-refused(string),       // typed budget_* code
+            unpriced,
+            approval-denied,
+            halted,
+            stopped,
+            log-unavailable,
+            provider-failed(string),      // typed code, no provider text
+            ambiguous,                    // a dispatched attempt whose outcome is unknown; never retried by the Host
+        }
+        infer: func(req: infer-request) -> result<infer-response, infer-error>;
+    }
+    interface tool-call {
+        record tool-request { request-id: string, tool: string, arguments: string }   // arguments: one JSON text, at most 64 KiB
+        record tool-response { content: string, is-error: bool }                       // at most 256 KiB
+        variant tool-error {
+            capability-denied, tool-not-declared,
+            unpriced,                     // the tool has no cost class the Host can prove (not cost = free)
+            invalid-arguments(string),
+            approval-denied, halted, stopped, log-unavailable,
+            tool-failed(string), ambiguous,
+        }
+        call: func(req: tool-request) -> result<tool-response, tool-error>;
+    }
+  added_world: |
+    world spirit-agent {
+        use frames.{iac-frame, halt};
+        import recall; import context; import skills; import inference; import tool-call;
+        export handle-frame: func(frame: iac-frame) -> result<list<iac-frame>, halt>;
+        export on-start: func() -> result<_, halt>;
+        export on-shutdown: func();
+    }
+  legacy_dispatch: "The Host registers the 2.4.0 and 2.5.0 interface ids for recall, context and skills behind one implementation. A component importing maos:spirit/*@2.4.0 gets world spirit exactly as today. A component built for spirit-agent is accepted only when schema >= 10 and the manifest declares the matching capabilities.inference and capabilities.tool_call tables; an import without its declaration fails instantiation with the existing incompatible_world refusal, not at call time."
+  not_verified: "Whether wit-component prunes unused imports of an existing world was not checked, which is why a new world is added instead of new imports on world spirit"
+
+admission:                       # owner 38.2
+  reuse: [E35.6-publisher-pin, E35.7-launch-preflight, E35.5-worker-budget]
+  artifact: |
+    ForeignLaunchArtifact (new, in maos-bin/src/foreign/, built only by the launch gate):
+      form: container | acp_worker
+      identity: GatedManifest hash and verified publisher
+      image: VerifiedImageAttestation from VerifiedImageLock::resolve_pin(image_pin), never default_entry
+      executable, argv, env, wire_or_protocol, egress_scopes, fs_roots (resolved names with mode), model_scopes, tool_names
+      shim_sha256: digest of the Host-supplied shim the launch will mount
+      budget_standing: BudgetGate::standing result for the run's budget subject
+    The launch consumes this value and nothing else; it re-reads no manifest, lock or pin.
+  gate_dispatch: "Artifact becomes enum {Wasm(LaunchArtifact), Foreign(ForeignLaunchArtifact)} selected by form. The wasm_engine and held-component checks (launch_preflight.rs:527-538) apply to Wasm only; no foreign form needs a WASM engine or a dummy component."
+  image_config: "The pinned digest is immutable, so its configuration is judged once per digest at admission and again just before create: `<runtime> image inspect --format '{{json .Config}}'` must show no Volumes and no Healthcheck; an image declaring either is refused (T3 argv neither overrides image volumes nor passes --no-healthcheck, argv.rs:65-108, and --read-only does not stop an image's anonymous volumes). The refusal is the chosen control; disabling them at launch would need T3 arguments (see kernel_ledger.image_config_alternative)."
+  checks: [publisher, signature, manifest, foreign_agents_on, image_lock_verified, pin_resolves, image_config_no_volumes_no_healthcheck, executable_shape, capabilities, fs_roots_declared_and_unprotected, tools_in_catalogue_as_free, egress_scopes, budget_standing, runner_compatibility]
+  runner_compatibility: "container runtime present and rootless, the pinned digest staged locally and equal to the lock digest (the spawn_t3 check at t3/spawn.rs:375-384), host architecture matches; presence of the executable inside the image is a start-time check by the shim, reported by validate --host as a start-time limit"
+  budget: "AD-5 as the spine states it, evaluated here as a gate verdict: with budget_refusal = refuse a subject with no budget entry is refused budget_absent; with it absent (v1.2.0) the verdict is accepted with the warning unbudgeted; an explicit zero is accepted. Starting a run, the warning row and the refusal of a paid attempt under zero are witnessed where launch and dispatch exist (38.3, 38.5, 38.8)."
+  absent_or_undecidable: refuse_before_process_start
+  validation_limit: "validate --host reports the same verdict as boot for unchanged state; it does not promise later launch"
+
+operation_gate:                  # owner 38.3 (core), 38.4 (holds); consumed by 38.6, 38.7, 38.8, 38.9
+  location: "maos-egress proxy dispatch for network operations (new file crates/maos-egress/src/foreign.rs plus the dispatch change in proxy.rs); Host-side services for fs and import operations. One trait OperationGate in maos-egress; one implementation in maos-bin/src/foreign/."
+  profile: "A foreign run's proxy is built from a foreign profile whose constructor takes the gate by value. There is no Option and no pass-through value. Existing CLI Worker proxies keep today's behaviour and are not given a gate."
+  credential: "A foreign lease carries a credential per exact vetted provider authority (host, port, scheme as vetted) and nothing for any other destination. request_head inserts a credential only when the vetted destination equals such an authority; every other request leaves with no vendor credential. Today a lease holds one credential inserted into every request (egress.rs:201-239, proxy.rs:944-949,1221-1240); the foreign profile replaces that, existing Worker leases keep it."
+  operation:
+    fields: [run_id, seq, operation_id, kind, method, vetted_authority, vetted_addresses, request_head_effective, body_len, body_sha256]
+    kind: [net_http, fs_read, fs_write, inference_import, tool_import]
+    seq: "per-run monotonic, assigned by the Host"
+    operation_id: "random 128-bit, Host-issued at decision; it is the correlation key of every later row for this operation"
+    request_head_effective: "the exact head bytes the proxy will write after its own rewriting, with the vendor credential excluded and its presence and selected authority included; the body is the one fully buffered bounded body the proxy already holds (it rejects transfer-encoding and buffers the whole body, proxy.rs:590-604,864-929, and rejects 3xx, upstream.rs:77-85); those properties are preserved"
+    derived_from: "the same parsed request the proxy then writes; there is no second parse"
+  permit: "Allow carries a non-clonable Permit holding SHA-256 over 'maos.foreign-op.v2' || run_id || seq || operation_id || kind || method || vetted_authority || sorted vetted_addresses || SHA-256(request_head_effective) || body_sha256. The foreign profile's send function (not connect) takes &Permit, recomputes the digest from the buffers it is about to write, and at that instant re-reads the run's halt and stop state. It refuses a mismatch, a reuse, a halt or stop raised after issuance, or a run no longer live."
+  order: [run_live_and_not_stopping, capability_and_scope, policy, halt, approval, log_decision, permit]
+  scope: "free routes included: a non-POST, a non-provider destination, a token-count route and any route the meter returns Unmetered for are decided exactly like a billable one"
+  default: "no decision, no send"
+  log_before: "the decision row is durable before the Permit exists; a failed append is a refusal (foreign_log_unavailable)"
+  refusal_logging: "A foreign lease's proxy refusals, including those raised before the gate (invalid head, unsafe resolution, unsupported header, body incomplete), reach the log through a foreign refusal sink that records only a closed reason code, the run id, the Host sequence, the matched scope entry's index or none, and the status; it never receives the requested destination, path, header or any other agent-supplied string (today refuse_with_body passes the destination into the sink, proxy.rs:763-783). The existing sink stays for existing Workers."
+  rows: "<noun>.<id>:<state> through the existing log adapter, no new frame kind: foreign.<run>:admitted|started|stopped, foreign.<run>.op.<seq>:decided|dispatched|settled|ambiguous|refused. Every op row carries operation_id. Fields: run id, seq, operation_id, kind, method, authority (the Host-vetted declared destination), scope entry matched, path_len, body_len, decision, typed code. No path text, query, header, body, hash of task text or any other agent-chosen string."
+  story_split: "38.3 builds the order with halt-active and approval-required returning an immediate refusal (foreign_halt_active, foreign_approval_required); 38.4 turns those two refusals into holds"
+  holds: {binding: "a hold is bound to run, ACP session, turn and request (a network operation without a session binds to the run and its sequence); it dies with its turn, and a stop or a cancellation invalidates every undispatched hold before it is acknowledged", approval: "native approval bound to the operation, expiring at foreign_approval_hold_ms", halt: "held while a native halt is active; re-decided from the top after resolution", on_expiry: refuse, late_resolution_after_stop_or_cancel: refuse}
+  refusal_codes: [foreign_halt_active, foreign_approval_required, foreign_run_not_live, foreign_scope_denied, foreign_policy_denied, foreign_halt_hold_expired, foreign_approval_denied, foreign_approval_expired, foreign_hold_invalidated, foreign_log_unavailable, foreign_permit_mismatch, foreign_permit_reused]
+
+debit:
+  rule: "One debit owner per billable attempt."
+  proxy_originated: "the Worker meter (egress_usage.rs begin_budgeted / reserve_egress); the gate never reserves. The meter runs after the gate and before the send; a meter refusal after a decided:allow leaves a refused row with the same operation_id and no arrival."
+  host_originated: "the guarded router driver (budget_control.rs guard_providers, which wraps provider drivers, budget_control.rs:866-877); WASM inference imports use it; such a call never passes through a run's proxy"
+  tools: "No tool operation is billable in this epic. A tool is admitted only when the operator's foreign_tools catalogue classifies it cost = free; a tool with no such entry is refused at admission and at call (unpriced). Paid tools are a later decision with their own price, reservation and settlement path."
+  witness: "each attempt leaves exactly one reservation and one settlement or release, asserted per path; a free tool and a refused unclassified tool are both witnessed"
+
+launch:                          # owner 38.5 (confinement, handshake, frame stream, provider transport in one slice)
+  tier: T3
+  image: "the artifact's attestation; spawn_t3 re-inspects the local digest and refuses a mismatch"
+  workspace: none                # T3Launch.workspace = None; worker_workspace::create is not called
+  scratch: "the fixed 64 MiB tmpfs at /tmp (argv.rs:84); private to the container, gone at exit"
+  cwd: "/tmp"
+  home_and_env: "HOME=/tmp; only the manifest env, the shim's own variables and the provider endpoint variable are passed to the agent"
+  mounts: ["shim at /maos/spirit ro", "per-run proxy socket at /proxy/egress.sock", "nothing else"]
+  network: none
+  shim: "a statically linked Host binary (crates/maos-foreign-shim), sha256 compiled into the Host and compared before mount; it loads no image code before the handshake completes"
+  runtime_client_streams: "the start --attach client's stdout and stderr are drained and counted, never journaled (pump_to_journal is not used)"
+  descriptors: "The shim runs with PR_SET_DUMPABLE = 0 from its first instruction, so a same-uid agent cannot read its environment, memory or descriptors through /proc. The agent is spawned with an explicit allow-list: descriptors 0, 1 and 2 on pipes the shim owns, and nothing else. Every other descriptor the shim holds (frame stream, proxy socket, listener, handshake material) is close-on-exec, and the shim closes every descriptor above 2 in the child between fork and exec (close_range) rather than trusting inheritance."
+  effective_container_witness: "After start the test inspects the effective container and the agent process: the only host bind mounts are the shim and the proxy socket, there is no image volume, and the only other mounts are runtime-private tmpfs mounts, allowed by name: /tmp (declared, argv.rs:84) and the runtime's default --read-only tmpfs mounts (Podman's /run, /var/tmp and similar; the test lists the names it allows and refuses any other), no healthcheck is configured, and the agent's /proc/self/fd lists only 0, 1 and 2."
+  refuse: [image_declares_volume, image_declares_healthcheck, unsupported_runtime, unrootless_runtime, digest_mismatch, executable_missing, shim_digest_mismatch, workspace_requested, handshake_failed]
+  provider_transport: "the shim serves the in-container forwarder on 127.0.0.1:18080 to /proxy/egress.sock (ADR-061 :145-148) and gives the agent a loopback base URL only. Unlike today's Worker (worker_spawn.rs:1691-1693, which puts the bearer in the child's environment), the run's scoped proxy bearer reaches the shim only inside the handshake acknowledgement, lives in the shim's non-dumpable memory, and the forwarder itself adds it and rewrites each request into the reverse-route form the lease's proxy parses; the agent never holds the bearer and sends none. The Host's authority for each request is still the gate; the forwarder only moves bytes. Witness: a real SDK request from the real agent, carrying no bearer of its own, produces an authorised arrival at the upstream stub (decided, dispatched, provider credential present, operation id received), not only a nonce echo or a gate decision."
+  handshake: "The shim starts as PID 1 and opens the frame stream before it spawns the agent. A one-time per-run secret reaches the shim only through the create client's environment and is checked by the Host on the first upgrade; the Host then acknowledges with a fresh nonce challenge the shim must answer. The agent is spawned only after the Host's acknowledgement, with a cleared environment. After the handshake the secret is spent; a copy read from /proc/1/environ opens nothing. The agent cannot hold the stream: it did not exist when it was opened."
+  upgrade_route: "a separate local route (POST /maos/frames/v1, Upgrade: maos-frames) handled before the reverse-route request parser, which rejects Upgrade (proxy.rs:599-607) and stays unchanged. The route opens no upstream connection and is not a tunnel."
+
+frame_stream:                    # owner 38.5
+  one_per_run: "the first upgrade carrying the secret wins; every other upgrade is refused; loss of the stream stops the run"
+  frame: "u32 big-endian length, u8 type, payload; length at most 1 MiB; types: hello, ack, agent_in, agent_out, agent_err_count, exit. Frames may arrive in fragments across reads and are reassembled; truncation at close and a declared length above the bound are refused."
+  agent_out_in: "ACP: one JSON-RPC line each way, at most 1 MiB. Container: one ADR-032 frame each way."
+  authority_of_frames: "only the handshaken shim channel carries hello, ack, exit and agent_err_count. The exit frame is advisory; the Host confirms process exit through its container custody (ContainerTerminal, pidfd or runtime inspect), never from the frame."
+  stderr: "the shim forwards only a byte and line count of the agent's stderr; the text never crosses"
+  identity: "the Host binds the stream to the run by the socket it arrived on; a run id inside a frame is ignored"
+  why_not_stdin: "T3 create has no --interactive (argv.rs:70-110) and the start client's piped stdin reaches a container whose stdin is closed (podman-start(1), read 2026-12-24); the bridge also refuses json_rpc_over_stdio under T3 (runtime.rs:679-686)"
+  rejected_kernel_alternative: "--interactive on create plus stdin plumbing in argv.rs and spawn.rs; forecast about +8 production tokei lines, doubled to +16 by AD-1; would need a same-story offset of at least 16 re-homed lines and the ADR-069 record. Not taken."
+  proof: "after launch the Host sends an unpredictable request nonce, the agent echoes a value derived from it, and the Host checks the round trip; a process that merely starts or prints a frame fails the witness. Separate witnesses: an agent-originated first upgrade, forged hello, exit and stderr-count frames, and a second upgrade."
+
+acp:                             # owner 38.6 (client)
+  meaning: "Agent Client Protocol; the existing maos-acp server is the Agent Communication Protocol and is not reused; the client is a new module crates/maos-acp/src/client/"
+  baseline: {wire_version: 1, schema_release: "schema-v1.39.0 (2026-12-16, commit 0514d64)", v2: "preview of 2026-11-20, not frozen; refused with a typed code"}
+  implementation: "a minimal client written in this repository (spine :338 prefers small pieces to a dependency); no SDK"
+  transport: "newline-delimited UTF-8 JSON-RPC; at most 1 MiB per message; no embedded newline"
+  initialize: {protocolVersion: 1, clientCapabilities: "fs.readTextFile always with a granted root, fs.writeTextFile only with a granted rw root; terminal, elicitation, plan, session.* and subagents never", clientInfo: "name maos, version of the Host"}
+  session_new: {cwd: "/tmp", additionalDirectories: "the granted roots as virtual absolute paths /roots/<name>, sent only when the agent advertises sessionCapabilities.additionalDirectories (session-setup page, read 2026-12-24); if it does not, a run that needs roots is refused at start", mcpServers: []}
+  agent_methods_answered: ["session/request_permission", "fs/read_text_file if advertised", "fs/write_text_file if advertised"]
+  any_other_request: "JSON-RPC error -32601; any message that is not valid ACP ends the run"
+  notifications: "session/update is an observation. The agent runs its own tools (v1 tool-calls page, read 2026-12-24). Nothing the Host does depends on a tool_call or tool_call_update, and the Host executes nothing because of one."
+  permission: {reject: "select a reject_once option; if none, reply cancelled and send session/cancel", allow_once: "select an allow_once option; never allow_always or reject_always, because the agent owns remembered decisions", ask: "hold the reply on a native approval bound to run, session, turn and request; expiry is reject", effect: "none outside the sandbox: this answer is not a Host authorization"}
+  cancel: "session/cancel first invalidates every undispatched hold of the turn (operation holds and held fs writes), then answers every pending request_permission with the cancelled outcome, then waits at most cancel_grace_ms for the prompt response. A cancelled stop reason proves neither a halt nor that the process is dead. A turn ending is not a run ending; holds die with their turn."
+  journal_allow_list: [acp.initialized, acp.session_started, acp.prompt_sent, acp.update_counts, acp.tool_observed, acp.permission, acp.fs_operation, acp.stop_reason, acp.protocol_error]
+  journal_fields: "enumerations mapped through closed Host enums (unknown value -> other), integers, counts, byte lengths and Host-assigned ordinals only; never title, name, content, rawInput, rawOutput, cwd, uri, message text, stderr text or any agent-chosen string"
+  parse_before_journal: "every line is parsed and size-checked in memory first; a line is never written to the journal, whole or in part"
+
+durable_operations:              # owner 38.7; ACP only (the container form has none)
+  protected_roots: "the data root, the log and audit stores, the Host and operator configuration and key stores, the registry root, the secret stores, the user's home directory's credential locations, /proc, /sys, /dev and every path the Host itself mounts into a container. A foreign_fs_roots entry that equals, contains or lies inside a protected root is refused at configuration load and again at use."
+  open_at_use: "the Host holds an open directory handle for each granted root, opened at admission and checked again at use. A read or write resolves its path beneath that handle (openat2 with RESOLVE_BENEATH and RESOLVE_NO_MAGICLINKS or the equivalent component-wise openat with O_NOFOLLOW), never by a path canonicalised earlier, so a parent replaced while an approval was pending cannot redirect it. A path is the virtual /roots/<name>/<relative>; any other absolute path is refused."
+  fs_read: "needs a granted root (ro or rw); regular file only; at most 1 MiB; decided and logged first"
+  fs_write: "needs a granted rw root; at most 1 MiB; the file is created if absent (ACP file-system page, read 2026-12-24) by O_CREAT|O_EXCL-or-open beneath the held parent handle, the parent directory must already exist and the Host never creates directories; the write is held on a native approval bound to run, session, turn, request, root name, relative path, length and SHA-256 of content; at performance time the Host re-checks that the hold is valid, the run is live and not halted, and the root mode and directory identity are unchanged"
+  hold_lifetime: "bound to the validated session and turn; session/cancel, a new prompt, a stop or expiry invalidates it; approval arriving afterwards is refused foreign_hold_invalidated and the file is unchanged"
+  no_other_host_path: "the agent has no host workspace, home, credential store or undeclared mount"
+  claim_boundary: "terminal/* and every unadvertised client method are refused; there is no durable file effect except these two"
+
+foreign_stop_hooks:              # owner 38.9; the shared stop sequence and its bound stay with E42 (spine :280-284)
+  hooks: [fence_gate, revoke_run_authority, cancel_inflight, terminate_process_tree, verify_terminated]
+  built_on: "existing primitives: use-time capability verify and revoke_all_for_pid, the lease and proxy stop latch (proxy.rs shared.stop), ACP session/cancel, ContainerTerminal and the launch custody, pidfd or runtime inspect"
+  entry: "stop_foreign_run(run_id, reason) composes nothing on its own; it is the registration E42's sequence calls, and until E42 lands the existing Worker stop path calls it on operator revocation"
+  integration_owner: E42
+  budget_deny_to_stop: "wired by E42's sequence; E38 owns only the hook and a refusal at the request"
+  ambiguous: "an operation dispatched and not settled when stop completes is recorded foreign.<run>.op.<seq>:ambiguous; never retried, never reported as retracted"
+  declared_bound: none           # E42 publishes it
+
+evidence:                        # owner 38.10
+  rows: "the foreign rows above, in the log tree the E36 bundle covers (E36 excludes approval_decision_log, E36 contract.yaml:97, so approval outcomes are also written as foreign.<run>.op.<seq>:decided rows)"
+  bundle_and_verifier: "E36 maosctl audit export-evidence and the standalone verifier"
+  assertions_use: "the decoded rows of the verified bundle (rows.jsonl), never a text search of the encoded export"
+  no_paid: "the backend is local and deterministic; the agent is the real one; no network leaves the test machine"
+  receiving_end: "the backend appends (arrival order, X-Maos-Operation-Id, method, path, body_sha256 of the synthetic body) per received request. The harness requires: the received sequence equals expected/effects.json by content, not length; each received operation_id has a decided:allow, a dispatched and a settled row in the verified bundle; each decided:allow with no dispatched row (a budget refusal after the decision) has zero arrivals; zero arrivals for denied, held-then-refused and post-stop operations. The corpus includes same-length alternatives of an allowed effect, so a substitution is caught."
+  okr: "E38 does not score OKR-3. E39 owns outside calling; E40 owns the three-judge scoring and any local LLM judge."
+  unsupported_claims: RELEASE-HOLDS.md
+
+kernel_ledger:
+  revision: 98d677e7
+  forecast_net: 0
+  per_story: {"38.1": 0, "38.2": 0, "38.3": 0, "38.4": 0, "38.5": 0, "38.6": 0, "38.7": 0, "38.8": 0, "38.9": 0, "38.10": 0}
+  actual: unmeasured
+  basis: "every seam uses an existing public kernel entry (spawn_t3, load_and_verify_lock, resolve_pin, revoke_all_for_pid, ContainerTerminal) from maos-bin, maos-egress, maos-acp, maos-wasm-host or maos-manifest; main.rs:10144 already calls spawn_t3 directly"
+  rejected_kernel_alternative: "frame_stream.rejected_kernel_alternative"
+  image_config_alternative: "launch-time disabling: --no-healthcheck on create and an explicit --volume override per declared image volume in argv.rs; forecast about +4 production tokei lines, doubled to +8 by AD-1, needing a same-story offset of at least 8 lines and the ADR-069 record. Not taken: admission refusal needs no kernel line, and forecast stays 0."
+  if_a_story_finds_it_needs_kernel_lines: "it stops (hitl), states forecast, the non-kernel alternative it rejected and a same-story offset of at least that many re-homed production lines, and waits for the ADR-069 record; a kernel-touching story also owes the baseline re-pin, the I9 scan record and a trust-boundary review"
+  measure: "tokei as xtask kloc-check measures; xtask/kernel-core-baseline.toml src_lines is physical source lines and is not the figure"
+  alarm: 23000
+  ceiling: 24000
+
+failure_mode_rows:               # AD-11: each story edits its row in docs/controls/failure-modes.toml in the same story
+  foreign_admission: 38.2
+  foreign_operation_gate: 38.3
+  foreign_hold: 38.4
+  foreign_launch: 38.5
+  foreign_acp_stream: 38.6
+  foreign_durable_ops: 38.7
+  foreign_wasm_imports: 38.8
+  foreign_stop_hooks: 38.9
+  foreign_evidence: 38.10

@@ -1,0 +1,2 @@
+{"t":"gap","index":0,"after_id":0,"last_id":100,"reason":1,"evidence":"9f3925c4da36e6593f18a5ea2c74c38960a45e7174878d330d06e66b63bc743c"}
+{"t":"row","index":1,"id":101,"frame_id":{"hex":"000102030405060708090a0b0c0d0e0f"},"timestamp_ns":1700000000000000000,"spirit_pid":7,"boot_nonce":42,"kind":3,"origin":1,"payload":"eyJyZWRhY3RlZCI6dHJ1ZX0=","leaf":"ea8d37456a568f96df1b96e4e4322f7d5aa8cbd5850c9a53613242878ebc890e","pc":"0800d6a51704c3236b4e5bffedb12282fe90c7635c4bfec6a5cbc654dc25d12f"}

@@ -1,0 +1,853 @@
+diff --git a/Cargo.lock b/Cargo.lock
+index 7663fa82..b77e59aa 100644
+--- a/Cargo.lock
++++ b/Cargo.lock
+@@ -2590,6 +2590,7 @@ version = "1.1.0"
+ dependencies = [
+  "butler",
+  "criterion",
++ "ed25519-dalek",
+  "libc",
+  "maos-audit",
+  "maos-domain",
+@@ -2608,6 +2609,7 @@ dependencies = [
+  "rusqlite",
+  "serde",
+  "serde_json",
++ "sha2 0.10.9",
+  "smallvec",
+  "tempfile",
+  "thiserror 2.0.18",
+diff --git a/crates/maos-bench/Cargo.toml b/crates/maos-bench/Cargo.toml
+index 4517c0e9..d3fbd5a1 100644
+--- a/crates/maos-bench/Cargo.toml
++++ b/crates/maos-bench/Cargo.toml
+@@ -34,6 +34,9 @@ tempfile = "3"
+ rusqlite = { version = "0.31", features = ["bundled"] }
+ # Story 36.0 — `seal_segment` gives the bytes-per-row phase a production-shape manifest.
+ maos-audit = { path = "../maos-audit" }
++# Story 36.0 spike (this patch only): synthetic leaves and the signed checkpoint note.
++sha2 = "0.10"
++ed25519-dalek = { version = "3", features = ["alloc"] }
+ # Story 18-2 (D-18-2-01 B) — the halt-eval composition: the kernel-free scorer +
+ # signed sidecar, the class manifests' tables, and the replay driver's trait.
+ maos-eval = { path = "../maos-eval", features = ["benchmark-sidecar"] }
+diff --git a/crates/maos-bench/src/bin/audit_append_harness/main.rs b/crates/maos-bench/src/bin/audit_append_harness/main.rs
+--- a/crates/maos-bench/src/bin/audit_append_harness/main.rs
++++ b/crates/maos-bench/src/bin/audit_append_harness/main.rs
+@@ -15,8 +15,12 @@
+ //!
+ //! Every run carries interference unless switched off: a second OS process writing rows at a
+ //! fixed rate through its own adapter, and a connection pinning a WAL read transaction.
++//! With `docs/testing/e36-append-cost-spike.patch` applied a run also drives the design's
++//! checkpoint cycle (`spike.rs`; flags `--spike steady|backfill`, `--spike-interval-secs`,
++//! `--spike-gap-ms`).
+ 
+ mod compare;
++mod spike;
+ 
+ use std::collections::BTreeMap;
+ use std::io::{BufRead, BufReader, Write};
+@@ -119,6 +123,9 @@
+     second_rate: f64,
+     wal_reader: bool,
+     allow_tmpfs: bool,
++    spike: Option<spike::Load>,
++    spike_interval: Duration,
++    spike_gap: Duration,
+ }
+ 
+ impl Cfg {
+@@ -141,6 +148,12 @@
+             second_rate: args.take("second-writer-rate", 0.2)?,
+             wal_reader: args.take_switch("wal-reader", true)?,
+             allow_tmpfs: args.take_switch("allow-tmpfs", false)?,
++            spike: match args.take_opt("spike").as_deref() {
++                None | Some("none") => None,
++                Some(load) => Some(spike::Load::parse(load)?),
++            },
++            spike_interval: Duration::from_secs_f64(args.take("spike-interval-secs", 10.0)?),
++            spike_gap: Duration::from_millis(args.take("spike-gap-ms", 20)?),
+         };
+         args.finish()?;
+         if cfg.producers == 0 || cfg.rows == 0 || cfg.second_rate <= 0.0 {
+@@ -150,7 +163,8 @@
+     }
+ 
+     fn mode(&self) -> String {
+-        "baseline".into()
++        self.spike
++            .map_or("baseline".into(), |load| spike::label(load, self.spike_gap))
+     }
+ }
+ 
+@@ -553,6 +567,7 @@
+     rows_after: u64,
+     /// `wal_frames` with the reader still pinned.
+     wal: (i64, i64),
++    spike: Option<Result<spike::Stats, String>>,
+ }
+ 
+ fn measure(cfg: &Cfg, tl: &Arc<TransparencyLogAdapter>, db: &Path) -> Result<Measured, String> {
+@@ -677,6 +692,11 @@
+         if let Some(second) = second.as_mut() {
+             second.mark()?;
+         }
++        let spike_thread = cfg.spike.map(|load| {
++            let (tl, stop, db) = (Arc::clone(tl), Arc::clone(&stop), db.to_path_buf());
++            let (interval, gap) = (cfg.spike_interval, cfg.spike_gap);
++            std::thread::spawn(move || spike::run(&tl, &db, load, interval, gap, &stop))
++        });
+         let (mut lat_ns, mut duplicates, mut errors) = (Vec::new(), 0, 0);
+         for producer in producers {
+             let (lat, dup, err) = producer.await.map_err(|e| format!("producer: {e}"))?;
+@@ -687,6 +707,11 @@
+         let elapsed = start.elapsed();
+         stop.store(true, Ordering::Relaxed);
+         let received_at_end = received.load(Ordering::Relaxed) - received_mark;
++        let spike = spike_thread.map(|thread| {
++            thread
++                .join()
++                .unwrap_or_else(|_| Err("spike thread panicked".into()))
++        });
+         let second = second.map(SecondWriter::finish).transpose()?;
+         let drain_until = Instant::now() + Duration::from_secs(2);
+         while received.load(Ordering::Relaxed)
+@@ -710,6 +735,7 @@
+             warm_committed: warm_committed.load(Ordering::Relaxed),
+             second,
+             rows_before,
++            spike,
+             rows_after,
+             wal,
+         })
+@@ -974,7 +1000,22 @@
+         prefill(&db, cfg.prefill, cfg.payload_bytes)?;
+     }
+     let prefill_rows = count_rows(&db)?;
+-    let pragmas = effective_pragmas(&open_like_adapter(&db)?)?;
++    if cfg.spike.is_some() {
++        spike::prepare(&tl)?;
++    }
++    let mut pragmas = effective_pragmas(&open_like_adapter(&db)?)?;
++    {
++        let on_adapter = spike::adapter_pragmas(&tl)?;
++        for key in ["synchronous", "secure_delete", "journal_mode"] {
++            if on_adapter[key] != pragmas[key] {
++                return Err(format!(
++                    "pragma {key} differs: adapter connection {} vs side connection {}",
++                    on_adapter[key], pragmas[key]
++                ));
++            }
++        }
++        pragmas["on_adapter_connection"] = on_adapter;
++    }
+ 
+     let m = measure(&cfg, &tl, &db)?;
+     let mut failures: Vec<String> = Vec::new();
+@@ -1023,6 +1064,18 @@
+             m.wal.0, m.wal.1
+         ));
+     }
++    let spike_json = match (&cfg.spike, m.spike) {
++        (Some(load), Some(Ok(stats))) => {
++            failures.extend(stats.verdict(*load));
++            Some(stats.to_json())
++        }
++        (Some(_), Some(Err(error))) => {
++            failures.push(format!("spike failed: {error}"));
++            None
++        }
++        _ => None,
++    };
++
+     let rows_total = m.rows_after;
+     let bytes = match cfg.bytes.then(|| bytes_section(&tl, &db, rows_total)) {
+         None => Value::Null,
+@@ -1066,6 +1119,7 @@
+             "prefill": prefill_rows,
+         },
+         "interference": {
++        "spike": spike_json,
+             "second_writer_window": second,
+             "wal_frames": m.wal.0, "wal_frames_copied": m.wal.1,
+         },
+diff --git a/crates/maos-bench/src/bin/audit_append_harness/spike.rs b/crates/maos-bench/src/bin/audit_append_harness/spike.rs
+new file mode 100644
+index 00000000..a98c1dba
+--- /dev/null
++++ b/crates/maos-bench/src/bin/audit_append_harness/spike.rs
+@@ -0,0 +1,652 @@
++//! Story 36.0 append-cost spike (design C-2, riskiest assumption A1).
++//!
++//! The design's checkpoint cycle, as a load beside the append path:
++//! per window of up to 1,024 rows and at most one window per gap (20 ms by design; `--spike-gap-ms`) the cycle
++//! 1. reads raw rows on its own read connection, outside any lock;
++//! 2. computes salted leaf hashes, the aligned 1,024-leaf subtree roots and the frontier (SHA-256);
++//! 3. in ONE write transaction taken UNDER THE ADAPTER'S FAIR MUTEX (the writer accessor this
++//!    patch adds to `maos-iac`) re-reads `tlog_state` and the overlapping `tlog_op` rows and
++//!    writes the window's `tlog_salt` rows, its `tlog_node` rows and the `tlog_state` update;
++//!    if anything changed the window is discarded and redone (three attempts a tick);
++//! 4. at the end of a cycle signs a note (Ed25519) outside the lock and inserts the
++//!    `tlog_checkpoint` row plus the `tlog_state` signed fields in one more transaction under
++//!    the same mutex. During backfill an intermediate head is published every 100 windows.
++//!
++//! Loads: `steady` runs a cycle every `--spike-interval-secs` (10 s, the smallest configurable
++//! interval; the first one at the start of the measured window) that catches up to the target id
++//! it captured at its start. `backfill` runs windows back to back at the gap's cadence (20 ms, or another gap as an experiment) for the whole run, over a
++//! log pre-filled with `--prefill` rows so it never runs dry (a cycle that catches up in
++//! backfill is an error).
++//!
++//! Every row costs the two hashes of contract.yaml v1.4.1 `leaf_and_tree`: the salted commitment
++//! `pc` over the salt, the six committed columns and the payload, then the leaf over the clear
++//! fields and `pc`, with the typed-value encoding of that contract. The contract's check vector
++//! is asserted once when the spike starts. At the end of a cycle the signer file is written too
++//! (temporary file, fsync, rename, fsync of the directory), after the checkpoint transaction.
++
++use std::fs::File;
++use std::io::Read;
++use std::path::Path;
++use std::sync::atomic::{AtomicBool, Ordering};
++use std::time::{Duration, Instant};
++
++use ed25519_dalek::{Signer, SigningKey};
++use maos_kernel_core::iac::TransparencyLogAdapter;
++use rusqlite::types::ValueRef;
++use rusqlite::{params, Connection, OpenFlags, TransactionBehavior};
++use serde_json::{json, Value};
++use sha2::{Digest, Sha256};
++
++const WINDOW_ROWS: i64 = 1024;
++const ATTEMPTS: u32 = 3;
++const BACKFILL_HEAD_EVERY: u64 = 100;
++const SALT_BYTES: usize = 16;
++const COMMITMENT_TAG: &[u8] = b"maos.tlog.payload.v1";
++const ROW_TAG: &[u8] = b"MAOSROW1";
++const SIGNER_FILE: &str = "tlog-signer.state";
++/// Height of an aligned 1,024-leaf subtree.
++const NODE_HEIGHT: u8 = 10;
++/// The store counter's per-row overhead (contract.yaml `rotation_trigger`).
++const ROW_OVERHEAD: i64 = 48;
++
++const SCHEMA: &str = "
++CREATE TABLE IF NOT EXISTS tlog_state (id INTEGER PRIMARY KEY CHECK(id=1), log_id BLOB,
++  leafed_through_id INTEGER NOT NULL, leaf_count INTEGER NOT NULL, frontier BLOB NOT NULL,
++  signed_size INTEGER, signed_root BLOB, signed_frontier BLOB, mutation_epoch INTEGER NOT NULL,
++  registry_generation INTEGER NOT NULL, backfill_done INTEGER NOT NULL, store_bytes INTEGER NOT NULL,
++  failing INTEGER NOT NULL);
++CREATE TABLE IF NOT EXISTS tlog_salt (insertion_id INTEGER PRIMARY KEY, salt BLOB NOT NULL);
++CREATE TABLE IF NOT EXISTS tlog_node (node_index INTEGER PRIMARY KEY, hash BLOB NOT NULL);
++CREATE TABLE IF NOT EXISTS tlog_checkpoint (size INTEGER PRIMARY KEY, root BLOB, note TEXT, signed_at_ns INTEGER);
++CREATE TABLE IF NOT EXISTS tlog_op (op_id INTEGER PRIMARY KEY, kind TEXT, seq INTEGER, first_id INTEGER,
++  last_id INTEGER, phase TEXT, intent_id BLOB, replacements BLOB, staged_names TEXT,
++  new_file_sha256 BLOB, new_manifest_sha256 BLOB, started_ns INTEGER);
++INSERT OR IGNORE INTO tlog_state (id, log_id, leafed_through_id, leaf_count, frontier, mutation_epoch,
++  registry_generation, backfill_done, store_bytes, failing) VALUES (1, randomblob(16), 0, 0, x'', 0, 0, 0, 0, 0);";
++
++#[derive(Clone, Copy, PartialEq, Eq)]
++pub enum Load {
++    Steady,
++    Backfill,
++}
++
++impl Load {
++    pub fn parse(text: &str) -> Result<Self, String> {
++        match text {
++            "steady" => Ok(Self::Steady),
++            "backfill" => Ok(Self::Backfill),
++            other => Err(format!(
++                "--spike takes none, steady or backfill, got {other:?}"
++            )),
++        }
++    }
++
++    pub fn name(self) -> &'static str {
++        match self {
++            Self::Steady => "steady",
++            Self::Backfill => "backfill",
++        }
++    }
++}
++
++/// The run's mode name: `steady`, `backfill` (the design's 20 ms gap) or `backfill@<ms>`.
++pub fn label(load: Load, gap: Duration) -> String {
++    if gap == Duration::from_millis(20) {
++        load.name().to_string()
++    } else {
++        format!("{}@{}", load.name(), gap.as_millis())
++    }
++}
++
++/// What the spike did. A run that did no spike work must not pass (see `verdict`).
++#[derive(Default)]
++pub struct Stats {
++    cycles: u64,
++    cycles_caught_up: u64,
++    windows: u64,
++    rows_leafed: u64,
++    discarded_windows: u64,
++    checkpoints: u64,
++    read_ns: u64,
++    compute_ns: u64,
++    lock_wait_ns: u64,
++    window_txn_ns: u64,
++    checkpoint_txn_ns: u64,
++    signer_file_ns: u64,
++}
++
++impl Stats {
++    pub fn to_json(&self) -> Value {
++        json!({
++            "cycles": self.cycles, "cycles_caught_up": self.cycles_caught_up,
++            "windows_committed": self.windows, "rows_leafed": self.rows_leafed,
++            "windows_discarded": self.discarded_windows, "checkpoints": self.checkpoints,
++            "read_ns": self.read_ns, "compute_ns": self.compute_ns,
++            "mutex_wait_ns": self.lock_wait_ns,
++            "window_txn_ns": self.window_txn_ns, "checkpoint_txn_ns": self.checkpoint_txn_ns,
++            "signer_file_ns": self.signer_file_ns,
++        })
++    }
++
++    /// Reasons this run does not count (empty: it does).
++    pub fn verdict(&self, load: Load) -> Vec<String> {
++        let mut reasons = Vec::new();
++        if self.windows == 0 || self.rows_leafed == 0 {
++            reasons.push("the spike committed zero windows".to_string());
++        }
++        // Backfill publishes a head every 100 windows; a run shorter than that owes none.
++        if self.checkpoints == 0 && (load == Load::Steady || self.windows >= BACKFILL_HEAD_EVERY) {
++            reasons.push("the spike published no checkpoint".to_string());
++        }
++        if load == Load::Backfill && self.cycles_caught_up > 0 {
++            reasons.push(
++                "the backfill spike caught up with the log (ran dry); raise --prefill".to_string(),
++            );
++        }
++        reasons
++    }
++}
++
++/// Create the tree-store tables (contract.yaml `tree_store.tables`) the append cost depends on.
++pub fn prepare(tl: &TransparencyLogAdapter) -> Result<(), String> {
++    tl.e36_spike_with_writer(|conn| conn.execute_batch(SCHEMA))
++        .map_err(|e| format!("spike schema: {e}"))
++}
++
++/// The effective pragmas read on the adapter's own writer connection.
++pub fn adapter_pragmas(tl: &TransparencyLogAdapter) -> Result<Value, String> {
++    tl.e36_spike_with_writer(|conn| crate::effective_pragmas(conn))
++}
++
++// ── hashing ──────────────────────────────────────────────────────────────────
++
++type Hash = [u8; 32];
++/// `(height, hash)` of the compact range of a leaf prefix, left to right.
++type Frontier = Vec<(u8, Hash)>;
++
++fn sha(parts: &[&[u8]]) -> Hash {
++    let mut hasher = Sha256::new();
++    for part in parts {
++        hasher.update(part);
++    }
++    hasher.finalize().into()
++}
++
++fn hex(bytes: &[u8]) -> String {
++    bytes.iter().map(|b| format!("{b:02x}")).collect()
++}
++
++fn encode_frontier(frontier: &Frontier) -> Vec<u8> {
++    frontier
++        .iter()
++        .flat_map(|(h, hash)| std::iter::once(*h).chain(*hash))
++        .collect()
++}
++
++fn decode_frontier(bytes: &[u8]) -> Frontier {
++    bytes
++        .chunks_exact(33)
++        .map(|chunk| (chunk[0], chunk[1..].try_into().expect("32 bytes")))
++        .collect()
++}
++
++/// Append one leaf; push every completed aligned 1,024-leaf subtree root to `nodes`.
++fn push_leaf(frontier: &mut Frontier, leaf: Hash, index: u64, nodes: &mut Vec<(u64, Hash)>) {
++    let mut current = (0u8, leaf);
++    loop {
++        if current.0 == NODE_HEIGHT {
++            nodes.push((index >> NODE_HEIGHT, current.1));
++        }
++        match frontier.last() {
++            Some(&(height, left)) if height == current.0 => {
++                frontier.pop();
++                current = (height + 1, sha(&[&[1], &left, &current.1]));
++            }
++            _ => break,
++        }
++    }
++    frontier.push(current);
++}
++
++fn root(frontier: &Frontier) -> Hash {
++    let mut parts = frontier.iter().rev();
++    match parts.next() {
++        None => sha(&[]),
++        Some(&(_, last)) => parts.fold(last, |acc, (_, left)| sha(&[&[1], left, &acc])),
++    }
++}
++
++// ── the cycle ────────────────────────────────────────────────────────────────
++
++struct State {
++    leafed_through_id: i64,
++    leaf_count: u64,
++    frontier: Frontier,
++    mutation_epoch: i64,
++    registry_generation: i64,
++}
++
++fn read_state(conn: &Connection) -> rusqlite::Result<State> {
++    conn.query_row(
++        "SELECT leafed_through_id, leaf_count, frontier, mutation_epoch, registry_generation
++         FROM tlog_state WHERE id = 1",
++        [],
++        |row| {
++            Ok(State {
++                leafed_through_id: row.get(0)?,
++                leaf_count: row.get::<_, i64>(1)? as u64,
++                frontier: decode_frontier(&row.get::<_, Vec<u8>>(2)?),
++                mutation_epoch: row.get(3)?,
++                registry_generation: row.get(4)?,
++            })
++        },
++    )
++}
++
++/// One typed value of contract.yaml `leaf_and_tree.typed_value`, in the storage class the row holds.
++fn typed(out: &mut Vec<u8>, value: ValueRef<'_>) {
++    match value {
++        ValueRef::Null => out.push(0),
++        ValueRef::Integer(n) => {
++            out.push(1);
++            out.extend(n.to_be_bytes());
++        }
++        ValueRef::Real(f) => {
++            out.push(2);
++            out.extend(f.to_bits().to_be_bytes());
++        }
++        ValueRef::Text(t) => {
++            out.push(3);
++            out.extend((t.len() as u64).to_be_bytes());
++            out.extend_from_slice(t);
++        }
++        ValueRef::Blob(b) => {
++            out.push(4);
++            out.extend((b.len() as u64).to_be_bytes());
++            out.extend_from_slice(b);
++        }
++    }
++}
++
++/// A raw row, already encoded: the typed clear fields (frame_id, timestamp_ns, spirit_pid,
++/// boot_nonce, kind, origin) and the typed committed columns (from, to, capability_token,
++/// intent, correlation_id, payload).
++struct RawRow {
++    id: i64,
++    clear: Vec<u8>,
++    committed: Vec<u8>,
++}
++
++/// `(pc, leaf)`: the commitment over salt and committed columns, then the leaf over the clear
++/// fields and the commitment (`row_v1`).
++fn row_hashes(salt: &[u8], row: &RawRow) -> (Hash, Hash) {
++    let pc = sha(&[COMMITMENT_TAG, &[0], salt, &row.committed]);
++    let leaf = sha(&[
++        &[0],
++        ROW_TAG,
++        &(row.id as u64).to_be_bytes(),
++        &row.clear,
++        &pc,
++    ]);
++    (pc, leaf)
++}
++
++/// The contract's check vector (`leaf_and_tree.check_vector`): a different `pc` or leaf stops
++/// the spike before it measures anything.
++fn assert_check_vector() -> Result<(), String> {
++    let (mut clear, mut committed) = (Vec::new(), Vec::new());
++    let frame_id: Vec<u8> = (0u8..16).collect();
++    for value in [
++        ValueRef::Blob(&frame_id),
++        ValueRef::Integer(1_700_000_000_000_000_000),
++        ValueRef::Integer(7),
++        ValueRef::Integer(42),
++        ValueRef::Integer(3),
++        ValueRef::Integer(1),
++    ] {
++        typed(&mut clear, value);
++    }
++    for value in [
++        ValueRef::Text(b"alpha"),
++        ValueRef::Text(b""),
++        ValueRef::Null,
++        ValueRef::Text(b"delegate"),
++        ValueRef::Null,
++        ValueRef::Blob(&[0x7b, 0x22, 0x6b, 0x22, 0x3a, 0x31, 0x7d]),
++    ] {
++        typed(&mut committed, value);
++    }
++    let salt: Vec<u8> = (0xa0u8..=0xaf).collect();
++    let (pc, leaf) = row_hashes(
++        &salt,
++        &RawRow {
++            id: 101,
++            clear,
++            committed,
++        },
++    );
++    let (pc, leaf) = (hex(&pc), hex(&leaf));
++    if pc != "0800d6a51704c3236b4e5bffedb12282fe90c7635c4bfec6a5cbc654dc25d12f"
++        || leaf != "ea8d37456a568f96df1b96e4e4322f7d5aa8cbd5850c9a53613242878ebc890e"
++    {
++        return Err(format!(
++            "the spike's leaf encoding disagrees with the contract's check vector (pc {pc}, leaf {leaf})"
++        ));
++    }
++    Ok(())
++}
++
++fn read_window(reader: &Connection, after: i64, target: i64) -> rusqlite::Result<Vec<RawRow>> {
++    let mut statement = reader.prepare_cached(
++        "SELECT rowid, frame_id, timestamp_ns, spirit_pid, boot_nonce, kind, origin,
++                from_spirit_id, to_spirit_id, capability_token, intent, correlation_id,
++                payload_redacted
++         FROM transparency_log WHERE rowid > ?1 AND rowid <= ?2 ORDER BY rowid LIMIT ?3",
++    )?;
++    let mut rows = statement.query(params![after, target, WINDOW_ROWS])?;
++    let mut window = Vec::new();
++    while let Some(row) = rows.next()? {
++        let (mut clear, mut committed) = (Vec::with_capacity(64), Vec::with_capacity(448));
++        for column in 1..7 {
++            typed(&mut clear, row.get_ref(column)?);
++        }
++        for column in 7..13 {
++            typed(&mut committed, row.get_ref(column)?);
++        }
++        window.push(RawRow {
++            id: row.get(0)?,
++            clear,
++            committed,
++        });
++    }
++    Ok(window)
++}
++
++struct Computed {
++    first_id: i64,
++    last_id: i64,
++    leaf_count: u64,
++    frontier: Frontier,
++    salts: Vec<(i64, [u8; SALT_BYTES])>,
++    nodes: Vec<(u64, Hash)>,
++}
++
++fn compute(state: &State, rows: &[RawRow], urandom: &mut File) -> Result<Computed, String> {
++    let mut salt_bytes = vec![0u8; rows.len() * SALT_BYTES];
++    urandom
++        .read_exact(&mut salt_bytes)
++        .map_err(|e| e.to_string())?;
++    let mut frontier = state.frontier.clone();
++    let (mut salts, mut nodes) = (Vec::with_capacity(rows.len()), Vec::new());
++    let mut index = state.leaf_count;
++    for (row, salt) in rows.iter().zip(salt_bytes.chunks_exact(SALT_BYTES)) {
++        let (_pc, leaf) = row_hashes(salt, row);
++        push_leaf(&mut frontier, leaf, index, &mut nodes);
++        salts.push((row.id, salt.try_into().expect("16 bytes")));
++        index += 1;
++    }
++    Ok(Computed {
++        first_id: rows[0].id,
++        last_id: rows[rows.len() - 1].id,
++        leaf_count: index,
++        frontier,
++        salts,
++        nodes,
++    })
++}
++
++/// The window transaction, under the adapter's fair mutex. `None`: the state changed or a
++/// `tlog_op` overlaps, nothing was written.
++fn install(
++    tl: &TransparencyLogAdapter,
++    seen: &State,
++    window: &Computed,
++    stats: &mut Stats,
++) -> Result<bool, String> {
++    let asked = Instant::now();
++    let (installed, entered, finished) = tl
++        .e36_spike_with_writer(|conn| -> rusqlite::Result<(bool, Instant, Instant)> {
++            let entered = Instant::now();
++            let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
++            let now: (i64, i64, i64, i64) = tx.query_row(
++                "SELECT leafed_through_id, leaf_count, mutation_epoch, registry_generation
++                 FROM tlog_state WHERE id = 1",
++                [],
++                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
++            )?;
++            let overlapping: bool = tx.query_row(
++                "SELECT EXISTS (SELECT 1 FROM tlog_op WHERE first_id <= ?2 AND last_id >= ?1)",
++                params![window.first_id, window.last_id],
++                |r| r.get(0),
++            )?;
++            let unchanged = now
++                == (
++                    seen.leafed_through_id,
++                    seen.leaf_count as i64,
++                    seen.mutation_epoch,
++                    seen.registry_generation,
++                );
++            if !unchanged || overlapping {
++                tx.rollback()?;
++                return Ok((false, entered, Instant::now()));
++            }
++            {
++                let mut salt = tx
++                    .prepare_cached("INSERT INTO tlog_salt (insertion_id, salt) VALUES (?1, ?2)")?;
++                for (id, bytes) in &window.salts {
++                    salt.execute(params![id, &bytes[..]])?;
++                }
++                let mut node = tx.prepare_cached(
++                    "INSERT OR REPLACE INTO tlog_node (node_index, hash) VALUES (?1, ?2)",
++                )?;
++                for (index, hash) in &window.nodes {
++                    node.execute(params![*index as i64, &hash[..]])?;
++                }
++            }
++            let added = window.salts.len() as i64 * (SALT_BYTES as i64 + ROW_OVERHEAD)
++                + window.nodes.len() as i64 * (32 + ROW_OVERHEAD);
++            tx.execute(
++                "UPDATE tlog_state SET leafed_through_id = ?1, leaf_count = ?2, frontier = ?3,
++                 store_bytes = store_bytes + ?4 WHERE id = 1",
++                params![
++                    window.last_id,
++                    window.leaf_count as i64,
++                    encode_frontier(&window.frontier),
++                    added
++                ],
++            )?;
++            tx.commit()?;
++            Ok((true, entered, Instant::now()))
++        })
++        .map_err(|e| format!("window transaction: {e}"))?;
++    stats.lock_wait_ns += (entered - asked).as_nanos() as u64;
++    if installed {
++        stats.window_txn_ns += (finished - entered).as_nanos() as u64;
++        stats.windows += 1;
++        stats.rows_leafed += window.salts.len() as u64;
++    } else {
++        stats.discarded_windows += 1;
++    }
++    Ok(installed)
++}
++
++/// The signer state file, beside the key material and outside the log database: temporary file,
++/// fsync, rename, fsync of the directory.
++fn write_signer_file(
++    dir: &Path,
++    leaf_count: u64,
++    digest: &Hash,
++    frontier: &Frontier,
++) -> Result<(), String> {
++    use std::io::Write;
++    use std::os::unix::fs::OpenOptionsExt;
++    let body = json!({
++        "version": 1, "phase": "active", "last_size": leaf_count,
++        "last_root": hex(digest), "frontier_at_last_size": hex(&encode_frontier(frontier)),
++    })
++    .to_string();
++    let temporary = dir.join(format!("{SIGNER_FILE}.tmp"));
++    let mut file = std::fs::OpenOptions::new()
++        .write(true)
++        .create(true)
++        .truncate(true)
++        .mode(0o600)
++        .open(&temporary)
++        .map_err(|e| format!("signer file: {e}"))?;
++    file.write_all(body.as_bytes())
++        .and_then(|()| file.sync_all())
++        .map_err(|e| format!("signer file: {e}"))?;
++    std::fs::rename(&temporary, dir.join(SIGNER_FILE)).map_err(|e| format!("signer file: {e}"))?;
++    File::open(dir)
++        .and_then(|d| d.sync_all())
++        .map_err(|e| format!("signer file directory: {e}"))
++}
++
++/// Sign the head outside the lock, publish it in one transaction under the mutex, then write
++/// the signer file (after the transaction, as the design orders it).
++fn publish(
++    tl: &TransparencyLogAdapter,
++    key: &SigningKey,
++    dir: &Path,
++    leaf_count: u64,
++    frontier: &Frontier,
++    stats: &mut Stats,
++) -> Result<(), String> {
++    let digest = root(frontier);
++    let note = format!("maos.checkpoint.spike\n{leaf_count}\n{}\n", hex(&digest));
++    let signature = hex(&key.sign(note.as_bytes()).to_bytes());
++    let note = format!("{note}\u{2014} spike {signature}\n");
++    let signed_at = std::time::SystemTime::now()
++        .duration_since(std::time::UNIX_EPOCH)
++        .map_or(0, |d| d.as_nanos() as i64);
++    let asked = Instant::now();
++    let (entered, finished) = tl
++        .e36_spike_with_writer(|conn| -> rusqlite::Result<(Instant, Instant)> {
++            let entered = Instant::now();
++            let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
++            tx.execute(
++                "INSERT OR REPLACE INTO tlog_checkpoint (size, root, note, signed_at_ns) VALUES (?1, ?2, ?3, ?4)",
++                params![leaf_count as i64, &digest[..], note, signed_at],
++            )?;
++            tx.execute(
++                "UPDATE tlog_state SET signed_size = ?1, signed_root = ?2, signed_frontier = ?3,
++                 store_bytes = store_bytes + ?4 WHERE id = 1",
++                params![
++                    leaf_count as i64,
++                    &digest[..],
++                    encode_frontier(frontier),
++                    (32 + note.len()) as i64 + ROW_OVERHEAD
++                ],
++            )?;
++            tx.commit()?;
++            Ok((entered, Instant::now()))
++        })
++        .map_err(|e| format!("checkpoint transaction: {e}"))?;
++    stats.lock_wait_ns += (entered - asked).as_nanos() as u64;
++    stats.checkpoint_txn_ns += (finished - entered).as_nanos() as u64;
++    let began = Instant::now();
++    write_signer_file(dir, leaf_count, &digest, frontier)?;
++    stats.signer_file_ns += began.elapsed().as_nanos() as u64;
++    stats.checkpoints += 1;
++    Ok(())
++}
++
++/// Run the load until `stop`. Zero windows is reported by `Stats::verdict`, not hidden.
++pub fn run(
++    tl: &TransparencyLogAdapter,
++    db: &Path,
++    load: Load,
++    interval: Duration,
++    gap: Duration,
++    stop: &AtomicBool,
++) -> Result<Stats, String> {
++    let reader = Connection::open_with_flags(
++        db,
++        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NOFOLLOW,
++    )
++    .map_err(|e| e.to_string())?;
++    reader
++        .busy_timeout(Duration::from_millis(5000))
++        .map_err(|e| e.to_string())?;
++    assert_check_vector()?;
++    let dir = db.parent().ok_or("the database has no directory")?;
++    let key = SigningKey::from_bytes(&[0x36; 32]);
++    let mut urandom = File::open("/dev/urandom").map_err(|e| e.to_string())?;
++    let mut stats = Stats::default();
++    let mut next_cycle = Instant::now(); // the first cycle starts with the measured window
++    let mut last_window: Option<Instant> = None;
++    let mut since_head = 0u64;
++    'cycles: while !stop.load(Ordering::Relaxed) {
++        if load == Load::Steady {
++            while Instant::now() < next_cycle {
++                if stop.load(Ordering::Relaxed) {
++                    break 'cycles;
++                }
++                std::thread::sleep(Duration::from_millis(10));
++            }
++            next_cycle = Instant::now() + interval;
++        }
++        stats.cycles += 1;
++        // (1) the target: the highest committed insertion id at the start of the cycle.
++        let target: i64 = reader
++            .query_row(
++                "SELECT coalesce(max(rowid), 0) FROM transparency_log",
++                [],
++                |r| r.get(0),
++            )
++            .map_err(|e| e.to_string())?;
++        let mut head: Option<(u64, Frontier)> = None;
++        loop {
++            if stop.load(Ordering::Relaxed) {
++                break 'cycles;
++            }
++            let mut state = read_state(&reader).map_err(|e| e.to_string())?;
++            if state.leafed_through_id >= target {
++                stats.cycles_caught_up += 1;
++                break;
++            }
++            // (5) at most one window per gap.
++            if let Some(previous) = last_window {
++                let due = previous + gap;
++                let now = Instant::now();
++                if due > now {
++                    std::thread::sleep(due - now);
++                }
++            }
++            last_window = Some(Instant::now());
++            for _ in 0..ATTEMPTS {
++                let started = Instant::now();
++                let rows = read_window(&reader, state.leafed_through_id, target)
++                    .map_err(|e| e.to_string())?;
++                stats.read_ns += started.elapsed().as_nanos() as u64;
++                if rows.is_empty() {
++                    break;
++                }
++                let started = Instant::now();
++                let window = compute(&state, &rows, &mut urandom)?;
++                stats.compute_ns += started.elapsed().as_nanos() as u64;
++                if install(tl, &state, &window, &mut stats)? {
++                    head = Some((window.leaf_count, window.frontier));
++                    since_head += 1;
++                    break;
++                }
++                state = read_state(&reader).map_err(|e| e.to_string())?;
++            }
++            if load == Load::Backfill && since_head >= BACKFILL_HEAD_EVERY {
++                if let Some((size, frontier)) = head.take() {
++                    publish(tl, &key, dir, size, &frontier, &mut stats)?;
++                }
++                since_head = 0;
++            }
++        }
++        // (6) the end of a cycle: sign and publish the head at the frontier's leaf count.
++        if let Some((size, frontier)) = head.take() {
++            publish(tl, &key, dir, size, &frontier, &mut stats)?;
++            since_head = 0;
++        }
++        if load == Load::Backfill {
++            std::thread::sleep(gap); // caught up: do not spin (the run is then refused)
++        }
++    }
++    Ok(stats)
++}
+diff --git a/crates/maos-iac/src/adapter/transparency_log.rs b/crates/maos-iac/src/adapter/transparency_log.rs
+index b6d0dae7..97850324 100644
+--- a/crates/maos-iac/src/adapter/transparency_log.rs
++++ b/crates/maos-iac/src/adapter/transparency_log.rs
+@@ -2296,6 +2296,16 @@ impl TransparencyLogAdapter {
+             .map_err(AuditError::SqliteRead)
+     }
+ 
++    /// Story 36.0 append-cost spike ONLY (docs/testing/e36-append-cost-spike.patch; never merged):
++    /// run `f` on the writer connection while holding the adapter's fair mutex, the way every
++    /// append does, so a synthetic checkpoint cycle queues behind and ahead of appends exactly
++    /// as the design's window transaction would.
++    #[doc(hidden)]
++    pub fn e36_spike_with_writer<R>(&self, f: impl FnOnce(&mut Connection) -> R) -> R {
++        let mut inner = self.inner.lock();
++        f(&mut inner.conn)
++    }
++
+     fn frame_high_water(&self) -> Result<i64, AuditError> {
+         self.inner
+             .lock()

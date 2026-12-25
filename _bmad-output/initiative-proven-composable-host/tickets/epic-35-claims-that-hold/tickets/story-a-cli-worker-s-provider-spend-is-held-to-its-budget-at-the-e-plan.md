@@ -3,7 +3,7 @@ title: 'pch/35.5 A CLI Worker''s provider spend is held to its budget at the egr
 type: feature
 ticket: 5
 created: '2026-12-21'
-status: built
+status: done
 baseline_revision: '0207d1e8e083ffc79f01a13bd8c5c14dc051c3b3'
 route: full
 route_source: auto
