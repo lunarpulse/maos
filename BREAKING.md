@@ -16,6 +16,16 @@ The ABI Stability Triple and the compatibility window live in
 [`STABILITY.md`](./STABILITY.md) (generated from workspace state). This file is
 the human-authored change ledger that complements it.
 
+## 2026-12-25 — `maosctl audit verify-segments` without a key no longer passes (Story 36.2-C, `pch/36.2-C`, ships in `v1.2.0`)
+
+**What changed.** `maosctl audit verify-segments <dir>` with none of `--seed`, `--pubkey` or `--trust` used to check the
+chain and the file digests, skip every signature and exit 0. A script could not tell "signatures are good" from "nobody
+looked". It still checks the chain and the digests, prints `signatures not checked`, and now exits 2. It exits 2 as well
+when a key was given but none could be derived for a segment's region.
+
+**Migration:** pass the key the segments were signed with: `--seed <key>` on the Host, `--pubkey <hex>` elsewhere, or
+`--trust <file>` with a manifest pin. A job that reads exit 0 as "chain intact" without a key must be given one.
+
 ## 2026-12-21 — Installed boot runs one launch gate list: a component that cannot compile is refused before a pid, and a revocation list is read before boot (Story 35.7, `pch/35.7`, ships in `v1.2.0`)
 
 **What changed.** Installed boot now evaluates one ordered gate list per cast member before it loads anything
