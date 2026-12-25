@@ -460,6 +460,7 @@ fn task(id: &str, state: TaskState) -> Task {
         timestamp: Some("2026-01-01T00:00:00.000Z".into()),
         artifacts: vec![],
         history: vec![],
+        metadata: None,
     }
 }
 

@@ -873,6 +873,7 @@ fn install_recording_tasks(p: &Plane) -> (maos_bin::directed_task::TaskLog, Arc<
     });
     let tasks = maos_bin::directed_task::DirectedTasks::new(
         host,
+        ask_task_host_24_1::store_for_log(&p.world.transparency_log),
         maos_bin::directed_task::TaskLimits::default(),
     );
     // The carried assertion is verified at accept by the SAME production verifier.

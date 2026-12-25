@@ -118,7 +118,7 @@ Dependencies point inward (adapter ring → kernel services → domain core), wi
 
 **Workspace member count (post Story 21-5):** Story 21-5 adds one leaf crate `crates/maos-orchestrator-buffer/`, moving the count from 58 to **59 workspace members**.
 
-**Workspace member count (Story 36.2-A):**<!-- workspace-count-authoritative --> The evidence tree crate `crates/maos-tlog/` (pure leaf, tree, proof and note code plus the dormant tree-store cycle; no dependency from the kernel or any production crate) moves the count from 61 to **62 workspace members**. History: 60 to 61 (Story 23.5, `crates/maos-a2a-http/`).
+**Workspace member count (Story 43.2):**<!-- workspace-count-authoritative --> The task store crate `crates/maos-task-store/` (the sealed standalone SQLite store a directed task and its replay identity commit into; outside the kernel, no dependency from the kernel or any production crate until story 43.3) moves the count from 62 to **63 workspace members**. History: 61 to 62 (Story 36.2-A, `crates/maos-tlog/`), 60 to 61 (Story 23.5, `crates/maos-a2a-http/`).
 
 **A2A transport layering (post Story 8.6).** The A2A surface is now three crates with the dependency arrows drawn explicitly:
 

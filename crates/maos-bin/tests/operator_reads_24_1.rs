@@ -27,6 +27,8 @@ use maos_control::{Assertion, OperatorOutcome};
 #[path = "support/operator_plane_support_24.rs"]
 mod operator_plane_support_24;
 use operator_plane_support_24::*;
+#[path = "support/ask_task_host_24_1.rs"]
+mod ask_task_host_24_1;
 
 const AMBIENT: &str = "ambient-head.ambient-claims.ambient-signature";
 const TURN_PID: u32 = 924_101;
@@ -56,12 +58,6 @@ impl TaskHost for Journal {
         false
     }
     fn halt_since(&self, _spirit_id: &str, _since_ns: u64) -> Option<TaskHalt> {
-        None
-    }
-    fn find_key(&self, _key_hash: &str) -> Option<String> {
-        None
-    }
-    fn read_back(&self, _task_id: &str) -> Option<TaskRecord> {
         None
     }
 }
@@ -108,7 +104,11 @@ impl AssertionCheck for AcceptAlice {
 
 fn install_tasks(rig: &Rig) -> (Arc<DirectedTasks>, Arc<Turn>) {
     let journal = Arc::new(Journal::default());
-    let tasks = DirectedTasks::new(journal.clone(), TaskLimits::default());
+    let tasks = DirectedTasks::new(
+        journal.clone(),
+        ask_task_host_24_1::store_for(rig),
+        TaskLimits::default(),
+    );
     tasks.set_assertion_check(Arc::new(AcceptAlice));
     let turn = Arc::new(Turn {
         journal,
@@ -174,6 +174,7 @@ fn a_task_result_is_readable_only_by_the_operator_that_created_it() {
     wait_until("the task to finish", || {
         tasks
             .get(&id)
+            .unwrap()
             .is_some_and(|record| !matches!(record.state, TaskState::Queued | TaskState::Running))
     });
     let path = format!("/v1/tasks/{id}");

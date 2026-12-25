@@ -1,0 +1,9 @@
+{"schema":"maos.task-trace.v1","seq":1,"event":"client_request"}
+{"schema":"maos.task-trace.v1","seq":2,"event":"store_commit","task":"01JSAMPLETASK0000000000001"}
+{"schema":"maos.task-trace.v1","seq":3,"event":"acceptance_append","task":"01JSAMPLETASK0000000000001"}
+{"schema":"maos.task-trace.v1","seq":4,"event":"acceptance_marker","task":"01JSAMPLETASK0000000000001"}
+{"schema":"maos.task-trace.v1","seq":5,"event":"enqueue","task":"01JSAMPLETASK0000000000001"}
+{"schema":"maos.task-trace.v1","seq":6,"event":"begin_attempt","task":"01JSAMPLETASK0000000000001","attempt":"01JSAMPLEATT00000000000001"}
+{"schema":"maos.task-trace.v1","seq":7,"event":"dispatch_marker","task":"01JSAMPLETASK0000000000001","attempt":"01JSAMPLEATT00000000000001"}
+{"schema":"maos.task-trace.v1","seq":8,"event":"mailbox_delivery","task":"01JSAMPLETASK0000000000001","attempt":"01JSAMPLEATT00000000000001"}
+{"schema":"maos.task-trace.v1","seq":9,"event":"assignment_row","task":"01JSAMPLETASK0000000000001","attempt":"01JSAMPLEATT00000000000001"}

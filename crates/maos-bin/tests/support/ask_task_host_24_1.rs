@@ -8,11 +8,51 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use maos_bin::directed_task::{
-    DirectedTasks, KeyReceipt, RunFailure, SpiritRunState, TaskHalt, TaskHost, TaskLimits, TaskLog,
-    TaskRecord, TaskRunner,
+    DirectedTasks, RunFailure, SpiritRunState, TaskHalt, TaskHost, TaskLimits, TaskLog, TaskRecord,
+    TaskRunner, TaskStoreState,
 };
 
 use crate::operator_plane_support_24::{Rig, SPIRIT};
+
+/// The task store of a rig: one per rig for the rig's whole life, so a second `install_*` models a daemon
+/// restart over the same committed tasks (the earlier registry is shut down; the store handle is shared
+/// because its lifetime lock admits one opener at a time).
+pub(crate) fn store_for(rig: &Rig) -> TaskStoreState {
+    store_for_log(&rig.world.transparency_log)
+}
+
+/// [`store_for`] keyed by the Transparency Log the rig (or plane) was built over.
+pub(crate) fn store_for_log(
+    log: &Arc<maos_kernel_core::iac::TransparencyLogAdapter>,
+) -> TaskStoreState {
+    use std::collections::HashMap;
+    use std::sync::{Mutex, OnceLock};
+    static STORES: OnceLock<
+        Mutex<HashMap<usize, (tempfile::TempDir, Arc<maos_task_store::TaskStore>)>>,
+    > = OnceLock::new();
+    let key = Arc::as_ptr(log) as usize;
+    let mut stores = STORES
+        .get_or_init(Mutex::default)
+        .lock()
+        .unwrap_or_else(|error| error.into_inner());
+    let (_, store) = stores.entry(key).or_insert_with(|| {
+        let dir = tempfile::tempdir().expect("a temporary directory for the task store");
+        let kms = maos_secrets::LocalMasterKeyKms::from_master_key(&[3u8; 32]).expect("master key");
+        let keys = maos_task_store::SealKeys::new(
+            Arc::new(kms),
+            Arc::new(maos_kernel_core::security::RingCryptoProvider),
+            "test:rig",
+        );
+        let store = maos_task_store::TaskStore::open(
+            maos_task_store::StoreConfig::new(dir.path().join("tasks")),
+            Some(keys),
+            Arc::new(maos_task_store::SystemClock),
+        )
+        .expect("open the rig's task store");
+        (dir, Arc::new(store))
+    });
+    TaskStoreState::Open(Arc::clone(store))
+}
 
 /// The registry's host over the rig's real Transparency Log.
 pub(crate) struct LogHost {
@@ -46,25 +86,6 @@ impl TaskHost for LogHost {
     fn halt_since(&self, _spirit_id: &str, _since_ns: u64) -> Option<TaskHalt> {
         None
     }
-    fn find_key(&self, key_hash: &str) -> Option<String> {
-        self.log.find_key(key_hash)
-    }
-    fn find_key_receipt(&self, key_hash: &str) -> Result<Option<KeyReceipt>, String> {
-        self.log.find_key_receipt(key_hash)
-    }
-    fn write_key(
-        &self,
-        key_hash: &str,
-        task_id: &str,
-        spirit_id: &str,
-        operation_id: &str,
-    ) -> Result<(), String> {
-        self.log
-            .write_key(key_hash, task_id, spirit_id, operation_id, 0)
-    }
-    fn read_back(&self, task_id: &str) -> Option<TaskRecord> {
-        self.log.read_back(task_id)
-    }
 }
 
 /// A Spirit whose turn answers at once; counts the turns it ran.
@@ -92,7 +113,7 @@ pub(crate) fn install_log_tasks(rig: &Rig) -> (Arc<DirectedTasks>, Arc<Turns>) {
     let host = Arc::new(LogHost {
         log: TaskLog::new(Arc::clone(&rig.world.transparency_log)),
     });
-    let tasks = DirectedTasks::new(host, TaskLimits::default());
+    let tasks = DirectedTasks::new(host, store_for(rig), TaskLimits::default());
     let turns = Arc::new(Turns::default());
     tasks.register(SPIRIT, turns.clone());
     rig.door.set_directed_tasks(Arc::clone(&tasks));
@@ -149,28 +170,6 @@ impl TaskHost for GatedHost {
     fn halt_since(&self, spirit_id: &str, since_ns: u64) -> Option<TaskHalt> {
         self.inner.halt_since(spirit_id, since_ns)
     }
-    fn find_key(&self, key_hash: &str) -> Option<String> {
-        self.inner.find_key(key_hash)
-    }
-    fn find_key_receipt(&self, key_hash: &str) -> Result<Option<KeyReceipt>, String> {
-        if self.faults.fail_key_read.load(Ordering::SeqCst) {
-            return Err("injected journal read failure".into());
-        }
-        self.inner.find_key_receipt(key_hash)
-    }
-    fn write_key(
-        &self,
-        key_hash: &str,
-        task_id: &str,
-        spirit_id: &str,
-        operation_id: &str,
-    ) -> Result<(), String> {
-        self.inner
-            .write_key(key_hash, task_id, spirit_id, operation_id)
-    }
-    fn read_back(&self, task_id: &str) -> Option<TaskRecord> {
-        self.inner.read_back(task_id)
-    }
 }
 
 /// [`install_log_tasks`] over a [`GatedHost`]; calling it again models a daemon restart.
@@ -182,7 +181,7 @@ pub(crate) fn install_gated_tasks(rig: &Rig) -> (Arc<DirectedTasks>, Arc<Turns>,
         },
         faults: Arc::clone(&faults),
     });
-    let tasks = DirectedTasks::new(host, TaskLimits::default());
+    let tasks = DirectedTasks::new(host, store_for(rig), TaskLimits::default());
     let turns = Arc::new(Turns::default());
     tasks.register(SPIRIT, turns.clone());
     rig.door.set_directed_tasks(Arc::clone(&tasks));

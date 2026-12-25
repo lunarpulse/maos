@@ -71,6 +71,7 @@ fn completed() -> Task {
         timestamp: None,
         artifacts: vec![],
         history: vec![],
+        metadata: None,
     }
 }
 

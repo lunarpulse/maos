@@ -129,6 +129,7 @@ jobs:
       check-outbound-sites: ${{ steps.check-outbound-sites.outcome }}
       check-fixture-frozen: ${{ steps.check-fixture-frozen.outcome }}
       check-log-openers: ${{ steps.check-log-openers.outcome }}
+      check-trace: ${{ steps.check-trace.outcome }}
       check-verifier-independence: ${{ steps.check-verifier-independence.outcome }}
       check-test-cost: ${{ steps.check-test-cost.outcome }}
       check-test-cost-vectors: ${{ steps.check-test-cost-vectors.outcome }}
@@ -230,6 +231,13 @@ jobs:
         id: check-log-openers
         if: ${{ !cancelled() && steps.build-xtask.outcome == 'success' }}
         run: cargo run -p xtask -- check-log-openers --json
+      # E43 story 43.1 — `check-trace` over the committed sample trace: the event order of a task run against the precedence
+      # table of the ordering model in `docs/formal/`. It validates only the traces it is given; its unit tests (a reversed
+      # trace per edge) run in `workspace-test-suite`. Real suite traces are added from story 43.2 on. Hermetic.
+      - name: check-trace
+        id: check-trace
+        if: ${{ !cancelled() && steps.build-xtask.outcome == 'success' }}
+        run: cargo run -p xtask -- check-trace docs/formal/traces/good.jsonl --json
       # E36 story 36.1 (E36-REQ-21, E36-INV-1) — `tools/verify-evidence/verify.py` is parsed with python3's `ast` module: imports
       # only from the contract allow-list, no dynamic code loading, no producer path or `generate.py`, no source shared with the
       # fixture generator; a missing, empty or unparsable file fails. Hermetic: reads committed files, runs none of them.
@@ -3562,6 +3570,57 @@ jobs:
           path: ${{ runner.temp }}/clean-room-out
           if-no-files-found: warn
 
+  # E43 story 43.1 (R2, OD-4 A) — the ordering model of a directed task, checked by TLC v1.7.4 offline.
+  # `docs/formal/run.sh` verifies the SHA-256 of `tla2tools.jar` and of the Temurin JRE against `docs/formal/tools.lock`, runs
+  # the two pinned configurations (every invariant must hold), the fifteen mutants (each must name a violated invariant),
+  # the reachability run for the independent checkpoint, the runner's own planted self-tests and the transition-map check.
+  # The only network use is `docs/formal/fetch-tools.sh`; the checks themselves run under `unshare -n`. TLC and the JRE are
+  # development and CI tools: no shipped binary links or bundles them. `aggregate` and `release-ready` need this job.
+  formal-model-check:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v5
+      # Cached by the digests in tools.lock; a changed pin is a different key. fetch-tools.sh re-verifies every digest either way.
+      - name: Cache the pinned tools
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/formal-tools
+          key: formal-tools-${{ hashFiles('docs/formal/tools.lock') }}
+      - name: Fetch the pinned tools and verify their digests (fails closed on any other digest)
+        run: docs/formal/fetch-tools.sh "$RUNNER_TEMP/formal-tools"
+      - name: Run the model, the mutants, the reachability check and the self-tests with the network unshared
+        run: |
+          set -euo pipefail
+          sudo unshare -n -- sudo -u "$USER" env FORMAL_TOOLS="$RUNNER_TEMP/formal-tools" FORMAL_REPORTS="$RUNNER_TEMP/formal-reports" docs/formal/run.sh all
+      - name: Keep the TLC reports
+        if: ${{ always() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: formal-model-reports
+          path: ${{ runner.temp }}/formal-reports
+          if-no-files-found: warn
+
+  # E43 story 43.2 — the release Host binary (default features, release profile) holds no crash point or announce
+  # string; the check proves itself on a planted hook first. The `crash-points` feature is also a compile error in a
+  # release profile (`maos-task-store`, `maos-bin`).
+  release-no-crash-points:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@v1
+        with:
+          toolchain: stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ hashFiles('**/Cargo.lock') }}
+      - name: Self-test, then build the release Host and scan it
+        run: |
+          set -euo pipefail
+          scripts/check-release-no-crash-points.sh --self-test
+          scripts/check-release-no-crash-points.sh --build
+
   # Story 10.1b AC2 — OWASP freeze hash-check: SHA-256 from gate-registry.toml.
   # Hash stored in the invariant-locked registry so any OWASP doc edit requires
   # a registry update, which is auditable and protected by review.
@@ -5978,6 +6037,10 @@ jobs:
       - check-migration-merkle
       # E36 story 36.1 — the clean-room run of the standalone verifier; a skipped job is not success, so a skip reds this job.
       - evidence-clean-room
+      # E43 story 43.1 — TLC over the ordering model and its mutants, offline; a skipped job is not success.
+      - formal-model-check
+      # E43 story 43.2 — the release Host carries no crash point; a skipped job is not success.
+      - release-no-crash-points
       - workspace-test-suite
       # Story 20-12 AC4 — the budget gate over the workspace junit; `expensive-tests` is the one job that runs the
       # registered expensive tests and is a plain `aggregate` need again (returned from ci-nightly.yml for GA).
@@ -6137,6 +6200,7 @@ jobs:
             const cos = xg('check-outbound-sites');
             const cff = xg('check-fixture-frozen');
             const clo = xg('check-log-openers');
+            const ctr = xg('check-trace');
             const cvi = xg('check-verifier-independence');
             const ecr = '${{ needs.evidence-clean-room.result }}';
             const ccrc = '${{ needs.check-composition-root-completeness.result }}';
@@ -6204,6 +6268,7 @@ jobs:
             | check-outbound-sites | ${icon(cos)} ${cos} |
             | check-fixture-frozen | ${icon(cff)} ${cff} |
             | check-log-openers | ${icon(clo)} ${clo} |
+            | check-trace | ${icon(ctr)} ${ctr} |
             | check-verifier-independence | ${icon(cvi)} ${cvi} |
             | evidence-clean-room | ${icon(ecr)} ${ecr} |
             | check-composition-root-completeness | ${icon(ccrc)} ${ccrc} |
@@ -6340,6 +6405,10 @@ jobs:
       - check-migration-merkle
       # E36 story 36.1 — the clean-room run of the standalone verifier; a skipped job is not success, so a skip reds this job.
       - evidence-clean-room
+      # E43 story 43.1 — TLC over the ordering model and its mutants, offline; a skipped job is not success.
+      - formal-model-check
+      # E43 story 43.2 — the release Host carries no crash point; a skipped job is not success.
+      - release-no-crash-points
       - workspace-test-suite
       - release-dry-run
       - air-gap-netns-witness
@@ -6386,7 +6455,7 @@ jobs:
           # EVERY other step of `xtask-gates` (gates and vector steps, build included): each must be PRESENT in the job
           # outputs and `success`, so a dropped output is a red, never an invisible failure. Pinned by
           # `check-ship-gate-completeness` to (all `xtask-gates` step ids) minus `RELEASE_READY_EXCLUDED`.
-          REQUIRED_XTASK_STEPS: "build-xtask check-stability-matrix check-serde-error-handling check-manifest-schema-version check-skill-schema check-coverage-matrix-completeness check-ticket-tree check-failure-modes check-outbound-sites check-fixture-frozen check-log-openers check-verifier-independence check-unsafe check-service-boundary check-breaking-md check-pub-field-constructors check-dependency-closure coverage-matrix check-empty-kernel check-loom check-fr47 check-a2a-sender-completeness check-judge-config check-security-md check-security-md-vectors example-spirit-drift corpus-staleness check-pentest-gate check-third-party-trial check-red-team-gate nfr-onb-1-gate"
+          REQUIRED_XTASK_STEPS: "build-xtask check-stability-matrix check-serde-error-handling check-manifest-schema-version check-skill-schema check-coverage-matrix-completeness check-ticket-tree check-failure-modes check-outbound-sites check-fixture-frozen check-log-openers check-trace check-verifier-independence check-unsafe check-service-boundary check-breaking-md check-pub-field-constructors check-dependency-closure coverage-matrix check-empty-kernel check-loom check-fr47 check-a2a-sender-completeness check-judge-config check-security-md check-security-md-vectors example-spirit-drift corpus-staleness check-pentest-gate check-third-party-trial check-red-team-gate nfr-onb-1-gate"
         run: |
           set -euo pipefail
           excluded="$(jq -c -n --arg s "$EXCLUDED_XTASK_GATES" '$s | split(" ") | map(select(length > 0))')"

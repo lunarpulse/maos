@@ -75,12 +75,6 @@ impl TaskHost for Journal {
     fn halt_since(&self, _spirit_id: &str, _since_ns: u64) -> Option<TaskHalt> {
         None
     }
-    fn find_key(&self, _key_hash: &str) -> Option<String> {
-        None
-    }
-    fn read_back(&self, _task_id: &str) -> Option<TaskRecord> {
-        None
-    }
 }
 
 /// A runner that does what the production runners do: enter the turn scope for its Spirit's pid,
@@ -139,6 +133,7 @@ impl AssertionCheck for Verifier {
 }
 
 struct World {
+    _dir: tempfile::TempDir,
     journal: Arc<Journal>,
     tasks: Arc<DirectedTasks>,
     turn: Arc<Turn>,
@@ -146,7 +141,8 @@ struct World {
 
 fn world(pid: u32, valid: Option<Vec<&'static str>>, panics: bool) -> World {
     let journal = Arc::new(Journal::default());
-    let tasks = DirectedTasks::new(journal.clone(), TaskLimits::default());
+    let (dir, store) = task_store();
+    let tasks = DirectedTasks::new(journal.clone(), store, TaskLimits::default());
     if let Some(valid) = valid {
         tasks.set_assertion_check(Arc::new(Verifier { valid }));
     }
@@ -159,19 +155,42 @@ fn world(pid: u32, valid: Option<Vec<&'static str>>, panics: bool) -> World {
     });
     tasks.register("probe", turn.clone());
     World {
+        _dir: dir,
         journal,
         tasks,
         turn,
     }
 }
 
+/// A fresh sealed task store in a temporary directory (kept alive by the returned guard).
+fn task_store() -> (tempfile::TempDir, maos_bin::directed_task::TaskStoreState) {
+    let dir = tempfile::tempdir().expect("a temporary directory for the task store");
+    let kms = maos_secrets::LocalMasterKeyKms::from_master_key(&[4u8; 32]).expect("master key");
+    let keys = maos_task_store::SealKeys::new(
+        Arc::new(kms),
+        Arc::new(maos_kernel_core::security::RingCryptoProvider),
+        "test:assertions",
+    );
+    let store = maos_task_store::TaskStore::open(
+        maos_task_store::StoreConfig::new(dir.path().join("tasks")),
+        Some(keys),
+        Arc::new(maos_task_store::SystemClock),
+    )
+    .expect("open the task store");
+    (
+        dir,
+        maos_bin::directed_task::TaskStoreState::Open(Arc::new(store)),
+    )
+}
+
 fn finished(tasks: &Arc<DirectedTasks>, id: &str) -> TaskRecord {
     wait_until("the task to end", || {
         tasks
             .get(id)
+            .unwrap()
             .is_some_and(|record| !matches!(record.state, TaskState::Queued | TaskState::Running))
     });
-    tasks.get(id).unwrap()
+    tasks.get(id).unwrap().unwrap()
 }
 
 /// The scope belongs to one pid, ends with its guard, is never replaced while held, and a panic
@@ -232,10 +251,7 @@ fn an_invalid_assertion_is_refused_before_anything_is_queued() {
         assert_eq!(refused, Err(AcceptError::AssertionInvalid), "{label}");
         assert!(world.journal.rows.lock().unwrap().is_empty(), "{label}");
         let counts = world.tasks.counts();
-        assert_eq!(
-            (counts.queued, counts.running, counts.finished_in_memory),
-            (0, 0, 0)
-        );
+        assert_eq!((counts.queued, counts.running), (0, 0));
         assert!(world.turn.seen.lock().unwrap().is_empty(), "{label}");
     }
 }

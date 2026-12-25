@@ -14,6 +14,9 @@ use maos_a2a_http::{A2aError, ListTasksRequest};
 pub const STATUS_HALTED: &str = "halted";
 /// The id of the one artifact a completed task carries.
 pub const RESULT_ARTIFACT: &str = "result";
+/// The `metadata` key under which an ended task publishes when its message id stops naming it (Story 43.3):
+/// a message id retried after this time is a new request. A task that is still alive carries no window.
+pub const REPLAY_UNTIL_KEY: &str = "replayUntil";
 
 /// The `contextId` of a task: minted by this server, derived from the task id so it is the
 /// same after a restart.
@@ -93,6 +96,9 @@ pub fn task_view(record: &TaskRecord, include_artifacts: bool) -> Task {
         timestamp: Some(iso_ms(record.ended_ns.unwrap_or(record.accepted_ns))),
         artifacts,
         history: Vec::new(),
+        metadata: record
+            .replay_until_ns
+            .map(|until| serde_json::json!({ REPLAY_UNTIL_KEY: iso_ms(until) })),
     }
 }
 

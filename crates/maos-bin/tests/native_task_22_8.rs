@@ -5,6 +5,9 @@
 #![cfg(all(feature = "network", target_os = "linux"))]
 #![forbid(unsafe_code)]
 
+#[path = "support/task_store_kit.rs"]
+mod task_store_kit;
+
 use maos_bin::directed_task::{
     halt_for_task, AcceptError, DirectedTasks, SpiritRunState, TaskHalt, TaskHost, TaskLimits,
     TaskLog, TaskRecord, TaskState,
@@ -143,18 +146,11 @@ impl TaskHost for LogHost {
     fn halt_since(&self, _spirit_id: &str, since_ns: u64) -> Option<TaskHalt> {
         halt_for_task(&self.registry, PID, since_ns)
     }
-
-    fn find_key(&self, key_hash: &str) -> Option<String> {
-        self.log.find_key(key_hash)
-    }
-
-    fn read_back(&self, task_id: &str) -> Option<TaskRecord> {
-        self.log.read_back(task_id)
-    }
 }
 
 struct Kernel {
     _dir: tempfile::TempDir,
+    store: maos_bin::directed_task::TaskStoreState,
     tl: Arc<TransparencyLogAdapter>,
     journal: Arc<JournalAdapter>,
     registry: Arc<HaltRegistry>,
@@ -174,8 +170,10 @@ impl Kernel {
             Arc::clone(&tl),
         ));
         let journal = Arc::new(JournalAdapter::open(&dir.path().join("lifecycle.ndjson")).unwrap());
+        let store = task_store_kit::task_store_state(dir.path());
         Self {
             _dir: dir,
+            store,
             tl,
             journal,
             registry: Arc::new(HaltRegistry::new()),
@@ -224,6 +222,7 @@ impl Kernel {
                 log: TaskLog::new(Arc::clone(&self.tl)),
                 registry: Arc::clone(&self.registry),
             }),
+            self.store.clone(),
             TaskLimits::default(),
         )
     }
@@ -232,7 +231,7 @@ impl Kernel {
 fn finished(tasks: &DirectedTasks, id: &str) -> TaskRecord {
     let until = Instant::now() + WAIT;
     loop {
-        if let Some(record) = tasks.get(id) {
+        if let Some(record) = tasks.get(id).unwrap() {
             if !matches!(record.state, TaskState::Queued | TaskState::Running) {
                 return record;
             }
@@ -282,7 +281,10 @@ fn mira_answers_a_directed_task_and_its_reply_row_is_journaled() {
         .expect("the reply row precedes the answer");
     assert_eq!(Some(row.0.as_str()), record.result.as_deref());
     let restarted = kernel.tasks();
-    let again = restarted.get(&accepted.task_id).expect("read back");
+    let again = restarted
+        .get(&accepted.task_id)
+        .unwrap()
+        .expect("read back");
     assert_eq!(again.state, TaskState::Completed);
     assert_eq!(again.result, record.result);
 
@@ -464,7 +466,7 @@ fn a_low_confidence_task_ends_halted() {
         "the halt is pending in the real registry"
     );
     // A restarted registry reads the terminal row, not the answer.
-    let again = kernel.tasks().get(&accepted.task_id).unwrap();
+    let again = kernel.tasks().get(&accepted.task_id).unwrap().unwrap();
     assert_eq!(again.state, TaskState::Halted);
 }
 

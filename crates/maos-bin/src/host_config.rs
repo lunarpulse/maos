@@ -175,6 +175,7 @@ pub enum HostConfigKind {
     A2aPeer,
     A2a,
     A2aUnsupportedBuild,
+    Tasks,
     RemoteDoor,
     RemoteDoorSso,
     RemoteDoorUnsupportedBuild,
@@ -194,6 +195,7 @@ impl HostConfigKind {
             Self::A2aPeer => "host_config_a2a_peer",
             Self::A2a => "host_config_a2a",
             Self::A2aUnsupportedBuild => "a2a_unsupported_build",
+            Self::Tasks => "host_config_tasks",
             // maos-control: remote_operator_door
             Self::RemoteDoor => "host_config_remote_door",
             // maos-control: remote_operator_door
@@ -270,6 +272,10 @@ struct HostSection {
     /// error is the typed `host_config_remote_door` refusal. Absent: no off-host door.
     #[serde(default)]
     remote_door: Option<toml::Value>,
+    /// Story 43.3 (AD-9) — `[host.tasks]`, parsed as a value so every shape error is the typed
+    /// `host_config_tasks` refusal. Absent: the defaults (a 7-day replay window, 30-day retention, 1 GiB).
+    #[serde(default)]
+    tasks: Option<toml::Value>,
 }
 
 /// The keys of `[[topology.spirits]]` plus `installed`. `host` is parsed only so its
@@ -301,6 +307,7 @@ pub struct HostConfig {
     signature_policy: maos_audit::signature::SignaturePolicy,
     cast: Vec<CastSpirit>,
     a2a: Option<crate::host_a2a::A2aHostConfig>,
+    tasks: crate::host_tasks::TasksSettings,
     #[cfg(feature = "online-adapters")]
     remote_door: Option<crate::host_remote_door::RemoteDoorHostConfig>,
 }
@@ -311,6 +318,10 @@ pub struct HostConfig {
 pub const HOST_TABLES: &[(&str, Absent)] = &[
     ("host.a2a", Absent::Closed),
     ("host.remote_door", Absent::Closed),
+    (
+        "host.tasks",
+        Absent::Default("a 7-day replay window, 30-day result retention and a 1 GiB store"),
+    ),
 ];
 
 /// `maos serve --config <path>` — the only form.
@@ -467,6 +478,12 @@ impl HostConfig {
             .clone()
             .map(|table| crate::host_a2a::A2aHostConfig::admit(table, base))
             .transpose()?;
+        let tasks = section
+            .tasks
+            .clone()
+            .map(crate::host_tasks::TasksSettings::admit)
+            .transpose()?
+            .unwrap_or_default();
         // The off-host door is an online adapter too (TLS): never silently ignored.
         #[cfg(not(feature = "online-adapters"))]
         if section.remote_door.is_some() {
@@ -492,6 +509,7 @@ impl HostConfig {
             signature_policy,
             cast,
             a2a,
+            tasks,
             #[cfg(feature = "online-adapters")]
             remote_door,
         };
@@ -530,6 +548,11 @@ impl HostConfig {
         trust: &maos_audit::trust_file::TrustFile,
     ) -> Result<maos_audit::note::VerifiedHead, maos_audit::note::HeadVerifyError> {
         maos_audit::note::verify_head(note, trust, &self.signature_policy)
+    }
+
+    /// The validated `[host.tasks]` table, or its defaults when the table is absent.
+    pub fn tasks(&self) -> &crate::host_tasks::TasksSettings {
+        &self.tasks
     }
 
     /// The validated `[host.a2a]` table; `None` means the Host opens no A2A listener.
@@ -1018,6 +1041,12 @@ mod tests {
             &[
                 ("host.a2a", Absent::Closed),
                 ("host.remote_door", Absent::Closed),
+                (
+                    "host.tasks",
+                    Absent::Default(
+                        "a 7-day replay window, 30-day result retention and a 1 GiB store"
+                    ),
+                ),
             ]
         );
     }

@@ -41,6 +41,9 @@ const ISSUER: &str = "https://idp.acme.example";
 const SUBJECT: &str = "agent-7";
 const DOOR_AUDIENCE: &str = "https://door.example/sso";
 
+#[path = "support/task_store_kit.rs"]
+mod task_store_kit;
+
 // ------------------------------------------------------------------ scripted host
 
 struct FakeHost {
@@ -81,17 +84,6 @@ impl TaskHost for FakeHost {
     }
     fn halt_since(&self, _spirit_id: &str, _since_ns: u64) -> Option<TaskHalt> {
         None
-    }
-    fn find_key(&self, _key_hash: &str) -> Option<String> {
-        None
-    }
-    fn read_back(&self, task_id: &str) -> Option<TaskRecord> {
-        if let Some(terminal) = self.terminals.lock().unwrap().get(task_id) {
-            return Some(terminal.clone());
-        }
-        let mut record = self.accepted.lock().unwrap().get(task_id)?.clone();
-        record.state = TaskState::Interrupted;
-        Some(record)
     }
 }
 
@@ -453,6 +445,7 @@ impl Fixture {
                 terminals: Mutex::default(),
                 log: TaskLog::new(Arc::clone(&log)),
             }),
+            task_store_kit::task_store_state(dir.path()),
             maos_bin::host_a2a::task_limits(
                 Some(&config),
                 TaskLimits {

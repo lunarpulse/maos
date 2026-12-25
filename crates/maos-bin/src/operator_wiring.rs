@@ -13,8 +13,9 @@
 //!   `maos_pdp::OperatorPolicy` (no policy loaded is `Unavailable`, never a permit), with a
 //!   boot-unique correlation prefix so an operation id is unique across restarts;
 //!
-//! An idempotent ask is replayed from the audit trail (`DirectedTasks::replay_of`), never from a
-//! cache this admission holds.
+//! An idempotent ask is answered by the task store (`DirectedTasks::accept_admitted`), which checks the
+//! scoped key and the request fingerprint inside its accept transaction; this admission holds no replay
+//! cache and looks up no replay.
 //!
 //! Provisioning is explicit: `MAOS_OPERATOR_POLICY_FILE` names a Cedar policy file the operator
 //! namespace is evaluated against. Absent, the daemon still serves reads but every command is

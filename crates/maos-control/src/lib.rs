@@ -883,6 +883,11 @@ pub struct TaskStatusRow {
     pub reason: Option<String>,
     pub accepted_ns: u64,
     pub ended_ns: Option<u64>,
+    /// Story 43.3 — the operation that accepted the task (the original one, for a retried `ask`).
+    pub operation_id: Option<String>,
+    /// Story 43.3 — when the task's idempotency key stops naming it, once the task has ended;
+    /// `None` while it lives. A key retried after this is a new request.
+    pub replay_until_ns: Option<u64>,
 }
 
 /// The kernel halt recorded on the target while a task ran (D-22-4-09 A).
@@ -3306,6 +3311,12 @@ fn task_status_response(row: TaskStatusRow) -> Response {
     }
     if let Some(ended_ns) = row.ended_ns {
         body["ended_ns"] = ended_ns.into();
+    }
+    if let Some(operation_id) = row.operation_id {
+        body["operation_id"] = operation_id.into();
+    }
+    if let Some(replay_until_ns) = row.replay_until_ns {
+        body["replay_until_ns"] = replay_until_ns.into();
     }
     Response::value(200, body)
 }

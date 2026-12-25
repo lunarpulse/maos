@@ -623,28 +623,27 @@ fn a_key_survives_a_restart() {
     let again = host.ask(&["once", "--key", "retry.1"]);
     assert_eq!(again, first, "the key outlives a SIGKILL");
     assert_eq!(host.task_assigns(&first), 1, "still one TaskAssign row");
-    // The retried ask was answered from the durable acceptance record (`task.key.<op>:accepted`,
-    // the audit trail is the authority, not a daemon-lifetime cache): before AND after the
-    // restart it is an admission-time replay that writes no second completion row and no second
-    // key row.
+    // Design change (Story 43.3): the store, not the audit trail, owns the key, so a retry is no longer an
+    // admission-time replay that writes nothing. Each retry (one live, one after the SIGKILL) is a replay of
+    // the same task that writes its own completion row, and no `task.key.*` row exists any more.
     let replay_rows = host.count(
         "SELECT COUNT(*) FROM transparency_log WHERE intent LIKE 'operator.ask.%:completed' \
          AND CAST(payload_redacted AS TEXT) LIKE '%\"replayed\":true%'",
         [],
     );
-    assert_eq!(replay_rows, 0, "a replay is not a second accepted ask");
+    assert_eq!(replay_rows, 2, "one completion row per retry, both marked replayed");
     let key_rows = host.count(
         "SELECT COUNT(*) FROM transparency_log WHERE intent LIKE 'task.key.%:accepted'",
         [],
     );
-    assert_eq!(key_rows, 1, "one durable key row for the one keyed task");
+    assert_eq!(key_rows, 0, "the key lives in the task store, not in a log row");
     // A different Spirit-scoped key is a new task.
     assert_ne!(host.ask(&["once", "--key", "retry.2"]), first);
     host.stop("-TERM");
 }
 
 #[test]
-fn task_show_reads_the_audit_trail_after_a_restart() {
+fn task_show_reads_the_store_after_a_restart() {
     let mut host = Host::new(false);
     host.boot();
     let done = host.ask(&["finish before the stop"]);
@@ -693,19 +692,22 @@ fn task_show_reads_the_audit_trail_after_a_restart() {
     host.boot();
     let (_, after_kill, _) = host.show(&done);
     assert_eq!(after_kill, done_printed, "after a SIGKILL");
-    for id in [&slow, &queued] {
-        let (code, _, json) = host.show(id);
-        assert_eq!(code, Some(0));
-        assert_eq!(json["state"], "interrupted", "{id}: {json}");
-        assert_eq!(json["spirit_id"], ID);
-        assert!(json.get("result").is_none());
-    }
-    // Never re-run: the queued task has no TaskAssign row, the running one keeps its single row.
+    // Design change (Story 43.3): a task read after a restart comes from the store and the interim boot rule
+    // applies. The running one is failed `interrupted_effect_unknown` and never redelivered (it used to read
+    // `interrupted`, which is no stored state); the accepted-never-started one is requeued and runs once.
+    let (code, _, json) = host.show(&slow);
+    assert_eq!(code, Some(0));
+    assert_eq!(json["state"], "failed", "{slow}: {json}");
+    assert_eq!(json["reason"], "interrupted_effect_unknown", "{slow}: {json}");
+    assert_eq!(json["spirit_id"], ID);
+    assert!(json.get("result").is_none());
+    let (_, ended) = host.finished(&queued);
+    assert_eq!(ended["state"], "completed", "the queued task runs after the restart: {ended}");
     std::thread::sleep(Duration::from_secs(3));
     assert_eq!(
         host.task_assigns(&queued),
-        0,
-        "a stop never delivers a queued task"
+        1,
+        "the task that never started is delivered once"
     );
     assert_eq!(
         host.task_assigns(&slow),

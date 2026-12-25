@@ -958,7 +958,7 @@ fn composition_root_does_not_seed_manifest_scopes() {
     // like `worker_workspace/quota.rs`, not a top-level file and is not counted).
     // Epic 35 — 83 → 99: sixteen new files join the roster (listed at its end).
     // Ring the doorbell, do not widen the wall.
-    const SCANNED_SOURCE_FILES: [(&str, &str); 99] = [
+    const SCANNED_SOURCE_FILES: [(&str, &str); 102] = [
         ("main.rs", include_str!("../src/main.rs")),
         ("workflow.rs", include_str!("../src/workflow.rs")),
         ("invocation.rs", include_str!("../src/invocation.rs")),
@@ -1289,6 +1289,8 @@ fn composition_root_does_not_seed_manifest_scopes() {
             "launch_preflight.rs",
             include_str!("../src/launch_preflight.rs"),
         ),
+        ("crash_points.rs", include_str!("../src/crash_points.rs")),
+        ("host_tasks.rs", include_str!("../src/host_tasks.rs")),
         ("mcp_live.rs", include_str!("../src/mcp_live.rs")),
         ("outbound_io.rs", include_str!("../src/outbound_io.rs")),
         ("preflight_cmd.rs", include_str!("../src/preflight_cmd.rs")),
@@ -1300,6 +1302,7 @@ fn composition_root_does_not_seed_manifest_scopes() {
             "publisher_trust.rs",
             include_str!("../src/publisher_trust.rs"),
         ),
+        ("task_boot.rs", include_str!("../src/task_boot.rs")),
         ("tls_listener.rs", include_str!("../src/tls_listener.rs")),
         ("toml_reason.rs", include_str!("../src/toml_reason.rs")),
         (

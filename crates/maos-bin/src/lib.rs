@@ -66,6 +66,15 @@ pub mod collective_read_port;
 pub mod continuation_replay;
 /// The native consumer of a provider tool turn and its registry-backed owner authority.
 pub mod continuation_tracer;
+/// Story 43.3 — the crash points of the Host's intake and legacy import; compiled only with the cargo
+/// feature `crash-points`, never into a shipped build.
+#[cfg(all(feature = "crash-points", not(debug_assertions)))]
+compile_error!(
+    "crash-points is for the debug builds of the crash harness and MUST NOT ship in release builds"
+);
+
+#[cfg(feature = "crash-points")]
+pub mod crash_points;
 #[cfg(feature = "network")]
 pub mod cross_team_consent;
 #[cfg(feature = "network")]
@@ -127,6 +136,9 @@ pub mod host_paths; // Story 35.7 — paths the root and `maos preflight` resolv
 /// Story 35.9 — the `[host.remote_door]` table: the operator door served off-host over TLS.
 #[cfg(feature = "online-adapters")]
 pub mod host_remote_door;
+/// Story 43.3 — the `[host.tasks]` table: replay window, result retention and the task store's size cap.
+#[cfg(feature = "network")]
+pub mod host_tasks;
 /// Story 15-6 — the one authoritative live/record/replay selector. Public so
 /// integration tests execute the production lattice; an in-`src` test module
 /// would be budget-charged and CI-invisible.
@@ -225,6 +237,10 @@ pub mod spirit_session;
 /// `BindingPhase` and the port, and drive the real supervisor rather than a
 /// re-implementation of it.
 pub mod supervision;
+/// Story 43.3 — the one boot point that opens the task store, picks its key custody and imports the legacy
+/// tasks, before any door, installed manifest or native runner is considered.
+#[cfg(feature = "network")]
+pub mod task_boot;
 #[cfg(feature = "network")]
 pub mod tenant_map;
 /// Story 35.9 (AD-21) — the one TLS endpoint: server configuration, certificates, connection

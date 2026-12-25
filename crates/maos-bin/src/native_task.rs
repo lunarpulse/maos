@@ -297,6 +297,18 @@ impl mira::DiagnosisMemory for PeerDiagnosisMemory {
 }
 
 impl TaskRunner for MiraRunner {
+    /// Story 43.3 — the class stored with the task, decided from the input at accept: Mira's operator
+    /// turn, or her peer turn (which may call inference, so it is not a signal class and no replay
+    /// class lists it).
+    fn class_id(&self, spirit_id: &str, peer: bool) -> String {
+        let _ = spirit_id;
+        if peer {
+            "native.mira.peer_turn".to_owned()
+        } else {
+            "native.mira.operator_turn".to_owned()
+        }
+    }
+
     fn run(
         &self,
         task_id: [u8; 16],

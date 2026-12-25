@@ -12,6 +12,9 @@ use std::time::{Duration, Instant};
 use maos_a2a_core::cohort::ConsentRuptureSink;
 use maos_a2a_core::ConsentRefusalKind;
 use maos_bin::a2a_authority::{A2aAuthority, AuthorityRefusal, CancelOutcome};
+#[path = "support/task_store_kit.rs"]
+mod task_store_kit;
+
 use maos_bin::directed_task::{
     AcceptError, DirectedTasks, PeerTask, RunFailure, SpiritRunState, TaskHalt, TaskHost,
     TaskLimits, TaskRecord, TaskRunner, TaskState, INTENT_A2A_SEND, ORIGIN_A2A, ORIGIN_DOOR,
@@ -96,17 +99,6 @@ impl TaskHost for FakeHost {
     }
     fn halt_since(&self, _spirit_id: &str, _since_ns: u64) -> Option<TaskHalt> {
         None
-    }
-    fn find_key(&self, _key_hash: &str) -> Option<String> {
-        None
-    }
-    fn read_back(&self, task_id: &str) -> Option<TaskRecord> {
-        if let Some(terminal) = self.terminals.lock().unwrap().get(task_id) {
-            return Some(terminal.clone());
-        }
-        let mut record = self.accepted.lock().unwrap().get(task_id)?.clone();
-        record.state = TaskState::Interrupted;
-        Some(record)
     }
 }
 
@@ -260,7 +252,11 @@ async fn world_with(
     let config = HostConfig::load(&path).expect("valid host file");
     let a2a = Arc::new(config.a2a().expect("a2a table").clone());
     let host = Arc::new(FakeHost::default());
-    let tasks = DirectedTasks::new(host.clone(), limits);
+    let tasks = DirectedTasks::new(
+        host.clone(),
+        task_store_kit::task_store_state(dir.path()),
+        limits,
+    );
     let gate = Arc::new(Gate::default());
     let runner: Arc<dyn TaskRunner> = if peer_aware {
         Arc::new(PeerAwareRunner(gate.clone()))
@@ -303,7 +299,7 @@ async fn an_authorized_send_mints_an_a2a_task_for_the_peer_before_delivery() {
     wait_until("the peer turn", || {
         !w.gate.peer_runs.lock().unwrap().is_empty()
     });
-    let record = w.tasks.get(&accepted.task_id).unwrap();
+    let record = w.tasks.get(&accepted.task_id).unwrap().unwrap();
     assert_eq!(record.origin, ORIGIN_A2A);
     assert_eq!(record.actor, "acme");
     assert_eq!(record.spirit_id, "canary-spirit-id");
@@ -319,7 +315,7 @@ async fn an_authorized_send_mints_an_a2a_task_for_the_peer_before_delivery() {
     );
     w.gate.release();
     wait_until("completion", || {
-        w.tasks.get(&accepted.task_id).unwrap().state == TaskState::Completed
+        w.tasks.get(&accepted.task_id).unwrap().unwrap().state == TaskState::Completed
     });
     assert!(
         w.ruptures.0.lock().unwrap().is_empty(),
@@ -337,10 +333,15 @@ async fn a_runner_without_a_peer_shape_refuses_instead_of_running_as_the_operato
         .unwrap();
     let accepted = w.authority.send_message(&auth, "x", None).unwrap().unwrap();
     wait_until("the refusal", || {
-        w.tasks.get(&accepted.task_id).unwrap().state == TaskState::Failed
+        w.tasks.get(&accepted.task_id).unwrap().unwrap().state == TaskState::Failed
     });
     assert_eq!(
-        w.tasks.get(&accepted.task_id).unwrap().reason.as_deref(),
+        w.tasks
+            .get(&accepted.task_id)
+            .unwrap()
+            .unwrap()
+            .reason
+            .as_deref(),
         Some("peer_origin_unsupported")
     );
     assert_eq!(w.gate.plain_runs.load(Ordering::SeqCst), 0);
@@ -443,9 +444,12 @@ async fn a_peer_reads_only_its_own_tasks() {
         .tasks
         .accept(&operator_actor(), "canary-spirit-id", "door", None, None)
         .unwrap();
-    assert_eq!(w.tasks.get(&door.task_id).unwrap().origin, ORIGIN_DOOR);
     assert_eq!(
-        w.tasks.get(&door.task_id).unwrap().actor,
+        w.tasks.get(&door.task_id).unwrap().unwrap().origin,
+        ORIGIN_DOOR
+    );
+    assert_eq!(
+        w.tasks.get(&door.task_id).unwrap().unwrap().actor,
         operator_actor().key()
     );
 
@@ -749,7 +753,7 @@ async fn one_peer_at_its_default_cap_cannot_fill_the_a2a_room() {
 }
 
 #[tokio::test]
-async fn a_panicking_accept_write_leaves_no_provisional_entry_and_the_message_id_retries_clean() {
+async fn a_panicking_accept_write_ends_the_committed_task_and_the_message_id_replays_it() {
     let w = world(limits(), true).await;
     let auth = w
         .authority
@@ -763,70 +767,21 @@ async fn a_panicking_accept_write_leaves_no_provisional_entry_and_the_message_id
     assert!(crashed.is_err(), "the fake log write panics");
     assert_eq!(w.tasks.counts().queued, 0);
     assert!(w.host.events.lock().unwrap().is_empty());
-    // The same messageId is accepted again, as a fresh task, with no wait on the dead entry.
+    // Design change (Story 43.3): the store committed the task before the log write, so it is not
+    // rolled back; it is ended `accept_audit_unavailable` and the messageId replays that task
+    // without waiting on anything and without a second task.
     let started = Instant::now();
     let again = w
         .authority
         .send_message(&auth, "x", Some("m-panic"))
         .unwrap()
         .unwrap();
-    assert!(!again.replayed);
+    assert!(again.replayed);
+    assert_eq!(again.state, TaskState::Failed);
     assert!(started.elapsed() < Duration::from_secs(5));
-    w.gate.release();
-    wait_until("the retried task", || {
-        w.tasks.get(&again.task_id).unwrap().state == TaskState::Completed
-    });
-}
-
-#[tokio::test]
-async fn a_repeat_waiting_on_a_stuck_accept_write_is_refused_after_a_bounded_wait() {
-    let w = world(limits(), true).await;
-    w.tasks.set_key_wait(Duration::from_millis(300));
-    let auth = w
-        .authority
-        .authorize("acme", "mira", "a2a-task:send")
-        .await
-        .unwrap();
-    w.host.stall_accept.store(true, Ordering::SeqCst);
-    std::thread::scope(|scope| {
-        let first = scope.spawn(|| w.authority.send_message(&auth, "x", Some("m-stuck")));
-        wait_until("the stuck accept write", || {
-            w.host.stalled.load(Ordering::SeqCst) == 1
-        });
-        let started = Instant::now();
-        let refused = w
-            .authority
-            .send_message(&auth, "x", Some("m-stuck"))
-            .unwrap()
-            .unwrap_err();
-        assert_eq!(
-            refused,
-            AcceptError::QueueFull {
-                scope: "a2a_message_key",
-                limit: 1
-            }
-        );
-        assert!(started.elapsed() < Duration::from_secs(10));
-        w.host.stall.release();
-        let accepted = first.join().unwrap().unwrap().unwrap();
-        assert!(!accepted.replayed);
-    });
-    w.gate.release();
-}
-
-fn rupture_rows(path: &std::path::Path) -> i64 {
-    let conn = rusqlite::Connection::open_with_flags(
-        path,
-        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
-    )
-    .unwrap();
-    conn.busy_timeout(Duration::from_secs(5)).unwrap();
-    conn.query_row(
-        "SELECT COUNT(*) FROM transparency_log WHERE kind = ?1",
-        [maos_iac::adapter::transparency_log::FrameKind::ConsentRupture as i64],
-        |row| row.get(0),
-    )
-    .unwrap()
+    assert_eq!(w.tasks.counts().queued, 0);
+    let record = w.tasks.get(&again.task_id).unwrap().unwrap();
+    assert_eq!(record.reason.as_deref(), Some("accept_audit_unavailable"));
 }
 
 #[tokio::test]
@@ -904,9 +859,9 @@ async fn a_peer_never_receives_the_runners_raw_answer_when_no_reply_row_exists()
     let accepted = w.authority.send_message(&auth, "x", None).unwrap().unwrap();
     w.gate.release();
     wait_until("the typed failure", || {
-        w.tasks.get(&accepted.task_id).unwrap().state == TaskState::Failed
+        w.tasks.get(&accepted.task_id).unwrap().unwrap().state == TaskState::Failed
     });
-    let record = w.tasks.get(&accepted.task_id).unwrap();
+    let record = w.tasks.get(&accepted.task_id).unwrap().unwrap();
     assert_eq!(record.reason.as_deref(), Some("reply_unavailable"));
     assert_eq!(record.result, None, "the raw answer never reaches a peer");
 }
@@ -918,4 +873,19 @@ fn operator_actor() -> maos_domain::ports::OperatorPrincipal {
     maos_domain::ports::OperatorPrincipal::single_bearer(
         maos_domain::ports::BearerAdmission::after_constant_time_match(),
     )
+}
+
+fn rupture_rows(path: &std::path::Path) -> i64 {
+    let conn = rusqlite::Connection::open_with_flags(
+        path,
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )
+    .unwrap();
+    conn.busy_timeout(Duration::from_secs(5)).unwrap();
+    conn.query_row(
+        "SELECT COUNT(*) FROM transparency_log WHERE kind = ?1",
+        [maos_iac::adapter::transparency_log::FrameKind::ConsentRupture as i64],
+        |row| row.get(0),
+    )
+    .unwrap()
 }

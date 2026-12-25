@@ -204,6 +204,8 @@ fn row(state: &str) -> TaskStatusRow {
         reason: None,
         accepted_ns: 7,
         ended_ns: None,
+        operation_id: None,
+        replay_until_ns: None,
     }
 }
 

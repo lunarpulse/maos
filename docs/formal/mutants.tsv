@@ -1,0 +1,23 @@
+# mutant	config	overrides	expected invariant	only (restrict TLC to these invariants)
+# One row per planted fault. The first fifteen rows are the contract's model.mutants; rows marked plant_ are the runner's own
+# controls and are not counted among the fifteen. overrides: comma-separated CONSTANT=value pairs applied to the config.
+# Overrides keep a counterexample on the fault it is named for when two faults would both expose it.
+log_only_restore_authorises_redelivery	recovery	MaxRotations=0	claimed_dispatch_survives_expiry	-
+stale_attempt_terminalizes	recovery	-	only_current_attempt_terminalizes	-
+live_erase_leaves_mapping_without_deadline	intake	-	unique_scoped_accept	-
+dispatch_evidence_read_from_frame_id_index	recovery	MaxRestores=0	claimed_dispatch_survives_expiry	-
+recovered_dispatch_without_assertion_check	recovery	-	recovery_classifies_every_task_without_runner	-
+delivery_before_assignment_row	recovery	-	assignment_row_before_delivery	-
+assignment_before_acceptance_row	recovery	-	acceptance_row_before_assignment_row	-
+acceptance_row_before_store_commit	intake	-	store_commit_before_acceptance_row	-
+split_key_and_task_commit	intake	-	unique_scoped_accept	-
+retry_reuses_task_id_as_frame_id	recovery	-	retry_attempt_is_deliverable	-
+two_terminal_writers	recovery	-	one_terminal_per_task	-
+recovery_completes_from_reply_row	recovery	-	completed_has_stored_result	-
+claim_deleted_at_expiry	intake	-	one_acceptance_row_per_task	-
+checkpoint_covers_uncommitted_row	intake	-	checkpoint_covers_committed_rows_only	-
+recovery_skipped_without_runner	recovery	-	recovery_classifies_every_task_without_runner	-
+# Second invariant of a mutant that breaks two at once, checked alone so neither can be dropped unseen.
+recovery_completes_from_reply_row	recovery	-	recovery_never_completes	recovery_never_completes
+# Control: a fault no other row exercises, so that no_delivery_after_terminal is shown to be able to fail.
+plant_deliver_ignores_terminal	recovery	-	no_delivery_after_terminal	-

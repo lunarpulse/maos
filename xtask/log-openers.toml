@@ -346,3 +346,11 @@ api = "Connection::open_with_flags"
 status = "legacy"
 purpose = "Reads canonical frames from a log database for the migration corpus."
 why = "Read-only and NOFOLLOW: it cannot delete or scrub, so secure_delete has no effect on it. Story 36.2-B moves it onto the opener's ReadOnly role."
+
+[[site]]
+path = "crates/maos-task-store/src/store.rs"
+function = "TaskStore::open"
+api = "Connection::open_with_flags"
+status = "not_log"
+purpose = "Opens the task store (Epic 43, story 43.2): the sealed standalone SQLite file a directed task and its replay identity commit into."
+why = "Not a log or segment database. The task store has its own opener (WAL, synchronous=FULL read back, mode 0600, one writer, lifetime lock, durable fence) and never shares a transaction with the log."

@@ -84,6 +84,9 @@ enum Status {
     Opener,
     /// An existing call site that story 36.2-B migrates onto the opener and then deletes from the list.
     Legacy,
+    /// A site that opens a database which is not a log or a segment (story 43.2: the task store has its own opener
+    /// with its own settings). It stays on the list for good and is not migrated.
+    NotLog,
 }
 
 #[derive(Debug, Serialize, PartialEq, Eq)]
@@ -793,6 +796,12 @@ pub fn audit(root: &Path) -> Vec<Finding> {
                 "opener-misplaced",
                 &at,
                 format!("{OPENER_FILE} is the opener; its sites are not `legacy`"),
+            ),
+            (Status::NotLog, true) => find(
+                &mut out,
+                "opener-misplaced",
+                &at,
+                format!("{OPENER_FILE} is the opener; its sites are not `not_log`"),
             ),
             _ => {}
         }

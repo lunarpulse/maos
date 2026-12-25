@@ -2670,6 +2670,7 @@ dependencies = [
  "maos-spirit-hello",
  "maos-spirit-sdk",
  "maos-sso",
+ "maos-task-store",
  "maos-telemetry",
  "maos-topology",
  "maos-wasm-host",
@@ -3366,6 +3367,24 @@ dependencies = [
  "serde",
  "serde_json",
  "thiserror 2.0.18",
+]
+
+[[package]]
+name = "maos-task-store"
+version = "1.1.0"
+dependencies = [
+ "getrandom 0.3.4",
+ "hex",
+ "maos-domain",
+ "maos-persistence",
+ "maos-secrets",
+ "ring",
+ "rusqlite",
+ "rustix",
+ "tempfile",
+ "thiserror 2.0.18",
+ "ulid",
+ "zeroize",
 ]
 
 [[package]]

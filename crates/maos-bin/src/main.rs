@@ -5273,24 +5273,84 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         );
     }
     // Story 22-4 — a door root with an installed cast serves directed tasks (`ask`,
-    // `GET /v1/tasks/{id}`) over it. Other roots build none, so none retains the kernel
-    // handles the audit drain waits on.
-    if let (Some(door), false) = (operator_door_port.as_ref(), installed_manifests.is_empty()) {
-        let tasks = maos_bin::directed_task::DirectedTasks::new(
-            maos_bin::directed_task::KernelTaskHost::new(
-                Arc::clone(&scheduler),
-                Arc::clone(&capability),
-                Arc::clone(&halt_registry),
-                Arc::clone(&transparency_log),
-            ),
+    // `GET /v1/tasks/{id}`) over the registry built below. Every root builds the registry (Story 43.3),
+    // so every teardown stops it before the audit drain, which waits on the kernel handles it holds.
+    // Story 43.3 — the ONE point that opens the task store, imports what an older binary left in the
+    // log and builds the registry, before the door-and-installed condition below and before the native
+    // registration, whether or not a door, installed manifests or a native runner exist. Both sites
+    // then only `register` on this registry. A store that cannot open does not stop the Host: every
+    // ask is refused with the store's typed code and queues nothing (`task_store_fenced`, ...).
+    let kernel_task_host = maos_bin::directed_task::KernelTaskHost::new(
+        Arc::clone(&scheduler),
+        Arc::clone(&capability),
+        Arc::clone(&halt_registry),
+        Arc::clone(&transparency_log),
+    );
+    let task_state = if governed_direct {
+        // A direct one-shot creates nothing and serves no ask.
+        maos_bin::directed_task::TaskStoreState::Refused(maos_task_store::StoreError::Unavailable(
+            "a direct one-shot opens no task store".to_owned(),
+        ))
+    } else {
+        let settings = host_boot
+            .as_ref()
+            .map(|(host, _)| *host.tasks())
+            .unwrap_or_default();
+        let booted = maos_bin::task_boot::open_and_import(
+            maos_domain::operator_door::maos_home()
+                .ok()
+                .flatten()
+                .as_deref(),
+            &settings,
+            configured_kms
+                .as_ref()
+                .map(|kms| maos_bin::task_boot::ConfiguredPort {
+                    port: kms.port(),
+                    kind: kms.kind(),
+                }),
+            Arc::clone(&crypto_provider),
+            Some(kernel_task_host.task_log()),
+        );
+        eprintln!(
+            "maos: task store: custody {}, {} legacy task(s) imported, {} accepted by an older binary since the cutover",
+            booted.custody,
+            booted.import.imported.len(),
+            booted.import.legacy_writer_detected.len()
+        );
+        booted.state
+    };
+    let mut task_registry: Option<Arc<maos_bin::directed_task::DirectedTasks>> = {
+        let registry = maos_bin::directed_task::DirectedTasks::new(
+            kernel_task_host,
+            task_state,
             maos_bin::host_a2a::task_limits(
                 host_boot.as_ref().and_then(|(host, _)| host.a2a()),
                 maos_bin::directed_task::TaskLimits::default(),
             ),
         );
-        maos_bin::enterprise_identity::install_assertion_check(&tasks, enterprise_runtime.as_ref());
-        door.set_directed_tasks(Arc::clone(&tasks));
-        directed_tasks = Some(tasks);
+        // The interim boot rule, until story 43.8: a task left running is failed
+        // `interrupted_effect_unknown` and never delivered again; an accepted one waits for its Spirit.
+        match registry.recover_interim() {
+            Ok(report) => eprintln!(
+                "maos: task recovery: {} interrupted (never redelivered), {} failed assertion_not_replayable",
+                report.interrupted.len(),
+                report.assertion_not_replayable.len()
+            ),
+            Err(error) => eprintln!("maos: task recovery skipped ({error}); the store refuses asks until it is readable"),
+        }
+        maos_bin::enterprise_identity::install_assertion_check(
+            &registry,
+            enterprise_runtime.as_ref(),
+        );
+        Some(registry)
+    };
+    if let (Some(door), false, Some(registry)) = (
+        operator_door_port.as_ref(),
+        installed_manifests.is_empty(),
+        task_registry.as_ref(),
+    ) {
+        door.set_directed_tasks(Arc::clone(registry));
+        directed_tasks = Some(Arc::clone(registry));
     }
     // Story 35.7 (D-35.7-04 A) — the CRL directory is read before installed boot, so a list that
     // names a member refuses it before a pid (`launch_revoked`); a list that is present and does
@@ -5638,6 +5698,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
         if let Some(tasks) = directed_tasks.take() {
             tasks.stop().await;
+        }
+        if let Some(registry) = task_registry.take() {
+            registry.stop().await;
         }
         Arc::try_unwrap(installed_spirits)
             .ok()
@@ -7358,31 +7421,17 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                     .await
                     .map_err(|refusal| format!("maos run: topology entry '{spirit_id}': {refusal}"))?;
                     let pid = admitted.pid;
-                    if let (Some(runner), Some(door)) =
-                        (native_runner.take(), operator_door_port.as_ref())
-                    {
+                    if let (Some(runner), Some(door), Some(registry)) = (
+                        native_runner.take(),
+                        operator_door_port.as_ref(),
+                        task_registry.as_ref(),
+                    ) {
                         // Story 22-8 (D-22-8-02 A) — a door root directs Mira whether or not it
-                        // serves installed members: the registry exists as soon as one native
-                        // runner needs it.
+                        // serves installed members. The registry was built at the one boot point
+                        // (Story 43.3); this site only registers.
                         let tasks = directed_tasks.get_or_insert_with(|| {
-                            let tasks = maos_bin::directed_task::DirectedTasks::new(
-                                maos_bin::directed_task::KernelTaskHost::new(
-                                    Arc::clone(&scheduler),
-                                    Arc::clone(&capability),
-                                    Arc::clone(&halt_registry),
-                                    Arc::clone(&transparency_log),
-                                ),
-                                maos_bin::host_a2a::task_limits(
-                                    host_boot.as_ref().and_then(|(host, _)| host.a2a()),
-                                    maos_bin::directed_task::TaskLimits::default(),
-                                ),
-                            );
-                            maos_bin::enterprise_identity::install_assertion_check(
-                                &tasks,
-                                enterprise_runtime.as_ref(),
-                            );
-                            door.set_directed_tasks(Arc::clone(&tasks));
-                            tasks
+                            door.set_directed_tasks(Arc::clone(registry));
+                            Arc::clone(registry)
                         });
                         tasks.register(&spirit_id, Arc::new(runner));
                     }
@@ -7591,6 +7640,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 if let Some(tasks) = directed_tasks.take() {
                     tasks.stop().await;
                 }
+                if let Some(registry) = task_registry.take() {
+                    registry.stop().await;
+                }
                 drop(audit_tx);
                 drop(inference);
                 drop(capability);
@@ -7777,6 +7829,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 )
                 .await;
                 unload_report.render(&mut std::io::stderr());
+                // Story 43.3 — the task registry holds the scheduler, the capability registry and the log; its pump
+                // threads leave before the audit drain.
+                if let Some(tasks) = directed_tasks.take() {
+                    tasks.stop().await;
+                }
+                if let Some(registry) = task_registry.take() {
+                    registry.stop().await;
+                }
                 drop(audit_tx);
                 drop(inference);
                 drop(capability);
@@ -8653,6 +8713,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 )
                 .await;
                 unload_report.render(&mut std::io::stderr());
+                if let Some(tasks) = directed_tasks.take() {
+                    tasks.stop().await;
+                }
+                if let Some(registry) = task_registry.take() {
+                    registry.stop().await;
+                }
                 drop(journal);
                 drop(audit_tx);
                 drop(inference);
@@ -8735,6 +8801,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     macro_rules! release_audit_tx_holders {
         () => {
             yank_poller_task.shutdown().await;
+            // Story 43.3 — the task registry (and the door's copy of it) holds the scheduler, the capability
+            // registry and the log; its pump threads leave before the holders are dropped.
+            if let Some(tasks) = directed_tasks.take() {
+                tasks.stop().await;
+            }
+            if let Some(registry) = task_registry.take() {
+                registry.stop().await;
+            }
             drop(audit_tx);
             drop(inference);
             drop(orchestrator);
@@ -11028,6 +11102,14 @@ description = "smoke test spirit successor"
             )
             .await;
             unload_report.render(&mut std::io::stderr());
+            // Story 43.3 — the task registry holds the scheduler, the capability registry and the log; its pump
+            // threads leave before the audit drain.
+            if let Some(tasks) = directed_tasks.take() {
+                tasks.stop().await;
+            }
+            if let Some(registry) = task_registry.take() {
+                registry.stop().await;
+            }
             drop(audit_tx);
             drop(inference);
             drop(orchestrator);
@@ -11712,6 +11794,9 @@ description = "smoke test spirit successor"
     // audit drain, so none holds a sender open.
     if let Some(tasks) = directed_tasks.take() {
         tasks.stop().await;
+    }
+    if let Some(registry) = task_registry.take() {
+        registry.stop().await;
     }
     Arc::try_unwrap(installed_spirits)
         .ok()
