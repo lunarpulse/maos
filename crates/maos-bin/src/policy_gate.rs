@@ -499,7 +499,7 @@ fn terminate(child: &mut std::process::Child) {
     let _ = child.wait();
 }
 
-fn spawn_reader<R: Read + Send + 'static>(
+fn spawn_reader<R: std::io::Read + Send + 'static>(
     pipe: Option<R>,
     limit: u64,
 ) -> mpsc::Receiver<std::io::Result<Vec<u8>>> {
