@@ -271,8 +271,8 @@ fn merge_touches_frozen(
     }
     let result = entry_at(root, commit, path)?;
     for parent in &parents {
-        let holds_freeze = parent == freeze
-            || git_flag(root, &["merge-base", "--is-ancestor", freeze, parent])?;
+        let holds_freeze =
+            parent == freeze || git_flag(root, &["merge-base", "--is-ancestor", freeze, parent])?;
         if holds_freeze && entry_at(root, parent, path)? == result {
             return Ok(false);
         }
