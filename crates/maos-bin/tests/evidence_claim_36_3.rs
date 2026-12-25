@@ -55,6 +55,8 @@ const REQUIRED: &[(&str, &str)] = &[
     ("not claimed: backups", "Not claimed: data deleted before the upgrade"),
     ("erasure limit header_only_id", "A principal id that occurs only in a header column is not scrubbed"),
     ("erasure limit forget_completion_row", "The forget completion row keeps a guessable digest"),
+    ("the forget rows carry the id readable", "the forgotten principal's id, readable, is in every later bundle"),
+    ("a keyless Host", "A Host without its evidence key"),
     ("erasure limit dimensional_scrub", "A dimensional scrub keeps the five committed columns"),
     ("erasure limit side_tables", "outside the tree and outside this scrub"),
     ("erasure limit clear_fields", "`frame_id`, `timestamp_ns`, `spirit_pid`, `boot_nonce`, `kind` and `origin` of a scrubbed row stay"),
@@ -109,6 +111,8 @@ fn the_export_warning_names_the_five_columns_and_the_forget_completion_row() {
     for needle in [
         "from_spirit_id, to_spirit_id, capability_token, intent, correlation_id",
         "the forget completion row, whose correlation_id is an unsalted digest of the forgotten principal and the reason",
+        "principal.forget row carries the forgotten principal's id readable",
+        "a row that a dimensional scrub changed before a head covered it",
     ] {
         assert!(source.contains(needle), "the export warning lacks `{needle}`");
     }

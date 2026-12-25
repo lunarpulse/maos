@@ -30,7 +30,7 @@ def lay_out(cases, name, fixture_case, expected):
 
 def run(cases, record):
     return subprocess.run(
-        [sys.executable, SCRIPT, "--cases", cases, "--record", record],
+        [sys.executable, SCRIPT, "--cases", cases, "--record", record, "--build", "a test build"],
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
         check=False,
@@ -52,6 +52,7 @@ class RealRunShare(unittest.TestCase):
         with open(self.record, encoding="utf-8") as handle:
             record = json.load(handle)
         self.assertEqual(record["verified_share"], "100.0000")
+        self.assertEqual(record["build"], "a test build")
         self.assertEqual(record["cases"]["backfilled"]["exit"], 3)
 
     def test_one_corrupted_row_fails_the_step_and_the_share_is_not_recorded_as_complete(self):
@@ -74,6 +75,36 @@ class RealRunShare(unittest.TestCase):
     def test_a_case_that_matches_nothing_is_not_a_pass(self):
         os.makedirs(self.cases)
         self.assertEqual(run(self.cases, self.record).returncode, 1)
+
+
+class RecordNeedsItsBuild(unittest.TestCase):
+    def test_a_record_that_does_not_say_which_build_it_measured_is_refused(self):
+        done = subprocess.run(
+            [sys.executable, SCRIPT, "--cases", ".", "--record", "r.json"], capture_output=True
+        )
+        self.assertEqual(done.returncode, 2)
+        self.assertIn(b"--build", done.stderr)
+
+
+class WorkflowsNameTheirRequirements(unittest.TestCase):
+    """The workflows state the required cases themselves; they do not read them from the artifact."""
+
+    def read(self, name):
+        path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", ".github", "workflows", name)
+        with open(path, encoding="utf-8") as handle:
+            return " ".join(handle.read().split())
+
+    def test_the_clean_room_requires_fresh_at_one_hundred_percent_by_name(self):
+        text = self.read("discipline.yml")
+        self.assertIn("for required in fresh activated-over-rows no-note", text)
+        self.assertIn('fresh) jq -e \'.exit == 0 and .classes == [] and .shares.of_head.percent == "100.0000" and .shares.of_accounted.percent == "100.0000"\'', text)
+
+    def test_the_release_signs_the_record_and_says_which_build_it_measured(self):
+        text = self.read("release.yml")
+        self.assertIn('.cases.fresh.of_head == "100.0000"', text)
+        self.assertIn("--sha256sums dist/SHA256SUMS-evidence-real-run", text)
+        self.assertIn("dist/SHA256SUMS-evidence-real-run.sig", text)
+        self.assertIn("--build", text)
 
 
 if __name__ == "__main__":

@@ -1129,6 +1129,9 @@ impl TransparencyLogAdapter {
                 ],
             )
             .map_err(AuditError::SqliteWriteFatal)?;
+        // The receipt is part of what an export ships: an export that read the registry before this
+        // commit finds the generation moved at its final check and discards its bundle.
+        maos_tlog::bump_registry_generation(&transaction).map_err(ev)?;
         transaction.commit()?;
         *last_frame_id = frame_id;
         Ok(Ok(()))

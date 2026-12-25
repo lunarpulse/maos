@@ -1110,7 +1110,9 @@ fetch = true
     #[test]
     fn an_expired_sealed_segment_is_an_audited_gap_not_an_exported_trace() {
         use maos_cli::audit_rotation::DaemonSealer;
-        use maos_iac::adapter::transparency_log::{RotationOutcome, TransparencyLogAdapter};
+        use maos_iac::adapter::transparency_log::{
+            EvidenceMode, EvidenceStart, RotationOutcome, TransparencyLogAdapter,
+        };
         use maos_iac::FrameFilter;
 
         let collector = Collector::start();
@@ -1136,6 +1138,24 @@ fetch = true
                 .expect("open the Host's log");
             log.install_segment_sealer(Arc::new(DaemonSealer::new([0x23; 32], None, None)))
                 .expect("one sealer");
+            // The Host activated its evidence store before its first row, so an expiry waits for a
+            // signed head over the segment, as `maosctl audit rotate` gets it.
+            let signer = Arc::new(maos_audit::host_signer::HostEvidenceSigner::new(
+                db.parent().expect("audit directory").to_path_buf(),
+                None,
+                Box::new(|| Ok([0x23; 32])),
+            ));
+            let recorder = Arc::clone(&signer);
+            let started = log
+                .start_evidence(EvidenceMode::Attach, signer, &move || {
+                    recorder.record_keys()
+                })
+                .expect("start evidence");
+            assert!(
+                matches!(started, EvidenceStart::Running { .. }),
+                "{started:?}"
+            );
+            log.run_cycle(&|| false).expect("sign the backfill");
             let sealed = match log.rotate_through(i64::MAX, i64::MAX).expect("rotate") {
                 RotationOutcome::Sealed(segment) => segment,
                 other => panic!("expected a sealed segment, got {other:?}"),
@@ -1146,9 +1166,13 @@ fetch = true
                 .unwrap()
                 .as_nanos() as u64;
             let expired = log
-                .expire_segments(90, now_ns + 91 * day_ns)
+                .expire_segments_report(90, now_ns + 91 * day_ns)
                 .expect("expire");
-            assert_eq!(expired, vec![sealed.seq], "the sealed segment expired");
+            assert_eq!(
+                (expired.expired, expired.skipped),
+                (vec![sealed.seq], vec![]),
+                "the sealed segment expired"
+            );
             assert!(
                 !log.segments_dir()
                     .unwrap()

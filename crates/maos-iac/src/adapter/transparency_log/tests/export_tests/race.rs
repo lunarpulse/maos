@@ -6,8 +6,10 @@
 //! environment) so the two really are two processes. A killed holder releases its flock with its
 //! process, so no waiter hangs.
 
-use super::super::scrub_tests::{open_adapter, PAYLOAD};
+use super::super::expiry_tests::{HookGuard, KEEP, NOW};
+use super::super::scrub_tests::{open_adapter, TestSealer, PAYLOAD, PRINCIPAL};
 use super::*;
+use crate::adapter::transparency_log::expiry::Step;
 use std::cell::RefCell;
 use std::os::unix::fs::PermissionsExt;
 use std::process::{Child, Command, Stdio};
@@ -37,6 +39,16 @@ fn child_process() {
             let log = open_adapter(&db);
             log.scrub_frame_body([frame; 16], 3, "gdpr-forget")
                 .expect("scrub");
+        }
+        "sealed_scrub" => {
+            // The sealed scrub of a segment row, from a process that has the sealer and the
+            // evidence key the Host would have installed, and no tree store of its own.
+            let log = open_adapter(&db);
+            log.install_segment_sealer(TestSealer::new())
+                .expect("sealer");
+            log.install_evidence_signer(Key::new(db.parent().expect("dir")))
+                .expect("signer");
+            log.scrub_forget_frames(PRINCIPAL).expect("sealed scrub");
         }
         "export" => {
             let flag = PathBuf::from(std::env::var(FLAG).expect("flag"));
@@ -131,6 +143,20 @@ fn scrub_in_child(db: &Path, n: u8) {
     assert!(child.wait().expect("status").success(), "the scrub failed");
 }
 
+/// The forget sweep of the principal every fixture row names, over the sealed segment and the live
+/// log, in another process, to its end.
+fn sealed_scrub_in_child(db: &Path) {
+    let mut child = spawn("sealed_scrub", db, &[]);
+    assert!(
+        wait_exit(&mut child, Duration::from_secs(60)),
+        "the sealed scrub did not finish"
+    );
+    assert!(
+        child.wait().expect("status").success(),
+        "the sealed scrub failed"
+    );
+}
+
 fn started(n: u8) -> Ex {
     let ex = Ex::new();
     ex.put(1..=n);
@@ -195,7 +221,33 @@ fn two_erasures_in_a_row_end_in_raced_erasure_and_no_bundle() {
         )
         .expect_err("raced twice");
     assert_eq!(error.code(), "evidence_export_raced_erasure", "{error}");
+    assert!(
+        error.to_string().contains("rotation") && error.to_string().contains("expiry"),
+        "the refusal names the registry changes too, not only erasures: {error}"
+    );
     ex.assert_nothing_left();
+}
+
+#[test]
+fn the_shared_lock_is_released_at_the_rename_before_the_directory_is_synced() {
+    let ex = started(3);
+    let db = ex.fx.db.clone();
+    let observe = |stage: ExportStage, _attempt: u32| {
+        if stage == ExportStage::Renamed {
+            // A scrub in another process takes the lock exclusively: it finishes only if the
+            // exporter let go at the rename, whatever its fsync of the directory costs.
+            scrub_in_child(&db, 2);
+        }
+    };
+    ex.export_opts(
+        "bundle",
+        Opts {
+            observer: Some(&observe),
+            ..Opts::default()
+        },
+    )
+    .expect("export");
+    assert!(ex.out.join("bundle").is_dir());
 }
 
 #[test]
@@ -237,6 +289,148 @@ fn a_sealed_operation_that_becomes_pending_before_the_lock_discards_the_bundle()
         "{error}"
     );
     ex.assert_nothing_left();
+}
+
+/// Rows 1 and 2 in a sealed segment, rows 3 and 4 live, a head over all four.
+fn started_with_a_sealed_segment() -> Ex {
+    let ex = started(4);
+    ex.fx.rotate(2);
+    ex
+}
+
+#[test]
+fn a_sealed_scrub_from_another_process_discards_the_bundle_and_the_retry_ships_the_erasure() {
+    let ex = started_with_a_sealed_segment();
+    let db = ex.fx.db.clone();
+    let observe = |stage: ExportStage, attempt: u32| {
+        if stage == ExportStage::BeforeSharedLock && attempt == 1 {
+            sealed_scrub_in_child(&db);
+        }
+    };
+    let outcome = ex
+        .export_opts(
+            "bundle",
+            Opts {
+                observer: Some(&observe),
+                ..Opts::default()
+            },
+        )
+        .expect("export");
+    assert_eq!(outcome.attempts, 2, "the first bundle was discarded");
+    let bundle = ex.bundle("bundle");
+    let row = bundle
+        .rows()
+        .into_iter()
+        .find(|r| r["id"] == 1)
+        .expect("row 1");
+    assert!(
+        row.get("pc").is_some() && row.get("salt").is_none(),
+        "{row}"
+    );
+    assert!(!contains(&bundle.everything(), &format!("{PAYLOAD}-1")));
+}
+
+#[test]
+fn an_expiry_receipted_under_a_running_export_discards_it_and_the_retry_ships_the_range() {
+    let ex = Ex::with_expiry_sealer();
+    ex.put(1..=4);
+    ex.start();
+    ex.settle();
+    ex.fx.rotate(2);
+    let observe = |stage: ExportStage, attempt: u32| {
+        if stage == ExportStage::BeforeSharedLock && attempt == 1 {
+            // The pass stops where a kill would: the receipt is committed, nothing is finished.
+            let _hook = HookGuard::stop_at(Step::AfterReceipted);
+            let _ = ex.fx.log.expire_segments(KEEP, NOW);
+        }
+    };
+    let outcome = ex
+        .export_opts(
+            "bundle",
+            Opts {
+                observer: Some(&observe),
+                ..Opts::default()
+            },
+        )
+        .expect("export");
+    assert_eq!(
+        outcome.attempts, 2,
+        "the receipt of an expiry moves the registry generation, so the first bundle is discarded"
+    );
+    let bundle = ex.bundle("bundle");
+    assert!(
+        bundle
+            .text("receipts.jsonl")
+            .contains("\"type\":\"expiry\""),
+        "the expiry receipt ships with its range"
+    );
+    assert!(
+        bundle
+            .rows()
+            .iter()
+            .any(|r| r["t"] == "range" && r["last_id"] == 2),
+        "the expired segment is a range record"
+    );
+    assert!(
+        bundle
+            .rows()
+            .iter()
+            .all(|r| r.get("id").is_none_or(|id| id.as_i64() > Some(2))),
+        "no row of the expired segment ships"
+    );
+}
+
+#[test]
+fn a_rotation_during_an_export_discards_it_and_the_retry_ships_the_new_segment() {
+    let ex = started(4);
+    let observe = |stage: ExportStage, attempt: u32| {
+        if stage == ExportStage::BeforeSharedLock && attempt == 1 {
+            ex.fx.rotate(2);
+        }
+    };
+    let outcome = ex
+        .export_opts(
+            "bundle",
+            Opts {
+                observer: Some(&observe),
+                ..Opts::default()
+            },
+        )
+        .expect("export");
+    assert_eq!(
+        outcome.attempts, 2,
+        "a rotation moves the registry generation"
+    );
+    assert!(
+        ex.bundle("bundle")
+            .names()
+            .iter()
+            .any(|n| n.starts_with("manifests/")),
+        "the retry ships the manifest of the segment sealed meanwhile"
+    );
+}
+
+#[test]
+fn a_second_export_while_one_runs_is_a_typed_conflict_and_the_first_still_publishes() {
+    let ex = started(3);
+    let second: RefCell<Option<ExportError>> = RefCell::new(None);
+    let observe = |stage: ExportStage, attempt: u32| {
+        if stage == ExportStage::PartialWritten && attempt == 1 {
+            *second.borrow_mut() = ex.export("second").err();
+        }
+    };
+    ex.export_opts(
+        "first",
+        Opts {
+            observer: Some(&observe),
+            ..Opts::default()
+        },
+    )
+    .expect("the first export");
+    let refused = second.into_inner().expect("the second export was refused");
+    assert_eq!(refused.code(), "evidence_export_busy", "{refused}");
+    assert!(ex.out.join("first").is_dir());
+    assert!(!ex.out.join("second").exists() && !ex.out.join("second.partial").exists());
 }
 
 #[test]

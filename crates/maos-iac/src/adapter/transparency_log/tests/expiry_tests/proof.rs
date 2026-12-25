@@ -443,8 +443,8 @@ fn the_expiry_leaves_every_leaf_and_every_signed_head_as_they_were() {
     assert_eq!(after.signed_size, before.signed_size);
     assert_eq!(
         after.registry_generation,
-        before.registry_generation + 1,
-        "the registry change discards a window in flight"
+        before.registry_generation + 2,
+        "the receipt (an export reads it) and the finish each discard a window in flight"
     );
     let reader = fx.reader();
     let mut statement = reader

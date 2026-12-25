@@ -3,6 +3,7 @@
 
 use super::*;
 use std::cell::Cell;
+use std::process::Command;
 
 fn refused(result: Result<ExportOutcome, ExportError>) -> ExportError {
     match result {
@@ -195,4 +196,172 @@ fn an_export_never_replaces_a_file_and_leaves_the_existing_one_alone() {
     assert_eq!(error.code(), "evidence_export_write_failed", "{error}");
     assert_eq!(std::fs::read(ex.out.join("taken")).expect("kept"), b"mine");
     assert!(!ex.out.join("taken.partial").exists());
+}
+
+fn audit_bundle_refusal(setup: impl FnOnce(&Path) -> PathBuf) -> ExportError {
+    let ex = started(2);
+    let path = setup(ex.fx.dir.path());
+    let error = refused(ex.export_opts(
+        "bundle",
+        Opts {
+            audit_bundle: Some(path),
+            ..Opts::default()
+        },
+    ));
+    ex.assert_nothing_left();
+    error
+}
+
+fn started(n: u8) -> Ex {
+    let ex = Ex::new();
+    ex.put(1..=n);
+    ex.start();
+    ex.settle();
+    ex
+}
+
+#[test]
+fn an_audit_bundle_path_the_host_cannot_trust_is_refused_and_nothing_is_written() {
+    // A character device: unbounded and never a bundle.
+    let error = audit_bundle_refusal(|_| PathBuf::from("/dev/zero"));
+    assert_eq!(error.code(), "evidence_export_write_failed", "{error}");
+    // A relative name is resolved by nobody.
+    let error = audit_bundle_refusal(|_| PathBuf::from("audit-bundle.v1.json"));
+    assert!(error.to_string().contains("not absolute"), "{error}");
+    // A symbolic link to a valid bundle: never followed.
+    let error = audit_bundle_refusal(|dir| {
+        let real = dir.join("real.json");
+        std::fs::write(&real, br#"{"schema_version":"maos.audit-bundle.v1"}"#).expect("write");
+        let link = dir.join("link.json");
+        std::os::unix::fs::symlink(&real, &link).expect("link");
+        link
+    });
+    assert_eq!(error.code(), "evidence_export_write_failed", "{error}");
+    // A FIFO: refused without blocking.
+    let error = audit_bundle_refusal(|dir| {
+        let fifo = dir.join("fifo.json");
+        assert!(Command::new("mkfifo")
+            .arg(&fifo)
+            .status()
+            .expect("mkfifo")
+            .success());
+        fifo
+    });
+    assert!(error.to_string().contains("not a regular file"), "{error}");
+    // A file that is not an audit bundle.
+    let error = audit_bundle_refusal(|dir| {
+        let other = dir.join("other.json");
+        std::fs::write(&other, br#"{"schema_version":"something.else"}"#).expect("write");
+        other
+    });
+    assert!(
+        error.to_string().contains("maos.audit-bundle.v1"),
+        "{error}"
+    );
+    let error = audit_bundle_refusal(|dir| {
+        let junk = dir.join("junk.json");
+        std::fs::write(&junk, b"\x00\x01 not json").expect("write");
+        junk
+    });
+    assert!(error.to_string().contains("not JSON"), "{error}");
+}
+
+#[test]
+fn a_valid_audit_bundle_ships_as_a_signed_member() {
+    let ex = started(2);
+    let path = ex.fx.dir.path().join("audit.json");
+    std::fs::write(&path, br#"{"schema_version":"maos.audit-bundle.v1","x":1}"#).expect("write");
+    ex.export_opts(
+        "bundle",
+        Opts {
+            audit_bundle: Some(path),
+            ..Opts::default()
+        },
+    )
+    .expect("export");
+    let bundle = ex.bundle("bundle");
+    assert!(bundle.text("audit-bundle.v1.json").contains("\"x\":1"));
+    assert!(bundle.index()["files"]
+        .as_array()
+        .expect("files")
+        .iter()
+        .any(|f| f["path"] == "audit-bundle.v1.json"));
+}
+
+#[test]
+fn an_export_that_cannot_fit_is_refused_before_anything_is_written() {
+    let ex = started(2);
+    let db = ex.fx.db.clone();
+    let check = move |note: &[u8]| check_from_store(&db, note);
+    let mut request = ExportRequest::new(ex.out.join("bundle"), &check);
+    request.wait = Duration::ZERO;
+    request.reserve_bytes = u64::MAX / 4;
+    let error = refused(ex.fx.log.export_evidence(&request));
+    assert_eq!(error.code(), "evidence_export_no_space", "{error}");
+    ex.assert_nothing_left();
+}
+
+#[test]
+fn a_relative_out_is_refused_by_the_host() {
+    let ex = started(2);
+    let db = ex.fx.db.clone();
+    let check = move |note: &[u8]| check_from_store(&db, note);
+    let mut request = ExportRequest::new(PathBuf::from("relative-bundle"), &check);
+    request.wait = Duration::ZERO;
+    let error = refused(ex.fx.log.export_evidence(&request));
+    assert!(
+        error.to_string().contains("not an absolute path"),
+        "{error}"
+    );
+    assert!(!Path::new("relative-bundle").exists());
+}
+
+#[test]
+fn a_foreign_partial_next_to_the_out_is_never_removed_by_a_refused_tar_export() {
+    let ex = started(2);
+    let foreign = ex.out.join("bundle.tar.partial");
+    std::fs::write(&foreign, b"someone else's file").expect("foreign");
+    let error = refused(ex.export("bundle.tar"));
+    assert_eq!(error.code(), "evidence_export_write_failed", "{error}");
+    assert_eq!(
+        std::fs::read(&foreign).expect("still there"),
+        b"someone else's file"
+    );
+    let leftovers: Vec<_> = std::fs::read_dir(&ex.out)
+        .expect("dir")
+        .map(|e| e.expect("entry").file_name().to_string_lossy().into_owned())
+        .collect();
+    assert_eq!(
+        leftovers,
+        vec!["bundle.tar.partial".to_owned()],
+        "{leftovers:?}"
+    );
+}
+
+#[test]
+fn an_output_that_appears_during_the_export_is_never_replaced() {
+    let ex = started(2);
+    let out = ex.out.join("bundle");
+    let observe = |stage: ExportStage, _attempt: u32| {
+        if stage == ExportStage::AfterSharedLock {
+            // An empty directory is the one thing a plain `rename` would silently replace.
+            std::fs::create_dir(&out).expect("appeared");
+        }
+    };
+    let error = refused(ex.export_opts(
+        "bundle",
+        Opts {
+            observer: Some(&observe),
+            ..Opts::default()
+        },
+    ));
+    assert!(
+        error.to_string().contains("appeared while the export ran"),
+        "{error}"
+    );
+    assert!(
+        std::fs::read_dir(&out).expect("kept").next().is_none(),
+        "the directory stands"
+    );
+    assert!(!ex.out.join("bundle.partial").exists());
 }

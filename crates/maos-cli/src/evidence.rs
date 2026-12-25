@@ -124,8 +124,8 @@ pub fn export_report(outcome: &ExportOutcome) -> serde_json::Value {
         "path": outcome.path.to_string_lossy(),
         "form": format!("{:?}", outcome.form).to_ascii_lowercase(),
         "head_size": outcome.head_size,
-        "head_root": maos_tlog_hex(&outcome.head_root),
-        "members": outcome.members.len(),
+        "head_root": hex::encode(outcome.head_root),
+        "members": outcome.members,
         "attempts": outcome.attempts,
         "warning": EXPORT_WARNING,
     })
@@ -198,7 +198,7 @@ pub(crate) fn checkpoint() -> ExitCode {
                 "{}",
                 serde_json::json!({
                     "size": head.size,
-                    "root": maos_tlog_hex(&head.root),
+                    "root": hex::encode(head.root),
                 })
             );
             ExitCode::SUCCESS
@@ -321,7 +321,7 @@ pub(crate) fn new_origin() -> ExitCode {
     eprintln!(
         "maosctl: audit new-origin — continuity with every earlier head has ended; the new origin \
          is maos/tlog/v1/{}",
-        maos_tlog_hex(&origin.activation.log_id)
+        hex::encode(origin.activation.log_id)
     );
     let recorder = Arc::clone(&signer);
     match tl.start_evidence(EvidenceMode::Attach, signer, &move || {
@@ -361,10 +361,6 @@ fn log_id_of(text: &str) -> Option<[u8; 16]> {
         *byte = u8::from_str_radix(&text[2 * i..2 * i + 2], 16).ok()?;
     }
     Some(out)
-}
-
-fn maos_tlog_hex(bytes: &[u8]) -> String {
-    bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
 /// `maosctl audit export-evidence --out <dir|tar|tar.gz> [--audit-bundle <file>] [--since <note>]`:

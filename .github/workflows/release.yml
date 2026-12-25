@@ -425,20 +425,31 @@ jobs:
           # job before `Create GitHub Release`.
           python3 packaging/verify-release.py --directory dist --pubkey "$MAOS_RELEASE_PUBKEY" --require-evidence
           python3 packaging/release-evidence.py check --dist-dir dist --sums SHA256SUMS --sums SHA256SUMS-packages --targets x86_64-unknown-linux-gnu,aarch64-unknown-linux-gnu,aarch64-apple-darwin
-      - name: Verify a real Host run offline and record the verified share (Story 36.3, E36-REQ-24, E36-REQ-58)
+      - name: Verify a real Host run offline, record the verified share and sign the record (Story 36.3, E36-REQ-24, E36-REQ-58)
         env:
           MAOS_JOURNEY_EVIDENCE_OUT: ${{ runner.temp }}/evidence-real-run
+          RELEASE_SIGNING_KEY: ${{ secrets.RELEASE_SIGNING_KEY }}
+          MAOS_RELEASE_PUBKEY: ${{ secrets.MAOS_RELEASE_PUBKEY }}
         run: |
           set -euo pipefail
-          # The journey runs a real `maos serve` with hello-spirit under strict replay (no paid call), exports bundles
-          # and writes them with their trust files to the directory above. The standalone verifier then checks each
-          # one; below 100% of the denominator for the fresh Host's bundle, or any case that does not match what it
-          # expects, fails the job before it publishes. The share is recorded in the release.
+          # The journey runs a real `maos serve` and a real `maos shell` (hello-spirit) under strict replay (no paid
+          # call), exports bundles and writes them with their trust files to the directory above. The standalone
+          # verifier then checks each one. This step names what must hold, whatever the journey wrote: the case
+          # `fresh` verifies with exit 0 at 100.0000 of the head and of the accounted denominator.
+          # The journey runs the DEBUG binaries of this workspace (`cargo build`, dev profile): the record says
+          # so, because the release archives are not what ran.
           cargo build --locked -p maos-bin --bin maos
           cargo build --locked -p maos-cli --bin maosctl
           cargo test --locked -p maos-journey-test --test evidence_core_36 -- --test-threads=1
-          python3 packaging/evidence-real-run.py --cases "$MAOS_JOURNEY_EVIDENCE_OUT" --record dist/evidence-real-run.json
+          python3 packaging/evidence-real-run.py --cases "$MAOS_JOURNEY_EVIDENCE_OUT" --record dist/evidence-real-run.json \
+            --build "dev-profile binaries of commit $GITHUB_SHA built by cargo build --locked -p maos-bin -p maos-cli, not the release archives"
+          jq -e '.cases.fresh.exit == 0 and .cases.fresh.of_head == "100.0000" and .cases.fresh.of_accounted == "100.0000" and .verified_share == "100.0000"' dist/evidence-real-run.json
+          jq -e '.cases["activated-over-rows"].exit == 3 and .cases["no-note"].exit == 1' dist/evidence-real-run.json
           cat dist/evidence-real-run.json
+          # The record is covered by a signature: its digest in a sums file signed with the release key.
+          (cd dist && sha256sum evidence-real-run.json > SHA256SUMS-evidence-real-run)
+          cargo run --locked -p xtask -- release-verify --sign --key-env RELEASE_SIGNING_KEY --sha256sums dist/SHA256SUMS-evidence-real-run --output dist/SHA256SUMS-evidence-real-run.sig
+          cargo run --locked -p xtask -- release-verify --verify --sha256sums dist/SHA256SUMS-evidence-real-run --sig dist/SHA256SUMS-evidence-real-run.sig --artifacts-dir dist
       - name: Require the release notes file (rc and GA tags only)
         id: notes
         if: steps.tag.outputs.kind == 'rc' || steps.tag.outputs.kind == 'ga'
@@ -513,6 +524,8 @@ jobs:
             dist/*.cdx.json
             dist/*.provenance.intoto.json
             dist/evidence-real-run.json
+            dist/SHA256SUMS-evidence-real-run
+            dist/SHA256SUMS-evidence-real-run.sig
           fail_on_unmatched_files: true
           # The committed notes (`docs/release/<tag>.md`) come first; GitHub's generated
           # notes are appended after them (the action prepends `body` to the generated text).

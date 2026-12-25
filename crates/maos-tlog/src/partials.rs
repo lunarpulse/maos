@@ -106,6 +106,67 @@ impl Drop for Registration {
     }
 }
 
+/// Rename `from` to `to` and fail with `AlreadyExists` when `to` exists (`renameat2` with
+/// `RENAME_NOREPLACE`): the file system decides, so nothing is replaced between a check and the
+/// rename.
+///
+/// # Errors
+/// `AlreadyExists` when `to` exists; any other rename error.
+pub fn rename_noreplace(from: &Path, to: &Path) -> io::Result<()> {
+    rustix::fs::renameat_with(
+        rustix::fs::CWD,
+        from,
+        rustix::fs::CWD,
+        to,
+        rustix::fs::RenameFlags::NOREPLACE,
+    )
+    .map_err(errno)
+}
+
+/// The one export of this audit directory that runs at a time: an exclusive, non-blocking flock
+/// on `<audit>/exports/export.lock`, held for the life of the value (and released by the kernel
+/// when the holder dies).
+#[derive(Debug)]
+pub struct ExportLock {
+    _file: File,
+}
+
+impl ExportLock {
+    /// Take the lock, or `Ok(None)` when another export holds it.
+    ///
+    /// # Errors
+    /// The exports directory or the lock file cannot be created.
+    pub fn try_acquire(audit_dir: &Path) -> io::Result<Option<Self>> {
+        let dir = audit_dir.join(EXPORTS_DIR);
+        match std::fs::create_dir(&dir) {
+            Ok(()) => {}
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
+            Err(error) => return Err(error),
+        }
+        let file = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .mode(0o600)
+            .open(dir.join("export.lock"))?;
+        match flock(&file, FlockOperation::NonBlockingLockExclusive) {
+            Ok(()) => Ok(Some(Self { _file: file })),
+            Err(rustix::io::Errno::WOULDBLOCK) => Ok(None),
+            Err(other) => Err(errno(other)),
+        }
+    }
+}
+
+/// The bytes an unprivileged writer can still use on the file system that holds `path`.
+///
+/// # Errors
+/// `path` does not exist or the file system cannot be queried.
+pub fn available_bytes(path: &Path) -> io::Result<u64> {
+    let stat = rustix::fs::statvfs(path).map_err(errno)?;
+    Ok(stat.f_bavail.saturating_mul(stat.f_frsize))
+}
+
 /// Open `path` for reading only when it is a regular file that is not a symbolic link: the open
 /// never blocks on a FIFO and never follows a link, and the opened handle itself is checked
 /// (`fstat`), so a swap after a path check changes nothing.
@@ -149,12 +210,54 @@ fn remove_artifact(path: &Path) -> io::Result<()> {
     }
 }
 
+/// Act on one marker the caller opened: take its flock without waiting, check that the open file is
+/// still the one at `path` (another cleaner may have removed it, and its exporter's names may be a
+/// live exporter's by now), and remove the artifacts it lists and then the marker. `Ok(true)` when
+/// the marker was cleaned; `Ok(false)` when it is a live exporter's or no longer ours.
+pub(crate) fn clean_marker(
+    path: &Path,
+    mut file: File,
+    failed: &mut Option<io::Error>,
+) -> io::Result<bool> {
+    match flock(&file, FlockOperation::NonBlockingLockExclusive) {
+        Ok(()) => {}
+        Err(rustix::io::Errno::WOULDBLOCK) => return Ok(false),
+        Err(other) => return Err(errno(other)),
+    }
+    // The lock on an unlinked inode protects nothing: only the file still at the path is ours.
+    let same = std::fs::metadata(path).is_ok_and(|on_disk| {
+        file.metadata()
+            .is_ok_and(|held| held.dev() == on_disk.dev() && held.ino() == on_disk.ino())
+    });
+    if !same {
+        return Ok(false);
+    }
+    let mut text = String::new();
+    if file.read_to_string(&mut text).is_err() {
+        return Ok(false);
+    }
+    let mut complete = true;
+    for line in text.lines().filter(|line| !line.is_empty()) {
+        if let Err(error) = remove_artifact(Path::new(line)) {
+            complete = false;
+            failed.get_or_insert(error);
+        }
+    }
+    if complete {
+        // Removed while the flock is still ours.
+        let _ = std::fs::remove_file(path);
+    }
+    Ok(complete)
+}
+
 /// Remove the artifacts of every dead exporter of `audit_dir` and their markers. Returns how many
 /// exporters it cleaned up. A marker whose flock another process holds belongs to a live exporter
 /// and is left alone.
 ///
 /// # Errors
-/// The exports directory cannot be read (a missing one is no error).
+/// The exports directory cannot be read (a missing one is no error), or an artifact of a dead
+/// exporter could not be removed (the first such error, after every exporter was tried; its marker
+/// stays, so the next cleaner tries again).
 pub fn remove_stale(audit_dir: &Path) -> io::Result<usize> {
     let dir = audit_dir.join(EXPORTS_DIR);
     let entries = match std::fs::read_dir(&dir) {
@@ -163,6 +266,7 @@ pub fn remove_stale(audit_dir: &Path) -> io::Result<usize> {
         Err(error) => return Err(error),
     };
     let mut cleaned = 0;
+    let mut failed: Option<io::Error> = None;
     for entry in entries {
         let path = entry?.path();
         if !path
@@ -171,27 +275,15 @@ pub fn remove_stale(audit_dir: &Path) -> io::Result<usize> {
         {
             continue;
         }
-        let Ok(mut file) = OpenOptions::new().read(true).open(&path) else {
+        let Ok(file) = OpenOptions::new().read(true).open(&path) else {
             continue;
         };
-        match flock(&file, FlockOperation::NonBlockingLockExclusive) {
-            Ok(()) => {}
-            Err(rustix::io::Errno::WOULDBLOCK) => continue,
-            Err(other) => return Err(errno(other)),
-        }
-        let mut text = String::new();
-        if file.read_to_string(&mut text).is_err() {
-            continue;
-        }
-        let mut complete = true;
-        for line in text.lines().filter(|line| !line.is_empty()) {
-            complete &= remove_artifact(Path::new(line)).is_ok();
-        }
-        if complete {
-            // Removed while the flock is still ours.
-            let _ = std::fs::remove_file(&path);
+        if clean_marker(&path, file, &mut failed)? {
             cleaned += 1;
         }
     }
-    Ok(cleaned)
+    match failed {
+        Some(error) => Err(error),
+        None => Ok(cleaned),
+    }
 }

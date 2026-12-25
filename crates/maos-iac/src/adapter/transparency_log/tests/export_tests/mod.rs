@@ -124,6 +124,28 @@ impl Ex {
         Self { fx, key, out }
     }
 
+    /// As [`Ex::new`], with the segment sealer of the expiry fixtures: its manifests name their row
+    /// ids and carry a signature its verifier accepts, which an expiry requires.
+    pub fn with_expiry_sealer() -> Self {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let db = dir.path().join("transparency.sqlite");
+        let log = super::scrub_tests::open_adapter(&db);
+        log.install_segment_sealer(super::expiry_tests::TestSealer::new())
+            .expect("sealer");
+        let fx = Fx {
+            dir,
+            db,
+            log,
+            signer: super::scrub_tests::TestSigner::new(5),
+            cycle_key: super::scrub_tests::TestSigner::new(5),
+            sealer: super::scrub_tests::TestSealer::new(),
+        };
+        let key = Key::new(fx.dir.path());
+        let out = fx.dir.path().join("bundles");
+        std::fs::create_dir_all(&out).expect("bundles dir");
+        Self { fx, key, out }
+    }
+
     /// Activate the store (the rows already in the log are backfilled), without leafing any row.
     pub fn start(&self) {
         match self
@@ -188,7 +210,11 @@ impl Ex {
             .collect();
         assert!(left.is_empty(), "an export left {left:?}");
         let markers = std::fs::read_dir(self.fx.dir.path().join(maos_tlog::partials::EXPORTS_DIR))
-            .map(|d| d.count())
+            .map(|d| {
+                d.filter_map(Result::ok)
+                    .filter(|e| e.file_name().to_string_lossy().ends_with(".marker"))
+                    .count()
+            })
             .unwrap_or(0);
         assert_eq!(markers, 0, "an export left its marker");
     }
