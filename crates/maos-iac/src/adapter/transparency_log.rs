@@ -1254,6 +1254,8 @@ impl TransparencyLogAdapter {
         let conn = Connection::open_in_memory().expect("in-memory SQLite must succeed");
         conn.execute_batch(SCHEMA_SQL)
             .expect("schema init must succeed");
+        task_claims::register_writer_for_memory(&conn)
+            .expect("in-memory writer function registration must succeed");
         task_claims::ensure_claims(&conn).expect("in-memory task claim schema init must succeed");
         conn.execute_batch(
             "CREATE INDEX idx_tlog_correlation ON transparency_log(correlation_id, timestamp_ns)",

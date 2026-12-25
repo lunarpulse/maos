@@ -30,6 +30,9 @@ use super::{DirectedTasks, RowWrite, TaskRecord};
 /// How often a running pump looks for claims whose replay window has passed.
 const CLAIM_SWEEP_INTERVAL_NS: u64 = 600_000_000_000;
 
+/// The most tasks one sweep retires.
+const SWEEP_PASS_CAP: usize = 256;
+
 /// What a reconciliation pass did, task ids only.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Reconciled {
@@ -52,8 +55,10 @@ impl DirectedTasks {
         task_id: &str,
         write: RowWrite,
     ) -> Result<(), maos_task_store::StoreError> {
+        // The event is recorded once per task, also when the row was found by its claim: a kill between the append's
+        // commit and its event leaves a row with no event, and the boot that finds it records the event then.
+        store.trace_event_once("acceptance_append", task_id);
         if write == RowWrite::Written {
-            store.trace_event("acceptance_append", Some(task_id));
             #[cfg(feature = "crash-points")]
             crate::crash_points::kill_point_with(
                 crate::crash_points::AUDIT_APPEND_ONCE_AFTER_COMMIT,
@@ -186,16 +191,26 @@ impl DirectedTasks {
                 return Vec::new();
             }
         };
+        // One pass retires at most SWEEP_PASS_CAP tasks (three synced transactions each); the rest wait for the
+        // next pass, so a day-eight boot or a sweep after a busy week never stalls a Spirit's queue for long.
         due.iter()
+            .take(SWEEP_PASS_CAP)
             .filter(|view| self.retire_claims_of(store, view))
             .map(|view| view.task_id.clone())
             .collect()
     }
 
-    /// The pump's idle hook: sweep at most every [`CLAIM_SWEEP_INTERVAL_NS`], once across all pumps, and only in
-    /// the root that adopts the Host's tasks.
+    /// Switch the pumps' periodic sweep on or off (on by default). Only a test that simulates a kill between
+    /// retirement steps turns it off.
+    pub fn set_sweeps(&self, on: bool) {
+        self.sweeps_on.store(on, Ordering::SeqCst);
+    }
+
+    /// The pump's idle hook: sweep at most every [`CLAIM_SWEEP_INTERVAL_NS`], once across all pumps, in every root
+    /// whose intake is open (a root with no store has no claims to retire: `sweep_claims` returns at once), so the
+    /// claims of tasks a door-only root accepted retire too. A test switches it off with [`Self::set_sweeps`].
     pub(super) fn maybe_sweep(&self) {
-        if !self.adopts_backlog.load(Ordering::SeqCst) {
+        if !self.sweeps_on.load(Ordering::SeqCst) {
             return;
         }
         let now = self.host.now_ns();

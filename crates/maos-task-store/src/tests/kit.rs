@@ -197,3 +197,16 @@ impl ManualClock {
         self.0.load(Ordering::SeqCst)
     }
 }
+
+/// Begin an attempt on a task whose acceptance row the test treats as logged: the store starts only tasks that carry
+/// the marker, so the tests that are not about the marker set it first.
+pub(super) trait BeginLogged {
+    fn begin_logged(&self, task_id: &str) -> Result<Option<crate::Attempt>, StoreError>;
+}
+
+impl BeginLogged for TaskStore {
+    fn begin_logged(&self, task_id: &str) -> Result<Option<crate::Attempt>, StoreError> {
+        self.mark_acceptance_logged(task_id)?;
+        self.begin_attempt(task_id)
+    }
+}

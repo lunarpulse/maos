@@ -1,6 +1,6 @@
 //! Story 43.5's store side: attempts with their own ids and the dispatch marker.
 
-use super::kit::{count, request, Fixture};
+use super::kit::{BeginLogged, count, request, Fixture};
 use crate::{Ended, Proposal, StoredState};
 
 /// Each attempt has an id of its own: never the task's, never one an earlier attempt had, and the task reads
@@ -11,7 +11,7 @@ fn each_attempt_has_its_own_id_and_a_retry_never_reuses_one() {
     let store = fixture.open();
     let task = store.accept(&request("a", None)).expect("accept");
     let first = store
-        .begin_attempt(&task.task_id)
+        .begin_logged(&task.task_id)
         .expect("begin")
         .expect("the first attempt");
     assert_eq!(first.n, 1);
@@ -23,7 +23,7 @@ fn each_attempt_has_its_own_id_and_a_retry_never_reuses_one() {
 
     assert!(
         store
-            .begin_attempt(&task.task_id)
+            .begin_logged(&task.task_id)
             .expect("begin")
             .is_none(),
         "an attempt in flight blocks another"
@@ -32,7 +32,7 @@ fn each_attempt_has_its_own_id_and_a_retry_never_reuses_one() {
         .abandon_attempt(&task.task_id, &first.attempt_id, "abandoned")
         .expect("abandon"));
     let second = store
-        .begin_attempt(&task.task_id)
+        .begin_logged(&task.task_id)
         .expect("begin")
         .expect("the second attempt");
     assert_eq!(second.n, 2);
@@ -59,12 +59,12 @@ fn only_an_accepted_task_begins_an_attempt_and_it_copies_the_class() {
     store
         .fail_unstarted(&task.task_id, "spirit_unloaded")
         .expect("end");
-    assert!(store.begin_attempt(&task.task_id).unwrap().is_none());
-    assert!(store.begin_attempt("01NOSUCHTASK").unwrap().is_none());
+    assert!(store.begin_logged(&task.task_id).unwrap().is_none());
+    assert!(store.begin_logged("01NOSUCHTASK").unwrap().is_none());
     assert_eq!(count(&store, "attempt"), 0);
 
     let live = store.accept(&request("b", None)).expect("accept");
-    let attempt = store.begin_attempt(&live.task_id).unwrap().unwrap();
+    let attempt = store.begin_logged(&live.task_id).unwrap().unwrap();
     assert_eq!(attempt.class_id, "installed.worker");
 }
 
@@ -76,7 +76,7 @@ fn the_dispatch_marker_is_a_store_commit_for_the_current_attempt_only() {
     let store = fixture.open();
     let task = store.accept(&request("a", None)).expect("accept");
     let other = store.accept(&request("b", None)).expect("accept");
-    let first = store.begin_attempt(&task.task_id).unwrap().unwrap();
+    let first = store.begin_logged(&task.task_id).unwrap().unwrap();
     assert_eq!(store.dispatches_possible(&task.task_id).unwrap(), 0);
     assert!(
         !store.mark_dispatching(&other.task_id, &first.attempt_id).unwrap(),
@@ -93,7 +93,7 @@ fn the_dispatch_marker_is_a_store_commit_for_the_current_attempt_only() {
         !store.mark_dispatching(&task.task_id, &first.attempt_id).unwrap(),
         "an ended attempt takes no marker"
     );
-    let second = store.begin_attempt(&task.task_id).unwrap().unwrap();
+    let second = store.begin_logged(&task.task_id).unwrap().unwrap();
     assert!(store.mark_dispatching(&task.task_id, &second.attempt_id).unwrap());
     assert_eq!(store.dispatches_possible(&task.task_id).unwrap(), 2);
     assert!(
@@ -108,7 +108,7 @@ fn the_terminal_commit_ends_the_attempt_in_flight() {
     let fixture = Fixture::new();
     let store = fixture.open();
     let task = store.accept(&request("a", None)).expect("accept");
-    let attempt = store.begin_attempt(&task.task_id).unwrap().unwrap();
+    let attempt = store.begin_logged(&task.task_id).unwrap().unwrap();
     store.mark_dispatching(&task.task_id, &attempt.attempt_id).unwrap();
     let ended = store
         .terminalize(&task.task_id, &Proposal::failed("dispatch_refused"))
@@ -121,5 +121,17 @@ fn the_terminal_commit_ends_the_attempt_in_flight() {
     assert!(!store
         .abandon_attempt(&task.task_id, &attempt.attempt_id, "abandoned")
         .unwrap());
+    assert!(store.begin_logged(&task.task_id).unwrap().is_none());
+}
+
+/// The marker rule is the store's: a task whose acceptance row is not logged begins no attempt, whoever asks.
+#[test]
+fn a_task_without_its_acceptance_marker_begins_no_attempt() {
+    let fixture = Fixture::new();
+    let store = fixture.open();
+    let task = store.accept(&request("a", None)).expect("accept");
     assert!(store.begin_attempt(&task.task_id).unwrap().is_none());
+    assert_eq!(count(&store, "attempt"), 0);
+    store.mark_acceptance_logged(&task.task_id).unwrap();
+    assert!(store.begin_attempt(&task.task_id).unwrap().is_some());
 }

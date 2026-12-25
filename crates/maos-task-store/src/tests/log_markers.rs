@@ -1,7 +1,7 @@
 //! Story 43.4's store side: the two markers, the reads boot reconciliation makes and the two store transactions of
 //! claim retirement.
 
-use super::kit::{request, Fixture, DAY_NS};
+use super::kit::{BeginLogged, request, Fixture, DAY_NS};
 use crate::Proposal;
 
 /// A marker is set by one call and only that call reports it; a task the store does not hold is never marked.
@@ -30,7 +30,7 @@ fn the_terminal_marker_is_taken_only_by_a_terminal_task() {
         !store.mark_terminal_logged(&task.task_id).expect("accepted"),
         "an accepted task has no terminal row"
     );
-    store.begin_attempt(&task.task_id).expect("begin");
+    store.begin_logged(&task.task_id).expect("begin");
     assert!(!store.mark_terminal_logged(&task.task_id).expect("running"));
     store
         .terminalize(&task.task_id, &Proposal::failed("dispatch_refused"))
@@ -102,7 +102,7 @@ fn claims_are_due_after_the_terminal_row_and_the_replay_window_and_not_again_onc
     let store = fixture.open();
     let task = store.accept(&request("a", None)).expect("accept");
     store.mark_acceptance_logged(&task.task_id).unwrap();
-    store.begin_attempt(&task.task_id).unwrap();
+    store.begin_logged(&task.task_id).unwrap();
     store
         .terminalize(&task.task_id, &Proposal::failed("dispatch_refused"))
         .unwrap();
@@ -159,4 +159,38 @@ fn retirement_steps_repeat_safely_and_cannot_skip_the_first() {
     store.finish_claim_retirement(&task.task_id).unwrap();
     let view = store.task(&task.task_id).unwrap().unwrap();
     assert!(view.claims_retiring && view.claims_retired);
+}
+
+/// A kill between the append's commit and its event leaves a row with no event: the boot that finds the row records the
+/// event once, a second boot adds nothing, and a task whose event is not recorded is still absent from the file
+/// (the checker, which reads the file, still fails a trace with a marker and no append).
+#[test]
+fn the_acceptance_event_is_recorded_once_even_when_a_kill_cut_it_off() {
+    use std::sync::Arc;
+    let fixture = Fixture::new();
+    let path = fixture.root.path().join("trace.jsonl");
+    let lines = |path: &std::path::Path| {
+        std::fs::read_to_string(path)
+            .unwrap_or_default()
+            .lines()
+            .filter(|line| line.contains("\"acceptance_append\""))
+            .count()
+    };
+    let task = {
+        let store = fixture
+            .open()
+            .with_trace(Arc::new(crate::trace::JsonLinesTrace::append(&path).unwrap()));
+        let task = store.accept(&request("a", None)).expect("accept");
+        // The Host died after the row's commit and before the event: nothing recorded.
+        assert_eq!(lines(&path), 0);
+        task.task_id
+    };
+    for boot in 1..=2 {
+        let store = fixture
+            .open()
+            .with_trace(Arc::new(crate::trace::JsonLinesTrace::append(&path).unwrap()));
+        store.trace_event_once("acceptance_append", &task);
+        store.trace_event_once("acceptance_append", &task);
+        assert_eq!(lines(&path), 1, "boot {boot}");
+    }
 }

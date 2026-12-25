@@ -16,7 +16,7 @@ use maos_bin::directed_task::{
     TaskRecord, TaskRunner, TaskState, TaskStoreState,
 };
 use maos_bin::task_attempt::{
-    effect_key, is_known_class, may_rerun, AttemptContext, ClassDecl, Effect, RerunInput,
+    effect_key, is_listable_class, may_rerun, AttemptContext, ClassDecl, Effect, RerunInput,
     RerunRefusal, CLASS_MIRA_OPERATOR_TURN, CLASS_MIRA_PEER_FREE_TEXT, CLASS_MIRA_PEER_SIGNAL,
 };
 use maos_domain::invariants::i3::FrameOrigin;
@@ -246,6 +246,7 @@ fn duplicate_frame_id_is_never_reused_on_retry() {
 
     // Attempt 1: the marker and the assignment row committed, then the delivery never happened (the row is there,
     // the counter is rolled back for the test's purposes: what the Spirit received is what is asserted below).
+    store.mark_acceptance_logged(&task).unwrap();
     let first = store.begin_attempt(&task).unwrap().expect("attempt 1");
     assert!(store.mark_dispatching(&task, &first.attempt_id).unwrap());
     let first_id = ulid::Ulid::from_string(&first.attempt_id).unwrap().to_bytes();
@@ -364,6 +365,28 @@ fn the_rerun_gate_refuses_each_unsafe_input_and_allows_one_safe_one() {
     );
 }
 
+/// Story 38.11: a `foreign.<spirit>` class is accepted by the Host file and always effect `unknown`: no operator list
+/// and no count makes it re-runnable.
+#[test]
+fn a_foreign_class_is_never_rerunnable_whatever_the_operator_lists() {
+    let foreign = ClassDecl::unknown("foreign.docker-agent");
+    assert_eq!(foreign.effect, Effect::Unknown);
+    let listed = vec!["foreign.docker-agent".to_owned(), CLASS_MIRA_PEER_SIGNAL.to_owned()];
+    for dispatches in 0..2 {
+        assert_eq!(
+            may_rerun(&RerunInput {
+                class_id: &foreign.id,
+                effect: foreign.effect,
+                replay_safe_classes: &listed,
+                dispatches_possible: dispatches,
+                max_dispatches: 16,
+                requires_assertion: false,
+            }),
+            Err(RerunRefusal::EffectUnknown)
+        );
+    }
+}
+
 /// R6 (expiry, log restored alone): the gate reads the dispatch count from the store. Losing every assignment row
 /// from the log (an expiry, a restore to before the row) leaves the decision as it was, and an unsafe class never
 /// re-runs.
@@ -387,6 +410,7 @@ fn the_decision_reads_the_store_and_the_loss_of_the_log_does_not_change_it() {
         })
         .expect("accept")
         .task_id;
+    store.mark_acceptance_logged(&task).unwrap();
     let attempt = store.begin_attempt(&task).unwrap().unwrap();
     store.mark_dispatching(&task, &attempt.attempt_id).unwrap();
     let id = ulid::Ulid::from_string(&attempt.attempt_id).unwrap().to_bytes();
@@ -509,8 +533,16 @@ fn a_class_is_decided_from_the_input() {
         ClassDecl::unknown("installed.probe"),
         "an installed Spirit has no field for an effect key: never effect-keyed"
     );
-    assert!(is_known_class("installed.probe") && is_known_class(CLASS_MIRA_PEER_SIGNAL));
-    assert!(!is_known_class("native.mira.peer_sign") && !is_known_class("installed."));
+    assert!(is_listable_class(CLASS_MIRA_PEER_SIGNAL) && is_listable_class("foreign.docker-agent"));
+    for never in [
+        "installed.probe",
+        CLASS_MIRA_OPERATOR_TURN,
+        CLASS_MIRA_PEER_FREE_TEXT,
+        "native.mira.peer_sign",
+        "foreign.",
+    ] {
+        assert!(!is_listable_class(never), "{never}");
+    }
 }
 
 /// R6 (no inference port on a re-run): a re-run of a signal attempt completes without the port, which is never
@@ -630,7 +662,11 @@ mod host_keys {
             .expect("a known class");
         assert_eq!(listed.replay_safe_classes, ["native.mira.peer_signal"]);
         assert_eq!(listed.max_dispatches, 3);
+        let foreign = admit("replay_safe_classes = [\"foreign.docker-agent\"]\n").expect("accepted, inert");
+        assert_eq!(foreign.replay_safe_classes, ["foreign.docker-agent"]);
         for text in [
+            "replay_safe_classes = [\"installed.probe\"]\n",
+            "replay_safe_classes = [\"native.mira.peer_free_text\"]\n",
             "replay_safe_classes = [\"native.mira.peer_sign\"]\n",
             "replay_safe_classes = [\"\"]\n",
             "max_dispatches = 0\n",

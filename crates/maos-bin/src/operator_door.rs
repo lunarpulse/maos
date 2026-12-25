@@ -3606,7 +3606,7 @@ impl DoorInner {
             ),
             crate::directed_task::AcceptError::Log(error) => OperatorOutcome::Failed {
                 code: "task_log_failed".into(),
-                detail: format!("{error}; nothing was queued"),
+                detail: format!("{error}; the task was not delivered"),
             },
             // Typed, and no echo of the assertion or of why it failed (Story 23-2 AC3).
             crate::directed_task::AcceptError::AssertionInvalid => OperatorOutcome::Invalid {

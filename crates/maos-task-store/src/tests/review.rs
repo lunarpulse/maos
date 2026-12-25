@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use maos_domain::ports::{KeyManagementPort, KmsError};
 
-use super::kit::{count, door_key, keys_over, request, Fixture, SwitchKms, TestCrypto};
+use super::kit::{BeginLogged, count, door_key, keys_over, request, Fixture, SwitchKms, TestCrypto};
 use crate::crash::{arm_fault_on_this_thread, COMMIT_SYNC_FAULT};
 use crate::model::{is_failure_reason, FAILURE_REASONS};
 use crate::trace::{JsonLinesTrace, TraceSink};
@@ -28,7 +28,7 @@ fn a_fence_raised_while_a_caller_waits_for_the_lock_refuses_that_caller() {
     };
     let starting = {
         let store = Arc::clone(&store);
-        std::thread::spawn(move || store.begin_attempt("01WAITING").map(|_| ()))
+        std::thread::spawn(move || store.begin_logged("01WAITING").map(|_| ()))
     };
     // The waiters reach the lock and park there; only then does the holder raise the fence.
     std::thread::sleep(Duration::from_millis(300));
@@ -131,7 +131,7 @@ fn a_terminal_commit_fits_above_the_accept_cap() {
     while let Ok(done) = store.accept(&request(&format!("{filler}{last}"), None)) {
         last = done.task_id;
     }
-    assert!(store.begin_attempt(&last).expect("begin").is_some());
+    assert!(store.begin_logged(&last).expect("begin").is_some());
     let answer = "a".repeat(60 * 1024);
     let ended = store
         .terminalize(
@@ -264,7 +264,7 @@ fn no_key_port_call_runs_while_the_writer_is_held() {
         .accept(&request("text", Some(door_key("K"))))
         .expect("accept");
     assert!(store
-        .begin_attempt(&accepted.task_id)
+        .begin_logged(&accepted.task_id)
         .expect("begin")
         .is_some());
     store

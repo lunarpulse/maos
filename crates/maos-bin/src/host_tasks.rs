@@ -23,7 +23,7 @@
 //!
 //! `replay_safe_classes` (story 43.5) names the classes of input a recovery may run again after an attempt that
 //! may have been dispatched; absent or empty, no class is re-run. Each entry must be a class this Host knows
-//! ([`crate::task_attempt::is_known_class`]); a class is re-run only if its runner also declares the input
+//! ([`crate::task_attempt::is_listable_class`]); a class is re-run only if its runner also declares the input
 //! `side_effect_free` or `effect_keyed`, so listing `installed.<spirit>` or free text changes nothing. `max_dispatches`
 //! (default 2, at most [`MAX_DISPATCHES_CAP`]) bounds how many attempts of one task may have been dispatched. A bad
 //! value of either is a typed `host_config_setting` refusal at boot. Story 43.8's recovery is the caller of both.
@@ -102,10 +102,10 @@ impl TasksSettings {
             max_dispatches: section.max_dispatches.unwrap_or(defaults.max_dispatches),
         };
         for class in &settings.replay_safe_classes {
-            if !crate::task_attempt::is_known_class(class) {
+            if !crate::task_attempt::is_listable_class(class) {
                 return Err(refuse(
                     HostConfigKind::Setting,
-                    format!("[host.tasks] replay_safe_classes names {class:?}, which is not a class of this Host"),
+                    format!("[host.tasks] replay_safe_classes names {class:?}, which no runner can declare safe to re-run"),
                 ));
             }
         }

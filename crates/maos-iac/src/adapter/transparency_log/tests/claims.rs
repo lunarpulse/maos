@@ -291,3 +291,23 @@ fn the_store_opened_claim_is_written_once() {
     );
     assert_eq!(claims_of(&fx, store), 1);
 }
+
+/// Lock order (`writer_interlock.lock_order`): the erasure flock, the rotation gate, `erasure_holds`, the adapter
+/// mutex, a SQLite write. Append and retirement take the gate and the adapter mutex in that order, so they run with
+/// the flock already held (taking it after them would panic in a test build), and release both: no rank is still
+/// held when they return, so a scrub that takes the flock next does not meet a leaked lock.
+#[test]
+fn append_and_retirement_follow_the_lock_order_and_release_every_lock() {
+    use maos_tlog::erasure_lock::{self, Mode};
+    let fx = Fx::dormant();
+    let dir = fx.db.parent().expect("dir").to_path_buf();
+    {
+        let _flock = erasure_lock::acquire(&dir, Mode::Exclusive).expect("the flock first");
+        append(&fx.log, TASK, TaskEventKind::Accepted).expect("append under the flock");
+        assert!(!erasure_lock::holds_later_lock(), "append released its locks");
+        fx.log.retire_task_claims(TASK, 7).expect("retire under the flock");
+        assert!(!erasure_lock::holds_later_lock(), "retirement released its locks");
+    }
+    // The flock is free again: a scrub-style acquire after the calls succeeds with nothing held.
+    let _again = erasure_lock::acquire(&dir, Mode::Exclusive).expect("the flock after the calls");
+}

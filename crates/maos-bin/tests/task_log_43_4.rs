@@ -304,8 +304,9 @@ fn append_error_fails_task_and_never_delivers() {
     assert_eq!(healthy.rows(&format!("task.{id}:failed")), 1);
 }
 
-/// R5 (uncertain claim table): whether the row exists is not known, so nothing is inserted and the task is fenced
-/// from delivery; the next boot, with a readable table, reconciles it and the task runs once.
+/// R5 (uncertain claim table): whether the row exists is not known, so nothing is inserted and the task is never
+/// delivered; the caller is told the truth (the task is ended `accept_audit_unavailable`, not "nothing was queued"),
+/// and a release cannot queue it.
 #[test]
 fn an_uncertain_claim_table_fences_delivery_and_inserts_nothing() {
     let world = World::new();
@@ -314,22 +315,86 @@ fn an_uncertain_claim_table_fences_delivery_and_inserts_nothing() {
     host.uncertain_accepted.store(true, Ordering::SeqCst);
     let refused = tasks.accept(&operator(), "probe", "fenced", None, None);
     assert!(matches!(refused, Err(AcceptError::Log(_))), "{refused:?}");
-    let pending = world.store.non_terminal().unwrap();
-    assert_eq!(pending.len(), 1, "the task is neither ended nor lost");
-    assert!(!pending[0].acceptance_logged);
-    let id = pending[0].task_id.clone();
-    // A release (the door's answer path) cannot queue it without the marker.
+    let ledger = world.store.ledger().unwrap();
+    assert_eq!(ledger.len(), 1);
+    assert_eq!(
+        ledger[0].terminal_code.as_deref(),
+        Some("failed:accept_audit_unavailable"),
+        "the committed task is ended, so the refusal is true"
+    );
+    let id = ledger[0].task_id.clone();
     tasks.release(&id);
     std::thread::sleep(Duration::from_millis(400));
     assert_eq!(turns.runs.load(Ordering::SeqCst), 0);
     assert_eq!(host.accepted_rows(&id), 0, "nothing was inserted");
+}
 
-    drop(tasks);
+/// A marker that cannot be set after the row was written ends the task as a failed append does: the caller is
+/// refused and the task never runs.
+#[test]
+fn a_marker_that_cannot_be_set_ends_the_task_and_it_never_runs() {
+    let world = World::new();
+    let host = world.host();
+    let (tasks, turns) = world.boot(&host);
+    // Make the marker update fail: drop the column's table privileges by renaming the store's `task` table is not
+    // possible through the handle, so raise the fence after the row: the store refuses every later write.
+    struct FenceAfterRow(Arc<LogHost>, Arc<TaskStore>, std::path::PathBuf);
+    impl TaskHost for FenceAfterRow {
+        fn spirit_state(&self, s: &str) -> SpiritRunState {
+            self.0.spirit_state(s)
+        }
+        fn now_ns(&self) -> u64 {
+            self.0.now_ns()
+        }
+        fn write_accepted(&self, r: &TaskRecord) -> Result<RowWrite, RowError> {
+            let written = self.0.write_accepted(r);
+            let fence = self.2.join("tasks/task-store.fence");
+            let clear = std::fs::read(&fence).expect("fence file");
+            let mut raised = b"maos.task-store.fence.v1\nstate=raised\nreason=planted\n".to_vec();
+            raised.resize(clear.len(), 0);
+            std::fs::write(&fence, raised).expect("raise");
+            let _ = &self.1;
+            written
+        }
+        fn write_terminal(&self, r: &TaskRecord) -> Result<RowWrite, RowError> {
+            self.0.write_terminal(r)
+        }
+        fn write_store_opened(&self, s: &str) -> Result<RowWrite, RowError> {
+            self.0.write_store_opened(s)
+        }
+        fn retire_claims(&self, t: &str, s: &str) -> Result<usize, RowError> {
+            self.0.retire_claims(t, s)
+        }
+        fn reply_result(&self, a: &str) -> Option<(String, u64)> {
+            self.0.reply_result(a)
+        }
+        fn orphan_row(&self, a: &str) -> bool {
+            self.0.orphan_row(a)
+        }
+        fn halt_since(&self, s: &str, n: u64) -> Option<TaskHalt> {
+            self.0.halt_since(s, n)
+        }
+    }
+    let _ = (host, tasks);
     let healthy = world.host();
-    let (restarted, again) = world.boot(&healthy);
-    finished(&restarted, &id);
-    assert_eq!(again.runs.load(Ordering::SeqCst), 1, "delivered once, after the row");
-    assert_eq!(healthy.accepted_rows(&id), 1);
+    let fenced = DirectedTasks::new(
+        Arc::new(FenceAfterRow(
+            healthy,
+            Arc::clone(&world.store),
+            world._dir.path().to_path_buf(),
+        )),
+        TaskStoreState::Open(Arc::clone(&world.store)),
+        TaskLimits::default(),
+    );
+    let refused = fenced.accept(&operator(), "probe", "x", None, None);
+    let Err(AcceptError::Log(detail)) = refused else {
+        panic!("{refused:?}");
+    };
+    assert!(
+        detail.contains("settled by the next start"),
+        "a task that cannot be ended is not reported as never queued: {detail}"
+    );
+    assert_eq!(turns.runs.load(Ordering::SeqCst), 0);
 }
 
 /// R5 (K05): the row and its claim committed and the marker did not. The boot finds the claim, writes no second row
@@ -459,7 +524,7 @@ fn retirement_killed_between_steps_never_fences_a_healthy_task() {
         let host = world.host();
         let (tasks, _turns) = world.boot(&host);
         // The pump's own sweep would finish the retirement behind the test's back: the kill is simulated by hand.
-        tasks.set_adopts_backlog(false);
+        tasks.set_sweeps(false);
         let accepted = tasks
             .accept(&operator(), "probe", "retire me", None, None)
             .expect("accept");

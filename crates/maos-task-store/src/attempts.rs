@@ -68,7 +68,7 @@ impl TaskStore {
         let begun = self.write(|tx| {
             let class_id: Option<String> = tx
                 .query_row(
-                    "SELECT class_id FROM task WHERE task_id = ?1 AND state = 'accepted' AND erasing = 0",
+                    "SELECT class_id FROM task WHERE task_id = ?1 AND state = 'accepted' AND erasing = 0 AND acceptance_logged = 1",
                     [task_id],
                     |row| row.get(0),
                 )
@@ -147,6 +147,8 @@ impl TaskStore {
         Ok(marked)
     }
 
+    /// Kept for story 43.8: recovery is the caller (contract `attempts_and_recovery`); no production caller exists before it.
+    ///
     /// End the current attempt `attempt_id` as `ended` (`abandoned`, `interrupted`) and return the task to
     /// `accepted`, so the next [`Self::begin_attempt`] makes a new attempt with a new id. Conditional on the task
     /// still being `running` on exactly that attempt; `false` otherwise. The attempt row and its marker stay: they
@@ -196,6 +198,8 @@ impl TaskStore {
         rows.collect::<Result<Vec<_>, _>>().map_err(db)
     }
 
+    /// Kept for story 43.8 (recovery reads an attempt by id) and for the tests.
+    ///
     /// One attempt by id.
     ///
     /// # Errors
@@ -212,6 +216,8 @@ impl TaskStore {
             .map_err(db)
     }
 
+    /// Kept for story 43.8: the re-run gate's count.
+    ///
     /// How many attempts of `task_id` have `dispatch_possible = 1`: the count the re-run gate compares with
     /// `max_dispatches`. Read from the store, never from the log.
     ///

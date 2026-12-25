@@ -50,10 +50,16 @@ CREATE TRIGGER IF NOT EXISTS transparency_log_task_events_retire_only
 /// the claim is charged its columns plus 48 bytes (the contract's figure for the claim table's per-row cost).
 pub const CLAIM_OVERHEAD_BYTES: i64 = 40;
 
-/// Create the claim table and its triggers on `conn`, and register `maos_tlog_writer()` on it. A connection from
-/// `open_log_connection` has the function already; registering it again changes nothing, and a plain in-memory
-/// connection gets it here so its retirement can delete.
+/// Create the claim table and its triggers on `conn`. The connection is an opener connection (E36's one registration
+/// of `maos_tlog_writer()`), or the in-memory test connection, which registers the function itself through
+/// [`register_writer_for_memory`].
 pub(super) fn ensure_claims(conn: &Connection) -> rusqlite::Result<()> {
+    conn.execute_batch(CLAIMS_SQL)
+}
+
+/// The in-memory constructor's stand-in for the opener's registration, so a retirement can delete there. Test
+/// adapters only: every file-backed connection comes from `open_log_connection`.
+pub(super) fn register_writer_for_memory(conn: &Connection) -> rusqlite::Result<()> {
     conn.create_scalar_function(
         super::TLOG_WRITER_FUNCTION,
         0,
@@ -61,8 +67,7 @@ pub(super) fn ensure_claims(conn: &Connection) -> rusqlite::Result<()> {
             | FunctionFlags::SQLITE_DETERMINISTIC
             | FunctionFlags::SQLITE_INNOCUOUS,
         |_| Ok(1_i64),
-    )?;
-    conn.execute_batch(CLAIMS_SQL)
+    )
 }
 
 /// The kinds of one-per-task rows. `StoreOpened` names a store, not a task: its task id is `store:<store id>`.

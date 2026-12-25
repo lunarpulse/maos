@@ -22,6 +22,9 @@ pub const CLASS_MIRA_PEER_FREE_TEXT: &str = "native.mira.peer_free_text";
 pub const CLASS_MIRA_OPERATOR_TURN: &str = "native.mira.operator_turn";
 /// Prefix of every installed Spirit's class (`installed.<spirit>`).
 pub const CLASS_INSTALLED_PREFIX: &str = "installed.";
+/// Prefix of a foreign Spirit's class (`foreign.<spirit>`, Docker Agent over ACP, story 38.11): its external effects
+/// cannot be keyed, so it is always effect `unknown` ([`ClassDecl::unknown`]).
+pub const CLASS_FOREIGN_PREFIX: &str = "foreign.";
 
 /// What re-running an input does, as its runner declares it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -69,15 +72,17 @@ pub fn effect_key(task_id: &str, class_id: &str) -> String {
     format!("{task_id}:{class_id}")
 }
 
-/// Whether `id` names a class this Host knows: Mira's three native classes, or an installed Spirit's.
+/// Whether `[host.tasks].replay_safe_classes` may name `id`: a class a runner can declare `side_effect_free` or
+/// `effect_keyed` (today the one constant [`CLASS_MIRA_PEER_SIGNAL`]), or a `foreign.<spirit>` class (story 38.11), which
+/// is accepted so a Host file naming it still loads but is always effect `unknown`: [`may_rerun`] refuses it for every
+/// list and every count. `installed.<spirit>`, Mira's operator turn and free peer text can never be re-run and are not
+/// accepted.
 #[must_use]
-pub fn is_known_class(id: &str) -> bool {
-    matches!(
-        id,
-        CLASS_MIRA_PEER_SIGNAL | CLASS_MIRA_PEER_FREE_TEXT | CLASS_MIRA_OPERATOR_TURN
-    ) || id
-        .strip_prefix(CLASS_INSTALLED_PREFIX)
-        .is_some_and(|spirit| !spirit.is_empty())
+pub fn is_listable_class(id: &str) -> bool {
+    id == CLASS_MIRA_PEER_SIGNAL
+        || id
+            .strip_prefix(CLASS_FOREIGN_PREFIX)
+            .is_some_and(|spirit| !spirit.is_empty())
 }
 
 /// What a runner is handed for one attempt.
@@ -130,6 +135,8 @@ pub struct RerunInput<'a> {
     pub requires_assertion: bool,
 }
 
+/// Kept for story 43.8, whose recovery is its one caller (contract `attempts_and_recovery`); tested here as a table.
+///
 /// May a possibly dispatched attempt be run again? Pure: no clock, no store, no log.
 ///
 /// # Errors

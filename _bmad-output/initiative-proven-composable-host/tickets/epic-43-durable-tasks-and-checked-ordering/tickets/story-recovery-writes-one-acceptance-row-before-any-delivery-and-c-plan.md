@@ -71,7 +71,26 @@ Edited: `transparency_log.rs` (module, schema init at both open paths), `rotatio
 5. **`task_log::...` test names** of the story are the functions `append_error_fails_task_and_never_delivers` and `retirement_killed_between_steps_never_fences_a_healthy_task` in `tests/task_log_43_4.rs`.
 6. **The model.** No change to `TaskOrdering.tla`: acceptance after a terminal commit, the marker, the terminal row and the claim retirement are actions it has; the three-step retirement refines `RetireClaims` and no invariant reads the state between step 2 and step 3.
 
+## Review round 2026-12-25 (Fable, then Main): changes
+
+1. A committed task whose row or marker cannot be settled is ended `accept_audit_unavailable` (an uncertain claim table too); only when the end itself fails does the caller read "accepted, not delivered, settled by the next start". `EndUnstartedOnDrop` and its panicking-fake test are deleted: the append never panics.
+2. The OTel projection ends a window only on the four terminal rows, ignores reply and orphan rows (attempt-keyed) and metadata rows, and lets pid-0 repaired accepts coexist. Test: `maos-telemetry/tests/task_rows_43_4.rs`; hold 23-3.i and 43-4.a (6).
+3. The claim sweep runs in every root whose store is open (`set_sweeps` switches it off for a test); one pass retires at most 256 tasks.
+4. `begin_attempt` starts only a task with `acceptance_logged = 1` (store test `a_task_without_its_acceptance_marker_begins_no_attempt`). The `max_dispatches` bound is passed into `begin_attempt` by 43.8.
+7. `ensure_claims` no longer registers `maos_tlog_writer()`; only the in-memory constructor does.
+9. BREAKING item 3 and 43-4.a (3) now say every task of a 43.3-build store, with pid 0 and the `actor` again.
+11. `acceptance_append` is recorded once per task by `TaskStore::trace_event_once` (also for `AlreadyExists`), so a kill between the append's commit and its event passes at the next boot; a trace with a marker and no append still fails the checker. Test `the_acceptance_event_is_recorded_once_even_when_a_kill_cut_it_off`.
+12. Lock-order test `append_and_retirement_follow_the_lock_order_and_release_every_lock`.
+Kept with a comment, for 43.8: `abandon_attempt`, `attempt`, `dispatches_possible`, `may_rerun`. Kept because tests read them: `task_claim_count`, `ClaimsRetired.released_bytes`, `AttemptContext.effect_key` (the effect-key tests).
+
+### Merge task for 36.2-D (finding 8)
+
+When 36.2-D lands, `maos_tlog::activate::rebuild_store` (`activate.rs`, `insert_state`) resets `tlog_state.store_bytes` to 0 while claims keep their `counted_bytes`. After the merge: make the rebuild charge `SELECT COALESCE(SUM(counted_bytes + 8), 0) FROM transparency_log_task_events` (the cost of a claim is `row_cost(counted_bytes)`), in the rebuild's own transaction. Test to add beside `claims.rs`: `Fx::active()`, append two claims, run the rebuild, assert `store_bytes` equals the two claims' `task_claim_charge`, retire both and assert it returns to 0 and never went below. Planted red: leave the rebuild at 0, then the retirement floors at 0 and `rotation_due` fires early; the test's first assertion fails.
+
 ## Planted reds (to run in the cargo session; none was run)
+
+Added in the review round: marker-failure arm leaves the task accepted (`a_marker_that_cannot_be_set_ends_the_task_and_it_never_runs` fails by its detail text), sweep gated on `adopts_backlog` again (`maos run` root: no test; read `maybe_sweep`), drop `acceptance_logged = 1` from `begin_attempt` (`a_task_without_its_acceptance_marker_begins_no_attempt`), emit `acceptance_append` only on `Written` (`the_acceptance_event_is_recorded_once_even_when_a_kill_cut_it_off`), end a window on a `claims_retired` row (`task_rows_43_4`).
+
 
 | Control | Mutation | Test that must fail |
 |---|---|---|

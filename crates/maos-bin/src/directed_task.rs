@@ -377,25 +377,30 @@ pub fn closed_reason(reason: &str, otherwise: &'static str) -> &'static str {
         .unwrap_or(otherwise)
 }
 
-/// Ends a committed, never-delivered task `accept_audit_unavailable`.
-fn end_unstarted(store: &TaskStore, task_id: &str) {
-    if let Err(store_error) = store.fail_unstarted(task_id, "accept_audit_unavailable") {
-        eprintln!("maos: task {task_id} has no accept row and could not be ended: {store_error}");
+/// Ends a committed, never-delivered task `accept_audit_unavailable`. `true` when the task is ended (by this call or
+/// already).
+fn end_unstarted(store: &TaskStore, task_id: &str) -> bool {
+    match store.fail_unstarted(task_id, "accept_audit_unavailable") {
+        Ok(_) => true,
+        Err(store_error) => {
+            eprintln!(
+                "maos: task {task_id} has no accept row and could not be ended: {store_error}"
+            );
+            false
+        }
     }
 }
 
-/// Runs [`end_unstarted`] when the accept-row write unwinds.
-struct EndUnstartedOnDrop<'a> {
-    store: &'a TaskStore,
-    task_id: &'a str,
-    armed: bool,
-}
-
-impl Drop for EndUnstartedOnDrop<'_> {
-    fn drop(&mut self) {
-        if self.armed {
-            end_unstarted(self.store, self.task_id);
-        }
+/// What a caller is told when a committed task's acceptance row or marker could not be settled: the task is ended
+/// `accept_audit_unavailable` and the error says only that; if it cannot be ended (the store fenced, or the write
+/// failed) the error says the task is accepted and its state is settled by the next boot, never that nothing was queued.
+fn unsettled_accept(store: &TaskStore, task_id: &str, detail: String) -> AcceptError {
+    if end_unstarted(store, task_id) {
+        AcceptError::Log(detail)
+    } else {
+        AcceptError::Log(format!(
+            "{detail}; the task is accepted, not delivered, and its state is settled by the next start"
+        ))
     }
 }
 
@@ -607,6 +612,8 @@ pub struct DirectedTasks {
     recovery_failure: Mutex<Option<StoreError>>,
     /// The Host clock of the last claim sweep (`0` before the first), so one pump in ten minutes does it.
     last_sweep_ns: std::sync::atomic::AtomicU64,
+    /// Whether the pumps sweep for claims due for retirement (see `set_sweeps`).
+    sweeps_on: std::sync::atomic::AtomicBool,
     /// Why a task stays queued, so a hold that lasts is logged once per change.
     holds: HoldLog,
     #[cfg(feature = "online-adapters")]
@@ -637,6 +644,7 @@ impl DirectedTasks {
             adopts_backlog: std::sync::atomic::AtomicBool::new(true),
             recovery_failure: Mutex::new(None),
             last_sweep_ns: std::sync::atomic::AtomicU64::new(0),
+            sweeps_on: std::sync::atomic::AtomicBool::new(true),
             holds: HoldLog::default(),
             #[cfg(feature = "online-adapters")]
             peer_completed: tokio::sync::Notify::new(),
@@ -1176,31 +1184,19 @@ impl DirectedTasks {
             operation_id: Some(acceptance.operation_id.clone()),
             replay_until_ns: None,
         };
-        // The log writer may unwind instead of returning; either way a committed task whose accept
-        // row is missing must be ended, never left accepted and unqueued.
-        let mut unstarted = EndUnstartedOnDrop {
-            store,
-            task_id: &acceptance.task_id,
-            armed: true,
-        };
-        let written = self.host.write_accepted(&record);
-        unstarted.armed = false;
-        match written {
+        match self.host.write_accepted(&record) {
             // The row is in the log (written now, or found by its claim): set the marker. Until it is set the task
-            // is never queued; a failure here leaves it accepted and unqueued, and the next boot sets the marker.
+            // is never queued. A marker that cannot be set ends the task like a failed append.
             Ok(write) => {
                 if let Err(error) = self.confirm_acceptance(store, &acceptance.task_id, write) {
-                    return Err(AcceptError::from_store(&error));
+                    return Err(unsettled_accept(store, &acceptance.task_id, error.to_string()));
                 }
             }
-            // The append failed: nothing was written and the task is ended, never delivered.
-            Err(RowError::Unavailable(error)) => {
-                end_unstarted(store, &acceptance.task_id);
-                return Err(AcceptError::Log(error));
+            // The append failed, or the claim table cannot be read (whether the row exists is not known; nothing was
+            // inserted): the task is ended and never delivered.
+            Err(RowError::Unavailable(error) | RowError::Uncertain(error)) => {
+                return Err(unsettled_accept(store, &acceptance.task_id, error));
             }
-            // The claim table cannot be read: whether the row exists is not known. Nothing was inserted and the
-            // task is fenced from delivery; the next boot reconciles it.
-            Err(RowError::Uncertain(error)) => return Err(AcceptError::Log(error)),
         }
         if let Some(assertion) = assertion {
             self.lock()

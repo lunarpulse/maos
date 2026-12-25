@@ -30,12 +30,19 @@ pub fn global_event(event: &'static str) {
 pub trait TraceSink: Send + Sync {
     /// One event. `task` and `attempt` are present as the event's kind requires.
     fn event(&self, event: &'static str, task: Option<&str>, attempt: Option<&str>);
+
+    /// Whether `event` for `task` was already recorded (in this run or an earlier one of the same file). A sink that
+    /// cannot say answers `false`.
+    fn seen(&self, event: &str, task: Option<&str>) -> bool {
+        let _ = (event, task);
+        false
+    }
 }
 
 /// A sink that appends one JSON line per event to a file. `seq` continues after the lines already in the file,
 /// so one file can carry the events of several runs of the Host in order.
 pub struct JsonLinesTrace {
-    state: Mutex<(std::fs::File, u64)>,
+    state: Mutex<(std::fs::File, u64, std::collections::HashSet<String>)>,
 }
 
 impl JsonLinesTrace {
@@ -44,28 +51,59 @@ impl JsonLinesTrace {
     /// # Errors
     /// The file cannot be opened or read.
     pub fn append(path: &Path) -> std::io::Result<Self> {
-        let existing = match std::fs::read_to_string(path) {
-            Ok(text) => text.lines().filter(|line| !line.trim().is_empty()).count() as u64,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => 0,
+        let text = match std::fs::read_to_string(path) {
+            Ok(text) => text,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => String::new(),
             Err(error) => return Err(error),
         };
+        let existing = text.lines().filter(|line| !line.trim().is_empty()).count() as u64;
+        let seen: std::collections::HashSet<String> = text
+            .lines()
+            .filter_map(|line| {
+                Some(seen_key(
+                    json_field(line, "event")?,
+                    json_field(line, "task"),
+                ))
+            })
+            .collect();
         let file = crate::fs::private_options()
             .append(true)
             .create(true)
             .open(path)?;
         Ok(Self {
-            state: Mutex::new((file, existing)),
+            state: Mutex::new((file, existing, seen)),
         })
     }
 }
 
+fn seen_key(event: &str, task: Option<&str>) -> String {
+    format!("{event}\0{}", task.unwrap_or(""))
+}
+
+/// The string value of `key` in one of this sink's own lines (event names and ids need no unescaping).
+fn json_field<'a>(line: &'a str, key: &str) -> Option<&'a str> {
+    let needle = format!("\"{key}\":\"");
+    let start = line.find(&needle)? + needle.len();
+    let rest = &line[start..];
+    Some(&rest[..rest.find('"')?])
+}
+
 impl TraceSink for JsonLinesTrace {
+    fn seen(&self, event: &str, task: Option<&str>) -> bool {
+        self.state
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .2
+            .contains(&seen_key(event, task))
+    }
+
     fn event(&self, event: &'static str, task: Option<&str>, attempt: Option<&str>) {
         let mut state = self
             .state
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         state.1 += 1;
+        state.2.insert(seen_key(event, task));
         // Event names are static and ids are ULIDs: nothing here needs JSON escaping.
         let mut line = format!(
             "{{\"schema\":\"maos.task-trace.v1\",\"seq\":{},\"event\":\"{event}\"",

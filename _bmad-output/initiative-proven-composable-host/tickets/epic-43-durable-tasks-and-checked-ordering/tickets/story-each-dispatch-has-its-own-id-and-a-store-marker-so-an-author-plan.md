@@ -70,7 +70,15 @@ Edited: `intake.rs` (`start` removed, the terminal commit ends the attempt in fl
 6. **The router fault** returns an error before the row write, not a panic, so the injected failure ends the attempt `dispatch_refused` as the story states.
 7. **Model.** No change: `BeginAttempt`, `DispatchMarker` and the retry path exist in `TaskOrdering.tla`; `abandon_attempt` is its `Recover` of a safe class.
 
+## Review round 2026-12-25
+
+6. K41: the failure is injected into the router's write result (`let write = write?;` in `deliver_typed_inner`), so the delivery that follows is what the case grades; the planted red is to treat that `Err` (or a `Duplicate`) as deliverable, which K41 then fails by counting a delivery.
+10. `is_known_class` is replaced by `is_listable_class`: `replay_safe_classes` accepts only `native.mira.peer_signal` and `foreign.<spirit>` (story 38.11; always effect `unknown`, never re-runnable whatever the list). Test `a_foreign_class_is_never_rerunnable_whatever_the_operator_lists` and the host-key test. Constant `CLASS_FOREIGN_PREFIX`.
+
 ## Planted reds (to run in the cargo session; none was run)
+
+Added: accept `installed.<x>` in `is_listable_class` (`host_keys`), let a foreign class qualify in `may_rerun` (`a_foreign_class_is_never_rerunnable...`).
+
 
 | Control | Mutation | Test that must fail |
 |---|---|---|

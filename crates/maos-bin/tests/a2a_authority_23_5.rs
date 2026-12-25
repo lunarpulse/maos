@@ -38,8 +38,6 @@ struct FakeHost {
     events: Mutex<Vec<String>>,
     accepted: Mutex<HashMap<String, TaskRecord>>,
     terminals: Mutex<HashMap<String, TaskRecord>>,
-    /// The next accept-row write panics (a Transparency Log SQLite failure).
-    panic_next_accept: std::sync::atomic::AtomicBool,
     /// The next accept-row write blocks on `stall` until it is released.
     stall_accept: std::sync::atomic::AtomicBool,
     stalled: AtomicUsize,
@@ -59,9 +57,6 @@ impl TaskHost for FakeHost {
             .as_nanos() as u64
     }
     fn write_accepted(&self, record: &TaskRecord) -> Result<RowWrite, RowError> {
-        if self.panic_next_accept.swap(false, Ordering::SeqCst) {
-            panic!("the Transparency Log write failed");
-        }
         if self.stall_accept.swap(false, Ordering::SeqCst) {
             self.stalled.fetch_add(1, Ordering::SeqCst);
             self.stall.hold();
@@ -755,38 +750,6 @@ async fn one_peer_at_its_default_cap_cannot_fill_the_a2a_room() {
         .accept(&operator_actor(), "canary-spirit-id", "door", None, None)
         .unwrap();
     w.gate.release();
-}
-
-#[tokio::test]
-async fn a_panicking_accept_write_ends_the_committed_task_and_the_message_id_replays_it() {
-    let w = world(limits(), true).await;
-    let auth = w
-        .authority
-        .authorize("acme", "mira", "a2a-task:send")
-        .await
-        .unwrap();
-    w.host.panic_next_accept.store(true, Ordering::SeqCst);
-    let crashed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        let _ = w.authority.send_message(&auth, "x", Some("m-panic"));
-    }));
-    assert!(crashed.is_err(), "the fake log write panics");
-    assert_eq!(w.tasks.counts().queued, 0);
-    assert!(w.host.events.lock().unwrap().is_empty());
-    // Design change (Story 43.3): the store committed the task before the log write, so it is not
-    // rolled back; it is ended `accept_audit_unavailable` and the messageId replays that task
-    // without waiting on anything and without a second task.
-    let started = Instant::now();
-    let again = w
-        .authority
-        .send_message(&auth, "x", Some("m-panic"))
-        .unwrap()
-        .unwrap();
-    assert!(again.replayed);
-    assert_eq!(again.state, TaskState::Failed);
-    assert!(started.elapsed() < Duration::from_secs(5));
-    assert_eq!(w.tasks.counts().queued, 0);
-    let record = w.tasks.get(&again.task_id).unwrap().unwrap();
-    assert_eq!(record.reason.as_deref(), Some("accept_audit_unavailable"));
 }
 
 #[tokio::test]
