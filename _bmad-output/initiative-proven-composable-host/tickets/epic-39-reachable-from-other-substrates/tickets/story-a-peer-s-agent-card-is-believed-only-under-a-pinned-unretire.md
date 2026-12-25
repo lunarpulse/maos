@@ -1,7 +1,7 @@
 ---
 id: 3
 type: story
-title: "A peer's Agent Card is believed only under a pinned, unretired key, in order, and nothing is sent without a verified verdict"
+title: "A peer's Agent Card is believed only under a pinned, unretired key, in epoch order"
 parent: epic-39-reachable-from-other-substrates
 covers: [E39-REQ-04]
 okrs: [OKR-3]
@@ -13,59 +13,41 @@ hitl: false
 risk: high
 ---
 
-# A peer's Agent Card is believed only under a pinned, unretired key, in order, and nothing is sent without a verified verdict
+# A peer's Agent Card is believed only under a pinned, unretired key, in epoch order
 
 ## Description
 
-The outbound client already refuses a card unless a key the operator pinned verifies it (`a2a_outbound.rs:357`, `jws.rs:233-`). Four things make that enforcement weaker than it reads: a card that was valid last year still verifies (nothing orders cards in time), a retired key cannot be retired, rotation needs a config edit and a restart, and the verifier canonicalizes the card as received while the specification says to remove default-valued fields first. This story makes the check enforce what the specification and the PRD ask of it.
+Make signed Agent Card verification enforced in the outbound client: the specification's default-value rule and the SDK's empty-value rule applied together over a closed field table (so a card that agrees under both verifies, and one that does not is refused by name), pins as a list of one to three keys with optional `retire_after` (the single `key` stays; both together refuse boot), a key with `retire_after` verifying but never raising the floor, the epoch check against a per-peer floor file for cards that carry the MAOS epoch only, a journaled `a2a.card_change` row for any other card whose digest changed, an exact `card_version` check only where configured, the floor raised durably before the verdict row says `verified`, unsigned cache headers never consulted, and `maos a2a card-floor show|reset`. Write the standard-library verifier `tools/verify-agent-card/verify_card.py` (author is not the author of 39.4). Add the control rows `a2a_card_admit` and `a2a_card_floor` and the new verdict codes to the error catalog.
 
 ## Requirements
 
-- **E39-REQ-04a — Spec procedure:** The signer and the verifier shall apply the field-presence rule of A2A sections 8.4.1 and 8.4.3 over a closed field table before canonicalizing, keeping any member the table does not know.
-- **E39-REQ-04b — Pinned and unretired:** A card shall pass only when a key from the peer's pin set (one to three keys, each with an optional `retire_after`; the single `key` form stays; both together refuse boot) that is not retired by the Host clock verifies a signature; a key from the network (`jku`) shall never be added.
-- **E39-REQ-04c — Order:** A card with the MAOS epoch extension shall not carry a lower epoch than the floor, and an equal epoch with different canonical bytes shall be `card_changed_without_epoch`; a card without it shall carry a strict `MAJOR.MINOR.PATCH` version not lower than the floor, an equal version with different bytes shall be `card_changed_without_version`, and any other version shape shall need the configured exact `card_version`.
-- **E39-REQ-04d — Floor state:** The floor shall be one `0600` file per peer under `<data root>/a2a/card-floor/`, written the `maos-persistence` way, raised before the verdict row says `verified`, surviving a key rotation; an unreadable or unwritable floor shall send nothing.
-- **E39-REQ-04e — Unsigned metadata never decides:** `ETag`, `Last-Modified`, `Age` and `Cache-Control` shall not influence any verdict.
-- **E39-REQ-04f — One verdict row:** Exactly one verdict row shall be written per fetch before anything is sent, with the new codes registered in the error catalog.
-- **E39-REQ-04g — Operator verbs and the independent verifier:** `maos a2a card-floor show|accept|reset` shall exist (accept and reset write a row), and `tools/verify-agent-card/verify_card.py` shall verify with the Python standard library only and return the same verdict codes on the golden cards.
-
-## Acceptance from the design
-
-- The spec's own worked example (section 8.4.1) is a golden case.
-- Control rows `a2a_card_admit` and `a2a_card_floor` are added, closed, each with its fault test.
-- Today's header refusals (`jku`, `jwk`, `x5u`, `x5c`, `crit`, unprotected header, `alg` other than ES256, more than four signatures) stay.
-
-## Invariants & Boundaries
-
-- Binding invariants: `INV-2` (every outbound call crosses the policed class), `INV-3` (same governance), `INV-5` (unreadable state refuses), `INV-10` (existing peers keep working: a peer whose card is semver and carries no epoch is accepted at first sight).
-- Must not change: the policed fetch, the origin check (`a2a_outbound.rs:384`), the verdict-sink contract.
-- The stated limits (first sight sets the floor; a restore of the data root resets it) are written into the story's record and later into RELEASE-HOLDS by 39.8.
+- **E39-REQ-04a — Both canonical rules:** The verifier shall apply the specification's default-value rule and the SDK's empty-value rule over a closed field table and refuse by name a card on which they disagree, keeping any member the table does not know.
+- **E39-REQ-04b — Pinned and unretired:** A card shall pass only when a key from the peer's pin set (one to three keys, optional `retire_after`; both `key` and `keys` refuse boot) not retired by the Host clock verifies a signature; a key from the network shall never be added.
+- **E39-REQ-04c — Epoch order, for epoch cards only:** A card with the MAOS epoch shall not carry a lower epoch than the floor, an equal epoch with different bytes shall be `card_changed_without_epoch`, and a card verified only by keys that have `retire_after` shall not raise the floor.
+- **E39-REQ-04d — Other cards journaled:** A verified card without the epoch whose digest changed shall be journaled as one `a2a.card_change` row and not refused; an exact `card_version` shall be enforced only where configured.
+- **E39-REQ-04e — Floor state:** The floor shall be one `0600` file per peer, written the `maos-persistence` way and raised before the verdict row says `verified`; an unreadable or unwritable floor shall send nothing.
+- E39-REQ-04f — Unsigned metadata never decides; one verdict row per fetch before anything is sent.
+- **E39-REQ-04g — Verbs and the independent verifier:** `maos a2a card-floor show|reset` shall exist and `tools/verify-agent-card/verify_card.py` shall verify with the standard library only and return the same codes.
 
 ## Verification
 
-| Case / ID | Input / Condition | Expected Observable Output | Check Method |
-| --- | --- | --- | --- |
-| E39-REQ-04a | A card signed over its stripped form with an empty `extensions` array | Verifies in the Rust client and in `tools/verify-agent-card` | Golden runner |
-| E39-REQ-04b | Retired key; unpinned key; dual-signed with one pinned key; five signatures; `jku` | `card_key_retired`; unknown key; verifies; refused; refused | Golden runner |
-| E39-REQ-04c | Lower epoch; same epoch different bytes; lower version; same version different bytes; non-semver version with and without `card_version` | `card_rolled_back`; `card_changed_without_epoch`; `card_rolled_back`; `card_changed_without_version`; verified; `card_version_unpinned` | Golden runner |
-| E39-REQ-04d | Unreadable floor; unwritable floor; rotation | Nothing sent; nothing sent; the floor survives | Fault test |
-| E39-REQ-04e | A changed `ETag` with unchanged bytes; unchanged `ETag` with changed bytes | Same verdict as the bytes decide | Planted red |
-| E39-REQ-04f | A fetch | One verdict row before the send | Counted rows |
-| E39-REQ-04g | `accept`, `reset` | One row each | Counted rows |
-| E39-REQ-04b, E39-REQ-04c, E39-REQ-04d | Accept a retired key; skip the order check; write the verdict before the floor; treat an unreadable floor as first sight; drop an unknown member from the signed bytes; accept `key` and `keys` together; follow a `jku` | Each fails its named case | Planted reds |
+Every `cards_verify` case of `reach-v1` returns the expected verdict in the Rust client, in `tools/verify-agent-card` and in the a2a-sdk verifier where the case is one the SDK can express: pinned; unpinned; retired; dual-signed with one pinned key; tampered; duplicate members; `jku`, `jwk`, `x5c`, `crit`, an unprotected header; five signatures; a card agreeing under both canonical rules; a card whose two rules differ; lower epoch; same epoch with different bytes; a leaked retiring key signing epoch 2^53-1 (verifies, does not raise the floor, and the genuine card after it still passes); a card without the epoch whose digest changed (verifies, one `a2a.card_change` row). A floor survives a key rotation; an unreadable or unwritable floor sends nothing. Planted reds: accept a retired key; skip the epoch check; let an `ETag` decide; let a retiring key raise the floor; write the verdict row before the floor; treat an unreadable floor as first sight; refuse a card for a changed version it never promised; drop an unknown member from the signed bytes; follow a `jku`. Existing `verify_card` and outbound tests pass.
 
-Verify: Run the golden card cases through the Rust client and through the standard-library verifier and compare verdicts case by case; run each planted red; run the existing `wire_and_cards` and outbound tests unchanged.
+## Invariants & Boundaries
+
+- Binding invariants: `INV-2`, `INV-3`, `INV-5`, `INV-10`.
+- Kernel ledger: forecast 0 tokei.
+- Must not change: the kernel, E36's or E43's frozen bytes, the operator door.
 
 ## References
 
-- parent — _bmad-output/initiative-proven-composable-host/tickets/epic-39-reachable-from-other-substrates/epic-39-reachable-from-other-substrates.md, section Done when
 - architecture — _bmad-output/initiative-proven-composable-host/tickets/epic-39-reachable-from-other-substrates/arch-epic-epic-39-reachable-from-other-substrates/arch-epic-epic-39-reachable-from-other-substrates.md#7-seam-c1-signed-agent-card-verification-enforced
 - architecture — _bmad-output/initiative-proven-composable-host/tickets/epic-39-reachable-from-other-substrates/arch-epic-epic-39-reachable-from-other-substrates/contract.yaml (card)
-- spec — https://a2a-protocol.org/latest/specification/ (sections 8.4.1 to 8.4.3, 8.6; read 2026-12-25)
-- spec — https://www.rfc-editor.org/rfc/rfc8785 (JCS)
+- spec — https://github.com/a2aproject/A2A/blob/3303592588e388e62e0f69f701af531d2f4e3991/docs/specification.md (lines 2006-2056, 2117-2135, 2213; read 2026-12-25)
+- spec — https://github.com/a2aproject/A2A/blob/3303592588e388e62e0f69f701af531d2f4e3991/specification/a2a.proto (read 2026-12-25)
+- tool — https://github.com/a2aproject/a2a-python/blob/v1.4.1/src/a2a/utils/signing.py (lines 179-224, read 2026-12-25)
 
 ## Notes
 
-- Open decision: OD-6 (order policy for peers without the MAOS epoch). The recommended answer (A with B as the fallback form) is built.
-- Runs beside 39.2: it touches the outbound client, `jws.rs` and `host_a2a.rs`, not the listener or the view. `tools/verify-agent-card` must be written by someone other than the author of 39.4.
-- Code anchors: `verify_card` `crates/maos-a2a-http/src/jws.rs:233-`; `signing_payload` `:216-222`; `MAX_SIGNATURES` `:24`; outbound verdict sink and fetch `a2a_outbound.rs:331-390`; the pin is `OutboundPeer.key` (`:91-` ). The tests to keep green are in `crates/maos-a2a-http/tests/wire_and_cards.rs:208-357`.
+- Runs beside 39.2 (no shared file). The order rule is enforced only for the MAOS epoch: a version floor turns an ordinary card edit into an outage (review finding 9). The stated limits go into RELEASE-HOLDS by 39.8.
+- Slice context: _bmad-output/initiative-proven-composable-host/tickets/epic-39-reachable-from-other-substrates/arch-epic-epic-39-reachable-from-other-substrates/arch-epic-epic-39-reachable-from-other-substrates.md#17-stories-and-lanes

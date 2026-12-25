@@ -1,0 +1,51 @@
+---
+id: 2
+type: story
+title: "The A2A face tells an outside caller that a task is waiting for the operator"
+parent: epic-39-reachable-from-other-substrates
+covers: [E39-REQ-03]
+okrs: [OKR-3]
+invariants: [INV-2, INV-5, INV-6, INV-11]
+context: [_bmad-output/initiative-proven-composable-host/tickets/epic-39-reachable-from-other-substrates/arch-epic-epic-39-reachable-from-other-substrates/contract.yaml, crates/maos-bin/src/a2a_view.rs, crates/maos-bin/src/a2a_listener.rs, crates/maos-bin/src/a2a_authority.rs, crates/maos-bin/src/directed_task.rs, crates/maos-bin/src/halt_carry.rs, crates/maos-bin/src/approval_hold.rs, crates/maos-a2a-http/src/wire.rs, crates/maos-a2a-http/src/types.rs, crates/maos-bin/tests/a2a_listener_23_5.rs]
+after: [1, '43.6', '43.8']
+refined: false
+hitl: false
+risk: high
+---
+
+# The A2A face tells an outside caller that a task is waiting for the operator
+
+## Description
+
+Rewire `a2a_view` to the table: read the stored view, the durable halt decision first and the registry for pending only, the Spirit's pending halt or approval hold, and the settled word, through small probe traits implemented in `maos-bin`; serve the word, the fixed phrase and, only when the request's `A2A-Extensions` header names `urn:maos:a2a:ext:needs-operator:v1`, the metadata object beside E43's `replayUntil`. A blocking `SendMessage` returns at an interrupted word and at a SUBMITTED task blocked by a held Spirit, and re-reads every `blocking_recheck_ms` as well as on `peer_completed`. A follow-up message naming a task answers `UnsupportedOperation` with the fixed text; `CancelTask` stays `TaskNotCancelable`; `ListTasks` filters on the computed word. The first terminal word is settled in the store before it is served and a failed settle is an error. The faces bind only after E43's pass 1 and the halt carry-over (a test of that order). Add the control rows `reach_word_settled`, `reach_halt_decision_first` and `reach_caller_input` (A2A half). No row is written per word.
+
+## Requirements
+
+- **E39-REQ-03a — Words from the table:** `GetTask`, `ListTasks` and `SendMessage` shall serve the word and fixed phrase from `maos-reach`; the needs-operator metadata shall be served only when the request's `A2A-Extensions` header names the extension URI.
+- **E39-REQ-03b — Blocking ends early:** A blocking send shall return at an interrupted word and at a SUBMITTED task blocked by a held Spirit, re-reading every `blocking_recheck_ms` and on `peer_completed`.
+- **E39-REQ-03c — No reply, no cancel:** A message naming a task shall be `UnsupportedOperation` with the fixed text and `CancelTask` shall be `TaskNotCancelable`; neither shall reach a halt resolver.
+- **E39-REQ-03d — Settle before serve:** The first terminal word shall be settled in the store before it is served and a failed settle shall be an error.
+- **E39-REQ-03e — Order:** The listener shall bind only after E43's pass 1 and the halt carry-over; a test shall assert the order.
+- **E39-REQ-03f — No per-word rows:** The face shall write no row per word or per poll.
+
+## Verification
+
+Over a real A2A call with Mira: a halt during a task reads INPUT_REQUIRED (kind halt, resolver operator, callerInput not_accepted, heldSince) and a blocking send returns within `blocking_recheck_ms` plus one poll; a second caller's task behind the held Spirit reads SUBMITTED with blockedBy and its blocking send returns; the operator resolving at the door three ways makes the next read FAILED halt_accepted or FAILED halt_released_task_ended and wakes a waiting call; the word then never changes: after a Spirit stop that drains the halt, after a restart that carries it back, and after a second read. A task read before pass 1 finishes is impossible (the face is not bound). A follow-up message and a cancel are refused with the fixed texts and change nothing. The metadata object is absent without the activation header. Planted reds: read the registry before the durable decision; recompute a settled word; serve when the settle write fails; wait 60 s at INPUT_REQUIRED; bind before the carry-over; let a follow-up reach `ResolveHalt`; serve the metadata without activation. Existing A2A tests pass with the halt expectation edited in the same story.
+
+## Invariants & Boundaries
+
+- Binding invariants: `INV-2`, `INV-5`, `INV-6`, `INV-11`.
+- Kernel ledger: forecast 0 tokei.
+- Must not change: the kernel, E36's or E43's frozen bytes, the operator door.
+
+## References
+
+- architecture — _bmad-output/initiative-proven-composable-host/tickets/epic-39-reachable-from-other-substrates/arch-epic-epic-39-reachable-from-other-substrates/arch-epic-epic-39-reachable-from-other-substrates.md#5-seam-v2-needs-input-and-who-answers
+- architecture — _bmad-output/initiative-proven-composable-host/tickets/epic-39-reachable-from-other-substrates/arch-epic-epic-39-reachable-from-other-substrates/contract.yaml (wire.a2a, vocabulary, controls)
+- architecture — _bmad-output/initiative-proven-composable-host/arch-spine-proven-composable-host/arch-spine-proven-composable-host.md (AD-9, AD-13)
+- spec — https://github.com/a2aproject/A2A/blob/3303592588e388e62e0f69f701af531d2f4e3991/docs/specification.md (lines 446, 565, 617, 998-1110; read 2026-12-25)
+
+## Notes
+
+- Open: OD-2. `a2a_view.rs` is edited by E43's 43.6 first; this story starts from that result. The halt word is proved here on Mira, the only halt producer; a foreign agent's wait is the approval hold (39.9). If an E43 ask is not built the story stops and asks Main.
+- Slice context: _bmad-output/initiative-proven-composable-host/tickets/epic-39-reachable-from-other-substrates/arch-epic-epic-39-reachable-from-other-substrates/arch-epic-epic-39-reachable-from-other-substrates.md#17-stories-and-lanes
