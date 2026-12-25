@@ -145,6 +145,7 @@ fn grade_one(
             .join(case),
     );
     let result = run(&out);
+    eprintln!("{case}: {:?}", result.note);
     let results = Results {
         schema: RESULTS_SCHEMA.to_owned(),
         revision: fixture.revision.clone(),
@@ -196,17 +197,9 @@ graded_case!(
     k03
 );
 graded_case!(k04_kill_inside_acceptance_append, "K04", k04);
-graded_case!(
-    k05_kill_after_acceptance_row_before_marker,
-    "K05",
-    k05
-);
+graded_case!(k05_kill_after_acceptance_row_before_marker, "K05", k05);
 graded_case!(k06_kill_after_marker_before_enqueue, "K06", k06);
-graded_case!(
-    k19_rotation_and_expiry_between_kill_and_restart,
-    "K19",
-    k19
-);
+graded_case!(k19_rotation_and_expiry_between_kill_and_restart, "K19", k19);
 graded_case!(
     k40_acceptance_append_fault_fails_the_task_and_delivers_nothing,
     "K40",

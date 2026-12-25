@@ -212,11 +212,7 @@ struct ScriptedRunner {
 impl ScriptedRunner {
     /// One turn: the event names the task, and the reply row is keyed by the attempt (the frame id).
     fn turn(&self, task: &str, attempt: String) -> Result<String, RunFailure> {
-        self.host
-            .events
-            .lock()
-            .unwrap()
-            .push(format!("run:{task}"));
+        self.host.events.lock().unwrap().push(format!("run:{task}"));
         if let Some(during) = &self.during {
             during();
         }

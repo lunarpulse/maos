@@ -225,6 +225,7 @@ impl MiraRunner {
     /// One turn of Mira's task handler on `mira`. `mira`, `memory` and `route` are the state a
     /// caller may touch: the operator's turn gets Mira's own (scalar port included), a peer's
     /// turn gets the peer instance (no scalar port), no memory and no route.
+    #[allow(clippy::too_many_arguments)]
     fn turn(
         &self,
         task_id: [u8; 16],

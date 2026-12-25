@@ -129,9 +129,7 @@ impl TaskStore {
                 "SELECT {VIEW_COLUMNS} FROM task WHERE {condition} ORDER BY commit_seq ASC, task_id ASC"
             ))
             .map_err(db)?;
-        let rows = statement
-            .query_map(arguments, view_row)
-            .map_err(db)?;
+        let rows = statement.query_map(arguments, view_row).map_err(db)?;
         rows.collect::<Result<Vec<_>, _>>().map_err(db)
     }
 }

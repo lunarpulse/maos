@@ -51,9 +51,11 @@ fn store_bytes(fx: &Fx) -> i64 {
     let inner = fx.log.inner.lock();
     inner
         .conn
-        .query_row("SELECT store_bytes FROM tlog_state WHERE id = 1", [], |row| {
-            row.get(0)
-        })
+        .query_row(
+            "SELECT store_bytes FROM tlog_state WHERE id = 1",
+            [],
+            |row| row.get(0),
+        )
         .expect("the counter")
 }
 
@@ -71,7 +73,9 @@ fn a_second_append_returns_the_original_frame_id_and_inserts_nothing() {
     assert_eq!(rows_of(&fx, TASK), 1);
     assert_eq!(claims_of(&fx, TASK), 1);
     assert_eq!(
-        fx.log.task_claim(TASK, TaskEventKind::Accepted).expect("claim"),
+        fx.log
+            .task_claim(TASK, TaskEventKind::Accepted)
+            .expect("claim"),
         Some(id)
     );
 }
@@ -94,7 +98,9 @@ fn two_threads_appending_the_same_row_write_it_once() {
     let fx = Fx::dormant();
     let outcomes: Vec<TaskAppend> = std::thread::scope(|scope| {
         let workers: Vec<_> = (0..4)
-            .map(|_| scope.spawn(|| append(&fx.log, TASK, TaskEventKind::Accepted).expect("append")))
+            .map(|_| {
+                scope.spawn(|| append(&fx.log, TASK, TaskEventKind::Accepted).expect("append"))
+            })
             .collect();
         workers
             .into_iter()
@@ -134,7 +140,10 @@ fn rotation_and_expiry_leave_the_claim_and_no_second_row_appears() {
     };
     fx.rotate(rowid);
     assert_eq!(rows_of(&fx, TASK), 0, "the live row is gone after the seal");
-    let expired = fx.log.expire_segments(90, u64::MAX / 2).expect("expiry");
+    let expired = fx
+        .log
+        .expire_segments(KEEP_FLOOR_DAYS, u64::MAX / 2)
+        .expect("expiry");
     assert_eq!(expired.len(), 1, "the segment holding the row expired");
     {
         let inner = fx.log.inner.lock();
@@ -185,12 +194,17 @@ fn claims_are_immutable_and_only_the_retirement_path_deletes() {
         assert!(update.is_err(), "a claim is never updated");
     }
     let plain = rusqlite::Connection::open(&fx.db).expect("a connection that is not the opener's");
-    plain.busy_timeout(std::time::Duration::from_secs(5)).unwrap();
+    plain
+        .busy_timeout(std::time::Duration::from_secs(5))
+        .unwrap();
     let delete = plain.execute(
         "DELETE FROM transparency_log_task_events WHERE task_id = ?1",
         [TASK],
     );
-    assert!(delete.is_err(), "a connection without the writer function cannot delete");
+    assert!(
+        delete.is_err(),
+        "a connection without the writer function cannot delete"
+    );
     assert_eq!(claims_of(&fx, TASK), 1);
     let retired = fx.log.retire_task_claims(TASK, 7).expect("retire");
     assert_eq!(retired.claims, 1);
@@ -207,7 +221,11 @@ fn a_claim_is_charged_at_insert_and_released_exactly_once_at_retirement() {
     append(&fx.log, TASK, TaskEventKind::Terminal).expect("terminal");
     let charged = task_claim_charge(TASK, TaskEventKind::Accepted)
         + task_claim_charge(TASK, TaskEventKind::Terminal);
-    assert_eq!(store_bytes(&fx) - before, charged, "both claims are counted from insert");
+    assert_eq!(
+        store_bytes(&fx) - before,
+        charged,
+        "both claims are counted from insert"
+    );
     // A repeat append is charged nothing.
     append(&fx.log, TASK, TaskEventKind::Accepted).expect("again");
     assert_eq!(store_bytes(&fx) - before, charged);
@@ -215,7 +233,11 @@ fn a_claim_is_charged_at_insert_and_released_exactly_once_at_retirement() {
     let retired = fx.log.retire_task_claims(TASK, 7).expect("retire");
     assert_eq!(retired.claims, 2);
     assert_eq!(retired.released_bytes, charged);
-    assert_eq!(store_bytes(&fx), before, "the counter fell once, by what was charged");
+    assert_eq!(
+        store_bytes(&fx),
+        before,
+        "the counter fell once, by what was charged"
+    );
     let metadata = format!("task.{TASK}:claims_retired");
     let count_metadata = || -> i64 {
         let inner = fx.log.inner.lock();
@@ -304,9 +326,17 @@ fn append_and_retirement_follow_the_lock_order_and_release_every_lock() {
     {
         let _flock = erasure_lock::acquire(&dir, Mode::Exclusive).expect("the flock first");
         append(&fx.log, TASK, TaskEventKind::Accepted).expect("append under the flock");
-        assert!(!erasure_lock::holds_later_lock(), "append released its locks");
-        fx.log.retire_task_claims(TASK, 7).expect("retire under the flock");
-        assert!(!erasure_lock::holds_later_lock(), "retirement released its locks");
+        assert!(
+            !erasure_lock::holds_later_lock(),
+            "append released its locks"
+        );
+        fx.log
+            .retire_task_claims(TASK, 7)
+            .expect("retire under the flock");
+        assert!(
+            !erasure_lock::holds_later_lock(),
+            "retirement released its locks"
+        );
     }
     // The flock is free again: a scrub-style acquire after the calls succeeds with nothing held.
     let _again = erasure_lock::acquire(&dir, Mode::Exclusive).expect("the flock after the calls");

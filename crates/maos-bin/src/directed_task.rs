@@ -755,7 +755,8 @@ impl DirectedTasks {
             .filter(|task| task.spirit_id == spirit_id && task.state == StoredState::Accepted)
         {
             if !task.acceptance_logged {
-                let line = "has no acceptance row in the log yet; it is not queued until a boot writes it";
+                let line =
+                    "has no acceptance row in the log yet; it is not queued until a boot writes it";
                 if self.holds.first_time(&task.task_id, line) {
                     eprintln!("maos: task {} {line}", task.task_id);
                 }
@@ -1189,7 +1190,11 @@ impl DirectedTasks {
             // is never queued. A marker that cannot be set ends the task like a failed append.
             Ok(write) => {
                 if let Err(error) = self.confirm_acceptance(store, &acceptance.task_id, write) {
-                    return Err(unsettled_accept(store, &acceptance.task_id, error.to_string()));
+                    return Err(unsettled_accept(
+                        store,
+                        &acceptance.task_id,
+                        error.to_string(),
+                    ));
                 }
             }
             // The append failed, or the claim table cannot be read (whether the row exists is not known; nothing was
@@ -1786,7 +1791,9 @@ impl TaskLog {
         match self.log.append_task_event(&event) {
             Ok(TaskAppend::Written(_)) => Ok(RowWrite::Written),
             Ok(TaskAppend::AlreadyExists(_)) => Ok(RowWrite::AlreadyExists),
-            Err(error @ TaskLogError::ClaimsUnreadable) => Err(RowError::Uncertain(error.to_string())),
+            Err(error @ TaskLogError::ClaimsUnreadable) => {
+                Err(RowError::Uncertain(error.to_string()))
+            }
             Err(error @ TaskLogError::WriteFailed) => Err(RowError::Unavailable(error.to_string())),
         }
     }

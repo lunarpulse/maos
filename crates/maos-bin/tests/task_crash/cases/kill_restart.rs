@@ -33,7 +33,11 @@ pub(crate) fn run(out: &Out, plan: &Plan) -> CaseResult {
     let first = host.ask_start(&[key.as_str(), "--key", key.as_str()]);
     if let Err(error) = host.kill_at_point(plan.point) {
         let _ = finish_ask(first, Duration::from_secs(5));
-        return not_reached(plan.case, &trigger, format!("the point never came: {error}"));
+        return not_reached(
+            plan.case,
+            &trigger,
+            format!("the point never came: {error}"),
+        );
     }
     let first_output = finish_ask(first, Duration::from_secs(10));
     let first_acknowledged = acknowledged_id(&first_output);
@@ -52,7 +56,10 @@ pub(crate) fn run(out: &Out, plan: &Plan) -> CaseResult {
     host.stop("-TERM");
 
     let mut observed = Vec::new();
-    if plan.retry_after_restart && retried.as_ref().is_some_and(|id| at_kill.contains(id)) && ids.len() == 1 {
+    if plan.retry_after_restart
+        && retried.as_ref().is_some_and(|id| at_kill.contains(id))
+        && ids.len() == 1
+    {
         observed.push("keyed_retry_returns_original_task".to_owned());
     }
     if ids.len() == 1 && row_counts == [1] {

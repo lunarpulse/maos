@@ -189,7 +189,10 @@ fn the_marker_is_committed_before_the_runner_is_called_and_the_attempt_has_its_o
     for (task, attempt, n, marker_at_call, current) in &seen {
         assert_ne!(task, attempt, "the wire id is not the task id");
         assert_eq!(*n, 1);
-        assert!(*marker_at_call, "dispatch_possible was committed before the call");
+        assert!(
+            *marker_at_call,
+            "dispatch_possible was committed before the call"
+        );
         assert!(*current, "the task names the attempt as its current one");
     }
     assert_ne!(seen[0].1, seen[1].1);
@@ -249,24 +252,46 @@ fn duplicate_frame_id_is_never_reused_on_retry() {
     store.mark_acceptance_logged(&task).unwrap();
     let first = store.begin_attempt(&task).unwrap().expect("attempt 1");
     assert!(store.mark_dispatching(&task, &first.attempt_id).unwrap());
-    let first_id = ulid::Ulid::from_string(&first.attempt_id).unwrap().to_bytes();
+    let first_id = ulid::Ulid::from_string(&first.attempt_id)
+        .unwrap()
+        .to_bytes();
     assert_eq!(route(first_id), FrameRowWrite::Written);
     delivered.store(0, Ordering::SeqCst);
-    assert!(store.abandon_attempt(&task, &first.attempt_id, "abandoned").unwrap());
+    assert!(store
+        .abandon_attempt(&task, &first.attempt_id, "abandoned")
+        .unwrap());
 
     // Attempt 2: a new id, so the router writes and delivers it, once.
     let second = store.begin_attempt(&task).unwrap().expect("attempt 2");
     assert_ne!(second.attempt_id, first.attempt_id);
     assert!(store.mark_dispatching(&task, &second.attempt_id).unwrap());
-    let second_id = ulid::Ulid::from_string(&second.attempt_id).unwrap().to_bytes();
+    let second_id = ulid::Ulid::from_string(&second.attempt_id)
+        .unwrap()
+        .to_bytes();
     assert_eq!(route(second_id), FrameRowWrite::Written);
-    assert_eq!(delivered.load(Ordering::SeqCst), 1, "the Spirit received one assignment");
+    assert_eq!(
+        delivered.load(Ordering::SeqCst),
+        1,
+        "the Spirit received one assignment"
+    );
 
     // The mutant: the task id as the frame id of the retry is a duplicate of the first, and delivers nothing.
     let task_bytes = ulid::Ulid::from_string(&task).unwrap().to_bytes();
-    assert_eq!(route(task_bytes), FrameRowWrite::Written, "first use of that id");
-    assert_eq!(route(task_bytes), FrameRowWrite::Duplicate, "a reused id is refused");
-    assert_eq!(delivered.load(Ordering::SeqCst), 2, "the duplicate delivered nothing");
+    assert_eq!(
+        route(task_bytes),
+        FrameRowWrite::Written,
+        "first use of that id"
+    );
+    assert_eq!(
+        route(task_bytes),
+        FrameRowWrite::Duplicate,
+        "a reused id is refused"
+    );
+    assert_eq!(
+        delivered.load(Ordering::SeqCst),
+        2,
+        "the duplicate delivered nothing"
+    );
 
     // The reply correlates to the second attempt, never to the first attempt or the task.
     assert_ne!(
@@ -284,11 +309,7 @@ fn duplicate_frame_id_is_never_reused_on_retry() {
 fn a_reply_row_belongs_to_its_attempt_alone() {
     let log = Arc::new(TransparencyLogAdapter::open_in_memory(0x43_06));
     let reader = maos_bin::directed_task::TaskLog::new(Arc::clone(&log));
-    let (task, first, second) = (
-        ulid::Ulid::new(),
-        ulid::Ulid::new(),
-        ulid::Ulid::new(),
-    );
+    let (task, first, second) = (ulid::Ulid::new(), ulid::Ulid::new(), ulid::Ulid::new());
     let body = serde_json::to_vec(&maos_domain::frame::FramePayload::TaskComplete(
         maos_domain::frame::TaskCompletePayload {
             result: "attempt two answered".into(),
@@ -371,7 +392,10 @@ fn the_rerun_gate_refuses_each_unsafe_input_and_allows_one_safe_one() {
 fn a_foreign_class_is_never_rerunnable_whatever_the_operator_lists() {
     let foreign = ClassDecl::unknown("foreign.docker-agent");
     assert_eq!(foreign.effect, Effect::Unknown);
-    let listed = vec!["foreign.docker-agent".to_owned(), CLASS_MIRA_PEER_SIGNAL.to_owned()];
+    let listed = vec![
+        "foreign.docker-agent".to_owned(),
+        CLASS_MIRA_PEER_SIGNAL.to_owned(),
+    ];
     for dispatches in 0..2 {
         assert_eq!(
             may_rerun(&RerunInput {
@@ -395,7 +419,8 @@ fn the_decision_reads_the_store_and_the_loss_of_the_log_does_not_change_it() {
     let dir = tempfile::tempdir().expect("temp dir");
     let store = open_store(dir.path());
     let db = dir.path().join("audit.sqlite");
-    let log = TransparencyLogAdapter::open_with_global_legal_holds(&db, &db, 1).expect("open the log");
+    let log =
+        TransparencyLogAdapter::open_with_global_legal_holds(&db, &db, 1).expect("open the log");
     let task = store
         .accept(&AcceptRequest {
             origin: "a2a",
@@ -413,7 +438,9 @@ fn the_decision_reads_the_store_and_the_loss_of_the_log_does_not_change_it() {
     store.mark_acceptance_logged(&task).unwrap();
     let attempt = store.begin_attempt(&task).unwrap().unwrap();
     store.mark_dispatching(&task, &attempt.attempt_id).unwrap();
-    let id = ulid::Ulid::from_string(&attempt.attempt_id).unwrap().to_bytes();
+    let id = ulid::Ulid::from_string(&attempt.attempt_id)
+        .unwrap()
+        .to_bytes();
     assert_eq!(
         log.insert_frame_event_with_id(
             Some(id),
@@ -452,7 +479,9 @@ fn the_decision_reads_the_store_and_the_loss_of_the_log_does_not_change_it() {
     {
         let other = rusqlite::Connection::open(&db).expect("a second connection");
         other.busy_timeout(Duration::from_secs(5)).unwrap();
-        other.execute("DELETE FROM transparency_log", []).expect("lose the rows");
+        other
+            .execute("DELETE FROM transparency_log", [])
+            .expect("lose the rows");
         other
             .execute("DELETE FROM transparency_log_sealed_ids", [])
             .expect("lose the sealed ids");
@@ -466,7 +495,13 @@ fn the_decision_reads_the_store_and_the_loss_of_the_log_does_not_change_it() {
         decide(CLASS_MIRA_PEER_FREE_TEXT, Effect::Unknown),
     );
     assert_eq!(before, after, "the decision never read the log");
-    assert!(store.attempt(&attempt.attempt_id).unwrap().unwrap().dispatch_possible);
+    assert!(
+        store
+            .attempt(&attempt.attempt_id)
+            .unwrap()
+            .unwrap()
+            .dispatch_possible
+    );
 }
 
 /// R6 (classes): the class of an input is decided from the input. A valid signal from a peer is side-effect-free;
@@ -496,7 +531,10 @@ fn a_class_is_decided_from_the_input() {
     );
     for (peer, text) in [
         (true, "payments-api is throwing errors since the deploy"),
-        (true, r#"{"subject":"","metric":"m","observed":1,"baseline":1}"#),
+        (
+            true,
+            r#"{"subject":"","metric":"m","observed":1,"baseline":1}"#,
+        ),
         (true, r#"{"subject":"s","metric":"m","observed":1}"#),
     ] {
         assert_eq!(
@@ -580,33 +618,52 @@ fn a_rerun_of_a_signal_gets_no_inference_port() {
         peer: "acme",
         intent: "a2a-task:send",
     };
-    let attempt = |n: u32, class: &ClassDecl| AttemptContext {
-        task_id: "01TASKAAAAAAAAAAAAAAAAAAAA",
-        attempt_id: ulid::Ulid::new().to_bytes(),
-        attempt_n: n,
-        class,
-        effect_key: effect_key("01TASKAAAAAAAAAAAAAAAAAAAA", &class.id),
-    };
 
     // The re-run of a signal completes and never touches the port.
     let answer = runner
-        .run_peer_attempt(&attempt(2, &signal_class), SIGNAL, &peer)
+        .run_peer_attempt(&attempt_of(2, &signal_class), SIGNAL, &peer)
         .expect("the re-run completes");
     assert!(answer.contains("payments-api"), "{answer}");
     assert_eq!(port.0.load(Ordering::SeqCst), 0);
 
     // A re-run that would need inference is refused for want of a port; the port is not called.
-    let refused = runner.run_peer_attempt(&attempt(2, &signal_class), "free text, not a signal", &peer);
+    let refused = runner.run_peer_attempt(
+        &attempt_of(2, &signal_class),
+        "free text, not a signal",
+        &peer,
+    );
     assert!(refused.is_err());
-    assert_eq!(port.0.load(Ordering::SeqCst), 0, "no port was handed to a re-run");
+    assert_eq!(
+        port.0.load(Ordering::SeqCst),
+        0,
+        "no port was handed to a re-run"
+    );
 
     // The first attempt of free text is handed the port, so the port above was not withheld by accident.
     let free_class = ClassDecl {
         id: CLASS_MIRA_PEER_FREE_TEXT.to_owned(),
         effect: Effect::Unknown,
     };
-    let _ = runner.run_peer_attempt(&attempt(1, &free_class), "free text, not a signal", &peer);
-    assert_eq!(port.0.load(Ordering::SeqCst), 1, "a first attempt may call inference");
+    let _ = runner.run_peer_attempt(
+        &attempt_of(1, &free_class),
+        "free text, not a signal",
+        &peer,
+    );
+    assert_eq!(
+        port.0.load(Ordering::SeqCst),
+        1,
+        "a first attempt may call inference"
+    );
+}
+
+fn attempt_of(n: u32, class: &ClassDecl) -> AttemptContext<'_> {
+    AttemptContext {
+        task_id: "01TASKAAAAAAAAAAAAAAAAAAAA",
+        attempt_id: ulid::Ulid::new().to_bytes(),
+        attempt_n: n,
+        class,
+        effect_key: effect_key("01TASKAAAAAAAAAAAAAAAAAAAA", &class.id),
+    }
 }
 
 /// R6 (effect key): the key is the task id and the class id, the same for every attempt, so a receiver that applies
@@ -634,7 +691,11 @@ fn the_effect_key_is_stable_across_attempts_and_a_receiver_applies_it_once() {
             effect_key: effect_key(task, &class.id),
         });
     }
-    assert_eq!(effects.load(Ordering::SeqCst), 1, "two attempts, one effect");
+    assert_eq!(
+        effects.load(Ordering::SeqCst),
+        1,
+        "two attempts, one effect"
+    );
     assert_ne!(
         effect_key(task, &class.id),
         effect_key("01TASKBBBBBBBBBBBBBBBBBBBB", &class.id)
@@ -658,11 +719,13 @@ mod host_keys {
             assert!(settings.replay_safe_classes.is_empty(), "{text:?}");
             assert_eq!(settings.max_dispatches, 2);
         }
-        let listed = admit("replay_safe_classes = [\"native.mira.peer_signal\"]\nmax_dispatches = 3\n")
-            .expect("a known class");
+        let listed =
+            admit("replay_safe_classes = [\"native.mira.peer_signal\"]\nmax_dispatches = 3\n")
+                .expect("a known class");
         assert_eq!(listed.replay_safe_classes, ["native.mira.peer_signal"]);
         assert_eq!(listed.max_dispatches, 3);
-        let foreign = admit("replay_safe_classes = [\"foreign.docker-agent\"]\n").expect("accepted, inert");
+        let foreign =
+            admit("replay_safe_classes = [\"foreign.docker-agent\"]\n").expect("accepted, inert");
         assert_eq!(foreign.replay_safe_classes, ["foreign.docker-agent"]);
         for text in [
             "replay_safe_classes = [\"installed.probe\"]\n",

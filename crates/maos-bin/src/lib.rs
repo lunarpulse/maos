@@ -240,12 +240,12 @@ pub mod spirit_session;
 /// `BindingPhase` and the port, and drive the real supervisor rather than a
 /// re-implementation of it.
 pub mod supervision;
+/// Story 43.5 — attempt context, input classes and the pure re-run gate.
+pub mod task_attempt;
 /// Story 43.3 — the one boot point that opens the task store, picks its key custody and imports the legacy
 /// tasks, before any door, installed manifest or native runner is considered.
 #[cfg(feature = "network")]
 pub mod task_boot;
-/// Story 43.5 — attempt context, input classes and the pure re-run gate.
-pub mod task_attempt;
 #[cfg(feature = "network")]
 pub mod tenant_map;
 /// Story 35.9 (AD-21) — the one TLS endpoint: server configuration, certificates, connection

@@ -407,6 +407,23 @@ impl Host {
             .unwrap()
     }
 
+    /// The id of the first attempt of task `id`: the `TaskAssign` frame id and the reply's correlation (story 43.5).
+    fn first_attempt(&self, id: &str) -> String {
+        let store = Connection::open_with_flags(
+            self.scratch.0.join("home/.maos/tasks/task-store.sqlite3"),
+            OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        )
+        .expect("the task store opens read-only");
+        store.busy_timeout(Duration::from_secs(5)).unwrap();
+        store
+            .query_row(
+                "SELECT attempt_id FROM attempt WHERE task_id = ?1 ORDER BY n LIMIT 1",
+                [id],
+                |row| row.get(0),
+            )
+            .expect("the task has an attempt")
+    }
+
     /// `TaskAssign` rows whose frame id is the id of an attempt of task `id` (story 43.5: each dispatch has its own
     /// id, which the task store holds). Zero while no attempt has begun.
     fn task_assigns(&self, id: &str) -> i64 {
@@ -472,9 +489,11 @@ fn ask_returns_a_task_id_and_task_show_returns_the_answer() {
             "{absent} on a completed task: {shown}"
         );
     }
-    // The task id IS the TaskAssign frame id; the reply row is labelled as a door task's.
+    // The attempt id (not the task id) is the TaskAssign frame id; the reply row is labelled as a door task's.
     assert_eq!(host.task_assigns(&id), 1);
-    let bytes = ulid::Ulid::from_string(&id).unwrap().to_bytes();
+    let bytes = ulid::Ulid::from_string(&host.first_attempt(&id))
+        .unwrap()
+        .to_bytes();
     assert_eq!(
         host.count(
             "SELECT COUNT(*) FROM transparency_log WHERE correlation_id = ?1 AND kind = 1",
@@ -1128,7 +1147,9 @@ fn an_asks_assertion_appears_in_no_row_reply_or_error() {
 
     // The journal's `TaskAssign` row is the same either way ...
     let payload = |id: &str| -> Vec<u8> {
-        let bytes = ulid::Ulid::from_string(id).unwrap().to_bytes();
+        let bytes = ulid::Ulid::from_string(&host.first_attempt(id))
+            .unwrap()
+            .to_bytes();
         host.journal()
             .query_row(
                 "SELECT CAST(payload_redacted AS BLOB) FROM transparency_log \
@@ -1416,7 +1437,9 @@ intents = {{ public-probe = ["a2a-task:send", "a2a-task:read"] }}
         reply["result"]["artifacts"][0]["parts"][0]["text"], "recall-probe ok",
         "{reply}"
     );
-    let id_bytes = ulid::Ulid::from_string(id).unwrap().to_bytes();
+    let id_bytes = ulid::Ulid::from_string(&host.first_attempt(id))
+        .unwrap()
+        .to_bytes();
     assert_eq!(
         host.count(
             "SELECT COUNT(*) FROM transparency_log WHERE frame_id = ?1 AND kind = 0 AND origin = 1",

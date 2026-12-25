@@ -1106,12 +1106,17 @@ async fn a_send_is_acknowledged_after_its_commit_and_a_retry_is_a_replay() {
             let start = line.find("\"event\":\"").unwrap() + 9;
             &line[start..start + line[start..].find('"').unwrap()]
         })
+        // The pump's own events (the attempt and its marker) interleave with the second request: not this test's order.
+        .filter(|event| !matches!(*event, "begin_attempt" | "dispatch_marker"))
         .collect();
     assert_eq!(
         events,
         [
             "client_request",
             "store_commit",
+            "acceptance_append",
+            "acceptance_marker",
+            "enqueue",
             "acknowledge",
             "client_request",
             "replay",

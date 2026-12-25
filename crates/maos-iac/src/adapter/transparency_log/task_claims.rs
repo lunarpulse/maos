@@ -258,7 +258,10 @@ impl TransparencyLogAdapter {
         .map_err(|_| TaskLogError::WriteFailed)?;
         #[cfg(feature = "crash-points")]
         if event.kind == TaskEventKind::Accepted {
-            crate::crash::kill_point_with(crate::crash::APPEND_ONCE_BEFORE_COMMIT, "event=accepted");
+            crate::crash::kill_point_with(
+                crate::crash::APPEND_ONCE_BEFORE_COMMIT,
+                "event=accepted",
+            );
         }
         tx.commit().map_err(|_| TaskLogError::WriteFailed)?;
         inner.last_frame_id = frame_id;
@@ -329,7 +332,9 @@ impl TransparencyLogAdapter {
             .map_err(|_| TaskLogError::WriteFailed)?;
         let counted: Vec<i64> = {
             let mut statement = tx
-                .prepare("SELECT counted_bytes FROM transparency_log_task_events WHERE task_id = ?1")
+                .prepare(
+                    "SELECT counted_bytes FROM transparency_log_task_events WHERE task_id = ?1",
+                )
                 .map_err(|_| TaskLogError::ClaimsUnreadable)?;
             let rows = statement
                 .query_map([task_id], |row| row.get::<_, i64>(0))
@@ -353,11 +358,8 @@ impl TransparencyLogAdapter {
         )
         .map_err(|_| TaskLogError::WriteFailed)?;
         let frame_id = event_frame_id(task_id, "claims_retired");
-        let metadata = self.redaction.redact(
-            serde_json::json!({ "task_id": task_id, "claims": counted.len() })
-                .to_string()
-                .as_bytes(),
-        );
+        let body = serde_json::json!({ "task_id": task_id, "claims": counted.len() }).to_string();
+        let metadata = self.redaction.redact(body.as_bytes());
         let retained =
             Self::is_retained_frame_id(&tx, &frame_id).map_err(|_| TaskLogError::WriteFailed)?;
         if !retained {

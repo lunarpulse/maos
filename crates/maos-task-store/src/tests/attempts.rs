@@ -1,6 +1,6 @@
 //! Story 43.5's store side: attempts with their own ids and the dispatch marker.
 
-use super::kit::{BeginLogged, count, request, Fixture};
+use super::kit::{count, request, BeginLogged, Fixture};
 use crate::{Ended, Proposal, StoredState};
 
 /// Each attempt has an id of its own: never the task's, never one an earlier attempt had, and the task reads
@@ -15,17 +15,20 @@ fn each_attempt_has_its_own_id_and_a_retry_never_reuses_one() {
         .expect("begin")
         .expect("the first attempt");
     assert_eq!(first.n, 1);
-    assert_ne!(first.attempt_id, task.task_id, "the wire id is not the task id");
+    assert_ne!(
+        first.attempt_id, task.task_id,
+        "the wire id is not the task id"
+    );
     let view = store.task(&task.task_id).unwrap().unwrap();
     assert_eq!(view.state, StoredState::Running);
-    assert_eq!(view.current_attempt.as_deref(), Some(first.attempt_id.as_str()));
+    assert_eq!(
+        view.current_attempt.as_deref(),
+        Some(first.attempt_id.as_str())
+    );
     assert!(!first.dispatch_possible);
 
     assert!(
-        store
-            .begin_logged(&task.task_id)
-            .expect("begin")
-            .is_none(),
+        store.begin_logged(&task.task_id).expect("begin").is_none(),
         "an attempt in flight blocks another"
     );
     assert!(store
@@ -79,25 +82,43 @@ fn the_dispatch_marker_is_a_store_commit_for_the_current_attempt_only() {
     let first = store.begin_logged(&task.task_id).unwrap().unwrap();
     assert_eq!(store.dispatches_possible(&task.task_id).unwrap(), 0);
     assert!(
-        !store.mark_dispatching(&other.task_id, &first.attempt_id).unwrap(),
+        !store
+            .mark_dispatching(&other.task_id, &first.attempt_id)
+            .unwrap(),
         "another task's attempt id does not take it"
     );
-    assert!(store.mark_dispatching(&task.task_id, &first.attempt_id).unwrap());
-    assert!(store.attempt(&first.attempt_id).unwrap().unwrap().dispatch_possible);
+    assert!(store
+        .mark_dispatching(&task.task_id, &first.attempt_id)
+        .unwrap());
+    assert!(
+        store
+            .attempt(&first.attempt_id)
+            .unwrap()
+            .unwrap()
+            .dispatch_possible
+    );
     assert_eq!(store.dispatches_possible(&task.task_id).unwrap(), 1);
 
     store
         .abandon_attempt(&task.task_id, &first.attempt_id, "interrupted")
         .unwrap();
     assert!(
-        !store.mark_dispatching(&task.task_id, &first.attempt_id).unwrap(),
+        !store
+            .mark_dispatching(&task.task_id, &first.attempt_id)
+            .unwrap(),
         "an ended attempt takes no marker"
     );
     let second = store.begin_logged(&task.task_id).unwrap().unwrap();
-    assert!(store.mark_dispatching(&task.task_id, &second.attempt_id).unwrap());
+    assert!(store
+        .mark_dispatching(&task.task_id, &second.attempt_id)
+        .unwrap());
     assert_eq!(store.dispatches_possible(&task.task_id).unwrap(), 2);
     assert!(
-        store.attempt(&first.attempt_id).unwrap().unwrap().dispatch_possible,
+        store
+            .attempt(&first.attempt_id)
+            .unwrap()
+            .unwrap()
+            .dispatch_possible,
         "the marker of an earlier attempt is the record that it may have been dispatched"
     );
 }
@@ -109,13 +130,20 @@ fn the_terminal_commit_ends_the_attempt_in_flight() {
     let store = fixture.open();
     let task = store.accept(&request("a", None)).expect("accept");
     let attempt = store.begin_logged(&task.task_id).unwrap().unwrap();
-    store.mark_dispatching(&task.task_id, &attempt.attempt_id).unwrap();
+    store
+        .mark_dispatching(&task.task_id, &attempt.attempt_id)
+        .unwrap();
     let ended = store
         .terminalize(&task.task_id, &Proposal::failed("dispatch_refused"))
         .expect("end");
     assert!(matches!(ended, Ended::Won(_)));
     assert_eq!(
-        store.attempt(&attempt.attempt_id).unwrap().unwrap().ended.as_deref(),
+        store
+            .attempt(&attempt.attempt_id)
+            .unwrap()
+            .unwrap()
+            .ended
+            .as_deref(),
         Some("failed")
     );
     assert!(!store

@@ -114,13 +114,13 @@ mod approval_hold;
 mod budget_ledger;
 mod egress_attempt;
 mod task_claims;
+pub use approval_hold::{HoldAuthority, HoldObservation};
+pub use budget_ledger::WindowOpen;
+pub use egress_attempt::{PendingEgressAttempt, MAX_PENDING_BODY};
 pub use task_claims::{
     task_claim_charge, task_event_frame_id, ClaimsRetired, TaskAppend, TaskEvent, TaskEventKind,
     TaskLogError, CLAIM_OVERHEAD_BYTES,
 };
-pub use approval_hold::{HoldAuthority, HoldObservation};
-pub use budget_ledger::WindowOpen;
-pub use egress_attempt::{PendingEgressAttempt, MAX_PENDING_BODY};
 mod rotation_evidence;
 pub use rotation_evidence::{
     ApplyAuditError, ApplyAuditRecord, ApplyAuditWrite, ApplyCompletion, ApplyOccurrenceKey,

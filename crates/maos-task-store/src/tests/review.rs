@@ -6,7 +6,9 @@ use std::time::Duration;
 
 use maos_domain::ports::{KeyManagementPort, KmsError};
 
-use super::kit::{BeginLogged, count, door_key, keys_over, request, Fixture, SwitchKms, TestCrypto};
+use super::kit::{
+    count, door_key, keys_over, request, BeginLogged, Fixture, SwitchKms, TestCrypto,
+};
 use crate::crash::{arm_fault_on_this_thread, COMMIT_SYNC_FAULT};
 use crate::model::{is_failure_reason, FAILURE_REASONS};
 use crate::trace::{JsonLinesTrace, TraceSink};

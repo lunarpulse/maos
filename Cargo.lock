@@ -3455,6 +3455,7 @@ dependencies = [
  "opentelemetry_sdk",
  "serde_json",
  "tokio",
+ "ulid",
 ]
 
 [[package]]

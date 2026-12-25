@@ -140,11 +140,10 @@ impl TaskRunner for Turns {
     ) -> Result<String, RunFailure> {
         self.runs.fetch_add(1, Ordering::SeqCst);
         let answer = format!("answer to {text}");
-        self.host
-            .replies
-            .lock()
-            .unwrap()
-            .insert(ulid::Ulid::from_bytes(attempt_id).to_string(), answer.clone());
+        self.host.replies.lock().unwrap().insert(
+            ulid::Ulid::from_bytes(attempt_id).to_string(),
+            answer.clone(),
+        );
         Ok(answer)
     }
 
@@ -259,12 +258,14 @@ fn one_acceptance_row_exists_before_the_delivery_and_never_a_second() {
     );
     assert_eq!(host.accepted_rows(&accepted.task_id), 1);
     // The marker is what let it be queued.
-    assert!(world
-        .store
-        .task(&accepted.task_id)
-        .unwrap()
-        .unwrap()
-        .acceptance_logged);
+    assert!(
+        world
+            .store
+            .task(&accepted.task_id)
+            .unwrap()
+            .unwrap()
+            .acceptance_logged
+    );
 }
 
 /// R5 (K40): an append error at the acceptance row ends the task `accept_audit_unavailable`, delivers nothing, and
@@ -285,7 +286,11 @@ fn append_error_fails_task_and_never_delivers() {
     );
     let id = ledger[0].task_id.clone();
     std::thread::sleep(Duration::from_millis(400));
-    assert_eq!(turns.runs.load(Ordering::SeqCst), 0, "nothing was delivered");
+    assert_eq!(
+        turns.runs.load(Ordering::SeqCst),
+        0,
+        "nothing was delivered"
+    );
     assert_eq!(host.accepted_rows(&id), 0, "no row was written");
 
     // One clean restart: the same registry state, a healthy log.
@@ -299,8 +304,16 @@ fn append_error_fails_task_and_never_delivers() {
         "the outcome does not change across the restart"
     );
     std::thread::sleep(Duration::from_millis(400));
-    assert_eq!(again.runs.load(Ordering::SeqCst), 0, "still nothing delivered");
-    assert_eq!(healthy.accepted_rows(&id), 1, "the owed acceptance row is written once");
+    assert_eq!(
+        again.runs.load(Ordering::SeqCst),
+        0,
+        "still nothing delivered"
+    );
+    assert_eq!(
+        healthy.accepted_rows(&id),
+        1,
+        "the owed acceptance row is written once"
+    );
     assert_eq!(healthy.rows(&format!("task.{id}:failed")), 1);
 }
 
@@ -386,6 +399,7 @@ fn a_marker_that_cannot_be_set_ends_the_task_and_it_never_runs() {
         TaskStoreState::Open(Arc::clone(&world.store)),
         TaskLimits::default(),
     );
+    fenced.register("probe", turns.clone());
     let refused = fenced.accept(&operator(), "probe", "x", None, None);
     let Err(AcceptError::Log(detail)) = refused else {
         panic!("{refused:?}");
@@ -506,7 +520,10 @@ fn the_marker_alone_lets_a_task_be_queued() {
     let id = world.commit("committed, not yet logged");
     tasks.release(&id);
     std::thread::sleep(Duration::from_millis(400));
-    assert_eq!((tasks.counts().queued, turns.runs.load(Ordering::SeqCst)), (0, 0));
+    assert_eq!(
+        (tasks.counts().queued, turns.runs.load(Ordering::SeqCst)),
+        (0, 0)
+    );
     tasks.reconcile_acceptance();
     tasks.release(&id);
     finished(&tasks, &id);
@@ -535,7 +552,13 @@ fn retirement_killed_between_steps_never_fences_a_healthy_task() {
         });
         // The task's accepted and terminal claims, and the store's own `store_opened` claim, which never retires.
         assert_eq!(world.adapter.task_claim_count().unwrap(), 3);
-        let until = world.store.task(&id).unwrap().unwrap().replay_until_ns.unwrap();
+        let until = world
+            .store
+            .task(&id)
+            .unwrap()
+            .unwrap()
+            .replay_until_ns
+            .unwrap();
 
         // Inside the window nothing is retired.
         assert!(tasks.sweep_claims().is_empty());
@@ -556,7 +579,10 @@ fn retirement_killed_between_steps_never_fences_a_healthy_task() {
         let reboot = world.host();
         let (rebooted, turns) = world.boot(&reboot);
         let view = world.store.task(&id).unwrap().unwrap();
-        assert!(view.claims_retiring && view.claims_retired, "step {killed_after}: finished at boot");
+        assert!(
+            view.claims_retiring && view.claims_retired,
+            "step {killed_after}: finished at boot"
+        );
         assert_eq!(
             world.adapter.task_claim_count().unwrap(),
             1,
@@ -569,9 +595,14 @@ fn retirement_killed_between_steps_never_fences_a_healthy_task() {
         );
         // A retired task is healthy: nothing to repair, nothing queued, never delivered again.
         let repair = rebooted.reconcile_acceptance();
-        assert!(repair.appended.is_empty() && repair.already.is_empty() && repair.deferred.is_empty());
+        assert!(
+            repair.appended.is_empty() && repair.already.is_empty() && repair.deferred.is_empty()
+        );
         assert!(rebooted.reconcile_terminal().appended.is_empty());
         assert_eq!(turns.runs.load(Ordering::SeqCst), 0);
-        assert_eq!(rebooted.get(&id).unwrap().unwrap().state, TaskState::Completed);
+        assert_eq!(
+            rebooted.get(&id).unwrap().unwrap().state,
+            TaskState::Completed
+        );
     }
 }

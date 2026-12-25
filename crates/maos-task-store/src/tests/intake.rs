@@ -1,6 +1,6 @@
 //! Story 43.3's store side: the interim transitions, the precedence function, the legacy import.
 
-use super::kit::{BeginLogged, count, door_key, request, Fixture, DAY_NS};
+use super::kit::{count, door_key, request, BeginLogged, Fixture, DAY_NS};
 use crate::{
     decide, Ended, Evidence, Imported, LegacyTask, Proposal, Scope, ScopedKey, StoreError,
     StoredState,

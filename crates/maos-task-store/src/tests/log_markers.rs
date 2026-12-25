@@ -1,7 +1,7 @@
 //! Story 43.4's store side: the two markers, the reads boot reconciliation makes and the two store transactions of
 //! claim retirement.
 
-use super::kit::{BeginLogged, request, Fixture, DAY_NS};
+use super::kit::{request, BeginLogged, Fixture, DAY_NS};
 use crate::Proposal;
 
 /// A marker is set by one call and only that call reports it; a task the store does not hold is never marked.
@@ -10,13 +10,25 @@ fn a_marker_is_set_once_and_never_for_a_task_that_does_not_exist() {
     let fixture = Fixture::new();
     let store = fixture.open();
     let task = store.accept(&request("a", None)).expect("accept");
-    assert!(!store.task(&task.task_id).unwrap().unwrap().acceptance_logged);
+    assert!(
+        !store
+            .task(&task.task_id)
+            .unwrap()
+            .unwrap()
+            .acceptance_logged
+    );
     assert!(store.mark_acceptance_logged(&task.task_id).expect("mark"));
     assert!(
         !store.mark_acceptance_logged(&task.task_id).expect("again"),
         "a second call changes nothing"
     );
-    assert!(store.task(&task.task_id).unwrap().unwrap().acceptance_logged);
+    assert!(
+        store
+            .task(&task.task_id)
+            .unwrap()
+            .unwrap()
+            .acceptance_logged
+    );
     assert!(!store.mark_acceptance_logged("01NOSUCHTASK").expect("none"));
 }
 
@@ -177,18 +189,18 @@ fn the_acceptance_event_is_recorded_once_even_when_a_kill_cut_it_off() {
             .count()
     };
     let task = {
-        let store = fixture
-            .open()
-            .with_trace(Arc::new(crate::trace::JsonLinesTrace::append(&path).unwrap()));
+        let store = fixture.open().with_trace(Arc::new(
+            crate::trace::JsonLinesTrace::append(&path).unwrap(),
+        ));
         let task = store.accept(&request("a", None)).expect("accept");
         // The Host died after the row's commit and before the event: nothing recorded.
         assert_eq!(lines(&path), 0);
         task.task_id
     };
     for boot in 1..=2 {
-        let store = fixture
-            .open()
-            .with_trace(Arc::new(crate::trace::JsonLinesTrace::append(&path).unwrap()));
+        let store = fixture.open().with_trace(Arc::new(
+            crate::trace::JsonLinesTrace::append(&path).unwrap(),
+        ));
         store.trace_event_once("acceptance_append", &task);
         store.trace_event_once("acceptance_append", &task);
         assert_eq!(lines(&path), 1, "boot {boot}");

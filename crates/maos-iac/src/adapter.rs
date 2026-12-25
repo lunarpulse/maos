@@ -1184,36 +1184,38 @@ impl IacBusAdapter {
         #[cfg(not(feature = "crash-points"))]
         let injected = false;
         let write = if injected {
-            Err(maos_domain::iac_bus_types::IacBusError::SerializationFailed(
-                "the assignment row write was refused".to_owned(),
-            ))
+            Err(
+                maos_domain::iac_bus_types::IacBusError::SerializationFailed(
+                    "the assignment row write was refused".to_owned(),
+                ),
+            )
         } else {
             Ok(if let Some(drr) = &self.drr_scheduler {
-            drr.submit_correlated(
-                frame.clone(),
-                payload_bytes,
-                tl_kind,
-                spirit_pid,
-                intent_str.to_string(),
-                token_column,
-                prepared.recipients().to_vec(),
-                reply_correlation,
-            )
-            .await?
-            .into_inner()
-        } else {
-            self.transparency_log
-                .insert_routed_frame_correlated(
-                    &frame,
+                drr.submit_correlated(
+                    frame.clone(),
+                    payload_bytes,
                     tl_kind,
                     spirit_pid,
-                    token_column.as_ref(),
-                    intent_str,
-                    &payload_bytes,
-                    prepared.recipients(),
-                    reply_correlation.as_deref(),
+                    intent_str.to_string(),
+                    token_column,
+                    prepared.recipients().to_vec(),
+                    reply_correlation,
                 )
+                .await?
                 .into_inner()
+            } else {
+                self.transparency_log
+                    .insert_routed_frame_correlated(
+                        &frame,
+                        tl_kind,
+                        spirit_pid,
+                        token_column.as_ref(),
+                        intent_str,
+                        &payload_bytes,
+                        prepared.recipients(),
+                        reply_correlation.as_deref(),
+                    )
+                    .into_inner()
             })
         };
         // A failed write delivers nothing and the caller refuses the dispatch.

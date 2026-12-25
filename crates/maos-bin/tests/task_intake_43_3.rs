@@ -446,7 +446,9 @@ fn the_interim_boot_rule_fails_running_and_runs_accepted_once() {
         };
         let running = store.accept(&request("was running")).expect("accept");
         let queued = store.accept(&request("never started")).expect("accept");
-        store.mark_acceptance_logged(&running.task_id).expect("mark");
+        store
+            .mark_acceptance_logged(&running.task_id)
+            .expect("mark");
         assert!(store
             .begin_attempt(&running.task_id)
             .expect("begin")

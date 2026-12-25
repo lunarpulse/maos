@@ -12,7 +12,14 @@ use maos_iac::{FrameKind, TransparencyLogAdapter};
 use maos_telemetry::durable_projection::iac_source::IacAuditSource;
 use maos_telemetry::durable_projection::{AuditSource, RowFact};
 
-fn row(log: &TransparencyLogAdapter, kind: FrameKind, pid: u32, correlation: &str, intent: &str, body: &str) {
+fn row(
+    log: &TransparencyLogAdapter,
+    kind: FrameKind,
+    pid: u32,
+    correlation: &str,
+    intent: &str,
+    body: &str,
+) {
     let _ = log.insert_frame_event_with_correlation(
         kind,
         pid,
@@ -30,7 +37,14 @@ fn only_the_four_terminal_rows_end_a_task_and_a_repaired_row_is_an_accept() {
     let task = ulid::Ulid::new();
     let attempt = ulid::Ulid::new();
     // A row repaired at boot, before any Spirit had a pid.
-    row(&log, FrameKind::TelemetryEvent, 0, "c", &format!("task.{task}:accepted"), "{}");
+    row(
+        &log,
+        FrameKind::TelemetryEvent,
+        0,
+        "c",
+        &format!("task.{task}:accepted"),
+        "{}",
+    );
     // The attempt's reply row and orphan row, then the metadata rows, then the terminal row.
     row(
         &log,
@@ -48,9 +62,30 @@ fn only_the_four_terminal_rows_end_a_task_and_a_repaired_row_is_an_accept() {
         "task.orphaned",
         &format!("{{\"task_id\":\"turn:{attempt}\"}}"),
     );
-    row(&log, FrameKind::TelemetryEvent, 0, "c3", &format!("task.{task}:claims_retired"), "{}");
-    row(&log, FrameKind::TelemetryEvent, 0, "c4", "task.store:opened", "{}");
-    row(&log, FrameKind::TelemetryEvent, 0, "c5", &format!("task.{task}:completed"), "{}");
+    row(
+        &log,
+        FrameKind::TelemetryEvent,
+        0,
+        "c3",
+        &format!("task.{task}:claims_retired"),
+        "{}",
+    );
+    row(
+        &log,
+        FrameKind::TelemetryEvent,
+        0,
+        "c4",
+        "task.store:opened",
+        "{}",
+    );
+    row(
+        &log,
+        FrameKind::TelemetryEvent,
+        0,
+        "c5",
+        &format!("task.{task}:completed"),
+        "{}",
+    );
 
     let source = IacAuditSource::new(Arc::clone(&log), Arc::new(|_| None));
     let facts: Vec<RowFact> = source
