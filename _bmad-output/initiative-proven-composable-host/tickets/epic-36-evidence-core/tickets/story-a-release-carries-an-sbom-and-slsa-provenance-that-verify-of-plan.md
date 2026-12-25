@@ -3,7 +3,7 @@ title: 'pch/36.7 A release carries an SBOM and SLSA provenance that verify offli
 type: feature
 ticket: 7
 created: '2026-12-24'
-status: built
+status: done
 baseline_revision: '0bf128bb6f9a8f47e063072b529dec8c8bb6e256'
 route: full
 route_source: pinned

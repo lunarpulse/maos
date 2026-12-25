@@ -1,0 +1,404 @@
+# Epic 37 "Anchor, algorithms and evidence tail": eighteen stories, table order is build order.
+# Nothing here is refined or decided for the operator. OD-1 to OD-8 are OPEN (register: the architecture document, section 3, and contract.yaml operator_decisions); a story that waits on one says so in its notes and does not start, or does not freeze, before the answer.
+# Ids follow E35 and E43: plain integers, other epics' ids as strings ("36.2D" in `after`).
+# Every story names the key result or invariant it moves (okrs, invariants), the control rows it adds, and a planted red in its verify line.
+# The epic's covers are the requirements E37-REQ-01 to E37-REQ-18 written in the architecture document, section 16.
+# A = "architecture — _bmad-output/initiative-proven-composable-host/tickets/epic-37-anchor-algorithms-and-evidence-tail/arch-epic-epic-37-anchor-algorithms-and-evidence-tail/"
+
+[[entry]]
+id = 0
+type = "story"
+title = "The anchor golden set and the pin of E36's fixture are frozen before any code"
+description = "Commit the versioned fixture `crates/maos-eval/fixtures/evidence-anchor-v1/` in a preparatory commit: cryptographic vectors for both cosignature types, witness request and response vectors, the Host scenario table, the offline file cases, verifier cases for quorum, truncated tail, downgrade and receipts, hostile inputs, the air-gap cases, and the pin (tree digest and the verifier digest at E36's exit commit) of `evidence-core-v1`. The generator is written by someone other than the builder of 37.6 and 37.7, and a second implementation (torchwood for the cosignature lines, NIST ACVP for ML-DSA-44) checks its vectors independently."
+verify = "The runner prints every case id of the manifest and the digest of `evidence-core-v1`; the check fails each planted case: an empty fixture, a one-byte edit of any input or expected file, a fixture committed after the first E37 code commit, a manifest case with no expected file, an `e36_fixture` pin that does not match the E36 tree, a case whose expected verdict disagrees with the second implementation, and a case list that contradicts the recorded answer to OD-1, OD-2 or OD-5; the unmodified frozen fixture passes. The record states the sha256 of each C2SP page text read and the differences between tlog-witness v1.0.0 and v1.1.0."
+covers = ["E37-REQ-01"]
+okrs = ["OKR-2"]
+invariants = ["INV-4", "INV-8", "INV-10"]
+context = ["_bmad-output/initiative-proven-composable-host/tickets/epic-37-anchor-algorithms-and-evidence-tail/arch-epic-epic-37-anchor-algorithms-and-evidence-tail/contract.yaml", "_bmad-output/initiative-proven-composable-host/tickets/epic-36-evidence-core/arch-epic-epic-36-evidence-core/contract.yaml", "crates/maos-eval/fixtures/evidence-core-v1", "xtask/src/check_fixture_frozen.rs", "xtask/src/check_corpus.rs", "tools/verify-evidence/verify.py"]
+after = ["36.1", "35.1"]
+hitl = true
+risk = "high"
+refine = true
+plan_checkpoint = true
+references = [
+  "architecture — _bmad-output/initiative-proven-composable-host/tickets/epic-37-anchor-algorithms-and-evidence-tail/arch-epic-epic-37-anchor-algorithms-and-evidence-tail/arch-epic-epic-37-anchor-algorithms-and-evidence-tail.md#8-seam-w5-offline-verification-by-verifypy",
+  "architecture — _bmad-output/initiative-proven-composable-host/tickets/epic-37-anchor-algorithms-and-evidence-tail/arch-epic-epic-37-anchor-algorithms-and-evidence-tail/contract.yaml (fixture, specs)",
+  "architecture — _bmad-output/initiative-proven-composable-host/arch-spine-proven-composable-host/arch-spine-proven-composable-host.md (AD-10, AD-12)",
+  "spec — https://c2sp.org/tlog-cosignature@v1.1.0 (read 2026-12-25)",
+  "spec — https://c2sp.org/tlog-witness@v1.1.0 (read 2026-12-25)",
+  "vectors — https://github.com/usnistgov/ACVP-Server/tree/master/gen-val/json-files/ML-DSA-sigVer-FIPS204 (listed 2026-12-25)",
+  "tool — https://github.com/FiloSottile/torchwood/blob/main/cosignature.go (read 2026-12-25)",
+]
+notes = ["Waits on OD-1, OD-2, OD-5 and OD-8, all open: the case list is selected for the answers, as E43's 43.0 selected for its rulings; the contract's `fixture.case_groups` lists the cases for the recommended answers. The Host scenario table and the verifier cases freeze together; a correction is a new version directory and an explicit regrade. The second implementation for ML-DSA-44 cosignature lines needs OD-6 only if torchwood is the one used; NIST ACVP vectors need nothing."]
+
+[[entry]]
+id = 1
+type = "story"
+title = "E36's verifier fixture still passes unchanged, and an E36 verifier still reads an E37 bundle"
+description = "Build the gate that turns AD-10's sentence into a check: the digest of `evidence-core-v1` is pinned; every one of its cases runs through the current `verify.py` under Python 3.9 and 3.12 in the no-network clean-room job; the E36 verifier at its exit commit runs over every shared case of `evidence-anchor-v1` and over bundles whose note carries cosignature lines; `cargo xtask check-fixture-frozen` refuses any change. It lands before any code story and is part of every later story's verify line."
+verify = "The gate passes on today's tree with no change to `evidence-core-v1`. Each planted red fails it by name: one byte edited in an E36 input or expected file; a `verify.py` edit that reclassifies `earlier_size_larger` as `truncated_tail`; a `verify.py` edit that prints any witness text but `not externally witnessed` when no policy is supplied; a Rust change to the note writer that moves one byte of a fixture note; a cosigned bundle that the E36 verifier at its exit commit reads as anything but its Host-only verdict."
+covers = ["E37-REQ-02"]
+okrs = ["OKR-2"]
+invariants = ["INV-4", "INV-8", "INV-10"]
+context = ["_bmad-output/initiative-proven-composable-host/tickets/epic-37-anchor-algorithms-and-evidence-tail/arch-epic-epic-37-anchor-algorithms-and-evidence-tail/contract.yaml", "crates/maos-eval/fixtures/evidence-core-v1", "tools/verify-evidence/tests/run_fixture.py", "xtask/src/check_fixture_frozen.rs", "crates/maos-tlog/src/note.rs"]
+after = [0]
+hitl = false
+risk = "medium"
+refine = true
+references = [
+  "architecture — _bmad-output/initiative-proven-composable-host/tickets/epic-37-anchor-algorithms-and-evidence-tail/arch-epic-epic-37-anchor-algorithms-and-evidence-tail/arch-epic-epic-37-anchor-algorithms-and-evidence-tail.md#8-seam-w5-offline-verification-by-verifypy (why E36's fixture passes unchanged)",
+  "architecture — _bmad-output/initiative-proven-composable-host/tickets/epic-37-anchor-algorithms-and-evidence-tail/arch-epic-epic-37-anchor-algorithms-and-evidence-tail/contract.yaml (fixture.e36_pin)",
+  "architecture — _bmad-output/initiative-proven-composable-host/arch-spine-proven-composable-host/arch-spine-proven-composable-host.md (AD-10)",
+  "architecture — _bmad-output/initiative-proven-composable-host/tickets/epic-36-evidence-core/arch-epic-epic-36-evidence-core/contract.yaml (checkpoint_note.signature_lines, fixture.freeze_gate, verifier.clean_room_job)",
+]
+notes = ["The E36 exit commit that the old-verifier leg reads is recorded by 36.5; the gate takes it from the manifest of the E37 fixture."]
+
+[[entry]]
+id = 2
+type = "story"
+title = "Witness wire codecs and cosignature messages are byte-exact for both signature types"
+description = "In the pure part of `maos-tlog` add a `witness` module that builds the `add-checkpoint` request body, parses a 200, a 409 and the error answers, builds the `cosignature/v1` and `CosignedSubtree` messages, derives the type `0x04` and `0x06` key hints and encodes and parses their note lines. It signs and verifies nothing (a verifier trait is injected), opens no socket and leaves `assemble_note` and every E36 byte unchanged."
+verify = "Every wire vector of the frozen set reproduces byte for byte and the parser refuses each hostile case: a proof of 64 lines, a non-canonical base64 line, a size with a leading zero, a line whose payload length is wrong for its type, a name holding a plus or a space, an answer over 64 KiB. The E36 note tests still reproduce the fixture notes. Planted reds, each failing a named vector: swap the `time` line and the origin line in the Ed25519 message; give the cosigner name a two-byte length in the ML-DSA message; derive the hint without the type byte."
+covers = ["E37-REQ-03"]
+okrs = ["OKR-2"]
+invariants = ["INV-4", "INV-10"]
+context = ["_bmad-output/initiative-proven-composable-host/tickets/epic-37-anchor-algorithms-and-evidence-tail/arch-epic-epic-37-anchor-algorithms-and-evidence-tail/contract.yaml", "crates/maos-tlog/src/note.rs", "crates/maos-tlog/src/proof.rs", "crates/maos-tlog/src/signer.rs", "crates/maos-audit/src/note.rs"]
+after = [1]
+hitl = false
+risk = "medium"
+refine = true
+references = [
+  "architecture — _bmad-output/initiative-proven-composable-host/tickets/epic-37-anchor-algorithms-and-evidence-tail/arch-epic-epic-37-anchor-algorithms-and-evidence-tail/arch-epic-epic-37-anchor-algorithms-and-evidence-tail.md#4-seam-w1-the-witness-protocol",
+  "architecture — _bmad-output/initiative-proven-composable-host/tickets/epic-37-anchor-algorithms-and-evidence-tail/arch-epic-epic-37-anchor-algorithms-and-evidence-tail/contract.yaml (witness_protocol, cosignature_formats)",
+  "spec — https://c2sp.org/tlog-witness@v1.1.0 (read 2026-12-25)",
+  "spec — https://c2sp.org/tlog-cosignature@v1.1.0 (read 2026-12-25)",
+  "spec — https://c2sp.org/signed-note@v1.1.0 (read 2026-12-25)",
+]
+notes = ["The pure crate keeps depending on `sha2` and `base64` only (E36 `tree_store.pure_crate`); verification is injected, implemented in `maos-audit`."]
+
+[[entry]]
+id = 3
+type = "story"
+title = "The Host builds the proof a witness needs across rotation and expiry, and never loses the size a witness holds"
+description = "Add the `tlog_witness` table (the twelfth name of `TABLES`), `proof_between` over `StoreNodes` and `ExpiredNodes` so that an old size inside an expired block gets its proof from the stored tiles, the retention pin that keeps the last sent and the last witnessed size out of `prune_checkpoints` and among the sizes an expiry stores tiles for, and the byte charge for every new row and appended note line."
+verify = "For old sizes at the start, the middle and the end of a block, at 3 inside an expired 1,024-leaf block and across two expiry generations, `proof_between` verifies with `verify_consistency` in Rust and with the standalone verifier's own routine on the same inputs. A pinned checkpoint older than seven days survives `prune_checkpoints` and its tiles survive an expiry; a million appended note bytes leave `store_bytes` equal to the recount of `counted_used_bytes`; a size no table can prove returns `witness_size_unprovable`. Planted reds: delete the pin (the old-size-after-prune case fails), leave the new table out of `TABLES` (the byte recount fails), build the proof with `StoreNodes` alone (the expired-block case fails with the `Corrupt` row error). The build time of a proof is measured on the largest log the E36 harness prefill builds and recorded with the size; above 1 s the story caches the old frontier in `tlog_witness` before it closes."
+covers = ["E37-REQ-04"]
+okrs = ["OKR-2"]
+invariants = ["INV-4", "INV-5", "INV-6"]
+context = ["_bmad-output/initiative-proven-composable-host/tickets/epic-37-anchor-algorithms-and-evidence-tail/arch-epic-epic-37-anchor-algorithms-and-evidence-tail/contract.yaml", "crates/maos-tlog/src/since.rs", "crates/maos-tlog/src/store.rs", "crates/maos-tlog/src/expiry.rs", "crates/maos-tlog/src/prune.rs", "crates/maos-tlog/src/schema.rs", "crates/maos-iac/src/adapter/transparency_log/checkpoint.rs"]
+after = [2, "36.2D"]
+hitl = false
+risk = "high"
+refine = true
+plan_checkpoint = true
+references = [
+  "architecture — _bmad-output/initiative-proven-composable-host/tickets/epic-37-anchor-algorithms-and-evidence-tail/arch-epic-epic-37-anchor-algorithms-and-evidence-tail/arch-epic-epic-37-anchor-algorithms-and-evidence-tail.md#5-seam-w2-the-consistency-proof-a-witness-needs",
+  "architecture — _bmad-output/initiative-proven-composable-host/tickets/epic-37-anchor-algorithms-and-evidence-tail/arch-epic-epic-37-anchor-algorithms-and-evidence-tail/contract.yaml (storage)",
+  "architecture — _bmad-output/initiative-proven-composable-host/tickets/epic-36-evidence-core/arch-epic-epic-36-evidence-core/contract.yaml (tree_store, retention, leaf_and_tree)",
+]
+notes = ["Finding behind this story: `since::answer` builds proofs with `StoreNodes` (since.rs:129), which cannot read rows that left the log. If 36.4 has already moved `evidence_since` to `ExpiredNodes`, this story reuses that and the first verify case becomes a regression check. The measurement is the building agent's smallest scaled-down case; the large-log time belongs to the operator's run."]
+
+[[entry]]
+id = 4
+type = "story"
+title = "A Host with a witness gets cosignatures off the append path, and an unreachable witness never blocks it"
+description = "Add the `witness` outbound class, the host keys (`audit_witnesses`, the interval, the timeout, the export wait), the worker thread and its exchange state machine (200, 409 retried once, 422, 403, 404, 400, 429, timeout, refused, redirect), verified storage of cosignature lines, the `witness.unreachable` and `witness.recovered` rows, the per-witness states of `audit status`, the export's bounded wait with `earlier.note` and its proof when nothing arrived, and the control row `witness`, the one `unwitnessed_continue`. With `audit_witnesses` absent nothing runs and the air-gap shape has no client."
+verify = "Against the frozen Host scenarios on a loopback witness: the first head is cosigned, and a restart between send and store recovers through a 409; a witness that never answers for ten request timeouts leaves append P99 inside E36's bound, one head signed per interval, state `unreachable` and one `witness.unreachable` row, and a `witness.recovered` row when it answers again; a bad signature, an unknown key, a line for another size and a timestamp an hour ahead store nothing; a 409 above the head sets `ahead` and stores nothing; the export with an answering witness carries the line, and with a silent one proceeds after the wait with no line and with `earlier.note` and its proof. The bundle verifies under the E36 verifier in both cases, and `audit status` prints the checkpoint as `not externally witnessed` where no line is held. Planted red for the control row: run the request inside the cycle thread, and the hung-witness test fails because heads stop. The five feature shapes compile and the air-gap build contains no witness client."
+covers = ["E37-REQ-05"]
+okrs = ["OKR-2"]
+invariants = ["INV-4", "INV-5", "INV-6", "INV-9"]
+context = ["_bmad-output/initiative-proven-composable-host/tickets/epic-37-anchor-algorithms-and-evidence-tail/arch-epic-epic-37-anchor-algorithms-and-evidence-tail/contract.yaml", "crates/maos-iac/src/adapter/transparency_log/checkpoint.rs", "crates/maos-bin/src/evidence_cycle.rs", "crates/maos-bin/src/host_config.rs", "crates/maos-bin/src/outbound_io.rs", "crates/maos-domain/src/outbound_declaration.rs", "docs/controls/failure-modes.toml"]
+after = [3, "35.2", "36.2D"]
+hitl = false
+risk = "high"
+refine = true
+plan_checkpoint = true
+references = [
+  "architecture — _bmad-output/initiative-proven-composable-host/tickets/epic-37-anchor-algorithms-and-evidence-tail/arch-epic-epic-37-anchor-algorithms-and-evidence-tail/arch-epic-epic-37-anchor-algorithms-and-evidence-tail.md#6-seam-w3-the-witness-is-unreachable",
+  "architecture — _bmad-output/initiative-proven-composable-host/tickets/epic-37-anchor-algorithms-and-evidence-tail/arch-epic-epic-37-anchor-algorithms-and-evidence-tail/contract.yaml (witness_protocol, outbound, unreachable_witness, host_configuration, controls)",
+  "architecture — _bmad-output/initiative-proven-composable-host/arch-spine-proven-composable-host/arch-spine-proven-composable-host.md (AD-3, AD-10, AD-11, AD-15)",
+]
+notes = ["Amends E35's outbound class list by one name (`witness`) the way 35.3 amended it. 37.4 reads 36.3's export once built and confirms that lines can be attached to `checkpoint.note` and `earlier.note` chosen without a change to the frozen index rules; if not, the story stops and asks Main. The default interval of 300 s is a planning constant."]
+
+[[entry]]
+id = 5
+type = "story"
+title = "An air-gapped Host cosigns offline through two files, and a Host with no witness behaves as in E36"
+description = "Add `maosctl audit witness export-request`, `import` and `status`, the import checks and the control row `witness_import`. They open no socket and exist in every build. A Host with `audit_witnesses` absent has no worker and reports `none_configured`."
+verify = "A request file posted with a plain HTTP client to the reference witness (or answered by the frozen 200 transcript), and the answer imported, yield a note with the witness's line that `verify.py` accepts under a policy. Every import refusal of the frozen set (another origin, another size, an unknown key, a flipped bit, a 409 body, an older replay, an empty file) leaves the database byte-identical. The status of an unconfigured Host says `none_configured`. The air-gap shape compiles and the commands run in it under a sandbox with no network, which fails the test if a socket is opened. Planted red: skip the signature check on import, and the flipped-bit case is stored."
+covers = ["E37-REQ-06"]
+okrs = ["OKR-2"]
+invariants = ["INV-4", "INV-5"]
+context = ["_bmad-output/initiative-proven-composable-host/tickets/epic-37-anchor-algorithms-and-evidence-tail/arch-epic-epic-37-anchor-algorithms-and-evidence-tail/contract.yaml", "crates/maos-cli", "crates/maos-tlog/src/schema.rs", "crates/maos-bin/Cargo.toml", "docs/controls/failure-modes.toml"]
+after = [3]
+hitl = false
+risk = "medium"
+refine = true
+references = [
+  "architecture — _bmad-output/initiative-proven-composable-host/tickets/epic-37-anchor-algorithms-and-evidence-tail/arch-epic-epic-37-anchor-algorithms-and-evidence-tail/arch-epic-epic-37-anchor-algorithms-and-evidence-tail.md#7-seam-w4-offline-mode-and-the-air-gap",
+  "architecture — _bmad-output/initiative-proven-composable-host/tickets/epic-37-anchor-algorithms-and-evidence-tail/arch-epic-epic-37-anchor-algorithms-and-evidence-tail/contract.yaml (offline_mode, controls)",
+  "architecture — _bmad-output/initiative-proven-composable-host/arch-spine-proven-composable-host/arch-spine-proven-composable-host.md (AD-10, INV-4)",
+]
+notes = ["Independent of the worker (37.4): the import needs the stored note and the witness table only."]
+
+[[entry]]
+id = 6
+type = "story"
+title = "The auditor verifies a witness cosignature offline and a cut tail is detected"
+description = "Add to `verify.py` the tlog-policy reader, the type `0x04` check, the witness status and `witnessed_through`, `--witness-checkpoint` with the truncated-tail and fork rules, the classes `witness_quorum`, `witness_signature` and `truncated_tail`, the additive JSON keys and the hostile-input limits for the new inputs. Standard library only; no E36 verdict changes."
+verify = "Every `verifier_witness` and `tail` case of the frozen set returns its expected verdict in the clean-room containers under Python 3.9 and 3.12, and the gate of 37.1 stays green. Planted reds each fail a named case: a cosignature over another size or another root; a flipped bit; a witness-served note larger than the head (the planted truncated-tail test: a log cut after the last witnessed head and re-signed smaller); the same size with another root; a larger note with a proof that fails; a policy file inside the bundle directory; a note carrying one line more than the signature limit. The independence gate of E36 passes."
+covers = ["E37-REQ-07"]
+okrs = ["OKR-2"]
+invariants = ["INV-4", "INV-5", "INV-10"]
+context = ["_bmad-output/initiative-proven-composable-host/tickets/epic-37-anchor-algorithms-and-evidence-tail/arch-epic-epic-37-anchor-algorithms-and-evidence-tail/contract.yaml", "tools/verify-evidence/verify.py", "tools/verify-evidence/README.md", "tools/verify-evidence/tests/run_fixture.py", "crates/maos-eval/fixtures/evidence-anchor-v1"]
+after = [1, 2]
+hitl = false
+risk = "high"
+refine = true
+plan_checkpoint = true
+references = [
+  "architecture — _bmad-output/initiative-proven-composable-host/tickets/epic-37-anchor-algorithms-and-evidence-tail/arch-epic-epic-37-anchor-algorithms-and-evidence-tail/arch-epic-epic-37-anchor-algorithms-and-evidence-tail.md#8-seam-w5-offline-verification-by-verifypy",
+  "architecture — _bmad-output/initiative-proven-composable-host/tickets/epic-37-anchor-algorithms-and-evidence-tail/arch-epic-epic-37-anchor-algorithms-and-evidence-tail/arch-epic-epic-37-anchor-algorithms-and-evidence-tail.md#9-seam-w6-the-truncated-tail",
+  "architecture — _bmad-output/initiative-proven-composable-host/tickets/epic-37-anchor-algorithms-and-evidence-tail/arch-epic-epic-37-anchor-algorithms-and-evidence-tail/contract.yaml (verifier_witness, truncated_tail)",
+  "spec — https://c2sp.org/tlog-policy (untagged, last commit 2026-11-11, read 2026-12-25)",
+]
+notes = ["`--consistent-with` keeps its E36 verdict for a larger supplied head (`inconsistent_head`, verify.py:2061-2064); `truncated_tail` is reachable only through the new flag. Ed25519 cosignatures only here; ML-DSA-44 verification is 37.7."]
+
+[[entry]]
+id = 7
+type = "story"
+title = "The standalone verifier verifies ML-DSA-44 and refuses a stripped post-quantum signature"
+description = "Write FIPS 204 ML-DSA-44 verification in standard-library Python for type `0x06` lines (the Host's and the witnesses'), the trust file v2 loader and the `required_algorithms` check with the class `policy_downgrade`. v1 trust files keep loading unchanged."
+verify = "The ACVP `sigVer` subset, the lines captured from torchwood and the frozen `algorithms` cases pass in the clean room. A bit flipped in the message, the signature, the key or the context, a wrong length and a non-zero hint padding each fail. A v1 trust file loads as before and an E36 verifier refuses a v2 file as `input_unreadable`. Verification time per signature on Python 3.9 on the reference machine is recorded and the story fails above 2 s. Planted red: strip the ML-DSA line from a head under `required_algorithms` and the verdict must be `policy_downgrade`; a verifier edit that counts a missing algorithm as present fails that case."
+covers = ["E37-REQ-08"]
+okrs = ["OKR-2"]
+invariants = ["INV-4", "INV-10"]
+context = ["_bmad-output/initiative-proven-composable-host/tickets/epic-37-anchor-algorithms-and-evidence-tail/arch-epic-epic-37-anchor-algorithms-and-evidence-tail/contract.yaml", "tools/verify-evidence/verify.py", "crates/maos-eval/fixtures/evidence-anchor-v1"]
+after = [6]
+hitl = false
+risk = "high"
+refine = true
+references = [
+  "architecture — _bmad-output/initiative-proven-composable-host/tickets/epic-37-anchor-algorithms-and-evidence-tail/arch-epic-epic-37-anchor-algorithms-and-evidence-tail/arch-epic-epic-37-anchor-algorithms-and-evidence-tail.md#10-seam-a1-the-algorithm-set",
+  "architecture — _bmad-output/initiative-proven-composable-host/tickets/epic-37-anchor-algorithms-and-evidence-tail/arch-epic-epic-37-anchor-algorithms-and-evidence-tail/arch-epic-epic-37-anchor-algorithms-and-evidence-tail.md#11-seam-a2-downgrade-refusal",
+  "architecture — _bmad-output/initiative-proven-composable-host/tickets/epic-37-anchor-algorithms-and-evidence-tail/arch-epic-epic-37-anchor-algorithms-and-evidence-tail/contract.yaml (algorithm_set, downgrade_refusal)",
+  "standard — https://csrc.nist.gov/pubs/fips/204/final",
+]
+notes = ["Waits on OD-2 (open). Written from FIPS 204, not from the Rust crate: E36's independence gate forbids shared source between the verifier and a generator, and the same discipline applies here. `hashlib.shake_128` and `shake_256` are standard library and `hashlib` is already on the import allow-list."]
+
+[[entry]]
+id = 8
+type = "story"
+title = "The signature object names ML-DSA-44 beside Ed25519 and the dependency passes the gates"
+description = "Add the ML-DSA-44 library to `maos-audit` only (`ml-dsa` if OD-3 is A): `Algorithm::MlDsa44`, key derivation from the audit seed, signing and verification, `SignaturePolicy.required_algorithms`, the generalised `Signer` and `KeySignature`, and the updates to `deny.toml`, the dependency-closure and export-control checks with the ECCN document, the SBOM inputs and the air-gap shape."
+verify = "NIST ACVP `keyGen`, `sigGen` and `sigVer` vectors for ML-DSA-44, the 37.0 vectors, a signature made by this crate verified by `verify.py` and by torchwood and one made by torchwood verified here all agree. The Ed25519 paths are byte-identical: the E36 note and manifest tests reproduce the fixture. `cargo deny`, the dependency-closure check, the export-control check and the five feature shapes pass, and the record states the MSRV and the lockfile diff (new crates, the `ctutils` bump). Planted reds: a key derived with the manifest label signs a note (refused as cross-use); a signature under the wrong context verifies as a manifest signature; a policy that requires ML-DSA-44 accepts an Ed25519-only head."
+covers = ["E37-REQ-09"]
+okrs = ["OKR-2"]
+invariants = ["INV-4", "INV-5", "INV-10"]
+context = ["_bmad-output/initiative-proven-composable-host/tickets/epic-37-anchor-algorithms-and-evidence-tail/arch-epic-epic-37-anchor-algorithms-and-evidence-tail/contract.yaml", "crates/maos-audit/src/signature.rs", "crates/maos-audit/src/evidence_key.rs", "crates/maos-audit/src/host_signer.rs", "crates/maos-tlog/src/signer.rs", "deny.toml", "xtask/src/check_export_control.rs", "docs/compliance/eccn-classification.md", "Cargo.lock"]
+after = [1]
+hitl = false
+risk = "high"
+refine = true
+plan_checkpoint = true
+references = [
+  "architecture — _bmad-output/initiative-proven-composable-host/tickets/epic-37-anchor-algorithms-and-evidence-tail/arch-epic-epic-37-anchor-algorithms-and-evidence-tail/arch-epic-epic-37-anchor-algorithms-and-evidence-tail.md#10-seam-a1-the-algorithm-set",
+  "architecture — _bmad-output/initiative-proven-composable-host/tickets/epic-37-anchor-algorithms-and-evidence-tail/arch-epic-epic-37-anchor-algorithms-and-evidence-tail/contract.yaml (algorithm_set.library)",
+  "architecture — _bmad-output/initiative-proven-composable-host/arch-spine-proven-composable-host/arch-spine-proven-composable-host.md (AD-2, Stack)",
+  "tool — https://crates.io/crates/ml-dsa (0.1.3, Apache-2.0 OR MIT, read 2026-12-25)",
+  "tool — https://github.com/RustCrypto/signatures/blob/master/ml-dsa/README.md (read 2026-12-25)",
+]
+notes = ["Waits on OD-2 and OD-3 (both open). The spine requires a ruling before the story that adds a dependency. The library has not been independently audited by its README's own statement; the cross-implementation vectors are the compensation. Whether the `ctutils` bump and the new crates pass `cargo deny` is unconfirmed until this story runs the check."]
+
+[[entry]]
+id = 9
+type = "story"
+title = "A Host configured for ML-DSA-44 signs heads with it, writes the v2 artifacts and refuses a head that lacks a required algorithm"
+description = "Add `audit_signing_algorithms` and `audit_required_algorithms`, the ML-DSA-44 line on every head (type `0x06`, named by the origin), the v2 trust-file writer, `maos.audit-segment.v2` and `maos.audit-bundle.v2` with dual read, `verify-segments` and the Rust head verification for v2, the refusal `checkpoint_algorithm_required` and the control row `signature_algorithm_policy`. A Host with ML-DSA signing off writes E36's v1 bytes."
+verify = "With the feature off every artifact is byte-identical to E36's (the 37.1 gate and a golden manifest). With it on a head carries both lines, `verify.py` accepts it under a v2 trust file that requires both and fails with `policy_downgrade` when the line is stripped. Making the ML-DSA seed unavailable mid-run leaves no new head, one `checkpoint.failed` row and appends going on. A v2 manifest verifies in `verify-segments` and in `verify.py` and an E36 verifier reads it as no v1 manifest. The Host refuses to boot with a required algorithm it cannot sign and `preflight --upgrade` names it first. Planted red: count a missing required algorithm as satisfied, and the stripped-entry test fails."
+covers = ["E37-REQ-10"]
+okrs = ["OKR-2"]
+invariants = ["INV-4", "INV-5", "INV-10"]
+context = ["_bmad-output/initiative-proven-composable-host/tickets/epic-37-anchor-algorithms-and-evidence-tail/arch-epic-epic-37-anchor-algorithms-and-evidence-tail/contract.yaml", "crates/maos-audit/src/signature.rs", "crates/maos-audit/src/segment.rs", "crates/maos-audit/src/sealed_export.rs", "schemas/audit-bundle.schema.json", "crates/maos-audit/src/trust_file.rs", "crates/maos-tlog/src/note.rs", "crates/maos-bin/src/host_config.rs", "docs/controls/failure-modes.toml"]
+after = [8, 7, 3, "36.2D"]
+hitl = false
+risk = "high"
+refine = true
+plan_checkpoint = true
+references = [
+  "architecture — _bmad-output/initiative-proven-composable-host/tickets/epic-37-anchor-algorithms-and-evidence-tail/arch-epic-epic-37-anchor-algorithms-and-evidence-tail/arch-epic-epic-37-anchor-algorithms-and-evidence-tail.md#10-seam-a1-the-algorithm-set",
+  "architecture — _bmad-output/initiative-proven-composable-host/tickets/epic-37-anchor-algorithms-and-evidence-tail/arch-epic-epic-37-anchor-algorithms-and-evidence-tail/arch-epic-epic-37-anchor-algorithms-and-evidence-tail.md#11-seam-a2-downgrade-refusal",
+  "architecture — _bmad-output/initiative-proven-composable-host/tickets/epic-37-anchor-algorithms-and-evidence-tail/arch-epic-epic-37-anchor-algorithms-and-evidence-tail/contract.yaml (algorithm_set, downgrade_refusal, controls)",
+  "architecture — _bmad-output/initiative-proven-composable-host/arch-spine-proven-composable-host/arch-spine-proven-composable-host.md (AD-2, AD-6, SQ-3)",
+]
+notes = ["Waits on OD-2, OD-3 and OD-4 (all open). If OD-4 is B this story and 37.8 move to the next minor and 37.17 drops them from its `after` list; the witness lane does not change."]
+
+[[entry]]
+id = 10
+type = "story"
+title = "An independent witness, and one on a public list, cosign this Host's heads"
+description = "Run a pinned reference witness (litewitness with an Ed25519 and an ML-DSA-44 key) in a CI job against a real `maos serve` Host: first cosignature, advance, restart, 409 recovery and rollback. A person registers the log with a witness on the witness-network testing or staging list, and one exchange is recorded as a transcript fixture (a new fixture version)."
+verify = "The CI job passes offline with the pinned module hashes recorded. The Host's stored note verifies in `verify.py` under a policy naming the reference witness for both key types; a restored database against the witness gives state `ahead`. The recorded public-witness transcript replays through the wire codecs and verifies, and the story records which witness, which list, which spec version it spoke and which rate it accepted. Planted red: send `old` one below the witness's size without the 409 retry path, and the advance test fails."
+covers = ["E37-REQ-11"]
+okrs = ["OKR-2"]
+invariants = ["INV-4", "INV-5"]
+context = ["_bmad-output/initiative-proven-composable-host/tickets/epic-37-anchor-algorithms-and-evidence-tail/arch-epic-epic-37-anchor-algorithms-and-evidence-tail/contract.yaml", "crates/maos-journey-test", ".github/workflows/discipline.yml", "crates/maos-eval/fixtures/evidence-anchor-v1"]
+after = [4, 6]
+hitl = true
+risk = "medium"
+refine = true
+references = [
+  "architecture — _bmad-output/initiative-proven-composable-host/tickets/epic-37-anchor-algorithms-and-evidence-tail/arch-epic-epic-37-anchor-algorithms-and-evidence-tail/arch-epic-epic-37-anchor-algorithms-and-evidence-tail.md#3-operator-decisions (OD-1, OD-6)",
+  "tool — https://github.com/FiloSottile/torchwood/blob/main/cmd/litewitness/README.md (read 2026-12-25)",
+  "list — https://witness-network.org/witness-tables/ (read 2026-12-25)",
+  "participation — https://witness-network.org/participate/ (read 2026-12-25)",
+  "witness — https://transparency.dev/witnesses/ (read 2026-12-25)",
+]
+notes = ["Waits on OD-1 and OD-6 (both open). A person does the registration: the participation page says maintainers may ignore requests from AI agents, and no production list exists yet. Whether a Go toolchain and the witness binaries run offline in the CI image is unconfirmed until this story runs."]
+
+[[entry]]
+id = 11
+type = "story"
+title = "One logged action is exported as a proof another tool reads"
+description = "Add `maosctl audit receipt` and its door verb: a `.tlog-proof` file carrying the row record and leaf hash in `extra`, the inclusion proof and the latest cosigned checkpoint; `verify.py --receipt`; and a CI harness over torchwood's proof verification as the independent reader."
+verify = "A receipt of a verified row, of a scrubbed row and of a row at the edge of a gap verify in `verify.py` with exit 0, and the independent harness verifies the signatures and the inclusion of the leaf hash. Planted reds each fail the verifier with a named class: the wrong index; a leaf hash from another row; a tampered record in `extra`; a tampered checkpoint; a missing cosignature under a policy that needs one; a proof of 64 lines. A receipt for a row inside a gap or an expired range is refused with its reason, and a receipt shows the same payload state as the bundle for the same row."
+covers = ["E37-REQ-12"]
+okrs = ["OKR-2"]
+invariants = ["INV-4", "INV-11"]
+context = ["_bmad-output/initiative-proven-composable-host/tickets/epic-37-anchor-algorithms-and-evidence-tail/arch-epic-epic-37-anchor-algorithms-and-evidence-tail/contract.yaml", "crates/maos-tlog/src/proof.rs", "crates/maos-cli", "tools/verify-evidence/verify.py", "crates/maos-eval/fixtures/evidence-anchor-v1"]
+after = [6, "36.3", 4]
+hitl = false
+risk = "medium"
+refine = true
+references = [
+  "architecture — _bmad-output/initiative-proven-composable-host/tickets/epic-37-anchor-algorithms-and-evidence-tail/arch-epic-epic-37-anchor-algorithms-and-evidence-tail/arch-epic-epic-37-anchor-algorithms-and-evidence-tail.md#12-seam-r1-receipt-export",
+  "architecture — _bmad-output/initiative-proven-composable-host/tickets/epic-37-anchor-algorithms-and-evidence-tail/arch-epic-epic-37-anchor-algorithms-and-evidence-tail/contract.yaml (receipt_export)",
+  "spec — https://c2sp.org/tlog-proof (untagged, last commit 2026-11-11, read 2026-12-25)",
+  "tool — https://github.com/FiloSottile/torchwood/blob/main/spicy.go (read 2026-12-25)",
+]
+notes = ["Waits on OD-5 and OD-6 (both open). The PRD says to map to the Agent Receipts protocol or the IETF individual draft; this story builds the architect's recommended format and OD-5 may change it. An outside tool verifies the checkpoint, the cosignatures and the inclusion of a leaf hash, not the rows: that is a stated limit and E37 does not claim OKR-2 Excellent."]
+
+[[entry]]
+id = 12
+type = "story"
+title = "A Host rolled back or resumed below a witnessed head says so and refuses to continue silently"
+description = "A 409 whose size is above the stored head sets state `ahead` and `degraded_witness_ahead`; `maosctl audit resume` refuses to abandon a head a witness cosigned unless `--abandon-witnessed` names it, and then prints that the origin cannot be witnessed again and recommends `new-origin`; the claim row states E36's paired-restore limit as closed only in the case a witness cosigned above the restored point. Control row `witnessed_tail`."
+verify = "Restoring the database and the signer state together to an earlier point, against a witness that cosigned above it, sets `ahead` at the next exchange, stores no line, writes one `witness.ahead` row and lets appends continue. `resume` below a witnessed size without the flag exits non-zero and changes nothing; with the flag it succeeds and says what it costs. A restore to a point no witness saw reports nothing, and the test asserts the stated limit. Planted red: let `resume` abandon a witnessed head silently, and the first test fails."
+covers = ["E37-REQ-13"]
+okrs = ["OKR-2"]
+invariants = ["INV-4", "INV-5"]
+context = ["_bmad-output/initiative-proven-composable-host/tickets/epic-37-anchor-algorithms-and-evidence-tail/arch-epic-epic-37-anchor-algorithms-and-evidence-tail/contract.yaml", "crates/maos-tlog/src/resume.rs", "crates/maos-tlog/src/signer_state.rs", "crates/maos-tlog/src/continuity.rs", "crates/maos-cli", "docs/controls/failure-modes.toml"]
+after = [4]
+hitl = false
+risk = "medium"
+refine = true
+references = [
+  "architecture — _bmad-output/initiative-proven-composable-host/tickets/epic-37-anchor-algorithms-and-evidence-tail/arch-epic-epic-37-anchor-algorithms-and-evidence-tail/arch-epic-epic-37-anchor-algorithms-and-evidence-tail.md#9-seam-w6-the-truncated-tail",
+  "architecture — _bmad-output/initiative-proven-composable-host/tickets/epic-37-anchor-algorithms-and-evidence-tail/arch-epic-epic-37-anchor-algorithms-and-evidence-tail/contract.yaml (truncated_tail, controls)",
+  "architecture — _bmad-output/initiative-proven-composable-host/tickets/epic-36-evidence-core/arch-epic-epic-36-evidence-core/contract.yaml (threat_model.paired_restore_of_database_and_signer_state, signer_state)",
+]
+notes = ["The Host keeps appending and signing in every witness state; only the claim of witnessing and the resume are refused."]
+
+[[entry]]
+id = 13
+type = "story"
+title = "Write latency and disk growth with witnessing on stay inside E36's baseline"
+description = "Extend E36's append harness with a witness mode (a separate loopback witness process with a chosen answer time, a hang and a refusal), define the paired run for `steady` and `backfill` under each witness condition with E36's unchanged rule, and report bytes per row and the closed-form checkpoint bytes. The building agent delivers the mode, the commands and the report format; the hours-long run is made by the operator or Main on the machine of E36 OD-10."
+verify = "`docs/testing/e37-witness-paired-run.json` shows, for each load and witness condition, five counterbalanced pairs against the no-evidence-store baseline with allowed regression max(10%, baseline spread) and a median paired regression of at most 10% on append P50, append P99 and committed appends per second; the witness-off cycle as information; bytes per row after a forced rotation at most +2% over the witness-off cycle; the checkpoint bytes a day against the closed form of the design; resident memory and threads. A failure stops the story for an operator decision. Planted reds are delivered as a patch under `docs/testing/` like E36's spike patch and applied only for the plant run: a witness call inside the cycle thread and a note that grows by a line per head must each be flagged by the rule."
+covers = ["E37-REQ-14"]
+okrs = ["OKR-2"]
+invariants = ["INV-1", "INV-5", "INV-6"]
+context = ["_bmad-output/initiative-proven-composable-host/tickets/epic-37-anchor-algorithms-and-evidence-tail/arch-epic-epic-37-anchor-algorithms-and-evidence-tail/contract.yaml", "docs/testing/e36-audit-baseline.md", "crates/maos-bench/src/bin/audit_append_harness", "crates/maos-tlog/src/schema.rs"]
+after = [4, 9]
+hitl = true
+risk = "high"
+refine = true
+plan_checkpoint = true
+references = [
+  "architecture — _bmad-output/initiative-proven-composable-host/tickets/epic-37-anchor-algorithms-and-evidence-tail/arch-epic-epic-37-anchor-algorithms-and-evidence-tail/arch-epic-epic-37-anchor-algorithms-and-evidence-tail.md#13-cost-write-latency-and-disk-growth",
+  "architecture — _bmad-output/initiative-proven-composable-host/tickets/epic-37-anchor-algorithms-and-evidence-tail/arch-epic-epic-37-anchor-algorithms-and-evidence-tail/contract.yaml (measurement)",
+  "architecture — _bmad-output/initiative-proven-composable-host/tickets/epic-36-evidence-core/arch-epic-epic-36-evidence-core/contract.yaml (tree_store.cycle, retention.disk_bound)",
+]
+notes = ["The +2% bytes-per-row threshold and the 300 s witness interval are proposals for the operator to ratify. A person runs the long measurement; the building agent runs nothing heavy. If OD-4 is B the ML-DSA lines drop out of the byte arithmetic and this story's `after` loses 9."]
+
+[[entry]]
+id = 14
+type = "story"
+title = "A Worker launch refused by kernel mediation spawns nothing, and invariant I1 is guaranteed or its gap stays named"
+description = "Strengthen the witness of invariant I1 at the Worker launch boundary: a property test over `run_cli_wrapper_manifest` shows that no `spawn_and_bridge` follows a refused mediation, apart from the recorded absent `proc.exec` grant, and `docs/invariants/I1.md` and the claim row state the result. First step: read the launch boundary and write the kernel tokei forecast; a kernel change offsets itself in the same story (AD-1) and the story stops for the operator if it cannot."
+verify = "The new property test and its adversarial corpus run in the `invariant-ledger-proofs` job. The file's `claim` flips from `asserted` to `guaranteed` only if `invariant-lock` accepts it, otherwise the owner text names what is left. Planted red: remove the refusal for `Mediation` and `PdpDenied` in `GovernedMintError::refuses_spawn` and the test fails. The kernel tokei delta is stated and is zero or offset."
+covers = ["E37-REQ-15"]
+okrs = ["OKR-1"]
+invariants = ["INV-1", "INV-2", "INV-9"]
+context = ["docs/invariants/I1.md", "crates/maos-bin/src/worker_spawn.rs", "crates/maos-kernel-core/tests/invariant_i1_registry.rs", "crates/maos-domain/src/invariants/i1.rs"]
+after = ["35.1"]
+hitl = true
+risk = "high"
+refine = true
+references = [
+  "architecture — _bmad-output/initiative-proven-composable-host/tickets/epic-37-anchor-algorithms-and-evidence-tail/arch-epic-epic-37-anchor-algorithms-and-evidence-tail/arch-epic-epic-37-anchor-algorithms-and-evidence-tail.md#3-operator-decisions (OD-7)",
+  "prd — _bmad-output/initiative-proven-composable-host/prd-proven-composable-host/prd-proven-composable-host.md (E37, saved: the witness gaps on I1, I2 and I4)",
+  "architecture — _bmad-output/initiative-proven-composable-host/arch-spine-proven-composable-host/arch-spine-proven-composable-host.md (AD-1)",
+]
+notes = ["Waits on OD-7 (open): refusing on the local `maos run` path changes behaviour. The initiative sizing note says the depth of this gap is unknown and it may be a bin-only or a kernel fix. Not on the anchor critical path; the operator may schedule it apart (OD-8)."]
+
+[[entry]]
+id = 15
+type = "story"
+title = "Receiver handoff and ACK/NACK frames are observed by invariant I2's witness"
+description = "Add the observation that I2's owner text says is missing: a property test and adversarial corpus over the router show that every delivered frame, ACK and NACK and the receiver handoff included, has an earlier Transparency Log row correlated by frame id, and that a failed write delivers nothing."
+verify = "The test and corpus run in the `invariant-ledger-proofs` job; `docs/invariants/I2.md` flips to `guaranteed` only if `invariant-lock` accepts it, otherwise its owner text names the remainder. Planted red: deliver an ACK before its row is written (reorder in the router) and the test fails. The kernel tokei delta is zero or offset in the same story."
+covers = ["E37-REQ-16"]
+okrs = ["OKR-1"]
+invariants = ["INV-1", "INV-2"]
+context = ["docs/invariants/I2.md", "crates/maos-iac/tests/invariant_i2_log_before_deliver.rs", "crates/maos-iac/src/adapter.rs", "crates/maos-domain/src/invariants/i2.rs"]
+after = ["35.1"]
+hitl = false
+risk = "medium"
+refine = true
+references = [
+  "prd — _bmad-output/initiative-proven-composable-host/prd-proven-composable-host/prd-proven-composable-host.md (E37, saved: the witness gaps on I1, I2 and I4)",
+  "architecture — _bmad-output/initiative-proven-composable-host/arch-spine-proven-composable-host/arch-spine-proven-composable-host.md (AD-1, INV-1)",
+]
+notes = ["Independent of the anchor lane. First step: read the handoff path and say whether the gap is test-only."]
+
+[[entry]]
+id = 16
+type = "story"
+title = "Approval state survives errors and every grant is joined to its own decision row"
+description = "Add the observation that I4's owner text says is missing: a property test and adversarial corpus show the queue and durable approval state after an injected error are either as before or complete, and that every granted approval joins exactly one decision row by id."
+verify = "The test and corpus run in the `invariant-ledger-proofs` job; `docs/invariants/I4.md` flips to `guaranteed` only if `invariant-lock` accepts it, otherwise its owner text names the remainder. Planted red: write the grant before its decision row, or write no row, and the test fails. The kernel tokei delta is zero or offset in the same story."
+covers = ["E37-REQ-17"]
+okrs = ["OKR-1"]
+invariants = ["INV-1", "INV-5"]
+context = ["docs/invariants/I4.md", "crates/maos-cli/tests/invariant_i4_approval_log.rs", "crates/maos-domain/src/invariants/i4.rs"]
+after = ["35.1"]
+hitl = false
+risk = "medium"
+refine = true
+references = [
+  "prd — _bmad-output/initiative-proven-composable-host/prd-proven-composable-host/prd-proven-composable-host.md (E37, saved: the witness gaps on I1, I2 and I4)",
+  "architecture — _bmad-output/initiative-proven-composable-host/arch-spine-proven-composable-host/arch-spine-proven-composable-host.md (AD-1, AD-11)",
+]
+notes = ["Independent of the anchor lane. First step: read the approval path and say whether the gap is test-only."]
+
+[[entry]]
+id = 17
+type = "story"
+title = "The release journey proves OKR-2 Good on a real Host, with E36's journey and fixture still green"
+description = "Verification only; it builds no feature. A real `maos serve` runs against the reference witness: it cosigns, the witness is stopped, an export is marked not externally witnessed, the witness returns, a second export verifies as witnessed under a policy, a copy of the log is cut after the last witnessed head and fails with `truncated_tail`, a receipt is exported and read by the independent tool, and E36's journey and the 37.1 gate run on the same tree. It writes the claim row and the control-map legs and states what OKR-2 reads."
+verify = "`crates/maos-journey-test/tests/evidence_anchor_37.rs` passes in the hermetic tier with the pinned reference witness; the clean-room job verifies the journey's bundles in per-case containers under Python 3.9 and 3.12; E36's journey and the 37.1 gate pass on the same tree; `RELEASE-HOLDS.md` carries the claim row with every sentence of the contract's `claims_and_boundaries`; `check-failure-modes` passes with the four new rows; the five feature shapes compile; the paired-run report of 37.13 is attached or the journey fails; the report says OKR-2 reads Good on the proposed band and why not Excellent. Planted red: delete the witness line from the second export and the journey's policy check must fail with `witness_quorum`; stop the witness for the first export and the bundle must still verify as not externally witnessed."
+covers = ["E37-REQ-18"]
+okrs = ["OKR-2"]
+invariants = ["INV-4", "INV-5", "INV-6", "INV-8", "INV-10"]
+context = ["_bmad-output/initiative-proven-composable-host/tickets/epic-37-anchor-algorithms-and-evidence-tail/arch-epic-epic-37-anchor-algorithms-and-evidence-tail/contract.yaml", "crates/maos-journey-test/tests/evidence_core_36.rs", "RELEASE-HOLDS.md", "docs/controls/failure-modes.toml", "crates/maos-eval/fixtures/evidence-anchor-v1"]
+after = [5, 6, 7, 9, 10, 11, 12, 13, 14, 15, 16]
+hitl = true
+risk = "high"
+refine = true
+references = [
+  "architecture — _bmad-output/initiative-proven-composable-host/tickets/epic-37-anchor-algorithms-and-evidence-tail/arch-epic-epic-37-anchor-algorithms-and-evidence-tail/arch-epic-epic-37-anchor-algorithms-and-evidence-tail.md#14-threats-covered-and-not-covered",
+  "architecture — _bmad-output/initiative-proven-composable-host/tickets/epic-37-anchor-algorithms-and-evidence-tail/arch-epic-epic-37-anchor-algorithms-and-evidence-tail/contract.yaml (measurement, claims_and_boundaries)",
+  "prd — _bmad-output/initiative-proven-composable-host/prd-proven-composable-host/prd-proven-composable-host.md (OKR-2)",
+]
+notes = ["Grades existing artifacts only. If OD-4 is B, 37.8 and 37.9 leave this list and the report says the algorithm set stayed at one."]
