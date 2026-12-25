@@ -236,6 +236,8 @@ pub enum SealedExportError {
          claim scope; the signature proves authorship of the words, not bounds on them"
     )]
     UnratifiedClaimScope(String),
+    #[error("signature block names algorithm `{0}`, which is not in the accepted list")]
+    AlgorithmNotAccepted(String),
 }
 
 // ─── Core functions ────────────────────────────────────────────────────────
@@ -337,6 +339,22 @@ pub fn verify_bundle(
     bundle: &AuditBundle,
     pubkey_bytes: &[u8; 32],
 ) -> Result<(), SealedExportError> {
+    verify_bundle_accepting(bundle, pubkey_bytes, &crate::signature::DEFAULT_ACCEPT)
+}
+
+/// [`verify_bundle`] under an accepted-algorithm list (E36-REQ-62): a signature block naming an
+/// algorithm outside `accept` refuses the bundle before any key or signature is looked at.
+pub fn verify_bundle_accepting(
+    bundle: &AuditBundle,
+    pubkey_bytes: &[u8; 32],
+    accept: &[crate::signature::Algorithm],
+) -> Result<(), SealedExportError> {
+    let named = crate::signature::Algorithm::parse(&bundle.signature_block.algorithm);
+    if !named.is_ok_and(|algorithm| accept.contains(&algorithm)) {
+        return Err(SealedExportError::AlgorithmNotAccepted(
+            bundle.signature_block.algorithm.clone(),
+        ));
+    }
     let verifying_key = VerifyingKey::from_bytes(pubkey_bytes)
         .map_err(|e| SealedExportError::InvalidPubkey(format!("{e}")))?;
 
