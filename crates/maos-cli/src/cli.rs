@@ -642,6 +642,12 @@ pub enum AuditQuery {
     #[command(group(
         clap::ArgGroup::new("verify_key").args(["pubkey", "seed"])
     ))]
+    #[command(group(
+        clap::ArgGroup::new("verify_key_source")
+            .args(["pubkey", "seed", "trust"])
+            .required(true)
+            .multiple(true)
+    ))]
     VerifyBundle {
         /// Path to bundle JSON file.
         bundle: std::path::PathBuf,
