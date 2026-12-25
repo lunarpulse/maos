@@ -1,0 +1,288 @@
+{
+  "schema": "maos.task-crash.boundary-manifest.v1",
+  "revision": "task-crash-v1",
+  "announce_line": "crash-point {point}",
+  "arming": {
+    "kill": "The Host prints the announce line at the point and stops; the harness then sends SIGKILL.",
+    "fault": "The Host injects the I/O error at the point and prints the announce line; it is never killed. The harness reads the outcome live and again after one clean restart (outcome_unchanged_across_restart).",
+    "restart": "No source hook: the harness restarts the Host under a changed condition. A case with a setup point first kills the Host there.",
+    "restore": "No source hook: the harness restores files while the Host is stopped, then starts it.",
+    "input": "No source hook: the harness injects a late or stale input through the Host's own interfaces.",
+    "setup": "A setup point is a kill point the harness arms before the case's own condition, so the state it starts from is the same every run."
+  },
+  "points": [
+    {
+      "point": "task_store.accept.before_commit",
+      "kind": "kill",
+      "hook_story": "43.2",
+      "needs_source_hook": true,
+      "fires_on": "inside the accept transaction, before COMMIT"
+    },
+    {
+      "point": "task_store.commit.sync_fault",
+      "kind": "fault",
+      "hook_story": "43.2",
+      "needs_source_hook": true,
+      "fires_on": "an injected I/O error from the synchronous check after the accept transaction"
+    },
+    {
+      "point": "accept.after_store_commit",
+      "kind": "kill",
+      "hook_story": "43.3",
+      "needs_source_hook": true,
+      "fires_on": "after the accept transaction is durable, before any audit row is appended"
+    },
+    {
+      "point": "audit.append_once.before_commit",
+      "kind": "kill",
+      "hook_story": "43.4",
+      "needs_source_hook": true,
+      "fires_on": "inside the append-once transaction for the event kind `accepted`, before COMMIT; armed with event=accepted so the boot-time `store_opened` append never fires it"
+    },
+    {
+      "point": "audit.append_once.after_commit",
+      "kind": "kill",
+      "hook_story": "43.4",
+      "needs_source_hook": true,
+      "fires_on": "after the append-once transaction for event kind `accepted` committed, before the marker is set; armed with event=accepted"
+    },
+    {
+      "point": "accept.after_marker",
+      "kind": "kill",
+      "hook_story": "43.4",
+      "needs_source_hook": true,
+      "fires_on": "after acceptance_logged is set, before the task is queued to its pump"
+    },
+    {
+      "point": "accept.after_response",
+      "kind": "kill",
+      "hook_story": "43.3",
+      "needs_source_hook": true,
+      "fires_on": "after the acknowledgement is written to the caller and before the enqueue wakes the pump, so no attempt exists"
+    },
+    {
+      "point": "attempt.after_begin_commit",
+      "kind": "kill",
+      "hook_story": "43.5",
+      "needs_source_hook": true,
+      "fires_on": "after begin_attempt committed, before mark_dispatching"
+    },
+    {
+      "point": "dispatch.after_marker",
+      "kind": "kill",
+      "hook_story": "43.5",
+      "needs_source_hook": true,
+      "fires_on": "after mark_dispatching committed and synced, before the router or handle_task is called"
+    },
+    {
+      "point": "runner.mid_turn",
+      "kind": "kill",
+      "hook_story": "43.5",
+      "needs_source_hook": true,
+      "fires_on": "while the runner is executing the turn, after the assignment was delivered"
+    },
+    {
+      "point": "reply.after_reply_row",
+      "kind": "kill",
+      "hook_story": "43.6",
+      "needs_source_hook": true,
+      "fires_on": "after the reply row is appended, before the terminal commit"
+    },
+    {
+      "point": "terminal.before_commit",
+      "kind": "kill",
+      "hook_story": "43.6",
+      "needs_source_hook": true,
+      "fires_on": "inside the terminal transaction, before COMMIT, with the reply and any halt held in memory"
+    },
+    {
+      "point": "terminal.sync_fault",
+      "kind": "fault",
+      "hook_story": "43.6",
+      "needs_source_hook": true,
+      "fires_on": "an injected I/O error from the synchronous check after the terminal transaction"
+    },
+    {
+      "point": "terminal.after_commit",
+      "kind": "kill",
+      "hook_story": "43.6",
+      "needs_source_hook": true,
+      "fires_on": "after the terminal transaction is durable, before the terminal audit row is appended"
+    },
+    {
+      "point": "audit.terminal_row.after_commit",
+      "kind": "kill",
+      "hook_story": "43.6",
+      "needs_source_hook": true,
+      "fires_on": "after the append-once transaction for event kind `terminal` committed, before terminal_logged is set; armed with event=terminal"
+    },
+    {
+      "point": "publish.after_marker",
+      "kind": "kill",
+      "hook_story": "43.6",
+      "needs_source_hook": true,
+      "fires_on": "after terminal_logged is set, before publish(task_id) runs"
+    },
+    {
+      "point": "recovery.mid_pass",
+      "kind": "kill",
+      "hook_story": "43.8",
+      "needs_source_hook": true,
+      "fires_on": "after the first task of recovery pass 1 is handled, before the second"
+    },
+    {
+      "point": "rotation.mid_seal_and_after_expiry",
+      "kind": "kill",
+      "hook_story": "43.4",
+      "needs_source_hook": true,
+      "fires_on": "the process stops while the log segment is being sealed; the harness then runs rotation and segment expiry to completion between the kill and the restart"
+    },
+    {
+      "point": "attempt.second_dispatch_marker_commit",
+      "kind": "kill",
+      "hook_story": "43.5",
+      "needs_source_hook": true,
+      "fires_on": "after the second mark_dispatching of one task committed, before delivery"
+    },
+    {
+      "point": "boot.no_runner",
+      "kind": "restart",
+      "hook_story": "43.8",
+      "needs_source_hook": false,
+      "fires_on": "at restart: the harness changes the configured cast so a task's target has no runner"
+    },
+    {
+      "point": "migrate.mid_import",
+      "kind": "kill",
+      "hook_story": "43.3",
+      "needs_source_hook": true,
+      "fires_on": "after the first legacy task is imported, before the second"
+    },
+    {
+      "point": "erase.after_intent",
+      "kind": "kill",
+      "hook_story": "43.10",
+      "needs_source_hook": true,
+      "fires_on": "after the erase intent transaction committed"
+    },
+    {
+      "point": "erase.after_content_delete",
+      "kind": "kill",
+      "hook_story": "43.10",
+      "needs_source_hook": true,
+      "fires_on": "after the sealed content and wrapped key are deleted"
+    },
+    {
+      "point": "erase.after_mapping_delete_and_tombstone",
+      "kind": "kill",
+      "hook_story": "43.10",
+      "needs_source_hook": true,
+      "fires_on": "after the transaction that deletes the mappings and inserts their tombstones committed"
+    },
+    {
+      "point": "erase.before_wal_truncate",
+      "kind": "kill",
+      "hook_story": "43.10",
+      "needs_source_hook": true,
+      "fires_on": "after both erase transactions, before the WAL is truncated"
+    },
+    {
+      "point": "erase.after_complete",
+      "kind": "kill",
+      "hook_story": "43.10",
+      "needs_source_hook": true,
+      "fires_on": "after erasure was reported complete"
+    },
+    {
+      "point": "restore.store_behind_log",
+      "kind": "restore",
+      "hook_story": "43.11",
+      "needs_source_hook": false,
+      "fires_on": "files: the harness restores an older task store beside a newer log, then starts the Host"
+    },
+    {
+      "point": "restore.log_behind_store",
+      "kind": "restore",
+      "hook_story": "43.11",
+      "needs_source_hook": false,
+      "fires_on": "files: the harness restores an older log beside a newer task store, then starts the Host"
+    },
+    {
+      "point": "restore.store_missing_with_marker",
+      "kind": "restore",
+      "hook_story": "43.11",
+      "needs_source_hook": false,
+      "fires_on": "files: the harness deletes the task store and keeps the sidecar marker, then starts the Host"
+    },
+    {
+      "point": "attempt.second_begin_commit",
+      "kind": "kill",
+      "hook_story": "43.5",
+      "needs_source_hook": true,
+      "fires_on": "after the second begin_attempt of one task committed, before mark_dispatching"
+    },
+    {
+      "point": "dispatch.after_marker_then_expiry",
+      "kind": "kill",
+      "hook_story": "43.5",
+      "needs_source_hook": true,
+      "fires_on": "after mark_dispatching, as dispatch.after_marker; the harness then expires the log segment holding the assignment row before the restart"
+    },
+    {
+      "point": "terminal.stale_attempt",
+      "kind": "input",
+      "hook_story": "43.6",
+      "needs_source_hook": false,
+      "fires_on": "input: the harness delivers a late wire reply, or calls terminalize, naming a superseded attempt while a later attempt runs"
+    },
+    {
+      "point": "recovery.requires_assertion",
+      "kind": "restart",
+      "hook_story": "43.8",
+      "needs_source_hook": false,
+      "fires_on": "at restart: recovery meets a non-terminal task whose requires_assertion is set"
+    },
+    {
+      "point": "claims.retirement_step",
+      "kind": "kill",
+      "hook_story": "43.4",
+      "needs_source_hook": true,
+      "fires_on": "after the claim-retirement step named by the variant (1, 2 or 3); armed with step=N"
+    },
+    {
+      "point": "restore.log_only_rolled_back_before_dispatch",
+      "kind": "restore",
+      "hook_story": "43.11",
+      "needs_source_hook": false,
+      "fires_on": "files: the harness restores only the log to a point before the assignment row, then starts the Host"
+    },
+    {
+      "point": "erase.live_task",
+      "kind": "input",
+      "hook_story": "43.10",
+      "needs_source_hook": false,
+      "fires_on": "input: the harness erases the task while its turn is running, then delivers a late result or retries the key"
+    },
+    {
+      "point": "restore.after_ledger_pruning",
+      "kind": "restore",
+      "hook_story": "43.11",
+      "needs_source_hook": false,
+      "fires_on": "files: the harness prunes task and ledger rows past retention while their audit rows remain, then starts the Host"
+    },
+    {
+      "point": "audit.append_once.fault",
+      "kind": "fault",
+      "hook_story": "43.4",
+      "needs_source_hook": true,
+      "fires_on": "an injected I/O error at the append-once call for event kind `accepted`; the process is not killed"
+    },
+    {
+      "point": "dispatch.assignment_row_fault",
+      "kind": "fault",
+      "hook_story": "43.5",
+      "needs_source_hook": true,
+      "fires_on": "an injected I/O error at the router's assignment-row write after the dispatch marker; the process is not killed"
+    }
+  ]
+}
