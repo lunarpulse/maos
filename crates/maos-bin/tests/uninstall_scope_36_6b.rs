@@ -124,3 +124,54 @@ fn no_byte_of_a_principal_survives_a_finished_uninstall() {
     std::fs::copy(&db, &copy).unwrap();
     assert!(!holds(&bytes(&copy)), "a copy of the database");
 }
+
+/// A forget the running uninstall makes keeps only that spirit's `uninstall_open` rows (its rerun
+/// needs them); the same person under any other spirit's unfinished uninstall is no longer owed
+/// and goes with the forget's completion row. Once the run's terminal row is written, a later
+/// forget clears the spirit's rows too.
+///
+/// PLANTED RED: skip the whole delete while any run is open (the old count): the other spirit's
+/// row stays and the first assertion fails.
+#[test]
+fn a_forget_inside_an_uninstall_run_keeps_only_that_spirits_rows() {
+    const WHO: &str = "user:forgotten-in-the-run";
+    let dir = TempDir::new().unwrap();
+    let (log, db) = open(&dir);
+    let open_for = |spirit: &str| -> i64 {
+        rusqlite::Connection::open(&db)
+            .unwrap()
+            .query_row(
+                "SELECT count(*) FROM uninstall_open WHERE spirit_id = ?1 AND principal = ?2",
+                rusqlite::params![spirit, WHO],
+                |row| row.get(0),
+            )
+            .unwrap()
+    };
+    // Another spirit's uninstall was left unfinished; this spirit's run is open now.
+    log.begin_uninstall_scope("other-spirit", &[WHO.to_string()])
+        .unwrap();
+    log.journal_uninstall_terminal("other-spirit", "principal.uninstall.failed", b"{}", false)
+        .unwrap();
+    log.begin_uninstall_scope(SPIRIT, &[WHO.to_string()])
+        .unwrap();
+    let intent = log.begin_forget_intent(WHO, None).unwrap();
+    log.complete_forget_intent(&intent, b"{}").unwrap();
+    assert_eq!(
+        open_for("other-spirit"),
+        0,
+        "no longer owed to another spirit's rerun"
+    );
+    assert_eq!(
+        open_for(SPIRIT),
+        1,
+        "the running spirit's rerun still needs its subject"
+    );
+    // The run finishes held: the row stays for the rerun (the case claim row 36-3.n states).
+    log.journal_uninstall_terminal(SPIRIT, "principal.uninstall.held", b"{}", false)
+        .unwrap();
+    assert_eq!(open_for(SPIRIT), 1);
+    // No run is open any more: a later forget of the person clears it.
+    let again = log.begin_forget_intent(WHO, None).unwrap();
+    log.complete_forget_intent(&again, b"{}").unwrap();
+    assert_eq!(open_for(SPIRIT), 0);
+}
