@@ -591,6 +591,9 @@ enum Commands {
         /// One or more trace files, relative to the workspace root.
         #[arg(required = true, value_name = "TRACE")]
         traces: Vec<String>,
+        /// Also run the task store's trace test and check the trace that run writes.
+        #[arg(long)]
+        with_store_run: bool,
     },
     /// Epic 4 retro §A4 — pub fields with `Construct via ::new` doc-attr MUST have a matching `::new` impl.
     CheckPubFieldConstructors {
@@ -1516,9 +1519,13 @@ fn main() {
             let workspace_root = std::env::current_dir().expect("failed to get current dir");
             check_log_openers::run(&workspace_root, json)
         }
-        Commands::CheckTrace { json, traces } => {
+        Commands::CheckTrace {
+            json,
+            traces,
+            with_store_run,
+        } => {
             let workspace_root = std::env::current_dir().expect("failed to get current dir");
-            check_trace::run(&workspace_root, json, &traces)
+            check_trace::run(&workspace_root, json, &traces, with_store_run)
         }
         Commands::CheckVerifierIndependence { json } => {
             let workspace_root = std::env::current_dir().expect("failed to get current dir");

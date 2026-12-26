@@ -237,11 +237,9 @@ jobs:
       - name: check-trace
         id: check-trace
         if: ${{ !cancelled() && steps.build-xtask.outcome == 'success' }}
-        run: |
-          set -euo pipefail
-          # A trace of a real run of the task store (accept, an identical retry, a task ended before it started).
-          TASK_STORE_TRACE_OUT="$RUNNER_TEMP/store-run.jsonl" cargo test -p maos-task-store a_store_run_writes_the_trace_the_gate_checks
-          cargo run -p xtask -- check-trace docs/formal/traces/good.jsonl "$RUNNER_TEMP/store-run.jsonl" --json
+        # `--with-store-run` adds the trace of a real run of the task store (accept, an identical retry,
+        # a task ended before it started), written by its own test.
+        run: cargo run -p xtask -- check-trace docs/formal/traces/good.jsonl --with-store-run --json
       # E36 story 36.1 (E36-REQ-21, E36-INV-1) — `tools/verify-evidence/verify.py` is parsed with python3's `ast` module: imports
       # only from the contract allow-list, no dynamic code loading, no producer path or `generate.py`, no source shared with the
       # fixture generator; a missing, empty or unparsable file fails. Hermetic: reads committed files, runs none of them.

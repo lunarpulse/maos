@@ -488,14 +488,55 @@ pub(crate) fn check_text(text: &str) -> Result<Report, Violation> {
     })
 }
 
-pub fn run(root: &Path, json: bool, traces: &[String]) -> Result<(), String> {
+/// The task-store test that writes the trace of one real run (accept, an identical retry, a task
+/// ended before it started) to the file named by `TASK_STORE_TRACE_OUT`.
+const STORE_RUN_TEST: &str = "a_store_run_writes_the_trace_the_gate_checks";
+
+/// Run [`STORE_RUN_TEST`] and return the file it wrote. A renamed or filtered-out test writes
+/// nothing, and the missing file fails the gate.
+fn store_run_trace(root: &Path) -> Result<String, String> {
+    let out = std::env::temp_dir().join(format!("maos-store-run-{}.jsonl", std::process::id()));
+    if let Err(error) = std::fs::remove_file(&out) {
+        if error.kind() != std::io::ErrorKind::NotFound {
+            return Err(format!("{GATE}: cannot clear {}: {error}", out.display()));
+        }
+    }
+    let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
+    let status = std::process::Command::new(cargo)
+        .args([
+            "test",
+            "--locked",
+            "--quiet",
+            "-p",
+            "maos-task-store",
+            STORE_RUN_TEST,
+        ])
+        .env("TASK_STORE_TRACE_OUT", &out)
+        .current_dir(root)
+        // The gate's own report owns stdout.
+        .stdout(std::process::Stdio::null())
+        .status()
+        .map_err(|error| format!("{GATE}: cannot run the store test: {error}"))?;
+    if !status.success() {
+        return Err(format!("{GATE}: the store test failed: {status}"));
+    }
+    out.into_os_string()
+        .into_string()
+        .map_err(|path| format!("{GATE}: the trace path is not UTF-8: {path:?}"))
+}
+
+pub fn run(root: &Path, json: bool, traces: &[String], with_store_run: bool) -> Result<(), String> {
     if traces.is_empty() {
         return Err(format!("{GATE}: no trace file given"));
+    }
+    let mut traces = traces.to_vec();
+    if with_store_run {
+        traces.push(store_run_trace(root)?);
     }
     let mut report = Vec::new();
     let mut failed = 0usize;
     let mut edges_total = 0usize;
-    for name in traces {
+    for name in &traces {
         let path = root.join(name);
         let verdict = std::fs::read_to_string(&path)
             .map_err(|e| Violation::new("unreadable", 0, None, format!("{}: {e}", path.display())))
@@ -834,10 +875,15 @@ mod tests {
             ],
         );
         let root = Path::new("/");
-        let err =
-            run(root, true, &[only_requests.clone(), only_commits.clone()]).expect_err("no edge");
+        let err = run(
+            root,
+            true,
+            &[only_requests.clone(), only_commits.clone()],
+            false,
+        )
+        .expect_err("no edge");
         assert!(err.contains("no precedence edge"), "{err}");
-        assert!(run(root, true, &[only_requests, only_commits, with_edge]).is_ok());
+        assert!(run(root, true, &[only_requests, only_commits, with_edge], false).is_ok());
         std::fs::remove_dir_all(&dir).ok();
     }
 

@@ -75,7 +75,9 @@ Edited: `intake.rs` (`start` removed, the terminal commit ends the attempt in fl
 6. K41: the failure is injected into the router's write result (`let write = write?;` in `deliver_typed_inner`), so the delivery that follows is what the case grades; the planted red is to treat that `Err` (or a `Duplicate`) as deliverable, which K41 then fails by counting a delivery.
 10. `is_known_class` is replaced by `is_listable_class`: `replay_safe_classes` accepts only `native.mira.peer_signal` and `foreign.<spirit>` (story 38.11; always effect `unknown`, never re-runnable whatever the list). Test `a_foreign_class_is_never_rerunnable_whatever_the_operator_lists` and the host-key test. Constant `CLASS_FOREIGN_PREFIX`.
 
-## Planted reds (to run in the cargo session; none was run)
+## Planted reds (run 2026-12-26: every row below fails its named test, sources restored and `cmp`ed)
+
+Run notes: "marker before the call" was planted as "never mark" (the same test fails); "expiry and restore" as a store count that ignores the marker, and `the_decision_reads_the_store...` now pins `dispatches_possible == 1` after the log lost its row; "effect key" is pinned through the pump (`the_marker_is_committed_before_...` records the key handed to the runner), not only by the helper; K41's red fails `k41_...` (run with `-- --ignored`).
 
 Added: accept `installed.<x>` in `is_listable_class` (`host_keys`), let a foreign class qualify in `may_rerun` (`a_foreign_class_is_never_rerunnable...`).
 
