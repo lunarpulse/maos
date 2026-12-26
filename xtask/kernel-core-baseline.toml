@@ -1,12 +1,12 @@
 # Exact kernel pin: src_lines (physical, formatted), per-file digests and set_hash of crates/maos-kernel-core/src.
 # Regenerate with `xtask check-kernel-baseline --emit-pin` and `scripts/repin.py`; history is `git log -p`, not prose here.
-src_lines = 29337
+src_lines = 29342
 
 
 
 [kernel_src]
 root = "crates/maos-kernel-core/src"
-set_hash = "c3a0d9208fb97e801e1acd03031d1c5af1e1ed2493b3537d0a9b99a3d7984577"
+set_hash = "e71d30f1d14fa50edc543c00487c45eea8dbca46fb1f4f47bcba98c77272e835"
 
 [kernel_src.files]
 "api.rs" = "0bdfa5badb52e28d00022a5c61842679874e17054c9639c726817006a889b49f"
@@ -43,7 +43,7 @@ set_hash = "c3a0d9208fb97e801e1acd03031d1c5af1e1ed2493b3537d0a9b99a3d7984577"
 "lifecycle/cli_wrapper/admission.rs" = "5d1c1222faa082614f101d91cb343d4b9f636d23c340d4863bbb12008c3e41e5"
 "lifecycle/cli_wrapper/lifecycle.rs" = "87d3d77b8c646090341890990e634d71a62e72d0e032d892d23aee5e5cba950b"
 "lifecycle/cli_wrapper/mod.rs" = "048746e1d08c93a64aba4745a532883a96899526bf825ff7f67eb3d2ee2270d5"
-"lifecycle/cli_wrapper/runtime.rs" = "d969e0dd12b38cbf45211e3ac0d9ec643c337b7d3ca36a1621e2cf6894b974c9"
+"lifecycle/cli_wrapper/runtime.rs" = "71d924ae4dc2465233866bf3d611158237426224b0757dc5768f514e27e7ca8f"
 "lifecycle/mod.rs" = "b4d995c3b6887d905790611f4145f1ea8eb349e0dc73a923d13e56abcd09d335"
 "lifecycle/upgrade.rs" = "14462e5ebdf0f3d465e558be4a91bc7a70dc891c2970ad6ea3082a9d97512804"
 "mcp/mod.rs" = "f3efdbbe11957308436512a961686e4c5f15b3a8bf2e6d5397611b48baa8c1ae"

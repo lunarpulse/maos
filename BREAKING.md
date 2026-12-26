@@ -23,9 +23,9 @@ the human-authored change ledger that complements it.
 1. Every Worker the Host spawns on the native tiers (T0 to T2, Linux and macOS) now leads its own process group. A stop, an
    unload, a root shutdown, a timeout, a crash cleanup or a dropped bridge kills the Worker's whole group, so a grandchild that
    holds the Worker's pipes no longer outlives it (before, the run stayed blocked until the grandchild exited). The reaper kills
-   what an exited leader left in its group before it reaps the leader, and on Linux with a pidfd the supervisor also signals the
-   group (only while the leader is unreaped). A Worker that calls `setsid` leaves the group and is
-   not reached; the container tier (T3) is unchanged; without a pidfd (macOS) only the bridge's own kill paths reach the group.
+   what an exited leader left in its group before it reaps the leader, and while it pumps a Worker's output it does so within
+   100 ms of the leader's exit (a supervisor stop signals the leader only). A Worker that calls `setsid` leaves the group and is
+   not reached; the container tier (T3) is unchanged.
    A Worker no longer receives a terminal's Ctrl-C directly; the Host's own shutdown stops it. A Host killed without running
    its shutdown (SIGKILL, abort) leaves the Worker groups running.
 2. The registry client and the poller (every yank source) refuse a yank list that carries no authenticated head (`RegistryError::HeadMissing`) and a head below the

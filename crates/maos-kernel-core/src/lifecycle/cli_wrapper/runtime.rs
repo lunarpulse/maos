@@ -1170,8 +1170,18 @@ impl SpawnedBridge {
             .rx
             .as_ref()
             .expect("pump_to_journal: rx already taken (double-pump?)");
+        let tick = std::time::Duration::from_millis(100);
+        let mut checked = std::time::Instant::now();
         while eofs < 2 {
-            match rx.recv_timeout(std::time::Duration::from_millis(100)) {
+            // A leader that exited while a descendant holds the pipes: its group dies. On elapsed
+            // time, not on silence, or a descendant that keeps writing would keep itself alive.
+            if checked.elapsed() >= tick {
+                checked = std::time::Instant::now();
+                if let Some(child) = self.child.as_mut() {
+                    group::reap_group(child.get(), false, false);
+                }
+            }
+            match rx.recv_timeout(tick) {
                 Ok(ReaderMsg::Line {
                     stream,
                     line_no,
@@ -1230,12 +1240,7 @@ impl SpawnedBridge {
                     eprintln!("cli_wrapper: framing error on {stream:?}: {error}");
                     eofs += 1;
                 }
-                // A leader that exited while a descendant holds the pipes: its group dies.
-                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
-                    if let Some(child) = self.child.as_mut() {
-                        group::reap_group(child.get(), false, false);
-                    }
-                }
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
                 Err(_) => break, // both readers gone
             }
         }

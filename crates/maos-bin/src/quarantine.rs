@@ -32,7 +32,8 @@ struct HoldFile {
     holds: Vec<Hold>,
     /// `<spirit_id>@<version>` of every hold the operator released: a replayed yank of a released
     /// hold is a repeat, and does not hold it again.
-    #[serde(default)]
+    /// Omitted while empty, so a binary from before this field still reads the file.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     released: Vec<String>,
 }
 

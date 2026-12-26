@@ -166,9 +166,20 @@ fn the_reaper_kills_what_an_exited_worker_left_in_its_group() {
 /// reaper, kills the group once it sees the leader exit.
 #[test]
 fn the_pump_returns_when_a_killed_workers_grandchild_holds_the_pipes() {
+    pump_returns_after_the_leader_is_killed("sleep 300");
+}
+
+/// The same with a descendant that never stops writing: the pipes are never silent, so a leader
+/// check that waited for silence would never run.
+#[test]
+fn the_pump_returns_when_a_killed_workers_grandchild_keeps_writing() {
+    pump_returns_after_the_leader_is_killed("while :; do echo x; sleep 0.02; done");
+}
+
+fn pump_returns_after_the_leader_is_killed(descendant: &str) {
     let dir = tempfile::tempdir().unwrap();
     let pid_file = dir.path().join("grandchild.pid");
-    let script = format!("sleep 300 & echo $! > '{}'; wait", pid_file.display());
+    let script = format!("({descendant}) & echo $! > '{}'; wait", pid_file.display());
     let mut bridge = bridge(&script, CliWrapperStdioShape::NdjsonOverStdio);
     let until = Instant::now() + Duration::from_secs(10);
     let grandchild: u32 = loop {
