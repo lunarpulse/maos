@@ -38,6 +38,8 @@ the human-authored change ledger that complements it.
    (a new nonce) acts again. Nonces applied before this release are not recorded: the first boot after the upgrade keeps the
    existing cursor (it is not discarded, so nothing the Host already processed is delivered again), but a hold released
    before the upgrade can be re-imposed once by a replay under a new sequence; release it again and the nonce stands.
+   Rolling back: an older binary refuses a `holds.json` that records a release (unknown field `released`); delete that
+   field before you start it.
 
 **Detection.** `yank-replay`, `yank-head-inconsistent` and `HeadMissing` lines in the Host log and Transparency Log; a Worker's
 stop now ends its grandchildren (`ps -o pgid` shows one group per Worker).
