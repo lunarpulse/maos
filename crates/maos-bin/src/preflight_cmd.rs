@@ -320,8 +320,14 @@ fn with_host<T>(
     upgrade: bool,
     f: impl FnOnce(&HostRun<'_>) -> Result<T, Failure>,
 ) -> Result<T, Failure> {
-    let resolved = crate::host_config::resolve_for_serve(config)
-        .map_err(|error| setting(error.to_string()))?;
+    // The upgrade report lists an `audit_keep_days` below the floor as a finding; every other
+    // refusal is boot's own.
+    let resolved = if upgrade {
+        crate::host_config::resolve_for_report(config)
+    } else {
+        crate::host_config::resolve_for_serve(config)
+    }
+    .map_err(|error| setting(error.to_string()))?;
     let package = package.map(read_package).transpose()?;
 
     // Everything below is resolved once, the way boot resolves it, after the Host file's overlay.

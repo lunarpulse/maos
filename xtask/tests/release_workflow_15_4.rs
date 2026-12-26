@@ -230,6 +230,9 @@ fn release_workflow_flattens_and_publishes_the_explicit_artifact_set() {
             "dist/maos-verify-evidence.py",
             "dist/*.cdx.json",
             "dist/*.provenance.intoto.json",
+            "dist/evidence-real-run.json",
+            "dist/SHA256SUMS-evidence-real-run",
+            "dist/SHA256SUMS-evidence-real-run.sig",
         ]
         .into_iter()
         .map(str::to_owned),

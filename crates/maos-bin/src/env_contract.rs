@@ -22,6 +22,11 @@ pub const MAOS_ENV_REGISTRY: &[EnvVar] = &[
         stability: EnvStability::HarnessOnly,
     },
     EnvVar {
+        name: "MAOS_JOURNEY_EVIDENCE_OUT",
+        purpose: "Read by the `evidence_core_36` journey test only (story 36.3): a directory the test writes the evidence bundle of its real Host run, the trust file and the expected verdict to, so the `evidence-clean-room` CI job can verify them in a `--network=none` container; unset, the test writes nothing outside its temporary directory",
+        stability: EnvStability::HarnessOnly,
+    },
+    EnvVar {
         // `j1-crosshost-2e` AC4 (F7). The delegated goal was a hardcoded constant
         // ("founder-loop: execute the delegated assignment from <host>") with no
         // override, and codex's completion oracle requires EFFECT evidence — an
@@ -1043,7 +1048,7 @@ pub const MAOS_ENV_REGISTRY: &[EnvVar] = &[
     },
     EnvVar {
         name: "MAOS_AUDIT_KEEP_DAYS",
-        purpose: "Opt-in expiry: sealed audit segments older than this many days (at least 90) are deleted, never one holding a legal-held or open-erasure principal; unset deletes nothing (the Host file's audit_keep_days key; Story 22-6)",
+        purpose: "Opt-in expiry: sealed audit segments older than this many days (at least 184, the retention floor; a lower value refuses the boot with host_config_setting) are deleted, never one holding a legal-held or open-erasure principal; unset keeps every segment and the status reads unbounded_unset (the Host file's audit_keep_days key; Story 22-6, Story 36.5)",
         stability: EnvStability::UserFacing,
     },
     EnvVar {
@@ -1054,6 +1059,11 @@ pub const MAOS_ENV_REGISTRY: &[EnvVar] = &[
     EnvVar {
         name: "MAOS_AUDIT_SCRUB_TRUNCATE_WAIT_SECS",
         purpose: "Seconds, 1 to 3600, that scrub completion waits for the Transparency Log's WAL truncate before the erasure completes as scrub_wal_pending; unset means 30 (the Host file's audit_scrub_truncate_wait_secs key; Story 36.2-B)",
+        stability: EnvStability::UserFacing,
+    },
+    EnvVar {
+        name: "MAOS_AUDIT_CHECKPOINT_INTERVAL_SECS",
+        purpose: "Seconds, 10 to 86400, between the signed checkpoint heads `maos serve` writes over the Transparency Log, or `none` to run no checkpoint cycle and activate no evidence store; unset means 60 (the Host file's audit_checkpoint_interval_secs key; Story 36.2-D)",
         stability: EnvStability::UserFacing,
     },
     EnvVar {

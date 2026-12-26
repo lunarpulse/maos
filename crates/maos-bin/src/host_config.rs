@@ -18,10 +18,11 @@
 //! inference_mode = "replay"           # MAOS_INFERENCE_MODE
 //! audit_rotate_bytes = 268435456       # MAOS_AUDIT_ROTATE_BYTES (default 256 MiB)
 //! audit_rotate_days = 30               # MAOS_AUDIT_ROTATE_DAYS (default 30)
-//! audit_keep_days = 365                # MAOS_AUDIT_KEEP_DAYS (default unset; at least 90)
+//! audit_keep_days = 365                # MAOS_AUDIT_KEEP_DAYS (default unset keeps every segment; at least 184)
 //! audit_accept_algorithms = ["Ed25519"] # MAOS_AUDIT_ACCEPT_ALGORITHMS (list; default Ed25519)
 //! audit_required_signatures = 1        # MAOS_AUDIT_REQUIRED_SIGNATURES (default 1; 1 to 16)
 //! audit_scrub_truncate_wait_secs = 30  # MAOS_AUDIT_SCRUB_TRUNCATE_WAIT_SECS (default 30; 1 to 3600)
+//! audit_checkpoint_interval_secs = 60  # MAOS_AUDIT_CHECKPOINT_INTERVAL_SECS (default 60; 10 to 86400, or "none")
 //! budget_policy_file = "/etc/maos/budget.json"   # MAOS_BUDGET_POLICY_FILE (absent: no budgets)
 //! budget_refusal = "warn"              # MAOS_BUDGET_REFUSAL: warn (absent; v1.2.0) or refuse
 //! publisher_pins_file = "/etc/maos/publisher-pins.json"  # MAOS_PUBLISHER_PINS_FILE (absent: no installed Spirit boots)
@@ -113,7 +114,7 @@ pub const HOST_SETTINGS: &[(&str, &str, Absent)] = &[
     (
         "audit_keep_days",
         maos_cli::audit_rotation::ENV_KEEP_DAYS,
-        Absent::Default("unset: no audit record is deleted"),
+        Absent::Closed,
     ),
     // E36 (OD-6 A): absent, a head is accepted with Ed25519 and one valid signature.
     (
@@ -131,6 +132,12 @@ pub const HOST_SETTINGS: &[(&str, &str, Absent)] = &[
         "audit_scrub_truncate_wait_secs",
         maos_iac::adapter::transparency_log::ENV_SCRUB_TRUNCATE_WAIT_SECS,
         Absent::Default("30"),
+    ),
+    // E36 story 36.2-D: how often the Host signs a head; absent means 60 s, `none` runs no cycle.
+    (
+        "audit_checkpoint_interval_secs",
+        maos_iac::adapter::transparency_log::ENV_CHECKPOINT_INTERVAL_SECS,
+        Absent::Default("60"),
     ),
     ("budget_policy_file", ENV_BUDGET_POLICY_FILE, Absent::Closed),
     // The one `warn` (E35 SQ-4): in v1.2.0 an absent switch lets an unbudgeted Spirit start with a
@@ -252,6 +259,7 @@ struct HostSection {
     audit_accept_algorithms: Option<SettingValue>,
     audit_required_signatures: Option<SettingValue>,
     audit_scrub_truncate_wait_secs: Option<SettingValue>,
+    audit_checkpoint_interval_secs: Option<SettingValue>,
     budget_policy_file: Option<String>,
     budget_refusal: Option<String>,
     publisher_pins_file: Option<String>,
@@ -331,6 +339,8 @@ const SETTING_CLASS: &[(&str, bool)] = &[
     ("audit_accept_algorithms", true),
     ("audit_required_signatures", true),
     ("audit_scrub_truncate_wait_secs", false),
+    // A long interval leaves rows unsigned for that long.
+    ("audit_checkpoint_interval_secs", true),
     ("budget_policy_file", true),
     ("budget_refusal", true),
     ("publisher_pins_file", true),
@@ -426,7 +436,33 @@ impl From<HostConfigError> for ResolveError {
 /// # Errors
 /// The Host file is refused, or the registry inventory cannot be read.
 pub fn resolve_for_serve(path: &Path) -> Result<ResolvedHost, ResolveError> {
-    let config = HostConfig::load(path)?;
+    resolve(path, true)
+}
+
+/// [`resolve_for_serve`] for `maos preflight --config --upgrade`: it does not refuse an
+/// `audit_keep_days` below the floor (file or environment), so the report can list it as a
+/// finding with its fix. Every other refusal is boot's, unchanged; the finding itself is made
+/// by the same function boot uses ([`audit_keep_days_refusal`]).
+///
+/// # Errors
+/// As [`resolve_for_serve`], except for the `audit_keep_days` floor.
+pub fn resolve_for_report(path: &Path) -> Result<ResolvedHost, ResolveError> {
+    resolve(path, false)
+}
+
+/// Boot's decision on the `audit_keep_days` this process resolves (the Host file's key reaches
+/// `MAOS_AUDIT_KEEP_DAYS` through the overlay; a held variable wins): the refusal text, or `None`
+/// when it boots (unset, empty, or at least the floor).
+#[must_use]
+pub fn audit_keep_days_refusal(value: Option<&str>) -> Option<String> {
+    let value = value.filter(|v| !v.is_empty())?;
+    validate_setting("audit_keep_days", value)
+        .err()
+        .map(|error| error.to_string())
+}
+
+fn resolve(path: &Path, enforce_keep_days: bool) -> Result<ResolvedHost, ResolveError> {
+    let config = HostConfig::load_inner(path, &|name| std::env::var(name).ok(), enforce_keep_days)?;
     for (name, value) in config.env_overlay(&|name| std::env::var_os(name).is_some()) {
         std::env::set_var(name, value);
     }
@@ -471,6 +507,14 @@ impl HostConfig {
         path: &Path,
         env: &dyn Fn(&str) -> Option<String>,
     ) -> Result<Self, HostConfigError> {
+        Self::load_inner(path, env, true)
+    }
+
+    fn load_inner(
+        path: &Path,
+        env: &dyn Fn(&str) -> Option<String>,
+        enforce_keep_days: bool,
+    ) -> Result<Self, HostConfigError> {
         let text = std::fs::read_to_string(path)
             .map_err(|e| refuse(HostConfigKind::Missing, format!("{}: {e}", path.display())))?;
         let file: HostFile = toml::from_str(&text).map_err(|e| {
@@ -492,8 +536,17 @@ impl HostConfig {
         let mut settings = Vec::new();
         for (key, env_name, _) in HOST_SETTINGS {
             if let Some(value) = setting(&section, key, base)? {
-                validate_setting(key, &value)?;
+                if enforce_keep_days || *key != "audit_keep_days" {
+                    validate_setting(key, &value)?;
+                }
                 settings.push((*env_name, value));
+            }
+        }
+        // A held variable wins over the key, and it is a value this Host would run with: the
+        // floor applies to it as to the key (a Host upgraded with `MAOS_AUDIT_KEEP_DAYS=90`).
+        if enforce_keep_days {
+            if let Some(value) = env("MAOS_AUDIT_KEEP_DAYS").filter(|value| !value.is_empty()) {
+                validate_setting("audit_keep_days", &value)?;
             }
         }
         check_sso_modes(&settings, env)?;
@@ -859,6 +912,7 @@ fn setting(
         "audit_accept_algorithms" => list(&section.audit_accept_algorithms),
         "audit_required_signatures" => scalar(&section.audit_required_signatures),
         "audit_scrub_truncate_wait_secs" => scalar(&section.audit_scrub_truncate_wait_secs),
+        "audit_checkpoint_interval_secs" => scalar(&section.audit_checkpoint_interval_secs),
         "budget_policy_file" => path(&section.budget_policy_file),
         "budget_refusal" => Ok(section.budget_refusal.clone()),
         "publisher_pins_file" => path(&section.publisher_pins_file),
@@ -1034,7 +1088,12 @@ fn validate_setting(key: &str, value: &str) -> Result<(), HostConfigError> {
                 .map(|_| ())
                 .map_err(|why| refuse(HostConfigKind::Setting, format!("{key}: {why}")))
         }
-        // Story 22-6 (D-22-6-08 A): positive whole numbers; expiry never below 90 days.
+        "audit_checkpoint_interval_secs" => {
+            maos_iac::adapter::transparency_log::parse_checkpoint_interval(value)
+                .map(|_| ())
+                .map_err(|why| refuse(HostConfigKind::Setting, format!("{key}: {why}")))
+        }
+        // Story 22-6 (D-22-6-08 A): positive whole numbers; `audit_keep_days` never below the 184-day floor.
         "audit_rotate_bytes" | "audit_rotate_days" | "audit_keep_days" => {
             let env = HOST_SETTINGS
                 .iter()
@@ -1165,13 +1224,11 @@ mod tests {
         ),
         ("audit_rotate_bytes", Absent::Default("268435456")),
         ("audit_rotate_days", Absent::Default("30")),
-        (
-            "audit_keep_days",
-            Absent::Default("unset: no audit record is deleted"),
-        ),
+        ("audit_keep_days", Absent::Closed),
         ("audit_accept_algorithms", Absent::Default("Ed25519")),
         ("audit_required_signatures", Absent::Default("1")),
         ("audit_scrub_truncate_wait_secs", Absent::Default("30")),
+        ("audit_checkpoint_interval_secs", Absent::Default("60")),
         ("budget_policy_file", Absent::Closed),
         ("budget_refusal", Absent::Warn),
         ("publisher_pins_file", Absent::Closed),

@@ -300,6 +300,7 @@ impl TransparencyLogAdapter {
         if certified {
             // Completion: the erasure does not stay open for a reader that blocks the truncate.
             state.scrub_wal_pending = self.complete_scrub_truncate();
+            self.force_after_scrub();
         }
         Ok(certified)
     }

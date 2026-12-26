@@ -14,7 +14,10 @@ use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use maos_cli::audit_rotation::{install_sealer, rotate_once, RotationPolicy};
+use maos_cli::audit_rotation::{
+    explain_due, install_sealer, rotate_once, rotate_once_gated, skip_lines, DueGate,
+    RotationPolicy,
+};
 use maos_control::OperatorOutcome;
 use maos_iac::adapter::transparency_log::{
     parse_scrub_truncate_wait, RotationError, RotationOutcome, TransparencyLogAdapter,
@@ -23,6 +26,85 @@ use maos_iac::adapter::transparency_log::{
 
 /// The policy check cadence (D-22-6-08 A).
 pub const ROTATION_CHECK_INTERVAL: Duration = Duration::from_secs(60);
+
+/// The refusal the policy task reports right now (`None` while rotation works): what the audit
+/// status shows as a rotation refusal that is still current.
+static CURRENT_REFUSAL: Mutex<Option<String>> = Mutex::new(None);
+
+/// The message that starts a refusal for want of the audit key (`DaemonSealer::from_host`).
+pub const KEY_REFUSAL_PREFIX: &str = "operator audit key unavailable";
+
+/// The refusal the policy task is in right now, if any.
+#[must_use]
+pub fn current_refusal() -> Option<String> {
+    CURRENT_REFUSAL
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone()
+}
+
+fn set_current_refusal(reason: Option<String>) {
+    *CURRENT_REFUSAL.lock().unwrap_or_else(|e| e.into_inner()) = reason;
+}
+
+/// The code of the rotation-refused row for `reason`.
+fn refusal_code(reason: &str) -> &'static str {
+    if reason.starts_with(KEY_REFUSAL_PREFIX) {
+        "audit_key_unavailable"
+    } else {
+        "audit_rotation_refused"
+    }
+}
+
+/// What the policy task has already said about a refusal: the line on standard error and the
+/// rotation-refused row (E36-REQ-59) are each written once per distinct reason, not once a tick.
+/// A refusal that ends (`clear`) is announced again if it comes back.
+#[derive(Debug, Default)]
+pub struct RefusalTracker {
+    printed: Option<String>,
+    row: Option<String>,
+}
+
+impl RefusalTracker {
+    /// Rotation works again.
+    pub fn clear(&mut self) {
+        self.printed = None;
+        self.row = None;
+    }
+
+    /// Whether `reason` still has to be printed (and remember that it was).
+    pub fn needs_print(&mut self, reason: &str) -> bool {
+        if self.printed.as_deref() == Some(reason) {
+            return false;
+        }
+        self.printed = Some(reason.to_owned());
+        true
+    }
+
+    /// Whether `reason` still has to be written as a row.
+    #[must_use]
+    pub fn needs_row(&self, reason: &str) -> bool {
+        self.row.as_deref() != Some(reason)
+    }
+
+    /// The row of `reason` is in the log.
+    pub fn row_written(&mut self, reason: &str) {
+        self.row = Some(reason.to_owned());
+    }
+
+    /// Write the row of `reason` unless it is already there. `true`: a row was written now. A row
+    /// the log could not take is tried again at the next call.
+    pub fn record(&mut self, tl: &TransparencyLogAdapter, reason: &str) -> bool {
+        if !self.needs_row(reason) {
+            return false;
+        }
+        if tl.journal_rotation_refused(refusal_code(reason), reason) {
+            self.row_written(reason);
+            return true;
+        }
+        false
+    }
+}
 
 type FloorCell = (PathBuf, Arc<AtomicI64>);
 
@@ -131,12 +213,27 @@ pub fn recover_scrubs(tl: &TransparencyLogAdapter) {
     }
     tl.retry_scrub_wal_truncate();
     let _ = ensure_sealer(tl);
-    let message = match tl.recover_interrupted_scrubs() {
+    let scrub = match tl.recover_interrupted_scrubs() {
         Ok(report) => report
             .stalled
             .first()
             .map(|(op, why)| format!("maos: sealed scrub {op} could not be finished: {why}")),
         Err(error) => Some(format!("maos: sealed scrub recovery failed: {error}")),
+    };
+    // An expiry whose receipt is committed is finished whatever `audit_keep_days` says now
+    // (E36-REQ-190): a kill in the middle of an unlink must wait neither for the setting nor for a
+    // scrub of another segment that cannot finish.
+    let expiry = match tl.resume_pending_expiries() {
+        Ok(report) => report.skipped.first().map(|(seq, skip)| {
+            format!(
+                "maos: audit segment {seq} has an unfinished expiry that cannot continue: {skip:?}"
+            )
+        }),
+        Err(error) => Some(format!("maos: finishing an audit expiry failed: {error}")),
+    };
+    let message = match (scrub, expiry) {
+        (Some(scrub), Some(expiry)) => Some(format!("{scrub}\n{expiry}")),
+        (scrub, expiry) => scrub.or(expiry),
     };
     if let Some(line) = changed(&LAST_STALL, message) {
         eprintln!("{line}");
@@ -156,6 +253,15 @@ fn changed(slot: &Mutex<Option<String>>, message: Option<String>) -> Option<Stri
 
 /// One policy check: rotate when due, then expire when `audit_keep_days` is set.
 pub fn check_once(tl: &TransparencyLogAdapter, policy: &RotationPolicy) -> Result<(), String> {
+    check_once_gated(tl, policy, None)
+}
+
+/// [`check_once`] under the Host loop's guard on the wall clock (`DueGate`).
+pub fn check_once_gated(
+    tl: &TransparencyLogAdapter,
+    policy: &RotationPolicy,
+    gate: Option<&DueGate>,
+) -> Result<(), String> {
     let due = tl
         .rotation_due(
             Some(policy.rotate_bytes),
@@ -167,12 +273,22 @@ pub fn check_once(tl: &TransparencyLogAdapter, policy: &RotationPolicy) -> Resul
         return Ok(());
     }
     ensure_sealer(tl)?;
-    let report = rotate_once(tl, policy, floor_for(tl), false, true).map_err(|e| e.to_string())?;
+    static LAST_SKIPS: Mutex<Option<String>> = Mutex::new(None);
+    let report = rotate_once_gated(tl, policy, floor_for(tl), false, true, gate)
+        .map_err(|e| e.to_string())?;
     if let Some(line) = report.outcome.as_ref().and_then(describe) {
         eprintln!("{line}");
     }
-    for seq in report.expired {
+    for seq in &report.expired {
         eprintln!("maos: audit segment {seq} expired (audit.segment.expired journaled first)");
+    }
+    // Why a due segment did not expire: once per change, not once a minute.
+    let lines = skip_lines(&report.skipped);
+    let message = (!lines.is_empty()).then(|| lines.join("\n"));
+    if let Some(text) = changed(&LAST_SKIPS, message) {
+        for line in text.lines() {
+            eprintln!("maos: {line}");
+        }
     }
     Ok(())
 }
@@ -191,7 +307,10 @@ pub fn spawn_rotation_task(
     cancel: tokio_util::sync::CancellationToken,
 ) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
-        let mut last_refusal: Option<String> = None;
+        let mut tracker = RefusalTracker::default();
+        // One gate for the life of the task: a segment is due on two checks an hour apart by a
+        // monotonic clock before its expiry starts.
+        let gate = Arc::new(DueGate::default());
         loop {
             {
                 let tl = Arc::clone(&tl);
@@ -201,21 +320,39 @@ pub fn spawn_rotation_task(
             let outcome = match policy {
                 Ok(policy) => {
                     let tl = Arc::clone(&tl);
-                    tokio::task::spawn_blocking(move || check_once(&tl, &policy))
+                    let gate = Arc::clone(&gate);
+                    tokio::task::spawn_blocking(move || check_once_gated(&tl, &policy, Some(&gate)))
                         .await
                         .unwrap_or_else(|error| Err(format!("rotation task join: {error}")))
                 }
                 Err(error) => Err(error),
             };
             match outcome {
-                Ok(()) => last_refusal = None,
-                Err(reason) if last_refusal.as_deref() != Some(reason.as_str()) => {
-                    eprintln!(
-                        "maos: audit rotation refused: {reason}; the Transparency Log keeps growing"
-                    );
-                    last_refusal = Some(reason);
+                Ok(()) => {
+                    tracker.clear();
+                    set_current_refusal(None);
                 }
-                Err(_) => {}
+                Err(reason) => {
+                    set_current_refusal(Some(reason.clone()));
+                    if tracker.needs_print(&reason) {
+                        eprintln!(
+                            "maos: audit rotation refused: {reason}; the Transparency Log keeps growing"
+                        );
+                    }
+                    // The rotation-refused row (E36-REQ-59): once per distinct reason. A row the
+                    // log could not take is tried again at the next tick.
+                    if tracker.needs_row(&reason) {
+                        let (tl, text) = (Arc::clone(&tl), reason.clone());
+                        let written = tokio::task::spawn_blocking(move || {
+                            tl.journal_rotation_refused(refusal_code(&text), &text)
+                        })
+                        .await
+                        .unwrap_or(false);
+                        if written {
+                            tracker.row_written(&reason);
+                        }
+                    }
+                }
             }
             tokio::select! {
                 () = cancel.cancelled() => return,
@@ -240,9 +377,22 @@ pub fn rotate_now(tl: &TransparencyLogAdapter) -> OperatorOutcome {
         return refusal("audit_rotation_refused", detail);
     }
     match rotate_once(tl, &policy, floor_for(tl), true, false) {
-        Ok(report) => {
+        Ok(mut report) => {
             if let Some(line) = report.outcome.as_ref().and_then(describe) {
                 eprintln!("{line}");
+            }
+            // The verb seals; it does not expire. It says why each due segment stays.
+            let holds = tl.legal_hold_principals();
+            match explain_due(tl, &policy, &holds) {
+                Ok(kept) => {
+                    for line in skip_lines(&kept) {
+                        eprintln!("maos: {line}");
+                    }
+                    report.skipped = kept;
+                }
+                Err(error) => eprintln!(
+                    "maos: audit rotate: why due segments stay could not be read: {error}"
+                ),
             }
             OperatorOutcome::Completed(report.to_json())
         }

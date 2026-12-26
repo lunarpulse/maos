@@ -83,6 +83,9 @@ pub fn backup_transparency_log(source_path: &Path, dest_path: &Path) -> Result<(
         std::fs::create_dir_all(parent)?;
     }
 
+    // E36 (E36-REQ-187): the signer state is saved FIRST and the database second, so a restore
+    // finds the database ahead of the file (normal) and never the file ahead of the database.
+    copy_signer_state_first(source_path, dest_path)?;
     // The opener refuses a link anywhere in a path; an operator's path may go through one.
     let src = open_log_connection(&canonical_log_path(source_path)?, LogRole::ReadOnly)?;
     let mut dst = open_log_connection(&canonical_log_path(dest_path)?, LogRole::Staged)?;
@@ -111,6 +114,35 @@ pub fn backup_transparency_log(source_path: &Path, dest_path: &Path) -> Result<(
             return Err(BackupError::Sqlite(error));
         }
     }
+    Ok(())
+}
+
+/// The copy of the signer state that travels with a backup: `<backup file>.signer-state`.
+fn signer_state_sidecar(database: &Path) -> std::path::PathBuf {
+    let mut name = database.as_os_str().to_owned();
+    name.push(".signer-state");
+    std::path::PathBuf::from(name)
+}
+
+/// Copy `tlog-signer.state` (beside a live log) or `<backup>.signer-state` (beside a backup) to
+/// `<dest>.signer-state`, durably, before the database is read. No state file, nothing to copy.
+fn copy_signer_state_first(source_path: &Path, dest_path: &Path) -> Result<(), BackupError> {
+    let live = source_path
+        .parent()
+        .map(|dir| dir.join(maos_iac::adapter::transparency_log::signer_state::SIGNER_STATE_NAME));
+    let beside = signer_state_sidecar(source_path);
+    let Some(found) = live
+        .filter(|path| path.is_file())
+        .or_else(|| beside.is_file().then_some(beside))
+    else {
+        return Ok(());
+    };
+    let target = signer_state_sidecar(dest_path);
+    if found == target {
+        return Ok(());
+    }
+    std::fs::copy(&found, &target)?;
+    std::fs::File::open(&target)?.sync_all()?;
     Ok(())
 }
 

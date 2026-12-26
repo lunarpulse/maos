@@ -23,6 +23,11 @@
     "SHA256SUMS-packages",
     "SHA256SUMS-packages.sig"
   ],
+  "records": [
+    "evidence-real-run.json",
+    "SHA256SUMS-evidence-real-run",
+    "SHA256SUMS-evidence-real-run.sig"
+  ],
   "subjects": [
     {
       "step": "binaries",

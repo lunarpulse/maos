@@ -1,12 +1,12 @@
 # Exact kernel pin: src_lines (physical, formatted), per-file digests and set_hash of crates/maos-kernel-core/src.
 # Regenerate with `xtask check-kernel-baseline --emit-pin` and `scripts/repin.py`; history is `git log -p`, not prose here.
-src_lines = 29343
+src_lines = 29337
 
 
 
 [kernel_src]
 root = "crates/maos-kernel-core/src"
-set_hash = "f1616d348472d1c4d823a11fe807dd88ce9fb7fbf67a7f15c1b15c4baedd502d"
+set_hash = "c3a0d9208fb97e801e1acd03031d1c5af1e1ed2493b3537d0a9b99a3d7984577"
 
 [kernel_src.files]
 "api.rs" = "0bdfa5badb52e28d00022a5c61842679874e17054c9639c726817006a889b49f"
@@ -48,13 +48,13 @@ set_hash = "f1616d348472d1c4d823a11fe807dd88ce9fb7fbf67a7f15c1b15c4baedd502d"
 "lifecycle/upgrade.rs" = "14462e5ebdf0f3d465e558be4a91bc7a70dc891c2970ad6ea3082a9d97512804"
 "mcp/mod.rs" = "f3efdbbe11957308436512a961686e4c5f15b3a8bf2e6d5397611b48baa8c1ae"
 "memory/for_spirit.rs" = "cc0ed13874a5aebbf9886783df56d5f7dc86126580547c825bab51b5bae30b9c"
-"memory/mod.rs" = "99091bc693ffb414926a1966b36515650bba4c6cf1cf7531884b70baedeaee6d"
+"memory/mod.rs" = "fb81337d03c831318e96d8e72d7ee55533abff28fbdf25a232a2cdb5a940e021"
 "memory/principal.rs" = "587e4282a36c13d1ea4de000c0cab6ff368c7fb755cefe0fc3531f2d98de18d8"
 "memory/private.rs" = "343b1043d1f0f05662d2829bb85eec76a0ef5f6b19ece91911a378275ca73721"
 "memory/read_entry_point.rs" = "0528ce87453ef4a10b4bbe4a360f557769be412fc091df4734495482d551dda1"
 "memory/self_telemetry.rs" = "18bbc19005216ebb3c09493d969343f7028e07c7beb94cb32580a91b72963d35"
 "memory/shared.rs" = "1ea0c1e5bf2e47af6082eb8a10fa2dd35d9fa21b6820e5ee583fb320e4078976"
-"memory/spill_test_faults.rs" = "cdfb963d4105e0fd378cd164711d0ee95cac0474cb9e6d57eea1af052116db88"
+"memory/spill_test_faults.rs" = "38be2cb2343d117368311a6b0b02e330bd335952b8151b845bca81a0f55b657f"
 "memory/write_entry_point.rs" = "e43e8c2957d0042a13b75e4972c7417b72388316b1c56091f6b417f06509f224"
 "revocation/applier.rs" = "5afe6beeb2fd63d8d2e4f83d2c061d227a55be3762115bfdfa4de68f05323971"
 "revocation/mod.rs" = "272ba459ed2095beff6d7497c62ab0fa47bbe3d2ffb0b47ba2045c406a49998e"

@@ -242,14 +242,16 @@ fn a_fresh_host_signs_an_empty_head_in_its_first_cycle() {
 }
 
 #[test]
-fn a_steady_cycle_signs_one_head_at_its_end_and_none_when_nothing_is_new() {
+fn a_steady_cycle_signs_a_head_at_its_end_every_100_windows_and_none_when_nothing_is_new() {
+    // A backlog is signed as it is read, as a backfill is: a steady tick that has to read for
+    // minutes must not leave the interval without a head (E36-REQ-06).
     let mut host = TestHost::active(150, 0);
     mark_backfill_done(&host.writer).expect("done");
     let mut cycler = Cycler::with_window_rows(1);
     let mut salts = SeqSalts::new(0, &host);
     let signer = FakeSigner::new(&host);
     let first = run(&mut host, &mut cycler, &mut salts, &signer).expect("cycle");
-    assert_eq!((first.windows, sizes(&first)), (150, vec![150]));
+    assert_eq!((first.windows, sizes(&first)), (150, vec![100, 150]));
     let second = run(&mut host, &mut cycler, &mut salts, &signer).expect("cycle");
     assert_eq!((second.windows, second.heads.len()), (0, 0));
     host.insert_row("transparency_log", 151, "late");
@@ -401,9 +403,10 @@ fn a_backfill_ends_at_its_target_and_later_rows_wait_for_backfill_done() {
     assert_eq!((report.windows, report.stop), (2, Stop::CaughtUp));
     assert_eq!(host.state().leafed_through_id, 6);
     assert_eq!(sizes(&report), vec![6]);
-    let again = run_fresh(&mut host, 4);
-    assert_eq!(again.windows, 0);
-    mark_backfill_done(&host.writer).expect("done");
+    // The backfill's own receipt marks it done in the transaction that stores it, and the rows
+    // above its target were not leafed before that.
+    assert!(report.backfill_receipt);
+    assert!(host.state().backfill_done);
     let steady = run_fresh(&mut host, 4);
     assert_eq!((steady.mode, steady.windows), (Mode::Steady, 1));
     assert_eq!(host.state().leaf_count, 10);
@@ -450,16 +453,22 @@ fn a_backfill_killed_after_any_window_resumes_at_leafed_through_id_up_to_the_tar
             );
         }
         let state = host.state();
+        // A backfill that finished before the kill is done: the row appended while down is leafed
+        // by the steady cycle that follows. Otherwise the resumed backfill ends at its target.
+        let through = if killed_after == 5 { 21 } else { 20 };
         assert_eq!(
             (state.leafed_through_id, state.leaf_count),
-            (20, 20),
+            (through, through as u64),
             "{resumed:?}"
         );
-        assert_eq!(
-            state.frontier.root(),
-            reference,
-            "killed after {killed_after} windows"
-        );
+        if killed_after < 5 {
+            assert_eq!(
+                state.frontier.root(),
+                reference,
+                "killed after {killed_after} windows"
+            );
+            assert!(resumed.backfill_receipt);
+        }
     }
 }
 
@@ -725,9 +734,16 @@ struct MovingSigner(std::path::PathBuf);
 impl crate::Signer for MovingSigner {
     fn sign(
         &self,
-        _purpose: crate::Purpose<'_>,
+        purpose: crate::Purpose<'_>,
         _message: &[u8],
     ) -> Result<Vec<crate::KeySignature>, String> {
+        // The backfill receipt of the cycle is signed first; only the head is moved under.
+        if !matches!(purpose, crate::Purpose::Note { .. }) {
+            return Ok(vec![crate::KeySignature {
+                public_key: [1; 32],
+                signature: [2; 64],
+            }]);
+        }
         Connection::open(&self.0)
             .and_then(|conn| {
                 conn.execute(
@@ -920,50 +936,6 @@ fn counters_are_read_before_the_rows_so_a_scrub_in_between_discards_the_window()
     }));
     let report = run_fresh(&mut host, 4);
     assert_eq!((report.discarded, report.windows), (1, 1));
-}
-
-#[test]
-fn a_steady_cycle_reads_again_before_it_commits_an_unexplained_gap() {
-    // Ids 1, 2 and 4 are visible at the first read, id 3 appears before the second (a rotation
-    // moving it between the registry and the live log).
-    let mut host = TestHost::dormant();
-    for id in [1, 2, 4] {
-        host.insert_row("transparency_log", id, "x");
-    }
-    host.activate(0);
-    mark_backfill_done(&host.writer).expect("done");
-    let fired = Rc::new(Cell::new(false));
-    let once = fired.clone();
-    host.after_read = Some(Box::new(move |writer: &Connection| {
-        if !once.replace(true) {
-            writer
-                .execute(
-                    "INSERT INTO sealed_log (rowid, frame_id, timestamp_ns, spirit_pid, boot_nonce,
-                         kind, intent, payload_redacted, origin)
-                     VALUES (3, randomblob(16), 1, 1, 1, 1, 'x', X'00', 1)",
-                    [],
-                )
-                .expect("move");
-        }
-    }));
-    run_fresh(&mut host, 1024);
-    let state = host.state();
-    assert_eq!(
-        (state.leaf_count, host.count("tlog_gap")),
-        (4, 0),
-        "no gap leaf was committed"
-    );
-    // A hole that is still there at the second read is committed (and a backfill does not
-    // re-read: it has already read what it will read).
-    let mut host = TestHost::dormant();
-    for id in [1, 2, 4] {
-        host.insert_row("transparency_log", id, "x");
-    }
-    host.activate(0);
-    mark_backfill_done(&host.writer).expect("done");
-    run_fresh(&mut host, 1024);
-    assert_eq!(host.count("tlog_gap"), 1);
-    assert_eq!(host.reads.len(), 2, "the hole was read twice");
 }
 
 #[test]

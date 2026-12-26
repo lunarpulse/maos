@@ -42,6 +42,12 @@ total_seconds = 3850
 # Lean-gates WP-06 option B (2026-11-23): `default_seconds` is 60, so a row only exists above 60 s.
 
 [[exception]]
+binary = "maos-journey-test::evidence_core_36"
+seconds = 110
+reason = "36.3 epoch-exit journey (one test): five real `maos serve` boots over one home (hello-spirit under strict replay), door verbs, a raced export, a simulated-clock expiry and a downgrade, each export checked by the standalone verifier; an estimate (about 90 s of boots and waits), to be re-set from the first hosted run; it must stay under the 120 s nextest kill of a single test"
+owner = "36-3-a-real-host-run-is-verified-on-a-machine-that-is-not-the-host"
+
+[[exception]]
 binary = "maos-bin::spawned_door_20_9"
 seconds = 80
 reason = "21-9 door suite (6 tests, real runners): hosted Σ 52.8 s on run 45048662238 (PR #43); budget = observed + 50 % (load-dependent)"

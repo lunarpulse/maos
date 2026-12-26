@@ -423,8 +423,9 @@ fn exercise(mode: LateObservation) {
         assert!(
             hold["status"]["reason"]
                 .as_str()
-                .is_some_and(|reason| reason.contains(SUBJECT)),
-            "the signed own-hold gap must name the retained subject: {hold}"
+                .is_some_and(|reason| reason.contains("durable holds retained")
+                    && !reason.contains(SUBJECT)),
+            "the signed own-hold gap says a hold retained a person and names no one (36.6-B): {hold}"
         );
     }
     assert!(

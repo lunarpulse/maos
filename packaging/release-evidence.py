@@ -80,6 +80,8 @@ class Inventory:
         self.targets = document["targets"]
         self.subjects = document["subjects"]
         self.envelope = document["envelope"]
+        # Story 36.3: published files outside the signed subject sums, covered by a sums file of their own.
+        self.records = document.get("records", [])
 
 
 def load_inventory(path):
@@ -108,6 +110,8 @@ def load_inventory(path):
     )
     envelope = document["envelope"]
     need(isinstance(envelope, list) and all(isinstance(n, str) for n in envelope), "envelope must list file names")
+    records = document.get("records", [])
+    need(isinstance(records, list) and all(isinstance(n, str) for n in records), "records must list file names")
     seen = set()
     for subject in subjects:
         need(isinstance(subject, dict), "subject entry is not an object")
@@ -228,13 +232,17 @@ def preflight(inv, root, workflow_text=None):
     for pattern in patterns:
         if pattern in names or pattern in globs:
             covered.add(pattern)
-        elif pattern in inv.envelope or pattern in ("*" + V.SBOM_SUFFIX, "*" + V.PROVENANCE_SUFFIX):
+        elif (
+            pattern in inv.envelope
+            or pattern in inv.records
+            or pattern in ("*" + V.SBOM_SUFFIX, "*" + V.PROVENANCE_SUFFIX)
+        ):
             continue
         else:
             raise ValueError(f"unclassified subject: the release publishes {pattern}, which the inventory does not name")
     for pattern in ("*" + V.SBOM_SUFFIX, "*" + V.PROVENANCE_SUFFIX):
         need(pattern in patterns, f"the release does not publish the evidence companions {pattern}")
-    for name in inv.envelope:
+    for name in list(inv.envelope) + list(inv.records):
         need(name in patterns, f"the release does not publish {name}")
     missing = sorted((names | globs) - covered)
     need(not missing, f"the inventory names subject(s) the release does not publish: {', '.join(missing)}")

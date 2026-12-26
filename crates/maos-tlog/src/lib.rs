@@ -14,18 +14,37 @@
 //! * [`log_connection`]: the one opener of a log or segment connection (story 36.2-B), which every
 //!   production site in the workspace uses.
 //!
-//! **Dormant.** Apart from the opener, nothing in the workspace calls this crate from production
-//! code until story 36.2-D: no table is created, no task runs, no head is signed. The cycle
-//! never opens a database on its own, never touches the append path and never sees a private key;
-//! it never hashes or signs while it holds the log mutex or a write transaction.
+//! * [`signer_state`], [`continuity`], [`activate`], [`resume`], [`cycle_lock`] (story 36.2-D): the
+//!   signer state file, its comparison with the database, activation and `new-origin`, `resume`
+//!   and the cycle flock.
+//! * [`bundle`] (story 36.3): the byte forms of an evidence bundle (the records of `rows.jsonl`, the
+//!   signed index, the tar header), pure like [`leaf`].
+//! * [`prune`], [`since`], [`leaves`]: the checkpoint retention job, the store-side answer to a
+//!   request for proof from an earlier size, and the leaf hashes recomputed from the rows.
+//!
+//! **Switched on by the Host.** `maos serve` activates the store (story 36.2-D); until then, and in
+//! `maos run`, nothing here creates a table, runs a task or signs a head. The cycle never opens a
+//! database on its own, never touches the append path and never sees a private key; it never
+//! hashes or signs while it holds the log mutex or a write transaction.
 
 #[cfg(feature = "store")]
+pub mod activate;
+pub mod bundle;
+#[cfg(feature = "store")]
+pub mod continuity;
+#[cfg(feature = "store")]
 pub mod cycle;
+#[cfg(feature = "store")]
+pub mod cycle_lock;
 #[cfg(feature = "store")]
 pub mod erasure_lock;
 #[cfg(feature = "store")]
 pub mod error;
+#[cfg(feature = "store")]
+pub mod expiry;
 pub mod leaf;
+#[cfg(feature = "store")]
+pub mod leaves;
 #[cfg(feature = "store")]
 pub mod log_connection;
 pub mod note;
@@ -33,13 +52,25 @@ pub mod note;
 pub mod op;
 #[cfg(feature = "store")]
 pub mod pace;
+#[cfg(feature = "store")]
+pub mod partials;
 pub mod proof;
+#[cfg(feature = "store")]
+pub mod prune;
 pub mod receipt;
+#[cfg(feature = "store")]
+pub mod resume;
+#[cfg(feature = "store")]
+pub mod retired_store;
 #[cfg(feature = "store")]
 pub mod schema;
 #[cfg(feature = "store")]
 pub mod scrub;
 pub mod signer;
+#[cfg(feature = "store")]
+pub mod signer_state;
+#[cfg(feature = "store")]
+pub mod since;
 #[cfg(feature = "store")]
 pub mod state;
 #[cfg(feature = "store")]
@@ -53,7 +84,14 @@ pub mod window;
 pub use cycle::{CycleHost, CycleReport, Cycler, OsSalts, PublishedHead, SaltSource, Stop};
 #[cfg(feature = "store")]
 pub use error::CycleError;
+#[cfg(feature = "store")]
+pub use expiry::{
+    covering_head, nodes_sha256, verify_range, ExpiredNodes, ExpiredRow, ExpiryReceipt,
+    ExpiryState, RangeNode, RangeTree, Verified,
+};
 pub use leaf::{ClearColumns, CommittedColumns, Gap, GapReason, LeafError, RawRow, Salt};
+#[cfg(feature = "store")]
+pub use leaves::{RowsById, StoreLeaves};
 #[cfg(feature = "store")]
 pub use log_connection::{
     canonical_log_path, open_log_connection, open_log_connection_with_busy_timeout, LogRole,
@@ -62,8 +100,8 @@ pub use log_connection::{
 pub use note::{assemble_note, key_hint, note_text, origin_of, NoteError};
 #[cfg(feature = "store")]
 pub use pace::{
-    Clock, Mode, SystemClock, ATTEMPTS_PER_TICK, BACKFILL_HEAD_EVERY_WINDOWS, BACKFILL_WINDOW_GAP,
-    STEADY_WINDOW_GAP, WINDOW_ROWS,
+    pace_for, Clock, Mode, SystemClock, ATTEMPTS_PER_TICK, BACKFILL_HEAD_EVERY_WINDOWS,
+    BACKFILL_WINDOW_GAP, STEADY_BACKLOG_WINDOWS, STEADY_WINDOW_GAP, WINDOW_ROWS,
 };
 pub use proof::{
     consistency_proof, inclusion_proof, verify_consistency, verify_inclusion, LeafHashes,
@@ -78,9 +116,9 @@ pub use signer::{KeySignature, Purpose, SignedHead, Signer};
 pub use state::{insert_state, mark_backfill_done, read_state, TreeState};
 #[cfg(feature = "store")]
 pub use store::{
-    bump_mutation_epoch, bump_registry_generation, charge_row, leaf_kind, locate, release_row,
-    rewind, row_cost, LeafKind, LeafSource, Located, StoreNodes, SHRED_ROW_BYTES,
-    UNRECEIPTED_ROW_BYTES,
+    bump_mutation_epoch, bump_registry_generation, charge_row, frontier_at, leaf_kind, locate,
+    release_bulk, release_row, rewind, rewind_on, row_cost, FrontierAtError, LeafKind, LeafSource,
+    Located, StoreNodes, SHRED_ROW_BYTES, UNRECEIPTED_ROW_BYTES,
 };
 pub use tree::{
     aligned_decomposition, empty_root, hash_leaf_data, hash_node, AlignedNode, CompletedNode,

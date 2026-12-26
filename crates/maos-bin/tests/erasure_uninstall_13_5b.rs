@@ -636,9 +636,10 @@ fn mixed_held_uninstall_writes_partial_proof() {
     let reason = hold["status"]["reason"]
         .as_str()
         .expect("legal_hold must be a CoverageGap");
+    // The proof is stored and shipped: it counts the held principals and names none (36.6-B).
     assert!(
-        reason.contains(PRINCIPAL),
-        "the gap must name the held principal: {reason}"
+        reason.contains("durable holds retained: principals=1") && !reason.contains(PRINCIPAL),
+        "the gap must say a hold retained a principal without naming it: {reason}"
     );
 
     // A held run is not a teardown.

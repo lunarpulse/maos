@@ -635,7 +635,10 @@ mod online {
         host.put(4);
         let expired = host
             .tl
-            .expire_segments(90, now_ns() as u64)
+            .expire_segments(
+                maos_iac::adapter::transparency_log::KEEP_FLOOR_DAYS,
+                now_ns() as u64,
+            )
             .expect("expiry");
         assert_eq!(expired, vec![1]);
         assert!(!host.segments().join("0000000001.sqlite").exists());
@@ -693,7 +696,12 @@ mod online {
         .unwrap();
         host.rotate();
         assert_eq!(
-            host.tl.expire_segments(90, now_ns() as u64).unwrap(),
+            host.tl
+                .expire_segments(
+                    maos_iac::adapter::transparency_log::KEEP_FLOOR_DAYS,
+                    now_ns() as u64
+                )
+                .unwrap(),
             vec![1]
         );
 
@@ -1277,7 +1285,12 @@ mod online {
         host.rotate();
         host.put(4);
         assert_eq!(
-            host.tl.expire_segments(90, now_ns() as u64).unwrap(),
+            host.tl
+                .expire_segments(
+                    maos_iac::adapter::transparency_log::KEEP_FLOOR_DAYS,
+                    now_ns() as u64
+                )
+                .unwrap(),
             vec![1]
         );
         host
