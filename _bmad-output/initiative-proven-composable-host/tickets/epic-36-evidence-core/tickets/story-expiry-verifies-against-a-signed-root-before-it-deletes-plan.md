@@ -3,7 +3,7 @@ title: 'pch/36.2-B2 Expiry verifies against a signed root before it deletes'
 type: feature
 ticket: '2B2'
 created: '2026-12-26'
-status: built
+status: done
 baseline_revision: 'b87cc8ed'
 route: full
 route_source: auto

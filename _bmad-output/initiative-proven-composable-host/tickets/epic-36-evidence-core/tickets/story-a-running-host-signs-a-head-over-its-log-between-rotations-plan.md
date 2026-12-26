@@ -3,7 +3,7 @@ title: 'pch/36.2-D A running Host signs a head over its log between rotations'
 type: feature
 ticket: '2D'
 created: '2026-12-26'
-status: built
+status: done
 baseline_revision: 'b87cc8ed'
 route: full
 route_source: auto

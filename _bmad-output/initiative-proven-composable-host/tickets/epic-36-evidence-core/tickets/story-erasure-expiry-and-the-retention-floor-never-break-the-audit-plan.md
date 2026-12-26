@@ -3,7 +3,7 @@ title: 'pch/36.5 Erasure, expiry and the retention floor never break the audit'
 type: design-note
 ticket: '5'
 created: '2026-12-25'
-status: in-review
+status: done
 context:
   - _bmad-output/initiative-proven-composable-host/tickets/epic-36-evidence-core/arch-epic-epic-36-evidence-core/contract.yaml
 ---
@@ -121,7 +121,9 @@ cargo build --release --locked -p maos-bench --features kernel_measurement --bin
 target/release/audit_append_harness compare ...   # exact line: docs/testing/e36-audit-baseline.md section 3; steady and backfill must pass the paired rule
 # 7. Hosted run (operator): gh run list --workflow discipline.yml --commit <sha>; gh run view <id> --json conclusion,jobs
 #    every job success; skipped, cancelled or runnerless counts as not passed (E36-REQ-57, -67).
-#    Record here: run id ______, conclusion ______, date ______.
+#    Recorded 2026-12-26: run 51898399460 on a8c1aef6, conclusion success on attempt 4, 125 jobs, none skipped or
+#    cancelled. Attempts 1 to 3 failed check-test-budget only: a suite over its limit on a slow hosted runner (a
+#    different suite each time). Merged as PR #81 (53b10f88).
 ```
 
 ## ADR-072 amendment: ADOPTED by the operator, 2026-12-25, and written into `docs/adr/ADR-072-audit-store-rotation.md`
@@ -153,6 +155,6 @@ Checked against the code before writing: item 2 was made exact (the cycle leafs 
 ## Open items
 
 - ADR-072 amendment: done (operator ruling 2026-12-25). BREAKING.md entry and contract `status_states`/`status_command` added the same day.
-- **Hosted `discipline` run** and its id: operator.
+- **Hosted `discipline` run:** done, 51898399460 (see the exit checks, step 7).
 - `check-test-budget`: `maos-iac` lib is already over 60 s (207 s, per the 36.2-B2 report); my additions to that crate are in-crate only in `review.rs` (one constant). No new in-crate test module.
 - Claim-row phrases are read from `RELEASE-HOLDS.md` while WinstonForget edits row 36-3.n; the text test names `forget rows written before story 36.6-B carry the principal's id readable`: re-run it after that edit.

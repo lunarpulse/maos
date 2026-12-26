@@ -3,7 +3,7 @@ title: 'pch/36.4 The auditor checks that this month extends last month'
 type: feature
 ticket: 4
 created: '2026-12-25'
-status: built
+status: done
 route: full
 risk: medium
 context:
