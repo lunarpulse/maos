@@ -396,6 +396,12 @@ impl YankList {
             head: None,
         }
     }
+
+    /// The same list under the registry's authenticated head.
+    pub fn with_head(mut self, head: u64) -> Self {
+        self.head = Some(head);
+        self
+    }
 }
 
 // ---------------------------------------------------------------------------

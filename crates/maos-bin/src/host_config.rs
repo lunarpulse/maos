@@ -313,24 +313,35 @@ pub struct HostConfig {
     remote_door: Option<crate::host_remote_door::RemoteDoorHostConfig>,
 }
 
-/// The scalar keys whose value, set by a Host file someone else can write, lowers a control:
-/// the door's bind, the audit signature policy and retention floor, the budget and pins files,
-/// the outbound declarations and every SSO setting. Tables `host.a2a` and `host.remote_door` open
-/// a listener and are reported beside them.
-const WEAKENING_KEYS: &[&str] = &[
-    "door_bind",
-    "audit_keep_days",
-    "audit_accept_algorithms",
-    "audit_required_signatures",
-    "budget_policy_file",
-    "budget_refusal",
-    "publisher_pins_file",
-    "outbound_private",
-    "sso_issuers",
-    "sso_audience",
-    "sso_jwks_file",
-    "sso_discovery_issuer",
-    "sso_algs",
+/// Every `HOST_SETTINGS` key, classified: `true` when a value set by a Host file someone else can
+/// write can lower a control (it moves the data root with its holds and audit log, opens the door,
+/// changes crypto, region, inference or SSO trust, or relaxes the audit or budget policy),
+/// `false` for pure tuning (rotation size and age, the scrub wait). A key missing here fails
+/// `every_host_setting_is_classified`, so a new key cannot go unreported by default. Tables
+/// `host.a2a` and `host.remote_door` open a listener and are reported beside them.
+const SETTING_CLASS: &[(&str, bool)] = &[
+    ("home", true),
+    ("door_bind", true),
+    ("region", true),
+    ("crypto_provider", true),
+    ("inference_mode", true),
+    ("audit_rotate_bytes", false),
+    ("audit_rotate_days", false),
+    ("audit_keep_days", true),
+    ("audit_accept_algorithms", true),
+    ("audit_required_signatures", true),
+    ("audit_scrub_truncate_wait_secs", false),
+    ("budget_policy_file", true),
+    ("budget_refusal", true),
+    ("publisher_pins_file", true),
+    ("outbound_private", true),
+    ("sso_issuers", true),
+    ("sso_audience", true),
+    ("sso_jwks_file", true),
+    ("sso_discovery_issuer", true),
+    ("sso_algs", true),
+    ("sso_jwks_ttl_secs", true),
+    ("sso_jwks_min_refresh_secs", true),
 ];
 
 /// A Host file the installer rule would reject that sets keys which can weaken a control
@@ -575,12 +586,13 @@ impl HostConfig {
         Some(HostFileExposure { why, keys })
     }
 
-    /// The keys this file sets that are in [`WEAKENING_KEYS`], in file-table order.
+    /// The keys this file sets that [`SETTING_CLASS`] marks as weakening, in file-table order.
     fn weakening_keys(&self) -> Vec<&'static str> {
         let mut keys: Vec<&'static str> = HOST_SETTINGS
             .iter()
             .filter(|(key, env, _)| {
-                WEAKENING_KEYS.contains(key) && self.settings.iter().any(|(set, _)| set == env)
+                SETTING_CLASS.contains(&(*key, true))
+                    && self.settings.iter().any(|(set, _)| set == env)
             })
             .map(|(key, _, _)| *key)
             .collect();
@@ -1096,7 +1108,18 @@ fn admit_entry(
 
 #[cfg(test)]
 mod tests {
-    use super::{Absent, HOST_SETTINGS, HOST_TABLES};
+    use super::{Absent, HOST_SETTINGS, HOST_TABLES, SETTING_CLASS};
+
+    /// A setting added to `HOST_SETTINGS` without a weakening class fails here, as does a class
+    /// for a key that no longer exists.
+    #[test]
+    fn every_host_setting_is_classified() {
+        let mut declared: Vec<&str> = HOST_SETTINGS.iter().map(|(key, _, _)| *key).collect();
+        let mut classified: Vec<&str> = SETTING_CLASS.iter().map(|(key, _)| *key).collect();
+        declared.sort_unstable();
+        classified.sort_unstable();
+        assert_eq!(declared, classified);
+    }
 
     /// Story 35.9 (D-35.9-01 A) — the absent class of every Host table. A table that is absent
     /// opens nothing; changing a class, or adding a table without one, fails here.

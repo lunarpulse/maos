@@ -90,15 +90,6 @@ impl SharedMemoryStore {
         self
     }
 
-    fn kind_to_str(kind: ValueKind) -> &'static str {
-        match kind {
-            ValueKind::Json => "json",
-            ValueKind::Markdown => "markdown",
-            ValueKind::Blob => "blob",
-            ValueKind::Text => "text",
-        }
-    }
-
     fn kind_from_str(s: &str) -> Result<ValueKind, MemoryError> {
         match s {
             "json" => Ok(ValueKind::Json),

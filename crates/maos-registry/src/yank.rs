@@ -123,18 +123,22 @@ impl YankPoller {
             .cache
             .lock()
             .map_err(|e| RegistryError::Transport(e.to_string()))?;
-        if let Some(head) = list.head {
-            if let Some(entry) = list.entries.iter().find(|entry| entry.sequence > head) {
-                cache.resync = false;
-                let error = RegistryError::HeadBelowEntries {
-                    head,
-                    sequence: entry.sequence,
-                };
-                eprintln!("yank-head-inconsistent: {error}");
-                return Err(error);
-            }
+        // Every source gives a head; a list without one is refused here, whatever its origin.
+        let Some(head) = list.head else {
+            cache.resync = false;
+            eprintln!("yank-head-missing: {}", RegistryError::HeadMissing);
+            return Err(RegistryError::HeadMissing);
+        };
+        if let Some(entry) = list.entries.iter().find(|entry| entry.sequence > head) {
+            cache.resync = false;
+            let error = RegistryError::HeadBelowEntries {
+                head,
+                sequence: entry.sequence,
+            };
+            eprintln!("yank-head-inconsistent: {error}");
+            return Err(error);
         }
-        if let Some(head) = list.head.filter(|head| *head < cache.last_seen_ns) {
+        if head < cache.last_seen_ns {
             cache.resync = false;
             let error = RegistryError::HeadBehindCursor {
                 head,
@@ -361,7 +365,8 @@ pub fn load_applied(registry_uri: &str) -> std::io::Result<std::collections::BTr
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Default::default()),
         Err(e) => return Err(e),
     };
-    let file: AppliedFile = serde_json::from_slice(&bytes).map_err(std::io::Error::other)?;
+    let file: AppliedFile = serde_json::from_slice(&bytes)
+        .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
     Ok(
         if file.schema_version == 1 && file.registry_uri == registry_uri {
             file.applied
@@ -420,7 +425,7 @@ mod tests {
     struct Source(Vec<YankEntry>);
     impl YankSource for Source {
         fn fetch_yanks(&self, _: u64) -> Result<YankList, RegistryError> {
-            Ok(YankList::new(self.0.clone()))
+            Ok(YankList::new(self.0.clone()).with_head(u64::MAX))
         }
     }
     #[derive(Default)]
@@ -483,5 +488,19 @@ mod tests {
             assert_eq!(name.parse::<YankPolicy>().unwrap().outcome(), expected);
         }
         assert!("terminate".parse::<YankPolicy>().is_err());
+    }
+    #[test]
+    fn a_list_without_a_head_is_refused_whatever_its_source() {
+        let poller = YankPoller::new(
+            Arc::new(Source(Vec::new())),
+            Arc::new(Observer::default()),
+            "https://registry.example/mcp".into(),
+        );
+        let result = poller.apply_list(YankList::new(vec![entry(1)]));
+        assert!(
+            matches!(result, Err(RegistryError::HeadMissing)),
+            "{result:?}"
+        );
+        assert_eq!(poller.last_seen_ns(), 0, "nothing was applied");
     }
 }

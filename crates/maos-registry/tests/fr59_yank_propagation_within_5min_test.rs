@@ -34,7 +34,7 @@ impl YankSource for ControlledSource {
             .into_iter()
             .filter(|e| e.sequence > since_ns)
             .collect();
-        Ok(YankList::new(entries))
+        Ok(YankList::new(entries).with_head(u64::MAX))
     }
 }
 

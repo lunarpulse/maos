@@ -1576,6 +1576,19 @@ pub fn check_staged_skills(
     check_declared_skills(&gate_manifest(manifest_toml, known_class)?, tl)
 }
 
+/// The in-process successor's gate at a hot swap: an unstaged successor has no text to judge and
+/// is refused (as the spawned arm refuses it), and a staged one passes [`check_staged_skills`].
+/// The error is the typed `code: detail` reason the successor factory returns.
+pub fn gate_inprocess_successor(
+    staged: Option<&str>,
+    known_class: &dyn Fn(&str) -> bool,
+    tl: &maos_kernel_core::iac::TransparencyLogAdapter,
+) -> Result<(), String> {
+    let text = staged.ok_or("swap_unstaged: the successor manifest is not staged")?;
+    check_staged_skills(text, known_class, tl)
+        .map_err(|refusal| format!("{}: {refusal}", refusal.code()))
+}
+
 /// The whole `provenance → load → admit → start` triple, with rollback.
 ///
 /// `spirit_obj` is already class-dispatched by the caller, which is why the

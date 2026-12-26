@@ -639,11 +639,6 @@ impl CapabilityRegistryAdapter {
     pub fn has_active_tokens_for_pid(&self, spirit_pid: u32) -> bool {
         self.tokens.has_active_tokens_for_spirit(spirit_pid)
     }
-
-    #[cfg(any(test, feature = "test-introspection"))]
-    pub fn list_active_tokens(&self) -> Vec<TokenId> {
-        self.tokens.list_active()
-    }
 }
 
 #[cfg(test)]

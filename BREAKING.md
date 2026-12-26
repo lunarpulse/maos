@@ -22,16 +22,19 @@ the human-authored change ledger that complements it.
 
 1. Every Worker the Host spawns on the native tiers (T0 to T2, Linux and macOS) now leads its own process group. A stop, an
    unload, a root shutdown, a timeout, a crash cleanup or a dropped bridge kills the Worker's whole group, so a grandchild that
-   holds the Worker's pipes no longer outlives it (before, the run stayed blocked until the grandchild exited). On Linux with a
-   pidfd the Host also kills the group when it observes the leader's exit. A Worker that calls `setsid` leaves the group and is
+   holds the Worker's pipes no longer outlives it (before, the run stayed blocked until the grandchild exited). The reaper kills
+   what an exited leader left in its group before it reaps the leader, and on Linux with a pidfd the supervisor also signals the
+   group (only while the leader is unreaped). A Worker that calls `setsid` leaves the group and is
    not reached; the container tier (T3) is unchanged; without a pidfd (macOS) only the bridge's own kill paths reach the group.
-   A Worker no longer receives a terminal's Ctrl-C directly; the Host's own shutdown stops it.
-2. The registry client refuses a yank list that carries no authenticated head (`RegistryError::HeadMissing`) and a head below the
+   A Worker no longer receives a terminal's Ctrl-C directly; the Host's own shutdown stops it. A Host killed without running
+   its shutdown (SIGKILL, abort) leaves the Worker groups running.
+2. The registry client and the poller (every yank source) refuse a yank list that carries no authenticated head (`RegistryError::HeadMissing`) and a head below the
    list's own last entry (`HeadBelowEntries`); both stop the poll with the error in the Host log and move no cursor. The registry
    server always sent a head, so only a hostile or broken registry sees the refusal.
 3. A signed yank is applied once per `(publisher key, nonce)`: the Host keeps the applied set beside the yank cursor
    (`yank_applied.json`, next to `yank_cursor.json`), and a signed entry served again under a new sequence is journaled
-   `yank-replay` and ignored, including after the operator released the hold it imposed and after a restart. A newly signed yank
+   `yank-replay` and ignored while its hold exists or the operator's release of it is recorded (in `holds.json`), including after a
+   restart; if the hold store was lost or restored from an older copy, the repeat rebuilds the hold. A newly signed yank
    (a new nonce) acts again. Nonces applied before this release are not recorded: the first boot after the upgrade keeps the
    existing cursor (it is not discarded, so nothing the Host already processed is delivered again), but a hold released
    before the upgrade can be re-imposed once by a replay under a new sequence; release it again and the nonce stands.

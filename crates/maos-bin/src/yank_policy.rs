@@ -55,21 +55,36 @@ impl YankRuntime {
     pub fn with_applied_store(self) -> Self {
         match maos_registry::yank::load_applied(&self.registry_uri) {
             Ok(set) => *self.applied.lock().unwrap_or_else(|e| e.into_inner()) = (set, true),
+            // A torn record is not trusted and not fatal: start empty, and rewrite it on the
+            // next mark, so replay protection resumes instead of staying silently off.
+            Err(error) if error.kind() == std::io::ErrorKind::InvalidData => {
+                eprintln!("yank applied set is damaged ({error}); starting empty and rewriting it");
+                *self.applied.lock().unwrap_or_else(|e| e.into_inner()) =
+                    (Default::default(), true);
+            }
             Err(error) => {
                 eprintln!("yank applied set unavailable; keeping it in memory only: {error}")
             }
         }
         self
     }
-    /// Whether `id` (a verified authorization) was already applied: a repeat is a replay of a
-    /// signed entry under a new sequence, which must neither re-impose nor re-run anything,
-    /// including a hold the operator has since released.
-    fn already_applied(&self, id: &str) -> Result<bool, RegistryError> {
+    /// Whether `entry` (a verified authorization `id`) is a repeat of one already applied: a
+    /// replay of a signed entry under a new sequence must not re-impose a hold the operator
+    /// released. It is ignored only while its hold still exists or the release was recorded; a
+    /// lost or restored holds file rebuilds the hold, and so does a yank first seen under a
+    /// policy that held nothing.
+    fn already_applied(&self, id: &str, entry: &YankEntry) -> Result<bool, RegistryError> {
         let applied = self
             .applied
             .lock()
-            .map_err(|e| RegistryError::Transport(e.to_string()))?;
-        Ok(applied.0.contains(id))
+            .map_err(|e| RegistryError::Transport(e.to_string()))?
+            .0
+            .contains(id);
+        let (spirit, version) = (entry.spirit_id.as_str(), entry.version.as_str());
+        Ok(applied
+            && self.gate.as_ref().is_some_and(|gate| {
+                gate.has_hold(spirit, version) || gate.was_released(spirit, version)
+            }))
     }
     /// Record `id` as applied, durably first: a failed write leaves it unrecorded, so the
     /// (idempotent) effect is retried rather than the entry being lost.
@@ -415,13 +430,12 @@ impl YankObserver for YankRuntime {
         let id = maos_registry::yank::authorization_id(entry).map_err(|reason| {
             RegistryError::Transport(format!("verified yank without an identity: {reason}"))
         })?;
-        if self.already_applied(&id)? {
+        if self.already_applied(&id, entry)? {
             self.record("yank-replay", entry)?;
             return Ok(YankDisposition::Verified);
         }
         let Some((pkg, directory)) = installed else {
             self.record("yank-verified-not-actionable", entry)?;
-            self.mark_applied(id)?;
             return Ok(YankDisposition::Verified);
         };
         let origin: maos_registry::origin::RegistryOrigin = serde_json::from_slice(
@@ -434,7 +448,6 @@ impl YankObserver for YankRuntime {
             maos_registry::origin::RegistryOrigin::Remote { ref uri } if uri == &self.registry_uri)
         {
             self.record("yank-verified-not-actionable", entry)?;
-            self.mark_applied(id)?;
             return Ok(YankDisposition::Verified);
         }
         self.record("yank-poller:remote-yank-propagated", entry)?;
@@ -474,7 +487,11 @@ impl YankObserver for YankRuntime {
                 )?;
             }
         }
-        self.mark_applied(id)?;
+        // The effect is idempotent and already done: a failed record only costs replay protection
+        // for this entry, and must not stop the yanks behind it.
+        if let Err(error) = self.mark_applied(id) {
+            eprintln!("yank applied set not recorded: {error}");
+        }
         Ok(YankDisposition::Verified)
     }
     fn on_rejected(&self, entry: &YankEntry, reason: &str) -> Result<(), RegistryError> {

@@ -124,6 +124,13 @@ fn unavailable_pending_escalation_and_admitted_skills_are_distinguished() {
             .code(),
         "skill_unavailable"
     );
+    // The in-process hop's own gate: unstaged is refused, staged goes through the same check.
+    let gate = |staged| maos_bin::admission::gate_inprocess_successor(staged, &|_| true, &log);
+    assert!(gate(None).unwrap_err().starts_with("swap_unstaged"));
+    assert!(gate(Some(&unadmitted))
+        .unwrap_err()
+        .starts_with("skill_unavailable"));
+    assert!(gate(Some("[class]\nname = \"butler\"\n")).is_ok());
     assert!(maos_bin::admission::check_staged_skills(
         "[class]\nname = \"butler\"\n",
         &|_| true,

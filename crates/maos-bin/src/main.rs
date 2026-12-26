@@ -3841,19 +3841,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             // The launch's skills gate, for every hop and form: a successor that lists a skill the
             // operator has not admitted is refused here, before anything is built or fenced. (The
             // spawned arm runs it itself, inside `spawned_successor`.)
-            if let Some(text) = staged_text
-                .as_deref()
-                .filter(|_| class.forms.iter().any(|form| form == "rust-inproc"))
-            {
-                maos_bin::admission::check_staged_skills(
-                    text,
+            if class.forms.iter().any(|form| form == "rust-inproc") {
+                maos_bin::admission::gate_inprocess_successor(
+                    staged_text.as_deref(),
                     &|name| classify_spirit(name).is_some(),
                     &factory_transparency_log,
                 )
-                .map_err(|refusal| {
-                    maos_kernel_core::lifecycle::UpgradeError::SuccessorFactory {
-                        reason: format!("{}: {refusal}", refusal.code()),
-                    }
+                .map_err(|reason| {
+                    maos_kernel_core::lifecycle::UpgradeError::SuccessorFactory { reason }
                 })?;
             }
             // Story 20-9 — a swap replaces a spawned Spirit with a spawned successor, and an

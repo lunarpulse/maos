@@ -30,23 +30,40 @@ pub struct Hold {
 struct HoldFile {
     schema_version: u32,
     holds: Vec<Hold>,
+    /// `<spirit_id>@<version>` of every hold the operator released: a replayed yank of a released
+    /// hold is a repeat, and does not hold it again.
+    #[serde(default)]
+    released: Vec<String>,
+}
+
+fn released_key(spirit_id: &str, version: &str) -> String {
+    format!("{spirit_id}@{version}")
 }
 
 /// The holds stored at `path` (absent file or no path: none; unreadable or malformed: an error, so
 /// a damaged hold file stops the boot instead of silently dropping holds). Read-only: nothing is
 /// created, locked or written, so launch preflight reads a live Host's holds through it.
 pub fn read_holds(path: Option<&std::path::Path>) -> io::Result<Vec<Hold>> {
+    read_file(path).map(|file| file.holds)
+}
+
+fn read_file(path: Option<&std::path::Path>) -> io::Result<HoldFile> {
+    let empty = || HoldFile {
+        schema_version: 1,
+        holds: Vec::new(),
+        released: Vec::new(),
+    };
     match path.map(std::fs::read) {
-        None => Ok(Vec::new()),
+        None => Ok(empty()),
         Some(Ok(bytes)) => match serde_json::from_slice::<HoldFile>(&bytes) {
-            Ok(file) if file.schema_version == 1 => Ok(file.holds),
+            Ok(file) if file.schema_version == 1 => Ok(file),
             Ok(file) => {
                 let found = file.schema_version;
                 Err(io::Error::other(format!("unsupported hold schema {found}")))
             }
             Err(error) => Err(io::Error::new(io::ErrorKind::InvalidData, error)),
         },
-        Some(Err(error)) if error.kind() == io::ErrorKind::NotFound => Ok(Vec::new()),
+        Some(Err(error)) if error.kind() == io::ErrorKind::NotFound => Ok(empty()),
         Some(Err(error)) => Err(error),
     }
 }
@@ -56,6 +73,7 @@ pub fn read_holds(path: Option<&std::path::Path>) -> io::Result<Vec<Hold>> {
 pub struct QuarantineGate {
     path: Option<PathBuf>,
     holds: Mutex<Vec<Hold>>,
+    released: Mutex<Vec<String>>,
     capability: std::sync::Weak<CapabilityRegistryAdapter>,
     iac: std::sync::Weak<IacBusAdapter>,
     tl: std::sync::Weak<TransparencyLogAdapter>,
@@ -84,10 +102,11 @@ impl QuarantineGate {
         iac: Arc<IacBusAdapter>,
         tl: Arc<TransparencyLogAdapter>,
     ) -> io::Result<Self> {
-        let holds = read_holds(path.as_deref())?;
+        let file = read_file(path.as_deref())?;
         Ok(Self {
             path,
-            holds: Mutex::new(holds),
+            holds: Mutex::new(file.holds),
+            released: Mutex::new(file.released),
             capability: Arc::downgrade(&capability),
             iac: Arc::downgrade(&iac),
             tl: Arc::downgrade(&tl),
@@ -98,7 +117,7 @@ impl QuarantineGate {
         self.holds.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    fn persist(&self, holds: &[Hold]) -> io::Result<()> {
+    fn persist(&self, holds: &[Hold], released: &[String]) -> io::Result<()> {
         use std::io::Write;
         let Some(path) = &self.path else {
             return Ok(());
@@ -110,6 +129,7 @@ impl QuarantineGate {
         let bytes = serde_json::to_vec(&HoldFile {
             schema_version: 1,
             holds: holds.to_vec(),
+            released: released.to_vec(),
         })
         .map_err(io::Error::other)?;
         let temp = path.with_extension("json.tmp");
@@ -118,6 +138,19 @@ impl QuarantineGate {
         file.sync_all()?;
         std::fs::rename(&temp, path)?;
         std::fs::File::open(parent)?.sync_all()
+    }
+
+    /// Whether a hold of `spirit_id`@`version` exists now.
+    pub fn has_hold(&self, spirit_id: &str, version: &str) -> bool {
+        self.lock()
+            .iter()
+            .any(|h| h.spirit_id == spirit_id && h.version == version)
+    }
+
+    /// Whether the operator released a hold of `spirit_id`@`version`.
+    pub fn was_released(&self, spirit_id: &str, version: &str) -> bool {
+        let released = self.released.lock().unwrap_or_else(|e| e.into_inner());
+        released.contains(&released_key(spirit_id, version))
     }
 
     /// Every active hold of `spirit_id` (any version).
@@ -171,7 +204,8 @@ impl QuarantineGate {
             } else {
                 let mut next = holds.clone();
                 next.push(hold.clone());
-                self.persist(&next).map(|()| *holds = next)
+                let released = self.released.lock().unwrap_or_else(|e| e.into_inner());
+                self.persist(&next, &released).map(|()| *holds = next)
             }
         };
         if let Some(pid) = pid {
@@ -217,8 +251,19 @@ impl QuarantineGate {
             let mut next = holds.clone();
             next.retain(|h| h.spirit_id != spirit_id);
             let removed = holds.len() - next.len();
-            self.persist(&next).map(|()| {
+            let mut released = self.released.lock().unwrap_or_else(|e| e.into_inner());
+            let mut recorded = released.clone();
+            recorded.extend(
+                holds
+                    .iter()
+                    .filter(|h| h.spirit_id == spirit_id)
+                    .map(|h| released_key(&h.spirit_id, &h.version)),
+            );
+            recorded.sort();
+            recorded.dedup();
+            self.persist(&next, &recorded).map(|()| {
                 *holds = next;
+                *released = recorded;
                 removed
             })
         };

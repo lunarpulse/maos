@@ -96,7 +96,11 @@ fn an_unprotected_host_file_that_sets_a_weakening_key_is_reported_by_key_only() 
     let exposure = config
         .exposure()
         .expect("a world-writable file is reported");
-    assert_eq!(exposure.keys, ["audit_keep_days"], "`home` weakens nothing");
+    assert_eq!(
+        exposure.keys,
+        ["home", "audit_keep_days"],
+        "`home` moves the data root, with its holds and audit log"
+    );
     let line = exposure.line();
     assert!(line.contains("audit_keep_days"), "{line}");
     assert!(
@@ -110,7 +114,7 @@ fn an_unprotected_host_file_that_sets_a_weakening_key_is_reported_by_key_only() 
     set_dir(0o700).unwrap();
     // A file that sets nothing which weakens a control is never reported.
     set(0o666).unwrap();
-    std::fs::write(&path, "[host]\nhome = \"/srv/exposure-home\"\n").unwrap();
+    std::fs::write(&path, "[host]\naudit_rotate_days = 7\n").unwrap();
     assert_eq!(HostConfig::load(&path).unwrap().exposure(), None);
     let _ = std::fs::remove_dir_all(&dir);
 }

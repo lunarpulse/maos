@@ -59,6 +59,7 @@ use maos_domain::invariants::i9::SandboxTier;
 use crate::capability::cap_audit;
 use crate::iac::transparency_log::{FrameKind, TransparencyLogAdapter};
 use crate::security::manifest::{CliWrapperControlChannel, CliWrapperStdioShape};
+use crate::security::sandbox::group;
 use crate::security::sandbox::t3::{
     child::{ContainerLaunchCustody, ContainerTerminal, SandboxedContainerChild, TEARDOWN_BUDGET},
     image_lock::VerifiedImageAttestation,
@@ -615,9 +616,9 @@ impl BridgeChild {
                     std::io::Error::other(format!("container teardown: {residue:?}"))
                 }))
             }
-            Self::Plain(child) => kill_group(child),
+            Self::Plain(child) => group::kill(child),
             #[cfg(target_os = "linux")]
-            Self::Sandboxed(guard) => kill_group(guard.child_mut()),
+            Self::Sandboxed(guard) => group::kill(guard.child_mut()),
         }
     }
 
@@ -661,23 +662,10 @@ fn parse_oom_kills(events: &str) -> u64 {
         .unwrap_or(0)
 }
 
-/// Kill `child`, then its process group (a Worker leads its own). The group is signalled only
-/// when the leader was still unreaped, so a reused group id is never signalled.
-fn kill_group(child: &mut Child) -> std::io::Result<()> {
-    child.kill()?;
-    if let Some(group) = i32::try_from(child.id())
-        .ok()
-        .and_then(rustix::process::Pid::from_raw)
-    {
-        let _ = rustix::process::kill_process_group(group, rustix::process::Signal::KILL);
-    }
-    Ok(())
-}
-
 impl Drop for BridgeChild {
     fn drop(&mut self) {
         if let Self::Plain(child) = self {
-            let _ = kill_group(child);
+            let _ = group::kill(child);
             let _ = child.wait();
         }
     }
@@ -742,6 +730,7 @@ fn base_command(spec: &BridgeSpawnSpec, argv: &[String]) -> Command {
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .envs(spec.env.iter().map(|(name, value)| (name, value)));
+    #[cfg(unix)]
     std::os::unix::process::CommandExt::process_group(&mut cmd, 0);
     cmd
 }
@@ -1060,9 +1049,7 @@ impl SpawnedBridge {
             .child
             .as_mut()
             .ok_or_else(|| BridgeError::Io("child already finalized".into()))?;
-        child
-            .get()
-            .try_wait()
+        group::try_wait(child.get())
             .map(|status| status.map(ExitCause::classify))
             .map_err(|error| BridgeError::Io(error.to_string()))
     }
@@ -1184,7 +1171,7 @@ impl SpawnedBridge {
             .as_ref()
             .expect("pump_to_journal: rx already taken (double-pump?)");
         while eofs < 2 {
-            match rx.recv() {
+            match rx.recv_timeout(std::time::Duration::from_millis(100)) {
                 Ok(ReaderMsg::Line {
                     stream,
                     line_no,
@@ -1243,6 +1230,12 @@ impl SpawnedBridge {
                     eprintln!("cli_wrapper: framing error on {stream:?}: {error}");
                     eofs += 1;
                 }
+                // A leader that exited while a descendant holds the pipes: its group dies.
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                    if let Some(child) = self.child.as_mut() {
+                        group::reap_group(child.get(), false, false);
+                    }
+                }
                 Err(_) => break, // both readers gone
             }
         }
@@ -1267,7 +1260,7 @@ impl SpawnedBridge {
         F: FnOnce(Option<i32>),
     {
         let cause = match self.child.as_mut() {
-            Some(child) => match child.get().wait() {
+            Some(child) => match group::wait(child.get()) {
                 Ok(status) => ExitCause::classify(status),
                 Err(_) => ExitCause::Unknown,
             },

@@ -3660,8 +3660,7 @@ pub mod exit_observation {
         use std::time::Instant;
 
         use rustix::process::{
-            kill_process_group, pidfd_open, pidfd_send_signal, waitid, Pid, PidfdFlags, Signal,
-            WaitId, WaitIdOptions,
+            pidfd_open, pidfd_send_signal, waitid, Pid, PidfdFlags, Signal, WaitId, WaitIdOptions,
         };
 
         use super::super::worker::{BindingCore, SupervisorCounters};
@@ -3676,9 +3675,6 @@ pub mod exit_observation {
         #[derive(Debug, Clone)]
         pub struct ObservedChild {
             pidfd: Arc<OwnedFd>,
-            /// The Worker leads its own process group (the bridge spawns it so): its pid is the
-            /// group id, pinned while the leader is unreaped.
-            group: Pid,
         }
 
         impl ObservedChild {
@@ -3731,7 +3727,6 @@ pub mod exit_observation {
                 };
                 let child = ObservedChild {
                     pidfd: Arc::clone(&pidfd),
-                    group: pid,
                 };
                 // Store the handle BEFORE the observer starts: this is the
                 // window a stop that landed during the mint is signalled in.
@@ -3757,7 +3752,7 @@ pub mod exit_observation {
                         if let Some(gate) = gate {
                             gate.wait();
                         }
-                        observe_exit(&pidfd, pid, &observed, &counters);
+                        observe_exit(&pidfd, &observed, &counters);
                     });
                 match thread {
                     Ok(_join) => ObserveOutcome::Watching,
@@ -3776,14 +3771,10 @@ pub mod exit_observation {
                 };
                 // Never a raw-pid `kill`: after the reap the pid can be
                 // reused, and a reused-pid SIGKILL kills a stranger.
+                // Only the leader: this thread is not the reaper, so no group id is provably
+                // pinned here. The pump kills the group once it sees the leader exit.
                 match pidfd_send_signal(child.pidfd(), Signal::KILL) {
-                    // The leader existed, unreaped, a moment ago (a zombie still pins its pid):
-                    // its group dies with it, so a grandchild holding the pipes cannot outlive a
-                    // stop. A setsid descendant is in no such group.
-                    Ok(()) => {
-                        let _ = kill_process_group(child.group, Signal::KILL);
-                        SignalOutcome::Signalled
-                    }
+                    Ok(()) => SignalOutcome::Signalled,
                     Err(errno) if errno == rustix::io::Errno::SRCH => SignalOutcome::AlreadyReaped,
                     Err(_) => SignalOutcome::NotSignalled,
                 }
@@ -3802,7 +3793,6 @@ pub mod exit_observation {
         /// [`ExitFacts`] and publishes them to the core.
         fn observe_exit(
             pidfd: &OwnedFd,
-            group: Pid,
             core: &Arc<BindingCore>,
             counters: &Arc<SupervisorCounters>,
         ) {
@@ -3812,9 +3802,6 @@ pub mod exit_observation {
                     WaitIdOptions::EXITED | WaitIdOptions::NOWAIT,
                 ) {
                     Ok(Some(status)) => {
-                        // The leader is dead and still unreaped (`NOWAIT`), so its group id is
-                        // pinned: whatever it left running in the group dies with it.
-                        let _ = kill_process_group(group, Signal::KILL);
                         let facts = ExitFacts {
                             signal: status.terminating_signal().map(|s| s as i32),
                             code: status.exit_status().map(|c| c as i32),
