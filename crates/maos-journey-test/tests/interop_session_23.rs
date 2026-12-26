@@ -732,35 +732,36 @@ fn one_home_one_log_acp_oauth_mcp_and_a2a_in_one_session() {
     let payload: Value = serde_json::from_str(&payload).expect("acceptance payload JSON");
     assert_eq!(payload["origin"], "a2a");
     assert_eq!(payload["actor"], PEER_NAME);
-    let reply_correlation = format!(
-        "maos.task-reply/{}",
-        peer::hex_lower(
-            &ulid::Ulid::from_string(&task_id)
-                .expect("a ULID task id")
-                .to_bytes()
-        )
-    );
-    let reply_row: i64 = world
+    // An answered task is three facts in order: its acceptance row, the reply, then its `completed` row. The
+    // reply is correlated by the attempt id (story 43.5), so it is found by its place between the two.
+    let completed_row: i64 = world
         .journal()
         .query_row(
-            "SELECT rowid FROM transparency_log WHERE correlation_id = ?1 AND kind = ?2",
-            rusqlite::params![reply_correlation, FrameKind::TaskComplete as i64],
+            "SELECT rowid FROM transparency_log WHERE intent = ?1",
+            [format!("task.{task_id}:completed")],
             |row| row.get(0),
         )
-        .expect("Mira's reply row names the task");
-    // A task that ANSWERED has no `task.<id>:<state>` terminal row (those are for tasks that
-    // gave no answer): its record is the acceptance row and the reply row, nothing else.
+        .expect("one terminal row for the answered task");
+    let replies: i64 = world
+        .journal()
+        .query_row(
+            "SELECT COUNT(*) FROM transparency_log WHERE correlation_id LIKE 'maos.task-reply/%' \
+             AND kind = ?1 AND rowid > ?2 AND rowid < ?3",
+            rusqlite::params![FrameKind::TaskComplete as i64, accepted_row, completed_row],
+            |row| row.get(0),
+        )
+        .expect("the reply rows");
+    assert_eq!(
+        replies, 1,
+        "log before deliver: Mira's reply row lies between accepted {accepted_row} and completed {completed_row}"
+    );
     assert_eq!(
         world.count(
             "SELECT COUNT(*) FROM transparency_log WHERE intent LIKE ?1",
             [format!("task.{task_id}:%")],
         ),
-        1,
-        "only the acceptance row carries the task intent"
-    );
-    assert!(
-        accepted_row < reply_row,
-        "log before deliver: accepted {accepted_row} < reply {reply_row}"
+        2,
+        "only the acceptance and terminal rows carry the task intent"
     );
 
     // -- outbound: the Host verifies the peer's card BEFORE it sends anything

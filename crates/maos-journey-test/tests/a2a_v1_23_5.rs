@@ -830,14 +830,13 @@ fn ac2_ac4_an_admitted_send_is_an_a2a_task_journaled_first_and_the_cohort_path_i
         1,
         "one accept row for the task, despite the repeated messageId"
     );
-    let ulid = ulid::Ulid::from_string(&id).unwrap().to_bytes();
-    let reply = format!("maos.task-reply/{}", hex(&ulid));
+    // The reply is correlated by the attempt id (story 43.5); this is the only task so far.
     let first_delivery: i64 = world
         .journal()
         .query_row(
-            "SELECT MIN(rowid) FROM transparency_log WHERE correlation_id = ?1 \
+            "SELECT MIN(rowid) FROM transparency_log WHERE correlation_id LIKE 'maos.task-reply/%' \
              OR intent = 'a2a.advisory.admitted'",
-            [&reply],
+            [],
             |r| r.get(0),
         )
         .unwrap();
