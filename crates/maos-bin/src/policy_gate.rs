@@ -508,7 +508,12 @@ fn spawn_reader<R: std::io::Read + Send + 'static>(
     std::thread::spawn(move || {
         let mut bytes = Vec::new();
         let result = match pipe {
-            Some(pipe) => pipe.take(limit).read_to_end(&mut bytes).map(|_| bytes),
+            // What is over the cap is drained: a closed pipe would fail the tool's next write.
+            Some(mut pipe) => (&mut pipe)
+                .take(limit)
+                .read_to_end(&mut bytes)
+                .and_then(|_| std::io::copy(&mut pipe, &mut std::io::sink()))
+                .map(|_| bytes),
             None => Ok(bytes),
         };
         let _ = sender.send(result);
@@ -715,7 +720,8 @@ pub struct Snapshot {
 fn snapshot_invalid(detail: impl AsRef<str>) -> String {
     format!(
         "{CODE_SNAPSHOT_INVALID}: {}. Way back: as the Host's user, run `maos policy approve --policy <file> \
-         --matrix <file>`; it needs both files owner-only (mode 0600), a `policy-check` executable beside \
+         --matrix <file>` (with \
+         `--accept-matrix-change <sha256>` when it asks); it needs both files owner-only (mode 0600), a `policy-check` executable beside \
          `maos` (or POLICY_CHECK_BIN), the pinned cvc5 (POLICY_CHECK_CVC5) and a TMPDIR (default /tmp) that \
          allows executables, with 40 MB free. To drop the approved policy instead, remove \
          `operator-policy/approved.json` and `operator-policy/adopted` from the MAOS home",
@@ -881,8 +887,9 @@ struct RefusalFile {
 
 fn refusals_invalid(detail: &str) -> String {
     format!(
-        "{CODE_REFUSALS_INVALID}: the record of refused policies is damaged ({detail}). Remove `operator-policy/refused.json` \
-         from the MAOS home (a refused policy is then analysed again), or run a passing `maos policy approve`"
+        "{CODE_REFUSALS_INVALID}: the record of refused policies is damaged ({detail}). Run a passing \
+         `maos policy approve`, which rewrites it. Removing `operator-policy/refused.json` from the MAOS home forgets \
+         every refusal: with no approved snapshot, a refused configured file is then served as policy_unapproved"
     )
 }
 
@@ -917,7 +924,9 @@ fn store_refusals(dir: &Path, entries: Vec<RefusalEntry>) -> Result<(), Refusal>
 /// Record that the analysis judged the policy `digest` with `code` (the newest [`MAX_REFUSALS`] are
 /// kept). An unreadable earlier record is replaced: a fresh one is no weaker than a damaged one.
 fn record_refusal(dir: &Path, digest: &str, code: &str) -> Result<(), Refusal> {
-    let mut entries = load_refusals(dir).unwrap_or_default();
+    // A damaged record blocks a boot with no snapshot; rewriting it with this entry alone would
+    // lift that block and forget every earlier refusal.
+    let mut entries = load_refusals(dir).map_err(write_failed)?;
     entries.retain(|entry| entry.policy_sha256 != digest);
     entries.push(RefusalEntry {
         policy_sha256: digest.to_owned(),
@@ -1040,8 +1049,27 @@ pub fn approve(
     let dir = snapshot_dir(inputs.home);
     ensure_private_dir(&dir)?;
     let _lock = lock_dir(&dir)?;
-    let previous = load_snapshot(&dir).ok().flatten();
+    let (previous, unreadable) = match load_snapshot(&dir) {
+        Ok(None) if std::fs::symlink_metadata(dir.join(ADOPTED_FILE)).is_ok() => {
+            (None, Some("its approved snapshot is missing".to_owned()))
+        }
+        Ok(previous) => (previous, None),
+        Err(message) => (None, Some(message)),
+    };
     let previous_matrix = previous.as_ref().map(|p| p.matrix_sha256.clone());
+    // An approved matrix that cannot be read cannot be compared: the new one is accepted by digest.
+    if let Some(why) = unreadable {
+        if inputs.accept_matrix_change != Some(matrix_sha256.as_str()) {
+            return Err(Refusal::new(
+                CODE_MATRIX_UNACCEPTED,
+                30,
+                format!(
+                    "the approved matrix cannot be compared with this one ({why}); review it, then rerun \
+                     with --accept-matrix-change {matrix_sha256}"
+                ),
+            ));
+        }
+    }
 
     // The matrix is what the analysis is measured against: a changed one is read and accepted by
     // its digest before it can widen anything.
@@ -1379,6 +1407,7 @@ pub struct Candidate {
     digest: String,
     matrix_text: String,
     snapshot_sha256: String,
+    dir: PathBuf,
 }
 
 impl Candidate {
@@ -1402,15 +1431,25 @@ pub fn judge_candidate(analyser: &Analyser, candidate: &Candidate) -> Notice {
                 short(&candidate.snapshot_sha256)
             ),
         ),
-        Err(refusal) if refusal.judged_the_policy() => Notice::new(
-            CODE_REJECTED,
-            format!(
-                "the configured file {} was refused by analysis ({refusal}); the approved snapshot {} \
-                 stays active",
-                short(&candidate.digest),
-                short(&candidate.snapshot_sha256)
-            ),
-        ),
+        Err(refusal) if refusal.judged_the_policy() => {
+            // Recorded, so the file stays refused if the approved snapshot is later removed.
+            let unrecorded = lock_dir(&candidate.dir)
+                .and_then(|_lock| {
+                    record_refusal(&candidate.dir, &candidate.digest, refusal.code())
+                })
+                .err()
+                .map(|error| format!("; the refusal could not be recorded ({})", error.detail))
+                .unwrap_or_default();
+            Notice::new(
+                CODE_REJECTED,
+                format!(
+                    "the configured file {} was refused by analysis ({refusal}); the approved snapshot {} \
+                     stays active{unrecorded}",
+                    short(&candidate.digest),
+                    short(&candidate.snapshot_sha256)
+                ),
+            )
+        }
         // Nothing judged the policy: the analysis did not finish, and says why under its own code.
         Err(refusal) => Notice::new(
             refusal.code(),
@@ -1449,13 +1488,15 @@ pub fn resolve_boot_deferred(
     let dir = inputs.home.map(snapshot_dir);
     let (snapshot, refusals, adopted) = match &dir {
         Some(dir) => {
+            // The marker before the snapshot: a first approval writes them in the other order, so
+            // one that lands between these reads is not mistaken for a missing snapshot.
+            let adopted = std::fs::symlink_metadata(dir.join(ADOPTED_FILE)).is_ok();
             let snapshot = load_snapshot(dir)?;
             let refusals = if check_dir(dir)? {
                 load_refusals(dir)
             } else {
                 Ok(Vec::new())
             };
-            let adopted = std::fs::symlink_metadata(dir.join(ADOPTED_FILE)).is_ok();
             (snapshot, refusals, adopted)
         }
         None => (None, Ok(Vec::new()), false),
@@ -1562,6 +1603,7 @@ pub fn resolve_boot_deferred(
                             digest,
                             matrix_text: snapshot.matrix_text.clone(),
                             snapshot_sha256: snapshot.policy_sha256.clone(),
+                            dir: dir.clone().unwrap_or_default(),
                         });
                     }
                 }

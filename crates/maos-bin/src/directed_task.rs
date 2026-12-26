@@ -605,8 +605,8 @@ pub struct DirectedTasks {
     wake: Condvar,
     threads: Mutex<Vec<std::thread::JoinHandle<()>>>,
     assertion_check: Mutex<Option<Arc<dyn AssertionCheck>>>,
-    /// Whether `register` queues the tasks an earlier process accepted for the Spirit. Only the root the Host file
-    /// describes (`maos serve`) adopts them; any other root leaves them for it.
+    /// Whether `register` queues the tasks an earlier process accepted for the Spirit. Only a daemon (`maos serve`,
+    /// the cohort daemon) adopts them; any other root leaves them for it.
     adopts_backlog: std::sync::atomic::AtomicBool,
     /// Set when the boot recovery failed: every later use of the store answers this error.
     recovery_failure: Mutex<Option<StoreError>>,
@@ -723,7 +723,7 @@ impl DirectedTasks {
     }
 
     /// An ad-hoc root (`maos run`, `maos shell`) calls this with `false`: the tasks another process accepted are not
-    /// its to run or to end; the root the Host file describes finds them at its next start.
+    /// its to run or to end; a daemon finds them at its next start.
     pub fn set_adopts_backlog(&self, adopts: bool) {
         self.adopts_backlog
             .store(adopts, std::sync::atomic::Ordering::SeqCst);

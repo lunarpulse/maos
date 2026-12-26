@@ -38,6 +38,8 @@ the human-authored change ledger that complements it.
 5. The rows `task.key.*` and the correlation `operator.ask.replay:<hash>` are no longer written; an older binary's rows are imported once, at the first start, from the audit trail.
 6. New on-disk state: the task store directory and the master key file. They hold the task text and results, sealed. Back up and restore the MAOS home as one unit; a store restored without its key file cannot be opened (`task_seal_unavailable`).
 7. Only a root that serves an operator door or an A2A listener opens the store, and it holds the store lock while it runs: a second root on the same home (`maos run`, `maos shell`) refuses asks with `task_store_locked`, and `maos serve` waits 10 s for its predecessor and then fails its start naming the lock (exit 75).
+   Tasks an earlier process accepted are run again only by a daemon (`maos serve`, the cohort daemon). On a home with
+   no daemon, a task accepted by `maos run` or `maos shell` that was not finished stays queued until one starts.
 
 **Migration:** clients that retried an `ask` with the same `--key` and different text must send a new key; handle 409 `key_conflict` and 503 `task_store_*` and stop matching on `ask_in_progress` or `task_log_unreadable`. Treat `reason` as one of the closed set. Include `<MAOS home>/tasks/` and `<MAOS home>/secrets/task-store-master.key` in backups of the MAOS home. Run one serving root per MAOS home. A store fenced after an uncertain commit stays refused until an operator stops the Host, reviews the task by its key, and overwrites `<MAOS home>/tasks/task-store.fence` in place with the two lines `maos.task-store.fence.v1` and `state=clear` (see `docs/maos.dev/run-maos.md`).
 

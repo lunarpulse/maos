@@ -91,20 +91,21 @@ impl TaskStore {
             let outcome = {
                 let mut conn = self.lock();
                 self.fence.check()?;
-                accept::attempt(&mut conn, &cx, request, &plan, prepared.take())?
+                let outcome = accept::attempt(&mut conn, &cx, request, &plan, prepared.take())?;
+                // Still under the writer lock: a concurrent retry cannot trace its `replay` before the
+                // commit it replays.
+                if let (accept::Attempt::Done(acceptance), Some(sink)) = (&outcome, &self.trace) {
+                    let event = if acceptance.replayed {
+                        "replay"
+                    } else {
+                        "store_commit"
+                    };
+                    sink.event(event, Some(&acceptance.task_id), None);
+                }
+                outcome
             };
             match outcome {
-                accept::Attempt::Done(acceptance) => {
-                    if let Some(sink) = &self.trace {
-                        let event = if acceptance.replayed {
-                            "replay"
-                        } else {
-                            "store_commit"
-                        };
-                        sink.event(event, Some(&acceptance.task_id), None);
-                    }
-                    return Ok(acceptance);
-                }
+                accept::Attempt::Done(acceptance) => return Ok(acceptance),
                 accept::Attempt::NeedsMaterial => {
                     prepared = Some(accept::prepare(&cx, request)?);
                 }

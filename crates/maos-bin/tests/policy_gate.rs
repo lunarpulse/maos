@@ -623,6 +623,18 @@ fn a_rejected_candidate_survives_a_restart_without_activating() {
         );
     }
 
+    // Dropping the approved snapshot does not bring the refused file back: the boot recorded it.
+    let dir = snapshot_dir(&rig.home());
+    let kept = rig.snapshot_bytes().expect("recorded");
+    std::fs::remove_file(rig.snapshot_path()).expect("drop the snapshot");
+    std::fs::remove_file(dir.join("adopted")).expect("drop the marker");
+    let boot = rig.boot(Some(&configured), &analyser).expect("boot");
+    assert_eq!(boot.text, None, "the refused policy is live");
+    assert_eq!(boot.notices[0].code, "policy_rejected");
+    std::fs::write(rig.snapshot_path(), kept).expect("restore");
+    std::fs::set_permissions(rig.snapshot_path(), std::fs::Permissions::from_mode(0o600))
+        .expect("chmod");
+
     // An unreadable configured file is not a rejection (nothing judged it) and never a boot from nothing.
     let gone = rig.dir.path().join("gone.cedar");
     let boot = rig.boot(Some(&gone), &analyser).expect("boot");
@@ -867,8 +879,16 @@ fn a_damaged_snapshot_refuses_the_boot_and_approve_is_the_way_back() {
             !error.contains("spirit.pause"),
             "the text was echoed: {error}"
         );
-        // The way back: approve again.
-        rig.approve(&policy, &matrix, &analyser).expect(name);
+        // The way back: approve again, accepting the matrix that can no longer be compared.
+        let refusal = rig.approve(&policy, &matrix, &analyser).expect_err(name);
+        assert_eq!(refusal.code(), "policy_matrix_change_unaccepted", "{name}");
+        rig.approve_accepting(
+            &policy,
+            &matrix,
+            &analyser,
+            Some(&sha256(MATRIX.as_bytes())),
+        )
+        .expect(name);
         let boot = rig.boot(None, &analyser).expect("boot");
         assert_eq!(boot.text.as_deref(), Some(PAUSE_ONLY), "{name}");
     }
@@ -1190,6 +1210,15 @@ fn a_damaged_refusal_record_is_a_notice_with_a_snapshot_a_refusal_without_one_an
         "the file is not named: {error}"
     );
 
+    // A refused approve does not rewrite it: that would lift the block and forget the earlier refusals.
+    let forbidden = rig.file("forbidden.cedar", FORBIDDEN_PERMIT);
+    rig.approve(&forbidden, &matrix, &rig.analyser(&forbidden_aware()))
+        .expect_err("refused");
+    let error = rig
+        .boot(Some(&configured), &analyser)
+        .expect_err("still blocked");
+    assert!(error.starts_with("policy_refusals_invalid"), "{error}");
+
     // A passing approve is a way back; afterwards the record parses.
     rig.approve(&rig.file("v1.cedar", PAUSE_ONLY), &matrix, &analyser)
         .expect("baseline");
@@ -1254,13 +1283,15 @@ fn a_failed_marker_write_does_not_turn_a_replaced_snapshot_into_a_failure() {
     // The marker's name is taken by a directory: it cannot be written.
     std::fs::create_dir(dir.join(ADOPTED_FILE)).expect("block the marker");
     let policy = rig.file("v1.cedar", PAUSE_ONLY);
+    // A marker with no snapshot reads as a lost approval, so the matrix is accepted by digest.
+    let accepted = sha256(MATRIX.as_bytes());
     let approved = maos_bin::policy_gate::approve(
         &ApproveInputs {
             home: &rig.home(),
             policy: &policy,
             matrix: &matrix,
             analyser: &rig.safe(),
-            accept_matrix_change: None,
+            accept_matrix_change: Some(&accepted),
         },
         &mut |_| true,
     )
@@ -1316,4 +1347,14 @@ fn the_boot_row_names_the_served_policy_and_the_candidate_through_the_production
         !row.to_string().contains("permit("),
         "policy text in the row"
     );
+}
+
+#[test]
+fn a_tool_that_floods_stderr_is_still_judged_by_its_report() {
+    let _guard = serial();
+    let rig = Rig::new();
+    let matrix = rig.file("matrix.cedar", MATRIX);
+    let noisy = rig.analyser(&format!("head -c 200000 /dev/zero >&2 || exit 99\n{SAFE}"));
+    rig.approve(&rig.file("v1.cedar", PAUSE_ONLY), &matrix, &noisy)
+        .expect("a passing report behind a long stderr");
 }

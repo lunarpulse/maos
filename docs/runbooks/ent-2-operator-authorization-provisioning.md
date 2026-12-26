@@ -54,8 +54,8 @@ maos policy approve --policy operator.cedar --matrix matrix.cedar
   `operator-policy/approvals.jsonl` with the approving user, the policy, matrix and analyser digests.
   A matrix that differs from the approved one is refused until the command is rerun with
   `--accept-matrix-change <sha256 printed in the refusal>`.
-- A counterexample or an unsupported construct is refused and recorded by the file's digest; the
-  previous snapshot stays. Every other failure (no solver, a timeout, a crash) is refused under its own
+- A counterexample or an unsupported construct is refused and recorded by the file's digest (the
+  boot's analysis of a candidate records it too); the previous snapshot stays. Every other failure (no solver, a timeout, a crash) is refused under its own
   code and recorded nowhere.
 - At boot the Host writes one Transparency Log row (`operator.policy_boot`) with the source, the policy,
   matrix and analyser digests, and analyses a differing file in the background, reporting
@@ -70,8 +70,9 @@ removed the boot is refused (`policy_snapshot_invalid`): a policy was approved a
 To leave the door with no policy at all, also unset `MAOS_OPERATOR_POLICY_FILE` (or remove the file).
 
 **Boot refused with `policy_snapshot_invalid`.** The snapshot is damaged, owned by someone else, writable
-by others, or missing after an approval. Run `maos policy approve` again as the Host's user, or remove the
-two files as above.
+by others, or missing after an approval. Run `maos policy approve` again as the Host's user, with
+`--accept-matrix-change <sha256>` (the refusal prints it: the approved matrix can no longer be compared),
+or remove the two files as above.
 
 Not gated by any of this: the installer-pinned trust record's policy that the one-shots
 (`legal-hold-release`, `collective-erase`) evaluate, and the enterprise PDP policy.

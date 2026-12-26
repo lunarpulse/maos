@@ -131,7 +131,7 @@ impl DirectedTasks {
         for task in &tasks {
             // The store holds this commit whether or not the life that made it traced it (a commit whose
             // durability check fenced emits nothing): read at boot, it is the event the row's edge starts from.
-            store.trace_event("store_commit", Some(&task.task_id));
+            store.trace_event_once("store_commit", &task.task_id);
             let outcome = self
                 .host
                 .write_accepted(&TaskRecord::from_view(task, None))

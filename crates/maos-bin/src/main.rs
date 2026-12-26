@@ -5415,8 +5415,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 );
             }
         }
-        // Only the root the Host file describes runs and settles the tasks an earlier process accepted.
-        registry.set_adopts_backlog(host_boot.is_some());
+        // Only a daemon runs the tasks an earlier process accepted: `maos serve` and the cohort daemon.
+        registry.set_adopts_backlog(intake_daemon);
         maos_bin::enterprise_identity::install_assertion_check(
             &registry,
             enterprise_runtime.as_ref(),
