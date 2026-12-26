@@ -53,7 +53,7 @@ The story's Verification table is the matrix; each row has a test named in Tasks
 - [x] Backfill receipt, backlog pace rule, disk full, second writer with a pinned WAL reader, saturating append load, cycle lock with a killed child: `tests::evidence::*`.
 - [x] Adapter: heads over sealed segments and the live log, key removed mid-run, segment files, pending operation, forced checkpoint, stop request, the five downgrade cases, a real kill during a backfill, rotation trigger with a large store: `checkpoint_tests::{cycle,downgrade}`.
 - [x] Standalone verifier accepts a head the real loop signed: `evidence_serve_36_2d`; backup order and key pins: `backup_signer_state_36_2d`, `host_signer_pins_36_2d`.
-- [ ] The paired measurement (hours, run by the orchestrator): `docs/testing/e36-audit-baseline.md` section 8. A failure stops the story.
+- [x] The paired measurement: five pairs of each load (2026-12-25) failed; the operator ruled a bound of its own for the one-time backfill (OD-15 amendment), which those runs pass; steady passed with ten pairs on 2026-12-26 (`docs/testing/e36-audit-baseline.md` sections 9, 9.1, 9.2).
 
 ## Implementation Notes
 

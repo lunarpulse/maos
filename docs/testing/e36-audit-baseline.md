@@ -510,3 +510,25 @@ Run 2 against the new bounds. Its run log is kept beside the report
 `backfill` **pass** (P50 +4.7%; P99 +21.6% and +16.3% paired against 30%; committed/s +6.2% and +12.3% paired against 15%),
 `steady` **fail** (P99 +24.5% paired, committed/s +16.8% paired, against 10%, with a 64% baseline spread). `steady` is
 re-measured with ten pairs.
+
+### 9.2 Steady re-measured with ten pairs: pass
+
+2026-12-26 00:14 to 04:43 UTC, commit `117d3843`, harness sha256 `27c65448...`, no build of this session running. Report
+`docs/testing/e36-paired-run-steady-10.json`, run log beside it (`.runs.jsonl`). One load was run, so the tool prints
+"exploratory, no verdict" overall; the `steady` row is judged by the unchanged 10% rule.
+
+| Measure | Baseline median | Cycle median | Baseline spread | Regression | Median paired | Verdict |
+|---|---|---|---|---|---|---|
+| append P50 | 32.5 ms | 32.5 ms | 36.0% | -0.1% | +0.0% | pass |
+| append P99 | 65.7 ms | 67.9 ms | 64.8% | +3.3% | +1.9% | pass |
+| committed/s | 121 | 121 | 52.6% | +0.2% | +0.8% | pass |
+
+**What the medians hide.** The machine has a fast and a slow state (baseline P99 27 to 42 ms against 62 to 70 ms). In the
+three pairs whose baseline ran in the fast state the cycle run's P99 was higher by 95%, 55% and 70%; in the other seven it
+differed by -2% to +4%. The same happened in the one fast pair of the five-pair run (+103%). Picking pairs by the baseline's
+speed biases the comparison, so this is not a measured effect; it is not excluded either. A Host on a fast disk may pay
+more than the median says.
+
+**Stalls.** Two appends of 20 runs x 100,000 took over 1 s (1.79 s and 1.67 s, both in cycle runs); the 213 s stall of
+section 9 did not recur and its cause stays unknown. The adapter mutex was held per window write for 8.4 ms at P50 and
+17 ms at P99 (first cycle run).
