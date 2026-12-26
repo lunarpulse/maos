@@ -4050,6 +4050,66 @@
       "tier": "T2",
       "timestamp": "2026-12-25T14:03:07Z",
       "workers": 4
+    },
+    {
+      "commit": "53b10f88bf392b7734be410c7f196a5342ebe1e6",
+      "corpus_size": 3,
+      "cpu_seconds": 57604,
+      "run_id": "51928987248-nightly",
+      "target": "cap_token_verify",
+      "tier": "T2",
+      "timestamp": "2026-12-26T13:55:23Z",
+      "workers": 4
+    },
+    {
+      "commit": "53b10f88bf392b7734be410c7f196a5342ebe1e6",
+      "corpus_size": 468079,
+      "cpu_seconds": 57616,
+      "run_id": "51928987248-nightly",
+      "target": "frame_deser",
+      "tier": "T2",
+      "timestamp": "2026-12-26T13:57:50Z",
+      "workers": 4
+    },
+    {
+      "commit": "53b10f88bf392b7734be410c7f196a5342ebe1e6",
+      "corpus_size": 6144,
+      "cpu_seconds": 57604,
+      "run_id": "51928987248-nightly",
+      "target": "fuzz_exec_deps_parse_elf",
+      "tier": "T2",
+      "timestamp": "2026-12-26T14:07:17Z",
+      "workers": 4
+    },
+    {
+      "commit": "53b10f88bf392b7734be410c7f196a5342ebe1e6",
+      "corpus_size": 124,
+      "cpu_seconds": 57604,
+      "run_id": "51928987248-nightly",
+      "target": "i11_digest_chain",
+      "tier": "T2",
+      "timestamp": "2026-12-26T14:04:02Z",
+      "workers": 4
+    },
+    {
+      "commit": "53b10f88bf392b7734be410c7f196a5342ebe1e6",
+      "corpus_size": 426,
+      "cpu_seconds": 57604,
+      "run_id": "51928987248-nightly",
+      "target": "i8_consent_intent",
+      "tier": "T2",
+      "timestamp": "2026-12-26T14:06:03Z",
+      "workers": 4
+    },
+    {
+      "commit": "53b10f88bf392b7734be410c7f196a5342ebe1e6",
+      "corpus_size": 44218,
+      "cpu_seconds": 57604,
+      "run_id": "51928987248-nightly",
+      "target": "manifest_parser",
+      "tier": "T2",
+      "timestamp": "2026-12-26T14:01:13Z",
+      "workers": 4
     }
   ]
 }
