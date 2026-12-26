@@ -238,9 +238,14 @@ fn world(policy: impl Fn(&HashMap<&'static str, u32>, &str) -> String) -> World 
         table: HashMap::new(),
     });
     let admission = Arc::new(
-        OperatorAdmission::from_policy_file(
+        OperatorAdmission::from_boot(
             Arc::clone(&verifier) as Arc<dyn OperatorVerifier>,
-            Some(&path),
+            maos_bin::policy_gate::BootPolicy {
+                text: Some(fs::read_to_string(&path).expect("read the Cedar policy file")),
+                source: maos_bin::policy_gate::PolicySource::UnapprovedFile,
+                notices: Vec::new(),
+                served: None,
+            },
         )
         .expect("operator admission"),
     );

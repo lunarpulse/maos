@@ -1,0 +1,714 @@
+//! Story 43.4 — one acceptance row before any delivery, repaired at boot, and claims that retire safely: the registry
+//! over the real task store and a real Transparency Log (the append-once operation and its claim table), with the
+//! Spirit's turn scripted. The graded kills at each step are `tests/task_crash/` (K03 to K06, K19 and K40).
+
+#![forbid(unsafe_code)]
+
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use maos_bin::directed_task::{
+    AcceptError, DirectedTasks, RowError, RowWrite, RunFailure, SpiritRunState, TaskHalt, TaskHost,
+    TaskLimits, TaskLog, TaskRecord, TaskRunner, TaskState, TaskStoreState,
+};
+use maos_kernel_core::iac::transparency_log::{FrameFilter, TransparencyLogAdapter};
+use maos_task_store::{AcceptRequest, Clock, Limits, SealKeys, StoreConfig, TaskStore};
+
+const DAY_NS: i64 = 86_400_000_000_000;
+
+fn operator() -> maos_domain::ports::OperatorPrincipal {
+    maos_domain::ports::OperatorPrincipal::single_bearer(
+        maos_domain::ports::BearerAdmission::after_constant_time_match(),
+    )
+}
+
+fn wait_until(what: &str, mut done: impl FnMut() -> bool) {
+    let until = Instant::now() + Duration::from_secs(20);
+    while !done() {
+        assert!(Instant::now() < until, "timed out waiting for {what}");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+struct ManualClock(AtomicI64);
+
+impl Clock for ManualClock {
+    fn now_ns(&self) -> i64 {
+        self.0.load(Ordering::SeqCst)
+    }
+}
+
+fn keys() -> SealKeys {
+    let kms = maos_secrets::LocalMasterKeyKms::from_master_key(&[6u8; 32]).expect("master key");
+    SealKeys::new(
+        Arc::new(kms),
+        Arc::new(maos_kernel_core::security::RingCryptoProvider),
+        "test:log",
+    )
+}
+
+/// The kernel stand-in over a real adapter: every row goes through the append-once operation, and a test can make
+/// the acceptance append fail, or the claim table unreadable, on demand. The Host clock is the store's.
+struct LogHost {
+    adapter: Arc<TransparencyLogAdapter>,
+    log: TaskLog,
+    clock: Arc<ManualClock>,
+    fail_accepted: AtomicBool,
+    uncertain_accepted: AtomicBool,
+    replies: Mutex<HashMap<String, String>>,
+}
+
+impl LogHost {
+    fn new(adapter: Arc<TransparencyLogAdapter>, clock: Arc<ManualClock>) -> Arc<Self> {
+        Arc::new(Self {
+            log: TaskLog::new(Arc::clone(&adapter)),
+            adapter,
+            clock,
+            fail_accepted: AtomicBool::new(false),
+            uncertain_accepted: AtomicBool::new(false),
+            replies: Mutex::new(HashMap::new()),
+        })
+    }
+
+    /// Live rows whose intent is exactly `intent`.
+    fn rows(&self, intent: &str) -> usize {
+        self.adapter
+            .query_frames(FrameFilter {
+                intent: Some(intent.to_owned()),
+                ..Default::default()
+            })
+            .expect("read the log")
+            .len()
+    }
+
+    fn accepted_rows(&self, task_id: &str) -> usize {
+        self.rows(&format!("task.{task_id}:accepted"))
+    }
+}
+
+impl TaskHost for LogHost {
+    fn spirit_state(&self, _spirit_id: &str) -> SpiritRunState {
+        SpiritRunState::Running
+    }
+    fn now_ns(&self) -> u64 {
+        u64::try_from(self.clock.now_ns()).unwrap_or_default()
+    }
+    fn write_accepted(&self, record: &TaskRecord) -> Result<RowWrite, RowError> {
+        if self.fail_accepted.load(Ordering::SeqCst) {
+            return Err(RowError::Unavailable("the log refused the row".into()));
+        }
+        if self.uncertain_accepted.load(Ordering::SeqCst) {
+            return Err(RowError::Uncertain("the claim table is unreadable".into()));
+        }
+        self.log.write_accepted(record, 0)
+    }
+    fn write_terminal(&self, record: &TaskRecord) -> Result<RowWrite, RowError> {
+        self.log.write_terminal(record, 0)
+    }
+    fn write_store_opened(&self, store_id: &str) -> Result<RowWrite, RowError> {
+        self.log.write_store_opened(store_id)
+    }
+    fn retire_claims(&self, task_id: &str, _spirit_id: &str) -> Result<usize, RowError> {
+        self.log.retire_claims(task_id, 0)
+    }
+    fn reply_result(&self, attempt_id: &str) -> Option<(String, u64)> {
+        Some((self.replies.lock().unwrap().get(attempt_id)?.clone(), 2))
+    }
+    fn orphan_row(&self, _attempt_id: &str) -> bool {
+        false
+    }
+    fn halt_since(&self, _spirit_id: &str, _since_ns: u64) -> Option<TaskHalt> {
+        None
+    }
+}
+
+/// Answers at once and, at the moment of the delivery, records whether the task's acceptance row was in the log.
+struct Turns {
+    host: Arc<LogHost>,
+    runs: AtomicUsize,
+    row_present_at_delivery: Mutex<Vec<bool>>,
+}
+
+impl TaskRunner for Turns {
+    fn run(
+        &self,
+        attempt_id: [u8; 16],
+        text: &str,
+        _assertion: Option<&maos_control::Assertion>,
+    ) -> Result<String, RunFailure> {
+        self.runs.fetch_add(1, Ordering::SeqCst);
+        let answer = format!("answer to {text}");
+        self.host.replies.lock().unwrap().insert(
+            ulid::Ulid::from_bytes(attempt_id).to_string(),
+            answer.clone(),
+        );
+        Ok(answer)
+    }
+
+    fn run_attempt(
+        &self,
+        attempt: &maos_bin::task_attempt::AttemptContext<'_>,
+        text: &str,
+        assertion: Option<&maos_control::Assertion>,
+    ) -> Result<String, RunFailure> {
+        let present = self.host.accepted_rows(attempt.task_id) == 1;
+        self.row_present_at_delivery.lock().unwrap().push(present);
+        self.run(attempt.attempt_id, text, assertion)
+    }
+}
+
+struct World {
+    _dir: tempfile::TempDir,
+    clock: Arc<ManualClock>,
+    adapter: Arc<TransparencyLogAdapter>,
+    store: Arc<TaskStore>,
+}
+
+impl World {
+    fn new() -> Self {
+        Self::build(None)
+    }
+
+    /// A world whose store writes its ordering trace (`maos.task-trace.v1`) to `trace`.
+    fn traced(trace: &std::path::Path) -> Self {
+        Self::build(Some(trace))
+    }
+
+    fn build(trace: Option<&std::path::Path>) -> Self {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let clock = Arc::new(ManualClock(AtomicI64::new(1_000 * DAY_NS)));
+        let store = TaskStore::open(
+            StoreConfig::new(dir.path().join("tasks")),
+            Some(keys()),
+            Arc::clone(&clock) as Arc<dyn Clock>,
+        )
+        .expect("open the store");
+        let store = Arc::new(match trace {
+            Some(path) => store.with_trace(Arc::new(
+                maos_task_store::trace::JsonLinesTrace::append(path).expect("the trace file"),
+            )),
+            None => store,
+        });
+        Self {
+            _dir: dir,
+            clock,
+            adapter: Arc::new(TransparencyLogAdapter::open_in_memory(0x43_04)),
+            store,
+        }
+    }
+
+    fn host(&self) -> Arc<LogHost> {
+        LogHost::new(Arc::clone(&self.adapter), Arc::clone(&self.clock))
+    }
+
+    /// A registry as a boot builds it: over the store, with the log reconciled before the Spirit registers.
+    fn boot(&self, host: &Arc<LogHost>) -> (Arc<DirectedTasks>, Arc<Turns>) {
+        let tasks = DirectedTasks::new(
+            host.clone(),
+            TaskStoreState::Open(Arc::clone(&self.store)),
+            TaskLimits {
+                orphan_grace: Duration::ZERO,
+                ..TaskLimits::default()
+            },
+        );
+        tasks.reconcile_acceptance();
+        tasks.recover_interim().expect("recover");
+        tasks.reconcile_terminal();
+        let turns = Arc::new(Turns {
+            host: Arc::clone(host),
+            runs: AtomicUsize::new(0),
+            row_present_at_delivery: Mutex::new(Vec::new()),
+        });
+        tasks.register("probe", turns.clone());
+        (tasks, turns)
+    }
+
+    /// Commit a task straight into the store, as an earlier boot did before it was killed.
+    fn commit(&self, text: &str) -> String {
+        self.store
+            .accept(&AcceptRequest {
+                origin: "door",
+                actor: "op:alice",
+                spirit_id: "probe",
+                text,
+                requires_assertion: false,
+                class_id: "installed.probe",
+                operation_id: "op",
+                key: None,
+                limits: Limits::default(),
+            })
+            .expect("commit")
+            .task_id
+    }
+}
+
+fn finished(tasks: &Arc<DirectedTasks>, id: &str) -> TaskRecord {
+    wait_until("the task to end", || {
+        tasks
+            .get(id)
+            .unwrap()
+            .is_some_and(|record| !matches!(record.state, TaskState::Queued | TaskState::Running))
+    });
+    tasks.get(id).unwrap().unwrap()
+}
+
+/// R5: a committed task has exactly one acceptance row, and it is in the log at the moment of the delivery.
+#[test]
+fn one_acceptance_row_exists_before_the_delivery_and_never_a_second() {
+    let world = World::new();
+    let host = world.host();
+    let (tasks, turns) = world.boot(&host);
+    let accepted = tasks
+        .accept(&operator(), "probe", "hello", None, None)
+        .expect("accept");
+    finished(&tasks, &accepted.task_id);
+    assert_eq!(
+        *turns.row_present_at_delivery.lock().unwrap(),
+        vec![true],
+        "the row was in the log when the turn was delivered"
+    );
+    assert_eq!(host.accepted_rows(&accepted.task_id), 1);
+    // The marker is what let it be queued.
+    assert!(
+        world
+            .store
+            .task(&accepted.task_id)
+            .unwrap()
+            .unwrap()
+            .acceptance_logged
+    );
+}
+
+/// R5 (K40): an append error at the acceptance row ends the task `accept_audit_unavailable`, delivers nothing, and
+/// reads the same after one clean restart, which also writes the rows the failed task is owed.
+#[test]
+fn append_error_fails_task_and_never_delivers() {
+    let world = World::new();
+    let host = world.host();
+    let (tasks, turns) = world.boot(&host);
+    host.fail_accepted.store(true, Ordering::SeqCst);
+    let refused = tasks.accept(&operator(), "probe", "never delivered", Some("K"), None);
+    assert!(matches!(refused, Err(AcceptError::Log(_))), "{refused:?}");
+    let ledger = world.store.ledger().unwrap();
+    assert_eq!(ledger.len(), 1);
+    assert_eq!(
+        ledger[0].terminal_code.as_deref(),
+        Some("failed:accept_audit_unavailable")
+    );
+    let id = ledger[0].task_id.clone();
+    std::thread::sleep(Duration::from_millis(400));
+    assert_eq!(
+        turns.runs.load(Ordering::SeqCst),
+        0,
+        "nothing was delivered"
+    );
+    assert_eq!(host.accepted_rows(&id), 0, "no row was written");
+
+    // One clean restart: the same registry state, a healthy log.
+    drop(tasks);
+    let healthy = world.host();
+    let (restarted, again) = world.boot(&healthy);
+    let record = restarted.get(&id).unwrap().expect("present");
+    assert_eq!(
+        (record.state, record.reason.as_deref()),
+        (TaskState::Failed, Some("accept_audit_unavailable")),
+        "the outcome does not change across the restart"
+    );
+    std::thread::sleep(Duration::from_millis(400));
+    assert_eq!(
+        again.runs.load(Ordering::SeqCst),
+        0,
+        "still nothing delivered"
+    );
+    assert_eq!(
+        healthy.accepted_rows(&id),
+        1,
+        "the owed acceptance row is written once"
+    );
+    assert_eq!(healthy.rows(&format!("task.{id}:failed")), 1);
+}
+
+/// R5 (uncertain claim table): whether the row exists is not known, so nothing is inserted and the task is never
+/// delivered; the caller is told the truth (the task is ended `accept_audit_unavailable`, not "nothing was queued"),
+/// and a release cannot queue it.
+#[test]
+fn an_uncertain_claim_table_fences_delivery_and_inserts_nothing() {
+    let world = World::new();
+    let host = world.host();
+    let (tasks, turns) = world.boot(&host);
+    host.uncertain_accepted.store(true, Ordering::SeqCst);
+    let refused = tasks.accept(&operator(), "probe", "fenced", None, None);
+    assert!(matches!(refused, Err(AcceptError::Log(_))), "{refused:?}");
+    let ledger = world.store.ledger().unwrap();
+    assert_eq!(ledger.len(), 1);
+    assert_eq!(
+        ledger[0].terminal_code.as_deref(),
+        Some("failed:accept_audit_unavailable"),
+        "the committed task is ended, so the refusal is true"
+    );
+    let id = ledger[0].task_id.clone();
+    tasks.release(&id);
+    std::thread::sleep(Duration::from_millis(400));
+    assert_eq!(turns.runs.load(Ordering::SeqCst), 0);
+    assert_eq!(host.accepted_rows(&id), 0, "nothing was inserted");
+}
+
+/// A marker that cannot be set after the row was written ends the task as a failed append does: the caller is
+/// refused and the task never runs.
+#[test]
+fn a_marker_that_cannot_be_set_ends_the_task_and_it_never_runs() {
+    let world = World::new();
+    let host = world.host();
+    let (tasks, turns) = world.boot(&host);
+    // Make the marker update fail: drop the column's table privileges by renaming the store's `task` table is not
+    // possible through the handle, so raise the fence after the row: the store refuses every later write.
+    struct FenceAfterRow(Arc<LogHost>, Arc<TaskStore>, std::path::PathBuf);
+    impl TaskHost for FenceAfterRow {
+        fn spirit_state(&self, s: &str) -> SpiritRunState {
+            self.0.spirit_state(s)
+        }
+        fn now_ns(&self) -> u64 {
+            self.0.now_ns()
+        }
+        fn write_accepted(&self, r: &TaskRecord) -> Result<RowWrite, RowError> {
+            let written = self.0.write_accepted(r);
+            let fence = self.2.join("tasks/task-store.fence");
+            let clear = std::fs::read(&fence).expect("fence file");
+            let mut raised = b"maos.task-store.fence.v1\nstate=raised\nreason=planted\n".to_vec();
+            raised.resize(clear.len(), 0);
+            std::fs::write(&fence, raised).expect("raise");
+            let _ = &self.1;
+            written
+        }
+        fn write_terminal(&self, r: &TaskRecord) -> Result<RowWrite, RowError> {
+            self.0.write_terminal(r)
+        }
+        fn write_store_opened(&self, s: &str) -> Result<RowWrite, RowError> {
+            self.0.write_store_opened(s)
+        }
+        fn retire_claims(&self, t: &str, s: &str) -> Result<usize, RowError> {
+            self.0.retire_claims(t, s)
+        }
+        fn reply_result(&self, a: &str) -> Option<(String, u64)> {
+            self.0.reply_result(a)
+        }
+        fn orphan_row(&self, a: &str) -> bool {
+            self.0.orphan_row(a)
+        }
+        fn halt_since(&self, s: &str, n: u64) -> Option<TaskHalt> {
+            self.0.halt_since(s, n)
+        }
+    }
+    let _ = (host, tasks);
+    let healthy = world.host();
+    let fenced = DirectedTasks::new(
+        Arc::new(FenceAfterRow(
+            healthy,
+            Arc::clone(&world.store),
+            world._dir.path().to_path_buf(),
+        )),
+        TaskStoreState::Open(Arc::clone(&world.store)),
+        TaskLimits::default(),
+    );
+    fenced.register("probe", turns.clone());
+    let refused = fenced.accept(&operator(), "probe", "x", None, None);
+    let Err(AcceptError::Log(detail)) = refused else {
+        panic!("{refused:?}");
+    };
+    assert!(
+        detail.contains("settled by the next start"),
+        "a task that cannot be ended is not reported as never queued: {detail}"
+    );
+    assert_eq!(turns.runs.load(Ordering::SeqCst), 0);
+}
+
+/// R5 (K05): the row and its claim committed and the marker did not. The boot finds the claim, writes no second row
+/// and sets the marker; a second boot changes nothing.
+#[test]
+fn a_kill_between_the_row_and_the_marker_is_repaired_without_a_second_row() {
+    let world = World::new();
+    let host = world.host();
+    let id = world.commit("killed before the marker");
+    let record = TaskRecord {
+        task_id: id.clone(),
+        spirit_id: "probe".into(),
+        origin: "door".into(),
+        actor: "op:alice".into(),
+        state: TaskState::Queued,
+        result: None,
+        halt: None,
+        reason: None,
+        accepted_ns: 1,
+        ended_ns: None,
+        operation_id: Some("op".into()),
+        replay_until_ns: None,
+    };
+    assert_eq!(host.log.write_accepted(&record, 0), Ok(RowWrite::Written));
+
+    let tasks = DirectedTasks::new(
+        host.clone(),
+        TaskStoreState::Open(Arc::clone(&world.store)),
+        TaskLimits::default(),
+    );
+    let first = tasks.reconcile_acceptance();
+    assert_eq!((first.appended.len(), first.already), (0, vec![id.clone()]));
+    assert_eq!(host.accepted_rows(&id), 1, "no second row");
+    assert!(world.store.task(&id).unwrap().unwrap().acceptance_logged);
+    let second = tasks.reconcile_acceptance();
+    assert!(second.appended.is_empty() && second.already.is_empty());
+    assert_eq!(host.accepted_rows(&id), 1);
+}
+
+/// R5 (boot reconciliation): a store with tasks missing their acceptance and terminal rows gets each once, markers
+/// set, the acceptance row before the terminal row; a second boot changes nothing.
+#[test]
+fn boot_writes_every_missing_row_once_and_a_second_boot_changes_nothing() {
+    let world = World::new();
+    let host = world.host();
+    let waiting = world.commit("waits");
+    let gone = world.commit("its Spirit is gone");
+    world
+        .store
+        .fail_unstarted(&gone, "spirit_unloaded")
+        .expect("end");
+
+    let tasks = DirectedTasks::new(
+        host.clone(),
+        TaskStoreState::Open(Arc::clone(&world.store)),
+        TaskLimits::default(),
+    );
+    let acceptance = tasks.reconcile_acceptance();
+    assert_eq!(acceptance.appended, vec![waiting.clone(), gone.clone()]);
+    let terminal = tasks.reconcile_terminal();
+    assert_eq!(terminal.appended, vec![gone.clone()]);
+    for id in [&waiting, &gone] {
+        assert_eq!(host.accepted_rows(id), 1);
+    }
+    assert_eq!(host.rows(&format!("task.{gone}:failed")), 1);
+    assert!(world.store.unlogged_acceptance().unwrap().is_empty());
+    assert!(world.store.unlogged_terminal().unwrap().is_empty());
+
+    let again = tasks.reconcile_acceptance();
+    let again_terminal = tasks.reconcile_terminal();
+    assert!(again.appended.is_empty() && again.already.is_empty());
+    assert!(again_terminal.appended.is_empty());
+    for id in [&waiting, &gone] {
+        assert_eq!(host.accepted_rows(id), 1, "a second boot wrote nothing");
+    }
+}
+
+/// R5 (`store_opened`): the claim naming the store exists once however many times the store is opened.
+#[test]
+fn the_store_opened_claim_exists_once_with_the_store_id() {
+    let world = World::new();
+    let host = world.host();
+    let tasks = DirectedTasks::new(
+        host.clone(),
+        TaskStoreState::Open(Arc::clone(&world.store)),
+        TaskLimits::default(),
+    );
+    tasks.reconcile_acceptance();
+    tasks.reconcile_acceptance();
+    let rows = world
+        .adapter
+        .query_frames(FrameFilter {
+            intent: Some("task.store:opened".to_owned()),
+            ..Default::default()
+        })
+        .expect("read the log");
+    assert_eq!(rows.len(), 1);
+    let payload = String::from_utf8_lossy(&rows[0].payload_redacted).into_owned();
+    assert!(payload.contains(world.store.store_id()), "{payload}");
+}
+
+/// The marker is the only thing that lets a task be queued: a committed task whose marker is 0 is not queued by a
+/// release, and is queued once the marker is set.
+#[test]
+fn the_marker_alone_lets_a_task_be_queued() {
+    let world = World::new();
+    let host = world.host();
+    let (tasks, turns) = world.boot(&host);
+    let id = world.commit("committed, not yet logged");
+    tasks.release(&id);
+    std::thread::sleep(Duration::from_millis(400));
+    assert_eq!(
+        (tasks.counts().queued, turns.runs.load(Ordering::SeqCst)),
+        (0, 0)
+    );
+    tasks.reconcile_acceptance();
+    tasks.release(&id);
+    finished(&tasks, &id);
+    assert_eq!(turns.runs.load(Ordering::SeqCst), 1);
+    assert_eq!(host.accepted_rows(&id), 1);
+}
+
+/// R5 (retirement): claims go only after the terminal row is logged and the replay window has passed, in three
+/// steps; a kill after any step leaves a state the next boot finishes, with the claim and its metadata row written
+/// once, and a task retired that way never fences: a day-eight reboot finds nothing to repair.
+#[test]
+fn retirement_killed_between_steps_never_fences_a_healthy_task() {
+    for killed_after in [1_u8, 2, 3] {
+        let world = World::new();
+        let host = world.host();
+        let (tasks, _turns) = world.boot(&host);
+        // The pump's own sweep would finish the retirement behind the test's back: the kill is simulated by hand.
+        tasks.set_sweeps(false);
+        let accepted = tasks
+            .accept(&operator(), "probe", "retire me", None, None)
+            .expect("accept");
+        let id = accepted.task_id;
+        finished(&tasks, &id);
+        wait_until("the terminal marker", || {
+            world.store.task(&id).unwrap().unwrap().terminal_logged
+        });
+        // The task's accepted and terminal claims, and the store's own `store_opened` claim, which never retires.
+        assert_eq!(world.adapter.task_claim_count().unwrap(), 3);
+        let until = world
+            .store
+            .task(&id)
+            .unwrap()
+            .unwrap()
+            .replay_until_ns
+            .unwrap();
+
+        // Inside the window nothing is retired.
+        assert!(tasks.sweep_claims().is_empty());
+        assert_eq!(world.adapter.task_claim_count().unwrap(), 3);
+
+        // The kill: the steps up to `killed_after` ran, and the process is gone.
+        world.clock.0.store(until + 1, Ordering::SeqCst);
+        world.store.begin_claim_retirement(&id).unwrap();
+        if killed_after >= 2 {
+            assert_eq!(host.retire_claims(&id, "probe"), Ok(2));
+        }
+        if killed_after >= 3 {
+            world.store.finish_claim_retirement(&id).unwrap();
+        }
+
+        // The next boot, on day eight.
+        drop(tasks);
+        let reboot = world.host();
+        let (rebooted, turns) = world.boot(&reboot);
+        let view = world.store.task(&id).unwrap().unwrap();
+        assert!(
+            view.claims_retiring && view.claims_retired,
+            "step {killed_after}: finished at boot"
+        );
+        assert_eq!(
+            world.adapter.task_claim_count().unwrap(),
+            1,
+            "only the store_opened claim is left"
+        );
+        assert_eq!(
+            reboot.rows(&format!("task.{id}:claims_retired")),
+            1,
+            "the metadata row exists once"
+        );
+        // A retired task is healthy: nothing to repair, nothing queued, never delivered again.
+        let repair = rebooted.reconcile_acceptance();
+        assert!(
+            repair.appended.is_empty() && repair.already.is_empty() && repair.deferred.is_empty()
+        );
+        assert!(rebooted.reconcile_terminal().appended.is_empty());
+        assert_eq!(turns.runs.load(Ordering::SeqCst), 0);
+        assert_eq!(
+            rebooted.get(&id).unwrap().unwrap().state,
+            TaskState::Completed
+        );
+    }
+}
+
+/// A root that does not adopt the daemon's backlog (`maos run <topology>`, `maos shell`) still takes tasks and writes
+/// their claims, so its pump retires them once the window has passed: the sweep follows open intake, not the backlog.
+#[test]
+fn a_root_that_does_not_adopt_the_backlog_still_retires_its_own_claims() {
+    let world = World::new();
+    let host = world.host();
+    let tasks = DirectedTasks::new(
+        host.clone(),
+        TaskStoreState::Open(Arc::clone(&world.store)),
+        TaskLimits {
+            orphan_grace: Duration::ZERO,
+            ..TaskLimits::default()
+        },
+    );
+    tasks.set_adopts_backlog(false);
+    tasks.reconcile_acceptance();
+    let turns = Arc::new(Turns {
+        host: Arc::clone(&host),
+        runs: AtomicUsize::new(0),
+        row_present_at_delivery: Mutex::new(Vec::new()),
+    });
+    tasks.register("probe", turns.clone());
+    let id = tasks
+        .accept(&operator(), "probe", "mine", None, None)
+        .expect("accept")
+        .task_id;
+    finished(&tasks, &id);
+    wait_until("the terminal marker", || {
+        world.store.task(&id).unwrap().unwrap().terminal_logged
+    });
+    let until = world
+        .store
+        .task(&id)
+        .unwrap()
+        .unwrap()
+        .replay_until_ns
+        .unwrap();
+    world.clock.0.store(until + 1, Ordering::SeqCst);
+    // The idle pump's own sweep, with no call from the test, retires the claims.
+    wait_until("the pump's sweep to retire the claims", || {
+        world.store.task(&id).unwrap().unwrap().claims_retired
+    });
+    assert_eq!(
+        world.adapter.task_claim_count().unwrap(),
+        1,
+        "only the store_opened claim is left"
+    );
+}
+
+/// A kill between the row's commit and the event leaves a row (and its claim) the trace never heard of: the boot that
+/// finds the claim records `acceptance_append` once, so the marker that follows has its edge. A second boot adds none.
+#[test]
+fn the_acceptance_event_is_recorded_for_a_row_found_by_its_claim() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let trace = dir.path().join("trace.jsonl");
+    let world = World::traced(&trace);
+    let host = world.host();
+    let id = world.commit("row written, event lost");
+    // The earlier life appended the row and its claim, and died before the event and the marker.
+    host.log
+        .write_accepted(
+            &TaskRecord {
+                task_id: id.clone(),
+                spirit_id: "probe".to_owned(),
+                origin: "door".to_owned(),
+                actor: "op:alice".to_owned(),
+                state: TaskState::Queued,
+                result: None,
+                halt: None,
+                reason: None,
+                accepted_ns: 1,
+                ended_ns: None,
+                operation_id: Some("op".to_owned()),
+                replay_until_ns: None,
+            },
+            0,
+        )
+        .expect("the earlier life's row");
+    let appends = || {
+        std::fs::read_to_string(&trace)
+            .unwrap_or_default()
+            .lines()
+            .filter(|line| line.contains("\"acceptance_append\""))
+            .count()
+    };
+    assert_eq!(appends(), 0);
+    for boot in 1..=2 {
+        let _ = world.boot(&world.host());
+        assert_eq!(appends(), 1, "boot {boot}");
+    }
+    assert!(world.store.task(&id).unwrap().unwrap().acceptance_logged);
+}

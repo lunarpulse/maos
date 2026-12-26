@@ -40,6 +40,10 @@ const GATES: &[(&str, &str)] = &[
     ("check-outbound-sites", "xtask/outbound-sites.toml"),
     ("check-fixture-frozen", "xtask/frozen-fixtures.toml"),
     ("check-log-openers", "xtask/log-openers.toml"),
+    (
+        "check-trace docs/formal/traces/good.jsonl --with-store-run",
+        "docs/formal/traces",
+    ),
     ("check-verifier-independence", "tools/verify-evidence"),
     ("check-env-contract", "environment contract"),
     ("check-unsafe", "capability validation sources"),

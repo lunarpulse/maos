@@ -38,10 +38,12 @@ compile_error!(
 );
 pub mod adapter;
 pub mod operator_policy;
+pub mod policy_guard;
 pub mod reconcile;
 
 pub use adapter::CedarPolicyAdapter;
 pub use operator_policy::{OperatorPolicy, OperatorPolicyQuery, OperatorVerdict};
+pub use policy_guard::LoadRefusal;
 pub use reconcile::{
     all_governed_deny_keys, reconcile_org_denies, reconcile_subject_denies,
     representative_governed_scopes, scope_deny_key, FailClosedOutcome, FailClosedPosture,

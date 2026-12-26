@@ -344,3 +344,73 @@ fn a_scrub_with_a_long_backlog_signs_over_what_is_leafed_and_leaves_the_catch_up
         "no window was read on the scrub's thread"
     );
 }
+
+/// 36.2-D with 43.4: a rebuild of the evidence store (`new-origin`) resets the byte counter but keeps the claim table.
+/// The claims it kept were charged before, so the rebuild charges them again: their retirement then releases bytes the
+/// counter holds (it falls to zero and never goes below), and rotation is not asked for early.
+#[test]
+fn a_rebuilt_evidence_store_keeps_the_claim_table_and_charges_the_claims_again() {
+    use crate::adapter::transparency_log::{task_claim_charge, TaskEvent, TaskEventKind};
+    const TASKS: [&str; 2] = ["01REBUILDAAAAAAAAAAAAAAAAA", "01REBUILDBBBBBBBBBBBBBBBBB"];
+    let fx = Fx::new();
+    fx.append(5);
+    assert!(running(fx.start(EvidenceMode::Activate)));
+    let counter = |log_db: &std::path::Path| -> i64 {
+        let conn = rusqlite::Connection::open(log_db).expect("reader");
+        conn.query_row(
+            "SELECT store_bytes FROM tlog_state WHERE id = 1",
+            [],
+            |row| row.get(0),
+        )
+        .expect("the counter")
+    };
+    let claims = |log_db: &std::path::Path| -> i64 {
+        let conn = rusqlite::Connection::open(log_db).expect("reader");
+        conn.query_row(
+            "SELECT COUNT(*) FROM transparency_log_task_events",
+            [],
+            |row| row.get(0),
+        )
+        .expect("the claims")
+    };
+    for task in TASKS {
+        let intent = format!("task.{task}:accepted");
+        let correlation = format!("maos.task/{task}");
+        fx.log
+            .append_task_event(&TaskEvent {
+                task_id: task,
+                kind: TaskEventKind::Accepted,
+                spirit_pid: 7,
+                intent: &intent,
+                correlation_id: &correlation,
+                payload: br#"{"task_id":"x"}"#,
+            })
+            .expect("claim");
+    }
+    let charge: i64 = TASKS
+        .iter()
+        .map(|task| task_claim_charge(task, TaskEventKind::Accepted))
+        .sum();
+    fx.log.release_cycle_lock();
+
+    // What `maosctl audit new-origin` does: the tree store is dropped and built again, the counter starts over.
+    let cli = TransparencyLogAdapter::open(&fx.db, 3).expect("cli adapter");
+    cli.new_origin_evidence().expect("new origin");
+    assert_eq!(claims(&fx.db), 2, "the rebuild keeps the claim table");
+    assert_eq!(
+        counter(&fx.db),
+        charge,
+        "the rebuilt counter holds the claims that were charged before it"
+    );
+
+    // Retirement releases exactly what the rebuild charged: never below zero, back to zero when both are gone.
+    cli.retire_task_claims(TASKS[0], 7)
+        .expect("retire the first");
+    assert_eq!(
+        counter(&fx.db),
+        task_claim_charge(TASKS[1], TaskEventKind::Accepted)
+    );
+    cli.retire_task_claims(TASKS[1], 7)
+        .expect("retire the second");
+    assert_eq!(counter(&fx.db), 0);
+}

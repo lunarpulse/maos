@@ -276,6 +276,9 @@ pub fn check_once_gated(
     static LAST_SKIPS: Mutex<Option<String>> = Mutex::new(None);
     let report = rotate_once_gated(tl, policy, floor_for(tl), false, true, gate)
         .map_err(|e| e.to_string())?;
+    if report.outcome.is_some() || !report.expired.is_empty() {
+        maos_task_store::trace::global_event("rotate_and_expire");
+    }
     if let Some(line) = report.outcome.as_ref().and_then(describe) {
         eprintln!("{line}");
     }
@@ -378,6 +381,9 @@ pub fn rotate_now(tl: &TransparencyLogAdapter) -> OperatorOutcome {
     }
     match rotate_once(tl, &policy, floor_for(tl), true, false) {
         Ok(mut report) => {
+            if report.outcome.is_some() {
+                maos_task_store::trace::global_event("rotate_and_expire");
+            }
             if let Some(line) = report.outcome.as_ref().and_then(describe) {
                 eprintln!("{line}");
             }

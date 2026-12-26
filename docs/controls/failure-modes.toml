@@ -264,6 +264,141 @@ holds = ["35-8.a"]
 owner = "E35"
 
 [[control]]
+id = "task_store_write"
+title = "Task store write"
+guards = "The task store (maos-task-store, E43 story 43.2): one BEGIN IMMEDIATE transaction commits a directed task, its wrapped data key, its scoped key mapping, its request fingerprint, its operation id and its ledger row together, and commit plus a durability check (synchronous read back as FULL) precede any acknowledgement, and no key port call runs while the writer is held. The opener holds a lifetime lock, makes the files mode 0600 in a directory no group or other can enter, and verifies WAL and synchronous=FULL. A failed commit (other than a full disk), directory sync or synchronous check raises a durable fence, a fixed-size file that exists from the store's creation and is overwritten in place, that refuses every later open and every caller that waited for the lock (task_store_fenced) until an operator clears it. Accept refuses at max_store_bytes, counted from the pages rows occupy, and a terminal commit has a reserve above that cap; a commit that fails because the disk is full is refused (task_store_full) and fences nothing. A store is created only with keys, under one custody, and nothing is evicted."
+failure_mode = "closed"
+undecidable = "A commit or durability step whose result is not known fences the store (task_store_fenced) and nothing is accepted until the operator clears the fence and the next open reads what committed; an unreadable, mislocked or newer-schema store refuses (task_store_unavailable, task_store_locked); a store at its size cap, or a commit the disk had no room for, refuses (task_store_full) without a fence (proved with SQLITE_FULL from the page cap and with the mapping of a failed commit; a real ENOSPC was not exercised); absence is never inferred from a failed read."
+codes = [
+  "task_store_fenced",
+  "task_store_locked",
+  "task_store_unavailable",
+  "task_store_full",
+  "task_store_key_erased",
+  "task_store_quota",
+]
+tests = [
+  "crates/maos-task-store/src/tests/fence.rs::fsync_error_fences_and_refuses_accept",
+  "crates/maos-task-store/src/tests/fence.rs::a_failed_commit_fences_and_leaves_no_task",
+  "crates/maos-task-store/src/tests/accept.rs::concurrent_identical_requests_yield_one_task",
+  "crates/maos-task-store/src/tests/accept.rs::a_changed_request_under_a_known_key_is_a_typed_conflict_and_changes_nothing",
+  "crates/maos-task-store/src/tests/accept.rs::at_max_store_bytes_accept_refuses_and_evicts_nothing",
+  "crates/maos-task-store/src/tests/accept.rs::a_full_disk_refuses_without_a_fence_and_keeps_every_earlier_task",
+  "crates/maos-task-store/src/tests/opener.rs::the_store_files_are_private_wal_and_synchronous_full_and_a_second_opener_is_refused",
+  "crates/maos-task-store/src/tests/task_crash.rs::k01_kill_before_commit_leaves_no_task_and_the_retry_is_the_task",
+  "crates/maos-task-store/src/tests/task_crash.rs::k02_the_fence_outlives_a_kill_and_the_open_reads_what_committed",
+]
+fault_injection = [
+  "crates/maos-task-store/src/tests/fence.rs::fsync_error_fences_and_refuses_accept",
+]
+holds = []
+owner = "E43"
+
+[[control]]
+id = "task_seal"
+title = "Task sealing"
+guards = "Request text and results held by the task store are sealed at rest with maos_secrets::seal_at_rest_bound, one data key per task wrapped by the key port (the enterprise KMS when configured and healthy, else the local master key), with the task id, the column kind and the schema version bound as associated data. The optional variants that return plaintext (seal_at_rest_opt with None, seal_row_at_rest with the KMS off) are never called. Assertions and bearer credentials are never stored."
+failure_mode = "closed"
+undecidable = "With no key port, an unhealthy port or an unreadable or wrong master key the store refuses to accept (task_seal_unavailable) and writes no row; a sealed value that does not open under the associated data of its row is refused (task_seal_invalid); a missing master key file beside an existing store is never regenerated."
+codes = [
+  "task_seal_unavailable",
+  "task_seal_invalid",
+]
+tests = [
+  "crates/maos-task-store/src/tests/sealing.rs::missing_or_unhealthy_key_refuses_accept",
+  "crates/maos-task-store/src/tests/sealing.rs::a_copied_ciphertext_does_not_open_in_another_task_or_column",
+  "crates/maos-task-store/src/tests/sealing.rs::the_request_text_is_absent_from_the_database_and_wal_and_present_after_decrypt",
+  "crates/maos-task-store/src/tests/sealing.rs::local_custody_creates_one_private_key_and_never_replaces_it",
+  "crates/maos-secrets/tests/at_rest_bound.rs::bound_seal_opens_only_under_the_same_associated_data",
+]
+fault_injection = [
+  "crates/maos-task-store/src/tests/sealing.rs::missing_or_unhealthy_key_refuses_accept",
+]
+holds = []
+owner = "E43"
+
+[[control]]
+id = "task_idempotency"
+title = "Task idempotency"
+guards = "The operator door's ask and an A2A peer's SendMessage accept a task only through the task store (E43 story 43.3): the store checks the scoped key (HMAC of actor or peer, Spirit and key or messageId) and the request fingerprint inside its BEGIN IMMEDIATE accept transaction, so an identical retry returns the original task, its original operation id and its replay window, and a retry with a changed request is a typed key_conflict (A2A InvalidParams), never answered from the earlier task. A live task's key mapping never expires; an ended task's maps for the replay window. The door looks up no replay before the store and writes no row that carries the key's hash."
+failure_mode = "closed"
+undecidable = "An unreadable, fenced or unkeyed task store refuses the ask with its typed code (task_store_unavailable, task_store_fenced, task_seal_unavailable) and queues nothing; absence of a key is never inferred from a failed read; a key whose request differs is a conflict, not a replay."
+codes = ["key_conflict"]
+tests = [
+  "crates/maos-bin/tests/task_intake_43_3.rs::changed_request_conflicts_and_unreadable_refuses",
+  "crates/maos-bin/tests/task_intake_43_3.rs::an_identical_retry_returns_the_original_task_operation_id_and_window",
+  "crates/maos-bin/tests/task_intake_43_3.rs::a_live_task_keeps_its_key_past_the_window",
+]
+fault_injection = [
+  "crates/maos-bin/tests/task_intake_43_3.rs::changed_request_conflicts_and_unreadable_refuses",
+]
+holds = ["43-3.a"]
+owner = "E43"
+
+[[control]]
+id = "task_acceptance_log"
+title = "Task acceptance row"
+guards = "A committed directed task gets exactly one redacted acceptance row in the Transparency Log before it can be delivered (E43 story 43.4). The row is written by the log adapter's fallible append-once operation: under the rotation gate and one IMMEDIATE transaction it inserts the frame row, whose id is a function of the task id and the event kind, together with a permanent claim in `transparency_log_task_events`; a second call returns the original frame id and inserts nothing, also after rotation sealed the row and expiry removed its segment. The store's `acceptance_logged` marker, set only after the row (or its claim) exists, is the only thing that lets a task be queued; a kill between the commit, the row and the marker leaves the marker at 0 and the next boot writes the row once (or finds its claim) and sets it. A failed append ends the task failed `accept_audit_unavailable` and delivers nothing; a claim table that cannot be read inserts nothing and fences delivery of that task. No task text, answer or assertion is in a row or a claim."
+failure_mode = "closed"
+undecidable = "A claim table that cannot be read says nothing about whether the row exists: the append inserts nothing and returns an uncertain error, and the task stays accepted and unqueued until a boot can read the table. An append that fails ends the task accept_audit_unavailable; the append error is never retried into a second insert, because a retry meets the claim if the commit landed."
+codes = []
+tests = [
+  "crates/maos-bin/tests/task_log_43_4.rs::append_error_fails_task_and_never_delivers",
+  "crates/maos-bin/tests/task_log_43_4.rs::an_uncertain_claim_table_fences_delivery_and_inserts_nothing",
+  "crates/maos-bin/tests/task_log_43_4.rs::a_kill_between_the_row_and_the_marker_is_repaired_without_a_second_row",
+  "crates/maos-bin/tests/task_log_43_4.rs::boot_writes_every_missing_row_once_and_a_second_boot_changes_nothing",
+  "crates/maos-iac/src/adapter/transparency_log/tests/claims.rs::a_second_append_returns_the_original_frame_id_and_inserts_nothing",
+  "crates/maos-iac/src/adapter/transparency_log/tests/claims.rs::rotation_and_expiry_leave_the_claim_and_no_second_row_appears",
+  "crates/maos-iac/src/adapter/transparency_log/tests/claims.rs::an_unreadable_claim_table_inserts_nothing_and_says_so",
+]
+fault_injection = [
+  "crates/maos-bin/tests/task_log_43_4.rs::append_error_fails_task_and_never_delivers",
+  "crates/maos-iac/src/adapter/transparency_log/tests/claims.rs::an_unreadable_claim_table_inserts_nothing_and_says_so",
+]
+holds = ["43-4.a"]
+owner = "E43"
+
+[[control]]
+id = "task_claim_retirement"
+title = "Task claim retirement"
+guards = "A task's permanent log claims (accepted, terminal) retire by one three-step rule (E43 story 43.4): when the task is terminal, its terminal row is logged and its replay window has passed, (1) a store transaction sets `claims_retiring`, (2) one log transaction deletes the claims, releases exactly the bytes each was charged from `tlog_state.store_bytes` and writes the metadata row `task.<id>:claims_retired`, (3) a store transaction sets `claims_retired`. Each step is idempotent, each commits before the next starts, no store transaction is open while the log is called, and boot repeats whichever step a kill left pending; a task already retiring is always due. Claims are charged to the evidence counter in the inserting transaction, so rotation never reads them as live data, and only a connection that registered `maos_tlog_writer()` can delete one."
+failure_mode = "closed"
+undecidable = "A step whose outcome is not known is repeated, never skipped: step 1 and step 3 are store markers, and step 2 deletes nothing when no claim remains, so a repeat after a kill releases no byte twice and writes no second metadata row. A task that is not terminal and logged never begins retiring. A claim that cannot be deleted stays, and its task stays retiring."
+codes = []
+tests = [
+  "crates/maos-bin/tests/task_log_43_4.rs::retirement_killed_between_steps_never_fences_a_healthy_task",
+  "crates/maos-iac/src/adapter/transparency_log/tests/claims.rs::a_claim_is_charged_at_insert_and_released_exactly_once_at_retirement",
+  "crates/maos-iac/src/adapter/transparency_log/tests/claims.rs::claims_are_immutable_and_only_the_retirement_path_deletes",
+  "crates/maos-iac/src/adapter/transparency_log/tests/claims.rs::a_long_run_leaves_the_claim_table_and_the_counter_where_they_started",
+  "crates/maos-task-store/src/tests/log_markers.rs::retirement_steps_repeat_safely_and_cannot_skip_the_first",
+]
+fault_injection = [
+  "crates/maos-bin/tests/task_log_43_4.rs::retirement_killed_between_steps_never_fences_a_healthy_task",
+]
+holds = ["43-4.a"]
+owner = "E43"
+
+[[control]]
+id = "task_attempt"
+title = "Task attempts and the dispatch marker"
+guards = "Each dispatch of a directed task is an attempt with an id of its own (E43 story 43.5): `begin_attempt` commits attempt n+1 with a fresh ULID in one store transaction, and that id, never the task's, is the `TaskAssign` frame id, the reply correlation, the `turn:` ledger key and the orphan key, so a retry is a new frame the router writes and delivers instead of a `Duplicate` that delivers nothing. `mark_dispatching` commits and syncs `dispatch_possible = 1` in the store before the router or the native runner is called, and that marker, never a log row or the frame-id index, is the evidence that a dispatch may have happened, so an expired or restored log cannot make a possibly dispatched attempt look never sent. A pure gate answers whether a possibly dispatched attempt may be re-run: only a class the operator lists in `[host.tasks].replay_safe_classes` (empty by default) that its runner declares side-effect-free or effect-keyed, with fewer than `max_dispatches` marked dispatches and no assertion. When the router's assignment-row write fails after the marker, nothing is delivered and the attempt ends failed `dispatch_refused`."
+failure_mode = "closed"
+undecidable = "A marker that cannot be committed dispatches nothing and ends the attempt failed dispatch_refused. A class that is not listed, an effect that is unknown, a task that needs an assertion and a count at max_dispatches are each refused; a class no runner declares is never re-run."
+codes = []
+tests = [
+  "crates/maos-bin/tests/task_attempt_43_5.rs::duplicate_frame_id_is_never_reused_on_retry",
+  "crates/maos-bin/tests/task_attempt_43_5.rs::the_marker_is_committed_before_the_runner_is_called_and_the_attempt_has_its_own_id",
+  "crates/maos-bin/tests/task_attempt_43_5.rs::the_rerun_gate_refuses_each_unsafe_input_and_allows_one_safe_one",
+  "crates/maos-bin/tests/task_attempt_43_5.rs::the_decision_reads_the_store_and_the_loss_of_the_log_does_not_change_it",
+  "crates/maos-task-store/src/tests/attempts.rs::each_attempt_has_its_own_id_and_a_retry_never_reuses_one",
+]
+fault_injection = [
+  "crates/maos-bin/tests/task_attempt_43_5.rs::duplicate_frame_id_is_never_reused_on_retry",
+]
+holds = ["43-5.a"]
+owner = "E43"
+
+[[control]]
 id = "audit_retention"
 title = "Segment expiry"
 guards = "Expiry of a sealed audit segment (expiry.rs, E36 C-6, AD-30): one durable state machine (prepared, receipted, unlinking, done) that archives and checks the manifest, recomputes every leaf of the range against a covering signed root, signs an expiry receipt and stores the range's nodes and tiles inside one transaction that re-reads legal holds and open erasures, and only then unlinks. A destructive step needs PRAGMA synchronous at FULL."
@@ -465,6 +600,84 @@ fault_injection = [
 holds = []
 owner = "E36"
 
+[[control]]
+id = "operator_policy_analysis"
+title = "Operator policy analysis"
+guards = "The operator policy the daemon's operator door evaluates is served only after out-of-process analysis passed and the Host's user approved it (E43 story 43.13). Not covered, and unchanged: the installer-pinned trust record's policy the one-shots legal-hold-release and collective-erase evaluate, and the enterprise PDP policy. `maos policy approve --policy <file> --matrix <file>` reads both files once from owner-only regular files (no symlink, no group or other bit, at most 1 MiB), checks that the Host's own loader accepts the policy, stages exactly those bytes for the `policy-check` tool (43.12: cedar-policy-symcc over a digest-pinned cvc5, in its own process group, TMPDIR the only variable) and records the approved snapshot (policy text and digest, matrix text and digest, analyser version, path and sha256) only if the tool answers `safe` for the digest of those same bytes under the Host's empty attribute allowlist, which the report must state: temp file, fsync, a read-back through the boot's checks, atomic rename, directory fsync. A matrix that differs from the approved one, or whose predecessor cannot be read, needs `--accept-matrix-change <sha256>`. Two metadata rows (approving, approved: uid, user, digests, analyser) bracket the replacement; an exclusive lock refuses a second approval at once. An analysis that judged the policy (counterexample, unsupported construct), at `approve` or of a candidate at boot, is recorded by policy digest and code; the newest 64 are kept. Boot serves the snapshot and never the configured file: a differing file is a candidate, analysed in the background against the snapshot's matrix, and only produces a typed notice (policy_rejected for a judgement, policy_change_pending, or the code of whatever stopped the analysis). A Host with a configured file and no snapshot boots from the file as before and reports policy_unapproved, unless that digest has a recorded refusal: then it serves nothing (policy_rejected). With neither, every door command stays operator_unavailable. Each boot writes one Transparency Log row (source, digests, analyser version). The Host links neither symcc nor cvc5 (check-dependency-closure). Integrity rests on file ownership: the snapshot, the analyser and the solver must be owned by root or the Host's user and writable by no one else, and a process running as the Host's user can replace them. The gate proves only the encoded schema, the three checks (no evaluation error, the matrix's forbidden authorizations, no widening against the matrix) and the supported Cedar semantics: not authentication, entity completeness, policy intent or the Rust mapping."
+failure_mode = "closed"
+undecidable = "Every analysis result other than a pass for the same bytes refuses the change and leaves the previous snapshot active: a counterexample, an invalid schema, an unsupported construct, a timeout (the tool's, or the Host's kill), an unknown solver result, an unavailable solver, an unreproduced model, a schema mismatch, a missing or unreadable matrix, no analyser executable, an analyser or solver others can write, an analyser that crashed or printed a report that does not agree with its exit code, names other bytes, assumes another allowlist or does not state one. An unreadable, foreign-owned, other-writable or altered snapshot, or a snapshot missing after a first approval, refuses the boot (policy_snapshot_invalid) and never falls back to the configured file; `maos policy approve` replaces it, or removing operator-policy/approved.json and operator-policy/adopted returns the Host to the unapproved state."
+codes = [
+  "counterexample",
+  "invalid_schema",
+  "unsupported_construct",
+  "timeout",
+  "solver_unknown",
+  "solver_unavailable",
+  "inconclusive",
+  "schema_mismatch",
+  "matrix_missing",
+  "policy_unapproved",
+  "policy_rejected",
+  "policy_change_pending",
+  "policy_snapshot_invalid",
+  "policy_file_unprotected",
+  "policy_file_unreadable",
+  "policy_invalid",
+  "analyser_unavailable",
+  "analyser_failed",
+  "analyser_report_invalid",
+  "policy_approval_busy",
+  "policy_snapshot_write_failed",
+  "policy_audit_failed",
+  "policy_approval_interrupted",
+  "policy_home_unavailable",
+  "policy_file_not_configured",
+  "policy_home_not_yours",
+  "policy_matrix_change_unaccepted",
+  "analyser_untrusted",
+  "policy_refusals_invalid",
+]
+tests = [
+  "crates/maos-bin/tests/policy_gate.rs::unavailable_solver_keeps_previous_policy",
+  "crates/maos-bin/tests/policy_gate.rs::an_unprovisioned_host_stays_unprovisioned_after_a_bad_approve",
+  "crates/maos-bin/tests/policy_gate.rs::the_first_approval_records_the_baseline_and_the_next_boot_serves_it",
+  "crates/maos-bin/tests/policy_gate.rs::the_upgrade_case_boots_from_the_file_and_reports_policy_unapproved_until_approved",
+  "crates/maos-bin/tests/policy_gate.rs::an_approved_change_is_served_after_a_restart",
+  "crates/maos-bin/tests/policy_gate.rs::a_forbidden_permit_is_refused_and_the_previous_snapshot_stays",
+  "crates/maos-bin/tests/policy_gate.rs::every_refusal_class_is_its_own_typed_result_and_keeps_the_previous_snapshot",
+  "crates/maos-bin/tests/policy_gate.rs::a_timeout_kills_the_analyser_and_keeps_the_previous_snapshot",
+  "crates/maos-bin/tests/policy_gate.rs::a_rejected_candidate_survives_a_restart_without_activating",
+  "crates/maos-bin/tests/policy_gate.rs::a_candidate_that_passes_is_pending_and_a_rollback_does_not_activate",
+  "crates/maos-bin/tests/policy_gate.rs::a_kill_between_analysis_and_replacement_leaves_the_previous_snapshot_whole",
+  "crates/maos-bin/tests/policy_gate.rs::the_files_are_checked_before_analysis",
+  "crates/maos-bin/tests/policy_gate.rs::a_policy_the_hosts_loader_refuses_is_never_recorded",
+  "crates/maos-bin/tests/policy_gate.rs::an_approval_that_cannot_be_audited_does_not_activate",
+  "crates/maos-bin/tests/policy_gate.rs::the_analysed_bytes_are_the_activated_bytes",
+  "crates/maos-bin/tests/policy_gate.rs::a_damaged_snapshot_refuses_the_boot_and_approve_is_the_way_back",
+  "crates/maos-bin/tests/policy_gate.rs::two_approvals_at_once_the_second_is_refused_and_changes_nothing",
+  "crates/maos-bin/tests/policy_gate.rs::a_refused_file_with_no_snapshot_is_not_served_after_a_restart",
+  "crates/maos-bin/tests/policy_gate.rs::an_analysis_that_judged_nothing_records_no_refusal",
+  "crates/maos-bin/tests/policy_gate.rs::a_missing_snapshot_after_the_first_approval_refuses_the_boot_until_the_marker_is_removed_too",
+  "crates/maos-bin/tests/policy_gate.rs::a_changed_matrix_needs_its_digest_accepted_and_the_row_says_so",
+  "crates/maos-bin/tests/policy_gate.rs::the_rows_name_the_approver_and_the_analyser",
+  "crates/maos-bin/tests/policy_gate.rs::an_analyser_or_solver_others_can_write_is_not_trusted",
+  "crates/maos-bin/tests/policy_gate.rs::a_snapshot_boot_would_refuse_is_never_renamed_into_place",
+  "crates/maos-bin/tests/policy_gate.rs::a_refusal_with_a_snapshot_says_the_snapshot_keeps_serving",
+  "crates/maos-bin/tests/policy_gate.rs::a_damaged_refusal_record_is_a_notice_with_a_snapshot_a_refusal_without_one_and_a_passing_approve_repairs_it",
+  "crates/maos-bin/tests/policy_gate.rs::a_refusal_is_cleared_only_once_the_snapshot_is_written",
+  "crates/maos-bin/tests/policy_gate.rs::a_failed_marker_write_does_not_turn_a_replaced_snapshot_into_a_failure",
+  "crates/maos-bin/tests/policy_gate.rs::the_boot_row_names_the_served_policy_and_the_candidate_through_the_production_path",
+  "crates/maos-policy-check/tests/gate_e2e.rs::the_shipped_sample_matrix_approves_the_shipped_sample_policy",
+  "crates/maos-policy-check/tests/gate_e2e.rs::a_forbidden_permit_has_a_replayed_counterexample_and_the_previous_snapshot_stays",
+  "crates/maos-policy-check/tests/gate_e2e.rs::a_widening_is_refused_until_the_matrix_is_edited_and_the_edit_is_audited",
+  "crates/maos-policy-check/tests/gate_e2e.rs::a_good_policy_is_approved_by_the_real_analysis_and_served_after_a_restart",
+]
+fault_injection = [
+  "crates/maos-bin/tests/policy_gate.rs::unavailable_solver_keeps_previous_policy",
+]
+holds = []
+owner = "E43"
+
 [[hole]]
 id = 1
 name = "outbound"
@@ -554,6 +767,15 @@ ignore = []
 prefix = "publisher_pins_"
 # Not a refusal code: the Host file key that names the pins file.
 ignore = ["publisher_pins_file"]
+
+[[family]]
+# Not a refusal code: the evaluator's name for where a result file read its ledger (`host.ledger_source`).
+prefix = "task_store_"
+ignore = ["task_store_ledger"]
+
+[[family]]
+prefix = "task_seal_"
+ignore = []
 
 [[family]]
 prefix = "launch_"

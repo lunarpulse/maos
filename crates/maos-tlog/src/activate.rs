@@ -130,7 +130,30 @@ fn rebuild_store(
     }
     create_tables(&tx)?;
     insert_state(&tx, log_id, backfill_target_id)?;
+    charge_surviving_task_claims(&tx)?;
     tx.commit()?;
+    Ok(())
+}
+
+/// The task claims (`transparency_log_task_events`, owned by `maos-iac`, never dropped by a rebuild) that were charged
+/// to the counter before it was reset: charge them again, so their retirement later releases bytes the counter holds
+/// and does not floor at zero while rotation fires early. A claim written before activation carries
+/// `counted_bytes = 0`, was never charged and is not charged now.
+fn charge_surviving_task_claims(tx: &rusqlite::Transaction<'_>) -> Result<(), CycleError> {
+    let has_claims: bool = tx.query_row(
+        "SELECT EXISTS (SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'transparency_log_task_events')",
+        [],
+        |row| row.get(0),
+    )?;
+    if !has_claims {
+        return Ok(());
+    }
+    tx.execute(
+        "UPDATE tlog_state SET store_bytes = store_bytes + (
+             SELECT COALESCE(SUM(counted_bytes + ?1), 0) FROM transparency_log_task_events WHERE counted_bytes > 0
+         ) WHERE id = 1",
+        [crate::schema::ROW_OVERHEAD_BYTES],
+    )?;
     Ok(())
 }
 

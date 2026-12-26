@@ -70,6 +70,7 @@ mod check_failure_modes;
 mod check_fixture_frozen;
 mod check_log_openers;
 mod check_outbound_sites;
+mod check_trace;
 mod check_verifier_independence;
 use xtask::check_error_catalog;
 mod check_fr47;
@@ -581,6 +582,18 @@ enum Commands {
     CheckVerifierIndependence {
         #[arg(long)]
         json: bool,
+    },
+    /// E43 story 43.1 — the event order of task runs (JSON lines `maos.task-trace.v1`) against the precedence table of the ordering model in `docs/formal/`; validates only the traces it is given.
+    #[command(name = "check-trace")]
+    CheckTrace {
+        #[arg(long)]
+        json: bool,
+        /// One or more trace files, relative to the workspace root.
+        #[arg(required = true, value_name = "TRACE")]
+        traces: Vec<String>,
+        /// Also run the task store's trace test and check the trace that run writes.
+        #[arg(long)]
+        with_store_run: bool,
     },
     /// Epic 4 retro §A4 — pub fields with `Construct via ::new` doc-attr MUST have a matching `::new` impl.
     CheckPubFieldConstructors {
@@ -1505,6 +1518,14 @@ fn main() {
         Commands::CheckLogOpeners { json } => {
             let workspace_root = std::env::current_dir().expect("failed to get current dir");
             check_log_openers::run(&workspace_root, json)
+        }
+        Commands::CheckTrace {
+            json,
+            traces,
+            with_store_run,
+        } => {
+            let workspace_root = std::env::current_dir().expect("failed to get current dir");
+            check_trace::run(&workspace_root, json, &traces, with_store_run)
         }
         Commands::CheckVerifierIndependence { json } => {
             let workspace_root = std::env::current_dir().expect("failed to get current dir");

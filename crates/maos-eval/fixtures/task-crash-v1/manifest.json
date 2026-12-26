@@ -1,0 +1,52 @@
+{
+  "schema": "maos.golden-fixture.v1",
+  "revision": "task-crash-v1",
+  "contract_version": "0.4.1",
+  "generator": {
+    "path": "generate.py",
+    "author": "Amelia, BMad developer agent, story 43.0 build session, from the contract and the design before any evaluator existed; the story's own evaluator and harness are written in the same session, so INV-8 independence rests on this script's --check, which re-reads the fixture without any evaluator code",
+    "method": "table below transcribed from contract.yaml v0.4.1 crash_points and design section 9; --against-contract compares it with the contract text so a transcription slip fails"
+  },
+  "files": [
+    {
+      "path": "README.md",
+      "sha256": "a56888e6105f306b28c1e866ea75cc9367b0b51e8e5c186c7a568190e9484bc1",
+      "bytes": 6761
+    },
+    {
+      "path": "bands.json",
+      "sha256": "3af020a1f8a2ce87043f92880943ca63c75a3da6a980903d90d3fa995c5ff345",
+      "bytes": 3212
+    },
+    {
+      "path": "cases.json",
+      "sha256": "c8f7ae83b0462eb5eaea5b1d2165cc9a1b98b0811994e778aa0a8d53a34731ef",
+      "bytes": 52815
+    },
+    {
+      "path": "crash-boundary-manifest.json",
+      "sha256": "05524e97c47f250428114ae197b6f93c1ae8c2237623f565d587a756918fcbe0",
+      "bytes": 10693
+    },
+    {
+      "path": "generate.py",
+      "sha256": "46eec157dae0fb6c6d1aa2f60a5903316e0d7fb3a09c3f2423d9638fb7537368",
+      "bytes": 51871
+    },
+    {
+      "path": "observations.json",
+      "sha256": "4a0f609ae16d283ce996c6610be2e95a9f0efc4c7ae1edfb4ab62b80d6a8c5c2",
+      "bytes": 8017
+    },
+    {
+      "path": "safe-classes.json",
+      "sha256": "c3d8c8bfb33b83a306859bdca9b400948d1cf366c78cb62d6bbedfb922fa72d8",
+      "bytes": 568
+    },
+    {
+      "path": "tests/second_reader.py",
+      "sha256": "9768261cf041759be386cde3bdb0947d9dd732e03cddca69531add3f247614e1",
+      "bytes": 6317
+    }
+  ]
+}

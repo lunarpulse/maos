@@ -432,6 +432,11 @@ pub const MAOS_ENV_REGISTRY: &[EnvVar] = &[
         stability: EnvStability::HarnessOnly,
     },
     EnvVar {
+        name: "MAOS_CRASH_POINT",
+        purpose: "Build-with-`crash-points`-only (Epic 43): the exact name of the one crash point the task harness arms; the Host prints `crash-point <name>` there and stops (kill points) or injects an I/O error (fault points). A build without the cargo feature never reads it",
+        stability: EnvStability::HarnessOnly,
+    },
+    EnvVar {
         name: "MAOS_BUTLER_PRINCIPAL",
         purpose: "The director's principal id a serving root binds its Butler's acceptance record to at boot, so `maosctl spirit pick` records into that principal's namespace; unset or blank ⇒ none bound and picks answer 409 `principal_unbound`; a set value must be non-empty with no `:` and no control character (the scene header's principal rule) — a non-UTF-8 or malformed value, or a `--scene` with a different principal, refuses the boot (Story 19-2 D-19-2-08 A)",
         stability: EnvStability::UserFacing,
@@ -923,7 +928,7 @@ pub const MAOS_ENV_REGISTRY: &[EnvVar] = &[
     },
     EnvVar {
         name: "MAOS_OPERATOR_POLICY_FILE",
-        purpose: "Cedar policy file the operator door authorizes every command against (separate Operator namespace, never the Spirit PDP policy); unset leaves the door refusing every command with 503 operator_unavailable, set but unreadable or invalid refuses the boot (Story 24.1)",
+        purpose: "Cedar policy file the operator door authorizes every command against (separate Operator namespace, never the Spirit PDP policy). With no approved snapshot (maos policy approve, Story 43.13): unset leaves the door refusing every command with 503 operator_unavailable, set but unreadable or invalid refuses the boot, and a valid file is served with a policy_unapproved warning unless an analysis refused it. With an approved snapshot the Host serves the snapshot and treats this file only as a candidate; unsetting it does not disable commands (Story 24.1, 43.13)",
         stability: EnvStability::UserFacing,
     },
     EnvVar {

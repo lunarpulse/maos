@@ -48,3 +48,51 @@ implementation_paths = [
 # rotation.rs, writer_task.rs, audit_key.rs, the error catalog, the failure-modes table, workflows) are NOT path-selected:
 # unrelated work touches them, and a branch forked before the freeze and merged later would fail for ever with no way
 # to fix history. They are covered by the subject pattern only.
+
+# E43 story 43.0 — the task crash golden set. The row is a draft until the operator freezes it: set `tree_sha256` to the
+# output of `cargo xtask check-fixture-frozen --print-digest task-crash-v1` and `state = "frozen"` in a later commit.
+# `generate.py --check` is the second reader (a frozen row keeps it); `--against-contract` runs while the row is a draft.
+[[fixture]]
+id = "task-crash-v1"
+family = "task-crash"
+version = 1
+path = "crates/maos-eval/fixtures/task-crash-v1"
+manifest = "manifest.json"
+tree_sha256 = "4a2ace1df42830c78e2a3528e35632d566e764705937221824650914dfe4d6cd"
+state = "frozen"
+dual_read = [
+  ["python3", "crates/maos-eval/fixtures/task-crash-v1/generate.py", "--check"],
+  ["python3", "crates/maos-eval/fixtures/task-crash-v1/tests/second_reader.py"],
+]
+complete_against = [
+  "python3",
+  "crates/maos-eval/fixtures/task-crash-v1/generate.py",
+  "--against-contract",
+  "_bmad-output/initiative-proven-composable-host/tickets/epic-43-durable-tasks-and-checked-ordering/arch-epic-epic-43-durable-tasks-and-checked-ordering/contract.yaml",
+]
+
+# Nothing of stories 43.1 to 43.15 is committed before the golden commit, and neither is story 43.0's own evaluator or
+# harness: the fixture commit comes first, the evaluator after it (contract `fixture.commit_order`). While the row is a
+# draft the golden commit is provisionally the commit that added the manifest; every commit below must be a strict
+# descendant of it. 43.12 and 43.13 are matched by subject so they too wait for it (AD-12).
+[[epic_order]]
+golden = "task-crash-v1"
+# feat(pch/43.2), feat(43.8), feat(epic-43.15), feat(pch/43.4-B); not 43.0, 43.16, 143.1 or the bare epic scope.
+subject_patterns = ['^\w+\((?:pch/|epic-)?43\.(?:1[0-5]|[1-9])(?:-?[A-Za-z][A-Za-z0-9]*)?\)!?:']
+# Paths new to Epic 43: the evaluator, its CLI, its tests and the baseline harness of this story, and the homes the
+# contract names for later stories (the task store, the formal model, the trace check, the crash suite).
+implementation_paths = [
+  "crates/maos-eval/src/task_crash",
+  "crates/maos-eval/src/bin/task_crash_eval.rs",
+  "crates/maos-eval/tests/task_crash_evaluator.rs",
+  "crates/maos-eval/tests/task_crash_kill.rs",
+  "crates/maos-eval/tests/task_crash.rs",
+  "crates/maos-bin/tests/task_crash_baseline_43_0.rs",
+  "docs/testing/e43-task-crash-baseline.md",
+  "crates/maos-task-store",
+  "docs/formal",
+  "xtask/src/check_trace.rs",
+]
+# Existing files these stories also change (directed_task.rs, installed_spirits.rs, native_task.rs, operator_door.rs,
+# main.rs, the log adapter, the failure-modes table) are NOT path-selected: unrelated work touches them and a branch
+# forked before the freeze would fail for ever. They are covered by the subject pattern only.

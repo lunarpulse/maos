@@ -511,6 +511,10 @@ fn claim_shell_turn(
     match port?.claim(frame, pid, generation) {
         Ok(found) => {
             if found.is_some() {
+                // The session loop has taken the frame for the runner: the last step before the Spirit sees it.
+                // The crash harness counts deliveries from this line, never from log rows.
+                #[cfg(feature = "crash-points")]
+                crate::crash_points::announce_delivery(frame.frame_id);
                 *bound = found;
             }
             None

@@ -1,0 +1,64 @@
+//! Crash points of the Host's intake (story 43.3). This module exists only with the cargo feature
+//! `crash-points`; a shipped build has no such symbol and no announce string, and
+//! `scripts/check-release-no-crash-points.sh` fails a release artifact that has one.
+//!
+//! A kill point prints `crash-point <name>` and stops the calling thread until the harness sends SIGKILL.
+//! It is armed by the environment variable `MAOS_CRASH_POINT` holding its exact name, the way the store's
+//! points (`task_store.accept.before_commit`, `task_store.commit.sync_fault`) are.
+
+/// Kill point: after the accept transaction is durable and before any audit row is appended.
+pub const ACCEPT_AFTER_STORE_COMMIT: &str = "accept.after_store_commit";
+/// Kill point: after the door's answer is handed to the response channel and before the enqueue wakes the pump,
+/// so no turn has started.
+pub const ACCEPT_AFTER_RESPONSE: &str = "accept.after_response";
+/// Kill point: after the first legacy task is imported and before the second.
+pub const MIGRATE_MID_IMPORT: &str = "migrate.mid_import";
+/// Kill point (story 43.4): after the append-once transaction of the acceptance row committed and before the
+/// marker `acceptance_logged` is set. The row's own transaction hook, `audit.append_once.before_commit`, is in the log.
+pub const AUDIT_APPEND_ONCE_AFTER_COMMIT: &str = "audit.append_once.after_commit";
+/// Kill point (story 43.4): after `acceptance_logged` is set and before the task is queued to its pump.
+pub const ACCEPT_AFTER_MARKER: &str = "accept.after_marker";
+/// Fault point (story 43.4): an injected I/O error at the append-once call of the acceptance row; the Host is not killed.
+pub const AUDIT_APPEND_ONCE_FAULT: &str = "audit.append_once.fault";
+/// Kill point (story 43.4): after the claim-retirement step named by the qualifier (`step=1`, `step=2`, `step=3`).
+pub const CLAIMS_RETIREMENT_STEP: &str = "claims.retirement_step";
+/// Kill point (story 43.5): after `begin_attempt` committed and before `mark_dispatching`.
+pub const ATTEMPT_AFTER_BEGIN_COMMIT: &str = "attempt.after_begin_commit";
+/// Kill point (story 43.5): as [`ATTEMPT_AFTER_BEGIN_COMMIT`], for the second attempt of one task.
+pub const ATTEMPT_SECOND_BEGIN_COMMIT: &str = "attempt.second_begin_commit";
+/// Kill point (story 43.5): after `mark_dispatching` committed and synced and before the router or `handle_task` is called.
+pub const DISPATCH_AFTER_MARKER: &str = "dispatch.after_marker";
+/// Kill point (story 43.5): as [`DISPATCH_AFTER_MARKER`]; the harness then expires the log segment holding the
+/// assignment row before it restarts the Host.
+pub const DISPATCH_AFTER_MARKER_THEN_EXPIRY: &str = "dispatch.after_marker_then_expiry";
+/// Kill point (story 43.5): after the second `mark_dispatching` of one task committed, before delivery.
+pub const ATTEMPT_SECOND_DISPATCH_MARKER_COMMIT: &str = "attempt.second_dispatch_marker_commit";
+/// Kill point (story 43.5): while the runner executes the turn, after the assignment was delivered.
+pub const RUNNER_MID_TURN: &str = "runner.mid_turn";
+
+/// Stop here if `point` is armed.
+pub fn kill_point(point: &str) {
+    maos_task_store::crash::kill_point(point);
+}
+
+/// Stop here if `point` is armed bare or with `qualifier` (`<point>:<qualifier>`).
+pub fn kill_point_with(point: &str, qualifier: &str) {
+    maos_task_store::crash::kill_point_with(point, qualifier);
+}
+
+/// Inject an I/O error here if `point` is armed (the process carries on).
+///
+/// # Errors
+/// The injected error, when the point is armed.
+pub fn fault_point(point: &str) -> std::io::Result<()> {
+    maos_task_store::crash::fault_point(point)
+}
+
+/// Print `task-delivery <id>` on standard output: the session loop has taken the frame whose id is `frame_id`
+/// (the attempt id) for the runner. The graded harness counts deliveries from these lines.
+pub fn announce_delivery(frame_id: [u8; 16]) {
+    use std::io::Write as _;
+    let mut out = std::io::stdout().lock();
+    let _ = writeln!(out, "task-delivery {}", ulid::Ulid::from_bytes(frame_id));
+    let _ = out.flush();
+}

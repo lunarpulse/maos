@@ -8,13 +8,11 @@
 //! and journal-read fault.
 //!
 //! **Plants (one site each; each is red against its test below; not run here):**
-//! * `directed_task.rs`, `replay_of`: `if live.as_ref().is_some_and(|(_, _, accepted)| !accepted) {`
-//!   → `if false {` — red: `a_retry_during_a_blocked_accept_write_is_never_a_success_and_a_failed_write_rolls_back`.
-//! * `operator_door.rs`, `replayed_ask`: `                if writing {` → `                if false {`
-//!   — red: `a_retry_while_the_completion_append_is_in_flight_is_pending_and_then_agrees_with_the_first_caller`.
-//! * `directed_task.rs`, `TaskLog::try_rows`: `.map_err(|error| error.to_string())` →
-//!   `.or_else(|_| Ok(Vec::new()))` — red:
-//!   `an_unreadable_journal_after_restart_refuses_admission_and_enqueues_no_second_task`.
+//! * `operator_door.rs`, `replayed_ask`: `        if writing {` → `        if false {` — red:
+//!   `a_failed_accept_row_ends_the_committed_task_once_and_the_key_replays_it` and
+//!   `a_retry_after_a_failed_completion_append_succeeds_by_its_own_row`.
+//! * `directed_task.rs`, `AcceptError::from_store`: map `Fenced` to `Conflict` — red:
+//!   `a_store_that_is_not_open_refuses_the_ask_and_queues_nothing`.
 //! * `operator_door.rs`, `a2a_task_owned_by`: `row["actor"] == actor_key` → `true` — red:
 //!   `an_outbound_task_stays_pollable_by_its_sender_alone_beyond_any_in_memory_window`.
 
@@ -61,7 +59,7 @@ fn code_of(outcome: &OperatorOutcome) -> &str {
 }
 
 #[test]
-fn a_retry_during_a_blocked_accept_write_is_never_a_success_and_a_failed_write_rolls_back() {
+fn a_failed_accept_row_ends_the_committed_task_once_and_the_key_replays_it() {
     let rig = ask_rig();
     let (_tasks, turns, faults) = install_gated_tasks(&rig);
     faults.accept.arm();
@@ -70,45 +68,35 @@ fn a_retry_during_a_blocked_accept_write_is_never_a_success_and_a_failed_write_r
     let port = Arc::clone(&rig.port);
     let first =
         std::thread::spawn(move || maos_control::submit_and_wait(&*port, &alice(), ask("k-r2-1")));
-    // Barrier AT the first ask's accept-row write: its task is provisional in memory only.
+    // Barrier AT the first ask's accept-row write: the task is already committed in the store.
     faults.accept.wait_entered();
 
-    let CommandAdmission::Replayed(retry) = rig.door.admit(&alice(), &ask("k-r2-1")) else {
-        panic!("a retry meeting a provisional accept is answered at admission");
-    };
-    assert!(
-        !matches!(retry, OperatorOutcome::Completed(_)),
-        "a provisional accept is never a replayed success: {retry:?}"
-    );
-    assert_eq!(code_of(&retry), "ask_in_progress");
-
-    // The write now fails: the first caller gets the typed log failure and nothing was queued.
+    // The row write now fails: the first caller gets the typed log failure and the task is ended
+    // `accept_audit_unavailable` without a turn.
     faults.accept.release();
     let SubmitOutcome::Completed(failed) = first.join().expect("first caller") else {
         panic!("the first ask finishes");
     };
     assert_eq!(code_of(&failed), "task_log_failed", "{failed:?}");
     std::thread::sleep(std::time::Duration::from_millis(200));
-    assert_eq!(turns.runs.load(Ordering::SeqCst), 0, "rolled back: no turn");
+    assert_eq!(turns.runs.load(Ordering::SeqCst), 0, "never delivered");
 
-    // Rollback is consistent: the same key is a clean first request now, and a real one.
+    // Design change (Story 43.3): the committed task is not rolled back. The same key within the
+    // window is that ended task, not a second one.
     faults.fail_accept.store(false, Ordering::SeqCst);
     let SubmitOutcome::Completed(OperatorOutcome::Completed(second)) =
         maos_control::submit_and_wait(&*rig.port, &alice(), ask("k-r2-1"))
     else {
-        panic!("the retry after a rolled-back accept is a fresh accept");
+        panic!("the retry of an ended task is a replay");
     };
-    assert_eq!(second["replayed"], false, "{second}");
-    wait_for("the one task's turn", || {
-        turns.runs.load(Ordering::SeqCst) == 1
-    });
+    assert_eq!(second["replayed"], true, "{second}");
+    assert_eq!(second["state"], "failed", "{second}");
     std::thread::sleep(std::time::Duration::from_millis(200));
-    assert_eq!(turns.runs.load(Ordering::SeqCst), 1, "exactly one task");
+    assert_eq!(turns.runs.load(Ordering::SeqCst), 0, "still no turn");
 }
 
 #[test]
-fn a_retry_while_the_completion_append_is_in_flight_is_pending_and_then_agrees_with_the_first_caller(
-) {
+fn a_retry_after_a_failed_completion_append_succeeds_by_its_own_row() {
     let rig = ask_rig();
     let (_tasks, turns) = install_log_tasks(&rig);
     rig.probe.completion.arm();
@@ -117,19 +105,10 @@ fn a_retry_while_the_completion_append_is_in_flight_is_pending_and_then_agrees_w
     let port = Arc::clone(&rig.port);
     let first =
         std::thread::spawn(move || maos_control::submit_and_wait(&*port, &alice(), ask("k-r2-2")));
-    // Barrier before the completion append: accepted, key row durable, receipt not.
+    // Barrier before the completion append: accepted, receipt not durable. A concurrent retry
+    // cannot be dispatched here: commands for one Spirit are serialised by the door.
     rig.probe.completion.wait_entered();
-
-    let CommandAdmission::Replayed(during) = rig.door.admit(&alice(), &ask("k-r2-2")) else {
-        panic!("a retry is answered at admission");
-    };
-    assert!(
-        !matches!(during, OperatorOutcome::Completed(_)),
-        "never Completed before the append outcome is known: {during:?}"
-    );
-    assert_eq!(code_of(&during), "ask_receipt_pending");
-
-    // The append fails: the first caller's incomplete-receipt failure and the retry agree.
+    // The append fails: the first caller gets the typed incomplete-receipt failure.
     rig.probe.completion.release();
     let SubmitOutcome::Completed(missing) = first.join().expect("first caller") else {
         panic!("the first ask finishes");
@@ -137,13 +116,16 @@ fn a_retry_while_the_completion_append_is_in_flight_is_pending_and_then_agrees_w
     let OperatorOutcome::ReceiptMissing { operation_id, .. } = &missing else {
         panic!("typed incomplete receipt, got {missing:?}");
     };
-    let CommandAdmission::Replayed(after) = rig.door.admit(&alice(), &ask("k-r2-2")) else {
-        panic!("a retry is answered at admission");
+    // Design change (Story 43.3): the original never wrote its row and is no longer pending, so
+    // the retry succeeds through its OWN completion row, which names the original operation.
+    rig.probe.fail_completion.store(false, Ordering::SeqCst);
+    let SubmitOutcome::Completed(OperatorOutcome::Completed(retry)) =
+        maos_control::submit_and_wait(&*rig.port, &alice(), ask("k-r2-2"))
+    else {
+        panic!("the retry succeeds");
     };
-    assert_eq!(after, missing, "the retry names the first call's operation");
-    assert!(
-        matches!(&after, OperatorOutcome::ReceiptMissing { operation_id: id, .. } if id == operation_id)
-    );
+    assert_eq!(retry["replayed"], true, "{retry}");
+    assert_eq!(retry["operation_id"], operation_id.as_str(), "{retry}");
     wait_for("the one task's turn", || {
         turns.runs.load(Ordering::SeqCst) == 1
     });
@@ -151,90 +133,147 @@ fn a_retry_while_the_completion_append_is_in_flight_is_pending_and_then_agrees_w
     assert_eq!(turns.runs.load(Ordering::SeqCst), 1, "never a second task");
 }
 
+/// A store that is not open (fenced, unreadable) refuses the ask with its typed code and queues
+/// nothing; absence of a key is never inferred from it.
 #[test]
-fn an_unreadable_journal_after_restart_refuses_admission_and_enqueues_no_second_task() {
-    let rig = ask_rig();
-    let (first_tasks, first_turns, _) = install_gated_tasks(&rig);
-    let SubmitOutcome::Completed(OperatorOutcome::Completed(first)) =
-        maos_control::submit_and_wait(&*rig.port, &alice(), ask("k-r2-3"))
-    else {
-        panic!("the first ask is accepted");
-    };
-    let task_id = first["task_id"].as_str().expect("task id").to_owned();
-    wait_for("the turn", || first_turns.runs.load(Ordering::SeqCst) == 1);
-    rig.drain();
+fn a_store_that_is_not_open_refuses_the_ask_and_queues_nothing() {
+    use maos_bin::directed_task::{DirectedTasks, TaskLimits, TaskStoreState};
+    use maos_task_store::StoreError;
+    for (error, code) in [
+        (
+            StoreError::Fenced {
+                reason: "planted".into(),
+            },
+            "task_store_fenced",
+        ),
+        (
+            StoreError::Unavailable("unreadable".into()),
+            "task_store_unavailable",
+        ),
+    ] {
+        let rig = ask_rig();
+        let host = Arc::new(LogHost {
+            log: maos_bin::directed_task::TaskLog::new(Arc::clone(&rig.world.transparency_log)),
+        });
+        let tasks = DirectedTasks::new(host, TaskStoreState::Refused(error), TaskLimits::default());
+        let turns = Arc::new(Turns::default());
+        tasks.register(SPIRIT, turns.clone());
+        rig.door.set_directed_tasks(Arc::clone(&tasks));
 
-    // Restart: a registry with no memory; the journal cannot be read.
-    first_tasks.shutdown();
-    let (second_tasks, second_turns, faults) = install_gated_tasks(&rig);
-    faults.fail_key_read.store(true, Ordering::SeqCst);
-
-    // Admission refuses: unknown state is not a first request.
-    let CommandAdmission::Replayed(refused) = rig.door.admit(&alice(), &ask("k-r2-3")) else {
-        panic!("an unreadable journal is refused at admission");
-    };
-    assert_eq!(code_of(&refused), "task_log_unreadable", "{refused:?}");
-    // The registry's own accept path refuses too (the door's lookup is not the only guard).
-    assert_eq!(
-        second_tasks
-            .accept_admitted(&alice(), SPIRIT, "do it", Some("k-r2-3"), None, "op-x")
-            .map(|accepted| accepted.task_id),
-        Err(AcceptError::KeyUnreadable)
-    );
-    std::thread::sleep(std::time::Duration::from_millis(300));
-    assert_eq!(
-        second_turns.runs.load(Ordering::SeqCst),
-        0,
-        "no second task"
-    );
-
-    // 'Not found' is reserved for a successful read: once readable, the key finds its task.
-    faults.fail_key_read.store(false, Ordering::SeqCst);
-    let CommandAdmission::Replayed(OperatorOutcome::Completed(replayed)) =
-        rig.door.admit(&alice(), &ask("k-r2-3"))
-    else {
-        panic!("a readable journal replays the earlier task");
-    };
-    assert_eq!(replayed["task_id"], task_id.as_str());
-    assert_eq!(replayed["replayed"], true);
-    assert_eq!(second_turns.runs.load(Ordering::SeqCst), 0);
+        let SubmitOutcome::Completed(refused) =
+            maos_control::submit_and_wait(&*rig.port, &alice(), ask("k-r2-3"))
+        else {
+            panic!("the ask finishes");
+        };
+        assert_eq!(code_of(&refused), code, "{refused:?}");
+        if code == "task_store_fenced" {
+            // A fence raised after the commit can leave the task committed: the refusal does not claim otherwise.
+            let OperatorOutcome::Failed { detail, .. } = &refused else {
+                panic!("a typed failure, got {refused:?}");
+            };
+            assert!(detail.contains("may exist"), "{detail}");
+            assert!(!detail.contains("nothing was queued"), "{detail}");
+        }
+        assert_eq!(
+            tasks
+                .accept_admitted(&alice(), SPIRIT, "do it", Some("k-r2-3"), None, "op-x")
+                .map(|accepted| accepted.task_id),
+            Err(AcceptError::Store { code })
+        );
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        assert_eq!(turns.runs.load(Ordering::SeqCst), 0, "nothing was queued");
+    }
 }
 
-/// The same refusal when the REAL `TaskLog` query fails (no wrapper fault): the journal's
-/// table is unreadable after the restart, so the failure surfaces from inside `try_rows`.
+/// An identical retry of a committed ask is answered with its original task whatever the Spirit's state is now (paused, unloaded), for
+/// the same actor only: another actor's key lookup never sees it, and a new key on a paused Spirit is still refused.
 #[test]
-fn a_journal_whose_real_query_fails_after_restart_refuses_admission_and_enqueues_no_second_task() {
-    let rig = ask_rig();
-    let (first_tasks, first_turns) = install_log_tasks(&rig);
-    let SubmitOutcome::Completed(OperatorOutcome::Completed(_)) =
-        maos_control::submit_and_wait(&*rig.port, &alice(), ask("k-r2-4"))
+fn an_identical_retry_is_answered_while_the_spirit_is_paused_for_its_own_actor_only() {
+    let rig = sso_rig(
+        [
+            permit(&alice(), "task.ask", &format!("spirit:{SPIRIT}")),
+            permit(&bob(), "task.ask", &format!("spirit:{SPIRIT}")),
+            permit(&alice(), "spirit.pause", &format!("spirit:{SPIRIT}")),
+            permit(&alice(), "spirit.unload", &format!("spirit:{SPIRIT}")),
+        ]
+        .concat(),
+    );
+    let (_tasks, turns) = install_log_tasks(&rig);
+    let SubmitOutcome::Completed(OperatorOutcome::Completed(first)) =
+        maos_control::submit_and_wait(&*rig.port, &alice(), ask("k-paused"))
     else {
         panic!("the first ask is accepted");
     };
-    wait_for("the turn", || first_turns.runs.load(Ordering::SeqCst) == 1);
-    rig.drain();
-
-    first_tasks.shutdown();
-    let (second_tasks, second_turns) = install_log_tasks(&rig);
-    rig.db()
-        .execute_batch("ALTER TABLE transparency_log RENAME TO transparency_log_unreadable")
-        .expect("make the journal table unreadable");
-
-    let CommandAdmission::Replayed(refused) = rig.door.admit(&alice(), &ask("k-r2-4")) else {
-        panic!("an unreadable journal is refused at admission");
+    wait_for("the one turn", || turns.runs.load(Ordering::SeqCst) == 1);
+    let SubmitOutcome::Completed(OperatorOutcome::Completed(_)) = maos_control::submit_and_wait(
+        &*rig.port,
+        &alice(),
+        OperatorCommand::Pause {
+            spirit_id: SPIRIT.into(),
+        },
+    ) else {
+        panic!("the Spirit pauses");
     };
-    assert_eq!(code_of(&refused), "task_log_unreadable", "{refused:?}");
-    assert_eq!(
-        second_tasks
-            .accept_admitted(&alice(), SPIRIT, "do it", Some("k-r2-4"), None, "op-y")
-            .map(|accepted| accepted.task_id),
-        Err(AcceptError::KeyUnreadable)
+
+    let SubmitOutcome::Completed(OperatorOutcome::Completed(retry)) =
+        maos_control::submit_and_wait(&*rig.port, &alice(), ask("k-paused"))
+    else {
+        panic!("the retry is answered although the Spirit is paused");
+    };
+    assert_eq!(retry["replayed"], true, "{retry}");
+    assert_eq!(retry["task_id"], first["task_id"], "{retry}");
+    assert_eq!(retry["operation_id"], first["operation_id"], "{retry}");
+
+    // A key nobody used is a new ask and meets the paused Spirit; another actor's own key does not see alice's task.
+    for (who, key) in [(alice(), "k-new"), (bob(), "k-paused")] {
+        let SubmitOutcome::Completed(refused) =
+            maos_control::submit_and_wait(&*rig.port, &who, ask(key))
+        else {
+            panic!("the ask finishes");
+        };
+        assert_eq!(code_of(&refused), "spirit_not_running", "{refused:?}");
+    }
+
+    // Unloaded, the retry is still its task: the key is formed from the Spirit's name, not from a loaded Spirit.
+    let SubmitOutcome::Completed(OperatorOutcome::Completed(_)) = maos_control::submit_and_wait(
+        &*rig.port,
+        &alice(),
+        OperatorCommand::Unload {
+            spirit_id: SPIRIT.into(),
+        },
+    ) else {
+        panic!("the Spirit unloads");
+    };
+    let SubmitOutcome::Completed(OperatorOutcome::Completed(gone)) =
+        maos_control::submit_and_wait(&*rig.port, &alice(), ask("k-paused"))
+    else {
+        panic!("the retry is answered although the Spirit is unloaded");
+    };
+    assert_eq!(gone["task_id"], first["task_id"], "{gone}");
+    assert_eq!(turns.runs.load(Ordering::SeqCst), 1, "no second turn");
+}
+
+/// A task read on a store that cannot be read is the store's typed code, never "no such task": a poller must not
+/// conclude the task is gone.
+#[test]
+fn a_task_read_on_an_unreadable_store_is_the_stores_code_not_not_found() {
+    use maos_bin::directed_task::{DirectedTasks, TaskLimits, TaskStoreState};
+    use maos_task_store::StoreError;
+    let rig = ask_rig();
+    let host = Arc::new(LogHost {
+        log: maos_bin::directed_task::TaskLog::new(Arc::clone(&rig.world.transparency_log)),
+    });
+    let tasks = DirectedTasks::new(
+        host,
+        TaskStoreState::Refused(StoreError::Fenced {
+            reason: "planted".into(),
+        }),
+        TaskLimits::default(),
     );
-    std::thread::sleep(std::time::Duration::from_millis(300));
+    rig.door.set_directed_tasks(Arc::clone(&tasks));
     assert_eq!(
-        second_turns.runs.load(Ordering::SeqCst),
-        0,
-        "no second task"
+        rig.port.task_status(&alice(), "01JANYTASK0000000000000000"),
+        Err("task_store_fenced".to_owned())
     );
 }
 

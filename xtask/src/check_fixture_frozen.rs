@@ -1749,6 +1749,13 @@ mod tests {
             "feat(36.1): x",
             "feat(epic-36.7): x",
             "fix(pch/36.3)!: x",
+            "feat(pch/43.1): x",
+            "feat(pch/43.2): x",
+            "feat(43.8): x",
+            "feat(epic-43.15): x",
+            "feat(pch/43.10): x",
+            "feat(pch/43.4-B): x",
+            "fix(pch/43.12)!: x",
         ] {
             assert!(hits(yes), "{yes}");
         }
@@ -1759,9 +1766,73 @@ mod tests {
             "feat(pch/136.1): x",
             "feat(136.1): x",
             "feat(pch/36.8): x",
+            "test(pch/43.0): x",
+            "docs(pch/43): x",
+            "feat(pch/43.16): x",
+            "feat(pch/143.1): x",
+            "feat(143.1): x",
+            "feat(pch/43.100): x",
         ] {
             assert!(!hits(no), "{no}");
         }
+    }
+
+    /// The registered Epic 43 rule makes story 43.0's own evaluator wait for its fixture: an evaluator commit
+    /// before the commit that added the manifest is an order violation, and the right order is clean.
+    #[test]
+    fn the_registered_task_crash_rule_rejects_an_evaluator_committed_before_its_fixture() {
+        let text = fs::read_to_string(
+            std::env::current_dir()
+                .unwrap()
+                .join("frozen-fixtures.toml"),
+        )
+        .unwrap();
+        let register: Register = toml::from_str(&text).unwrap();
+        let rule = register
+            .epic_order
+            .iter()
+            .find(|o| o.golden == "task-crash-v1")
+            .expect("the task-crash order rule is registered");
+        let evaluator = rule
+            .implementation_paths
+            .iter()
+            .find(|p| p.ends_with("task_crash_eval.rs"))
+            .expect("the rule lists the evaluator's command");
+        let body = format!(
+            "subject_patterns = {:?}\nimplementation_paths = {:?}\n",
+            rule.subject_patterns, rule.implementation_paths
+        );
+        let publish = |repo: &Repo| {
+            repo.fixture("task-crash-v1", "fx/tc");
+            repo.put(
+                REGISTER,
+                &Repo::reg_text(
+                    &[("task-crash-v1", "1", "fx/tc", "", "draft")],
+                    Some(&body),
+                    EXIT0,
+                    "",
+                ),
+            );
+            repo.commit("fixture");
+        };
+
+        let late = Repo::new();
+        late.put(evaluator, "fn main() {}\n");
+        late.commit("evaluator first");
+        publish(&late);
+        let found = late.finds("order-violation");
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert!(
+            found[0].detail.contains("evaluator first"),
+            "{:?}",
+            found[0]
+        );
+
+        let right = Repo::new();
+        publish(&right);
+        right.put(evaluator, "fn main() {}\n");
+        right.commit("evaluator second");
+        assert_eq!(right.rules(), Vec::<&str>::new());
     }
 
     /// A draft fixture with an order rule, then two branches `old` and `old2` that start before the freeze, and the

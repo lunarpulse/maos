@@ -32,6 +32,15 @@
 //!    domain. `wit-bindgen` in particular must not be a build-time dep of
 //!    kernel/domain (it would pull `wasmtime`-adjacent code generation into the
 //!    frozen closure).
+//!
+//! # Host binary (Story 43.12, R13)
+//!
+//! The symbolic policy analyser (`cedar-policy-symcc`, which drives a `cvc5`
+//! executable) lives only in the out-of-process `policy-check` tool
+//! (`maos-policy-check`). The Host binary `maos-bin` links neither the analyser,
+//! nor a cvc5 binding, nor the tool crate: `HOST_CHECKED_CRATES` is held to
+//! `HOST_FORBIDDEN_CRATES` the same way the kernel trees are held to
+//! `FORBIDDEN_CRATES`.
 
 use std::process::Command;
 
@@ -59,6 +68,9 @@ const FORBIDDEN_CRATES: &[&str] = &[
     "cedar-policy-core",
     "cedar-policy-validator",
     "cedar-policy-formatter",
+    // Story 43.12 — the symbolic analyser and its tool never reach the kernel either.
+    "cedar-policy-symcc",
+    "maos-policy-check",
     // Daemon-owned credential/proxy transport never enters the frozen closure.
     "maos-egress",
     // 21-5: the FR20 buffer crate is composed at the root; the kernel reaches it only through the domain port.
@@ -68,6 +80,13 @@ const FORBIDDEN_CRATES: &[&str] = &[
 
 /// Trees whose transitive closure must exclude every FORBIDDEN_CRATES entry.
 const CHECKED_CRATES: &[&str] = &["maos-kernel-core", "maos-domain"];
+
+/// Crates that MUST NOT appear in the Host binary's transitive closure (Story 43.12, R13):
+/// the symbolic analyser, any cvc5 binding and the out-of-process tool that links them.
+const HOST_FORBIDDEN_CRATES: &[&str] = &["cedar-policy-symcc", "cvc5", "maos-policy-check"];
+
+/// Trees whose transitive closure must exclude every HOST_FORBIDDEN_CRATES entry.
+const HOST_CHECKED_CRATES: &[&str] = &["maos-bin"];
 
 /// Report from the dependency-closure check for a single crate tree.
 #[derive(Debug, Clone, serde::Serialize)]
@@ -85,7 +104,10 @@ pub struct Report {
 pub fn run(json: bool) -> Result<(), String> {
     let mut reports: Vec<(&str, Report)> = Vec::new();
     for crate_name in CHECKED_CRATES {
-        reports.push((crate_name, check_tree(crate_name)?));
+        reports.push((crate_name, check_tree(crate_name, FORBIDDEN_CRATES)?));
+    }
+    for crate_name in HOST_CHECKED_CRATES {
+        reports.push((crate_name, check_tree(crate_name, HOST_FORBIDDEN_CRATES)?));
     }
     let overall_passed = reports.iter().all(|(_, r)| r.passed);
 
@@ -152,8 +174,8 @@ struct TreeReport {
     violations: Vec<String>,
 }
 
-/// Run `cargo tree -p <crate>` and scan the output for forbidden crates.
-fn check_tree(crate_name: &str) -> Result<Report, String> {
+/// Run `cargo tree -p <crate>` and scan the output for the `forbidden` crates.
+fn check_tree(crate_name: &str, forbidden: &[&str]) -> Result<Report, String> {
     // `--all-features` surfaces cfg-gated deps; `--edges all` includes build +
     // dev edges so a `[dev-dependencies]` or `#[cfg(test)]` import of a
     // forbidden crate cannot slip through (AC1 review §2 NON-NEGOTIABLE gate).
@@ -177,12 +199,12 @@ fn check_tree(crate_name: &str) -> Result<Report, String> {
     }
 
     let stdout = String::from_utf8_lossy(&output.stdout);
-    Ok(scan_tree_output(&stdout))
+    Ok(scan_tree_output(&stdout, forbidden))
 }
 
-/// Scan a `cargo tree --prefix none` output for forbidden crates.  Extracted so
+/// Scan a `cargo tree --prefix none` output for the `forbidden` crates.  Extracted so
 /// a RED vector can feed a fake closure and prove the gate DETECTS a leak.
-pub fn scan_tree_output(stdout: &str) -> Report {
+pub fn scan_tree_output(stdout: &str, forbidden: &[&str]) -> Report {
     let mut violations = Vec::new();
     for line in stdout.lines() {
         let trimmed = line.trim();
@@ -191,7 +213,7 @@ pub fn scan_tree_output(stdout: &str) -> Report {
         }
         let crate_name = trimmed.split_whitespace().next().unwrap_or("");
         let base_name = crate_name.split('+').next().unwrap_or(crate_name);
-        if FORBIDDEN_CRATES.contains(&base_name) && !violations.contains(&base_name.to_string()) {
+        if forbidden.contains(&base_name) && !violations.contains(&base_name.to_string()) {
             violations.push(base_name.to_string());
         }
     }
@@ -234,6 +256,39 @@ mod tests {
     }
 
     #[test]
+    fn the_host_tree_is_checked_for_the_analyser_and_its_tool() {
+        assert_eq!(HOST_CHECKED_CRATES, &["maos-bin"]);
+        for name in ["cedar-policy-symcc", "cvc5", "maos-policy-check"] {
+            assert!(HOST_FORBIDDEN_CRATES.contains(&name), "{name}");
+        }
+        // The Host links the Cedar evaluator: only the analyser is forbidden, not the engine.
+        assert!(!HOST_FORBIDDEN_CRATES.contains(&"cedar-policy"));
+    }
+
+    #[test]
+    fn host_tree_with_the_analyser_reds_and_a_clean_host_tree_passes() {
+        let leaking =
+            "maos-bin v1.1.0\nmaos-pdp v1.1.0\ncedar-policy v4.16.0\ncedar-policy-symcc v0.10.0\n";
+        let report = scan_tree_output(leaking, HOST_FORBIDDEN_CRATES);
+        assert!(!report.passed, "symcc in the Host closure must RED");
+        assert_eq!(report.violations, vec!["cedar-policy-symcc".to_string()]);
+
+        let tool_edge = "maos-bin v1.1.0\nmaos-policy-check v1.1.0\n";
+        assert!(!scan_tree_output(tool_edge, HOST_FORBIDDEN_CRATES).passed);
+
+        let clean =
+            "maos-bin v1.1.0\nmaos-pdp v1.1.0\ncedar-policy v4.16.0\ncedar-policy-core v4.16.0\n";
+        assert!(scan_tree_output(clean, HOST_FORBIDDEN_CRATES).passed);
+    }
+
+    #[test]
+    fn the_kernel_trees_also_refuse_the_analyser() {
+        let leaking = "maos-kernel-core v1.1.0\ncedar-policy-symcc v0.10.0\n";
+        let report = scan_tree_output(leaking, FORBIDDEN_CRATES);
+        assert_eq!(report.violations, vec!["cedar-policy-symcc".to_string()]);
+    }
+
+    #[test]
     fn clean_tree_line_not_flagged() {
         // Simulate parsing logic on a clean line
         let line = "maos-domain v0.5.0";
@@ -266,7 +321,7 @@ maos-domain v0.5.0\n\
 tokio-postgres v0.7.10\n\
 maos-audit v0.5.0\n\
 pgvector v0.4.0\n";
-        let report = scan_tree_output(fake);
+        let report = scan_tree_output(fake, FORBIDDEN_CRATES);
         assert!(!report.passed, "must RED");
         assert!(report.violations.contains(&"tokio-postgres".to_string()));
         assert!(report.violations.contains(&"pgvector".to_string()));
@@ -275,7 +330,7 @@ pgvector v0.4.0\n";
     #[test]
     fn scan_clean_closure_green() {
         let fake = "maos-kernel-core v0.5.0\nmaos-domain v0.5.0\nmaos-audit v0.5.0\n";
-        let report = scan_tree_output(fake);
+        let report = scan_tree_output(fake, FORBIDDEN_CRATES);
         assert!(report.passed);
         assert!(report.violations.is_empty());
     }
@@ -289,7 +344,7 @@ maos-domain v0.5.0\n\
 wasmtime v21.0.0\n\
 wasmtime-wasi v21.0.0\n\
 wit-bindgen v0.20.0\n";
-        let report = scan_tree_output(fake);
+        let report = scan_tree_output(fake, FORBIDDEN_CRATES);
         assert!(!report.passed, "a WASM leak in domain must RED");
         assert!(report.violations.contains(&"wasmtime".to_string()));
         assert!(report.violations.contains(&"wasmtime-wasi".to_string()));
@@ -299,7 +354,7 @@ wit-bindgen v0.20.0\n";
     #[test]
     fn scan_kernel_tree_wasm_leak_red() {
         let fake = "maos-kernel-core v0.5.0\nwasmtime v21.0.0\n";
-        let report = scan_tree_output(fake);
+        let report = scan_tree_output(fake, FORBIDDEN_CRATES);
         assert!(!report.passed);
         assert!(report.violations.contains(&"wasmtime".to_string()));
     }
@@ -307,7 +362,7 @@ wit-bindgen v0.20.0\n";
     #[test]
     fn scan_clean_domain_tree_green() {
         let fake = "maos-domain v0.5.0\nmaos-audit v0.5.0\nserde v1.0.0\n";
-        let report = scan_tree_output(fake);
+        let report = scan_tree_output(fake, FORBIDDEN_CRATES);
         assert!(report.passed);
         assert!(report.violations.is_empty());
     }

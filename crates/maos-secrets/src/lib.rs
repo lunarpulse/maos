@@ -441,9 +441,21 @@ const MAGIC: &[u8; 8] = b"MAOSKMS1";
 const NONCE_LEN: usize = 12;
 const DATA_KEY_LEN: usize = 32;
 
-#[derive(Debug, Clone)]
+/// The local master key. It is wiped when dropped, cannot be cloned and never appears in `Debug` output.
 pub struct LocalMasterKeyKms {
     master_key: [u8; DATA_KEY_LEN],
+}
+
+impl std::fmt::Debug for LocalMasterKeyKms {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("LocalMasterKeyKms").finish_non_exhaustive()
+    }
+}
+
+impl Drop for LocalMasterKeyKms {
+    fn drop(&mut self) {
+        zeroize::Zeroize::zeroize(&mut self.master_key);
+    }
 }
 
 impl LocalMasterKeyKms {
@@ -481,6 +493,10 @@ impl KeyManagementPort for LocalMasterKeyKms {
     }
 }
 
+/// The associated data of every row sealed by [`seal_at_rest`]. Fixed, so a ciphertext sealed by that
+/// function opens in any row; callers that need a ciphertext tied to its row use [`seal_at_rest_bound`].
+const AT_REST_AAD: &[u8] = b"maos.at-rest.v1";
+
 /// Seal an adapter-store row with an envelope data key wrapped by KMS.
 pub fn seal_at_rest(
     kms: &dyn KeyManagementPort,
@@ -495,28 +511,51 @@ pub fn seal_at_rest(
 
     #[cfg(not(feature = "kms-fault-inject"))]
     {
-        if !kms.is_healthy() {
-            return Err(KmsError::Unavailable("KMS is unhealthy".to_string()));
-        }
-        let data_key = random_data_key()?;
-        let wrapped_data_key = kms.wrap_data_key(&data_key)?;
-        let row_nonce = random_nonce()?;
-        let ciphertext = crypto
-            .seal_for_export(&data_key, &row_nonce, b"maos.at-rest.v1", plaintext)
-            .map_err(|e| KmsError::Crypto(e.to_string()))?;
-
-        let wrapped_len = u16::try_from(wrapped_data_key.len())
-            .map_err(|_| KmsError::MalformedPayload("wrapped key too large"))?;
-        let mut out = Vec::with_capacity(
-            MAGIC.len() + 2 + wrapped_data_key.len() + NONCE_LEN + ciphertext.len(),
-        );
-        out.extend_from_slice(MAGIC);
-        out.extend_from_slice(&wrapped_len.to_be_bytes());
-        out.extend_from_slice(&wrapped_data_key);
-        out.extend_from_slice(&row_nonce);
-        out.extend_from_slice(&ciphertext);
-        Ok(out)
+        seal_envelope(kms, crypto, AT_REST_AAD, plaintext)
     }
+}
+
+/// [`seal_at_rest`] with caller-chosen associated data: the AEAD tag covers `aad`, so the sealed bytes
+/// open only under the same `aad`. A caller binds the identity of the row (for example its id, kind and
+/// schema version) so a ciphertext copied into another row, or another column of the same row, fails to
+/// open. The envelope layout is the one [`seal_at_rest`] writes; only the associated data differs.
+///
+/// Unlike [`seal_at_rest`] this has no `kms-fault-inject` passthrough: it never returns plaintext.
+pub fn seal_at_rest_bound(
+    kms: &dyn KeyManagementPort,
+    crypto: &dyn CryptoProvider,
+    aad: &[u8],
+    plaintext: &[u8],
+) -> Result<Vec<u8>, KmsError> {
+    seal_envelope(kms, crypto, aad, plaintext)
+}
+
+fn seal_envelope(
+    kms: &dyn KeyManagementPort,
+    crypto: &dyn CryptoProvider,
+    aad: &[u8],
+    plaintext: &[u8],
+) -> Result<Vec<u8>, KmsError> {
+    if !kms.is_healthy() {
+        return Err(KmsError::Unavailable("KMS is unhealthy".to_string()));
+    }
+    let data_key = random_data_key()?;
+    let wrapped_data_key = kms.wrap_data_key(&data_key)?;
+    let row_nonce = random_nonce()?;
+    let ciphertext = crypto
+        .seal_for_export(&data_key, &row_nonce, aad, plaintext)
+        .map_err(|e| KmsError::Crypto(e.to_string()))?;
+
+    let wrapped_len = u16::try_from(wrapped_data_key.len())
+        .map_err(|_| KmsError::MalformedPayload("wrapped key too large"))?;
+    let mut out =
+        Vec::with_capacity(MAGIC.len() + 2 + wrapped_data_key.len() + NONCE_LEN + ciphertext.len());
+    out.extend_from_slice(MAGIC);
+    out.extend_from_slice(&wrapped_len.to_be_bytes());
+    out.extend_from_slice(&wrapped_data_key);
+    out.extend_from_slice(&row_nonce);
+    out.extend_from_slice(&ciphertext);
+    Ok(out)
 }
 
 /// Opt-in at-rest seal posture.
@@ -549,17 +588,30 @@ pub fn seal_at_rest_opt(
 /// matching inverse. A future FIPS/HSM provider substitution would need a
 /// matching additive open path (deferred, tracked by ADR-051).
 pub fn open_at_rest(kms: &dyn KeyManagementPort, sealed: &[u8]) -> Result<Vec<u8>, KmsError> {
+    open_envelope(kms, AT_REST_AAD, sealed)
+}
+
+/// Open bytes sealed by [`seal_at_rest_bound`] under the same `aad`. Bytes sealed under other associated
+/// data, including every row sealed by [`seal_at_rest`], fail with a crypto error.
+pub fn open_at_rest_bound(
+    kms: &dyn KeyManagementPort,
+    aad: &[u8],
+    sealed: &[u8],
+) -> Result<Vec<u8>, KmsError> {
+    open_envelope(kms, aad, sealed)
+}
+
+fn open_envelope(
+    kms: &dyn KeyManagementPort,
+    aad: &[u8],
+    sealed: &[u8],
+) -> Result<Vec<u8>, KmsError> {
     if !kms.is_healthy() {
         return Err(KmsError::Unavailable("KMS is unhealthy".to_string()));
     }
     let parsed = ParsedSealedPayload::parse(sealed)?;
     let data_key = kms.unwrap_data_key(parsed.wrapped_data_key)?;
-    open_aead(
-        &data_key,
-        parsed.row_nonce,
-        b"maos.at-rest.v1",
-        parsed.ciphertext,
-    )
+    open_aead(&data_key, parsed.row_nonce, aad, parsed.ciphertext)
 }
 
 struct ParsedSealedPayload<'a> {

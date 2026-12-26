@@ -976,6 +976,20 @@ impl OperatorDoor {
         let _ = self.0.admission.set(admission);
     }
 
+    /// Story 43.13 — the one Transparency Log row of a boot that says which operator policy it
+    /// serves (source, policy digest, matrix digest, analyser version), so a restored or replaced
+    /// snapshot leaves a trace. It carries digests and codes, never policy text.
+    pub fn record_policy_boot(&self, row: &serde_json::Value) {
+        let _ = self.0.transparency_log.insert_frame_event(
+            maos_kernel_core::iac::transparency_log::FrameKind::CapabilityInvocation,
+            self.0.daemon_pid,
+            None,
+            "operator.policy_boot",
+            row.to_string().as_bytes(),
+            maos_domain::invariants::i3::FrameOrigin::Kernel,
+        );
+    }
+
     /// Story 24.1 — the installed operator admission, for the daemon's own surfaces (the shell
     /// authenticates its caller through it). `None` until installed.
     pub fn operator_admission(&self) -> Option<Arc<crate::operator_wiring::OperatorAdmission>> {
@@ -3487,6 +3501,47 @@ impl DoorInner {
         actor: &OperatorPrincipal,
         operation_id: &str,
     ) -> OperatorOutcome {
+        // An identical retry is answered from the store before the Spirit is looked up or its state is read: a
+        // client that lost its acknowledgement gets its committed task back even when the Spirit is now paused,
+        // quarantined or unloaded (the key's scope is the actor, the Spirit's name and the key: no loaded Spirit is
+        // needed to form it). Only this actor's own key for this Spirit can match.
+        if let (Some(_), Some(tasks), false) = (
+            idempotency_key,
+            installed(&self.directed_tasks),
+            text.trim().is_empty(),
+        ) {
+            let replay = {
+                let (tasks, spirit_id, text, key, assertion, actor) = (
+                    Arc::clone(&tasks),
+                    spirit_id.to_owned(),
+                    text.to_owned(),
+                    idempotency_key.map(str::to_owned),
+                    assertion.cloned(),
+                    actor.clone(),
+                );
+                tokio::task::spawn_blocking(move || {
+                    tasks.replay_admitted(
+                        &actor,
+                        &spirit_id,
+                        &text,
+                        key.as_deref(),
+                        assertion.as_ref(),
+                    )
+                })
+                .await
+            };
+            match replay {
+                Ok(Ok(Some(accepted))) => return self.replayed_ask(spirit_id, &accepted),
+                Ok(Ok(None)) => {}
+                Ok(Err(error)) => return Self::ask_refusal(spirit_id, error),
+                Err(error) => {
+                    return OperatorOutcome::Failed {
+                        code: "task_accept_failed".into(),
+                        detail: error.to_string(),
+                    }
+                }
+            }
+        }
         let Some(pid) = self.scheduler.resolve_pid(spirit_id) else {
             return Self::spirit_not_loaded(spirit_id);
         };
@@ -3573,42 +3628,56 @@ impl DoorInner {
             }
         };
         match accepted {
-            Ok(accepted) if accepted.replayed => self.replayed_ask(
-                actor,
-                spirit_id,
-                idempotency_key,
-                &accepted.task_id,
-                accepted.state,
-                accepted.earlier.as_ref(),
-            ),
+            Ok(accepted) if accepted.replayed => self.replayed_ask(spirit_id, &accepted),
             Ok(accepted) => OperatorOutcome::Completed(serde_json::json!({
                 "task_id": accepted.task_id,
                 "spirit_id": spirit_id,
                 "state": accepted.state.as_str(),
                 "replayed": false,
+                "operation_id": accepted.operation_id,
             })),
-            Err(crate::directed_task::AcceptError::NotDirectable) => {
+            Err(error) => Self::ask_refusal(spirit_id, error),
+        }
+    }
+
+    /// The typed answer of an `ask` the registry refused; none of them queued a task.
+    fn ask_refusal(spirit_id: &str, error: crate::directed_task::AcceptError) -> OperatorOutcome {
+        match error {
+            crate::directed_task::AcceptError::NotDirectable => {
                 Self::not_directable(spirit_id, "no task pump serves it")
             }
-            Err(crate::directed_task::AcceptError::QueueFull { scope, limit }) => Self::conflict(
+            crate::directed_task::AcceptError::QueueFull { scope, limit } => Self::conflict(
                 "task_queue_full",
                 format!("the {scope} task queue holds {limit} queued tasks; retry later"),
             ),
-            Err(crate::directed_task::AcceptError::ShuttingDown) => Self::conflict(
+            crate::directed_task::AcceptError::ShuttingDown => Self::conflict(
                 "host_stopping",
                 "the Host is stopping and accepts no new task; retry on its successor",
             ),
-            Err(crate::directed_task::AcceptError::Log(error)) => OperatorOutcome::Failed {
+            crate::directed_task::AcceptError::Log(error) => OperatorOutcome::Failed {
                 code: "task_log_failed".into(),
-                detail: format!("{error}; nothing was queued"),
+                detail: format!("{error}; the task was not delivered"),
             },
             // Typed, and no echo of the assertion or of why it failed (Story 23-2 AC3).
-            Err(crate::directed_task::AcceptError::AssertionInvalid) => OperatorOutcome::Invalid {
+            crate::directed_task::AcceptError::AssertionInvalid => OperatorOutcome::Invalid {
                 code: "sso_assertion_invalid".into(),
                 detail: "the carried assertion was refused; nothing was queued".into(),
             },
-            Err(crate::directed_task::AcceptError::KeyPending) => Self::ask_in_progress(),
-            Err(crate::directed_task::AcceptError::KeyUnreadable) => Self::ask_key_unreadable(),
+            // The key names a different request (Story 43.3): never answered from a replay.
+            crate::directed_task::AcceptError::Conflict => Self::conflict(
+                "key_conflict",
+                "this idempotency key already names a different request; nothing was queued",
+            ),
+            // The store's own typed code: fenced, unavailable, full, no usable key, an erased key.
+            crate::directed_task::AcceptError::Store { code } => OperatorOutcome::Failed {
+                code: code.into(),
+                // A fence raised after the commit (the durability check) can leave the task committed
+                // though this answer is a refusal: a retry with the same key finds it once the fence is cleared.
+                detail: "the task store refused this ask; nothing was acknowledged, and a task whose commit \
+                         could not be confirmed (task_store_fenced) may exist: retry with the same key \
+                         once the fence is cleared"
+                    .into(),
+            },
         }
     }
 
@@ -3783,100 +3852,48 @@ impl DoorInner {
             .is_some_and(|row| row["verb"] == "a2a-send" && row["actor"] == actor_key)
     }
 
-    /// The answer to a keyed ask this actor already accepted, built from the audit trail: the
-    /// original task and operation and the task's state. An earlier accept whose completion
-    /// receipt never became durable is NEVER answered as a success: while its command is still
-    /// appending the receipt the answer is pending (the append may yet fail), and once the
-    /// append has failed it is the same incomplete-receipt failure the first call got, naming
-    /// the original operation id.
+    /// The answer to a keyed ask the store recognised as an identical retry: the original task, the
+    /// ORIGINAL operation id and the task's state and replay window, all from the store. The receipt
+    /// is reconciled by the original operation id: while that operation is still appending its
+    /// completion row (`ask_receipts_pending` holds it from before its accept until its row is
+    /// appended or failed) the answer is the retryable `ask_receipt_pending`. Once nothing is
+    /// appending, the original either wrote its row or never will (the daemon died, or the row
+    /// write failed): either way this retry succeeds, and its own completion row, written by the
+    /// command runner, names the original operation. `ReceiptMissing` remains only for the retry's
+    /// own failed row write.
     fn replayed_ask(
         &self,
-        actor: &OperatorPrincipal,
         spirit_id: &str,
-        key: Option<&str>,
-        task_id: &str,
-        state: crate::directed_task::TaskState,
-        earlier: Option<&crate::directed_task::KeyReceipt>,
+        accepted: &crate::directed_task::Accepted,
     ) -> OperatorOutcome {
-        let operation_id = earlier.and_then(|receipt| receipt.operation_id.clone());
-        if let (Some(receipt), Some(operation_id)) = (earlier, &operation_id) {
-            if !receipt.receipt_complete {
-                let writing = self
-                    .ask_receipts_pending
-                    .lock()
-                    .unwrap_or_else(|error| error.into_inner())
-                    .contains(operation_id);
-                if writing {
-                    return Self::conflict(
-                        "ask_receipt_pending",
-                        format!(
-                            "operation {operation_id} accepted this ask and is still writing its \
-                             receipt; retry"
-                        ),
-                    );
-                }
-                // Nothing is writing any more, so the trail is final: the append may have
-                // succeeded after `earlier` was read.
-                let complete = key
-                    .zip(installed(&self.directed_tasks))
-                    .and_then(|(key, tasks)| tasks.replay_of(actor, spirit_id, key).ok().flatten())
-                    .is_some_and(|(receipt, _)| receipt.receipt_complete);
-                if !complete {
-                    return OperatorOutcome::ReceiptMissing {
-                        operation_id: operation_id.clone(),
-                        handler_outcome: "completed".to_owned(),
-                    };
-                }
-            }
+        let original = &accepted.operation_id;
+        let writing = self
+            .ask_receipts_pending
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .contains(original);
+        if writing {
+            return Self::conflict(
+                "ask_receipt_pending",
+                format!(
+                    "operation {original} accepted this ask and is still writing its receipt; retry"
+                ),
+            );
         }
-        OperatorOutcome::Completed(serde_json::json!({
-            "task_id": task_id,
+        let mut report = serde_json::json!({
+            "task_id": accepted.task_id,
             "spirit_id": spirit_id,
-            "state": state.as_str(),
+            "state": accepted.state.as_str(),
             "replayed": true,
-            "operation_id": operation_id,
-        }))
-    }
-
-    /// [`Self::replayed_ask`] for the earlier accept of `(principal, spirit_id, key)`, if any.
-    /// An accept still being journaled, or an unreadable trail, is a typed non-success: never a
-    /// replay and never "no earlier accept".
-    fn ask_replay(
-        &self,
-        principal: &OperatorPrincipal,
-        spirit_id: &str,
-        key: &str,
-    ) -> Option<OperatorOutcome> {
-        let tasks = installed(&self.directed_tasks)?;
-        match tasks.replay_of(principal, spirit_id, key) {
-            Ok(Some((receipt, state))) => Some(self.replayed_ask(
-                principal,
-                spirit_id,
-                Some(key),
-                &receipt.task_id,
-                state,
-                Some(&receipt),
-            )),
-            Ok(None) => None,
-            Err(crate::directed_task::ReplayError::Pending) => Some(Self::ask_in_progress()),
-            Err(crate::directed_task::ReplayError::Unreadable) => Some(Self::ask_key_unreadable()),
+            "operation_id": original,
+        });
+        if let Some(until) = accepted.replay_until_ns {
+            report["replay_until_ns"] = until.into();
         }
-    }
-
-    fn ask_in_progress() -> OperatorOutcome {
-        Self::conflict(
-            "ask_in_progress",
-            "an earlier ask under this key is still being accepted; retry",
-        )
-    }
-
-    fn ask_key_unreadable() -> OperatorOutcome {
-        OperatorOutcome::Failed {
-            code: "task_log_unreadable".into(),
-            detail: "the audit trail could not be read, so whether this ask was accepted before \
-                     is unknown; nothing was queued"
-                .into(),
+        if accepted.fingerprint_unchecked {
+            report["fingerprint_unchecked"] = true.into();
         }
+        OperatorOutcome::Completed(report)
     }
 
     /// Story 24.1 (D-24-1-03/04/05, D-24-1-07) — authorize `command` for `principal` BEFORE any
@@ -3908,20 +3925,9 @@ impl DoorInner {
                         operation_id: correlation.clone(),
                     });
                 }
-                if let OperatorCommand::Ask {
-                    spirit_id,
-                    idempotency_key: Some(key),
-                    ..
-                } = command
-                {
-                    // The audit trail is the authority of a replay (never a daemon-lifetime
-                    // cache): the earlier accept's task and operation, and whether its receipt
-                    // is durable.
-                    if let Some(outcome) = self.ask_replay(principal, spirit_id, key) {
-                        return CommandAdmission::Replayed(outcome);
-                    }
-                }
-
+                // An ask looks up no replay here: the store checks the scoped key and the request
+                // fingerprint inside its accept transaction (Story 43.3), so a changed request is
+                // never answered from an earlier one.
                 match AdmittedCommand::new(principal.clone(), decision.clone()) {
                     Some(admitted) => CommandAdmission::Admitted(admitted),
                     None => CommandAdmission::Refused(AdmissionRefusal::Unavailable),
@@ -4108,13 +4114,6 @@ impl DoorInner {
             OperatorCommand::ForgetMemory { principal, reason } => {
                 self.forget_replay_key(principal, reason.as_deref())
             }
-            OperatorCommand::Ask {
-                spirit_id,
-                idempotency_key: Some(key),
-                ..
-            } => Some(crate::directed_task::ask_replay_key(
-                &ctx.actor, spirit_id, key,
-            )),
             _ => None,
         };
         let a2a_send_peer = match &command {
@@ -4169,6 +4168,15 @@ impl DoorInner {
         };
         let mut completed_report = None;
         let mut replayed_operation_id = None;
+        // Story 43.3 — a retried ask names the ORIGINAL operation in its own completion row, so a client
+        // that saw the answer finds a row even when the original never wrote its own. No row of an ask
+        // carries the idempotency key's hash as correlation any more.
+        let replayed_ask_operation: Option<String> = match (&outcome, &ask_receipt) {
+            (OperatorOutcome::Completed(report), Some((Some(_), true))) => {
+                report["operation_id"].as_str().map(str::to_owned)
+            }
+            _ => None,
+        };
         let correlation = match (replay_key, &mut outcome) {
             // Story 24.1 (R2 F9) — the outbound task's owner is the completion row of its send,
             // found again by `(peer, task id)`: it survives a restart and any number of later
@@ -4200,13 +4208,6 @@ impl DoorInner {
             }
             // Story 22-4 (D-22-4-07 A) — a first accept writes the key as the row's
             // correlation; a replay writes none, so the key keeps naming the first task.
-            (Some(key), OperatorOutcome::Completed(_))
-                if ask_receipt
-                    .as_ref()
-                    .is_some_and(|(task_id, replayed)| task_id.is_some() && !replayed) =>
-            {
-                Some(key)
-            }
             _ => None,
         };
         let intent = format!("operator.{verb}.{operation_id}:{outcome_label}");
@@ -4243,7 +4244,7 @@ impl DoorInner {
             action: action_key,
             target: &target_key,
             completed_report: completed_report.as_deref(),
-            replayed_operation_id,
+            replayed_operation_id: replayed_operation_id.or(replayed_ask_operation.as_deref()),
             task_id: ask_receipt.as_ref().and_then(|(id, _)| id.as_deref()),
             replayed: ask_receipt.as_ref().map(|(_, replayed)| *replayed),
         }) {
@@ -4260,6 +4261,8 @@ impl DoorInner {
         // A same-actor retry replays from the audit trail (the key row journaled at acceptance
         // and this completion row), so nothing is cached for it here.
         drop(receipt_pending);
+        // The caller is told of the task only when the receipt stands (the ordering trace's `acknowledge`).
+        let receipt_durable = appended.is_ok();
         if let Err(error) = appended {
             eprintln!("maos: operator completion receipt {operation_id} is not durable: {error}");
             outcome = OperatorOutcome::ReceiptMissing {
@@ -4270,6 +4273,25 @@ impl DoorInner {
         // A receiver that already timed out may be gone; the rows are
         // written either way.
         let _ = completion_tx.send(outcome);
+        // A first accept is queued only now, after its answer was handed over (Story 43.3): a kill
+        // between the two leaves an acknowledged task no turn has started, which the boot rule runs
+        // once. A retry (replayed) queued nothing and releases nothing; it is acknowledged all the same.
+        if let (Some((Some(task_id), replayed)), Some(tasks)) =
+            (ask_receipt, installed(&self.directed_tasks))
+        {
+            let _ = tokio::task::spawn_blocking(move || {
+                if receipt_durable {
+                    tasks.acknowledged(&task_id);
+                }
+                if replayed {
+                    return;
+                }
+                #[cfg(feature = "crash-points")]
+                crate::crash_points::kill_point(crate::crash_points::ACCEPT_AFTER_RESPONSE);
+                tasks.release(&task_id);
+            })
+            .await;
+        }
     }
 }
 
@@ -4546,19 +4568,26 @@ impl OperatorCommandPort for OperatorDoor {
     }
 
     /// Only the operator that accepted the task reads it; another operator's task, a peer's task,
-    /// an unattributed legacy task and an unknown id are the same `None`.
+    /// an unattributed legacy task and an unknown id are the same `None`. A store that cannot be
+    /// read is the store's typed code, which the route answers 503: never "no such task".
     fn task_status(
         &self,
         principal: &OperatorPrincipal,
         task_id: &str,
-    ) -> Option<maos_control::TaskStatusRow> {
+    ) -> Result<Option<maos_control::TaskStatusRow>, String> {
         let actor_key = principal.key();
-        installed(&self.0.directed_tasks)?
-            .get(task_id)
+        let Some(tasks) = installed(&self.0.directed_tasks) else {
+            return Ok(None);
+        };
+        let record = tasks.get(task_id).map_err(|error| {
+            eprintln!("maos: GET task {task_id}: the task store could not be read ({error})");
+            error.code().to_owned()
+        })?;
+        Ok(record
             .filter(|record| {
                 record.origin == crate::directed_task::ORIGIN_DOOR && record.actor == actor_key
             })
-            .map(|record| record.to_row())
+            .map(|record| record.to_row()))
     }
 
     /// Story 23-5 — poll runs on the connection's own thread; the transport bounds it.

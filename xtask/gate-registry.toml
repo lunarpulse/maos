@@ -74,6 +74,12 @@ gates = [
     "check-fixture-frozen",
     # E36 story 36.2-B (E36-REQ-155, E36-REQ-156) — every place production code opens a SQLite database is the one opener or a `not_log` entry of `xtask/log-openers.toml`, and the opener sets secure_delete; a step of `xtask-gates`.
     "check-log-openers",
+    # E43 story 43.1 — the event order of task traces against the precedence table of the ordering model; a step of `xtask-gates`. Validates only the traces it is given.
+    "check-trace",
+    # E43 story 43.1 — TLC v1.7.4 offline over `docs/formal/`: every invariant holds, each of the fifteen planted mutants yields a counterexample, the checkpoint is independent of delivery; a job of `aggregate` and `release-ready`.
+    "formal-model-check",
+    # E43 story 43.2 — the release Host binary holds no crash point (`scripts/check-release-no-crash-points.sh`); a job of `aggregate` and `release-ready`.
+    "release-no-crash-points",
     # E36 story 36.1 — the standalone evidence verifier imports only the allow-list, loads no code dynamically, names no producer path and shares no source with the fixture generator; a step of `xtask-gates`.
     "check-verifier-independence",
     # E36 story 36.1 — the verifier runs every fixture case in a no-network, read-only, non-root container on Python 3.9 and 3.12 and both runs print identical verdicts; a job of `aggregate` and `release-ready`.
