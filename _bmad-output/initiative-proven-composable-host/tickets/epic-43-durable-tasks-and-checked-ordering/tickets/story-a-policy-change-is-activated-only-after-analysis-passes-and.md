@@ -84,6 +84,7 @@ Opened in `/mnt/build/wt/e43` (branch `pch/e43`, story 43.0 built; stories 36.1,
 
 ## Notes
 
+- Decision (operator, 2026-12-26; built 2026-12-25): the "Must not change: today's boot for a Host with a configured file and no snapshot" row is narrowed. Such a Host still boots from the file and reports `policy_unapproved`, except for a file whose exact digest an analysis refused (`counterexample`, `unsupported_construct`; recorded by `maos policy approve`): that digest is not served after a restart, every door command is `operator_unavailable`, and the refusal and the boot notice name the ways back. The narrowing follows Main's ruling 1 on the review; it stands until the operator confirms or reverts it.
 - Decision (operator, 2026-12-24): OD-5 A releases this story. A change is edit the file, run the command, restart; there is no live reload.
 - Decision (operator, 2026-12-24): OD-5 A releases this story. The contract's earlier text said the baseline is provisioned through a door verb; the design replaced it with the local offline command because on an unprovisioned Host every door command is refused (`operator_wiring.rs:172-183`) and a door verb could not bootstrap itself. The command text of the entry is the ruling that stands.
 - Contradiction, proposed ruling (Sofia, 2026-12-25): `contract.yaml` `engineer_decisions.policy_baseline` still says 'through a door verb'; `policy.matrix.baseline` and the design say the local command. The story follows the design and the entry; the stale contract line is the architect's to correct.

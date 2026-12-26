@@ -3,7 +3,7 @@
 //! the assumption to the Host's source: a Host that starts admitting attributes breaks this file
 //! first, and 43.13 must then carry the allowlist in the report rather than assume it.
 //!
-//! **Plant (one site):** `crates/maos-bin/src/operator_wiring.rs`, `from_policy_file`: pass
+//! **Plant (one site):** `crates/maos-bin/src/operator_wiring.rs`, `compose` (the one constructor call): pass
 //! `vec!["group".to_owned()]` instead of `Vec::new()` → red: both tests.
 
 use maos_policy_check::report::ASSUMED_ATTRIBUTE_ALLOWLIST;

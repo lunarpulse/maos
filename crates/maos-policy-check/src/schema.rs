@@ -8,7 +8,7 @@
 //! The schema declares no entity attribute, tag or parent: the runtime evaluates with
 //! `Entities::empty()`, and an entity type with nothing to read and nothing to be `in` is
 //! exactly an empty store. `attributes` is the EMPTY record because the Host builds every
-//! principal with an empty attribute allowlist (`OperatorWiring::from_policy_file` passes
+//! principal with an empty attribute allowlist (`OperatorAdmission::compose` passes
 //! `Vec::new()`), so a policy that reads `context.attributes.x` reads something the runtime
 //! cannot supply and is refused by validation instead of being analysed in a wider world.
 //!

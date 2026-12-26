@@ -41,6 +41,38 @@ the human-authored change ledger that complements it.
 
 **Migration:** clients that retried an `ask` with the same `--key` and different text must send a new key; handle 409 `key_conflict` and 503 `task_store_*` and stop matching on `ask_in_progress` or `task_log_unreadable`. Treat `reason` as one of the closed set. Include `<MAOS home>/tasks/` and `<MAOS home>/secrets/task-store-master.key` in backups of the MAOS home. Run one serving root per MAOS home. A store fenced after an uncertain commit stays refused until an operator stops the Host, reviews the task by its key, and overwrites `<MAOS home>/tasks/task-store.fence` in place with the two lines `maos.task-store.fence.v1` and `state=clear` (see `docs/maos.dev/run-maos.md`).
 
+## 2026-12-25 — Once an operator policy is approved, the Host serves the approved snapshot and never the configured file (Story 43.13, `pch/43.13`)
+
+**What changed.** A new local offline command, `maos policy approve --policy <file> --matrix <file>`, runs the operator-policy analysis
+(Story 43.12: the `policy-check` tool over a pinned cvc5, three checks against the approval matrix) and, only if it passes, records an
+approved snapshot under `<MAOS home>/operator-policy/`. From then on the Host serves the snapshot, **not** the file named by
+`MAOS_OPERATOR_POLICY_FILE`: that file is a candidate, and a candidate that is refused, that passes but was never approved, or that could
+not be analysed leaves the snapshot running and is reported at boot (`policy_rejected`, `policy_change_pending`, or the code of what
+stopped the analysis). The workflow for a change is: edit the file, run `maos policy approve`, restart the Host. There is no door verb
+and no live reload. Each boot writes one Transparency Log row (`operator.policy_boot`) with the source, policy, matrix and analyser digests.
+
+**What is gated, and what is not.** Only the policy the daemon's operator door evaluates. The installer-pinned trust record's
+policy that the one-shots `legal-hold-release` and `collective-erase` evaluate, and the enterprise PDP policy
+(`MAOS_PDP_POLICY_FILE`, `MAOS_PDP_POLICY_INLINE`), are not analysed and are unchanged. Integrity rests on file ownership: the snapshot,
+`policy-check` and cvc5 must be owned by root or the Host's user and writable by no one else; a process running as the Host's user can replace them.
+
+**What unset means now.**
+- No snapshot, `MAOS_OPERATOR_POLICY_FILE` unset: unprovisioned, as before (every command `operator_unavailable`).
+- No snapshot, file set and valid: the Host boots from the file exactly as before and prints `policy_unapproved`, **unless** an
+  analysis already refused that exact file (`maos policy approve` printed a counterexample or an unsupported construct): then it prints
+  `policy_rejected` and serves nothing until another file is approved or this one is approved again after the matrix or analyser changed.
+- A snapshot exists and the variable is unset: the snapshot is served (`policy_file_not_configured`). **Unsetting the variable no longer
+  disables commands.** To drop the approved policy, stop the Host and remove `operator-policy/approved.json` **and** `operator-policy/adopted`
+  from the MAOS home (removing only the first refuses the boot with `policy_snapshot_invalid`, because a policy was approved and its snapshot is gone).
+- A damaged, foreign-owned or other-writable snapshot refuses the boot (`policy_snapshot_invalid`, exit 78) and never falls back to the file.
+
+**Migration:** to keep running today's policy, do nothing: it is served from the file with the `policy_unapproved` warning. To adopt the
+gate, install `policy-check` next to `maos` (or set `POLICY_CHECK_BIN`) and the pinned cvc5 (`POLICY_CHECK_CVC5`), write an approval matrix
+(start from `docs/samples/operator-policy/`), keep the policy and matrix files owner-only (mode 0600, not symlinks, at most 1 MiB), and as the
+Host's user run `maos policy approve --policy <file> --matrix <file>`. A policy that widens the approved baseline is refused until the matrix
+is edited first, and a changed matrix needs `--accept-matrix-change <sha256>` (the refusal prints both digests). To roll back, approve the
+older file again; to remove, see above. `maos preflight --upgrade` reads neither policy file and cannot name any of this.
+
 ## 2026-12-25 — A Cedar policy that calls `isInRange` with two or more ranges is refused at load (Story 43.12, `pch/43.12`)
 
 **What changed.** The workspace moves from Cedar 4.11.2 to 4.16.0 (the one version the policy analyser needs), and Cedar 4.15.0

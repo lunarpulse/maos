@@ -600,6 +600,84 @@ fault_injection = [
 holds = []
 owner = "E36"
 
+[[control]]
+id = "operator_policy_analysis"
+title = "Operator policy analysis"
+guards = "The operator policy the daemon's operator door evaluates is served only after out-of-process analysis passed and the Host's user approved it (E43 story 43.13). Not covered, and unchanged: the installer-pinned trust record's policy the one-shots legal-hold-release and collective-erase evaluate, and the enterprise PDP policy. `maos policy approve --policy <file> --matrix <file>` reads both files once from owner-only regular files (no symlink, no group or other bit, at most 1 MiB), checks that the Host's own loader accepts the policy, stages exactly those bytes for the `policy-check` tool (43.12: cedar-policy-symcc over a digest-pinned cvc5, in its own process group, TMPDIR the only variable) and records the approved snapshot (policy text and digest, matrix text and digest, analyser version, path and sha256) only if the tool answers `safe` for the digest of those same bytes under the Host's empty attribute allowlist, which the report must state: temp file, fsync, a read-back through the boot's checks, atomic rename, directory fsync. A matrix that differs from the approved one needs `--accept-matrix-change <sha256>`. Two metadata rows (approving, approved: uid, user, digests, analyser) bracket the replacement; an exclusive lock refuses a second approval at once. An analysis that judged the policy (counterexample, unsupported construct) is recorded by policy digest and code. Boot serves the snapshot and never the configured file: a differing file is a candidate, analysed in the background against the snapshot's matrix, and only produces a typed notice (policy_rejected for a judgement, policy_change_pending, or the code of whatever stopped the analysis). A Host with a configured file and no snapshot boots from the file as before and reports policy_unapproved, unless that digest has a recorded refusal: then it serves nothing (policy_rejected). With neither, every door command stays operator_unavailable. Each boot writes one Transparency Log row (source, digests, analyser version). The Host links neither symcc nor cvc5 (check-dependency-closure). Integrity rests on file ownership: the snapshot, the analyser and the solver must be owned by root or the Host's user and writable by no one else, and a process running as the Host's user can replace them. The gate proves only the encoded schema, the three checks (no evaluation error, the matrix's forbidden authorizations, no widening against the matrix) and the supported Cedar semantics: not authentication, entity completeness, policy intent or the Rust mapping."
+failure_mode = "closed"
+undecidable = "Every analysis result other than a pass for the same bytes refuses the change and leaves the previous snapshot active: a counterexample, an invalid schema, an unsupported construct, a timeout (the tool's, or the Host's kill), an unknown solver result, an unavailable solver, an unreproduced model, a schema mismatch, a missing or unreadable matrix, no analyser executable, an analyser or solver others can write, an analyser that crashed or printed a report that does not agree with its exit code, names other bytes, assumes another allowlist or does not state one. An unreadable, foreign-owned, other-writable or altered snapshot, or a snapshot missing after a first approval, refuses the boot (policy_snapshot_invalid) and never falls back to the configured file; `maos policy approve` replaces it, or removing operator-policy/approved.json and operator-policy/adopted returns the Host to the unapproved state."
+codes = [
+  "counterexample",
+  "invalid_schema",
+  "unsupported_construct",
+  "timeout",
+  "solver_unknown",
+  "solver_unavailable",
+  "inconclusive",
+  "schema_mismatch",
+  "matrix_missing",
+  "policy_unapproved",
+  "policy_rejected",
+  "policy_change_pending",
+  "policy_snapshot_invalid",
+  "policy_file_unprotected",
+  "policy_file_unreadable",
+  "policy_invalid",
+  "analyser_unavailable",
+  "analyser_failed",
+  "analyser_report_invalid",
+  "policy_approval_busy",
+  "policy_snapshot_write_failed",
+  "policy_audit_failed",
+  "policy_approval_interrupted",
+  "policy_home_unavailable",
+  "policy_file_not_configured",
+  "policy_home_not_yours",
+  "policy_matrix_change_unaccepted",
+  "analyser_untrusted",
+  "policy_refusals_invalid",
+]
+tests = [
+  "crates/maos-bin/tests/policy_gate.rs::unavailable_solver_keeps_previous_policy",
+  "crates/maos-bin/tests/policy_gate.rs::an_unprovisioned_host_stays_unprovisioned_after_a_bad_approve",
+  "crates/maos-bin/tests/policy_gate.rs::the_first_approval_records_the_baseline_and_the_next_boot_serves_it",
+  "crates/maos-bin/tests/policy_gate.rs::the_upgrade_case_boots_from_the_file_and_reports_policy_unapproved_until_approved",
+  "crates/maos-bin/tests/policy_gate.rs::an_approved_change_is_served_after_a_restart",
+  "crates/maos-bin/tests/policy_gate.rs::a_forbidden_permit_is_refused_and_the_previous_snapshot_stays",
+  "crates/maos-bin/tests/policy_gate.rs::every_refusal_class_is_its_own_typed_result_and_keeps_the_previous_snapshot",
+  "crates/maos-bin/tests/policy_gate.rs::a_timeout_kills_the_analyser_and_keeps_the_previous_snapshot",
+  "crates/maos-bin/tests/policy_gate.rs::a_rejected_candidate_survives_a_restart_without_activating",
+  "crates/maos-bin/tests/policy_gate.rs::a_candidate_that_passes_is_pending_and_a_rollback_does_not_activate",
+  "crates/maos-bin/tests/policy_gate.rs::a_kill_between_analysis_and_replacement_leaves_the_previous_snapshot_whole",
+  "crates/maos-bin/tests/policy_gate.rs::the_files_are_checked_before_analysis",
+  "crates/maos-bin/tests/policy_gate.rs::a_policy_the_hosts_loader_refuses_is_never_recorded",
+  "crates/maos-bin/tests/policy_gate.rs::an_approval_that_cannot_be_audited_does_not_activate",
+  "crates/maos-bin/tests/policy_gate.rs::the_analysed_bytes_are_the_activated_bytes",
+  "crates/maos-bin/tests/policy_gate.rs::a_damaged_snapshot_refuses_the_boot_and_approve_is_the_way_back",
+  "crates/maos-bin/tests/policy_gate.rs::two_approvals_at_once_the_second_is_refused_and_changes_nothing",
+  "crates/maos-bin/tests/policy_gate.rs::a_refused_file_with_no_snapshot_is_not_served_after_a_restart",
+  "crates/maos-bin/tests/policy_gate.rs::an_analysis_that_judged_nothing_records_no_refusal",
+  "crates/maos-bin/tests/policy_gate.rs::a_missing_snapshot_after_the_first_approval_refuses_the_boot_until_the_marker_is_removed_too",
+  "crates/maos-bin/tests/policy_gate.rs::a_changed_matrix_needs_its_digest_accepted_and_the_row_says_so",
+  "crates/maos-bin/tests/policy_gate.rs::the_rows_name_the_approver_and_the_analyser",
+  "crates/maos-bin/tests/policy_gate.rs::an_analyser_or_solver_others_can_write_is_not_trusted",
+  "crates/maos-bin/tests/policy_gate.rs::a_snapshot_boot_would_refuse_is_never_renamed_into_place",
+  "crates/maos-bin/tests/policy_gate.rs::a_refusal_with_a_snapshot_says_the_snapshot_keeps_serving",
+  "crates/maos-bin/tests/policy_gate.rs::a_damaged_refusal_record_is_a_notice_with_a_snapshot_a_refusal_without_one_and_a_passing_approve_repairs_it",
+  "crates/maos-bin/tests/policy_gate.rs::a_refusal_is_cleared_only_once_the_snapshot_is_written",
+  "crates/maos-bin/tests/policy_gate.rs::a_failed_marker_write_does_not_turn_a_replaced_snapshot_into_a_failure",
+  "crates/maos-bin/tests/policy_gate.rs::the_boot_row_names_the_served_policy_and_the_candidate_through_the_production_path",
+  "crates/maos-policy-check/tests/gate_e2e.rs::the_shipped_sample_matrix_approves_the_shipped_sample_policy",
+  "crates/maos-policy-check/tests/gate_e2e.rs::a_forbidden_permit_has_a_replayed_counterexample_and_the_previous_snapshot_stays",
+  "crates/maos-policy-check/tests/gate_e2e.rs::a_widening_is_refused_until_the_matrix_is_edited_and_the_edit_is_audited",
+  "crates/maos-policy-check/tests/gate_e2e.rs::a_good_policy_is_approved_by_the_real_analysis_and_served_after_a_restart",
+]
+fault_injection = [
+  "crates/maos-bin/tests/policy_gate.rs::unavailable_solver_keeps_previous_policy",
+]
+holds = []
+owner = "E43"
+
 [[hole]]
 id = 1
 name = "outbound"

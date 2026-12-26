@@ -3210,6 +3210,7 @@ dependencies = [
  "cedar-policy",
  "cedar-policy-symcc",
  "hex",
+ "maos-bin",
  "maos-control",
  "maos-domain",
  "maos-pdp",

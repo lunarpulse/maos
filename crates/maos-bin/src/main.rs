@@ -1699,7 +1699,8 @@ fn main() {
             | verbs::VerbName::Eval
             | verbs::VerbName::Workflow
             | verbs::VerbName::Serve
-            | verbs::VerbName::Preflight => unreachable!("network-only verb in the air-gap table"),
+            | verbs::VerbName::Preflight
+            | verbs::VerbName::Policy => unreachable!("network-only verb in the air-gap table"),
         },
     }
 }
@@ -2137,6 +2138,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             // it, and no store, lock or Spirit is opened for writing.
             verbs::VerbName::Preflight => {
                 std::process::exit(maos_bin::preflight_cmd::run_main(&argv[1..]))
+            }
+            // Story 43.13 — offline like `preflight`: it opens no store, lock, socket or Host, so it
+            // cannot enable an ordinary command; it only records the approved operator-policy snapshot.
+            verbs::VerbName::Policy => {
+                std::process::exit(maos_bin::policy_cmd::run_main(&argv[1..]))
             }
             verbs::VerbName::Shell => {
                 plain_flag = argv.iter().skip(1).any(|a| a == "--plain");
