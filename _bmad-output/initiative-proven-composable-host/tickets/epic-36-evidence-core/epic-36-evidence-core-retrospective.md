@@ -1,14 +1,14 @@
 ---
 epic: epic-36-evidence-core
 date: 2026-12-26
-verdict: rejected
+verdict: accepted-with-open-items
 criteria: declared
 headless: true
 ---
 
 # Epic 36 retrospective: evidence core
 
-The verdict is `rejected` until the release rehearsal (run 51922829455) reports. See [Acceptance verdict](#acceptance-verdict).
+The verdict is `accepted-with-open-items`. See [Acceptance verdict](#acceptance-verdict).
 
 ## Epic summary
 
@@ -89,14 +89,16 @@ Declared criteria: the epic's `Done when`.
 
 | Criterion | State |
 |---|---|
-| OKR-2 Passable: an off-Host verifier accounts and verifies 100% of a real run; the clean room shows it on every run; each release bundle records it | verifier and clean room met; the release record waits on the rehearsal |
+| OKR-2 Passable: an off-Host verifier accounts and verifies 100% of a real run; the clean room shows it on every run; each release bundle records it | met: the release record step succeeded in rehearsal 51922829455, `verified_share` 100.0000 |
 | Latency, throughput, disk inside the baseline bounds | steady met; backfill met under the operator's amended bound; see F5 and F6 |
 | Checkpoint encoding frozen with its verifier | met (`check-fixture-frozen`) |
 | Every job of a full `discipline` run passes on the reviewed revision | met: run 51898399460 |
 | Failure-mode rows, claim boundaries, kernel delta, feature shapes | met for the epic as a whole; per-story kernel delta not re-derived |
-| Release dry run generates and verifies SBOM and provenance, publishes nothing | waits on the rehearsal |
+| Release dry run generates and verifies SBOM and provenance, publishes nothing | met: those steps succeeded in rehearsal 51922829455; no release was created |
 
-**Rejected** while two criteria have no evidence. No ticket is unfinished.
+**Accepted with open items** (machine verdict). Every declared criterion has evidence, and no ticket is unfinished. F3, F5, F6 and F11 stay open (A1 to A3).
+
+The rehearsal as a whole ended `failure` on one guard, `discipline aggregate and ledgers`: `discipline` on `main` for `53b10f88` (run 51922129720) was still queued. A release tag needs that run to succeed first. The tree of `53b10f88` is identical to the tree of `a8c1aef6`, which run 51898399460 passed.
 
 ## Open questions
 
