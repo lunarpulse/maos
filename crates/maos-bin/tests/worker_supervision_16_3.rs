@@ -808,6 +808,95 @@ async fn an_injected_error_after_watch_leaves_no_bound_worker_behind() {
     );
 }
 
+/// A stop reaches the Worker's forked grandchild too. Before the Worker led its own process
+/// group, only the direct child died: the grandchild held the pipes, the pump stayed blocked and
+/// the run never finished.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn stopping_a_worker_kills_its_forked_grandchild() {
+    LazyLock::force(&WORKER_FIXTURE_BUILT);
+    let dir = scratch_dir("grandchild-stop");
+    let world = KernelWorld::new(&dir);
+    let supervisor = world.supervisor(Default::default());
+    let manifest = write_worker_manifest(&dir, Some("hang-with-grandchild"), None);
+    let run = {
+        let (world_tl, capability, policy) = (
+            Arc::clone(&world.tl),
+            Arc::clone(&world.capability),
+            Arc::clone(&world.policy),
+        );
+        let supervisor = Arc::clone(&supervisor);
+        let root: toml::Value =
+            toml::from_str(&std::fs::read_to_string(&manifest).expect("read manifest"))
+                .expect("parse manifest");
+        tokio::task::spawn_blocking(move || {
+            t0_worker::run_t0_worker(
+                &root,
+                world_tl,
+                capability,
+                policy,
+                supervisor.as_ref(),
+                WorkerTask::Standalone,
+            )
+        })
+    };
+    let (pid, child) = {
+        let mut found = None;
+        let held = wait_for(Duration::from_secs(10), || {
+            found = supervisor
+                .bindings()
+                .into_iter()
+                .find_map(|view| view.child_pid.map(|child| (view.spirit_pid, child)));
+            found.is_some()
+        })
+        .await;
+        assert!(held, "the Worker never bound a child");
+        found.expect("checked above")
+    };
+    let children_of = |parent: u32| -> Vec<u32> {
+        std::fs::read_dir("/proc")
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter_map(|entry| entry.file_name().to_str()?.parse::<u32>().ok())
+            .filter(|candidate| {
+                std::fs::read_to_string(format!("/proc/{candidate}/stat")).is_ok_and(|stat| {
+                    stat.rsplit(')')
+                        .next()
+                        .and_then(|rest| rest.split_whitespace().nth(1))
+                        .and_then(|ppid| ppid.parse::<u32>().ok())
+                        == Some(parent)
+                })
+            })
+            .collect()
+    };
+    let mut grandchildren = Vec::new();
+    assert!(
+        wait_for(Duration::from_secs(10), || {
+            grandchildren = children_of(child);
+            !grandchildren.is_empty()
+        })
+        .await,
+        "the fixture never forked"
+    );
+    supervisor.stop_binding(pid);
+    let finished = tokio::time::timeout(Duration::from_secs(8), run).await;
+    assert!(
+        finished.is_ok(),
+        "the run stayed blocked on a grandchild that outlived the stop"
+    );
+    for grandchild in grandchildren {
+        let gone = wait_for(Duration::from_secs(5), || {
+            std::fs::read_to_string(format!("/proc/{grandchild}/stat")).map_or(true, |stat| {
+                stat.rsplit(')')
+                    .next()
+                    .is_some_and(|rest| rest.trim_start().starts_with('Z'))
+            })
+        })
+        .await;
+        assert!(gone, "grandchild {grandchild} outlived the stop");
+    }
+}
+
 /// The in-process harness OWNS the Worker, so the pidfd's own `waitid` is the
 /// oracle. (In a BINARY test the Worker is a child of `maos`, `waitid` returns
 /// `ECHILD` at once and `kill(pid, 0)` succeeds on a zombie — neither is

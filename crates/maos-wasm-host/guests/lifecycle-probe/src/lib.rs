@@ -34,6 +34,7 @@ wit_bindgen::generate!({ path: "../../../../wit/spirit.wit", world: "spirit-life
 use exports::maos::spirit::lifecycle::{Guest as LifecycleGuest, LifecycleError, TelemetryEvent};
 use maos::spirit::frames::{FrameKind, FramePayload, TelemetryEventBody};
 use maos::spirit::recall::{self, RecallError, RecallFilter};
+use maos::spirit::skills::{self, SkillError};
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::fmt::Write;
@@ -57,6 +58,7 @@ struct State {
     last_telemetry: Option<String>,
     last_schedule: Option<String>,
     last_consolidate: Option<usize>,
+    skill: Vec<String>,
 }
 
 thread_local! { static STATE: RefCell<State> = RefCell::new(State::default()); }
@@ -153,6 +155,16 @@ fn busy(seconds: u64) {
     }
 }
 
+fn unhex(text: &str) -> Option<Vec<u8>> {
+    if text.len() % 2 != 0 || !text.is_ascii() {
+        return None;
+    }
+    (0..text.len())
+        .step_by(2)
+        .map(|at| u8::from_str_radix(&text[at..at + 2], 16).ok())
+        .collect()
+}
+
 fn counter_bytes(counter: u64) -> Vec<u8> {
     counter.to_le_bytes().to_vec()
 }
@@ -195,6 +207,9 @@ fn report() -> String {
             s.last_schedule.as_deref().unwrap_or("-"),
             show(s.last_consolidate.map(|len| len as u64))
         );
+        for line in &s.skill {
+            let _ = writeln!(out, "{line}");
+        }
         out
     })
 }
@@ -242,6 +257,18 @@ impl Guest for LifecycleProbe {
                     let millis: u64 = millis.parse().unwrap_or(0);
                     std::thread::sleep(std::time::Duration::from_millis(millis));
                     say("frame", &format!("timer {millis} ms elapsed"));
+                }
+                (Some("skill-author"), Some(hex)) => {
+                    let line = match unhex(hex).and_then(|bytes| String::from_utf8(bytes).ok()) {
+                        Some(document) => match skills::author(&document) {
+                            Ok(queued) => format!("skill ok {}", queued.entry_id),
+                            Err(SkillError::CapabilityDenied) => "skill err capability-denied".into(),
+                            Err(SkillError::Refused(code)) => format!("skill err {code}"),
+                            Err(SkillError::Unavailable) => "skill err unavailable".into(),
+                        },
+                        None => "skill err invalid-request".into(),
+                    };
+                    STATE.with(|state| state.borrow_mut().skill.push(line));
                 }
                 (Some("to"), Some(id)) => {
                     frame.to = vec![maos::spirit::frames::FrameAddress {

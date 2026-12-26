@@ -82,6 +82,142 @@ fn stdout_eof_closes_the_bridge_even_while_stderr_stays_open() {
     assert_eq!(exit.cause, ExitCause::Signaled { signal: 9 });
 }
 
+/// Whether `pid` is gone: absent from `/proc`, or a zombie only awaiting its reaper.
+fn gone(pid: u32) -> bool {
+    std::fs::read_to_string(format!("/proc/{pid}/stat")).map_or(true, |stat| {
+        stat.rsplit(')')
+            .next()
+            .is_some_and(|rest| rest.trim_start().starts_with('Z'))
+    })
+}
+
+/// A Worker that forks (a real agent CLI does) must not leave its grandchild behind when the
+/// bridge kills it, whether by `kill` or by dropping the bridge.
+#[test]
+fn killing_a_worker_kills_its_forked_grandchild() {
+    for by_drop in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let pid_file = dir.path().join("grandchild.pid");
+        let script = format!("sleep 300 & echo $! > '{}'; wait", pid_file.display());
+        let mut bridge = bridge(&script, CliWrapperStdioShape::NdjsonOverStdio);
+        let until = Instant::now() + Duration::from_secs(10);
+        let grandchild: u32 = loop {
+            if let Some(pid) = std::fs::read_to_string(&pid_file)
+                .ok()
+                .and_then(|text| text.trim().parse().ok())
+            {
+                break pid;
+            }
+            assert!(Instant::now() < until, "the Worker never forked");
+            std::thread::sleep(Duration::from_millis(10));
+        };
+        assert!(!gone(grandchild), "the grandchild runs before the kill");
+        if by_drop {
+            drop(bridge);
+        } else {
+            bridge.kill().unwrap();
+            let journal = TransparencyLogAdapter::open_in_memory(0);
+            bridge.wait_and_finalize(&journal, 3, None, |_| {});
+        }
+        let until = Instant::now() + Duration::from_secs(10);
+        while !gone(grandchild) {
+            assert!(
+                Instant::now() < until,
+                "the grandchild {grandchild} outlived its Worker (by_drop={by_drop})"
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+}
+
+/// The reaper owns the exit-time group kill: a Worker that exits by itself, leaving a forked
+/// grandchild in its group, loses the grandchild when the bridge reaps it.
+#[test]
+fn the_reaper_kills_what_an_exited_worker_left_in_its_group() {
+    let dir = tempfile::tempdir().unwrap();
+    let pid_file = dir.path().join("grandchild.pid");
+    let script = format!("sleep 300 & echo $! > '{}'; exit 0", pid_file.display());
+    let mut bridge = bridge(&script, CliWrapperStdioShape::NdjsonOverStdio);
+    let until = Instant::now() + Duration::from_secs(10);
+    let grandchild: u32 = loop {
+        if let Some(pid) = std::fs::read_to_string(&pid_file)
+            .ok()
+            .and_then(|text| text.trim().parse().ok())
+        {
+            break pid;
+        }
+        assert!(Instant::now() < until, "the Worker never forked");
+        std::thread::sleep(Duration::from_millis(10));
+    };
+    let journal = TransparencyLogAdapter::open_in_memory(0);
+    bridge.wait_and_finalize(&journal, 3, None, |_| {});
+    let until = Instant::now() + Duration::from_secs(10);
+    while !gone(grandchild) {
+        assert!(
+            Instant::now() < until,
+            "the grandchild {grandchild} outlived its reaped Worker"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// A stop kills only the leader (the supervisor cannot prove the group id is pinned); a
+/// descendant still holding the pipes must not keep the pump blocked: the pump, which is the
+/// reaper, kills the group once it sees the leader exit.
+#[test]
+fn the_pump_returns_when_a_killed_workers_grandchild_holds_the_pipes() {
+    pump_returns_after_the_leader_is_killed("sleep 300");
+}
+
+/// The same with a descendant that never stops writing: the pipes are never silent, so a leader
+/// check that waited for silence would never run.
+#[test]
+fn the_pump_returns_when_a_killed_workers_grandchild_keeps_writing() {
+    pump_returns_after_the_leader_is_killed("while :; do echo x; sleep 0.02; done");
+}
+
+fn pump_returns_after_the_leader_is_killed(descendant: &str) {
+    let dir = tempfile::tempdir().unwrap();
+    let pid_file = dir.path().join("grandchild.pid");
+    let script = format!("({descendant}) & echo $! > '{}'; wait", pid_file.display());
+    let mut bridge = bridge(&script, CliWrapperStdioShape::NdjsonOverStdio);
+    let until = Instant::now() + Duration::from_secs(10);
+    let grandchild: u32 = loop {
+        if let Some(pid) = std::fs::read_to_string(&pid_file)
+            .ok()
+            .and_then(|text| text.trim().parse().ok())
+        {
+            break pid;
+        }
+        assert!(Instant::now() < until, "the Worker never forked");
+        std::thread::sleep(Duration::from_millis(10));
+    };
+    let leader = bridge.child_pid();
+    let killed = std::process::Command::new("kill")
+        .args(["-9", &leader.to_string()])
+        .status()
+        .unwrap();
+    assert!(killed.success());
+    let (done, pumped) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let journal = TransparencyLogAdapter::open_in_memory(0);
+        bridge.pump_to_journal(&journal, 3, "operator", "sh", &[]);
+        let _ = done.send(bridge);
+    });
+    let outcome = pumped.recv_timeout(Duration::from_secs(10));
+    if outcome.is_err() {
+        let _ = std::process::Command::new("kill")
+            .args(["-9", &grandchild.to_string()])
+            .status();
+    }
+    assert!(outcome.is_ok(), "the pump stayed blocked on the grandchild");
+    let until = Instant::now() + Duration::from_secs(10);
+    while !gone(grandchild) {
+        assert!(Instant::now() < until, "the grandchild outlived the stop");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
 #[test]
 fn malformed_frame_header_is_a_terminal_error_not_eof() {
     let mut bridge = bridge(

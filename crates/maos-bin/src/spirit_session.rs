@@ -1340,6 +1340,10 @@ impl Authority {
         let needed = match wire::decode_request(body).ok()? {
             RecallRequest::Recall { .. } => Scope::LogRecall,
             RecallRequest::Fetch { .. } => Scope::LogFetch,
+            // Authoring and proposing both mint `skill.author.self` at the port.
+            RecallRequest::SkillAuthor { .. } | RecallRequest::SkillPropose { .. } => {
+                Scope::SkillAuthorSelf
+            }
             _ => return None,
         };
         if self.entitles(&needed) {

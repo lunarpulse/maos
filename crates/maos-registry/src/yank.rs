@@ -12,8 +12,11 @@ impl YankSource for crate::client::McpSpiritRegistryClient {
 }
 
 impl YankSource for crate::client::NullSpiritRegistryClient {
-    fn fetch_yanks(&self, _: u64) -> Result<YankList, RegistryError> {
-        Ok(YankList::new(Vec::new()))
+    fn fetch_yanks(&self, since_ns: u64) -> Result<YankList, RegistryError> {
+        // No registry: nothing new, and nothing to be behind of.
+        let mut list = YankList::new(Vec::new());
+        list.head = Some(since_ns);
+        Ok(list)
     }
 }
 
@@ -120,7 +123,22 @@ impl YankPoller {
             .cache
             .lock()
             .map_err(|e| RegistryError::Transport(e.to_string()))?;
-        if let Some(head) = list.head.filter(|head| *head < cache.last_seen_ns) {
+        // Every source gives a head; a list without one is refused here, whatever its origin.
+        let Some(head) = list.head else {
+            cache.resync = false;
+            eprintln!("yank-head-missing: {}", RegistryError::HeadMissing);
+            return Err(RegistryError::HeadMissing);
+        };
+        if let Some(entry) = list.entries.iter().find(|entry| entry.sequence > head) {
+            cache.resync = false;
+            let error = RegistryError::HeadBelowEntries {
+                head,
+                sequence: entry.sequence,
+            };
+            eprintln!("yank-head-inconsistent: {error}");
+            return Err(error);
+        }
+        if head < cache.last_seen_ns {
             cache.resync = false;
             let error = RegistryError::HeadBehindCursor {
                 head,
@@ -317,6 +335,73 @@ pub fn save_cursor(registry_uri: &str, last_seen_ns: u64) -> std::io::Result<()>
     std::fs::File::open(parent)?.sync_all()?;
     Ok(())
 }
+/// The signed authorizations a Host has applied from one registry, as `<publisher key>:<nonce>` in
+/// hex, kept in a file beside the cursor. A registry cannot make an applied (or since released)
+/// withdrawal act again by serving the same signed entry under a new sequence; only a newly signed
+/// one (a new nonce) acts again.
+#[derive(Debug, Default, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AppliedFile {
+    schema_version: u32,
+    registry_uri: String,
+    applied: std::collections::BTreeSet<String>,
+}
+fn applied_path() -> std::io::Result<std::path::PathBuf> {
+    Ok(cursor_file_path()?.with_file_name("yank_applied.json"))
+}
+/// The identity a replay is judged by: the signing key and the nonce of the entry's authorization.
+pub fn authorization_id(entry: &YankEntry) -> Result<String, String> {
+    let auth = crate::yank_auth::decode(&entry.authorization)?;
+    Ok(format!(
+        "{}:{}",
+        hex::encode(auth.public_key),
+        hex::encode(auth.nonce)
+    ))
+}
+/// What this registry's applied set holds (absent, or recorded for another registry: empty).
+pub fn load_applied(registry_uri: &str) -> std::io::Result<std::collections::BTreeSet<String>> {
+    let bytes = match std::fs::read(applied_path()?) {
+        Ok(bytes) => bytes,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Default::default()),
+        Err(e) => return Err(e),
+    };
+    let file: AppliedFile = serde_json::from_slice(&bytes)
+        .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
+    Ok(
+        if file.schema_version == 1 && file.registry_uri == registry_uri {
+            file.applied
+        } else {
+            Default::default()
+        },
+    )
+}
+/// Persist `applied` (atomic temp + fsync + rename + directory fsync, as the cursor is).
+pub fn save_applied(
+    registry_uri: &str,
+    applied: &std::collections::BTreeSet<String>,
+) -> std::io::Result<()> {
+    use std::io::Write;
+    let path = applied_path()?;
+    let parent = path
+        .parent()
+        .ok_or_else(|| std::io::Error::other("applied set has no parent"))?;
+    std::fs::create_dir_all(parent)?;
+    let mut file = tempfile::NamedTempFile::new_in(parent)?;
+    serde_json::to_writer(
+        &mut file,
+        &AppliedFile {
+            schema_version: 1,
+            registry_uri: registry_uri.into(),
+            applied: applied.clone(),
+        },
+    )
+    .map_err(std::io::Error::other)?;
+    file.flush()?;
+    file.as_file().sync_all()?;
+    file.persist(&path).map_err(std::io::Error::other)?;
+    std::fs::File::open(parent)?.sync_all()?;
+    Ok(())
+}
 pub fn load_cursor(registry_uri: &str) -> std::io::Result<Option<YankCursorFile>> {
     let bytes = match std::fs::read(cursor_file_path()?) {
         Ok(bytes) => bytes,
@@ -340,7 +425,7 @@ mod tests {
     struct Source(Vec<YankEntry>);
     impl YankSource for Source {
         fn fetch_yanks(&self, _: u64) -> Result<YankList, RegistryError> {
-            Ok(YankList::new(self.0.clone()))
+            Ok(YankList::new(self.0.clone()).with_head(u64::MAX))
         }
     }
     #[derive(Default)]
@@ -403,5 +488,19 @@ mod tests {
             assert_eq!(name.parse::<YankPolicy>().unwrap().outcome(), expected);
         }
         assert!("terminate".parse::<YankPolicy>().is_err());
+    }
+    #[test]
+    fn a_list_without_a_head_is_refused_whatever_its_source() {
+        let poller = YankPoller::new(
+            Arc::new(Source(Vec::new())),
+            Arc::new(Observer::default()),
+            "https://registry.example/mcp".into(),
+        );
+        let result = poller.apply_list(YankList::new(vec![entry(1)]));
+        assert!(
+            matches!(result, Err(RegistryError::HeadMissing)),
+            "{result:?}"
+        );
+        assert_eq!(poller.last_seen_ns(), 0, "nothing was applied");
     }
 }

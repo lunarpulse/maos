@@ -3847,6 +3847,19 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 ),
                 None => None,
             };
+            // The launch's skills gate, for every hop and form: a successor that lists a skill the
+            // operator has not admitted is refused here, before anything is built or fenced. (The
+            // spawned arm runs it itself, inside `spawned_successor`.)
+            if class.forms.iter().any(|form| form == "rust-inproc") {
+                maos_bin::admission::gate_inprocess_successor(
+                    staged_text.as_deref(),
+                    &|name| classify_spirit(name).is_some(),
+                    &factory_transparency_log,
+                )
+                .map_err(|reason| {
+                    maos_kernel_core::lifecycle::UpgradeError::SuccessorFactory { reason }
+                })?;
+            }
             // Story 20-9 — a swap replaces a spawned Spirit with a spawned successor, and an
             // in-process one with an in-process successor; the form never changes at a pid.
             let successor_spawned = !class.forms.iter().any(|form| form == "rust-inproc");
@@ -5377,7 +5390,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 yank_policy,
                 registry_cfg.uri.clone(),
             )
-            .with_quarantine(Arc::clone(&quarantine)),
+            .with_quarantine(Arc::clone(&quarantine))
+            .with_applied_store(),
         );
         eprintln!(
             "maos: yank cadence={}s policy={} registry-fetch={}",
@@ -15421,6 +15435,10 @@ fn boot_host_config(
         eprintln!("maos serve: {error}");
         std::process::exit(78)
     });
+    // Not a refusal (a user-owned kit file is legitimate): the operator is told once.
+    if let Some(exposure) = resolved.config.exposure() {
+        eprintln!("maos serve: {}", exposure.line());
+    }
     (resolved.config, resolved.installed)
 }
 

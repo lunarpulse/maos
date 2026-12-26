@@ -16,6 +16,60 @@ The ABI Stability Triple and the compatibility window live in
 [`STABILITY.md`](./STABILITY.md) (generated from workspace state). This file is
 the human-authored change ledger that complements it.
 
+## 2026-12-25 — A Worker's whole process group dies with it, and a registry yank list needs a consistent head and cannot replay (`pch/skill-gate`)
+
+**What changed.**
+
+1. Every Worker the Host spawns on the native tiers (T0 to T2, Linux and macOS) now leads its own process group. A stop, an
+   unload, a root shutdown, a timeout, a crash cleanup or a dropped bridge kills the Worker's whole group, so a grandchild that
+   holds the Worker's pipes no longer outlives it (before, the run stayed blocked until the grandchild exited). The reaper kills
+   what an exited leader left in its group before it reaps the leader, and while it pumps a Worker's output it does so within
+   100 ms of the leader's exit (a supervisor stop signals the leader only). A Worker that calls `setsid` leaves the group and is
+   not reached; the container tier (T3) is unchanged.
+   A Worker no longer receives a terminal's Ctrl-C directly; the Host's own shutdown stops it. A Host killed without running
+   its shutdown (SIGKILL, abort) leaves the Worker groups running.
+2. The registry client and the poller (every yank source) refuse a yank list that carries no authenticated head (`RegistryError::HeadMissing`) and a head below the
+   list's own last entry (`HeadBelowEntries`); both stop the poll with the error in the Host log and move no cursor. The registry
+   server always sent a head, so only a hostile or broken registry sees the refusal.
+3. A signed yank is applied once per `(publisher key, nonce)`: the Host keeps the applied set beside the yank cursor
+   (`yank_applied.json`, next to `yank_cursor.json`), and a signed entry served again under a new sequence is journaled
+   `yank-replay` and ignored while its hold exists or the operator's release of it is recorded (in `holds.json`), including after a
+   restart; if the hold store was lost or restored from an older copy, the repeat rebuilds the hold. A newly signed yank
+   (a new nonce) acts again. Nonces applied before this release are not recorded: the first boot after the upgrade keeps the
+   existing cursor (it is not discarded, so nothing the Host already processed is delivered again), but a hold released
+   before the upgrade can be re-imposed once by a replay under a new sequence; release it again and the nonce stands.
+   Rolling back: an older binary refuses a `holds.json` that records a release (unknown field `released`); delete that
+   field before you start it.
+
+**Detection.** `yank-replay`, `yank-head-inconsistent` and `HeadMissing` lines in the Host log and Transparency Log; a Worker's
+stop now ends its grandchildren (`ps -o pgid` shows one group per Worker).
+
+**Migration:** No manifest or key changes. A Worker that deliberately daemonizes a helper in its own group must `setsid` it (the
+helper is then outside the Host's stop). A registry operator must serve `head` on every yank list (the shipped server does). After
+the upgrade, if a previously released hold comes back, run `quarantine-release` again; no other action is needed.
+
+## 2026-12-25 — A hot swap runs the launch's skills gate, and a successor that dropped `skill.author.self` can no longer author or propose (`pch/skill-gate`)
+
+**What changed.** Two refusals an operator could not see before:
+
+1. A hot swap (`maosctl spirit upgrade`, any policy, spawned or in-process successor) now runs the same skills gate a launch runs
+   (`check_declared_skills`), before anything is fenced. A successor manifest whose `[skills] uses` names a skill the operator has
+   not admitted (never discovered, pending, revoked) is refused `skill_unavailable`, and one that asks for more capability than it
+   declares is refused `skill_escalation`. The predecessor keeps running unchanged. Before, the successor ran.
+2. After a swap, a Spirit whose new manifest no longer declares `[capabilities.required.skill] author_self = true` gets
+   `capability-denied` from the guest `skills.author` and `skills.propose` imports, with the same typed denial a recall it did not
+   declare gets. Before, the call reached the skill port and minted under the predecessor's wider policy, and a Pending queue entry
+   could result.
+
+**Who is affected.** Operators who swap in a successor listing a skill that is not admitted at swap time, and authors whose successor
+drops `author_self`. `ABI_VERSION`, the guest wire and the manifest schema are unchanged.
+
+**Detection.** The swap refusal names `skill_unavailable: <id>` or `skill_escalation: <id>` in the `maosctl spirit upgrade` error; the denial
+shows as `skill.author.refused:capability-denied` in the audit log and as `capability-denied` to the guest.
+
+**Migration:** Before swapping, admit every skill the successor lists (`maosctl skills approve <id>`) or remove it from the successor's
+`[skills] uses`; if the successor must still author skills, keep `[capabilities.required.skill] author_self = true` in its manifest.
+
 ## 2026-12-25 — The audit retention floor is 184 days, and `MAOS_AUDIT_KEEP_DAYS` is validated at boot (Story 36.5, `pch/36.6`)
 
 **What changed.** `audit_keep_days` (Host file) and `MAOS_AUDIT_KEEP_DAYS` below 184 days now refuse the boot with

@@ -3771,6 +3771,8 @@ pub mod exit_observation {
                 };
                 // Never a raw-pid `kill`: after the reap the pid can be
                 // reused, and a reused-pid SIGKILL kills a stranger.
+                // Only the leader: this thread is not the reaper, so no group id is provably
+                // pinned here. The pump kills the group once it sees the leader exit.
                 match pidfd_send_signal(child.pidfd(), Signal::KILL) {
                     Ok(()) => SignalOutcome::Signalled,
                     Err(errno) if errno == rustix::io::Errno::SRCH => SignalOutcome::AlreadyReaped,

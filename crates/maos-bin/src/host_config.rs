@@ -321,6 +321,60 @@ pub struct HostConfig {
     remote_door: Option<crate::host_remote_door::RemoteDoorHostConfig>,
 }
 
+/// Every `HOST_SETTINGS` key, classified: `true` when a value set by a Host file someone else can
+/// write can lower a control (it moves the data root with its holds and audit log, opens the door,
+/// changes crypto, region, inference or SSO trust, or relaxes the audit or budget policy),
+/// `false` for pure tuning (rotation size and age, the scrub wait). A key missing here fails
+/// `every_host_setting_is_classified`, so a new key cannot go unreported by default. Tables
+/// `host.a2a` and `host.remote_door` open a listener and are reported beside them.
+const SETTING_CLASS: &[(&str, bool)] = &[
+    ("home", true),
+    ("door_bind", true),
+    ("region", true),
+    ("crypto_provider", true),
+    ("inference_mode", true),
+    ("audit_rotate_bytes", false),
+    ("audit_rotate_days", false),
+    ("audit_keep_days", true),
+    ("audit_accept_algorithms", true),
+    ("audit_required_signatures", true),
+    ("audit_scrub_truncate_wait_secs", false),
+    // A long interval leaves rows unsigned for that long.
+    ("audit_checkpoint_interval_secs", true),
+    ("budget_policy_file", true),
+    ("budget_refusal", true),
+    ("publisher_pins_file", true),
+    ("outbound_private", true),
+    ("sso_issuers", true),
+    ("sso_audience", true),
+    ("sso_jwks_file", true),
+    ("sso_discovery_issuer", true),
+    ("sso_algs", true),
+    ("sso_jwks_ttl_secs", true),
+    ("sso_jwks_min_refresh_secs", true),
+];
+
+/// A Host file the installer rule would reject that sets keys which can weaken a control
+/// ([`HostConfig::exposure`]). Names keys, never values.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HostFileExposure {
+    pub why: crate::operator_trust::Unprotection,
+    pub keys: Vec<&'static str>,
+}
+
+impl HostFileExposure {
+    /// The one line boot, `maos verify` and `maos preflight` print.
+    #[must_use]
+    pub fn line(&self) -> String {
+        format!(
+            "host_file_unprotected: the Host file or a directory above it fails the installer rule ({:?}) \
+             and sets keys that can weaken a control: {}; whoever can write it can change them, and the environment still wins",
+            self.why,
+            self.keys.join(", ")
+        )
+    }
+}
+
 /// Story 35.9 (D-35.9-01 A) — every Host TABLE and its absent class. `HOST_SETTINGS` holds scalar
 /// keys that map to an environment name; a table maps to none (ADR-071 §2), so its class is
 /// declared here. An absent table opens nothing.
@@ -567,6 +621,41 @@ impl HostConfig {
 
     pub fn path(&self) -> &Path {
         &self.path
+    }
+
+    /// Whether the Host file, or a directory above it, would fail the installer ownership rule
+    /// (`operator_trust::read_installer_file`) while the file sets a key that can weaken a
+    /// control. The file is read with a plain read and its keys fill any variable the process
+    /// does not hold, so whoever can write it can lower those controls. Nothing is refused: a
+    /// user-owned kit file is legitimate. `None` when the file is protected or sets no such key.
+    #[must_use]
+    pub fn exposure(&self) -> Option<HostFileExposure> {
+        let keys = self.weakening_keys();
+        if keys.is_empty() {
+            return None;
+        }
+        let absolute = std::path::absolute(&self.path).unwrap_or_else(|_| self.path.clone());
+        let why = crate::operator_trust::installer_protection(&absolute)?;
+        Some(HostFileExposure { why, keys })
+    }
+
+    /// The keys this file sets that [`SETTING_CLASS`] marks as weakening, in file-table order.
+    fn weakening_keys(&self) -> Vec<&'static str> {
+        let mut keys: Vec<&'static str> = HOST_SETTINGS
+            .iter()
+            .filter(|(key, env, _)| {
+                SETTING_CLASS.contains(&(*key, true))
+                    && self.settings.iter().any(|(set, _)| set == env)
+            })
+            .map(|(key, _, _)| *key)
+            .collect();
+        if self.section.a2a.is_some() {
+            keys.push("host.a2a");
+        }
+        if self.section.remote_door.is_some() {
+            keys.push("host.remote_door");
+        }
+        keys
     }
 
     /// The accepted algorithms and required valid-signature count the Host applies to a head.
@@ -1078,7 +1167,18 @@ fn admit_entry(
 
 #[cfg(test)]
 mod tests {
-    use super::{Absent, HOST_SETTINGS, HOST_TABLES};
+    use super::{Absent, HOST_SETTINGS, HOST_TABLES, SETTING_CLASS};
+
+    /// A setting added to `HOST_SETTINGS` without a weakening class fails here, as does a class
+    /// for a key that no longer exists.
+    #[test]
+    fn every_host_setting_is_classified() {
+        let mut declared: Vec<&str> = HOST_SETTINGS.iter().map(|(key, _, _)| *key).collect();
+        let mut classified: Vec<&str> = SETTING_CLASS.iter().map(|(key, _)| *key).collect();
+        declared.sort_unstable();
+        classified.sort_unstable();
+        assert_eq!(declared, classified);
+    }
 
     /// Story 35.9 (D-35.9-01 A) — the absent class of every Host table. A table that is absent
     /// opens nothing; changing a class, or adding a table without one, fails here.

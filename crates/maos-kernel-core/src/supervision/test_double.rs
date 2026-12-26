@@ -31,11 +31,6 @@ impl SimulatedChildSupervisor {
             exit_status: Mutex::new(None),
         }
     }
-
-    /// Configure the exit status for the next `wait_for_exit` call.
-    pub fn set_next_exit(&self, status: ChildExitStatus) {
-        *self.exit_status.lock().expect("lock poisoned") = Some(status);
-    }
 }
 
 impl SubprocessSupervisor for SimulatedChildSupervisor {
