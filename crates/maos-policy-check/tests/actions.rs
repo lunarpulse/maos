@@ -30,6 +30,7 @@ fn key_of(action: A) -> &'static str {
         A::LegalHoldRelease => "legal_hold.release",
         A::CollectiveErase => "collective.erase",
         A::AuditRotate => "audit.rotate",
+        A::AuditExportEvidence => "audit.export_evidence",
         A::SkillApprove => "skill.approve",
         A::SkillReject => "skill.reject",
         A::GovernanceSchemaAdmit => "governance_schema.admit",
@@ -44,7 +45,7 @@ fn key_of(action: A) -> &'static str {
     }
 }
 
-const ALL: [A; 33] = [
+const ALL: [A; 34] = [
     A::SpiritStart,
     A::SpiritPause,
     A::SpiritResume,
@@ -67,6 +68,7 @@ const ALL: [A; 33] = [
     A::LegalHoldRelease,
     A::CollectiveErase,
     A::AuditRotate,
+    A::AuditExportEvidence,
     A::SkillApprove,
     A::SkillReject,
     A::GovernanceSchemaAdmit,

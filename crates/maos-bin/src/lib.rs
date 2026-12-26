@@ -195,12 +195,12 @@ pub mod operator_wiring;
 #[cfg(feature = "network")]
 pub mod orchestrator_root;
 pub mod outbound_io; // Story 35.2 — the Host's outbound endpoint declarations and, next, its one HTTP factory (AD-18)
+pub mod policy_cmd; // Story 43.13 — `maos policy approve`: the local offline analysis-and-approval command (R14)
 /// Story 24.4 — policy-driven containment: rules, trusted observation intake, reconciler.
 pub mod policy_containment;
+pub mod policy_gate; // Story 43.13 — the approved operator-policy snapshot and the analysis gate before activation (R14)
 #[cfg(feature = "network")]
 pub mod preflight_cmd; // Story 35.7 — `maos preflight`: the launch gate list over a Host file's cast (AD-23)
-pub mod policy_cmd; // Story 43.13 — `maos policy approve`: the local offline analysis-and-approval command (R14)
-pub mod policy_gate; // Story 43.13 — the approved operator-policy snapshot and the analysis gate before activation (R14)
 #[cfg(feature = "network")]
 pub mod provider_catalog; // Story 35.7 — the provider catalog and drivers, built once for serve and preflight (AD-23)
 pub mod publisher_trust; // Story 35.6 — the anchored publisher pins file (AD-22)

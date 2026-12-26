@@ -20,7 +20,7 @@ use cedar_policy::{Schema, SchemaFragment};
 
 /// Every action key `maos-control`'s `OperatorAction::key()` can produce. A drift test holds
 /// this list to the enum.
-pub const ACTION_KEYS: [&str; 33] = [
+pub const ACTION_KEYS: [&str; 34] = [
     "spirit.start",
     "spirit.pause",
     "spirit.resume",
@@ -43,6 +43,7 @@ pub const ACTION_KEYS: [&str; 33] = [
     "legal_hold.release",
     "collective.erase",
     "audit.rotate",
+    "audit.export_evidence",
     "skill.approve",
     "skill.reject",
     "governance_schema.admit",

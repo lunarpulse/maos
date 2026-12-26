@@ -958,7 +958,7 @@ fn composition_root_does_not_seed_manifest_scopes() {
     // like `worker_workspace/quota.rs`, not a top-level file and is not counted).
     // Epic 35 — 83 → 99: sixteen new files join the roster (listed at its end).
     // Ring the doorbell, do not widen the wall.
-    const SCANNED_SOURCE_FILES: [(&str, &str); 105] = [
+    const SCANNED_SOURCE_FILES: [(&str, &str); 107] = [
         ("main.rs", include_str!("../src/main.rs")),
         ("workflow.rs", include_str!("../src/workflow.rs")),
         ("invocation.rs", include_str!("../src/invocation.rs")),
@@ -998,6 +998,8 @@ fn composition_root_does_not_seed_manifest_scopes() {
         ),
         ("env_contract.rs", include_str!("../src/env_contract.rs")),
         ("task_attempt.rs", include_str!("../src/task_attempt.rs")),
+        ("policy_cmd.rs", include_str!("../src/policy_cmd.rs")),
+        ("policy_gate.rs", include_str!("../src/policy_gate.rs")),
         (
             "evidence_cycle.rs",
             include_str!("../src/evidence_cycle.rs"),

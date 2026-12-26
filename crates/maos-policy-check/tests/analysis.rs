@@ -35,7 +35,7 @@ fn a_policy_equal_to_the_approved_baseline_is_safe() {
     let report = analyse(&config, &inputs(SAFE_POLICY, &matrix));
     assert_eq!(report.result, Class::Safe, "{report:?}");
     // One request environment per supported action.
-    assert_eq!(report.environments, 33);
+    assert_eq!(report.environments, 34);
 }
 
 #[test]

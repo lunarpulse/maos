@@ -176,7 +176,7 @@ fn refuse(exit: i32, result: &str) -> String {
 /// A stand-in that finds the forbidden permit the way the real tool would: by its action.
 fn forbidden_aware() -> String {
     format!(
-        "if grep -q 'approval.approve' \"$policy\"; then printf '{{\"result\":\"counterexample\",\"check\":\"approved_forbidden_authorizations\",\"request\":{{\"action\":\"approval.approve\"}},\"environments\":33,\"assumed_attribute_allowlist\":[],\"policy_sha256\":\"%s\"}}\\n' \"$hash\"; exit 10; fi\n{SAFE}"
+        "if grep -q 'approval.approve' \"$policy\"; then printf '{{\"result\":\"counterexample\",\"check\":\"approved_forbidden_authorizations\",\"request\":{{\"action\":\"approval.approve\"}},\"environments\":34,\"assumed_attribute_allowlist\":[],\"policy_sha256\":\"%s\"}}\\n' \"$hash\"; exit 10; fi\n{SAFE}"
     )
 }
 
