@@ -108,6 +108,8 @@ struct Probe {
     store: Arc<TaskStore>,
     host: Arc<QuietHost>,
     seen: Mutex<Vec<(String, String, u32, bool, bool)>>,
+    /// `(effect key handed to the runner, the key of its task and class)`.
+    keys: Mutex<Vec<(String, String)>>,
 }
 
 impl TaskRunner for Probe {
@@ -133,6 +135,10 @@ impl TaskRunner for Probe {
         assertion: Option<&maos_control::Assertion>,
     ) -> Result<String, RunFailure> {
         let id = ulid::Ulid::from_bytes(attempt.attempt_id).to_string();
+        self.keys.lock().unwrap().push((
+            attempt.effect_key.clone(),
+            effect_key(attempt.task_id, &attempt.class.id),
+        ));
         let stored = self.store.attempt(&id).unwrap().expect("the attempt row");
         let view = self.store.task(attempt.task_id).unwrap().unwrap();
         self.seen.lock().unwrap().push((
@@ -173,6 +179,7 @@ fn the_marker_is_committed_before_the_runner_is_called_and_the_attempt_has_its_o
         store: Arc::clone(&store),
         host: Arc::clone(&host),
         seen: Mutex::new(Vec::new()),
+        keys: Mutex::new(Vec::new()),
     });
     tasks.register("probe", probe.clone());
     let first = tasks
@@ -196,6 +203,12 @@ fn the_marker_is_committed_before_the_runner_is_called_and_the_attempt_has_its_o
         assert!(*current, "the task names the attempt as its current one");
     }
     assert_ne!(seen[0].1, seen[1].1);
+    // The effect key the pump hands a runner is the task's and the class's, never the attempt's.
+    let keys = probe.keys.lock().unwrap().clone();
+    assert_eq!(keys.len(), 2);
+    for (handed, expected) in &keys {
+        assert_eq!(handed, expected);
+    }
     let ended = store.attempt(&seen[0].1).unwrap().unwrap();
     assert_eq!(ended.ended.as_deref(), Some("completed"));
 }
@@ -495,6 +508,11 @@ fn the_decision_reads_the_store_and_the_loss_of_the_log_does_not_change_it() {
         decide(CLASS_MIRA_PEER_FREE_TEXT, Effect::Unknown),
     );
     assert_eq!(before, after, "the decision never read the log");
+    assert_eq!(
+        store.dispatches_possible(&task).unwrap(),
+        1,
+        "the marked attempt is counted from the store after the log lost its row"
+    );
     assert!(
         store
             .attempt(&attempt.attempt_id)

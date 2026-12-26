@@ -168,16 +168,29 @@ struct World {
 
 impl World {
     fn new() -> Self {
+        Self::build(None)
+    }
+
+    /// A world whose store writes its ordering trace (`maos.task-trace.v1`) to `trace`.
+    fn traced(trace: &std::path::Path) -> Self {
+        Self::build(Some(trace))
+    }
+
+    fn build(trace: Option<&std::path::Path>) -> Self {
         let dir = tempfile::tempdir().expect("temp dir");
         let clock = Arc::new(ManualClock(AtomicI64::new(1_000 * DAY_NS)));
-        let store = Arc::new(
-            TaskStore::open(
-                StoreConfig::new(dir.path().join("tasks")),
-                Some(keys()),
-                Arc::clone(&clock) as Arc<dyn Clock>,
-            )
-            .expect("open the store"),
-        );
+        let store = TaskStore::open(
+            StoreConfig::new(dir.path().join("tasks")),
+            Some(keys()),
+            Arc::clone(&clock) as Arc<dyn Clock>,
+        )
+        .expect("open the store");
+        let store = Arc::new(match trace {
+            Some(path) => store.with_trace(Arc::new(
+                maos_task_store::trace::JsonLinesTrace::append(path).expect("the trace file"),
+            )),
+            None => store,
+        });
         Self {
             _dir: dir,
             clock,
@@ -605,4 +618,97 @@ fn retirement_killed_between_steps_never_fences_a_healthy_task() {
             TaskState::Completed
         );
     }
+}
+
+/// A root that does not adopt the daemon's backlog (`maos run <topology>`, `maos shell`) still takes tasks and writes
+/// their claims, so its pump retires them once the window has passed: the sweep follows open intake, not the backlog.
+#[test]
+fn a_root_that_does_not_adopt_the_backlog_still_retires_its_own_claims() {
+    let world = World::new();
+    let host = world.host();
+    let tasks = DirectedTasks::new(
+        host.clone(),
+        TaskStoreState::Open(Arc::clone(&world.store)),
+        TaskLimits {
+            orphan_grace: Duration::ZERO,
+            ..TaskLimits::default()
+        },
+    );
+    tasks.set_adopts_backlog(false);
+    tasks.reconcile_acceptance();
+    let turns = Arc::new(Turns {
+        host: Arc::clone(&host),
+        runs: AtomicUsize::new(0),
+        row_present_at_delivery: Mutex::new(Vec::new()),
+    });
+    tasks.register("probe", turns.clone());
+    let id = tasks
+        .accept(&operator(), "probe", "mine", None, None)
+        .expect("accept")
+        .task_id;
+    finished(&tasks, &id);
+    wait_until("the terminal marker", || {
+        world.store.task(&id).unwrap().unwrap().terminal_logged
+    });
+    let until = world
+        .store
+        .task(&id)
+        .unwrap()
+        .unwrap()
+        .replay_until_ns
+        .unwrap();
+    world.clock.0.store(until + 1, Ordering::SeqCst);
+    // The idle pump's own sweep, with no call from the test, retires the claims.
+    wait_until("the pump's sweep to retire the claims", || {
+        world.store.task(&id).unwrap().unwrap().claims_retired
+    });
+    assert_eq!(
+        world.adapter.task_claim_count().unwrap(),
+        1,
+        "only the store_opened claim is left"
+    );
+}
+
+/// A kill between the row's commit and the event leaves a row (and its claim) the trace never heard of: the boot that
+/// finds the claim records `acceptance_append` once, so the marker that follows has its edge. A second boot adds none.
+#[test]
+fn the_acceptance_event_is_recorded_for_a_row_found_by_its_claim() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let trace = dir.path().join("trace.jsonl");
+    let world = World::traced(&trace);
+    let host = world.host();
+    let id = world.commit("row written, event lost");
+    // The earlier life appended the row and its claim, and died before the event and the marker.
+    host.log
+        .write_accepted(
+            &TaskRecord {
+                task_id: id.clone(),
+                spirit_id: "probe".to_owned(),
+                origin: "door".to_owned(),
+                actor: "op:alice".to_owned(),
+                state: TaskState::Queued,
+                result: None,
+                halt: None,
+                reason: None,
+                accepted_ns: 1,
+                ended_ns: None,
+                operation_id: Some("op".to_owned()),
+                replay_until_ns: None,
+            },
+            0,
+        )
+        .expect("the earlier life's row");
+    let appends = || {
+        std::fs::read_to_string(&trace)
+            .unwrap_or_default()
+            .lines()
+            .filter(|line| line.contains("\"acceptance_append\""))
+            .count()
+    };
+    assert_eq!(appends(), 0);
+    for boot in 1..=2 {
+        let _ = world.boot(&world.host());
+        assert_eq!(appends(), 1, "boot {boot}");
+    }
+    assert!(world.store.task(&id).unwrap().unwrap().acceptance_logged);
 }

@@ -216,7 +216,16 @@ fn claims_are_immutable_and_only_the_retirement_path_deletes() {
 #[test]
 fn a_claim_is_charged_at_insert_and_released_exactly_once_at_retirement() {
     let fx = Fx::active();
+    // Another task's claim is already counted: a release that took off more than was charged would show, where
+    // a counter at zero would hide it (it stops at zero).
+    append(
+        &fx.log,
+        "01OTHERAAAAAAAAAAAAAAAAAAA",
+        TaskEventKind::Accepted,
+    )
+    .expect("another task");
     let before = store_bytes(&fx);
+    assert!(before > 0);
     append(&fx.log, TASK, TaskEventKind::Accepted).expect("accepted");
     append(&fx.log, TASK, TaskEventKind::Terminal).expect("terminal");
     let charged = task_claim_charge(TASK, TaskEventKind::Accepted)

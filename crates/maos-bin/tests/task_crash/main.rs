@@ -63,8 +63,13 @@ fn the_frozen_cases_k01_k02_k07_k20_and_k23_grade_on_a_real_host() {
     let root = support::root();
     let fixture = Fixture::load(&root.join("crates/maos-eval/fixtures/task-crash-v1"))
         .expect("the frozen task-crash fixture loads");
-    let out =
-        graded::Out::new(PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("task-crash-graded"));
+    // Its own directory: the single-case tests keep theirs beside it (`task-crash-graded/<case>`), and every `Out`
+    // clears its directory, so tests that run in parallel must not share one.
+    let out = graded::Out::new(
+        PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
+            .join("task-crash-graded")
+            .join("aggregate"),
+    );
 
     let cases = vec![
         cases::k01::run(&out),
@@ -111,7 +116,7 @@ fn the_frozen_cases_k01_k02_k07_k20_and_k23_grade_on_a_real_host() {
     .unwrap();
     eprintln!("results: {}", results_path.display());
     // The Host wrote its ordering trace in every case that committed a task: the gate (`cargo xtask check-trace
-    // target/.../task-crash-graded/traces/*.jsonl`) reads these, and each holds the commit its edges start from.
+    // target/.../task-crash-graded/*/traces/*.jsonl`) reads these, and each holds the commit its edges start from.
     let traces = std::fs::read_dir(out.dir.join("traces")).expect("the traces the Host wrote");
     let (mut committed, mut acknowledged, mut replayed) = (0, 0, 0);
     for trace in traces {

@@ -69,6 +69,8 @@ fn files_under(dir: &Path, out: &mut Vec<PathBuf>) {
 /// Table and trigger names of one database file that belong to the evidence store or its interlock.
 /// `tlog_op` is the one table a dormant Host may hold (the first sealed scrub creates it, contract
 /// v1.6.0 `r2_dormant_tlog_op`); every other `tlog_` table and every interlock trigger is absent.
+/// The evidence store's tables and triggers. The task claim table's own trigger (story 43.4: only the retirement path
+/// deletes a claim) calls `maos_tlog_writer()` too, but it is the claim table's, present on every Host, and no evidence.
 fn evidence_objects(db: &Path) -> Vec<String> {
     let conn =
         rusqlite::Connection::open_with_flags(db, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
@@ -77,7 +79,8 @@ fn evidence_objects(db: &Path) -> Vec<String> {
         .prepare(
             "SELECT type || ' ' || name FROM sqlite_master \
              WHERE (type = 'table' AND name LIKE 'tlog\\_%' ESCAPE '\\' AND name <> 'tlog_op') \
-                OR (type = 'trigger' AND sql LIKE '%maos_tlog_writer%')",
+                OR (type = 'trigger' AND sql LIKE '%maos_tlog_writer%' \
+                    AND name <> 'transparency_log_task_events_retire_only')",
         )
         .unwrap();
     let rows = statement.query_map([], |row| row.get(0)).unwrap();
