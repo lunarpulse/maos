@@ -2759,6 +2759,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         "maos: Transparency Log opened on-disk at {}",
         audit_db_path.display()
     );
+    // Story 36.3 — a fresh Host activates its evidence store before this boot appends its first
+    // row, so the first head covers an empty log and a verifier can exit 0 on its bundle.
+    maos_bin::evidence_cycle::activate_before_first_row(&transparency_log, host_boot.is_some());
     // Story 24.6 (FR73) — the budget controller over the ledger in this log. Every driver is
     // wrapped below; the scheduler is bound once it exists.
     let budget_control = match &budget_policy {
@@ -2797,6 +2800,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let _audit_rotation = maos_bin::audit_rotation::spawn_rotation_task(
         Arc::clone(&transparency_log),
         tokio_util::sync::CancellationToken::new(),
+    );
+    // Story 36.2-D — the evidence store: activation, backfill and the checkpoint cycle, in
+    // `maos serve` only. It activates once boot recovery has finished every sealed scrub.
+    let _evidence_cycle = maos_bin::evidence_cycle::spawn_evidence_cycle(
+        Arc::clone(&transparency_log),
+        host_boot.is_some(),
     );
 
     // Story 13.5c — single composition root.  A `cohort-a2a-daemon` process
@@ -9055,6 +9064,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         // child holding LOCK_EX on the store set.
         if mode == "uninstall" {
             maos_kernel_core::capability::cap_tokens::init_monotonic_base();
+            maos_bin::evidence_cycle::install_oneshot_signer(&transparency_log);
             let spirit_id =
                 std::env::var("MAOS_SPIRIT_ID").unwrap_or_else(|_| "hello-spirit".into());
             let (terminal, redistillation) = run_uninstall_cascade(
@@ -9085,6 +9095,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         // Story 9.2 — FR45 forget one-shot path.
         if mode == "forget" {
             maos_kernel_core::capability::cap_tokens::init_monotonic_base();
+            maos_bin::evidence_cycle::install_oneshot_signer(&transparency_log);
             let principal = std::env::var("MAOS_FORGET_PRINCIPAL")
                 .map_err(|_| "MAOS_FORGET_PRINCIPAL is required for forget")?;
             let reason = std::env::var("MAOS_FORGET_REASON").ok();
@@ -12777,6 +12788,15 @@ async fn run_uninstall_cascade(
         Ok(payload) => payload,
         Err(error) => panic!("serialize uninstall terminal for durable audit: {error}"),
     };
+    // 36.6-B: the answer to the operator names the principals; the durable row keeps counts.
+    for (list, count) in [
+        ("held_principal_ids", "held_principals"),
+        ("erased_principal_ids", "erased_principals"),
+    ] {
+        if let Some(ids) = payload.as_object_mut().and_then(|row| row.remove(list)) {
+            payload[count] = serde_json::json!(ids.as_array().map_or(0, Vec::len));
+        }
+    }
     let redistilled_count = redistillation
         .iter()
         .filter(|row| row["outcome"]["status"] == "redistilled")
@@ -12790,13 +12810,16 @@ async fn run_uninstall_cascade(
     // Trap 4: this append remains a fail-fast audit commit point. The adapter
     // panics on durable journal failure; catching unwind after partial erasure
     // would falsely imply a safely recoverable transaction.
-    transparency_log.insert_kernel_event_returning_id(
-        0,
-        maos_iac::adapter::transparency_log::FrameKind::Decision,
-        None,
+    // 36.6-B: the terminal row of a finished uninstall deletes its `uninstall_open` rows in the
+    // same transaction; a held or failed one keeps them for the rerun.
+    if let Err(error) = transparency_log.journal_uninstall_terminal(
+        spirit_id,
         terminal.intent(),
         &payload,
-    );
+        matches!(terminal, UninstallCascadeTerminal::Erased { .. }),
+    ) {
+        panic!("MAOS I2 binding: uninstall terminal audit append failed: {error}");
+    }
     (terminal, report)
     })
     })
@@ -13392,8 +13415,7 @@ async fn run_uninstall_cascade_inner(
         .and_then(|package| package.generation())
         .map(str::to_owned);
     let work=async {
-    transparency_log.insert_kernel_event_returning_id(0,maos_iac::adapter::transparency_log::FrameKind::Decision,None,
-        "principal.uninstall.scope",&serde_json::to_vec(&serde_json::json!({"spirit_id":spirit_id,"principal_ids":subjects}))?);
+    transparency_log.begin_uninstall_scope(spirit_id,&subjects).map_err(|error|error.to_string())?;
     let (halt_evidence,halt_gaps)=close_pending_halts(spirit_id,transparency_log,audit_db_path,door,orphans)?;
     for subject in &subjects {
         match memory.forget_with_reason(subject,None) {
@@ -13421,7 +13443,7 @@ async fn run_uninstall_cascade_inner(
                 }
             }
             Ok(ForgetOutcome::Suspended {..})=>held_principals.push(subject.clone()),
-            Err(error)=>failures.push(Failure::Fatal(format!("forget pending/retained for {subject}: {error}"))),
+            Err(error)=>failures.push(Failure::Fatal(format!("forget pending/retained for a principal of this uninstall: {error}"))),
         }
     }
     for (boot,pid) in &incarnations {
@@ -13500,7 +13522,7 @@ async fn run_uninstall_cascade_inner(
     } else {"no private principal values observed".into()};
     if shared>0 {failures.push(Failure::Fatal(format!("{shared} pre-partition Shared principal rows retained, not erased")));}
     if unheld_private>0 {failures.push(Failure::Fatal(private_reason.clone()));}
-    if !legacy.is_empty() {failures.push(Failure::Fatal(format!("legacy_numeric_owner: ambiguous owners retained: {}",legacy.join(", "))));}
+    if !legacy.is_empty() {failures.push(Failure::Fatal(format!("legacy_numeric_owner: {} ambiguous owner(s) retained",legacy.len())));}
     if !held_frames.is_empty() {failures.push(Failure::Hold(format!("held frame derivations retained: {}",held_frames.join(", "))));}
     if !malformed.is_empty() {failures.push(Failure::Fatal(format!("malformed lineage observations pending final certification: {}; real removals separately evidenced",malformed.join(", "))));}
     if !unattributed.is_empty() {failures.push(Failure::Fatal(format!("unattributed_lineage: {}",unattributed.join(", "))));}
@@ -13518,7 +13540,7 @@ async fn run_uninstall_cascade_inner(
     for (name,ids) in [("principal_frames",&inventory.frames),("intent_lineage",&inventory.distillates)] {
         inventory.removals.insert(name.into(),ids.iter().map(|id|Evidence::Frame {frame_id:hex::encode(id)}).collect());
     }
-    inventory.status("legal_hold",if held_principals.is_empty() && held_frames.is_empty() {Status::VerifiedEmpty} else {gap(format!("durable holds retained: principals={held_principals:?}; frames={held_frames:?}"))});
+    inventory.status("legal_hold",if held_principals.is_empty() && held_frames.is_empty() {Status::VerifiedEmpty} else {gap(format!("durable holds retained: principals={}; frames={held_frames:?}",held_principals.len()))});
     inventory.status("pending_halts",if halt_gaps.is_empty() {removed(halt_evidence.len() as u64)} else {gap(format!("pending halts not fully closed: {}; {} receipt(s) written; IAC-frame intent_lineage audit arrays retained (NFR-Aud-14)",halt_gaps.join("; "),halt_evidence.len()))});
     if halt_gaps.is_empty() && !halt_evidence.is_empty() {inventory.removals.insert("pending_halts".into(),halt_evidence);}
     match door {

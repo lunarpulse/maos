@@ -16,6 +16,11 @@ pub const BACKFILL_WINDOW_GAP: Duration = Duration::from_millis(200);
 pub const STEADY_WINDOW_GAP: Duration = Duration::from_millis(20);
 /// A backfill signs an intermediate head after this many installed windows.
 pub const BACKFILL_HEAD_EVERY_WINDOWS: u32 = 100;
+/// A steady cycle whose backlog is MORE than this many windows paces every window by the backfill
+/// gap until the backlog is at most this many (`window_gap.steady_backlog`, contract v1.6.0): a
+/// backlog left by a backfill of hours would otherwise run its windows back to back, the load
+/// that failed the append bound at 20 ms.
+pub const STEADY_BACKLOG_WINDOWS: i64 = 16;
 
 /// Time, injected so the pace is proved without sleeping.
 pub trait Clock {
@@ -69,6 +74,26 @@ impl Clock for SystemClock {
 pub enum Mode {
     Backfill,
     Steady,
+}
+
+/// The gap rule of one window: a backfill always keeps the backfill gap; a steady cycle keeps the
+/// steady gap unless its backlog (`target id - leafed_through_id`, an upper bound of the rows
+/// left) is more than [`STEADY_BACKLOG_WINDOWS`] windows of `window_rows` ids. Evaluated per
+/// window, so the cycle returns to the steady gap as soon as the backlog is down to 16 windows.
+pub fn pace_for(mode: Mode, backlog_ids: i64, window_rows: usize) -> Mode {
+    match mode {
+        Mode::Backfill => Mode::Backfill,
+        Mode::Steady => {
+            let limit = i64::try_from(window_rows)
+                .unwrap_or(i64::MAX)
+                .saturating_mul(STEADY_BACKLOG_WINDOWS);
+            if backlog_ids > limit {
+                Mode::Backfill
+            } else {
+                Mode::Steady
+            }
+        }
+    }
 }
 
 /// Remembers when the last window started and ended and waits out the gap before the next.

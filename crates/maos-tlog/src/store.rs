@@ -47,6 +47,16 @@ pub fn release_row(conn: &Connection, column_bytes: i64) -> Result<(), CycleErro
     adjust(conn, -row_cost(column_bytes))
 }
 
+/// Take `rows` evidence rows of `column_bytes` column bytes in all off the counter (it stops at
+/// zero): the bulk form of [`release_row`], for a job that deletes many rows in one statement
+/// (the checkpoint pruning).
+pub fn release_bulk(conn: &Connection, rows: i64, column_bytes: i64) -> Result<(), CycleError> {
+    adjust(
+        conn,
+        -(column_bytes + rows.saturating_mul(ROW_OVERHEAD_BYTES)),
+    )
+}
+
 fn bump(conn: &Connection, column: &str) -> Result<(), CycleError> {
     let changed = conn.execute(
         &format!("UPDATE tlog_state SET {column} = {column} + 1 WHERE id = 1"),
@@ -90,6 +100,25 @@ pub fn rewind(
         )));
     }
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    rewind_on(&tx, size, frontier, leafed_through_id)?;
+    tx.commit()?;
+    Ok(())
+}
+
+/// [`rewind`] inside a transaction the caller holds, so a resume lowers the signed head, moves the
+/// checkpoint rows and stores its receipt in the same commit as the rewind.
+pub fn rewind_on(
+    tx: &Connection,
+    size: u64,
+    frontier: &Frontier,
+    leafed_through_id: i64,
+) -> Result<(), CycleError> {
+    if frontier.size() != size {
+        return Err(CycleError::Corrupt(format!(
+            "a frontier of size {} cannot stand for a rewind to {size}",
+            frontier.size()
+        )));
+    }
     let size_i = i64::try_from(size).map_err(|e| CycleError::Corrupt(e.to_string()))?;
     // Node k covers leaves 1024 k to 1024 k + 1023 and exists once the tree holds them all.
     let nodes = tx.execute(
@@ -111,7 +140,6 @@ pub fn rewind(
     if changed != 1 {
         return Err(CycleError::StateAbsent);
     }
-    tx.commit()?;
     Ok(())
 }
 
@@ -198,6 +226,42 @@ pub fn locate(conn: &Connection, insertion_id: i64) -> Result<Located, CycleErro
 /// salts or shred rows; the host supplies them (the raw reader and `tlog_salt`).
 pub trait LeafSource {
     fn leaf_hashes(&self, start: u64, len: u64) -> Result<Vec<Hash>, CycleError>;
+}
+
+impl<T: LeafSource + ?Sized> LeafSource for &T {
+    fn leaf_hashes(&self, start: u64, len: u64) -> Result<Vec<Hash>, CycleError> {
+        (**self).leaf_hashes(start, len)
+    }
+}
+
+/// The frontier of the tree of the first `size` leaves, from stored blocks and leaf hashes: one
+/// subtree hash for every set bit of `size`, the largest first. A resume and the signer-state
+/// comparison recompute the frontier this way instead of trusting a stored one.
+pub fn frontier_at<S: NodeSource>(
+    source: &S,
+    size: u64,
+) -> Result<Frontier, FrontierAtError<S::Error>> {
+    let mut hashes = Vec::new();
+    let mut start = 0u64;
+    for bit in (0..64u32).rev() {
+        if size >> bit & 1 == 1 {
+            let len = 1u64 << bit;
+            hashes.extend_from_slice(
+                &source
+                    .subtree(start, len)
+                    .map_err(FrontierAtError::Source)?,
+            );
+            start += len;
+        }
+    }
+    Frontier::from_parts(size, &hashes).map_err(FrontierAtError::Frontier)
+}
+
+/// Why [`frontier_at`] failed.
+#[derive(Debug)]
+pub enum FrontierAtError<E> {
+    Source(E),
+    Frontier(crate::tree::FrontierError),
 }
 
 /// Subtree hashes for proofs: completed 1,024-leaf blocks from `tlog_node`, everything else from

@@ -11,10 +11,13 @@ use std::ffi::OsString;
 use std::process::ExitCode;
 
 pub mod accessibility;
+pub mod audit_replay;
 pub mod audit_rotation;
+pub mod audit_status;
 pub mod backup;
 pub mod cli;
 pub mod door_client;
+pub mod evidence;
 pub mod inbox;
 pub mod subcommands;
 use clap::Parser;

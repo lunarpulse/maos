@@ -371,6 +371,31 @@ impl CycleHost for TestHost {
     }
 }
 
+/// The rows of both log tables by insertion id: the row reader of a [`crate::StoreLeaves`] over a
+/// [`TestHost`]. Takes a connection (the host's `reader`), so a test can borrow the writer too.
+pub struct HostRows<'a>(pub &'a Connection);
+
+impl crate::RowsById for HostRows<'_> {
+    fn rows_between(&self, first_id: i64, last_id: i64) -> Result<Vec<RawRow>, CycleError> {
+        let mut stmt = self.0.prepare(
+            "SELECT rowid, frame_id, timestamp_ns, spirit_pid, boot_nonce, kind, origin,
+                    from_spirit_id, to_spirit_id, capability_token, intent, correlation_id,
+                    payload_redacted FROM sealed_log WHERE rowid BETWEEN ?1 AND ?2
+             UNION ALL
+             SELECT rowid, frame_id, timestamp_ns, spirit_pid, boot_nonce, kind, origin,
+                    from_spirit_id, to_spirit_id, capability_token, intent, correlation_id,
+                    payload_redacted FROM transparency_log WHERE rowid BETWEEN ?1 AND ?2
+             ORDER BY 1",
+        )?;
+        let mut found = stmt.query(params![first_id, last_id])?;
+        let mut rows = Vec::new();
+        while let Some(row) = found.next()? {
+            rows.push(encode(row)?);
+        }
+        Ok(rows)
+    }
+}
+
 /// Salts that count up, so a salt reused from the store is told from a fresh one.
 pub struct SeqSalts {
     pub next: u64,
@@ -404,7 +429,10 @@ impl SaltSource for SeqSalts {
 pub struct FakeSigner {
     pub db: PathBuf,
     pub in_write: Rc<Cell<bool>>,
+    /// The text of every NOTE it was asked to sign.
     pub messages: RefCell<Vec<String>>,
+    /// The body of every receipt it was asked to sign (the backfill receipt of a cycle).
+    pub receipts: RefCell<Vec<String>>,
     pub persisted: RefCell<Vec<(u64, Hash)>>,
     pub violations: Cell<u32>,
 }
@@ -415,6 +443,7 @@ impl FakeSigner {
             db: host.path(),
             in_write: host.in_write.clone(),
             messages: RefCell::new(Vec::new()),
+            receipts: RefCell::new(Vec::new()),
             persisted: RefCell::new(Vec::new()),
             violations: Cell::new(0),
         }
@@ -423,12 +452,17 @@ impl FakeSigner {
 
 impl Signer for FakeSigner {
     fn sign(&self, purpose: Purpose<'_>, message: &[u8]) -> Result<Vec<KeySignature>, String> {
-        if self.in_write.get() || !matches!(purpose, Purpose::Note { .. }) {
+        let is_note = matches!(purpose, Purpose::Note { .. });
+        let allowed = is_note || matches!(purpose, Purpose::Receipt { kind: "backfill" });
+        if self.in_write.get() || !allowed {
             self.violations.set(self.violations.get() + 1);
         }
-        self.messages
-            .borrow_mut()
-            .push(String::from_utf8_lossy(message).into_owned());
+        let text = String::from_utf8_lossy(message).into_owned();
+        if is_note {
+            self.messages.borrow_mut().push(text);
+        } else {
+            self.receipts.borrow_mut().push(text);
+        }
         let digest: Hash = Sha256::digest(message).into();
         let mut signature = [0u8; 64];
         signature[..32].copy_from_slice(&digest);

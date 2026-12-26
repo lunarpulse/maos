@@ -167,6 +167,11 @@ fn check_judge_config(config_path: &Path, identifiers_path: &Path) -> Result<Rep
         for file in &test_files {
             let src = fs::read_to_string(file)
                 .map_err(|e| format!("cannot read {}: {e}", file.display()))?;
+            // A call has to spell the name, so a file without any of the names holds no call.
+            // Parsing every test file of the workspace took seconds per run.
+            if !call_set.iter().any(|name| src.contains(name.as_str())) {
+                continue;
+            }
             let ast = syn::parse_file(&src)
                 .map_err(|e| format!("parse error in {}: {e}", file.display()))?;
             let mut visitor = DirectCallVisitor {

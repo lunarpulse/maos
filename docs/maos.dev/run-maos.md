@@ -430,10 +430,11 @@ crypto_provider = "ring"           # MAOS_CRYPTO_PROVIDER
 inference_mode = "replay"          # MAOS_INFERENCE_MODE: live, record or replay
 audit_rotate_bytes = 268435456     # MAOS_AUDIT_ROTATE_BYTES (default 256 MiB)
 audit_rotate_days = 30             # MAOS_AUDIT_ROTATE_DAYS (default 30)
-# audit_keep_days = 365            # MAOS_AUDIT_KEEP_DAYS (default unset; at least 90)
+# audit_keep_days = 365            # MAOS_AUDIT_KEEP_DAYS (default unset keeps every segment; at least 184)
 # audit_accept_algorithms = ["Ed25519"]  # MAOS_AUDIT_ACCEPT_ALGORITHMS (default Ed25519)
 # audit_required_signatures = 1    # MAOS_AUDIT_REQUIRED_SIGNATURES (default 1; 1 to 16)
 # audit_scrub_truncate_wait_secs = 30   # MAOS_AUDIT_SCRUB_TRUNCATE_WAIT_SECS (default 30; 1 to 3600)
+# audit_checkpoint_interval_secs = 60   # MAOS_AUDIT_CHECKPOINT_INTERVAL_SECS (default 60; 10 to 86400, or "none")
 # budget_policy_file = "/etc/maos/budget.json"          # MAOS_BUDGET_POLICY_FILE
 # budget_refusal = "refuse"                             # MAOS_BUDGET_REFUSAL: warn (absent) or refuse
 # publisher_pins_file = "/etc/maos/publisher-pins.json" # MAOS_PUBLISHER_PINS_FILE
@@ -461,10 +462,11 @@ installed = "researcher"                    # a registry-installed Spirit
 | `inference_mode` | `MAOS_INFERENCE_MODE` | `live`, `record` or `replay`. |
 | `audit_rotate_bytes` | `MAOS_AUDIT_ROTATE_BYTES` | Positive whole number of bytes; default 268435456 (256 MiB). When the live Transparency Log holds this many bytes, its oldest rows are sealed into a signed segment. |
 | `audit_rotate_days` | `MAOS_AUDIT_ROTATE_DAYS` | Positive whole number of days; default 30. Live rows older than this are sealed into a signed segment. |
-| `audit_keep_days` | `MAOS_AUDIT_KEEP_DAYS` | Positive whole number of days, **at least 90** (a lower value refuses the boot with `host_config_setting`, exit 78). Default unset: MAOS deletes no audit record. |
+| `audit_keep_days` | `MAOS_AUDIT_KEEP_DAYS` | Positive whole number of days, **at least 184**, the retention floor (a lower value, in the file or in `MAOS_AUDIT_KEEP_DAYS`, refuses the boot with `host_config_setting`, exit 78; `maos preflight --config <host.toml> --upgrade` lists it as a failure with its fix before you switch binaries). Default unset: MAOS deletes no audit record, and `maosctl audit status` reads `unbounded_unset`. |
 | `audit_accept_algorithms` | `MAOS_AUDIT_ACCEPT_ALGORITHMS` | A TOML array of signature algorithms the Host accepts when it verifies a checkpoint head; joined with `,` into the name. Only `Ed25519` is implemented; an unknown name, an empty array or a repeated name refuses the boot with `host_config_setting`. Absent: `Ed25519`. |
 | `audit_required_signatures` | `MAOS_AUDIT_REQUIRED_SIGNATURES` | Whole number: how many valid signatures from distinct pinned keys a head needs. The Host signs with one checkpoint key, so `1` is the only value it can meet: any other value (above 16, or 2 to 16) refuses the boot with `host_config_setting`. An empty variable is refused, never read as unset. Absent: `1`. `maosctl` reads the policy from its own environment (`MAOS_AUDIT_ACCEPT_ALGORITHMS`, `MAOS_AUDIT_REQUIRED_SIGNATURES`), not from the Host file, so export them to `maosctl` when the Host file sets them. `maosctl audit trust-file` writes the same policy into the trust file it produces. |
 | `audit_scrub_truncate_wait_secs` | `MAOS_AUDIT_SCRUB_TRUNCATE_WAIT_SECS` | Whole seconds, 1 to 3600 (anything else refuses the boot with `host_config_setting`): how long scrub completion waits for the log's WAL truncate. A reader that still blocks it does not keep the erasure open: the erasure completes with status `scrub_wal_pending` and the truncate is retried at every policy tick. Absent: `30`. |
+| `audit_checkpoint_interval_secs` | `MAOS_AUDIT_CHECKPOINT_INTERVAL_SECS` | Whole seconds, 10 to 86400, or `none` (anything else refuses the boot with `host_config_setting`): how often `maos serve` signs a head over the log. Absent: `60`. `none` activates no evidence store and runs no cycle (the Host behaves as before the evidence core). The first start with a value other than `none` activates the evidence store: see "Signed heads over the log" below. `maos run` never activates it. |
 | `budget_policy_file` | `MAOS_BUDGET_POLICY_FILE` | Path of the budget policy JSON (relative to this file). Absent: no policy, so no Spirit has a budget entry. An empty path refuses the boot. The file is still read through the protected installer-file reader: owned by root (the invoking user in a debug build), no symlink, not group- or world-writable, at most 256 KiB. |
 | `budget_refusal` | `MAOS_BUDGET_REFUSAL` | `warn` or `refuse`; absent class `warn` in v1.2.0 (the one key that is not `closed` or `default`). Under `warn` a Spirit or CLI Worker with no entry in the budget policy starts, with one `budget.<subject>:unbudgeted` log row and one stderr line, and its router calls are forwarded unmetered. Under `refuse` it is refused `budget_absent` at start (before a pid exists, or before a Worker is bound) and at a router attempt. The release after v1.2.0 refuses by default. A Worker is budgeted by its `[cli_wrapper] class_name`; a schema-1 Worker has none and is unbudgeted. `refuse` needs `budget_policy_file`; an invalid or empty value refuses the boot (`host_config_setting`, exit 78). A zero `limit_micro_usd` is a budget: every router attempt of that Spirit is refused `budget_zero`. |
 | `publisher_pins_file` | `MAOS_PUBLISHER_PINS_FILE` | Path of the publisher pins file (relative to this file); absent class `closed`. An installed Spirit boots only when this root-owned file anchors its publisher key. Absent, or with no entry for the Spirit's name: that Spirit is refused `installed_publisher_unanchored` (under `maos serve` the Host is refused `host_config_installed_refused`, exit 78). A key outside the entry's list: `installed_publisher_mismatch`. A file that is not protected (owned by root, the invoking user in a debug build; no symlink; not group- or world-writable; at most 256 KiB) refuses the boot `publisher_pins_unprotected`; a file that is missing, unreadable or invalid refuses it `publisher_pins_invalid` (under `maos serve`: `host_config_setting`, exit 78). An empty path refuses the boot. The registry-root ledger `installed-pins.json` is not read at boot. See "Anchor an installed Spirit's publisher" below. |
@@ -724,21 +726,145 @@ outstanding re-distillation request or the completed-forget marker the door re-c
 escape-anomaly tail or the Worker progress stamper has yet to read. A segment is deleted from the live log
 only after it is sealed and every copied row has been re-verified against its live twin. Nothing else is
 deleted unless you set `audit_keep_days`: then a whole segment older than that many days (never fewer than
-90) is removed, and never one that holds a frame of a principal under legal hold or with an open erasure.
+184) is removed, and never one that holds a frame of a principal under legal hold or with an open erasure.
 Each expiry is journaled as an `audit.segment.expired` row before the file is removed. A forget scrubs the
 principal's frames in the segments too; each affected segment is re-sealed with a manifest that names the
 digest it supersedes and the frames it scrubbed.
 
 | Command | What it does | Exit codes |
 |---|---|---|
-| `maosctl audit rotate` | Seal the oldest prefix now, over the operator door; with no Host answering, offline. Prints the outcome as JSON. | 0 sealed or nothing to seal; 1 refused (no audit key, bad policy); 75 the door is busy |
+| `maosctl audit rotate` | Seal the oldest prefix now, over the operator door; with no Host answering, offline. Prints the outcome as JSON, and says on standard error why each segment that is due by age stays. | 0 sealed or nothing to seal; 1 refused (no audit key, bad policy); 75 the door is busy |
+| `maosctl audit status` | Bytes held (live log, segments, tree store), the oldest retained row, the floor, the `audit_keep_days` setting, the latest checkpoint and `retention_state` with every cause and its segment span. Asks the Host; with none answering it reads the files read-only. `bounded` appears only when nothing is degraded and everything could be read; an unset `audit_keep_days` reads `unbounded_unset`. A Host with no evidence key says in words that nothing expires. | 0 `bounded` or `unbounded_unset`; 1 any `degraded_*` state or `scrub_wal_pending`; 2 the log cannot be opened |
 | `maosctl audit verify-bundle <manifest> --seed <key>` (or `--pubkey <hex>`, or `--trust <file>` alone: its eligible manifest pins, each tried) | Verify one segment from its manifest and the segment file beside it: the signature, the file digest, the content digest, the Merkle root and the claimed shape. Works on one segment copied alone. A manifest carries its signature twice, in `signature_block` and in the `signatures` list; the list decides when it is present and not empty, an empty list holds no valid signature. A signature or block naming an algorithm outside the accepted list (Ed25519, or the `accept_algorithms` of `--trust`) is refused; with `--trust` the key must be pinned there for use `manifest` and not retired. | 0 verified; 1 verification failed or algorithm refused; 2 input or key error |
 | `maosctl audit verify-segments <dir> (--seed <key>, --pubkey <hex> or --trust <file> with a manifest pin) [--log <db>]` | Check the chain of a segment directory: a missing, reordered or forked segment, each file digest and each signature. A gap is explained only by an `audit.segment.expired` row in the log (`--log`, default `transparency.sqlite` beside the directory). With no key the chain is still checked, but the command exits 2 and says signatures were not checked: no key, no pass. | 0 intact and every signature verified; 1 broken or a signature refused; 2 input error, or no key to check signatures |
 | `maosctl audit trust-file --log-id <32 hex> [--seed <key>] [--region <tag>] [--accept-algorithms <list>] [--required-signatures <n>] [--output <file>]` | Write the `maos.verifier-trust.v1` file of this Host: the evidence key (use `checkpoint` and `receipt`) and the base audit key (use `manifest`) under the origin `maos/tlog/v1/<log id>`, with the Host's signature policy (Ed25519 and one valid signature when no key or flag sets another). Prints the key id of every pinned key. | 0 written; 2 input or key error |
+| `maosctl audit checkpoint` | Sign a head over everything leafed now. Offline: it takes `tlog.cycle.lock` itself, so with a Host running it answers `checkpoint_cycle_busy`. Prints `{"size", "root"}`. | 0 signed or nothing new; 1 refused (`checkpoint_cycle_busy`, `checkpoint_continuity_broken`, no key); 2 input error |
+| `maosctl audit export-evidence --out <dir\|.tar\|.tar.gz> [--audit-bundle <file>] [--since <earlier.note>]` | Export an evidence bundle (see "Export an evidence bundle"). A door verb: a running Host forces a head over every row committed at the start and publishes by rename under the erasure lock; with no Host answering it takes `tlog.cycle.lock` itself and does the same offline. `--out` must not exist. Prints `{"path", "form", "head_size", "head_root", "members", "attempts", "warning"}`. | 0 written; 1 refused with a code from the table below; 2 input error |
+| `maosctl audit resume --head <note> [--abandon-later-heads]` | Re-establish the signer at a signed head the database reproduces (see below). Needs the Host stopped. | 0 resumed; 1 refused (`checkpoint_resume_would_abandon`, `checkpoint_cycle_busy`, head not reproduced); 2 input error |
+| `maosctl audit new-origin` | Start a new origin: the only way to a new `log_id`. Keeps the old signer state as a marked copy and runs the backfill under the new id. Continuity with every earlier head ends. Needs the Host stopped. | 0 done; 1 refused; 2 input error |
+
+### Signed heads over the log
+
+`maos serve` (not `maos run`) switches the evidence store on at its first start, in one step: the signer file `tlog-signer.state` (mode 0600, beside the audit key, outside the log database) is written first with the new `log_id`, then the tree store, then the writer-interlock triggers; the first head follows. A Host whose log has no row yet activates before this boot appends its first one, so its first head covers an empty log, `leaf_count_at_backfill` is 0 and the verifier can exit 0 on its bundle (a log that already holds rows is activated over them by the cycle task and the verifier exits 3, see "Export an evidence bundle"). A log with rows is backfilled first: windows of 1,024 rows, each at least 200 ms after the previous one ended (about 5,000 rows a second: 17 million rows take about an hour, 56 million about four hours), a head every 100 windows and one backfill receipt at the end. While it runs the typed state is `degraded_backfill` with its progress; rows appended meanwhile are signed after it ends. A steady cycle whose backlog exceeds 16 windows keeps the 200 ms gap until it is down to 16. After that a head is signed at least once per `audit_checkpoint_interval_secs`, computed outside the append transaction. With the audit key unavailable the Host keeps appending, writes one `checkpoint.failed` row and, when signing works again, one `checkpoint.recovered` row.
+
+The signer remembers its own history: at every start it compares the file with the database. A database ahead of the file (a kill between a head and the file write) is settled by recomputation. A signer ahead of the database, the same size under another root, a missing, torn or corrupt file, or a tree store that vanished while the signer is active gives `checkpoint_continuity_broken` naming which; no head is signed until the operator runs `resume` or `new-origin`. A missing segment file, or one whose size differs from its header, is `degraded_segment_files` (export refuses, expiry waits) and does not end continuity. Back up the signer file first and the database second: a database restored alone breaks continuity, and restoring both together is a silent fork that only an auditor holding a later head can see. The database writer and the signer-file owner should be different OS principals; for a same-user writer an attacker with the database can also edit the file.
+
+Replace the seed and restart to rotate the key: the file records the size at which the old key stopped, and `maosctl audit trust-file` then lists it with `valid_through_size` (a retired base key with `retired` and no size). `maosctl` reads the signature policy from its own environment, not the Host file.
+
+`resume` takes a signed note (a head an auditor or an export gave you), checks its signature under this Host's keys and that the database's tree at that size has the same root, rewinds the tree store to it, stores a signed `maos.receipt.resume.v1` and moves every later checkpoint to an abandoned set (kept, never advertised; a request for proof from one answers `evidence_since_unavailable`, reason `abandoned`). The latest signed size counts the signer file's own last head as well as the database's: a database restored below the file's head needs the flag, and the receipt names the file's head as the one abandoned. A note of another origin than the database's is refused. Below the latest signed size it refuses with `checkpoint_resume_would_abandon` unless `--abandon-later-heads` is given. An auditor holding an abandoned head is never given a proof (`--since` answers `evidence_since_unavailable`; the verifier cannot decide it) and the resume receipt in every later bundle names it. `new-origin` is the last resort: it ends continuity with every earlier head. Before it drops the tree store it keeps the nodes, receipts, heads and expiry data of the origin it ends in `tlog-store.retired-<log id>.sqlite` beside the retired signer state, and it runs the backfill to its first head in the same command. A request for proof from a size that no table holds answers `unknown_or_pruned`: the store keeps no record of what it pruned. Both take `tlog.cycle.lock`, so they need the Host stopped.
+
+### Export an evidence bundle
+
+`maosctl audit export-evidence --out <dir|file.tar|file.tar.gz>` writes the evidence a machine that is not this Host can verify
+with `tools/verify-evidence/verify.py`, the bundle's trust file (`maosctl audit trust-file`) and nothing else. The order is
+fixed: refuse while an erasure is open; capture `mutation_epoch`, `registry_generation` and the newest insertion id; catch up
+and force a checkpoint, so the head is signed over every row committed when the export started; verify that head with the
+Host's own key; stream the rows, gap and range records, receipts and signed manifests window by window and rebuild the root
+from what is shipped (it must equal the head's); write `<out>.partial` (mode 0600, a directory 0700) and sign the index in
+private; only then take the erasure lock `<audit dir>/tlog.erasure.lock` shared, re-read eligibility through a read-only
+connection and rename into place. A scrub that starts after the check waits for the rename; an export whose check comes after
+a scrub started waits for the scrub, fails the epoch comparison and discards the bundle, retries once and then refuses
+`evidence_export_raced_erasure`. A refusal leaves no public file and no `.partial`; a killed exporter's `.partial` is removed by
+the next export and by every Host start.
+
+The bundle is `evidence.json` and `evidence.json.sig` (the signed index and its signature, outside the index's own inventory),
+`checkpoint.note`, `rows.jsonl`, `receipts.jsonl`, `unreceipted.jsonl` when a keyless scrub left a hint, the signed
+`manifests/<seq:010>.manifest.json` of the retained and expired segments and, with `--audit-bundle`, `audit-bundle.v1.json`. A
+REAL value ships as `{"real_bits": "<16 hex digits>"}`. A row with a `tlog_shred` entry ships as a `pc` record: its five
+committed columns are never read or shipped (a dimensional scrub does not create a shred entry, so that row ships them). A tar or tar.gz member holds at most 8 GiB - 1
+bytes; a larger bundle is written as a directory. The index states `checkpoint_required: true` and, for each note, `not
+externally witnessed`. Every resume receipt of the log ships in every later bundle.
+
+**A bundle contains the payloads, the salts and the five committed columns (`from_spirit_id`, `to_spirit_id`,
+`capability_token`, `intent`, `correlation_id`) of every row that has no shred entry, which includes a row that a dimensional
+scrub changed before a head covered it. Among them are the forget rows: rows written before this change carry the forgotten
+principal's id (the kernel's `principal.forget` and `principal.forget.held` rows readable, its intent row as hex), in every
+later bundle, and rows written after it do not (they name the intent or the hold); the forget completion row's
+`correlation_id` is an unsalted digest of the forgotten principal and the reason and, written before this change, its body also
+holds the forget's report, with the id, as a byte array; a `principal.uninstall.scope` row written before this change names
+the uninstalled Spirit's principals readable (new ones name the Spirit and a scope id). Keep it private.** The command prints
+this warning.
+
+| Code | Meaning | What to do |
+|---|---|---|
+| `checkpoint_key_unavailable` | The evidence key (the operator audit key) cannot sign the head or the index, or the head does not verify under it. | Restore the key (`MAOS_AUDIT_KEY` or the default location). |
+| `checkpoint_backfill_incomplete` | The first backfill has not finished; the message names `leafed_through_id` of `backfill_target_id`. The door verb waits 10 seconds first. | Wait for `degraded_backfill` to end (hours for a very large log). |
+| `evidence_export_no_head` | No head has been signed yet. | Wait for the first head (within about 25 seconds of activation). |
+| `checkpoint_store_unreadable` | The store, a sealed segment or a manifest cannot be read. | Check `degraded_segment_files`; restore the file. |
+| `evidence_store_diverged` | The rows the head covers do not rebuild its root: a covered row was replaced or removed. | Do not export; investigate the mutation; `resume` or `new-origin` ends the break. |
+| `evidence_export_erasure_open` | A forget intent is open or a sealed operation is pending (the message names the operation). | Finish the forget or let recovery finish the operation (`degraded_erasure_recovery`), then export again. |
+| `evidence_export_raced_erasure` | The log changed while the export ran, twice: an erasure, a rotation or an expiry moved `mutation_epoch` or `registry_generation`. | Export again. |
+| `evidence_export_busy` | Another export of this Host is running (one at a time). | Wait for it and export again. |
+| `evidence_export_no_space` | The output file system has fewer free bytes than the estimate (twice the log and its segments, four times for a tar form). | Free space or choose another `--out`. |
+| `evidence_export_archive_member_too_large` | A tar or tar.gz member would exceed 8 GiB - 1 bytes; nothing was written. | Export to a directory. |
+| `evidence_export_write_failed` | The output could not be written (the path exists, the directory is missing or full). | Fix the path; the export never replaces a file. |
+| `evidence_since_unavailable` | `--since` named a note this Host cannot prove extension from; the message gives the reason: `abandoned` (a `resume` gave that head up), `unknown_or_pruned` (no retained checkpoint holds that size: pruned by the 7-day rule, never signed by this Host, above this bundle's head, or signed under another root), `origin_mismatch` (the note is under another origin) or `note_refused` (the note cannot be read or does not verify under this Host's keys). | Keep a note an auditor can still be given a proof from (a head of the last 7 days, or the last one of a UTC day); an abandoned head cannot be proved. |
+
+#### Prove that this bundle extends an earlier head (`--since`)
+
+`maosctl audit export-evidence --out <bundle> --since <earlier.note>` takes a signed note an auditor kept from an earlier
+export (`checkpoint.note` of that bundle, or any head note this Host signed). The Host checks the note with its single head
+verifier (grammar, origin before signature, signature under its own keys), finds its size among the retained checkpoints and
+writes two informational members into the signed inventory: `earlier.note` and, when the earlier size is smaller than the
+bundle's head, `consistency.json` (`earlier_size`, `head_size` and `proof`, the RFC 9162 section 2.1.4.1 consistency proof).
+The proof is built from the tree store and from the nodes and tiles kept at expiry, so a head of size 3 inside an expired block
+of 1,024 rows is answered from its tiles; the Host checks the proof against its own two roots before it ships it and refuses
+the export (`evidence_store_diverged`) if its own check fails. An earlier head of the bundle head's size needs no proof file:
+the verifier compares the two roots. A scrub changes no leaf and no head, so a head saved before a scrub still extends into a
+bundle that shows the scrubbed row as erased.
+
+The auditor checks extension with `python3 verify.py --trust <trust.json> --consistent-with <earlier.note> <bundle>`; the
+note must come from the auditor, not from the bundle (a path inside the bundle is refused as `trust_inside_bundle`, and
+without the flag the verifier prints `consistency with an auditor-held head not checked` and counts nothing). A tree that really differs
+from the earlier head (rows changed and heads signed again under the same origin) gives `inconsistent_head`. A head a `resume`
+abandoned is different: the Host answers `evidence_since_unavailable` (`abandoned`) and will never issue a proof from it, so
+the verifier cannot decide (`evidence_required_missing`); the signed resume receipt in every later bundle names the abandoned head. **Extension shows that a later head contains an earlier one and
+shows nothing about the present** (`freshness not established`; a truncated tail is E37's): a Host able to rewrite its own
+history and every head it ever issued is outside this check.
+
+An export that outlives the door's 30 s route budget exits 75 with `handler_still_running` and an `operation_id`: the Host keeps writing it and publishes the bundle under `--out` by one rename only when it is complete, so the public name never shows a partial bundle. Look for the bundle, or for the operation's row with `maosctl audit query --intent-contains <operation_id>`, and never read `--out` before the row or the file is there.
+
+Checkpoints are kept for 7 days, then one per UTC day. Windows are also bounded by payload bytes (32 MiB), so a log of very large payloads leafs shorter windows.
+
+Back up the signer state first, then the database: the order is signer state first, then the database, and `maosctl backup`
+copies them in that order. Restoring both together is a silent fork under the same origin, which only an auditor holding a
+later head sees.
 
 Back up the segment directory with the log: `maosctl backup` and `maosctl migrate sqlite-to-postgres` cover the
 live log only, and `maos purge` removes the segment directory it resolves at run time (`--keep-log` keeps it
 with the log and discloses the segment count and bytes).
+
+### Replay an evidence bundle
+
+`maosctl audit replay <bundle> --trust <trust.json> [--accept-tail] [--accept-legacy] [--output <file>]` replays the entries of
+a bundle as the deterministic trace shape of ADR-028 and says which rows were verified. For an evidence bundle (a directory,
+`.tar` or `.tar.gz` that holds `evidence.json` and its signature) it first checks the index signature, the inventory digests,
+the checkpoint note's grammar, origin and signature policy, and the head root recomputed from the shipped rows (it takes the
+pinned trust file the way `verify-bundle` does; with no `--trust` it exits 2 and says signatures were not checked). It then
+checks each entry (from the bundle's `audit-bundle.v1.json`, shipped with `--audit-bundle`) against its row by `frame_id` and
+replays an entry only after that entry verified. An entry must equal its row's `timestamp_ns`, `spirit_pid` and `boot_nonce`
+and, on a row that is `original` or `held_at_backfill`, its `intent` and payload. A row a scrub erased or replaced is
+`payload_unverifiable`: time, pid and boot nonce are still compared. A row below `leaf_count_at_backfill` is labelled
+`held_at_backfill`: its payload is bound to the bytes held at backfill, which may be a pre-upgrade redaction and not the
+original. The labels and typed codes go on stderr, one line per entry with its row index; the trace shape on stdout or
+`--output` is unchanged for entries that verify.
+
+| Exit | Meaning |
+|---|---|
+| 0 | every entry verified and replayed |
+| 1 | a typed failure: `evidence_signature_failed`, `evidence_root_mismatch`, `evidence_entry_mismatch` (replay stopped before that entry; earlier entries were replayed after they verified), or evidence missing before any entry: `evidence_row_missing`, `evidence_checkpoint_missing`, `evidence_index_unreadable`; a repeated or out-of-order entry list: `evidence_entry_duplicate`, `evidence_entry_order` |
+| 2 | cannot read or run (an evidence bundle with no `--trust`, no `audit-bundle.v1.json` to replay) |
+| 3 | a schema v1 bundle refused as legacy (no checkpoint marker) |
+| 4 | entries beyond the signed head (`unverified_tail`) refused |
+| 5 | legacy entries replayed under `--accept-legacy` |
+| 6 | tail entries replayed under `--accept-tail` |
+
+Replay's exit 3 means legacy refused; it is not the standalone verifier's exit 3 (a pass on the backfill attestation).
+Missing evidence in a current-format bundle is never a tail: a bundle without `checkpoint.note`, `rows.jsonl` or its index
+signature, or an entry whose row is not shipped (an expired range, a gap), is rejected before any entry with exit 1, and
+`--accept-tail` changes nothing. Replay shares the tree and signature code with the Host and is not the audit: only
+`tools/verify-evidence/verify.py` is independent. A schema v1 bundle that replayed with exit 0 before story 36.6 now needs
+`--accept-legacy` (see `BREAKING.md`).
 
 ### Send the audit log to a SIEM
 

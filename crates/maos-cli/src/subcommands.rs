@@ -633,7 +633,7 @@ fn dispatch_a2a(args: &A2aArgs) -> ExitCode {
 /// silent door (69) and a rejected bearer (77) are terminal — never fall
 /// through to offline, because those are exactly the states in which a
 /// daemon may still hold live memory.
-fn durable_verb(
+pub(crate) fn durable_verb(
     verb: &str,
     request: impl FnOnce(&DoorConfig) -> Result<door_client::Response, DoorError>,
     offline: impl FnOnce() -> ExitCode,
@@ -3337,6 +3337,18 @@ fn audit_dispatch(query_kind: &Option<AuditQuery>, color: ColorChoice) -> ExitCo
             trust,
         }) => audit_verify_bundle(bundle, pubkey.as_deref(), seed.as_ref(), trust.as_ref()),
         Some(AuditQuery::Rotate) => audit_rotate(),
+        Some(AuditQuery::Status { config }) => crate::audit_status::status(config.as_deref()),
+        Some(AuditQuery::Checkpoint) => crate::evidence::checkpoint(),
+        Some(AuditQuery::ExportEvidence {
+            out,
+            audit_bundle,
+            since,
+        }) => crate::evidence::export_evidence(out, audit_bundle.as_deref(), since.as_deref()),
+        Some(AuditQuery::Resume {
+            head,
+            abandon_later_heads,
+        }) => crate::evidence::resume(head, *abandon_later_heads),
+        Some(AuditQuery::NewOrigin) => crate::evidence::new_origin(),
         Some(AuditQuery::VerifySegments {
             dir,
             log,
@@ -3415,7 +3427,22 @@ fn audit_dispatch(query_kind: &Option<AuditQuery>, color: ColorChoice) -> ExitCo
             redaction_policy,
             color,
         ),
-        Some(AuditQuery::Replay { bundle, output }) => audit_replay(bundle, output),
+        Some(AuditQuery::Replay {
+            bundle,
+            output,
+            trust,
+            accept_tail,
+            accept_legacy,
+        }) => crate::audit_replay::command(
+            &crate::audit_replay::Options {
+                bundle: bundle.clone(),
+                trust: trust.clone(),
+                accept_tail: *accept_tail,
+                accept_legacy: *accept_legacy,
+                limits: crate::audit_replay::Limits::default(),
+            },
+            output.as_deref(),
+        ),
         Some(AuditQuery::CostReconcile {
             month,
             format,
@@ -4300,7 +4327,7 @@ fn read_pubkey_arg(pubkey_arg: &str) -> Result<[u8; 32], String> {
 /// unless `--trust` names a `maos.verifier-trust.v1` file, whose `accept_algorithms` is then the
 /// list (it may be empty: every signature then fails the policy). The trust file is delivered
 /// outside the artifact: one inside `artifact_dir` is refused (`trust_inside_bundle`).
-fn load_trust(
+pub(crate) fn load_trust(
     trust: Option<&PathBuf>,
     artifact_dir: Option<&std::path::Path>,
 ) -> Result<Option<maos_audit::trust_file::TrustFile>, String> {
@@ -4746,10 +4773,14 @@ fn audit_trust_file(
                 .map_err(|e| e.to_string())?,
         ])
     })();
-    let keys = match pinned {
+    let mut keys = match pinned {
         Ok(keys) => keys,
         Err(why) => return fail(why),
     };
+    // Keys this Host stopped signing with (a replaced seed): `valid_through_size` for an
+    // evidence key, `retired` with no size for a manifest key (E36-REQ-184).
+    let retired = crate::evidence::recorded_pins(&origin, &keys);
+    keys.extend(retired);
     let file = match maos_audit::trust_file::TrustFile::for_host(&origin, keys, &policy) {
         Ok(file) => file,
         Err(e) => return fail(e.to_string()),
@@ -4835,7 +4866,26 @@ fn audit_rotate_offline() -> ExitCode {
     };
     eprintln!("maosctl: audit rotate — no Host answered; rotating offline (no tail cursors)");
     match crate::audit_rotation::rotate_once(&tl, &policy, i64::MAX, true, false) {
-        Ok(report) => {
+        Ok(mut report) => {
+            // The verb seals; it does not expire. It says why each due segment stays.
+            let holds = maos_audit::list_legal_holds_readonly(&default_transparency_log_path())
+                .map(|rows| {
+                    rows.into_iter()
+                        .map(|row| row.principal_id)
+                        .collect::<Vec<_>>()
+                })
+                .map_err(|error| error.to_string());
+            match crate::audit_rotation::explain_due(&tl, &policy, &holds) {
+                Ok(kept) => {
+                    for line in crate::audit_rotation::skip_lines(&kept) {
+                        eprintln!("maosctl: audit rotate — {line}");
+                    }
+                    report.skipped = kept;
+                }
+                Err(error) => eprintln!(
+                    "maosctl: audit rotate — why due segments stay could not be read: {error}"
+                ),
+            }
             println!("{}", report.to_json());
             ExitCode::SUCCESS
         }
@@ -5585,170 +5635,12 @@ fn next_export_seq() -> Result<u64, String> {
     Ok(seq)
 }
 
-// ─── ADR-028: Replay ───────────────────────────────────────────────────
-
-/// Maximum recursion depth when canonicalizing an untrusted bundle.
-const REPLAY_SORT_VALUE_MAX_DEPTH: usize = 128;
-
-/// ADR-028 — replay a sealed-export or trajectory bundle as a trace-shape doc.
-fn audit_replay(bundle_path: &PathBuf, output: &Option<PathBuf>) -> ExitCode {
-    // Read bundle file
-    let bundle_bytes = match std::fs::read(bundle_path) {
-        Ok(b) => b,
-        Err(e) => {
-            eprintln!("maosctl: audit replay — cannot read bundle: {e}");
-            return ExitCode::from(2);
-        }
-    };
-
-    let bundle_val: serde_json::Value = match serde_json::from_slice(&bundle_bytes) {
-        Ok(v) => v,
-        Err(e) => {
-            eprintln!("maosctl: audit replay — invalid JSON: {e}");
-            return ExitCode::from(2);
-        }
-    };
-
-    // Extract entries from the bundle
-    let entries_val = match bundle_val.get("entries") {
-        Some(v) => v,
-        None => {
-            eprintln!("maosctl: audit replay — bundle has no 'entries' field");
-            return ExitCode::from(1);
-        }
-    };
-
-    let entries: Vec<maos_audit::AuditEntry> = match serde_json::from_value(entries_val.clone()) {
-        Ok(e) => e,
-        Err(e) => {
-            eprintln!("maosctl: audit replay — cannot parse entries: {e}");
-            return ExitCode::from(1);
-        }
-    };
-
-    // Compute canonical bytes of the bundle (minus signature_block)
-    // for the source_bundle_hash. Reuse the shared sealed_export canonicalizer
-    // with a depth limit to avoid stack overflow on adversarial input.
-    let mut bundle_for_hash = bundle_val.clone();
-    if let Some(obj) = bundle_for_hash.as_object_mut() {
-        obj.remove("signature_block");
-    }
-    let canonical_bytes =
-        match sort_value_with_depth_limit(bundle_for_hash, REPLAY_SORT_VALUE_MAX_DEPTH) {
-            Ok(sorted) => match serde_json::to_string(&sorted) {
-                Ok(s) => s.into_bytes(),
-                Err(e) => {
-                    eprintln!("maosctl: audit replay — canonical serialize failed: {e}");
-                    return ExitCode::from(2);
-                }
-            },
-            Err(e) => {
-                eprintln!("maosctl: audit replay — {e}");
-                return ExitCode::from(2);
-            }
-        };
-
-    // Run replay
-    let trace_shape = match maos_audit::replay::replay(&entries, &canonical_bytes) {
-        Ok(s) => s,
-        Err(e) => {
-            eprintln!("maosctl: audit replay — {e}");
-            return ExitCode::from(1);
-        }
-    };
-
-    let shape_bytes = match maos_audit::replay::runner::replay_to_canonical_bytes(&trace_shape) {
-        Ok(b) => b,
-        Err(e) => {
-            eprintln!("maosctl: audit replay — {e}");
-            return ExitCode::from(1);
-        }
-    };
-
-    // Output pretty-printed for human readability
-    let pretty = match serde_json::to_string_pretty(&trace_shape) {
-        Ok(s) => s.into_bytes(),
-        Err(e) => {
-            eprintln!("maosctl: audit replay — serialization error: {e}");
-            return ExitCode::from(1);
-        }
-    };
-
-    match output {
-        Some(path) => {
-            if let Some(parent) = path.parent() {
-                if let Err(e) = std::fs::create_dir_all(parent) {
-                    eprintln!("maosctl: audit replay — cannot create output dir: {e}");
-                    return ExitCode::from(2);
-                }
-            }
-            if let Err(e) = std::fs::write(path, &pretty) {
-                eprintln!("maosctl: audit replay — write error: {e}");
-                return ExitCode::from(2);
-            }
-            eprintln!(
-                "maosctl: trace-shape written to {} ({} frames, {} canonical bytes)",
-                path.display(),
-                trace_shape.frame_count,
-                shape_bytes.len(),
-            );
-        }
-        None => {
-            use std::io::Write;
-            let stdout = std::io::stdout();
-            if let Err(e) = stdout.lock().write_all(&pretty) {
-                eprintln!("maosctl: audit replay — write error: {e}");
-                return ExitCode::from(2);
-            }
-        }
-    }
-
-    ExitCode::SUCCESS
-}
-
-/// Recursively sort JSON object keys with a depth limit.
-///
-/// Delegates to `maos_audit::sealed_export::sort_value` but guards against
-/// adversarial deeply-nested input that could otherwise stack-overflow the CLI.
-fn sort_value_with_depth_limit(
-    value: serde_json::Value,
-    max_depth: usize,
-) -> Result<serde_json::Value, String> {
-    fn recurse(
-        v: serde_json::Value,
-        depth: usize,
-        max: usize,
-    ) -> Result<serde_json::Value, String> {
-        if depth > max {
-            return Err("bundle nesting exceeds safe depth limit".to_string());
-        }
-        match v {
-            serde_json::Value::Object(map) => {
-                let mut sorted = serde_json::Map::new();
-                for (k, v) in map.into_iter() {
-                    sorted.insert(k, recurse(v, depth + 1, max)?);
-                }
-                Ok(serde_json::Value::Object(sorted))
-            }
-            serde_json::Value::Array(arr) => Ok(serde_json::Value::Array(
-                arr.into_iter()
-                    .map(|v| recurse(v, depth + 1, max))
-                    .collect::<Result<_, _>>()?,
-            )),
-            other => Ok(other),
-        }
-    }
-    Ok(maos_audit::sealed_export::sort_value(recurse(
-        value, 0, max_depth,
-    )?))
-}
-
 /// Resolve the tenancy-aware Transparency Log SQLite path.
 ///
 /// Tenant routing is explicit: only an active collective tier plus a
 /// non-empty canonical home team selects a shard. Untenanted commands retain
 /// the historical global path.
-fn default_transparency_log_path() -> PathBuf {
+pub(crate) fn default_transparency_log_path() -> PathBuf {
     let home_team = std::env::var("MAOS_LOOM_HOME_TEAM").ok();
     let collective_configured = std::env::var_os("MAOS_LOOM_POSTGRES").is_some();
     let path = maos_audit::transparency_log_path_for_tenant_mode(

@@ -666,6 +666,93 @@ pub enum AuditQuery {
     /// outstanding redistills and each tail's cursor), deletes nothing that is not sealed and
     /// verified, and needs the operator audit key. Exit 0 sealed or nothing to seal, 1 refused.
     Rotate,
+    /// Story 36.5 — the audit store's size, its oldest retained row, the retention floor and
+    /// setting, the latest checkpoint and the retention state with its causes.
+    ///
+    /// Asks the running Host over the operator door; with no Host it reads the files, read-only.
+    /// Prints JSON on standard
+    /// output and the causes in words on standard error. `bounded` appears only when nothing
+    /// is degraded and everything could be read. Exit 0 `bounded` or `unbounded_unset`, 1 any
+    /// degraded state, 2 the log cannot be opened.
+    ///
+    /// With no Host answering the policy (`audit_keep_days`, the rotation limits) is read from
+    /// the Host file given with `--config`, under a set `MAOS_AUDIT_*` variable; without one the
+    /// policy is not known and the status says so (`degraded_unreadable`), never `bounded`.
+    /// It does not remove anything.
+    Status {
+        /// The Host file the Host runs with, for the policy when no Host answers.
+        #[arg(long)]
+        config: Option<std::path::PathBuf>,
+    },
+    /// Story 36.2-D — sign a checkpoint head over everything leafed, now.
+    ///
+    /// Runs offline: it takes the cycle lock itself, so with a Host running it answers
+    /// `checkpoint_cycle_busy` (a running Host signs on its own interval). The evidence store
+    /// must be active (`maos serve` activates it). Prints the size and root of the head. Exit 0
+    /// signed or nothing new, 1 refused, 2 input error.
+    Checkpoint,
+    /// Story 36.3 — export an evidence bundle that a machine that is not this Host can verify.
+    ///
+    /// A door verb: a running Host forces a checkpoint over every row committed at the start of
+    /// the export, writes `<OUT>.partial` (mode 0600), signs the index and publishes by rename
+    /// under the erasure lock `tlog.erasure.lock`. With no Host answering, the command takes
+    /// `tlog.cycle.lock` itself and does the same offline (it needs the audit key and an active
+    /// evidence store). `--out` names a directory, or a file ending in `.tar` or `.tar.gz`; it
+    /// must not exist. A tar member holds at most 8 GiB - 1 bytes: a larger bundle is written as a
+    /// directory. The bundle holds payloads, salts and the five committed columns of unscrubbed
+    /// rows: keep it private. Prints the head size and root and the path. Exit 0 written, 1
+    /// refused with a code (`checkpoint_key_unavailable`, `checkpoint_backfill_incomplete`,
+    /// `evidence_export_no_head`, `checkpoint_store_unreadable`, `evidence_store_diverged`,
+    /// `evidence_export_erasure_open`, `evidence_export_raced_erasure`,
+    /// `evidence_export_archive_member_too_large`, `evidence_since_unavailable`), 2 input error.
+    ///
+    /// `--since <note>` names a signed head an auditor holds from an earlier export. The bundle
+    /// then carries `earlier.note` and `consistency.json`, the proof that this bundle's head
+    /// extends that head, built from the tree store and the nodes and tiles kept at expiry; the
+    /// Host checks the proof against its own roots before it ships it. A note of another origin
+    /// or one the Host cannot verify, a head a `resume` abandoned (`abandoned`) and a size no
+    /// retained checkpoint holds (`unknown_or_pruned`: pruned by retention, never signed, or above
+    /// this bundle's head) are refused with `evidence_since_unavailable` and no bundle. The
+    /// auditor checks extension with `verify.py --consistent-with <note>`; a note that only
+    /// travels in the bundle counts for nothing. Extension shows that a later head contains an
+    /// earlier one and says nothing about the present.
+    ExportEvidence {
+        /// Where to write the bundle: a new directory, or a new `.tar` / `.tar.gz` file.
+        #[arg(long)]
+        out: std::path::PathBuf,
+        /// An `audit-bundle.v1.json` (from `sealed-export`) to ship as the optional member.
+        #[arg(long)]
+        audit_bundle: Option<std::path::PathBuf>,
+        /// A signed head note the auditor holds from an earlier export (story 36.4).
+        #[arg(long)]
+        since: Option<std::path::PathBuf>,
+    },
+    /// Story 36.2-D — resume the signer at a head the database reproduces.
+    ///
+    /// `--head` is a signed checkpoint note. Its signature must verify under the keys of this Host
+    /// (the policy is read from this process's environment: `MAOS_AUDIT_ACCEPT_ALGORITHMS`,
+    /// `MAOS_AUDIT_REQUIRED_SIGNATURES`) and the database's tree at its size must have its root.
+    /// The signer state is rewritten from that head, the tree store rewinds to it, a signed
+    /// resume receipt is stored and every later checkpoint moves to the abandoned set; no proof is
+    /// ever issued from an abandoned head (`export-evidence --since` answers `evidence_since_unavailable`,
+    /// reason `abandoned`; the signed resume receipt in every later bundle names it). Below the latest signed size the
+    /// command refuses with `checkpoint_resume_would_abandon` unless `--abandon-later-heads`
+    /// is given. Needs the Host stopped (`checkpoint_cycle_busy` otherwise).
+    Resume {
+        /// The signed checkpoint note to resume at.
+        #[arg(long)]
+        head: std::path::PathBuf,
+        /// Abandon every checkpoint above the resumed size.
+        #[arg(long)]
+        abandon_later_heads: bool,
+    },
+    /// Story 36.2-D — start a new origin: the only way to a new `log_id`.
+    ///
+    /// Keeps the old signer state as a marked copy, mints a new `log_id`, rebuilds the tree store
+    /// and runs the backfill with a new backfill receipt. Continuity with every earlier head ends:
+    /// an auditor holding an earlier head cannot check this log against it. Needs the Host
+    /// stopped (`checkpoint_cycle_busy` otherwise).
+    NewOrigin,
     /// Story 22-6 — verify the segment chain of an audit segment directory.
     ///
     /// Reports a missing, reordered or forked segment, a digest that does not match its file
@@ -842,12 +929,45 @@ pub enum AuditQuery {
     /// v1.0 HARD byte-identity: two replays of the same bundle produce
     /// byte-identical output.  v1.5 extends to cross-platform /
     /// cross-toolchain-version / cross-schema-revision envelope.
+    ///
+    /// Story 36.6 — on an evidence bundle (a directory, `.tar` or `.tar.gz` that holds
+    /// `evidence.json` and `evidence.json.sig`) replay first checks the index signature, the
+    /// inventory, the checkpoint note and the head root recomputed from the shipped rows, then
+    /// checks each entry against its row and the head, and replays an entry only after it
+    /// verified. A failed entry stops replay before it. The entries come from the bundle's
+    /// `audit-bundle.v1.json`. The per-entry labels (`unverified_tail`, `held_at_backfill`,
+    /// `payload_unverifiable`) and the typed codes (`evidence_signature_failed`,
+    /// `evidence_root_mismatch`, `evidence_entry_mismatch`, `evidence_row_missing`,
+    /// `evidence_checkpoint_missing`, `evidence_index_unreadable`, `evidence_entry_duplicate`,
+    /// `evidence_entry_order`) go on stderr, one line per entry with its row index; the trace
+    /// shape on stdout or `--output` is unchanged (ADR-028). Missing evidence in an evidence
+    /// bundle is never a tail: no flag lets it through. Replay shares the tree and signature code
+    /// with the Host and is not the audit: only `tools/verify-evidence/verify.py` is independent.
+    ///
+    /// Exit: 0 every entry of an evidence bundle verified and replayed (a trajectory bundle also
+    /// exits 0, replayed as before with nothing verified, and says so on stderr); 1 a typed failure; 2 cannot read or run
+    /// (including an evidence bundle with no `--trust`: signatures were not checked); 3 a JSON
+    /// audit bundle (any schema but a trajectory's) refused as legacy; 4 entries beyond the head refused; 5 legacy entries replayed
+    /// under `--accept-legacy`; 6 tail entries replayed under `--accept-tail`. Replay's exit 3
+    /// means legacy refused: it is not the standalone verifier's exit 3 (a pass on the backfill
+    /// attestation).
     Replay {
-        /// Path to the bundle JSON file (audit-bundle.v1 or trajectory.v1).
+        /// Path to the bundle: an evidence bundle (directory, .tar, .tar.gz) or a bundle JSON file
+        /// (audit-bundle.v1 or trajectory.v1).
         bundle: std::path::PathBuf,
         /// Output file path for the trace-shape JSON.
         #[arg(long)]
         output: Option<std::path::PathBuf>,
+        /// The auditor's `maos.verifier-trust.v1` file, delivered outside the bundle (the way
+        /// `verify-bundle` takes one). Required for an evidence bundle.
+        #[arg(long)]
+        trust: Option<std::path::PathBuf>,
+        /// Replay entries beyond the signed head (`unverified_tail`); the exit is 6.
+        #[arg(long)]
+        accept_tail: bool,
+        /// Replay the entries of a schema v1 bundle, which has no checkpoint marker; the exit is 5.
+        #[arg(long)]
+        accept_legacy: bool,
     },
     /// FR64 — cost-reconcile observability report.
     ///

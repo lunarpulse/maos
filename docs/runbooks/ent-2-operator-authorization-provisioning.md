@@ -47,7 +47,8 @@ bytes long.
 `token.revoke`, `revocations.import`, `memory.forget`, `legal_hold.release`, `collective.erase`,
 `audit.rotate`, `skill.approve`, `skill.reject`, `governance_schema.admit`, `repin.approve`,
 `repin.reject`, `a2a.send`, `collective.digest_read` (target `peer:<host id>`), `approval.approve`,
-`approval.deny`, `budget.raise`, `budget.override`.
+`approval.deny`, `budget.raise`, `budget.override`, `audit.export_evidence` (target `host:audit`;
+the bundle it writes holds the payloads of unscrubbed rows).
 
 `approval.approve`, `collective.digest_read`, `budget.raise` and `budget.override` are **human-only**: even an explicit
 permit does not authorize the shared bearer or a policy rule for them; only a verified SSO

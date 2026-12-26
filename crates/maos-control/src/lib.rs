@@ -489,6 +489,15 @@ pub enum OperatorCommand {
     /// Story 22-6 (D-22-6-08 A, ADR-062) — seal the oldest prefix of the Transparency Log into
     /// a signed segment now, below every floor the daemon knows. Host-wide: no Spirit key.
     AuditRotate,
+    /// Story 36.3 — export an evidence bundle now (`maosctl audit export-evidence`). Host-wide:
+    /// no Spirit key. Both paths are ABSOLUTE: the daemon resolves them in its own working
+    /// directory, which is not the operator's.
+    AuditExportEvidence {
+        out: String,
+        audit_bundle: Option<String>,
+        /// Story 36.4 — an earlier head note the auditor holds (`--since`), also an absolute path.
+        since: Option<String>,
+    },
     /// An authenticated operator decision; Spirits have no decision port.
     SkillDecision {
         entry: String,
@@ -601,6 +610,7 @@ impl OperatorCommand {
             | Self::ForgetMemory { .. }
             | Self::ReleaseLegalHold { .. }
             | Self::AuditRotate
+            | Self::AuditExportEvidence { .. }
             | Self::AdmitGovernanceSchema { .. }
             | Self::SkillDecision { .. }
             // Story 19-7 — a host trust decision has no Spirit. The handler
@@ -615,6 +625,13 @@ impl OperatorCommand {
             | Self::BudgetOverride { .. }
             | Self::Load { .. } => None,
         }
+    }
+
+    /// Whether the command names files of the Host's own file system on the caller's word. The
+    /// remote face never runs such a command (the route layer refuses it).
+    #[must_use]
+    pub fn local_only(&self) -> bool {
+        matches!(self, Self::AuditExportEvidence { .. })
     }
 
     /// How long the route waits before withdrawing or reporting
@@ -649,7 +666,9 @@ impl OperatorCommand {
             | Self::A2aSend { .. }
             // Story 24.5 — one outbound dial to the target Host.
             | Self::CollectiveDigestRead { .. }
-            | Self::AuditRotate => LONG_ROUTE_BUDGET,
+            | Self::AuditRotate
+            // Story 36.3 — an export waits for the store, streams the log and signs an index.
+            | Self::AuditExportEvidence { .. } => LONG_ROUTE_BUDGET,
             // Story 19-7 — explicit, never inherited from `_`: a re-pin
             // decision is a store lookup, one Approval Decision Log row and a
             // non-blocking consent read. Story 19-2's recall is a buffer drain
@@ -1062,6 +1081,14 @@ pub trait OperatorCommandPort: Send + Sync + 'static {
         None
     }
 
+    /// Story 36.5 — the audit status (`GET /v1/audit/status`): bytes, retention state, causes.
+    /// `None`: this process serves no audit status (404); `Some(Err(_))`: the status itself could
+    /// not be composed (503). A condition the Host could not read is inside the body, never an
+    /// error here and never a healthy-looking answer.
+    fn audit_status(&self) -> Option<Result<serde_json::Value, String>> {
+        None
+    }
+
     /// Story 22-5 (AC2) — one Spirit's session page `{spirit_id, pid, boot_nonce, rows}`. `None`
     /// for an id that does not resolve (404); `Some(Err(_))` when the journal cannot be read
     /// (503 `audit_unavailable`).
@@ -1208,6 +1235,7 @@ impl<S: SandboxReportSource> DoorHandler<S> {
             self_identity: self.self_identity.as_deref(),
             commands: self.commands.as_deref(),
             principal: None,
+            remote: false,
         };
         serve_connection(stream, &routes, mode, overloaded, report)
     }
@@ -1231,6 +1259,8 @@ struct Routes<'a, S: SandboxReportSource> {
     /// The authenticated principal of THIS request; `None` only before authentication ran or
     /// when no command port is installed.
     principal: Option<&'a OperatorPrincipal>,
+    /// This request came in on the remote (off-host) face.
+    remote: bool,
 }
 
 impl OperatorHttpServer {
@@ -1620,6 +1650,7 @@ fn serve_connection<S: SandboxReportSource, St: DoorStream>(
                     self_identity: routes.self_identity,
                     commands: routes.commands,
                     principal: principal.as_ref(),
+                    remote: matches!(head.credential, Credential::Remote),
                 };
                 let mut request = Incoming {
                     method: head.method,
@@ -2435,12 +2466,51 @@ fn route<S: SandboxReportSource>(routes: &Routes<'_, S>, request: &mut Incoming<
                 Err(response) => response,
             }
         }
+        // Story 36.5 — `GET /v1/audit/status`: a read, so no operation id and no completion row.
+        ["v1", "audit", "status"] => get_only(method, || {
+            match routes.commands.and_then(|port| port.audit_status()) {
+                Some(Ok(body)) => Response::value(200, body),
+                Some(Err(why)) => Response::error(503, "audit_status_unavailable", &why),
+                None => Response::new(404, NOT_FOUND_BODY),
+            }
+        }),
         // Story 22-6 — `POST /v1/audit/rotate`, no body.
         ["v1", "audit", "rotate"] => {
             if let Err(response) = post_guard(method, request) {
                 return response;
             }
             submit(routes, OperatorCommand::AuditRotate)
+        }
+        // Story 36.3 — `POST /v1/audit/export-evidence` with `{"out": "<absolute path>",
+        // "audit_bundle": "<absolute path>"|null, "since": "<absolute path>"|null}`.
+        ["v1", "audit", "export-evidence"] => {
+            if let Err(response) = post_guard(method, request) {
+                return response;
+            }
+            let body = match body_json(request) {
+                Ok(body) => body,
+                Err(response) => return response,
+            };
+            let out = match required_str(&body, "out") {
+                Ok(out) => out,
+                Err(response) => return response,
+            };
+            let audit_bundle = match optional_str(&body, "audit_bundle") {
+                Ok(path) => path,
+                Err(response) => return response,
+            };
+            let since = match optional_str(&body, "since") {
+                Ok(path) => path,
+                Err(response) => return response,
+            };
+            submit(
+                routes,
+                OperatorCommand::AuditExportEvidence {
+                    out,
+                    audit_bundle,
+                    since,
+                },
+            )
         }
         ["v1", "governance", "schemas"] => {
             if let Err(response) = post_guard(method, request) {
@@ -2624,6 +2694,13 @@ fn submit<S: SandboxReportSource>(routes: &Routes<'_, S>, command: OperatorComma
     let (Some(port), Some(principal)) = (routes.commands, routes.principal) else {
         return Response::new(404, NOT_FOUND_BODY);
     };
+    // The decision is on the PARSED command, never on the spelling of the path that produced it:
+    // a verb that reads and writes files of THIS machine on the caller's word is a loopback verb,
+    // and the remote face reaches the same router. It is refused after the assertion verified and
+    // before the port sees it (no admission, no handler).
+    if routes.remote && command.local_only() {
+        return Response::code_only(403, "operator_route_local_only");
+    }
     match submit_and_wait(port, principal, command) {
         SubmitOutcome::Completed(outcome) => outcome.into_response(),
         SubmitOutcome::Refused(refusal) => refusal.into_response(),
