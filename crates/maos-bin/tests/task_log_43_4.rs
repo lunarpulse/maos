@@ -799,6 +799,29 @@ mod task_terminal {
         assert_eq!(view.state, maos_task_store::StoredState::Halted);
     }
 
+    /// The operator may resolve a halt while the turn still runs, before any task names it.
+    #[test]
+    fn a_halt_resolved_before_its_task_ended_is_recorded_at_the_end() {
+        let world = World::new();
+        let host = world.host();
+        *host.halt.lock().unwrap() = Some(TaskHalt {
+            halt_id: "halt-early".into(),
+            state: "Resumed".into(),
+        });
+        *host.decision.lock().unwrap() = Some("resumed");
+        let (tasks, _turns) = world.boot(&host);
+        let id = tasks
+            .accept(&operator(), "probe", "halted", None, None)
+            .unwrap()
+            .task_id;
+        assert_eq!(finished(&tasks, &id).state, TaskState::Halted);
+        wait_until("the resolution row", || {
+            host.rows(&format!("task.{id}:halt_resolved")) == 1
+        });
+        let view = world.store.task(&id).unwrap().unwrap();
+        assert_eq!(view.halt_resolution.as_deref(), Some("resumed"));
+    }
+
     #[test]
     fn a_terminal_row_that_could_not_be_written_is_written_on_the_idle_tick() {
         let world = World::new();

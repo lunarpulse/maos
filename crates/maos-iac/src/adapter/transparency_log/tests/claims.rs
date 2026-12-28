@@ -179,6 +179,45 @@ fn an_unreadable_claim_table_inserts_nothing_and_says_so() {
     assert_eq!(rows_of(&fx, TASK), 0, "nothing was inserted");
 }
 
+/// A log an earlier build wrote refuses the newer claim kind by its `CHECK`. Opening it widens the table and keeps the
+/// claims it holds, immutable as before.
+#[test]
+fn an_older_claim_table_is_widened_on_open_and_keeps_its_claims() {
+    let fx = Fx::dormant();
+    append(&fx.log, TASK, TaskEventKind::Accepted).expect("accepted");
+    let held = claims_of(&fx, TASK);
+    {
+        let inner = fx.log.inner.lock();
+        inner
+            .conn
+            .execute_batch(
+                "CREATE TABLE narrow (task_id TEXT NOT NULL,
+                     event_kind TEXT NOT NULL CHECK (event_kind IN ('accepted', 'terminal', 'store_opened')),
+                     frame_id BLOB NOT NULL, committed_ns INTEGER NOT NULL,
+                     counted_bytes INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (task_id, event_kind)) WITHOUT ROWID;
+                 INSERT INTO narrow SELECT * FROM transparency_log_task_events;
+                 DROP TABLE transparency_log_task_events;
+                 ALTER TABLE narrow RENAME TO transparency_log_task_events;",
+            )
+            .expect("the earlier shape");
+        task_claims::ensure_claims(&inner.conn).expect("open the older log");
+    }
+    assert_eq!(claims_of(&fx, TASK), held, "the claim survived");
+    append(&fx.log, TASK, TaskEventKind::HaltResolved).expect("the newer kind is accepted");
+    assert_eq!(claims_of(&fx, TASK), held + 1);
+    let inner = fx.log.inner.lock();
+    assert!(
+        inner
+            .conn
+            .execute(
+                "UPDATE transparency_log_task_events SET committed_ns = 0",
+                []
+            )
+            .is_err(),
+        "claims are still immutable"
+    );
+}
+
 /// A claim is immutable, and only the retirement path deletes it: a connection that is not an opener connection
 /// (no `maos_tlog_writer()`) cannot delete one.
 #[test]

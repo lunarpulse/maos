@@ -716,3 +716,16 @@ impl crate::directed_task::TaskRunner for PortRunner {
         )
     }
 }
+
+#[cfg(all(test, feature = "wasm-host"))]
+mod session_end_tests {
+    use super::session_end;
+    use crate::spirit_session::SessionError;
+
+    #[test]
+    fn only_a_supervisor_stop_is_not_a_refusal() {
+        assert_eq!(session_end(&SessionError::Stopped), "ended");
+        assert_eq!(session_end(&SessionError::UnexpectedEof), "refused");
+        assert_eq!(session_end(&SessionError::Deadline("delivery")), "refused");
+    }
+}

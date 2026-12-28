@@ -1613,6 +1613,15 @@ impl DirectedTasks {
                 #[cfg(feature = "crash-points")]
                 crate::crash_points::kill_point(crate::crash_points::TERMINAL_AFTER_COMMIT);
                 self.publish(task_id);
+                // The operator may have resolved the halt while the turn still ran, when no task named it yet. A
+                // resolution made from here on finds the task.
+                if let Some((halt_id, _)) = proposal.halt.as_ref() {
+                    if let Some(resolution) = self.host.halt_decision(halt_id) {
+                        if let Err(error) = self.record_halt_resolution(halt_id, resolution) {
+                            eprintln!("maos: the resolution of a halted task was not recorded ({error})");
+                        }
+                    }
+                }
             }
             Ok(Ended::StaleAttempt) => eprintln!(
                 "maos: task {task_id} runs a later attempt; the outcome of attempt {attempt_id} is dropped"
@@ -1686,21 +1695,23 @@ impl DirectedTasks {
         }
     }
 
-    /// Make a committed end visible: journal its terminal row, then wake whoever waits. A task whose row is already
-    /// logged was published; a second call changes nothing.
+    /// Make a committed end visible: journal its terminal row unless it is logged, then wake whoever waits. The idle
+    /// tick may have logged the row first and wakes nobody, so the wake does not depend on who wrote it.
     pub fn publish(&self, task_id: &str) {
         let Ok(store) = self.store() else {
             return;
         };
         let view = match store.task(task_id) {
-            Ok(Some(view)) if view.state.is_terminal() && !view.terminal_logged => view,
+            Ok(Some(view)) if view.state.is_terminal() => view,
             Ok(_) => return,
             Err(error) => {
                 eprintln!("maos: task {task_id} ended and could not be read back ({error})");
+                self.rows_owed
+                    .store(true, std::sync::atomic::Ordering::SeqCst);
                 return;
             }
         };
-        if self.journal_terminal(&view) {
+        if !view.terminal_logged && self.journal_terminal(&view) {
             #[cfg(feature = "crash-points")]
             crate::crash_points::kill_point(crate::crash_points::PUBLISH_AFTER_MARKER);
         }

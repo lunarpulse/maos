@@ -47,3 +47,12 @@ context:
 - `maos-bin`, `maos-iac`, `maos-audit`, `maos-task-store`: the only new failure was the air-gap gate on
   `RecoveryRules::default`, fixed; the other 8 are the known environment failures. Journey crate 27 of 27.
 - Local gates and `docs/formal/run.sh map` pass.
+
+# Review of 43.6 to 43.8 (2026-12-28, one fresh-context pass)
+
+- Fixed, each with a test that failed first: a log written before 43.6 kept the three-kind claim `CHECK`, so no
+  `halt_resolved` claim could be written; a halt resolved before its task committed stayed unannotated until a reboot.
+- Fixed: `publish` returned without waking anyone when the idle tick had logged the row first.
+- Fixed: 43.7 had dropped the `session_end_tests` module.
+- Not changed, operator question: a `requires_assertion` task whose attempt was already marked ends
+  `assertion_not_replayable`, as `contract.yaml` requires; a caller may read that as "nothing ran".
