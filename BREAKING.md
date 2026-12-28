@@ -28,7 +28,7 @@ the human-authored change ledger that complements it.
 2. A task's row, and its sealed result, are now removed `result_retention_days` (default 30) after it ended.
 3. The store migrates to schema 3 on first open. An older binary refuses it.
 
-**Migration.** Read a result you want to keep before its retention ends, or raise `[host.tasks].result_retention_days`.
+**Migration:** Read a result you want to keep before its retention ends, or raise `[host.tasks].result_retention_days`.
 
 ## 2026-12-25 — A directed task's `TaskAssign` frame id is its attempt's id, every ended task has a terminal row, and the log keeps a permanent claim per task row (Stories 43.4 and 43.5, `pch/e43`)
 
