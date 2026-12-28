@@ -275,6 +275,12 @@ erase_case!(
     k38_retry_during_window
 );
 
+#[test]
+#[ignore = "boots real Hosts; run with --features crash-points -- --ignored"]
+fn a_legal_hold_keeps_a_principals_directed_tasks() {
+    cases::erasing::a_legal_hold_keeps_the_tasks();
+}
+
 /// The cases of story 43.8.
 macro_rules! recovery_case {
     ($name:ident, $case:literal, $run:ident) => {

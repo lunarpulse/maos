@@ -50,7 +50,7 @@ impl TaskStore {
             let mut statement = tx
                 .prepare(
                     "INSERT INTO task_halt_resolution (task_id, halt_id, resolution, resolved_ns)
-                     SELECT task_id, halt_id, ?2, ?3 FROM task WHERE halt_id = ?1
+                     SELECT task_id, halt_id, ?2, ?3 FROM task WHERE halt_id = ?1 AND erasing = 0
                      ON CONFLICT (task_id) DO NOTHING RETURNING task_id",
                 )
                 .map_err(db)?;
@@ -77,7 +77,7 @@ impl TaskStore {
         let mut statement = conn
             .prepare(
                 "SELECT t.task_id, t.halt_id FROM task t
-                  WHERE t.state = 'halted' AND t.halt_id IS NOT NULL
+                  WHERE t.state = 'halted' AND t.halt_id IS NOT NULL AND t.erasing = 0
                     AND NOT EXISTS (SELECT 1 FROM task_halt_resolution r WHERE r.task_id = t.task_id)
                   ORDER BY t.commit_seq",
             )
@@ -151,7 +151,7 @@ impl TaskStore {
         self.write(|tx| {
             let settled: Option<bool> = tx
                 .query_row(
-                    "SELECT state NOT IN ('accepted', 'running') AND terminal_logged = 1 FROM task WHERE task_id = ?1",
+                    "SELECT state NOT IN ('accepted', 'running') AND terminal_logged = 1 AND erasing = 0 FROM task WHERE task_id = ?1",
                     [task_id],
                     |row| row.get(0),
                 )

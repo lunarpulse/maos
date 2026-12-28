@@ -31,6 +31,8 @@ impl DirectedTasks {
         let store = self.store()?;
         let intent = store.begin_erasure(actor)?;
         if intent.tasks.is_empty() {
+            // Tasks a retention sweep already removed may still have pages in the log.
+            store.truncate_wal()?;
             return Ok(ErasureReport::default());
         }
         #[cfg(feature = "crash-points")]
@@ -133,8 +135,11 @@ pub fn erase_offline(home: &Path, actor: &str) -> Result<ErasureReport, StoreErr
     if !TaskStore::exists(&dir) {
         return Ok(Default::default());
     }
+    // Deleting never needs the Host's size limit, and a smaller default must not refuse the tombstones.
+    let mut config = maos_task_store::StoreConfig::new(dir);
+    config.max_store_bytes = 1 << 40;
     let store = TaskStore::open(
-        maos_task_store::StoreConfig::new(dir),
+        config,
         None,
         std::sync::Arc::new(maos_task_store::SystemClock),
     )?;

@@ -340,3 +340,45 @@ pub(crate) fn k38_retry_during_window(out: &Out) -> CaseResult {
         ],
     )
 }
+
+/// Not a frozen case: a legal hold on the principal keeps its tasks, also for a `forget` that was already completed
+/// once and is answered from its stored report.
+pub(crate) fn a_legal_hold_keeps_the_tasks() {
+    let mut host = Host::new(INSTALLED);
+    host.boot();
+    let done = host.ctl(&["forget", "--principal", ACTOR]);
+    assert!(done.status.success(), "{}", crate::host::text(&done));
+    let asked = host.ask_when_directable(&[ID, "held", "--key", "held"]);
+    let id = acknowledged_id(&asked).expect("acknowledged");
+    host.finished(&id);
+    let held = host.ctl(&[
+        "forget",
+        "--principal",
+        ACTOR,
+        "--reason",
+        "legal-hold:case-1",
+    ]);
+    assert!(
+        String::from_utf8_lossy(&held.stdout).contains("\"outcome\":\"held\""),
+        "{}",
+        crate::host::text(&held)
+    );
+    // The first request again. Whether the cascade or its stored report answers, the tasks are held.
+    let again = host.ctl(&["forget", "--principal", ACTOR]);
+    let body = String::from_utf8_lossy(&again.stdout).into_owned();
+    assert!(
+        body.contains("\"held\":true") || body.contains("\"outcome\":\"held\""),
+        "{}",
+        crate::host::text(&again)
+    );
+    assert_eq!(
+        count(
+            &host,
+            "SELECT COUNT(*) FROM task_key WHERE task_id = ?1",
+            &id
+        ),
+        1,
+        "the data key of a held principal's task is kept"
+    );
+    assert_eq!(host.show(&id).1["state"], "completed");
+}

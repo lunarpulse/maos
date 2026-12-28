@@ -67,6 +67,17 @@ impl TaskStore {
                 )
                 .optional()
                 .map_err(db)?;
+            // A store that was never opened by a Host since schema 3 shows its window on the tasks that ended.
+            let window = match window {
+                Some(window) => Some(window),
+                None => tx
+                    .query_row(
+                        "SELECT MAX(replay_until_ns - ended_ns) FROM task WHERE ended_ns IS NOT NULL",
+                        [],
+                        |row| row.get::<_, Option<i64>>(0),
+                    )
+                    .map_err(db)?,
+            };
             let until = now.saturating_add(window.unwrap_or(self.config.replay_window_ns));
             let mut intent = ErasureIntent::default();
             let mut statement = tx
@@ -270,6 +281,8 @@ impl TaskStore {
                     "SELECT task_id FROM task t
                      WHERE state IN {TERMINAL} AND claims_retired = 1 AND ended_ns <= ?1
                        AND replay_until_ns <= ?2
+                       AND (erasing = 0 OR EXISTS (SELECT 1 FROM ledger l
+                                                   WHERE l.task_id = t.task_id AND l.erased = 1))
                        AND NOT EXISTS (SELECT 1 FROM idem WHERE idem.task_id = t.task_id)
                      ORDER BY commit_seq"
                 ))

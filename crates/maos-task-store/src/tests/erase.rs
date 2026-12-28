@@ -217,3 +217,80 @@ fn an_erasure_without_the_host_file_keeps_the_window_the_host_published() {
         Some(fixture.clock.now() + 20 * DAY_NS)
     );
 }
+
+#[test]
+fn a_sweep_leaves_a_pending_erasure_and_no_annotation_is_written_for_an_erased_task() {
+    let fixture = Fixture::new();
+    let store = fixture.open();
+    let task = completed(&store, "old");
+    let _newest = store
+        .accept(&{
+            let mut other = request("kept", Some(door_key("k2")));
+            other.actor = "op:bob";
+            other
+        })
+        .expect("accept");
+    store.begin_claim_retirement(&task).expect("retire");
+    store.finish_claim_retirement(&task).expect("retire");
+    store
+        .lock()
+        .execute(
+            "UPDATE task SET state = 'halted', halt_id = 'halt-1' WHERE task_id = ?1",
+            [&task],
+        )
+        .expect("a halted task");
+    store.begin_erasure(ALICE).expect("intent");
+    store
+        .record_halt_resolution("halt-1", "resumed")
+        .expect("no task takes it");
+    assert_eq!(count(&store, "task_halt_resolution"), 0);
+    assert!(store.halted_without_resolution().unwrap().is_empty());
+
+    fixture.clock.advance(31 * DAY_NS);
+    assert_eq!(
+        store.sweep_expired().expect("sweep").tasks,
+        0,
+        "not finished yet"
+    );
+    assert_eq!(store.pending_erasures().unwrap(), vec![task.clone()]);
+    erase(&store, ALICE);
+    assert_eq!(store.sweep_expired().expect("sweep").tasks, 1);
+}
+
+#[test]
+fn a_store_no_host_recorded_a_window_in_keeps_the_window_its_ended_tasks_show() {
+    let fixture = Fixture::new();
+    let mut config = fixture.config();
+    config.replay_window_ns = 20 * DAY_NS;
+    let store = fixture
+        .try_open(config, Some(keys_over(&fixture.kms)))
+        .expect("the Host's opener");
+    let mut other = request("ended", Some(door_key("e")));
+    other.actor = "op:bob";
+    let ended = store.accept(&other).expect("accept").task_id;
+    store.mark_acceptance_logged(&ended).expect("marker");
+    let attempt = store
+        .begin_attempt(&ended)
+        .expect("begin")
+        .expect("attempt");
+    store
+        .terminalize(&ended, &attempt.attempt_id, &answer("x"))
+        .expect("end");
+    store
+        .accept(&request("waiting", Some(door_key("w"))))
+        .expect("accept");
+    store
+        .lock()
+        .execute("DELETE FROM published_window", [])
+        .expect("never recorded");
+    drop(store);
+    let offline = fixture
+        .try_open(fixture.config(), None)
+        .expect("a keyless opener");
+    let intent = offline.begin_erasure(ALICE).expect("intent");
+    let view = offline.task(&intent.ended_live[0]).unwrap().unwrap();
+    assert_eq!(
+        view.replay_until_ns,
+        Some(fixture.clock.now() + 20 * DAY_NS)
+    );
+}

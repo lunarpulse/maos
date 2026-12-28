@@ -273,8 +273,13 @@ impl DirectedTasks {
             .collect();
         // What a failed step or a busy log left pending, then what is past its time.
         let _ = self.finish_pending_erasures(store);
-        if let Err(error) = store.sweep_expired() {
-            eprintln!("maos: the expired tasks could not be removed ({error})");
+        match store.sweep_expired() {
+            // Deleted pages stay in the write-ahead log until it is truncated; a busy log is retried next pass.
+            Ok(swept) if swept.tasks > 0 => {
+                let _ = store.truncate_wal();
+            }
+            Ok(_) => {}
+            Err(error) => eprintln!("maos: the expired tasks could not be removed ({error})"),
         }
         retired
     }

@@ -3318,6 +3318,21 @@ impl DoorInner {
         let Some(tasks) = installed(&self.directed_tasks) else {
             return;
         };
+        // A hold placed since an earlier forget completed keeps the tasks: a repeated request reaches here without
+        // the memory cascade asking.
+        match self.transparency_log.is_under_legal_hold(principal.trim()) {
+            Ok(false) => {}
+            Ok(true) => {
+                body["tasks"] = serde_json::json!({ "held": true });
+                return;
+            }
+            Err(error) => {
+                body["tasks"] = serde_json::json!({ "error": error.to_string() });
+                body["outcome"] = serde_json::json!("pending");
+                body["terminal_code"] = serde_json::json!(5);
+                return;
+            }
+        }
         let (summary, pending) =
             match tokio::task::block_in_place(|| tasks.erase_actor(principal.trim())) {
                 Ok(report) => (

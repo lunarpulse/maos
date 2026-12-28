@@ -52,12 +52,12 @@ impl TaskStore {
     }
 
     /// Tasks whose acceptance row is not known to be in the log (`acceptance_logged = 0`), oldest commit first.
-    /// An erased or erasing task is not listed: its rows follow the erasure flow.
+    /// A task mid-erasure is not listed; once its erasure is complete its rows are written like any other's.
     ///
     /// # Errors
     /// The store cannot be read.
     pub fn unlogged_acceptance(&self) -> Result<Vec<TaskView>, StoreError> {
-        self.views("acceptance_logged = 0 AND erasing = 0", &[])
+        self.views(&format!("acceptance_logged = 0 AND {SETTLED}"), &[])
     }
 
     /// Terminal tasks whose terminal row is not known to be in the log, oldest commit first. A task whose

@@ -38,3 +38,14 @@ context:
 
 Graded set 42 of 42 (traces pass); `verify_25_1` in three feature profiles; `claims_hold_35`; store, purge, uninstall,
 air-gap and task-log suites.
+
+# Review (one fresh-context pass)
+
+- Fixed: the retention sweep could remove a task whose erasure was still pending; a sweep left removed pages in the
+  write-ahead log; a task erased before its acceptance row was written never got rows and was never swept; an
+  annotation could be written for an erased task; a store no Host had opened since schema 3 gave the default replay
+  window; the offline path applied the default size limit.
+- Fixed, not exercised by a test: the cached-`forget` branch now asks for a legal hold before erasing tasks. The real
+  Host test shows a held principal's tasks are kept, through the cascade's own refusal.
+- Not defects: claim retirement is keyed by task id, not by `idem`; reply rows hold a length only (43.7);
+  `ForgetOutcome` has no third variant.
