@@ -41,7 +41,7 @@ context:
 | I4 | Marker set, not queued (K06) | `accept.after_marker` | the restart queues the task, no second row | none |
 | I5 | Rotation and expiry between kill and restart (K19) | segment sealed, expired | the claim names the original frame; no second row | none |
 | I6 | Append fails (K40) | injected I/O error | `failed:accept_audit_unavailable`, zero deliveries, same after a clean restart (which writes the rows it is owed) | typed |
-| I7 | Claim table unreadable | table renamed | nothing inserted, the task stays accepted and unqueued | `RowError::Uncertain` |
+| I7 | Claim table unreadable | table renamed | nothing inserted, the task ends `failed:accept_audit_unavailable` and never runs (renegotiated by the operator, 2026-12-28) | `RowError::Uncertain` |
 | I8 | Retirement killed after step 1, 2 or 3 | claims due | boot finishes the pending step; one metadata row; the counter falls once | repeat is a no-op |
 | I9 | Day-eight reboot of a retired task | `claims_retired = 1` | nothing to repair, nothing queued | none |
 

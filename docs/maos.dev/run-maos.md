@@ -983,9 +983,10 @@ the interim rule of this release; a later release recovers by the class of each 
 **The audit trail of a task.** Each task has one acceptance row `task.<id>:accepted` in the Transparency Log, written once
 after the store commit and before the task can be delivered, and one terminal row `task.<id>:<state>` after it ends
 (`completed` included); neither holds the task text or the answer. A task is queued only once its acceptance row is
-logged, so a task whose row could not be written is not delivered: if the append fails the task ends `failed`
-`accept_audit_unavailable`, and if the log cannot say whether the row exists the task stays accepted and undelivered until
-the next start, which writes the missing rows (acceptance rows first) before any request is taken. A permanent claim
+logged, so a task whose row could not be written is not delivered: if the append fails, or the log cannot say whether the
+row exists, the ask is refused and the task ends `failed` `accept_audit_unavailable`. A task left accepted without its row
+(a kill, or an end that could not be committed) is settled by the next start, which writes the missing rows (acceptance
+rows first) before any request is taken. A permanent claim
 (table `transparency_log_task_events`) makes each row once even after its log segment is sealed and expired; the claim
 is deleted after the task's replay window, leaving the row `task.<id>:claims_retired`. Each dispatch of a task is an
 attempt with an id of its own: that id, not the task's, is the `TaskAssign` frame id and the reply's correlation, and the

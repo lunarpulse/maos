@@ -27,6 +27,20 @@ The release-size gate (`tests/integration/onb_nfr2_timing.sh` step 5, `xtask pre
   measures **48,380,632 B**, so the fallback accounts for the growth.
 - `tests/integration/image-size-limit` is not part of this ruling.
 
+## Ruling (operator, 2026-12-28): thin LTO, no raise
+
+- Epic 43 measured the stripped `maos` at **66,180,696 B**, **1,168,984 B** over the limit. `main` was at **64,932,568 B**, 79,144 B
+  under it.
+- Attribution (`nm -C --print-size`, symbol bytes against `main`): `cedar_policy_core` +291 KB (Cedar 4.16, required by
+  `policy-check`), `core`/`alloc` instantiations +261 KB, `maos_bin` +150 KB, `maos_task_store` +101 KB. No single cause.
+- The workspace release profile is now `lto = "thin"`, `codegen-units = 1`. The limit stays at **65,011,712 B**.
+
+| Release build of the Epic-43 tree | Stripped `maos` |
+|---|---:|
+| no LTO (before) | 66,180,696 B |
+| thin LTO, 1 codegen unit (chosen) | 58,810,584 B |
+| fat LTO, 1 codegen unit | 53,919,992 B |
+
 ## Ceiling history
 
 | Date | Limit | Basis |

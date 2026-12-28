@@ -169,6 +169,8 @@ opt-level = 3
 debug = "line-tables-only"
 split-debuginfo = "unpacked"
 
-# Story 18-4 landing: reduce package code duplication without raising the 32 MiB gate.
-[profile.release.package.maos-bin]
+# Operator ruling 2026-12-28: thin LTO and one codegen unit keep the stripped `maos` under the release-size limit
+# (docs/release/binary-size-attribution.md). `bench` inherits this profile.
+[profile.release]
+lto = "thin"
 codegen-units = 1
