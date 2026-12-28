@@ -702,7 +702,11 @@ fn task_show_reads_the_store_after_a_restart() {
     // A SIGTERM drain: the same object, byte for byte.
     host.stop("-TERM");
     // Every handle on the audit writer is released at teardown, so the drain completes.
-    assert!(!host.stderr().contains("drain timed out"), "{}", host.stderr());
+    assert!(
+        !host.stderr().contains("drain timed out"),
+        "{}",
+        host.stderr()
+    );
     host.boot();
     let (code, printed, _) = host.show(&done);
     assert_eq!(code, Some(0));
