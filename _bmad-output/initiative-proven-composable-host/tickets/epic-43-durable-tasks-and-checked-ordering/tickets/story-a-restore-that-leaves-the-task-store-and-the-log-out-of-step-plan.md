@@ -32,3 +32,14 @@ context:
 5. The four observation-only cases cannot satisfy the evaluator's run-wide denominator rule alone; their tests drop
    that one finding. Story 43.15's full run has the denominator.
 6. K23's seed now leaves the old binary's rows without claims, which no binary without a store ever wrote.
+
+# Review (one fresh-context pass)
+
+- Fixed: a restore could place the database beside a write-ahead log a killed Host left; an interrupted
+  `backup create` verified as a log-only backup; with database and marker both gone, boot created an empty store that
+  then blocked the restore; a differing live signer state was silently kept; a restore to a scratch path wrote into
+  the live home; the manifest was read through a predictable shared temporary path; the daemon's exit test matched
+  any mention of the sidecar marker.
+- Not defects: a binary without a store writes no claims and the import marks its tasks retired; a task row never
+  goes while its claims survive.
+- Limit kept (decision 3): an older log missing only a terminal claim starts.

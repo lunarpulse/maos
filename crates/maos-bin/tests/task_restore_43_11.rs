@@ -214,6 +214,48 @@ mod task_restore {
         std::fs::write(&key, held).expect("the key back");
         std::fs::remove_dir_all(home.home().join("audit")).expect("clean");
 
+        // A write-ahead log a killed Host left would be replayed over the restored database.
+        let tasks = home.home().join("tasks");
+        std::fs::create_dir_all(&tasks).expect("directory");
+        std::fs::write(tasks.join("task-store.sqlite3-wal"), b"stale").expect("a stale log");
+        let out = restore(&home);
+        assert!(!out.status.success(), "{out:?}");
+        assert!(
+            !home.log_path().exists(),
+            "a refused restore writes nothing"
+        );
+        std::fs::remove_dir_all(&tasks).expect("clean");
+
+        // A drill onto another path leaves the home as it is.
+        let drill = home.dir.path().join("drill/log.sqlite");
+        let out = home.maosctl(&[
+            "backup",
+            "restore",
+            "--backup",
+            dest,
+            "--target",
+            drill.to_str().expect("utf-8"),
+        ]);
+        assert!(out.status.success(), "{out:?}");
+        assert!(!home.home().join("tasks").exists(), "the home is untouched");
+        assert!(home.dir.path().join("drill/log.sqlite.tasks").is_dir());
+
+        // A create that stopped before its manifest is refused, never restored as a log alone.
+        let unfinished = backups.join("generation.sqlite.incomplete");
+        std::fs::write(&unfinished, b"").expect("unfinished");
+        refused(restore(&home), "never completed");
+        std::fs::remove_file(&unfinished).expect("finished");
+
+        // With the store and the marker both gone, a boot creates nothing for the restore to trip over.
+        std::fs::create_dir_all(home.home().join("audit")).expect("audit directory");
+        let done = restore(&home);
+        assert!(done.status.success(), "{done:?}");
+        std::fs::remove_dir_all(home.home().join("tasks")).expect("lose the store");
+        assert!(out_of_step(home.boot()).contains("there is none"));
+        assert!(!home.home().join("tasks/task-store.sqlite3").exists());
+        std::fs::remove_dir_all(home.home().join("audit")).expect("clean");
+        let _ = std::fs::remove_dir_all(home.home().join("tasks"));
+        std::fs::create_dir_all(home.home().join("audit")).expect("audit directory");
         let done = restore(&home);
         assert!(done.status.success(), "{done:?}");
         assert!(matches!(home.boot(), TaskStoreState::Open(_)));

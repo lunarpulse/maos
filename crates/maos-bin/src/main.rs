@@ -5378,7 +5378,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             (intake_daemon, &booted.state)
         {
             let out_of_step = matches!(error, maos_task_store::StoreError::OutOfStep(_))
-                || error.to_string().contains("sidecar marker");
+                || error.to_string().contains("the sidecar marker names store");
             if out_of_step {
                 eprintln!(
                     "maos serve: task_store_out_of_step: {error}; restore the task store, the log, the signer \

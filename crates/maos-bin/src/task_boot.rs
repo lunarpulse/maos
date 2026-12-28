@@ -167,7 +167,21 @@ pub fn open_and_import(
     // Both are judged before the open, which would otherwise record a fence an operator has to clear by hand.
     if !TaskStore::exists(&store_dir) {
         match maos_task_store::restore::marker_store_id(&store_dir) {
-            Ok(None) => {}
+            // Neither the database nor the marker, and a log that holds a store's claims: nothing new is created, so
+            // the restore that repairs it finds the place empty.
+            Ok(None) => {
+                if let Some(Ok(claims)) = log.map(TaskLog::claims) {
+                    if !claims.is_empty() {
+                        return refused(
+                            StoreError::OutOfStep(
+                                "the log holds claims of a task store and there is none; no empty store is created"
+                                    .to_owned(),
+                            ),
+                            "none".to_owned(),
+                        );
+                    }
+                }
+            }
             Ok(Some(named)) => {
                 return refused(
                     StoreError::OutOfStep(format!(

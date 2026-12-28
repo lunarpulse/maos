@@ -379,26 +379,33 @@ fn open_store(dir: &Path) -> Result<maos_task_store::TaskStore, BackupError> {
     })
 }
 
+/// A new owner-only directory; one that already exists is refused.
+fn create_private_dir(path: &Path) -> Result<(), BackupError> {
+    let mut builder = std::fs::DirBuilder::new();
+    #[cfg(unix)]
+    std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+    builder.create(path)?;
+    Ok(())
+}
+
 /// The manifest of the backup at `backup`, computed from the backup's own files.
 fn manifest_of(backup: &Path) -> Result<serde_json::Value, BackupError> {
     // A scratch copy of the backed-up store is opened, so reading it never touches the backup.
-    let scratch = std::env::temp_dir().join(format!(
-        "maos-backup-manifest-{}-{}",
-        std::process::id(),
-        backup.as_os_str().len()
-    ));
-    let _ = std::fs::remove_dir_all(&scratch);
-    maos_task_store::generation::restore_into(
+    let scratch = beside(backup, &format!(".reading-{}", std::process::id()));
+    create_private_dir(&scratch)?;
+    let copied = maos_task_store::generation::restore_into(
         &scratch,
         &beside(backup, ".tasks.sqlite3"),
         &beside(backup, ".tasks.marker"),
     )
-    .map_err(|error| integrity(format!("the backed-up task store: {error}")))?;
-    let generation = open_store(&scratch).and_then(|store| {
-        store
-            .generation()
-            .map_err(|error| integrity(format!("the backed-up task store: {error}")))
-    });
+    .map_err(|error| integrity(format!("the backed-up task store: {error}")));
+    let generation = copied
+        .and_then(|()| open_store(&scratch))
+        .and_then(|store| {
+            store
+                .generation()
+                .map_err(|error| integrity(format!("the backed-up task store: {error}")))
+        });
     let _ = std::fs::remove_dir_all(&scratch);
     let generation = generation?;
 
@@ -469,10 +476,17 @@ pub fn backup_generation(source: &Path, dest: &Path) -> Result<bool, BackupError
         }
         _ => None,
     };
-    backup_transparency_log(source, dest)?;
     let Some(store) = store else {
+        backup_transparency_log(source, dest)?;
         return Ok(false);
     };
+    // Held until the manifest is durable: a create that stops between leaves it, and verify and restore refuse.
+    let unfinished = beside(dest, ".incomplete");
+    if let Some(parent) = dest.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    std::fs::File::create(&unfinished)?.sync_all()?;
+    backup_transparency_log(source, dest)?;
     store
         .copy_to(
             &beside(dest, ".tasks.sqlite3"),
@@ -485,6 +499,7 @@ pub fn backup_generation(source: &Path, dest: &Path) -> Result<bool, BackupError
         .map_err(|error| integrity(format!("the manifest: {error}")))?;
     std::fs::write(&target, text)?;
     std::fs::File::open(&target)?.sync_all()?;
+    std::fs::remove_file(&unfinished)?;
     Ok(true)
 }
 
@@ -493,6 +508,11 @@ pub fn backup_generation(source: &Path, dest: &Path) -> Result<bool, BackupError
 /// # Errors
 /// The first field that does not match, by name.
 pub fn verify_generation(backup: &Path) -> Result<Option<serde_json::Value>, BackupError> {
+    if beside(backup, ".incomplete").exists() {
+        return Err(integrity(
+            "this backup was never completed: create it again".to_owned(),
+        ));
+    }
     let path = beside(backup, ".manifest.json");
     let text = match std::fs::read(&path) {
         Ok(text) => text,
@@ -526,12 +546,42 @@ pub fn restore_generation(backup: &Path, target: &Path) -> Result<bool, BackupEr
         backup_transparency_log(backup, target)?;
         return Ok(false);
     };
-    let (home, store_dir) = home_store()?
-        .ok_or_else(|| integrity("no MAOS home to restore the task store into".to_owned()))?;
-    if maos_task_store::generation::holds_a_store(&store_dir) {
+    let (home, home_dir) = home_store()?
+        .ok_or_else(|| integrity("no MAOS home to check the key custody of".to_owned()))?;
+    // Only a restore onto the live log puts the store into the home; a restore elsewhere (a drill) keeps it beside
+    // its own target, so it never changes what the Host would start from.
+    let live = target == maos_audit::default_transparency_log_path();
+    let store_dir = if live {
+        home_dir
+    } else {
+        beside(target, ".tasks")
+    };
+    if let Some(found) = maos_task_store::generation::in_the_way(&store_dir) {
         return Err(integrity(format!(
             "destination already exists: {}",
-            store_dir.display()
+            found.display()
+        )));
+    }
+    let signer = signer_state_sidecar(backup);
+    let live_signer = target
+        .parent()
+        .map(|dir| dir.join(maos_iac::adapter::transparency_log::signer_state::SIGNER_STATE_NAME));
+    if let (true, true, Some(present)) = (live, signer.is_file(), live_signer.as_deref()) {
+        if present.is_file() && std::fs::read(present)? != std::fs::read(&signer)? {
+            return Err(integrity(format!(
+                "destination already exists with another signer state: {}",
+                present.display()
+            )));
+        }
+    }
+    if let Some(left) = ["-wal", "-shm", "-journal"]
+        .iter()
+        .map(|suffix| beside(target, suffix))
+        .find(|path| path.exists())
+    {
+        return Err(integrity(format!(
+            "destination already exists: {}",
+            left.display()
         )));
     }
     let sealed_under = manifest["seal_key_id"].as_str().unwrap_or_default();
@@ -548,10 +598,9 @@ pub fn restore_generation(backup: &Path, target: &Path) -> Result<bool, BackupEr
     backup_transparency_log(backup, target)?;
     // The Host reads the signer state beside the log; the log's own restore leaves it beside the file.
     let restored_state = signer_state_sidecar(target);
-    if let (true, Some(dir)) = (restored_state.is_file(), target.parent()) {
-        let live = dir.join(maos_iac::adapter::transparency_log::signer_state::SIGNER_STATE_NAME);
-        if !live.exists() {
-            std::fs::copy(&restored_state, &live)?;
+    if let (true, true, Some(present)) = (live, restored_state.is_file(), live_signer.as_deref()) {
+        if !present.exists() {
+            std::fs::copy(&restored_state, present)?;
         }
     }
     maos_task_store::generation::restore_into(

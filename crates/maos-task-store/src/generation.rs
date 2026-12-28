@@ -104,6 +104,17 @@ pub fn holds_a_store(dir: &Path) -> bool {
         .any(|name| std::fs::symlink_metadata(dir.join(name)).is_ok())
 }
 
+/// The first file in `dir` a restore would overwrite, or that SQLite would replay over the restored database (a
+/// write-ahead log or journal left by a killed Host).
+#[must_use]
+pub fn in_the_way(dir: &Path) -> Option<std::path::PathBuf> {
+    ["", "-wal", "-shm", "-journal"]
+        .iter()
+        .map(|suffix| dir.join(format!("{DB_FILE}{suffix}")))
+        .chain(std::iter::once(dir.join(MARKER_FILE)))
+        .find(|path| std::fs::symlink_metadata(path).is_ok())
+}
+
 /// Copy `from` to a new owner-only file `to`, durably.
 fn copy_new(from: &Path, to: &Path) -> Result<(), StoreError> {
     let failed = |error: std::io::Error| {
