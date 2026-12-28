@@ -28,10 +28,13 @@ def crash_report():
 INPUTS = {
     "crash-report.json": json.dumps(crash_report()),
     "trace.json": json.dumps({"passed": True, "edges_exercised": 21, "traces": [{"trace": "a", "passed": True}]}),
-    "model-summary.tsv": "model-intake\tpass\t1\t1\t1\t1s\nmutant-stale\tonly_current\t1\t1\t1\t1s\n"
-                         "mutant-plant_nothing\tno-counterexample\t1\t1\t1\t1s\n"
-                         "mutant-stale-without-only_current\tno-counterexample\t1\t1\t1\t1s\nreach-none\treachable\t1\t1\t1\t1s\n",
-    "policy-tests.log": "running 1 test\ntest a_forbidden_permit_is_refused ... ok\n",
+    "crash-results.json": json.dumps({"cases": [{"id": "K01", "tasks": [{"deliveries": {"attempt": 1}}]}]}),
+    "model-summary.tsv": "".join(
+        f"{name}\t{status}\t1\t1\t1\t1s\n" for name, status in
+        [*((model, "pass") for model in okr.MODELS), *okr.expected_mutants().items(),
+         ("mutant-plant_nothing", "no-counterexample"), ("reach-none", "reachable")]),
+    "policy-tests.log": "test a_forbidden_permit_is_refused ... ok\ntest result: ok. 1 passed; 0 failed\n" * 3,
+    "kernel-previous.json": json.dumps({"tag": "v1.1.0", "source_lines": 90}),
     "kernel-baseline.json": json.dumps({"passed": True, "actual-lines": 100, "pinned-lines": 100}),
     "kloc.json": json.dumps({"passed": True, "kernel_ceiling": 24000, "per_crate": {"maos-kernel-core": 100}}),
     "revision.txt": "0123abc\n",
@@ -64,6 +67,11 @@ class Report(unittest.TestCase):
         self.assertIn("crash-points", report["caveat"])
         self.assertEqual(report["revision"], "0123abc")
 
+    def test_a_mutant_the_model_run_left_out_fails_the_section(self):
+        lines = INPUTS["model-summary.tsv"].splitlines(keepends=True)
+        (self.root / "model-summary.tsv").write_text("".join(l for l in lines if "stale_attempt" not in l))
+        self.assertEqual(self.run_build(), 1)
+
     def test_a_missing_input_writes_no_report(self):
         for name in INPUTS:
             with self.subTest(name):
@@ -76,8 +84,8 @@ class Report(unittest.TestCase):
         bad = {
             "crash_suite": ("crash-report.json", json.dumps({**crash_report(), "not_selected": ["K01"]})),
             "trace": ("trace.json", json.dumps({"passed": False, "edges_exercised": 0, "traces": [{}]})),
-            "model": ("model-summary.tsv", INPUTS["model-summary.tsv"].replace("\tonly_current\t", "\tno-counterexample\t")),
-            "policy": ("policy-tests.log", "test a ... FAILED\n"),
+            "model": ("model-summary.tsv", INPUTS["model-summary.tsv"].replace("\tunique_scoped_accept\t", "\tno-counterexample\t")),
+            "policy": ("policy-tests.log", "test a ... ok\ntest result: ok. 1 passed; 0 failed\n" * 2),
             "kernel_ledger": ("kloc.json", json.dumps(
                 {"passed": True, "kernel_ceiling": 99, "per_crate": {"maos-kernel-core": 100}})),
         }

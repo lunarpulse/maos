@@ -11,6 +11,7 @@ source is missing assembly fails and nothing is moved.
 """
 import argparse
 import hashlib
+import json
 import pathlib
 import shutil
 import tarfile
@@ -33,6 +34,8 @@ def assemble(directory, arches=('amd64', 'arm64'), verifier_source=EVIDENCE_VERI
     if not (dist / OKR_REPORT_NAME).is_file():
         raise ValueError(f'the crash and model report is missing: {dist / OKR_REPORT_NAME} is a primary release '
                          'subject; build it with packaging/okr-inputs.sh')
+    if json.loads((dist / OKR_REPORT_NAME).read_bytes()).get('passed') is not True:
+        raise ValueError(f'{OKR_REPORT_NAME} does not say passed: a failed report is never signed')
     packages = sorted((dist / 'packages').glob('*.deb')) + sorted((dist / 'packages').glob('*.rpm'))
     if len(packages) != 2 * len(arches):
         raise ValueError(f'expected {len(arches)} deb and {len(arches)} RPM package(s): {packages}')

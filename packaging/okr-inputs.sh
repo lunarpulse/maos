@@ -32,6 +32,7 @@ cargo run --locked -p maos-eval --bin task_crash_eval -- \
   --fixture crates/maos-eval/fixtures/task-crash-v1 --results "$work/crash/results.json" --mode grade \
   --expect-tree-sha256 "$tree" --source-root . --evidence-dir "$work/crash/evidence" \
   --out "$in/crash-report.json"
+cp "$work/crash/results.json" "$in/crash-results.json"
 cargo run --locked -p xtask -- check-trace "$graded"/*/traces/*.jsonl --json > "$in/trace.json"
 
 docs/formal/fetch-tools.sh "$work/formal-tools"
@@ -45,5 +46,8 @@ CI=true POLICY_CHECK_CVC5="$work/cvc5/cvc5" \
 
 cargo run --locked -p xtask -- check-kernel-baseline --json > "$in/kernel-baseline.json"
 cargo run --locked -p xtask -- kloc-check --json > "$in/kloc.json"
+previous=$(git describe --tags --abbrev=0 --match 'v[0-9]*' HEAD^)
+lines=$(git show "$previous:xtask/kernel-core-baseline.toml" | sed -n 's/^src_lines = //p')
+printf '{"tag": "%s", "source_lines": %d}\n' "$previous" "${lines:?no kernel pin at $previous}" > "$in/kernel-previous.json"
 
 python3 packaging/okr-report.py build --inputs "$in" --shipped-binary "$shipped" --out "$out"

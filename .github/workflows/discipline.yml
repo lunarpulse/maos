@@ -5380,7 +5380,10 @@ jobs:
         run: |
           set -euo pipefail
           stage="$RUNNER_TEMP/evidence-rehearsal"
-          cargo run --locked -p xtask -- release-dry-run --targets ${{ matrix.target }} --json --evidence --dist-dir "$stage"
+          # This job rehearses the release mechanics, not the crash and model report: its inputs take the crash suite and
+          # the model checker, which `release.yml` runs. A labelled stand-in takes the report's place here.
+          printf '{"schema":"maos.okr-report.v1","passed":true,"stand_in":"release mechanics rehearsal; no suite ran"}\n' > "$RUNNER_TEMP/okr-report.json"
+          cargo run --locked -p xtask -- release-dry-run --targets ${{ matrix.target }} --json --evidence --dist-dir "$stage" --okr-report "$RUNNER_TEMP/okr-report.json"
           chmod +x "$stage/maosctl-${{ matrix.suffix }}"
           pubkey="$("$stage/maosctl-${{ matrix.suffix }}" release-pubkey)"
           # E36-REQ-52: the verifier needs no network. Both runs happen in a network-less namespace.
@@ -5828,7 +5831,7 @@ jobs:
       - name: policy-check runs with no network (E43 43.12 offline proof)
         run: |
           set -euo pipefail
-          cargo build --locked -p maos-policy-check --bin policy-check
+          cargo build --locked -p maos-policy-check --bin maos-policy-check
           POLICY_CHECK="$PWD/target/debug/maos-policy-check" UNSHARE_CMD="sudo -E unshare -n" \
             scripts/policy-toolchain.sh offline-proof
       - name: Observe all three telemetry air-gap controls (no green skips)

@@ -24,7 +24,12 @@ import sys
 SCHEMA = "maos.okr-report.v1"
 ERASURE_CASES = ("K24", "K25", "K26", "K27", "K28", "K38/late_runner_result", "K38/retry_during_window")
 RESTORE_CASES = ("K29", "K30", "K31", "K37", "K39")
-NO_CRASH_POINTS = pathlib.Path(__file__).resolve().parents[1] / "scripts/check-release-no-crash-points.sh"
+ROOT = pathlib.Path(__file__).resolve().parents[1]
+NO_CRASH_POINTS = ROOT / "scripts/check-release-no-crash-points.sh"
+MUTANTS = ROOT / "docs/formal/mutants.tsv"
+MODELS = ("model-intake", "model-recovery", "model-erase")
+SUITE_RESULT = re.compile(r"^test result: (\w+)\. (\d+) passed", re.M)
+POLICY_SUITES = 3
 TEST_LINE = re.compile(r"^test (\S+)(?: - should panic)? \.\.\. (ok|FAILED|ignored)", re.M)
 
 
@@ -54,7 +59,8 @@ def section(passed, source, result, limits):
 
 
 def merge_crash(graded, out):
-    """Concatenate the per-case results. A case graded twice keeps its own directory's copy."""
+    """Concatenate the per-case results. A case graded twice keeps its own directory's copy: every directory was
+    asserted by the test that wrote it before this runs (`okr-inputs.sh` stops on a failed test)."""
     graded, out = pathlib.Path(graded), pathlib.Path(out)
     # The single-case directories first: the multi-case one re-runs some of them.
     paths = sorted(graded.glob("*/results.json"), key=lambda p: (p.parent.name == "aggregate", p.parent.name))
@@ -78,13 +84,17 @@ def merge_crash(graded, out):
     return len(seen)
 
 
-def crash_section(report, source):
+def crash_section(report, results, source):
     keep = (
         "fixture", "host", "denominator", "outcomes_by_code", "deliveries_per_task", "boundaries_exercised",
         "boundaries_not_reachable", "bands", "not_selected", "unknown_outcomes",
     )
     result = {key: report[key] for key in keep}
     result["verdict"] = report["verdict"]
+    result["deliveries_per_attempt"] = {
+        attempt: count
+        for case in results["cases"] for task in case.get("tasks", ()) for attempt, count in task["deliveries"].items()
+    }
     passed = report["verdict"] == "pass" and report["mode"] == "grade" and not report["not_selected"]
     return section(passed, source, result, [
         "The suite runs a `crash-points` build of the Host; the shipped binary has no crash point.",
@@ -107,21 +117,26 @@ def trace_section(document, source):
     ])
 
 
+def expected_mutants():
+    """{summary row: invariant} of every counted mutant of the committed table."""
+    expected = {}
+    for line in MUTANTS.read_text(encoding="utf-8").splitlines():
+        if not line.strip() or line.startswith(("#", "plant_")):
+            continue
+        name, _, _, invariant, only = line.split("\t")
+        expected[f"mutant-{name}" + ("" if only == "-" else f"-only-{only}")] = invariant
+    return expected
+
+
 def model_section(text, source):
     rows = [line.split("\t") for line in text.splitlines() if line]
     need(rows and all(len(row) == 6 for row in rows), "the model summary is not six tab-separated columns")
-    models = {row[0]: row[1] for row in rows if row[0].startswith("model-")}
-    # `plant_` rows and `-without-<invariant>` rows are the runner's own self-test: they must find nothing.
-    mutants = {
-        row[0]: row[1] for row in rows
-        if row[0].startswith("mutant-") and not row[0].startswith("mutant-plant_") and "-without-" not in row[0]
-    }
-    reach = {row[0]: row[1] for row in rows if row[0] == "reach-none"}
-    passed = (
-        models and all(value == "pass" for value in models.values())
-        and mutants and all(value != "no-counterexample" and not value.startswith("wrong-") for value in mutants.values())
-        and reach == {"reach-none": "reachable"}
-    )
+    found = {row[0]: row[1] for row in rows}
+    expected = expected_mutants()
+    models = {name: found.get(name, "not_run") for name in MODELS}
+    mutants = {name: found.get(name, "not_run") for name in expected}
+    reach = found.get("reach-none", "not_run")
+    passed = set(models.values()) == {"pass"} and bool(expected) and mutants == expected and reach == "reachable"
     return section(passed, source, {"models": models, "mutants": mutants, "reachability": reach}, [
         "TLC checks a finite model of the ordering, not the code; `docs/formal/transition-map.md` is the link.",
     ])
@@ -129,31 +144,35 @@ def model_section(text, source):
 
 def policy_section(text, source):
     outcomes = TEST_LINE.findall(text)
-    need(outcomes, "the policy log holds no test result")
-    failed = sorted(name for name, outcome in outcomes if outcome == "FAILED")
+    suites = SUITE_RESULT.findall(text)
+    need(outcomes and suites, "the policy log holds no test result")
     result = {
-        "passed": sum(outcome == "ok" for _, outcome in outcomes),
-        "failed": failed,
+        "suites": len(suites),
+        "passed": sum(int(count) for _, count in suites),
+        "failed": sorted(name for name, outcome in outcomes if outcome == "FAILED"),
         "ignored": sorted(name for name, outcome in outcomes if outcome == "ignored"),
     }
-    return section(not failed and result["passed"] > 0, source, result, [
+    passed = (
+        len(suites) == POLICY_SUITES and all(status == "ok" for status, _ in suites)
+        and result["passed"] > 0 and not result["failed"] and not result["ignored"]
+    )
+    return section(passed, source, result, [
         "The analysis covers the operator policy of the operator door, not the enterprise PDP or the "
         "installer-pinned one-shot policy.",
     ])
 
 
-def kernel_section(baseline, ledger, source):
+def kernel_section(baseline, ledger, previous, source):
     counted = ledger["per_crate"]["maos-kernel-core"]
     result = {
         "kernel_core_counted_lines": counted,
         "kernel_ceiling": ledger["kernel_ceiling"],
         "source_lines": baseline["actual-lines"],
-        "delta_from_pin": baseline["actual-lines"] - baseline["pinned-lines"],
+        "previous_release": previous["tag"],
+        "delta_from_previous_release": baseline["actual-lines"] - previous["source_lines"],
     }
     passed = baseline["passed"] and ledger["passed"] and counted <= ledger["kernel_ceiling"]
-    return section(passed, source, result, [
-        "Lines of source, not of behavior; the pin is the kernel baseline at this revision, not at the epic's start.",
-    ])
+    return section(passed, source, result, ["Lines of source, not of behavior."])
 
 
 def binary_section(binary):
@@ -170,14 +189,16 @@ def binary_section(binary):
 def build(inputs, shipped_binary):
     inputs = pathlib.Path(inputs)
     crash, crash_source = read_json(inputs, "crash-report.json")
+    results, results_source = read_json(inputs, "crash-results.json")
     trace, trace_source = read_json(inputs, "trace.json")
+    previous, previous_source = read_json(inputs, "kernel-previous.json")
     model, model_source = read(inputs, "model-summary.tsv")
     policy, policy_source = read(inputs, "policy-tests.log")
     baseline, baseline_source = read_json(inputs, "kernel-baseline.json")
     ledger, ledger_source = read_json(inputs, "kloc.json")
     revision, _ = read(inputs, "revision.txt")
     sections = {
-        "crash_suite": crash_section(crash, crash_source),
+        "crash_suite": crash_section(crash, results, {"report": crash_source, "results": results_source}),
         "trace": trace_section(trace, trace_source),
         "model": model_section(model.decode(), model_source),
         "policy": policy_section(policy.decode(), policy_source),
@@ -189,7 +210,9 @@ def build(inputs, shipped_binary):
             "The store and the log restored out of step refuse the start when an acknowledged task is missing "
             "from either; an older log missing only a terminal claim is not fenced.",
         ]),
-        "kernel_ledger": kernel_section(baseline, ledger, {"baseline": baseline_source, "kloc": ledger_source}),
+        "kernel_ledger": kernel_section(baseline, ledger, previous, {
+            "baseline": baseline_source, "kloc": ledger_source, "previous": previous_source,
+        }),
         "shipped_binary": binary_section(shipped_binary),
     }
     return {

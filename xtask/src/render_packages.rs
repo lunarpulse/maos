@@ -73,6 +73,31 @@ pub fn service_values(root: &Path) -> Result<BTreeMap<String, String>, String> {
     .collect()
 }
 
+/// cvc5's licence and the upstream archives its executable is taken from, ending in one newline
+/// (the recipes close their here-documents on the line after it).
+fn solver_notice(root: &Path) -> Result<String, String> {
+    let read = |path: &str| fs::read_to_string(root.join(path)).map_err(|e| format!("{path}: {e}"));
+    let pins: serde_json::Value =
+        serde_json::from_str(&read("crates/maos-policy-check/pins.json")?)
+            .map_err(|e| format!("solver pins: {e}"))?;
+    let platforms = pins["cvc5"]["platforms"]
+        .as_object()
+        .ok_or("solver pins name no platform")?;
+    let mut notice = read("packaging/licenses/cvc5-COPYING")?
+        .trim_end()
+        .to_owned();
+    notice.push_str("\n\nThe installed executable comes unmodified from one of these upstream archives (SHA-256):\n");
+    for pin in platforms.values() {
+        let text = |key: &str| pin[key].as_str().ok_or(format!("solver pin lacks {key}"));
+        notice.push_str(&format!(
+            "{}\n  {}\n",
+            text("url")?,
+            text("archive_sha256")?
+        ));
+    }
+    Ok(notice)
+}
+
 /// `maosctl` must be the locally built trusted tool, not an unverified download.
 pub fn run(dist: &str, output: &str, maosctl: &str, base_url: Option<&str>) -> Result<(), String> {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -157,11 +182,7 @@ pub fn run(dist: &str, output: &str, maosctl: &str, base_url: Option<&str>) -> R
         ("VERIFIER_HASH".into(), sha256_hex(&verifier)),
     ]);
     values.extend(service_values(root)?);
-    values.insert(
-        "CVC5_COPYING".into(),
-        fs::read_to_string(root.join("packaging/licenses/cvc5-COPYING"))
-            .map_err(|e| format!("cvc5-COPYING: {e}"))?,
-    );
+    values.insert("CVC5_COPYING".into(), solver_notice(root)?);
     let mut brew = String::new();
     let mut sources = String::new();
     let mut arches = Vec::new();

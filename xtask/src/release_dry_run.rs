@@ -115,6 +115,8 @@ pub enum EvidencePhase {
 pub struct Evidence<'a> {
     pub phase: EvidencePhase,
     pub release_name: &'a str,
+    /// A crash and model report built elsewhere; `None` makes the rehearsal build its own.
+    pub okr_report: Option<&'a str>,
 }
 
 /// Run a command; its stdout goes to stderr so `--json` keeps one document on stdout.
@@ -165,7 +167,13 @@ fn sign_with_seed(dist_dir: &Path, sums: &str, seed: &[u8; 32]) -> Result<(), St
 /// The whole release on this host, rehearsed. The throw-away key exists before the build and
 /// its public half is embedded in the five binaries, so the staged native `maosctl` verifies
 /// the rehearsal signature itself.
-fn rehearse(dist_dir: &Path, dist: &str, target: &str, release_name: &str) -> Result<(), String> {
+fn rehearse(
+    dist_dir: &Path,
+    dist: &str,
+    target: &str,
+    release_name: &str,
+    okr_report: Option<&str>,
+) -> Result<(), String> {
     let suffix = resolve_targets(&[target])?[0].suffix;
     let mut seed = [0u8; 32];
     fs::File::open("/dev/urandom")
@@ -209,14 +217,17 @@ fn rehearse(dist_dir: &Path, dist: &str, target: &str, release_name: &str) -> Re
             &[],
         )?;
     }
-    run_tool(
-        "packaging/okr-inputs.sh",
-        &[
-            &format!("{dist}/maos-okr-report.json"),
-            &format!("{dist}/maos-{suffix}"),
-        ],
-        &[],
-    )?;
+    let report = format!("{dist}/maos-okr-report.json");
+    match okr_report {
+        Some(built) => {
+            fs::copy(built, &report).map_err(|e| format!("stage the report {built}: {e}"))?;
+        }
+        None => run_tool(
+            "packaging/okr-inputs.sh",
+            &[&report, &format!("{dist}/maos-{suffix}")],
+            &[],
+        )?,
+    }
     let arch = format!("--arch={}", suffix.trim_start_matches("linux-"));
     run_tool(
         "python3",
@@ -300,7 +311,13 @@ pub fn run(
                     return Err("--evidence rehearses a build; it cannot be --manifest-only".into());
                 }
                 refuse_unsupported_rehearsal(&target_refs, dist_path)?;
-                rehearse(dist_path, dist_dir, target_refs[0], evidence.release_name)?;
+                rehearse(
+                    dist_path,
+                    dist_dir,
+                    target_refs[0],
+                    evidence.release_name,
+                    evidence.okr_report,
+                )?;
                 eprintln!("release-dry-run: PASS — full release evidence rehearsed in {dist_dir}");
                 return Ok(());
             }

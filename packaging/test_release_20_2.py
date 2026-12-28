@@ -119,7 +119,10 @@ class ReleaseControls(unittest.TestCase):
         evidence_verifier.write_bytes(b'# synthetic stand-in for the test\n')
         with self.assertRaisesRegex(ValueError, 'crash and model report is missing'):
             assembly.assemble(self.dist, verifier_source=evidence_verifier)
-        (self.dist/'maos-okr-report.json').write_bytes(b'{"synthetic": "report"}\n')
+        (self.dist/'maos-okr-report.json').write_bytes(b'{"passed": false}\n')
+        with self.assertRaisesRegex(ValueError, 'does not say passed'):
+            assembly.assemble(self.dist, verifier_source=evidence_verifier)
+        (self.dist/'maos-okr-report.json').write_bytes(b'{"passed": true}\n')
         assembly.assemble(self.dist, verifier_source=evidence_verifier)
         manifest = (self.dist/'SHA256SUMS-packages').read_bytes()
         self.sign(manifest)
