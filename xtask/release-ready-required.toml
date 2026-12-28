@@ -120,6 +120,8 @@ jobs = [
     "formal-model-check",
     # E43 story 43.2 — the release Host binary holds no crash point; a skip is a red because `aggregate` and `release-ready` judge every `needs` result.
     "release-no-crash-points",
+    # E43 story 43.14 — the frozen crash suite on real Hosts; a skip is a red because `aggregate` and `release-ready` judge every `needs` result.
+    "task-crash-suite",
 ]
 
 # Every step of the consolidated `xtask-gates` job that stays required (all step ids minus the excluded rows):

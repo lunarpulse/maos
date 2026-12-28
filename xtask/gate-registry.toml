@@ -80,6 +80,8 @@ gates = [
     "formal-model-check",
     # E43 story 43.2 — the release Host binary holds no crash point (`scripts/check-release-no-crash-points.sh`); a job of `aggregate` and `release-ready`.
     "release-no-crash-points",
+    # E43 story 43.14 — the frozen task-crash suite on real Hosts, every case with a result, its traces checked; a job of `aggregate` and `release-ready`.
+    "task-crash-suite",
     # E36 story 36.1 — the standalone evidence verifier imports only the allow-list, loads no code dynamically, names no producer path and shares no source with the fixture generator; a step of `xtask-gates`.
     "check-verifier-independence",
     # E36 story 36.1 — the verifier runs every fixture case in a no-network, read-only, non-root container on Python 3.9 and 3.12 and both runs print identical verdicts; a job of `aggregate` and `release-ready`.
