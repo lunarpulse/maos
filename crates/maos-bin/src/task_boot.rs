@@ -247,7 +247,7 @@ pub fn import_legacy(store: &TaskStore, log: &TaskLog) -> Result<ImportReport, S
             ),
             TaskState::Orphaned => (StoredState::Orphaned, Some("session_ended".to_owned())),
             // Accepted, never finished, never re-run: the old binary read this `interrupted`.
-            TaskState::Queued | TaskState::Running | TaskState::Interrupted => {
+            TaskState::Queued | TaskState::Running => {
                 (StoredState::Failed, Some("legacy_interrupted".to_owned()))
             }
         };

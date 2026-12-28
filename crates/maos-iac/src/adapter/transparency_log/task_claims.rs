@@ -31,7 +31,7 @@ use super::{wall_clock_now_ns, FrameKind, TransparencyLogAdapter, FRAME_ROW_INSE
 const CLAIMS_SQL: &str = "\
 CREATE TABLE IF NOT EXISTS transparency_log_task_events (
     task_id       TEXT    NOT NULL,
-    event_kind    TEXT    NOT NULL CHECK (event_kind IN ('accepted', 'terminal', 'store_opened')),
+    event_kind    TEXT    NOT NULL CHECK (event_kind IN ('accepted', 'terminal', 'store_opened', 'halt_resolved')),
     frame_id      BLOB    NOT NULL,
     committed_ns  INTEGER NOT NULL,
     counted_bytes INTEGER NOT NULL DEFAULT 0,
@@ -76,6 +76,7 @@ pub enum TaskEventKind {
     Accepted,
     Terminal,
     StoreOpened,
+    HaltResolved,
 }
 
 impl TaskEventKind {
@@ -85,6 +86,7 @@ impl TaskEventKind {
             Self::Accepted => "accepted",
             Self::Terminal => "terminal",
             Self::StoreOpened => "store_opened",
+            Self::HaltResolved => "halt_resolved",
         }
     }
 }

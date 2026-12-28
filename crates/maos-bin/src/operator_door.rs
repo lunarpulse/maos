@@ -2775,11 +2775,31 @@ impl DoorInner {
                 code: "halt_resolution_failed".into(),
                 detail: error.to_string(),
             },
-            Ok(()) => OperatorOutcome::Completed(serde_json::json!({
-                "spirit_id": spirit_id,
-                "halt_id": halt_id.as_str(),
-                "resolution": resolution.kind_label(),
-            })),
+            Ok(()) => {
+                self.annotate_halted_tasks(halt_id.as_str(), &resolution);
+                OperatorOutcome::Completed(serde_json::json!({
+                    "spirit_id": spirit_id,
+                    "halt_id": halt_id.as_str(),
+                    "resolution": resolution.kind_label(),
+                }))
+            }
+        }
+    }
+
+    /// Story 43.6 — annotate the tasks the resolved halt ended. The decision row is already durable; a failure here
+    /// only leaves the annotation missing and never changes the answer of `halt.resolve`.
+    fn annotate_halted_tasks(&self, halt_id: &str, resolution: &maos_domain::halt::Resolution) {
+        use maos_domain::halt::Resolution;
+        let Some(tasks) = installed(&self.directed_tasks) else {
+            return;
+        };
+        let code = match resolution {
+            Resolution::ProvidedContext { .. } => "resumed",
+            Resolution::AcceptedHalt => "terminated",
+            Resolution::AuthorizedOverride { .. } => "overridden",
+        };
+        if let Err(error) = tasks.record_halt_resolution(halt_id, code) {
+            eprintln!("maos: the resolution of a halted task was not recorded ({error})");
         }
     }
 

@@ -9,7 +9,7 @@ use rusqlite::{Connection, OptionalExtension as _, TransactionBehavior};
 use crate::error::{db, StoreError};
 
 /// The schema this build writes.
-pub const SCHEMA_VERSION: i64 = 1;
+pub const SCHEMA_VERSION: i64 = 2;
 
 /// Version 1. `meta` holds one row. `commit_seq` of `task` and `ledger` is the store's monotonic commit counter.
 const CREATE_V1: &str = "
@@ -104,8 +104,29 @@ pub struct Migration {
     pub sql: &'static str,
 }
 
-/// The steps from older schemas to [`SCHEMA_VERSION`]. Version 1 is the first, so there are none yet.
-pub(crate) const MIGRATIONS: &[Migration] = &[];
+/// Version 2 (story 43.6): the two annotations on a task that already ended. Neither is read or written by a terminal
+/// update, so no annotation can change an outcome.
+const ANNOTATIONS_V2: &str = "
+CREATE TABLE task_halt_resolution (
+    task_id     TEXT    NOT NULL PRIMARY KEY REFERENCES task (task_id),
+    halt_id     TEXT    NOT NULL,
+    resolution  TEXT    NOT NULL CHECK (resolution IN ('terminated','resumed','overridden')),
+    resolved_ns INTEGER NOT NULL,
+    logged      INTEGER NOT NULL DEFAULT 0 CHECK (logged IN (0,1))
+) STRICT;
+CREATE TABLE task_outside_word (
+    task_id    TEXT    NOT NULL PRIMARY KEY REFERENCES task (task_id),
+    word       TEXT    NOT NULL,
+    settled_ns INTEGER NOT NULL
+) STRICT;
+CREATE INDEX task_halt ON task (halt_id) WHERE halt_id IS NOT NULL;
+";
+
+/// The steps from older schemas to [`SCHEMA_VERSION`]. A new store runs them all after version 1.
+pub(crate) const MIGRATIONS: &[Migration] = &[Migration {
+    from: 1,
+    sql: ANNOTATIONS_V2,
+}];
 
 /// The schema version of an initialised store, or `None` for a database with no `meta` table.
 pub(crate) fn stored_version(conn: &Connection) -> Result<Option<i64>, StoreError> {
@@ -146,6 +167,10 @@ pub(crate) fn create(
         .map_err(|error| SchemaError::Before(db(error)))?;
     tx.execute_batch(CREATE_V1)
         .map_err(|error| SchemaError::Before(db(error)))?;
+    for step in MIGRATIONS {
+        tx.execute_batch(step.sql)
+            .map_err(|error| SchemaError::Before(db(error)))?;
+    }
     tx.execute(
         "INSERT INTO meta (singleton, schema_version, store_id, created_ns, cutover_ns, seal_key_id, wrapped_idem_key)
          VALUES (1, ?1, ?2, ?3, ?3, ?4, ?5)",

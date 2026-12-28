@@ -36,7 +36,6 @@ fn wait_until(what: &str, mut done: impl FnMut() -> bool) {
 #[derive(Default)]
 struct Host {
     rows: Mutex<Vec<String>>,
-    replies: Mutex<std::collections::HashMap<String, String>>,
     fail_accept: AtomicBool,
 }
 
@@ -81,8 +80,13 @@ impl TaskHost for Host {
     fn retire_claims(&self, _task_id: &str, _spirit_id: &str) -> Result<usize, RowError> {
         Ok(0)
     }
-    fn reply_result(&self, attempt_id: &str) -> Option<(String, u64)> {
-        Some((self.replies.lock().unwrap().get(attempt_id)?.clone(), 2))
+    fn write_halt_resolved(
+        &self,
+        _task_id: &str,
+        _spirit_id: &str,
+        _resolution: &str,
+    ) -> Result<RowWrite, RowError> {
+        Ok(RowWrite::Written)
     }
     fn orphan_row(&self, _attempt_id: &str) -> bool {
         false
@@ -94,7 +98,6 @@ impl TaskHost for Host {
 
 /// Answers at once, or holds the turn until released; counts turns.
 struct Turns {
-    host: Arc<Host>,
     runs: AtomicUsize,
     hold: AtomicBool,
 }
@@ -102,7 +105,7 @@ struct Turns {
 impl TaskRunner for Turns {
     fn run(
         &self,
-        task_id: [u8; 16],
+        _task_id: [u8; 16],
         text: &str,
         _assertion: Option<&maos_control::Assertion>,
     ) -> Result<String, RunFailure> {
@@ -110,13 +113,7 @@ impl TaskRunner for Turns {
         while self.hold.load(Ordering::SeqCst) {
             std::thread::sleep(Duration::from_millis(5));
         }
-        let answer = format!("answer to {text}");
-        self.host
-            .replies
-            .lock()
-            .unwrap()
-            .insert(ulid::Ulid::from_bytes(task_id).to_string(), answer.clone());
-        Ok(answer)
+        Ok(format!("answer to {text}"))
     }
 }
 
@@ -163,7 +160,6 @@ fn world(hold: bool) -> World {
     let store = open_store(dir.path(), &clock);
     let host = Arc::new(Host::default());
     let turns = Arc::new(Turns {
-        host: Arc::clone(&host),
         runs: AtomicUsize::new(0),
         hold: AtomicBool::new(hold),
     });
@@ -267,7 +263,6 @@ fn changed_request_conflicts_and_unreadable_refuses() {
         refused.register(
             "probe",
             Arc::new(Turns {
-                host: Arc::new(Host::default()),
                 runs: AtomicUsize::new(0),
                 hold: AtomicBool::new(false),
             }),
@@ -468,7 +463,6 @@ fn the_interim_boot_rule_fails_running_and_runs_accepted_once() {
     let report = tasks.recover_interim().expect("recover");
     assert_eq!(report.interrupted, vec![running_id.clone()]);
     let turns = Arc::new(Turns {
-        host: Arc::clone(&host),
         runs: AtomicUsize::new(0),
         hold: AtomicBool::new(false),
     });
@@ -525,9 +519,8 @@ fn restarted(store: &Arc<TaskStore>, host: &Arc<Host>) -> Arc<DirectedTasks> {
     )
 }
 
-fn quiet_turns(host: &Arc<Host>) -> Arc<Turns> {
+fn quiet_turns() -> Arc<Turns> {
     Arc::new(Turns {
-        host: Arc::clone(host),
         runs: AtomicUsize::new(0),
         hold: AtomicBool::new(false),
     })
@@ -546,7 +539,7 @@ fn an_accepted_task_whose_spirit_never_registers_ends_spirit_unloaded() {
     let tasks = restarted(&store, &host);
     tasks.reconcile_acceptance();
     tasks.recover_interim().expect("recover");
-    let turns = quiet_turns(&host);
+    let turns = quiet_turns();
     tasks.register("probe", turns.clone());
     assert_eq!(tasks.end_slotless().expect("settle"), vec![gone.clone()]);
     let ended = tasks.get(&gone).unwrap().expect("present");
@@ -582,7 +575,7 @@ fn boot_reconciliation_writes_the_accept_row_a_killed_ask_never_wrote() {
     assert_eq!(reconciled.already, vec![logged.clone()]);
     assert!(store.unlogged_acceptance().unwrap().is_empty());
     tasks.recover_interim().expect("recover");
-    tasks.register("probe", quiet_turns(&host));
+    tasks.register("probe", quiet_turns());
     finished(&tasks, &unlogged);
     finished(&tasks, &logged);
     let rows = host.rows();
@@ -623,7 +616,7 @@ fn a_failed_recovery_refuses_intake_for_the_run() {
         Err(StoreError::Fenced { .. })
     ));
     std::fs::write(&fence, clear).expect("clear");
-    let turns = quiet_turns(&host);
+    let turns = quiet_turns();
     tasks.register("probe", turns.clone());
     assert_eq!(
         tasks.accept(&operator(), "probe", "after the failure", None, None),
@@ -648,7 +641,7 @@ fn a_task_that_needs_an_assertion_and_has_none_ends_assertion_not_replayable() {
     let host = Arc::new(Host::default());
     let tasks = restarted(&store, &host);
     tasks.reconcile_acceptance();
-    let turns = quiet_turns(&host);
+    let turns = quiet_turns();
     tasks.register("probe", turns.clone());
     let ended = finished(&tasks, &needs);
     assert_eq!(
@@ -684,7 +677,7 @@ fn a_task_whose_request_never_opens_ends_and_does_not_hold_the_queue() {
     let tasks = restarted(&store, &host);
     tasks.reconcile_acceptance();
     tasks.recover_interim().expect("recover");
-    tasks.register("probe", quiet_turns(&host));
+    tasks.register("probe", quiet_turns());
     let ended = finished(&tasks, &damaged);
     assert_eq!(
         (ended.state, ended.reason.as_deref()),
@@ -740,7 +733,7 @@ fn a_retry_is_answered_from_the_store_and_traced() {
     );
     let host = Arc::new(Host::default());
     let tasks = restarted(&store, &host);
-    tasks.register("probe", quiet_turns(&host));
+    tasks.register("probe", quiet_turns());
     let first = tasks
         .accept_admitted(&operator(), "probe", "the ask", Some("K"), None, "op-1")
         .expect("accept");

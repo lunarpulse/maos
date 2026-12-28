@@ -6,7 +6,7 @@
 
 #![forbid(unsafe_code)]
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::sync::atomic::{AtomicI64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -69,9 +69,7 @@ fn open_store(dir: &std::path::Path) -> Arc<TaskStore> {
 
 /// A kernel stand-in that keeps no log of its own: rows are not the subject here.
 #[derive(Default)]
-struct QuietHost {
-    replies: Mutex<HashMap<String, String>>,
-}
+struct QuietHost {}
 
 impl TaskHost for QuietHost {
     fn spirit_state(&self, _spirit_id: &str) -> SpiritRunState {
@@ -92,8 +90,13 @@ impl TaskHost for QuietHost {
     fn retire_claims(&self, _: &str, _: &str) -> Result<usize, RowError> {
         Ok(0)
     }
-    fn reply_result(&self, attempt_id: &str) -> Option<(String, u64)> {
-        Some((self.replies.lock().unwrap().get(attempt_id)?.clone(), 2))
+    fn write_halt_resolved(
+        &self,
+        _task_id: &str,
+        _spirit_id: &str,
+        _resolution: &str,
+    ) -> Result<RowWrite, RowError> {
+        Ok(RowWrite::Written)
     }
     fn orphan_row(&self, _: &str) -> bool {
         false
@@ -106,7 +109,6 @@ impl TaskHost for QuietHost {
 /// A Spirit that, when its turn is delivered, reads what the store says about the attempt it was handed.
 struct Probe {
     store: Arc<TaskStore>,
-    host: Arc<QuietHost>,
     seen: Mutex<Vec<(String, String, u32, bool, bool)>>,
     /// `(effect key handed to the runner, the key of its task and class)`.
     keys: Mutex<Vec<(String, String)>>,
@@ -115,16 +117,10 @@ struct Probe {
 impl TaskRunner for Probe {
     fn run(
         &self,
-        attempt_id: [u8; 16],
+        _attempt_id: [u8; 16],
         text: &str,
         _assertion: Option<&maos_control::Assertion>,
     ) -> Result<String, RunFailure> {
-        let attempt = ulid::Ulid::from_bytes(attempt_id).to_string();
-        self.host
-            .replies
-            .lock()
-            .unwrap()
-            .insert(attempt, format!("answer to {text}"));
         Ok(format!("answer to {text}"))
     }
 
@@ -177,7 +173,6 @@ fn the_marker_is_committed_before_the_runner_is_called_and_the_attempt_has_its_o
     );
     let probe = Arc::new(Probe {
         store: Arc::clone(&store),
-        host: Arc::clone(&host),
         seen: Mutex::new(Vec::new()),
         keys: Mutex::new(Vec::new()),
     });
@@ -315,35 +310,6 @@ fn duplicate_frame_id_is_never_reused_on_retry() {
         reply_correlation(ReplyLabel::Task, task_bytes),
         reply_correlation(ReplyLabel::Task, second_id)
     );
-}
-
-/// R6 (reply correlation): a reply row written for attempt 2 is read as attempt 2's answer and as nobody else's.
-#[test]
-fn a_reply_row_belongs_to_its_attempt_alone() {
-    let log = Arc::new(TransparencyLogAdapter::open_in_memory(0x43_06));
-    let reader = maos_bin::directed_task::TaskLog::new(Arc::clone(&log));
-    let (task, first, second) = (ulid::Ulid::new(), ulid::Ulid::new(), ulid::Ulid::new());
-    let body = serde_json::to_vec(&maos_domain::frame::FramePayload::TaskComplete(
-        maos_domain::frame::TaskCompletePayload {
-            result: "attempt two answered".into(),
-        },
-    ))
-    .unwrap();
-    let _ = log.insert_frame_event_with_correlation(
-        FrameKind::TaskComplete,
-        7,
-        None,
-        &reply_correlation(ReplyLabel::Task, second.to_bytes()),
-        "standard",
-        &body,
-        FrameOrigin::SpiritAuto,
-    );
-    assert_eq!(
-        reader.reply_result(&second.to_string()).map(|row| row.0),
-        Some("attempt two answered".to_owned())
-    );
-    assert!(reader.reply_result(&first.to_string()).is_none());
-    assert!(reader.reply_result(&task.to_string()).is_none());
 }
 
 /// R6 (gate): unlisted class, `unknown` effect, `requires_assertion`, a count at `max_dispatches` refuse; all

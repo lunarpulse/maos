@@ -26,7 +26,7 @@ use maos_bin::a2a_listener::{
 };
 use maos_bin::directed_task::{
     DirectedTasks, PeerTask, RowError, RowWrite, RunFailure, SpiritRunState, TaskHalt, TaskHost,
-    TaskLimits, TaskLog, TaskRecord, TaskRunner, TaskState,
+    TaskLimits, TaskRecord, TaskRunner,
 };
 use maos_bin::host_config::{HostConfig, HostConfigError, HostConfigKind};
 use maos_domain::frame::IacFrame;
@@ -49,7 +49,6 @@ mod task_store_kit;
 struct FakeHost {
     accepted: Mutex<HashMap<String, TaskRecord>>,
     terminals: Mutex<HashMap<String, TaskRecord>>,
-    log: TaskLog,
 }
 
 impl TaskHost for FakeHost {
@@ -82,8 +81,13 @@ impl TaskHost for FakeHost {
     fn retire_claims(&self, _task_id: &str, _spirit_id: &str) -> Result<usize, RowError> {
         Ok(0)
     }
-    fn reply_result(&self, task_id: &str) -> Option<(String, u64)> {
-        self.log.reply_result(task_id)
+    fn write_halt_resolved(
+        &self,
+        _task_id: &str,
+        _spirit_id: &str,
+        _resolution: &str,
+    ) -> Result<RowWrite, RowError> {
+        Ok(RowWrite::Written)
     }
     fn orphan_row(&self, _task_id: &str) -> bool {
         false
@@ -449,7 +453,6 @@ impl Fixture {
             Arc::new(FakeHost {
                 accepted: Mutex::default(),
                 terminals: Mutex::default(),
-                log: TaskLog::new(Arc::clone(&log)),
             }),
             task_store_kit::task_store_state_traced(
                 dir.path(),

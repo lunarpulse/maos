@@ -82,7 +82,6 @@ fn states_map_and_nothing_internal_leaves() {
         (TaskState::Running, Wire::Working),
         (TaskState::Failed, Wire::Failed),
         (TaskState::Orphaned, Wire::Failed),
-        (TaskState::Interrupted, Wire::Failed),
     ] {
         assert_eq!(task_view(&record("t", state, 1), true).state, wire);
     }

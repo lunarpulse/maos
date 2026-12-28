@@ -944,18 +944,16 @@ maosctl ask mira '{"subject":"payments-api","metric":"error_rate","observed":0.4
 subject, across restarts. Nash receives the advisory over A2A and is not directable.
 
 `task show` prints one JSON object, `{task_id, spirit_id, origin, state, result?, halt?, reason?, accepted_ns,
-ended_ns?}`. The task id is also the `TaskAssign` frame id, so `maosctl audit query` finds the task's rows by it:
-the accept row `task.<id>:accepted`, the `TaskAssign` row, the reply row (correlation `maos.task-reply/<hex>`)
-and, for a task that gave no answer, the terminal row `task.<id>:<state>`.
+ended_ns?}`. `maosctl audit query` finds the task's own rows by its id: the accept row `task.<id>:accepted` and the
+terminal row `task.<id>:<state>`. The `TaskAssign` and reply rows carry the id of the attempt (below).
 
 | `state` | Meaning |
 |---|---|
 | `queued`, `running` | Waiting in the Spirit's queue, or its turn is in progress. |
-| `completed` | The Spirit answered. `result` is the answer as journaled (redacted), the same bytes after a restart. |
-| `halted` | The kernel recorded a halt on the Spirit while the task ran; `halt` is `{halt_id, state}`. |
+| `completed` | The Spirit answered. `result` is that answer with secrets redacted, stored sealed with the task and written in the same commit as the state, the same bytes after a restart. |
+| `halted` | The kernel recorded a halt on the Spirit while the task ran; `halt` is `{halt_id, state}` and no answer is shown. The task stays `halted` after the halt is resolved; how it was resolved is logged as `task.<id>:halt_resolved`. |
 | `failed` | No answer; `reason` is one of `deadline_exceeded`, `session_ended`, `session_changed`, `no_answer`, `dispatch_refused`, `spirit_unloaded`, `spirit_quarantined`, `reply_unavailable`, `accept_audit_unavailable` (the accept row could not be written; nothing was delivered), `interrupted_effect_unknown` (see below), or, for Mira, `invalid_task` (the text is not a signal and no provider is bound), `inference_refused`, `memory_refused`, `halt_refused` or `extraction_abstained`. The set is closed: the store also writes `retry_exhausted`, `dispatch_evidence_unavailable`, `assertion_not_replayable`, `legacy_interrupted`, `erased` and `peer_origin_unsupported`, and a reason outside the set is shown as `dispatch_refused`. |
 | `orphaned` | The Spirit crashed during the task; the kernel's `task.orphaned` row names it. |
-| `interrupted` | Only for a task an older binary accepted and left no outcome for; the Host that now accepts tasks never writes it. |
 
 **Refusals mint no task id.** `ask` exits 1 for each of: `spirit_not_loaded` (404), `spirit_not_running` (409; the
 Spirit is Loaded, Paused or quarantined), `spirit_not_directable` (409; Nash or another native class, a `cli_wrapper` Worker or

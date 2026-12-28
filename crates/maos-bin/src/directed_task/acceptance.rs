@@ -57,7 +57,7 @@ impl DirectedTasks {
     ) -> Result<(), maos_task_store::StoreError> {
         // The event is recorded once per task, also when the row was found by its claim: a kill between the append's
         // commit and its event leaves a row with no event, and the boot that finds it records the event then.
-        store.trace_event_once("acceptance_append", task_id);
+        store.trace_event_once("acceptance_append", task_id, None);
         if write == RowWrite::Written {
             #[cfg(feature = "crash-points")]
             crate::crash_points::kill_point_with(
@@ -85,22 +85,35 @@ impl DirectedTasks {
         let write = match self.host.write_terminal(&TaskRecord::from_view(view, None)) {
             Ok(write) => write,
             Err(error) => {
+                self.rows_owed.store(true, Ordering::SeqCst);
                 eprintln!(
-                    "maos: task {} ended {} but its terminal row was not written ({error}); the next boot writes it",
+                    "maos: task {} ended {} but its terminal row was not written ({error}); it is tried again",
                     view.task_id,
                     view.state.as_str()
                 );
                 return false;
             }
         };
-        // A task that never began an attempt ended by `fail_unstarted`, the one terminal commit the trace records
-        // today; the terminal commits of a task that ran carry their own events from story 43.6.
-        if write == RowWrite::Written && view.current_attempt.is_none() {
-            store.trace_event("terminal_append", Some(&view.task_id));
+        if terminal_commit_is_traced(view) {
+            // The commit of a task that ran may have been cut off from its event by a kill: record it once.
+            if let Some(attempt) = view.current_attempt.as_deref() {
+                store.trace_event_once("terminalize_fail", &view.task_id, Some(attempt));
+            }
+            if write == RowWrite::Written {
+                store.trace_event("terminal_append", Some(&view.task_id));
+            }
+        }
+        #[cfg(feature = "crash-points")]
+        if write == RowWrite::Written {
+            crate::crash_points::kill_point_with(
+                crate::crash_points::AUDIT_TERMINAL_ROW_AFTER_COMMIT,
+                "event=terminal",
+            );
         }
         match store.mark_terminal_logged(&view.task_id) {
             Ok(_) => true,
             Err(error) => {
+                self.rows_owed.store(true, Ordering::SeqCst);
                 eprintln!(
                     "maos: task {} has its terminal row and the marker could not be set ({error}); the next boot sets it",
                     view.task_id
@@ -131,7 +144,7 @@ impl DirectedTasks {
         for task in &tasks {
             // The store holds this commit whether or not the life that made it traced it (a commit whose
             // durability check fenced emits nothing): read at boot, it is the event the row's edge starts from.
-            store.trace_event_once("store_commit", &task.task_id);
+            store.trace_event_once("store_commit", &task.task_id, None);
             let outcome = self
                 .host
                 .write_accepted(&TaskRecord::from_view(task, None))
@@ -177,8 +190,60 @@ impl DirectedTasks {
                 eprintln!("maos: the tasks without a terminal row could not be read ({error})");
             }
         }
+        self.log_halt_resolutions(store);
         report.retired = self.sweep_claims();
         report
+    }
+
+    /// Try the rows that could not be written when their task ended. A no-op unless one is owed.
+    pub(super) fn retry_owed_rows(&self) {
+        if !self.rows_owed.swap(false, Ordering::SeqCst) {
+            return;
+        }
+        let Ok(store) = self.store() else {
+            return;
+        };
+        match store.unlogged_terminal() {
+            Ok(views) => {
+                for view in &views {
+                    self.journal_terminal(view);
+                }
+            }
+            Err(error) => {
+                self.rows_owed.store(true, Ordering::SeqCst);
+                eprintln!("maos: the tasks without a terminal row could not be read ({error})");
+            }
+        }
+        self.log_halt_resolutions(store);
+    }
+
+    /// Append the `halt_resolved` row of every resolution that has none, and mark it.
+    pub(super) fn log_halt_resolutions(&self, store: &TaskStore) {
+        let owed = match store.unlogged_halt_resolutions() {
+            Ok(owed) => owed,
+            Err(error) => {
+                eprintln!("maos: the unlogged halt resolutions could not be read ({error})");
+                return;
+            }
+        };
+        for row in owed {
+            let written = self
+                .host
+                .write_halt_resolved(&row.task_id, &row.spirit_id, &row.resolution)
+                .map_err(|error| error.to_string())
+                .and_then(|_| {
+                    store
+                        .mark_halt_resolution_logged(&row.task_id)
+                        .map_err(|error| error.to_string())
+                });
+            if let Err(error) = written {
+                self.rows_owed.store(true, Ordering::SeqCst);
+                eprintln!(
+                    "maos: the halt resolution of task {} was not logged ({error}); it is tried again",
+                    row.task_id
+                );
+            }
+        }
     }
 
     /// Retire the claims of every task that is due at the Host's clock. Ids of the tasks retired.
@@ -247,7 +312,7 @@ impl DirectedTasks {
                 return false;
             }
         };
-        if retired > 0 && view.current_attempt.is_none() {
+        if retired > 0 && terminal_commit_is_traced(view) {
             store.trace_event("claim_retire", Some(task_id));
         }
         #[cfg(feature = "crash-points")]
@@ -260,4 +325,10 @@ impl DirectedTasks {
         crate::crash_points::kill_point_with(crate::crash_points::CLAIMS_RETIREMENT_STEP, "step=3");
         true
     }
+}
+
+/// Whether the trace records the commit that ended this task. A completed commit is traced from story 43.7, with the
+/// reply and delivery events the model puts before it; without it the terminal row and retirement have no predecessor.
+fn terminal_commit_is_traced(view: &TaskView) -> bool {
+    view.state != maos_task_store::StoredState::Completed
 }

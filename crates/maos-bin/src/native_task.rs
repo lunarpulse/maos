@@ -258,7 +258,11 @@ impl MiraRunner {
         })?;
         // The turn is under way: Mira's answer is the one effect, and it is not yet journaled.
         #[cfg(feature = "crash-points")]
-        crate::crash_points::kill_point(crate::crash_points::RUNNER_MID_TURN);
+        {
+            // The native delivery, counted by the graded harness as the installed session loop's is.
+            crate::crash_points::announce_delivery(task_id);
+            crate::crash_points::kill_point(crate::crash_points::RUNNER_MID_TURN);
+        }
         let answer = mira
             .handle_task(
                 text,

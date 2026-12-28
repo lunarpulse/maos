@@ -803,3 +803,23 @@ ignore = ["checkpoint_txn_ns", "checkpoint_required"]
 prefix = "evidence_"
 # Not refusal codes: names of counters and reports of the evidence tooling.
 ignore = ["evidence_passed", "evidence_runs", "evidence_rate"]
+
+[[control]]
+id = "task_terminal"
+title = "Task terminal commit"
+guards = "A directed task ends once, by one rule, for its current attempt (E43 story 43.6). The only two routes are conditional store updates: `fail_unstarted` from `accepted` and `terminalize` from `running` on exactly the current attempt, refusing a task being erased; one transaction writes state, reason, halt, the sealed redacted answer, the attempt end, the replay window and the ledger code. The outcome is decided once from the evidence in memory: a halt on the Spirit over the answer, over the orphan row, over the runner's failure, and a halted turn's answer is never stored. The end is published after its terminal row, once; a later proposal is handed the stored outcome and an earlier attempt's is refused. A halt resolution and the word served outside are annotations in their own tables that no terminal update reads."
+failure_mode = "closed"
+undecidable = "A terminal commit or durability check whose result is not known fences the store and leaves the task as the next open finds it: running, classified at boot, or ended with exactly what committed. A terminal row that cannot be written leaves `terminal_logged` unset and is tried again on the idle tick and at boot."
+codes = []
+tests = [
+  "crates/maos-bin/tests/task_log_43_4.rs::second_terminal_is_refused_and_published_once",
+  "crates/maos-bin/tests/task_log_43_4.rs::a_halt_in_the_turn_wins_over_the_answer_and_its_resolution_is_logged_once",
+  "crates/maos-bin/tests/task_log_43_4.rs::a_terminal_row_that_could_not_be_written_is_written_on_the_idle_tick",
+  "crates/maos-task-store/src/tests/terminal.rs::a_proposal_of_an_earlier_attempt_cannot_end_the_task",
+  "crates/maos-task-store/src/tests/intake.rs::a_task_ends_once_and_a_second_ender_gets_the_stored_outcome",
+]
+fault_injection = [
+  "crates/maos-bin/tests/task_log_43_4.rs::second_terminal_is_refused_and_published_once",
+]
+holds = []
+owner = "E43"

@@ -12,7 +12,6 @@ mod operator_trust_fixture_24_1;
 #[path = "support/shell_world_16_2.rs"]
 mod shell_world;
 
-use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -34,9 +33,7 @@ const AMBIENT: &str = "ambient-head.ambient-claims.ambient-signature";
 const TURN_PID: u32 = 924_101;
 
 #[derive(Default)]
-struct Journal {
-    replies: Mutex<HashMap<String, String>>,
-}
+struct Journal {}
 
 impl TaskHost for Journal {
     fn spirit_state(&self, _spirit_id: &str) -> SpiritRunState {
@@ -57,8 +54,13 @@ impl TaskHost for Journal {
     fn retire_claims(&self, _task_id: &str, _spirit_id: &str) -> Result<usize, RowError> {
         Ok(0)
     }
-    fn reply_result(&self, task_id: &str) -> Option<(String, u64)> {
-        Some((self.replies.lock().unwrap().get(task_id)?.clone(), 2))
+    fn write_halt_resolved(
+        &self,
+        _task_id: &str,
+        _spirit_id: &str,
+        _resolution: &str,
+    ) -> Result<RowWrite, RowError> {
+        Ok(RowWrite::Written)
     }
     fn orphan_row(&self, _task_id: &str) -> bool {
         false
@@ -71,14 +73,13 @@ impl TaskHost for Journal {
 /// A turn that "mints" exactly as production does: it enters the scope for its pid with the
 /// carried assertion, then resolves the assertion the mint seam supplies.
 struct Turn {
-    journal: Arc<Journal>,
     minted_under: Mutex<Vec<Option<String>>>,
 }
 
 impl TaskRunner for Turn {
     fn run(
         &self,
-        task_id: [u8; 16],
+        _task_id: [u8; 16],
         _text: &str,
         carried: Option<&Assertion>,
     ) -> Result<String, RunFailure> {
@@ -90,10 +91,6 @@ impl TaskRunner for Turn {
             .lock()
             .unwrap()
             .push(assertion_supply::supply(TURN_PID));
-        self.journal.replies.lock().unwrap().insert(
-            ulid::Ulid::from_bytes(task_id).to_string(),
-            "the answer".into(),
-        );
         Ok("the answer".into())
     }
 }
@@ -111,13 +108,12 @@ impl AssertionCheck for AcceptAlice {
 fn install_tasks(rig: &Rig) -> (Arc<DirectedTasks>, Arc<Turn>) {
     let journal = Arc::new(Journal::default());
     let tasks = DirectedTasks::new(
-        journal.clone(),
+        journal,
         ask_task_host_24_1::store_for(rig),
         TaskLimits::default(),
     );
     tasks.set_assertion_check(Arc::new(AcceptAlice));
     let turn = Arc::new(Turn {
-        journal,
         minted_under: Mutex::new(Vec::new()),
     });
     tasks.register(SPIRIT, turn.clone());

@@ -255,10 +255,10 @@ impl TaskStore {
     /// [`Self::trace_event`] unless the sink already holds the event for `task` (in this run or an earlier life of the
     /// Host that wrote the same file). A boot that finds a row a kill cut off from its event uses it to record the
     /// event once.
-    pub fn trace_event_once(&self, event: &'static str, task: &str) {
+    pub fn trace_event_once(&self, event: &'static str, task: &str, attempt: Option<&str>) {
         if let Some(sink) = &self.trace {
             if !sink.seen(event, Some(task)) {
-                sink.event(event, Some(task), None);
+                sink.event(event, Some(task), attempt);
             }
         }
     }

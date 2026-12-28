@@ -67,9 +67,7 @@ pub fn wire_state(state: TaskState) -> WireState {
         TaskState::Queued => WireState::Submitted,
         TaskState::Running => WireState::Working,
         TaskState::Completed => WireState::Completed,
-        TaskState::Halted | TaskState::Failed | TaskState::Orphaned | TaskState::Interrupted => {
-            WireState::Failed
-        }
+        TaskState::Halted | TaskState::Failed | TaskState::Orphaned => WireState::Failed,
     }
 }
 

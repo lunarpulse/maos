@@ -142,20 +142,20 @@ fn migrations_apply_in_order_and_a_failing_step_changes_nothing() {
         .unwrap_or_else(|_| panic!("create"));
     let steps = [
         Migration {
-            from: 1,
+            from: 2,
             sql: "ALTER TABLE tombstone ADD COLUMN note TEXT",
         },
         Migration {
-            from: 2,
+            from: 3,
             sql: "CREATE TABLE half_done (x TEXT) STRICT; THIS IS NOT SQL",
         },
     ];
-    let failed = schema::migrate(&mut conn, &steps, 3);
+    let failed = schema::migrate(&mut conn, &steps, 4);
     assert!(matches!(failed, Err(SchemaError::Before(_))));
     assert_eq!(
         schema::stored_version(&conn).expect("version"),
-        Some(2),
-        "step 1 stands; step 2 left no trace"
+        Some(3),
+        "the first step stands; the second left no trace"
     );
     assert!(columns(&conn, "tombstone").iter().any(|c| c == "note"));
     assert!(
@@ -166,19 +166,40 @@ fn migrations_apply_in_order_and_a_failing_step_changes_nothing() {
     let fixed = [
         steps[0],
         Migration {
-            from: 2,
+            from: 3,
             sql: "CREATE TABLE extra (x TEXT) STRICT",
         },
     ];
-    schema::migrate(&mut conn, &fixed, 3).unwrap_or_else(|_| panic!("migrate"));
-    assert_eq!(schema::stored_version(&conn).expect("version"), Some(3));
+    schema::migrate(&mut conn, &fixed, 4).unwrap_or_else(|_| panic!("migrate"));
+    assert_eq!(schema::stored_version(&conn).expect("version"), Some(4));
     // A target the steps cannot reach, and a store newer than the build, are refused.
     assert!(matches!(
-        schema::migrate(&mut conn, &fixed, 4),
+        schema::migrate(&mut conn, &fixed, 5),
         Err(SchemaError::Before(_))
     ));
     assert!(matches!(
-        schema::migrate(&mut conn, &fixed, 2),
+        schema::migrate(&mut conn, &fixed, 3),
         Err(SchemaError::Before(_))
     ));
+}
+
+#[test]
+fn a_version_1_store_gains_the_annotation_tables() {
+    let mut conn = Connection::open_in_memory().expect("memory");
+    schema::create(&mut conn, "store-1", 5, "none", b"wrapped")
+        .unwrap_or_else(|_| panic!("create"));
+    conn.execute_batch(
+        "DROP TABLE task_halt_resolution; DROP TABLE task_outside_word; DROP INDEX task_halt;
+         UPDATE meta SET schema_version = 1;",
+    )
+    .expect("back to version 1");
+    schema::migrate(&mut conn, schema::MIGRATIONS, schema::SCHEMA_VERSION)
+        .unwrap_or_else(|_| panic!("migrate"));
+    assert_eq!(schema::stored_version(&conn).expect("version"), Some(2));
+    assert!(columns(&conn, "task_halt_resolution")
+        .iter()
+        .any(|c| c == "logged"));
+    assert!(columns(&conn, "task_outside_word")
+        .iter()
+        .any(|c| c == "word"));
 }

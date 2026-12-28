@@ -26,6 +26,7 @@ compile_error!(
 );
 
 mod accept;
+mod annotations;
 mod attempts;
 pub mod clock;
 #[cfg(any(feature = "crash-points", test))]
@@ -48,6 +49,7 @@ mod view;
 #[cfg(test)]
 mod tests;
 
+pub use annotations::{Annotated, UnloggedResolution};
 pub use attempts::Attempt;
 pub use clock::{Clock, SystemClock};
 pub use custody::{local_custody, LocalCustody, MASTER_KEY_FILE};
@@ -56,8 +58,8 @@ pub use fence::{clear_fence, read_fence_reason};
 pub use intake::{decide, Ended, Evidence, Imported, LegacyTask, Proposal};
 pub use keys::Scope;
 pub use model::{
-    is_failure_reason, AcceptRequest, Acceptance, LedgerRow, Limits, ScopedKey, StoredState,
-    TaskView, FAILURE_REASONS,
+    is_failure_reason, is_settled_word, AcceptRequest, Acceptance, LedgerRow, Limits, ScopedKey,
+    StoredState, TaskView, FAILURE_REASONS, HALT_RESOLUTIONS,
 };
 pub use seal::{Kind, SealKeys, SEAL_VERSION};
 pub use store::{StoreConfig, TaskStore};

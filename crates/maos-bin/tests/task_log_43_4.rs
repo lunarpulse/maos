@@ -4,7 +4,6 @@
 
 #![forbid(unsafe_code)]
 
-use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -57,7 +56,9 @@ struct LogHost {
     clock: Arc<ManualClock>,
     fail_accepted: AtomicBool,
     uncertain_accepted: AtomicBool,
-    replies: Mutex<HashMap<String, String>>,
+    fail_terminal: AtomicBool,
+    /// The halt the kernel recorded on the Spirit during the turn.
+    halt: Mutex<Option<TaskHalt>>,
 }
 
 impl LogHost {
@@ -68,7 +69,8 @@ impl LogHost {
             clock,
             fail_accepted: AtomicBool::new(false),
             uncertain_accepted: AtomicBool::new(false),
-            replies: Mutex::new(HashMap::new()),
+            fail_terminal: AtomicBool::new(false),
+            halt: Mutex::new(None),
         })
     }
 
@@ -105,6 +107,9 @@ impl TaskHost for LogHost {
         self.log.write_accepted(record, 0)
     }
     fn write_terminal(&self, record: &TaskRecord) -> Result<RowWrite, RowError> {
+        if self.fail_terminal.load(Ordering::SeqCst) {
+            return Err(RowError::Unavailable("the log refused the row".into()));
+        }
         self.log.write_terminal(record, 0)
     }
     fn write_store_opened(&self, store_id: &str) -> Result<RowWrite, RowError> {
@@ -113,14 +118,19 @@ impl TaskHost for LogHost {
     fn retire_claims(&self, task_id: &str, _spirit_id: &str) -> Result<usize, RowError> {
         self.log.retire_claims(task_id, 0)
     }
-    fn reply_result(&self, attempt_id: &str) -> Option<(String, u64)> {
-        Some((self.replies.lock().unwrap().get(attempt_id)?.clone(), 2))
+    fn write_halt_resolved(
+        &self,
+        task_id: &str,
+        _spirit_id: &str,
+        resolution: &str,
+    ) -> Result<RowWrite, RowError> {
+        self.log.write_halt_resolved(task_id, resolution, 0)
     }
     fn orphan_row(&self, _attempt_id: &str) -> bool {
         false
     }
     fn halt_since(&self, _spirit_id: &str, _since_ns: u64) -> Option<TaskHalt> {
-        None
+        self.halt.lock().unwrap().clone()
     }
 }
 
@@ -134,17 +144,12 @@ struct Turns {
 impl TaskRunner for Turns {
     fn run(
         &self,
-        attempt_id: [u8; 16],
+        _attempt_id: [u8; 16],
         text: &str,
         _assertion: Option<&maos_control::Assertion>,
     ) -> Result<String, RunFailure> {
         self.runs.fetch_add(1, Ordering::SeqCst);
-        let answer = format!("answer to {text}");
-        self.host.replies.lock().unwrap().insert(
-            ulid::Ulid::from_bytes(attempt_id).to_string(),
-            answer.clone(),
-        );
-        Ok(answer)
+        Ok(format!("answer to {text}"))
     }
 
     fn run_attempt(
@@ -391,8 +396,13 @@ fn a_marker_that_cannot_be_set_ends_the_task_and_it_never_runs() {
         fn retire_claims(&self, t: &str, s: &str) -> Result<usize, RowError> {
             self.0.retire_claims(t, s)
         }
-        fn reply_result(&self, a: &str) -> Option<(String, u64)> {
-            self.0.reply_result(a)
+        fn write_halt_resolved(
+            &self,
+            _task_id: &str,
+            _spirit_id: &str,
+            _resolution: &str,
+        ) -> Result<RowWrite, RowError> {
+            Ok(RowWrite::Written)
         }
         fn orphan_row(&self, a: &str) -> bool {
             self.0.orphan_row(a)
@@ -711,4 +721,94 @@ fn the_acceptance_event_is_recorded_for_a_row_found_by_its_claim() {
         assert_eq!(appends(), 1, "boot {boot}");
     }
     assert!(world.store.task(&id).unwrap().unwrap().acceptance_logged);
+}
+
+/// Story 43.6 — a task ends once, and its end is published once.
+mod task_terminal {
+    use super::*;
+    use maos_task_store::{Ended, Proposal};
+
+    fn terminal_rows(host: &LogHost, id: &str) -> usize {
+        ["completed", "failed", "halted", "orphaned"]
+            .iter()
+            .map(|state| host.rows(&format!("task.{id}:{state}")))
+            .sum()
+    }
+
+    #[test]
+    fn second_terminal_is_refused_and_published_once() {
+        let world = World::new();
+        let host = world.host();
+        let (tasks, _turns) = world.boot(&host);
+        let id = tasks
+            .accept(&operator(), "probe", "once", None, None)
+            .unwrap()
+            .task_id;
+        let record = finished(&tasks, &id);
+        assert_eq!(record.state, TaskState::Completed);
+        wait_until("the terminal row", || terminal_rows(&host, &id) == 1);
+        let attempt = world.store.attempts(&id).unwrap()[0].attempt_id.clone();
+
+        let second = world
+            .store
+            .terminalize(&id, &attempt, &Proposal::failed("dispatch_refused"))
+            .unwrap();
+        assert!(matches!(second, Ended::AlreadyTerminal(_)), "{second:?}");
+        assert!(matches!(
+            world.store.fail_unstarted(&id, "spirit_unloaded").unwrap(),
+            Ended::AlreadyTerminal(_)
+        ));
+        tasks.publish(&id);
+        assert_eq!(terminal_rows(&host, &id), 1);
+        assert_eq!(tasks.get(&id).unwrap().unwrap(), record);
+    }
+
+    #[test]
+    fn a_halt_in_the_turn_wins_over_the_answer_and_its_resolution_is_logged_once() {
+        let world = World::new();
+        let host = world.host();
+        *host.halt.lock().unwrap() = Some(TaskHalt {
+            halt_id: "halt-1".into(),
+            state: "PendingResolution".into(),
+        });
+        let (tasks, _turns) = world.boot(&host);
+        let id = tasks
+            .accept(&operator(), "probe", "halted", None, None)
+            .unwrap()
+            .task_id;
+        let record = finished(&tasks, &id);
+        assert_eq!(record.state, TaskState::Halted);
+        assert_eq!(
+            record.result, None,
+            "the answer of a halted turn is not exposed"
+        );
+
+        tasks.record_halt_resolution("halt-1", "resumed").unwrap();
+        tasks
+            .record_halt_resolution("halt-1", "terminated")
+            .unwrap();
+        assert_eq!(host.rows(&format!("task.{id}:halt_resolved")), 1);
+        let view = world.store.task(&id).unwrap().unwrap();
+        assert_eq!(view.halt_resolution.as_deref(), Some("resumed"));
+        assert_eq!(view.state, maos_task_store::StoredState::Halted);
+    }
+
+    #[test]
+    fn a_terminal_row_that_could_not_be_written_is_written_on_the_idle_tick() {
+        let world = World::new();
+        let host = world.host();
+        host.fail_terminal.store(true, Ordering::SeqCst);
+        let (tasks, _turns) = world.boot(&host);
+        let id = tasks
+            .accept(&operator(), "probe", "owed", None, None)
+            .unwrap()
+            .task_id;
+        finished(&tasks, &id);
+        assert!(!world.store.task(&id).unwrap().unwrap().terminal_logged);
+        host.fail_terminal.store(false, Ordering::SeqCst);
+        wait_until("the owed row", || {
+            world.store.task(&id).unwrap().unwrap().terminal_logged
+        });
+        assert_eq!(terminal_rows(&host, &id), 1);
+    }
 }

@@ -11,3 +11,4 @@ mod review;
 mod schema;
 mod sealing;
 mod task_crash;
+mod terminal;

@@ -138,6 +138,7 @@ fn a_terminal_commit_fits_above_the_accept_cap() {
     let ended = store
         .terminalize(
             &last,
+            &store.attempt_of(&last),
             &Proposal {
                 state: StoredState::Completed,
                 reason: None,
@@ -272,6 +273,7 @@ fn no_key_port_call_runs_while_the_writer_is_held() {
     store
         .terminalize(
             &accepted.task_id,
+            &store.attempt_of(&accepted.task_id),
             &Proposal {
                 state: StoredState::Completed,
                 reason: None,

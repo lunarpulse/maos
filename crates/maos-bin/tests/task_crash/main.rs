@@ -147,7 +147,7 @@ fn grade_one(
     let out = graded::Out::new(
         PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
             .join("task-crash-graded")
-            .join(case),
+            .join(case.replace('/', "-")),
     );
     let result = run(&out);
     eprintln!("{case}: {:?}", result.note);
@@ -195,6 +195,51 @@ macro_rules! graded_case {
         }
     };
 }
+
+/// The cases of story 43.6, each its own graded run.
+macro_rules! terminal_case {
+    ($name:ident, $case:literal, $run:ident) => {
+        #[test]
+        #[ignore = "boots real Hosts; run with --features crash-points -- --ignored"]
+        fn $name() {
+            grade_one($case, cases::terminal::$run);
+        }
+    };
+}
+
+terminal_case!(k14_ambiguous_terminal_commit_fences, "K14", k14);
+terminal_case!(
+    k15_kill_after_terminal_commit_before_terminal_row_completed,
+    "K15/completed",
+    k15_completed
+);
+terminal_case!(
+    k15_kill_after_terminal_commit_before_terminal_row_halted,
+    "K15/halted",
+    k15_halted
+);
+terminal_case!(
+    k15_kill_after_terminal_commit_before_terminal_row_failed,
+    "K15/failed",
+    k15_failed
+);
+terminal_case!(k16_kill_after_terminal_row_before_marker, "K16", k16);
+terminal_case!(k17_kill_after_terminal_before_publication, "K17", k17);
+terminal_case!(
+    k36_claim_retirement_is_crash_safe_after_step_1,
+    "K36/after_step_1",
+    k36_step_1
+);
+terminal_case!(
+    k36_claim_retirement_is_crash_safe_after_step_2,
+    "K36/after_step_2",
+    k36_step_2
+);
+terminal_case!(
+    k36_claim_retirement_is_crash_safe_after_step_3,
+    "K36/after_step_3",
+    k36_step_3
+);
 
 graded_case!(
     k03_kill_after_store_commit_before_acceptance_row,
