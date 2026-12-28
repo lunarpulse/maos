@@ -990,9 +990,14 @@ fn dispatch_backup(args: &BackupArgs, _color: ColorChoice) -> ExitCode {
         BackupOp::Create { dest } => {
             let source = default_transparency_log_path();
             let dest_path = std::path::Path::new(dest);
-            match crate::backup::backup_transparency_log(&source, dest_path) {
-                Ok(()) => {
+            match crate::backup::backup_generation(&source, dest_path) {
+                Ok(with_store) => {
                     eprintln!("backup created: {dest}");
+                    if with_store {
+                        eprintln!(
+                            "task store and generation manifest written beside it; the sealing key is not in the backup"
+                        );
+                    }
                     ExitCode::SUCCESS
                 }
                 Err(e) => {
@@ -1004,6 +1009,10 @@ fn dispatch_backup(args: &BackupArgs, _color: ColorChoice) -> ExitCode {
         BackupOp::Verify { backup } => {
             let source = default_transparency_log_path();
             let backup_path = std::path::Path::new(backup);
+            if let Err(e) = crate::backup::verify_generation(backup_path) {
+                eprintln!("error: backup verification failed: {e}");
+                return ExitCode::FAILURE;
+            }
             match verify_backup_via_cold_restore(&source, backup_path) {
                 Ok(()) => {
                     eprintln!("backup integrity verified: cold-restore Merkle roots match");
@@ -1020,8 +1029,9 @@ fn dispatch_backup(args: &BackupArgs, _color: ColorChoice) -> ExitCode {
             let backup_path = std::path::Path::new(backup);
             let target_path = std::path::Path::new(target);
             // Restore = copy backup to target via the same backup API.
-            match crate::backup::backup_transparency_log(backup_path, target_path) {
-                Ok(()) => {}
+            match crate::backup::restore_generation(backup_path, target_path) {
+                Ok(true) => eprintln!("task store restored into the MAOS home"),
+                Ok(false) => {}
                 Err(e) => {
                     eprintln!("error: restore failed: {e}");
                     return ExitCode::FAILURE;

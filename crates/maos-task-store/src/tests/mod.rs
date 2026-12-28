@@ -8,6 +8,7 @@ mod intake;
 mod kit;
 mod log_markers;
 mod opener;
+mod restore;
 mod review;
 mod schema;
 mod sealing;

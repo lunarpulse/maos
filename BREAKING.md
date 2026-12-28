@@ -16,6 +16,20 @@ The ABI Stability Triple and the compatibility window live in
 [`STABILITY.md`](./STABILITY.md) (generated from workspace state). This file is
 the human-authored change ledger that complements it.
 
+## 2026-12-28 — A task store and a log restored out of step refuse the start, and `maosctl backup` includes the store (Story 43.11)
+
+**What changed.**
+
+1. A daemon whose task store and transparency log do not agree, or whose store database or local sealing key is
+   missing beside its marker, exits 78 naming `task_store_out_of_step`. Before, the store was refused and the daemon
+   served without task intake.
+2. `maosctl backup create` in a home with a task store needs the Host stopped, and writes `<dest>.tasks.sqlite3`,
+   `<dest>.tasks.marker` and `<dest>.manifest.json` beside the log backup. `backup restore` checks the manifest and
+   the key custody, refuses a home that already holds a store, and restores both.
+
+**Migration:** Stop the Host before `backup create`, keep the three files with the log backup, and keep
+`<MAOS home>/secrets/task-store-master.key` (or the KMS key) separately: without it the restored store does not open.
+
 ## 2026-12-28 — `forget` erases the principal's directed tasks, ended tasks are removed after their retention, and the task store's schema is version 3 (Story 43.10)
 
 **What changed.**

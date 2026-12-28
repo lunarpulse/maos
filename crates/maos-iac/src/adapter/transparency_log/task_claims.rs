@@ -349,6 +349,23 @@ impl TransparencyLogAdapter {
         Ok(u64::try_from(count).unwrap_or(0))
     }
 
+    /// Every claim as `(task id, claim kind)`, for the boot's out-of-step check.
+    ///
+    /// # Errors
+    /// [`TaskLogError::ClaimsUnreadable`].
+    pub fn task_claims(&self) -> Result<Vec<(String, String)>, TaskLogError> {
+        let inner = self.inner.lock();
+        let mut statement = inner
+            .conn
+            .prepare("SELECT task_id, event_kind FROM transparency_log_task_events")
+            .map_err(|_| TaskLogError::ClaimsUnreadable)?;
+        let claims = statement
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+            .and_then(|rows| rows.collect::<Result<Vec<_>, _>>())
+            .map_err(|_| TaskLogError::ClaimsUnreadable)?;
+        Ok(claims)
+    }
+
     /// Step 2 of claim retirement: in one transaction delete every claim of `task_id`, release exactly the bytes
     /// each was charged, and write the metadata row `task.<id>:claims_retired`. Idempotent: a call that finds no
     /// claim changes nothing (no row, no counter move), so a repeat after a kill between steps 2 and 3 is safe.

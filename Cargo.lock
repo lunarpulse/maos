@@ -2774,6 +2774,7 @@ dependencies = [
  "maos-loom-lite",
  "maos-registry",
  "maos-skill",
+ "maos-task-store",
  "maos-tlog",
  "rcgen",
  "rusqlite",

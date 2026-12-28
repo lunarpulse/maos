@@ -1954,6 +1954,14 @@ impl TaskLog {
         )
     }
 
+    /// Every claim the log holds, as `(task id, claim kind)`.
+    ///
+    /// # Errors
+    /// The claims cannot be read.
+    pub fn claims(&self) -> Result<Vec<(String, String)>, String> {
+        self.log.task_claims().map_err(|error| error.to_string())
+    }
+
     /// The `store_opened` claim of `store_id` (`task.store:opened`), once.
     ///
     /// # Errors

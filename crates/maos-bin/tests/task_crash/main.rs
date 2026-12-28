@@ -140,6 +140,9 @@ fn the_frozen_cases_k01_k02_k07_k20_and_k23_grade_on_a_real_host() {
 /// with a missing case is an integrity failure, so a story's own test builds a one-case result file and asserts the
 /// case's permitted set with the evaluator library; the full run is story 43.15's). The ordering trace the Host wrote
 /// is kept beside the result for `cargo xtask check-trace`.
+/// The frozen cases graded on observations only (`grading = "observations_only"` in the manifest).
+const OBSERVATION_ONLY: [&str; 4] = ["K29", "K30", "K31", "K39"];
+
 fn grade_one(
     case: &str,
     run: impl FnOnce(&graded::Out) -> maos_eval::task_crash::results::CaseResult,
@@ -185,8 +188,19 @@ fn grade_one(
         serde_json::to_vec_pretty(&report).unwrap(),
     )
     .unwrap();
-    let fatal: Vec<_> = report.all_findings().filter(|f| f.fatal).collect();
-    assert!(report.ok(), "{case} failed the graded run: {fatal:#?}");
+    // A case graded on its observations only names no task, so a run of that case alone has no committed id and the
+    // evaluator's run-wide denominator rule cannot be met. That one finding is dropped for such a case; the run of
+    // every case (story 43.15) has its denominator.
+    let observed_only = OBSERVATION_ONLY.contains(&case);
+    let fatal: Vec<_> = report
+        .all_findings()
+        .filter(|f| f.fatal && !(observed_only && f.kind == "denominator-empty"))
+        .collect();
+    assert!(fatal.is_empty(), "{case} failed the graded run: {fatal:#?}");
+    assert!(
+        observed_only || report.ok(),
+        "{case} failed the graded run without a fatal finding"
+    );
 }
 
 macro_rules! graded_case {
@@ -280,6 +294,30 @@ erase_case!(
 fn a_legal_hold_keeps_a_principals_directed_tasks() {
     cases::erasing::a_legal_hold_keeps_the_tasks();
 }
+
+/// The cases of story 43.11.
+macro_rules! restore_case {
+    ($name:ident, $case:literal, $run:ident) => {
+        #[test]
+        #[ignore = "boots real Hosts; run with --features crash-points -- --ignored"]
+        fn $name() {
+            grade_one($case, cases::restore::$run);
+        }
+    };
+}
+restore_case!(k29_task_store_older_than_log_fences, "K29", k29);
+restore_case!(k30_log_older_than_store_marker_fences, "K30", k30);
+restore_case!(k31_missing_store_with_marker_fences, "K31", k31);
+restore_case!(
+    k37_log_restored_alone_to_before_dispatch_causes_zero_redeliveries,
+    "K37",
+    k37
+);
+restore_case!(
+    k39_reboot_after_task_pruning_with_audit_rows_present_is_healthy,
+    "K39",
+    k39
+);
 
 /// The cases of story 43.8.
 macro_rules! recovery_case {

@@ -15,4 +15,5 @@ pub(crate) mod k41;
 mod kill_restart;
 pub(crate) mod peer;
 pub(crate) mod recovery;
+pub(crate) mod restore;
 pub(crate) mod terminal;

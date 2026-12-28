@@ -5372,6 +5372,21 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             );
             std::process::exit(75);
         }
+        // Story 43.11 — nor does a daemon start over a store that is out of step: the operator restores the
+        // matching pair.
+        if let (true, maos_bin::directed_task::TaskStoreState::Refused(error)) =
+            (intake_daemon, &booted.state)
+        {
+            let out_of_step = matches!(error, maos_task_store::StoreError::OutOfStep(_))
+                || error.to_string().contains("sidecar marker");
+            if out_of_step {
+                eprintln!(
+                    "maos serve: task_store_out_of_step: {error}; restore the task store, the log, the signer \
+                     state and the sealing key from one backup and start again"
+                );
+                std::process::exit(78);
+            }
+        }
         eprintln!(
             "maos: task store: custody {}, {} legacy task(s) imported, {} accepted by an older binary since the cutover",
             booted.custody,

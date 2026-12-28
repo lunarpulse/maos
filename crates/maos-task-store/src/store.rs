@@ -28,7 +28,7 @@ use crate::trace::TraceSink;
 
 pub const DB_FILE: &str = "task-store.sqlite3";
 const LOCK_FILE: &str = "task-store.lock";
-const MARKER_FILE: &str = "task-store.marker";
+pub(crate) const MARKER_FILE: &str = "task-store.marker";
 const MARKER_HEADER: &str = "maos.task-store.marker.v1";
 const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
 
@@ -337,7 +337,7 @@ fn create_file(path: &Path) -> std::io::Result<()> {
     file.sync_all()
 }
 
-fn read_marker(dir: &Path) -> Result<Option<String>, StoreError> {
+pub(crate) fn read_marker(dir: &Path) -> Result<Option<String>, StoreError> {
     let text = match std::fs::read_to_string(dir.join(MARKER_FILE)) {
         Ok(text) => text,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),

@@ -163,6 +163,32 @@ pub fn open_and_import(
         );
     };
     let store_dir = home.join(STORE_DIR);
+    // A marker whose store is gone, and a store whose key is gone, are a restore that did not bring everything.
+    // Both are judged before the open, which would otherwise record a fence an operator has to clear by hand.
+    if !TaskStore::exists(&store_dir) {
+        match maos_task_store::restore::marker_store_id(&store_dir) {
+            Ok(None) => {}
+            Ok(Some(named)) => {
+                return refused(
+                    StoreError::OutOfStep(format!(
+                        "the marker names store {named} and its database is missing; no empty store is created"
+                    )),
+                    "none".to_owned(),
+                )
+            }
+            Err(error) => return refused(error, "none".to_owned()),
+        }
+    } else if kms.is_none()
+        && !home
+            .join(KEY_DIR)
+            .join(maos_task_store::MASTER_KEY_FILE)
+            .is_file()
+    {
+        return refused(
+            StoreError::OutOfStep("the sealing key of the store is missing".to_owned()),
+            "none".to_owned(),
+        );
+    }
     // A daemon started while its predecessor is still exiting waits for the lock; every other opener asks once.
     let give_up = std::time::Instant::now() + lock_wait;
     let (store, custody) = loop {
@@ -179,6 +205,20 @@ pub fn open_and_import(
             Err(error) => return refused(error, custody),
         }
     };
+    // Before anything is written: a store and a log that were not restored together start nothing.
+    if let Some(log) = log {
+        let judged = log
+            .claims()
+            .map_err(|why| {
+                StoreError::Unavailable(format!("the log's claims could not be read: {why}"))
+            })
+            .and_then(|claims| store.out_of_step(&claims));
+        match judged {
+            Ok(None) => {}
+            Ok(Some(why)) => return refused(StoreError::OutOfStep(why), custody),
+            Err(error) => return refused(error, custody),
+        }
+    }
     let import = match log.map(|log| import_legacy(&store, log)) {
         None => Ok(ImportReport::default()),
         Some(result) => result,

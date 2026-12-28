@@ -337,3 +337,228 @@ mod tests {
         ));
     }
 }
+
+// ─── Story 43.11: the task store in the backup set ─────────────────────────────────────────────
+
+/// Schema of the generation manifest written beside a backup that holds a task store.
+const MANIFEST_SCHEMA: &str = "maos.backup-generation.v1";
+
+/// `<backup><suffix>`.
+fn beside(backup: &Path, suffix: &str) -> std::path::PathBuf {
+    let mut name = backup.as_os_str().to_owned();
+    name.push(suffix);
+    std::path::PathBuf::from(name)
+}
+
+/// The task store of this home, if it has one.
+fn home_store() -> Result<Option<(std::path::PathBuf, std::path::PathBuf)>, BackupError> {
+    let home = maos_domain::operator_door::maos_home()
+        .map_err(|error| integrity(format!("cannot resolve MAOS home: {error}")))?;
+    Ok(home.map(|home| {
+        let store = home.join(maos_task_store::STORE_DIR);
+        (home, store)
+    }))
+}
+
+fn integrity(detail: String) -> BackupError {
+    BackupError::IntegrityFailure(detail)
+}
+
+fn open_store(dir: &Path) -> Result<maos_task_store::TaskStore, BackupError> {
+    maos_task_store::TaskStore::open(
+        maos_task_store::StoreConfig::new(dir),
+        None,
+        std::sync::Arc::new(maos_task_store::SystemClock),
+    )
+    .map_err(|error| match error {
+        maos_task_store::StoreError::Locked => integrity(
+            "a running Host holds the task store: stop it, so the store and the log are backed up at one point"
+                .to_owned(),
+        ),
+        other => integrity(format!("the task store: {other}")),
+    })
+}
+
+/// The manifest of the backup at `backup`, computed from the backup's own files.
+fn manifest_of(backup: &Path) -> Result<serde_json::Value, BackupError> {
+    // A scratch copy of the backed-up store is opened, so reading it never touches the backup.
+    let scratch = std::env::temp_dir().join(format!(
+        "maos-backup-manifest-{}-{}",
+        std::process::id(),
+        backup.as_os_str().len()
+    ));
+    let _ = std::fs::remove_dir_all(&scratch);
+    maos_task_store::generation::restore_into(
+        &scratch,
+        &beside(backup, ".tasks.sqlite3"),
+        &beside(backup, ".tasks.marker"),
+    )
+    .map_err(|error| integrity(format!("the backed-up task store: {error}")))?;
+    let generation = open_store(&scratch).and_then(|store| {
+        store
+            .generation()
+            .map_err(|error| integrity(format!("the backed-up task store: {error}")))
+    });
+    let _ = std::fs::remove_dir_all(&scratch);
+    let generation = generation?;
+
+    let conn = open_log_connection(&canonical_log_path(backup)?, LogRole::ReadOnly)?;
+    let row_count: i64 = conn.query_row("SELECT COUNT(*) FROM transparency_log", [], |row| {
+        row.get(0)
+    })?;
+    let head: Option<Vec<u8>> = conn
+        .query_row(
+            "SELECT frame_id FROM transparency_log ORDER BY rowid DESC LIMIT 1",
+            [],
+            |row| row.get(0),
+        )
+        .map(Some)
+        .or_else(|error| match error {
+            rusqlite::Error::QueryReturnedNoRows => Ok(None),
+            other => Err(other),
+        })?;
+    let signer = match std::fs::read(signer_state_sidecar(backup)) {
+        Ok(bytes) => maos_task_store::generation::digest_parts([bytes.as_slice()]),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => "absent".to_owned(),
+        Err(error) => return Err(error.into()),
+    };
+    Ok(serde_json::json!({
+        "schema": MANIFEST_SCHEMA,
+        "store_id": generation.store_id,
+        "store_commit_seq": generation.commit_seq,
+        "ledger_digest": generation.ledger_digest,
+        "log_row_count": row_count,
+        "log_head": head.map(hex::encode),
+        "signer_state_digest": signer,
+        "segment_registry_digest": segment_registry_digest(&conn)?,
+        "seal_key_id": generation.seal_key_id,
+    }))
+}
+
+/// Digest of the sealed-segment registry, or `absent` for a log that never sealed one.
+fn segment_registry_digest(conn: &rusqlite::Connection) -> Result<String, BackupError> {
+    let present: bool = conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'transparency_log_segments')",
+        [],
+        |row| row.get(0),
+    )?;
+    if !present {
+        return Ok("absent".to_owned());
+    }
+    let mut statement = conn.prepare("SELECT * FROM transparency_log_segments ORDER BY rowid")?;
+    let columns = statement.column_count();
+    let mut facts = Vec::new();
+    let mut rows = statement.query([])?;
+    while let Some(row) = rows.next()? {
+        for index in 0..columns {
+            let value: rusqlite::types::Value = row.get(index)?;
+            facts.extend_from_slice(format!("{value:?};").as_bytes());
+        }
+    }
+    Ok(maos_task_store::generation::digest_parts(
+        [facts.as_slice()],
+    ))
+}
+
+/// Back the log up to `dest` and, when this home has a task store, the store with it at the same point, plus the
+/// generation manifest. `true` when a store was included.
+pub fn backup_generation(source: &Path, dest: &Path) -> Result<bool, BackupError> {
+    let store = match home_store()? {
+        Some((_, dir)) if maos_task_store::generation::holds_a_store(&dir) => {
+            Some(open_store(&dir)?)
+        }
+        _ => None,
+    };
+    backup_transparency_log(source, dest)?;
+    let Some(store) = store else {
+        return Ok(false);
+    };
+    store
+        .copy_to(
+            &beside(dest, ".tasks.sqlite3"),
+            &beside(dest, ".tasks.marker"),
+        )
+        .map_err(|error| integrity(format!("the task store: {error}")))?;
+    let manifest = manifest_of(dest)?;
+    let target = beside(dest, ".manifest.json");
+    let text = serde_json::to_vec_pretty(&manifest)
+        .map_err(|error| integrity(format!("the manifest: {error}")))?;
+    std::fs::write(&target, text)?;
+    std::fs::File::open(&target)?.sync_all()?;
+    Ok(true)
+}
+
+/// Check the manifest beside `backup` against the backup's files. `None` when the backup holds no task store.
+///
+/// # Errors
+/// The first field that does not match, by name.
+pub fn verify_generation(backup: &Path) -> Result<Option<serde_json::Value>, BackupError> {
+    let path = beside(backup, ".manifest.json");
+    let text = match std::fs::read(&path) {
+        Ok(text) => text,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            if beside(backup, ".tasks.sqlite3").exists() {
+                return Err(integrity(
+                    "the backup holds a task store and no manifest".to_owned(),
+                ));
+            }
+            return Ok(None);
+        }
+        Err(error) => return Err(error.into()),
+    };
+    let written: serde_json::Value = serde_json::from_slice(&text)
+        .map_err(|error| integrity(format!("the manifest is not readable: {error}")))?;
+    let actual = manifest_of(backup)?;
+    for (field, expected) in actual.as_object().into_iter().flatten() {
+        if written.get(field) != Some(expected) {
+            return Err(integrity(format!(
+                "the manifest does not match the backup: {field}"
+            )));
+        }
+    }
+    Ok(Some(written))
+}
+
+/// Restore `backup` to `target` and, when it holds a task store, the store into this home. Every check runs before
+/// anything is written. `true` when a store was restored.
+pub fn restore_generation(backup: &Path, target: &Path) -> Result<bool, BackupError> {
+    let Some(manifest) = verify_generation(backup)? else {
+        backup_transparency_log(backup, target)?;
+        return Ok(false);
+    };
+    let (home, store_dir) = home_store()?
+        .ok_or_else(|| integrity("no MAOS home to restore the task store into".to_owned()))?;
+    if maos_task_store::generation::holds_a_store(&store_dir) {
+        return Err(integrity(format!(
+            "destination already exists: {}",
+            store_dir.display()
+        )));
+    }
+    let sealed_under = manifest["seal_key_id"].as_str().unwrap_or_default();
+    if sealed_under.starts_with("local:") {
+        let custody = maos_task_store::local_custody(&home.join(maos_task_store::KEY_DIR), false)
+            .map_err(|error| integrity(format!("key custody: {error}")))?;
+        if custody.key_id != sealed_under {
+            return Err(integrity(format!(
+                "key custody mismatch: the backup was sealed under {sealed_under}, this home holds {}",
+                custody.key_id
+            )));
+        }
+    }
+    backup_transparency_log(backup, target)?;
+    // The Host reads the signer state beside the log; the log's own restore leaves it beside the file.
+    let restored_state = signer_state_sidecar(target);
+    if let (true, Some(dir)) = (restored_state.is_file(), target.parent()) {
+        let live = dir.join(maos_iac::adapter::transparency_log::signer_state::SIGNER_STATE_NAME);
+        if !live.exists() {
+            std::fs::copy(&restored_state, &live)?;
+        }
+    }
+    maos_task_store::generation::restore_into(
+        &store_dir,
+        &beside(backup, ".tasks.sqlite3"),
+        &beside(backup, ".tasks.marker"),
+    )
+    .map_err(|error| integrity(format!("the task store: {error}")))?;
+    Ok(true)
+}
