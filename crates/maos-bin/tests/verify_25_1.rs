@@ -22,7 +22,7 @@ use maos_bin::verify::{sign, verify_report};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
-const LEGS: [&str; 22] = [
+const LEGS: [&str; 24] = [
     "invariant.i1",
     "invariant.i2",
     "invariant.i3",
@@ -42,6 +42,8 @@ const LEGS: [&str; 22] = [
     "claim.hole3.metering",
     "claim.hole5.launch_parity",
     "claim.hole2.operator",
+    "claim.hole6.door_idempotency",
+    "claim.hole7.a2a_message_id",
     "corpus.inventory",
     "corpus.enforcement",
     "audit.bundle",

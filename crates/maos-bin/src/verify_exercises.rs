@@ -47,7 +47,7 @@ pub struct Spec {
 }
 
 /// The one inventory: stdout, the signed report and the tests all read this list.
-pub const SPECS: [Spec; 18] = [
+pub const SPECS: [Spec; 20] = [
     Spec {
         id: "invariant.i1",
         invariant: "I1",
@@ -194,6 +194,22 @@ pub const SPECS: [Spec; 18] = [
         limit: "loopback listener, scratch certificate and scripted verifier; the Host's own table and certificate are never read, only its SSO state is reported; a build without online adapters reports the loader's remote_door_unsupported_build refusal instead of a TLS exchange",
         produce: crate::verify_hole2::hole2,
     },
+    Spec {
+        id: "claim.hole6.door_idempotency",
+        invariant: "hole 6",
+        meaning: "a keyed ask retried concurrently, after a restart or after a lost receipt returns its one task, and a changed request is a conflict",
+        adapter: "OperatorDoor::admit and submit for `ask`, over DirectedTasks, KernelTaskHost and a sealed TaskStore on scratch paths",
+        limit: "scratch kernel, store and log in one process: a restart is the Host's objects rebuilt over them; kills at each boundary are graded by the task-crash suite on a crash-points build",
+        produce: crate::verify_intake::hole6,
+    },
+    Spec {
+        id: "claim.hole7.a2a_message_id",
+        invariant: "hole 7",
+        meaning: "an A2A peer that repeats a messageId concurrently or after a restart gets its one task; another peer or Spirit is another scope and changed content is InvalidParams",
+        adapter: "A2aAuthority::authorize and send_message over DirectedTasks and a sealed TaskStore on scratch paths",
+        limit: "scratch Host file, store and log in one process; no TLS listener or wire is exercised, only the listener's error mapping",
+        produce: crate::verify_intake::hole7,
+    },
 ];
 
 /// Every `invariant.iN` leg id in order, I9 included (its record is read by `verify`).
@@ -250,7 +266,7 @@ fn current_thread() -> Result<tokio::runtime::Runtime, Unavailable> {
         .step("runtime")
 }
 
-fn multi_thread() -> Result<tokio::runtime::Runtime, Unavailable> {
+pub(crate) fn multi_thread() -> Result<tokio::runtime::Runtime, Unavailable> {
     tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
         .enable_all()
@@ -258,7 +274,7 @@ fn multi_thread() -> Result<tokio::runtime::Runtime, Unavailable> {
         .step("runtime")
 }
 
-fn scratch(base: &Path, name: &str) -> Result<std::path::PathBuf, Unavailable> {
+pub(crate) fn scratch(base: &Path, name: &str) -> Result<std::path::PathBuf, Unavailable> {
     let dir = base.join(name);
     std::fs::create_dir_all(&dir).step("scratch directory")?;
     Ok(dir)
@@ -805,9 +821,9 @@ fn i5(base: &Path, _: &EffectiveSettings) -> Produced {
 
 // ─── I6 / I10 / I14 (scheduler harness) ────────────────────────────────────
 
-struct Spirit;
+pub(crate) struct WitnessSpirit;
 
-impl maos_spirit_abi::lifecycle::Spirit for Spirit {
+impl maos_spirit_abi::lifecycle::Spirit for WitnessSpirit {
     fn snapshot(&self, _ctx: &mut maos_spirit_abi::ctx::Ctx) -> Vec<u8> {
         b"verify-state".to_vec()
     }
@@ -821,25 +837,25 @@ impl maos_spirit_abi::lifecycle::Spirit for Spirit {
     }
 }
 
-struct Harness {
-    scheduler: Arc<maos_kernel_core::scheduler::SpiritSchedulerAdapter>,
+pub(crate) struct Harness {
+    pub(crate) scheduler: Arc<maos_kernel_core::scheduler::SpiritSchedulerAdapter>,
     orchestrator: Arc<maos_kernel_core::lifecycle::UpgradeOrchestrator>,
-    journal: Arc<maos_kernel_core::journal::JournalAdapter>,
-    transparency_log: Arc<maos_kernel_core::iac::TransparencyLogAdapter>,
-    capability: Arc<maos_kernel_core::capability::CapabilityRegistryAdapter>,
-    policy: Arc<maos_kernel_core::capability::cap_policy::PolicyTable>,
-    halt_registry: Arc<maos_kernel_core::halt::HaltRegistry>,
-    iac: Arc<maos_kernel_core::iac::IacBusAdapter>,
+    pub(crate) journal: Arc<maos_kernel_core::journal::JournalAdapter>,
+    pub(crate) transparency_log: Arc<maos_kernel_core::iac::TransparencyLogAdapter>,
+    pub(crate) capability: Arc<maos_kernel_core::capability::CapabilityRegistryAdapter>,
+    pub(crate) policy: Arc<maos_kernel_core::capability::cap_policy::PolicyTable>,
+    pub(crate) halt_registry: Arc<maos_kernel_core::halt::HaltRegistry>,
+    pub(crate) iac: Arc<maos_kernel_core::iac::IacBusAdapter>,
     // Read only by the hole-5 leg, which needs the `network` and `wasm-host` builds.
     #[cfg_attr(not(all(feature = "network", feature = "wasm-host")), allow(dead_code))]
-    memory: Arc<maos_kernel_core::memory::MemoryManagerAdapter>,
+    pub(crate) memory: Arc<maos_kernel_core::memory::MemoryManagerAdapter>,
     #[cfg_attr(not(all(feature = "network", feature = "wasm-host")), allow(dead_code))]
     security: Arc<maos_kernel_core::security::SecurityManagerAdapter>,
     dir: std::path::PathBuf,
 }
 
 impl Harness {
-    fn new(dir: std::path::PathBuf) -> Result<Self, Unavailable> {
+    pub(crate) fn new(dir: std::path::PathBuf) -> Result<Self, Unavailable> {
         use maos_kernel_core::capability::{
             cap_audit, cap_policy::PolicyTable, cap_quota::CapQuotaTracker,
             cap_tokens::Ed25519SigningKey, CapabilityRegistryAdapter, WorkingMemoryStore,
@@ -864,7 +880,7 @@ impl Harness {
         std::fs::create_dir_all(&dir).step("scratch directory")?;
         let factory: Arc<dyn SuccessorSpiritFactory> = Arc::new(
             |_: &SpiritManifestBundle| -> Result<Arc<dyn AnySpiritObj>, UpgradeError> {
-                Ok(make_spirit_obj(Spirit))
+                Ok(make_spirit_obj(WitnessSpirit))
             },
         );
         let mut seed = [0u8; 32];
@@ -1037,7 +1053,7 @@ fn i6(base: &Path, _: &EffectiveSettings) -> Produced {
         let swap = runtime.block_on(async {
             let pid = harness
                 .scheduler
-                .load("witness", predecessor, Spirit, 0x1906)
+                .load("witness", predecessor, WitnessSpirit, 0x1906)
                 .await
                 .step("load witness")?;
             harness.scheduler.start(pid).await.step("start witness")?;
@@ -1512,7 +1528,12 @@ fn i10(base: &Path, _: &EffectiveSettings) -> Produced {
     let (latency_ms, orphans, journaled) = runtime.block_on(async {
         let pid = harness
             .scheduler
-            .load("crasher", SpiritManifestBundle::default(), Spirit, 0x10)
+            .load(
+                "crasher",
+                SpiritManifestBundle::default(),
+                WitnessSpirit,
+                0x10,
+            )
             .await
             .step("load crasher")?;
         {
@@ -1927,7 +1948,7 @@ fn i14(base: &Path, _: &EffectiveSettings) -> Produced {
         let swap = runtime.block_on(async {
             let pid = harness
                 .scheduler
-                .load("witness", predecessor, Spirit, 0x1914)
+                .load("witness", predecessor, WitnessSpirit, 0x1914)
                 .await
                 .step("load witness")?;
             harness.scheduler.start(pid).await.step("start witness")?;

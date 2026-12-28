@@ -731,17 +731,21 @@ owner = "E35"
 [[hole]]
 id = 6
 name = "atomic_accept"
-controls = []
-status = "open"
-holds = []
+controls = ["task_idempotency"]
+status = "closed"
+witness = "crates/maos-bin/tests/claim_intake_43_9.rs::the_door_leg_passes"
+verify_leg = "claim.hole6.door_idempotency"
+holds = ["B5", "43-3.a"]
 owner = "E43"
 
 [[hole]]
 id = 7
 name = "a2a_message_id"
-controls = []
-status = "open"
-holds = []
+controls = ["task_idempotency"]
+status = "closed"
+witness = "crates/maos-bin/tests/claim_intake_43_9.rs::the_peer_leg_passes"
+verify_leg = "claim.hole7.a2a_message_id"
+holds = ["43-3.a"]
 owner = "E43"
 
 # Refusal-code families. A production string literal of lower snake case that starts with a prefix must be in

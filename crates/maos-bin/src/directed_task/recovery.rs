@@ -109,13 +109,12 @@ impl DirectedTasks {
         if repair_log {
             report.acceptance = self.reconcile_acceptance();
         }
-        let mut handled = 0_usize;
-        for task in store.non_terminal()? {
+        #[cfg_attr(not(feature = "crash-points"), allow(clippy::unused_enumerate_index))]
+        for (_handled, task) in store.non_terminal()?.into_iter().enumerate() {
             #[cfg(feature = "crash-points")]
-            if handled == 1 {
+            if _handled == 1 {
                 crate::crash_points::kill_point(crate::crash_points::RECOVERY_MID_PASS);
             }
-            handled += 1;
             store.trace_event("recover", Some(&task.task_id));
             if task.requires_assertion {
                 if self.end_recovered(store, &task, "assertion_not_replayable")? {

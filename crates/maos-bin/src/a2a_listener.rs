@@ -757,7 +757,7 @@ fn refusal_error(refusal: AuthorityRefusal) -> A2aError {
     }
 }
 
-fn accept_error(error: &AcceptError) -> A2aError {
+pub(crate) fn accept_error(error: &AcceptError) -> A2aError {
     match error {
         AcceptError::QueueFull { .. } => A2aError::RateLimited,
         // The same `messageId` with another body: the peer's mistake, not the Host's (Story 43.3).
