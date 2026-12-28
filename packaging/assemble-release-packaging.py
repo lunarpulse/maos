@@ -18,6 +18,8 @@ import tarfile
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 EVIDENCE_VERIFIER_SOURCE = ROOT / 'tools/verify-evidence/verify.py'
 EVIDENCE_VERIFIER_NAME = 'maos-verify-evidence.py'
+# Story 43.14: written into `dist` by packaging/okr-inputs.sh before assembly.
+OKR_REPORT_NAME = 'maos-okr-report.json'
 
 
 def assemble(directory, arches=('amd64', 'arm64'), verifier_source=EVIDENCE_VERIFIER_SOURCE):
@@ -28,6 +30,9 @@ def assemble(directory, arches=('amd64', 'arm64'), verifier_source=EVIDENCE_VERI
             f'the standalone evidence verifier is missing: {verifier_source} is the source of the '
             f'primary release subject {EVIDENCE_VERIFIER_NAME}; it ships from the evidence-core '
             'story and is never replaced by a stand-in')
+    if not (dist / OKR_REPORT_NAME).is_file():
+        raise ValueError(f'the crash and model report is missing: {dist / OKR_REPORT_NAME} is a primary release '
+                         'subject; build it with packaging/okr-inputs.sh')
     packages = sorted((dist / 'packages').glob('*.deb')) + sorted((dist / 'packages').glob('*.rpm'))
     if len(packages) != 2 * len(arches):
         raise ValueError(f'expected {len(arches)} deb and {len(arches)} RPM package(s): {packages}')
@@ -39,7 +44,7 @@ def assemble(directory, arches=('amd64', 'arm64'), verifier_source=EVIDENCE_VERI
     shutil.copyfile(verifier_source, dist / EVIDENCE_VERIFIER_NAME)
     with tarfile.open(dist / 'debian-recipes.tar.gz', 'w:gz') as archive:
         archive.add(dist / 'recipes' / 'debian', arcname='debian')
-    names = [source.name for source in packages] + recipes + [EVIDENCE_VERIFIER_NAME, 'debian-recipes.tar.gz']
+    names = [source.name for source in packages] + recipes + [EVIDENCE_VERIFIER_NAME, OKR_REPORT_NAME, 'debian-recipes.tar.gz']
     lines = []
     for name in sorted(names):
         with (dist / name).open('rb') as artifact:

@@ -5327,6 +5327,8 @@ jobs:
         run: python3 packaging/test_release_20_2.py
       - name: Execute release evidence negative controls (Story 36.7)
         run: python3 packaging/test_release_evidence_36_7.py
+      - name: Execute the crash and model report controls (Story 43.14)
+        run: python3 packaging/test_okr_report_43_14.py
       - name: Execute the real-run share step and its planted corrupted row (Story 36.3, E36-REQ-58)
         run: python3 packaging/test_evidence_real_run_36_3.py
       - name: Run the shipped release verifier over a complete dist with the real-run record (Story 36.3)

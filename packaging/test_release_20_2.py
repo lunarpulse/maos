@@ -117,13 +117,16 @@ class ReleaseControls(unittest.TestCase):
         # labelled stand-in for the test only, never committed under tools/.
         evidence_verifier = self.dist/'synthetic-evidence-verifier.py'
         evidence_verifier.write_bytes(b'# synthetic stand-in for the test\n')
+        with self.assertRaisesRegex(ValueError, 'crash and model report is missing'):
+            assembly.assemble(self.dist, verifier_source=evidence_verifier)
+        (self.dist/'maos-okr-report.json').write_bytes(b'{"synthetic": "report"}\n')
         assembly.assemble(self.dist, verifier_source=evidence_verifier)
         manifest = (self.dist/'SHA256SUMS-packages').read_bytes()
         self.sign(manifest)
         names = [line.split('  ')[1] for line in manifest.decode().splitlines()]
         self.assertIn('maos-verify-evidence.py', names)
         verifier.verify(self.dist, self.pubkey, names, sums=('SHA256SUMS',))
-        for name in ['verify-release.py', 'maos-verify-evidence.py', 'maos.rb', 'PKGBUILD', 'maos.spec', 'debian-recipes.tar.gz']:
+        for name in ['verify-release.py', 'maos-verify-evidence.py', 'maos-okr-report.json', 'maos.rb', 'PKGBUILD', 'maos.spec', 'debian-recipes.tar.gz']:
             with self.subTest(asset=name):
                 original = (self.dist/name).read_bytes()
                 (self.dist/name).write_bytes(original+b'changed asset')

@@ -139,8 +139,9 @@ jobs:
     needs: build
     if: github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.dry_run == true)
     runs-on: ubuntu-24.04
-    # Story 36.3: 60, not 30: the job also runs the evidence journey (a real Host under replay) before it publishes.
-    timeout-minutes: 60
+    # Story 36.3: the job also runs the evidence journey (a real Host under replay) before it publishes. Story 43.14:
+    # and it runs the crash suite, the model and the policy cases the report is built from.
+    timeout-minutes: 120
     environment: release
     permissions:
       contents: write
@@ -190,6 +191,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@v1
         with:
           toolchain: stable
+          targets: wasm32-wasip2
       - uses: Swatinem/rust-cache@v2
       - name: Require rc tree readiness (rc tags only)
         id: readiness
@@ -380,6 +382,10 @@ jobs:
           cargo build --locked -p maos-cli
           cargo run --locked -p xtask -- render-packages --maosctl target/debug/maosctl
           cp dist/recipes/verify-release.py dist/
+      - name: Build the crash and model report (Story 43.14)
+        # Every input is produced here, on the tagged tree; a missing result or a failed section stops the release
+        # before anything is signed into SHA256SUMS-packages.
+        run: packaging/okr-inputs.sh dist/maos-okr-report.json dist/maos-linux-amd64
       - uses: docker/setup-qemu-action@v3
       - name: Build deb and RPM for both Linux architectures without rewriting binaries
         run: |
@@ -543,6 +549,7 @@ jobs:
             dist/debian-recipes.tar.gz
             dist/verify-release.py
             dist/maos-verify-evidence.py
+            dist/maos-okr-report.json
             dist/*.cdx.json
             dist/*.provenance.intoto.json
             dist/evidence-real-run.json

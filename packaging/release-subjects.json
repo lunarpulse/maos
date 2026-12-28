@@ -235,6 +235,11 @@
     {
       "step": "packages",
       "class": "recipe",
+      "name": "maos-okr-report.json"
+    },
+    {
+      "step": "packages",
+      "class": "recipe",
       "name": "maos.rb"
     },
     {

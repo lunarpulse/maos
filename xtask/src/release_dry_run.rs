@@ -209,6 +209,14 @@ fn rehearse(dist_dir: &Path, dist: &str, target: &str, release_name: &str) -> Re
             &[],
         )?;
     }
+    run_tool(
+        "packaging/okr-inputs.sh",
+        &[
+            &format!("{dist}/maos-okr-report.json"),
+            &format!("{dist}/maos-{suffix}"),
+        ],
+        &[],
+    )?;
     let arch = format!("--arch={}", suffix.trim_start_matches("linux-"));
     run_tool(
         "python3",
