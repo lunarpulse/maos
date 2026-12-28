@@ -33,6 +33,7 @@ pub mod clock;
 pub mod crash;
 pub mod custody;
 mod durability;
+pub mod erase;
 pub mod error;
 mod fence;
 mod fs;

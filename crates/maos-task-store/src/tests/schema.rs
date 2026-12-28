@@ -190,16 +190,22 @@ fn a_version_1_store_gains_the_annotation_tables() {
         .unwrap_or_else(|_| panic!("create"));
     conn.execute_batch(
         "DROP TABLE task_halt_resolution; DROP TABLE task_outside_word; DROP INDEX task_halt;
-         UPDATE meta SET schema_version = 1;",
+         DROP TABLE ledger_summary; UPDATE meta SET schema_version = 1;",
     )
     .expect("back to version 1");
     schema::migrate(&mut conn, schema::MIGRATIONS, schema::SCHEMA_VERSION)
         .unwrap_or_else(|_| panic!("migrate"));
-    assert_eq!(schema::stored_version(&conn).expect("version"), Some(2));
+    assert_eq!(
+        schema::stored_version(&conn).expect("version"),
+        Some(schema::SCHEMA_VERSION)
+    );
     assert!(columns(&conn, "task_halt_resolution")
         .iter()
         .any(|c| c == "logged"));
     assert!(columns(&conn, "task_outside_word")
         .iter()
         .any(|c| c == "word"));
+    assert!(columns(&conn, "ledger_summary")
+        .iter()
+        .any(|c| c == "digest"));
 }

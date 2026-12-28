@@ -564,7 +564,7 @@ fn injected(point: Option<&'static str>) -> std::io::Result<()> {
 }
 
 /// One more than every commit sequence in the ledger.
-fn next_seq(tx: &Transaction<'_>) -> Result<i64, StoreError> {
+pub(crate) fn next_seq(tx: &Transaction<'_>) -> Result<i64, StoreError> {
     tx.query_row(
         "SELECT COALESCE(MAX(commit_seq), 0) + 1 FROM ledger",
         [],

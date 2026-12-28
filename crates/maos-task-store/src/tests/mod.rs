@@ -2,6 +2,7 @@
 
 mod accept;
 mod attempts;
+mod erase;
 mod fence;
 mod intake;
 mod kit;

@@ -9,7 +9,7 @@ use rusqlite::{Connection, OptionalExtension as _, TransactionBehavior};
 use crate::error::{db, StoreError};
 
 /// The schema this build writes.
-pub const SCHEMA_VERSION: i64 = 2;
+pub const SCHEMA_VERSION: i64 = 3;
 
 /// Version 1. `meta` holds one row. `commit_seq` of `task` and `ledger` is the store's monotonic commit counter.
 const CREATE_V1: &str = "
@@ -122,11 +122,27 @@ CREATE TABLE task_outside_word (
 CREATE INDEX task_halt ON task (halt_id) WHERE halt_id IS NOT NULL;
 ";
 
+/// Version 3 (story 43.10): what ledger pruning keeps of the rows it removes.
+const LEDGER_SUMMARY_V3: &str = "
+CREATE TABLE ledger_summary (
+    singleton INTEGER NOT NULL PRIMARY KEY CHECK (singleton = 1),
+    pruned    INTEGER NOT NULL,
+    digest    BLOB    NOT NULL
+) STRICT;
+INSERT INTO ledger_summary (singleton, pruned, digest) VALUES (1, 0, zeroblob(32));
+";
+
 /// The steps from older schemas to [`SCHEMA_VERSION`]. A new store runs them all after version 1.
-pub(crate) const MIGRATIONS: &[Migration] = &[Migration {
-    from: 1,
-    sql: ANNOTATIONS_V2,
-}];
+pub(crate) const MIGRATIONS: &[Migration] = &[
+    Migration {
+        from: 1,
+        sql: ANNOTATIONS_V2,
+    },
+    Migration {
+        from: 2,
+        sql: LEDGER_SUMMARY_V3,
+    },
+];
 
 /// The schema version of an initialised store, or `None` for a database with no `meta` table.
 pub(crate) fn stored_version(conn: &Connection) -> Result<Option<i64>, StoreError> {

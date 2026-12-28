@@ -47,6 +47,9 @@ pub struct StoreConfig {
     pub max_store_bytes: u64,
     /// How long a key maps to its task after the terminal commit (`[host.tasks].replay_window_days`, default 7).
     pub replay_window_ns: i64,
+    /// How long a task row and its sealed result are kept after the terminal commit
+    /// (`[host.tasks].result_retention_days`, default 30).
+    pub result_retention_ns: i64,
     /// Bytes above `max_store_bytes` that accept never uses (see `RESERVE_BYTES`).
     pub reserve_bytes: u64,
 }
@@ -58,6 +61,7 @@ impl StoreConfig {
             dir: dir.into(),
             max_store_bytes: GIB,
             replay_window_ns: 7 * DAY_NS,
+            result_retention_ns: 30 * DAY_NS,
             reserve_bytes: RESERVE_BYTES,
         }
     }
