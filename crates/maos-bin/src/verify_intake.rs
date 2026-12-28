@@ -744,12 +744,17 @@ mod door {
         drop(door);
         bench.end(life)?;
 
-        // A store that cannot be read refuses, journals no acceptance and runs nothing.
+        // A store that cannot be read refuses, journals no acceptance and runs nothing. The store is made first, so
+        // only its database is unreadable: not a missing file and not the directory's mode.
         let broken = bench.dir.join("unreadable");
-        step(std::fs::create_dir_all(&broken), "scratch directory")?;
+        drop(step(bench.store_at(&broken), "make the store to break")?);
+        for suffix in ["-wal", "-shm"] {
+            let _ =
+                std::fs::remove_file(broken.join(format!("{}{suffix}", maos_task_store::DB_FILE)));
+        }
         step(
-            std::fs::write(broken.join("tasks.sqlite"), b"not a database"),
-            "write the unreadable store",
+            std::fs::write(broken.join(maos_task_store::DB_FILE), b"not a database"),
+            "break the store",
         )?;
         let refusal = bench
             .store_at(&broken)
