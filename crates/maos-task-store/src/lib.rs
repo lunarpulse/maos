@@ -63,4 +63,4 @@ pub use model::{
     StoredState, TaskView, FAILURE_REASONS, HALT_RESOLUTIONS,
 };
 pub use seal::{Kind, SealKeys, SEAL_VERSION};
-pub use store::{StoreConfig, TaskStore};
+pub use store::{StoreConfig, TaskStore, DB_FILE};

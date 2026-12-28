@@ -26,7 +26,7 @@ use crate::schema;
 use crate::seal::SealKeys;
 use crate::trace::TraceSink;
 
-pub(crate) const DB_FILE: &str = "task-store.sqlite3";
+pub const DB_FILE: &str = "task-store.sqlite3";
 const LOCK_FILE: &str = "task-store.lock";
 const MARKER_FILE: &str = "task-store.marker";
 const MARKER_HEADER: &str = "maos.task-store.marker.v1";
