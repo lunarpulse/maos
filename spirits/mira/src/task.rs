@@ -322,6 +322,16 @@ impl<'de> Deserialize<'de> for ModelReply {
     }
 }
 
+/// Whether `text` is an `AnomalySignal` JSON a task answers with no completion at all: it parses and passes
+/// `check_signal`, the same test `extract_signal` makes before it ever considers an inference port. A text that is
+/// not (free text, a malformed or abstaining body) needs inference and is never this.
+#[must_use]
+pub fn is_signal_text(text: &str) -> bool {
+    serde_json::from_str::<AnomalySignal>(text.trim())
+        .ok()
+        .is_some_and(|signal| check_signal(signal).is_ok())
+}
+
 /// What a task text stands for: the `AnomalySignal` JSON itself (its optional fields may be
 /// omitted; no completion), else one completion whose reply must be a strict six-field signal
 /// object or a typed abstention. No fence, wrapper, unknown, duplicate or mistyped field.

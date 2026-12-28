@@ -69,6 +69,9 @@ pub struct Task {
     pub timestamp: Option<String>,
     pub artifacts: Vec<Artifact>,
     pub history: Vec<HistoryMessage>,
+    /// The task's `metadata` object on the wire (A2A v1.0 `Task.metadata`): extra, optional facts such as the
+    /// idempotency replay window. `None` omits the field.
+    pub metadata: Option<Value>,
 }
 
 fn text_parts(parts: &[String]) -> Value {
@@ -106,6 +109,9 @@ impl Task {
                         .collect(),
                 ),
             );
+        }
+        if let Some(metadata) = &self.metadata {
+            task.insert("metadata".into(), metadata.clone());
         }
         if !self.history.is_empty() {
             task.insert(

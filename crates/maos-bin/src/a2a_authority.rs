@@ -51,6 +51,9 @@ pub enum AuthorityRefusal {
     Consent(ConsentRefusalKind),
     /// The [`Authorized`] presented was granted for a different intent.
     WrongIntent,
+    /// The task store could not be read (fenced, unreadable, key down): a read is never answered as
+    /// "no such task" (Story 43.3).
+    StoreUnavailable,
 }
 
 /// A request that passed the shared consent entry. Only [`A2aAuthority::authorize`] makes
@@ -180,6 +183,11 @@ impl A2aAuthority {
             .accept_peer(&auth.peer, &auth.spirit, text, message_id))
     }
 
+    /// The peer was handed the acceptance answer for `task_id` (the ordering trace's `acknowledge`).
+    pub fn acknowledged(&self, task_id: &str) {
+        self.tasks.acknowledged(task_id);
+    }
+
     /// The state of a task this `a2a-task:send` grant just minted, so a blocking `SendMessage`
     /// can answer with it. It is the peer's own task on the authorized alias, else `None`;
     /// it grants no read of any other task (that needs an `a2a-task:read` grant).
@@ -195,6 +203,7 @@ impl A2aAuthority {
         Ok(self
             .tasks
             .get_for_peer(&auth.peer, task_id)
+            .map_err(|_| AuthorityRefusal::StoreUnavailable)?
             .filter(|record| record.spirit_id == auth.spirit))
     }
 
@@ -211,6 +220,7 @@ impl A2aAuthority {
         Ok(self
             .tasks
             .get_for_peer(&auth.peer, task_id)
+            .map_err(|_| AuthorityRefusal::StoreUnavailable)?
             .filter(|record| record.spirit_id == auth.spirit))
     }
 
@@ -220,7 +230,10 @@ impl A2aAuthority {
     /// `WrongIntent` if `auth` is not an `a2a-task:read` grant.
     pub fn list_tasks(&self, auth: &Authorized) -> Result<Vec<TaskRecord>, AuthorityRefusal> {
         Self::check(auth, INTENT_READ)?;
-        let mut records = self.tasks.list_for_peer(&auth.peer);
+        let mut records = self
+            .tasks
+            .list_for_peer(&auth.peer)
+            .map_err(|_| AuthorityRefusal::StoreUnavailable)?;
         records.retain(|record| record.spirit_id == auth.spirit);
         Ok(records)
     }
@@ -239,6 +252,7 @@ impl A2aAuthority {
         let owned = self
             .tasks
             .get_for_peer(&auth.peer, task_id)
+            .map_err(|_| AuthorityRefusal::StoreUnavailable)?
             .is_some_and(|record| record.spirit_id == auth.spirit);
         Ok(if owned {
             CancelOutcome::NotCancelable

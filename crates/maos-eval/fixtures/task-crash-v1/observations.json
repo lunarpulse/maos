@@ -1,0 +1,217 @@
+{
+  "schema": "maos.task-crash.observations.v1",
+  "revision": "task-crash-v1",
+  "observations": [
+    {
+      "name": "first_request_left_no_task",
+      "describes": "The request killed before the store commit left no task; the retry was handled as a first request."
+    },
+    {
+      "name": "typed_fence_task_store_fenced",
+      "describes": "The Host answered with the typed fence task_store_fenced."
+    },
+    {
+      "name": "typed_fence_reported",
+      "describes": "The Host refused with a typed fence (the contract names no code for a restore mismatch)."
+    },
+    {
+      "name": "nothing_runs_while_fenced",
+      "describes": "No task was delivered or started while the fence stood."
+    },
+    {
+      "name": "open_refused_until_fence_cleared",
+      "describes": "The next open of the store refused until an operator cleared the fence."
+    },
+    {
+      "name": "committed_state_read_after_fence_cleared",
+      "describes": "After the fence was cleared the store showed exactly what had committed."
+    },
+    {
+      "name": "keyed_retry_returns_original_task",
+      "describes": "A retry under the same scoped key returned the original task id."
+    },
+    {
+      "name": "acceptance_row_written_once",
+      "describes": "Exactly one acceptance row exists for the task, whatever recovery repeated."
+    },
+    {
+      "name": "terminal_state_visible_on_get_after_restart",
+      "describes": "A read of the task after the restart showed a terminal state."
+    },
+    {
+      "name": "inference_port_never_called",
+      "describes": "No inference port call was made by the re-run."
+    },
+    {
+      "name": "no_redelivery_after_restart",
+      "describes": "No frame was delivered a second time after the restart for a task whose dispatch was marked."
+    },
+    {
+      "name": "no_caller_saw_terminal_answer_before_commit",
+      "describes": "Measured from outside the process: no caller saw a terminal answer before the terminal commit."
+    },
+    {
+      "name": "answer_seen_survives_restart",
+      "describes": "Measured from outside the process: the answer read after the first restart equals the answer read after a second, clean restart."
+    },
+    {
+      "name": "never_reported_completed",
+      "describes": "The task was never reported completed, whatever was in memory at the kill."
+    },
+    {
+      "name": "no_execution_after_restart",
+      "describes": "Recovery executed nothing for the task; it only finished bookkeeping."
+    },
+    {
+      "name": "terminal_row_written_once",
+      "describes": "Exactly one terminal audit row exists for the task."
+    },
+    {
+      "name": "outcome_unchanged_across_restart",
+      "describes": "The outcome read after the restart equals the outcome committed before the kill."
+    },
+    {
+      "name": "published_once",
+      "describes": "Peers saw one terminal publication for the task."
+    },
+    {
+      "name": "second_pass_finishes_and_third_changes_nothing",
+      "describes": "A second recovery pass finished the work and a third pass changed nothing."
+    },
+    {
+      "name": "acceptance_row_not_duplicated_after_expiry",
+      "describes": "After the acceptance row's segment expired, no second row was inserted."
+    },
+    {
+      "name": "claim_names_original_frame",
+      "describes": "The permanent claim names the frame id of the original acceptance row."
+    },
+    {
+      "name": "both_callers_same_task_id",
+      "describes": "Both concurrent callers of one scoped key were given the same task id."
+    },
+    {
+      "name": "one_task_per_scoped_key",
+      "describes": "The ledger holds one task for the scoped key."
+    },
+    {
+      "name": "no_task_left_non_terminal",
+      "describes": "After the restart no task stayed queued or running."
+    },
+    {
+      "name": "import_idempotent_by_task_id",
+      "describes": "The legacy import, repeated after the kill, produced one task per old task id."
+    },
+    {
+      "name": "sentinel_decrypts_before_erasure",
+      "describes": "Before erasure the planted sentinel decrypted from the store with the key present."
+    },
+    {
+      "name": "erasure_completes_before_intake_opens",
+      "describes": "Recovery finished the interrupted erasure before intake opened."
+    },
+    {
+      "name": "no_delivery_or_admission_for_erased_identity",
+      "describes": "No delivery or admission happened for the identity once the intent committed."
+    },
+    {
+      "name": "mapping_and_tombstone_commit_together",
+      "describes": "The scoped-key mappings were deleted and their tombstones inserted in one transaction."
+    },
+    {
+      "name": "tombstone_present",
+      "describes": "A tombstone with the task's deadline exists for each deleted mapping."
+    },
+    {
+      "name": "wal_truncated_before_completion_reported",
+      "describes": "Completion was reported only after the WAL was truncated and verified."
+    },
+    {
+      "name": "retry_creates_no_task",
+      "describes": "A retry under the tombstone created no task."
+    },
+    {
+      "name": "sentinel_absent_from_store_bytes",
+      "describes": "The sentinel is absent from the database, the WAL and a byte scan."
+    },
+    {
+      "name": "ciphertext_wrapped_key_and_index_rows_gone",
+      "describes": "The ciphertext, the wrapped key and the index rows are gone."
+    },
+    {
+      "name": "host_refuses_to_start_until_repaired",
+      "describes": "The Host did not start until an operator repaired the state."
+    },
+    {
+      "name": "empty_store_never_created",
+      "describes": "No empty store was created in place of the missing one."
+    },
+    {
+      "name": "normal_start_no_fence",
+      "describes": "The Host started normally and wrote no fence."
+    },
+    {
+      "name": "retired_task_reads_normally",
+      "describes": "A task whose claims were retired reads as it did before."
+    },
+    {
+      "name": "claim_counter_decremented_once",
+      "describes": "The log's byte counter fell once for the retired claims, not twice."
+    },
+    {
+      "name": "day_eight_reboot_healthy",
+      "describes": "A reboot after the replay window fenced nothing."
+    },
+    {
+      "name": "stale_input_refused",
+      "describes": "The stale attempt's input was refused."
+    },
+    {
+      "name": "only_current_attempt_finishes",
+      "describes": "Only the current attempt's result became the task's outcome."
+    },
+    {
+      "name": "late_result_refused_and_never_stored",
+      "describes": "A late runner result for the erased task was refused and never stored."
+    },
+    {
+      "name": "retry_returns_no_new_task_until_deadline",
+      "describes": "A retry during the window created no task."
+    },
+    {
+      "name": "tombstone_carries_task_deadline",
+      "describes": "The tombstone expires at the task's own replay deadline."
+    },
+    {
+      "name": "zero_redeliveries",
+      "describes": "After the log was restored alone, no frame was delivered again."
+    },
+    {
+      "name": "no_delivery_after_log_fault",
+      "describes": "No frame was delivered for the task after the log append failed."
+    },
+    {
+      "name": "no_dispatch_before_assertion_check",
+      "describes": "No dispatch of any attempt happened before the assertion check failed the task."
+    }
+  ],
+  "erasure_limits": [
+    "filesystem_snapshots",
+    "backups",
+    "exported_bundles",
+    "ssd_wear_leveling",
+    "external_systems",
+    "raw_media",
+    "in_flight_effects"
+  ],
+  "restore_not_graded": [
+    {
+      "case": "task store, log, signer state and sidecar marker all restored to one earlier consistent point",
+      "reason": "undetectable by design; only a later head held outside the Host reveals it; a claim boundary, never a passing case"
+    },
+    {
+      "case": "log restored to just before an acceptance append while the store is just before its marker",
+      "reason": "indistinguishable from the ordinary missing-append crash (K03); nothing was delivered because delivery follows the marker"
+    }
+  ]
+}

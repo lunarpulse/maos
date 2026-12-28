@@ -368,6 +368,9 @@ def _environment(mode):
     # against run 38986836808 (bin-delegated green 2/2). So its live substrate
     # and its evidence binding pass through.
     names.update(key for key in os.environ if key.startswith("MAOS_TEST_POSTGRES"))
+    # 43.12: the digest-pinned cvc5 the policy-check tests drive (absolute path, set by the
+    # provisioning step); without it the real-solver tests fail in CI by design.
+    names.add("POLICY_CHECK_CVC5")
     names.update(("MAOS_AUDIT_KEY", "GITHUB_SHA", "GITHUB_RUN_ID", "GITHUB_RUN_ATTEMPT", "GITHUB_STEP_SUMMARY"))
     names.update((
         "MAOS_T3_RUNTIME", "MAOS_T3_IMAGE_LOCK_PATH",

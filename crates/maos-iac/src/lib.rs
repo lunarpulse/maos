@@ -10,6 +10,13 @@
 //! Transparency Log adapter, DRR fairness scheduler, distillate envelope,
 //! orchestrator dispatch, and channel-class table.
 
+#[cfg(all(feature = "crash-points", not(debug_assertions)))]
+compile_error!(
+    "crash-points is for the debug builds of the crash harness and MUST NOT ship in release builds"
+);
+
 pub mod adapter;
+#[cfg(feature = "crash-points")]
+pub mod crash;
 
 pub use adapter::*;

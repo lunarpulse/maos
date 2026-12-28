@@ -14,7 +14,7 @@
 //!   `halt_flow.submit_resolution(` (drops actor and operation id) — red:
 //!   `the_halt_resolution_row_names_the_authenticated_actor_and_the_operation`.
 //! * `operator_door.rs`, `replayed_ask`: `if !receipt.receipt_complete {` → `if false {`
-//!   — red: `a_keyed_ask_whose_receipt_failed_is_never_replayed_as_completed_live_or_after_restart`.
+//!   — red: `a_keyed_ask_whose_receipt_failed_is_replayed_by_its_own_row_live_and_after_restart`.
 //! * `shell_host.rs`, the `ReceiptMissing` arm: `if handler_outcome == "completed" {` → `if true {`
 //!   — red: `a_rejected_clarification_with_a_missing_receipt_is_not_reported_as_applied`.
 //! * `operator_wiring.rs`, `RuntimeVerifier::verify`: `OperatorVerifyFailure::Unavailable =>
@@ -287,7 +287,7 @@ fn ask(key: &str) -> OperatorCommand {
 }
 
 #[test]
-fn a_keyed_ask_whose_receipt_failed_is_never_replayed_as_completed_live_or_after_restart() {
+fn a_keyed_ask_whose_receipt_failed_is_replayed_by_its_own_row_live_and_after_restart() {
     let rig = sso_rig(permit(&alice(), "task.ask", &format!("spirit:{SPIRIT}")));
     let (first_tasks, first_turns) = install_log_tasks(&rig);
 
@@ -303,27 +303,28 @@ fn a_keyed_ask_whose_receipt_failed_is_never_replayed_as_completed_live_or_after
         first_turns.runs.load(Ordering::SeqCst) == 1
     });
     rig.drain();
-    let missing = SubmitOutcome::Completed(OperatorOutcome::ReceiptMissing {
-        operation_id: operation_id.clone(),
-        handler_outcome: "completed".into(),
-    });
-
-    // A live retry (receipt still missing) is the same failure about the ORIGINAL operation,
-    // never a success, never a second task.
-    assert_eq!(
+    // Design change (Story 43.3): the store, not the audit trail, owns the key, so a retry no longer
+    // repeats the missing-receipt failure. It is a replay of the ORIGINAL task and operation, it
+    // writes its own completion row, and it never queues a second task.
+    let check = |outcome: SubmitOutcome, path: &str| {
+        let SubmitOutcome::Completed(OperatorOutcome::Completed(replayed)) = outcome else {
+            panic!("{path}: the retry is a replay, got {outcome:?}");
+        };
+        assert_eq!(replayed["replayed"], true, "{path}");
+        assert_eq!(replayed["operation_id"], operation_id.as_str(), "{path}");
+    };
+    check(
         maos_control::submit_and_wait(&*rig.port, &alice(), ask("k-1")),
-        missing
+        "live",
     );
     assert_eq!(first_turns.runs.load(Ordering::SeqCst), 1);
-    assert_eq!(rig.submits(), 1, "the retry is answered at admission");
 
     // After a restart (a registry that remembers nothing) the same key still finds its task.
     first_tasks.shutdown();
     let (_second_tasks, second_turns) = install_log_tasks(&rig);
-    assert_eq!(
+    check(
         maos_control::submit_and_wait(&*rig.port, &alice(), ask("k-1")),
-        missing,
-        "restart replay distinguishes accepted-with-missing-receipt"
+        "restart",
     );
     std::thread::sleep(std::time::Duration::from_millis(300));
     assert_eq!(
@@ -356,8 +357,8 @@ fn a_completed_ask_replays_with_its_state_and_original_operation_live_and_after_
             "{path}: state field: {replayed}"
         );
     };
-    let CommandAdmission::Replayed(OperatorOutcome::Completed(live)) =
-        rig.door.admit(&alice(), &ask("k-2"))
+    let SubmitOutcome::Completed(OperatorOutcome::Completed(live)) =
+        maos_control::submit_and_wait(&*rig.port, &alice(), ask("k-2"))
     else {
         panic!("live replay");
     };
@@ -365,8 +366,8 @@ fn a_completed_ask_replays_with_its_state_and_original_operation_live_and_after_
 
     first_tasks.shutdown();
     let (_second_tasks, second_turns) = install_log_tasks(&rig);
-    let CommandAdmission::Replayed(OperatorOutcome::Completed(restarted)) =
-        rig.door.admit(&alice(), &ask("k-2"))
+    let SubmitOutcome::Completed(OperatorOutcome::Completed(restarted)) =
+        maos_control::submit_and_wait(&*rig.port, &alice(), ask("k-2"))
     else {
         panic!("restart replay");
     };

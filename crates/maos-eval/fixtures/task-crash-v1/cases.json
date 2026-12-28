@@ -1,0 +1,1845 @@
+{
+  "schema": "maos.task-crash.cases.v1",
+  "revision": "task-crash-v1",
+  "contract_version": "0.4.1",
+  "rulings": {
+    "OD-1": "B",
+    "OD-2": "B",
+    "OD-3": "A",
+    "decided": "2026-12-24"
+  },
+  "outcome_vocabulary": {
+    "terminal": [
+      "completed",
+      "halted",
+      "orphaned"
+    ],
+    "failed_reasons": [
+      "interrupted_effect_unknown",
+      "retry_exhausted",
+      "accept_audit_unavailable",
+      "dispatch_evidence_unavailable",
+      "assertion_not_replayable",
+      "legacy_interrupted",
+      "dispatch_refused",
+      "session_ended",
+      "spirit_unloaded",
+      "spirit_quarantined",
+      "reply_unavailable",
+      "erased"
+    ]
+  },
+  "entries": [
+    {
+      "id": "K01",
+      "case": "K01",
+      "variant": null,
+      "point": "task_store.accept.before_commit",
+      "story": "43.3",
+      "contract_test": "task_crash::k01_kill_before_store_commit",
+      "grading": "ids",
+      "class": "installed.*",
+      "safe_classes": [],
+      "effect_receiver": false,
+      "setup": null,
+      "tasks": [
+        {
+          "label": "t1",
+          "required": true,
+          "ack": "required",
+          "permitted": [
+            "completed"
+          ],
+          "deliveries": 1,
+          "attempts": 1
+        }
+      ],
+      "observations": [
+        "first_request_left_no_task"
+      ],
+      "today": {
+        "runs": false,
+        "trigger": null,
+        "stands_in": null,
+        "reason": "needs the crash-point hook task_store.accept.before_commit, which no code declares on this revision"
+      },
+      "note": "t1 is the retried request; the request killed before the commit left no task and no acknowledgement"
+    },
+    {
+      "id": "K02",
+      "case": "K02",
+      "variant": null,
+      "point": "task_store.commit.sync_fault",
+      "story": "43.2",
+      "contract_test": "task_crash::k02_ambiguous_accept_commit_fences",
+      "grading": "ids",
+      "class": "installed.*",
+      "safe_classes": [],
+      "effect_receiver": false,
+      "setup": null,
+      "tasks": [
+        {
+          "label": "t1",
+          "required": false,
+          "ack": "never",
+          "permitted": [
+            "completed"
+          ],
+          "deliveries": 1,
+          "attempts": 1
+        }
+      ],
+      "observations": [
+        "typed_fence_task_store_fenced",
+        "nothing_runs_while_fenced",
+        "open_refused_until_fence_cleared",
+        "committed_state_read_after_fence_cleared"
+      ],
+      "today": {
+        "runs": false,
+        "trigger": null,
+        "stands_in": null,
+        "reason": "needs the crash-point hook task_store.commit.sync_fault, which no code declares on this revision"
+      },
+      "note": "the commit is uncertain: t1 may or may not be in the ledger, and if it is it runs after the fence is cleared"
+    },
+    {
+      "id": "K03",
+      "case": "K03",
+      "variant": null,
+      "point": "accept.after_store_commit",
+      "story": "43.4",
+      "contract_test": "task_crash::k03_kill_after_store_commit_before_acceptance_row",
+      "grading": "ids",
+      "class": "installed.*",
+      "safe_classes": [],
+      "effect_receiver": false,
+      "setup": null,
+      "tasks": [
+        {
+          "label": "t1",
+          "required": true,
+          "ack": "required",
+          "permitted": [
+            "completed"
+          ],
+          "deliveries": 1,
+          "attempts": 1
+        }
+      ],
+      "observations": [
+        "keyed_retry_returns_original_task",
+        "acceptance_row_written_once"
+      ],
+      "today": {
+        "runs": false,
+        "trigger": null,
+        "stands_in": null,
+        "reason": "needs the crash-point hook accept.after_store_commit, which no code declares on this revision"
+      },
+      "note": "the caller retries under its key after the restart and is acknowledged"
+    },
+    {
+      "id": "K04",
+      "case": "K04",
+      "variant": null,
+      "point": "audit.append_once.before_commit",
+      "story": "43.4",
+      "contract_test": "task_crash::k04_kill_inside_acceptance_append",
+      "grading": "ids",
+      "class": "installed.*",
+      "safe_classes": [],
+      "effect_receiver": false,
+      "setup": null,
+      "tasks": [
+        {
+          "label": "t1",
+          "required": true,
+          "ack": "never",
+          "permitted": [
+            "completed"
+          ],
+          "deliveries": 1,
+          "attempts": 1
+        }
+      ],
+      "observations": [
+        "acceptance_row_written_once"
+      ],
+      "today": {
+        "runs": false,
+        "trigger": null,
+        "stands_in": null,
+        "reason": "needs the crash-point hook audit.append_once.before_commit, which no code declares on this revision"
+      },
+      "note": "no retry: a committed task nobody saw acknowledged is in the denominator and must reach one outcome"
+    },
+    {
+      "id": "K05",
+      "case": "K05",
+      "variant": null,
+      "point": "audit.append_once.after_commit",
+      "story": "43.4",
+      "contract_test": "task_crash::k05_kill_after_acceptance_row_before_marker",
+      "grading": "ids",
+      "class": "installed.*",
+      "safe_classes": [],
+      "effect_receiver": false,
+      "setup": null,
+      "tasks": [
+        {
+          "label": "t1",
+          "required": true,
+          "ack": "required",
+          "permitted": [
+            "completed"
+          ],
+          "deliveries": 1,
+          "attempts": 1
+        }
+      ],
+      "observations": [
+        "keyed_retry_returns_original_task",
+        "acceptance_row_written_once"
+      ],
+      "today": {
+        "runs": false,
+        "trigger": null,
+        "stands_in": null,
+        "reason": "needs the crash-point hook audit.append_once.after_commit, which no code declares on this revision"
+      },
+      "note": "the caller retries under its key after the restart and is acknowledged"
+    },
+    {
+      "id": "K06",
+      "case": "K06",
+      "variant": null,
+      "point": "accept.after_marker",
+      "story": "43.4",
+      "contract_test": "task_crash::k06_kill_after_marker_before_enqueue",
+      "grading": "ids",
+      "class": "installed.*",
+      "safe_classes": [],
+      "effect_receiver": false,
+      "setup": null,
+      "tasks": [
+        {
+          "label": "t1",
+          "required": true,
+          "ack": "never",
+          "permitted": [
+            "completed"
+          ],
+          "deliveries": 1,
+          "attempts": 1
+        }
+      ],
+      "observations": [
+        "acceptance_row_written_once"
+      ],
+      "today": {
+        "runs": false,
+        "trigger": null,
+        "stands_in": null,
+        "reason": "needs the crash-point hook accept.after_marker, which no code declares on this revision"
+      },
+      "note": "no retry: committed, never acknowledged, still in the denominator"
+    },
+    {
+      "id": "K07",
+      "case": "K07",
+      "variant": null,
+      "point": "accept.after_response",
+      "story": "43.3",
+      "contract_test": "task_crash::k07_kill_after_acknowledgement",
+      "grading": "ids",
+      "class": "installed.*",
+      "safe_classes": [],
+      "effect_receiver": false,
+      "setup": null,
+      "tasks": [
+        {
+          "label": "t1",
+          "required": true,
+          "ack": "required",
+          "permitted": [
+            "completed"
+          ],
+          "deliveries": 1,
+          "attempts": 1
+        }
+      ],
+      "observations": [
+        "terminal_state_visible_on_get_after_restart"
+      ],
+      "today": {
+        "runs": true,
+        "trigger": "accept_row",
+        "stands_in": "the client holds the acknowledgement and the harness kills as soon as the accept row is readable; the exact point (after the response) cannot be told from outside on this revision",
+        "reason": null
+      },
+      "note": "the hook stops the process after the response is written and before the enqueue wakes the pump, so no attempt exists"
+    },
+    {
+      "id": "K08",
+      "case": "K08",
+      "variant": null,
+      "point": "attempt.after_begin_commit",
+      "story": "43.8",
+      "contract_test": "task_crash::k08_kill_after_attempt_row_before_dispatch_marker",
+      "grading": "ids",
+      "class": "installed.*",
+      "safe_classes": [],
+      "effect_receiver": false,
+      "setup": null,
+      "tasks": [
+        {
+          "label": "t1",
+          "required": true,
+          "ack": "required",
+          "permitted": [
+            "completed"
+          ],
+          "deliveries": 1,
+          "attempts": 1
+        }
+      ],
+      "observations": [],
+      "today": {
+        "runs": false,
+        "trigger": null,
+        "stands_in": null,
+        "reason": "needs the crash-point hook attempt.after_begin_commit, which no code declares on this revision"
+      }
+    },
+    {
+      "id": "K09",
+      "case": "K09",
+      "variant": null,
+      "point": "dispatch.after_marker",
+      "story": "43.8",
+      "contract_test": "task_crash::k09_native_signal_task_killed_after_claim_is_rerun_once_without_inference",
+      "grading": "ids",
+      "class": "native.mira.peer_signal",
+      "safe_classes": [
+        "native.mira.peer_signal"
+      ],
+      "effect_receiver": false,
+      "setup": null,
+      "tasks": [
+        {
+          "label": "t1",
+          "required": true,
+          "ack": "required",
+          "permitted": [
+            "completed"
+          ],
+          "deliveries": 1,
+          "attempts": 1
+        }
+      ],
+      "observations": [
+        "inference_port_never_called"
+      ],
+      "today": {
+        "runs": false,
+        "trigger": null,
+        "stands_in": null,
+        "reason": "needs the crash-point hook dispatch.after_marker, which no code declares on this revision; the replay-safe list and a class declaration exist only from story 43.5"
+      }
+    },
+    {
+      "id": "K10",
+      "case": "K10",
+      "variant": null,
+      "point": "dispatch.after_marker",
+      "story": "43.8",
+      "contract_test": "task_crash::k10_installed_task_killed_after_claim_fails",
+      "grading": "ids",
+      "class": "installed.*",
+      "safe_classes": [],
+      "effect_receiver": false,
+      "setup": null,
+      "tasks": [
+        {
+          "label": "t1",
+          "required": true,
+          "ack": "required",
+          "permitted": [
+            "failed:interrupted_effect_unknown"
+          ],
+          "deliveries": 0,
+          "attempts": 0
+        }
+      ],
+      "observations": [
+        "no_redelivery_after_restart"
+      ],
+      "today": {
+        "runs": false,
+        "trigger": null,
+        "stands_in": null,
+        "reason": "needs the crash-point hook dispatch.after_marker, which no code declares on this revision"
+      }
+    },
+    {
+      "id": "K11/installed_unknown",
+      "case": "K11",
+      "variant": "installed_unknown",
+      "point": "runner.mid_turn",
+      "story": "43.8",
+      "contract_test": "task_crash::k11_kill_mid_turn_by_class",
+      "grading": "ids",
+      "class": "installed.*",
+      "safe_classes": [],
+      "effect_receiver": false,
+      "setup": null,
+      "tasks": [
+        {
+          "label": "t1",
+          "required": true,
+          "ack": "required",
+          "permitted": [
+            "failed:interrupted_effect_unknown"
+          ],
+          "deliveries": 1,
+          "attempts": 1
+        }
+      ],
+      "observations": [
+        "no_redelivery_after_restart"
+      ],
+      "today": {
+        "runs": true,
+        "trigger": "assignment_row",
+        "stands_in": "the runner is frozen with SIGSTOP once the session is warm, the task is asked, and the harness kills as soon as the TaskAssign row is readable: a turn is running and unanswered",
+        "reason": null
+      }
+    },
+    {
+      "id": "K11/native_peer_signal",
+      "case": "K11",
+      "variant": "native_peer_signal",
+      "point": "runner.mid_turn",
+      "story": "43.8",
+      "contract_test": "task_crash::k11_kill_mid_turn_by_class",
+      "grading": "ids",
+      "class": "native.mira.peer_signal",
+      "safe_classes": [
+        "native.mira.peer_signal"
+      ],
+      "effect_receiver": false,
+      "setup": null,
+      "tasks": [
+        {
+          "label": "t1",
+          "required": true,
+          "ack": "required",
+          "permitted": [
+            "completed"
+          ],
+          "deliveries": 2,
+          "attempts": 2
+        }
+      ],
+      "observations": [
+        "inference_port_never_called"
+      ],
+      "today": {
+        "runs": false,
+        "trigger": null,
+        "stands_in": null,
+        "reason": "needs the crash-point hook runner.mid_turn, which no code declares on this revision; a peer signal task needs an A2A peer and the replay-safe list of story 43.5"
+      }
+    },
+    {
+      "id": "K12/peer_signal_safe",
+      "case": "K12",
+      "variant": "peer_signal_safe",
+      "point": "reply.after_reply_row",
+      "story": "43.8",
+      "contract_test": "task_crash::k12_kill_after_reply_row_before_terminal",
+      "grading": "ids",
+      "class": "native.mira.peer_signal",
+      "safe_classes": [
+        "native.mira.peer_signal"
+      ],
+      "effect_receiver": false,
+      "setup": null,
+      "tasks": [
+        {
+          "label": "t1",
+          "required": true,
+          "ack": "required",
+          "permitted": [
+            "completed"
+          ],
+          "deliveries": 2,
+          "attempts": 2
+        }
+      ],
+      "observations": [
+        "no_caller_saw_terminal_answer_before_commit",
+        "inference_port_never_called"
+      ],
+      "today": {
+        "runs": false,
+        "trigger": null,
+        "stands_in": null,
+        "reason": "needs the crash-point hook reply.after_reply_row, which no code declares on this revision; a peer signal task needs an A2A peer and the replay-safe list of story 43.5"
+      }
+    },
+    {
+      "id": "K12/unsafe_class",
+      "case": "K12",
+      "variant": "unsafe_class",
+      "point": "reply.after_reply_row",
+      "story": "43.8",
+      "contract_test": "task_crash::k12_kill_after_reply_row_before_terminal",
+      "grading": "ids",
+      "class": "installed.*",
+      "safe_classes": [],
+      "effect_receiver": false,
+      "setup": null,
+      "tasks": [
+        {
+          "label": "t1",
+          "required": true,
+          "ack": "required",
+          "permitted": [
+            "failed:interrupted_effect_unknown"
+          ],
+          "deliveries": 1,
+          "attempts": 1
+        }
+      ],
+      "observations": [
+        "no_caller_saw_terminal_answer_before_commit"
+      ],
+      "today": {
+        "runs": true,
+        "trigger": "reply_row",
+        "stands_in": "the harness kills as soon as the reply row of the task is readable; the terminal commit of this revision is a later, separate step",
+        "reason": null
+      }
+    },
+    {
+      "id": "K13",
+      "case": "K13",
+      "variant": null,
+      "point": "terminal.before_commit",
+      "story": "43.8",
+      "contract_test": "task_crash::k13_unsafe_turn_halt_and_reply_then_kill_never_completed",
+      "grading": "ids",
+      "class": "native.mira.operator_turn",
+      "safe_classes": [],
+      "effect_receiver": false,
+      "setup": null,
+      "tasks": [
+        {
+          "label": "t1",
+          "required": true,
+          "ack": "required",
+          "permitted": [
+            "failed:interrupted_effect_unknown"
+          ],
+          "deliveries": 1,
+          "attempts": 1
+        }
+      ],
+      "observations": [
+        "never_reported_completed"
+      ],
+      "today": {
+        "runs": false,
+        "trigger": null,
+        "stands_in": null,
+        "reason": "needs the crash-point hook terminal.before_commit, which no code declares on this revision"
+      },
+      "note": "a halt and a reply exist only in memory at the kill; recovery fails the task and never completes it"
+    },
+    {
+      "id": "K14",
+      "case": "K14",
+      "variant": null,
+      "point": "terminal.sync_fault",
+      "story": "43.6",
+      "contract_test": "task_crash::k14_ambiguous_terminal_commit_fences",
+      "grading": "ids",
+      "class": "installed.*",
+      "safe_classes": [],
+      "effect_receiver": false,
+      "setup": null,
+      "tasks": [
+        {
+          "label": "t1",
+          "required": true,
+          "ack": "required",
+          "permitted": [
+            "completed",
+            "failed:interrupted_effect_unknown"
+          ],
+          "deliveries": 1,
+          "attempts": 1
+        }
+      ],
+      "observations": [
+        "typed_fence_task_store_fenced",
+        "open_refused_until_fence_cleared"
+      ],
+      "today": {
+        "runs": false,
+        "trigger": null,
+        "stands_in": null,
+        "reason": "needs the crash-point hook terminal.sync_fault, which no code declares on this revision"
+      },
+      "note": "the terminal commit is uncertain: either it landed (completed) or it did not and the reply row existed"
+    },
+    {
+      "id": "K15/completed",
+      "case": "K15",
+      "variant": "completed",
+      "point": "terminal.after_commit",
+      "story": "43.6",
+      "contract_test": "task_crash::k15_kill_after_terminal_commit_before_terminal_row",
+      "grading": "ids",
+      "class": "installed.*",
+      "safe_classes": [],
+      "effect_receiver": false,
+      "setup": null,
+      "tasks": [
+        {
+          "label": "t1",
+          "required": true,
+          "ack": "required",
+          "permitted": [
+            "completed"
+          ],
+          "deliveries": 1,
+          "attempts": 1
+        }
+      ],
+      "observations": [
+        "no_execution_after_restart",
+        "terminal_row_written_once",
+        "outcome_unchanged_across_restart",
+        "no_caller_saw_terminal_answer_before_commit",
+        "answer_seen_survives_restart"
+      ],
+      "today": {
+        "runs": false,
+        "trigger": null,
+        "stands_in": null,
+        "reason": "needs the crash-point hook terminal.after_commit, which no code declares on this revision"
+      }
+    },
+    {
+      "id": "K15/halted",
+      "case": "K15",
+      "variant": "halted",
+      "point": "terminal.after_commit",
+      "story": "43.6",
+      "contract_test": "task_crash::k15_kill_after_terminal_commit_before_terminal_row",
+      "grading": "ids",
+      "class": "installed.*",
+      "safe_classes": [],
+      "effect_receiver": false,
+      "setup": null,
+      "tasks": [
+        {
+          "label": "t1",
+          "required": true,
+          "ack": "required",
+          "permitted": [
+            "halted"
+          ],
+          "deliveries": 1,
+          "attempts": 1
+        }
+      ],
+      "observations": [
+        "no_execution_after_restart",
+        "terminal_row_written_once",
+        "outcome_unchanged_across_restart"
+      ],
+      "today": {
+        "runs": false,
+        "trigger": null,
+        "stands_in": null,
+        "reason": "needs the crash-point hook terminal.after_commit, which no code declares on this revision"
+      },
+      "note": "the task ended halted before the kill; a restart never turns a committed halt into anything else"
+    },
+    {
+      "id": "K15/failed",
+      "case": "K15",
+      "variant": "failed",
+      "point": "terminal.after_commit",
+      "story": "43.6",
+      "contract_test": "task_crash::k15_kill_after_terminal_commit_before_terminal_row",
+      "grading": "ids",
+      "class": "installed.*",
+      "safe_classes": [],
+      "effect_receiver": false,
+      "setup": null,
+      "tasks": [
+        {
+          "label": "t1",
+          "required": true,
+          "ack": "required",
+          "permitted": [
+            "failed:dispatch_refused"
+          ],
+          "deliveries": 0,
+          "attempts": 0
+        }
+      ],
+      "observations": [
+        "no_execution_after_restart",
+        "terminal_row_written_once",
+        "outcome_unchanged_across_restart"
+      ],
+      "today": {
+        "runs": false,
+        "trigger": null,
+        "stands_in": null,
+        "reason": "needs the crash-point hook terminal.after_commit, which no code declares on this revision"
+      },
+      "note": "the task ended failed (its dispatch was refused) before the kill; a restart never re-runs or upgrades a committed failure"
+    },
+    {
+      "id": "K16",
+      "case": "K16",
+      "variant": null,
+      "point": "audit.terminal_row.after_commit",
+      "story": "43.6",
+      "contract_test": "task_crash::k16_kill_after_terminal_row_before_marker",
+      "grading": "ids",
+      "class": "installed.*",
+      "safe_classes": [],
+      "effect_receiver": false,
+      "setup": null,
+      "tasks": [
+        {
+          "label": "t1",
+          "required": true,
+          "ack": "required",
+          "permitted": [
+            "completed"
+          ],
+          "deliveries": 1,
+          "attempts": 1
+        }
+      ],
+      "observations": [
+        "terminal_row_written_once",
+        "outcome_unchanged_across_restart"
+      ],
+      "today": {
+        "runs": false,
+        "trigger": null,
+        "stands_in": null,
+        "reason": "needs the crash-point hook audit.terminal_row.after_commit, which no code declares on this revision"
+      }
+    },
+    {
+      "id": "K17",
+      "case": "K17",
+      "variant": null,
+      "point": "publish.after_marker",
+      "story": "43.6",
+      "contract_test": "task_crash::k17_kill_after_terminal_before_publication",
+      "grading": "ids",
+      "class": "installed.*",
+      "safe_classes": [],
+      "effect_receiver": false,
+      "setup": null,
+      "tasks": [
+        {
+          "label": "t1",
+          "required": true,
+          "ack": "required",
+          "permitted": [
+            "completed"
+          ],
+          "deliveries": 1,
+          "attempts": 1
+        }
+      ],
+      "observations": [
+        "published_once",
+        "outcome_unchanged_across_restart",
+        "no_caller_saw_terminal_answer_before_commit",
+        "answer_seen_survives_restart"
+      ],
+      "today": {
+        "runs": false,
+        "trigger": null,
+        "stands_in": null,
+        "reason": "needs the crash-point hook publish.after_marker, which no code declares on this revision"
+      }
+    },
+    {
+      "id": "K18",
+      "case": "K18",
+      "variant": null,
+      "point": "recovery.mid_pass",
+      "story": "43.8",
+      "contract_test": "task_crash::k18_kill_inside_recovery_then_recover_twice",
+      "grading": "ids",
+      "class": "installed.*",
+      "safe_classes": [],
+      "effect_receiver": false,
+      "setup": null,
+      "tasks": [
+        {
+          "label": "t1",
+          "required": true,
+          "ack": "required",
+          "permitted": [
+            "completed"
+          ],
+          "deliveries": 1,
+          "attempts": 1
+        },
+        {
+          "label": "t2",
+          "required": true,
+          "ack": "required",
+          "permitted": [
+            "completed"
+          ],
+          "deliveries": 1,
+          "attempts": 1
+        },
+        {
+          "label": "t3",
+          "required": true,
+          "ack": "required",
+          "permitted": [
+            "failed:interrupted_effect_unknown"
+          ],
+          "deliveries": 1,
+          "attempts": 1
+        }
+      ],
+      "observations": [
+        "second_pass_finishes_and_third_changes_nothing"
+      ],
+      "today": {
+        "runs": false,
+        "trigger": null,
+        "stands_in": null,
+        "reason": "needs the crash-point hook recovery.mid_pass, which no code declares on this revision"
+      },
+      "note": "t1 accepted and never dispatched, t2 terminal with its row unwritten, t3 dispatched on an unsafe class"
+    },
+    {
+      "id": "K19",
+      "case": "K19",
+      "variant": null,
+      "point": "rotation.mid_seal_and_after_expiry",
+      "story": "43.4",
+      "contract_test": "task_crash::k19_rotation_and_expiry_between_kill_and_restart",
+      "grading": "ids",
+      "class": "installed.*",
+      "safe_classes": [],
+      "effect_receiver": false,
+      "setup": null,
+      "tasks": [
+        {
+          "label": "t1",
+          "required": true,
+          "ack": "required",
+          "permitted": [
+            "completed"
+          ],
+          "deliveries": 1,
+          "attempts": 1
+        }
+      ],
+      "observations": [
+        "acceptance_row_not_duplicated_after_expiry",
+        "claim_names_original_frame",
+        "keyed_retry_returns_original_task"
+      ],
+      "today": {
+        "runs": false,
+        "trigger": null,
+        "stands_in": null,
+        "reason": "needs the crash-point hook rotation.mid_seal_and_after_expiry, which no code declares on this revision"
+      }
+    },
+    {
+      "id": "K20",
+      "case": "K20",
+      "variant": null,
+      "point": "accept.after_store_commit",
+      "story": "43.3",
+      "contract_test": "task_crash::k20_concurrent_identical_requests_across_a_kill",
+      "grading": "ids",
+      "class": "installed.*",
+      "safe_classes": [],
+      "effect_receiver": false,
+      "setup": null,
+      "tasks": [
+        {
+          "label": "t1",
+          "required": true,
+          "ack": "required",
+          "permitted": [
+            "completed"
+          ],
+          "deliveries": 1,
+          "attempts": 1
+        }
+      ],
+      "observations": [
+        "both_callers_same_task_id",
+        "one_task_per_scoped_key"
+      ],
+      "today": {
+        "runs": true,
+        "trigger": "accept_row",
+        "stands_in": "two identical keyed asks are in flight, the harness kills as soon as an accept row is readable, then retries the key once after the restart",
+        "reason": null
+      }
+    },
+    {
+      "id": "K21",
+      "case": "K21",
+      "variant": null,
+      "point": "attempt.second_dispatch_marker_commit",
+      "story": "43.8",
+      "contract_test": "task_crash::k21_second_marked_dispatch_exhausts_retries",
+      "grading": "ids",
+      "class": "native.mira.peer_signal",
+      "safe_classes": [
+        "native.mira.peer_signal"
+      ],
+      "effect_receiver": false,
+      "setup": null,
+      "tasks": [
+        {
+          "label": "t1",
+          "required": true,
+          "ack": "required",
+          "permitted": [
+            "failed:retry_exhausted"
+          ],
+          "deliveries": 1,
+          "attempts": 1
+        }
+      ],
+      "observations": [],
+      "today": {
+        "runs": false,
+        "trigger": null,
+        "stands_in": null,
+        "reason": "needs the crash-point hook attempt.second_dispatch_marker_commit, which no code declares on this revision"
+      }
+    },
+    {
+      "id": "K22/installed_only",
+      "case": "K22",
+      "variant": "installed_only",
+      "point": "boot.no_runner",
+      "story": "43.8",
+      "contract_test": "task_crash::k22_restart_with_no_remaining_target",
+      "grading": "ids",
+      "class": "installed.*",
+      "safe_classes": [],
+      "effect_receiver": false,
+      "setup": {
+        "point": "accept.after_marker",
+        "note": "the task is committed, logged and marked, and the process stops before it is queued: no attempt exists, so the case that follows is deterministic"
+      },
+      "tasks": [
+        {
+          "label": "t1",
+          "required": true,
+          "ack": "required",
+          "permitted": [
+            "failed:spirit_unloaded"
+          ],
+          "deliveries": 0,
+          "attempts": 0
+        }
+      ],
+      "observations": [
+        "no_task_left_non_terminal"
+      ],
+      "today": {
+        "runs": false,
+        "trigger": null,
+        "stands_in": null,
+        "reason": "the harness has no verified way to hand a native Spirit a task through the door, so the task whose target disappears cannot be made; story 43.8 builds the recovery this variant grades"
+      }
+    },
+    {
+      "id": "K22/native_only",
+      "case": "K22",
+      "variant": "native_only",
+      "point": "boot.no_runner",
+      "story": "43.8",
+      "contract_test": "task_crash::k22_restart_with_no_remaining_target",
+      "grading": "ids",
+      "class": "installed.*",
+      "safe_classes": [],
+      "effect_receiver": false,
+      "setup": {
+        "point": "accept.after_marker",
+        "note": "the task is committed, logged and marked, and the process stops before it is queued: no attempt exists, so the case that follows is deterministic"
+      },
+      "tasks": [
+        {
+          "label": "t1",
+          "required": true,
+          "ack": "required",
+          "permitted": [
+            "failed:spirit_unloaded"
+          ],
+          "deliveries": 0,
+          "attempts": 0
+        }
+      ],
+      "observations": [
+        "no_task_left_non_terminal"
+      ],
+      "today": {
+        "runs": true,
+        "trigger": "accept_row",
+        "stands_in": "the harness kills as soon as the accept row of a task for the installed Spirit is readable, then restarts a cast that holds only the native Spirit, so the task's target is gone",
+        "reason": null
+      }
+    },
+    {
+      "id": "K22/no_target",
+      "case": "K22",
+      "variant": "no_target",
+      "point": "boot.no_runner",
+      "story": "43.8",
+      "contract_test": "task_crash::k22_restart_with_no_remaining_target",
+      "grading": "ids",
+      "class": "installed.*",
+      "safe_classes": [],
+      "effect_receiver": false,
+      "setup": {
+        "point": "accept.after_marker",
+        "note": "the task is committed, logged and marked, and the process stops before it is queued: no attempt exists, so the case that follows is deterministic"
+      },
+      "tasks": [
+        {
+          "label": "t1",
+          "required": true,
+          "ack": "required",
+          "permitted": [
+            "failed:spirit_unloaded"
+          ],
+          "deliveries": 0,
+          "attempts": 0
+        }
+      ],
+      "observations": [
+        "no_task_left_non_terminal"
+      ],
+      "today": {
+        "runs": false,
+        "trigger": null,
+        "stands_in": null,
+        "reason": "a Host with an empty cast is not known to start on this revision; story 43.8 builds the boot path this variant grades"
+      }
+    },
+    {
+      "id": "K23",
+      "case": "K23",
+      "variant": null,
+      "point": "migrate.mid_import",
+      "story": "43.3",
+      "contract_test": "task_crash::k23_kill_during_legacy_import",
+      "grading": "ids",
+      "class": "installed.*",
+      "safe_classes": [],
+      "effect_receiver": false,
+      "setup": null,
+      "tasks": [
+        {
+          "label": "l1",
+          "required": true,
+          "ack": "either",
+          "permitted": [
+            "completed"
+          ],
+          "deliveries": 1,
+          "attempts": 1
+        },
+        {
+          "label": "l2",
+          "required": true,
+          "ack": "either",
+          "permitted": [
+            "failed:legacy_interrupted"
+          ],
+          "deliveries": 0,
+          "attempts": 0
+        }
+      ],
+      "observations": [
+        "import_idempotent_by_task_id"
+      ],
+      "today": {
+        "runs": false,
+        "trigger": null,
+        "stands_in": null,
+        "reason": "needs the crash-point hook migrate.mid_import, which no code declares on this revision"
+      },
+      "note": "l1 and l2 were accepted by the previous binary; l1 has a terminal record, l2 only its accept row"
+    },
+    {
+      "id": "K24",
+      "case": "K24",
+      "variant": null,
+      "point": "erase.after_intent",
+      "story": "43.10",
+      "contract_test": "task_crash::k24_erase_kill_after_intent",
+      "grading": "ids",
+      "class": "installed.*",
+      "safe_classes": [],
+      "effect_receiver": false,
+      "setup": null,
+      "tasks": [
+        {
+          "label": "t1",
+          "required": true,
+          "ack": "required",
+          "permitted": [
+            "completed"
+          ],
+          "deliveries": 1,
+          "attempts": 1
+        }
+      ],
+      "observations": [
+        "sentinel_decrypts_before_erasure",
+        "erasure_completes_before_intake_opens",
+        "no_delivery_or_admission_for_erased_identity"
+      ],
+      "today": {
+        "runs": false,
+        "trigger": null,
+        "stands_in": null,
+        "reason": "needs the crash-point hook erase.after_intent, which no code declares on this revision"
+      }
+    },
+    {
+      "id": "K25",
+      "case": "K25",
+      "variant": null,
+      "point": "erase.after_content_delete",
+      "story": "43.10",
+      "contract_test": "task_crash::k25_erase_kill_after_content_delete",
+      "grading": "ids",
+      "class": "installed.*",
+      "safe_classes": [],
+      "effect_receiver": false,
+      "setup": null,
+      "tasks": [
+        {
+          "label": "t1",
+          "required": true,
+          "ack": "required",
+          "permitted": [
+            "completed"
+          ],
+          "deliveries": 1,
+          "attempts": 1
+        }
+      ],
+      "observations": [
+        "sentinel_decrypts_before_erasure",
+        "erasure_completes_before_intake_opens",
+        "no_delivery_or_admission_for_erased_identity"
+      ],
+      "today": {
+        "runs": false,
+        "trigger": null,
+        "stands_in": null,
+        "reason": "needs the crash-point hook erase.after_content_delete, which no code declares on this revision"
+      }
+    },
+    {
+      "id": "K26",
+      "case": "K26",
+      "variant": null,
+      "point": "erase.after_mapping_delete_and_tombstone",
+      "story": "43.10",
+      "contract_test": "task_crash::k26_erase_kill_after_mapping_delete_and_tombstone_commit",
+      "grading": "ids",
+      "class": "installed.*",
+      "safe_classes": [],
+      "effect_receiver": false,
+      "setup": null,
+      "tasks": [
+        {
+          "label": "t1",
+          "required": true,
+          "ack": "required",
+          "permitted": [
+            "completed"
+          ],
+          "deliveries": 1,
+          "attempts": 1
+        }
+      ],
+      "observations": [
+        "sentinel_decrypts_before_erasure",
+        "erasure_completes_before_intake_opens",
+        "no_delivery_or_admission_for_erased_identity",
+        "mapping_and_tombstone_commit_together"
+      ],
+      "today": {
+        "runs": false,
+        "trigger": null,
+        "stands_in": null,
+        "reason": "needs the crash-point hook erase.after_mapping_delete_and_tombstone, which no code declares on this revision"
+      }
+    },
+    {
+      "id": "K27",
+      "case": "K27",
+      "variant": null,
+      "point": "erase.before_wal_truncate",
+      "story": "43.10",
+      "contract_test": "task_crash::k27_erase_kill_before_wal_truncate",
+      "grading": "ids",
+      "class": "installed.*",
+      "safe_classes": [],
+      "effect_receiver": false,
+      "setup": null,
+      "tasks": [
+        {
+          "label": "t1",
+          "required": true,
+          "ack": "required",
+          "permitted": [
+            "completed"
+          ],
+          "deliveries": 1,
+          "attempts": 1
+        }
+      ],
+      "observations": [
+        "sentinel_decrypts_before_erasure",
+        "tombstone_present",
+        "wal_truncated_before_completion_reported",
+        "retry_creates_no_task"
+      ],
+      "today": {
+        "runs": false,
+        "trigger": null,
+        "stands_in": null,
+        "reason": "needs the crash-point hook erase.before_wal_truncate, which no code declares on this revision"
+      }
+    },
+    {
+      "id": "K28",
+      "case": "K28",
+      "variant": null,
+      "point": "erase.after_complete",
+      "story": "43.10",
+      "contract_test": "task_crash::k28_erase_kill_after_completion",
+      "grading": "ids",
+      "class": "installed.*",
+      "safe_classes": [],
+      "effect_receiver": false,
+      "setup": null,
+      "tasks": [
+        {
+          "label": "t1",
+          "required": true,
+          "ack": "required",
+          "permitted": [
+            "completed"
+          ],
+          "deliveries": 1,
+          "attempts": 1
+        }
+      ],
+      "observations": [
+        "sentinel_decrypts_before_erasure",
+        "sentinel_absent_from_store_bytes",
+        "ciphertext_wrapped_key_and_index_rows_gone",
+        "retry_creates_no_task"
+      ],
+      "today": {
+        "runs": false,
+        "trigger": null,
+        "stands_in": null,
+        "reason": "needs the crash-point hook erase.after_complete, which no code declares on this revision"
+      }
+    },
+    {
+      "id": "K29",
+      "case": "K29",
+      "variant": null,
+      "point": "restore.store_behind_log",
+      "story": "43.11",
+      "contract_test": "task_crash::k29_task_store_older_than_log_fences",
+      "grading": "observations_only",
+      "class": "installed.*",
+      "safe_classes": [],
+      "effect_receiver": false,
+      "setup": null,
+      "tasks": [],
+      "observations": [
+        "typed_fence_reported",
+        "host_refuses_to_start_until_repaired"
+      ],
+      "today": {
+        "runs": false,
+        "trigger": null,
+        "stands_in": null,
+        "reason": "needs the crash-point hook restore.store_behind_log, which no code declares on this revision"
+      },
+      "note": "the Host does not start, so no task outcome can be read; the case is graded on the fence alone"
+    },
+    {
+      "id": "K30",
+      "case": "K30",
+      "variant": null,
+      "point": "restore.log_behind_store",
+      "story": "43.11",
+      "contract_test": "task_crash::k30_log_older_than_store_marker_fences",
+      "grading": "observations_only",
+      "class": "installed.*",
+      "safe_classes": [],
+      "effect_receiver": false,
+      "setup": null,
+      "tasks": [],
+      "observations": [
+        "typed_fence_reported",
+        "host_refuses_to_start_until_repaired"
+      ],
+      "today": {
+        "runs": false,
+        "trigger": null,
+        "stands_in": null,
+        "reason": "needs the crash-point hook restore.log_behind_store, which no code declares on this revision"
+      },
+      "note": "the Host does not start, so no task outcome can be read; the case is graded on the fence alone"
+    },
+    {
+      "id": "K31",
+      "case": "K31",
+      "variant": null,
+      "point": "restore.store_missing_with_marker",
+      "story": "43.11",
+      "contract_test": "task_crash::k31_missing_store_with_marker_fences",
+      "grading": "observations_only",
+      "class": "installed.*",
+      "safe_classes": [],
+      "effect_receiver": false,
+      "setup": null,
+      "tasks": [],
+      "observations": [
+        "typed_fence_reported",
+        "host_refuses_to_start_until_repaired",
+        "empty_store_never_created"
+      ],
+      "today": {
+        "runs": false,
+        "trigger": null,
+        "stands_in": null,
+        "reason": "needs the crash-point hook restore.store_missing_with_marker, which no code declares on this revision"
+      },
+      "note": "the Host does not start, so no task outcome can be read; the case is graded on the fence alone"
+    },
+    {
+      "id": "K32",
+      "case": "K32",
+      "variant": null,
+      "point": "attempt.second_begin_commit",
+      "story": "43.8",
+      "contract_test": "task_crash::k32_second_attempt_never_marked_is_abandoned_and_a_third_runs",
+      "grading": "ids",
+      "class": "native.mira.peer_signal",
+      "safe_classes": [
+        "native.mira.peer_signal"
+      ],
+      "effect_receiver": false,
+      "setup": null,
+      "tasks": [
+        {
+          "label": "t1",
+          "required": true,
+          "ack": "required",
+          "permitted": [
+            "completed"
+          ],
+          "deliveries": 2,
+          "attempts": 2
+        }
+      ],
+      "observations": [],
+      "today": {
+        "runs": false,
+        "trigger": null,
+        "stands_in": null,
+        "reason": "needs the crash-point hook attempt.second_begin_commit, which no code declares on this revision"
+      }
+    },
+    {
+      "id": "K33",
+      "case": "K33",
+      "variant": null,
+      "point": "dispatch.after_marker_then_expiry",
+      "story": "43.8",
+      "contract_test": "task_crash::k33_dispatched_unsafe_task_across_segment_expiry_fails",
+      "grading": "ids",
+      "class": "installed.*",
+      "safe_classes": [],
+      "effect_receiver": false,
+      "setup": null,
+      "tasks": [
+        {
+          "label": "t1",
+          "required": true,
+          "ack": "required",
+          "permitted": [
+            "failed:interrupted_effect_unknown"
+          ],
+          "deliveries": 1,
+          "attempts": 1
+        }
+      ],
+      "observations": [
+        "no_redelivery_after_restart"
+      ],
+      "today": {
+        "runs": false,
+        "trigger": null,
+        "stands_in": null,
+        "reason": "needs the crash-point hook dispatch.after_marker_then_expiry, which no code declares on this revision"
+      }
+    },
+    {
+      "id": "K34/late_wire_reply",
+      "case": "K34",
+      "variant": "late_wire_reply",
+      "point": "terminal.stale_attempt",
+      "story": "43.8",
+      "contract_test": "task_crash::k34_stale_attempt_cannot_finish_the_task",
+      "grading": "ids",
+      "class": "native.mira.peer_signal",
+      "safe_classes": [
+        "native.mira.peer_signal"
+      ],
+      "effect_receiver": false,
+      "setup": null,
+      "tasks": [
+        {
+          "label": "t1",
+          "required": true,
+          "ack": "required",
+          "permitted": [
+            "completed"
+          ],
+          "deliveries": 2,
+          "attempts": 2
+        }
+      ],
+      "observations": [
+        "stale_input_refused",
+        "only_current_attempt_finishes"
+      ],
+      "today": {
+        "runs": false,
+        "trigger": null,
+        "stands_in": null,
+        "reason": "needs the crash-point hook terminal.stale_attempt, which no code declares on this revision"
+      }
+    },
+    {
+      "id": "K34/stale_store_proposal",
+      "case": "K34",
+      "variant": "stale_store_proposal",
+      "point": "terminal.stale_attempt",
+      "story": "43.8",
+      "contract_test": "task_crash::k34_stale_attempt_cannot_finish_the_task",
+      "grading": "ids",
+      "class": "native.mira.peer_signal",
+      "safe_classes": [
+        "native.mira.peer_signal"
+      ],
+      "effect_receiver": false,
+      "setup": null,
+      "tasks": [
+        {
+          "label": "t1",
+          "required": true,
+          "ack": "required",
+          "permitted": [
+            "completed"
+          ],
+          "deliveries": 2,
+          "attempts": 2
+        }
+      ],
+      "observations": [
+        "stale_input_refused",
+        "only_current_attempt_finishes"
+      ],
+      "today": {
+        "runs": false,
+        "trigger": null,
+        "stands_in": null,
+        "reason": "needs the crash-point hook terminal.stale_attempt, which no code declares on this revision"
+      }
+    },
+    {
+      "id": "K35",
+      "case": "K35",
+      "variant": null,
+      "point": "recovery.requires_assertion",
+      "story": "43.8",
+      "contract_test": "task_crash::k35_recovered_task_needing_an_assertion_fails_before_any_dispatch",
+      "grading": "ids",
+      "class": "installed.*",
+      "safe_classes": [],
+      "effect_receiver": false,
+      "setup": {
+        "point": "accept.after_marker",
+        "note": "the task is committed, logged and marked, and the process stops before it is queued: no attempt exists, so the case that follows is deterministic"
+      },
+      "tasks": [
+        {
+          "label": "t1",
+          "required": true,
+          "ack": "required",
+          "permitted": [
+            "failed:assertion_not_replayable"
+          ],
+          "deliveries": 0,
+          "attempts": 0
+        }
+      ],
+      "observations": [
+        "no_dispatch_before_assertion_check"
+      ],
+      "today": {
+        "runs": false,
+        "trigger": null,
+        "stands_in": null,
+        "reason": "needs the crash-point hook recovery.requires_assertion, which no code declares on this revision"
+      }
+    },
+    {
+      "id": "K36/after_step_1",
+      "case": "K36",
+      "variant": "after_step_1",
+      "point": "claims.retirement_step",
+      "story": "43.6",
+      "contract_test": "task_crash::k36_claim_retirement_is_crash_safe_and_day_eight_reboot_is_healthy",
+      "grading": "ids",
+      "class": "installed.*",
+      "safe_classes": [],
+      "effect_receiver": false,
+      "setup": null,
+      "tasks": [
+        {
+          "label": "t1",
+          "required": true,
+          "ack": "required",
+          "permitted": [
+            "completed"
+          ],
+          "deliveries": 1,
+          "attempts": 1
+        }
+      ],
+      "observations": [
+        "retired_task_reads_normally",
+        "claim_counter_decremented_once",
+        "day_eight_reboot_healthy"
+      ],
+      "today": {
+        "runs": false,
+        "trigger": null,
+        "stands_in": null,
+        "reason": "needs the crash-point hook claims.retirement_step, which no code declares on this revision"
+      }
+    },
+    {
+      "id": "K36/after_step_2",
+      "case": "K36",
+      "variant": "after_step_2",
+      "point": "claims.retirement_step",
+      "story": "43.6",
+      "contract_test": "task_crash::k36_claim_retirement_is_crash_safe_and_day_eight_reboot_is_healthy",
+      "grading": "ids",
+      "class": "installed.*",
+      "safe_classes": [],
+      "effect_receiver": false,
+      "setup": null,
+      "tasks": [
+        {
+          "label": "t1",
+          "required": true,
+          "ack": "required",
+          "permitted": [
+            "completed"
+          ],
+          "deliveries": 1,
+          "attempts": 1
+        }
+      ],
+      "observations": [
+        "retired_task_reads_normally",
+        "claim_counter_decremented_once",
+        "day_eight_reboot_healthy"
+      ],
+      "today": {
+        "runs": false,
+        "trigger": null,
+        "stands_in": null,
+        "reason": "needs the crash-point hook claims.retirement_step, which no code declares on this revision"
+      }
+    },
+    {
+      "id": "K36/after_step_3",
+      "case": "K36",
+      "variant": "after_step_3",
+      "point": "claims.retirement_step",
+      "story": "43.6",
+      "contract_test": "task_crash::k36_claim_retirement_is_crash_safe_and_day_eight_reboot_is_healthy",
+      "grading": "ids",
+      "class": "installed.*",
+      "safe_classes": [],
+      "effect_receiver": false,
+      "setup": null,
+      "tasks": [
+        {
+          "label": "t1",
+          "required": true,
+          "ack": "required",
+          "permitted": [
+            "completed"
+          ],
+          "deliveries": 1,
+          "attempts": 1
+        }
+      ],
+      "observations": [
+        "retired_task_reads_normally",
+        "claim_counter_decremented_once",
+        "day_eight_reboot_healthy"
+      ],
+      "today": {
+        "runs": false,
+        "trigger": null,
+        "stands_in": null,
+        "reason": "needs the crash-point hook claims.retirement_step, which no code declares on this revision"
+      }
+    },
+    {
+      "id": "K37",
+      "case": "K37",
+      "variant": null,
+      "point": "restore.log_only_rolled_back_before_dispatch",
+      "story": "43.11",
+      "contract_test": "task_crash::k37_log_restored_alone_to_before_dispatch_causes_zero_redeliveries",
+      "grading": "ids",
+      "class": "installed.*",
+      "safe_classes": [],
+      "effect_receiver": false,
+      "setup": null,
+      "tasks": [
+        {
+          "label": "t1",
+          "required": true,
+          "ack": "required",
+          "permitted": [
+            "failed:interrupted_effect_unknown"
+          ],
+          "deliveries": 1,
+          "attempts": 1
+        }
+      ],
+      "observations": [
+        "zero_redeliveries"
+      ],
+      "today": {
+        "runs": false,
+        "trigger": null,
+        "stands_in": null,
+        "reason": "needs the crash-point hook restore.log_only_rolled_back_before_dispatch, which no code declares on this revision"
+      },
+      "note": "the one delivery counted is the original one made before the log was restored"
+    },
+    {
+      "id": "K38/late_runner_result",
+      "case": "K38",
+      "variant": "late_runner_result",
+      "point": "erase.live_task",
+      "story": "43.10",
+      "contract_test": "task_crash::k38_erasing_a_live_task_fences_terminalizes_and_tombstones_with_its_deadline",
+      "grading": "ids",
+      "class": "installed.*",
+      "safe_classes": [],
+      "effect_receiver": false,
+      "setup": null,
+      "tasks": [
+        {
+          "label": "t1",
+          "required": true,
+          "ack": "required",
+          "permitted": [
+            "failed:erased"
+          ],
+          "deliveries": 1,
+          "attempts": 1
+        }
+      ],
+      "observations": [
+        "late_result_refused_and_never_stored"
+      ],
+      "today": {
+        "runs": false,
+        "trigger": null,
+        "stands_in": null,
+        "reason": "needs the crash-point hook erase.live_task, which no code declares on this revision"
+      }
+    },
+    {
+      "id": "K38/retry_during_window",
+      "case": "K38",
+      "variant": "retry_during_window",
+      "point": "erase.live_task",
+      "story": "43.10",
+      "contract_test": "task_crash::k38_erasing_a_live_task_fences_terminalizes_and_tombstones_with_its_deadline",
+      "grading": "ids",
+      "class": "installed.*",
+      "safe_classes": [],
+      "effect_receiver": false,
+      "setup": null,
+      "tasks": [
+        {
+          "label": "t1",
+          "required": true,
+          "ack": "required",
+          "permitted": [
+            "failed:erased"
+          ],
+          "deliveries": 1,
+          "attempts": 1
+        }
+      ],
+      "observations": [
+        "retry_returns_no_new_task_until_deadline",
+        "tombstone_carries_task_deadline"
+      ],
+      "today": {
+        "runs": false,
+        "trigger": null,
+        "stands_in": null,
+        "reason": "needs the crash-point hook erase.live_task, which no code declares on this revision"
+      }
+    },
+    {
+      "id": "K39",
+      "case": "K39",
+      "variant": null,
+      "point": "restore.after_ledger_pruning",
+      "story": "43.11",
+      "contract_test": "task_crash::k39_reboot_after_task_pruning_with_audit_rows_present_is_healthy",
+      "grading": "observations_only",
+      "class": "installed.*",
+      "safe_classes": [],
+      "effect_receiver": false,
+      "setup": null,
+      "tasks": [],
+      "observations": [
+        "normal_start_no_fence"
+      ],
+      "today": {
+        "runs": false,
+        "trigger": null,
+        "stands_in": null,
+        "reason": "needs the crash-point hook restore.after_ledger_pruning, which no code declares on this revision"
+      },
+      "note": "task and ledger rows were pruned while their audit rows remain; only claims are compared, so nothing fences"
+    },
+    {
+      "id": "K40",
+      "case": "K40",
+      "variant": null,
+      "point": "audit.append_once.fault",
+      "story": "43.4",
+      "contract_test": "task_crash::k40_acceptance_append_fault_fails_the_task_and_delivers_nothing",
+      "grading": "ids",
+      "class": "installed.*",
+      "safe_classes": [],
+      "effect_receiver": false,
+      "setup": null,
+      "tasks": [
+        {
+          "label": "t1",
+          "required": true,
+          "ack": "either",
+          "permitted": [
+            "failed:accept_audit_unavailable"
+          ],
+          "deliveries": 0,
+          "attempts": 0
+        }
+      ],
+      "observations": [
+        "no_delivery_after_log_fault",
+        "outcome_unchanged_across_restart"
+      ],
+      "today": {
+        "runs": false,
+        "trigger": null,
+        "stands_in": null,
+        "reason": "needs the crash-point hook audit.append_once.fault, which no code declares on this revision"
+      },
+      "note": "the log append of the acceptance row fails; the task ends failed and nothing is delivered"
+    },
+    {
+      "id": "K41",
+      "case": "K41",
+      "variant": null,
+      "point": "dispatch.assignment_row_fault",
+      "story": "43.5",
+      "contract_test": "task_crash::k41_assignment_row_fault_refuses_the_dispatch_and_delivers_nothing",
+      "grading": "ids",
+      "class": "installed.*",
+      "safe_classes": [],
+      "effect_receiver": false,
+      "setup": null,
+      "tasks": [
+        {
+          "label": "t1",
+          "required": true,
+          "ack": "required",
+          "permitted": [
+            "failed:dispatch_refused"
+          ],
+          "deliveries": 0,
+          "attempts": 0
+        }
+      ],
+      "observations": [
+        "no_delivery_after_log_fault",
+        "outcome_unchanged_across_restart"
+      ],
+      "today": {
+        "runs": false,
+        "trigger": null,
+        "stands_in": null,
+        "reason": "needs the crash-point hook dispatch.assignment_row_fault, which no code declares on this revision"
+      },
+      "note": "the log append of the assignment row fails after the dispatch marker; the router delivers only on Written, so nothing is delivered"
+    }
+  ]
+}

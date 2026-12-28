@@ -194,6 +194,8 @@ impl PolicyDecisionPort for CedarPolicyAdapter {
         let policies = policy_text
             .parse::<PolicySet>()
             .map_err(|e| PolicyDecisionError::InvalidPolicy(e.to_string()))?;
+        crate::policy_guard::check(&policies)
+            .map_err(|refusal| PolicyDecisionError::InvalidPolicy(refusal.to_string()))?;
         let mut guard = self
             .policy
             .write()

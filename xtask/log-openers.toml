@@ -113,3 +113,11 @@ api = "Connection::open"
 status = "not_log"
 purpose = "Opens the shared memory store; not a log."
 why = "Not a log or segment database (memory tier). Listed because the gate cannot tell databases apart."
+
+[[site]]
+path = "crates/maos-task-store/src/store.rs"
+function = "TaskStore::open"
+api = "Connection::open_with_flags"
+status = "not_log"
+purpose = "Opens the task store (Epic 43, story 43.2): the sealed standalone SQLite file a directed task and its replay identity commit into."
+why = "Not a log or segment database. The task store has its own opener (WAL, synchronous=FULL read back, mode 0600, one writer, lifetime lock, durable fence) and never shares a transaction with the log."

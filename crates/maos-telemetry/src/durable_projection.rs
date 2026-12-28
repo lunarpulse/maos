@@ -1249,10 +1249,14 @@ impl Projector {
                 if self.open.contains_key(&task_id) {
                     self.counters.duplicate_accepts += 1;
                 } else {
-                    if let Some(previous) =
-                        self.by_pid.get(&(row.boot_nonce, row.spirit_pid)).copied()
-                    {
-                        self.lapse(journal, previous, "superseded")?;
+                    // Pid 0 is a row the Host repaired at boot before any Spirit had a pid (story 43.4): several
+                    // such tasks are open together and none supersedes another.
+                    if row.spirit_pid != 0 {
+                        if let Some(previous) =
+                            self.by_pid.get(&(row.boot_nonce, row.spirit_pid)).copied()
+                        {
+                            self.lapse(journal, previous, "superseded")?;
+                        }
                     }
                     while self.open.len() >= self.limits.max_open_tasks {
                         let oldest = self
@@ -1266,8 +1270,10 @@ impl Projector {
                         }
                     }
                     self.pins.insert(row.insertion_id, before);
-                    self.by_pid
-                        .insert((row.boot_nonce, row.spirit_pid), task_id);
+                    if row.spirit_pid != 0 {
+                        self.by_pid
+                            .insert((row.boot_nonce, row.spirit_pid), task_id);
+                    }
                     self.open.insert(
                         task_id,
                         OpenTask {

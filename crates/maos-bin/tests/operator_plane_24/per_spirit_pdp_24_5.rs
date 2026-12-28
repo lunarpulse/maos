@@ -1444,8 +1444,16 @@ fn two_spirit_rig(
     let path = policy_dir.path().join("operator.cedar");
     fs::write(&path, policy).expect("write the Cedar policy file");
     let admission = Arc::new(
-        OperatorAdmission::from_policy_file(Arc::clone(&verifier), Some(&path))
-            .expect("operator admission"),
+        OperatorAdmission::from_boot(
+            Arc::clone(&verifier),
+            maos_bin::policy_gate::BootPolicy {
+                text: Some(fs::read_to_string(&path).expect("read the Cedar policy file")),
+                source: maos_bin::policy_gate::PolicySource::UnapprovedFile,
+                notices: Vec::new(),
+                served: None,
+            },
+        )
+        .expect("operator admission"),
     );
     door.set_operator_admission(Arc::clone(&admission));
     door.set_audit_store_path(world.dir.path().join("transparency.sqlite"));

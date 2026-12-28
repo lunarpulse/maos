@@ -752,7 +752,7 @@ fn refusal_error(refusal: AuthorityRefusal) -> A2aError {
     match refusal {
         // A denial whose rupture row could not be written is not answered as a denial.
         AuthorityRefusal::Consent(Kind::RuptureFailed) => A2aError::Internal,
-        AuthorityRefusal::WrongIntent => A2aError::Internal,
+        AuthorityRefusal::WrongIntent | AuthorityRefusal::StoreUnavailable => A2aError::Internal,
         _ => A2aError::PermissionDenied,
     }
 }
@@ -760,6 +760,8 @@ fn refusal_error(refusal: AuthorityRefusal) -> A2aError {
 fn accept_error(error: &AcceptError) -> A2aError {
     match error {
         AcceptError::QueueFull { .. } => A2aError::RateLimited,
+        // The same `messageId` with another body: the peer's mistake, not the Host's (Story 43.3).
+        AcceptError::Conflict => A2aError::InvalidParams,
         _ => A2aError::Internal,
     }
 }
@@ -833,6 +835,7 @@ impl A2aBackend for Backend {
             };
         }
         drop(permit);
+        self.authority.acknowledged(&accepted.task_id);
         Ok(a2a_view::task_view(&record, true))
     }
 

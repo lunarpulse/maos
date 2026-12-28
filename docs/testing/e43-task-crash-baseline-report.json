@@ -1,0 +1,535 @@
+{
+  "schema": "maos.task-crash.report.v1",
+  "mode": "baseline",
+  "verdict": "baseline_recorded",
+  "fixture": {
+    "revision": "task-crash-v1",
+    "tree_sha256": "4a2ace1df42830c78e2a3528e35632d566e764705937221824650914dfe4d6cd",
+    "entries": 51,
+    "points": 39
+  },
+  "host": {
+    "commit": "1e29394e04a0f1063a6a3805e57f21af3a6f9884",
+    "build": "shipped",
+    "ledger_source": "transparency_log_accept_rows",
+    "delivery_count_source": "task_assign_rows"
+  },
+  "denominator": {
+    "committed": [
+      "01MANJKAYCF0ZPCFRB4V86MGYP",
+      "01MANJKQ26SFK6BESDV28CRR70",
+      "01MANJM303Y88EHPXW7NXH0CHV",
+      "01MANJMEXX8HYV3272F7A9W8SE",
+      "01MANJMFFDMETKYNH23BDM8PJ8",
+      "01MANJMTWZB55GTVYSEKG2XBX0"
+    ],
+    "acknowledged": [
+      "01MANJKAYCF0ZPCFRB4V86MGYP",
+      "01MANJKQ26SFK6BESDV28CRR70",
+      "01MANJM303Y88EHPXW7NXH0CHV",
+      "01MANJMFFDMETKYNH23BDM8PJ8",
+      "01MANJMTWZB55GTVYSEKG2XBX0"
+    ],
+    "committed_not_acknowledged": [
+      "01MANJMEXX8HYV3272F7A9W8SE"
+    ]
+  },
+  "outcomes_by_code": {
+    "completed": 3,
+    "interrupted": 2
+  },
+  "deliveries_per_task": {
+    "01MANJKAYCF0ZPCFRB4V86MGYP": 1,
+    "01MANJKQ26SFK6BESDV28CRR70": 1,
+    "01MANJM303Y88EHPXW7NXH0CHV": 1,
+    "01MANJMEXX8HYV3272F7A9W8SE": 0,
+    "01MANJMFFDMETKYNH23BDM8PJ8": 1,
+    "01MANJMTWZB55GTVYSEKG2XBX0": 0
+  },
+  "effect_observations": {},
+  "unknown_outcomes": [
+    "01MANJKQ26SFK6BESDV28CRR70:interrupted",
+    "01MANJMEXX8HYV3272F7A9W8SE:interrupted"
+  ],
+  "boundaries_exercised": [
+    "accept.after_response",
+    "accept.after_store_commit",
+    "boot.no_runner",
+    "reply.after_reply_row",
+    "runner.mid_turn"
+  ],
+  "boundaries_not_reachable": [
+    "accept.after_marker",
+    "accept.after_store_commit",
+    "attempt.after_begin_commit",
+    "attempt.second_begin_commit",
+    "attempt.second_dispatch_marker_commit",
+    "audit.append_once.after_commit",
+    "audit.append_once.before_commit",
+    "audit.append_once.fault",
+    "audit.terminal_row.after_commit",
+    "boot.no_runner",
+    "claims.retirement_step",
+    "dispatch.after_marker",
+    "dispatch.after_marker_then_expiry",
+    "dispatch.assignment_row_fault",
+    "erase.after_complete",
+    "erase.after_content_delete",
+    "erase.after_intent",
+    "erase.after_mapping_delete_and_tombstone",
+    "erase.before_wal_truncate",
+    "erase.live_task",
+    "migrate.mid_import",
+    "publish.after_marker",
+    "recovery.mid_pass",
+    "recovery.requires_assertion",
+    "reply.after_reply_row",
+    "restore.after_ledger_pruning",
+    "restore.log_behind_store",
+    "restore.log_only_rolled_back_before_dispatch",
+    "restore.store_behind_log",
+    "restore.store_missing_with_marker",
+    "rotation.mid_seal_and_after_expiry",
+    "runner.mid_turn",
+    "task_store.accept.before_commit",
+    "task_store.commit.sync_fault",
+    "terminal.after_commit",
+    "terminal.before_commit",
+    "terminal.stale_attempt",
+    "terminal.sync_fault"
+  ],
+  "bands": {
+    "excellent": "not_graded",
+    "good": "not_graded",
+    "passable": "not_graded"
+  },
+  "run_findings": [],
+  "cases": [
+    {
+      "id": "K01",
+      "status": "not reachable on this revision",
+      "committed": [],
+      "acknowledged": [],
+      "findings": []
+    },
+    {
+      "id": "K02",
+      "status": "not reachable on this revision",
+      "committed": [],
+      "acknowledged": [],
+      "findings": []
+    },
+    {
+      "id": "K03",
+      "status": "not reachable on this revision",
+      "committed": [],
+      "acknowledged": [],
+      "findings": []
+    },
+    {
+      "id": "K04",
+      "status": "not reachable on this revision",
+      "committed": [],
+      "acknowledged": [],
+      "findings": []
+    },
+    {
+      "id": "K05",
+      "status": "not reachable on this revision",
+      "committed": [],
+      "acknowledged": [],
+      "findings": []
+    },
+    {
+      "id": "K06",
+      "status": "not reachable on this revision",
+      "committed": [],
+      "acknowledged": [],
+      "findings": []
+    },
+    {
+      "id": "K07",
+      "status": "matches_frozen_expectation",
+      "committed": [
+        "01MANJKAYCF0ZPCFRB4V86MGYP"
+      ],
+      "acknowledged": [
+        "01MANJKAYCF0ZPCFRB4V86MGYP"
+      ],
+      "findings": []
+    },
+    {
+      "id": "K08",
+      "status": "not reachable on this revision",
+      "committed": [],
+      "acknowledged": [],
+      "findings": []
+    },
+    {
+      "id": "K09",
+      "status": "not reachable on this revision",
+      "committed": [],
+      "acknowledged": [],
+      "findings": []
+    },
+    {
+      "id": "K10",
+      "status": "not reachable on this revision",
+      "committed": [],
+      "acknowledged": [],
+      "findings": []
+    },
+    {
+      "id": "K11/installed_unknown",
+      "status": "differs_from_frozen_expectation",
+      "committed": [
+        "01MANJKQ26SFK6BESDV28CRR70"
+      ],
+      "acknowledged": [
+        "01MANJKQ26SFK6BESDV28CRR70"
+      ],
+      "findings": [
+        {
+          "kind": "unknown-outcome",
+          "class": "expectation",
+          "fatal": false,
+          "detail": "K11/installed_unknown: 01MANJKQ26SFK6BESDV28CRR70 (t1) ended \"interrupted\", which is not in the outcome vocabulary"
+        }
+      ]
+    },
+    {
+      "id": "K11/native_peer_signal",
+      "status": "not reachable on this revision",
+      "committed": [],
+      "acknowledged": [],
+      "findings": []
+    },
+    {
+      "id": "K12/peer_signal_safe",
+      "status": "not reachable on this revision",
+      "committed": [],
+      "acknowledged": [],
+      "findings": []
+    },
+    {
+      "id": "K12/unsafe_class",
+      "status": "differs_from_frozen_expectation",
+      "committed": [
+        "01MANJM303Y88EHPXW7NXH0CHV"
+      ],
+      "acknowledged": [
+        "01MANJM303Y88EHPXW7NXH0CHV"
+      ],
+      "findings": [
+        {
+          "kind": "outcome-not-permitted",
+          "class": "expectation",
+          "fatal": false,
+          "detail": "K12/unsafe_class: 01MANJM303Y88EHPXW7NXH0CHV (t1) ended completed; permitted [\"failed:interrupted_effect_unknown\"]"
+        },
+        {
+          "kind": "observation-unmeasured",
+          "class": "expectation",
+          "fatal": false,
+          "detail": "K12/unsafe_class: no_caller_saw_terminal_answer_before_commit was required and not measured"
+        }
+      ]
+    },
+    {
+      "id": "K13",
+      "status": "not reachable on this revision",
+      "committed": [],
+      "acknowledged": [],
+      "findings": []
+    },
+    {
+      "id": "K14",
+      "status": "not reachable on this revision",
+      "committed": [],
+      "acknowledged": [],
+      "findings": []
+    },
+    {
+      "id": "K15/completed",
+      "status": "not reachable on this revision",
+      "committed": [],
+      "acknowledged": [],
+      "findings": []
+    },
+    {
+      "id": "K15/halted",
+      "status": "not reachable on this revision",
+      "committed": [],
+      "acknowledged": [],
+      "findings": []
+    },
+    {
+      "id": "K15/failed",
+      "status": "not reachable on this revision",
+      "committed": [],
+      "acknowledged": [],
+      "findings": []
+    },
+    {
+      "id": "K16",
+      "status": "not reachable on this revision",
+      "committed": [],
+      "acknowledged": [],
+      "findings": []
+    },
+    {
+      "id": "K17",
+      "status": "not reachable on this revision",
+      "committed": [],
+      "acknowledged": [],
+      "findings": []
+    },
+    {
+      "id": "K18",
+      "status": "not reachable on this revision",
+      "committed": [],
+      "acknowledged": [],
+      "findings": []
+    },
+    {
+      "id": "K19",
+      "status": "not reachable on this revision",
+      "committed": [],
+      "acknowledged": [],
+      "findings": []
+    },
+    {
+      "id": "K20",
+      "status": "differs_from_frozen_expectation",
+      "committed": [
+        "01MANJMEXX8HYV3272F7A9W8SE",
+        "01MANJMFFDMETKYNH23BDM8PJ8"
+      ],
+      "acknowledged": [
+        "01MANJMFFDMETKYNH23BDM8PJ8"
+      ],
+      "findings": [
+        {
+          "kind": "ledger-label-undeclared",
+          "class": "expectation",
+          "fatal": false,
+          "detail": "K20: committed id 01MANJMEXX8HYV3272F7A9W8SE carries label \"?\", which the manifest does not declare"
+        },
+        {
+          "kind": "unknown-outcome",
+          "class": "expectation",
+          "fatal": false,
+          "detail": "K20: 01MANJMEXX8HYV3272F7A9W8SE (?) ended \"interrupted\", which is not in the outcome vocabulary"
+        }
+      ]
+    },
+    {
+      "id": "K21",
+      "status": "not reachable on this revision",
+      "committed": [],
+      "acknowledged": [],
+      "findings": []
+    },
+    {
+      "id": "K22/installed_only",
+      "status": "not reachable on this revision",
+      "committed": [],
+      "acknowledged": [],
+      "findings": []
+    },
+    {
+      "id": "K22/native_only",
+      "status": "differs_from_frozen_expectation",
+      "committed": [
+        "01MANJMTWZB55GTVYSEKG2XBX0"
+      ],
+      "acknowledged": [
+        "01MANJMTWZB55GTVYSEKG2XBX0"
+      ],
+      "findings": [
+        {
+          "kind": "committed-without-outcome",
+          "class": "expectation",
+          "fatal": false,
+          "detail": "K22/native_only: 01MANJMTWZB55GTVYSEKG2XBX0 (t1) has no terminal outcome; last state Some(\"unreadable:Some(1)\")"
+        },
+        {
+          "kind": "observation-missing",
+          "class": "expectation",
+          "fatal": false,
+          "detail": "K22/native_only: no_task_left_non_terminal was required and not observed"
+        }
+      ]
+    },
+    {
+      "id": "K22/no_target",
+      "status": "not reachable on this revision",
+      "committed": [],
+      "acknowledged": [],
+      "findings": []
+    },
+    {
+      "id": "K23",
+      "status": "not reachable on this revision",
+      "committed": [],
+      "acknowledged": [],
+      "findings": []
+    },
+    {
+      "id": "K24",
+      "status": "not reachable on this revision",
+      "committed": [],
+      "acknowledged": [],
+      "findings": []
+    },
+    {
+      "id": "K25",
+      "status": "not reachable on this revision",
+      "committed": [],
+      "acknowledged": [],
+      "findings": []
+    },
+    {
+      "id": "K26",
+      "status": "not reachable on this revision",
+      "committed": [],
+      "acknowledged": [],
+      "findings": []
+    },
+    {
+      "id": "K27",
+      "status": "not reachable on this revision",
+      "committed": [],
+      "acknowledged": [],
+      "findings": []
+    },
+    {
+      "id": "K28",
+      "status": "not reachable on this revision",
+      "committed": [],
+      "acknowledged": [],
+      "findings": []
+    },
+    {
+      "id": "K29",
+      "status": "not reachable on this revision",
+      "committed": [],
+      "acknowledged": [],
+      "findings": []
+    },
+    {
+      "id": "K30",
+      "status": "not reachable on this revision",
+      "committed": [],
+      "acknowledged": [],
+      "findings": []
+    },
+    {
+      "id": "K31",
+      "status": "not reachable on this revision",
+      "committed": [],
+      "acknowledged": [],
+      "findings": []
+    },
+    {
+      "id": "K32",
+      "status": "not reachable on this revision",
+      "committed": [],
+      "acknowledged": [],
+      "findings": []
+    },
+    {
+      "id": "K33",
+      "status": "not reachable on this revision",
+      "committed": [],
+      "acknowledged": [],
+      "findings": []
+    },
+    {
+      "id": "K34/late_wire_reply",
+      "status": "not reachable on this revision",
+      "committed": [],
+      "acknowledged": [],
+      "findings": []
+    },
+    {
+      "id": "K34/stale_store_proposal",
+      "status": "not reachable on this revision",
+      "committed": [],
+      "acknowledged": [],
+      "findings": []
+    },
+    {
+      "id": "K35",
+      "status": "not reachable on this revision",
+      "committed": [],
+      "acknowledged": [],
+      "findings": []
+    },
+    {
+      "id": "K36/after_step_1",
+      "status": "not reachable on this revision",
+      "committed": [],
+      "acknowledged": [],
+      "findings": []
+    },
+    {
+      "id": "K36/after_step_2",
+      "status": "not reachable on this revision",
+      "committed": [],
+      "acknowledged": [],
+      "findings": []
+    },
+    {
+      "id": "K36/after_step_3",
+      "status": "not reachable on this revision",
+      "committed": [],
+      "acknowledged": [],
+      "findings": []
+    },
+    {
+      "id": "K37",
+      "status": "not reachable on this revision",
+      "committed": [],
+      "acknowledged": [],
+      "findings": []
+    },
+    {
+      "id": "K38/late_runner_result",
+      "status": "not reachable on this revision",
+      "committed": [],
+      "acknowledged": [],
+      "findings": []
+    },
+    {
+      "id": "K38/retry_during_window",
+      "status": "not reachable on this revision",
+      "committed": [],
+      "acknowledged": [],
+      "findings": []
+    },
+    {
+      "id": "K39",
+      "status": "not reachable on this revision",
+      "committed": [],
+      "acknowledged": [],
+      "findings": []
+    },
+    {
+      "id": "K40",
+      "status": "not reachable on this revision",
+      "committed": [],
+      "acknowledged": [],
+      "findings": []
+    },
+    {
+      "id": "K41",
+      "status": "not reachable on this revision",
+      "committed": [],
+      "acknowledged": [],
+      "findings": []
+    }
+  ],
+  "findings": 7,
+  "fatal_findings": 0
+}

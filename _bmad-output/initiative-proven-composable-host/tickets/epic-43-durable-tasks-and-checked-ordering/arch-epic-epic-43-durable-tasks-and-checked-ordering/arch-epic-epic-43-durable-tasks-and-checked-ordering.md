@@ -89,13 +89,13 @@ There is one accept path. `DirectedTasks::accept_as` calls `TaskStore::accept`; 
 
 ## 6. Seam C3: the log
 
-**Append-once.** A new fallible adapter method, over the fallible core at `transparency_log.rs:1765`, takes the rotation gate and one `IMMEDIATE` transaction and inserts the frame row and a claim in `transparency_log_task_events (task_id, event_kind, frame_id, committed_ns)`. The claim table is modelled on `transparency_log_apply_completion` (immutable by trigger, independent of row retention), not on the sealed-id table, whose rows go when a segment expires. The frame id is a deterministic function of `(task_id, event_kind)`. Event kinds: `accepted`, `terminal`, `store_opened`. The method returns `Written` or `AlreadyExists(original frame id)` and never panics; the existing panicking writers are unchanged. It uses `open_log_connection` with `maos_tlog_writer()`, no `INSERT OR REPLACE`, no direct segment write. Its `BEFORE DELETE` trigger aborts unless the writer function is registered, so only the retirement path deletes.
+**Append-once.** A new fallible adapter method, over the fallible core at `transparency_log.rs:1765`, takes the rotation gate and one `IMMEDIATE` transaction and inserts the frame row and a claim in `transparency_log_task_events (task_id, event_kind, frame_id, committed_ns)`. The claim table is modelled on `transparency_log_apply_completion` (immutable by trigger, independent of row retention), not on the sealed-id table, whose rows go when a segment expires. The frame id is a deterministic function of `(task_id, event_kind)`. Event kinds: `accepted`, `terminal`, `store_opened`, `halt_resolved`. The method returns `Written` or `AlreadyExists(original frame id)` and never panics; the existing panicking writers are unchanged. It uses `open_log_connection` with `maos_tlog_writer()`, no `INSERT OR REPLACE`, no direct segment write. Its `BEFORE DELETE` trigger aborts unless the writer function is registered, so only the retirement path deletes.
 
 **Dispatch evidence is in the store, not the log.** `attempt.dispatch_possible` is set by `mark_dispatching`, its own store transaction committed and synced before the router or `handle_task` is called. Recovery reads only the store, so segment expiry cannot make a dispatched attempt look never sent (`rotation.rs:1090-1113`) and a log restored alone to before the assignment row cannot authorise a second delivery (K37). No dispatch row or claim exists in the log; the assignment row is evidence only.
 
 **After expiry.** A row sealed and then expired is gone from the live log. The claim and E36's expiry receipt remain. The tests assert one insert before rotation, then no new insert, a claim naming the original frame id and the expiry evidence; they never assert the expired row is readable. An unsafe installed task dispatched before its segment expired restarts to a failure, not a retry (K33).
 
-**Claim retirement.** One rule covers every claim kind. When a task is terminal, `terminal_logged` is 1 and `replay_until_ns` has passed: (1) a store transaction sets `claims_retiring`; (2) one log transaction deletes the task's claims, decrements `tlog_state.store_bytes` by their bytes plus 48 per row and writes a `task.<id>:claims_retired` metadata row; (3) a store transaction sets `claims_retired`. Each step is idempotent and recovery repeats whichever is pending (K36). The restore fence condition is `acceptance_logged = 1`, not retired, not retiring and no claim, so a healthy day-eight reboot never fences. Claims count in `store_bytes` from insert (`E36 contract.yaml:192`), so the page-count trigger at `rotation.rs:660-671` never reads them as live data, and they leave it on deletion. Budget: claims exist only for non-terminal tasks and tasks inside terminal plus window, at most three per task at about 100 bytes; `max_store_bytes` and retention bound the task count. 43.4 therefore follows E36's 36.2A and 36.2D.
+**Claim retirement.** One rule covers every claim kind. When a task is terminal, `terminal_logged` is 1 and `replay_until_ns` has passed: (1) a store transaction sets `claims_retiring`; (2) one log transaction deletes the task's claims, decrements `tlog_state.store_bytes` by their bytes plus 48 per row and writes a `task.<id>:claims_retired` metadata row; (3) a store transaction sets `claims_retired`. Each step is idempotent and recovery repeats whichever is pending (K36). The restore fence condition is `acceptance_logged = 1`, not retired, not retiring and no claim, so a healthy day-eight reboot never fences. Claims count in `store_bytes` from insert (`E36 contract.yaml:192`), so the page-count trigger at `rotation.rs:660-671` never reads them as live data, and they leave it on deletion. Budget: claims exist only for non-terminal tasks and tasks inside terminal plus window, at most four per task at about 100 bytes; `max_store_bytes` and retention bound the task count. 43.4 therefore follows E36's 36.2A and 36.2D.
 
 **Content.** Rows carry task id, Spirit id, origin, actor (erasure-sensitive, in E36's salted body), state, reason code and halt id. No text, result or assertion.
 
@@ -117,7 +117,7 @@ GET, A2A `tasks/get`, `list_for_peer`, `replay_of` and the pump all call `TaskSt
 
 Recovery is two passes, once per boot, independent of what runners exist.
 
-**Pass 1** runs after the store opens, with no runner registered and before any intake. (a) For each task with `acceptance_logged = 0`: append-once the acceptance row, then set the marker. (b) For each terminal task with `terminal_logged = 0`: the same for the terminal row. (c) Resume any pending claim retirement. (d) For each non-terminal task whose `requires_assertion` is set: fail it `assertion_not_replayable` (`fail_unstarted` if no attempt is active, else `terminalize`) before any dispatch, the first included, because no assertion is stored. (e) For each `running` task: read the latest attempt's `dispatch_possible`. Zero: mark the attempt abandoned and leave the task `accepted`; a new attempt will begin, whatever the class (K08, K32). One: mark the attempt interrupted; if the task's persisted class is declared safe for this input and listed by the operator, claimed dispatches are below `max_dispatches` and the retry rechecks pass, return the task to `accepted` and re-run it with no inference port; otherwise fail it `interrupted_effect_unknown` (the reply row existed: `interrupted_after_reply`; the limit reached: `retry_exhausted`). (f) Scan the live log for tasks an old binary accepted, importing each with its surviving legacy outcome.
+**Pass 1** runs after the store opens, with no runner registered and before any intake. (a) For each task with `acceptance_logged = 0`: append-once the acceptance row, then set the marker. (b) For each terminal task with `terminal_logged = 0`: the same for the terminal row. (c) Resume any pending claim retirement. (d) For each non-terminal task whose `requires_assertion` is set: fail it `assertion_not_replayable` (`fail_unstarted` if no attempt is active, else `terminalize`) before any dispatch, the first included, because no assertion is stored. (e) For each `running` task: read the latest attempt's `dispatch_possible`. Zero: mark the attempt abandoned and leave the task `accepted`; a new attempt will begin, whatever the class (K08, K32). One: mark the attempt interrupted; if the task's persisted class is declared safe for this input and listed by the operator, claimed dispatches are below `max_dispatches` and the retry rechecks pass, return the task to `accepted` and re-run it with no inference port; otherwise fail it `interrupted_effect_unknown` (the limit reached: `retry_exhausted`). Recovery reads the store only: whether a reply row existed is not consulted, so a task killed after its reply was journaled and before its terminal commit fails `interrupted_effect_unknown` like any other possibly dispatched unsafe task. (f) Scan the live log for tasks an old binary accepted, importing each with its surviving legacy outcome.
 
 **Pass 2** (`boot_complete`) is called once at the end of boot composition, after the last `register`, whether zero, one or many runners were configured. It fails every still-`accepted` task whose Spirit has no runner as `spirit_unloaded`, through `fail_unstarted`.
 
@@ -135,22 +135,22 @@ One row per crash point. "On disk" is the durable state at the kill. "Caller" is
 | K04 | Inside the log append transaction | as K03; no partial claim | as K03 | as K03 | `k04_kill_inside_acceptance_append` |
 | K05 | After row commit, before marker | marker 0; row and claim exist | append-once returns `AlreadyExists`; sets marker; one row | as K03 | `k05_kill_after_acceptance_row_before_marker` |
 | K06 | After marker, before queue or answer | marker 1; no attempt | queues the task | as K03 | `k06_kill_after_marker_before_enqueue` |
-| K07 | After the acknowledgement | marker 1; no attempt (queue was memory) | queues the task | ack, then a terminal state on GET | `k07_kill_after_acknowledgement` |
+| K07 | After the acknowledgement is written, before the enqueue wakes the pump (the hook stops the process there, so no attempt can have started) | marker 1; no attempt (queue was memory) | queues the task | ack, then a terminal state on GET | `k07_kill_after_acknowledgement` |
 | K08 | After attempt row, before the dispatch marker | attempt prepared; `dispatch_possible` 0 | abandon, begin a new attempt, any class | ack, then the normal outcome | `k08_kill_after_attempt_row_before_dispatch_marker` |
 | K09 | After the dispatch marker, before start; native signal task (`native.mira.peer_signal`, class listed) | attempt 1 marked; nothing ran | marker set: re-run; attempt 2 has a new id and no inference port | ack, then `completed`; the inference port was never called; one run | `k09_native_signal_task_killed_after_claim_is_rerun_once_without_inference` |
 | K10 | After the dispatch marker, before delivery; installed Spirit (class `unknown`) | attempt 1 marked, assignment row maybe | marker set, class unknown: fail `interrupted_effect_unknown` | ack, then `failed`; no delivery | `k10_installed_task_killed_after_claim_fails` |
-| K11 | Mid turn | attempt marked; Spirit running | by class as K09 and K10; a fixture receiver that enforces the effect key sees one effect | as K09 or K10 | `k11_kill_mid_turn_by_class` |
-| K12 | After reply row, before terminal commit (two variants) | claimed; reply row holds length only; answer lost | signal variant: re-run once; unsafe variant: fail `interrupted_after_reply` | `completed` after re-run, or `failed`; no caller saw an answer before the commit | `k12_kill_after_reply_row_before_terminal` |
-| K13 | Reply and halt in memory, before terminal commit; operator turn (unsafe class) | as K12; halt only in the memory registry | fail `interrupted_after_reply`; never `completed`; the lost halt is a stated limit | `failed`, never `completed` | `k13_unsafe_turn_halt_and_reply_then_kill_never_completed` |
+| K11 | Mid turn | attempt marked; Spirit running | by class as K09 and K10; no effect receiver applies (an installed Spirit has no effect-key field and a peer signal task has no effect), so deliveries are counted at the runner | as K09 or K10 | `k11_kill_mid_turn_by_class` |
+| K12 | After reply row, before terminal commit (two variants) | claimed; reply row holds length only; answer lost | signal variant: re-run once; unsafe variant: fail `interrupted_effect_unknown` | `completed` after re-run, or `failed`; no caller saw an answer before the commit | `k12_kill_after_reply_row_before_terminal` |
+| K13 | Reply and halt in memory, before terminal commit; operator turn (unsafe class) | as K12; halt only in the memory registry | fail `interrupted_effect_unknown`; never `completed`; the lost halt is a stated limit | `failed`, never `completed` | `k13_unsafe_turn_halt_and_reply_then_kill_never_completed` |
 | K14 | Uncertain terminal commit (fault) | unknown; fence | as K02 | typed fence | `k14_ambiguous_terminal_commit_fences` |
-| K15 | After terminal commit, before terminal row | terminal; `terminal_logged` 0 | pass 1 appends the terminal row; no execution | same outcome as before the kill | `k15_kill_after_terminal_commit_before_terminal_row` |
+| K15 | After terminal commit, before terminal row (three variants: the committed outcome is `completed`, `halted` or `failed`) | terminal; `terminal_logged` 0 | pass 1 appends the terminal row; no execution | same outcome as before the kill | `k15_kill_after_terminal_commit_before_terminal_row` |
 | K16 | After terminal row, before marker | terminal; row and claim exist | `AlreadyExists`; sets marker | same outcome | `k16_kill_after_terminal_row_before_marker` |
 | K17 | After marker, before publication | fully committed | reads the store; publishes once | same outcome, peers see one terminal | `k17_kill_after_terminal_before_publication` |
 | K18 | Inside recovery | mix of the above | a second pass finishes; a third changes nothing | each task one outcome | `k18_kill_inside_recovery_then_recover_twice` |
 | K19 | Rotation and segment expiry between kill and restart | acceptance row sealed then expired; claim remains | `AlreadyExists`; no second row | as K03 | `k19_rotation_and_expiry_between_kill_and_restart` |
 | K20 | Two identical keyed requests across a K03 kill | one committed task | one task | both callers get the same id | `k20_concurrent_identical_requests_across_a_kill` |
 | K21 | After the second dispatch marker commits | attempts 1 and 2 both marked | `dispatches >= max_dispatches`: fail `retry_exhausted` | `failed` `retry_exhausted` | `k21_second_marked_dispatch_exhausts_retries` |
-| K22 | Restart with no runner for the target (installed-only, native-only, none configured) | tasks `accepted` or `running` for a Spirit not registered | pass 1 as above; pass 2 fails the rest `spirit_unloaded` | `failed`, never left queued | `k22_restart_with_no_remaining_target` |
+| K22 | Restart with no runner for the target (installed-only, native-only, none configured); setup: killed at `accept.after_marker`, so the task has no attempt | task `accepted` for a Spirit not registered | pass 1 as above; pass 2 fails the rest `spirit_unloaded` | `failed`, never left queued | `k22_restart_with_no_remaining_target` |
 | K23 | Mid legacy import | some legacy rows imported | repeats; idempotent by task id | legacy tasks `failed` `legacy_interrupted` or their old terminal | `k23_kill_during_legacy_import` |
 | K24 | Erase: after intent | intent committed | resumes; completes erasure before intake opens | no delivery or admission for the identity | `k24_erase_kill_after_intent` |
 | K25 | Erase: after content delete | ciphertext and wrapped key gone | resumes | as K24 | `k25_erase_kill_after_content_delete` |
@@ -163,11 +163,76 @@ One row per crash point. "On disk" is the durable state at the kill. "Caller" is
 | K32 | Second attempt begun, never marked | attempt 2 prepared, marker 0; dispatches 1 | abandon attempt 2, begin attempt 3 | ack, then the normal outcome | `k32_second_attempt_never_marked_is_abandoned_and_a_third_runs` |
 | K33 | Segment expiry after an installed dispatch | marker set in the store; frame row and frame-id index gone | marker set, class unknown: fail; never retried | `failed` `interrupted_effect_unknown` | `k33_dispatched_unsafe_task_across_segment_expiry_fails` |
 | K34 | Stale attempt: a late wire reply and a stale store proposal from attempt 1 while attempt 2 runs | attempt 2 current | both refused; only attempt 2 can finish | one terminal outcome, from attempt 2 | `k34_stale_attempt_cannot_finish_the_task` |
-| K35 | Restart with a task that needed an assertion | `requires_assertion` set, never or partly dispatched | fail before any dispatch | `failed` `assertion_not_replayable` | `k35_recovered_task_needing_an_assertion_fails_before_any_dispatch` |
+| K35 | Restart with a task that needed an assertion; setup: killed at `accept.after_marker`, so the task was never dispatched | `requires_assertion` set, never dispatched | fail before any dispatch | `failed` `assertion_not_replayable` | `k35_recovered_task_needing_an_assertion_fails_before_any_dispatch` |
 | K36 | Kill after each claim-retirement step | markers at step 1, 2 or 3 | repeats the pending step; counter decremented once | retired task reads normally; healthy day-eight reboot | `k36_claim_retirement_is_crash_safe_and_day_eight_reboot_is_healthy` |
 | K37 | Log restored alone to after acceptance and before dispatch | store attempt marked; log has the acceptance claim but no assignment row | recovery reads the store: unsafe class fails, nothing redelivered | `failed` `interrupted_effect_unknown`; zero deliveries | `k37_log_restored_alone_to_before_dispatch_causes_zero_redeliveries` |
 | K38 | Erase a live task (late runner result; identical retry during the window) | `erasing` set and task `failed` `erased` with its deadline, committed first | late result refused; mapping replaced by a tombstone with that deadline | retry returns no new task until the deadline | `k38_erasing_a_live_task_fences_terminalizes_and_tombstones_with_its_deadline` |
 | K39 | Reboot after task and ledger pruning with the audit rows still present | task and ledger rows pruned; claims already retired | no fence: only claims are compared | normal start | `k39_reboot_after_task_pruning_with_audit_rows_present_is_healthy` |
+| K40 | Log append fails (fault) at the acceptance row | task `accepted`, marker 0; no row, no claim | the live append failure ends the task `failed` `accept_audit_unavailable` through `fail_unstarted`; nothing is delivered; pass 1 never re-delivers it | `failed` `accept_audit_unavailable` (or the typed failure at acceptance); zero deliveries | `k40_acceptance_append_fault_fails_the_task_and_delivers_nothing` |
+| K41 | Log append fails (fault) at the assignment row of a dispatch | attempt marked `dispatch_possible` 1; no assignment row | the router delivers only when its row write returns `Written`, so nothing is delivered and the attempt ends `failed` `dispatch_refused`; an unsafe class is never retried | `failed` `dispatch_refused`; zero deliveries | `k41_assignment_row_fault_refuses_the_dispatch_and_delivers_nothing` |
+
+### 9a. Expected outcomes and deliveries
+
+The frozen fixture holds exactly these sets. An entry is `Kxx`, `Kxx/variant`, or either with `@label` for a case that commits several tasks. Outcomes are `completed`, `halted`, `orphaned` or `failed:<reason>`; a list is the permitted set; `(optional)` marks a task whose commit is uncertain. Deliveries are counted at the receiving runner over all attempts, never from log rows (a row can be missing exactly where it matters: a faulted append, an expired segment, a restored log); each attempt is delivered at most once, so the count is also the number of attempts delivered. `none` is a case that commits no task and is graded on observations only. A `fault` point is never killed: the outcome is read live and again after one clean restart.
+
+| Entry | Outcomes | Deliveries |
+|---|---|---|
+| K01 | completed | 1 |
+| K02 | completed (optional) | 1 |
+| K03 | completed | 1 |
+| K04 | completed | 1 |
+| K05 | completed | 1 |
+| K06 | completed | 1 |
+| K07 | completed | 1 |
+| K08 | completed | 1 |
+| K09 | completed | 1 |
+| K10 | failed:interrupted_effect_unknown | 0 |
+| K11/installed_unknown | failed:interrupted_effect_unknown | 1 |
+| K11/native_peer_signal | completed | 2 |
+| K12/peer_signal_safe | completed | 2 |
+| K12/unsafe_class | failed:interrupted_effect_unknown | 1 |
+| K13 | failed:interrupted_effect_unknown | 1 |
+| K14 | completed, failed:interrupted_effect_unknown | 1 |
+| K15/completed | completed | 1 |
+| K15/halted | halted | 1 |
+| K15/failed | failed:dispatch_refused | 0 |
+| K16 | completed | 1 |
+| K17 | completed | 1 |
+| K18@t1 | completed | 1 |
+| K18@t2 | completed | 1 |
+| K18@t3 | failed:interrupted_effect_unknown | 1 |
+| K19 | completed | 1 |
+| K20 | completed | 1 |
+| K21 | failed:retry_exhausted | 1 |
+| K22/installed_only | failed:spirit_unloaded | 0 |
+| K22/native_only | failed:spirit_unloaded | 0 |
+| K22/no_target | failed:spirit_unloaded | 0 |
+| K23@l1 | completed | 1 |
+| K23@l2 | failed:legacy_interrupted | 0 |
+| K24 | completed | 1 |
+| K25 | completed | 1 |
+| K26 | completed | 1 |
+| K27 | completed | 1 |
+| K28 | completed | 1 |
+| K29 | none | none |
+| K30 | none | none |
+| K31 | none | none |
+| K32 | completed | 2 |
+| K33 | failed:interrupted_effect_unknown | 1 |
+| K34/late_wire_reply | completed | 2 |
+| K34/stale_store_proposal | completed | 2 |
+| K35 | failed:assertion_not_replayable | 0 |
+| K36/after_step_1 | completed | 1 |
+| K36/after_step_2 | completed | 1 |
+| K36/after_step_3 | completed | 1 |
+| K37 | failed:interrupted_effect_unknown | 1 |
+| K38/late_runner_result | failed:erased | 1 |
+| K38/retry_during_window | failed:erased | 1 |
+| K39 | none | none |
+| K40 | failed:accept_audit_unavailable | 0 |
+| K41 | failed:dispatch_refused | 0 |
+
+Where the matrix above names a code, it must be in this table's set for the case, and a matrix row that says `never completed` must not have `completed` there; `second_reader.py` in the fixture's `tests/` checks both without reading `generate.py`.
 
 Two restore cases cannot be detected and are listed in section 11, not tested as passing.
 
@@ -189,7 +254,7 @@ Detected and fenced: a task store older than the log, judged from claims only (n
 
 ## 12. Seam C8: ordering models
 
-TLC v1.8.0 (`tla2tools.jar`, SHA-256 `146093074e502bcb04763af8c32bb70d29f7ce7bc1a0f1107b139725385dcf89`; GitHub release asset digest read 2026-12-24, release published the same day) is the candidate model checker, subject to OD-4. 43.1 must obtain the jar, record its digest, license and a compatible JRE, and run offline; none of that is verified here and no run has happened on this machine. The model keeps these actions separate: client request, store commit, acceptance append, marker, enqueue, begin attempt, dispatch marker, assignment row, mailbox delivery, reply produced, terminalize, terminal append, crash, recover, rotate-and-expire, and an independent checkpoint. Bounds: two callers, two keys, two tasks, two attempts, two crashes, one rotation. Invariants and thirteen planted mutants are in `contract.yaml` `model`; the mutants include each reversed edge (assignment before acceptance row, acceptance row before store commit, delivery before assignment row), the retry that reuses the task id as the frame id, two terminal writers, recovery that completes from a reply row, a claim deleted at expiry, a checkpoint over an uncommitted row, recovery skipped when no runner exists, a stale attempt that terminalizes, dispatch evidence read from the frame-id index, and a recovered dispatch without the assertion check. A reachability run shows delivery proceeding while the checkpoint lags (AD-10).
+TLC v1.7.4 (`tla2tools.jar`, SHA-256 `936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88`, digest of the downloaded file; v1.8.0 is not used because its assets were replaced on 2026-12-24) is the candidate model checker, subject to OD-4. 43.1 must obtain the jar, record its digest, license and a compatible JRE, and run offline; none of that is verified here and no run has happened on this machine. The model keeps these actions separate: client request, store commit, acceptance append, marker, enqueue, begin attempt, dispatch marker, assignment row, mailbox delivery, reply produced, terminalize, terminal append, crash, recover, rotate-and-expire, and an independent checkpoint. Bounds: two callers, two keys, two tasks, two attempts, two crashes, one rotation. Invariants and thirteen planted mutants are in `contract.yaml` `model`; the mutants include each reversed edge (assignment before acceptance row, acceptance row before store commit, delivery before assignment row), the retry that reuses the task id as the frame id, two terminal writers, recovery that completes from a reply row, a claim deleted at expiry, a checkpoint over an uncommitted row, recovery skipped when no runner exists, a stale attempt that terminalizes, dispatch evidence read from the frame-id index, and a recovered dispatch without the assertion check. A reachability run shows delivery proceeding while the checkpoint lags (AD-10).
 
 What it proves: safety in the modelled finite space under atomic durable commits and a single store writer. What `xtask check-trace` adds: the event order of the real runs the suite executes obeys the same precedence table. What neither proves: refinement of the Rust, hardware durability, liveness, external exactly-once, paired restore. 43.1 writes an ADR that says so, and each later story that adds a write also adds its event emitter and its row in the transition-to-code map.
 
@@ -201,9 +266,13 @@ The symbolic environment is the one the runtime can build: the empty entity stor
 
 ## 14. Release journey and report (43.14, 43.15)
 
+**Policy tool packaging (43.14).** `maos policy approve` runs the out-of-process `maos-policy-check` and a pinned cvc5 beside it, so both must be packaged or the control cannot run on an operator's machine. It is owned by 43.14 and not by a story of its own because the operator ruled sixteen stories (OD-3 A) and the work shares 43.14's files: `packaging/release-subjects.json`, `release-evidence.py`, the recipes and the dry run. It is not 43.15, which only verifies. `maos-policy-check` becomes a sixth entry in `xtask` `ARTIFACTS` and three binary subjects with SBOM and provenance (E36 counts 5 programs and 15 binaries, now 6 and 18). cvc5 1.3.1 is not built: the three non-GPL static assets are pinned by upstream digest (`contract.yaml` `release.policy_tool_packaging`: 42.1, 40.8 and 35.0 MB zips for linux-amd64, linux-arm64 and darwin-arm64), re-published as signed subjects through a `vendored` inventory field, and installed under `libexec/maos/cvc5`. Its licence is the modified BSD licence of the default build; the `-gpl` assets link CLN or GLPK and are excluded. The digest is pinned three ways: upstream digest at fetch, signed subject digest, and the digest compiled into `maos-policy-check`. Deb, rpm, AUR and Homebrew recipes install both; an Intel Mac has no asset, so Homebrew installs neither there. No current release target lacks a cvc5 binary, and a target added without a pin fails the dry run. `maos preflight` (and `--upgrade`) reports `policy_check_unavailable` as a warning when either file is absent (with the paths and the fix), `policy_check_digest_mismatch` as a failure when a file is not the pinned one, and `policy_check_platform_unsupported` where no pinned solver exists.
+
 **Report (43.14).** The report is a release subject the current offline verifier accepts: `maos-okr-report.json` is added to the committed subject inventory under E36's existing recipe class (provenance, no SBOM) unless 36.7's owner adds a report class, listed in `SHA256SUMS-packages` and signed by the release key. `packaging/verify-release.py` checks the sums signature, the subject digest, the companion and the statement digests offline (E36 contract v1.4.2, `release_evidence`). The algorithm is the release key's (Ed25519 in `verify-release.py`) and the report names it. The E36 evidence key is not used: it signs only checkpoint notes, receipts and bundle indexes and refuses cross-use. An unclassified subject fails the dry run, so the story adds the inventory entry and tests a one-byte tamper. It depends on E36 v1.4.2 and story 36.7.
 
 **Journey (43.15).** Verification only. It runs the frozen crash suite on the release tree at every declared point, the trace check, the model and its mutants, the erasure and restore cases and the policy cases, and records the kernel ledger. It re-runs all seven OKR-1 legs (`claim.hole1` to `claim.hole7`) and fails on a missing or failed leg; hole 3 keeps its qualifier (E35's exit note in `RELEASE-HOLDS.md`: closed with `budget_refusal = refuse` witnessed, the v1.2.0 default warn recorded as a boundary). It checks that the 43.14 report verifies. It says E43 closed its two holes and states separately what the initiative's OKR-1 band reads. The suite binary carries the `crash-points` feature and the shipped binary does not; the report says so.
+
+**Answers to Epic 39's ask (`contract.yaml` `e39_asks`).** (1) Durable halt resolution: taken differently, as a `task_halt_resolution` table per task rather than columns on `task`, built in 43.6, logged with a `halt_resolved` row and repaired at boot from the `halt.resolve` decision row in 43.8, deleted with the task in 43.10, fenced like acceptance in 43.11. (2) The settled outside word: taken as `task_outside_word` with `settle_outside_word`, built in 43.6; it has no log copy, so a store restored to before a served word can serve another, disclosed in 43.11. (3) `attempts_started`: taken in 43.6, with `dispatches_possible` beside it because an attempt abandoned before its marker is begun but caused no effect. (4) One reason list of 22: the 21 in `FAILURE_REASONS` plus `interrupted_after_reply`, added to the code in 43.8 with a contract-to-code parity test. (5) `Scope::Mcp`: taken, landed by E39 in 39.5 under review of 43.3's owner; no E43 case changes. (6) Recovery readable: taken in 43.8 as a returned `RecoveryReport` and `recovery_state()`. (7) `terminal_logged`: confirmed for every terminal path, with a retry on the idle tick in 43.6. The annotations sit outside the terminal rule: the six states, the precedence function and the ledger code never read them, and `halted` stays terminal.
 
 ## 15. Failure-mode rows
 

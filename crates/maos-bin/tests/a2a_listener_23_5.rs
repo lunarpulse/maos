@@ -25,8 +25,8 @@ use maos_bin::a2a_listener::{
     ListenerDeps, RefusalReporter, REFUSAL_REPORT_INTERVAL,
 };
 use maos_bin::directed_task::{
-    DirectedTasks, PeerTask, RunFailure, SpiritRunState, TaskHalt, TaskHost, TaskLimits, TaskLog,
-    TaskRecord, TaskRunner, TaskState,
+    DirectedTasks, PeerTask, RowError, RowWrite, RunFailure, SpiritRunState, TaskHalt, TaskHost,
+    TaskLimits, TaskLog, TaskRecord, TaskRunner, TaskState,
 };
 use maos_bin::host_config::{HostConfig, HostConfigError, HostConfigKind};
 use maos_domain::frame::IacFrame;
@@ -40,6 +40,9 @@ const WAIT: Duration = Duration::from_secs(20);
 const ISSUER: &str = "https://idp.acme.example";
 const SUBJECT: &str = "agent-7";
 const DOOR_AUDIENCE: &str = "https://door.example/sso";
+
+#[path = "support/task_store_kit.rs"]
+mod task_store_kit;
 
 // ------------------------------------------------------------------ scripted host
 
@@ -59,19 +62,25 @@ impl TaskHost for FakeHost {
             .unwrap()
             .as_nanos() as u64
     }
-    fn write_accepted(&self, record: &TaskRecord) -> Result<(), String> {
+    fn write_accepted(&self, record: &TaskRecord) -> Result<RowWrite, RowError> {
         self.accepted
             .lock()
             .unwrap()
             .insert(record.task_id.clone(), record.clone());
-        Ok(())
+        Ok(RowWrite::Written)
     }
-    fn write_terminal(&self, record: &TaskRecord) -> Result<(), String> {
+    fn write_terminal(&self, record: &TaskRecord) -> Result<RowWrite, RowError> {
         self.terminals
             .lock()
             .unwrap()
             .insert(record.task_id.clone(), record.clone());
-        Ok(())
+        Ok(RowWrite::Written)
+    }
+    fn write_store_opened(&self, _store_id: &str) -> Result<RowWrite, RowError> {
+        Ok(RowWrite::Written)
+    }
+    fn retire_claims(&self, _task_id: &str, _spirit_id: &str) -> Result<usize, RowError> {
+        Ok(0)
     }
     fn reply_result(&self, task_id: &str) -> Option<(String, u64)> {
         self.log.reply_result(task_id)
@@ -81,17 +90,6 @@ impl TaskHost for FakeHost {
     }
     fn halt_since(&self, _spirit_id: &str, _since_ns: u64) -> Option<TaskHalt> {
         None
-    }
-    fn find_key(&self, _key_hash: &str) -> Option<String> {
-        None
-    }
-    fn read_back(&self, task_id: &str) -> Option<TaskRecord> {
-        if let Some(terminal) = self.terminals.lock().unwrap().get(task_id) {
-            return Some(terminal.clone());
-        }
-        let mut record = self.accepted.lock().unwrap().get(task_id)?.clone();
-        record.state = TaskState::Interrupted;
-        Some(record)
     }
 }
 
@@ -453,6 +451,10 @@ impl Fixture {
                 terminals: Mutex::default(),
                 log: TaskLog::new(Arc::clone(&log)),
             }),
+            task_store_kit::task_store_state_traced(
+                dir.path(),
+                Some(&dir.path().join("task-trace.jsonl")),
+            ),
             maos_bin::host_a2a::task_limits(
                 Some(&config),
                 TaskLimits {
@@ -1070,6 +1072,106 @@ async fn the_configured_blocking_bound_fires_while_the_turn_is_held() {
         1,
         "the configured bound elapsed and is journaled"
     );
+    fx.gate.release();
+    listener.shutdown().await;
+}
+
+/// The peer is acknowledged after the commit: the trace of a send holds the request, the commit and then the
+/// acknowledgement of that task, and a retry of the same message is a replay followed by its own acknowledgement.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_send_is_acknowledged_after_its_commit_and_a_retry_is_a_replay() {
+    let fx = Fixture::new(&Opts::default());
+    let listener = fx
+        .start(None, None)
+        .await
+        .map_err(|e| e.to_string())
+        .unwrap();
+    let token = fx.issuer.good(&fx.interface());
+    for _ in 0..2 {
+        let (status, body) = fx
+            .call(
+                "mira",
+                Some(&token),
+                None,
+                "SendMessage",
+                &send_params("ack-1", true),
+            )
+            .await;
+        assert_eq!(status, 200, "{body}");
+    }
+    let trace = std::fs::read_to_string(fx.dir.path().join("task-trace.jsonl")).unwrap();
+    let events: Vec<&str> = trace
+        .lines()
+        .map(|line| {
+            let start = line.find("\"event\":\"").unwrap() + 9;
+            &line[start..start + line[start..].find('"').unwrap()]
+        })
+        // The pump's own events (the attempt and its marker) interleave with the second request: not this test's order.
+        .filter(|event| !matches!(*event, "begin_attempt" | "dispatch_marker"))
+        .collect();
+    assert_eq!(
+        events,
+        [
+            "client_request",
+            "store_commit",
+            "acceptance_append",
+            "acceptance_marker",
+            "enqueue",
+            "acknowledge",
+            "client_request",
+            "replay",
+            "acknowledge"
+        ],
+        "{trace}"
+    );
+    fx.gate.release();
+    listener.shutdown().await;
+}
+
+/// The same `messageId` with another body is the peer's mistake: JSON-RPC `InvalidParams` (-32602), never an `Internal`
+/// error, and it mints no second task; the identical message is a replay of the first.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_same_message_id_with_another_body_is_invalid_params() {
+    let fx = Fixture::new(&Opts::default());
+    let listener = fx
+        .start(None, None)
+        .await
+        .map_err(|e| e.to_string())
+        .unwrap();
+    let token = fx.issuer.good(&fx.interface());
+    let (status, body) = fx
+        .call(
+            "mira",
+            Some(&token),
+            None,
+            "SendMessage",
+            &send_params("conflict-1", true),
+        )
+        .await;
+    assert_eq!(status, 200, "{body}");
+    let first: Value = serde_json::from_str(&body).unwrap();
+    let task_id = first["result"]["task"]["id"].as_str().unwrap().to_owned();
+
+    let mut changed = send_params("conflict-1", true);
+    changed["message"]["parts"][0]["text"] = json!("hello, changed");
+    let (_, body) = fx
+        .call("mira", Some(&token), None, "SendMessage", &changed)
+        .await;
+    let refused: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(refused["error"]["code"], -32602, "{body}");
+    assert!(refused.get("result").is_none(), "{body}");
+
+    let (_, body) = fx
+        .call(
+            "mira",
+            Some(&token),
+            None,
+            "SendMessage",
+            &send_params("conflict-1", true),
+        )
+        .await;
+    let again: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(again["result"]["task"]["id"], task_id.as_str(), "{body}");
     fx.gate.release();
     listener.shutdown().await;
 }

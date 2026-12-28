@@ -856,6 +856,11 @@ impl TransparencyLogAdapter {
             let _ = std::fs::remove_file(&partial);
             let stats = self.copy_prefix(&partial, last_sealed, cut)?;
             std::fs::rename(&partial, &segment_path)?;
+            // Story 43.4 (K19) — the process stops while the segment is being sealed: the prefix copy is in
+            // place and the live rows are not yet deleted. The crash harness then runs rotation and expiry
+            // to completion before it restarts the Host.
+            #[cfg(feature = "crash-points")]
+            crate::crash::kill_point_with(crate::crash::ROTATION_MID_SEAL, "");
             let request = SegmentSealRequest {
                 seq,
                 segment_path: segment_path.clone(),
