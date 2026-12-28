@@ -44,6 +44,20 @@ pub const PUBLISH_AFTER_MARKER: &str = "publish.after_marker";
 /// Input point (story 43.8, K34): while a later attempt finishes, the Host is handed an earlier attempt's late wire
 /// reply and stale terminal proposal. Nothing is killed.
 pub const TERMINAL_STALE_ATTEMPT: &str = "terminal.stale_attempt";
+/// Kill point (story 43.10): after the erase intent transaction committed.
+pub const ERASE_AFTER_INTENT: &str = "erase.after_intent";
+/// Kill point (story 43.10): after the sealed content and the wrapped key are deleted.
+pub const ERASE_AFTER_CONTENT_DELETE: &str = "erase.after_content_delete";
+/// Kill point (story 43.10): after the transaction that replaced the mappings by tombstones committed.
+pub const ERASE_AFTER_MAPPING_DELETE_AND_TOMBSTONE: &str =
+    "erase.after_mapping_delete_and_tombstone";
+/// Kill point (story 43.10): after both erase transactions, before the write-ahead log is truncated.
+pub const ERASE_BEFORE_WAL_TRUNCATE: &str = "erase.before_wal_truncate";
+/// Kill point (story 43.10): after an erasure was recorded complete.
+pub const ERASE_AFTER_COMPLETE: &str = "erase.after_complete";
+/// Input point (story 43.10, K38): a finished turn waits, before its terminal commit, until its task has been erased,
+/// and then offers its late result. Nothing is killed.
+pub const ERASE_LIVE_TASK: &str = "erase.live_task";
 /// Kill point (story 43.8): after the first task of recovery pass 1 is handled and before the second.
 pub const RECOVERY_MID_PASS: &str = "recovery.mid_pass";
 /// Kill point (story 43.5): while the runner executes the turn, after the assignment was delivered.

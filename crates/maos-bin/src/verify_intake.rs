@@ -298,7 +298,9 @@ impl Bench {
 
     /// How many tasks the store ever committed.
     fn committed(&self, life: &Life) -> Result<usize, Unavailable> {
-        Ok(step(life.store.ledger(), "read the ledger")?.len())
+        let pruned = step(life.store.pruned_ledger_rows(), "read the ledger summary")?;
+        Ok(step(life.store.ledger(), "read the ledger")?.len()
+            + usize::try_from(pruned).unwrap_or(usize::MAX))
     }
 
     /// The `task.*` acceptance rows of the log, and the rows that name `operation` in a door receipt.

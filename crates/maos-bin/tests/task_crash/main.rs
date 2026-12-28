@@ -244,6 +244,37 @@ terminal_case!(
     k36_step_3
 );
 
+/// The cases of story 43.10.
+macro_rules! erase_case {
+    ($name:ident, $case:literal, $run:ident) => {
+        #[test]
+        #[ignore = "boots real Hosts; run with --features crash-points -- --ignored"]
+        fn $name() {
+            grade_one($case, cases::erasing::$run);
+        }
+    };
+}
+
+erase_case!(k24_erase_kill_after_intent, "K24", k24);
+erase_case!(k25_erase_kill_after_content_delete, "K25", k25);
+erase_case!(
+    k26_erase_kill_after_mapping_delete_and_tombstone_commit,
+    "K26",
+    k26
+);
+erase_case!(k27_erase_kill_before_wal_truncate, "K27", k27);
+erase_case!(k28_erase_kill_after_completion, "K28", k28);
+erase_case!(
+    k38_erasing_a_live_task_fences_terminalizes_and_tombstones_with_its_deadline_late_runner_result,
+    "K38/late_runner_result",
+    k38_late_runner_result
+);
+erase_case!(
+    k38_erasing_a_live_task_fences_terminalizes_and_tombstones_with_its_deadline_retry_during_window,
+    "K38/retry_during_window",
+    k38_retry_during_window
+);
+
 /// The cases of story 43.8.
 macro_rules! recovery_case {
     ($name:ident, $case:literal, $run:ident) => {

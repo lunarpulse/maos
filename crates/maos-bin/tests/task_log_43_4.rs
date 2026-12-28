@@ -1018,3 +1018,85 @@ mod task_recovery {
         assert_eq!(host.rows(&format!("task.{id}:halt_resolved")), 1);
     }
 }
+
+/// Story 43.10 — an erasure is reported complete only once it is verified, and a boot finishes one a kill cut short.
+mod task_erasure {
+    use super::*;
+
+    const ACTOR: &str = "operator:single-bearer";
+
+    fn asked(tasks: &Arc<DirectedTasks>, text: &str) -> String {
+        let id = tasks
+            .accept(&operator(), "probe", text, Some(text), None)
+            .unwrap()
+            .task_id;
+        tasks.release(&id);
+        finished(tasks, &id);
+        id
+    }
+
+    #[test]
+    fn unverifiable_completion_is_refused() {
+        let world = World::new();
+        let host = world.host();
+        let (tasks, _turns) = world.boot(&host);
+        let id = asked(&tasks, "erasable");
+        // A reader holding a snapshot keeps the write-ahead log from being truncated.
+        let reader = rusqlite::Connection::open(
+            world
+                ._dir
+                .path()
+                .join("tasks")
+                .join(maos_task_store::DB_FILE),
+        )
+        .expect("a reader");
+        reader
+            .execute_batch("BEGIN; SELECT COUNT(*) FROM task;")
+            .expect("a held snapshot");
+
+        let report = tasks.erase_actor(ACTOR).expect("the intent");
+        assert_eq!(report.pending, vec![id.clone()]);
+        assert!(report.erased.is_empty());
+        assert_eq!(world.store.pending_erasures().unwrap(), vec![id.clone()]);
+
+        reader.execute_batch("COMMIT").expect("release");
+        let report = tasks.erase_actor(ACTOR).expect("the intent again");
+        assert_eq!(report.erased, vec![id]);
+        assert!(world.store.pending_erasures().unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_boot_finishes_an_erasure_before_intake_and_journals_a_task_it_ended() {
+        let world = World::new();
+        let waiting = world.commit("never dispatched");
+        let host = world.host();
+        host.log
+            .write_accepted(
+                &TaskRecord {
+                    task_id: waiting.clone(),
+                    spirit_id: "probe".to_owned(),
+                    origin: "door".to_owned(),
+                    actor: "op:alice".to_owned(),
+                    state: TaskState::Queued,
+                    result: None,
+                    halt: None,
+                    reason: None,
+                    accepted_ns: 1,
+                    ended_ns: None,
+                    operation_id: Some("op".to_owned()),
+                    replay_until_ns: None,
+                },
+                0,
+            )
+            .expect("its acceptance row");
+        world.store.mark_acceptance_logged(&waiting).unwrap();
+        world.store.begin_erasure("op:alice").expect("the intent");
+
+        let (tasks, turns) = world.boot(&world.host());
+        assert!(world.store.pending_erasures().unwrap().is_empty());
+        assert_eq!(host.rows(&format!("task.{waiting}:failed")), 1);
+        let record = tasks.get(&waiting).unwrap().unwrap();
+        assert_eq!(record.reason.as_deref(), Some("erased"));
+        assert_eq!(turns.runs.load(Ordering::SeqCst), 0, "no delivery");
+    }
+}

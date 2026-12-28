@@ -147,7 +147,7 @@ fn a_reader_that_keeps_the_log_from_truncating_leaves_the_erasure_pending() {
     let fixture = Fixture::new();
     let store = fixture.open();
     let task = completed(&store, "k1");
-    let reader = rusqlite::Connection::open(fixture.dir().join("tasks.sqlite")).expect("reader");
+    let reader = rusqlite::Connection::open(fixture.dir().join(crate::DB_FILE)).expect("reader");
     reader
         .execute_batch("BEGIN; SELECT COUNT(*) FROM task;")
         .expect("a held snapshot");
@@ -193,4 +193,27 @@ fn retention_removes_a_retired_task_folds_its_ledger_row_and_keeps_the_newest() 
     fixture
         .try_open(fixture.config(), Some(keys_over(&fixture.kms)))
         .expect("the store opens again");
+}
+
+#[test]
+fn an_erasure_without_the_host_file_keeps_the_window_the_host_published() {
+    let fixture = Fixture::new();
+    let mut config = fixture.config();
+    config.replay_window_ns = 20 * DAY_NS;
+    let store = fixture
+        .try_open(config, Some(keys_over(&fixture.kms)))
+        .expect("the Host's opener");
+    store
+        .accept(&request("waiting", Some(door_key("w"))))
+        .expect("accept");
+    drop(store);
+    let offline = fixture
+        .try_open(fixture.config(), None)
+        .expect("a keyless opener with default settings");
+    let intent = offline.begin_erasure(ALICE).expect("intent");
+    let view = offline.task(&intent.ended_live[0]).unwrap().unwrap();
+    assert_eq!(
+        view.replay_until_ns,
+        Some(fixture.clock.now() + 20 * DAY_NS)
+    );
 }

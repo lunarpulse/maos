@@ -867,6 +867,23 @@ holds = []
 owner = "E43"
 
 [[control]]
+id = "task_erasure"
+title = "Erasure of directed task content"
+guards = "`forget` erases the sealed request and result, the data key and the idempotency rows of every task the principal submitted (E43 story 43.10): one intent ends a task still waiting or running, tombstones carrying the task's deadline replace the mappings in one transaction, the write-ahead log is truncated, and the deletions are read back before the erasure is recorded complete. A boot finishes an interrupted erasure before intake opens."
+failure_mode = "closed"
+undecidable = "An erasure whose truncation or read-back fails is not reported complete: `forget` answers `pending` (terminal code 5) and the next `forget`, sweep or boot finishes it. A store that cannot be opened reports `pending` with the reason."
+codes = []
+tests = [
+  "crates/maos-bin/tests/task_log_43_4.rs::unverifiable_completion_is_refused",
+  "crates/maos-bin/tests/task_log_43_4.rs::a_boot_finishes_an_erasure_before_intake_and_journals_a_task_it_ended",
+]
+fault_injection = [
+  "crates/maos-bin/tests/task_log_43_4.rs::unverifiable_completion_is_refused",
+]
+holds = []
+owner = "E43"
+
+[[control]]
 id = "task_assertion_gate"
 title = "A recovered task that needed an assertion never dispatches"
 guards = "An SSO assertion dies with the process that held it and is never stored. Recovery fails every non-terminal task that needed one `assertion_not_replayable` before any dispatch, the first included (E43 story 43.8), and the pump refuses to start one whose assertion it no longer holds."

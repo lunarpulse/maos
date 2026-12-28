@@ -155,6 +155,9 @@ impl TasksSettings {
         let mut config = maos_task_store::StoreConfig::new(dir);
         config.max_store_bytes = self.max_store_bytes;
         config.replay_window_ns = self.replay_window_ns();
+        config.result_retention_ns = i64::try_from(self.result_retention_days)
+            .unwrap_or(i64::MAX)
+            .saturating_mul(DAY_NS);
         config
     }
 }

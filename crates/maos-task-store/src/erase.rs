@@ -36,6 +36,20 @@ pub struct Swept {
 }
 
 impl TaskStore {
+    /// Record the replay window this opener publishes. Called by an opener that can accept tasks.
+    pub(crate) fn record_replay_window(&self) -> Result<(), StoreError> {
+        let window = self.config.replay_window_ns;
+        self.write(|tx| {
+            tx.execute(
+                "INSERT INTO published_window (singleton, replay_window_ns) VALUES (1, ?1)
+                 ON CONFLICT (singleton) DO UPDATE SET replay_window_ns = excluded.replay_window_ns",
+                [window],
+            )
+            .map_err(db)?;
+            Ok(())
+        })
+    }
+
     /// The intent for every task `actor` submitted, in one transaction. A task already being erased is listed again,
     /// so the caller finishes it; one whose erasure completed is not.
     ///
@@ -43,8 +57,17 @@ impl TaskStore {
     /// [`StoreError::Fenced`] or [`StoreError::Unavailable`].
     pub fn begin_erasure(&self, actor: &str) -> Result<ErasureIntent, StoreError> {
         let now = self.clock.now_ns();
-        let until = now.saturating_add(self.config.replay_window_ns);
         self.write(|tx| {
+            // The window the Host publishes, as it recorded it: an erasure run without the Host file keeps it.
+            let window: Option<i64> = tx
+                .query_row(
+                    "SELECT replay_window_ns FROM published_window WHERE singleton = 1",
+                    [],
+                    |row| row.get(0),
+                )
+                .optional()
+                .map_err(db)?;
+            let until = now.saturating_add(window.unwrap_or(self.config.replay_window_ns));
             let mut intent = ErasureIntent::default();
             let mut statement = tx
                 .prepare(&format!(
@@ -84,6 +107,23 @@ impl TaskStore {
             }
             Ok(intent)
         })
+    }
+
+    /// Ledger rows retention has folded into the summary: with the rows still held, every task ever committed.
+    ///
+    /// # Errors
+    /// The store cannot be read.
+    pub fn pruned_ledger_rows(&self) -> Result<u64, StoreError> {
+        self.fence.check()?;
+        let conn = self.lock();
+        let pruned: i64 = conn
+            .query_row(
+                "SELECT pruned FROM ledger_summary WHERE singleton = 1",
+                [],
+                |row| row.get(0),
+            )
+            .map_err(db)?;
+        Ok(u64::try_from(pruned).unwrap_or_default())
     }
 
     /// Tasks whose intent is committed and whose erasure is not recorded complete.

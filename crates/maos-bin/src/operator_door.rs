@@ -3253,7 +3253,11 @@ impl DoorInner {
             detail,
         };
         match tokio::task::block_in_place(|| self.completed_forget(principal, reason)) {
-            Ok(Some(report)) => return OperatorOutcome::Completed(report),
+            // The memory side is done; tasks submitted since are erased by the same request.
+            Ok(Some(mut report)) => {
+                self.erase_tasks_of(principal, &mut report);
+                return OperatorOutcome::Completed(report);
+            }
             Ok(None) => {}
             Err(detail) => return fail(detail),
         }
@@ -3292,6 +3296,7 @@ impl DoorInner {
                         serde_json::json!(outcome)["receipt"].take();
                 }
                 body["terminal_code"] = serde_json::json!(if complete { 0 } else { 5 });
+                self.erase_tasks_of(principal, &mut body);
                 OperatorOutcome::Completed(body)
             }
             // P29-cli: a legal-hold suspension is NOT a success — the
@@ -3304,6 +3309,29 @@ impl DoorInner {
                     "terminal_code": 3,
                 }))
             }
+        }
+    }
+
+    /// Story 43.10 — erase what the directed tasks `principal` submitted hold, and report it. An erasure that could
+    /// not be verified complete turns the whole answer `pending`; a Host with no task store says nothing.
+    fn erase_tasks_of(&self, principal: &str, body: &mut serde_json::Value) {
+        let Some(tasks) = installed(&self.directed_tasks) else {
+            return;
+        };
+        let (summary, pending) =
+            match tokio::task::block_in_place(|| tasks.erase_actor(principal.trim())) {
+                Ok(report) => (
+                    serde_json::json!({
+                        "erased": report.erased.len(), "pending": report.pending.len()
+                    }),
+                    !report.pending.is_empty(),
+                ),
+                Err(error) => (serde_json::json!({ "error": error.to_string() }), true),
+            };
+        body["tasks"] = summary;
+        if pending {
+            body["outcome"] = serde_json::json!("pending");
+            body["terminal_code"] = serde_json::json!(5);
         }
     }
 

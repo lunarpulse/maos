@@ -1,4 +1,5 @@
 //! One module per graded case.
+pub(crate) mod erasing;
 pub(crate) mod k01;
 pub(crate) mod k02;
 pub(crate) mod k03;

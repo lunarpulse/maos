@@ -23,9 +23,11 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::Duration;
 
 mod acceptance;
+mod erasure;
 mod recovery;
 
 pub use acceptance::Reconciled;
+pub use erasure::{erase_offline, ErasureReport};
 pub use recovery::{RecoveryReport, RecoveryRules, RecoveryState};
 
 use crate::task_attempt::{effect_key, AttemptContext, ClassDecl, Effect};
@@ -1548,7 +1550,10 @@ impl DirectedTasks {
             crate::crash_points::kill_point(crate::crash_points::REPLY_AFTER_REPLY_ROW);
         }
         #[cfg(feature = "crash-points")]
-        self.offer_stale_input(task_id, attempt_id);
+        {
+            self.offer_stale_input(task_id, attempt_id);
+            self.hold_for_erasure(task_id);
+        }
         let stopping = self.lock().shutdown;
         // A halt the kernel recorded on the target while the task ran wins over any answer.
         let halt = self.host.halt_since(spirit_id, started_ns);
@@ -1623,6 +1628,10 @@ impl DirectedTasks {
                     }
                 }
             }
+            #[cfg(feature = "crash-points")]
+            Ok(Ended::AlreadyTerminal(view)) if view.erasing => {
+                println!("late-result-refused {task_id}");
+            }
             Ok(Ended::StaleAttempt) => eprintln!(
                 "maos: task {task_id} runs a later attempt; the outcome of attempt {attempt_id} is dropped"
             ),
@@ -1633,6 +1642,23 @@ impl DirectedTasks {
             ),
         }
         self.clear_running(spirit_id, task_id);
+    }
+
+    /// K38: with the input point armed, keep the finished turn's result back until the task is being erased.
+    #[cfg(feature = "crash-points")]
+    fn hold_for_erasure(&self, task_id: &str) {
+        let Ok(store) = self.store() else {
+            return;
+        };
+        if crate::crash_points::fault_point(crate::crash_points::ERASE_LIVE_TASK).is_ok() {
+            return;
+        }
+        let until = std::time::Instant::now() + Duration::from_secs(60);
+        while std::time::Instant::now() < until
+            && !matches!(store.task(task_id), Ok(Some(view)) if view.erasing)
+        {
+            std::thread::sleep(Duration::from_millis(20));
+        }
     }
 
     /// K34: with the input point armed and an earlier attempt on record, hand the Host that attempt's late reply and

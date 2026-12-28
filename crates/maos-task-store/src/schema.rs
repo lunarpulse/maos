@@ -130,6 +130,10 @@ CREATE TABLE ledger_summary (
     digest    BLOB    NOT NULL
 ) STRICT;
 INSERT INTO ledger_summary (singleton, pruned, digest) VALUES (1, 0, zeroblob(32));
+CREATE TABLE published_window (
+    singleton        INTEGER NOT NULL PRIMARY KEY CHECK (singleton = 1),
+    replay_window_ns INTEGER NOT NULL
+) STRICT;
 ";
 
 /// The steps from older schemas to [`SCHEMA_VERSION`]. A new store runs them all after version 1.

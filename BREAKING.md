@@ -16,6 +16,20 @@ The ABI Stability Triple and the compatibility window live in
 [`STABILITY.md`](./STABILITY.md) (generated from workspace state). This file is
 the human-authored change ledger that complements it.
 
+## 2026-12-28 — `forget` erases the principal's directed tasks, ended tasks are removed after their retention, and the task store's schema is version 3 (Story 43.10)
+
+**What changed.**
+
+1. `maosctl forget --principal <p>` also erases what the directed tasks submitted by `<p>` hold (`<p>` is the tagged
+   operator key, for example `operator:single-bearer`, or an A2A peer's name): request, result, data key and
+   idempotency keys. A task still waiting or running ends `failed` `erased`. A retry of an erased key is refused
+   `key_erased` until the task's replay deadline. The answer carries `tasks: {erased, pending}`; `pending` makes the
+   whole answer `pending` (terminal code 5). A legal hold keeps the tasks.
+2. A task's row, and its sealed result, are now removed `result_retention_days` (default 30) after it ended.
+3. The store migrates to schema 3 on first open. An older binary refuses it.
+
+**Migration.** Read a result you want to keep before its retention ends, or raise `[host.tasks].result_retention_days`.
+
 ## 2026-12-25 — A directed task's `TaskAssign` frame id is its attempt's id, every ended task has a terminal row, and the log keeps a permanent claim per task row (Stories 43.4 and 43.5, `pch/e43`)
 
 **What changed.** Each dispatch of a directed task is an attempt with an id of its own. The visible differences from the previous build:

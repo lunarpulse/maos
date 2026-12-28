@@ -482,8 +482,11 @@ fn purge_dry_run_is_inert_then_removes_only_maos_owned_state() {
                 .any(|window| window == bearer_token.as_bytes()),
             "the receipt must never carry the control.json bearer token"
         );
+        // The one path that holds those letters: the task store's master key file is a root the receipt names.
+        let named =
+            String::from_utf8_lossy(&receipt_bytes).replace(maos_task_store::MASTER_KEY_FILE, "");
         assert!(
-            !receipt_bytes.windows(3).any(|window| window == b"sk-"),
+            !named.contains("sk-"),
             "the receipt must never carry sk- credential material"
         );
     }

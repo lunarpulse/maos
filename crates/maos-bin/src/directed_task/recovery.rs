@@ -53,6 +53,8 @@ pub struct RecoveryReport {
     pub retry_exhausted: Vec<String>,
     pub assertion_not_replayable: Vec<String>,
     pub halt_resolutions_repaired: usize,
+    /// Erasures a kill left unfinished, finished (or still pending) here, before intake.
+    pub erasures: super::ErasureReport,
 }
 
 /// Where boot recovery is. A face takes requests only after `Booting`.
@@ -109,6 +111,7 @@ impl DirectedTasks {
         if repair_log {
             report.acceptance = self.reconcile_acceptance();
         }
+        report.erasures = self.finish_pending_erasures(&store);
         #[cfg_attr(not(feature = "crash-points"), allow(clippy::unused_enumerate_index))]
         for (_handled, task) in store.non_terminal()?.into_iter().enumerate() {
             #[cfg(feature = "crash-points")]

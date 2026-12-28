@@ -997,7 +997,7 @@ log is never asked). `[host.tasks].replay_safe_classes` (default empty) and `max
 boot recovery.
 
 **Bounds.** Each Spirit holds one running task and up to 32 queued; the Host holds at most 512 queued and running.
-The door never waits on a Spirit: a full queue is refused at once. `task show` reads every task from the task store, and answers 503 with the store's code when it cannot read it. Nothing deletes a finished task yet (`result_retention_days` is validated and applied by a later release): at `max_store_bytes` every ask is `task_store_full`.
+The door never waits on a Spirit: a full queue is refused at once. `task show` reads every task from the task store, and answers 503 with the store's code when it cannot read it. A finished task and its stored result are removed `result_retention_days` (default 30) after it ended; `maosctl forget --principal <actor>` erases the content of that actor's tasks sooner (`operator:single-bearer`, or an A2A peer's name). At `max_store_bytes` every ask is `task_store_full`.
 
 **Limits you should know.** Only the bearer holder can ask, from this machine (loopback); the task text reaches
 the Spirit raw, and the audit trail keeps only its length (and the answer's), never the text; delivery is at most once per attempt (a task that may have been dispatched when the

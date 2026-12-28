@@ -228,7 +228,7 @@ impl TaskStore {
         };
         cap_pages(&conn, config.max_store_bytes, config.reserve_bytes)?;
 
-        Ok(Self {
+        let store = Self {
             conn: Mutex::new(conn),
             fence,
             keys,
@@ -238,7 +238,13 @@ impl TaskStore {
             trace: None,
             store_id,
             _lock: lock,
-        })
+        };
+        // Only an opener that can accept tasks publishes a window. A fenced store takes no write, and then an
+        // offline erasure falls back to the default window.
+        if store.keys.is_some() {
+            let _ = store.record_replay_window();
+        }
+        Ok(store)
     }
 
     /// Record the ordering events of this handle (`maos.task-trace.v1`) to `sink`.

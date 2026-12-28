@@ -9272,7 +9272,31 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                     .ok_or("ForgetOutcome must be object")?
                     .extend(fields.clone());
             }
-            if body["frame_sweep_status"] == "pending" {
+            // Story 43.10 — what the principal's own directed tasks hold goes too; a legal hold keeps it.
+            let mut tasks_pending = false;
+            if matches!(outcome, maos_domain::memory::ForgetOutcome::Erased { .. }) {
+                let erased = match maos_domain::operator_door::maos_home() {
+                    Ok(Some(home)) => {
+                        maos_bin::directed_task::erase_offline(&home, principal.trim())
+                            .map_err(|error| error.to_string())
+                    }
+                    Ok(None) => Ok(Default::default()),
+                    Err(error) => Err(error.to_string()),
+                };
+                match erased {
+                    Ok(report) => {
+                        tasks_pending = !report.pending.is_empty();
+                        body["tasks"] = serde_json::json!({
+                            "erased": report.erased.len(), "pending": report.pending.len()
+                        });
+                    }
+                    Err(error) => {
+                        tasks_pending = true;
+                        body["tasks"] = serde_json::json!({ "error": error });
+                    }
+                }
+            }
+            if body["frame_sweep_status"] == "pending" || tasks_pending {
                 body["outcome"] = serde_json::json!("pending");
                 println!("{body}");
                 std::process::exit(5);

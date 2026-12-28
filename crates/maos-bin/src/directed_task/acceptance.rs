@@ -265,11 +265,18 @@ impl DirectedTasks {
         };
         // One pass retires at most SWEEP_PASS_CAP tasks (three synced transactions each); the rest wait for the
         // next pass, so a day-eight boot or a sweep after a busy week never stalls a Spirit's queue for long.
-        due.iter()
+        let retired = due
+            .iter()
             .take(SWEEP_PASS_CAP)
             .filter(|view| self.retire_claims_of(store, view))
             .map(|view| view.task_id.clone())
-            .collect()
+            .collect();
+        // What a failed step or a busy log left pending, then what is past its time.
+        let _ = self.finish_pending_erasures(store);
+        if let Err(error) = store.sweep_expired() {
+            eprintln!("maos: the expired tasks could not be removed ({error})");
+        }
+        retired
     }
 
     /// Switch the pumps' periodic sweep on or off (on by default). Only a test that simulates a kill between

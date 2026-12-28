@@ -34,10 +34,7 @@ use maos_task_store::{
 use crate::directed_task::{closed_reason, TaskLog, TaskState, TaskStoreState};
 use crate::host_tasks::TasksSettings;
 
-/// Directory of the store under the MAOS home.
-pub const STORE_DIR: &str = "tasks";
-/// Directory of the local master key under the MAOS home (beside the encrypted-file secret store's `secrets`).
-pub const KEY_DIR: &str = "secrets";
+pub use maos_task_store::{KEY_DIR, STORE_DIR};
 
 /// What the legacy import did.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]

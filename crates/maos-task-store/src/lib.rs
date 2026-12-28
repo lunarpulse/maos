@@ -64,3 +64,8 @@ pub use model::{
 };
 pub use seal::{Kind, SealKeys, SEAL_VERSION};
 pub use store::{StoreConfig, TaskStore, DB_FILE};
+
+/// Directory of the store under the MAOS home.
+pub const STORE_DIR: &str = "tasks";
+/// Directory of the local master key under the MAOS home (beside the encrypted-file secret store's `secrets`).
+pub const KEY_DIR: &str = "secrets";
