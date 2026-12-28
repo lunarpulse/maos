@@ -1,0 +1,17 @@
+{
+  "schema": "maos.task-crash.safe-classes.v1",
+  "revision": "task-crash-v1",
+  "default_replay_safe_classes": [],
+  "retry_case_list": [
+    "native.mira.peer_signal"
+  ],
+  "qualifying_classes": [
+    "native.mira.peer_signal"
+  ],
+  "never_qualifying": [
+    "native.mira.peer_free_text",
+    "native.mira.operator_turn",
+    "installed.*"
+  ],
+  "rule": "a class is re-run only if its runner declares it side_effect_free or effect_keyed for this input and the operator lists its id; the only class that can qualify is work that provably cannot call inference"
+}

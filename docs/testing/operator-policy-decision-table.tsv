@@ -1,0 +1,700 @@
+# operator-policy decision table v1
+# recorded-with: cedar-policy 4.11.2
+# P <label> <load: none|ok|invalid_policy> <policy text>
+# D <case> <actor> <action> <resource kind> <resource id> <verdict>
+# PA <label> <load: ok|invalid_policy> <policy text>   (enterprise adapter, `CedarPolicyAdapter`)
+# DA <case> <pid> <capability key> <request: local|collective> <result: allow|deny|err:<kind>>
+# No difference is allowed at replay. One input class changed treatment before the table was
+# recorded: `isInRange` called with two or more ranges (RFC 99, stable from Cedar 4.15.0). At
+# 4.11.2 without the refusal it loaded and errored at every evaluation: the operator plane
+# answered `unavailable`, and the adapter skipped the policy (a local request was decided by the
+# rest, so a permit that errored denied and a forbid that errored allowed). Both loaders now
+# refuse it at load, so the table records it refused at load at every version. Every other row
+# is recorded at 4.11.2 as the code stood, and replays identically.
+P	no-policy	none	
+D	no-policy#0	human|https://idp.example|alice|	spirit.pause	spirit	spirit-a	unavailable
+P	malformed-policy-unfinished	invalid_policy	permit(principal
+D	malformed-policy-unfinished#0	human|https://idp.example|alice|	spirit.pause	spirit	spirit-a	unavailable
+P	malformed-policy-not-cedar	invalid_policy	not cedar
+D	malformed-policy-not-cedar#0	human|https://idp.example|alice|	spirit.pause	spirit	spirit-a	unavailable
+P	empty-policy-set	ok	
+D	empty-policy-set#0	human|https://idp.example|alice|	spirit.pause	spirit	spirit-a	deny
+P	provisioned-triple	ok	permit(principal == Operator::Actor::"operator:sso:19:https://idp.example:alice", action == Operator::Action::"spirit.pause", resource == Operator::Resource::"spirit:spirit-a");
+D	provisioned-triple#0	human|https://idp.example|alice|	spirit.pause	spirit	spirit-a	permit
+D	provisioned-triple#1	human|https://idp.example|bob|	spirit.pause	spirit	spirit-a	deny
+D	provisioned-triple#2	human|https://other.example|alice|	spirit.pause	spirit	spirit-a	deny
+D	provisioned-triple#3	bearer	spirit.pause	spirit	spirit-a	deny
+D	provisioned-triple#4	rule|nightly	spirit.pause	spirit	spirit-a	deny
+D	provisioned-triple#5	human|https://idp.example|alice|	spirit.resume	spirit	spirit-a	deny
+D	provisioned-triple#6	human|https://idp.example|alice|	spirit.unload	spirit	spirit-a	deny
+D	provisioned-triple#7	human|https://idp.example|alice|	spirit.start	spirit	spirit-a	deny
+D	provisioned-triple#8	human|https://idp.example|alice|	spirit.pause 	spirit	spirit-a	deny
+D	provisioned-triple#9	human|https://idp.example|alice|	spirit.pause	spirit	spirit-b	deny
+D	provisioned-triple#10	human|https://idp.example|alice|	spirit.pause	spirit	spirit-a2	deny
+D	provisioned-triple#11	human|https://idp.example|alice|	spirit.pause	spirit	spirit	deny
+D	provisioned-triple#12	human|https://idp.example|alice|	spirit.pause	token	spirit-a	deny
+D	provisioned-triple#13	human|https://idp.example|alice|	spirit.pause	host	spirit-a	deny
+D	provisioned-triple#14	human|https://idp.example|alice|	spirit.pause	halt	(spirit-a,h1)	deny
+P	kind-id-boundary	ok	permit(principal, action, resource == Operator::Resource::"spirit:x");
+D	kind-id-boundary#0	human|https://idp.example|alice|	spirit.pause	spirit	x	permit
+D	kind-id-boundary#1	human|https://idp.example|alice|	spirit.pause	spirit:x		deny
+D	kind-id-boundary#2	human|https://idp.example|alice|	spirit.pause		spirit:x	deny
+P	spirit-namespace-policy	ok	permit(principal, action == Action::"spirit.pause", resource == Resource::"spirit");
+D	spirit-namespace-policy#0	human|https://idp.example|alice|	spirit.pause	spirit	spirit-a	deny
+P	forbid-overrides-permit	ok	permit(principal, action, resource);\nforbid(principal == Operator::Actor::"operator:sso:19:https://idp.example:alice", action, resource == Operator::Resource::"host:audit");
+D	forbid-overrides-permit#0	human|https://idp.example|alice|	audit.rotate	host	audit	deny
+D	forbid-overrides-permit#1	human|https://idp.example|alice|	audit.rotate	host	revocations	permit
+P	actor-kind-and-attributes	ok	permit(principal, action == Operator::Action::"spirit.pause", resource) when { context.actor_kind == "human_sso" && context.attributes.group == "ops" };
+D	actor-kind-and-attributes#0	human|https://idp.example|carol|group=ops	spirit.pause	spirit	spirit-a	permit
+D	actor-kind-and-attributes#1	human|https://idp.example|dan|group=dev	spirit.pause	spirit	spirit-a	deny
+D	actor-kind-and-attributes#2	human|https://idp.example|erin|team=ops	spirit.pause	spirit	spirit-a	unavailable
+D	actor-kind-and-attributes#3	bearer	spirit.pause	spirit	spirit-a	deny
+P	principal-key-metacharacters	ok	permit(principal == Operator::Actor::"operator:sso:19:https://idp.example:alice", action, resource);
+D	principal-key-metacharacters#0	human|https://idp.example|a"b\\c) || true //|	spirit.pause	spirit	spirit-a	deny
+D	principal-key-metacharacters#1	human|https://idp.example|alice|	spirit.pause	spirit	spirit-a	permit
+P	erroring-forbid-beside-permit	ok	permit(principal, action, resource);\nforbid(principal, action, resource) when { context.attributes.group == "ops" };
+D	erroring-forbid-beside-permit#0	human|https://idp.example|alice|	spirit.pause	spirit	spirit-a	unavailable
+D	erroring-forbid-beside-permit#1	bearer	spirit.pause	spirit	spirit-a	unavailable
+D	erroring-forbid-beside-permit#2	human|https://idp.example|carol|group=ops	spirit.pause	spirit	spirit-a	deny
+D	erroring-forbid-beside-permit#3	human|https://idp.example|dan|group=dev	spirit.pause	spirit	spirit-a	permit
+P	erroring-permit-missing-attribute	ok	permit(principal, action, resource) when { context.attributes.group == "ops" };
+D	erroring-permit-missing-attribute#0	human|https://idp.example|alice|	spirit.pause	spirit	spirit-a	unavailable
+D	erroring-permit-missing-attribute#1	human|https://idp.example|carol|group=ops	spirit.pause	spirit	spirit-a	permit
+P	plane-triples	ok	permit(principal == Operator::Actor::"operator:sso:19:https://idp.example:alice", action == Operator::Action::"spirit.start", resource == Operator::Resource::"spirit:hello-spirit");\npermit(principal == Operator::Actor::"operator:single-bearer", action == Operator::Action::"spirit.start", resource == Operator::Resource::"spirit:hello-spirit");\npermit(principal == Operator::Actor::"operator:policy:nightly", action == Operator::Action::"spirit.start", resource == Operator::Resource::"spirit:hello-spirit");\npermit(principal == Operator::Actor::"operator:sso:19:https://idp.example:alice", action == Operator::Action::"spirit.pause", resource == Operator::Resource::"spirit:hello-spirit");\npermit(principal == Operator::Actor::"operator:single-bearer", action == Operator::Action::"spirit.pause", resource == Operator::Resource::"spirit:hello-spirit");\npermit(principal == Operator::Actor::"operator:policy:nightly", action == Operator::Action::"spirit.pause", resource == Operator::Resource::"spirit:hello-spirit");\npermit(principal == Operator::Actor::"operator:sso:19:https://idp.example:alice", action == Operator::Action::"spirit.resume", resource == Operator::Resource::"spirit:hello-spirit");\npermit(principal == Operator::Actor::"operator:single-bearer", action == Operator::Action::"spirit.resume", resource == Operator::Resource::"spirit:hello-spirit");\npermit(principal == Operator::Actor::"operator:policy:nightly", action == Operator::Action::"spirit.resume", resource == Operator::Resource::"spirit:hello-spirit");\npermit(principal == Operator::Actor::"operator:sso:19:https://idp.example:alice", action == Operator::Action::"spirit.unload", resource == Operator::Resource::"spirit:hello-spirit");\npermit(principal == Operator::Actor::"operator:single-bearer", action == Operator::Action::"spirit.unload", resource == Operator::Resource::"spirit:hello-spirit");\npermit(principal == Operator::Actor::"operator:policy:nightly", action == Operator::Action::"spirit.unload", resource == Operator::Resource::"spirit:hello-spirit");\npermit(principal == Operator::Actor::"operator:sso:19:https://idp.example:alice", action == Operator::Action::"spirit.quarantine_release", resource == Operator::Resource::"spirit:hello-spirit");\npermit(principal == Operator::Actor::"operator:single-bearer", action == Operator::Action::"spirit.quarantine_release", resource == Operator::Resource::"spirit:hello-spirit");\npermit(principal == Operator::Actor::"operator:policy:nightly", action == Operator::Action::"spirit.quarantine_release", resource == Operator::Resource::"spirit:hello-spirit");\npermit(principal == Operator::Actor::"operator:sso:19:https://idp.example:alice", action == Operator::Action::"spirit.posture", resource == Operator::Resource::"spirit:hello-spirit");\npermit(principal == Operator::Actor::"operator:single-bearer", action == Operator::Action::"spirit.posture", resource == Operator::Resource::"spirit:hello-spirit");\npermit(principal == Operator::Actor::"operator:policy:nightly", action == Operator::Action::"spirit.posture", resource == Operator::Resource::"spirit:hello-spirit");\npermit(principal == Operator::Actor::"operator:sso:19:https://idp.example:alice", action == Operator::Action::"spirit.upgrade", resource == Operator::Resource::"spirit:hello-spirit");\npermit(principal == Operator::Actor::"operator:single-bearer", action == Operator::Action::"spirit.upgrade", resource == Operator::Resource::"spirit:hello-spirit");\npermit(principal == Operator::Actor::"operator:policy:nightly", action == Operator::Action::"spirit.upgrade", resource == Operator::Resource::"spirit:hello-spirit");\npermit(principal == Operator::Actor::"operator:sso:19:https://idp.example:alice", action == Operator::Action::"spirit.upgrade_plan", resource == Operator::Resource::"spirit:hello-spirit");\npermit(principal == Operator::Actor::"operator:single-bearer", action == Operator::Action::"spirit.upgrade_plan", resource == Operator::Resource::"spirit:hello-spirit");\npermit(principal == Operator::Actor::"operator:policy:nightly", action == Operator::Action::"spirit.upgrade_plan", resource == Operator::Resource::"spirit:hello-spirit");\npermit(principal == Operator::Actor::"operator:sso:19:https://idp.example:alice", action == Operator::Action::"spirit.hot_swap_precheck", resource == Operator::Resource::"spirit:hello-spirit");\npermit(principal == Operator::Actor::"operator:single-bearer", action == Operator::Action::"spirit.hot_swap_precheck", resource == Operator::Resource::"spirit:hello-spirit");\npermit(principal == Operator::Actor::"operator:policy:nightly", action == Operator::Action::"spirit.hot_swap_precheck", resource == Operator::Resource::"spirit:hello-spirit");\npermit(principal == Operator::Actor::"operator:sso:19:https://idp.example:alice", action == Operator::Action::"spirit.uninstall", resource == Operator::Resource::"spirit:hello-spirit");\npermit(principal == Operator::Actor::"operator:single-bearer", action == Operator::Action::"spirit.uninstall", resource == Operator::Resource::"spirit:hello-spirit");\npermit(principal == Operator::Actor::"operator:policy:nightly", action == Operator::Action::"spirit.uninstall", resource == Operator::Resource::"spirit:hello-spirit");\npermit(principal == Operator::Actor::"operator:sso:19:https://idp.example:alice", action == Operator::Action::"spirit.load", resource == Operator::Resource::"manifest:spirit.toml");\npermit(principal == Operator::Actor::"operator:single-bearer", action == Operator::Action::"spirit.load", resource == Operator::Resource::"manifest:spirit.toml");\npermit(principal == Operator::Actor::"operator:policy:nightly", action == Operator::Action::"spirit.load", resource == Operator::Resource::"manifest:spirit.toml");\npermit(principal == Operator::Actor::"operator:sso:19:https://idp.example:alice", action == Operator::Action::"halt.resolve", resource == Operator::Resource::"halt:(hello-spirit,h1)");\npermit(principal == Operator::Actor::"operator:single-bearer", action == Operator::Action::"halt.resolve", resource == Operator::Resource::"halt:(hello-spirit,h1)");\npermit(principal == Operator::Actor::"operator:policy:nightly", action == Operator::Action::"halt.resolve", resource == Operator::Resource::"halt:(hello-spirit,h1)");\npermit(principal == Operator::Actor::"operator:sso:19:https://idp.example:alice", action == Operator::Action::"orchestrator.enqueue", resource == Operator::Resource::"spirit:hello-spirit");\npermit(principal == Operator::Actor::"operator:single-bearer", action == Operator::Action::"orchestrator.enqueue", resource == Operator::Resource::"spirit:hello-spirit");\npermit(principal == Operator::Actor::"operator:policy:nightly", action == Operator::Action::"orchestrator.enqueue", resource == Operator::Resource::"spirit:hello-spirit");\npermit(principal == Operator::Actor::"operator:sso:19:https://idp.example:alice", action == Operator::Action::"orchestrator.recall", resource == Operator::Resource::"spirit:hello-spirit");\npermit(principal == Operator::Actor::"operator:single-bearer", action == Operator::Action::"orchestrator.recall", resource == Operator::Resource::"spirit:hello-spirit");\npermit(principal == Operator::Actor::"operator:policy:nightly", action == Operator::Action::"orchestrator.recall", resource == Operator::Resource::"spirit:hello-spirit");\npermit(principal == Operator::Actor::"operator:sso:19:https://idp.example:alice", action == Operator::Action::"butler.option_pick", resource == Operator::Resource::"spirit:hello-spirit");\npermit(principal == Operator::Actor::"operator:single-bearer", action == Operator::Action::"butler.option_pick", resource == Operator::Resource::"spirit:hello-spirit");\npermit(principal == Operator::Actor::"operator:policy:nightly", action == Operator::Action::"butler.option_pick", resource == Operator::Resource::"spirit:hello-spirit");\npermit(principal == Operator::Actor::"operator:sso:19:https://idp.example:alice", action == Operator::Action::"task.ask", resource == Operator::Resource::"spirit:hello-spirit");\npermit(principal == Operator::Actor::"operator:single-bearer", action == Operator::Action::"task.ask", resource == Operator::Resource::"spirit:hello-spirit");\npermit(principal == Operator::Actor::"operator:policy:nightly", action == Operator::Action::"task.ask", resource == Operator::Resource::"spirit:hello-spirit");\npermit(principal == Operator::Actor::"operator:sso:19:https://idp.example:alice", action == Operator::Action::"token.revoke", resource == Operator::Resource::"token:t1");\npermit(principal == Operator::Actor::"operator:single-bearer", action == Operator::Action::"token.revoke", resource == Operator::Resource::"token:t1");\npermit(principal == Operator::Actor::"operator:policy:nightly", action == Operator::Action::"token.revoke", resource == Operator::Resource::"token:t1");\npermit(principal == Operator::Actor::"operator:sso:19:https://idp.example:alice", action == Operator::Action::"revocations.import", resource == Operator::Resource::"host:revocations");\npermit(principal == Operator::Actor::"operator:single-bearer", action == Operator::Action::"revocations.import", resource == Operator::Resource::"host:revocations");\npermit(principal == Operator::Actor::"operator:policy:nightly", action == Operator::Action::"revocations.import", resource == Operator::Resource::"host:revocations");\npermit(principal == Operator::Actor::"operator:sso:19:https://idp.example:alice", action == Operator::Action::"memory.forget", resource == Operator::Resource::"memory:m1");\npermit(principal == Operator::Actor::"operator:single-bearer", action == Operator::Action::"memory.forget", resource == Operator::Resource::"memory:m1");\npermit(principal == Operator::Actor::"operator:policy:nightly", action == Operator::Action::"memory.forget", resource == Operator::Resource::"memory:m1");\npermit(principal == Operator::Actor::"operator:sso:19:https://idp.example:alice", action == Operator::Action::"legal_hold.release", resource == Operator::Resource::"legal_hold:lh1");\npermit(principal == Operator::Actor::"operator:single-bearer", action == Operator::Action::"legal_hold.release", resource == Operator::Resource::"legal_hold:lh1");\npermit(principal == Operator::Actor::"operator:policy:nightly", action == Operator::Action::"legal_hold.release", resource == Operator::Resource::"legal_hold:lh1");\npermit(principal == Operator::Actor::"operator:sso:19:https://idp.example:alice", action == Operator::Action::"collective.erase", resource == Operator::Resource::"collective:(t1,p1,ns1,k1)");\npermit(principal == Operator::Actor::"operator:single-bearer", action == Operator::Action::"collective.erase", resource == Operator::Resource::"collective:(t1,p1,ns1,k1)");\npermit(principal == Operator::Actor::"operator:policy:nightly", action == Operator::Action::"collective.erase", resource == Operator::Resource::"collective:(t1,p1,ns1,k1)");\npermit(principal == Operator::Actor::"operator:sso:19:https://idp.example:alice", action == Operator::Action::"audit.rotate", resource == Operator::Resource::"host:audit");\npermit(principal == Operator::Actor::"operator:single-bearer", action == Operator::Action::"audit.rotate", resource == Operator::Resource::"host:audit");\npermit(principal == Operator::Actor::"operator:policy:nightly", action == Operator::Action::"audit.rotate", resource == Operator::Resource::"host:audit");\npermit(principal == Operator::Actor::"operator:sso:19:https://idp.example:alice", action == Operator::Action::"skill.approve", resource == Operator::Resource::"skill:entry-a");\npermit(principal == Operator::Actor::"operator:single-bearer", action == Operator::Action::"skill.approve", resource == Operator::Resource::"skill:entry-a");\npermit(principal == Operator::Actor::"operator:policy:nightly", action == Operator::Action::"skill.approve", resource == Operator::Resource::"skill:entry-a");\npermit(principal == Operator::Actor::"operator:sso:19:https://idp.example:alice", action == Operator::Action::"skill.reject", resource == Operator::Resource::"skill:entry-a");\npermit(principal == Operator::Actor::"operator:single-bearer", action == Operator::Action::"skill.reject", resource == Operator::Resource::"skill:entry-a");\npermit(principal == Operator::Actor::"operator:policy:nightly", action == Operator::Action::"skill.reject", resource == Operator::Resource::"skill:entry-a");\npermit(principal == Operator::Actor::"operator:sso:19:https://idp.example:alice", action == Operator::Action::"governance_schema.admit", resource == Operator::Resource::"host:governance_schema");\npermit(principal == Operator::Actor::"operator:single-bearer", action == Operator::Action::"governance_schema.admit", resource == Operator::Resource::"host:governance_schema");\npermit(principal == Operator::Actor::"operator:policy:nightly", action == Operator::Action::"governance_schema.admit", resource == Operator::Resource::"host:governance_schema");\npermit(principal == Operator::Actor::"operator:sso:19:https://idp.example:alice", action == Operator::Action::"repin.approve", resource == Operator::Resource::"peer:peer-a");\npermit(principal == Operator::Actor::"operator:single-bearer", action == Operator::Action::"repin.approve", resource == Operator::Resource::"peer:peer-a");\npermit(principal == Operator::Actor::"operator:policy:nightly", action == Operator::Action::"repin.approve", resource == Operator::Resource::"peer:peer-a");\npermit(principal == Operator::Actor::"operator:sso:19:https://idp.example:alice", action == Operator::Action::"repin.reject", resource == Operator::Resource::"peer:peer-a");\npermit(principal == Operator::Actor::"operator:single-bearer", action == Operator::Action::"repin.reject", resource == Operator::Resource::"peer:peer-a");\npermit(principal == Operator::Actor::"operator:policy:nightly", action == Operator::Action::"repin.reject", resource == Operator::Resource::"peer:peer-a");\npermit(principal == Operator::Actor::"operator:sso:19:https://idp.example:alice", action == Operator::Action::"a2a.send", resource == Operator::Resource::"peer:peer-a");\npermit(principal == Operator::Actor::"operator:single-bearer", action == Operator::Action::"a2a.send", resource == Operator::Resource::"peer:peer-a");\npermit(principal == Operator::Actor::"operator:policy:nightly", action == Operator::Action::"a2a.send", resource == Operator::Resource::"peer:peer-a");\npermit(principal == Operator::Actor::"operator:sso:19:https://idp.example:alice", action == Operator::Action::"collective.digest_read", resource == Operator::Resource::"peer:peer-a");\npermit(principal == Operator::Actor::"operator:single-bearer", action == Operator::Action::"collective.digest_read", resource == Operator::Resource::"peer:peer-a");\npermit(principal == Operator::Actor::"operator:policy:nightly", action == Operator::Action::"collective.digest_read", resource == Operator::Resource::"peer:peer-a");\npermit(principal == Operator::Actor::"operator:sso:19:https://idp.example:alice", action == Operator::Action::"approval.approve", resource == Operator::Resource::"approval:ap-1");\npermit(principal == Operator::Actor::"operator:single-bearer", action == Operator::Action::"approval.approve", resource == Operator::Resource::"approval:ap-1");\npermit(principal == Operator::Actor::"operator:policy:nightly", action == Operator::Action::"approval.approve", resource == Operator::Resource::"approval:ap-1");\npermit(principal == Operator::Actor::"operator:sso:19:https://idp.example:alice", action == Operator::Action::"approval.deny", resource == Operator::Resource::"approval:ap-1");\npermit(principal == Operator::Actor::"operator:single-bearer", action == Operator::Action::"approval.deny", resource == Operator::Resource::"approval:ap-1");\npermit(principal == Operator::Actor::"operator:policy:nightly", action == Operator::Action::"approval.deny", resource == Operator::Resource::"approval:ap-1");\npermit(principal == Operator::Actor::"operator:sso:19:https://idp.example:alice", action == Operator::Action::"budget.raise", resource == Operator::Resource::"budget:hello-spirit");\npermit(principal == Operator::Actor::"operator:single-bearer", action == Operator::Action::"budget.raise", resource == Operator::Resource::"budget:hello-spirit");\npermit(principal == Operator::Actor::"operator:policy:nightly", action == Operator::Action::"budget.raise", resource == Operator::Resource::"budget:hello-spirit");\npermit(principal == Operator::Actor::"operator:sso:19:https://idp.example:alice", action == Operator::Action::"budget.override", resource == Operator::Resource::"budget:hello-spirit");\npermit(principal == Operator::Actor::"operator:single-bearer", action == Operator::Action::"budget.override", resource == Operator::Resource::"budget:hello-spirit");\npermit(principal == Operator::Actor::"operator:policy:nightly", action == Operator::Action::"budget.override", resource == Operator::Resource::"budget:hello-spirit");\n
+D	plane-triples#0	human|https://idp.example|alice|	spirit.start	spirit	hello-spirit	permit
+D	plane-triples#1	bearer	spirit.start	spirit	hello-spirit	permit
+D	plane-triples#2	rule|nightly	spirit.start	spirit	hello-spirit	permit
+D	plane-triples#3	human|https://idp.example|mallory|	spirit.start	spirit	hello-spirit	deny
+D	plane-triples#4	human|https://idp.example|alice|	spirit.start	spirit	other-target	deny
+D	plane-triples#5	human|https://idp.example|alice|	spirit.start	unrelated	hello-spirit	deny
+D	plane-triples#6	human|https://idp.example|alice|	spirit.pause	spirit	hello-spirit	permit
+D	plane-triples#7	bearer	spirit.pause	spirit	hello-spirit	permit
+D	plane-triples#8	rule|nightly	spirit.pause	spirit	hello-spirit	permit
+D	plane-triples#9	human|https://idp.example|mallory|	spirit.pause	spirit	hello-spirit	deny
+D	plane-triples#10	human|https://idp.example|alice|	spirit.pause	spirit	other-target	deny
+D	plane-triples#11	human|https://idp.example|alice|	spirit.pause	unrelated	hello-spirit	deny
+D	plane-triples#12	human|https://idp.example|alice|	spirit.resume	spirit	hello-spirit	permit
+D	plane-triples#13	bearer	spirit.resume	spirit	hello-spirit	permit
+D	plane-triples#14	rule|nightly	spirit.resume	spirit	hello-spirit	permit
+D	plane-triples#15	human|https://idp.example|mallory|	spirit.resume	spirit	hello-spirit	deny
+D	plane-triples#16	human|https://idp.example|alice|	spirit.resume	spirit	other-target	deny
+D	plane-triples#17	human|https://idp.example|alice|	spirit.resume	unrelated	hello-spirit	deny
+D	plane-triples#18	human|https://idp.example|alice|	spirit.unload	spirit	hello-spirit	permit
+D	plane-triples#19	bearer	spirit.unload	spirit	hello-spirit	permit
+D	plane-triples#20	rule|nightly	spirit.unload	spirit	hello-spirit	permit
+D	plane-triples#21	human|https://idp.example|mallory|	spirit.unload	spirit	hello-spirit	deny
+D	plane-triples#22	human|https://idp.example|alice|	spirit.unload	spirit	other-target	deny
+D	plane-triples#23	human|https://idp.example|alice|	spirit.unload	unrelated	hello-spirit	deny
+D	plane-triples#24	human|https://idp.example|alice|	spirit.quarantine_release	spirit	hello-spirit	permit
+D	plane-triples#25	bearer	spirit.quarantine_release	spirit	hello-spirit	permit
+D	plane-triples#26	rule|nightly	spirit.quarantine_release	spirit	hello-spirit	permit
+D	plane-triples#27	human|https://idp.example|mallory|	spirit.quarantine_release	spirit	hello-spirit	deny
+D	plane-triples#28	human|https://idp.example|alice|	spirit.quarantine_release	spirit	other-target	deny
+D	plane-triples#29	human|https://idp.example|alice|	spirit.quarantine_release	unrelated	hello-spirit	deny
+D	plane-triples#30	human|https://idp.example|alice|	spirit.posture	spirit	hello-spirit	permit
+D	plane-triples#31	bearer	spirit.posture	spirit	hello-spirit	permit
+D	plane-triples#32	rule|nightly	spirit.posture	spirit	hello-spirit	permit
+D	plane-triples#33	human|https://idp.example|mallory|	spirit.posture	spirit	hello-spirit	deny
+D	plane-triples#34	human|https://idp.example|alice|	spirit.posture	spirit	other-target	deny
+D	plane-triples#35	human|https://idp.example|alice|	spirit.posture	unrelated	hello-spirit	deny
+D	plane-triples#36	human|https://idp.example|alice|	spirit.upgrade	spirit	hello-spirit	permit
+D	plane-triples#37	bearer	spirit.upgrade	spirit	hello-spirit	permit
+D	plane-triples#38	rule|nightly	spirit.upgrade	spirit	hello-spirit	permit
+D	plane-triples#39	human|https://idp.example|mallory|	spirit.upgrade	spirit	hello-spirit	deny
+D	plane-triples#40	human|https://idp.example|alice|	spirit.upgrade	spirit	other-target	deny
+D	plane-triples#41	human|https://idp.example|alice|	spirit.upgrade	unrelated	hello-spirit	deny
+D	plane-triples#42	human|https://idp.example|alice|	spirit.upgrade_plan	spirit	hello-spirit	permit
+D	plane-triples#43	bearer	spirit.upgrade_plan	spirit	hello-spirit	permit
+D	plane-triples#44	rule|nightly	spirit.upgrade_plan	spirit	hello-spirit	permit
+D	plane-triples#45	human|https://idp.example|mallory|	spirit.upgrade_plan	spirit	hello-spirit	deny
+D	plane-triples#46	human|https://idp.example|alice|	spirit.upgrade_plan	spirit	other-target	deny
+D	plane-triples#47	human|https://idp.example|alice|	spirit.upgrade_plan	unrelated	hello-spirit	deny
+D	plane-triples#48	human|https://idp.example|alice|	spirit.hot_swap_precheck	spirit	hello-spirit	permit
+D	plane-triples#49	bearer	spirit.hot_swap_precheck	spirit	hello-spirit	permit
+D	plane-triples#50	rule|nightly	spirit.hot_swap_precheck	spirit	hello-spirit	permit
+D	plane-triples#51	human|https://idp.example|mallory|	spirit.hot_swap_precheck	spirit	hello-spirit	deny
+D	plane-triples#52	human|https://idp.example|alice|	spirit.hot_swap_precheck	spirit	other-target	deny
+D	plane-triples#53	human|https://idp.example|alice|	spirit.hot_swap_precheck	unrelated	hello-spirit	deny
+D	plane-triples#54	human|https://idp.example|alice|	spirit.uninstall	spirit	hello-spirit	permit
+D	plane-triples#55	bearer	spirit.uninstall	spirit	hello-spirit	permit
+D	plane-triples#56	rule|nightly	spirit.uninstall	spirit	hello-spirit	permit
+D	plane-triples#57	human|https://idp.example|mallory|	spirit.uninstall	spirit	hello-spirit	deny
+D	plane-triples#58	human|https://idp.example|alice|	spirit.uninstall	spirit	other-target	deny
+D	plane-triples#59	human|https://idp.example|alice|	spirit.uninstall	unrelated	hello-spirit	deny
+D	plane-triples#60	human|https://idp.example|alice|	spirit.load	manifest	spirit.toml	permit
+D	plane-triples#61	bearer	spirit.load	manifest	spirit.toml	permit
+D	plane-triples#62	rule|nightly	spirit.load	manifest	spirit.toml	permit
+D	plane-triples#63	human|https://idp.example|mallory|	spirit.load	manifest	spirit.toml	deny
+D	plane-triples#64	human|https://idp.example|alice|	spirit.load	manifest	other-target	deny
+D	plane-triples#65	human|https://idp.example|alice|	spirit.load	unrelated	spirit.toml	deny
+D	plane-triples#66	human|https://idp.example|alice|	halt.resolve	halt	(hello-spirit,h1)	permit
+D	plane-triples#67	bearer	halt.resolve	halt	(hello-spirit,h1)	permit
+D	plane-triples#68	rule|nightly	halt.resolve	halt	(hello-spirit,h1)	permit
+D	plane-triples#69	human|https://idp.example|mallory|	halt.resolve	halt	(hello-spirit,h1)	deny
+D	plane-triples#70	human|https://idp.example|alice|	halt.resolve	halt	other-target	deny
+D	plane-triples#71	human|https://idp.example|alice|	halt.resolve	unrelated	(hello-spirit,h1)	deny
+D	plane-triples#72	human|https://idp.example|alice|	orchestrator.enqueue	spirit	hello-spirit	permit
+D	plane-triples#73	bearer	orchestrator.enqueue	spirit	hello-spirit	permit
+D	plane-triples#74	rule|nightly	orchestrator.enqueue	spirit	hello-spirit	permit
+D	plane-triples#75	human|https://idp.example|mallory|	orchestrator.enqueue	spirit	hello-spirit	deny
+D	plane-triples#76	human|https://idp.example|alice|	orchestrator.enqueue	spirit	other-target	deny
+D	plane-triples#77	human|https://idp.example|alice|	orchestrator.enqueue	unrelated	hello-spirit	deny
+D	plane-triples#78	human|https://idp.example|alice|	orchestrator.recall	spirit	hello-spirit	permit
+D	plane-triples#79	bearer	orchestrator.recall	spirit	hello-spirit	permit
+D	plane-triples#80	rule|nightly	orchestrator.recall	spirit	hello-spirit	permit
+D	plane-triples#81	human|https://idp.example|mallory|	orchestrator.recall	spirit	hello-spirit	deny
+D	plane-triples#82	human|https://idp.example|alice|	orchestrator.recall	spirit	other-target	deny
+D	plane-triples#83	human|https://idp.example|alice|	orchestrator.recall	unrelated	hello-spirit	deny
+D	plane-triples#84	human|https://idp.example|alice|	butler.option_pick	spirit	hello-spirit	permit
+D	plane-triples#85	bearer	butler.option_pick	spirit	hello-spirit	permit
+D	plane-triples#86	rule|nightly	butler.option_pick	spirit	hello-spirit	permit
+D	plane-triples#87	human|https://idp.example|mallory|	butler.option_pick	spirit	hello-spirit	deny
+D	plane-triples#88	human|https://idp.example|alice|	butler.option_pick	spirit	other-target	deny
+D	plane-triples#89	human|https://idp.example|alice|	butler.option_pick	unrelated	hello-spirit	deny
+D	plane-triples#90	human|https://idp.example|alice|	task.ask	spirit	hello-spirit	permit
+D	plane-triples#91	bearer	task.ask	spirit	hello-spirit	permit
+D	plane-triples#92	rule|nightly	task.ask	spirit	hello-spirit	permit
+D	plane-triples#93	human|https://idp.example|mallory|	task.ask	spirit	hello-spirit	deny
+D	plane-triples#94	human|https://idp.example|alice|	task.ask	spirit	other-target	deny
+D	plane-triples#95	human|https://idp.example|alice|	task.ask	unrelated	hello-spirit	deny
+D	plane-triples#96	human|https://idp.example|alice|	token.revoke	token	t1	permit
+D	plane-triples#97	bearer	token.revoke	token	t1	permit
+D	plane-triples#98	rule|nightly	token.revoke	token	t1	permit
+D	plane-triples#99	human|https://idp.example|mallory|	token.revoke	token	t1	deny
+D	plane-triples#100	human|https://idp.example|alice|	token.revoke	token	other-target	deny
+D	plane-triples#101	human|https://idp.example|alice|	token.revoke	unrelated	t1	deny
+D	plane-triples#102	human|https://idp.example|alice|	revocations.import	host	revocations	permit
+D	plane-triples#103	bearer	revocations.import	host	revocations	permit
+D	plane-triples#104	rule|nightly	revocations.import	host	revocations	permit
+D	plane-triples#105	human|https://idp.example|mallory|	revocations.import	host	revocations	deny
+D	plane-triples#106	human|https://idp.example|alice|	revocations.import	host	other-target	deny
+D	plane-triples#107	human|https://idp.example|alice|	revocations.import	unrelated	revocations	deny
+D	plane-triples#108	human|https://idp.example|alice|	memory.forget	memory	m1	permit
+D	plane-triples#109	bearer	memory.forget	memory	m1	permit
+D	plane-triples#110	rule|nightly	memory.forget	memory	m1	permit
+D	plane-triples#111	human|https://idp.example|mallory|	memory.forget	memory	m1	deny
+D	plane-triples#112	human|https://idp.example|alice|	memory.forget	memory	other-target	deny
+D	plane-triples#113	human|https://idp.example|alice|	memory.forget	unrelated	m1	deny
+D	plane-triples#114	human|https://idp.example|alice|	legal_hold.release	legal_hold	lh1	permit
+D	plane-triples#115	bearer	legal_hold.release	legal_hold	lh1	permit
+D	plane-triples#116	rule|nightly	legal_hold.release	legal_hold	lh1	permit
+D	plane-triples#117	human|https://idp.example|mallory|	legal_hold.release	legal_hold	lh1	deny
+D	plane-triples#118	human|https://idp.example|alice|	legal_hold.release	legal_hold	other-target	deny
+D	plane-triples#119	human|https://idp.example|alice|	legal_hold.release	unrelated	lh1	deny
+D	plane-triples#120	human|https://idp.example|alice|	collective.erase	collective	(t1,p1,ns1,k1)	permit
+D	plane-triples#121	bearer	collective.erase	collective	(t1,p1,ns1,k1)	permit
+D	plane-triples#122	rule|nightly	collective.erase	collective	(t1,p1,ns1,k1)	permit
+D	plane-triples#123	human|https://idp.example|mallory|	collective.erase	collective	(t1,p1,ns1,k1)	deny
+D	plane-triples#124	human|https://idp.example|alice|	collective.erase	collective	other-target	deny
+D	plane-triples#125	human|https://idp.example|alice|	collective.erase	unrelated	(t1,p1,ns1,k1)	deny
+D	plane-triples#126	human|https://idp.example|alice|	audit.rotate	host	audit	permit
+D	plane-triples#127	bearer	audit.rotate	host	audit	permit
+D	plane-triples#128	rule|nightly	audit.rotate	host	audit	permit
+D	plane-triples#129	human|https://idp.example|mallory|	audit.rotate	host	audit	deny
+D	plane-triples#130	human|https://idp.example|alice|	audit.rotate	host	other-target	deny
+D	plane-triples#131	human|https://idp.example|alice|	audit.rotate	unrelated	audit	deny
+D	plane-triples#132	human|https://idp.example|alice|	skill.approve	skill	entry-a	permit
+D	plane-triples#133	bearer	skill.approve	skill	entry-a	permit
+D	plane-triples#134	rule|nightly	skill.approve	skill	entry-a	permit
+D	plane-triples#135	human|https://idp.example|mallory|	skill.approve	skill	entry-a	deny
+D	plane-triples#136	human|https://idp.example|alice|	skill.approve	skill	other-target	deny
+D	plane-triples#137	human|https://idp.example|alice|	skill.approve	unrelated	entry-a	deny
+D	plane-triples#138	human|https://idp.example|alice|	skill.reject	skill	entry-a	permit
+D	plane-triples#139	bearer	skill.reject	skill	entry-a	permit
+D	plane-triples#140	rule|nightly	skill.reject	skill	entry-a	permit
+D	plane-triples#141	human|https://idp.example|mallory|	skill.reject	skill	entry-a	deny
+D	plane-triples#142	human|https://idp.example|alice|	skill.reject	skill	other-target	deny
+D	plane-triples#143	human|https://idp.example|alice|	skill.reject	unrelated	entry-a	deny
+D	plane-triples#144	human|https://idp.example|alice|	governance_schema.admit	host	governance_schema	permit
+D	plane-triples#145	bearer	governance_schema.admit	host	governance_schema	permit
+D	plane-triples#146	rule|nightly	governance_schema.admit	host	governance_schema	permit
+D	plane-triples#147	human|https://idp.example|mallory|	governance_schema.admit	host	governance_schema	deny
+D	plane-triples#148	human|https://idp.example|alice|	governance_schema.admit	host	other-target	deny
+D	plane-triples#149	human|https://idp.example|alice|	governance_schema.admit	unrelated	governance_schema	deny
+D	plane-triples#150	human|https://idp.example|alice|	repin.approve	peer	peer-a	permit
+D	plane-triples#151	bearer	repin.approve	peer	peer-a	permit
+D	plane-triples#152	rule|nightly	repin.approve	peer	peer-a	permit
+D	plane-triples#153	human|https://idp.example|mallory|	repin.approve	peer	peer-a	deny
+D	plane-triples#154	human|https://idp.example|alice|	repin.approve	peer	other-target	deny
+D	plane-triples#155	human|https://idp.example|alice|	repin.approve	unrelated	peer-a	deny
+D	plane-triples#156	human|https://idp.example|alice|	repin.reject	peer	peer-a	permit
+D	plane-triples#157	bearer	repin.reject	peer	peer-a	permit
+D	plane-triples#158	rule|nightly	repin.reject	peer	peer-a	permit
+D	plane-triples#159	human|https://idp.example|mallory|	repin.reject	peer	peer-a	deny
+D	plane-triples#160	human|https://idp.example|alice|	repin.reject	peer	other-target	deny
+D	plane-triples#161	human|https://idp.example|alice|	repin.reject	unrelated	peer-a	deny
+D	plane-triples#162	human|https://idp.example|alice|	a2a.send	peer	peer-a	permit
+D	plane-triples#163	bearer	a2a.send	peer	peer-a	permit
+D	plane-triples#164	rule|nightly	a2a.send	peer	peer-a	permit
+D	plane-triples#165	human|https://idp.example|mallory|	a2a.send	peer	peer-a	deny
+D	plane-triples#166	human|https://idp.example|alice|	a2a.send	peer	other-target	deny
+D	plane-triples#167	human|https://idp.example|alice|	a2a.send	unrelated	peer-a	deny
+D	plane-triples#168	human|https://idp.example|alice|	collective.digest_read	peer	peer-a	permit
+D	plane-triples#169	bearer	collective.digest_read	peer	peer-a	permit
+D	plane-triples#170	rule|nightly	collective.digest_read	peer	peer-a	permit
+D	plane-triples#171	human|https://idp.example|mallory|	collective.digest_read	peer	peer-a	deny
+D	plane-triples#172	human|https://idp.example|alice|	collective.digest_read	peer	other-target	deny
+D	plane-triples#173	human|https://idp.example|alice|	collective.digest_read	unrelated	peer-a	deny
+D	plane-triples#174	human|https://idp.example|alice|	approval.approve	approval	ap-1	permit
+D	plane-triples#175	bearer	approval.approve	approval	ap-1	permit
+D	plane-triples#176	rule|nightly	approval.approve	approval	ap-1	permit
+D	plane-triples#177	human|https://idp.example|mallory|	approval.approve	approval	ap-1	deny
+D	plane-triples#178	human|https://idp.example|alice|	approval.approve	approval	other-target	deny
+D	plane-triples#179	human|https://idp.example|alice|	approval.approve	unrelated	ap-1	deny
+D	plane-triples#180	human|https://idp.example|alice|	approval.deny	approval	ap-1	permit
+D	plane-triples#181	bearer	approval.deny	approval	ap-1	permit
+D	plane-triples#182	rule|nightly	approval.deny	approval	ap-1	permit
+D	plane-triples#183	human|https://idp.example|mallory|	approval.deny	approval	ap-1	deny
+D	plane-triples#184	human|https://idp.example|alice|	approval.deny	approval	other-target	deny
+D	plane-triples#185	human|https://idp.example|alice|	approval.deny	unrelated	ap-1	deny
+D	plane-triples#186	human|https://idp.example|alice|	budget.raise	budget	hello-spirit	permit
+D	plane-triples#187	bearer	budget.raise	budget	hello-spirit	permit
+D	plane-triples#188	rule|nightly	budget.raise	budget	hello-spirit	permit
+D	plane-triples#189	human|https://idp.example|mallory|	budget.raise	budget	hello-spirit	deny
+D	plane-triples#190	human|https://idp.example|alice|	budget.raise	budget	other-target	deny
+D	plane-triples#191	human|https://idp.example|alice|	budget.raise	unrelated	hello-spirit	deny
+D	plane-triples#192	human|https://idp.example|alice|	budget.override	budget	hello-spirit	permit
+D	plane-triples#193	bearer	budget.override	budget	hello-spirit	permit
+D	plane-triples#194	rule|nightly	budget.override	budget	hello-spirit	permit
+D	plane-triples#195	human|https://idp.example|mallory|	budget.override	budget	hello-spirit	deny
+D	plane-triples#196	human|https://idp.example|alice|	budget.override	budget	other-target	deny
+D	plane-triples#197	human|https://idp.example|alice|	budget.override	unrelated	hello-spirit	deny
+P	plane-kind-guarded	ok	permit(principal == Operator::Actor::"operator:sso:19:https://idp.example:alice", action == Operator::Action::"spirit.start", resource) when { context.resource_kind == "spirit" };\npermit(principal == Operator::Actor::"operator:sso:19:https://idp.example:alice", action == Operator::Action::"spirit.pause", resource) when { context.resource_kind == "spirit" };\npermit(principal == Operator::Actor::"operator:sso:19:https://idp.example:alice", action == Operator::Action::"spirit.resume", resource) when { context.resource_kind == "spirit" };\npermit(principal == Operator::Actor::"operator:sso:19:https://idp.example:alice", action == Operator::Action::"spirit.unload", resource) when { context.resource_kind == "spirit" };\npermit(principal == Operator::Actor::"operator:sso:19:https://idp.example:alice", action == Operator::Action::"spirit.quarantine_release", resource) when { context.resource_kind == "spirit" };\npermit(principal == Operator::Actor::"operator:sso:19:https://idp.example:alice", action == Operator::Action::"spirit.posture", resource) when { context.resource_kind == "spirit" };\npermit(principal == Operator::Actor::"operator:sso:19:https://idp.example:alice", action == Operator::Action::"spirit.upgrade", resource) when { context.resource_kind == "spirit" };\npermit(principal == Operator::Actor::"operator:sso:19:https://idp.example:alice", action == Operator::Action::"spirit.upgrade_plan", resource) when { context.resource_kind == "spirit" };\npermit(principal == Operator::Actor::"operator:sso:19:https://idp.example:alice", action == Operator::Action::"spirit.hot_swap_precheck", resource) when { context.resource_kind == "spirit" };\npermit(principal == Operator::Actor::"operator:sso:19:https://idp.example:alice", action == Operator::Action::"spirit.uninstall", resource) when { context.resource_kind == "spirit" };\npermit(principal == Operator::Actor::"operator:sso:19:https://idp.example:alice", action == Operator::Action::"spirit.load", resource) when { context.resource_kind == "manifest" };\npermit(principal == Operator::Actor::"operator:sso:19:https://idp.example:alice", action == Operator::Action::"halt.resolve", resource) when { context.resource_kind == "halt" };\npermit(principal == Operator::Actor::"operator:sso:19:https://idp.example:alice", action == Operator::Action::"orchestrator.enqueue", resource) when { context.resource_kind == "spirit" };\npermit(principal == Operator::Actor::"operator:sso:19:https://idp.example:alice", action == Operator::Action::"orchestrator.recall", resource) when { context.resource_kind == "spirit" };\npermit(principal == Operator::Actor::"operator:sso:19:https://idp.example:alice", action == Operator::Action::"butler.option_pick", resource) when { context.resource_kind == "spirit" };\npermit(principal == Operator::Actor::"operator:sso:19:https://idp.example:alice", action == Operator::Action::"task.ask", resource) when { context.resource_kind == "spirit" };\npermit(principal == Operator::Actor::"operator:sso:19:https://idp.example:alice", action == Operator::Action::"token.revoke", resource) when { context.resource_kind == "token" };\npermit(principal == Operator::Actor::"operator:sso:19:https://idp.example:alice", action == Operator::Action::"revocations.import", resource) when { context.resource_kind == "host" };\npermit(principal == Operator::Actor::"operator:sso:19:https://idp.example:alice", action == Operator::Action::"memory.forget", resource) when { context.resource_kind == "memory" };\npermit(principal == Operator::Actor::"operator:sso:19:https://idp.example:alice", action == Operator::Action::"legal_hold.release", resource) when { context.resource_kind == "legal_hold" };\npermit(principal == Operator::Actor::"operator:sso:19:https://idp.example:alice", action == Operator::Action::"collective.erase", resource) when { context.resource_kind == "collective" };\npermit(principal == Operator::Actor::"operator:sso:19:https://idp.example:alice", action == Operator::Action::"audit.rotate", resource) when { context.resource_kind == "host" };\npermit(principal == Operator::Actor::"operator:sso:19:https://idp.example:alice", action == Operator::Action::"skill.approve", resource) when { context.resource_kind == "skill" };\npermit(principal == Operator::Actor::"operator:sso:19:https://idp.example:alice", action == Operator::Action::"skill.reject", resource) when { context.resource_kind == "skill" };\npermit(principal == Operator::Actor::"operator:sso:19:https://idp.example:alice", action == Operator::Action::"governance_schema.admit", resource) when { context.resource_kind == "host" };\npermit(principal == Operator::Actor::"operator:sso:19:https://idp.example:alice", action == Operator::Action::"repin.approve", resource) when { context.resource_kind == "peer" };\npermit(principal == Operator::Actor::"operator:sso:19:https://idp.example:alice", action == Operator::Action::"repin.reject", resource) when { context.resource_kind == "peer" };\npermit(principal == Operator::Actor::"operator:sso:19:https://idp.example:alice", action == Operator::Action::"a2a.send", resource) when { context.resource_kind == "peer" };\npermit(principal == Operator::Actor::"operator:sso:19:https://idp.example:alice", action == Operator::Action::"collective.digest_read", resource) when { context.resource_kind == "peer" };\npermit(principal == Operator::Actor::"operator:sso:19:https://idp.example:alice", action == Operator::Action::"approval.approve", resource) when { context.resource_kind == "approval" };\npermit(principal == Operator::Actor::"operator:sso:19:https://idp.example:alice", action == Operator::Action::"approval.deny", resource) when { context.resource_kind == "approval" };\npermit(principal == Operator::Actor::"operator:sso:19:https://idp.example:alice", action == Operator::Action::"budget.raise", resource) when { context.resource_kind == "budget" };\npermit(principal == Operator::Actor::"operator:sso:19:https://idp.example:alice", action == Operator::Action::"budget.override", resource) when { context.resource_kind == "budget" };\n
+D	plane-kind-guarded#0	human|https://idp.example|alice|	spirit.start	spirit	hello-spirit	permit
+D	plane-kind-guarded#1	human|https://idp.example|alice|	spirit.start	unrelated	hello-spirit	deny
+D	plane-kind-guarded#2	bearer	spirit.start	spirit	hello-spirit	deny
+D	plane-kind-guarded#3	human|https://idp.example|alice|	spirit.pause	spirit	hello-spirit	permit
+D	plane-kind-guarded#4	human|https://idp.example|alice|	spirit.pause	unrelated	hello-spirit	deny
+D	plane-kind-guarded#5	bearer	spirit.pause	spirit	hello-spirit	deny
+D	plane-kind-guarded#6	human|https://idp.example|alice|	spirit.resume	spirit	hello-spirit	permit
+D	plane-kind-guarded#7	human|https://idp.example|alice|	spirit.resume	unrelated	hello-spirit	deny
+D	plane-kind-guarded#8	bearer	spirit.resume	spirit	hello-spirit	deny
+D	plane-kind-guarded#9	human|https://idp.example|alice|	spirit.unload	spirit	hello-spirit	permit
+D	plane-kind-guarded#10	human|https://idp.example|alice|	spirit.unload	unrelated	hello-spirit	deny
+D	plane-kind-guarded#11	bearer	spirit.unload	spirit	hello-spirit	deny
+D	plane-kind-guarded#12	human|https://idp.example|alice|	spirit.quarantine_release	spirit	hello-spirit	permit
+D	plane-kind-guarded#13	human|https://idp.example|alice|	spirit.quarantine_release	unrelated	hello-spirit	deny
+D	plane-kind-guarded#14	bearer	spirit.quarantine_release	spirit	hello-spirit	deny
+D	plane-kind-guarded#15	human|https://idp.example|alice|	spirit.posture	spirit	hello-spirit	permit
+D	plane-kind-guarded#16	human|https://idp.example|alice|	spirit.posture	unrelated	hello-spirit	deny
+D	plane-kind-guarded#17	bearer	spirit.posture	spirit	hello-spirit	deny
+D	plane-kind-guarded#18	human|https://idp.example|alice|	spirit.upgrade	spirit	hello-spirit	permit
+D	plane-kind-guarded#19	human|https://idp.example|alice|	spirit.upgrade	unrelated	hello-spirit	deny
+D	plane-kind-guarded#20	bearer	spirit.upgrade	spirit	hello-spirit	deny
+D	plane-kind-guarded#21	human|https://idp.example|alice|	spirit.upgrade_plan	spirit	hello-spirit	permit
+D	plane-kind-guarded#22	human|https://idp.example|alice|	spirit.upgrade_plan	unrelated	hello-spirit	deny
+D	plane-kind-guarded#23	bearer	spirit.upgrade_plan	spirit	hello-spirit	deny
+D	plane-kind-guarded#24	human|https://idp.example|alice|	spirit.hot_swap_precheck	spirit	hello-spirit	permit
+D	plane-kind-guarded#25	human|https://idp.example|alice|	spirit.hot_swap_precheck	unrelated	hello-spirit	deny
+D	plane-kind-guarded#26	bearer	spirit.hot_swap_precheck	spirit	hello-spirit	deny
+D	plane-kind-guarded#27	human|https://idp.example|alice|	spirit.uninstall	spirit	hello-spirit	permit
+D	plane-kind-guarded#28	human|https://idp.example|alice|	spirit.uninstall	unrelated	hello-spirit	deny
+D	plane-kind-guarded#29	bearer	spirit.uninstall	spirit	hello-spirit	deny
+D	plane-kind-guarded#30	human|https://idp.example|alice|	spirit.load	manifest	spirit.toml	permit
+D	plane-kind-guarded#31	human|https://idp.example|alice|	spirit.load	unrelated	spirit.toml	deny
+D	plane-kind-guarded#32	bearer	spirit.load	manifest	spirit.toml	deny
+D	plane-kind-guarded#33	human|https://idp.example|alice|	halt.resolve	halt	(hello-spirit,h1)	permit
+D	plane-kind-guarded#34	human|https://idp.example|alice|	halt.resolve	unrelated	(hello-spirit,h1)	deny
+D	plane-kind-guarded#35	bearer	halt.resolve	halt	(hello-spirit,h1)	deny
+D	plane-kind-guarded#36	human|https://idp.example|alice|	orchestrator.enqueue	spirit	hello-spirit	permit
+D	plane-kind-guarded#37	human|https://idp.example|alice|	orchestrator.enqueue	unrelated	hello-spirit	deny
+D	plane-kind-guarded#38	bearer	orchestrator.enqueue	spirit	hello-spirit	deny
+D	plane-kind-guarded#39	human|https://idp.example|alice|	orchestrator.recall	spirit	hello-spirit	permit
+D	plane-kind-guarded#40	human|https://idp.example|alice|	orchestrator.recall	unrelated	hello-spirit	deny
+D	plane-kind-guarded#41	bearer	orchestrator.recall	spirit	hello-spirit	deny
+D	plane-kind-guarded#42	human|https://idp.example|alice|	butler.option_pick	spirit	hello-spirit	permit
+D	plane-kind-guarded#43	human|https://idp.example|alice|	butler.option_pick	unrelated	hello-spirit	deny
+D	plane-kind-guarded#44	bearer	butler.option_pick	spirit	hello-spirit	deny
+D	plane-kind-guarded#45	human|https://idp.example|alice|	task.ask	spirit	hello-spirit	permit
+D	plane-kind-guarded#46	human|https://idp.example|alice|	task.ask	unrelated	hello-spirit	deny
+D	plane-kind-guarded#47	bearer	task.ask	spirit	hello-spirit	deny
+D	plane-kind-guarded#48	human|https://idp.example|alice|	token.revoke	token	t1	permit
+D	plane-kind-guarded#49	human|https://idp.example|alice|	token.revoke	unrelated	t1	deny
+D	plane-kind-guarded#50	bearer	token.revoke	token	t1	deny
+D	plane-kind-guarded#51	human|https://idp.example|alice|	revocations.import	host	revocations	permit
+D	plane-kind-guarded#52	human|https://idp.example|alice|	revocations.import	unrelated	revocations	deny
+D	plane-kind-guarded#53	bearer	revocations.import	host	revocations	deny
+D	plane-kind-guarded#54	human|https://idp.example|alice|	memory.forget	memory	m1	permit
+D	plane-kind-guarded#55	human|https://idp.example|alice|	memory.forget	unrelated	m1	deny
+D	plane-kind-guarded#56	bearer	memory.forget	memory	m1	deny
+D	plane-kind-guarded#57	human|https://idp.example|alice|	legal_hold.release	legal_hold	lh1	permit
+D	plane-kind-guarded#58	human|https://idp.example|alice|	legal_hold.release	unrelated	lh1	deny
+D	plane-kind-guarded#59	bearer	legal_hold.release	legal_hold	lh1	deny
+D	plane-kind-guarded#60	human|https://idp.example|alice|	collective.erase	collective	(t1,p1,ns1,k1)	permit
+D	plane-kind-guarded#61	human|https://idp.example|alice|	collective.erase	unrelated	(t1,p1,ns1,k1)	deny
+D	plane-kind-guarded#62	bearer	collective.erase	collective	(t1,p1,ns1,k1)	deny
+D	plane-kind-guarded#63	human|https://idp.example|alice|	audit.rotate	host	audit	permit
+D	plane-kind-guarded#64	human|https://idp.example|alice|	audit.rotate	unrelated	audit	deny
+D	plane-kind-guarded#65	bearer	audit.rotate	host	audit	deny
+D	plane-kind-guarded#66	human|https://idp.example|alice|	skill.approve	skill	entry-a	permit
+D	plane-kind-guarded#67	human|https://idp.example|alice|	skill.approve	unrelated	entry-a	deny
+D	plane-kind-guarded#68	bearer	skill.approve	skill	entry-a	deny
+D	plane-kind-guarded#69	human|https://idp.example|alice|	skill.reject	skill	entry-a	permit
+D	plane-kind-guarded#70	human|https://idp.example|alice|	skill.reject	unrelated	entry-a	deny
+D	plane-kind-guarded#71	bearer	skill.reject	skill	entry-a	deny
+D	plane-kind-guarded#72	human|https://idp.example|alice|	governance_schema.admit	host	governance_schema	permit
+D	plane-kind-guarded#73	human|https://idp.example|alice|	governance_schema.admit	unrelated	governance_schema	deny
+D	plane-kind-guarded#74	bearer	governance_schema.admit	host	governance_schema	deny
+D	plane-kind-guarded#75	human|https://idp.example|alice|	repin.approve	peer	peer-a	permit
+D	plane-kind-guarded#76	human|https://idp.example|alice|	repin.approve	unrelated	peer-a	deny
+D	plane-kind-guarded#77	bearer	repin.approve	peer	peer-a	deny
+D	plane-kind-guarded#78	human|https://idp.example|alice|	repin.reject	peer	peer-a	permit
+D	plane-kind-guarded#79	human|https://idp.example|alice|	repin.reject	unrelated	peer-a	deny
+D	plane-kind-guarded#80	bearer	repin.reject	peer	peer-a	deny
+D	plane-kind-guarded#81	human|https://idp.example|alice|	a2a.send	peer	peer-a	permit
+D	plane-kind-guarded#82	human|https://idp.example|alice|	a2a.send	unrelated	peer-a	deny
+D	plane-kind-guarded#83	bearer	a2a.send	peer	peer-a	deny
+D	plane-kind-guarded#84	human|https://idp.example|alice|	collective.digest_read	peer	peer-a	permit
+D	plane-kind-guarded#85	human|https://idp.example|alice|	collective.digest_read	unrelated	peer-a	deny
+D	plane-kind-guarded#86	bearer	collective.digest_read	peer	peer-a	deny
+D	plane-kind-guarded#87	human|https://idp.example|alice|	approval.approve	approval	ap-1	permit
+D	plane-kind-guarded#88	human|https://idp.example|alice|	approval.approve	unrelated	ap-1	deny
+D	plane-kind-guarded#89	bearer	approval.approve	approval	ap-1	deny
+D	plane-kind-guarded#90	human|https://idp.example|alice|	approval.deny	approval	ap-1	permit
+D	plane-kind-guarded#91	human|https://idp.example|alice|	approval.deny	unrelated	ap-1	deny
+D	plane-kind-guarded#92	bearer	approval.deny	approval	ap-1	deny
+D	plane-kind-guarded#93	human|https://idp.example|alice|	budget.raise	budget	hello-spirit	permit
+D	plane-kind-guarded#94	human|https://idp.example|alice|	budget.raise	unrelated	hello-spirit	deny
+D	plane-kind-guarded#95	bearer	budget.raise	budget	hello-spirit	deny
+D	plane-kind-guarded#96	human|https://idp.example|alice|	budget.override	budget	hello-spirit	permit
+D	plane-kind-guarded#97	human|https://idp.example|alice|	budget.override	unrelated	hello-spirit	deny
+D	plane-kind-guarded#98	bearer	budget.override	budget	hello-spirit	deny
+P	plane-override-permit	ok	permit(principal == Operator::Actor::"operator:sso:19:https://idp.example:alice", action == Operator::Action::"budget.override", resource == Operator::Resource::"budget:hello-spirit");
+D	plane-override-permit#0	human|https://idp.example|alice|	budget.override	budget	hello-spirit	permit
+D	plane-override-permit#1	human|https://idp.example|alice|	budget.override	budget	other	deny
+D	plane-override-permit#2	human|https://idp.example|alice|	budget.raise	budget	hello-spirit	deny
+D	plane-override-permit#3	bearer	budget.override	budget	hello-spirit	deny
+P	plane-permit-all-fixture	ok	// Story 24.1 — the explicitly provisioned operator policy the pre-24.1 daemon fixtures run\n// under (SSO explicitly off, shared bearer): every operator request is permitted. A test\n// fixture, not a shipped default: an unprovisioned daemon refuses every command.\npermit(principal, action, resource);\n
+D	plane-permit-all-fixture#0	human|https://idp.example|alice|	spirit.start	spirit	hello-spirit	permit
+D	plane-permit-all-fixture#1	human|https://idp.example|bob|	spirit.start	spirit	hello-spirit	permit
+D	plane-permit-all-fixture#2	human|https://other.example|alice|	spirit.start	spirit	hello-spirit	permit
+D	plane-permit-all-fixture#3	bearer	spirit.start	spirit	hello-spirit	permit
+D	plane-permit-all-fixture#4	rule|nightly	spirit.start	spirit	hello-spirit	permit
+D	plane-permit-all-fixture#5	human|https://idp.example|alice|	spirit.pause	spirit	hello-spirit	permit
+D	plane-permit-all-fixture#6	human|https://idp.example|bob|	spirit.pause	spirit	hello-spirit	permit
+D	plane-permit-all-fixture#7	human|https://other.example|alice|	spirit.pause	spirit	hello-spirit	permit
+D	plane-permit-all-fixture#8	bearer	spirit.pause	spirit	hello-spirit	permit
+D	plane-permit-all-fixture#9	rule|nightly	spirit.pause	spirit	hello-spirit	permit
+D	plane-permit-all-fixture#10	human|https://idp.example|alice|	spirit.resume	spirit	hello-spirit	permit
+D	plane-permit-all-fixture#11	human|https://idp.example|bob|	spirit.resume	spirit	hello-spirit	permit
+D	plane-permit-all-fixture#12	human|https://other.example|alice|	spirit.resume	spirit	hello-spirit	permit
+D	plane-permit-all-fixture#13	bearer	spirit.resume	spirit	hello-spirit	permit
+D	plane-permit-all-fixture#14	rule|nightly	spirit.resume	spirit	hello-spirit	permit
+D	plane-permit-all-fixture#15	human|https://idp.example|alice|	spirit.unload	spirit	hello-spirit	permit
+D	plane-permit-all-fixture#16	human|https://idp.example|bob|	spirit.unload	spirit	hello-spirit	permit
+D	plane-permit-all-fixture#17	human|https://other.example|alice|	spirit.unload	spirit	hello-spirit	permit
+D	plane-permit-all-fixture#18	bearer	spirit.unload	spirit	hello-spirit	permit
+D	plane-permit-all-fixture#19	rule|nightly	spirit.unload	spirit	hello-spirit	permit
+D	plane-permit-all-fixture#20	human|https://idp.example|alice|	spirit.quarantine_release	spirit	hello-spirit	permit
+D	plane-permit-all-fixture#21	human|https://idp.example|bob|	spirit.quarantine_release	spirit	hello-spirit	permit
+D	plane-permit-all-fixture#22	human|https://other.example|alice|	spirit.quarantine_release	spirit	hello-spirit	permit
+D	plane-permit-all-fixture#23	bearer	spirit.quarantine_release	spirit	hello-spirit	permit
+D	plane-permit-all-fixture#24	rule|nightly	spirit.quarantine_release	spirit	hello-spirit	permit
+D	plane-permit-all-fixture#25	human|https://idp.example|alice|	spirit.posture	spirit	hello-spirit	permit
+D	plane-permit-all-fixture#26	human|https://idp.example|bob|	spirit.posture	spirit	hello-spirit	permit
+D	plane-permit-all-fixture#27	human|https://other.example|alice|	spirit.posture	spirit	hello-spirit	permit
+D	plane-permit-all-fixture#28	bearer	spirit.posture	spirit	hello-spirit	permit
+D	plane-permit-all-fixture#29	rule|nightly	spirit.posture	spirit	hello-spirit	permit
+D	plane-permit-all-fixture#30	human|https://idp.example|alice|	spirit.upgrade	spirit	hello-spirit	permit
+D	plane-permit-all-fixture#31	human|https://idp.example|bob|	spirit.upgrade	spirit	hello-spirit	permit
+D	plane-permit-all-fixture#32	human|https://other.example|alice|	spirit.upgrade	spirit	hello-spirit	permit
+D	plane-permit-all-fixture#33	bearer	spirit.upgrade	spirit	hello-spirit	permit
+D	plane-permit-all-fixture#34	rule|nightly	spirit.upgrade	spirit	hello-spirit	permit
+D	plane-permit-all-fixture#35	human|https://idp.example|alice|	spirit.upgrade_plan	spirit	hello-spirit	permit
+D	plane-permit-all-fixture#36	human|https://idp.example|bob|	spirit.upgrade_plan	spirit	hello-spirit	permit
+D	plane-permit-all-fixture#37	human|https://other.example|alice|	spirit.upgrade_plan	spirit	hello-spirit	permit
+D	plane-permit-all-fixture#38	bearer	spirit.upgrade_plan	spirit	hello-spirit	permit
+D	plane-permit-all-fixture#39	rule|nightly	spirit.upgrade_plan	spirit	hello-spirit	permit
+D	plane-permit-all-fixture#40	human|https://idp.example|alice|	spirit.hot_swap_precheck	spirit	hello-spirit	permit
+D	plane-permit-all-fixture#41	human|https://idp.example|bob|	spirit.hot_swap_precheck	spirit	hello-spirit	permit
+D	plane-permit-all-fixture#42	human|https://other.example|alice|	spirit.hot_swap_precheck	spirit	hello-spirit	permit
+D	plane-permit-all-fixture#43	bearer	spirit.hot_swap_precheck	spirit	hello-spirit	permit
+D	plane-permit-all-fixture#44	rule|nightly	spirit.hot_swap_precheck	spirit	hello-spirit	permit
+D	plane-permit-all-fixture#45	human|https://idp.example|alice|	spirit.uninstall	spirit	hello-spirit	permit
+D	plane-permit-all-fixture#46	human|https://idp.example|bob|	spirit.uninstall	spirit	hello-spirit	permit
+D	plane-permit-all-fixture#47	human|https://other.example|alice|	spirit.uninstall	spirit	hello-spirit	permit
+D	plane-permit-all-fixture#48	bearer	spirit.uninstall	spirit	hello-spirit	permit
+D	plane-permit-all-fixture#49	rule|nightly	spirit.uninstall	spirit	hello-spirit	permit
+D	plane-permit-all-fixture#50	human|https://idp.example|alice|	spirit.load	manifest	spirit.toml	permit
+D	plane-permit-all-fixture#51	human|https://idp.example|bob|	spirit.load	manifest	spirit.toml	permit
+D	plane-permit-all-fixture#52	human|https://other.example|alice|	spirit.load	manifest	spirit.toml	permit
+D	plane-permit-all-fixture#53	bearer	spirit.load	manifest	spirit.toml	permit
+D	plane-permit-all-fixture#54	rule|nightly	spirit.load	manifest	spirit.toml	permit
+D	plane-permit-all-fixture#55	human|https://idp.example|alice|	halt.resolve	halt	(hello-spirit,h1)	permit
+D	plane-permit-all-fixture#56	human|https://idp.example|bob|	halt.resolve	halt	(hello-spirit,h1)	permit
+D	plane-permit-all-fixture#57	human|https://other.example|alice|	halt.resolve	halt	(hello-spirit,h1)	permit
+D	plane-permit-all-fixture#58	bearer	halt.resolve	halt	(hello-spirit,h1)	permit
+D	plane-permit-all-fixture#59	rule|nightly	halt.resolve	halt	(hello-spirit,h1)	permit
+D	plane-permit-all-fixture#60	human|https://idp.example|alice|	orchestrator.enqueue	spirit	hello-spirit	permit
+D	plane-permit-all-fixture#61	human|https://idp.example|bob|	orchestrator.enqueue	spirit	hello-spirit	permit
+D	plane-permit-all-fixture#62	human|https://other.example|alice|	orchestrator.enqueue	spirit	hello-spirit	permit
+D	plane-permit-all-fixture#63	bearer	orchestrator.enqueue	spirit	hello-spirit	permit
+D	plane-permit-all-fixture#64	rule|nightly	orchestrator.enqueue	spirit	hello-spirit	permit
+D	plane-permit-all-fixture#65	human|https://idp.example|alice|	orchestrator.recall	spirit	hello-spirit	permit
+D	plane-permit-all-fixture#66	human|https://idp.example|bob|	orchestrator.recall	spirit	hello-spirit	permit
+D	plane-permit-all-fixture#67	human|https://other.example|alice|	orchestrator.recall	spirit	hello-spirit	permit
+D	plane-permit-all-fixture#68	bearer	orchestrator.recall	spirit	hello-spirit	permit
+D	plane-permit-all-fixture#69	rule|nightly	orchestrator.recall	spirit	hello-spirit	permit
+D	plane-permit-all-fixture#70	human|https://idp.example|alice|	butler.option_pick	spirit	hello-spirit	permit
+D	plane-permit-all-fixture#71	human|https://idp.example|bob|	butler.option_pick	spirit	hello-spirit	permit
+D	plane-permit-all-fixture#72	human|https://other.example|alice|	butler.option_pick	spirit	hello-spirit	permit
+D	plane-permit-all-fixture#73	bearer	butler.option_pick	spirit	hello-spirit	permit
+D	plane-permit-all-fixture#74	rule|nightly	butler.option_pick	spirit	hello-spirit	permit
+D	plane-permit-all-fixture#75	human|https://idp.example|alice|	task.ask	spirit	hello-spirit	permit
+D	plane-permit-all-fixture#76	human|https://idp.example|bob|	task.ask	spirit	hello-spirit	permit
+D	plane-permit-all-fixture#77	human|https://other.example|alice|	task.ask	spirit	hello-spirit	permit
+D	plane-permit-all-fixture#78	bearer	task.ask	spirit	hello-spirit	permit
+D	plane-permit-all-fixture#79	rule|nightly	task.ask	spirit	hello-spirit	permit
+D	plane-permit-all-fixture#80	human|https://idp.example|alice|	token.revoke	token	t1	permit
+D	plane-permit-all-fixture#81	human|https://idp.example|bob|	token.revoke	token	t1	permit
+D	plane-permit-all-fixture#82	human|https://other.example|alice|	token.revoke	token	t1	permit
+D	plane-permit-all-fixture#83	bearer	token.revoke	token	t1	permit
+D	plane-permit-all-fixture#84	rule|nightly	token.revoke	token	t1	permit
+D	plane-permit-all-fixture#85	human|https://idp.example|alice|	revocations.import	host	revocations	permit
+D	plane-permit-all-fixture#86	human|https://idp.example|bob|	revocations.import	host	revocations	permit
+D	plane-permit-all-fixture#87	human|https://other.example|alice|	revocations.import	host	revocations	permit
+D	plane-permit-all-fixture#88	bearer	revocations.import	host	revocations	permit
+D	plane-permit-all-fixture#89	rule|nightly	revocations.import	host	revocations	permit
+D	plane-permit-all-fixture#90	human|https://idp.example|alice|	memory.forget	memory	m1	permit
+D	plane-permit-all-fixture#91	human|https://idp.example|bob|	memory.forget	memory	m1	permit
+D	plane-permit-all-fixture#92	human|https://other.example|alice|	memory.forget	memory	m1	permit
+D	plane-permit-all-fixture#93	bearer	memory.forget	memory	m1	permit
+D	plane-permit-all-fixture#94	rule|nightly	memory.forget	memory	m1	permit
+D	plane-permit-all-fixture#95	human|https://idp.example|alice|	legal_hold.release	legal_hold	lh1	permit
+D	plane-permit-all-fixture#96	human|https://idp.example|bob|	legal_hold.release	legal_hold	lh1	permit
+D	plane-permit-all-fixture#97	human|https://other.example|alice|	legal_hold.release	legal_hold	lh1	permit
+D	plane-permit-all-fixture#98	bearer	legal_hold.release	legal_hold	lh1	permit
+D	plane-permit-all-fixture#99	rule|nightly	legal_hold.release	legal_hold	lh1	permit
+D	plane-permit-all-fixture#100	human|https://idp.example|alice|	collective.erase	collective	(t1,p1,ns1,k1)	permit
+D	plane-permit-all-fixture#101	human|https://idp.example|bob|	collective.erase	collective	(t1,p1,ns1,k1)	permit
+D	plane-permit-all-fixture#102	human|https://other.example|alice|	collective.erase	collective	(t1,p1,ns1,k1)	permit
+D	plane-permit-all-fixture#103	bearer	collective.erase	collective	(t1,p1,ns1,k1)	permit
+D	plane-permit-all-fixture#104	rule|nightly	collective.erase	collective	(t1,p1,ns1,k1)	permit
+D	plane-permit-all-fixture#105	human|https://idp.example|alice|	audit.rotate	host	audit	permit
+D	plane-permit-all-fixture#106	human|https://idp.example|bob|	audit.rotate	host	audit	permit
+D	plane-permit-all-fixture#107	human|https://other.example|alice|	audit.rotate	host	audit	permit
+D	plane-permit-all-fixture#108	bearer	audit.rotate	host	audit	permit
+D	plane-permit-all-fixture#109	rule|nightly	audit.rotate	host	audit	permit
+D	plane-permit-all-fixture#110	human|https://idp.example|alice|	skill.approve	skill	entry-a	permit
+D	plane-permit-all-fixture#111	human|https://idp.example|bob|	skill.approve	skill	entry-a	permit
+D	plane-permit-all-fixture#112	human|https://other.example|alice|	skill.approve	skill	entry-a	permit
+D	plane-permit-all-fixture#113	bearer	skill.approve	skill	entry-a	permit
+D	plane-permit-all-fixture#114	rule|nightly	skill.approve	skill	entry-a	permit
+D	plane-permit-all-fixture#115	human|https://idp.example|alice|	skill.reject	skill	entry-a	permit
+D	plane-permit-all-fixture#116	human|https://idp.example|bob|	skill.reject	skill	entry-a	permit
+D	plane-permit-all-fixture#117	human|https://other.example|alice|	skill.reject	skill	entry-a	permit
+D	plane-permit-all-fixture#118	bearer	skill.reject	skill	entry-a	permit
+D	plane-permit-all-fixture#119	rule|nightly	skill.reject	skill	entry-a	permit
+D	plane-permit-all-fixture#120	human|https://idp.example|alice|	governance_schema.admit	host	governance_schema	permit
+D	plane-permit-all-fixture#121	human|https://idp.example|bob|	governance_schema.admit	host	governance_schema	permit
+D	plane-permit-all-fixture#122	human|https://other.example|alice|	governance_schema.admit	host	governance_schema	permit
+D	plane-permit-all-fixture#123	bearer	governance_schema.admit	host	governance_schema	permit
+D	plane-permit-all-fixture#124	rule|nightly	governance_schema.admit	host	governance_schema	permit
+D	plane-permit-all-fixture#125	human|https://idp.example|alice|	repin.approve	peer	peer-a	permit
+D	plane-permit-all-fixture#126	human|https://idp.example|bob|	repin.approve	peer	peer-a	permit
+D	plane-permit-all-fixture#127	human|https://other.example|alice|	repin.approve	peer	peer-a	permit
+D	plane-permit-all-fixture#128	bearer	repin.approve	peer	peer-a	permit
+D	plane-permit-all-fixture#129	rule|nightly	repin.approve	peer	peer-a	permit
+D	plane-permit-all-fixture#130	human|https://idp.example|alice|	repin.reject	peer	peer-a	permit
+D	plane-permit-all-fixture#131	human|https://idp.example|bob|	repin.reject	peer	peer-a	permit
+D	plane-permit-all-fixture#132	human|https://other.example|alice|	repin.reject	peer	peer-a	permit
+D	plane-permit-all-fixture#133	bearer	repin.reject	peer	peer-a	permit
+D	plane-permit-all-fixture#134	rule|nightly	repin.reject	peer	peer-a	permit
+D	plane-permit-all-fixture#135	human|https://idp.example|alice|	a2a.send	peer	peer-a	permit
+D	plane-permit-all-fixture#136	human|https://idp.example|bob|	a2a.send	peer	peer-a	permit
+D	plane-permit-all-fixture#137	human|https://other.example|alice|	a2a.send	peer	peer-a	permit
+D	plane-permit-all-fixture#138	bearer	a2a.send	peer	peer-a	permit
+D	plane-permit-all-fixture#139	rule|nightly	a2a.send	peer	peer-a	permit
+D	plane-permit-all-fixture#140	human|https://idp.example|alice|	collective.digest_read	peer	peer-a	permit
+D	plane-permit-all-fixture#141	human|https://idp.example|bob|	collective.digest_read	peer	peer-a	permit
+D	plane-permit-all-fixture#142	human|https://other.example|alice|	collective.digest_read	peer	peer-a	permit
+D	plane-permit-all-fixture#143	bearer	collective.digest_read	peer	peer-a	permit
+D	plane-permit-all-fixture#144	rule|nightly	collective.digest_read	peer	peer-a	permit
+D	plane-permit-all-fixture#145	human|https://idp.example|alice|	approval.approve	approval	ap-1	permit
+D	plane-permit-all-fixture#146	human|https://idp.example|bob|	approval.approve	approval	ap-1	permit
+D	plane-permit-all-fixture#147	human|https://other.example|alice|	approval.approve	approval	ap-1	permit
+D	plane-permit-all-fixture#148	bearer	approval.approve	approval	ap-1	permit
+D	plane-permit-all-fixture#149	rule|nightly	approval.approve	approval	ap-1	permit
+D	plane-permit-all-fixture#150	human|https://idp.example|alice|	approval.deny	approval	ap-1	permit
+D	plane-permit-all-fixture#151	human|https://idp.example|bob|	approval.deny	approval	ap-1	permit
+D	plane-permit-all-fixture#152	human|https://other.example|alice|	approval.deny	approval	ap-1	permit
+D	plane-permit-all-fixture#153	bearer	approval.deny	approval	ap-1	permit
+D	plane-permit-all-fixture#154	rule|nightly	approval.deny	approval	ap-1	permit
+D	plane-permit-all-fixture#155	human|https://idp.example|alice|	budget.raise	budget	hello-spirit	permit
+D	plane-permit-all-fixture#156	human|https://idp.example|bob|	budget.raise	budget	hello-spirit	permit
+D	plane-permit-all-fixture#157	human|https://other.example|alice|	budget.raise	budget	hello-spirit	permit
+D	plane-permit-all-fixture#158	bearer	budget.raise	budget	hello-spirit	permit
+D	plane-permit-all-fixture#159	rule|nightly	budget.raise	budget	hello-spirit	permit
+D	plane-permit-all-fixture#160	human|https://idp.example|alice|	budget.override	budget	hello-spirit	permit
+D	plane-permit-all-fixture#161	human|https://idp.example|bob|	budget.override	budget	hello-spirit	permit
+D	plane-permit-all-fixture#162	human|https://other.example|alice|	budget.override	budget	hello-spirit	permit
+D	plane-permit-all-fixture#163	bearer	budget.override	budget	hello-spirit	permit
+D	plane-permit-all-fixture#164	rule|nightly	budget.override	budget	hello-spirit	permit
+P	edge-open-permit-kinds	ok	permit(principal, action, resource);
+D	edge-open-permit-kinds#0	human|https://idp.example|alice|	spirit.pause		x	deny
+D	edge-open-permit-kinds#1	human|https://idp.example|alice|	spirit.pause	Spirit	x	deny
+D	edge-open-permit-kinds#2	human|https://idp.example|alice|	spirit.pause	SPIRIT	x	deny
+D	edge-open-permit-kinds#3	human|https://idp.example|alice|	spirit.pause	spirit1	x	deny
+D	edge-open-permit-kinds#4	human|https://idp.example|alice|	spirit.pause	spirit-x	x	deny
+D	edge-open-permit-kinds#5	human|https://idp.example|alice|	spirit.pause	spirit x	x	deny
+D	edge-open-permit-kinds#6	human|https://idp.example|alice|	spirit.pause	spirit:x	x	deny
+D	edge-open-permit-kinds#7	human|https://idp.example|alice|	spirit.pause	:	x	deny
+D	edge-open-permit-kinds#8	human|https://idp.example|alice|	spirit.pause	_	x	permit
+D	edge-open-permit-kinds#9	human|https://idp.example|alice|	spirit.pause	__	x	permit
+D	edge-open-permit-kinds#10	human|https://idp.example|alice|	spirit.pause	a	x	permit
+D	edge-open-permit-kinds#11	human|https://idp.example|alice|	spirit.pause	spirit_	x	permit
+D	edge-open-permit-kinds#12	human|https://idp.example|alice|	spirit.pause	é	x	deny
+D	edge-open-permit-kinds#13	human|https://idp.example|alice|	spirit.pause	spirit\n	x	deny
+D	edge-open-permit-kinds#14	human|https://idp.example|alice|	spirit.pause	spirit\0	x	deny
+P	edge-open-permit-ids	ok	permit(principal, action, resource);
+D	edge-open-permit-ids#0	human|https://idp.example|alice|	spirit.pause	spirit		permit
+D	edge-open-permit-ids#1	human|https://idp.example|alice|	spirit.pause	spirit	x	permit
+D	edge-open-permit-ids#2	human|https://idp.example|alice|	spirit.pause	spirit	a"b	permit
+D	edge-open-permit-ids#3	human|https://idp.example|alice|	spirit.pause	spirit	a\\b	permit
+D	edge-open-permit-ids#4	human|https://idp.example|alice|	spirit.pause	spirit	a\nb	permit
+D	edge-open-permit-ids#5	human|https://idp.example|alice|	spirit.pause	spirit	a*b	permit
+D	edge-open-permit-ids#6	human|https://idp.example|alice|	spirit.pause	spirit	(a,b)	permit
+D	edge-open-permit-ids#7	human|https://idp.example|alice|	spirit.pause	spirit	spirit:x	permit
+D	edge-open-permit-ids#8	human|https://idp.example|alice|	spirit.pause	spirit	é	permit
+D	edge-open-permit-ids#9	human|https://idp.example|alice|	spirit.pause	spirit	日本語	permit
+D	edge-open-permit-ids#10	human|https://idp.example|alice|	spirit.pause	spirit	🚀	permit
+P	edge-escaped-resource-id	ok	permit(principal, action, resource == Operator::Resource::"spirit:a\\"b");
+D	edge-escaped-resource-id#0	human|https://idp.example|alice|	spirit.pause	spirit	a"b	permit
+D	edge-escaped-resource-id#1	human|https://idp.example|alice|	spirit.pause	spirit	a*b	deny
+P	edge-forbid-only	ok	forbid(principal, action, resource);
+D	edge-forbid-only#0	human|https://idp.example|alice|	spirit.pause	spirit	spirit-a	deny
+P	edge-unless	ok	permit(principal, action, resource) unless { context.actor_kind == "single_bearer" };
+D	edge-unless#0	human|https://idp.example|alice|	spirit.pause	spirit	spirit-a	permit
+D	edge-unless#1	bearer	audit.rotate	host	audit	deny
+D	edge-unless#2	rule|nightly	spirit.pause	halt	x	permit
+P	edge-has-guard-missing-attribute	ok	permit(principal, action, resource) when { context.attributes has group && context.attributes.group == "ops" };
+D	edge-has-guard-missing-attribute#0	human|https://idp.example|alice|	spirit.pause	spirit	spirit-a	deny
+D	edge-has-guard-missing-attribute#1	bearer	audit.rotate	host	audit	deny
+D	edge-has-guard-missing-attribute#2	rule|nightly	spirit.pause	halt	x	deny
+P	edge-attribute-read-without-guard	ok	permit(principal, action, resource) when { context.attributes.group == "ops" };\npermit(principal, action, resource);
+D	edge-attribute-read-without-guard#0	human|https://idp.example|alice|	spirit.pause	spirit	spirit-a	unavailable
+D	edge-attribute-read-without-guard#1	bearer	audit.rotate	host	audit	unavailable
+D	edge-attribute-read-without-guard#2	rule|nightly	spirit.pause	halt	x	unavailable
+P	edge-error-only-when-scope-matches	ok	permit(principal, action, resource);\nforbid(principal, action == Operator::Action::"audit.rotate", resource) when { context.attributes.group == "x" };
+D	edge-error-only-when-scope-matches#0	human|https://idp.example|alice|	spirit.pause	spirit	spirit-a	permit
+D	edge-error-only-when-scope-matches#1	bearer	audit.rotate	host	audit	unavailable
+D	edge-error-only-when-scope-matches#2	rule|nightly	spirit.pause	halt	x	permit
+P	edge-integer-overflow-error	ok	permit(principal, action, resource) when { 9223372036854775807 + 1 == 0 };
+D	edge-integer-overflow-error#0	human|https://idp.example|alice|	spirit.pause	spirit	spirit-a	unavailable
+P	edge-type-error-at-runtime	ok	permit(principal, action, resource) when { context.actor_kind + 1 == 2 };
+D	edge-type-error-at-runtime#0	human|https://idp.example|alice|	spirit.pause	spirit	spirit-a	unavailable
+P	edge-like-pattern	ok	permit(principal, action, resource) when { context.resource_kind like "sp*" };
+D	edge-like-pattern#0	human|https://idp.example|alice|	spirit.pause	spirit	spirit-a	permit
+D	edge-like-pattern#1	bearer	audit.rotate	host	audit	deny
+D	edge-like-pattern#2	rule|nightly	spirit.pause	halt	x	deny
+P	edge-set-contains	ok	permit(principal, action, resource) when { ["spirit", "halt"].contains(context.resource_kind) };
+D	edge-set-contains#0	human|https://idp.example|alice|	spirit.pause	spirit	spirit-a	permit
+D	edge-set-contains#1	bearer	audit.rotate	host	audit	deny
+D	edge-set-contains#2	rule|nightly	spirit.pause	halt	x	permit
+P	edge-principal-in-self	ok	permit(principal in Operator::Actor::"operator:single-bearer", action, resource);
+D	edge-principal-in-self#0	bearer	spirit.pause	spirit	x	permit
+D	edge-principal-in-self#1	human|https://idp.example|alice|	spirit.pause	spirit	x	deny
+P	edge-action-in-list	ok	permit(principal, action in [Operator::Action::"spirit.pause"], resource);
+D	edge-action-in-list#0	human|https://idp.example|alice|	spirit.pause	spirit	x	permit
+D	edge-action-in-list#1	human|https://idp.example|alice|	spirit.resume	spirit	x	deny
+P	edge-is-type-scope	ok	permit(principal is Operator::Actor, action, resource is Operator::Resource);
+D	edge-is-type-scope#0	human|https://idp.example|alice|	spirit.pause	spirit	spirit-a	permit
+P	edge-is-wrong-type-scope	ok	permit(principal is Spirit, action, resource);
+D	edge-is-wrong-type-scope#0	human|https://idp.example|alice|	spirit.pause	spirit	spirit-a	deny
+P	edge-unlinked-template	ok	permit(principal == ?principal, action, resource);
+D	edge-unlinked-template#0	human|https://idp.example|alice|	spirit.pause	spirit	spirit-a	deny
+P	edge-annotations	ok	@id("first") @advice("why") permit(principal, action, resource);
+D	edge-annotations#0	human|https://idp.example|alice|	spirit.pause	spirit	spirit-a	permit
+P	edge-extension-ip	ok	permit(principal, action, resource) when { ip("10.1.2.3").isInRange(ip("10.0.0.0/8")) };
+D	edge-extension-ip#0	human|https://idp.example|alice|	spirit.pause	spirit	spirit-a	permit
+P	edge-variadic-is-in-range	invalid_policy	permit(principal, action, resource) when { ip("10.1.2.3").isInRange(ip("192.168.0.0/16"), ip("10.0.0.0/8")) };
+D	edge-variadic-is-in-range#0	human|https://idp.example|alice|	spirit.pause	spirit	spirit-a	unavailable
+P	edge-extension-decimal	ok	permit(principal, action, resource) when { decimal("1.5").lessThan(decimal("2.0")) };
+D	edge-extension-decimal#0	human|https://idp.example|alice|	spirit.pause	spirit	spirit-a	permit
+P	edge-extension-datetime	ok	permit(principal, action, resource) when { datetime("2024-01-01T00:00:00Z") < datetime("2025-01-01T00:00:00Z") };
+D	edge-extension-datetime#0	human|https://idp.example|alice|	spirit.pause	spirit	spirit-a	permit
+P	edge-extension-duration	ok	permit(principal, action, resource) when { duration("1h") < duration("2h") };
+D	edge-extension-duration#0	human|https://idp.example|alice|	spirit.pause	spirit	spirit-a	permit
+P	edge-extension-invalid-literal	ok	permit(principal, action, resource) when { ip("not an address").isIpv4() };
+D	edge-extension-invalid-literal#0	human|https://idp.example|alice|	spirit.pause	spirit	spirit-a	unavailable
+P	edge-trailing-comma-in-policy-list	ok	permit(principal, action in [Operator::Action::"spirit.pause",], resource);
+D	edge-trailing-comma-in-policy-list#0	human|https://idp.example|alice|	spirit.pause	spirit	spirit-a	permit
+P	edge-deep-parentheses	ok	permit(principal, action, resource) when { ((((((((((((((((((((((((((((((true)))))))))))))))))))))))))))))) };
+D	edge-deep-parentheses#0	human|https://idp.example|alice|	spirit.pause	spirit	spirit-a	permit
+P	edge-unknown-extension-function	invalid_policy	permit(principal, action, resource) when { frobnicate("x") };
+D	edge-unknown-extension-function#0	human|https://idp.example|alice|	spirit.pause	spirit	spirit-a	unavailable
+P	edge-two-permits-one-erroring	ok	permit(principal, action, resource) when { context.attributes.group == "ops" };\npermit(principal, action == Operator::Action::"spirit.pause", resource);
+D	edge-two-permits-one-erroring#0	human|https://idp.example|alice|	spirit.pause	spirit	spirit-a	unavailable
+D	edge-two-permits-one-erroring#1	bearer	audit.rotate	host	audit	unavailable
+D	edge-two-permits-one-erroring#2	rule|nightly	spirit.pause	halt	x	unavailable
+PA	adapter-empty	ok	
+DA	adapter-empty#0	1000	fs.read	local	deny
+DA	adapter-empty#1	1000	net.connect	local	deny
+DA	adapter-empty#2	1000	fs.read	collective|s1|alice|dept=finance	deny
+DA	adapter-empty#3	1000	fs.read	collective|s2|bob|dept=ops	deny
+DA	adapter-empty#4	1000	net.connect	collective|s1|alice|	deny
+PA	adapter-permit-all	ok	permit(principal, action, resource);
+DA	adapter-permit-all#0	1000	fs.read	local	allow
+DA	adapter-permit-all#1	1000	net.connect	local	allow
+DA	adapter-permit-all#2	1000	fs.read	collective|s1|alice|dept=finance	allow
+DA	adapter-permit-all#3	1000	fs.read	collective|s2|bob|dept=ops	allow
+DA	adapter-permit-all#4	1000	net.connect	collective|s1|alice|	allow
+PA	adapter-forbid-one-key	ok	permit(principal, action, resource);\nforbid(principal, action == Action::"net.connect", resource);
+DA	adapter-forbid-one-key#0	1000	fs.read	local	allow
+DA	adapter-forbid-one-key#1	1000	net.connect	local	deny
+DA	adapter-forbid-one-key#2	1000	fs.read	collective|s1|alice|dept=finance	allow
+DA	adapter-forbid-one-key#3	1000	fs.read	collective|s2|bob|dept=ops	allow
+DA	adapter-forbid-one-key#4	1000	net.connect	collective|s1|alice|	deny
+PA	adapter-principal-pid	ok	permit(principal == Spirit::"1000", action, resource);
+DA	adapter-principal-pid#0	1000	fs.read	local	allow
+DA	adapter-principal-pid#1	1000	net.connect	local	allow
+DA	adapter-principal-pid#2	1000	fs.read	collective|s1|alice|dept=finance	deny
+DA	adapter-principal-pid#3	1000	fs.read	collective|s2|bob|dept=ops	deny
+DA	adapter-principal-pid#4	1000	net.connect	collective|s1|alice|	deny
+PA	adapter-collective-operator-attribute	ok	permit(principal, action, resource) when { context.operator.dept == "finance" };
+DA	adapter-collective-operator-attribute#0	1000	fs.read	local	deny
+DA	adapter-collective-operator-attribute#1	1000	net.connect	local	deny
+DA	adapter-collective-operator-attribute#2	1000	fs.read	collective|s1|alice|dept=finance	allow
+DA	adapter-collective-operator-attribute#3	1000	fs.read	collective|s2|bob|dept=ops	deny
+DA	adapter-collective-operator-attribute#4	1000	net.connect	collective|s1|alice|	err:transport
+PA	adapter-erroring-forbid-beside-permit	ok	permit(principal, action, resource);\nforbid(principal, action, resource) when { context.origin.spirit == "s2" };
+DA	adapter-erroring-forbid-beside-permit#0	1000	fs.read	local	allow
+DA	adapter-erroring-forbid-beside-permit#1	1000	net.connect	local	allow
+DA	adapter-erroring-forbid-beside-permit#2	1000	fs.read	collective|s1|alice|dept=finance	allow
+DA	adapter-erroring-forbid-beside-permit#3	1000	fs.read	collective|s2|bob|dept=ops	deny
+DA	adapter-erroring-forbid-beside-permit#4	1000	net.connect	collective|s1|alice|	allow
+PA	adapter-erroring-permit-beside-permit	ok	permit(principal, action == Action::"fs.read", resource) when { context.operator.dept == "ops" };\npermit(principal, action == Action::"net.connect", resource);
+DA	adapter-erroring-permit-beside-permit#0	1000	fs.read	local	deny
+DA	adapter-erroring-permit-beside-permit#1	1000	net.connect	local	allow
+DA	adapter-erroring-permit-beside-permit#2	1000	fs.read	collective|s1|alice|dept=finance	deny
+DA	adapter-erroring-permit-beside-permit#3	1000	fs.read	collective|s2|bob|dept=ops	allow
+DA	adapter-erroring-permit-beside-permit#4	1000	net.connect	collective|s1|alice|	allow
+PA	adapter-extension-single-range-permit	ok	permit(principal, action, resource) when { ip("10.1.2.3").isInRange(ip("10.0.0.0/8")) };
+DA	adapter-extension-single-range-permit#0	1000	fs.read	local	allow
+DA	adapter-extension-single-range-permit#1	1000	net.connect	local	allow
+DA	adapter-extension-single-range-permit#2	1000	fs.read	collective|s1|alice|dept=finance	allow
+DA	adapter-extension-single-range-permit#3	1000	fs.read	collective|s2|bob|dept=ops	allow
+DA	adapter-extension-single-range-permit#4	1000	net.connect	collective|s1|alice|	allow
+PA	adapter-extension-single-range-forbid	ok	permit(principal, action, resource);\nforbid(principal, action, resource) when { ip("10.1.2.3").isInRange(ip("10.0.0.0/8")) };
+DA	adapter-extension-single-range-forbid#0	1000	fs.read	local	deny
+DA	adapter-extension-single-range-forbid#1	1000	net.connect	local	deny
+DA	adapter-extension-single-range-forbid#2	1000	fs.read	collective|s1|alice|dept=finance	deny
+DA	adapter-extension-single-range-forbid#3	1000	fs.read	collective|s2|bob|dept=ops	deny
+DA	adapter-extension-single-range-forbid#4	1000	net.connect	collective|s1|alice|	deny
+PA	adapter-variadic-range-permit	invalid_policy	permit(principal, action, resource) when { ip("10.1.2.3").isInRange(ip("192.168.0.0/16"), ip("10.0.0.0/8")) };
+DA	adapter-variadic-range-permit#0	1000	fs.read	local	err:unreachable
+DA	adapter-variadic-range-permit#1	1000	net.connect	local	err:unreachable
+DA	adapter-variadic-range-permit#2	1000	fs.read	collective|s1|alice|dept=finance	err:unreachable
+DA	adapter-variadic-range-permit#3	1000	fs.read	collective|s2|bob|dept=ops	err:unreachable
+DA	adapter-variadic-range-permit#4	1000	net.connect	collective|s1|alice|	err:unreachable
+PA	adapter-variadic-range-forbid	invalid_policy	permit(principal, action, resource);\nforbid(principal, action, resource) when { ip("10.1.2.3").isInRange(ip("192.168.0.0/16"), ip("10.0.0.0/8")) };
+DA	adapter-variadic-range-forbid#0	1000	fs.read	local	err:unreachable
+DA	adapter-variadic-range-forbid#1	1000	net.connect	local	err:unreachable
+DA	adapter-variadic-range-forbid#2	1000	fs.read	collective|s1|alice|dept=finance	err:unreachable
+DA	adapter-variadic-range-forbid#3	1000	fs.read	collective|s2|bob|dept=ops	err:unreachable
+DA	adapter-variadic-range-forbid#4	1000	net.connect	collective|s1|alice|	err:unreachable
+PA	adapter-decimal-and-like	ok	permit(principal, action, resource) when { decimal("1.5").lessThan(decimal("2.0")) && "fs.read" like "fs.*" };
+DA	adapter-decimal-and-like#0	1000	fs.read	local	allow
+DA	adapter-decimal-and-like#1	1000	net.connect	local	allow
+PA	adapter-malformed	ok	permit(principal, action in [Action::"fs.read",], resource);
+DA	adapter-malformed#0	1000	fs.read	local	allow

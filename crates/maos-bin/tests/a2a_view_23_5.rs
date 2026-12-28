@@ -19,6 +19,8 @@ fn record(id: &str, state: TaskState, accepted_ns: u64) -> TaskRecord {
         reason: None,
         accepted_ns,
         ended_ns: None,
+        operation_id: None,
+        replay_until_ns: None,
     }
 }
 

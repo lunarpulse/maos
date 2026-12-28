@@ -1174,33 +1174,52 @@ impl IacBusAdapter {
             delegation.map(|(route, role)| route.encode(role))
         };
         let reply_correlation = reply_correlation.or(delegation_correlation);
-        let write = if let Some(drr) = &self.drr_scheduler {
-            drr.submit_correlated(
-                frame.clone(),
-                payload_bytes,
-                tl_kind,
-                spirit_pid,
-                intent_str.to_string(),
-                token_column,
-                prepared.recipients().to_vec(),
-                reply_correlation,
+        // Story 43.5 (K41) — an injected failure of the assignment row's write: the row is not written, so nothing
+        // is delivered, and the error reaches the caller, which refuses the dispatch.
+        // The failure is injected into the write's own result, so everything after it (the delivery below, which
+        // happens only on `Written`) is what the case grades.
+        #[cfg(feature = "crash-points")]
+        let injected = matches!(frame.kind, maos_spirit_abi::identity::FrameKind::TaskAssign)
+            && crate::crash::fault_point(crate::crash::ASSIGNMENT_ROW_FAULT).is_err();
+        #[cfg(not(feature = "crash-points"))]
+        let injected = false;
+        let write = if injected {
+            Err(
+                maos_domain::iac_bus_types::IacBusError::SerializationFailed(
+                    "the assignment row write was refused".to_owned(),
+                ),
             )
-            .await?
-            .into_inner()
         } else {
-            self.transparency_log
-                .insert_routed_frame_correlated(
-                    &frame,
+            Ok(if let Some(drr) = &self.drr_scheduler {
+                drr.submit_correlated(
+                    frame.clone(),
+                    payload_bytes,
                     tl_kind,
                     spirit_pid,
-                    token_column.as_ref(),
-                    intent_str,
-                    &payload_bytes,
-                    prepared.recipients(),
-                    reply_correlation.as_deref(),
+                    intent_str.to_string(),
+                    token_column,
+                    prepared.recipients().to_vec(),
+                    reply_correlation,
                 )
+                .await?
                 .into_inner()
+            } else {
+                self.transparency_log
+                    .insert_routed_frame_correlated(
+                        &frame,
+                        tl_kind,
+                        spirit_pid,
+                        token_column.as_ref(),
+                        intent_str,
+                        &payload_bytes,
+                        prepared.recipients(),
+                        reply_correlation.as_deref(),
+                    )
+                    .into_inner()
+            })
         };
+        // A failed write delivers nothing and the caller refuses the dispatch.
+        let write = write?;
 
         // 3. Route through Mailbox (async for backpressure) — UNLESS the row was
         // already there. A replayed frame must not re-run the recipient's side

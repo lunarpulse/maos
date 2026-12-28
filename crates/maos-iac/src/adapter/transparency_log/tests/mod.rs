@@ -15,6 +15,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
 mod bytes;
+mod claims;
 mod crash;
 mod live;
 mod locks;

@@ -116,6 +116,10 @@ jobs = [
     "check-vetting-attestation",
     # E36 story 36.1 — the clean-room run of the standalone verifier; a skip is a red because `aggregate` and `release-ready` judge every `needs` result.
     "evidence-clean-room",
+    # E43 story 43.1 — TLC over the ordering model and its fifteen mutants, offline from pinned tools; a skip is a red because `aggregate` and `release-ready` judge every `needs` result.
+    "formal-model-check",
+    # E43 story 43.2 — the release Host binary holds no crash point; a skip is a red because `aggregate` and `release-ready` judge every `needs` result.
+    "release-no-crash-points",
 ]
 
 # Every step of the consolidated `xtask-gates` job that stays required (all step ids minus the excluded rows):
@@ -133,6 +137,7 @@ steps = [
     "check-outbound-sites",
     "check-fixture-frozen",
     "check-log-openers",
+    "check-trace",
     "check-verifier-independence",
     "check-unsafe",
     "check-service-boundary",

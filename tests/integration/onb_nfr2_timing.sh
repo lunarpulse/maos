@@ -187,6 +187,8 @@ bin_size=$(stat -c%s target/release/maos)
 # 2.66 MB, cranelift_assembler_x64 1.70, wasmparser 1.02, wast 0.75, wasmtime_internal_cranelift 0.65,
 # pulley 0.55, regalloc2 0.42 symbol bytes, plus generic instantiations); removing only that fallback
 # measures 48,380,632 B. Record and follow-up: docs/release/binary-size-attribution.md.
+# 2026-12-28: E43 measured 66,180,696 B. Operator ruling: no raise; the release profile takes thin LTO and
+# codegen-units=1 (58,810,584 B), which replaces the maos-bin-only override of 2026-10-26.
 max_size=$(tr -d '[:space:]' < "$REPO_ROOT/tests/integration/release-size-limit")  # 62 MiB — operator ruling, 2026-12-22
 echo "maos-bin stripped size: ${bin_size} bytes (limit: ${max_size})"
 if [ "$bin_size" -gt "$max_size" ]; then

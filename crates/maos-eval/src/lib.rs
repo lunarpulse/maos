@@ -27,6 +27,7 @@ pub mod retract_corpus; // NEW — Story 6.1 retract corpus (AC2)
 pub mod revocation_corpus; // NEW — Story 5.4 revocation corpus (AC5)
 pub mod safety_critical_corpus; // NEW — Story 8.5 safety-critical corpus + Cohen's κ (AC5)
 pub mod t3_escape_corpus; // NEW — Story 5.5a T3 escape corpus (AC4)
+pub mod task_crash; // NEW — Story 43.0 task crash golden set, evaluator and kill primitives
 pub mod termination_corpus; // NEW — Story 5.2 HSIS 300-corpus (AC5)
 #[cfg(feature = "trial-attestation")]
 pub mod trial_attestation; // NEW — Story 11.7 v2.0 third-party trial machine-derived attestation

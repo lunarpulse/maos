@@ -11,11 +11,10 @@
 use std::sync::Arc;
 
 use maos_domain::cost::CostAttributionPayload;
-use maos_iac::adapter::mailbox::{reply_correlation, ReplyLabel};
 use maos_iac::{AuditError, FrameFilter, FrameKind, TransparencyLogAdapter, TransparencyLogEntry};
 
 use super::{ulid_from_string, AuditSource, ExpiredRange, RowFact, SourceError, SourceRow};
-use crate::genai_projection::{frame_id_from_hex, CostFacts, HaltFacts, RowBody};
+use crate::genai_projection::{CostFacts, HaltFacts, RowBody};
 
 /// Resolves the invoking Spirit id of a kind-23 row (its sender field) to the Spirit's pid.
 /// The kernel journals kind 23 with pid column 0; an unresolved id leaves the row unattributed.
@@ -25,19 +24,12 @@ pub type PidResolver = Arc<dyn Fn(&str) -> Option<u32> + Send + Sync>;
 pub struct IacAuditSource {
     log: Arc<TransparencyLogAdapter>,
     resolve_pid: PidResolver,
-    task_reply_prefix: String,
 }
 
 impl IacAuditSource {
     #[must_use]
     pub fn new(log: Arc<TransparencyLogAdapter>, resolve_pid: PidResolver) -> Self {
-        let mut prefix = reply_correlation(ReplyLabel::Task, [0; 16]);
-        prefix.truncate(prefix.len() - 32);
-        Self {
-            log,
-            resolve_pid,
-            task_reply_prefix: prefix,
-        }
+        Self { log, resolve_pid }
     }
 
     fn classify(&self, entry: &TransparencyLogEntry) -> (u32, RowFact) {
@@ -76,34 +68,17 @@ impl IacAuditSource {
                 }
             }
             FrameKind::TelemetryEvent => (pid, task_event(&entry.intent)),
-            FrameKind::TaskComplete => {
-                if let Some(hex) = entry
-                    .correlation_id
-                    .as_deref()
-                    .and_then(|c| c.strip_prefix(self.task_reply_prefix.as_str()))
-                {
-                    return match frame_id_from_hex(hex) {
-                        Some(task_id) => (pid, RowFact::TaskEnded { task_id }),
-                        None => (pid, RowFact::Malformed),
-                    };
-                }
-                if entry.intent == "task.orphaned" {
-                    let task = payload_field(&entry.payload_redacted, "", "task_id")
-                        .and_then(|turn| turn.strip_prefix("turn:").and_then(ulid_from_string));
-                    return match task {
-                        Some(task_id) => (pid, RowFact::TaskEnded { task_id }),
-                        None => (pid, RowFact::Malformed),
-                    };
-                }
-                (pid, RowFact::Other)
-            }
+            // A reply row and a `task.orphaned` row are keyed by the attempt's id (story 43.5), not the task's, and
+            // the task's own terminal row `task.<id>:<state>` (story 43.4) is the one thing that ends its window.
+            FrameKind::TaskComplete => (pid, RowFact::Other),
             FrameKind::EpistemicHalt => (pid, halt_fact(entry)),
             _ => (pid, RowFact::Other),
         }
     }
 }
 
-/// `task.<ULID>:accepted` is the accept row; `task.<ULID>:<state>` any other state is terminal.
+/// `task.<ULID>:accepted` is the accept row; `task.<ULID>:<state>` for the four terminal states ends the task. Any other
+/// suffix (`claims_retired`) and `task.store:opened` are metadata and end nothing.
 fn task_event(intent: &str) -> RowFact {
     let Some(rest) = intent.strip_prefix("task.") else {
         return RowFact::Other;
@@ -119,10 +94,10 @@ fn task_event(intent: &str) -> RowFact {
             task_id,
             spirit_name: String::new(),
         }
-    } else if state.is_empty() {
-        RowFact::Other
-    } else {
+    } else if matches!(state, "completed" | "failed" | "halted" | "orphaned") {
         RowFact::TaskEnded { task_id }
+    } else {
+        RowFact::Other
     }
 }
 

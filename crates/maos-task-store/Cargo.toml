@@ -1,0 +1,38 @@
+[package]
+name = "maos-task-store"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+description = "MAOS task store — the sealed standalone SQLite store a directed task and its replay identity commit into together (Epic 43, story 43.2)"
+
+[dependencies]
+maos-domain = { path = "../maos-domain" }
+# The keyring backend (and its D-Bus stack) is not needed: the store uses only the sealing primitives and `LocalMasterKeyKms`.
+maos-secrets = { path = "../maos-secrets", default-features = false }
+# `AdvisoryLock`: the store's lifetime flock (ownership of the file, not a task lock).
+maos-persistence = { path = "../maos-persistence" }
+rusqlite = { version = "0.31", features = ["bundled"] }
+# HMAC-SHA256 for the scoped key digest and the request fingerprint, SHA-256 for the key id.
+ring = "0.17"
+getrandom = "0.3"
+ulid = "1.1"
+thiserror = "2.0"
+# Master-key and data-key buffers are wiped when they drop.
+zeroize = "1"
+hex = "0.4"
+
+[target.'cfg(unix)'.dependencies]
+# O_NOFOLLOW on the files the store creates (the same crate and version maos-persistence uses for its lock files).
+rustix = { version = "1.1", features = ["fs"] }
+
+[features]
+default = []
+# Crash points: named places where the process stops (kill) or an injected I/O error occurs (fault). They exist
+# only under this feature and in this crate's own unit tests; a release build has none (see
+# `scripts/check-release-no-crash-points.sh`).
+crash-points = []
+
+[dev-dependencies]
+tempfile = "3"

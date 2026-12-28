@@ -520,6 +520,14 @@ fn every_noncall_writer_shape_classifies_from_its_measured_payload() {
             7,
             "native directed-task reply (22-8)",
         ),
+        (
+            "capability.invocation",
+            None,
+            "operator.policy_boot",
+            r#"{"event":"operator_policy_boot","source":"unapproved_file","policy_sha256":"aa","matrix_sha256":null,"analyser_version":null,"notices":["operator_policy_unapproved"],"candidate_sha256":null}"#,
+            1,
+            "operator policy boot (43.13)",
+        ),
     ];
     let noncall_entries: Vec<&maos_audit::fr4_classifier::WriterShapeEntry> =
         WRITER_SHAPES.iter().filter(|w| w.shape.is_some()).collect();

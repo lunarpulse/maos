@@ -32,6 +32,7 @@ maos-iac = { path = "../maos-iac" }
 opentelemetry_sdk = { version = "0.32", features = ["testing"] }
 tokio = { version = "1", features = ["sync", "rt", "macros", "rt-multi-thread", "test-util"] }
 futures = "0.3"
+ulid = "1.1"
 
 [[test]]
 name = "otlp_http_23_3"

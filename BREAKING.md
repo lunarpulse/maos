@@ -16,6 +16,80 @@ The ABI Stability Triple and the compatibility window live in
 [`STABILITY.md`](./STABILITY.md) (generated from workspace state). This file is
 the human-authored change ledger that complements it.
 
+## 2026-12-25 — A directed task's `TaskAssign` frame id is its attempt's id, every ended task has a terminal row, and the log keeps a permanent claim per task row (Stories 43.4 and 43.5, `pch/e43`)
+
+**What changed.** Each dispatch of a directed task is an attempt with an id of its own. The visible differences from the previous build:
+
+1. The `TaskAssign` frame id, the reply row's correlation (`maos.task-reply/<hex>`) and the `task.orphaned` key (`turn:<id>`) of a directed task are the **attempt's id**, not the task's id. A tool that looked a task's assignment or reply row up by the task id now finds none; the attempt ids of a task are in the task store (`attempt` table), and `task show` is unchanged.
+2. The log row `task.<id>:accepted` is written once, by an append-once operation, and a table `transparency_log_task_events` (key task id and event kind) keeps a permanent claim for it, so a repeat writes nothing even after the row's segment expired. A task ended in any state (`completed` included) now gets one terminal row `task.<id>:<state>`, and the rows `task.<id>:claims_retired` and `task.store:opened` are new. A claim is deleted after the task's replay window by a retirement that leaves the metadata row `task.<id>:claims_retired`.
+3. The first start of this build, on a store the previous build wrote, writes one more acceptance row for **every** task that store holds, one more terminal row for every ended task (completed ones included) and, for a task past its replay window, a `task.<id>:claims_retired` row, each with pid 0 and the task's `actor` again (also for a principal forgotten since; the older rows keep their own treatment). The older build set no marker and no claim, and the rows are metadata. A store this build created, or one imported from the log, is not affected.
+4. Two additive `[host.tasks]` keys: `replay_safe_classes` (default empty: nothing is re-run) and `max_dispatches` (default 2, at most 16); a class this Host does not know and a count outside the range are refused at start with `host_config_setting`. Nothing re-runs a task yet: recovery by class arrives with story 43.8.
+
+**Migration:** query the log's `TaskAssign` and reply rows of a task by its attempt ids (read them from the task store), not by the task id. Expect one extra acceptance and terminal row per live task at the first start, and the new `task.<id>:claims_retired` and `task.store:opened` intents in audit exports and alert rules that match on `task.` prefixes. Leave `replay_safe_classes` unset unless story 43.8 is in the build.
+
+## 2026-12-25 — Directed tasks commit to a sealed task store before they are acknowledged: queued tasks run after a restart, a reused key with other text is refused, and the task error vocabulary is closed (Story 43.3, `pch/e43`)
+
+**What changed.** The operator door's `ask` and the A2A `SendMessage` accept a task only through one sealed SQLite store, `<MAOS home>/tasks/`, with its master key in `<MAOS home>/secrets/task-store-master.key` (or the configured KMS). The visible differences from the previous build:
+
+1. A task that was queued and never started when the Host stopped is **run after the restart**; before, it was lost from memory. A task left running is failed `interrupted_effect_unknown` and is never run again.
+2. An idempotency key (door `--key`, A2A `messageId`) is matched with a request fingerprint: the same key with other text, or for another Spirit, is **409 `key_conflict`** (A2A: `-32602`). The retry of an identical request answers the original task even when its Spirit is now paused, quarantined or unloaded. A key names its task for the task's life and `[host.tasks].replay_window_days` (default 7) after it ends.
+3. `ask_in_progress` and `task_log_unreadable` are no longer answered. New refusals: `task_store_fenced`, `task_store_unavailable`, `task_store_locked`, `task_store_full`, `task_store_quota`, `task_store_key_erased`, `task_seal_unavailable`, `task_seal_invalid`. `GET /v1/tasks/{id}` answers 503 with the store's code when the store cannot be read (it was 404 for a task it could not look up).
+4. A task's `reason` is a **closed set** of 21 codes; a reason outside it is shown `dispatch_refused`. `task show` and `ask` answers carry `operation_id` and, once a task ends, `replay_until_ns`.
+5. The rows `task.key.*` and the correlation `operator.ask.replay:<hash>` are no longer written; an older binary's rows are imported once, at the first start, from the audit trail.
+6. New on-disk state: the task store directory and the master key file. They hold the task text and results, sealed. Back up and restore the MAOS home as one unit; a store restored without its key file cannot be opened (`task_seal_unavailable`).
+7. Only a root that serves an operator door or an A2A listener opens the store, and it holds the store lock while it runs: a second root on the same home (`maos run`, `maos shell`) refuses asks with `task_store_locked`, and `maos serve` waits 10 s for its predecessor and then fails its start naming the lock (exit 75).
+   Tasks an earlier process accepted are run again only by a daemon (`maos serve`, the cohort daemon). On a home with
+   no daemon, a task accepted by `maos run` or `maos shell` that was not finished stays queued until one starts.
+
+**Migration:** clients that retried an `ask` with the same `--key` and different text must send a new key; handle 409 `key_conflict` and 503 `task_store_*` and stop matching on `ask_in_progress` or `task_log_unreadable`. Treat `reason` as one of the closed set. Include `<MAOS home>/tasks/` and `<MAOS home>/secrets/task-store-master.key` in backups of the MAOS home. Run one serving root per MAOS home. A store fenced after an uncertain commit stays refused until an operator stops the Host, reviews the task by its key, and overwrites `<MAOS home>/tasks/task-store.fence` in place with the two lines `maos.task-store.fence.v1` and `state=clear` (see `docs/maos.dev/run-maos.md`).
+
+## 2026-12-25 — Once an operator policy is approved, the Host serves the approved snapshot and never the configured file (Story 43.13, `pch/43.13`)
+
+**What changed.** A new local offline command, `maos policy approve --policy <file> --matrix <file>`, runs the operator-policy analysis
+(Story 43.12: the `policy-check` tool over a pinned cvc5, three checks against the approval matrix) and, only if it passes, records an
+approved snapshot under `<MAOS home>/operator-policy/`. From then on the Host serves the snapshot, **not** the file named by
+`MAOS_OPERATOR_POLICY_FILE`: that file is a candidate, and a candidate that is refused, that passes but was never approved, or that could
+not be analysed leaves the snapshot running and is reported at boot (`policy_rejected`, `policy_change_pending`, or the code of what
+stopped the analysis). The workflow for a change is: edit the file, run `maos policy approve`, restart the Host. There is no door verb
+and no live reload. Each boot writes one Transparency Log row (`operator.policy_boot`) with the source, policy, matrix and analyser digests.
+
+**What is gated, and what is not.** Only the policy the daemon's operator door evaluates. The installer-pinned trust record's
+policy that the one-shots `legal-hold-release` and `collective-erase` evaluate, and the enterprise PDP policy
+(`MAOS_PDP_POLICY_FILE`, `MAOS_PDP_POLICY_INLINE`), are not analysed and are unchanged. Integrity rests on file ownership: the snapshot,
+`policy-check` and cvc5 must be owned by root or the Host's user and writable by no one else; a process running as the Host's user can replace them.
+
+**What unset means now.**
+- No snapshot, `MAOS_OPERATOR_POLICY_FILE` unset: unprovisioned, as before (every command `operator_unavailable`).
+- No snapshot, file set and valid: the Host boots from the file exactly as before and prints `policy_unapproved`, **unless** an
+  analysis already refused that exact file (`maos policy approve` printed a counterexample or an unsupported construct): then it prints
+  `policy_rejected` and serves nothing until another file is approved or this one is approved again after the matrix or analyser changed.
+- A snapshot exists and the variable is unset: the snapshot is served (`policy_file_not_configured`). **Unsetting the variable no longer
+  disables commands.** To drop the approved policy, stop the Host and remove `operator-policy/approved.json` **and** `operator-policy/adopted`
+  from the MAOS home (removing only the first refuses the boot with `policy_snapshot_invalid`, because a policy was approved and its snapshot is gone).
+- A damaged, foreign-owned or other-writable snapshot refuses the boot (`policy_snapshot_invalid`, exit 78) and never falls back to the file.
+
+**Migration:** to keep running today's policy, do nothing: it is served from the file with the `policy_unapproved` warning. To adopt the
+gate, install `policy-check` next to `maos` (or set `POLICY_CHECK_BIN`) and the pinned cvc5 (`POLICY_CHECK_CVC5`), write an approval matrix
+(start from `docs/samples/operator-policy/`), keep the policy and matrix files owner-only (mode 0600, not symlinks, at most 1 MiB), and as the
+Host's user run `maos policy approve --policy <file> --matrix <file>`. A policy that widens the approved baseline is refused until the matrix
+is edited first, and a changed matrix needs `--accept-matrix-change <sha256>` (the refusal prints both digests). To roll back, approve the
+older file again; to remove, see above. `maos preflight --upgrade` reads neither policy file and cannot name any of this.
+
+## 2026-12-25 — A Cedar policy that calls `isInRange` with two or more ranges is refused at load (Story 43.12, `pch/43.12`)
+
+**What changed.** The workspace moves from Cedar 4.11.2 to 4.16.0 (the one version the policy analyser needs), and Cedar 4.15.0
+stabilised RFC 99, a variadic `isInRange`: `addr.isInRange(range1, range2)`. At 4.11.2 such a call errored at every evaluation, and
+Cedar skips an erroring policy, so the operator policy answered `unavailable` (HTTP 503) and the enterprise PDP
+(`MAOS_PDP_POLICY_FILE`, `MAOS_PDP_POLICY_INLINE`) decided from the other policies (a `permit` that errored denied; a `forbid` that
+errored allowed). At 4.16.0 the same policy would start to evaluate, and decisions would change. To keep every decision identical,
+both loaders (`OperatorPolicy` and the enterprise adapter) now refuse such a policy **at load**, with an `invalid policy` error that
+names the policy and the clause and echoes none of its text. A call with one range is unchanged.
+
+**Migration:** search the operator policy file (`MAOS_OPERATOR_POLICY_FILE`) and the enterprise PDP policy for `isInRange(` calls with
+two or more arguments, and write one range per call joined with `||`, for example `a.isInRange(r1, r2)` becomes
+`a.isInRange(r1) || a.isInRange(r2)`. The operator policy then fails to load (the Host refuses to start on it, as for any invalid operator policy) and the enterprise PDP reports its policy invalid and fails closed, until the policy is rewritten.
+`maos preflight --upgrade` does not name it: it reads the Host file (`host.toml`) and its cast, not the operator or PDP policy files.
+
 ## 2026-12-25 — The audit retention floor is 184 days, and `MAOS_AUDIT_KEEP_DAYS` is validated at boot (Story 36.5, `pch/36.6`)
 
 **What changed.** `audit_keep_days` (Host file) and `MAOS_AUDIT_KEEP_DAYS` below 184 days now refuse the boot with

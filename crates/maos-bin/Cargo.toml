@@ -45,6 +45,8 @@ crypto-recording = ["network"]
 kms-fault-inject = ["network", "maos-secrets/kms-fault-inject"]
 sso-fault-inject = ["network", "maos-sso/sso-fault-inject"]
 escape-fault-inject = ["maos-escape-detector/escape-fault-inject"]
+# Story 43.2/43.3 — crash points of the task store and the intake (kill and fault hooks the task-crash harness arms). Never in a shipped build: `scripts/check-release-no-crash-points.sh` fails a release artifact that contains one.
+crash-points = ["maos-task-store/crash-points", "maos-iac/crash-points"]
 
 [dependencies]
 maos-shell = { path = "../maos-shell" }
@@ -66,6 +68,7 @@ maos-pdp = { path = "../maos-pdp" }   # Story 11.4a — enterprise PDP (Cedar) a
 maos-escape-detector = { path = "../maos-escape-detector" }   # Story 11.4b — out-of-kernel sandbox-escape detector (ADR-024); read-only TL consumer wired at the composition root (NOT a kernel-core adapter; stays out of api.rs)
 maos-sso = { path = "../maos-sso", optional = true }   # Story 11.4c — OIDC verify adapter (network-gated; composed at the root)
 maos-secrets = { path = "../maos-secrets", default-features = false, features = ["encrypted-file"] }   # Story 16-4 — env/encrypted-file secret stores in every build; the keyring stack is unix-only (below) so non-unix targets compile it OUT (air-gap D2/D3)
+maos-task-store = { path = "../maos-task-store" }   # Story 43.3 — the sealed task store directed-task intake commits into (opened once at boot)
 maos-siem = { path = "../maos-siem", optional = true }   # Story 11.4c — read-only TL projection + localhost SIEM sink (network-gated; composed at the root, stays out of api.rs)
 maos-host = { path = "../maos-host" }   # Story 11.1a — Spirit Host Port trait types (needed even without wasmtime; the host abstraction is engine-agnostic)
 maos-wasm-host = { path = "../maos-wasm-host", optional = true }   # Story 11.1a — wasmtime component adapter, behind `wasm-host` feature (export-control OFF-by-default, AC6)
