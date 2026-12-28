@@ -338,6 +338,62 @@ async fn every_refusal_is_typed_before_the_coordinator_and_the_predecessor_keeps
     settle(world, running).await;
 }
 
+/// Review finding 4: the swap door runs the launch's skills gate. A successor listing a skill the
+/// operator never admitted is refused with the launch's code before anything is fenced.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_successor_listing_an_unadmitted_skill_is_refused_and_the_predecessor_keeps_serving() {
+    let mut world = World::new().await;
+    let v1 = v(&world, "v1.toml", "1.0.0", "lifecycle_probe.wasm", "");
+    let running = world.start(&v1).await;
+    world.turn(ID, "").await;
+    let v2 = v(
+        &world,
+        "v2.toml",
+        "2.0.0",
+        "lifecycle_probe.wasm",
+        "[skills]\nuses = [\"never-admitted-skill\"]\n",
+    );
+    let error = world
+        .upgrade(&v2, UpgradePolicy::HotSwap)
+        .await
+        .expect_err("an unadmitted skill must refuse the swap");
+    assert!(error.contains("skill_unavailable"), "{error}");
+    let report = world.turn(ID, "").await;
+    assert!(
+        report.contains("swap-in=-"),
+        "the predecessor is unchanged:\n{report}"
+    );
+    settle(world, running).await;
+}
+
+/// Review finding 5: a successor that dropped `skill.author.self` is refused at the port's door
+/// like a recall it did not declare, instead of reaching the port under the predecessor's policy.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_successor_that_dropped_skill_authoring_is_denied_it() {
+    const AUTHOR: &str = "[capabilities.required.skill]\nauthor_self = true\n";
+    let document =
+        hex::encode("---\nid='x.y'\nversion='1.0.0'\nname='W'\ndescription='d'\n---\nbody\n");
+    let script = format!("skill-author {document}");
+    let mut world = World::new().await;
+    let v1 = v(&world, "v1.toml", "1.0.0", "lifecycle_probe.wasm", AUTHOR);
+    let v2 = v(&world, "v2.toml", "2.0.0", "lifecycle_probe.wasm", "");
+    let running = world.start(&v1).await;
+    // The admitted predecessor holds the grant: its call reaches the (unbound) port.
+    let before = world.turn(ID, &script).await;
+    assert!(before.contains("skill err unavailable"), "{before}");
+    world
+        .upgrade(&v2, UpgradePolicy::HotSwap)
+        .await
+        .expect("a narrowing swap commits");
+    let after = world.turn(ID, &script).await;
+    assert!(
+        after.contains("swap-in="),
+        "the successor answers:\n{after}"
+    );
+    assert!(after.contains("skill err capability-denied"), "{after}");
+    settle(world, running).await;
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_predecessor_without_the_lifecycle_export_is_refused_typed() {
     let world = World::new().await;

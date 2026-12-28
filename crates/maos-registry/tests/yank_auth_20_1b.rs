@@ -724,7 +724,7 @@ fn local_reevaluation_failure_does_not_prevent_fetch_p1() {
         fn fetch_yanks(&self, _: u64) -> Result<YankList, RegistryError> {
             let mut entry = YankEntry::new("poll".into(), "1.0.0".into(), 0, "withdrawn".into());
             entry.sequence = 1;
-            Ok(YankList::new(vec![entry]))
+            Ok(YankList::new(vec![entry]).with_head(u64::MAX))
         }
     }
     struct Observer(Mutex<Vec<u64>>);
@@ -882,7 +882,7 @@ fn unsigned_sequence_overshoot_cannot_hide_next_signed_yank_p2() {
     struct Source(Vec<YankEntry>);
     impl YankSource for Source {
         fn fetch_yanks(&self, _: u64) -> Result<YankList, RegistryError> {
-            Ok(YankList::new(self.0.clone()))
+            Ok(YankList::new(self.0.clone()).with_head(u64::MAX))
         }
     }
     struct Observer(Mutex<Vec<u64>>);
@@ -1009,7 +1009,7 @@ fn blocked_registry_fetch_does_not_block_shutdown_or_boot() {
             fn fetch_yanks(&self, _: u64) -> Result<YankList, RegistryError> {
                 self.0.send(()).unwrap();
                 self.1.lock().unwrap().recv().unwrap();
-                Ok(YankList::new(Vec::new()))
+                Ok(YankList::new(Vec::new()).with_head(u64::MAX))
             }
         }
         struct Observer;
@@ -1449,7 +1449,8 @@ fn verified_cursor_is_persisted_before_later_transient_failure_p2() {
                         entry
                     })
                     .collect(),
-            ))
+            )
+            .with_head(u64::MAX))
         }
     }
     struct Observer;
