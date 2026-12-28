@@ -13,7 +13,7 @@ name = "maos_policy_check"
 path = "src/lib.rs"
 
 [[bin]]
-name = "policy-check"
+name = "maos-policy-check"
 path = "src/main.rs"
 
 [dependencies]

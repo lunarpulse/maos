@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # Story 43.12 (R13): provision and prove the operator-policy toolchain.
 #
-#   fetch-cvc5 DIR   The ONLY step that uses the network. Downloads the pinned cvc5 release zip
-#                    for this platform (URL and digests from crates/maos-policy-check/pins.json),
+#   fetch-cvc5 DIR [PLATFORM]
+#                    The ONLY step that uses the network. Downloads the pinned cvc5 release zip
+#                    for PLATFORM, default this one (URL and digests from crates/maos-policy-check/pins.json),
 #                    checks the zip digest, extracts the executable, checks ITS digest, and
 #                    installs it as DIR/cvc5. Any mismatch deletes what it fetched and exits 1.
 #   verify-cvc5 FILE Check FILE against the pinned executable digest. No network.
@@ -11,7 +12,7 @@
 #                    namespaces, so CI sets `UNSHARE_CMD="sudo -E unshare -n"`) over a planted
 #                    forbidden permit and require the counterexample (exit 10) and no secret in
 #                    the output. Needs POLICY_CHECK_CVC5 and a built tool (POLICY_CHECK
-#                    names it; default target/debug/policy-check).
+#                    names it; default target/debug/maos-policy-check).
 #
 # Planted red for the offline claim: make the tool resolve a name or open a socket; under
 # `unshare -rn` the run then fails instead of returning exit 10.
@@ -24,11 +25,16 @@ platform_key() {
   local os arch
   os="$(uname -s | tr '[:upper:]' '[:lower:]')"
   arch="$(uname -m)"
-  echo "${os}-${arch}"
+  case "${os}-${arch}" in
+    darwin-arm64) echo "macos-aarch64" ;;
+    *) echo "${os}-${arch}" ;;
+  esac
 }
 
-pin() { # pin <field> -> value for this platform
-  python3 - "$PINS" "$(platform_key)" "$1" <<'PY'
+PLATFORM=""
+
+pin() { # pin <field> -> value for $PLATFORM, default this platform
+  python3 - "$PINS" "${PLATFORM:-$(platform_key)}" "$1" <<'PY'
 import json, sys
 pins = json.load(open(sys.argv[1]))
 platform = pins["cvc5"]["platforms"].get(sys.argv[2])
@@ -42,7 +48,8 @@ sha256_of() { sha256sum "$1" | cut -d' ' -f1; }
 
 case "${1:-}" in
   fetch-cvc5)
-    dir="${2:?usage: fetch-cvc5 DIR}"
+    dir="${2:?usage: fetch-cvc5 DIR [PLATFORM]}"
+    PLATFORM="${3:-}"
     mkdir -p "$dir"
     # A cached copy is reused only if it is the pinned executable; otherwise it is fetched again.
     if [ -f "$dir/cvc5" ] && [ "$(sha256_of "$dir/cvc5")" = "$(pin executable_sha256)" ]; then
@@ -75,7 +82,7 @@ case "${1:-}" in
     ;;
   offline-proof)
     : "${POLICY_CHECK_CVC5:?set POLICY_CHECK_CVC5 to the pinned cvc5}"
-    tool="${POLICY_CHECK:-$ROOT/target/debug/policy-check}"
+    tool="${POLICY_CHECK:-$ROOT/target/debug/maos-policy-check}"
     work="$(mktemp -d)"
     trap 'rm -rf "$work"' EXIT
     cat > "$work/policy.cedar" <<'CEDAR'
@@ -116,7 +123,7 @@ CEDAR
     echo "offline proof ok: $(cat "$work/out.json")"
     ;;
   *)
-    echo "usage: $0 fetch-cvc5 DIR | verify-cvc5 FILE | offline-proof" >&2
+    echo "usage: $0 fetch-cvc5 DIR [PLATFORM] | verify-cvc5 FILE | offline-proof" >&2
     exit 2
     ;;
 esac

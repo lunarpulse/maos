@@ -380,26 +380,19 @@ pub struct Analyser {
 }
 
 impl Analyser {
-    /// The analyser of this installation: `POLICY_CHECK_BIN`, else the packaged `maos-policy-check` beside the
-    /// running `maos` (a source build names it `policy-check`); the solver from `POLICY_CHECK_CVC5`, else the
-    /// packaged one under `libexec/maos` beside the binary directory.
+    /// The analyser of this installation: `POLICY_CHECK_BIN`, else `maos-policy-check` beside the running `maos`;
+    /// the solver from `POLICY_CHECK_CVC5`, else the packaged one under `libexec/maos` beside the binary directory.
     #[must_use]
     pub fn from_environment(timeout: Duration) -> Self {
+        // Canonical: a Homebrew `bin/maos` is a link into the keg that holds `libexec`.
         let beside = std::env::current_exe()
             .ok()
+            .and_then(|exe| std::fs::canonicalize(exe).ok())
             .and_then(|exe| Some(exe.parent()?.to_path_buf()));
         let binary = std::env::var_os("POLICY_CHECK_BIN")
             .filter(|value| !value.is_empty())
             .map(PathBuf::from)
-            .or_else(|| {
-                let dir = beside.as_ref()?;
-                let packaged = dir.join(PACKAGED_TOOL);
-                Some(if packaged.is_file() {
-                    packaged
-                } else {
-                    dir.join("policy-check")
-                })
-            });
+            .or_else(|| Some(beside.as_ref()?.join(PACKAGED_TOOL)));
         let solver = std::env::var_os("POLICY_CHECK_CVC5")
             .filter(|value| !value.is_empty())
             .map(PathBuf::from)

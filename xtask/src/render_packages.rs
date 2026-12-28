@@ -3,12 +3,15 @@ use std::{collections::BTreeMap, fs, path::Path, process::Command};
 
 use maos_audit::release_verify::{parse_sha256sums, sha256_hex, verify_release};
 
-const BINS: [&str; 5] = [
+/// What a package downloads: the programs, then the pinned solver (installed under `libexec`, not `bin`).
+const BINS: [&str; 7] = [
     "maos",
     "maosctl",
     "maos-spirit",
     "maos-registry-server",
     "maos-wasm-runner",
+    "maos-policy-check",
+    "maos-cvc5",
 ];
 
 pub fn versions(version: &str) -> Result<(String, String), String> {
@@ -154,6 +157,11 @@ pub fn run(dist: &str, output: &str, maosctl: &str, base_url: Option<&str>) -> R
         ("VERIFIER_HASH".into(), sha256_hex(&verifier)),
     ]);
     values.extend(service_values(root)?);
+    values.insert(
+        "CVC5_COPYING".into(),
+        fs::read_to_string(root.join("packaging/licenses/cvc5-COPYING"))
+            .map_err(|e| format!("cvc5-COPYING: {e}"))?,
+    );
     let mut brew = String::new();
     let mut sources = String::new();
     let mut arches = Vec::new();
@@ -178,7 +186,7 @@ pub fn run(dist: &str, output: &str, maosctl: &str, base_url: Option<&str>) -> R
             continue;
         }
         if present != BINS.len() {
-            return Err(format!("incomplete five-binary set: {suffix}"));
+            return Err(format!("incomplete binary set: {suffix}"));
         }
         let hs: Vec<_> = BINS
             .iter()
@@ -228,6 +236,7 @@ pub fn run(dist: &str, output: &str, maosctl: &str, base_url: Option<&str>) -> R
         ("systemd/maos.sysusers", "debian/maos.sysusers"),
         ("systemd/host.toml", "debian/host.toml"),
         ("deb/maos.examples", "debian/maos.examples"),
+        ("deb/copyright", "debian/copyright"),
         ("rpm/maos.spec", "maos.spec"),
         ("aur/PKGBUILD", "PKGBUILD"),
         ("homebrew/maos.rb", "maos.rb"),

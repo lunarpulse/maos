@@ -1,9 +1,9 @@
 #!/usr/bin/make -f
-# Render with xtask render-packages; all five installed files stay byte-identical.
+# Render with xtask render-packages; every installed program and the solver stay byte-identical.
 include /usr/share/dpkg/architecture.mk
 export DH_VERBOSE = 1
 RELEASE_PUBKEY := @PUBKEY@
-BINS := maos maosctl maos-spirit maos-registry-server maos-wasm-runner
+BINS := maos maosctl maos-spirit maos-registry-server maos-wasm-runner maos-policy-check
 ifeq ($(DEB_HOST_ARCH),amd64)
 SUFFIX := linux-amd64
 else ifeq ($(DEB_HOST_ARCH),arm64)
@@ -16,10 +16,11 @@ endif
 	dh $@
 
 override_dh_auto_configure:
-	python3 verify-release.py --pubkey $(RELEASE_PUBKEY) $(addsuffix -$(SUFFIX),$(BINS))
+	python3 verify-release.py --pubkey $(RELEASE_PUBKEY) $(addsuffix -$(SUFFIX),$(BINS) maos-cvc5)
 
 override_dh_auto_install:
 	set -e; for bin in $(BINS); do install -Dm755 $$bin-$(SUFFIX) debian/maos/usr/bin/$$bin; done
+	install -Dm755 maos-cvc5-$(SUFFIX) debian/maos/usr/libexec/maos/cvc5
 
 # Story 22-2 (D-22-2-05 A): the unit is installed but neither enabled nor started; the
 # operator writes /etc/maos/host.toml first. dh_installsysusers is NOT in the compat 13

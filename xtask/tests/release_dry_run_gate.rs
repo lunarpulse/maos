@@ -9,7 +9,7 @@ use std::path::Path;
 
 use maos_audit::release_verify::parse_sha256sums;
 use tempfile::TempDir;
-use xtask::release_dry_run::{clean_staged_release_outputs, generate_manifest, ARTIFACTS};
+use xtask::release_dry_run::{clean_staged_release_outputs, generate_manifest, ARTIFACTS, SOLVER};
 
 const HOST_TARGET: &str = "x86_64-unknown-linux-gnu";
 const ARM_TARGET: &str = "aarch64-unknown-linux-gnu";
@@ -20,10 +20,10 @@ fn write_artifacts(dir: &Path, target: &str) {
         ARM_TARGET => "linux-arm64",
         other => panic!("unsupported fixture target: {other}"),
     };
-    for artifact in ARTIFACTS {
+    for binary in ARTIFACTS.iter().map(|a| a.binary).chain([SOLVER]) {
         fs::write(
-            dir.join(format!("{}-{suffix}", artifact.binary)),
-            format!("{}-{target}", artifact.binary),
+            dir.join(format!("{binary}-{suffix}")),
+            format!("{binary}-{target}"),
         )
         .expect("write artifact fixture");
     }
@@ -34,7 +34,7 @@ fn write_artifacts(dir: &Path, target: &str) {
 /// manifest that carries the right number of lines with constant or swapped hashes
 /// must not pass: only the `maos-<suffix>` entry is re-verified by the discipline
 /// self-test, so a wrong `maosctl` line would otherwise survive to the first tag.
-const HOST_DIGESTS: [(&str, &str); 5] = [
+const HOST_DIGESTS: [(&str, &str); 7] = [
     (
         "maos-linux-amd64",
         "35bf7c30d75be5349b37cc63b25e28ad68ba5f17416ce70d2404d89eb63db310",
@@ -55,6 +55,14 @@ const HOST_DIGESTS: [(&str, &str); 5] = [
         "maos-wasm-runner-linux-amd64",
         "d29d9ca17570fd4970e65ff0208801c9a6c3c9d093d7026e9a1720192a508a36",
     ),
+    (
+        "maos-policy-check-linux-amd64",
+        "8cb94b16b59c0dec7e310a819e165c897209f3d4dd6d69a800f2a658e4c31eb5",
+    ),
+    (
+        "maos-cvc5-linux-amd64",
+        "27e4de4d4a7e5e4fd4598a147c7862d0705389aa6764a87e9cb3903cd7312f53",
+    ),
 ];
 
 #[test]
@@ -66,9 +74,9 @@ fn manifest_denominator_matches_declared_artifact_count_before_hash_checks() {
     let content = fs::read_to_string(temp.path().join("SHA256SUMS")).expect("manifest");
     let entries = parse_sha256sums(&content).expect("manifest must round-trip through parser");
 
-    assert_eq!(report.artifact_count, ARTIFACTS.len());
+    assert_eq!(report.artifact_count, ARTIFACTS.len() + 1);
     assert_eq!(entries.len(), report.artifact_count);
-    assert_eq!(content.lines().count(), ARTIFACTS.len());
+    assert_eq!(content.lines().count(), ARTIFACTS.len() + 1);
 
     for (filename, digest) in HOST_DIGESTS {
         let entry = entries
@@ -173,8 +181,8 @@ fn packaging_file_and_symlink_do_not_expand_the_declared_denominator() {
     let content = fs::read_to_string(temp.path().join("SHA256SUMS")).expect("manifest");
     let entries = parse_sha256sums(&content).expect("parse manifest");
 
-    assert_eq!(report.artifact_count, ARTIFACTS.len());
-    assert_eq!(entries.len(), ARTIFACTS.len());
+    assert_eq!(report.artifact_count, ARTIFACTS.len() + 1);
+    assert_eq!(entries.len(), ARTIFACTS.len() + 1);
     assert!(entries
         .iter()
         .all(|entry| !entry.filename.ends_with(".deb")));

@@ -14,7 +14,7 @@ use support::{fake_solver, real_solver, MatrixOnDisk, FORBIDDEN_PERMIT, MATRIX, 
 const SENTINEL: &str = "MAOS_SENTINEL_s3cr3t-do-not-print";
 
 fn tool() -> Command {
-    let mut command = Command::new(env!("CARGO_BIN_EXE_policy-check"));
+    let mut command = Command::new(env!("CARGO_BIN_EXE_maos-policy-check"));
     // A secret in the tool's own environment, as the Host's would be.
     command.env("MAOS_SENTINEL_SECRET", SENTINEL);
     command.env("MAOS_BEARER_TOKEN", SENTINEL);

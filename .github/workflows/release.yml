@@ -82,7 +82,7 @@ jobs:
           CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER: aarch64-linux-gnu-gcc
           CC_aarch64_unknown_linux_gnu: aarch64-linux-gnu-gcc
           MAOS_RELEASE_PUBKEY: ${{ secrets.MAOS_RELEASE_PUBKEY }}
-        run: cargo build --release -p maos-bin -p maos-cli -p maos-registry -p maos-spirit-cli -p maos-wasm-host --bin maos --bin maosctl --bin maos-registry-server --bin maos-spirit --bin maos-wasm-runner --locked --target ${{ matrix.target }}
+        run: cargo build --release -p maos-bin -p maos-cli -p maos-registry -p maos-spirit-cli -p maos-wasm-host -p maos-policy-check --bin maos --bin maosctl --bin maos-registry-server --bin maos-spirit --bin maos-wasm-runner --bin maos-policy-check --locked --target ${{ matrix.target }}
       - name: Check mock-not-in-release
         run: cargo run -p xtask -- check-mock-not-in-release --binary target/${{ matrix.target }}/release/maos --json
       - name: Package artifacts
@@ -93,6 +93,7 @@ jobs:
           cp target/${{ matrix.target }}/release/maos-registry-server dist/maos-registry-server-${{ matrix.suffix }}
           cp target/${{ matrix.target }}/release/maos-spirit dist/maos-spirit-${{ matrix.suffix }}
           cp target/${{ matrix.target }}/release/maos-wasm-runner dist/maos-wasm-runner-${{ matrix.suffix }}
+          cp target/${{ matrix.target }}/release/maos-policy-check dist/maos-policy-check-${{ matrix.suffix }}
       - uses: actions/upload-artifact@v4
         with:
           name: maos-${{ matrix.suffix }}
@@ -113,6 +114,10 @@ jobs:
         with:
           name: maos-wasm-runner-${{ matrix.suffix }}
           path: dist/maos-wasm-runner-${{ matrix.suffix }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: maos-policy-check-${{ matrix.suffix }}
+          path: dist/maos-policy-check-${{ matrix.suffix }}
 
   refuse-dispatch-publish:
     # `dry_run` exists to be explicit, not to be switchable: a dispatch can never publish.
@@ -329,6 +334,15 @@ jobs:
           path: dist
           pattern: 'maos*'
           merge-multiple: true
+      - name: Fetch the pinned solver for every release target (Story 43.14)
+        run: |
+          set -euo pipefail
+          # The upstream archive and the executable inside it are each checked against the pins.
+          for pair in linux-amd64=linux-x86_64 linux-arm64=linux-aarch64 darwin-arm64=macos-aarch64; do
+            suffix="${pair%=*}"; platform="${pair#*=}"
+            scripts/policy-toolchain.sh fetch-cvc5 "$RUNNER_TEMP/cvc5-$platform" "$platform"
+            cp "$RUNNER_TEMP/cvc5-$platform/cvc5" "dist/maos-cvc5-$suffix"
+          done
       - name: Generate SHA256SUMS and sign
         run: |
           set -euo pipefail
@@ -501,16 +515,22 @@ jobs:
             dist/maos-registry-server-linux-amd64
             dist/maos-spirit-linux-amd64
             dist/maos-wasm-runner-linux-amd64
+            dist/maos-policy-check-linux-amd64
+            dist/maos-cvc5-linux-amd64
             dist/maos-linux-arm64
             dist/maosctl-linux-arm64
             dist/maos-registry-server-linux-arm64
             dist/maos-spirit-linux-arm64
             dist/maos-wasm-runner-linux-arm64
+            dist/maos-policy-check-linux-arm64
+            dist/maos-cvc5-linux-arm64
             dist/maos-darwin-arm64
             dist/maosctl-darwin-arm64
             dist/maos-registry-server-darwin-arm64
             dist/maos-spirit-darwin-arm64
             dist/maos-wasm-runner-darwin-arm64
+            dist/maos-policy-check-darwin-arm64
+            dist/maos-cvc5-darwin-arm64
             dist/SHA256SUMS
             dist/SHA256SUMS.sig
             dist/*.deb

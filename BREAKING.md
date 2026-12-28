@@ -16,6 +16,17 @@ The ABI Stability Triple and the compatibility window live in
 [`STABILITY.md`](./STABILITY.md) (generated from workspace state). This file is
 the human-authored change ledger that complements it.
 
+## 2026-12-28 — the policy tool and its solver are part of a release (Story 43.14)
+
+**What changed.** A release now holds six programs per target and the pinned cvc5: `maos-policy-check-<target>` and
+`maos-cvc5-<target>` are new signed subjects with SBOM and provenance (36 primary names where there were 30). The
+`.deb`, `.rpm`, PKGBUILD and formula install `maos-policy-check` in the binary directory and cvc5 as
+`libexec/maos/cvc5`, with cvc5's licence. A source build's policy tool is now `target/<profile>/maos-policy-check`
+(it was `policy-check`).
+
+**Migration:** A script that downloads or counts release assets must take the two new names per target. Point
+`POLICY_CHECK_BIN` at `maos-policy-check`, or install the package and set nothing.
+
 ## 2026-12-28 — `maos preflight` reports the policy tool and solver (Story 43.14)
 
 **What changed.** `maos preflight` adds `policy_tool_finding` to its document, and `maos preflight --upgrade` adds a
