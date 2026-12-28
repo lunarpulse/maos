@@ -59,6 +59,8 @@ struct LogHost {
     fail_terminal: AtomicBool,
     /// The halt the kernel recorded on the Spirit during the turn.
     halt: Mutex<Option<TaskHalt>>,
+    /// The resolution the decision log holds for any halt.
+    decision: Mutex<Option<&'static str>>,
 }
 
 impl LogHost {
@@ -71,6 +73,7 @@ impl LogHost {
             uncertain_accepted: AtomicBool::new(false),
             fail_terminal: AtomicBool::new(false),
             halt: Mutex::new(None),
+            decision: Mutex::new(None),
         })
     }
 
@@ -131,6 +134,9 @@ impl TaskHost for LogHost {
     }
     fn halt_since(&self, _spirit_id: &str, _since_ns: u64) -> Option<TaskHalt> {
         self.halt.lock().unwrap().clone()
+    }
+    fn halt_decision(&self, _halt_id: &str) -> Option<&'static str> {
+        *self.decision.lock().unwrap()
     }
 }
 
@@ -219,7 +225,7 @@ impl World {
             },
         );
         tasks.reconcile_acceptance();
-        tasks.recover_interim().expect("recover");
+        tasks.recover(&Default::default(), false).expect("recover");
         tasks.reconcile_terminal();
         let turns = Arc::new(Turns {
             host: Arc::clone(host),
@@ -810,5 +816,182 @@ mod task_terminal {
             world.store.task(&id).unwrap().unwrap().terminal_logged
         });
         assert_eq!(terminal_rows(&host, &id), 1);
+    }
+}
+
+/// Story 43.8 — boot recovery decides every task an earlier process left, from the store alone.
+mod task_recovery {
+    use super::*;
+    use maos_bin::directed_task::{RecoveryRules, RecoveryState};
+
+    /// A task an earlier process accepted and whose row is logged, of `class_id`.
+    fn accepted(world: &World, class_id: &str, requires_assertion: bool) -> String {
+        let id = world
+            .store
+            .accept(&AcceptRequest {
+                origin: "door",
+                actor: "op:alice",
+                spirit_id: "probe",
+                text: "left behind",
+                requires_assertion,
+                class_id,
+                operation_id: "op",
+                key: None,
+                limits: Limits::default(),
+            })
+            .expect("commit")
+            .task_id;
+        world.store.mark_acceptance_logged(&id).expect("marker");
+        id
+    }
+
+    /// The task left `running` with one attempt, dispatched or not.
+    fn running(world: &World, class_id: &str, marked: bool) -> String {
+        let id = accepted(world, class_id, false);
+        let attempt = world.store.begin_attempt(&id).unwrap().expect("attempt");
+        if marked {
+            assert!(world
+                .store
+                .mark_dispatching(&id, &attempt.attempt_id)
+                .unwrap());
+        }
+        id
+    }
+
+    fn registry(world: &World, host: &Arc<LogHost>) -> Arc<DirectedTasks> {
+        DirectedTasks::new(
+            host.clone(),
+            TaskStoreState::Open(Arc::clone(&world.store)),
+            TaskLimits::default(),
+        )
+    }
+
+    fn code(world: &World, id: &str) -> (maos_task_store::StoredState, Option<String>) {
+        let view = world.store.task(id).unwrap().unwrap();
+        (view.state, view.reason)
+    }
+
+    fn safe(max_dispatches: u32) -> RecoveryRules {
+        RecoveryRules {
+            replay_safe_classes: vec!["native.mira.peer_signal".into()],
+            max_dispatches,
+        }
+    }
+
+    #[test]
+    fn no_runner_still_terminalizes() {
+        use maos_task_store::StoredState::Failed;
+        let world = World::new();
+        let host = world.host();
+        let waiting = accepted(&world, "installed.probe", false);
+        let unsent = running(&world, "installed.probe", false);
+        let tasks = registry(&world, &host);
+        assert_eq!(tasks.recovery_state(), RecoveryState::Booting);
+        let report = tasks.recover(&RecoveryRules::default(), true).unwrap();
+        assert_eq!(report.abandoned, vec![unsent.clone()]);
+        assert_eq!(tasks.recovery_state(), RecoveryState::Pass1Done);
+        tasks.boot_complete(true);
+        assert_eq!(tasks.recovery_state(), RecoveryState::BootComplete);
+        for id in [waiting, unsent] {
+            assert_eq!(code(&world, &id), (Failed, Some("spirit_unloaded".into())));
+            assert_eq!(host.rows(&format!("task.{id}:failed")), 1);
+        }
+    }
+
+    #[test]
+    fn requires_assertion_never_dispatches() {
+        use maos_task_store::StoredState::Failed;
+        let world = World::new();
+        let host = world.host();
+        let id = accepted(&world, "installed.probe", true);
+        let tasks = registry(&world, &host);
+        let report = tasks.recover(&RecoveryRules::default(), true).unwrap();
+        assert_eq!(report.assertion_not_replayable, vec![id.clone()]);
+        let turns = Arc::new(Turns {
+            host: Arc::clone(&host),
+            runs: AtomicUsize::new(0),
+            row_present_at_delivery: Mutex::new(Vec::new()),
+        });
+        tasks.register("probe", turns.clone());
+        std::thread::sleep(Duration::from_millis(300));
+        assert_eq!(turns.runs.load(Ordering::SeqCst), 0);
+        assert_eq!(
+            code(&world, &id),
+            (Failed, Some("assertion_not_replayable".into()))
+        );
+    }
+
+    #[test]
+    fn a_dispatched_attempt_runs_again_only_for_a_listed_safe_class_below_the_limit() {
+        use maos_task_store::StoredState::{Accepted, Failed};
+        let world = World::new();
+        let host = world.host();
+        let safe_task = running(&world, "native.mira.peer_signal", true);
+        let unsafe_task = running(&world, "installed.probe", true);
+        let free_text = running(&world, "native.mira.peer_free_text", true);
+        let report = registry(&world, &host).recover(&safe(2), true).unwrap();
+        assert_eq!(report.rerun, vec![safe_task.clone()]);
+        assert_eq!(report.interrupted, vec![unsafe_task, free_text]);
+        assert_eq!(code(&world, &safe_task), (Accepted, None));
+
+        // Its second attempt is dispatched and lost too: the limit is reached.
+        let second = world.store.begin_attempt(&safe_task).unwrap().unwrap();
+        world
+            .store
+            .mark_dispatching(&safe_task, &second.attempt_id)
+            .unwrap();
+        let report = registry(&world, &host).recover(&safe(2), true).unwrap();
+        assert_eq!(report.retry_exhausted, vec![safe_task.clone()]);
+        assert_eq!(
+            code(&world, &safe_task),
+            (Failed, Some("retry_exhausted".into()))
+        );
+    }
+
+    #[test]
+    fn a_second_recovery_changes_nothing_and_an_unlisted_safe_class_is_not_run_again() {
+        let world = World::new();
+        let host = world.host();
+        let id = running(&world, "native.mira.peer_signal", true);
+        let first = registry(&world, &host)
+            .recover(&RecoveryRules::default(), true)
+            .unwrap();
+        assert_eq!(first.interrupted, vec![id.clone()]);
+        let before = world.store.task(&id).unwrap();
+        let second = registry(&world, &host)
+            .recover(&RecoveryRules::default(), true)
+            .unwrap();
+        assert!(second.interrupted.is_empty() && second.terminal.appended.is_empty());
+        assert_eq!(world.store.task(&id).unwrap(), before);
+        assert_eq!(host.rows(&format!("task.{id}:failed")), 1);
+    }
+
+    #[test]
+    fn a_missing_halt_resolution_is_restored_from_its_decision() {
+        let world = World::new();
+        let host = world.host();
+        let id = running(&world, "installed.probe", true);
+        let attempt = world.store.attempts(&id).unwrap()[0].attempt_id.clone();
+        world
+            .store
+            .terminalize(
+                &id,
+                &attempt,
+                &maos_task_store::decide(&maos_task_store::Evidence {
+                    halt: Some(("halt-9", "Pending")),
+                    ..Default::default()
+                }),
+            )
+            .unwrap();
+        *host.decision.lock().unwrap() = Some("terminated");
+        let report = registry(&world, &host)
+            .recover(&RecoveryRules::default(), true)
+            .unwrap();
+        assert_eq!(report.halt_resolutions_repaired, 1);
+        assert_eq!(
+            world.store.task(&id).unwrap().unwrap().halt_resolution,
+            Some("terminated".into())
+        );
+        assert_eq!(host.rows(&format!("task.{id}:halt_resolved")), 1);
     }
 }

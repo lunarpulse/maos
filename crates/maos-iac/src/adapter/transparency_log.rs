@@ -4653,6 +4653,26 @@ fn wall_clock_now_ns() -> u64 {
 // Story 6.5 — HaltJournal trait impl moved from maos-kernel-core to maos-iac
 // per orphan rules (TransparencyLogAdapter is now defined in maos-iac).
 impl TransparencyLogAdapter {
+    /// The label of the newest `halt.resolve` decision of `halt_id` (story 43.8 repairs a task's annotation from it).
+    ///
+    /// # Errors
+    /// The approval log cannot be read.
+    pub fn halt_resolution_label(&self, halt_id: &str) -> rusqlite::Result<Option<String>> {
+        use rusqlite::OptionalExtension as _;
+        let prefix = format!("halt={halt_id}: ");
+        self.inner
+            .lock()
+            .conn
+            .query_row(
+                "SELECT intent FROM approval_decision_log
+                  WHERE capability = 'halt.resolve' AND substr(reasoning, 1, ?2) = ?1
+                  ORDER BY decision_id DESC LIMIT 1",
+                rusqlite::params![prefix, prefix.chars().count() as i64],
+                |row| row.get(0),
+            )
+            .optional()
+    }
+
     /// The approval row of one halt resolution. `operation_id` is the admitted command's join
     /// key; it follows the reasoning as `: operation=<id>` so the row stays a prefix match of
     /// `halt=<id>: <intent>`.

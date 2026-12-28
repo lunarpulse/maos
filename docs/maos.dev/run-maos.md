@@ -967,16 +967,20 @@ before `ask` answers, together with its idempotency key, so a task the Host ackn
 At the next start, before any request is taken:
 
 - a task that was **queued and never started** is queued again and runs once;
-- a task that was **running** is ended `failed` with `reason: interrupted_effect_unknown` and is **never delivered
-  again**: the Host cannot know whether its turn had an effect, so it does not repeat it (`task show` says so; it is
-  not `interrupted` and not `completed`);
+- a task that was **running** with no attempt yet marked as dispatched is given a new attempt;
+- a task whose attempt **may have been dispatched** is ended `failed` `interrupted_effect_unknown` and is not delivered
+  again, because the Host cannot know whether its turn had an effect. The exception is a class you list in
+  `[host.tasks].replay_safe_classes` whose runner declares it side-effect free (today only
+  `native.mira.peer_signal`): it runs again, and after `max_dispatches` dispatches it ends `failed` `retry_exhausted`;
+- a task that needed an SSO assertion is ended `failed` `assertion_not_replayable` without being delivered;
+- a waiting task whose Spirit the Host did not load is ended `failed` `spirit_unloaded`. Recovery never reports
+  `completed`: an answer exists only if it was committed before the stop;
 - a task an older binary accepted is imported from the audit trail (its recorded outcome, else `failed`
   `legacy_interrupted`), and a task such a binary accepts after the upgrade is imported at the next start.
 
 If the store cannot be opened the Host still starts: every `ask` is refused at once with the typed code
 (`task_store_fenced`, `task_store_unavailable` or `task_seal_unavailable`) and nothing is queued. A store fenced after
 an uncertain commit stays refused until an operator reviews it and clears the fence: stop the Host, read the task by its key (the commit may have succeeded although the ask was refused), then overwrite `$MAOS_HOME/tasks/task-store.fence` **in place** (do not delete or replace the file) with the two lines `maos.task-store.fence.v1` and `state=clear`, and start the Host. Only a root that serves a door or an A2A listener opens the store; `maos serve` waits 10 s for a previous daemon to release it and then exits 75 naming `task_store_locked`, and a `maos run` or `maos shell` started beside a daemon of the same home refuses asks `task_store_locked`. The re-run rule above is
-the interim rule of this release; a later release recovers by the class of each task.
 
 **The audit trail of a task.** Each task has one acceptance row `task.<id>:accepted` in the Transparency Log, written once
 after the store commit and before the task can be delivered, and one terminal row `task.<id>:<state>` after it ends
@@ -989,15 +993,15 @@ rows first) before any request is taken. A permanent claim
 is deleted after the task's replay window, leaving the row `task.<id>:claims_retired`. Each dispatch of a task is an
 attempt with an id of its own: that id, not the task's, is the `TaskAssign` frame id and the reply's correlation, and the
 store's `dispatch_possible` marker, committed before the Spirit is called, is what says a dispatch may have happened (the
-log is never asked). `[host.tasks].replay_safe_classes` (default empty) and `max_dispatches` (default 2) are the Host
-keys a later release's recovery reads; nothing re-runs a task in this release.
+log is never asked). `[host.tasks].replay_safe_classes` (default empty) and `max_dispatches` (default 2) are read by
+boot recovery.
 
 **Bounds.** Each Spirit holds one running task and up to 32 queued; the Host holds at most 512 queued and running.
 The door never waits on a Spirit: a full queue is refused at once. `task show` reads every task from the task store, and answers 503 with the store's code when it cannot read it. Nothing deletes a finished task yet (`result_retention_days` is validated and applied by a later release): at `max_store_bytes` every ask is `task_store_full`.
 
 **Limits you should know.** Only the bearer holder can ask, from this machine (loopback); the task text reaches
-the Spirit raw, and the audit trail keeps only its length (and the answer's), never the text; delivery is at most once (a task that was running when the Host stopped
-is failed, not re-run); a retry of an `ask` with the same `--key` and text returns the original task, and a retry
+the Spirit raw, and the audit trail keeps only its length (and the answer's), never the text; delivery is at most once per attempt (a task that may have been dispatched when the
+Host stopped is failed unless its class is listed as replay-safe); a retry of an `ask` with the same `--key` and text returns the original task, and a retry
 with other text is refused as a conflict; an `ask` without a key that lost its answer can create a second task; and
 `task show` shows what the store holds, not the audit trail. The release's claim boundaries B1 to B7 are in `RELEASE-HOLDS.md`.
 

@@ -423,7 +423,7 @@ fn the_accept_row_precedes_delivery_and_a_failed_row_ends_the_task_undelivered()
 /// The interim boot rule (until story 43.8): a task left running is failed `interrupted_effect_unknown`
 /// and never redelivered; a task that never started runs once.
 #[test]
-fn the_interim_boot_rule_fails_running_and_runs_accepted_once() {
+fn boot_recovery_fails_a_dispatched_task_and_runs_a_waiting_one_once() {
     let dir = tempfile::tempdir().expect("temp dir");
     let clock = Arc::new(ManualClock(AtomicI64::new(1_000 * DAY_NS)));
     let (running_id, queued_id) = {
@@ -444,10 +444,13 @@ fn the_interim_boot_rule_fails_running_and_runs_accepted_once() {
         store
             .mark_acceptance_logged(&running.task_id)
             .expect("mark");
-        assert!(store
+        let attempt = store
             .begin_attempt(&running.task_id)
             .expect("begin")
-            .is_some());
+            .expect("an attempt");
+        assert!(store
+            .mark_dispatching(&running.task_id, &attempt.attempt_id)
+            .expect("mark the dispatch"));
         (running.task_id, queued.task_id)
         // The first Host dies here: the store handle drops, the lock is released.
     };
@@ -460,7 +463,7 @@ fn the_interim_boot_rule_fails_running_and_runs_accepted_once() {
         TaskLimits::default(),
     );
     tasks.reconcile_acceptance();
-    let report = tasks.recover_interim().expect("recover");
+    let report = tasks.recover(&Default::default(), false).expect("recover");
     assert_eq!(report.interrupted, vec![running_id.clone()]);
     let turns = Arc::new(Turns {
         runs: AtomicUsize::new(0),
@@ -538,7 +541,7 @@ fn an_accepted_task_whose_spirit_never_registers_ends_spirit_unloaded() {
     let host = Arc::new(Host::default());
     let tasks = restarted(&store, &host);
     tasks.reconcile_acceptance();
-    tasks.recover_interim().expect("recover");
+    tasks.recover(&Default::default(), false).expect("recover");
     let turns = quiet_turns();
     tasks.register("probe", turns.clone());
     assert_eq!(tasks.end_slotless().expect("settle"), vec![gone.clone()]);
@@ -574,7 +577,7 @@ fn boot_reconciliation_writes_the_accept_row_a_killed_ask_never_wrote() {
     assert_eq!(reconciled.appended, vec![unlogged.clone()]);
     assert_eq!(reconciled.already, vec![logged.clone()]);
     assert!(store.unlogged_acceptance().unwrap().is_empty());
-    tasks.recover_interim().expect("recover");
+    tasks.recover(&Default::default(), false).expect("recover");
     tasks.register("probe", quiet_turns());
     finished(&tasks, &unlogged);
     finished(&tasks, &logged);
@@ -612,7 +615,7 @@ fn a_failed_recovery_refuses_intake_for_the_run() {
     raised.resize(clear.len(), 0);
     std::fs::write(&fence, raised).expect("raise");
     assert!(matches!(
-        tasks.recover_interim(),
+        tasks.recover(&Default::default(), false),
         Err(StoreError::Fenced { .. })
     ));
     std::fs::write(&fence, clear).expect("clear");
@@ -676,7 +679,7 @@ fn a_task_whose_request_never_opens_ends_and_does_not_hold_the_queue() {
     let host = Arc::new(Host::default());
     let tasks = restarted(&store, &host);
     tasks.reconcile_acceptance();
-    tasks.recover_interim().expect("recover");
+    tasks.recover(&Default::default(), false).expect("recover");
     tasks.register("probe", quiet_turns());
     let ended = finished(&tasks, &damaged);
     assert_eq!(

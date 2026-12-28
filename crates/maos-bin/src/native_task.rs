@@ -332,11 +332,7 @@ impl TaskRunner for MiraRunner {
     }
 
     fn effect_of_class(&self, class_id: &str) -> Effect {
-        if class_id == CLASS_MIRA_PEER_SIGNAL {
-            Effect::SideEffectFree
-        } else {
-            Effect::Unknown
-        }
+        crate::task_attempt::declared_effect(class_id)
     }
 
     fn run(

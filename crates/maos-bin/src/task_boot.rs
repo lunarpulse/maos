@@ -6,8 +6,8 @@
 //! In order: pick the key custody; open the store (WAL, `synchronous=FULL`, mode 0600, lifetime
 //! lock); import what an older binary left in the log (legacy tasks and their keys, once, then
 //! every boot from the stored position, which also finds a task an old binary accepted after the
-//! cutover); report. The interim boot rule (requeue accepted, fail running) runs afterwards, in
-//! [`crate::directed_task::DirectedTasks::recover_interim`], because it needs the registry.
+//! cutover); report. Boot recovery (story 43.8) runs afterwards, in
+//! [`crate::directed_task::DirectedTasks::recover`], because it needs the registry.
 //!
 //! Only a root that can be asked calls this: one with an operator door bound or an A2A listener, and no
 //! one-shot. The store's lifetime lock is exclusive, so a root that opened it for nothing would take intake from

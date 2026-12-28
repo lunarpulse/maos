@@ -5377,42 +5377,36 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 maos_bin::directed_task::TaskLimits::default(),
             ),
         );
-        // The interim boot rule, until story 43.8: a task left running is failed
-        // `interrupted_effect_unknown` and never delivered again; an accepted one waits for its Spirit.
-        // A recovery that fails refuses intake for the rest of the process (the registry holds the error).
+        // Boot recovery, pass 1 (story 43.8): before any intake and before any Spirit registers. Only the root the
+        // Host file describes repairs the log rows an earlier process owed. A recovery that fails refuses intake for
+        // the rest of the process (the registry holds the error).
         if intake_open {
-            // Only the root the Host file describes repairs the log rows of the tasks an earlier process
-            // accepted: acceptance rows first (a task is queued only with its marker), then, after the
-            // interim recovery has ended what it ends, the terminal rows and the claims due for retirement.
-            let repairs_log = host_boot.is_some();
-            if repairs_log {
-                let report = registry.reconcile_acceptance();
-                eprintln!(
-                    "maos: task log: {} acceptance row(s) written, {} already present, {} deferred",
-                    report.appended.len(),
-                    report.already.len(),
-                    report.deferred.len()
-                );
-            }
-            match registry.recover_interim() {
+            let rules = host_boot
+                .as_ref()
+                .map(|(host, _)| maos_bin::directed_task::RecoveryRules {
+                    replay_safe_classes: host.tasks().replay_safe_classes.clone(),
+                    max_dispatches: host.tasks().max_dispatches,
+                })
+                .unwrap_or_default();
+            match registry.recover(&rules, host_boot.is_some()) {
                 Ok(report) => eprintln!(
-                    "maos: task recovery: {} interrupted (never redelivered), {} failed assertion_not_replayable",
+                    "maos: task recovery: {} acceptance and {} terminal row(s) written, {} abandoned, {} to run \
+                     again, {} interrupted, {} retry_exhausted, {} assertion_not_replayable, claims retired for {} \
+                     task(s), {} resolution annotation(s) repaired",
+                    report.acceptance.appended.len(),
+                    report.terminal.appended.len(),
+                    report.abandoned.len(),
+                    report.rerun.len(),
                     report.interrupted.len(),
-                    report.assertion_not_replayable.len()
+                    report.retry_exhausted.len(),
+                    report.assertion_not_replayable.len(),
+                    report.terminal.retired.len(),
+                    report.halt_resolutions_repaired
                 ),
                 Err(error) => eprintln!(
                     "maos: task recovery failed ({}): {error}; the store refuses asks for this run",
                     error.code()
                 ),
-            }
-            if repairs_log {
-                let report = registry.reconcile_terminal();
-                eprintln!(
-                    "maos: task log: {} terminal row(s) written, {} deferred, claims retired for {} task(s)",
-                    report.appended.len(),
-                    report.deferred.len(),
-                    report.retired.len()
-                );
             }
         }
         // Only a daemon runs the tasks an earlier process accepted: `maos serve` and the cohort daemon.
@@ -5423,9 +5417,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         );
         Some(registry)
     };
-    if let (Some(door), false, Some(registry)) = (
+    // A door that serves intake reads and replays every task it acknowledged, whatever the cast holds now.
+    if let (Some(door), true, Some(registry)) = (
         operator_door_port.as_ref(),
-        installed_manifests.is_empty(),
+        intake_open || !installed_manifests.is_empty(),
         task_registry.as_ref(),
     ) {
         door.set_directed_tasks(Arc::clone(registry));
@@ -5501,7 +5496,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // one below: a task accepted for a Spirit with no pump can never run and ends `spirit_unloaded` now.
     if run_args.is_none() {
         if let Some(registry) = task_registry.as_ref() {
-            registry.settle_slotless(host_boot.is_some());
+            registry.boot_complete(host_boot.is_some());
         }
     }
     let mut yank_poller_task = {
@@ -7574,7 +7569,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 }
                 // The native Spirit and every installed member have registered.
                 if let Some(registry) = task_registry.as_ref() {
-                    registry.settle_slotless(host_boot.is_some());
+                    registry.boot_complete(host_boot.is_some());
                 }
                 Ok(())
                 }

@@ -26,6 +26,9 @@ pub const CLASS_INSTALLED_PREFIX: &str = "installed.";
 /// cannot be keyed, so it is always effect `unknown` ([`ClassDecl::unknown`]).
 pub const CLASS_FOREIGN_PREFIX: &str = "foreign.";
 
+/// Attempts of one task that may have been dispatched, unless the Host file says otherwise.
+pub const DEFAULT_MAX_DISPATCHES: u32 = 2;
+
 /// What re-running an input does, as its runner declares it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Effect {
@@ -63,6 +66,17 @@ impl ClassDecl {
             id: id.into(),
             effect: Effect::Unknown,
         }
+    }
+}
+
+/// The effect the Host's runners declare for a stored class id. Recovery runs before any runner registers, so the
+/// declaration is a property of the class: Mira's peer signal has no effect to repeat; nothing else is declared.
+#[must_use]
+pub fn declared_effect(class_id: &str) -> Effect {
+    if class_id == CLASS_MIRA_PEER_SIGNAL {
+        Effect::SideEffectFree
+    } else {
+        Effect::Unknown
     }
 }
 
@@ -135,8 +149,6 @@ pub struct RerunInput<'a> {
     pub requires_assertion: bool,
 }
 
-/// Kept for story 43.8, whose recovery is its one caller (contract `attempts_and_recovery`); tested here as a table.
-///
 /// May a possibly dispatched attempt be run again? Pure: no clock, no store, no log.
 ///
 /// # Errors

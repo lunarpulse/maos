@@ -67,6 +67,27 @@ impl TaskStore {
         })
     }
 
+    /// The tasks that ended halted and carry no resolution annotation: `(task id, halt id)`, oldest first.
+    ///
+    /// # Errors
+    /// The store cannot be read.
+    pub fn halted_without_resolution(&self) -> Result<Vec<(String, String)>, StoreError> {
+        self.fence.check()?;
+        let conn = self.lock();
+        let mut statement = conn
+            .prepare(
+                "SELECT t.task_id, t.halt_id FROM task t
+                  WHERE t.state = 'halted' AND t.halt_id IS NOT NULL
+                    AND NOT EXISTS (SELECT 1 FROM task_halt_resolution r WHERE r.task_id = t.task_id)
+                  ORDER BY t.commit_seq",
+            )
+            .map_err(db)?;
+        let rows = statement
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+            .map_err(db)?;
+        rows.collect::<Result<Vec<_>, _>>().map_err(db)
+    }
+
     /// Every halt resolution whose log row is not marked, oldest first.
     ///
     /// # Errors

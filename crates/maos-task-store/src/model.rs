@@ -217,8 +217,9 @@ pub struct LedgerRow {
 /// The closed set of codes a task's `failed` (or `orphaned`) reason may be: the reasons of the epic's outcome
 /// vocabulary, `peer_origin_unsupported` (the refusal of a peer task whose Spirit cannot take one), and the eight typed reasons
 /// runners produced before the store. The store writes no other text into `task.reason` or `ledger.terminal_code`.
-pub const FAILURE_REASONS: [&str; 21] = [
+pub const FAILURE_REASONS: [&str; 22] = [
     "interrupted_effect_unknown",
+    "interrupted_after_reply",
     "retry_exhausted",
     "accept_audit_unavailable",
     "dispatch_evidence_unavailable",

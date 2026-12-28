@@ -21,11 +21,11 @@ const INSTALLED: Cast = Cast {
     native: false,
 };
 /// A signal the native Spirit cannot classify with confidence: its turn ends in a halt.
-const SEVERE_UNKNOWN: &str =
+pub(super) const SEVERE_UNKNOWN: &str =
     r#"{"subject":"ledger-sync","metric":"queue_skew","observed":9.0,"baseline":1.0}"#;
 
 /// A Host that also serves the native Mira, the only native target of a directed task.
-fn mira_host() -> Host {
+pub(super) fn mira_host() -> Host {
     let host = Host::new(INSTALLED);
     let mut config = std::fs::read_to_string(&host.config).expect("the Host file");
     config.push_str(&format!(

@@ -592,9 +592,13 @@ pub fn run_turn(
         maos_task_store::trace::global_task_event("assignment_row", task, attempt);
         maos_task_store::trace::global_task_event("mailbox_delivery", task, attempt);
     }
-    // The assignment is delivered and the Spirit is working: the point of `runner.mid_turn`.
+    // The assignment is delivered and the Spirit is working: the point of `runner.mid_turn`, and of the kill the
+    // harness follows by expiring the segment that holds the assignment row.
     #[cfg(feature = "crash-points")]
-    crate::crash_points::kill_point(crate::crash_points::RUNNER_MID_TURN);
+    {
+        crate::crash_points::kill_point(crate::crash_points::DISPATCH_AFTER_MARKER_THEN_EXPIRY);
+        crate::crash_points::kill_point(crate::crash_points::RUNNER_MID_TURN);
+    }
     let answer = turn.wait().map_err(TurnFailure::Turn)?;
     if let Some((task, attempt)) = &traced {
         maos_task_store::trace::global_task_event("reply_produced", task, attempt);

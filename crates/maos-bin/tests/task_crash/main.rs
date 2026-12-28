@@ -241,6 +241,61 @@ terminal_case!(
     k36_step_3
 );
 
+/// The cases of story 43.8.
+macro_rules! recovery_case {
+    ($name:ident, $case:literal, $run:ident) => {
+        #[test]
+        #[ignore = "boots real Hosts; run with --features crash-points -- --ignored"]
+        fn $name() {
+            grade_one($case, cases::recovery::$run);
+        }
+    };
+}
+
+recovery_case!(
+    k08_kill_after_attempt_row_before_dispatch_marker,
+    "K08",
+    k08
+);
+recovery_case!(k10_installed_task_killed_after_claim_fails, "K10", k10);
+recovery_case!(
+    k11_kill_mid_turn_installed,
+    "K11/installed_unknown",
+    k11_installed
+);
+recovery_case!(
+    k12_kill_after_reply_row_unsafe,
+    "K12/unsafe_class",
+    k12_unsafe
+);
+recovery_case!(
+    k13_unsafe_turn_halt_and_reply_then_kill_never_completed,
+    "K13",
+    k13
+);
+recovery_case!(k18_kill_inside_recovery_then_recover_twice, "K18", k18);
+recovery_case!(
+    k22_restart_with_installed_only,
+    "K22/installed_only",
+    k22_installed_only
+);
+recovery_case!(
+    k22_restart_with_native_only,
+    "K22/native_only",
+    k22_native_only
+);
+recovery_case!(k22_restart_with_no_target, "K22/no_target", k22_no_target);
+recovery_case!(
+    k33_dispatched_unsafe_task_across_segment_expiry_fails,
+    "K33",
+    k33
+);
+recovery_case!(
+    k35_recovered_task_needing_an_assertion_fails_before_any_dispatch,
+    "K35",
+    k35
+);
+
 graded_case!(
     k03_kill_after_store_commit_before_acceptance_row,
     "K03",
