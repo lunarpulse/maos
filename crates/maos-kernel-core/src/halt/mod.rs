@@ -311,37 +311,6 @@ impl HaltRegistry {
             .collect()
     }
 
-    /// Atomically clear all entries for a given spirit_pid — used by
-    /// the termination paths (planned `unload`, crash) to drain
-    /// before emitting the HaltReceipt. spirit_pid match is by the
-    /// halt_id convention (halt_ids carry the spirit context) —
-    /// v0.3-β uses the `drain_for_spirit` on all halts for an in-flight
-    /// spirit; Story 5.3 wires per-pid filtering.
-    pub fn drain_all(&self) -> Vec<(HaltId, HaltState)> {
-        let mut map = self.pending.write().expect("HaltRegistry lock poisoned");
-        let pending_keys: Vec<HaltId> = map
-            .iter()
-            .filter(|(_, s)| matches!(s, HaltState::PendingResolution))
-            .map(|(k, _)| k.clone())
-            .collect();
-        let mut drained = Vec::with_capacity(pending_keys.len());
-        for k in &pending_keys {
-            if let Some(v) = map.remove(k) {
-                drained.push((k.clone(), v));
-            }
-        }
-        drop(map);
-        // Clean up metadata for drained halts.
-        let mut meta = self
-            .metadata
-            .write()
-            .expect("HaltRegistry metadata lock poisoned");
-        for (k, _) in &drained {
-            meta.remove(k);
-        }
-        drained
-    }
-
     /// Drain pending halts that belong to a specific `spirit_pid`.
     ///
     /// Uses the metadata map (Story 4.3) to identify ownership.

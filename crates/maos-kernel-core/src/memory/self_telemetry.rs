@@ -56,16 +56,6 @@ impl SelfTelemetryAggregator {
             .as_nanos() as u64
     }
 
-    /// Translate a `Resolution::kind_label()` string into the enum variant.
-    fn resolution_label(kind: &str) -> Option<ResolutionKindLabel> {
-        match kind {
-            "provided_context" => Some(ResolutionKindLabel::ProvidedContext),
-            "accepted_halt" => Some(ResolutionKindLabel::AcceptedHalt),
-            "authorized_override" => Some(ResolutionKindLabel::AuthorizedOverride),
-            _ => None,
-        }
-    }
-
     /// v0.3-β latency quantile stub — returns (0, 0, 0) for P50/P95/P99.
     ///
     /// Precise per-Spirit latency labels land when Story 5.1 introduces

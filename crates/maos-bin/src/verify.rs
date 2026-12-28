@@ -263,7 +263,12 @@ fn resolve_settings(config: Option<&Path>) -> Result<EffectiveSettings, String> 
     #[cfg(feature = "network")]
     {
         crate::host_config::HostConfig::load(path)
-            .map(|file| file.effective_settings(env))
+            .map(|file| {
+                if let Some(exposure) = file.exposure() {
+                    eprintln!("maos verify: {}", exposure.line());
+                }
+                file.effective_settings(env)
+            })
             .map_err(|error| error.to_string())
     }
     #[cfg(not(feature = "network"))]

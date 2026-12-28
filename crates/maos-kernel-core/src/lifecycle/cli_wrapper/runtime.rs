@@ -59,6 +59,7 @@ use maos_domain::invariants::i9::SandboxTier;
 use crate::capability::cap_audit;
 use crate::iac::transparency_log::{FrameKind, TransparencyLogAdapter};
 use crate::security::manifest::{CliWrapperControlChannel, CliWrapperStdioShape};
+use crate::security::sandbox::group;
 use crate::security::sandbox::t3::{
     child::{ContainerLaunchCustody, ContainerTerminal, SandboxedContainerChild, TEARDOWN_BUDGET},
     image_lock::VerifiedImageAttestation,
@@ -615,9 +616,9 @@ impl BridgeChild {
                     std::io::Error::other(format!("container teardown: {residue:?}"))
                 }))
             }
-            Self::Plain(child) => child.kill(),
+            Self::Plain(child) => group::kill(child),
             #[cfg(target_os = "linux")]
-            Self::Sandboxed(guard) => guard.child_mut().kill(),
+            Self::Sandboxed(guard) => group::kill(guard.child_mut()),
         }
     }
 
@@ -664,7 +665,7 @@ fn parse_oom_kills(events: &str) -> u64 {
 impl Drop for BridgeChild {
     fn drop(&mut self) {
         if let Self::Plain(child) = self {
-            let _ = child.kill();
+            let _ = group::kill(child);
             let _ = child.wait();
         }
     }
@@ -729,6 +730,8 @@ fn base_command(spec: &BridgeSpawnSpec, argv: &[String]) -> Command {
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .envs(spec.env.iter().map(|(name, value)| (name, value)));
+    #[cfg(unix)]
+    std::os::unix::process::CommandExt::process_group(&mut cmd, 0);
     cmd
 }
 
@@ -1046,9 +1049,7 @@ impl SpawnedBridge {
             .child
             .as_mut()
             .ok_or_else(|| BridgeError::Io("child already finalized".into()))?;
-        child
-            .get()
-            .try_wait()
+        group::try_wait(child.get())
             .map(|status| status.map(ExitCause::classify))
             .map_err(|error| BridgeError::Io(error.to_string()))
     }
@@ -1169,8 +1170,18 @@ impl SpawnedBridge {
             .rx
             .as_ref()
             .expect("pump_to_journal: rx already taken (double-pump?)");
+        let tick = std::time::Duration::from_millis(100);
+        let mut checked = std::time::Instant::now();
         while eofs < 2 {
-            match rx.recv() {
+            // A leader that exited while a descendant holds the pipes: its group dies. On elapsed
+            // time, not on silence, or a descendant that keeps writing would keep itself alive.
+            if checked.elapsed() >= tick {
+                checked = std::time::Instant::now();
+                if let Some(child) = self.child.as_mut() {
+                    group::reap_group(child.get(), false, false);
+                }
+            }
+            match rx.recv_timeout(tick) {
                 Ok(ReaderMsg::Line {
                     stream,
                     line_no,
@@ -1229,6 +1240,7 @@ impl SpawnedBridge {
                     eprintln!("cli_wrapper: framing error on {stream:?}: {error}");
                     eofs += 1;
                 }
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
                 Err(_) => break, // both readers gone
             }
         }
@@ -1253,7 +1265,7 @@ impl SpawnedBridge {
         F: FnOnce(Option<i32>),
     {
         let cause = match self.child.as_mut() {
-            Some(child) => match child.get().wait() {
+            Some(child) => match group::wait(child.get()) {
                 Ok(status) => ExitCause::classify(status),
                 Err(_) => ExitCause::Unknown,
             },

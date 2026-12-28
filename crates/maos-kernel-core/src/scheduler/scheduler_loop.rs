@@ -585,17 +585,6 @@ impl SpiritSchedulerAdapter {
         Ok(())
     }
 
-    /// DRR picker — select next Running Spirit to dispatch.
-    ///
-    /// Correct two-pass DRR: (1) increment every Running Spirit's deficit by
-    /// its weight; (2) pick the Spirit with the highest deficit ≥ quantum;
-    /// (3) deduct quantum from the winner.  Ensures proportional fairness.
-    pub fn pick_next_spirit(&self) -> Option<u32> {
-        let spirits = self.spirits.read().unwrap();
-        let scbs: Vec<_> = spirits.values().cloned().collect();
-        pick_next_spirit_from_slice(&scbs)
-    }
-
     fn get_scb(&self, pid: u32) -> Result<Arc<SpiritControlBlock>, LifecycleError> {
         let spirits = self.spirits.read().unwrap();
         spirits

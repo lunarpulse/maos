@@ -272,9 +272,67 @@ impl SandboxedChild {
     }
 }
 
+/// Group kills for a Worker that leads its own process group, only while its leader is unreaped (a
+/// reaped leader's group id may be reused): `reap_group` probes with a non-reaping `waitid` first,
+/// and `ECHILD` signals nothing. The `&mut Child` each caller holds is the only reaper.
+pub(crate) mod group {
+    use std::process::{Child, ExitStatus};
+
+    /// `Some(exited)` while unreaped, `None` once reaped; kills the group when `force` or when the
+    /// leader has exited. `block` waits for the exit.
+    #[cfg(unix)]
+    pub(crate) fn reap_group(child: &Child, block: bool, force: bool) -> Option<bool> {
+        use rustix::process::{kill_process_group, waitid, Pid, Signal, WaitId, WaitIdOptions};
+        let pid = Pid::from_raw(i32::try_from(child.id()).ok()?)?;
+        let hang = if block {
+            WaitIdOptions::empty()
+        } else {
+            WaitIdOptions::NOHANG
+        };
+        let exited = loop {
+            match waitid(
+                WaitId::Pid(pid),
+                WaitIdOptions::EXITED | WaitIdOptions::NOWAIT | hang,
+            ) {
+                Err(rustix::io::Errno::INTR) => continue,
+                Err(_) => return None,
+                Ok(status) => break status.is_some(),
+            }
+        };
+        if force || exited {
+            let _ = kill_process_group(pid, Signal::KILL);
+        }
+        Some(exited)
+    }
+    #[cfg(not(unix))]
+    pub(crate) fn reap_group(_: &Child, _: bool, _: bool) -> Option<bool> {
+        None
+    }
+
+    pub(crate) fn kill(child: &mut Child) -> std::io::Result<()> {
+        reap_group(child, false, true);
+        child.kill()
+    }
+
+    pub(crate) fn wait(child: &mut Child) -> std::io::Result<ExitStatus> {
+        reap_group(child, true, true);
+        child.wait()
+    }
+
+    /// Does not reap a leader that still runs; kills the group of one that has exited.
+    pub(crate) fn try_wait(child: &mut Child) -> std::io::Result<Option<ExitStatus>> {
+        match reap_group(child, false, false) {
+            Some(false) => Ok(None),
+            _ => child.try_wait(),
+        }
+    }
+}
+
 impl Drop for SandboxedChild {
     fn drop(&mut self) {
         // Kill first to ensure the child exits before we clean up resources.
+        #[cfg(unix)]
+        group::reap_group(&self.child, false, true);
         let _ = self.child.kill();
         let _ = self.child.wait();
     }

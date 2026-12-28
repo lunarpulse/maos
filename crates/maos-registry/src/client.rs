@@ -132,10 +132,19 @@ impl McpSpiritRegistryClient {
         }
         let list: YankList = serde_json::from_value(resp.content)
             .map_err(|e| RegistryError::Transport(e.to_string()))?;
-        if let Some(head) = list.head.filter(|head| *head < since_ns) {
+        // The server never omits the head (its own handler refuses to); a list without one is
+        // not evidence of anything, so it is refused rather than trusted as "no news".
+        let head = list.head.ok_or(RegistryError::HeadMissing)?;
+        if head < since_ns {
             return Err(RegistryError::HeadBehindCursor {
                 head,
                 cursor: since_ns,
+            });
+        }
+        if let Some(entry) = list.entries.iter().find(|entry| entry.sequence > head) {
+            return Err(RegistryError::HeadBelowEntries {
+                head,
+                sequence: entry.sequence,
             });
         }
         Ok(list)

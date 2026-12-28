@@ -27,6 +27,7 @@ struct Spirit;
 impl maos_spirit_abi::lifecycle::Spirit for Spirit {}
 struct World {
     cap: Arc<CapabilityRegistryAdapter>,
+    iac: Arc<IacBusAdapter>,
     scheduler: Arc<SpiritSchedulerAdapter>,
     applier: Arc<maos_kernel_core::revocation::RevocationApplier>,
     tl: Arc<TransparencyLogAdapter>,
@@ -90,7 +91,7 @@ fn world(path: &std::path::Path) -> World {
         scheduler.scbs(),
         cap.clone(),
         scheduler.clone(),
-        iac,
+        iac.clone(),
         halt,
         tl.clone(),
         journal.clone(),
@@ -98,6 +99,7 @@ fn world(path: &std::path::Path) -> World {
     ));
     World {
         cap,
+        iac,
         scheduler,
         applier,
         tl,
@@ -748,7 +750,7 @@ impl maos_registry::yank::YankSource for FixtureYanks {
         _: u64,
     ) -> Result<maos_domain::ports::registry::YankList, maos_domain::ports::registry::RegistryError>
     {
-        Ok(maos_domain::ports::registry::YankList::new(self.0.clone()))
+        Ok(maos_domain::ports::registry::YankList::new(self.0.clone()).with_head(u64::MAX))
     }
 }
 fn signed_entry(sequence: u64, origin: YankOrigin) -> YankEntry {
@@ -774,6 +776,181 @@ fn signed_entry(sequence: u64, origin: YankOrigin) -> YankEntry {
     )
     .unwrap();
     entry
+}
+
+/// A world with a loaded, started `running@1.0.0` and the pieces a replay vector needs: the
+/// yank runtime factory (with its durable applied set) and the durable hold store at `holds`.
+struct Replay {
+    world: World,
+    pid: u32,
+    holds: std::path::PathBuf,
+    applied: std::path::PathBuf,
+}
+impl Replay {
+    async fn new(root: &std::path::Path) -> Self {
+        install_fixture(root, false);
+        std::env::set_var("MAOS_REGISTRY_YANK_CURSOR_PATH", root.join("cursor.json"));
+        let world = world(&root.join("world"));
+        let pid = world
+            .scheduler
+            .load("running", manifest_named("running"), Spirit, 1)
+            .await
+            .unwrap();
+        world.scheduler.start(pid).await.unwrap();
+        Self {
+            world,
+            pid,
+            holds: root.join("holds.json"),
+            applied: root.join("yank_applied.json"),
+        }
+    }
+    fn gate(&self) -> Arc<maos_bin::quarantine::QuarantineGate> {
+        Arc::new(
+            maos_bin::quarantine::QuarantineGate::open(
+                Some(self.holds.clone()),
+                self.world.cap.clone(),
+                self.world.iac.clone(),
+                self.world.tl.clone(),
+            )
+            .unwrap(),
+        )
+    }
+    /// A fresh runtime (a restart) over a fresh view of the durable stores.
+    fn runtime(
+        &self,
+    ) -> (
+        maos_bin::yank_policy::YankRuntime,
+        Arc<maos_bin::quarantine::QuarantineGate>,
+    ) {
+        let gate = self.gate();
+        let runtime = maos_bin::yank_policy::YankRuntime::new(
+            self.world.cap.clone(),
+            self.world.tl.clone(),
+            self.world.scheduler.clone(),
+            self.world.applier.clone(),
+            YankPolicy::Quarantine,
+            REGISTRY.into(),
+        )
+        .with_quarantine(gate.clone())
+        .with_applied_store();
+        (runtime, gate)
+    }
+}
+fn replayed(entry: &YankEntry) -> YankEntry {
+    let mut replay = entry.clone();
+    replay.sequence += 1;
+    replay
+}
+
+fn replay_runtime() -> tokio::runtime::Runtime {
+    tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()
+        .unwrap()
+}
+
+/// A registry operator with no signing authority re-serves an applied signed yank under a new
+/// sequence after the operator released the hold: it must not be re-imposed, not even by a Host
+/// that restarted in between (the applied set and the release are persisted).
+#[test]
+fn a_replayed_signed_yank_never_reimposes_a_released_hold() {
+    let _lock = ENV.lock().unwrap();
+    replay_runtime().block_on(async {
+        let tmp = tempfile::tempdir().unwrap();
+        let fixture = Replay::new(tmp.path()).await;
+        let (observer, gate) = fixture.runtime();
+        let entry = signed_yank("running", "1.0.0", REGISTRY, &trust::PUBLISHER);
+        observer.on_yank(&entry).unwrap();
+        assert!(
+            fixture.world.cap.is_quarantined(fixture.pid),
+            "the signed yank holds it"
+        );
+        assert!(gate.has_hold("running", "1.0.0"));
+        gate.release("running", Some(fixture.pid)).unwrap();
+        let replay = replayed(&entry);
+        assert!(matches!(
+            observer.on_yank(&replay).unwrap(),
+            maos_registry::yank::YankDisposition::Verified
+        ));
+        assert!(
+            !fixture.world.cap.is_quarantined(fixture.pid),
+            "a replay under a new sequence must not re-impose the released hold"
+        );
+        // After a restart the recorded nonce and the recorded release still stand; a newly signed
+        // yank acts again.
+        let (restarted, restarted_gate) = fixture.runtime();
+        assert!(restarted_gate.was_released("running", "1.0.0"));
+        restarted.on_yank(&replay).unwrap();
+        assert!(
+            !fixture.world.cap.is_quarantined(fixture.pid),
+            "the restart forgot the release"
+        );
+        let fresh = signed_yank("running", "1.0.0", REGISTRY, &trust::PUBLISHER);
+        restarted.on_yank(&fresh).unwrap();
+        assert!(
+            fixture.world.cap.is_quarantined(fixture.pid),
+            "a new signed yank is the registry's legitimate power"
+        );
+    });
+    std::env::remove_var("MAOS_REGISTRY_YANK_CURSOR_PATH");
+    std::env::remove_var("MAOS_AUDIT_KEY");
+}
+
+/// A lost (or older) holds file with the applied set intact: the repeat rebuilds the hold,
+/// because the hold is gone and no release was recorded.
+#[test]
+fn a_lost_holds_file_is_rebuilt_by_the_repeat_of_an_applied_yank() {
+    let _lock = ENV.lock().unwrap();
+    replay_runtime().block_on(async {
+        let tmp = tempfile::tempdir().unwrap();
+        let fixture = Replay::new(tmp.path()).await;
+        let (observer, _gate) = fixture.runtime();
+        let entry = signed_yank("running", "1.0.0", REGISTRY, &trust::PUBLISHER);
+        observer.on_yank(&entry).unwrap();
+        std::fs::remove_file(&fixture.holds).unwrap();
+        fixture.world.cap.set_quarantined(fixture.pid, false);
+        let (restarted, gate) = fixture.runtime();
+        assert!(!gate.has_hold("running", "1.0.0"), "the holds file is gone");
+        restarted.on_yank(&replayed(&entry)).unwrap();
+        assert!(gate.has_hold("running", "1.0.0"), "the hold is rebuilt");
+        assert!(fixture.world.cap.is_quarantined(fixture.pid));
+    });
+    std::env::remove_var("MAOS_REGISTRY_YANK_CURSOR_PATH");
+    std::env::remove_var("MAOS_AUDIT_KEY");
+}
+
+/// A record that cannot be written costs replay protection for that entry, not the batch; a torn
+/// record starts empty and is rewritten, so protection resumes.
+#[test]
+fn an_unwritable_or_torn_applied_record_degrades_loudly_not_the_feed() {
+    let _lock = ENV.lock().unwrap();
+    replay_runtime().block_on(async {
+        let tmp = tempfile::tempdir().unwrap();
+        let fixture = Replay::new(tmp.path()).await;
+        // Torn: not JSON. The runtime starts empty but persistent, and the first mark rewrites it.
+        std::fs::write(&fixture.applied, b"{\"schema_vers").unwrap();
+        let (observer, _gate) = fixture.runtime();
+        let entry = signed_yank("running", "1.0.0", REGISTRY, &trust::PUBLISHER);
+        observer.on_yank(&entry).unwrap();
+        let record: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&fixture.applied).unwrap()).unwrap();
+        assert_eq!(
+            record["applied"].as_array().map(Vec::len),
+            Some(1),
+            "{record}"
+        );
+        // Unwritable: a directory where the record belongs. The effect stands and the call is Ok.
+        std::fs::remove_file(&fixture.applied).unwrap();
+        std::fs::create_dir(&fixture.applied).unwrap();
+        let other = signed_yank("running", "1.0.0", REGISTRY, &trust::PUBLISHER);
+        assert!(
+            observer.on_yank(&other).is_ok(),
+            "a failed record must not fail the yank"
+        );
+    });
+    std::env::remove_var("MAOS_REGISTRY_YANK_CURSOR_PATH");
+    std::env::remove_var("MAOS_AUDIT_KEY");
 }
 
 #[test]
