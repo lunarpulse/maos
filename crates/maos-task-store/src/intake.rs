@@ -307,9 +307,13 @@ impl TaskStore {
         if let (Ended::Won(_), Some(sink)) = (&ended, &self.trace) {
             match from {
                 From::Accepted => sink.event("fail_unstarted", Some(task_id), None),
-                // A completed commit is traced from story 43.7, with the reply and delivery events its edges need.
                 From::Running(attempt_id) if proposal.state != StoredState::Completed => {
                     sink.event("terminalize_fail", Some(task_id), Some(attempt_id));
+                }
+                // The model puts the reply before a completed commit: traced only where the turn traced it (an
+                // installed Spirit; native Mira has no assignment row, so no delivery or reply event).
+                From::Running(attempt_id) if sink.seen("reply_produced", Some(task_id)) => {
+                    sink.event("terminalize", Some(task_id), Some(attempt_id));
                 }
                 From::Running(_) => {}
             }

@@ -279,9 +279,9 @@ impl MiraRunner {
                 detail: error.detail().to_owned(),
             })?
             .to_json();
-        // The reply row precedes `completed` (log before deliver): `task show` reads this row,
-        // live and after a restart.
-        let payload = serde_json::json!({ "TaskComplete": { "result": answer } });
+        // The reply row precedes `completed` (log before deliver).
+        // The row holds the answer's length only (story 43.7); the answer goes to the pump alone.
+        let payload = serde_json::json!({ "TaskComplete": { "len": answer.len() } });
         self.log
             .insert_frame_event_with_correlation(
                 FrameKind::TaskComplete,

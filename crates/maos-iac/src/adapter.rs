@@ -47,6 +47,41 @@ pub use transparency_log::{
     TransparencyLogEntry, WindowOpen,
 };
 
+// maos-control: task_audit_projection
+
+/// The trusted selector of a directed task's metadata-only rows (E43 story 43.7). It is an argument of the Host's
+/// own call, never a field of the frame.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DirectedTaskDelivery {
+    pub task_id: String,
+    pub attempt_id: [u8; 16],
+}
+
+/// The audit row of a directed task's assignment or reply: what was sent, never its text. A payload this cannot
+/// describe refuses the write, so nothing is delivered.
+fn directed_task_row(frame: &maos_domain::frame::IacFrame) -> serde_json::Result<Vec<u8>> {
+    use maos_domain::frame::FramePayload;
+    use maos_spirit_abi::identity::FrameKind;
+    let row = match (&frame.kind, &frame.payload) {
+        (FrameKind::TaskAssign, FramePayload::TaskAssign(assignment)) => serde_json::json!({
+            "TaskAssign": {
+                "attempt_id": ulid::Ulid::from_bytes(frame.frame_id).to_string(),
+                "len": assignment.goal.len(),
+                "scope_count": assignment.scope.len(),
+            }
+        }),
+        (FrameKind::TaskComplete, FramePayload::TaskComplete(reply)) => {
+            serde_json::json!({ "TaskComplete": { "len": reply.result.len() } })
+        }
+        _ => {
+            return Err(serde::ser::Error::custom(
+                "a directed task row has no metadata form for this payload",
+            ))
+        }
+    };
+    serde_json::to_vec(&row)
+}
+
 /// FR13 (KQ2) — the pids whose own sends are refused. Shared by reference with
 /// [`distillate::DistillateWriter`] so one set fences every send path.
 pub type SenderFence = std::sync::Arc<dashmap::DashSet<u32>>;
@@ -751,7 +786,36 @@ impl IacBusAdapter {
         >,
         maos_domain::iac_bus_types::IacBusError,
     > {
-        self.deliver_typed_inner(frame, spirit_pid, capability_token, None, None, None)
+        self.deliver_typed_inner(frame, spirit_pid, capability_token, None, None, None, None)
+            .await
+    }
+
+    /// The assignment of a directed task (E43 story 43.7): delivered as [`Self::deliver_typed`] delivers it, with an
+    /// audit row that holds metadata only. Only the Host's task turn calls it; the frame id is the attempt id, the
+    /// kind `TaskAssign` and the sender the shell pseudo-address, or nothing is written and nothing delivered.
+    pub async fn deliver_directed_task(
+        &self,
+        frame: maos_domain::frame::IacFrame,
+        delivery: &DirectedTaskDelivery,
+    ) -> Result<
+        maos_domain::invariants::i2::LogBeforeDeliver<
+            crate::adapter::transparency_log::FrameRowWrite,
+        >,
+        maos_domain::iac_bus_types::IacBusError,
+    > {
+        let from_host = frame.from.host_id.is_none()
+            && mailbox::is_shell_reply_destination(frame.from.spirit_id.as_str());
+        if frame.frame_id != delivery.attempt_id
+            || frame.kind != maos_spirit_abi::identity::FrameKind::TaskAssign
+            || !from_host
+        {
+            return Err(
+                maos_domain::iac_bus_types::IacBusError::SerializationFailed(
+                    "not the assignment of the named attempt".to_owned(),
+                ),
+            );
+        }
+        self.deliver_typed_inner(frame, 0, None, None, None, None, Some(delivery))
             .await
     }
 
@@ -765,7 +829,7 @@ impl IacBusAdapter {
         maos_domain::invariants::i2::LogBeforeDeliver<transparency_log::FrameRowWrite>,
         maos_domain::iac_bus_types::IacBusError,
     > {
-        self.deliver_typed_inner(frame, spirit_pid, None, None, None, Some(permit))
+        self.deliver_typed_inner(frame, spirit_pid, None, None, None, Some(permit), None)
             .await
     }
 
@@ -807,6 +871,7 @@ impl IacBusAdapter {
             Some(route),
             None,
             None,
+            None,
         )
         .await
         .map_err(mailbox::ShellReplyError::Bus)
@@ -820,6 +885,7 @@ impl IacBusAdapter {
         shell_reply: Option<&mailbox::ShellReplyRoute>,
         delegation: Option<(DelegationRoute, DelegationRowRole)>,
         independent_permit: Option<&orchestrator_dispatch::IndependentRootPermit<'_>>,
+        directed: Option<&DirectedTaskDelivery>,
     ) -> Result<
         maos_domain::invariants::i2::LogBeforeDeliver<
             crate::adapter::transparency_log::FrameRowWrite,
@@ -1014,8 +1080,13 @@ impl IacBusAdapter {
             // "explodes header overhead for frames that never cross consent boundaries").
         }
 
-        // 1. Serialize payload for log write
-        let payload_bytes = if independent_root {
+        // 1. Serialize payload for log write. A directed task's assignment and its reply (the one-shot Task route)
+        // are journaled as metadata; the frame that is delivered is unchanged.
+        let directed_row = directed.is_some()
+            || shell_reply.is_some_and(|route| route.label() == mailbox::ReplyLabel::Task);
+        let payload_bytes = if directed_row {
+            directed_task_row(&frame)
+        } else if independent_root {
             let mut payload = serde_json::to_value(&frame.payload).map_err(|e| {
                 maos_domain::iac_bus_types::IacBusError::SerializationFailed(e.to_string())
             })?;
@@ -1325,6 +1396,7 @@ impl IacBusAdapter {
             None,
             Some((route, DelegationRowRole::Outgoing)),
             None,
+            None,
         )
         .await
     }
@@ -1355,6 +1427,7 @@ impl IacBusAdapter {
             None,
             None,
             Some((route, DelegationRowRole::Ingress)),
+            None,
             None,
         )
         .await

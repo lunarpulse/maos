@@ -348,6 +348,10 @@ impl ShellReplyRoute {
     /// retract of it). It is derived only from the host-armed route, never from
     /// guest data, and is written only by the scoped reply path, so it tells the
     /// shell-only row apart from a frame to a real Spirit named `operator`.
+    pub(super) fn label(&self) -> ReplyLabel {
+        self.label
+    }
+
     pub(super) fn journal_correlation(&self) -> String {
         reply_correlation(self.label, self.correlation)
     }

@@ -755,7 +755,8 @@ fn a_turn_that_gave_no_answer_ends_with_its_typed_reason() {
         assert_eq!(record.state, TaskState::Failed, "{reason}");
         assert_eq!(record.reason.as_deref(), Some(reason));
         assert_eq!(record.result, None);
-        assert_eq!(host.count("terminal:"), 1, "{reason}: the end is journaled");
+        // The row follows the commit that `finished` observed.
+        wait_until("the end is journaled", || host.count("terminal:") == 1);
     }
 }
 

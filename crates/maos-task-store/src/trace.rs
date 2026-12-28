@@ -18,6 +18,14 @@ pub fn install_global(sink: std::sync::Arc<dyn TraceSink>) -> bool {
     GLOBAL.set(sink).is_ok()
 }
 
+/// Record a task's event from a site that holds no store handle (the turn's assignment, delivery and reply events),
+/// to the installed sink. A no-op where none is installed.
+pub fn global_task_event(event: &'static str, task: &str, attempt: &str) {
+    if let Some(sink) = GLOBAL.get() {
+        sink.event(event, Some(task), Some(attempt));
+    }
+}
+
 /// Record a global event (`rotate_and_expire`, `checkpoint`) to the installed sink. A no-op where none is installed,
 /// which is every build without the crash points.
 pub fn global_event(event: &'static str) {

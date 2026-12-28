@@ -114,7 +114,8 @@ pub enum PayloadType {
     ContextEnvelope,
     RedistillRequest,
     RedistillOutcome,
-    /// A directed task's reply envelope: exactly one string field, `result`.
+    /// A directed task's reply envelope: exactly one field, the answer's byte length `len`, or `result` in a row
+    /// written before story 43.7.
     TaskReply,
 }
 
@@ -914,9 +915,10 @@ fn payload_matches(
             }),
             PayloadType::TaskReply => value.as_object().is_some_and(|object| {
                 object.len() == 1
-                    && object
-                        .get("result")
-                        .is_some_and(serde_json::Value::is_string)
+                    && (object.get("len").is_some_and(serde_json::Value::is_u64)
+                        || object
+                            .get("result")
+                            .is_some_and(serde_json::Value::is_string))
             }),
             PayloadType::SpiritPidEqualsRow => value.as_u64() == Some(row_spirit_pid as u64),
         };

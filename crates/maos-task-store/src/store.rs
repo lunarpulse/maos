@@ -263,6 +263,14 @@ impl TaskStore {
         }
     }
 
+    /// Whether the trace already holds `event` for `task`. `false` with no sink.
+    #[must_use]
+    pub fn trace_seen(&self, event: &str, task: &str) -> bool {
+        self.trace
+            .as_ref()
+            .is_some_and(|sink| sink.seen(event, Some(task)))
+    }
+
     /// The identifier of this store, also written to the sidecar marker (and, from story 43.4, to the log).
     #[must_use]
     pub fn store_id(&self) -> &str {

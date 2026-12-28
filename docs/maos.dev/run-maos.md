@@ -996,7 +996,7 @@ keys a later release's recovery reads; nothing re-runs a task in this release.
 The door never waits on a Spirit: a full queue is refused at once. `task show` reads every task from the task store, and answers 503 with the store's code when it cannot read it. Nothing deletes a finished task yet (`result_retention_days` is validated and applied by a later release): at `max_store_bytes` every ask is `task_store_full`.
 
 **Limits you should know.** Only the bearer holder can ask, from this machine (loopback); the task text reaches
-the Spirit raw while the audit trail keeps a redacted copy; delivery is at most once (a task that was running when the Host stopped
+the Spirit raw, and the audit trail keeps only its length (and the answer's), never the text; delivery is at most once (a task that was running when the Host stopped
 is failed, not re-run); a retry of an `ask` with the same `--key` and text returns the original task, and a retry
 with other text is refused as a conflict; an `ask` without a key that lost its answer can create a second task; and
 `task show` shows what the store holds, not the audit trail. The release's claim boundaries B1 to B7 are in `RELEASE-HOLDS.md`.

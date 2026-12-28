@@ -823,3 +823,22 @@ fault_injection = [
 ]
 holds = []
 owner = "E43"
+
+[[control]]
+id = "task_audit_projection"
+title = "Task content stays out of the audit rows"
+guards = "A directed task's assignment row and reply row hold metadata only (E43 story 43.7): the attempt id, the byte length and the scope count. The router projects the assignment when the Host's own task turn names the task and attempt (the frame id equals the attempt id, the kind is TaskAssign, the sender the shell pseudo-address, else refused) and the reply of the one-shot Task route; native Mira writes the answer's length. The delivered frame is unchanged, shell turns and every other frame are journaled as before, and rows written before this story keep their text."
+failure_mode = "closed"
+undecidable = "A payload the projection cannot describe refuses the write, so nothing is delivered."
+codes = []
+tests = [
+  "crates/maos-iac/tests/task_audit_43_7.rs::unknown_payload_shape_refuses_the_write",
+  "crates/maos-iac/tests/task_audit_43_7.rs::the_assignment_row_is_metadata_and_the_delivered_frame_keeps_the_text",
+  "crates/maos-iac/tests/task_audit_43_7.rs::a_task_reply_row_holds_a_length_and_a_shell_reply_row_the_answer",
+  "crates/maos-bin/tests/directed_task_22_4.rs::task_text_and_answers_reach_no_audit_byte",
+]
+fault_injection = [
+  "crates/maos-iac/tests/task_audit_43_7.rs::unknown_payload_shape_refuses_the_write",
+]
+holds = []
+owner = "E43"

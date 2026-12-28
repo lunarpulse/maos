@@ -94,9 +94,13 @@ impl DirectedTasks {
                 return false;
             }
         };
-        if terminal_commit_is_traced(view) {
+        if terminal_commit_is_traced(store, view) {
             // The commit of a task that ran may have been cut off from its event by a kill: record it once.
-            if let Some(attempt) = view.current_attempt.as_deref() {
+            if let Some(attempt) = view
+                .current_attempt
+                .as_deref()
+                .filter(|_| view.state != maos_task_store::StoredState::Completed)
+            {
                 store.trace_event_once("terminalize_fail", &view.task_id, Some(attempt));
             }
             if write == RowWrite::Written {
@@ -312,7 +316,7 @@ impl DirectedTasks {
                 return false;
             }
         };
-        if retired > 0 && terminal_commit_is_traced(view) {
+        if retired > 0 && terminal_commit_is_traced(store, view) {
             store.trace_event("claim_retire", Some(task_id));
         }
         #[cfg(feature = "crash-points")]
@@ -327,8 +331,9 @@ impl DirectedTasks {
     }
 }
 
-/// Whether the trace records the commit that ended this task. A completed commit is traced from story 43.7, with the
-/// reply and delivery events the model puts before it; without it the terminal row and retirement have no predecessor.
-fn terminal_commit_is_traced(view: &TaskView) -> bool {
+/// Whether the trace records the commit that ended this task. A completed commit is recorded only where the turn
+/// traced its reply; without it the terminal row and retirement have no predecessor in the model.
+fn terminal_commit_is_traced(store: &TaskStore, view: &TaskView) -> bool {
     view.state != maos_task_store::StoredState::Completed
+        || store.trace_seen("terminalize", &view.task_id)
 }
