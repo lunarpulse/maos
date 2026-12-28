@@ -198,9 +198,23 @@ impl Bench {
         })
     }
 
-    fn end(&self, life: Life) {
+    /// Stop a life and wait until nothing holds its store: a door command may still be finishing after its answer
+    /// was delivered, and the next life must be able to open the store.
+    fn end(&self, life: Life) -> Result<(), Unavailable> {
         life.runner.let_go();
         self.runtime.block_on(Arc::clone(&life.tasks).stop());
+        let store = Arc::clone(&life.store);
+        drop(life);
+        let until = Instant::now() + WAIT;
+        while Arc::strong_count(&store) > 1 {
+            if Instant::now() >= until {
+                return Err(Unavailable(
+                    "a stopped witness Host still holds its store".to_owned(),
+                ));
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        Ok(())
     }
 
     /// How many tasks the store ever committed.
@@ -544,7 +558,7 @@ mod door {
         // After a restart the key still names its task.
         bench.ended(&life, &task_id)?;
         drop(door);
-        bench.end(life);
+        bench.end(life)?;
         let life = bench.boot(&[DOOR_SPIRIT])?;
         let door = open_door(&bench, &life)?;
         let after = ask(&door, "one", "concurrent")
@@ -575,7 +589,7 @@ mod door {
             .clone();
         bench.ended(&life, &lost)?;
         drop(door);
-        bench.end(life);
+        bench.end(life)?;
         let life = bench.boot(&[DOOR_SPIRIT])?;
         let door = open_door(&bench, &life)?;
         let retried = ask(&door, "three", "lost")
@@ -621,7 +635,7 @@ mod door {
         )?;
         let total = bench.committed(&life)?;
         drop(door);
-        bench.end(life);
+        bench.end(life)?;
 
         // A store that cannot be read refuses, and queues nothing.
         let broken = bench.dir.join("unreadable");
@@ -653,7 +667,7 @@ mod door {
             "an ask over an unreadable store committed a task",
         )?;
         drop(door);
-        bench.end(refused);
+        bench.end(refused)?;
 
         Ok(format!(
             "{CONCURRENT} concurrent asks = 1 task, 1 operation, 1 acceptance row; changed text = key_conflict; \
@@ -828,7 +842,7 @@ intents = { one = ["a2a-task:send"] }
         // After a restart the messageId still names its task.
         bench.ended(&life, &task)?;
         drop(open);
-        bench.end(life);
+        bench.end(life)?;
         let life = bench.boot(&[ONE, TWO])?;
         let open = front(&bench, &life)?;
         holds(
@@ -878,7 +892,7 @@ intents = { one = ["a2a-task:send"] }
         )?;
         let total = bench.committed(&life)?;
         drop(open);
-        bench.end(life);
+        bench.end(life)?;
 
         Ok(format!(
             "{CONCURRENT} concurrent sends of one messageId = 1 task, 1 acceptance row; changed content = \
