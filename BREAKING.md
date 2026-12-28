@@ -23,7 +23,7 @@ the human-authored change ledger that complements it.
 1. `maosctl forget --principal <p>` also erases what the directed tasks submitted by `<p>` hold (`<p>` is the tagged
    operator key, for example `operator:single-bearer`, or an A2A peer's name): request, result, data key and
    idempotency keys. A task still waiting or running ends `failed` `erased`. A retry of an erased key is refused
-   `key_erased` until the task's replay deadline. The answer carries `tasks: {erased, pending}`; `pending` makes the
+   `task_store_key_erased` until the task's replay deadline. The answer carries `tasks: {erased, pending}`; `pending` makes the
    whole answer `pending` (terminal code 5). A legal hold keeps the tasks.
 2. A task's row, and its sealed result, are now removed `result_retention_days` (default 30) after it ended.
 3. The store migrates to schema 3 on first open. An older binary refuses it.
