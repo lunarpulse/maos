@@ -380,26 +380,112 @@ pub struct Analyser {
 }
 
 impl Analyser {
-    /// The analyser of this installation: `POLICY_CHECK_BIN`, else a `policy-check` beside the
-    /// running `maos`; the solver from `POLICY_CHECK_CVC5` when set.
+    /// The analyser of this installation: `POLICY_CHECK_BIN`, else the packaged `maos-policy-check` beside the
+    /// running `maos` (a source build names it `policy-check`); the solver from `POLICY_CHECK_CVC5`, else the
+    /// packaged one under `libexec/maos` beside the binary directory.
     #[must_use]
     pub fn from_environment(timeout: Duration) -> Self {
+        let beside = std::env::current_exe()
+            .ok()
+            .and_then(|exe| Some(exe.parent()?.to_path_buf()));
         let binary = std::env::var_os("POLICY_CHECK_BIN")
             .filter(|value| !value.is_empty())
             .map(PathBuf::from)
             .or_else(|| {
-                let exe = std::env::current_exe().ok()?;
-                Some(exe.parent()?.join("policy-check"))
+                let dir = beside.as_ref()?;
+                let packaged = dir.join(PACKAGED_TOOL);
+                Some(if packaged.is_file() {
+                    packaged
+                } else {
+                    dir.join("policy-check")
+                })
             });
         let solver = std::env::var_os("POLICY_CHECK_CVC5")
             .filter(|value| !value.is_empty())
-            .map(PathBuf::from);
+            .map(PathBuf::from)
+            .or_else(|| beside.as_deref().and_then(packaged_solver));
         Self {
             binary,
             solver,
             timeout,
         }
     }
+}
+
+/// The tool's name as a package installs it.
+pub const PACKAGED_TOOL: &str = "maos-policy-check";
+
+/// The solver a package installs: `<prefix>/libexec/maos/cvc5` for binaries in `<prefix>/bin`.
+fn packaged_solver(bin_dir: &Path) -> Option<PathBuf> {
+    let solver = bin_dir.parent()?.join("libexec/maos/cvc5");
+    solver.is_file().then_some(solver)
+}
+
+/// The pin file the policy tool is built with; the Host reads the same bytes and links nothing of the tool.
+const SOLVER_PINS: &str = include_str!("../../maos-policy-check/pins.json");
+
+/// What `maos preflight` says about an installation that cannot analyse a policy.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InstallationFinding {
+    pub code: &'static str,
+    /// A wrong solver fails preflight; an absent tool or platform only warns.
+    pub failure: bool,
+    pub subject: String,
+    pub fix: String,
+}
+
+/// The finding for `analyser` on `platform` (`<os>-<arch>`), or `None` when the tool is there and the solver is the
+/// pinned one. Read-only: nothing is run.
+#[must_use]
+pub fn installation_finding(analyser: &Analyser, platform: &str) -> Option<InstallationFinding> {
+    let keeps = "`maos policy approve` will refuse and the Host keeps its approved policy";
+    // A pin file that does not parse pins nothing; the finding test reads all three platforms from it.
+    let pinned = match serde_json::from_str::<serde_json::Value>(SOLVER_PINS) {
+        Ok(pins) => pins["cvc5"]["platforms"][platform]["executable_sha256"]
+            .as_str()
+            .map(str::to_owned),
+        Err(_) => None,
+    };
+    let Some(pinned) = pinned else {
+        return Some(InstallationFinding {
+            code: "policy_check_platform_unsupported",
+            failure: false,
+            subject: platform.to_owned(),
+            fix: format!("no cvc5 is pinned for this platform; {keeps}"),
+        });
+    };
+    let present = |path: &Option<PathBuf>| path.as_ref().filter(|path| path.is_file()).cloned();
+    let (Some(_), Some(solver)) = (present(&analyser.binary), present(&analyser.solver)) else {
+        let named = |path: &Option<PathBuf>, default: &str| {
+            path.as_ref()
+                .map_or_else(|| default.to_owned(), |path| path.display().to_string())
+        };
+        return Some(InstallationFinding {
+            code: "policy_check_unavailable",
+            failure: false,
+            subject: format!(
+                "{} and {}",
+                named(&analyser.binary, PACKAGED_TOOL),
+                named(&analyser.solver, "<prefix>/libexec/maos/cvc5")
+            ),
+            fix: format!("install the maos package for this platform; until then {keeps}"),
+        });
+    };
+    match std::fs::read(&solver) {
+        Ok(bytes) if sha256_hex(&bytes) == pinned => None,
+        Ok(_) | Err(_) => Some(InstallationFinding {
+            code: "policy_check_digest_mismatch",
+            failure: true,
+            subject: solver.display().to_string(),
+            fix: "replace it with the cvc5 of this release's package".to_owned(),
+        }),
+    }
+}
+
+/// The `<os>-<arch>` key of this machine in the pin file.
+#[must_use]
+pub fn platform_key() -> String {
+    format!("{}-{}", std::env::consts::OS, std::env::consts::ARCH)
 }
 
 /// What the tool proved, for the bytes it was given, and which tool said so.

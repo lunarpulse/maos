@@ -16,6 +16,17 @@ The ABI Stability Triple and the compatibility window live in
 [`STABILITY.md`](./STABILITY.md) (generated from workspace state). This file is
 the human-authored change ledger that complements it.
 
+## 2026-12-28 — `maos preflight` reports the policy tool and solver (Story 43.14)
+
+**What changed.** `maos preflight` adds `policy_tool_finding` to its document, and `maos preflight --upgrade` adds a
+`policy` finding: `policy_check_unavailable` (warning) when `maos-policy-check` or cvc5 is absent,
+`policy_check_platform_unsupported` (warning) where no cvc5 is pinned, and `policy_check_digest_mismatch` (failure,
+non-zero exit) when the solver is not the pinned one. The Host now also looks for the packaged `maos-policy-check`
+beside `maos` and for `libexec/maos/cvc5` beside the binary directory.
+
+**Migration:** A tool that reads either document must accept the new key and section. Install the policy tool and the
+pinned solver from the release, or set `POLICY_CHECK_BIN` and `POLICY_CHECK_CVC5`.
+
 ## 2026-12-28 — A task store and a log restored out of step refuse the start, and `maosctl backup` includes the store (Story 43.11)
 
 **What changed.**

@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "read_on": "2026-12-25",
+  "read_on": "2026-12-25; macos-aarch64 on 2026-12-28",
   "note": "Digests computed on 2026-12-25 from the artifacts themselves: the cvc5 release zip (equal to the GitHub release asset digest) and the executable inside it. Crate checksums live in Cargo.lock and every gate builds with --locked; THIRD-PARTY.md records the crate versions, sources and licences.",
   "cvc5": {
     "version": "1.3.1",
@@ -23,6 +23,14 @@
         "executable": "cvc5-Linux-arm64-static/bin/cvc5",
         "executable_sha256": "93dc476a691fb31ec444dadc0f441335d37c572133d929bc6bff9db54e29b55b",
         "executable_bytes": 26607592
+      },
+      "macos-aarch64": {
+        "archive": "cvc5-macOS-arm64-static.zip",
+        "url": "https://github.com/cvc5/cvc5/releases/download/cvc5-1.3.1/cvc5-macOS-arm64-static.zip",
+        "archive_sha256": "a0e7f5b03b1bc4284fbfff7cdfb08c704801701cf7ece83a13f8a505e7581215",
+        "executable": "cvc5-macOS-arm64-static/bin/cvc5",
+        "executable_sha256": "6b93983220a5aefe7ff80238b0312274aa6c51e442e8adbdc00f47979adc60a8",
+        "executable_bytes": 21099528
       }
     }
   }
