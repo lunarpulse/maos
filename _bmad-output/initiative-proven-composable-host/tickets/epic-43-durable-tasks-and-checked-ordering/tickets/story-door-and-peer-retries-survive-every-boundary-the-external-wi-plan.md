@@ -40,7 +40,14 @@ context:
 | Peer scope ignores the peer | pass | FAIL |
 | Changed request answered from the replay | FAIL | FAIL (one store code serves both) |
 
-Not planted: "expire a live key at the window". The leg asserts it (a live key held for 30 days).
+| Replay window of one hour instead of seven days | FAIL | FAIL |
+
+# Review (one fresh-context pass, then fixed)
+
+The legs could hang on an early exit, read the operation id from the retry's own answer, count a store the refused
+Host did not hold, not force concurrency, and restart only after the task had ended. All are fixed. Fixing them
+showed that leg 7 had never run a peer task: its Spirits were not loaded and every task failed `spirit_unloaded`.
+The legs now load them and require each witness task to complete.
 
 # Verification (2026-12-28)
 

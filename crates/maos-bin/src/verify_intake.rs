@@ -13,8 +13,8 @@
 //! the answer alone.
 
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicUsize, Ordering};
+use std::sync::{Arc, Barrier, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 use maos_domain::invariants::Violation;
@@ -31,6 +31,8 @@ const DOOR_SPIRIT: &str = "claim-intake";
 const DAY_NS: i64 = 24 * 60 * 60 * 1_000_000_000;
 const CONCURRENT: usize = 6;
 const WAIT: Duration = Duration::from_secs(20);
+/// The whole of one leg: a witness that deadlocks is reported, never waited for.
+const LEG_DEADLINE: Duration = Duration::from_secs(120);
 
 fn step<T, E: std::fmt::Display>(result: Result<T, E>, what: &str) -> Result<T, Unavailable> {
     result.map_err(|error| Unavailable(format!("{what}: {error}")))
@@ -52,7 +54,18 @@ fn holds(condition: bool, rule: &'static str) -> Result<(), Stop> {
     condition.then_some(()).ok_or(Stop::Broken(rule))
 }
 
-fn finish(invariant: &'static str, outcome: Result<String, Stop>) -> Produced {
+/// Run `witness` on a thread of its own, within [`LEG_DEADLINE`].
+fn bounded(
+    invariant: &'static str,
+    base: &Path,
+    witness: fn(&Path) -> Result<String, Stop>,
+) -> Produced {
+    let (done, outcome) = std::sync::mpsc::channel();
+    let base = base.to_path_buf();
+    std::thread::spawn(move || done.send(witness(&base)));
+    let Ok(outcome) = outcome.recv_timeout(LEG_DEADLINE) else {
+        return Err(Unavailable("the witness did not finish".to_owned()));
+    };
     match outcome {
         Ok(evidence) => Ok(Measured {
             judged: Ok(()),
@@ -75,22 +88,34 @@ impl Clock for LegClock {
     }
 }
 
-/// Answers at once, or once [`Echo::let_go`] is called while it holds its turns.
+/// Answers at once. While it holds its turns it waits to be let go (it answers) or cut off (the turn ends with no
+/// answer, as a stopping Host's does).
 #[derive(Default)]
 struct Echo {
     holding: AtomicBool,
+    cut_off: AtomicBool,
+    runs: AtomicUsize,
     gate: Mutex<()>,
     wake: Condvar,
 }
 
 impl Echo {
     fn answer(&self) -> Result<String, RunFailure> {
+        self.runs.fetch_add(1, Ordering::SeqCst);
+        let until = Instant::now() + WAIT;
         let mut gate = self.gate.lock().unwrap_or_else(|error| error.into_inner());
-        while self.holding.load(Ordering::SeqCst) {
+        while self.holding.load(Ordering::SeqCst) && Instant::now() < until {
             gate = self
                 .wake
-                .wait(gate)
-                .unwrap_or_else(|error| error.into_inner());
+                .wait_timeout(gate, Duration::from_millis(100))
+                .unwrap_or_else(|error| error.into_inner())
+                .0;
+        }
+        if self.cut_off.load(Ordering::SeqCst) {
+            return Err(RunFailure {
+                reason: "session_ended",
+                detail: "the witness Host stopped".to_owned(),
+            });
         }
         Ok("answered".to_owned())
     }
@@ -137,6 +162,14 @@ struct Life {
     runner: Arc<Echo>,
 }
 
+impl Drop for Life {
+    /// A leg that ends early leaves no turn held and no pump waiting for work.
+    fn drop(&mut self) {
+        self.tasks.shutdown();
+        self.runner.let_go();
+    }
+}
+
 impl Bench {
     fn new(base: &Path, name: &str) -> Result<Self, Unavailable> {
         let dir = scratch(base, name)?;
@@ -178,6 +211,28 @@ impl Bench {
         )
     }
 
+    /// Load and start the witness Spirit `name`: a task for a Spirit that is not loaded never runs.
+    fn start_spirit(&self, name: &str) -> Result<(), Unavailable> {
+        self.runtime.block_on(async {
+            let pid = step(
+                self.kernel
+                    .scheduler
+                    .load(
+                        name,
+                        Default::default(),
+                        crate::verify_exercises::WitnessSpirit,
+                        0x4309,
+                    )
+                    .await,
+                "load the witness Spirit",
+            )?;
+            step(
+                self.kernel.scheduler.start(pid).await,
+                "start the witness Spirit",
+            )
+        })
+    }
+
     /// Start a life as a boot does: open, recover, register the runners.
     fn boot(&self, spirits: &[&str]) -> Result<Life, Unavailable> {
         let store = Arc::new(step(
@@ -217,6 +272,30 @@ impl Bench {
         Ok(())
     }
 
+    /// Stop a life while it holds a turn: the task stays unfinished in the store, as after a killed Host.
+    fn cut(&self, life: Life) -> Result<(), Unavailable> {
+        life.tasks.shutdown();
+        life.runner.cut_off.store(true, Ordering::SeqCst);
+        self.end(life)
+    }
+
+    /// Wait until the held runner has taken a turn.
+    fn turn_taken(&self, life: &Life, runs: usize) -> Result<(), Unavailable> {
+        let until = Instant::now() + WAIT;
+        while life.runner.runs.load(Ordering::SeqCst) < runs {
+            if Instant::now() >= until {
+                return Err(Unavailable("a witness turn never started".to_owned()));
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        Ok(())
+    }
+
+    /// The acceptance rows of every task.
+    fn all_accepted_rows(&self) -> Result<usize, Unavailable> {
+        self.rows(|intent, _| intent.starts_with("task.") && intent.ends_with(":accepted"))
+    }
+
     /// How many tasks the store ever committed.
     fn committed(&self, life: &Life) -> Result<usize, Unavailable> {
         Ok(step(life.store.ledger(), "read the ledger")?.len())
@@ -241,13 +320,21 @@ impl Bench {
         self.rows(|found, _| found == intent)
     }
 
-    /// Wait until the task the store holds has ended and its end is logged.
+    /// Wait until the task the store holds has run to completion and its end is logged.
     fn ended(&self, life: &Life, task_id: &str) -> Result<(), Unavailable> {
         let until = Instant::now() + WAIT;
         loop {
             let view = step(life.store.task(task_id), "read the task")?;
-            if view.is_some_and(|view| view.state.is_terminal() && view.terminal_logged) {
-                return Ok(());
+            if let Some(view) = view.filter(|view| view.state.is_terminal() && view.terminal_logged)
+            {
+                return if view.state == maos_task_store::StoredState::Completed {
+                    Ok(())
+                } else {
+                    Err(Unavailable(format!(
+                        "a witness task ended {}, not completed",
+                        view.state.as_str()
+                    )))
+                };
             }
             if Instant::now() >= until {
                 return Err(Unavailable("a witness task did not end".to_owned()));
@@ -480,38 +567,22 @@ mod door {
         body[name].as_str().unwrap_or_default()
     }
 
-    fn start_spirit(bench: &Bench) -> Result<(), Unavailable> {
-        bench.runtime.block_on(async {
-            let pid = step(
-                bench
-                    .kernel
-                    .scheduler
-                    .load(
-                        DOOR_SPIRIT,
-                        Default::default(),
-                        crate::verify_exercises::WitnessSpirit,
-                        0x4309,
-                    )
-                    .await,
-                "load the witness Spirit",
-            )?;
-            step(
-                bench.kernel.scheduler.start(pid).await,
-                "start the witness Spirit",
-            )
-        })
-    }
-
     fn witness(base: &Path) -> Result<String, Stop> {
         let bench = Bench::new(base, "hole6")?;
-        start_spirit(&bench)?;
+        bench.start_spirit(DOOR_SPIRIT)?;
 
         // Concurrent identical asks: one task, one operation.
         let life = bench.boot(&[DOOR_SPIRIT])?;
         let door = open_door(&bench, &life)?;
+        let together = Barrier::new(CONCURRENT);
         let answers: Vec<_> = std::thread::scope(|scope| {
             let asking: Vec<_> = (0..CONCURRENT)
-                .map(|_| scope.spawn(|| ask_settled(&door, "one", "concurrent")))
+                .map(|_| {
+                    scope.spawn(|| {
+                        together.wait();
+                        ask_settled(&door, "one", "concurrent")
+                    })
+                })
                 .collect();
             asking
                 .into_iter()
@@ -535,6 +606,7 @@ mod door {
         let operation = field(&first, "operation_id").to_owned();
         holds(
             answers.len() == CONCURRENT
+                && !operation.is_empty()
                 && answers.iter().all(|body| {
                     field(body, "task_id") == task_id && field(body, "operation_id") == operation
                 }),
@@ -587,6 +659,14 @@ mod door {
         let lost = step(life.store.ledger(), "read the ledger")?[1]
             .task_id
             .clone();
+        // The operation that committed it, as the store holds it: the retry must name this one.
+        let original = step(life.store.task(&lost), "read the task")?
+            .map(|view| view.operation_id)
+            .unwrap_or_default();
+        holds(
+            !original.is_empty(),
+            "the committed task names no operation",
+        )?;
         bench.ended(&life, &lost)?;
         drop(door);
         bench.end(life)?;
@@ -594,9 +674,10 @@ mod door {
         let door = open_door(&bench, &life)?;
         let retried = ask(&door, "three", "lost")
             .map_err(|_| Stop::Broken("the retry of an ask with a lost receipt was refused"))?;
-        let original = field(&retried, "operation_id").to_owned();
         holds(
-            field(&retried, "task_id") == lost && bench.committed(&life)? == 2,
+            field(&retried, "task_id") == lost
+                && field(&retried, "operation_id") == original
+                && bench.committed(&life)? == 2,
             "the retry of an ask with a lost receipt did not return the original task",
         )?;
         holds(
@@ -626,18 +707,44 @@ mod door {
             field(&inside, "task_id") == live_id,
             "a retry inside the window did not return the original task",
         )?;
-        bench.clock.0.fetch_add(8 * DAY_NS, Ordering::SeqCst);
+        bench.clock.0.fetch_add(6 * DAY_NS, Ordering::SeqCst);
+        let sixth_day = ask(&door, "four", "live")
+            .map_err(|_| Stop::Broken("a retry inside the window was refused"))?;
+        holds(
+            field(&sixth_day, "task_id") == live_id,
+            "a key expired before the published window",
+        )?;
+        bench.clock.0.fetch_add(2 * DAY_NS, Ordering::SeqCst);
         let past = ask(&door, "four", "live")
             .map_err(|_| Stop::Broken("a retry past the window was refused"))?;
         holds(
             field(&past, "task_id") != live_id && past["replayed"] == false,
             "a key past its window was not a new request",
         )?;
+        // The Host stops while a turn runs; the key still names that unfinished task afterwards.
+        let past_id = field(&past, "task_id").to_owned();
+        bench.ended(&life, &past_id)?;
+        life.runner.holding.store(true, Ordering::SeqCst);
+        let runs = life.runner.runs.load(Ordering::SeqCst);
+        let running =
+            ask(&door, "six", "running").map_err(|_| Stop::Broken("an ask was refused"))?;
+        bench.turn_taken(&life, runs + 1)?;
         let total = bench.committed(&life)?;
+        drop(door);
+        bench.cut(life)?;
+        let life = bench.boot(&[DOOR_SPIRIT])?;
+        let door = open_door(&bench, &life)?;
+        let again = ask(&door, "six", "running")
+            .map_err(|_| Stop::Broken("a retry for a cut-off task was refused"))?;
+        holds(
+            field(&again, "task_id") == field(&running, "task_id")
+                && bench.committed(&life)? == total,
+            "a retry after a Host stopped mid turn did not return the original task",
+        )?;
         drop(door);
         bench.end(life)?;
 
-        // A store that cannot be read refuses, and queues nothing.
+        // A store that cannot be read refuses, journals no acceptance and runs nothing.
         let broken = bench.dir.join("unreadable");
         step(std::fs::create_dir_all(&broken), "scratch directory")?;
         step(
@@ -658,13 +765,16 @@ mod door {
             Arc::clone(&refused.runner) as Arc<dyn TaskRunner>,
         );
         let door = open_door(&bench, &refused)?;
+        let accepted_before = bench.all_accepted_rows()?;
         holds(
-            ask(&door, "five", "unreadable").is_err(),
-            "an ask over an unreadable store was accepted",
+            ask(&door, "five", "unreadable").is_err_and(|code| code.starts_with("task_")),
+            "an ask over an unreadable store was not refused by the store",
         )?;
+        std::thread::sleep(Duration::from_millis(100));
         holds(
-            bench.committed(&refused)? == total,
-            "an ask over an unreadable store committed a task",
+            bench.all_accepted_rows()? == accepted_before
+                && refused.runner.runs.load(Ordering::SeqCst) == 0,
+            "an ask over an unreadable store was accepted or run",
         )?;
         drop(door);
         bench.end(refused)?;
@@ -672,13 +782,13 @@ mod door {
         Ok(format!(
             "{CONCURRENT} concurrent asks = 1 task, 1 operation, 1 acceptance row; changed text = key_conflict; \
              after restart = same task; lost receipt + restart = same task, receipt names the original \
-             operation; live key held 30 days; ended key held inside the window, new past it; unreadable store \
-             refused; {total} tasks committed in all"
+             operation; live key held 30 days; ended key held six days, new past the window; restart mid turn = same \
+             task; unreadable store refused; {total} tasks committed in all"
         ))
     }
 
     pub(super) fn hole6(base: &Path) -> Produced {
-        finish("hole 6", witness(base))
+        bounded("hole 6", base, witness)
     }
 }
 
@@ -787,13 +897,21 @@ intents = { one = ["a2a-task:send"] }
 
     fn witness(base: &Path) -> Result<String, Stop> {
         let bench = Bench::new(base, "hole7")?;
+        bench.start_spirit(ONE)?;
+        bench.start_spirit(TWO)?;
         let life = bench.boot(&[ONE, TWO])?;
         let open = front(&bench, &life)?;
 
         // Concurrent sends of one messageId: one task.
+        let together = Barrier::new(CONCURRENT);
         let ids: Vec<_> = std::thread::scope(|scope| {
             let sending: Vec<_> = (0..CONCURRENT)
-                .map(|_| scope.spawn(|| send(&bench, &life, &open, "acme", "one", "one", "m-1")))
+                .map(|_| {
+                    scope.spawn(|| {
+                        together.wait();
+                        send(&bench, &life, &open, "acme", "one", "one", "m-1")
+                    })
+                })
                 .collect();
             sending
                 .into_iter()
@@ -883,27 +1001,53 @@ intents = { one = ["a2a-task:send"] }
 
         // Past the post-terminal window the messageId is a new request.
         bench.ended(&life, &task)?;
-        bench.clock.0.fetch_add(8 * DAY_NS, Ordering::SeqCst);
+        bench.clock.0.fetch_add(6 * DAY_NS, Ordering::SeqCst);
+        holds(
+            send(&bench, &life, &open, "acme", "one", "one", "m-1")? == Ok(task.clone()),
+            "a messageId expired before the published window",
+        )?;
+        bench.clock.0.fetch_add(2 * DAY_NS, Ordering::SeqCst);
         let past = send(&bench, &life, &open, "acme", "one", "one", "m-1")?
             .map_err(|_| Stop::Broken("a messageId past the window was refused"))?;
         holds(
             past != task,
             "a messageId past its window was not a new request",
         )?;
+        // The Host stops while a peer's turn runs; its messageId still names that unfinished task.
+        bench.ended(&life, &past)?;
+        life.runner.holding.store(true, Ordering::SeqCst);
+        let runs = life.runner.runs.load(Ordering::SeqCst);
+        let running = send(&bench, &life, &open, "acme", "one", "held", "m-2")?
+            .map_err(|_| Stop::Broken("a granted peer was refused its send"))?;
+        bench.turn_taken(&life, runs + 1)?;
         let total = bench.committed(&life)?;
+        drop(open);
+        bench.cut(life)?;
+        let life = bench.boot(&[ONE, TWO])?;
+        let open = front(&bench, &life)?;
+        holds(
+            send(&bench, &life, &open, "acme", "one", "held", "m-2")? == Ok(running)
+                && bench.committed(&life)? == total,
+            "a repeated messageId after a Host stopped mid turn did not return the original task",
+        )?;
         drop(open);
         bench.end(life)?;
 
+        let mismatch = if cfg!(feature = "online-adapters") {
+            "InvalidParams"
+        } else {
+            "a conflict (this build has no A2A listener to answer it)"
+        };
         Ok(format!(
             "{CONCURRENT} concurrent sends of one messageId = 1 task, 1 acceptance row; changed content = \
-             InvalidParams; after restart = same task; another peer and another Spirit = their own tasks; \
+             {mismatch}; after restart, finished or mid turn = same task; another peer and another Spirit = their own tasks; \
              ungranted peer refused; no assertion on a peer task; new request past the window; {total} tasks \
              committed in all"
         ))
     }
 
     pub(super) fn hole7(base: &Path) -> Produced {
-        finish("hole 7", witness(base))
+        bounded("hole 7", base, witness)
     }
 }
 
