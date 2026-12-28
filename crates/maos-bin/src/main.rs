@@ -5782,6 +5782,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         if let Some(root) = installed_supervision.take() {
             root.stop_and_join().await;
         }
+        // The door handle too: a registry left alive keeps the audit writer open.
+        drop(directed_tasks.take());
         if let Some(registry) = task_registry.take() {
             registry.stop().await;
         }
@@ -7724,6 +7726,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 unload_report.render(&mut std::io::stderr());
                 // Story 22-8 — a door root that directed Mira: the pump leaves before the audit
                 // drain, so none holds a sender open.
+                // The door handle too: a registry left alive keeps the audit writer open.
+                drop(directed_tasks.take());
                 if let Some(registry) = task_registry.take() {
                     registry.stop().await;
                 }
@@ -7915,6 +7919,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 unload_report.render(&mut std::io::stderr());
                 // Story 43.3 — the task registry holds the scheduler, the capability registry and the log; its pump
                 // threads leave before the audit drain.
+                // The door handle too: a registry left alive keeps the audit writer open.
+                drop(directed_tasks.take());
                 if let Some(registry) = task_registry.take() {
                     registry.stop().await;
                 }
@@ -8794,6 +8800,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 )
                 .await;
                 unload_report.render(&mut std::io::stderr());
+                // The door handle too: a registry left alive keeps the audit writer open.
+                drop(directed_tasks.take());
                 if let Some(registry) = task_registry.take() {
                     registry.stop().await;
                 }
@@ -8881,6 +8889,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             yank_poller_task.shutdown().await;
             // Story 43.3 — the task registry (and the door's copy of it) holds the scheduler, the capability
             // registry and the log; its pump threads leave before the holders are dropped.
+            // The door handle too: a registry left alive keeps the audit writer open.
+            drop(directed_tasks.take());
             if let Some(registry) = task_registry.take() {
                 registry.stop().await;
             }
@@ -11181,6 +11191,8 @@ description = "smoke test spirit successor"
             unload_report.render(&mut std::io::stderr());
             // Story 43.3 — the task registry holds the scheduler, the capability registry and the log; its pump
             // threads leave before the audit drain.
+            // The door handle too: a registry left alive keeps the audit writer open.
+            drop(directed_tasks.take());
             if let Some(registry) = task_registry.take() {
                 registry.stop().await;
             }
@@ -11866,6 +11878,8 @@ description = "smoke test spirit successor"
     .await;
     // Story 22-4 — every unload has ended its Spirit's turn; the task pumps leave before the
     // audit drain, so none holds a sender open.
+    // The door handle too: a registry left alive keeps the audit writer open.
+    drop(directed_tasks.take());
     if let Some(registry) = task_registry.take() {
         registry.stop().await;
     }

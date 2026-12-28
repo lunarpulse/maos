@@ -117,6 +117,8 @@ pub enum PayloadType {
     /// A directed task's reply envelope: exactly one field, the answer's byte length `len`, or `result` in a row
     /// written before story 43.7.
     TaskReply,
+    /// A JSON array of strings (`Vec<&str>` codes).
+    StrArray,
 }
 
 /// The intent grammar of one writer site: an exact literal, or a fixed
@@ -740,6 +742,22 @@ pub const WRITER_SHAPES: &[WriterShapeEntry] = &[
         intent: WriterIntent::Exact("task.reply"),
         shape: Some(&[("TaskComplete", PayloadType::TaskReply)]),
     },
+    // Story 43.13: the one row of a boot, naming the policy source served and its digests.
+    WriterShapeEntry {
+        site: ("operator_door.rs", "record_policy_boot", 0),
+        kind: 7,
+        token: TokenColumn::Absent,
+        intent: WriterIntent::Exact("operator.policy_boot"),
+        shape: Some(&[
+            ("event", PayloadType::StrEq("operator_policy_boot")),
+            ("source", PayloadType::Str),
+            ("policy_sha256", PayloadType::StrOrNull),
+            ("matrix_sha256", PayloadType::StrOrNull),
+            ("analyser_version", PayloadType::StrOrNull),
+            ("notices", PayloadType::StrArray),
+            ("candidate_sha256", PayloadType::StrOrNull),
+        ]),
+    },
     // ── maos-iac — Call (deliberately NOT exempt) ──────────────────────────
     // 17-3c: `deliver_typed` / DRR `flush_batch` now write the caller's
     // `iac.send` token, so they are token-bearing sites; a row a caller left
@@ -890,6 +908,9 @@ fn payload_matches(
                         .is_some_and(|a| a.iter().all(serde_json::Value::is_number))
             }
             PayloadType::StrOrNull => value.is_string() || value.is_null(),
+            PayloadType::StrArray => value
+                .as_array()
+                .is_some_and(|items| items.iter().all(serde_json::Value::is_string)),
             PayloadType::NumArrayArray => value.as_array().is_some_and(|outer| {
                 outer.iter().all(|element| {
                     element.as_array().is_some_and(|inner| {
