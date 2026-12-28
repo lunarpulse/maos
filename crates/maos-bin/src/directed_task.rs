@@ -610,7 +610,7 @@ pub struct DirectedTasks {
     /// The Host clock of the last claim sweep (`0` before the first), so one pump in ten minutes does it.
     last_sweep_ns: std::sync::atomic::AtomicU64,
     /// Boot recovery's position: 0 booting, 1 pass 1 done, 2 boot complete.
-    recovery_state: std::sync::atomic::AtomicU8,
+    recovery_phase: std::sync::atomic::AtomicU8,
     /// A terminal or halt row could not be written: the idle tick tries again.
     rows_owed: std::sync::atomic::AtomicBool,
     /// Whether the pumps sweep for claims due for retirement (see `set_sweeps`).
@@ -646,7 +646,7 @@ impl DirectedTasks {
             recovery_failure: Mutex::new(None),
             last_sweep_ns: std::sync::atomic::AtomicU64::new(0),
             rows_owed: std::sync::atomic::AtomicBool::new(false),
-            recovery_state: std::sync::atomic::AtomicU8::new(0),
+            recovery_phase: std::sync::atomic::AtomicU8::new(0),
             sweeps_on: std::sync::atomic::AtomicBool::new(true),
             holds: HoldLog::default(),
             #[cfg(feature = "online-adapters")]

@@ -66,7 +66,7 @@ pub enum RecoveryState {
 impl DirectedTasks {
     #[must_use]
     pub fn recovery_state(&self) -> RecoveryState {
-        match self.recovery_state.load(Ordering::SeqCst) {
+        match self.recovery_phase.load(Ordering::SeqCst) {
             0 => RecoveryState::Booting,
             1 => RecoveryState::Pass1Done,
             _ => RecoveryState::BootComplete,
@@ -87,7 +87,7 @@ impl DirectedTasks {
     ) -> Result<RecoveryReport, StoreError> {
         let report = self.recover_all(rules, repair_log);
         match &report {
-            Ok(_) => self.recovery_state.store(1, Ordering::SeqCst),
+            Ok(_) => self.recovery_phase.store(1, Ordering::SeqCst),
             Err(error) => {
                 *self
                     .recovery_failure
@@ -229,6 +229,6 @@ impl DirectedTasks {
         if let Ok(store) = self.store() {
             store.trace_event("boot_complete", None);
         }
-        self.recovery_state.store(2, Ordering::SeqCst);
+        self.recovery_phase.store(2, Ordering::SeqCst);
     }
 }
