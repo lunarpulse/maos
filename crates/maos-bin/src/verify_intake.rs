@@ -805,7 +805,7 @@ mod peer {
     use super::*;
     use crate::a2a_authority::A2aAuthority;
     use crate::directed_task::AcceptError;
-    use crate::host_config::HostConfig;
+    use crate::host_a2a::A2aHostConfig;
     use maos_a2a_core::cohort::ConsentRuptureSink;
 
     const ONE: &str = "claim-peer-one";
@@ -855,16 +855,18 @@ intents = { one = ["a2a-task:send"] }
         for name in ["cert.pem", "key.pem"] {
             step(std::fs::write(bench.dir.join(name), b"x"), "scratch file")?;
         }
-        let path = bench.dir.join("host.toml");
-        step(std::fs::write(&path, HOST_FILE), "scratch Host file")?;
-        let config = HostConfig::load_with(&path, &|_| None)
-            .map_err(|_| Unavailable("the scratch Host file was refused".to_owned()))?;
-        let a2a = config
-            .a2a()
-            .ok_or_else(|| Unavailable("the scratch Host file has no A2A table".to_owned()))?;
+        // The table's own validator, not the whole Host file loader: a build without online adapters refuses a
+        // file that opens a listener, and this leg opens none.
+        let table = step(toml::from_str::<toml::Value>(HOST_FILE), "scratch table")?
+            .get("host")
+            .and_then(|host| host.get("a2a"))
+            .cloned()
+            .ok_or_else(|| Unavailable("the scratch table is missing".to_owned()))?;
+        let a2a = A2aHostConfig::admit(table, &bench.dir)
+            .map_err(|_| Unavailable("the scratch A2A table was refused".to_owned()))?;
         Ok(Front {
             authority: bench.runtime.block_on(A2aAuthority::new(
-                Arc::new(a2a.clone()),
+                Arc::new(a2a),
                 Arc::clone(&life.tasks),
                 Arc::new(Ruptures),
             )),

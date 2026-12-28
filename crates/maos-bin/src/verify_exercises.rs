@@ -207,7 +207,7 @@ pub const SPECS: [Spec; 20] = [
         invariant: "hole 7",
         meaning: "an A2A peer that repeats a messageId concurrently or after a restart gets its one task; another peer or Spirit is another scope and changed content is InvalidParams",
         adapter: "A2aAuthority::authorize and send_message over DirectedTasks and a sealed TaskStore on scratch paths",
-        limit: "scratch Host file, store and log in one process; no TLS listener or wire is exercised, only the listener's error mapping",
+        limit: "scratch A2A table, store and log in one process; no TLS listener or wire is exercised, only the listener's error mapping where the build has one",
         produce: crate::verify_intake::hole7,
     },
 ];
