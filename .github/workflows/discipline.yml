@@ -3724,17 +3724,8 @@ jobs:
         run: cargo run --locked -p xtask -- build-test-fixtures
       - name: Run the graded crash suite
         run: cargo test --locked -p maos-bin --features crash-points --test task_crash -- --ignored
-      - name: Every frozen case has a result
-        run: |
-          python3 - <<'PY'
-          import glob, json, sys
-          frozen = {c["id"] for c in json.load(open("crates/maos-eval/fixtures/task-crash-v1/cases.json"))["entries"]}
-          graded = {c["id"] for path in glob.glob("target/tmp/task-crash-graded/*/results.json")
-                    for c in json.load(open(path))["cases"]}
-          if frozen - graded:
-              sys.exit(f"frozen cases with no result: {sorted(frozen - graded)}")
-          print(f"{len(frozen)} frozen cases have results")
-          PY
+      - name: Grade all frozen cases as one run (story 43.15)
+        run: packaging/grade-crash-suite.sh target/task-crash-merged target/tmp/task-crash-graded/graded-report.json
       - name: check-trace over the suite's traces
         run: cargo run --locked -p xtask -- check-trace target/tmp/task-crash-graded/*/traces/*.jsonl --json
       - name: Keep the results for the release report

@@ -20,18 +20,7 @@ in="$work/inputs"
 git rev-parse HEAD > "$in/revision.txt"
 cargo run --locked -p xtask -- build-test-fixtures
 cargo test --locked -p maos-bin --features crash-points --test task_crash -- --ignored
-python3 packaging/okr-report.py merge-crash --graded "$graded" --out "$work/crash"
-# The fixture digest the register froze, not one computed from the tree being graded.
-tree=$(python3 - <<'PY'
-import tomllib
-rows = tomllib.load(open("xtask/frozen-fixtures.toml", "rb"))["fixture"]
-print(next(row["tree_sha256"] for row in rows if row["path"].endswith("task-crash-v1")))
-PY
-)
-cargo run --locked -p maos-eval --bin task_crash_eval -- \
-  --fixture crates/maos-eval/fixtures/task-crash-v1 --results "$work/crash/results.json" --mode grade \
-  --expect-tree-sha256 "$tree" --source-root . --evidence-dir "$work/crash/evidence" \
-  --out "$in/crash-report.json"
+packaging/grade-crash-suite.sh "$work/crash" "$in/crash-report.json"
 cp "$work/crash/results.json" "$in/crash-results.json"
 cargo run --locked -p xtask -- check-trace "$graded"/*/traces/*.jsonl --json > "$in/trace.json"
 
