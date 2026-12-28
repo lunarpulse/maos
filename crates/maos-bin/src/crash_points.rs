@@ -41,6 +41,9 @@ pub const TERMINAL_AFTER_COMMIT: &str = "terminal.after_commit";
 pub const AUDIT_TERMINAL_ROW_AFTER_COMMIT: &str = "audit.terminal_row.after_commit";
 /// Kill point (story 43.6): `terminal_logged` is set and nobody has been woken.
 pub const PUBLISH_AFTER_MARKER: &str = "publish.after_marker";
+/// Input point (story 43.8, K34): while a later attempt finishes, the Host is handed an earlier attempt's late wire
+/// reply and stale terminal proposal. Nothing is killed.
+pub const TERMINAL_STALE_ATTEMPT: &str = "terminal.stale_attempt";
 /// Kill point (story 43.8): after the first task of recovery pass 1 is handled and before the second.
 pub const RECOVERY_MID_PASS: &str = "recovery.mid_pass";
 /// Kill point (story 43.5): while the runner executes the turn, after the assignment was delivered.

@@ -122,7 +122,7 @@ fn killed_at(
 ) -> CaseResult {
     let trigger = announce(point);
     host.boot_armed(Some(point), true);
-    let asked = host.ctl(&["ask", spirit, text, "--key", "terminal"]);
+    let asked = host.ask_when_directable(&[spirit, text, "--key", "terminal"]);
     let Some(id) = acknowledged_id(&asked) else {
         return not_reached(
             case,

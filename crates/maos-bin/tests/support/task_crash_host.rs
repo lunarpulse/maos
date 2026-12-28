@@ -475,6 +475,39 @@ impl Host {
         }
     }
 
+    /// Wait until `spirit` is listed `Running` (the native Spirit may come after the ones the boot waits for).
+    pub(crate) fn wait_directable(&self, spirit: &str) -> bool {
+        let want = format!("{spirit}\tRunning");
+        let until = Instant::now() + WAIT;
+        while !self.agents().contains(&want) {
+            if Instant::now() >= until {
+                return false;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        // Registration for directed tasks follows the start.
+        std::thread::sleep(Duration::from_secs(1));
+        true
+    }
+
+    /// `maosctl ask`, repeated while the target is still coming up: the native Spirit is loaded and registered after
+    /// the installed ones the boot waits for, and a refused ask mints nothing.
+    pub(crate) fn ask_when_directable(&self, args: &[&str]) -> Output {
+        let mut full = vec!["ask"];
+        full.extend_from_slice(args);
+        let until = Instant::now() + WAIT;
+        loop {
+            let out = self.ctl(&full);
+            let said = String::from_utf8_lossy(&out.stderr);
+            let coming_up = !out.status.success()
+                && (said.contains("spirit_not_running") || said.contains("spirit_not_directable"));
+            if !coming_up || Instant::now() >= until {
+                return out;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    }
+
     /// `maosctl ask`, expecting acceptance; the printed task id.
     pub(crate) fn ask(&self, args: &[&str]) -> String {
         let mut full = vec!["ask", ID];

@@ -32,6 +32,9 @@ mod support;
 #[path = "../support/task_crash_host.rs"]
 mod host;
 
+#[path = "../../../maos-journey-test/tests/support/a2a_fixture.rs"]
+mod a2a_fixture;
+
 mod cases;
 mod graded;
 
@@ -294,6 +297,50 @@ recovery_case!(
     k35_recovered_task_needing_an_assertion_fails_before_any_dispatch,
     "K35",
     k35
+);
+
+/// The cases of story 43.8 that need an A2A peer.
+macro_rules! peer_case {
+    ($name:ident, $case:literal, $run:ident) => {
+        #[test]
+        #[ignore = "boots real Hosts; run with --features crash-points -- --ignored"]
+        fn $name() {
+            grade_one($case, cases::peer::$run);
+        }
+    };
+}
+
+peer_case!(
+    k09_native_signal_task_killed_after_claim_is_rerun_once_without_inference,
+    "K09",
+    k09
+);
+peer_case!(
+    k11_kill_mid_turn_native_peer_signal,
+    "K11/native_peer_signal",
+    k11_native
+);
+peer_case!(
+    k12_kill_after_reply_row_peer_signal_safe,
+    "K12/peer_signal_safe",
+    k12_safe
+);
+peer_case!(k21_second_marked_dispatch_exhausts_retries, "K21", k21);
+peer_case!(
+    k32_second_attempt_never_marked_is_abandoned_and_a_third_runs,
+    "K32",
+    k32
+);
+
+peer_case!(
+    k34_stale_attempt_cannot_finish_the_task_late_wire_reply,
+    "K34/late_wire_reply",
+    k34_late_wire_reply
+);
+peer_case!(
+    k34_stale_attempt_cannot_finish_the_task_stale_store_proposal,
+    "K34/stale_store_proposal",
+    k34_stale_store_proposal
 );
 
 graded_case!(

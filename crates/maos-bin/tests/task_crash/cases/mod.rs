@@ -12,5 +12,6 @@ pub(crate) mod k23;
 pub(crate) mod k40;
 pub(crate) mod k41;
 mod kill_restart;
+pub(crate) mod peer;
 pub(crate) mod recovery;
 pub(crate) mod terminal;

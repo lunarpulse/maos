@@ -1547,6 +1547,8 @@ impl DirectedTasks {
         if outcome.is_ok() {
             crate::crash_points::kill_point(crate::crash_points::REPLY_AFTER_REPLY_ROW);
         }
+        #[cfg(feature = "crash-points")]
+        self.offer_stale_input(task_id, attempt_id);
         let stopping = self.lock().shutdown;
         // A halt the kernel recorded on the target while the task ran wins over any answer.
         let halt = self.host.halt_since(spirit_id, started_ns);
@@ -1622,6 +1624,46 @@ impl DirectedTasks {
             ),
         }
         self.clear_running(spirit_id, task_id);
+    }
+
+    /// K34: with the input point armed and an earlier attempt on record, hand the Host that attempt's late reply and
+    /// terminal proposal before this attempt ends, and say on standard output what was refused.
+    #[cfg(feature = "crash-points")]
+    fn offer_stale_input(&self, task_id: &str, attempt_id: &str) {
+        let Ok(store) = self.store() else {
+            return;
+        };
+        let Ok(attempts) = store.attempts(task_id) else {
+            return;
+        };
+        let Some(earlier) = attempts.iter().find(|a| a.attempt_id != attempt_id) else {
+            return;
+        };
+        if crate::crash_points::fault_point(crate::crash_points::TERMINAL_STALE_ATTEMPT).is_ok() {
+            return;
+        }
+        let ids = (
+            ulid::Ulid::from_string(attempt_id),
+            ulid::Ulid::from_string(&earlier.attempt_id),
+        );
+        if let (Ok(current), Ok(stale)) = ids {
+            if maos_iac::adapter::mailbox::late_reply_is_refused(
+                current.to_bytes(),
+                stale.to_bytes(),
+            ) {
+                println!("stale-input-refused late_wire_reply {task_id}");
+            }
+        }
+        let proposal = decide(&Evidence {
+            answer: Some("the earlier attempt's answer"),
+            ..Evidence::default()
+        });
+        if matches!(
+            store.terminalize(task_id, &earlier.attempt_id, &proposal),
+            Ok(Ended::StaleAttempt)
+        ) {
+            println!("stale-input-refused stale_store_proposal {task_id}");
+        }
     }
 
     /// The one terminal commit of a running attempt. A result that cannot be sealed ends the task `failed` with

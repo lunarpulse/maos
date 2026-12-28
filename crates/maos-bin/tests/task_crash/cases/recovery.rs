@@ -105,7 +105,7 @@ fn killed_at(
 ) -> Result<Killed, CaseResult> {
     let trigger = announce(point);
     host.boot_armed(Some(point), true);
-    let asked = host.ctl(&["ask", spirit, text, "--key", "recovery"]);
+    let asked = host.ask_when_directable(&[spirit, text, "--key", "recovery"]);
     let Some(id) = acknowledged_id(&asked) else {
         let why = format!(
             "the ask was not acknowledged: {}",
@@ -375,7 +375,11 @@ fn no_runner(
     const SETUP: &str = "accept.after_marker";
     let case = format!("K22/{variant}");
     let trigger = announce(SETUP);
+    // The set-up point parks the ask itself, so a target that is still coming up is waited for first.
     host.boot_armed(Some(SETUP), true);
+    if !host.wait_directable(target) {
+        return not_reached(&case, &trigger, "the target never came up".to_owned());
+    }
     let asking = host.ctl_start(&["ask", target, "k22", "--key", "k22"]);
     if let Err(error) = host.kill_at_point(SETUP) {
         let _ = finish_ask(asking, Duration::from_secs(5));
