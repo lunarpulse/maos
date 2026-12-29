@@ -61,6 +61,8 @@ jobs:
       - name: Build workspace
         run: cargo build --locked --all-targets --workspace
 
+      - uses: ./.github/actions/provision-anchor-tools
+
       - name: Tier-1 journey suites (nextest)
         run: |
           cargo nextest run \
@@ -142,6 +144,8 @@ jobs:
 
       - name: Build workspace
         run: cargo build --locked --all-targets --workspace
+
+      - uses: ./.github/actions/provision-anchor-tools
 
       - name: Re-record journey cassettes (live)
         env:

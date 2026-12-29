@@ -3381,19 +3381,7 @@ jobs:
       # `tools/verify-evidence/verify.py` for its exit assertions and, because this variable names a directory, leaves one
       # sub-directory per case (bundle, trust file, expected verdict) there. The job below, `evidence-clean-room`, verifies
       # exactly those files in `--network=none` containers.
-      # Story 37.10 — the reference witness (operator ruling OD-1 A) and the third-party proof reader, built from
-      # pinned modules; `evidence_anchor_37` finds them on PATH.
-      - uses: actions/setup-go@v5
-        with:
-          go-version: "1.27.5"
-          cache-dependency-path: tools/tlog-proof-reader/go.sum
-      - name: Build litewitness, witnessctl and the proof reader (pinned)
-        run: |
-          set -euo pipefail
-          mkdir -p "$RUNNER_TEMP/anchor-tools"
-          GOBIN="$RUNNER_TEMP/anchor-tools" go install filippo.io/torchwood/cmd/litewitness@v0.11.0 filippo.io/torchwood/cmd/witnessctl@v0.11.0
-          (cd tools/tlog-proof-reader && go build -mod=readonly -trimpath -o "$RUNNER_TEMP/anchor-tools/tlogproof" .)
-          echo "$RUNNER_TEMP/anchor-tools" >> "$GITHUB_PATH"
+      - uses: ./.github/actions/provision-anchor-tools
       - name: Hermetic journey suite (replay mode — cognitive production paths)
         env:
           MAOS_JOURNEY_EVIDENCE_OUT: ${{ runner.temp }}/evidence-journey
@@ -5944,6 +5932,8 @@ jobs:
           # Same cargo-install recipe as the kloc-check job; rust-cache
           # absorbs the build cost on subsequent runs.
           cargo install --locked --version ${TOKEI_VERSION} tokei
+      - uses: ./.github/actions/provision-anchor-tools
+
       # ── Story 16-1 / D-16-1-Q — THE DECOY ────────────────────────────────
       # After Story 16-1 `$HOME/.maos/control.json` names ONE loopback
       # endpoint and a second root on it fails fast with `EndpointInUse`. A
