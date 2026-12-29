@@ -632,7 +632,7 @@ fn ac1_the_card_is_signed_public_built_from_the_manifest_and_its_key_is_kept() {
         json!({ "scheme": "Bearer", "bearerFormat": "JWT" })
     );
 
-    // (b) one ES256 signature over JCS(card without signatures), kid = the key's RFC 7638
+    // (b) one ES256 signature over JCS(the specification's form of the card, without signatures), kid = the key's RFC 7638
     // thumbprint, no jku; verified here with ring and with the crate's own verifier.
     let jwk: Value = serde_json::from_slice(
         &std::fs::read(world.host.home.join("a2a/card-signing-key.pub.jwk")).unwrap(),
@@ -652,6 +652,14 @@ fn ac1_the_card_is_signed_public_built_from_the_manifest_and_its_key_is_kept() {
     );
     let mut unsigned = card.clone();
     unsigned.as_object_mut().unwrap().remove("signatures");
+    // The specification's signed form drops empty non-REQUIRED repeated fields (A2A 8.4.1; Story 39.3). Today's card
+    // carries one kind, each requirement's scope `list`; Story 39.4 stops emitting it.
+    for requirement in unsigned["securityRequirements"].as_array_mut().unwrap() {
+        for scopes in requirement["schemes"].as_object_mut().unwrap().values_mut() {
+            assert_eq!(scopes, &json!({ "list": [] }));
+            *scopes = json!({});
+        }
+    }
     let payload = maos_a2a_http::jcs::canonicalize(&unsigned).unwrap();
     let mut point = vec![4u8];
     point.extend(b64url_decode(x));
