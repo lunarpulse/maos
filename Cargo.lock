@@ -2623,6 +2623,7 @@ version = "1.1.0"
 dependencies = [
  "butler",
  "criterion",
+ "ed25519-dalek",
  "libc",
  "maos-audit",
  "maos-domain",
@@ -2633,6 +2634,7 @@ dependencies = [
  "maos-providers",
  "maos-spirit-abi",
  "maos-spirit-hello",
+ "maos-tlog",
  "mira",
  "nash",
  "orchestrator",

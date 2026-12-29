@@ -382,6 +382,11 @@ pub fn cmd_compare(mut args: Args) -> Result<ExitCode, String> {
     let resume = args.take_switch("resume", false)?;
     let min_rate: f64 = args.take("min-commit-rate", 100.0)?;
     let spike_interval = args.take_opt("cycle-interval-secs");
+    // Story 37.9: the measured arm runs with witnesses; the baseline never does.
+    let spike_witness: Vec<(&str, String)> = ["witness", "witness-interval-secs"]
+        .into_iter()
+        .filter_map(|key| args.take_opt(key).map(|value| (key, value)))
+        .collect();
     let dir = args.take_opt("dir").map(PathBuf::from);
     let peek = |key: &str| args.0.get(key).cloned();
     let rows: u64 = peek("rows").and_then(|v| v.parse().ok()).unwrap_or(100_000);
@@ -440,6 +445,7 @@ pub fn cmd_compare(mut args: Args) -> Result<ExitCode, String> {
     let header = json!({
         "binaries": binaries, "args": common, "loads": loads.iter().map(|l| &l.name).collect::<Vec<_>>(),
         "pairs": pairs, "backfill_prefill": backfill_prefill, "spike_interval": spike_interval,
+        "spike_witness": spike_witness,
     });
     let session_path = out.with_extension("runs.jsonl");
     let mut session = Session::open(&session_path, &header, resume, total)?;
@@ -508,6 +514,9 @@ pub fn cmd_compare(mut args: Args) -> Result<ExitCode, String> {
                         run_args.extend(["--cycle".into(), load.group.into()]);
                         if let Some(interval) = &spike_interval {
                             run_args.extend(["--cycle-interval-secs".into(), interval.clone()]);
+                        }
+                        for (key, value) in &spike_witness {
+                            run_args.extend([format!("--{key}"), value.clone()]);
                         }
                         (load.name.clone(), &spike, run_args, load.informational)
                     }

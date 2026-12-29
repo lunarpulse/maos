@@ -12,12 +12,14 @@
 //! * `compare`        the paired driver (`compare.rs`): alternates two builds of this binary.
 //! * `prepare-prefill` build a pre-filled database once (`compare` copies it per run).
 //! * `second-writer`  internal: the re-executed interference writer process.
+//! * `witness`        internal: the loopback witness of `--witness` (story 37.9).
 //!
 //! Every run carries interference unless switched off: a second OS process writing rows at a
 //! fixed rate through its own adapter, and a connection pinning a WAL read transaction.
 
 mod compare;
 mod stall;
+mod witness;
 
 use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader, Write};
@@ -125,6 +127,10 @@ struct Cfg {
     cycle: Option<String>,
     /// The signing interval of the cycle task (the heavier 10 s load of the spike by default).
     cycle_interval_secs: u64,
+    /// Story 37.9: one of `witness::CONDITIONS`, only with `cycle`.
+    witness: Option<String>,
+    /// Absent: the cycle interval for `steady`, the production 300 s for `backfill`.
+    witness_interval_secs: u64,
 }
 
 impl Cfg {
@@ -149,8 +155,13 @@ impl Cfg {
             allow_tmpfs: args.take_switch("allow-tmpfs", false)?,
             cycle: args.take_opt("cycle"),
             cycle_interval_secs: args.take("cycle-interval-secs", 10)?,
+            witness: args.take_opt("witness"),
+            witness_interval_secs: args.take("witness-interval-secs", 0)?,
         };
         args.finish()?;
+        if cfg.witness.is_some() && cfg.cycle.is_none() {
+            return Err("--witness needs --cycle: a witness cosigns the cycle's heads".into());
+        }
         if let Some(load) = &cfg.cycle {
             if load != "steady" && load != "backfill" {
                 return Err(format!(
@@ -1120,6 +1131,17 @@ fn cmd_run(args: Args) -> Result<ExitCode, String> {
         .cycle
         .as_ref()
         .map(|_| start_cycle(&tl, tmp.path(), cfg.cycle_interval_secs));
+    let witnesses = match &cfg.witness {
+        None => None,
+        Some(condition) => {
+            let interval = match (cfg.witness_interval_secs, cfg.cycle.as_deref()) {
+                (0, Some("steady")) => cfg.cycle_interval_secs,
+                (0, _) => 300,
+                (secs, _) => secs,
+            };
+            Some(witness::start(&tl, condition, interval)?)
+        }
+    };
     let m = measure(&cfg, &tl, &db)?;
     let cycle_report = match cycle_task {
         None => Value::Null,
@@ -1130,6 +1152,19 @@ fn cmd_run(args: Args) -> Result<ExitCode, String> {
             cfg.cycle.as_deref().unwrap_or(""),
             cfg.cycle_interval_secs,
         )?,
+    };
+    let witness_report = match witnesses {
+        None => Value::Null,
+        Some(witnesses) => {
+            let bytes = open_like_adapter(&db)?
+                .query_row(
+                    "SELECT coalesce(sum(length(note)), 0) FROM tlog_checkpoint",
+                    [],
+                    |r| r.get(0),
+                )
+                .map_err(|e| e.to_string())?;
+            witnesses.finish(&tl, bytes)?
+        }
     };
     let mut failures: Vec<String> = Vec::new();
     let mut lat = m.lat_ns.clone();
@@ -1155,7 +1190,21 @@ fn cmd_run(args: Args) -> Result<ExitCode, String> {
     }
     let second = m.second.clone().unwrap_or(Value::Null);
     let second_rows = second["commits_total"].as_u64().unwrap_or(0);
-    let delta = m.rows_after.saturating_sub(m.rows_before);
+    // A witness worker journals its own episode rows beside the appends.
+    let journaled: u64 = match witness_report {
+        Value::Null => 0,
+        _ => open_like_adapter(&db)?
+            .query_row(
+                "SELECT count(*) FROM transparency_log WHERE intent LIKE 'witness.%'",
+                [],
+                |r| r.get::<_, i64>(0),
+            )
+            .map_or(0, |n| u64::try_from(n).unwrap_or(0)),
+    };
+    let delta = m
+        .rows_after
+        .saturating_sub(m.rows_before)
+        .saturating_sub(journaled);
     if m.rows_after < m.rows_before || delta != m.warm_committed + m.committed + second_rows {
         failures.push(format!(
             "row count mismatch: database grew by {delta} rows, harness counted {} warm-up + {} committed + {second_rows} second-writer",
@@ -1227,6 +1276,7 @@ fn cmd_run(args: Args) -> Result<ExitCode, String> {
         },
         "bytes": bytes,
         "cycle": cycle_report,
+        "witness": witness_report,
         "stalls": m.stalls,
     });
     eprintln!(
@@ -1279,6 +1329,7 @@ fn main() -> ExitCode {
         "compare" => compare::cmd_compare(args),
         "prepare-prefill" => cmd_prepare_prefill(args).map(|()| ExitCode::SUCCESS),
         "second-writer" => cmd_second_writer(args).map(|()| ExitCode::SUCCESS),
+        "witness" => witness::cmd_witness(args),
         other => Err(format!(
             "unknown subcommand {other:?}; use run, compare or second-writer (see the record docs/testing/e36-audit-baseline.md)"
         )),

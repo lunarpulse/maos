@@ -34,6 +34,9 @@ tempfile = "3"
 rusqlite = { version = "0.31", features = ["bundled"] }
 # Story 36.0 — `seal_segment` gives the bytes-per-row phase a production-shape manifest.
 maos-audit = { path = "../maos-audit" }
+# Story 37.9 — the harness's witness mode: the exchange and a test key for its loopback witness.
+maos-tlog = { path = "../maos-tlog", optional = true }
+ed25519-dalek = { version = "3", features = ["alloc"], optional = true }
 # Story 18-2 (D-18-2-01 B) — the halt-eval composition: the kernel-free scorer +
 # signed sidecar, the class manifests' tables, and the replay driver's trait.
 maos-eval = { path = "../maos-eval", features = ["benchmark-sidecar"] }
@@ -62,7 +65,7 @@ libc = "0.2"
 
 [features]
 fixture_replay = []
-kernel_measurement = ["tokio"]
+kernel_measurement = ["tokio", "dep:maos-tlog", "dep:ed25519-dalek"]
 # Story 10.4c AC2/D3: fault-injection for falsifiability gate. Implies
 # kernel_measurement so injection lands on the real path, not smoke. MUST NOT
 # appear in any release/GA feature set (compile_error! + CI cargo-tree check).
