@@ -1144,7 +1144,7 @@ fn validate_setting(key: &str, value: &str) -> Result<(), HostConfigError> {
                 .map(|_| ())
                 .map_err(|why| refuse(HostConfigKind::Setting, format!("{key}: {why}")))
         }
-        "audit_witnesses" => crate::witness_host::parse_witnesses(value, 300)
+        "audit_witnesses" => maos_tlog::exchange::Witness::parse_list(value, 300)
             .map(|_| ())
             .map_err(|why| refuse(HostConfigKind::Setting, format!("{key}: {why}"))),
         "audit_witness_interval_secs" => crate::witness_host::parse_interval(Some(value))

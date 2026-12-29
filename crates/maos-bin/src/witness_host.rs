@@ -76,32 +76,6 @@ pub fn parse_export_wait(value: Option<&str>) -> Result<u64, String> {
     )
 }
 
-/// The `audit_witnesses` list: comma-separated `<name> <vkey> [<vkey>...] <url>` entries. Refuses two entries
-/// with one name or one public key.
-pub fn parse_witnesses(value: &str, interval_secs: u64) -> Result<Vec<Witness>, String> {
-    let mut out: Vec<Witness> = Vec::new();
-    for entry in value.split(',').map(str::trim).filter(|e| !e.is_empty()) {
-        let witness = Witness::parse(entry, interval_secs)?;
-        if out.iter().any(|other| other.name == witness.name) {
-            return Err(format!("witness `{}` is named twice", witness.name));
-        }
-        let shared = |other: &Witness| {
-            other
-                .keys
-                .iter()
-                .any(|k| witness.keys.iter().any(|w| w.public_key == k.public_key))
-        };
-        if out.iter().any(shared) {
-            return Err(format!(
-                "witness `{}` shares a public key with another",
-                witness.name
-            ));
-        }
-        out.push(witness);
-    }
-    Ok(out)
-}
-
 /// A witness that is the Host is no witness: refused when a witness key is the Host's own evidence or
 /// manifest public key, or a witness is named like the origin.
 pub fn refuse_self(
@@ -156,7 +130,10 @@ pub fn settings_from_env() -> Result<WitnessSettings, String> {
     let var = |name: &str| std::env::var(name).ok();
     let interval = parse_interval(var(ENV_WITNESS_INTERVAL_SECS).as_deref())?;
     Ok(WitnessSettings {
-        witnesses: parse_witnesses(var(ENV_WITNESSES).as_deref().unwrap_or_default(), interval)?,
+        witnesses: Witness::parse_list(
+            var(ENV_WITNESSES).as_deref().unwrap_or_default(),
+            interval,
+        )?,
         timeout: Duration::from_secs(parse_timeout(var(ENV_WITNESS_TIMEOUT_SECS).as_deref())?),
         export_wait: Duration::from_secs(parse_export_wait(
             var(ENV_WITNESS_EXPORT_WAIT_SECS).as_deref(),

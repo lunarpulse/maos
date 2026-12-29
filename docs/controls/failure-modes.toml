@@ -948,6 +948,29 @@ holds = []
 owner = "E37"
 
 [[control]]
+id = "witness_import"
+title = "A carried cosignature is attached only after it verifies"
+guards = "`maosctl audit witness import` (E37 story 37.5) stores a line only if it verifies under a configured key of that witness over a stored checkpoint of this origin; a 409 body, an answer older than the cosigned size and a request of another origin are refused."
+failure_mode = "closed"
+undecidable = "Refuse the import and change nothing."
+codes = [
+  "witness_import_origin",
+  "witness_import_unknown_size",
+  "witness_import_no_valid_line",
+  "witness_import_old_size_mismatch",
+  "witness_import_stale",
+]
+tests = [
+  "crates/maos-tlog/tests/witness_scenarios.rs::the_frozen_offline_scenarios",
+  "crates/maos-cli/tests/witness_offline_37_5.rs::a_request_is_carried_out_and_only_a_verifying_answer_is_imported",
+]
+fault_injection = [
+  "crates/maos-tlog/tests/witness_scenarios.rs::the_frozen_offline_scenarios",
+]
+holds = []
+owner = "E37"
+
+[[control]]
 id = "task_erasure"
 title = "Erasure of directed task content"
 guards = "`forget` erases the sealed request and result, the data key and the idempotency rows of every task the principal submitted (E43 story 43.10): one intent ends a task still waiting or running, tombstones carrying the task's deadline replace the mappings in one transaction, the write-ahead log is truncated, and the deletions are read back before the erasure is recorded complete. A boot finishes an interrupted erasure before intake opens."

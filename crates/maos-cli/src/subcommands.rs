@@ -3348,6 +3348,7 @@ fn audit_dispatch(query_kind: &Option<AuditQuery>, color: ColorChoice) -> ExitCo
         }) => audit_verify_bundle(bundle, pubkey.as_deref(), seed.as_ref(), trust.as_ref()),
         Some(AuditQuery::Rotate) => audit_rotate(),
         Some(AuditQuery::Status { config }) => crate::audit_status::status(config.as_deref()),
+        Some(AuditQuery::Witness { op }) => crate::witness_cli::run(op),
         Some(AuditQuery::Checkpoint) => crate::evidence::checkpoint(),
         Some(AuditQuery::ExportEvidence {
             out,

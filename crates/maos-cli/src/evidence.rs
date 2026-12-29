@@ -146,7 +146,7 @@ fn fail(command: &str, why: impl std::fmt::Display, status: u8) -> ExitCode {
     ExitCode::from(status)
 }
 
-fn open_log(command: &str) -> Result<(TransparencyLogAdapter, PathBuf), ExitCode> {
+pub(crate) fn open_log(command: &str) -> Result<(TransparencyLogAdapter, PathBuf), ExitCode> {
     let path = crate::subcommands::default_transparency_log_path();
     if !path.is_file() {
         return Err(fail(

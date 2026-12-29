@@ -768,6 +768,7 @@ A witness is a server someone else runs that signs the Host's signed heads after
 - A witness is reached under the outbound class `witness`: https to a public address, or an endpoint declared in `outbound_private`. Redirects are refused.
 - A head is externally witnessed by a witness exactly when its note carries a line of that witness that the Host verified. `maosctl audit status` and the export summary say `not externally witnessed` otherwise; a size a witness only claims is shown as its claim.
 - A witness that does not answer is retried after 15 s, doubling to one hour. Its state is journaled once as `witness.unreachable` and once as `witness.recovered`.
+- A Host that cannot reach a witness carries the exchange by hand: `maosctl audit witness export-request --witness <name> --out request.txt`; from a connected machine `curl --data-binary @request.txt <submission url>/add-checkpoint > answer.txt`; back on the Host `maosctl audit witness import --witness <name> --response answer.txt --request request.txt`. An answer that does not verify changes nothing. `maosctl audit witness status` shows each witness. These commands open no connection and exist in every build.
 - `maosctl audit resume` refuses to abandon a witnessed head unless `--abandon-witnessed`; that witness will not cosign the origin again.
 
 ### Export an evidence bundle

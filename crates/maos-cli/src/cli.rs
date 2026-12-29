@@ -757,6 +757,12 @@ pub enum AuditQuery {
     /// an auditor holding an earlier head cannot check this log against it. Needs the Host
     /// stopped (`checkpoint_cycle_busy` otherwise).
     NewOrigin,
+    /// Story 37.5 — outside witnesses by hand, for a Host that cannot reach one: write the request to a file,
+    /// post it from another machine, import the answer. Opens no socket.
+    Witness {
+        #[command(subcommand)]
+        op: AuditWitnessOp,
+    },
     /// Story 22-6 — verify the segment chain of an audit segment directory.
     ///
     /// Reports a missing, reordered or forked segment, a digest that does not match its file
@@ -990,6 +996,53 @@ pub enum AuditQuery {
         /// Path to the pricing config TOML file.
         #[arg(long, default_value = "xtask/provider-pricing.toml")]
         pricing: String,
+    },
+}
+
+/// `maosctl audit witness <op>`. The witnesses are the Host's `audit_witnesses`, read from
+/// `MAOS_AUDIT_WITNESSES` or the Host file given with `--config`.
+#[derive(clap::Subcommand, Debug)]
+pub enum AuditWitnessOp {
+    /// Write the `add-checkpoint` request body for the newest head, proof included and checked. Post it to
+    /// `<submission url>/add-checkpoint` with any HTTP client and keep the answer. Exit 0 written, 1 refused,
+    /// 2 input error.
+    ExportRequest {
+        /// The witness name, as configured.
+        #[arg(long)]
+        witness: String,
+        /// The size the witness holds, when it is not the one it last cosigned (a 409 says it).
+        #[arg(long)]
+        old: Option<u64>,
+        /// Write the request here instead of standard output. The file must not exist.
+        #[arg(long)]
+        out: Option<std::path::PathBuf>,
+        /// The Host file, when `MAOS_AUDIT_WITNESSES` is not set.
+        #[arg(long)]
+        config: Option<std::path::PathBuf>,
+    },
+    /// Import the body of a witness's 200 or 409 answer. The line is stored only if it verifies under a
+    /// configured key over the stored checkpoint; a refused answer changes nothing. Exit 0 imported, 1 refused
+    /// with a `witness_import_*` code, 2 input error.
+    #[command(group(clap::ArgGroup::new("answers").required(true).args(["request", "size"])))]
+    Import {
+        #[arg(long)]
+        witness: String,
+        /// The body of the answer.
+        #[arg(long)]
+        response: std::path::PathBuf,
+        /// The request file the answer is for.
+        #[arg(long)]
+        request: Option<std::path::PathBuf>,
+        /// Or the size of the checkpoint it is for.
+        #[arg(long)]
+        size: Option<u64>,
+        #[arg(long)]
+        config: Option<std::path::PathBuf>,
+    },
+    /// Each witness's state: `none_configured` for a Host with no witness.
+    Status {
+        #[arg(long)]
+        config: Option<std::path::PathBuf>,
     },
 }
 

@@ -51,6 +51,8 @@ pub mod leaves;
 pub mod log_connection;
 pub mod note;
 #[cfg(feature = "store")]
+pub mod offline;
+#[cfg(feature = "store")]
 pub mod op;
 #[cfg(feature = "store")]
 pub mod pace;

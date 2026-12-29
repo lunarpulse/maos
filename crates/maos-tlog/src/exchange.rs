@@ -85,6 +85,34 @@ impl Witness {
     }
 }
 
+impl Witness {
+    /// The `audit_witnesses` list: comma-separated entries. Refuses two entries with one name or one public
+    /// key.
+    pub fn parse_list(value: &str, interval_secs: u64) -> Result<Vec<Self>, String> {
+        let mut out: Vec<Self> = Vec::new();
+        for entry in value.split(',').map(str::trim).filter(|e| !e.is_empty()) {
+            let witness = Self::parse(entry, interval_secs)?;
+            if out.iter().any(|other| other.name == witness.name) {
+                return Err(format!("witness `{}` is named twice", witness.name));
+            }
+            let shared = |other: &Self| {
+                other
+                    .keys
+                    .iter()
+                    .any(|k| witness.keys.iter().any(|w| w.public_key == k.public_key))
+            };
+            if out.iter().any(shared) {
+                return Err(format!(
+                    "witness `{}` shares a public key with another",
+                    witness.name
+                ));
+            }
+            out.push(witness);
+        }
+        Ok(out)
+    }
+}
+
 /// A signed-note verifier key `<name>+<hex id>+<base64(type || public key)>` of a cosignature type.
 fn parse_vkey(vkey: &str) -> Option<WitnessKey> {
     // The base64 part may itself hold `+`.
@@ -459,7 +487,7 @@ fn store(
 /// Add the verified lines to the note now stored for `size` and `root`. Another witness may have added its own
 /// meanwhile, so the note is read again; the signed text must be the one that was sent. A line of a key already
 /// there is replaced only by a later one.
-fn attach(
+pub(crate) fn attach(
     conn: &Connection,
     size: u64,
     root: &Hash,

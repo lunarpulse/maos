@@ -13,6 +13,7 @@ use std::path::PathBuf;
 
 use maos_audit::cosignature::CosignatureVerifier;
 use maos_tlog::exchange::{attempt, next_wake, Ask, Exchange, NoReply, Reply, Transport, Witness};
+use maos_tlog::offline::{self, AnswerFor, OfflineError};
 use maos_tlog::prune::prune_checkpoints;
 use maos_tlog::store::LeafSource;
 use maos_tlog::witness_state::{witness, witnesses};
@@ -36,10 +37,12 @@ const NEED_THE_THREAD: [&str; 2] = [
     "export_wait_bounded_with_stuck_worker",
 ];
 
+fn fixtures() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../maos-eval/fixtures/evidence-anchor-v1")
+}
+
 fn fixture(path: &str) -> Value {
-    let full = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../maos-eval/fixtures/evidence-anchor-v1")
-        .join(path);
+    let full = fixtures().join(path);
     let text = std::fs::read_to_string(&full).unwrap_or_else(|e| panic!("{}: {e}", full.display()));
     serde_json::from_str(&text).expect("JSON")
 }
@@ -217,6 +220,231 @@ fn sizes(conn: &Connection) -> Vec<i64> {
         .expect("sizes")
 }
 
+/// The witness rows as the expected files write them; `like` says which optional field they carry.
+fn witness_view(conn: &Connection, like: &Value) -> Value {
+    // Only the rate-limit cases say when the next try is.
+    let timed = like[0].get("next_try_unix").is_some();
+    Value::Array(
+        witnesses(conn)
+            .expect("rows")
+            .into_iter()
+            .map(|w| {
+                let mut row = json!({
+                    "name": w.name, "state": w.state.as_str(), "code": w.last_code,
+                    "cosigned_size": w.cosigned.map(|c| c.0),
+                    "cosigned_root": w.cosigned.map(|c| hex::encode(c.1)),
+                    "cosigned_unix": w.cosigned_unix, "claimed_size": w.claimed_size,
+                    "sent_size": w.sent_size,
+                });
+                if timed {
+                    row["next_try_unix"] = json!(w.next_try_ns.map(|ns| ns / 1_000_000_000));
+                }
+                row
+            })
+            .collect(),
+    )
+}
+
+fn checkpoint_view(conn: &Connection, like: &Value) -> Value {
+    let dated = like[0].get("signed_at_unix").is_some();
+    let mut statement = conn
+        .prepare("SELECT size, root, note, signed_at_ns FROM tlog_checkpoint ORDER BY size")
+        .expect("checkpoints");
+    let rows: Vec<Value> = statement
+        .query_map([], |r| {
+            let mut row = json!({
+                "size": r.get::<_, i64>(0)?,
+                "root": hex::encode(r.get::<_, Vec<u8>>(1)?),
+                "note": r.get::<_, String>(2)?,
+            });
+            if dated {
+                row["signed_at_unix"] = json!(r.get::<_, i64>(3)? / 1_000_000_000);
+            }
+            Ok(row)
+        })
+        .expect("rows")
+        .collect::<Result<_, _>>()
+        .expect("rows");
+    Value::Array(rows)
+}
+
+fn configured(config: &Value) -> Vec<Witness> {
+    let interval = config["audit_witness_interval_secs"]
+        .as_u64()
+        .unwrap_or(300);
+    config["audit_witnesses"]
+        .as_array()
+        .expect("witnesses")
+        .iter()
+        .map(|e| Witness::parse(e.as_str().expect("entry"), interval).expect("entry"))
+        .collect()
+}
+
+/// One offline scenario: `maosctl audit witness …` steps over the files of the case.
+fn run_offline(case_dir: &str, scenario: &Value, expected: &Value) -> Vec<String> {
+    let conn = store_before(scenario);
+    let checkpoints = scenario["host_before"]["checkpoints"]
+        .as_array()
+        .expect("checkpoints");
+    let leaves = Synthetic::matching(checkpoints);
+    let config = configured(&scenario["config"]);
+    let clock = scenario["clock_unix"].as_u64().expect("clock");
+    let now = i64::try_from(clock * 1_000_000_000).expect("clock");
+    let log_id: [u8; 16] = hex::decode(
+        scenario["origin"]
+            .as_str()
+            .expect("origin")
+            .rsplit('/')
+            .next()
+            .expect("id"),
+    )
+    .expect("hex")
+    .try_into()
+    .expect("16 bytes");
+    conn.execute("UPDATE tlog_state SET log_id = ?1", [&log_id[..]])
+        .expect("origin");
+    let mut written: BTreeMap<String, String> = BTreeMap::new();
+    let read = |written: &BTreeMap<String, String>, file: &str| {
+        written.get(file).cloned().unwrap_or_else(|| {
+            let path = fixtures().join(case_dir).join(file);
+            std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()))
+        })
+    };
+    let mut wrong = Vec::new();
+    let steps = scenario["steps"].as_array().expect("steps");
+    for (at, (step, want)) in steps
+        .iter()
+        .zip(expected["steps"].as_array().expect("steps"))
+        .enumerate()
+    {
+        let argv: Vec<&str> = step["argv"]
+            .as_array()
+            .expect("argv")
+            .iter()
+            .map(|a| a.as_str().expect("arg"))
+            .collect();
+        assert_eq!(argv[..3], ["maosctl", "audit", "witness"]);
+        let flag = |name: &str| argv.iter().position(|a| *a == name).map(|i| argv[i + 1]);
+        let witness = flag("--witness")
+            .map(|name| config.iter().find(|w| w.name == name).expect("configured"));
+        let mut got = serde_json::Map::new();
+        let mut set = |key: &str, value: Value| {
+            got.insert(key.to_owned(), value);
+        };
+        let refused = |error: OfflineError, set: &mut dyn FnMut(&str, Value)| {
+            set("result", json!("refused"));
+            set("code", json!(error.code()));
+            if let OfflineError::OldSizeMismatch { claimed_size } = error {
+                set("printed_claimed_size", json!(claimed_size));
+                set("printed_regenerate_command_old", json!(claimed_size));
+            }
+        };
+        match argv[3] {
+            "export-request" => {
+                let old = flag("--old").map(|n| n.parse().expect("size"));
+                match offline::request(&conn, &leaves, &witness.expect("witness").name, old) {
+                    Ok(body) => {
+                        let file = flag("--out").expect("out").to_owned();
+                        set("result", json!("written"));
+                        set("code", Value::Null);
+                        set("file", json!(file));
+                        set("file_body", json!(body));
+                        written.insert(file, body);
+                    }
+                    Err(error) => refused(error, &mut set),
+                }
+            }
+            "import" => {
+                let answer = read(&written, flag("--response").expect("response"));
+                let request = flag("--request").map(|file| read(&written, file));
+                let of = match &request {
+                    Some(text) => AnswerFor::Request(text),
+                    None => AnswerFor::Size(flag("--size").expect("size").parse().expect("size")),
+                };
+                let mut write = |f: &mut dyn FnMut(&Connection) -> Result<(), CycleError>| f(&conn);
+                match offline::import(
+                    &conn,
+                    &mut write,
+                    witness.expect("witness"),
+                    answer.as_bytes(),
+                    of,
+                    &CosignatureVerifier,
+                    now,
+                ) {
+                    Ok(added) => {
+                        set("result", json!("imported"));
+                        set("code", Value::Null);
+                        set("lines_added", json!(added.len()));
+                    }
+                    Err(error) => refused(error, &mut set),
+                }
+            }
+            "status" => {
+                set("result", json!("status"));
+                set("code", Value::Null);
+            }
+            other => panic!("verb {other}"),
+        }
+        set("witnesses", witness_view(&conn, &want["witnesses"]));
+        set("checkpoints", checkpoint_view(&conn, &want["checkpoints"]));
+        for (key, value) in want.as_object().expect("step") {
+            let have = got.get(key).cloned().unwrap_or(Value::Null);
+            if *value != have {
+                wrong.push(format!(
+                    "step {at} {key}: expected {value}\n      got {have}"
+                ));
+            }
+        }
+    }
+    wrong
+}
+
+#[test]
+fn the_frozen_offline_scenarios() {
+    let manifest = fixture("manifest.json");
+    let (mut ran, mut failed) = (0, Vec::new());
+    for case in manifest["cases"].as_array().expect("cases") {
+        let inputs = case["inputs"].as_array().expect("inputs");
+        let Some(input) = inputs
+            .iter()
+            .filter_map(Value::as_str)
+            .find(|p| p.ends_with("/scenario.json"))
+        else {
+            continue;
+        };
+        let scenario = fixture(input);
+        // `no_witness_configured_status` and `air_gap_build_has_no_client` are facts of the Host and the build,
+        // tested with them.
+        let commands = scenario["steps"]
+            .as_array()
+            .is_some_and(|steps| steps.iter().all(|s| s["argv"][2] == "witness"));
+        if !commands || scenario["config"]["audit_witnesses"].is_null() {
+            continue;
+        }
+        ran += 1;
+        let dir = input.trim_end_matches("/scenario.json");
+        let wrong = run_offline(
+            dir,
+            &scenario,
+            &fixture(case["expected"].as_str().expect("expected")),
+        );
+        if !wrong.is_empty() {
+            failed.push(format!(
+                "{}\n    {}",
+                case["id"].as_str().expect("id"),
+                wrong.join("\n    ")
+            ));
+        }
+    }
+    assert_eq!(ran, 10, "the offline scenarios");
+    assert!(
+        failed.is_empty(),
+        "{} of {ran}:\n{}",
+        failed.len(),
+        failed.join("\n")
+    );
+}
+
 /// Returns what differs from the expected file.
 fn run(scenario: &Value, expected: &Value) -> Vec<String> {
     let mut conn = store_before(scenario);
@@ -374,50 +602,15 @@ fn run(scenario: &Value, expected: &Value) -> Vec<String> {
     };
     check("posts", Value::Array(posts.borrow().clone()));
     check("journal", Value::Array(journal.borrow().clone()));
-    // Only the rate-limit cases say when the next try is.
-    let timed = expected["witnesses"][0].get("next_try_unix").is_some();
-    check(
-        "witnesses",
-        Value::Array(
-            witnesses(&conn)
-                .expect("rows")
-                .into_iter()
-                .map(|w| {
-                    let mut row = json!({
-                        "name": w.name, "state": w.state.as_str(), "code": w.last_code,
-                        "cosigned_size": w.cosigned.map(|c| c.0),
-                        "cosigned_root": w.cosigned.map(|c| hex::encode(c.1)),
-                        "cosigned_unix": w.cosigned_unix, "claimed_size": w.claimed_size,
-                        "sent_size": w.sent_size,
-                    });
-                    if timed {
-                        row["next_try_unix"] = json!(w.next_try_ns.map(|ns| ns / 1_000_000_000));
-                    }
-                    row
-                })
-                .collect(),
+    for (what, got) in [
+        ("witnesses", witness_view(&conn, &expected["witnesses"])),
+        (
+            "checkpoints",
+            checkpoint_view(&conn, &expected["checkpoints"]),
         ),
-    );
-    let mut statement = conn
-        .prepare("SELECT size, root, note, signed_at_ns FROM tlog_checkpoint ORDER BY size")
-        .expect("checkpoints");
-    let dated = expected["checkpoints"][0].get("signed_at_unix").is_some();
-    let checkpoints: Vec<Value> = statement
-        .query_map([], |r| {
-            let mut row = json!({
-                "size": r.get::<_, i64>(0)?,
-                "root": hex::encode(r.get::<_, Vec<u8>>(1)?),
-                "note": r.get::<_, String>(2)?,
-            });
-            if dated {
-                row["signed_at_unix"] = json!(r.get::<_, i64>(3)? / 1_000_000_000);
-            }
-            Ok(row)
-        })
-        .expect("rows")
-        .collect::<Result<_, _>>()
-        .expect("rows");
-    check("checkpoints", Value::Array(checkpoints));
+    ] {
+        check(what, got);
+    }
     check("attempt_starts_secs", json!(starts));
     if let Some((gone, kept)) = pruned {
         check("pruned_sizes", json!(gone));

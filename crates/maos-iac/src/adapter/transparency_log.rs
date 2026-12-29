@@ -81,6 +81,7 @@ pub use checkpoint::{
     CycleWriteStats, EvidenceError, EvidenceMode, EvidenceStart, EvidenceState, Recomputed,
     SegmentFault, DEFAULT_CHECKPOINT_INTERVAL, ENV_CHECKPOINT_INTERVAL_SECS, WINDOW_BYTES_CAP,
 };
+pub use maos_tlog::offline::{AnswerFor, OfflineError};
 pub use witness::{WitnessAsk, WitnessRefresh};
 #[cfg(test)]
 #[path = "transparency_log/tests/checkpoint_tests/mod.rs"]

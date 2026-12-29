@@ -9,6 +9,7 @@ use std::sync::mpsc::{sync_channel, Receiver, RecvTimeoutError, SyncSender};
 use std::time::{Duration, Instant};
 
 use maos_tlog::exchange::{attempt, next_wake, Ask, Attempt, Exchange, Transport, Witness};
+use maos_tlog::offline::{self, AnswerFor, OfflineError};
 use maos_tlog::since::advertised_head;
 use maos_tlog::witness::SignatureVerifier;
 use maos_tlog::witness_state::{register, witness, witnesses, WITNESS_TABLE_SQL};
@@ -153,6 +154,36 @@ impl TransparencyLogAdapter {
             }),
             lines,
         ))
+    }
+
+    /// `maosctl audit witness export-request` (37.5): the request file of `name`, opening no socket.
+    pub fn witness_request(&self, name: &str, old: Option<u64>) -> Result<String, OfflineError> {
+        let reader =
+            open_log_connection(&self.live_path()?, LogRole::ReadOnly).map_err(CycleError::from)?;
+        let leaves = StoreLeaves {
+            conn: &reader,
+            rows: AdapterRows(self),
+        };
+        offline::request(&reader, &leaves, name, old)
+    }
+
+    /// `maosctl audit witness import` (37.5), on connections of its own: a running Host need not stop.
+    pub fn witness_import(
+        &self,
+        config: &Witness,
+        answer: &[u8],
+        of: AnswerFor<'_>,
+        verifier: &dyn SignatureVerifier,
+    ) -> Result<Vec<String>, OfflineError> {
+        let path = self.live_path()?;
+        let reader = open_log_connection(&path, LogRole::ReadOnly).map_err(CycleError::from)?;
+        let mut writer = open_log_connection(&path, LogRole::Segment).map_err(CycleError::from)?;
+        let mut write = |f: &mut dyn FnMut(&Connection) -> Result<(), CycleError>| {
+            let tx = writer.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            f(&tx)?;
+            Ok(tx.commit()?)
+        };
+        offline::import(&reader, &mut write, config, answer, of, verifier, now_ns())
     }
 
     // maos-control: witness_isolation
