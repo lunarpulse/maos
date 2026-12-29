@@ -14,7 +14,7 @@
     },
     {
       "path": "agent.lock",
-      "sha256": "b87962dda72e4cd971cfce10feda1f15a7c4480ee6574343b14785cf673d1be9",
+      "sha256": "84c9ca77866d12301a8bf7795673ea55c2403463e3b604861341aaf55aa63579",
       "bytes": 1509
     },
     {
@@ -59,8 +59,8 @@
     },
     {
       "path": "image/build.sh",
-      "sha256": "22402d18ca6a7bf9ebee49391745ac7f787068713657fb9f5b21975c2dcb7489",
-      "bytes": 1683
+      "sha256": "0058147fbca61029b2d563b5f05007bf36bac4fa563c2ddec7e8ddb1aa60d8ed",
+      "bytes": 1912
     },
     {
       "path": "redaction_markers.json",

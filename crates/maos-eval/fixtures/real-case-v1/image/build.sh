@@ -26,9 +26,11 @@ cp "$here/Containerfile" "$here/agent.yaml" "$here/LICENSE" "$work/"
 chmod 0755 "$work/docker-agent"
 chmod 0644 "$work/agent.yaml" "$work/LICENSE" "$work/Containerfile"
 
-# A fixed timestamp, no cache, no history of this host, and the OCI format with a fixed platform.
+# A fixed timestamp, no cache, the OCI format and a fixed platform. History is omitted and the `created` annotation is
+# set here because podman versions word the one differently and add the other by default or not: both changed the digest.
 podman build --no-cache --pull=never --format=oci --platform=linux/amd64 --timestamp 0 \
-  --identity-label=false -t "$image" -f "$work/Containerfile" "$work" >&2
+  --identity-label=false --omit-history --annotation org.opencontainers.image.created=1970-01-01T00:00:00Z \
+  -t "$image" -f "$work/Containerfile" "$work" >&2
 
 echo "image $image"
 echo "manifest $(podman image inspect --format '{{.Digest}}' "$image")"

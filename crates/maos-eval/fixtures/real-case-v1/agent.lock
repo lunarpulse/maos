@@ -8,7 +8,7 @@
   "asset_size": 171707896,
   "licence": "Apache-2.0",
   "licence_sha256": "58d1e17ffe5109a7ae296caafcadfdbe6a7d176f0bc4ab01e12a689b0499d8bd",
-  "recipe_sha256": "1b2102560428a001d1c29665b94e05552397f6866ee992393f82dc04f01f48f9",
+  "recipe_sha256": "0fbf9fc10f6adff87097bf60bb03fa62f6b3f722ae1ca3aa96aab318246b323c",
   "image": {
     "reference": "localhost/maos-real-case:v1",
     "manifest_digest": "sha256:5bc2761f3de2b7d9027843bca9ae9b7efd9619097c05401bb19ce1e4299bd47c",
