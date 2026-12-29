@@ -125,3 +125,17 @@ implementation_paths = [
   "crates/maos-iac/src/adapter/transparency_log/witness.rs",
   "crates/maos-audit/src/cosignature.rs",
 ]
+
+# E38 — the real case (corpus freeze task, the epic's entry condition). A draft until the image digest is also recorded
+# from the operator's machine (repro/RESULT.md); the freeze sets `tree_sha256`, `state = "frozen"` and adds the order
+# rule for the 38.x subjects in the same commit.
+[[fixture]]
+id = "real-case-v1"
+family = "real-case"
+version = 1
+path = "crates/maos-eval/fixtures/real-case-v1"
+manifest = "manifest.json"
+tree_sha256 = ""
+state = "draft"
+dual_read = [["python3", "crates/maos-eval/fixtures/real-case-v1/generate.py", "--check"]]
+complete_against = ["python3", "crates/maos-eval/fixtures/real-case-v1/generate.py", "--against-contract"]

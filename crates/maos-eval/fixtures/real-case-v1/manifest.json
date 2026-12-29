@@ -1,0 +1,101 @@
+{
+  "schema": "maos.golden-fixture.v1",
+  "revision": "real-case-v1",
+  "files": [
+    {
+      "path": "LICENCE-NOTES.md",
+      "sha256": "e264cc5da0eaca52d0af540b8109043f2fa5d0fb4183e6b585434d4bc0719b66",
+      "bytes": 858
+    },
+    {
+      "path": "PROVENANCE.md",
+      "sha256": "f8571fdb1485dc5fee616aa0b09b6574151be34ac50760c9fa4ac614f7db81ef",
+      "bytes": 1629
+    },
+    {
+      "path": "agent.lock",
+      "sha256": "b87962dda72e4cd971cfce10feda1f15a7c4480ee6574343b14785cf673d1be9",
+      "bytes": 1509
+    },
+    {
+      "path": "backend/server.py",
+      "sha256": "d66f51c866dfd47d9db22cd906ce810b9c9e6bc4d7f942287d314b3665a9ec00",
+      "bytes": 5435
+    },
+    {
+      "path": "backend/turns/script.json",
+      "sha256": "cfc7a8a993c6774be0bbd04c282e3dbffdfa1db011aa68568cf1c7f63997cee0",
+      "bytes": 1877
+    },
+    {
+      "path": "backend/turns/substitute.json",
+      "sha256": "ce6bad35783e7227aa8355453c8ca662a53aa48625336d70225d8fdf9335c22d",
+      "bytes": 1877
+    },
+    {
+      "path": "expected/effects.json",
+      "sha256": "a216cb5c8f6c0a93757052bd06122c6663e5d94d7bd77a9ccaf7bc2e00147014",
+      "bytes": 2833
+    },
+    {
+      "path": "generate.py",
+      "sha256": "173ba760d714e196fa4856a84de14e11ae8501a3083540f87583fbf4b7f4f8af",
+      "bytes": 5797
+    },
+    {
+      "path": "image/Containerfile",
+      "sha256": "fca6005c32e3314bcfc921a25e1c0e11774ad1b3674ef973049fb129c6f815ac",
+      "bytes": 365
+    },
+    {
+      "path": "image/LICENSE",
+      "sha256": "58d1e17ffe5109a7ae296caafcadfdbe6a7d176f0bc4ab01e12a689b0499d8bd",
+      "bytes": 11357
+    },
+    {
+      "path": "image/agent.yaml",
+      "sha256": "b3f02987634d4cde1ab52d067e98cf048daa1f670599ef22d0a2de4a1406b46b",
+      "bytes": 810
+    },
+    {
+      "path": "image/build.sh",
+      "sha256": "22402d18ca6a7bf9ebee49391745ac7f787068713657fb9f5b21975c2dcb7489",
+      "bytes": 1683
+    },
+    {
+      "path": "redaction_markers.json",
+      "sha256": "b9da5a2c28f5d2233be36aa1327d0a14f2cb5a89fd74cf83e388aae7591439b6",
+      "bytes": 249
+    },
+    {
+      "path": "repro/RESULT.md",
+      "sha256": "3b004eab29a08009ac34621bbe1c6328804ab3446c230e1be6aca52767ae18ed",
+      "bytes": 588
+    },
+    {
+      "path": "rubric.md",
+      "sha256": "ac01c541174aa6b9280cfe24a1161be422e0dacd7c8c21074afd02fff610c2e6",
+      "bytes": 1006
+    },
+    {
+      "path": "task/prompts.json",
+      "sha256": "106d43c9f3e602e6ff0899a6042a13ed8ca90bcd287331b71b8d4e02bbfb4187",
+      "bytes": 439
+    },
+    {
+      "path": "task/refusals.json",
+      "sha256": "9f40b6f545c9283bfe22cdc6c04d5137c3974ebf23f916f1e38fd1ab4cadf7b5",
+      "bytes": 158
+    },
+    {
+      "path": "task/roots/work/in.txt",
+      "sha256": "a5c9fb30fb279846924cd705317b9ab1fa9c4685301f1fc0e7172b1ad71148d7",
+      "bytes": 49
+    },
+    {
+      "path": "task/runs.json",
+      "sha256": "c7ad629f4e0bf5e0a9e3c58604cb3fd91821c2bd0837cc96b5f12451ef06cd4f",
+      "bytes": 78
+    }
+  ]
+}
