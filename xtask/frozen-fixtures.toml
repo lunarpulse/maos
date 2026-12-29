@@ -151,3 +151,19 @@ implementation_paths = [
   "crates/maos-reach/",
   "crates/maos-mcp-server/",
 ]
+
+# E39 story 39.1 — the words an outside caller is told, from the contract's table, frozen before `crates/maos-reach`.
+[[fixture]]
+id = "reach-words-v1"
+family = "reach-words"
+version = 1
+path = "crates/maos-eval/fixtures/reach-words-v1"
+manifest = "manifest.json"
+tree_sha256 = "fbcd8fbe7f8e438559c3d27ced482a664fcd32a7caa5eac984201d2827119eb4"
+state = "frozen"
+dual_read = [["python3", "crates/maos-eval/fixtures/reach-words-v1/generate.py", "--check"]]
+
+[[epic_order]]
+golden = "reach-words-v1"
+subject_patterns = ['^\w+\((?:pch/|epic-)?39\.[1-9](?:-?[A-Za-z][A-Za-z0-9]*)?\)!?:']
+implementation_paths = ["crates/maos-reach/"]
