@@ -15,20 +15,24 @@
 //! be queued. A kill between the commit, the row and the marker leaves the marker at 0;
 //! [`DirectedTasks::reconcile_acceptance`] appends the row (or finds its claim) and sets the marker at boot,
 //! before any Spirit registers (the `acceptance` module holds the whole order). A restart reads every task back
-//! from the store; until story 43.8 the boot rule is [`DirectedTasks::recover_interim`]: a task that never
-//! started runs once, a task left running is failed `interrupted_effect_unknown` and is never delivered again.
-//! A recovery that fails refuses intake for the rest of the process, and an accepted task whose Spirit never
-//! registers is ended `spirit_unloaded` ([`DirectedTasks::end_slotless`]).
+//! from the store and boot recovery ([`DirectedTasks::recover`], story 43.8, the `recovery` module) gives each one an
+//! outcome or a new attempt; [`DirectedTasks::boot_complete`] then ends those whose Spirit has no runner.
 
 use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::Duration;
 
 mod acceptance;
+mod erasure;
+mod recovery;
+
 pub use acceptance::Reconciled;
+pub use erasure::{erase_offline, ErasureReport};
+pub use recovery::{RecoveryReport, RecoveryRules, RecoveryState};
 
 use crate::task_attempt::{effect_key, AttemptContext, ClassDecl, Effect};
 use maos_control::Assertion;
+use maos_iac::adapter::redaction::redact_free_text;
 use maos_task_store::{
     decide, AcceptRequest, Ended, Evidence, Limits, Scope, ScopedKey, StoreError, StoredState,
     TaskStore, TaskView,
@@ -132,8 +136,7 @@ impl TaskLimits {
     }
 }
 
-/// Where a task is in its life. The store holds six of these; `Interrupted` is a recovery
-/// observation that no read produces any more (it goes with story 43.6).
+/// Where a task is in its life: the six states the store holds, with `accepted` read as `queued`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TaskState {
     Queued,
@@ -142,7 +145,6 @@ pub enum TaskState {
     Halted,
     Failed,
     Orphaned,
-    Interrupted,
 }
 
 impl TaskState {
@@ -154,7 +156,6 @@ impl TaskState {
             Self::Halted => "halted",
             Self::Failed => "failed",
             Self::Orphaned => "orphaned",
-            Self::Interrupted => "interrupted",
         }
     }
 
@@ -166,7 +167,6 @@ impl TaskState {
             "halted" => Self::Halted,
             "failed" => Self::Failed,
             "orphaned" => Self::Orphaned,
-            "interrupted" => Self::Interrupted,
             _ => return None,
         })
     }
@@ -449,13 +449,22 @@ pub trait TaskHost: Send + Sync {
     /// Retirement step 2 for `task_id`: delete its claims, release their bytes and write the metadata row, in one
     /// log transaction. The number of claims deleted; `0` for a repeat.
     fn retire_claims(&self, task_id: &str, spirit_id: &str) -> Result<usize, RowError>;
-    /// The journaled (redacted) answer of the attempt `attempt_id` and the timestamp of its reply row, if the
-    /// row exists. The reply is correlated to the attempt: its id is the `TaskAssign` frame id.
-    fn reply_result(&self, attempt_id: &str) -> Option<(String, u64)>;
+    /// The row `task.<id>:halt_resolved`, once: the resolution code of the halt that ended the task.
+    fn write_halt_resolved(
+        &self,
+        task_id: &str,
+        spirit_id: &str,
+        resolution: &str,
+    ) -> Result<RowWrite, RowError>;
     /// Whether the kernel journaled `task.orphaned` for `turn:<attempt_id>`.
     fn orphan_row(&self, attempt_id: &str) -> bool;
     /// A halt the kernel recorded on `spirit_id` at or after `since_ns`.
     fn halt_since(&self, spirit_id: &str, since_ns: u64) -> Option<TaskHalt>;
+    /// The durable resolution of the halt `halt_id` (`terminated`, `resumed` or `overridden`), read from the decision
+    /// row; `None` when there is none, or for a host with no decision log.
+    fn halt_decision(&self, _halt_id: &str) -> Option<&'static str> {
+        None
+    }
 }
 
 /// The legacy door-side key hash: `operator.ask.replay:<sha256(actor, spirit, key)>`. It names a
@@ -586,16 +595,6 @@ pub struct TaskCounts {
     pub running: usize,
 }
 
-/// What [`DirectedTasks::recover_interim`] did.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct InterimReport {
-    /// Tasks found `running`: failed `interrupted_effect_unknown`, never delivered again.
-    pub interrupted: Vec<String>,
-    /// Tasks found `accepted` that carried an assertion this process no longer holds: failed
-    /// `assertion_not_replayable` before any dispatch.
-    pub assertion_not_replayable: Vec<String>,
-}
-
 /// The Host's directed tasks: per-Spirit bounded FIFOs of task ids, their pumps and the store.
 pub struct DirectedTasks {
     host: Arc<dyn TaskHost>,
@@ -612,6 +611,10 @@ pub struct DirectedTasks {
     recovery_failure: Mutex<Option<StoreError>>,
     /// The Host clock of the last claim sweep (`0` before the first), so one pump in ten minutes does it.
     last_sweep_ns: std::sync::atomic::AtomicU64,
+    /// Boot recovery's position: 0 booting, 1 pass 1 done, 2 boot complete.
+    recovery_phase: std::sync::atomic::AtomicU8,
+    /// A terminal or halt row could not be written: the idle tick tries again.
+    rows_owed: std::sync::atomic::AtomicBool,
     /// Whether the pumps sweep for claims due for retirement (see `set_sweeps`).
     sweeps_on: std::sync::atomic::AtomicBool,
     /// Why a task stays queued, so a hold that lasts is logged once per change.
@@ -644,6 +647,8 @@ impl DirectedTasks {
             adopts_backlog: std::sync::atomic::AtomicBool::new(true),
             recovery_failure: Mutex::new(None),
             last_sweep_ns: std::sync::atomic::AtomicU64::new(0),
+            rows_owed: std::sync::atomic::AtomicBool::new(false),
+            recovery_phase: std::sync::atomic::AtomicU8::new(0),
             sweeps_on: std::sync::atomic::AtomicBool::new(true),
             holds: HoldLog::default(),
             #[cfg(feature = "online-adapters")]
@@ -785,55 +790,6 @@ impl DirectedTasks {
         }
     }
 
-    /// The interim boot rule, until story 43.8 replaces it. Run once at boot, after the store
-    /// opened and before intake does: a task left `running` is failed `interrupted_effect_unknown`
-    /// and never delivered again (its dispatch may have happened); a task that never started and
-    /// carried an assertion is failed `assertion_not_replayable` (the assertion died with the
-    /// process); every other `accepted` task waits to be requeued by its Spirit's `register`.
-    ///
-    /// # Errors
-    /// The store cannot be read or a commit failed (a fence is then raised by the store). The registry
-    /// then refuses intake with that error for the rest of the process: tasks it could not classify stay
-    /// as they are, and nothing is accepted or started beside them.
-    pub fn recover_interim(&self) -> Result<InterimReport, StoreError> {
-        let report = self.recover_all();
-        if let Err(error) = &report {
-            *self
-                .recovery_failure
-                .lock()
-                .unwrap_or_else(|error| error.into_inner()) = Some(error.clone());
-        }
-        report
-    }
-
-    fn recover_all(&self) -> Result<InterimReport, StoreError> {
-        let store = self.store()?;
-        let mut report = InterimReport::default();
-        for task in store.non_terminal()? {
-            match task.state {
-                StoredState::Running => {
-                    if let Ended::Won(view) = store.terminalize(
-                        &task.task_id,
-                        &maos_task_store::Proposal::failed("interrupted_effect_unknown"),
-                    )? {
-                        self.journal_terminal(&view);
-                        report.interrupted.push(task.task_id);
-                    }
-                }
-                StoredState::Accepted if task.requires_assertion => {
-                    if let Ended::Won(view) =
-                        store.fail_unstarted(&task.task_id, "assertion_not_replayable")?
-                    {
-                        self.journal_terminal(&view);
-                        report.assertion_not_replayable.push(task.task_id);
-                    }
-                }
-                _ => {}
-            }
-        }
-        Ok(report)
-    }
-
     /// Call once every Spirit of this root has registered: a task the store holds `accepted` whose Spirit has no
     /// pump (uninstalled, revoked, failed admission) can never run, and is ended `failed/spirit_unloaded`
     /// rather than shown `queued` for ever while it holds host quota. A refused store holds nothing to end.
@@ -869,7 +825,7 @@ impl DirectedTasks {
     /// The boot's settlement of tasks whose Spirit this root did not load. With `end` (the root the Host file
     /// describes) they are ended ([`Self::end_slotless`]); any other root leaves them alone and says how many there
     /// are. Says what it did, or why it could not look.
-    pub fn settle_slotless(&self, end: bool) {
+    fn settle_slotless(&self, end: bool) {
         if end {
             match self.end_slotless() {
                 Ok(ended) if ended.is_empty() => {}
@@ -1327,6 +1283,7 @@ impl DirectedTasks {
                     // while the rotation gate or the log's writer is taken), then the queue is read again.
                     if !swept {
                         drop(inner);
+                        self.retry_owed_rows();
                         self.maybe_sweep();
                         inner = self.lock();
                         swept = true;
@@ -1397,13 +1354,11 @@ impl DirectedTasks {
             {
                 use crate::crash_points::{
                     kill_point, ATTEMPT_SECOND_DISPATCH_MARKER_COMMIT, DISPATCH_AFTER_MARKER,
-                    DISPATCH_AFTER_MARKER_THEN_EXPIRY,
                 };
                 if attempt.n == 2 {
                     kill_point(ATTEMPT_SECOND_DISPATCH_MARKER_COMMIT);
                 }
                 kill_point(DISPATCH_AFTER_MARKER);
-                kill_point(DISPATCH_AFTER_MARKER_THEN_EXPIRY);
             }
             let Ok(ulid) = ulid::Ulid::from_string(&attempt_id) else {
                 self.finish(
@@ -1559,9 +1514,10 @@ impl DirectedTasks {
             return false;
         };
         match store.fail_unstarted(task_id, reason) {
-            Ok(Ended::Won(view)) => {
-                self.journal_terminal(&view);
-                self.announce_end(&view);
+            Ok(Ended::Won(_)) => {
+                #[cfg(feature = "crash-points")]
+                crate::crash_points::kill_point(crate::crash_points::TERMINAL_AFTER_COMMIT);
+                self.publish(task_id);
                 true
             }
             Ok(_) => false,
@@ -1580,8 +1536,7 @@ impl DirectedTasks {
         }
     }
 
-    /// Classify a finished turn, commit its one terminal record, journal its terminal row if it
-    /// gave no answer, then make the end visible.
+    /// Classify a finished turn on the evidence in memory, commit its one terminal record and publish it.
     fn finish(
         &self,
         spirit_id: &str,
@@ -1590,28 +1545,35 @@ impl DirectedTasks {
         started_ns: u64,
         outcome: Result<String, RunFailure>,
     ) {
+        #[cfg(feature = "crash-points")]
+        if outcome.is_ok() {
+            crate::crash_points::kill_point(crate::crash_points::REPLY_AFTER_REPLY_ROW);
+        }
+        #[cfg(feature = "crash-points")]
+        {
+            self.offer_stale_input(task_id, attempt_id);
+            self.hold_for_erasure(task_id);
+        }
         let stopping = self.lock().shutdown;
-        let is_peer = self
-            .store()
-            .ok()
-            .and_then(|store| store.task(task_id).ok().flatten())
-            .is_some_and(|view| view.origin == ORIGIN_A2A);
         // A halt the kernel recorded on the target while the task ran wins over any answer.
         let halt = self.host.halt_since(spirit_id, started_ns);
         let mut answer: Option<String> = None;
         let mut failure: Option<&'static str> = None;
         let mut orphaned = false;
         match outcome {
-            // The reply row is correlated to the attempt (its id is the frame id), never to the task.
-            Ok(raw) => match self.host.reply_result(attempt_id) {
-                // As journaled, so a live read and a read after a restart are the same bytes.
-                Some((result, _)) => answer = Some(result),
-                // The runner's raw answer is not what was journaled: a peer never receives it.
-                None if is_peer => failure = Some("reply_unavailable"),
-                None => answer = Some(raw),
+            // The stored result is the caller-facing text: the runner's answer, redacted. The raw answer is
+            // never stored and never read out.
+            Ok(raw) => match String::from_utf8(redact_free_text(raw.as_bytes()).into_owned()) {
+                Ok(text) => answer = Some(text),
+                Err(_) => failure = Some("reply_unavailable"),
             },
             Err(run_failure) => {
                 failure = Some(closed_reason(run_failure.reason, "dispatch_refused"));
+                let is_peer = self
+                    .store()
+                    .ok()
+                    .and_then(|store| store.task(task_id).ok().flatten())
+                    .is_some_and(|view| view.origin == ORIGIN_A2A);
                 if is_peer {
                     // A peer's task never prints the Spirit id or the runner's detail.
                     eprintln!(
@@ -1651,11 +1613,28 @@ impl DirectedTasks {
             orphaned,
             failure,
         });
-        match self.commit_terminal(task_id, &proposal) {
-            Ok(Ended::Won(view)) => {
-                self.journal_terminal(&view);
-                self.announce_end(&view);
+        match self.commit_terminal(task_id, attempt_id, &proposal) {
+            Ok(Ended::Won(_)) => {
+                #[cfg(feature = "crash-points")]
+                crate::crash_points::kill_point(crate::crash_points::TERMINAL_AFTER_COMMIT);
+                self.publish(task_id);
+                // The operator may have resolved the halt while the turn still ran, when no task named it yet. A
+                // resolution made from here on finds the task.
+                if let Some((halt_id, _)) = proposal.halt.as_ref() {
+                    if let Some(resolution) = self.host.halt_decision(halt_id) {
+                        if let Err(error) = self.record_halt_resolution(halt_id, resolution) {
+                            eprintln!("maos: the resolution of a halted task was not recorded ({error})");
+                        }
+                    }
+                }
             }
+            #[cfg(feature = "crash-points")]
+            Ok(Ended::AlreadyTerminal(view)) if view.erasing => {
+                println!("late-result-refused {task_id}");
+            }
+            Ok(Ended::StaleAttempt) => eprintln!(
+                "maos: task {task_id} runs a later attempt; the outcome of attempt {attempt_id} is dropped"
+            ),
             Ok(_) => {}
             Err(error) => eprintln!(
                 "maos: task {task_id} ended {} but its terminal record was not committed ({error}); it stays running until the next boot",
@@ -1665,22 +1644,120 @@ impl DirectedTasks {
         self.clear_running(spirit_id, task_id);
     }
 
-    /// The one terminal commit. A result that cannot be sealed ends the task `failed` with
-    /// `reply_unavailable` rather than leaving it running: its effects happened, and no answer
-    /// is exposed that the store could not hold.
+    /// K38: with the input point armed, keep the finished turn's result back until the task is being erased.
+    #[cfg(feature = "crash-points")]
+    fn hold_for_erasure(&self, task_id: &str) {
+        let Ok(store) = self.store() else {
+            return;
+        };
+        if crate::crash_points::fault_point(crate::crash_points::ERASE_LIVE_TASK).is_ok() {
+            return;
+        }
+        let until = std::time::Instant::now() + Duration::from_secs(60);
+        while std::time::Instant::now() < until
+            && !matches!(store.task(task_id), Ok(Some(view)) if view.erasing)
+        {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    /// K34: with the input point armed and an earlier attempt on record, hand the Host that attempt's late reply and
+    /// terminal proposal before this attempt ends, and say on standard output what was refused.
+    #[cfg(feature = "crash-points")]
+    fn offer_stale_input(&self, task_id: &str, attempt_id: &str) {
+        let Ok(store) = self.store() else {
+            return;
+        };
+        let Ok(attempts) = store.attempts(task_id) else {
+            return;
+        };
+        let Some(earlier) = attempts.iter().find(|a| a.attempt_id != attempt_id) else {
+            return;
+        };
+        if crate::crash_points::fault_point(crate::crash_points::TERMINAL_STALE_ATTEMPT).is_ok() {
+            return;
+        }
+        let ids = (
+            ulid::Ulid::from_string(attempt_id),
+            ulid::Ulid::from_string(&earlier.attempt_id),
+        );
+        if let (Ok(current), Ok(stale)) = ids {
+            if maos_iac::adapter::mailbox::late_reply_is_refused(
+                current.to_bytes(),
+                stale.to_bytes(),
+            ) {
+                println!("stale-input-refused late_wire_reply {task_id}");
+            }
+        }
+        let proposal = decide(&Evidence {
+            answer: Some("the earlier attempt's answer"),
+            ..Evidence::default()
+        });
+        if matches!(
+            store.terminalize(task_id, &earlier.attempt_id, &proposal),
+            Ok(Ended::StaleAttempt)
+        ) {
+            println!("stale-input-refused stale_store_proposal {task_id}");
+        }
+    }
+
+    /// The one terminal commit of a running attempt. A result that cannot be sealed ends the task `failed` with
+    /// `reply_unavailable` rather than leaving it running: its effects happened, and no answer is exposed that the
+    /// store could not hold.
     fn commit_terminal(
         &self,
         task_id: &str,
+        attempt_id: &str,
         proposal: &maos_task_store::Proposal,
     ) -> Result<Ended, StoreError> {
         let store = self.store()?;
-        match store.terminalize(task_id, proposal) {
+        match store.terminalize(task_id, attempt_id, proposal) {
             Err(StoreError::SealUnavailable(_)) if proposal.result.is_some() => store.terminalize(
                 task_id,
+                attempt_id,
                 &maos_task_store::Proposal::failed("reply_unavailable"),
             ),
             other => other,
         }
+    }
+
+    /// Make a committed end visible: journal its terminal row unless it is logged, then wake whoever waits. The idle
+    /// tick may have logged the row first and wakes nobody, so the wake does not depend on who wrote it.
+    pub fn publish(&self, task_id: &str) {
+        let Ok(store) = self.store() else {
+            return;
+        };
+        let view = match store.task(task_id) {
+            Ok(Some(view)) if view.state.is_terminal() => view,
+            Ok(_) => return,
+            Err(error) => {
+                eprintln!("maos: task {task_id} ended and could not be read back ({error})");
+                self.rows_owed
+                    .store(true, std::sync::atomic::Ordering::SeqCst);
+                return;
+            }
+        };
+        if !view.terminal_logged && self.journal_terminal(&view) {
+            #[cfg(feature = "crash-points")]
+            crate::crash_points::kill_point(crate::crash_points::PUBLISH_AFTER_MARKER);
+        }
+        self.announce_end(&view);
+    }
+
+    /// Record how the halt `halt_id` was resolved on the tasks it ended, then log it. Called after the decision row
+    /// of `halt.resolve` is durable; a row that cannot be logged now is retried on the idle tick.
+    ///
+    /// # Errors
+    /// The store refuses or cannot be written.
+    pub fn record_halt_resolution(
+        &self,
+        halt_id: &str,
+        resolution: &str,
+    ) -> Result<(), StoreError> {
+        let store = self.store()?;
+        store.record_halt_resolution(halt_id, resolution)?;
+        self.log_halt_resolutions(store);
+        Ok(())
     }
 
     fn clear_running(&self, spirit_id: &str, task_id: &str) {
@@ -1848,6 +1925,43 @@ impl TaskLog {
         )
     }
 
+    /// The label of the newest `halt.resolve` decision of `halt_id`.
+    ///
+    /// # Errors
+    /// The log cannot be read.
+    pub fn halt_decision(&self, halt_id: &str) -> Result<Option<String>, String> {
+        self.log
+            .halt_resolution_label(halt_id)
+            .map_err(|error| error.to_string())
+    }
+
+    /// The row `task.<id>:halt_resolved` of an ended task, once: ids and the resolution code.
+    ///
+    /// # Errors
+    /// As [`Self::write_accepted`].
+    pub fn write_halt_resolved(
+        &self,
+        task_id: &str,
+        resolution: &str,
+        pid: u32,
+    ) -> Result<RowWrite, RowError> {
+        self.append_once(
+            task_id,
+            maos_kernel_core::iac::transparency_log::TaskEventKind::HaltResolved,
+            pid,
+            &format!("task.{task_id}:halt_resolved"),
+            &serde_json::json!({ "task_id": task_id, "resolution": resolution }),
+        )
+    }
+
+    /// Every claim the log holds, as `(task id, claim kind)`.
+    ///
+    /// # Errors
+    /// The claims cannot be read.
+    pub fn claims(&self) -> Result<Vec<(String, String)>, String> {
+        self.log.task_claims().map_err(|error| error.to_string())
+    }
+
     /// The `store_opened` claim of `store_id` (`task.store:opened`), once.
     ///
     /// # Errors
@@ -1917,11 +2031,6 @@ impl TaskLog {
             .as_str()
             .or_else(|| value["result"].as_str())
             .map(|result| (result.to_owned(), row.timestamp_ns)))
-    }
-
-    /// The journaled (redacted) answer of `task_id` and its row's timestamp.
-    pub fn reply_result(&self, task_id: &str) -> Option<(String, u64)> {
-        self.reply_row(task_id).ok().flatten()
     }
 
     /// [`Self::orphan_row`] that keeps a failed read distinct from "no row".
@@ -2022,7 +2131,7 @@ impl TaskLog {
     }
 
     /// A task rebuilt from its rows: the terminal row, else the reply row, else the kernel's
-    /// orphan row, else `interrupted` (accepted, never finished, never re-run). Kept for the boot
+    /// orphan row, else `running` (accepted, never finished, never re-run). Kept for the boot
     /// import of tasks an older binary accepted; nothing reads a task back through it any more.
     ///
     /// # Errors
@@ -2057,7 +2166,7 @@ impl TaskLog {
                 .as_str()
                 .unwrap_or(ACTOR_LEGACY)
                 .to_owned(),
-            state: TaskState::Interrupted,
+            state: TaskState::Running,
             result: None,
             halt: None,
             reason: None,
@@ -2079,7 +2188,7 @@ impl TaskLog {
                 .as_str()
                 .and_then(TaskState::parse)
                 .filter(|state| state.is_finished())
-                .unwrap_or(TaskState::Interrupted);
+                .unwrap_or(TaskState::Running);
             record.reason = value["reason"].as_str().map(str::to_owned);
             record.halt = value["halt"].as_object().map(|halt| TaskHalt {
                 halt_id: halt["halt_id"].as_str().unwrap_or_default().to_owned(),
@@ -2175,8 +2284,14 @@ impl TaskHost for KernelTaskHost {
         self.log.retire_claims(task_id, self.pid(spirit_id))
     }
 
-    fn reply_result(&self, task_id: &str) -> Option<(String, u64)> {
-        self.log.reply_result(task_id)
+    fn write_halt_resolved(
+        &self,
+        task_id: &str,
+        spirit_id: &str,
+        resolution: &str,
+    ) -> Result<RowWrite, RowError> {
+        self.log
+            .write_halt_resolved(task_id, resolution, self.pid(spirit_id))
     }
 
     fn orphan_row(&self, task_id: &str) -> bool {
@@ -2186,5 +2301,21 @@ impl TaskHost for KernelTaskHost {
     fn halt_since(&self, spirit_id: &str, since_ns: u64) -> Option<TaskHalt> {
         let pid = self.scheduler.resolve_pid(spirit_id)?;
         halt_for_task(&self.halt_registry, pid, since_ns)
+    }
+
+    fn halt_decision(&self, halt_id: &str) -> Option<&'static str> {
+        match self.log.halt_decision(halt_id) {
+            Ok(Some(label)) => match label.as_str() {
+                "provided_context" => Some("resumed"),
+                "accepted_halt" => Some("terminated"),
+                "authorized_override" => Some("overridden"),
+                _ => None,
+            },
+            Ok(None) => None,
+            Err(error) => {
+                eprintln!("maos: the decision of a halt could not be read ({error})");
+                None
+            }
+        }
     }
 }

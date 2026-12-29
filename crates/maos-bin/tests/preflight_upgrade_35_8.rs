@@ -294,14 +294,21 @@ impl Scratch {
     }
 }
 
+/// The report, without its `policy` findings: this fixture installs no policy tool, so every run here would carry
+/// `policy_check_unavailable` (tested in `policy_gate`).
 fn document(output: &Output) -> serde_json::Value {
-    serde_json::from_slice(&output.stdout).unwrap_or_else(|error| {
-        panic!(
-            "no document ({error}): {}{}",
-            String::from_utf8_lossy(&output.stdout),
-            String::from_utf8_lossy(&output.stderr)
-        )
-    })
+    let mut report: serde_json::Value =
+        serde_json::from_slice(&output.stdout).unwrap_or_else(|error| {
+            panic!(
+                "no document ({error}): {}{}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            )
+        });
+    if let Some(findings) = report["findings"].as_array_mut() {
+        findings.retain(|finding| finding["section"] != "policy");
+    }
+    report
 }
 
 /// `(section, subject, code, severity)` of each finding, unfiltered.

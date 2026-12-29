@@ -30,6 +30,9 @@ pub enum StoreError {
     /// A sealed value did not open under the associated data of its row (a ciphertext copied elsewhere, or damage).
     #[error("a sealed task value did not open: {0}")]
     SealInvalid(String),
+    /// The store and the log, or the store and its marker or key, were not restored together (story 43.11).
+    #[error("the task store is out of step: {0}")]
+    OutOfStep(String),
     /// The scoped key is known and names a request with another fingerprint.
     #[error("the scoped key belongs to a different request")]
     KeyConflict,
@@ -52,6 +55,8 @@ impl StoreError {
             Self::Full => "task_store_full",
             Self::SealUnavailable(_) => "task_seal_unavailable",
             Self::SealInvalid(_) => "task_seal_invalid",
+            // maos-control: task_restore_check
+            Self::OutOfStep(_) => "task_store_out_of_step",
             Self::KeyConflict => "key_conflict",
             Self::KeyErased { .. } => "task_store_key_erased",
             Self::QuotaExceeded { .. } => "task_store_quota",

@@ -626,6 +626,13 @@ fn wave_1_claims_hold_together_over_one_home() {
         "a closed-hole leg failed:\n{}",
         verify.stdout
     );
+    // Story 43.15 — all seven legs, by number: a hole row reopened in the table must not shrink the map.
+    assert_eq!(
+        passing,
+        (1..=7).collect::<BTreeSet<u32>>(),
+        "{}",
+        verify.stdout
+    );
     assert_eq!(
         passing,
         closed_holes(),

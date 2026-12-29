@@ -4,7 +4,6 @@
 
 #![forbid(unsafe_code)]
 
-use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -57,7 +56,11 @@ struct LogHost {
     clock: Arc<ManualClock>,
     fail_accepted: AtomicBool,
     uncertain_accepted: AtomicBool,
-    replies: Mutex<HashMap<String, String>>,
+    fail_terminal: AtomicBool,
+    /// The halt the kernel recorded on the Spirit during the turn.
+    halt: Mutex<Option<TaskHalt>>,
+    /// The resolution the decision log holds for any halt.
+    decision: Mutex<Option<&'static str>>,
 }
 
 impl LogHost {
@@ -68,7 +71,9 @@ impl LogHost {
             clock,
             fail_accepted: AtomicBool::new(false),
             uncertain_accepted: AtomicBool::new(false),
-            replies: Mutex::new(HashMap::new()),
+            fail_terminal: AtomicBool::new(false),
+            halt: Mutex::new(None),
+            decision: Mutex::new(None),
         })
     }
 
@@ -105,6 +110,9 @@ impl TaskHost for LogHost {
         self.log.write_accepted(record, 0)
     }
     fn write_terminal(&self, record: &TaskRecord) -> Result<RowWrite, RowError> {
+        if self.fail_terminal.load(Ordering::SeqCst) {
+            return Err(RowError::Unavailable("the log refused the row".into()));
+        }
         self.log.write_terminal(record, 0)
     }
     fn write_store_opened(&self, store_id: &str) -> Result<RowWrite, RowError> {
@@ -113,14 +121,22 @@ impl TaskHost for LogHost {
     fn retire_claims(&self, task_id: &str, _spirit_id: &str) -> Result<usize, RowError> {
         self.log.retire_claims(task_id, 0)
     }
-    fn reply_result(&self, attempt_id: &str) -> Option<(String, u64)> {
-        Some((self.replies.lock().unwrap().get(attempt_id)?.clone(), 2))
+    fn write_halt_resolved(
+        &self,
+        task_id: &str,
+        _spirit_id: &str,
+        resolution: &str,
+    ) -> Result<RowWrite, RowError> {
+        self.log.write_halt_resolved(task_id, resolution, 0)
     }
     fn orphan_row(&self, _attempt_id: &str) -> bool {
         false
     }
     fn halt_since(&self, _spirit_id: &str, _since_ns: u64) -> Option<TaskHalt> {
-        None
+        self.halt.lock().unwrap().clone()
+    }
+    fn halt_decision(&self, _halt_id: &str) -> Option<&'static str> {
+        *self.decision.lock().unwrap()
     }
 }
 
@@ -134,17 +150,12 @@ struct Turns {
 impl TaskRunner for Turns {
     fn run(
         &self,
-        attempt_id: [u8; 16],
+        _attempt_id: [u8; 16],
         text: &str,
         _assertion: Option<&maos_control::Assertion>,
     ) -> Result<String, RunFailure> {
         self.runs.fetch_add(1, Ordering::SeqCst);
-        let answer = format!("answer to {text}");
-        self.host.replies.lock().unwrap().insert(
-            ulid::Ulid::from_bytes(attempt_id).to_string(),
-            answer.clone(),
-        );
-        Ok(answer)
+        Ok(format!("answer to {text}"))
     }
 
     fn run_attempt(
@@ -214,7 +225,7 @@ impl World {
             },
         );
         tasks.reconcile_acceptance();
-        tasks.recover_interim().expect("recover");
+        tasks.recover(&Default::default(), false).expect("recover");
         tasks.reconcile_terminal();
         let turns = Arc::new(Turns {
             host: Arc::clone(host),
@@ -391,8 +402,13 @@ fn a_marker_that_cannot_be_set_ends_the_task_and_it_never_runs() {
         fn retire_claims(&self, t: &str, s: &str) -> Result<usize, RowError> {
             self.0.retire_claims(t, s)
         }
-        fn reply_result(&self, a: &str) -> Option<(String, u64)> {
-            self.0.reply_result(a)
+        fn write_halt_resolved(
+            &self,
+            _task_id: &str,
+            _spirit_id: &str,
+            _resolution: &str,
+        ) -> Result<RowWrite, RowError> {
+            Ok(RowWrite::Written)
         }
         fn orphan_row(&self, a: &str) -> bool {
             self.0.orphan_row(a)
@@ -711,4 +727,376 @@ fn the_acceptance_event_is_recorded_for_a_row_found_by_its_claim() {
         assert_eq!(appends(), 1, "boot {boot}");
     }
     assert!(world.store.task(&id).unwrap().unwrap().acceptance_logged);
+}
+
+/// Story 43.6 — a task ends once, and its end is published once.
+mod task_terminal {
+    use super::*;
+    use maos_task_store::{Ended, Proposal};
+
+    fn terminal_rows(host: &LogHost, id: &str) -> usize {
+        ["completed", "failed", "halted", "orphaned"]
+            .iter()
+            .map(|state| host.rows(&format!("task.{id}:{state}")))
+            .sum()
+    }
+
+    #[test]
+    fn second_terminal_is_refused_and_published_once() {
+        let world = World::new();
+        let host = world.host();
+        let (tasks, _turns) = world.boot(&host);
+        let id = tasks
+            .accept(&operator(), "probe", "once", None, None)
+            .unwrap()
+            .task_id;
+        let record = finished(&tasks, &id);
+        assert_eq!(record.state, TaskState::Completed);
+        wait_until("the terminal row", || terminal_rows(&host, &id) == 1);
+        let attempt = world.store.attempts(&id).unwrap()[0].attempt_id.clone();
+
+        let second = world
+            .store
+            .terminalize(&id, &attempt, &Proposal::failed("dispatch_refused"))
+            .unwrap();
+        assert!(matches!(second, Ended::AlreadyTerminal(_)), "{second:?}");
+        assert!(matches!(
+            world.store.fail_unstarted(&id, "spirit_unloaded").unwrap(),
+            Ended::AlreadyTerminal(_)
+        ));
+        tasks.publish(&id);
+        assert_eq!(terminal_rows(&host, &id), 1);
+        assert_eq!(tasks.get(&id).unwrap().unwrap(), record);
+    }
+
+    #[test]
+    fn a_halt_in_the_turn_wins_over_the_answer_and_its_resolution_is_logged_once() {
+        let world = World::new();
+        let host = world.host();
+        *host.halt.lock().unwrap() = Some(TaskHalt {
+            halt_id: "halt-1".into(),
+            state: "PendingResolution".into(),
+        });
+        let (tasks, _turns) = world.boot(&host);
+        let id = tasks
+            .accept(&operator(), "probe", "halted", None, None)
+            .unwrap()
+            .task_id;
+        let record = finished(&tasks, &id);
+        assert_eq!(record.state, TaskState::Halted);
+        assert_eq!(
+            record.result, None,
+            "the answer of a halted turn is not exposed"
+        );
+
+        tasks.record_halt_resolution("halt-1", "resumed").unwrap();
+        tasks
+            .record_halt_resolution("halt-1", "terminated")
+            .unwrap();
+        assert_eq!(host.rows(&format!("task.{id}:halt_resolved")), 1);
+        let view = world.store.task(&id).unwrap().unwrap();
+        assert_eq!(view.halt_resolution.as_deref(), Some("resumed"));
+        assert_eq!(view.state, maos_task_store::StoredState::Halted);
+    }
+
+    /// The operator may resolve a halt while the turn still runs, before any task names it.
+    #[test]
+    fn a_halt_resolved_before_its_task_ended_is_recorded_at_the_end() {
+        let world = World::new();
+        let host = world.host();
+        *host.halt.lock().unwrap() = Some(TaskHalt {
+            halt_id: "halt-early".into(),
+            state: "Resumed".into(),
+        });
+        *host.decision.lock().unwrap() = Some("resumed");
+        let (tasks, _turns) = world.boot(&host);
+        let id = tasks
+            .accept(&operator(), "probe", "halted", None, None)
+            .unwrap()
+            .task_id;
+        assert_eq!(finished(&tasks, &id).state, TaskState::Halted);
+        wait_until("the resolution row", || {
+            host.rows(&format!("task.{id}:halt_resolved")) == 1
+        });
+        let view = world.store.task(&id).unwrap().unwrap();
+        assert_eq!(view.halt_resolution.as_deref(), Some("resumed"));
+    }
+
+    #[test]
+    fn a_terminal_row_that_could_not_be_written_is_written_on_the_idle_tick() {
+        let world = World::new();
+        let host = world.host();
+        host.fail_terminal.store(true, Ordering::SeqCst);
+        let (tasks, _turns) = world.boot(&host);
+        let id = tasks
+            .accept(&operator(), "probe", "owed", None, None)
+            .unwrap()
+            .task_id;
+        finished(&tasks, &id);
+        assert!(!world.store.task(&id).unwrap().unwrap().terminal_logged);
+        host.fail_terminal.store(false, Ordering::SeqCst);
+        wait_until("the owed row", || {
+            world.store.task(&id).unwrap().unwrap().terminal_logged
+        });
+        assert_eq!(terminal_rows(&host, &id), 1);
+    }
+}
+
+/// Story 43.8 — boot recovery decides every task an earlier process left, from the store alone.
+mod task_recovery {
+    use super::*;
+    use maos_bin::directed_task::{RecoveryRules, RecoveryState};
+
+    /// A task an earlier process accepted and whose row is logged, of `class_id`.
+    fn accepted(world: &World, class_id: &str, requires_assertion: bool) -> String {
+        let id = world
+            .store
+            .accept(&AcceptRequest {
+                origin: "door",
+                actor: "op:alice",
+                spirit_id: "probe",
+                text: "left behind",
+                requires_assertion,
+                class_id,
+                operation_id: "op",
+                key: None,
+                limits: Limits::default(),
+            })
+            .expect("commit")
+            .task_id;
+        world.store.mark_acceptance_logged(&id).expect("marker");
+        id
+    }
+
+    /// The task left `running` with one attempt, dispatched or not.
+    fn running(world: &World, class_id: &str, marked: bool) -> String {
+        let id = accepted(world, class_id, false);
+        let attempt = world.store.begin_attempt(&id).unwrap().expect("attempt");
+        if marked {
+            assert!(world
+                .store
+                .mark_dispatching(&id, &attempt.attempt_id)
+                .unwrap());
+        }
+        id
+    }
+
+    fn registry(world: &World, host: &Arc<LogHost>) -> Arc<DirectedTasks> {
+        DirectedTasks::new(
+            host.clone(),
+            TaskStoreState::Open(Arc::clone(&world.store)),
+            TaskLimits::default(),
+        )
+    }
+
+    fn code(world: &World, id: &str) -> (maos_task_store::StoredState, Option<String>) {
+        let view = world.store.task(id).unwrap().unwrap();
+        (view.state, view.reason)
+    }
+
+    fn safe(max_dispatches: u32) -> RecoveryRules {
+        RecoveryRules {
+            replay_safe_classes: vec!["native.mira.peer_signal".into()],
+            max_dispatches,
+        }
+    }
+
+    #[test]
+    fn no_runner_still_terminalizes() {
+        use maos_task_store::StoredState::Failed;
+        let world = World::new();
+        let host = world.host();
+        let waiting = accepted(&world, "installed.probe", false);
+        let unsent = running(&world, "installed.probe", false);
+        let tasks = registry(&world, &host);
+        assert_eq!(tasks.recovery_state(), RecoveryState::Booting);
+        let report = tasks.recover(&RecoveryRules::default(), true).unwrap();
+        assert_eq!(report.abandoned, vec![unsent.clone()]);
+        assert_eq!(tasks.recovery_state(), RecoveryState::Pass1Done);
+        tasks.boot_complete(true);
+        assert_eq!(tasks.recovery_state(), RecoveryState::BootComplete);
+        for id in [waiting, unsent] {
+            assert_eq!(code(&world, &id), (Failed, Some("spirit_unloaded".into())));
+            assert_eq!(host.rows(&format!("task.{id}:failed")), 1);
+        }
+    }
+
+    #[test]
+    fn requires_assertion_never_dispatches() {
+        use maos_task_store::StoredState::Failed;
+        let world = World::new();
+        let host = world.host();
+        let id = accepted(&world, "installed.probe", true);
+        let tasks = registry(&world, &host);
+        let report = tasks.recover(&RecoveryRules::default(), true).unwrap();
+        assert_eq!(report.assertion_not_replayable, vec![id.clone()]);
+        let turns = Arc::new(Turns {
+            host: Arc::clone(&host),
+            runs: AtomicUsize::new(0),
+            row_present_at_delivery: Mutex::new(Vec::new()),
+        });
+        tasks.register("probe", turns.clone());
+        std::thread::sleep(Duration::from_millis(300));
+        assert_eq!(turns.runs.load(Ordering::SeqCst), 0);
+        assert_eq!(
+            code(&world, &id),
+            (Failed, Some("assertion_not_replayable".into()))
+        );
+    }
+
+    #[test]
+    fn a_dispatched_attempt_runs_again_only_for_a_listed_safe_class_below_the_limit() {
+        use maos_task_store::StoredState::{Accepted, Failed};
+        let world = World::new();
+        let host = world.host();
+        let safe_task = running(&world, "native.mira.peer_signal", true);
+        let unsafe_task = running(&world, "installed.probe", true);
+        let free_text = running(&world, "native.mira.peer_free_text", true);
+        let report = registry(&world, &host).recover(&safe(2), true).unwrap();
+        assert_eq!(report.rerun, vec![safe_task.clone()]);
+        assert_eq!(report.interrupted, vec![unsafe_task, free_text]);
+        assert_eq!(code(&world, &safe_task), (Accepted, None));
+
+        // Its second attempt is dispatched and lost too: the limit is reached.
+        let second = world.store.begin_attempt(&safe_task).unwrap().unwrap();
+        world
+            .store
+            .mark_dispatching(&safe_task, &second.attempt_id)
+            .unwrap();
+        let report = registry(&world, &host).recover(&safe(2), true).unwrap();
+        assert_eq!(report.retry_exhausted, vec![safe_task.clone()]);
+        assert_eq!(
+            code(&world, &safe_task),
+            (Failed, Some("retry_exhausted".into()))
+        );
+    }
+
+    #[test]
+    fn a_second_recovery_changes_nothing_and_an_unlisted_safe_class_is_not_run_again() {
+        let world = World::new();
+        let host = world.host();
+        let id = running(&world, "native.mira.peer_signal", true);
+        let first = registry(&world, &host)
+            .recover(&RecoveryRules::default(), true)
+            .unwrap();
+        assert_eq!(first.interrupted, vec![id.clone()]);
+        let before = world.store.task(&id).unwrap();
+        let second = registry(&world, &host)
+            .recover(&RecoveryRules::default(), true)
+            .unwrap();
+        assert!(second.interrupted.is_empty() && second.terminal.appended.is_empty());
+        assert_eq!(world.store.task(&id).unwrap(), before);
+        assert_eq!(host.rows(&format!("task.{id}:failed")), 1);
+    }
+
+    #[test]
+    fn a_missing_halt_resolution_is_restored_from_its_decision() {
+        let world = World::new();
+        let host = world.host();
+        let id = running(&world, "installed.probe", true);
+        let attempt = world.store.attempts(&id).unwrap()[0].attempt_id.clone();
+        world
+            .store
+            .terminalize(
+                &id,
+                &attempt,
+                &maos_task_store::decide(&maos_task_store::Evidence {
+                    halt: Some(("halt-9", "Pending")),
+                    ..Default::default()
+                }),
+            )
+            .unwrap();
+        *host.decision.lock().unwrap() = Some("terminated");
+        let report = registry(&world, &host)
+            .recover(&RecoveryRules::default(), true)
+            .unwrap();
+        assert_eq!(report.halt_resolutions_repaired, 1);
+        assert_eq!(
+            world.store.task(&id).unwrap().unwrap().halt_resolution,
+            Some("terminated".into())
+        );
+        assert_eq!(host.rows(&format!("task.{id}:halt_resolved")), 1);
+    }
+}
+
+/// Story 43.10 — an erasure is reported complete only once it is verified, and a boot finishes one a kill cut short.
+mod task_erasure {
+    use super::*;
+
+    const ACTOR: &str = "operator:single-bearer";
+
+    fn asked(tasks: &Arc<DirectedTasks>, text: &str) -> String {
+        let id = tasks
+            .accept(&operator(), "probe", text, Some(text), None)
+            .unwrap()
+            .task_id;
+        tasks.release(&id);
+        finished(tasks, &id);
+        id
+    }
+
+    #[test]
+    fn unverifiable_completion_is_refused() {
+        let world = World::new();
+        let host = world.host();
+        let (tasks, _turns) = world.boot(&host);
+        let id = asked(&tasks, "erasable");
+        // A reader holding a snapshot keeps the write-ahead log from being truncated.
+        let reader = rusqlite::Connection::open(
+            world
+                ._dir
+                .path()
+                .join("tasks")
+                .join(maos_task_store::DB_FILE),
+        )
+        .expect("a reader");
+        reader
+            .execute_batch("BEGIN; SELECT COUNT(*) FROM task;")
+            .expect("a held snapshot");
+
+        let report = tasks.erase_actor(ACTOR).expect("the intent");
+        assert_eq!(report.pending, vec![id.clone()]);
+        assert!(report.erased.is_empty());
+        assert_eq!(world.store.pending_erasures().unwrap(), vec![id.clone()]);
+
+        reader.execute_batch("COMMIT").expect("release");
+        let report = tasks.erase_actor(ACTOR).expect("the intent again");
+        assert_eq!(report.erased, vec![id]);
+        assert!(world.store.pending_erasures().unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_boot_finishes_an_erasure_before_intake_and_journals_a_task_it_ended() {
+        let world = World::new();
+        let waiting = world.commit("never dispatched");
+        let host = world.host();
+        host.log
+            .write_accepted(
+                &TaskRecord {
+                    task_id: waiting.clone(),
+                    spirit_id: "probe".to_owned(),
+                    origin: "door".to_owned(),
+                    actor: "op:alice".to_owned(),
+                    state: TaskState::Queued,
+                    result: None,
+                    halt: None,
+                    reason: None,
+                    accepted_ns: 1,
+                    ended_ns: None,
+                    operation_id: Some("op".to_owned()),
+                    replay_until_ns: None,
+                },
+                0,
+            )
+            .expect("its acceptance row");
+        world.store.mark_acceptance_logged(&waiting).unwrap();
+        world.store.begin_erasure("op:alice").expect("the intent");
+
+        let (tasks, turns) = world.boot(&world.host());
+        assert!(world.store.pending_erasures().unwrap().is_empty());
+        assert_eq!(host.rows(&format!("task.{waiting}:failed")), 1);
+        let record = tasks.get(&waiting).unwrap().unwrap();
+        assert_eq!(record.reason.as_deref(), Some("erased"));
+        assert_eq!(turns.runs.load(Ordering::SeqCst), 0, "no delivery");
+    }
 }

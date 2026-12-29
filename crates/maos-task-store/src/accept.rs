@@ -164,18 +164,17 @@ pub(crate) fn attempt(
         }
         let tombstone: Option<i64> = tx
             .query_row(
-                "SELECT expires_ns FROM tombstone WHERE scope = ?1 AND key_digest = ?2",
-                params![key.scope.as_str(), digest],
+                "SELECT MAX(expires_ns) FROM tombstone WHERE scope = ?1 AND key_digest IN (?2, ?3)",
+                params![key.scope.as_str(), digest, key.legacy_digest],
                 |row| row.get(0),
             )
-            .optional()
             .map_err(db)?;
         match tombstone {
             Some(until_ns) if until_ns > now => return Err(StoreError::KeyErased { until_ns }),
             Some(_) => {
                 tx.execute(
-                    "DELETE FROM tombstone WHERE scope = ?1 AND key_digest = ?2",
-                    params![key.scope.as_str(), digest],
+                    "DELETE FROM tombstone WHERE scope = ?1 AND key_digest IN (?2, ?3)",
+                    params![key.scope.as_str(), digest, key.legacy_digest],
                 )
                 .map_err(db)?;
             }

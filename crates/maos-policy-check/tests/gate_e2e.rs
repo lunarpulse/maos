@@ -58,7 +58,7 @@ impl World {
         Some(Self {
             dir: tempfile::tempdir().expect("tempdir"),
             analyser: Analyser {
-                binary: Some(PathBuf::from(env!("CARGO_BIN_EXE_policy-check"))),
+                binary: Some(PathBuf::from(env!("CARGO_BIN_EXE_maos-policy-check"))),
                 solver: Some(solver),
                 timeout: Duration::from_secs(300),
             },

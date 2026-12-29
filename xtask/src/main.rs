@@ -864,6 +864,10 @@ enum Commands {
         /// Release name carried in the provenance file names (`<name>.binaries.provenance...`).
         #[arg(long, default_value = "dry-run")]
         release_name: String,
+        /// A crash and model report built elsewhere, for the `--evidence` rehearsal. Without it the
+        /// rehearsal builds one, which runs the crash suite and the model checker (Story 43.14).
+        #[arg(long, requires = "evidence")]
+        okr_report: Option<String>,
     },
     /// Story 20-2: render recipes from a verified signed release.
     #[command(name = "render-packages")]
@@ -1651,6 +1655,7 @@ fn main() {
             evidence,
             evidence_phase,
             release_name,
+            okr_report,
         } => {
             let phase = match (evidence, evidence_phase.as_deref()) {
                 (true, _) => Some(release_dry_run::EvidencePhase::Rehearsal),
@@ -1666,6 +1671,7 @@ fn main() {
                 phase.map(|phase| release_dry_run::Evidence {
                     phase,
                     release_name: release_name.as_str(),
+                    okr_report: okr_report.as_deref(),
                 }),
             )
         }

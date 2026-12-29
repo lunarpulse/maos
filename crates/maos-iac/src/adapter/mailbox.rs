@@ -237,6 +237,44 @@ pub fn shell_reply_route(
     labelled_reply_route(ReplyLabel::Shell, correlation, sender, sender_pid, deadline)
 }
 
+/// Story 43.8 (K34) — whether the reply route of attempt `current` refuses a late wire reply of attempt `stale`.
+/// Only the graded crash harness asks.
+#[cfg(feature = "crash-points")]
+pub fn late_reply_is_refused(current: [u8; 16], stale: [u8; 16]) -> bool {
+    let sender = maos_spirit_abi::identity::SpiritId::from("late-reply-probe");
+    let (route, _answer) = labelled_reply_route(
+        ReplyLabel::Task,
+        current,
+        sender.clone(),
+        0,
+        Instant::now() + std::time::Duration::from_secs(60),
+    );
+    let address = |spirit_id| FrameAddress {
+        spirit_id,
+        host_id: None,
+        role: None,
+    };
+    let reply = IacFrame {
+        frame_id: stale,
+        timestamp_ns: 0,
+        logical_clock: 0,
+        from: address(sender),
+        to: smallvec::smallvec![address(SHELL_REPLY_DESTINATION.into())],
+        kind: FrameKind::TaskComplete,
+        intent: maos_domain::invariants::i1::IntentClass::Standard,
+        payload: FramePayload::TaskComplete(TaskCompletePayload {
+            result: "late".to_owned(),
+        }),
+        auto_marker: maos_domain::invariants::i3::FrameOrigin::SpiritAuto,
+        consent_envelope: None,
+        intent_lineage: maos_domain::invariants::i13::IntentLineage::new(vec![]),
+    };
+    matches!(
+        route.validate(&reply, 0, None, stale),
+        Err(ShellReplyRefusal::CorrelationMismatch)
+    )
+}
+
 /// [`shell_reply_route`] for a caller that labels its reply rows (Story 22-4).
 pub fn labelled_reply_route(
     label: ReplyLabel,
@@ -348,6 +386,10 @@ impl ShellReplyRoute {
     /// retract of it). It is derived only from the host-armed route, never from
     /// guest data, and is written only by the scoped reply path, so it tells the
     /// shell-only row apart from a frame to a real Spirit named `operator`.
+    pub(super) fn label(&self) -> ReplyLabel {
+        self.label
+    }
+
     pub(super) fn journal_correlation(&self) -> String {
         reply_correlation(self.label, self.correlation)
     }

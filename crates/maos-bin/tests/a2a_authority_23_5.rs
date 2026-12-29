@@ -42,8 +42,6 @@ struct FakeHost {
     stall_accept: std::sync::atomic::AtomicBool,
     stalled: AtomicUsize,
     stall: Gate,
-    /// No reply row is journaled for any task.
-    no_reply: std::sync::atomic::AtomicBool,
 }
 
 impl TaskHost for FakeHost {
@@ -84,15 +82,13 @@ impl TaskHost for FakeHost {
     fn retire_claims(&self, _task_id: &str, _spirit_id: &str) -> Result<usize, RowError> {
         Ok(0)
     }
-    fn reply_result(&self, _attempt_id: &str) -> Option<(String, u64)> {
-        // The journaled reply row of the attempt: a peer's task completes only on it, never on the runner's
-        // raw answer. The reply is correlated to an attempt id the test cannot know ahead, so the fake answers
-        // for any attempt once a task was accepted.
-        if self.no_reply.load(Ordering::SeqCst) {
-            return None;
-        }
-        (!self.accepted.lock().unwrap().is_empty())
-            .then(|| ("journaled answer".to_owned(), self.now_ns()))
+    fn write_halt_resolved(
+        &self,
+        _task_id: &str,
+        _spirit_id: &str,
+        _resolution: &str,
+    ) -> Result<RowWrite, RowError> {
+        Ok(RowWrite::Written)
     }
     fn orphan_row(&self, _task_id: &str) -> bool {
         false
@@ -816,22 +812,33 @@ async fn a_denial_journals_exactly_one_rupture_row_through_the_real_transparency
 }
 
 #[tokio::test]
-async fn a_peer_never_receives_the_runners_raw_answer_when_no_reply_row_exists() {
+async fn a_peer_reads_only_the_redacted_answer() {
     let w = world(limits(), true).await;
-    w.host.no_reply.store(true, Ordering::SeqCst);
     let auth = w
         .authority
         .authorize("acme", "mira", "a2a-task:send")
         .await
         .unwrap();
-    let accepted = w.authority.send_message(&auth, "x", None).unwrap().unwrap();
+    // The fake runner answers with the question, so its answer carries the secret.
+    let secret = "sk-ant-api03-canarycanarycanary";
+    let accepted = w
+        .authority
+        .send_message(&auth, secret, None)
+        .unwrap()
+        .unwrap();
     w.gate.release();
-    wait_until("the typed failure", || {
-        w.tasks.get(&accepted.task_id).unwrap().unwrap().state == TaskState::Failed
+    wait_until("the answer", || {
+        w.tasks.get(&accepted.task_id).unwrap().unwrap().state == TaskState::Completed
     });
-    let record = w.tasks.get(&accepted.task_id).unwrap().unwrap();
-    assert_eq!(record.reason.as_deref(), Some("reply_unavailable"));
-    assert_eq!(record.result, None, "the raw answer never reaches a peer");
+    let result = w
+        .tasks
+        .get(&accepted.task_id)
+        .unwrap()
+        .unwrap()
+        .result
+        .expect("a completed task has its answer");
+    assert!(result.starts_with("peer answer to <REDACTED:"), "{result}");
+    assert!(!result.contains("canary"), "{result}");
 }
 
 /// The authenticated operator a door-submitted task is accepted for (Story 24.1): the shared

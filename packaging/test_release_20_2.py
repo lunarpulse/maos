@@ -33,6 +33,13 @@ release_run = load('release_run', ROOT/'packaging/release-run.py')
 forger = load('forger', ROOT/'packaging/forge-recipe-signature.py')
 
 
+def aur_recipe():
+    """The PKGBUILD as rendered, without its architecture source block."""
+    licence = (ROOT/'packaging/licenses/cvc5-COPYING').read_text(encoding='utf-8')
+    text = (ROOT/'packaging/aur/PKGBUILD').read_text()
+    return text.replace('@ARCH_SOURCES@', '').replace('@CVC5_COPYING@', licence)
+
+
 class ReleaseControls(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
@@ -110,13 +117,19 @@ class ReleaseControls(unittest.TestCase):
         # labelled stand-in for the test only, never committed under tools/.
         evidence_verifier = self.dist/'synthetic-evidence-verifier.py'
         evidence_verifier.write_bytes(b'# synthetic stand-in for the test\n')
+        with self.assertRaisesRegex(ValueError, 'crash and model report is missing'):
+            assembly.assemble(self.dist, verifier_source=evidence_verifier)
+        (self.dist/'maos-okr-report.json').write_bytes(b'{"passed": false}\n')
+        with self.assertRaisesRegex(ValueError, 'does not say passed'):
+            assembly.assemble(self.dist, verifier_source=evidence_verifier)
+        (self.dist/'maos-okr-report.json').write_bytes(b'{"passed": true}\n')
         assembly.assemble(self.dist, verifier_source=evidence_verifier)
         manifest = (self.dist/'SHA256SUMS-packages').read_bytes()
         self.sign(manifest)
         names = [line.split('  ')[1] for line in manifest.decode().splitlines()]
         self.assertIn('maos-verify-evidence.py', names)
         verifier.verify(self.dist, self.pubkey, names, sums=('SHA256SUMS',))
-        for name in ['verify-release.py', 'maos-verify-evidence.py', 'maos.rb', 'PKGBUILD', 'maos.spec', 'debian-recipes.tar.gz']:
+        for name in ['verify-release.py', 'maos-verify-evidence.py', 'maos-okr-report.json', 'maos.rb', 'PKGBUILD', 'maos.spec', 'debian-recipes.tar.gz']:
             with self.subTest(asset=name):
                 original = (self.dist/name).read_bytes()
                 (self.dist/name).write_bytes(original+b'changed asset')
@@ -187,7 +200,7 @@ class ReleaseControls(unittest.TestCase):
         statements = [line.strip() for line in workflow.read_text().splitlines()
                       if line.strip().startswith(('pattern = ', 'text, count=re.subn('))]
         self.assertEqual(len(statements), 2)
-        recipe = (ROOT/'packaging/aur/PKGBUILD').read_text().replace('@ARCH_SOURCES@', '')
+        recipe = aur_recipe()
         context = {'route': 'arch', 'text': recipe, 're': re}
         exec(compile(ast.parse('\n'.join(statements)), str(workflow), 'exec'), context)
         self.assertEqual(context['count'], 1)
@@ -202,7 +215,7 @@ class ReleaseControls(unittest.TestCase):
     def test_hosted_2_arch_prepare_materializes_all_symlinked_binaries(self):
         names = [name+'-linux-amd64' for name in
                  ['maos', 'maosctl', 'maos-spirit', 'maos-registry-server',
-                  'maos-wasm-runner']]
+                  'maos-wasm-runner', 'maos-policy-check', 'maos-cvc5']]
         cache = self.dist/'cache'
         stage = self.dist/'src'
         cache.mkdir()
@@ -222,8 +235,8 @@ class ReleaseControls(unittest.TestCase):
         (stage/'SHA256SUMS.ed25519').write_bytes(signature)
         with self.assertRaisesRegex(ValueError, 'not a regular artifact'):
             verifier.verify(stage, self.pubkey, names)
-        recipe = (ROOT/'packaging/aur/PKGBUILD').read_text()
-        (stage/'PKGBUILD').write_text(recipe.replace('@ARCH_SOURCES@', '').replace('@PUBKEY@', self.pubkey))
+        recipe = aur_recipe()
+        (stage/'PKGBUILD').write_text(recipe.replace('@PUBKEY@', self.pubkey))
         shutil.copyfile(ROOT/'packaging/verify-release.py', stage/'verify-release.py')
         environment = os.environ.copy()
         environment['PATH'] = str(pathlib.Path(sys.executable).parent)+':'+environment['PATH']
@@ -346,7 +359,10 @@ git -c user.useConfigOnly=true var GIT_COMMITTER_IDENT
         values.update(VERSION='0.1.0-alpha.1',
                       BASE_URL='https://github.com/lunarpulse/maos/releases/download/v0.1.0-alpha.1',
                       BREW_RELEASES='    "linux-amd64" => %w[\n'+
-                      '\n'.join('      '+'a'*64 for _ in range(5))+'\n    ],')
+                      '\n'.join('      '+'a'*64 for _ in range(7))+'\n    ],',
+                      CVC5_COPYING_INDENTED=''.join(
+                          '      '+line+'\n' if line.strip() else '\n'
+                          for line in (ROOT/'packaging/licenses/cvc5-COPYING').read_text(encoding='utf-8').splitlines()))
         for name, value in values.items():
             formula = formula.replace('@'+name+'@', value)
         self.assertNotRegex(formula, r'@[A-Z_]+@')
@@ -354,7 +370,7 @@ git -c user.useConfigOnly=true var GIT_COMMITTER_IDENT
             if not line.lstrip().startswith(('url ', 'homepage ')):
                 self.assertLessEqual(len(line), 118, f'line {number}: {line}')
         self.assertIn('    pubkey = "'+'a'*64+'"', formula)
-        self.assertIn('"--pubkey", pubkey, *names.map', formula)
+        self.assertIn('"--pubkey", pubkey, *[*names, "maos-cvc5"].map', formula)
 
     def test_hosted_4_brew_sets_executable_mode_without_changing_signed_bytes(self):
         formula = (ROOT/'packaging/homebrew/maos.rb').read_text()
@@ -363,10 +379,11 @@ git -c user.useConfigOnly=true var GIT_COMMITTER_IDENT
         self.assertIsNotNone(chmod)
         self.assertLess(formula.index('names.each { |name| bin.install'), chmod.start())
         self.assertIn('skip_clean "bin/maos", "bin/maosctl", "bin/maos-spirit", '
-                      '"bin/maos-registry-server", "bin/maos-wasm-runner"', formula)
+                      '"bin/maos-registry-server", "bin/maos-wasm-runner",\n'
+                      '             "bin/maos-policy-check", "libexec/maos/cvc5"', formula)
         names = re.search(r'^    names = %w\[([^\]]+)\]', formula, flags=re.M)[1].split()
         self.assertEqual(names, ['maos', 'maosctl', 'maos-spirit', 'maos-registry-server',
-                                 'maos-wasm-runner'])
+                                 'maos-wasm-runner', 'maos-policy-check'])
         paths = [self.dist/name for name in names]
         hashes = {}
         for path in paths:

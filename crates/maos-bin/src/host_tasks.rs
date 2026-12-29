@@ -35,8 +35,7 @@ use std::path::Path;
 pub const DEFAULT_REPLAY_WINDOW_DAYS: u64 = 7;
 pub const DEFAULT_RESULT_RETENTION_DAYS: u64 = 30;
 pub const DEFAULT_MAX_STORE_BYTES: u64 = 1 << 30;
-/// Attempts of one task that may have been dispatched, unless the Host file says otherwise.
-pub const DEFAULT_MAX_DISPATCHES: u32 = 2;
+pub use crate::task_attempt::DEFAULT_MAX_DISPATCHES;
 /// The most `max_dispatches` may be: a task that needs more has a different problem.
 pub const MAX_DISPATCHES_CAP: u32 = 16;
 /// The smallest store the Host accepts: below this the schema alone would fill it.
@@ -156,6 +155,9 @@ impl TasksSettings {
         let mut config = maos_task_store::StoreConfig::new(dir);
         config.max_store_bytes = self.max_store_bytes;
         config.replay_window_ns = self.replay_window_ns();
+        config.result_retention_ns = i64::try_from(self.result_retention_days)
+            .unwrap_or(i64::MAX)
+            .saturating_mul(DAY_NS);
         config
     }
 }

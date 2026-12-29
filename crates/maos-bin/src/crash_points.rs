@@ -28,11 +28,38 @@ pub const ATTEMPT_AFTER_BEGIN_COMMIT: &str = "attempt.after_begin_commit";
 pub const ATTEMPT_SECOND_BEGIN_COMMIT: &str = "attempt.second_begin_commit";
 /// Kill point (story 43.5): after `mark_dispatching` committed and synced and before the router or `handle_task` is called.
 pub const DISPATCH_AFTER_MARKER: &str = "dispatch.after_marker";
-/// Kill point (story 43.5): as [`DISPATCH_AFTER_MARKER`]; the harness then expires the log segment holding the
-/// assignment row before it restarts the Host.
+/// Kill point (story 43.5): a marked dispatch whose assignment row is written and delivered; the harness then expires
+/// the log segment holding that row before it restarts the Host.
 pub const DISPATCH_AFTER_MARKER_THEN_EXPIRY: &str = "dispatch.after_marker_then_expiry";
 /// Kill point (story 43.5): after the second `mark_dispatching` of one task committed, before delivery.
 pub const ATTEMPT_SECOND_DISPATCH_MARKER_COMMIT: &str = "attempt.second_dispatch_marker_commit";
+/// Kill point (story 43.6): the turn returned an answer (its reply row is appended) and nothing is committed.
+pub const REPLY_AFTER_REPLY_ROW: &str = "reply.after_reply_row";
+/// Kill point (story 43.6): the terminal commit is durable and its terminal row is not yet appended.
+pub const TERMINAL_AFTER_COMMIT: &str = "terminal.after_commit";
+/// Kill point (story 43.6): the terminal row committed and `terminal_logged` is not yet set; armed `event=terminal`.
+pub const AUDIT_TERMINAL_ROW_AFTER_COMMIT: &str = "audit.terminal_row.after_commit";
+/// Kill point (story 43.6): `terminal_logged` is set and nobody has been woken.
+pub const PUBLISH_AFTER_MARKER: &str = "publish.after_marker";
+/// Input point (story 43.8, K34): while a later attempt finishes, the Host is handed an earlier attempt's late wire
+/// reply and stale terminal proposal. Nothing is killed.
+pub const TERMINAL_STALE_ATTEMPT: &str = "terminal.stale_attempt";
+/// Kill point (story 43.10): after the erase intent transaction committed.
+pub const ERASE_AFTER_INTENT: &str = "erase.after_intent";
+/// Kill point (story 43.10): after the sealed content and the wrapped key are deleted.
+pub const ERASE_AFTER_CONTENT_DELETE: &str = "erase.after_content_delete";
+/// Kill point (story 43.10): after the transaction that replaced the mappings by tombstones committed.
+pub const ERASE_AFTER_MAPPING_DELETE_AND_TOMBSTONE: &str =
+    "erase.after_mapping_delete_and_tombstone";
+/// Kill point (story 43.10): after both erase transactions, before the write-ahead log is truncated.
+pub const ERASE_BEFORE_WAL_TRUNCATE: &str = "erase.before_wal_truncate";
+/// Kill point (story 43.10): after an erasure was recorded complete.
+pub const ERASE_AFTER_COMPLETE: &str = "erase.after_complete";
+/// Input point (story 43.10, K38): a finished turn waits, before its terminal commit, until its task has been erased,
+/// and then offers its late result. Nothing is killed.
+pub const ERASE_LIVE_TASK: &str = "erase.live_task";
+/// Kill point (story 43.8): after the first task of recovery pass 1 is handled and before the second.
+pub const RECOVERY_MID_PASS: &str = "recovery.mid_pass";
 /// Kill point (story 43.5): while the runner executes the turn, after the assignment was delivered.
 pub const RUNNER_MID_TURN: &str = "runner.mid_turn";
 

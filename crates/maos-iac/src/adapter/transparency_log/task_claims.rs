@@ -23,7 +23,7 @@
 
 use maos_domain::invariants::i3::FrameOrigin;
 use rusqlite::functions::FunctionFlags;
-use rusqlite::{params, Connection, OptionalExtension as _, TransactionBehavior};
+use rusqlite::{params, Connection, OptionalExtension as _, Transaction, TransactionBehavior};
 
 use super::{wall_clock_now_ns, FrameKind, TransparencyLogAdapter, FRAME_ROW_INSERT_SQL};
 
@@ -31,7 +31,7 @@ use super::{wall_clock_now_ns, FrameKind, TransparencyLogAdapter, FRAME_ROW_INSE
 const CLAIMS_SQL: &str = "\
 CREATE TABLE IF NOT EXISTS transparency_log_task_events (
     task_id       TEXT    NOT NULL,
-    event_kind    TEXT    NOT NULL CHECK (event_kind IN ('accepted', 'terminal', 'store_opened')),
+    event_kind    TEXT    NOT NULL CHECK (event_kind IN ('accepted', 'terminal', 'store_opened', 'halt_resolved')),
     frame_id      BLOB    NOT NULL,
     committed_ns  INTEGER NOT NULL,
     counted_bytes INTEGER NOT NULL DEFAULT 0,
@@ -54,7 +54,43 @@ pub const CLAIM_OVERHEAD_BYTES: i64 = 40;
 /// of `maos_tlog_writer()`), or the in-memory test connection, which registers the function itself through
 /// [`register_writer_for_memory`].
 pub(super) fn ensure_claims(conn: &Connection) -> rusqlite::Result<()> {
+    widen_claim_kinds(conn)?;
     conn.execute_batch(CLAIMS_SQL)
+}
+
+/// A log written before `halt_resolved` existed holds the claim table with a narrower `CHECK`, which SQLite cannot
+/// alter in place: copy it into the current shape, in one transaction, so every claim survives or nothing changes.
+fn widen_claim_kinds(conn: &Connection) -> rusqlite::Result<()> {
+    let narrow = || {
+        conn.query_row(
+            "SELECT instr(sql, '''halt_resolved''') = 0 FROM sqlite_master
+             WHERE type = 'table' AND name = 'transparency_log_task_events'",
+            [],
+            |row| row.get::<_, bool>(0),
+        )
+        .optional()
+        .map(|found| found == Some(true))
+    };
+    if !narrow()? {
+        return Ok(());
+    }
+    let tx = Transaction::new_unchecked(conn, TransactionBehavior::Immediate)?;
+    // Asked again under the write lock: another opener may have done it meanwhile.
+    if !narrow()? {
+        return Ok(());
+    }
+    // The triggers would follow the renamed table and keep their names from being created on the new one.
+    tx.execute_batch(
+        "DROP TRIGGER IF EXISTS transparency_log_task_events_immutable;
+         DROP TRIGGER IF EXISTS transparency_log_task_events_retire_only;
+         ALTER TABLE transparency_log_task_events RENAME TO transparency_log_task_events_narrow;",
+    )?;
+    tx.execute_batch(CLAIMS_SQL)?;
+    tx.execute_batch(
+        "INSERT INTO transparency_log_task_events SELECT * FROM transparency_log_task_events_narrow;
+         DROP TABLE transparency_log_task_events_narrow;",
+    )?;
+    tx.commit()
 }
 
 /// The in-memory constructor's stand-in for the opener's registration, so a retirement can delete there. Test
@@ -76,6 +112,7 @@ pub enum TaskEventKind {
     Accepted,
     Terminal,
     StoreOpened,
+    HaltResolved,
 }
 
 impl TaskEventKind {
@@ -85,6 +122,7 @@ impl TaskEventKind {
             Self::Accepted => "accepted",
             Self::Terminal => "terminal",
             Self::StoreOpened => "store_opened",
+            Self::HaltResolved => "halt_resolved",
         }
     }
 }
@@ -309,6 +347,23 @@ impl TransparencyLogAdapter {
             )
             .map_err(|_| TaskLogError::ClaimsUnreadable)?;
         Ok(u64::try_from(count).unwrap_or(0))
+    }
+
+    /// Every claim as `(task id, claim kind)`, for the boot's out-of-step check.
+    ///
+    /// # Errors
+    /// [`TaskLogError::ClaimsUnreadable`].
+    pub fn task_claims(&self) -> Result<Vec<(String, String)>, TaskLogError> {
+        let inner = self.inner.lock();
+        let mut statement = inner
+            .conn
+            .prepare("SELECT task_id, event_kind FROM transparency_log_task_events")
+            .map_err(|_| TaskLogError::ClaimsUnreadable)?;
+        let claims = statement
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+            .and_then(|rows| rows.collect::<Result<Vec<_>, _>>())
+            .map_err(|_| TaskLogError::ClaimsUnreadable)?;
+        Ok(claims)
     }
 
     /// Step 2 of claim retirement: in one transaction delete every claim of `task_id`, release exactly the bytes

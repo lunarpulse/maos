@@ -5372,6 +5372,21 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             );
             std::process::exit(75);
         }
+        // Story 43.11 — nor does a daemon start over a store that is out of step: the operator restores the
+        // matching pair.
+        if let (true, maos_bin::directed_task::TaskStoreState::Refused(error)) =
+            (intake_daemon, &booted.state)
+        {
+            let out_of_step = matches!(error, maos_task_store::StoreError::OutOfStep(_))
+                || error.to_string().contains("the sidecar marker names store");
+            if out_of_step {
+                eprintln!(
+                    "maos serve: task_store_out_of_step: {error}; restore the task store, the log, the signer \
+                     state and the sealing key from one backup and start again"
+                );
+                std::process::exit(78);
+            }
+        }
         eprintln!(
             "maos: task store: custody {}, {} legacy task(s) imported, {} accepted by an older binary since the cutover",
             booted.custody,
@@ -5390,42 +5405,36 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 maos_bin::directed_task::TaskLimits::default(),
             ),
         );
-        // The interim boot rule, until story 43.8: a task left running is failed
-        // `interrupted_effect_unknown` and never delivered again; an accepted one waits for its Spirit.
-        // A recovery that fails refuses intake for the rest of the process (the registry holds the error).
+        // Boot recovery, pass 1 (story 43.8): before any intake and before any Spirit registers. Only the root the
+        // Host file describes repairs the log rows an earlier process owed. A recovery that fails refuses intake for
+        // the rest of the process (the registry holds the error).
         if intake_open {
-            // Only the root the Host file describes repairs the log rows of the tasks an earlier process
-            // accepted: acceptance rows first (a task is queued only with its marker), then, after the
-            // interim recovery has ended what it ends, the terminal rows and the claims due for retirement.
-            let repairs_log = host_boot.is_some();
-            if repairs_log {
-                let report = registry.reconcile_acceptance();
-                eprintln!(
-                    "maos: task log: {} acceptance row(s) written, {} already present, {} deferred",
-                    report.appended.len(),
-                    report.already.len(),
-                    report.deferred.len()
-                );
-            }
-            match registry.recover_interim() {
+            let rules = host_boot
+                .as_ref()
+                .map(|(host, _)| maos_bin::directed_task::RecoveryRules {
+                    replay_safe_classes: host.tasks().replay_safe_classes.clone(),
+                    max_dispatches: host.tasks().max_dispatches,
+                })
+                .unwrap_or_default();
+            match registry.recover(&rules, host_boot.is_some()) {
                 Ok(report) => eprintln!(
-                    "maos: task recovery: {} interrupted (never redelivered), {} failed assertion_not_replayable",
+                    "maos: task recovery: {} acceptance and {} terminal row(s) written, {} abandoned, {} to run \
+                     again, {} interrupted, {} retry_exhausted, {} assertion_not_replayable, claims retired for {} \
+                     task(s), {} resolution annotation(s) repaired",
+                    report.acceptance.appended.len(),
+                    report.terminal.appended.len(),
+                    report.abandoned.len(),
+                    report.rerun.len(),
                     report.interrupted.len(),
-                    report.assertion_not_replayable.len()
+                    report.retry_exhausted.len(),
+                    report.assertion_not_replayable.len(),
+                    report.terminal.retired.len(),
+                    report.halt_resolutions_repaired
                 ),
                 Err(error) => eprintln!(
                     "maos: task recovery failed ({}): {error}; the store refuses asks for this run",
                     error.code()
                 ),
-            }
-            if repairs_log {
-                let report = registry.reconcile_terminal();
-                eprintln!(
-                    "maos: task log: {} terminal row(s) written, {} deferred, claims retired for {} task(s)",
-                    report.appended.len(),
-                    report.deferred.len(),
-                    report.retired.len()
-                );
             }
         }
         // Only a daemon runs the tasks an earlier process accepted: `maos serve` and the cohort daemon.
@@ -5436,9 +5445,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         );
         Some(registry)
     };
-    if let (Some(door), false, Some(registry)) = (
+    // A door that serves intake reads and replays every task it acknowledged, whatever the cast holds now.
+    if let (Some(door), true, Some(registry)) = (
         operator_door_port.as_ref(),
-        installed_manifests.is_empty(),
+        intake_open || !installed_manifests.is_empty(),
         task_registry.as_ref(),
     ) {
         door.set_directed_tasks(Arc::clone(registry));
@@ -5514,7 +5524,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // one below: a task accepted for a Spirit with no pump can never run and ends `spirit_unloaded` now.
     if run_args.is_none() {
         if let Some(registry) = task_registry.as_ref() {
-            registry.settle_slotless(host_boot.is_some());
+            registry.boot_complete(host_boot.is_some());
         }
     }
     let mut yank_poller_task = {
@@ -7588,7 +7598,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 }
                 // The native Spirit and every installed member have registered.
                 if let Some(registry) = task_registry.as_ref() {
-                    registry.settle_slotless(host_boot.is_some());
+                    registry.boot_complete(host_boot.is_some());
                 }
                 Ok(())
                 }
@@ -9277,7 +9287,31 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                     .ok_or("ForgetOutcome must be object")?
                     .extend(fields.clone());
             }
-            if body["frame_sweep_status"] == "pending" {
+            // Story 43.10 — what the principal's own directed tasks hold goes too; a legal hold keeps it.
+            let mut tasks_pending = false;
+            if matches!(outcome, maos_domain::memory::ForgetOutcome::Erased { .. }) {
+                let erased = match maos_domain::operator_door::maos_home() {
+                    Ok(Some(home)) => {
+                        maos_bin::directed_task::erase_offline(&home, principal.trim())
+                            .map_err(|error| error.to_string())
+                    }
+                    Ok(None) => Ok(Default::default()),
+                    Err(error) => Err(error.to_string()),
+                };
+                match erased {
+                    Ok(report) => {
+                        tasks_pending = !report.pending.is_empty();
+                        body["tasks"] = serde_json::json!({
+                            "erased": report.erased.len(), "pending": report.pending.len()
+                        });
+                    }
+                    Err(error) => {
+                        tasks_pending = true;
+                        body["tasks"] = serde_json::json!({ "error": error });
+                    }
+                }
+            }
+            if body["frame_sweep_status"] == "pending" || tasks_pending {
                 body["outcome"] = serde_json::json!("pending");
                 println!("{body}");
                 std::process::exit(5);

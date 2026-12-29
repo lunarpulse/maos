@@ -231,7 +231,7 @@ jobs:
         id: check-log-openers
         if: ${{ !cancelled() && steps.build-xtask.outcome == 'success' }}
         run: cargo run -p xtask -- check-log-openers --json
-      # E43 story 43.1 — `check-trace` over the committed sample trace and a trace of a real run of the task store (the graded crash-harness traces join when story 43.14, the owner of the frozen crash suite's run on the release tree, adds that CI job; until then `cargo test -p maos-bin --features crash-points --test task_crash -- --ignored` writes them under `traces/` for a local `check-trace`): the event order of a task run against the precedence
+      # E43 story 43.1 — `check-trace` over the committed sample trace and a trace of a real run of the task store (the graded crash-harness traces are checked by the `task-crash-suite` job): the event order of a task run against the precedence
       # table of the ordering model in `docs/formal/`. It validates only the traces it is given; its unit tests (a reversed
       # trace per edge) run in `workspace-test-suite`. Real suite traces are added from story 43.2 on. Hermetic.
       - name: check-trace
@@ -3705,6 +3705,37 @@ jobs:
           scripts/check-release-no-crash-points.sh --self-test
           scripts/check-release-no-crash-points.sh --build
 
+  # E43 story 43.14 — the frozen crash suite on real Hosts: every case of `task-crash-v1` graded on a `crash-points`
+  # build, the ordering traces of those runs checked, and the results kept for the release report. Offline after the
+  # build: the Hosts use replay cassettes and loopback peers.
+  task-crash-suite:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@v1
+        with:
+          toolchain: stable
+          targets: wasm32-wasip2
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ hashFiles('**/Cargo.lock') }}
+      - name: Build the fixtures the Hosts run
+        run: cargo run --locked -p xtask -- build-test-fixtures
+      - name: Run the graded crash suite
+        run: cargo test --locked -p maos-bin --features crash-points --test task_crash -- --ignored
+      - name: Grade all frozen cases as one run (story 43.15)
+        run: packaging/grade-crash-suite.sh target/task-crash-merged target/tmp/task-crash-graded/graded-report.json
+      - name: check-trace over the suite's traces
+        run: cargo run --locked -p xtask -- check-trace target/tmp/task-crash-graded/*/traces/*.jsonl --json
+      - name: Keep the results for the release report
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: task-crash-results
+          path: target/tmp/task-crash-graded
+          if-no-files-found: error
+
   # Story 10.1b AC2 — OWASP freeze hash-check: SHA-256 from gate-registry.toml.
   # Hash stored in the invariant-locked registry so any OWASP doc edit requires
   # a registry update, which is auditable and protected by review.
@@ -5287,6 +5318,8 @@ jobs:
         run: python3 packaging/test_release_20_2.py
       - name: Execute release evidence negative controls (Story 36.7)
         run: python3 packaging/test_release_evidence_36_7.py
+      - name: Execute the crash and model report controls (Story 43.14)
+        run: python3 packaging/test_okr_report_43_14.py
       - name: Execute the real-run share step and its planted corrupted row (Story 36.3, E36-REQ-58)
         run: python3 packaging/test_evidence_real_run_36_3.py
       - name: Run the shipped release verifier over a complete dist with the real-run record (Story 36.3)
@@ -5338,7 +5371,10 @@ jobs:
         run: |
           set -euo pipefail
           stage="$RUNNER_TEMP/evidence-rehearsal"
-          cargo run --locked -p xtask -- release-dry-run --targets ${{ matrix.target }} --json --evidence --dist-dir "$stage"
+          # This job rehearses the release mechanics, not the crash and model report: its inputs take the crash suite and
+          # the model checker, which `release.yml` runs. A labelled stand-in takes the report's place here.
+          printf '{"schema":"maos.okr-report.v1","passed":true,"stand_in":"release mechanics rehearsal; no suite ran"}\n' > "$RUNNER_TEMP/okr-report.json"
+          cargo run --locked -p xtask -- release-dry-run --targets ${{ matrix.target }} --json --evidence --dist-dir "$stage" --okr-report "$RUNNER_TEMP/okr-report.json"
           chmod +x "$stage/maosctl-${{ matrix.suffix }}"
           pubkey="$("$stage/maosctl-${{ matrix.suffix }}" release-pubkey)"
           # E36-REQ-52: the verifier needs no network. Both runs happen in a network-less namespace.
@@ -5376,7 +5412,7 @@ jobs:
       - run: sudo apt-get update && sudo apt-get install -y strace python3-cryptography
       - name: Boot and replay inside an isolated network namespace
         run: |
-          python3 packaging/verify-release.py --directory dist --pubkey bedd2ba634da724027983f369149f108541f43e624a846438c01452ca7f469e7 maos-linux-amd64 maosctl-linux-amd64 maos-spirit-linux-amd64 maos-registry-server-linux-amd64 maos-wasm-runner-linux-amd64
+          python3 packaging/verify-release.py --directory dist --pubkey bedd2ba634da724027983f369149f108541f43e624a846438c01452ca7f469e7 maos-linux-amd64 maosctl-linux-amd64 maos-spirit-linux-amd64 maos-registry-server-linux-amd64 maos-wasm-runner-linux-amd64 maos-policy-check-linux-amd64 maos-cvc5-linux-amd64
           chmod +x dist/maos-linux-amd64
           bash tests/air-gap-netns-corroborate.sh "$PWD/dist/maos-linux-amd64" "$RUNNER_TEMP/netns"
       - uses: actions/upload-artifact@v4
@@ -5786,8 +5822,8 @@ jobs:
       - name: policy-check runs with no network (E43 43.12 offline proof)
         run: |
           set -euo pipefail
-          cargo build --locked -p maos-policy-check --bin policy-check
-          POLICY_CHECK="$PWD/target/debug/policy-check" UNSHARE_CMD="sudo -E unshare -n" \
+          cargo build --locked -p maos-policy-check --bin maos-policy-check
+          POLICY_CHECK="$PWD/target/debug/maos-policy-check" UNSHARE_CMD="sudo -E unshare -n" \
             scripts/policy-toolchain.sh offline-proof
       - name: Observe all three telemetry air-gap controls (no green skips)
         run: |
@@ -6150,6 +6186,8 @@ jobs:
       - formal-model-check
       # E43 story 43.2 — the release Host carries no crash point; a skipped job is not success.
       - release-no-crash-points
+      # E43 story 43.14 — the frozen crash suite on real Hosts; a skipped job is not success.
+      - task-crash-suite
       - workspace-test-suite
       # Story 20-12 AC4 — the budget gate over the workspace junit; `expensive-tests` is the one job that runs the
       # registered expensive tests and is a plain `aggregate` need again (returned from ci-nightly.yml for GA).
@@ -6518,6 +6556,8 @@ jobs:
       - formal-model-check
       # E43 story 43.2 — the release Host carries no crash point; a skipped job is not success.
       - release-no-crash-points
+      # E43 story 43.14 — the frozen crash suite on real Hosts; a skipped job is not success.
+      - task-crash-suite
       - workspace-test-suite
       - release-dry-run
       - air-gap-netns-witness

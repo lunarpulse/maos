@@ -6,7 +6,7 @@ suffix=$3
 scratch=$(mktemp -d /tmp/maos-deb.XXXXXX)
 trap 'rm -rf "$scratch"' EXIT
 pubkey=$(python3 -c 'import pathlib,re,sys; print(re.search(r"RELEASE_PUBKEY := ([0-9a-f]{64})",pathlib.Path(sys.argv[1],"recipes/debian/rules").read_text())[1])' "$dist")
-python3 packaging/verify-release.py --directory "$dist" --pubkey "$pubkey" "maos-$suffix" "maosctl-$suffix" "maos-spirit-$suffix" "maos-registry-server-$suffix" "maos-wasm-runner-$suffix"
+python3 packaging/verify-release.py --directory "$dist" --pubkey "$pubkey" "maos-$suffix" "maosctl-$suffix" "maos-spirit-$suffix" "maos-registry-server-$suffix" "maos-wasm-runner-$suffix" "maos-policy-check-$suffix" "maos-cvc5-$suffix"
 sudo dpkg -i "$package"
 version=$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml","rb"))["workspace"]["package"]["version"])')
 maos --version | tee "$scratch/version"
@@ -79,7 +79,7 @@ for row in receipt['roots']:
         assert not pathlib.Path(row['path']).exists(), row
 PY
 sudo dpkg -r maos
-for bin in maos maosctl maos-spirit maos-registry-server maos-wasm-runner; do
+for bin in maos maosctl maos-spirit maos-registry-server maos-wasm-runner maos-policy-check; do
   if [[ -e "/usr/bin/$bin" ]]; then
     echo "still present after dpkg -r: /usr/bin/$bin" >&2; ls -l "/usr/bin/$bin" >&2; exit 1
   fi

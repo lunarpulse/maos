@@ -144,6 +144,65 @@ pub struct TaskView {
     /// The sealed request is still held (it is nulled in the terminal transaction).
     pub has_request: bool,
     pub has_result: bool,
+    /// Attempts begun, and how many of them may have been dispatched.
+    pub attempts_started: u32,
+    pub dispatches_possible: u32,
+    /// Annotations on an ended task: how its halt was resolved, and the word already served outside.
+    pub halt_resolution: Option<String>,
+    pub outside_word: Option<String>,
+}
+
+/// How a halt that ended a task was resolved (the closed set of `task_halt_resolution`).
+pub const HALT_RESOLUTIONS: [&str; 3] = ["terminated", "resumed", "overridden"];
+
+/// Story 39.1's `settled_word_codes`: the only words `settle_outside_word` accepts, `completed` or
+/// `<class>:<reason>`. Adding one is a change of that contract.
+pub const REJECTED_WORD_REASONS: [&str; 6] = [
+    "accept_audit_unavailable",
+    "assertion_not_replayable",
+    "dispatch_refused",
+    "peer_origin_unsupported",
+    "spirit_unloaded",
+    "spirit_quarantined",
+];
+pub const FAILED_WORD_REASONS: [&str; 22] = [
+    "interrupted_effect_unknown",
+    "interrupted_after_reply",
+    "retry_exhausted",
+    "dispatch_evidence_unavailable",
+    "legacy_interrupted",
+    "session_ended",
+    "reply_unavailable",
+    "deadline_exceeded",
+    "session_changed",
+    "no_answer",
+    "invalid_task",
+    "inference_refused",
+    "memory_refused",
+    "halt_refused",
+    "extraction_abstained",
+    "erased",
+    "spirit_unloaded",
+    "spirit_quarantined",
+    "orphaned",
+    "halt_accepted",
+    "halt_released_task_ended",
+    "halt_state_unknown",
+];
+/// The two words of a state or reason the table of story 39.1 does not know.
+pub const UNMAPPED_WORDS: [&str; 2] = ["failed:unmapped_state", "failed:unmapped_reason"];
+
+/// Whether `word` is one of [`REJECTED_WORD_REASONS`], [`FAILED_WORD_REASONS`] or `completed`.
+#[must_use]
+pub fn is_settled_word(word: &str) -> bool {
+    match word.split_once(':') {
+        None => word == "completed",
+        Some(("rejected", reason)) => REJECTED_WORD_REASONS.contains(&reason),
+        Some(("failed", reason)) => {
+            FAILED_WORD_REASONS.contains(&reason) || UNMAPPED_WORDS.contains(&word)
+        }
+        Some(_) => false,
+    }
 }
 
 /// One ledger row: ids and codes only, never text.
@@ -158,8 +217,9 @@ pub struct LedgerRow {
 /// The closed set of codes a task's `failed` (or `orphaned`) reason may be: the reasons of the epic's outcome
 /// vocabulary, `peer_origin_unsupported` (the refusal of a peer task whose Spirit cannot take one), and the eight typed reasons
 /// runners produced before the store. The store writes no other text into `task.reason` or `ledger.terminal_code`.
-pub const FAILURE_REASONS: [&str; 21] = [
+pub const FAILURE_REASONS: [&str; 22] = [
     "interrupted_effect_unknown",
+    "interrupted_after_reply",
     "retry_exhausted",
     "accept_audit_unavailable",
     "dispatch_evidence_unavailable",

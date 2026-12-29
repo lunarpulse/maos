@@ -22,7 +22,7 @@ use maos_bin::verify::{sign, verify_report};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
-const LEGS: [&str; 22] = [
+const LEGS: [&str; 24] = [
     "invariant.i1",
     "invariant.i2",
     "invariant.i3",
@@ -42,6 +42,8 @@ const LEGS: [&str; 22] = [
     "claim.hole3.metering",
     "claim.hole5.launch_parity",
     "claim.hole2.operator",
+    "claim.hole6.door_idempotency",
+    "claim.hole7.a2a_message_id",
     "corpus.inventory",
     "corpus.enforcement",
     "audit.bundle",
@@ -244,12 +246,14 @@ fn legs_of(payload: &Value) -> Vec<(String, String)> {
         .collect()
 }
 
-/// A build without `network` has no Host file loader and no TLS listener to exercise, so
-/// `claim.hole2.operator` has no evidence there: its honest verdict is SKIPPED, never PASS.
+/// A build without `network` has no Host file loader, no TLS listener and no A2A authority to exercise, so these two
+/// legs have no evidence there: their honest verdict is SKIPPED, never PASS.
 const NETWORK: bool = cfg!(feature = "network");
 
-/// The verdict `claim.hole2.operator` gives in this build when its skip is allowed.
-fn hole2_allowed_verdict() -> &'static str {
+const NETWORK_LEGS: [&str; 2] = ["claim.hole2.operator", "claim.hole7.a2a_message_id"];
+
+/// The verdict a leg of [`NETWORK_LEGS`] gives in this build when its skip is allowed.
+fn network_leg_verdict() -> &'static str {
     if NETWORK {
         "PASS"
     } else {
@@ -258,11 +262,13 @@ fn hole2_allowed_verdict() -> &'static str {
 }
 
 /// The skips every run of this fixture allows. The fixture does not install the confined probe;
-/// a build without `network` cannot judge the operator door at all.
+/// a build without `network` cannot judge the operator door or the A2A authority at all.
 fn allow_enforcement() -> Vec<&'static str> {
     let mut allowed = vec!["--allow-skip", "corpus.enforcement"];
     if !NETWORK {
-        allowed.extend(["--allow-skip", "claim.hole2.operator"]);
+        for leg in NETWORK_LEGS {
+            allowed.extend(["--allow-skip", leg]);
+        }
     }
     allowed
 }
@@ -286,8 +292,8 @@ fn signed_inventory() {
         let verdict = run.verdict(id);
         if id == "corpus.enforcement" {
             assert_eq!(verdict, "SKIPPED(allowed)", "{id}");
-        } else if id == "claim.hole2.operator" {
-            assert_eq!(verdict, hole2_allowed_verdict(), "{id}:\n{}", run.stdout);
+        } else if NETWORK_LEGS.contains(&id) {
+            assert_eq!(verdict, network_leg_verdict(), "{id}:\n{}", run.stdout);
         } else {
             assert_eq!(verdict, "PASS", "{id}:\n{}", run.stdout);
         }
@@ -418,7 +424,9 @@ fn a_build_without_network_skips_the_operator_door_leg_and_cannot_pass_it() {
     args.extend(allow_enforcement());
     let allowed = install.run(&args);
     assert_eq!(allowed.code, 0, "{}{}", allowed.stdout, allowed.stderr);
-    assert_eq!(allowed.verdict("claim.hole2.operator"), "SKIPPED(allowed)");
+    for leg in NETWORK_LEGS {
+        assert_eq!(allowed.verdict(leg), "SKIPPED(allowed)");
+    }
 }
 
 #[test]
@@ -560,10 +568,9 @@ fn skip_policy() {
     assert_eq!(failed.verdict("claim.hole1.outbound"), "PASS");
     assert_eq!(failed.verdict("claim.hole3.metering"), "PASS");
     assert_eq!(failed.verdict("claim.hole5.launch_parity"), "PASS");
-    assert_eq!(
-        failed.verdict("claim.hole2.operator"),
-        hole2_allowed_verdict()
-    );
+    for leg in NETWORK_LEGS {
+        assert_eq!(failed.verdict(leg), network_leg_verdict());
+    }
 
     // An id that names no leg is a usage error: nothing runs, nothing is signed.
     let before = std::fs::read(install.report_path()).unwrap();
@@ -584,7 +591,8 @@ fn report_failures_leave_no_unsigned_success() {
     let install = Install::new("report");
     let mut args = vec!["--offline"];
     args.extend(allow_enforcement());
-    assert_eq!(install.run(&args).code, 0);
+    let dbg = install.run(&args);
+    assert_eq!(dbg.code, 0, "{}{}", dbg.stdout, dbg.stderr);
     let complete = std::fs::read(install.report_path()).unwrap();
 
     // No signer: a command failure, never an allowed skip, and the old report stays.

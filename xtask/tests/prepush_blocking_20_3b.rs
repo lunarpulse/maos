@@ -5,6 +5,10 @@ include!("../src/prepush.rs");
 // exclusions are context, not advisory reclassification of a Blocking gate.
 const NO_LOCAL_FORM: &[(&str, &str)] = &[
     (
+        "task-crash-suite",
+        "its check-trace reads traces only the same job's crash suite writes, which needs a crash-points build",
+    ),
+    (
         "invariant-lock",
         "PR changed-files/reviews/journal context; standalone cassette-age leg is mirrored",
     ),

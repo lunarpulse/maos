@@ -26,19 +26,23 @@ compile_error!(
 );
 
 mod accept;
+mod annotations;
 mod attempts;
 pub mod clock;
 #[cfg(any(feature = "crash-points", test))]
 pub mod crash;
 pub mod custody;
 mod durability;
+pub mod erase;
 pub mod error;
 mod fence;
 mod fs;
+pub mod generation;
 mod intake;
 mod keys;
 mod log_markers;
 pub mod model;
+pub mod restore;
 pub mod schema;
 pub mod seal;
 mod store;
@@ -48,6 +52,7 @@ mod view;
 #[cfg(test)]
 mod tests;
 
+pub use annotations::{Annotated, UnloggedResolution};
 pub use attempts::Attempt;
 pub use clock::{Clock, SystemClock};
 pub use custody::{local_custody, LocalCustody, MASTER_KEY_FILE};
@@ -56,8 +61,13 @@ pub use fence::{clear_fence, read_fence_reason};
 pub use intake::{decide, Ended, Evidence, Imported, LegacyTask, Proposal};
 pub use keys::Scope;
 pub use model::{
-    is_failure_reason, AcceptRequest, Acceptance, LedgerRow, Limits, ScopedKey, StoredState,
-    TaskView, FAILURE_REASONS,
+    is_failure_reason, is_settled_word, AcceptRequest, Acceptance, LedgerRow, Limits, ScopedKey,
+    StoredState, TaskView, FAILURE_REASONS, HALT_RESOLUTIONS,
 };
 pub use seal::{Kind, SealKeys, SEAL_VERSION};
-pub use store::{StoreConfig, TaskStore};
+pub use store::{StoreConfig, TaskStore, DB_FILE};
+
+/// Directory of the store under the MAOS home.
+pub const STORE_DIR: &str = "tasks";
+/// Directory of the local master key under the MAOS home (beside the encrypted-file secret store's `secrets`).
+pub const KEY_DIR: &str = "secrets";

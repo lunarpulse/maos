@@ -116,8 +116,13 @@ impl TaskHost for Quiet {
     fn retire_claims(&self, _: &str, _: &str) -> Result<usize, RowError> {
         Ok(0)
     }
-    fn reply_result(&self, _: &str) -> Option<(String, u64)> {
-        None
+    fn write_halt_resolved(
+        &self,
+        _task_id: &str,
+        _spirit_id: &str,
+        _resolution: &str,
+    ) -> Result<RowWrite, RowError> {
+        Ok(RowWrite::Written)
     }
     fn orphan_row(&self, _: &str) -> bool {
         false

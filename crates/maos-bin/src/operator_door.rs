@@ -2775,11 +2775,31 @@ impl DoorInner {
                 code: "halt_resolution_failed".into(),
                 detail: error.to_string(),
             },
-            Ok(()) => OperatorOutcome::Completed(serde_json::json!({
-                "spirit_id": spirit_id,
-                "halt_id": halt_id.as_str(),
-                "resolution": resolution.kind_label(),
-            })),
+            Ok(()) => {
+                self.annotate_halted_tasks(halt_id.as_str(), &resolution);
+                OperatorOutcome::Completed(serde_json::json!({
+                    "spirit_id": spirit_id,
+                    "halt_id": halt_id.as_str(),
+                    "resolution": resolution.kind_label(),
+                }))
+            }
+        }
+    }
+
+    /// Story 43.6 — annotate the tasks the resolved halt ended. The decision row is already durable; a failure here
+    /// only leaves the annotation missing and never changes the answer of `halt.resolve`.
+    fn annotate_halted_tasks(&self, halt_id: &str, resolution: &maos_domain::halt::Resolution) {
+        use maos_domain::halt::Resolution;
+        let Some(tasks) = installed(&self.directed_tasks) else {
+            return;
+        };
+        let code = match resolution {
+            Resolution::ProvidedContext { .. } => "resumed",
+            Resolution::AcceptedHalt => "terminated",
+            Resolution::AuthorizedOverride { .. } => "overridden",
+        };
+        if let Err(error) = tasks.record_halt_resolution(halt_id, code) {
+            eprintln!("maos: the resolution of a halted task was not recorded ({error})");
         }
     }
 
@@ -3233,7 +3253,11 @@ impl DoorInner {
             detail,
         };
         match tokio::task::block_in_place(|| self.completed_forget(principal, reason)) {
-            Ok(Some(report)) => return OperatorOutcome::Completed(report),
+            // The memory side is done; tasks submitted since are erased by the same request.
+            Ok(Some(mut report)) => {
+                self.erase_tasks_of(principal, &mut report);
+                return OperatorOutcome::Completed(report);
+            }
             Ok(None) => {}
             Err(detail) => return fail(detail),
         }
@@ -3272,6 +3296,7 @@ impl DoorInner {
                         serde_json::json!(outcome)["receipt"].take();
                 }
                 body["terminal_code"] = serde_json::json!(if complete { 0 } else { 5 });
+                self.erase_tasks_of(principal, &mut body);
                 OperatorOutcome::Completed(body)
             }
             // P29-cli: a legal-hold suspension is NOT a success — the
@@ -3284,6 +3309,44 @@ impl DoorInner {
                     "terminal_code": 3,
                 }))
             }
+        }
+    }
+
+    /// Story 43.10 — erase what the directed tasks `principal` submitted hold, and report it. An erasure that could
+    /// not be verified complete turns the whole answer `pending`; a Host with no task store says nothing.
+    fn erase_tasks_of(&self, principal: &str, body: &mut serde_json::Value) {
+        let Some(tasks) = installed(&self.directed_tasks) else {
+            return;
+        };
+        // A hold placed since an earlier forget completed keeps the tasks: a repeated request reaches here without
+        // the memory cascade asking.
+        match self.transparency_log.is_under_legal_hold(principal.trim()) {
+            Ok(false) => {}
+            Ok(true) => {
+                body["tasks"] = serde_json::json!({ "held": true });
+                return;
+            }
+            Err(error) => {
+                body["tasks"] = serde_json::json!({ "error": error.to_string() });
+                body["outcome"] = serde_json::json!("pending");
+                body["terminal_code"] = serde_json::json!(5);
+                return;
+            }
+        }
+        let (summary, pending) =
+            match tokio::task::block_in_place(|| tasks.erase_actor(principal.trim())) {
+                Ok(report) => (
+                    serde_json::json!({
+                        "erased": report.erased.len(), "pending": report.pending.len()
+                    }),
+                    !report.pending.is_empty(),
+                ),
+                Err(error) => (serde_json::json!({ "error": error.to_string() }), true),
+            };
+        body["tasks"] = summary;
+        if pending {
+            body["outcome"] = serde_json::json!("pending");
+            body["terminal_code"] = serde_json::json!(5);
         }
     }
 

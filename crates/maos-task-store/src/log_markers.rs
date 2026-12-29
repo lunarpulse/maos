@@ -24,6 +24,11 @@ use crate::view::{view_row, VIEW_COLUMNS};
 
 const TERMINAL: &str = "('completed', 'failed', 'halted', 'orphaned')";
 
+/// A task that is not mid-erasure: never erased, or erased and recorded complete. Its rows then follow the usual
+/// flow; an erasure still running keeps them back.
+const SETTLED: &str =
+    "(erasing = 0 OR EXISTS (SELECT 1 FROM ledger WHERE ledger.task_id = task.task_id AND ledger.erased = 1))";
+
 impl TaskStore {
     /// Set `acceptance_logged` once the acceptance row (or its claim) is in the log. `true` when this call set it,
     /// `false` when it was already set or the task does not exist. Emits the `acceptance_marker` trace event.
@@ -47,12 +52,12 @@ impl TaskStore {
     }
 
     /// Tasks whose acceptance row is not known to be in the log (`acceptance_logged = 0`), oldest commit first.
-    /// An erased or erasing task is not listed: its rows follow the erasure flow.
+    /// A task mid-erasure is not listed; once its erasure is complete its rows are written like any other's.
     ///
     /// # Errors
     /// The store cannot be read.
     pub fn unlogged_acceptance(&self) -> Result<Vec<TaskView>, StoreError> {
-        self.views("acceptance_logged = 0 AND erasing = 0", &[])
+        self.views(&format!("acceptance_logged = 0 AND {SETTLED}"), &[])
     }
 
     /// Terminal tasks whose terminal row is not known to be in the log, oldest commit first. A task whose
@@ -63,7 +68,7 @@ impl TaskStore {
     pub fn unlogged_terminal(&self) -> Result<Vec<TaskView>, StoreError> {
         self.views(
             &format!(
-                "state IN {TERMINAL} AND terminal_logged = 0 AND acceptance_logged = 1 AND erasing = 0"
+                "state IN {TERMINAL} AND terminal_logged = 0 AND acceptance_logged = 1 AND {SETTLED}"
             ),
             &[],
         )
@@ -77,7 +82,7 @@ impl TaskStore {
     pub fn claims_due(&self, now_ns: i64) -> Result<Vec<TaskView>, StoreError> {
         self.views(
             &format!(
-                "state IN {TERMINAL} AND terminal_logged = 1 AND claims_retired = 0 AND erasing = 0
+                "state IN {TERMINAL} AND terminal_logged = 1 AND claims_retired = 0 AND {SETTLED}
                  AND (claims_retiring = 1 OR (replay_until_ns IS NOT NULL AND replay_until_ns <= ?1))"
             ),
             &[&now_ns as &dyn rusqlite::ToSql],

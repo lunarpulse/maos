@@ -7,7 +7,6 @@
 
 #![forbid(unsafe_code)]
 
-use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -42,7 +41,6 @@ fn wait_until(what: &str, mut done: impl FnMut() -> bool) {
 #[derive(Default)]
 struct Journal {
     rows: Mutex<Vec<String>>,
-    replies: Mutex<HashMap<String, String>>,
 }
 
 impl TaskHost for Journal {
@@ -72,8 +70,13 @@ impl TaskHost for Journal {
     fn retire_claims(&self, _task_id: &str, _spirit_id: &str) -> Result<usize, RowError> {
         Ok(0)
     }
-    fn reply_result(&self, task_id: &str) -> Option<(String, u64)> {
-        Some((self.replies.lock().unwrap().get(task_id)?.clone(), 2))
+    fn write_halt_resolved(
+        &self,
+        _task_id: &str,
+        _spirit_id: &str,
+        _resolution: &str,
+    ) -> Result<RowWrite, RowError> {
+        Ok(RowWrite::Written)
     }
     fn orphan_row(&self, _task_id: &str) -> bool {
         false
@@ -88,7 +91,6 @@ impl TaskHost for Journal {
 struct Turn {
     pid: u32,
     neighbour: u32,
-    journal: Arc<Journal>,
     /// (assertion handed to the runner, assertion the seam supplies for `pid`, for `neighbour`).
     seen: Mutex<Vec<Observed>>,
     /// Panic inside the turn, after entering the scope.
@@ -98,7 +100,7 @@ struct Turn {
 impl TaskRunner for Turn {
     fn run(
         &self,
-        task_id: [u8; 16],
+        _task_id: [u8; 16],
         _text: &str,
         carried: Option<&Assertion>,
     ) -> Result<String, RunFailure> {
@@ -113,12 +115,6 @@ impl TaskRunner for Turn {
             assertion_supply::supply(self.neighbour),
         ));
         assert!(!self.panics, "the turn panics inside its scope");
-        let id = ulid::Ulid::from_bytes(task_id).to_string();
-        self.journal
-            .replies
-            .lock()
-            .unwrap()
-            .insert(id, "answer".into());
         Ok("answer".into())
     }
 }
@@ -155,7 +151,6 @@ fn world(pid: u32, valid: Option<Vec<&'static str>>, panics: bool) -> World {
     let turn = Arc::new(Turn {
         pid,
         neighbour: pid + 1,
-        journal: Arc::clone(&journal),
         seen: Mutex::new(Vec::new()),
         panics,
     });

@@ -84,6 +84,10 @@ class Inventory:
         self.records = document.get("records", [])
 
 
+VENDORED_KEYS = ("name", "version", "platform", "url", "sha256", "licence")
+SOLVER_PINS = "crates/maos-policy-check/pins.json"
+
+
 def load_inventory(path):
     raw = pathlib.Path(path).read_bytes()
     try:
@@ -127,7 +131,15 @@ def load_inventory(path):
             need(name not in seen, f"subject listed twice: {name}")
             seen.add(name)
         if kind == "binary":
-            need(isinstance(subject.get("cargo_package"), str), f"binary {label} needs cargo_package")
+            vendored = subject.get("vendored")
+            need(
+                isinstance(subject.get("cargo_package"), str) != isinstance(vendored, dict),
+                f"binary {label} needs exactly one of cargo_package or vendored",
+            )
+            need(
+                vendored is None or all(isinstance(vendored.get(k), str) and vendored[k] for k in VENDORED_KEYS),
+                f"binary {label}: vendored needs {', '.join(VENDORED_KEYS)}",
+            )
             need(subject.get("target") in targets, f"binary {label} names an unknown target")
             need(label.endswith("-" + targets[subject["target"]]), f"binary {label} does not carry its target suffix")
         elif kind == "script":
@@ -413,7 +425,8 @@ def _rpm_files(path):
 
 
 def installed_binaries(dist, name):
-    """{program: sha256} of what a finished `.deb` or `.rpm` installs under /usr/bin."""
+    """{program: sha256} of what a finished `.deb` or `.rpm` installs under /usr/bin, and the solver under
+    /usr/libexec/maos (keyed `maos-cvc5`, as the inventory names it)."""
     path = pathlib.Path(dist) / name
     need(path.is_file() and not path.is_symlink(), f"not a regular artifact: {name}")
     if name.endswith(".deb"):
@@ -427,6 +440,8 @@ def installed_binaries(dist, name):
         relative = member[2:] if member.startswith("./") else member.lstrip("/")
         if relative.startswith("usr/bin/") and "/" not in relative[len("usr/bin/") :]:
             installed[relative[len("usr/bin/") :]] = digest
+        elif relative == "usr/libexec/maos/cvc5":
+            installed["maos-cvc5"] = digest
     return installed
 
 
@@ -480,6 +495,32 @@ def binary_sbom(subject, digest, source, lock):
     dependencies = [{"ref": root["bom-ref"], "dependsOn": [root_ref]}]
     dependencies += [{"ref": ref, "dependsOn": deps} for ref, deps in graph.items()]
     return _document(subject["name"], digest, root, list(components.values()), dependencies)
+
+
+def vendored_sbom(subject, digest, root):
+    """A third-party executable that is never built here: its component is the pinned upstream archive."""
+    name, vendored, triple = subject["name"], subject["vendored"], subject["target"]
+    pins = json.loads((pathlib.Path(root) / SOLVER_PINS).read_text(encoding="utf-8"))["cvc5"]
+    pin = pins["platforms"].get(vendored["platform"])
+    need(pin is not None, f"{name}: no solver is pinned for {vendored['platform']}")
+    need(
+        (vendored["url"], vendored["sha256"], vendored["version"]) == (pin["url"], pin["archive_sha256"], pins["version"]),
+        f"{name}: the inventory's upstream archive differs from {SOLVER_PINS}",
+    )
+    need("-gpl" not in vendored["url"].rsplit("/", 1)[-1], f"{name}: a GPL build of the solver is never shipped")
+    need(digest == pin["executable_sha256"], f"{name}: the staged file is not the pinned executable")
+    component = {
+        "type": "application",
+        "bom-ref": f"vendored:{vendored['name']}@{vendored['version']}",
+        "name": vendored["name"],
+        "version": vendored["version"],
+        "hashes": [{"alg": "SHA-256", "content": vendored["sha256"]}],
+        "licenses": [{"license": {"name": vendored["licence"]}}],
+        "externalReferences": [{"type": "distribution", "url": vendored["url"]}],
+    }
+    root_component = _subject_component(name, "binary", digest, "application", [{"name": "maos:target", "value": triple}])
+    dependencies = [{"ref": root_component["bom-ref"], "dependsOn": [component["bom-ref"]]}]
+    return _document(name, digest, root_component, [component], dependencies)
 
 
 def script_sbom(subject, digest):
@@ -624,14 +665,16 @@ def generate(inv, dist, step, release, triples, source, root, env):
     need((dist / sums_name).is_file(), f"{sums_name} must exist before its evidence is generated")
     digests = subject_digests(dist, subjects)
     agree_with_sums(sums_name, V.parse_manifest((dist / sums_name).read_bytes()), digests)
-    lock = read_lock(root) if any(s["class"] == "binary" for s in subjects) else None
+    lock = read_lock(root) if any("cargo_package" in s for s in subjects) else None
     outputs = {}
     extra_inputs = {}
     for subject in subjects:
         kind, name = subject["class"], subject["name"]
         if kind == "recipe":
             continue
-        if kind == "binary":
+        if kind == "binary" and "vendored" in subject:
+            document = vendored_sbom(subject, digests[name], root)
+        elif kind == "binary":
             document = binary_sbom(subject, digests[name], source, lock)
         elif kind == "script":
             shipped = (pathlib.Path(root) / subject["source"]).read_bytes()
@@ -695,7 +738,7 @@ def check(inv, dist, sums_names, triples, source, root):
                 sbom = json.loads((dist / (name + V.SBOM_SUFFIX)).read_text(encoding="utf-8"))
                 floor = [p["value"] for p in sbom["metadata"]["component"]["properties"] if p["name"] == V.FLOOR_PROPERTY]
                 need(floor == [subject["python_floor"]], f"{name}: SBOM Python floor {floor} differs from the inventory {subject['python_floor']}")
-            if subject["class"] != "binary":
+            if subject["class"] != "binary" or "vendored" in subject:
                 continue
             lock = lock or read_lock(root)
             document = json.loads((dist / (name + V.SBOM_SUFFIX)).read_text(encoding="utf-8"))

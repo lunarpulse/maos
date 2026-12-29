@@ -45,7 +45,11 @@ fn the_terminal_marker_is_taken_only_by_a_terminal_task() {
     store.begin_logged(&task.task_id).expect("begin");
     assert!(!store.mark_terminal_logged(&task.task_id).expect("running"));
     store
-        .terminalize(&task.task_id, &Proposal::failed("dispatch_refused"))
+        .terminalize(
+            &task.task_id,
+            &store.attempt_of(&task.task_id),
+            &Proposal::failed("dispatch_refused"),
+        )
         .expect("end");
     assert!(store.mark_terminal_logged(&task.task_id).expect("ended"));
     assert!(!store.mark_terminal_logged(&task.task_id).expect("again"));
@@ -116,7 +120,11 @@ fn claims_are_due_after_the_terminal_row_and_the_replay_window_and_not_again_onc
     store.mark_acceptance_logged(&task.task_id).unwrap();
     store.begin_logged(&task.task_id).unwrap();
     store
-        .terminalize(&task.task_id, &Proposal::failed("dispatch_refused"))
+        .terminalize(
+            &task.task_id,
+            &store.attempt_of(&task.task_id),
+            &Proposal::failed("dispatch_refused"),
+        )
         .unwrap();
     let ended = store.task(&task.task_id).unwrap().unwrap();
     let until = ended.replay_until_ns.expect("a window");
@@ -201,8 +209,8 @@ fn the_acceptance_event_is_recorded_once_even_when_a_kill_cut_it_off() {
         let store = fixture.open().with_trace(Arc::new(
             crate::trace::JsonLinesTrace::append(&path).unwrap(),
         ));
-        store.trace_event_once("acceptance_append", &task);
-        store.trace_event_once("acceptance_append", &task);
+        store.trace_event_once("acceptance_append", &task, None);
+        store.trace_event_once("acceptance_append", &task, None);
         assert_eq!(lines(&path), 1, "boot {boot}");
     }
 }

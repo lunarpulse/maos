@@ -33,8 +33,6 @@ struct FakeHost {
     events: Arc<Mutex<Vec<String>>>,
     accepted: Mutex<HashMap<String, TaskRecord>>,
     terminals: Mutex<HashMap<String, TaskRecord>>,
-    /// The reply rows: task id -> journaled answer.
-    replies: Mutex<HashMap<String, String>>,
     /// Every task ends with a `task.orphaned` row.
     orphan_all: Mutex<bool>,
     fail_accept_row: Mutex<bool>,
@@ -113,9 +111,13 @@ impl TaskHost for FakeHost {
         Ok(0)
     }
 
-    fn reply_result(&self, attempt_id: &str) -> Option<(String, u64)> {
-        let result = self.replies.lock().unwrap().get(attempt_id).cloned()?;
-        Some((result, self.now_ns()))
+    fn write_halt_resolved(
+        &self,
+        _task_id: &str,
+        _spirit_id: &str,
+        _resolution: &str,
+    ) -> Result<RowWrite, RowError> {
+        Ok(RowWrite::Written)
     }
 
     fn orphan_row(&self, _attempt_id: &str) -> bool {
@@ -151,12 +153,11 @@ impl Gate {
 struct GatedRunner {
     gate: Arc<Gate>,
     events: Arc<Mutex<Vec<String>>>,
-    host: Arc<FakeHost>,
 }
 
 impl GatedRunner {
-    /// One turn: the event names the task, and the reply row is keyed by the attempt (the frame id).
-    fn turn(&self, task: &str, attempt: String, text: &str) -> Result<String, RunFailure> {
+    /// One turn: the event names the task.
+    fn turn(&self, task: &str, text: &str) -> Result<String, RunFailure> {
         self.events.lock().unwrap().push(format!("run:{task}"));
         self.gate.started.fetch_add(1, Ordering::SeqCst);
         let mut open = self.gate.open.lock().unwrap();
@@ -166,12 +167,6 @@ impl GatedRunner {
             assert!(!left.is_zero(), "the gate was never released");
             open = self.gate.changed.wait_timeout(open, left).unwrap().0;
         }
-        // The turn's reply row, journaled as the real session would before the turn ends.
-        self.host
-            .replies
-            .lock()
-            .unwrap()
-            .insert(attempt, format!("answer to {text}"));
         Ok(format!("live answer to {text}"))
     }
 }
@@ -184,7 +179,7 @@ impl TaskRunner for GatedRunner {
         _assertion: Option<&maos_control::Assertion>,
     ) -> Result<String, RunFailure> {
         let id = ulid::Ulid::from_bytes(task_id).to_string();
-        self.turn(&id, id.clone(), text)
+        self.turn(&id, text)
     }
 
     fn run_attempt(
@@ -193,11 +188,7 @@ impl TaskRunner for GatedRunner {
         text: &str,
         _assertion: Option<&maos_control::Assertion>,
     ) -> Result<String, RunFailure> {
-        self.turn(
-            attempt.task_id,
-            ulid::Ulid::from_bytes(attempt.attempt_id).to_string(),
-            text,
-        )
+        self.turn(attempt.task_id, text)
     }
 }
 
@@ -210,19 +201,11 @@ struct ScriptedRunner {
 }
 
 impl ScriptedRunner {
-    /// One turn: the event names the task, and the reply row is keyed by the attempt (the frame id).
-    fn turn(&self, task: &str, attempt: String) -> Result<String, RunFailure> {
+    /// One turn: the event names the task.
+    fn turn(&self, task: &str) -> Result<String, RunFailure> {
         self.host.events.lock().unwrap().push(format!("run:{task}"));
         if let Some(during) = &self.during {
             during();
-        }
-        if let Ok(answer) = &self.outcome {
-            // The reply row the real session journals before the turn ends.
-            self.host
-                .replies
-                .lock()
-                .unwrap()
-                .insert(attempt, answer.clone());
         }
         self.outcome.clone()
     }
@@ -236,7 +219,7 @@ impl TaskRunner for ScriptedRunner {
         _assertion: Option<&maos_control::Assertion>,
     ) -> Result<String, RunFailure> {
         let id = ulid::Ulid::from_bytes(task_id).to_string();
-        self.turn(&id, id.clone())
+        self.turn(&id)
     }
 
     fn run_attempt(
@@ -245,10 +228,7 @@ impl TaskRunner for ScriptedRunner {
         _text: &str,
         _assertion: Option<&maos_control::Assertion>,
     ) -> Result<String, RunFailure> {
-        self.turn(
-            attempt.task_id,
-            ulid::Ulid::from_bytes(attempt.attempt_id).to_string(),
-        )
+        self.turn(attempt.task_id)
     }
 }
 
@@ -281,7 +261,6 @@ fn gated(host: &Arc<FakeHost>, tasks: &Arc<DirectedTasks>, spirit: &str) -> Arc<
         Arc::new(GatedRunner {
             gate: Arc::clone(&gate),
             events: Arc::clone(&host.events),
-            host: Arc::clone(host),
         }),
     );
     gate
@@ -581,7 +560,7 @@ fn a_halt_before_the_task_started_is_not() {
 }
 
 #[test]
-fn the_journaled_answer_wins_and_a_completed_task_reads_the_same_after_eviction() {
+fn the_stored_answer_is_the_runners_and_reads_the_same_on_every_get() {
     let (host, tasks) = world();
     let gate = gated(&host, &tasks, "probe");
     gate.release();
@@ -590,9 +569,8 @@ fn the_journaled_answer_wins_and_a_completed_task_reads_the_same_after_eviction(
         .unwrap();
     let record = finished(&tasks, &accepted.task_id);
     assert_eq!(record.state, TaskState::Completed);
-    // The runner returned "live answer to hello"; the reply row said otherwise, and the row is
-    // what `task show` returns, live or after a restart.
-    assert_eq!(record.result.as_deref(), Some("answer to hello"));
+    // The answer the runner returned in this process is the stored one (story 43.6); no log row is read back.
+    assert_eq!(record.result.as_deref(), Some("live answer to hello"));
     assert_eq!(record.origin, "door");
     assert!(record.ended_ns.unwrap() >= record.accepted_ns);
 }
@@ -777,7 +755,8 @@ fn a_turn_that_gave_no_answer_ends_with_its_typed_reason() {
         assert_eq!(record.state, TaskState::Failed, "{reason}");
         assert_eq!(record.reason.as_deref(), Some(reason));
         assert_eq!(record.result, None);
-        assert_eq!(host.count("terminal:"), 1, "{reason}: the end is journaled");
+        // The row follows the commit that `finished` observed.
+        wait_until("the end is journaled", || host.count("terminal:") == 1);
     }
 }
 
@@ -901,10 +880,17 @@ fn the_audit_trail_rebuilds_every_end_of_a_task() {
     assert_eq!(rebuilt.spirit_id, "probe");
     assert_eq!(rebuilt.origin, "door");
     assert_eq!(rebuilt.accepted_ns, 1_000);
-    let (journaled, row_ns) = log.reply_result(&completed.task_id).unwrap();
-    assert_eq!(journaled, "the journaled answer");
+    let replies = tl
+        .query_frames(maos_kernel_core::iac::transparency_log::FrameFilter {
+            correlation_id: Some(maos_iac::adapter::mailbox::reply_correlation(
+                maos_iac::adapter::mailbox::ReplyLabel::Task,
+                id.to_bytes(),
+            )),
+            ..Default::default()
+        })
+        .unwrap();
     assert_eq!(
-        Some(row_ns),
+        replies.first().map(|row| row.timestamp_ns),
         rebuilt.ended_ns,
         "the end time is the reply row's"
     );
@@ -926,7 +912,7 @@ fn the_audit_trail_rebuilds_every_end_of_a_task() {
     );
     assert_eq!(
         log.read_back(&shell_only.task_id).unwrap().unwrap().state,
-        TaskState::Interrupted
+        TaskState::Running
     );
 
     // Halted and failed: the terminal row carries the typed end.
@@ -969,12 +955,12 @@ fn the_audit_trail_rebuilds_every_end_of_a_task() {
     assert_eq!(rebuilt.state, TaskState::Orphaned);
     assert_eq!(rebuilt.reason.as_deref(), Some("session_ended"));
 
-    // Accepted and never finished: interrupted. Never accepted: unknown.
+    // Accepted and never finished: still running to the import. Never accepted: unknown.
     let stopped = record("probe", TaskState::Queued);
     let _ = log.write_accepted(&stopped, 9);
     assert_eq!(
         log.read_back(&stopped.task_id).unwrap().unwrap().state,
-        TaskState::Interrupted
+        TaskState::Running
     );
     assert!(log
         .read_back(&ulid::Ulid::new().to_string())

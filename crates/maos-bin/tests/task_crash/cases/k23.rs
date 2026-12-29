@@ -12,7 +12,7 @@ use maos_bin::directed_task::{TaskLog, TaskRecord, TaskState};
 use maos_eval::task_crash::kill::announce;
 use maos_eval::task_crash::results::{CaseResult, LedgerEntry, Status};
 use maos_iac::adapter::mailbox::{reply_correlation, ReplyLabel};
-use maos_kernel_core::iac::transparency_log::{FrameKind, TransparencyLogAdapter};
+use maos_kernel_core::iac::transparency_log::{FrameFilter, FrameKind, TransparencyLogAdapter};
 
 use crate::graded::{not_reached, read_task, Out};
 use crate::host::{Cast, Host, ID};
@@ -44,6 +44,28 @@ fn record(id: &str, accepted_ns: u64) -> TaskRecord {
     }
 }
 
+/// The accept row of `record` as a binary from before the store left it: the row, and no claim. It is rendered in a
+/// scratch log and copied, so its content is the Host's own.
+fn accept_row(log: &TransparencyLogAdapter, record: &TaskRecord) {
+    let scratch = Arc::new(TransparencyLogAdapter::open_in_memory(0x43_23));
+    let _ = TaskLog::new(Arc::clone(&scratch)).write_accepted(record, 0);
+    let row = scratch
+        .query_frames(FrameFilter::default())
+        .expect("the rendered row")
+        .into_iter()
+        .find(|row| row.intent == format!("task.{}:accepted", record.task_id))
+        .expect("an accept row");
+    log.insert_frame_event_with_correlation(
+        FrameKind::TelemetryEvent,
+        0,
+        None,
+        &format!("maos.task/{}", record.task_id),
+        &row.intent,
+        &row.payload_redacted,
+        maos_domain::invariants::i3::FrameOrigin::Kernel,
+    );
+}
+
 /// What the previous binary left: `l1` accepted, delivered (the assignment row, frame id = task id) and answered;
 /// `l2` accepted and nothing more. The accept rows go in this order, so the import meets `l1` first.
 fn seed_legacy_log(host: &Host, l1: &str, l2: &str) {
@@ -53,7 +75,6 @@ fn seed_legacy_log(host: &Host, l1: &str, l2: &str) {
         TransparencyLogAdapter::open(&dir.join("transparency.sqlite"), 0x43_23)
             .expect("open the log"),
     );
-    let task_log = TaskLog::new(Arc::clone(&log));
     let long_ago = u64::try_from(
         std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -62,7 +83,7 @@ fn seed_legacy_log(host: &Host, l1: &str, l2: &str) {
     )
     .unwrap_or_default()
     .saturating_sub(60_000_000_000);
-    task_log.write_accepted(&record(l1, long_ago), 0);
+    accept_row(&log, &record(l1, long_ago));
     let id_bytes = ulid::Ulid::from_string(l1).expect("a ULID").to_bytes();
     let _ = log.insert_frame_event_with_id(
         Some(id_bytes),
@@ -86,7 +107,7 @@ fn seed_legacy_log(host: &Host, l1: &str, l2: &str) {
             .as_bytes(),
         maos_domain::invariants::i3::FrameOrigin::Kernel,
     );
-    task_log.write_accepted(&record(l2, long_ago + 1), 0);
+    accept_row(&log, &record(l2, long_ago + 1));
 }
 
 fn entries(ids: &BTreeSet<String>, l1: &str, l2: &str) -> Vec<LedgerEntry> {

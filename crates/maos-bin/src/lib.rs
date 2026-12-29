@@ -265,6 +265,8 @@ pub mod verify_corpus;
 /// Story 25.1 — the I1–I14 observation producers behind `maos verify`.
 pub mod verify_exercises;
 pub mod verify_hole2;
+/// Story 43.9 — the hole 6 and hole 7 claim legs.
+pub mod verify_intake;
 /// The Worker-CLI **adapter** seam (J1 Tier-2 bridge). In the library, not
 /// `main.rs`, so `crates/maos-bin/tests/` can execute it — an in-`src` test
 /// module is budget-charged and CI-invisible. j1-crosshost-2a AC1.1 relocated

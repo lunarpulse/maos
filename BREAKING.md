@@ -16,6 +16,58 @@ The ABI Stability Triple and the compatibility window live in
 [`STABILITY.md`](./STABILITY.md) (generated from workspace state). This file is
 the human-authored change ledger that complements it.
 
+## 2026-12-28 — the policy tool and its solver are part of a release (Story 43.14)
+
+**What changed.** A release now holds six programs per target and the pinned cvc5: `maos-policy-check-<target>` and
+`maos-cvc5-<target>` are new signed subjects with SBOM and provenance (six programs and the solver per target). The
+`.deb`, `.rpm`, PKGBUILD and formula install `maos-policy-check` in the binary directory and cvc5 as
+`libexec/maos/cvc5`, with cvc5's licence. A source build's policy tool is now `target/<profile>/maos-policy-check`
+(it was `policy-check`).
+
+`maos-okr-report.json` (the crash and model report) is a new signed subject listed in `SHA256SUMS-packages`.
+
+**Migration:** A script that downloads or counts release assets must take the new names. Point
+`POLICY_CHECK_BIN` at `maos-policy-check`, or install the package and set nothing.
+
+## 2026-12-28 — `maos preflight` reports the policy tool and solver (Story 43.14)
+
+**What changed.** `maos preflight` adds `policy_tool_finding` to its document, and `maos preflight --upgrade` adds a
+`policy` finding: `policy_check_unavailable` (warning) when `maos-policy-check` or cvc5 is absent,
+`policy_check_platform_unsupported` (warning) where no cvc5 is pinned, and `policy_check_digest_mismatch` (failure,
+non-zero exit) when the solver is not the pinned one. The Host now also looks for the packaged `maos-policy-check`
+beside `maos` and for `libexec/maos/cvc5` beside the binary directory.
+
+**Migration:** A tool that reads either document must accept the new key and section. Install the policy tool and the
+pinned solver from the release, or set `POLICY_CHECK_BIN` and `POLICY_CHECK_CVC5`.
+
+## 2026-12-28 — A task store and a log restored out of step refuse the start, and `maosctl backup` includes the store (Story 43.11)
+
+**What changed.**
+
+1. A daemon whose task store and transparency log do not agree, or whose store database or local sealing key is
+   missing beside its marker, exits 78 naming `task_store_out_of_step`. Before, the store was refused and the daemon
+   served without task intake.
+2. `maosctl backup create` in a home with a task store needs the Host stopped, and writes `<dest>.tasks.sqlite3`,
+   `<dest>.tasks.marker` and `<dest>.manifest.json` beside the log backup. `backup restore` checks the manifest and
+   the key custody, refuses a home that already holds a store, and restores both.
+
+**Migration:** Stop the Host before `backup create`, keep the three files with the log backup, and keep
+`<MAOS home>/secrets/task-store-master.key` (or the KMS key) separately: without it the restored store does not open.
+
+## 2026-12-28 — `forget` erases the principal's directed tasks, ended tasks are removed after their retention, and the task store's schema is version 3 (Story 43.10)
+
+**What changed.**
+
+1. `maosctl forget --principal <p>` also erases what the directed tasks submitted by `<p>` hold (`<p>` is the tagged
+   operator key, for example `operator:single-bearer`, or an A2A peer's name): request, result, data key and
+   idempotency keys. A task still waiting or running ends `failed` `erased`. A retry of an erased key is refused
+   `task_store_key_erased` until the task's replay deadline. The answer carries `tasks: {erased, pending}`; `pending` makes the
+   whole answer `pending` (terminal code 5). A legal hold keeps the tasks.
+2. A task's row, and its sealed result, are now removed `result_retention_days` (default 30) after it ended.
+3. The store migrates to schema 3 on first open. An older binary refuses it.
+
+**Migration:** Read a result you want to keep before its retention ends, or raise `[host.tasks].result_retention_days`.
+
 ## 2026-12-25 — A directed task's `TaskAssign` frame id is its attempt's id, every ended task has a terminal row, and the log keeps a permanent claim per task row (Stories 43.4 and 43.5, `pch/e43`)
 
 **What changed.** Each dispatch of a directed task is an attempt with an id of its own. The visible differences from the previous build:

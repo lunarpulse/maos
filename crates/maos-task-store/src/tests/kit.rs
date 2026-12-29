@@ -210,3 +210,13 @@ impl BeginLogged for TaskStore {
         self.begin_attempt(task_id)
     }
 }
+
+impl TaskStore {
+    /// The attempt a terminal proposal for `task_id` names: the current one, or an id no attempt has.
+    pub(crate) fn attempt_of(&self, task_id: &str) -> String {
+        self.task(task_id)
+            .expect("read the task")
+            .and_then(|task| task.current_attempt)
+            .unwrap_or_else(|| "no-attempt".to_owned())
+    }
+}

@@ -141,8 +141,13 @@ impl TaskHost for LogHost {
         self.log.retire_claims(task_id, PID)
     }
 
-    fn reply_result(&self, task_id: &str) -> Option<(String, u64)> {
-        self.log.reply_result(task_id)
+    fn write_halt_resolved(
+        &self,
+        _task_id: &str,
+        _spirit_id: &str,
+        _resolution: &str,
+    ) -> Result<RowWrite, RowError> {
+        Ok(RowWrite::Written)
     }
 
     fn orphan_row(&self, task_id: &str) -> bool {
@@ -247,6 +252,24 @@ fn finished(tasks: &DirectedTasks, id: &str) -> TaskRecord {
     }
 }
 
+/// The answer length the journaled reply row correlated to `id` holds, read from the log itself.
+fn reply_len(log: &TransparencyLogAdapter, id: &str) -> Option<usize> {
+    let id = ulid::Ulid::from_string(id).expect("a ULID");
+    let row = log
+        .query_frames(maos_kernel_core::iac::transparency_log::FrameFilter {
+            correlation_id: Some(maos_iac::adapter::mailbox::reply_correlation(
+                maos_iac::adapter::mailbox::ReplyLabel::Task,
+                id.to_bytes(),
+            )),
+            ..Default::default()
+        })
+        .expect("the log reads")
+        .pop()?;
+    let body: serde_json::Value = serde_json::from_slice(&row.payload_redacted).expect("JSON");
+    let len = body["TaskComplete"]["len"].as_u64()?;
+    usize::try_from(len).ok()
+}
+
 #[test]
 fn mira_answers_a_directed_task_and_its_reply_row_is_journaled() {
     let kernel = Kernel::new();
@@ -295,15 +318,11 @@ fn mira_answers_a_directed_task_and_its_reply_row_is_journaled() {
     };
     assert_ne!(attempt, accepted.task_id, "each dispatch has its own id");
     assert!(
-        TaskLog::new(Arc::clone(&kernel.tl))
-            .reply_result(&accepted.task_id)
-            .is_none(),
+        reply_len(&kernel.tl, &accepted.task_id).is_none(),
         "no reply row is keyed by the task id"
     );
-    let row = TaskLog::new(Arc::clone(&kernel.tl))
-        .reply_result(&attempt)
-        .expect("the reply row precedes the answer");
-    assert_eq!(Some(row.0.as_str()), record.result.as_deref());
+    let len = reply_len(&kernel.tl, &attempt).expect("the reply row precedes the answer");
+    assert_eq!(Some(len), record.result.as_deref().map(str::len));
     let restarted = kernel.tasks();
     let again = restarted
         .get(&accepted.task_id)
@@ -463,10 +482,9 @@ fn a_peer_task_never_raises_miras_halt_while_the_operators_does() {
         1,
         "the peer's turn on the same signal writes no scalar"
     );
-    let row = TaskLog::new(Arc::clone(&kernel.tl))
-        .reply_result(&ulid::Ulid::from_bytes(peer_id).to_string())
+    let len = reply_len(&kernel.tl, &ulid::Ulid::from_bytes(peer_id).to_string())
         .expect("the peer's reply is journaled");
-    assert_eq!(row.0, answer);
+    assert_eq!(len, answer.len());
 }
 
 #[test]

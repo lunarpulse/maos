@@ -18,9 +18,13 @@ class Maos < Formula
   depends_on "cryptography" => :build
   depends_on "python@3.14" => :build
   # Preserve the signed binaries; :all is deprecated and does not match paths.
-  skip_clean "bin/maos", "bin/maosctl", "bin/maos-spirit", "bin/maos-registry-server", "bin/maos-wasm-runner"
+  skip_clean "bin/maos", "bin/maosctl", "bin/maos-spirit", "bin/maos-registry-server", "bin/maos-wasm-runner",
+             "bin/maos-policy-check", "libexec/maos/cvc5"
 
-  %w[maosctl maos-spirit maos-registry-server maos-wasm-runner].each_with_index do |binary, index|
+  %w[
+    maosctl maos-spirit maos-registry-server
+    maos-wasm-runner maos-policy-check maos-cvc5
+  ].each_with_index do |binary, index|
     resource binary do
       url "@BASE_URL@/#{binary}-#{suffix}", using: :nounzip
       sha256 hashes.fetch(index + 1)
@@ -51,12 +55,16 @@ class Maos < Formula
     end
     # Homebrew's cryptography and cffi formulae link into this site-packages.
     ENV.prepend_path "PYTHONPATH", HOMEBREW_PREFIX/"lib/python3.14/site-packages"
-    names = %w[maos maosctl maos-spirit maos-registry-server maos-wasm-runner]
+    names = %w[maos maosctl maos-spirit maos-registry-server maos-wasm-runner maos-policy-check]
     pubkey = "@PUBKEY@"
     system formula_opt_bin("python@3.14")/"python3.14", "verify-release.py",
-           "--pubkey", pubkey, *names.map { |name| "#{name}-#{suffix}" }
+           "--pubkey", pubkey, *[*names, "maos-cvc5"].map { |name| "#{name}-#{suffix}" }
     names.each { |name| bin.install "#{name}-#{suffix}" => name }
     chmod 0555, names.map { |name| bin/name }
+    (libexec/"maos").install "maos-cvc5-#{suffix}" => "cvc5"
+    chmod 0555, libexec/"maos/cvc5"
+    (pkgshare/"cvc5-COPYING").write <<~MAOS_RENDERED_EOF
+@CVC5_COPYING_INDENTED@    MAOS_RENDERED_EOF
   end
 
   test do

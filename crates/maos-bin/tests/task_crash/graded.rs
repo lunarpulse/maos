@@ -154,3 +154,54 @@ pub(crate) fn finals(
 pub(crate) fn is_terminal(task: &TaskResult) -> bool {
     task.outcomes.iter().any(|o| o != "interrupted")
 }
+
+/// Seal nothing more, then run the Host's own evidence cycle and expire every sealed segment of its dead log, with a
+/// clock far enough ahead that the retention floor has passed. The expired segments' names, as the registry says.
+pub(crate) fn expire_sealed_segments(host: &Host) -> Vec<u64> {
+    use maos_iac::adapter::transparency_log::TransparencyLogAdapter;
+    let db = host.scratch.0.join("home/.maos/audit/transparency.sqlite");
+    let log = TransparencyLogAdapter::open_with_global_legal_holds(&db, &db, 0)
+        .expect("the dead Host's log opens");
+    // The Host's evidence store is active: expiry needs the evidence and manifest keys, the backfill done and a
+    // signed head over the sealed rows, as the Host's own cycle would give them.
+    let key = host.scratch.0.join("home/.config/maos/audit-signing.key");
+    let seed = maos_domain::audit_key::load_audit_key_seed(&Some(key.clone()))
+        .expect("the scratch home's audit key");
+    let audit_dir = db.parent().expect("the audit directory").to_path_buf();
+    let signer = std::sync::Arc::new(maos_audit::host_signer::HostEvidenceSigner::new(
+        audit_dir,
+        None,
+        Box::new(move || {
+            maos_domain::audit_key::load_audit_key_seed(&Some(key.clone()))
+                .map_err(|error| error.to_string())
+        }),
+    ));
+    let recorder = std::sync::Arc::clone(&signer);
+    let started = log
+        .start_evidence(
+            maos_iac::adapter::transparency_log::EvidenceMode::Attach,
+            signer,
+            &move || recorder.record_keys(),
+        )
+        .expect("the evidence store attaches");
+    eprintln!("expiry: evidence: {started:?}");
+    log.install_segment_sealer(std::sync::Arc::new(
+        maos_cli::audit_rotation::DaemonSealer::new(seed, None, None),
+    ))
+    .expect("the manifest sealer");
+    for _ in 0..40 {
+        if let Err(error) = log.run_cycle(&|| false) {
+            eprintln!("expiry: cycle: {error}");
+            break;
+        }
+    }
+    let _ = log.force_checkpoint();
+    let report = log
+        .expire_segments_report(
+            maos_iac::adapter::transparency_log::KEEP_FLOOR_DAYS,
+            u64::MAX / 2,
+        )
+        .expect("expiry reads the registry");
+    eprintln!("expiry report: {report:?}");
+    report.expired
+}

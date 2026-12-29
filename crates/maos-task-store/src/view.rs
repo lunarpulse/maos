@@ -12,7 +12,11 @@ use crate::store::TaskStore;
 
 pub(crate) const VIEW_COLUMNS: &str = "task_id, spirit_id, origin, actor, state, accepted_ns, ended_ns, reason, halt_id, halt_state,
      operation_id, requires_assertion, class_id, current_attempt, erasing, acceptance_logged, terminal_logged,
-     claims_retiring, claims_retired, replay_until_ns, commit_seq, sealed_request IS NOT NULL, sealed_result IS NOT NULL";
+     claims_retiring, claims_retired, replay_until_ns, commit_seq, sealed_request IS NOT NULL, sealed_result IS NOT NULL,
+     (SELECT COUNT(*) FROM attempt a WHERE a.task_id = task.task_id),
+     (SELECT COUNT(*) FROM attempt a WHERE a.task_id = task.task_id AND a.dispatch_possible = 1),
+     (SELECT resolution FROM task_halt_resolution r WHERE r.task_id = task.task_id),
+     (SELECT word FROM task_outside_word w WHERE w.task_id = task.task_id)";
 
 pub(crate) fn view_row(row: &Row<'_>) -> rusqlite::Result<TaskView> {
     let state: String = row.get(4)?;
@@ -47,6 +51,10 @@ pub(crate) fn view_row(row: &Row<'_>) -> rusqlite::Result<TaskView> {
         commit_seq: row.get(20)?,
         has_request: row.get(21)?,
         has_result: row.get(22)?,
+        attempts_started: row.get(23)?,
+        dispatches_possible: row.get(24)?,
+        halt_resolution: row.get(25)?,
+        outside_word: row.get(26)?,
     })
 }
 

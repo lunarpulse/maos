@@ -26,9 +26,9 @@ use crate::schema;
 use crate::seal::SealKeys;
 use crate::trace::TraceSink;
 
-pub(crate) const DB_FILE: &str = "task-store.sqlite3";
+pub const DB_FILE: &str = "task-store.sqlite3";
 const LOCK_FILE: &str = "task-store.lock";
-const MARKER_FILE: &str = "task-store.marker";
+pub(crate) const MARKER_FILE: &str = "task-store.marker";
 const MARKER_HEADER: &str = "maos.task-store.marker.v1";
 const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
 
@@ -47,6 +47,9 @@ pub struct StoreConfig {
     pub max_store_bytes: u64,
     /// How long a key maps to its task after the terminal commit (`[host.tasks].replay_window_days`, default 7).
     pub replay_window_ns: i64,
+    /// How long a task row and its sealed result are kept after the terminal commit
+    /// (`[host.tasks].result_retention_days`, default 30).
+    pub result_retention_ns: i64,
     /// Bytes above `max_store_bytes` that accept never uses (see `RESERVE_BYTES`).
     pub reserve_bytes: u64,
 }
@@ -58,6 +61,7 @@ impl StoreConfig {
             dir: dir.into(),
             max_store_bytes: GIB,
             replay_window_ns: 7 * DAY_NS,
+            result_retention_ns: 30 * DAY_NS,
             reserve_bytes: RESERVE_BYTES,
         }
     }
@@ -224,7 +228,7 @@ impl TaskStore {
         };
         cap_pages(&conn, config.max_store_bytes, config.reserve_bytes)?;
 
-        Ok(Self {
+        let store = Self {
             conn: Mutex::new(conn),
             fence,
             keys,
@@ -234,7 +238,13 @@ impl TaskStore {
             trace: None,
             store_id,
             _lock: lock,
-        })
+        };
+        // Only an opener that can accept tasks publishes a window. A fenced store takes no write, and then an
+        // offline erasure falls back to the default window.
+        if store.keys.is_some() {
+            let _ = store.record_replay_window();
+        }
+        Ok(store)
     }
 
     /// Record the ordering events of this handle (`maos.task-trace.v1`) to `sink`.
@@ -255,12 +265,20 @@ impl TaskStore {
     /// [`Self::trace_event`] unless the sink already holds the event for `task` (in this run or an earlier life of the
     /// Host that wrote the same file). A boot that finds a row a kill cut off from its event uses it to record the
     /// event once.
-    pub fn trace_event_once(&self, event: &'static str, task: &str) {
+    pub fn trace_event_once(&self, event: &'static str, task: &str, attempt: Option<&str>) {
         if let Some(sink) = &self.trace {
             if !sink.seen(event, Some(task)) {
-                sink.event(event, Some(task), None);
+                sink.event(event, Some(task), attempt);
             }
         }
+    }
+
+    /// Whether the trace already holds `event` for `task`. `false` with no sink.
+    #[must_use]
+    pub fn trace_seen(&self, event: &str, task: &str) -> bool {
+        self.trace
+            .as_ref()
+            .is_some_and(|sink| sink.seen(event, Some(task)))
     }
 
     /// The identifier of this store, also written to the sidecar marker (and, from story 43.4, to the log).
@@ -319,7 +337,7 @@ fn create_file(path: &Path) -> std::io::Result<()> {
     file.sync_all()
 }
 
-fn read_marker(dir: &Path) -> Result<Option<String>, StoreError> {
+pub(crate) fn read_marker(dir: &Path) -> Result<Option<String>, StoreError> {
     let text = match std::fs::read_to_string(dir.join(MARKER_FILE)) {
         Ok(text) => text,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),

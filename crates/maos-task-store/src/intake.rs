@@ -1,15 +1,16 @@
 //! Story 43.3 — what the Host's intake needs beyond accept: the interim state transitions, the peer listing and the
 //! legacy import.
 //!
-//! The transitions here are **interim**. Until story 43.6 makes the terminal authority attempt-aware, a task goes
-//! `accepted` to `running` by [`TaskStore::begin_attempt`] (story 43.5) and ends by exactly two conditional updates and no other route:
-//! [`TaskStore::fail_unstarted`] (`WHERE state = 'accepted'`) and [`TaskStore::terminalize`] (`WHERE state = 'running'
-//! AND erasing = 0`). Both go through [`decide`], the one pure precedence function: halted over completed over
-//! orphaned over failed. A second caller finds the task already ended and is handed the stored outcome.
+//! A task goes `accepted` to `running` by [`TaskStore::begin_attempt`] (story 43.5) and ends by exactly two
+//! conditional updates and no other route (story 43.6): [`TaskStore::fail_unstarted`] (`WHERE state = 'accepted'`) and
+//! [`TaskStore::terminalize`] (`WHERE state = 'running' AND current_attempt = :attempt_id AND erasing = 0`). The
+//! outcome of a turn is [`decide`]'s: halted over completed over orphaned over failed. A second caller is handed the
+//! stored outcome, and an earlier attempt's proposal is refused.
 //!
 //! Every function commits and runs the durability check before it returns, and fences like `accept` does.
 
 // maos-control: task_store_write
+// maos-control: task_terminal
 
 use rusqlite::{params, OptionalExtension as _, Transaction, TransactionBehavior};
 
@@ -110,10 +111,21 @@ pub fn decide(evidence: &Evidence<'_>) -> Proposal {
 pub enum Ended {
     /// This call ended the task; the record is what was committed.
     Won(TaskView),
-    /// The task was not in the state the update requires (already ended, or being erased); the stored record.
+    /// The task had already ended; the stored record.
+    AlreadyTerminal(TaskView),
+    /// The task runs another attempt than the one proposing: nothing was written.
+    StaleAttempt,
+    /// The task is live but not in the state the update requires (never started, started, or being erased).
     Lost(TaskView),
     /// No such task.
     Unknown,
+}
+
+/// Which conditional update ends a task.
+#[derive(Clone, Copy)]
+enum From<'a> {
+    Accepted,
+    Running(&'a str),
 }
 
 /// A task an older binary accepted, read back from the log, to be imported as a terminal row.
@@ -153,6 +165,15 @@ impl TaskStore {
         &self,
         change: impl FnOnce(&Transaction<'_>) -> Result<T, StoreError>,
     ) -> Result<T, StoreError> {
+        self.write_faulted(None, change)
+    }
+
+    /// [`Self::write`] whose durability check also fails when the crash point `sync_fault` is armed.
+    fn write_faulted<T>(
+        &self,
+        sync_fault: Option<&'static str>,
+        change: impl FnOnce(&Transaction<'_>) -> Result<T, StoreError>,
+    ) -> Result<T, StoreError> {
         // The lock first, then the fence: a caller that waited for the lock must see a fence the holder raised.
         let mut conn = self.lock();
         self.fence.check()?;
@@ -168,12 +189,14 @@ impl TaskStore {
                 "a commit",
             ));
         }
-        crate::durability::synchronous_is_full(&conn).map_err(|error| {
-            self.fence.raise(
-                &format!("the durability check after a commit failed: {error}"),
-                self.clock.as_ref(),
-            )
-        })?;
+        crate::durability::synchronous_is_full(&conn)
+            .and_then(|()| injected(sync_fault))
+            .map_err(|error| {
+                self.fence.raise(
+                    &format!("the durability check after a commit failed: {error}"),
+                    self.clock.as_ref(),
+                )
+            })?;
         Ok(value)
     }
 
@@ -182,25 +205,27 @@ impl TaskStore {
     /// # Errors
     /// [`StoreError::Fenced`] or [`StoreError::Unavailable`].
     pub fn fail_unstarted(&self, task_id: &str, reason: &str) -> Result<Ended, StoreError> {
-        self.end(task_id, "accepted", &Proposal::failed(reason))
+        self.end(task_id, From::Accepted, &Proposal::failed(reason))
     }
 
-    /// End a running task (`WHERE state = 'running' AND erasing = 0`) with the proposal [`decide`] made. The first
-    /// caller wins; a later one is handed the stored outcome as [`Ended::Lost`].
+    /// End the running attempt `attempt_id` of a task with the proposal [`decide`] made
+    /// (`WHERE state = 'running' AND current_attempt = :attempt_id AND erasing = 0`). The first caller wins; a later
+    /// one is handed the stored outcome as [`Ended::AlreadyTerminal`], an earlier attempt gets
+    /// [`Ended::StaleAttempt`].
     ///
     /// # Errors
     /// [`StoreError::SealUnavailable`] when a `completed` proposal's result cannot be sealed (nothing is written);
     /// [`StoreError::Fenced`] or [`StoreError::Unavailable`].
-    pub fn terminalize(&self, task_id: &str, proposal: &Proposal) -> Result<Ended, StoreError> {
-        self.end(task_id, "running", proposal)
-    }
-
-    fn end(
+    pub fn terminalize(
         &self,
         task_id: &str,
-        from: &'static str,
+        attempt_id: &str,
         proposal: &Proposal,
     ) -> Result<Ended, StoreError> {
+        self.end(task_id, From::Running(attempt_id), proposal)
+    }
+
+    fn end(&self, task_id: &str, from: From<'_>, proposal: &Proposal) -> Result<Ended, StoreError> {
         if let Some(reason) = proposal.reason.as_deref() {
             if !is_failure_reason(reason) {
                 return Err(StoreError::Unavailable(format!(
@@ -216,12 +241,24 @@ impl TaskStore {
             Some(text) => self.seal_result(task_id, text)?,
             None => None,
         };
-        let ended = self.write(|tx| {
+        let (expected, sync_fault) = match from {
+            From::Accepted => (StoredState::Accepted, None),
+            From::Running(_) => (StoredState::Running, TERMINAL_SYNC_FAULT),
+        };
+        let ended = self.write_faulted(sync_fault, |tx| {
             let Some(current) = load(tx, task_id)? else {
                 return Ok(Ended::Unknown);
             };
-            if current.state.as_str() != from || current.erasing {
+            if current.state.is_terminal() {
+                return Ok(Ended::AlreadyTerminal(current));
+            }
+            if current.state != expected || current.erasing {
                 return Ok(Ended::Lost(current));
+            }
+            if let From::Running(attempt_id) = from {
+                if current.current_attempt.as_deref() != Some(attempt_id) {
+                    return Ok(Ended::StaleAttempt);
+                }
             }
             let seq = next_seq(tx)?;
             let (halt_id, halt_state) = match &proposal.halt {
@@ -257,13 +294,29 @@ impl TaskStore {
                 params![task_id, proposal.state.as_str()],
             )
             .map_err(db)?;
-            match load(tx, task_id)? {
-                Some(view) => Ok(Ended::Won(view)),
-                None => Ok(Ended::Unknown),
+            let ended = match load(tx, task_id)? {
+                Some(view) => Ended::Won(view),
+                None => Ended::Unknown,
+            };
+            #[cfg(any(feature = "crash-points", test))]
+            if matches!(from, From::Running(_)) {
+                crate::crash::kill_point(crate::crash::TERMINAL_BEFORE_COMMIT);
             }
+            Ok(ended)
         })?;
-        if let (Ended::Won(_), "accepted", Some(sink)) = (&ended, from, &self.trace) {
-            sink.event("fail_unstarted", Some(task_id), None);
+        if let (Ended::Won(_), Some(sink)) = (&ended, &self.trace) {
+            match from {
+                From::Accepted => sink.event("fail_unstarted", Some(task_id), None),
+                From::Running(attempt_id) if proposal.state != StoredState::Completed => {
+                    sink.event("terminalize_fail", Some(task_id), Some(attempt_id));
+                }
+                // The model puts the reply before a completed commit: traced only where the turn traced it (an
+                // installed Spirit; native Mira has no assignment row, so no delivery or reply event).
+                From::Running(attempt_id) if sink.seen("reply_produced", Some(task_id)) => {
+                    sink.event("terminalize", Some(task_id), Some(attempt_id));
+                }
+                From::Running(_) => {}
+            }
         }
         Ok(ended)
     }
@@ -494,8 +547,24 @@ impl TaskStore {
     }
 }
 
+/// The crash point at the durability check of a terminal commit, in a build that has the crash points.
+#[cfg(any(feature = "crash-points", test))]
+const TERMINAL_SYNC_FAULT: Option<&str> = Some(crate::crash::TERMINAL_SYNC_FAULT);
+#[cfg(not(any(feature = "crash-points", test)))]
+const TERMINAL_SYNC_FAULT: Option<&str> = None;
+
+/// The injected error of the fault point `point`, when the build has crash points and it is armed.
+fn injected(point: Option<&'static str>) -> std::io::Result<()> {
+    #[cfg(any(feature = "crash-points", test))]
+    if let Some(point) = point {
+        return crate::crash::fault_point(point);
+    }
+    let _ = point;
+    Ok(())
+}
+
 /// One more than every commit sequence in the ledger.
-fn next_seq(tx: &Transaction<'_>) -> Result<i64, StoreError> {
+pub(crate) fn next_seq(tx: &Transaction<'_>) -> Result<i64, StoreError> {
     tx.query_row(
         "SELECT COALESCE(MAX(commit_seq), 0) + 1 FROM ledger",
         [],

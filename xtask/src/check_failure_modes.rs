@@ -789,7 +789,10 @@ fn holes(root: &Path, table: &Table, out: &mut Vec<Finding>) {
                 Some(leg) => {
                     let own = format!("claim.hole{}.", h.id);
                     let tail = leg.strip_prefix(&own).unwrap_or("");
-                    if tail.is_empty() || !tail.bytes().all(|b| b.is_ascii_lowercase() || b == b'_')
+                    if tail.is_empty()
+                        || !tail
+                            .bytes()
+                            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
                     {
                         find(
                             out,
@@ -1335,7 +1338,7 @@ ignore = ["budget_ms"]
         assert!(tree.rules().contains(&"family-prefix"));
         let tree = Tree::new();
         assert_eq!(
-            closed(&tree, "crates/c/tests/t.rs::a_test", "claim.hole3.out2"),
+            closed(&tree, "crates/c/tests/t.rs::a_test", "claim.hole3.out-2"),
             ["verify-leg-foreign"]
         );
     }

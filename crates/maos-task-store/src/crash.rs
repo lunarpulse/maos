@@ -16,6 +16,10 @@ use std::io::Write as _;
 pub const ACCEPT_BEFORE_COMMIT: &str = "task_store.accept.before_commit";
 /// Fault point: an injected I/O error from the durability check that follows the accept transaction.
 pub const COMMIT_SYNC_FAULT: &str = "task_store.commit.sync_fault";
+/// Kill point (story 43.6): inside the terminal transaction, after every write and before `COMMIT`.
+pub const TERMINAL_BEFORE_COMMIT: &str = "terminal.before_commit";
+/// Fault point (story 43.6): an injected I/O error from the durability check that follows the terminal transaction.
+pub const TERMINAL_SYNC_FAULT: &str = "terminal.sync_fault";
 
 /// The environment variable that arms a point by name.
 pub const ARM_VARIABLE: &str = "MAOS_CRASH_POINT";

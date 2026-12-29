@@ -798,6 +798,45 @@ class NoEvidence(Fixture):
             self.verify()
 
 
+class VendoredSolver(unittest.TestCase):
+    """Story 43.14: the solver is never built here, so its SBOM is written from the pinned upstream archive."""
+
+    def setUp(self):
+        self.directory = tempfile.TemporaryDirectory()
+        self.addCleanup(self.directory.cleanup)
+        self.root = pathlib.Path(self.directory.name)
+        self.bytes = b'the pinned solver'
+        pins = self.root/evidence.SOLVER_PINS
+        pins.parent.mkdir(parents=True)
+        pins.write_text(json.dumps({'cvc5': {'version': '1.3.1', 'platforms': {'linux-x86_64': {
+            'url': 'https://example.invalid/cvc5-Linux-x86_64-static.zip', 'archive_sha256': 'a'*64,
+            'executable_sha256': hashlib.sha256(self.bytes).hexdigest()}}}}))
+        self.subject = {
+            'step': 'binaries', 'class': 'binary', 'name': 'maos-cvc5-linux-amd64', 'target': X86,
+            'vendored': {'name': 'cvc5', 'version': '1.3.1', 'platform': 'linux-x86_64', 'sha256': 'a'*64,
+                         'url': 'https://example.invalid/cvc5-Linux-x86_64-static.zip', 'licence': 'BSD-3-Clause'},
+        }
+
+    def sbom(self, subject, data):
+        return evidence.vendored_sbom(subject, hashlib.sha256(data).hexdigest(), self.root)
+
+    def test_the_sbom_names_the_upstream_archive_and_its_licence(self):
+        component, = self.sbom(self.subject, self.bytes)['components']
+        self.assertEqual((component['name'], component['version']), ('cvc5', '1.3.1'))
+        self.assertEqual(component['hashes'][0]['content'], 'a'*64)
+        self.assertEqual(component['licenses'][0]['license']['name'], 'BSD-3-Clause')
+
+    def test_a_file_that_is_not_the_pinned_executable_is_refused(self):
+        with self.assertRaisesRegex(ValueError, 'not the pinned executable'):
+            self.sbom(self.subject, b'another solver')
+
+    def test_an_inventory_that_names_another_archive_is_refused(self):
+        for key, value in (('sha256', 'b'*64), ('version', '1.3.0'), ('url', 'https://example.invalid/x-gpl.zip')):
+            subject = {**self.subject, 'vendored': {**self.subject['vendored'], key: value}}
+            with self.assertRaisesRegex(ValueError, 'differs from'):
+                self.sbom(subject, self.bytes)
+
+
 class CommittedInventory(unittest.TestCase):
     """The committed inventory against the workflow and the xtask denominator."""
 
@@ -818,10 +857,12 @@ class CommittedInventory(unittest.TestCase):
     def test_binary_subjects_are_exactly_the_xtask_artifacts_times_the_release_targets(self):
         source = (ROOT/'xtask/src/release_dry_run.rs').read_text(encoding='utf-8')
         artifacts = re.findall(r'package: "([^"]+)",\s*binary: "([^"]+)"', source)
-        self.assertEqual(len(artifacts), 5)
+        self.assertEqual(len(artifacts), 6)
+        solver = re.search(r'pub const SOLVER: &str = "([^"]+)";', source)[1]
         expected = {f'{binary}-{suffix}': package
                     for suffix in self.inv.targets.values() for package, binary in artifacts}
-        actual = {s['name']: s['cargo_package'] for s in self.inv.subjects if s['class'] == 'binary'}
+        expected.update({f'{solver}-{suffix}': None for suffix in self.inv.targets.values()})
+        actual = {s['name']: s.get('cargo_package') for s in self.inv.subjects if s['class'] == 'binary'}
         self.assertEqual(actual, expected)
 
     def test_inventory_classifies_both_verifier_scripts_with_their_floors_and_the_four_recipes(self):
@@ -829,9 +870,10 @@ class CommittedInventory(unittest.TestCase):
         for subject in self.inv.subjects:
             by_class.setdefault(subject['class'], []).append(subject.get('name') or subject['glob'])
         self.assertEqual(sorted(by_class['script']), ['maos-verify-evidence.py', 'verify-release.py'])
-        self.assertEqual(sorted(by_class['recipe']), ['PKGBUILD', 'debian-recipes.tar.gz', 'maos.rb', 'maos.spec'])
+        self.assertEqual(sorted(by_class['recipe']),
+                         ['PKGBUILD', 'debian-recipes.tar.gz', 'maos-okr-report.json', 'maos.rb', 'maos.spec'])
         self.assertEqual(sorted(by_class['package']), ['*.deb', '*.rpm'])
-        self.assertEqual(len(by_class['binary']), 15)
+        self.assertEqual(len(by_class['binary']), 21)
         floors = {s['name']: s['python_floor'] for s in self.inv.subjects if s['class'] == 'script'}
         self.assertEqual(floors, {'verify-release.py': '3.11', 'maos-verify-evidence.py': '3.9'})
 

@@ -138,6 +138,7 @@ fn a_terminal_commit_fits_above_the_accept_cap() {
     let ended = store
         .terminalize(
             &last,
+            &store.attempt_of(&last),
             &Proposal {
                 state: StoredState::Completed,
                 reason: None,
@@ -272,6 +273,7 @@ fn no_key_port_call_runs_while_the_writer_is_held() {
     store
         .terminalize(
             &accepted.task_id,
+            &store.attempt_of(&accepted.task_id),
             &Proposal {
                 state: StoredState::Completed,
                 reason: None,
@@ -692,4 +694,24 @@ fn a_key_mapping_that_cannot_be_written_leaves_no_task() {
         read_fence_reason(&fixture.dir()).expect("read").is_none(),
         "a failure before COMMIT is a known state and fences nothing"
     );
+}
+
+/// Story 43.8 — the closed list of failure reasons is the contract's, in both directions.
+#[test]
+fn the_failure_reasons_are_exactly_the_contracts() {
+    let contract = std::fs::read_to_string(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(
+        "../../_bmad-output/initiative-proven-composable-host/tickets/epic-43-durable-tasks-and-checked-ordering/\
+         arch-epic-epic-43-durable-tasks-and-checked-ordering/contract.yaml",
+    ))
+    .expect("the epic's contract");
+    let list = contract
+        .lines()
+        .find_map(|line| line.trim().strip_prefix("failure_reasons: ["))
+        .and_then(|rest| rest.strip_suffix(']'))
+        .expect("the failure_reasons list");
+    let mut wanted: Vec<&str> = list.split(',').map(str::trim).collect();
+    let mut built = FAILURE_REASONS.to_vec();
+    wanted.sort_unstable();
+    built.sort_unstable();
+    assert_eq!(built, wanted);
 }

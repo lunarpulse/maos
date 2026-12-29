@@ -3,12 +3,15 @@ use std::{collections::BTreeMap, fs, path::Path, process::Command};
 
 use maos_audit::release_verify::{parse_sha256sums, sha256_hex, verify_release};
 
-const BINS: [&str; 5] = [
+/// What a package downloads: the programs, then the pinned solver (installed under `libexec`, not `bin`).
+const BINS: [&str; 7] = [
     "maos",
     "maosctl",
     "maos-spirit",
     "maos-registry-server",
     "maos-wasm-runner",
+    "maos-policy-check",
+    "maos-cvc5",
 ];
 
 pub fn versions(version: &str) -> Result<(String, String), String> {
@@ -68,6 +71,31 @@ pub fn service_values(root: &Path) -> Result<BTreeMap<String, String>, String> {
         Ok((key.to_owned(), text))
     })
     .collect()
+}
+
+/// cvc5's licence and the upstream archives its executable is taken from, ending in one newline
+/// (the recipes close their here-documents on the line after it).
+fn solver_notice(root: &Path) -> Result<String, String> {
+    let read = |path: &str| fs::read_to_string(root.join(path)).map_err(|e| format!("{path}: {e}"));
+    let pins: serde_json::Value =
+        serde_json::from_str(&read("crates/maos-policy-check/pins.json")?)
+            .map_err(|e| format!("solver pins: {e}"))?;
+    let platforms = pins["cvc5"]["platforms"]
+        .as_object()
+        .ok_or("solver pins name no platform")?;
+    let mut notice = read("packaging/licenses/cvc5-COPYING")?
+        .trim_end()
+        .to_owned();
+    notice.push_str("\n\nThe installed executable comes unmodified from one of these upstream archives (SHA-256):\n");
+    for pin in platforms.values() {
+        let text = |key: &str| pin[key].as_str().ok_or(format!("solver pin lacks {key}"));
+        notice.push_str(&format!(
+            "{}\n  {}\n",
+            text("url")?,
+            text("archive_sha256")?
+        ));
+    }
+    Ok(notice)
 }
 
 /// `maosctl` must be the locally built trusted tool, not an unverified download.
@@ -154,6 +182,17 @@ pub fn run(dist: &str, output: &str, maosctl: &str, base_url: Option<&str>) -> R
         ("VERIFIER_HASH".into(), sha256_hex(&verifier)),
     ]);
     values.extend(service_values(root)?);
+    let notice = solver_notice(root)?;
+    // The formula's here-document is indented under its statement (`brew style`); blank lines stay empty.
+    let indented = notice
+        .lines()
+        .map(|line| match line {
+            "" => "\n".to_owned(),
+            line => format!("      {line}\n"),
+        })
+        .collect();
+    values.insert("CVC5_COPYING_INDENTED".into(), indented);
+    values.insert("CVC5_COPYING".into(), notice);
     let mut brew = String::new();
     let mut sources = String::new();
     let mut arches = Vec::new();
@@ -178,7 +217,7 @@ pub fn run(dist: &str, output: &str, maosctl: &str, base_url: Option<&str>) -> R
             continue;
         }
         if present != BINS.len() {
-            return Err(format!("incomplete five-binary set: {suffix}"));
+            return Err(format!("incomplete binary set: {suffix}"));
         }
         let hs: Vec<_> = BINS
             .iter()
@@ -228,6 +267,7 @@ pub fn run(dist: &str, output: &str, maosctl: &str, base_url: Option<&str>) -> R
         ("systemd/maos.sysusers", "debian/maos.sysusers"),
         ("systemd/host.toml", "debian/host.toml"),
         ("deb/maos.examples", "debian/maos.examples"),
+        ("deb/copyright", "debian/copyright"),
         ("rpm/maos.spec", "maos.spec"),
         ("aur/PKGBUILD", "PKGBUILD"),
         ("homebrew/maos.rb", "maos.rb"),

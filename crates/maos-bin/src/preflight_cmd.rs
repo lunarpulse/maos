@@ -184,6 +184,8 @@ pub struct Report {
     /// `host_file_unprotected` line when the Host file fails the installer rule and sets a key
     /// that can weaken a control; names keys, never values.
     pub host_file_finding: Option<String>,
+    /// Story 43.14 — the policy tool or its solver is absent, unsupported here, or not the pinned one.
+    pub policy_tool_finding: Option<crate::policy_gate::InstallationFinding>,
     pub members: Vec<MemberReport>,
 }
 
@@ -218,7 +220,11 @@ impl Report {
             .iter()
             .filter(|member| member.requested || !any_requested)
             .all(|member| member.disposition.outcome == Outcome::Accepted);
-        if accepted {
+        let wrong_solver = self
+            .policy_tool_finding
+            .as_ref()
+            .is_some_and(|finding| finding.failure);
+        if accepted && !wrong_solver {
             EXIT_ACCEPTED
         } else {
             EXIT_NOT_ACCEPTED
@@ -252,6 +258,11 @@ impl Report {
             "schema": SCHEMA,
             "host_file": self.host_file.display().to_string(),
             "host_file_finding": self.host_file_finding,
+            "policy_tool_finding": self.policy_tool_finding.as_ref().map(|finding| serde_json::json!({
+                "code": finding.code,
+                "subject": finding.subject,
+                "fix": finding.fix,
+            })),
             "members": members,
         })
     }
@@ -526,8 +537,18 @@ fn evaluate_members(args: &Args, host: &HostRun<'_>) -> Result<Report, Failure> 
     Ok(Report {
         host_file: args.config.clone(),
         host_file_finding: resolved.config.exposure().map(|exposure| exposure.line()),
+        policy_tool_finding: policy_tool_finding(),
         members,
     })
+}
+
+/// What this installation cannot do with an operator policy.
+pub(crate) fn policy_tool_finding() -> Option<crate::policy_gate::InstallationFinding> {
+    use crate::policy_gate::{installation_finding, platform_key, Analyser, BOOT_ANALYSIS_TIMEOUT};
+    installation_finding(
+        &Analyser::from_environment(BOOT_ANALYSIS_TIMEOUT),
+        &platform_key(),
+    )
 }
 
 /// The compile gate and whether the Host has an engine: a runner next to this executable, as

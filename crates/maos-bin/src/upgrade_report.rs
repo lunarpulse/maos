@@ -306,6 +306,20 @@ pub fn build(inputs: Inputs<'_>) -> UpgradeReport {
             ),
         });
     }
+    // Story 43.14 — a policy change cannot be approved without the analyser and its pinned solver.
+    if let Some(found) = &installed.policy_tool_finding {
+        findings.push(Finding {
+            section: "policy",
+            subject: found.subject.clone(),
+            code: found.code,
+            severity: if found.failure {
+                Severity::Failure
+            } else {
+                Severity::Warning
+            },
+            fix: found.fix.clone(),
+        });
+    }
     let unreadable = |subject: &str, why: String| Finding {
         section: "sources",
         subject: subject.to_owned(),

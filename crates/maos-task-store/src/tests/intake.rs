@@ -59,7 +59,11 @@ fn a_task_ends_once_and_a_second_ender_gets_the_stored_outcome() {
         .expect("accept");
     assert!(
         matches!(
-            store.terminalize(&accepted.task_id, &Proposal::failed("dispatch_refused")),
+            store.terminalize(
+                &accepted.task_id,
+                &store.attempt_of(&accepted.task_id),
+                &Proposal::failed("dispatch_refused")
+            ),
             Ok(Ended::Lost(_))
         ),
         "not running yet"
@@ -87,7 +91,14 @@ fn a_task_ends_once_and_a_second_ender_gets_the_stored_outcome() {
         answer: Some("the redacted answer"),
         ..Evidence::default()
     });
-    let Ended::Won(done) = store.terminalize(&accepted.task_id, &answer).expect("end") else {
+    let Ended::Won(done) = store
+        .terminalize(
+            &accepted.task_id,
+            &store.attempt_of(&accepted.task_id),
+            &answer,
+        )
+        .expect("end")
+    else {
         panic!("the first ender wins");
     };
     assert_eq!(done.state, StoredState::Completed);
@@ -113,7 +124,14 @@ fn a_task_ends_once_and_a_second_ender_gets_the_stored_outcome() {
         failure: Some("retry_exhausted"),
         ..Evidence::default()
     });
-    let Ended::Lost(existing) = store.terminalize(&accepted.task_id, &late).expect("second") else {
+    let Ended::AlreadyTerminal(existing) = store
+        .terminalize(
+            &accepted.task_id,
+            &store.attempt_of(&accepted.task_id),
+            &late,
+        )
+        .expect("second")
+    else {
         panic!("the second ender loses");
     };
     assert_eq!(existing.state, StoredState::Completed);
@@ -131,7 +149,9 @@ fn a_task_ends_once_and_a_second_ender_gets_the_stored_outcome() {
         (StoredState::Completed, done.replay_until_ns)
     );
     assert_eq!(
-        store.terminalize("no-such-task", &late).expect("unknown"),
+        store
+            .terminalize("no-such-task", "no-attempt", &late)
+            .expect("unknown"),
         Ended::Unknown
     );
 }
@@ -155,7 +175,11 @@ fn a_task_being_erased_cannot_be_ended_and_a_never_started_task_fails_with_its_r
     });
     assert!(
         matches!(
-            store.terminalize(&erasing.task_id, &proposal),
+            store.terminalize(
+                &erasing.task_id,
+                &store.attempt_of(&erasing.task_id),
+                &proposal
+            ),
             Ok(Ended::Lost(_))
         ),
         "a late runner's result is refused"

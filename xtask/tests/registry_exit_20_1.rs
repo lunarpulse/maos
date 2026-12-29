@@ -10,7 +10,8 @@ fn registry_release_set_and_exit_job_are_enrolled() {
             "maosctl",
             "maos-registry-server",
             "maos-spirit",
-            "maos-wasm-runner"
+            "maos-wasm-runner",
+            "maos-policy-check"
         ])
     );
     let workflow: serde_yaml::Value =

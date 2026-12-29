@@ -258,7 +258,11 @@ impl MiraRunner {
         })?;
         // The turn is under way: Mira's answer is the one effect, and it is not yet journaled.
         #[cfg(feature = "crash-points")]
-        crate::crash_points::kill_point(crate::crash_points::RUNNER_MID_TURN);
+        {
+            // The native delivery, counted by the graded harness as the installed session loop's is.
+            crate::crash_points::announce_delivery(task_id);
+            crate::crash_points::kill_point(crate::crash_points::RUNNER_MID_TURN);
+        }
         let answer = mira
             .handle_task(
                 text,
@@ -275,9 +279,9 @@ impl MiraRunner {
                 detail: error.detail().to_owned(),
             })?
             .to_json();
-        // The reply row precedes `completed` (log before deliver): `task show` reads this row,
-        // live and after a restart.
-        let payload = serde_json::json!({ "TaskComplete": { "result": answer } });
+        // The reply row precedes `completed` (log before deliver).
+        // The row holds the answer's length only (story 43.7); the answer goes to the pump alone.
+        let payload = serde_json::json!({ "TaskComplete": { "len": answer.len() } });
         self.log
             .insert_frame_event_with_correlation(
                 FrameKind::TaskComplete,
@@ -328,11 +332,7 @@ impl TaskRunner for MiraRunner {
     }
 
     fn effect_of_class(&self, class_id: &str) -> Effect {
-        if class_id == CLASS_MIRA_PEER_SIGNAL {
-            Effect::SideEffectFree
-        } else {
-            Effect::Unknown
-        }
+        crate::task_attempt::declared_effect(class_id)
     }
 
     fn run(

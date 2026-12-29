@@ -99,6 +99,23 @@ pub fn maos_roots() -> Vec<MaosRoot> {
             RootKind::WorkerWorkspaces,
             WrittenBy::Maos,
         );
+        // Story 43.10 — named on their own so the listing and the receipt say the sealed tasks and their key are
+        // gone, although the home holds both.
+        push(
+            &mut roots,
+            "task store",
+            home.join(maos_task_store::STORE_DIR),
+            RootKind::Directory,
+            WrittenBy::Maos,
+        );
+        push(
+            &mut roots,
+            "task store master key",
+            home.join(maos_task_store::KEY_DIR)
+                .join(maos_task_store::MASTER_KEY_FILE),
+            RootKind::File,
+            WrittenBy::Maos,
+        );
         push(
             &mut roots,
             "MAOS home",

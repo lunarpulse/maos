@@ -35,6 +35,15 @@ fn fake_cargo(root: &Path, report_executable: bool) {
     let path = root.join("bin/cargo");
     fs::write(&path, script).unwrap();
     fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+    // The dry run also stages the pinned solver: a stand-in for the fetch script, which needs the network.
+    let fetch = root.join("scripts/policy-toolchain.sh");
+    fs::create_dir_all(fetch.parent().unwrap()).unwrap();
+    fs::write(
+        &fetch,
+        "#!/bin/sh\n/bin/mkdir -p \"$2\" && printf solver > \"$2/cvc5\"\n",
+    )
+    .unwrap();
+    fs::set_permissions(fetch, fs::Permissions::from_mode(0o755)).unwrap();
 }
 fn release(root: &Path) -> std::process::Output {
     Command::new(env!("CARGO_BIN_EXE_xtask"))

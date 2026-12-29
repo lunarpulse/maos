@@ -6,8 +6,8 @@
 //! In order: pick the key custody; open the store (WAL, `synchronous=FULL`, mode 0600, lifetime
 //! lock); import what an older binary left in the log (legacy tasks and their keys, once, then
 //! every boot from the stored position, which also finds a task an old binary accepted after the
-//! cutover); report. The interim boot rule (requeue accepted, fail running) runs afterwards, in
-//! [`crate::directed_task::DirectedTasks::recover_interim`], because it needs the registry.
+//! cutover); report. Boot recovery (story 43.8) runs afterwards, in
+//! [`crate::directed_task::DirectedTasks::recover`], because it needs the registry.
 //!
 //! Only a root that can be asked calls this: one with an operator door bound or an A2A listener, and no
 //! one-shot. The store's lifetime lock is exclusive, so a root that opened it for nothing would take intake from
@@ -34,10 +34,7 @@ use maos_task_store::{
 use crate::directed_task::{closed_reason, TaskLog, TaskState, TaskStoreState};
 use crate::host_tasks::TasksSettings;
 
-/// Directory of the store under the MAOS home.
-pub const STORE_DIR: &str = "tasks";
-/// Directory of the local master key under the MAOS home (beside the encrypted-file secret store's `secrets`).
-pub const KEY_DIR: &str = "secrets";
+pub use maos_task_store::{KEY_DIR, STORE_DIR};
 
 /// What the legacy import did.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -166,6 +163,46 @@ pub fn open_and_import(
         );
     };
     let store_dir = home.join(STORE_DIR);
+    // A marker whose store is gone, and a store whose key is gone, are a restore that did not bring everything.
+    // Both are judged before the open, which would otherwise record a fence an operator has to clear by hand.
+    if !TaskStore::exists(&store_dir) {
+        match maos_task_store::restore::marker_store_id(&store_dir) {
+            // Neither the database nor the marker, and a log that holds a store's claims: nothing new is created, so
+            // the restore that repairs it finds the place empty.
+            Ok(None) => {
+                if let Some(Ok(claims)) = log.map(TaskLog::claims) {
+                    if !claims.is_empty() {
+                        return refused(
+                            StoreError::OutOfStep(
+                                "the log holds claims of a task store and there is none; no empty store is created"
+                                    .to_owned(),
+                            ),
+                            "none".to_owned(),
+                        );
+                    }
+                }
+            }
+            Ok(Some(named)) => {
+                return refused(
+                    StoreError::OutOfStep(format!(
+                        "the marker names store {named} and its database is missing; no empty store is created"
+                    )),
+                    "none".to_owned(),
+                )
+            }
+            Err(error) => return refused(error, "none".to_owned()),
+        }
+    } else if kms.is_none()
+        && !home
+            .join(KEY_DIR)
+            .join(maos_task_store::MASTER_KEY_FILE)
+            .is_file()
+    {
+        return refused(
+            StoreError::OutOfStep("the sealing key of the store is missing".to_owned()),
+            "none".to_owned(),
+        );
+    }
     // A daemon started while its predecessor is still exiting waits for the lock; every other opener asks once.
     let give_up = std::time::Instant::now() + lock_wait;
     let (store, custody) = loop {
@@ -182,6 +219,20 @@ pub fn open_and_import(
             Err(error) => return refused(error, custody),
         }
     };
+    // Before anything is written: a store and a log that were not restored together start nothing.
+    if let Some(log) = log {
+        let judged = log
+            .claims()
+            .map_err(|why| {
+                StoreError::Unavailable(format!("the log's claims could not be read: {why}"))
+            })
+            .and_then(|claims| store.out_of_step(&claims));
+        match judged {
+            Ok(None) => {}
+            Ok(Some(why)) => return refused(StoreError::OutOfStep(why), custody),
+            Err(error) => return refused(error, custody),
+        }
+    }
     let import = match log.map(|log| import_legacy(&store, log)) {
         None => Ok(ImportReport::default()),
         Some(result) => result,
@@ -247,7 +298,7 @@ pub fn import_legacy(store: &TaskStore, log: &TaskLog) -> Result<ImportReport, S
             ),
             TaskState::Orphaned => (StoredState::Orphaned, Some("session_ended".to_owned())),
             // Accepted, never finished, never re-run: the old binary read this `interrupted`.
-            TaskState::Queued | TaskState::Running | TaskState::Interrupted => {
+            TaskState::Queued | TaskState::Running => {
                 (StoredState::Failed, Some("legacy_interrupted".to_owned()))
             }
         };

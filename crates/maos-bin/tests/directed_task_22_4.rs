@@ -1165,7 +1165,13 @@ fn an_asks_assertion_appears_in_no_row_reply_or_error() {
             )
             .unwrap()
     };
-    assert_eq!(payload(&with), payload(&without));
+    // Each names its own attempt; nothing else differs.
+    let shape = |id: &str| -> serde_json::Value {
+        let mut row: serde_json::Value = serde_json::from_slice(&payload(id)).unwrap();
+        assert!(row["TaskAssign"]["attempt_id"].take().is_string(), "{row}");
+        row
+    };
+    assert_eq!(shape(&with), shape(&without));
 
     // ... and so is the frame the GUEST received over the bridge, which carries none of the token.
     let delivered = host.delivered_to_the_spirit();
@@ -1512,5 +1518,106 @@ intents = {{ public-probe = ["a2a-task:send", "a2a-task:read"] }}
             human_assigns, 0,
             "a2a task {task} has a HumanAuthored TaskAssign"
         );
+    }
+}
+
+/// Every file under `dir`, recursively.
+fn files_under(dir: &std::path::Path) -> Vec<PathBuf> {
+    let mut found = Vec::new();
+    for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            found.extend(files_under(&path));
+        } else {
+            found.push(path);
+        }
+    }
+    found
+}
+
+fn holds(path: &std::path::Path, needle: &str) -> bool {
+    std::fs::read(path).is_ok_and(|bytes| {
+        bytes
+            .windows(needle.len())
+            .any(|window| window == needle.as_bytes())
+    })
+}
+
+/// Story 43.7 — the task text and the answer of an installed Spirit and of native Mira reach no audit byte: no row, no
+/// segment, no write-ahead log and no evidence bundle exported afterwards. The task store holds them sealed.
+#[test]
+fn task_text_and_answers_reach_no_audit_byte() {
+    const TEXT: &str = "sentinel-task-text-5c1e";
+    const SUBJECT: &str = "sentinel-subject-9a4d";
+    let mut host = Host::new(false);
+    let mut config = std::fs::read_to_string(&host.config).unwrap();
+    config.push_str(&format!(
+        "\n[[host.spirits]]\nmanifest = '{}'\n",
+        root().join("spirits/mira/manifest.toml").display()
+    ));
+    std::fs::write(&host.config, config).unwrap();
+    let key = host.scratch.0.join("audit.key");
+    let generated = host
+        .command(&sibling("maosctl"))
+        .args(["audit", "keygen", "--output"])
+        .arg(&key)
+        .output()
+        .unwrap();
+    assert!(generated.status.success(), "keygen: {}", text(&generated));
+    let key = key.to_str().unwrap().to_owned();
+    host.serve_env.push(("MAOS_AUDIT_KEY", key.clone()));
+    host.boot();
+
+    let installed = host.ask_completed(&[TEXT]);
+    assert_eq!(installed["result"], "recall-probe ok", "{installed}");
+    let signal =
+        format!(r#"{{"subject":"{SUBJECT}","metric":"queue_skew","observed":1.0,"baseline":1.0}}"#);
+    let asked = host.ctl(&["ask", "mira", &signal, "--wait"]);
+    assert_eq!(asked.status.code(), Some(0), "{}", text(&asked));
+    let native: serde_json::Value = serde_json::from_slice(&asked.stdout).unwrap();
+    let answer = native["result"].as_str().expect("Mira's answer");
+    assert!(answer.contains(SUBJECT), "{answer}");
+
+    host.stop("-TERM");
+
+    // Offline, as an operator would after the run: sign a head over every row, then export the bundle.
+    let bundle = host.scratch.0.join("bundle");
+    let bundle_arg = bundle.to_str().unwrap().to_owned();
+    for args in [
+        &["audit", "checkpoint"][..],
+        &["audit", "export-evidence", "--out", &bundle_arg],
+    ] {
+        let done = host
+            .command(&sibling("maosctl"))
+            .env("MAOS_AUDIT_KEY", &key)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(done.status.success(), "{args:?}: {}", text(&done));
+    }
+    let audit = host.scratch.0.join("home/.maos/audit");
+    let mut scanned = files_under(&audit);
+    scanned.extend(files_under(&bundle));
+    assert!(
+        scanned
+            .iter()
+            .any(|path| path.ends_with("transparency.sqlite")),
+        "the log was scanned: {scanned:?}"
+    );
+    assert!(!files_under(&bundle).is_empty(), "the bundle was scanned");
+    for path in &scanned {
+        for needle in [TEXT, SUBJECT] {
+            assert!(!holds(path, needle), "{needle} is in {}", path.display());
+        }
+    }
+    // The store holds the content sealed: not as plaintext either.
+    for path in files_under(&host.scratch.0.join("home/.maos/tasks")) {
+        for needle in [TEXT, SUBJECT] {
+            assert!(
+                !holds(&path, needle),
+                "{needle} is plaintext in {}",
+                path.display()
+            );
+        }
     }
 }

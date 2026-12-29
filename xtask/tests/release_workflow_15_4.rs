@@ -9,7 +9,7 @@ use std::path::PathBuf;
 
 use maos_audit::release_verify::DEFAULT_RELEASE_PUBKEY;
 use serde_yaml::{Mapping, Value};
-use xtask::release_dry_run::ARTIFACTS;
+use xtask::release_dry_run::{ARTIFACTS, SOLVER};
 
 /// The suffixes `release.yml`'s matrix maps its three targets onto. Kept beside the
 /// table rather than duplicating the published list: the expectations below are
@@ -25,7 +25,9 @@ fn declared_release_files() -> Vec<String> {
         .flat_map(|suffix| {
             ARTIFACTS
                 .iter()
-                .map(move |artifact| format!("dist/{}-{suffix}", artifact.binary))
+                .map(|artifact| artifact.binary)
+                .chain([SOLVER])
+                .map(move |binary| format!("dist/{binary}-{suffix}"))
         })
         .collect()
 }
@@ -228,6 +230,7 @@ fn release_workflow_flattens_and_publishes_the_explicit_artifact_set() {
             "dist/debian-recipes.tar.gz",
             "dist/verify-release.py",
             "dist/maos-verify-evidence.py",
+            "dist/maos-okr-report.json",
             "dist/*.cdx.json",
             "dist/*.provenance.intoto.json",
             "dist/evidence-real-run.json",

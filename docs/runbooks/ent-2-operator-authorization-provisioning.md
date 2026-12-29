@@ -47,9 +47,12 @@ maos policy approve --policy operator.cedar --matrix matrix.cedar
   what no policy may allow (`@matrix("forbidden")` permits) and the baseline everything must stay
   inside (`@matrix("approved")` permits). Keep both files owner-only (mode 0600, not symlinks, at most
   1 MiB) and run the command as the user that runs the Host, with the MAOS home that user owns.
-- It needs `policy-check` beside `maos` (or `POLICY_CHECK_BIN`), the pinned cvc5 (`POLICY_CHECK_CVC5`)
-  and a `TMPDIR` (default `/tmp`) that allows executables, with 40 MB free. Both must be owned by root
-  or the Host's user and writable by no one else; their path and sha256 are recorded.
+- It needs `maos-policy-check` beside `maos` (or `POLICY_CHECK_BIN`) and the pinned cvc5 at
+  `libexec/maos/cvc5` beside the binary directory (or `POLICY_CHECK_CVC5`). The release packages install
+  both; a source build fetches the solver with `scripts/policy-toolchain.sh fetch-cvc5 <dir>`. It also
+  needs a `TMPDIR` (default `/tmp`) that allows executables, with 40 MB free. Both must be owned by root
+  or the Host's user and writable by no one else; their path and sha256 are recorded. `maos preflight`
+  says when either is absent, or when the solver is not the pinned one.
 - A pass records `operator-policy/approved.json` and appends two rows (`approving`, `approved`) to
   `operator-policy/approvals.jsonl` with the approving user, the policy, matrix and analyser digests.
   A matrix that differs from the approved one is refused until the command is rerun with

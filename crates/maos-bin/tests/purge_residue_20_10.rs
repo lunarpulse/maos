@@ -834,3 +834,30 @@ fn nested_quota_scaffold_is_never_removed_by_ancestor_default_pool() {
         );
     }
 }
+
+/// Story 43.10 — the task store and its master key are roots of their own: listed, removed and in the receipt.
+#[test]
+fn the_task_store_and_its_master_key_are_listed_removed_and_receipted() {
+    let f = Fixture::new();
+    let store = f.root().join("maos/tasks");
+    let key = f.root().join("maos/secrets/task-store-master.key");
+    for dir in [&store, &f.root().join("maos/secrets")] {
+        std::fs::create_dir_all(dir).expect("fixture directory");
+    }
+    std::fs::write(store.join("task-store.sqlite3"), b"sealed tasks").expect("store");
+    std::fs::write(&key, [7u8; 32]).expect("key");
+
+    let dry = f.purge(false);
+    let listed = String::from_utf8_lossy(&dry.stdout);
+    for label in ["task store", "task store master key"] {
+        assert!(listed.contains(label), "{label}: {listed}");
+    }
+    assert!(store.exists() && key.exists(), "a dry run removes nothing");
+
+    f.purge(true);
+    assert!(!store.exists() && !key.exists());
+    let receipt = std::fs::read_to_string(f.root().join("receipt.json")).expect("receipt");
+    for named in ["/maos/tasks", "task-store-master.key"] {
+        assert!(receipt.contains(named), "{named}: {receipt}");
+    }
+}

@@ -82,7 +82,7 @@ jobs:
           CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER: aarch64-linux-gnu-gcc
           CC_aarch64_unknown_linux_gnu: aarch64-linux-gnu-gcc
           MAOS_RELEASE_PUBKEY: ${{ secrets.MAOS_RELEASE_PUBKEY }}
-        run: cargo build --release -p maos-bin -p maos-cli -p maos-registry -p maos-spirit-cli -p maos-wasm-host --bin maos --bin maosctl --bin maos-registry-server --bin maos-spirit --bin maos-wasm-runner --locked --target ${{ matrix.target }}
+        run: cargo build --release -p maos-bin -p maos-cli -p maos-registry -p maos-spirit-cli -p maos-wasm-host -p maos-policy-check --bin maos --bin maosctl --bin maos-registry-server --bin maos-spirit --bin maos-wasm-runner --bin maos-policy-check --locked --target ${{ matrix.target }}
       - name: Check mock-not-in-release
         run: cargo run -p xtask -- check-mock-not-in-release --binary target/${{ matrix.target }}/release/maos --json
       - name: Package artifacts
@@ -93,6 +93,7 @@ jobs:
           cp target/${{ matrix.target }}/release/maos-registry-server dist/maos-registry-server-${{ matrix.suffix }}
           cp target/${{ matrix.target }}/release/maos-spirit dist/maos-spirit-${{ matrix.suffix }}
           cp target/${{ matrix.target }}/release/maos-wasm-runner dist/maos-wasm-runner-${{ matrix.suffix }}
+          cp target/${{ matrix.target }}/release/maos-policy-check dist/maos-policy-check-${{ matrix.suffix }}
       - uses: actions/upload-artifact@v4
         with:
           name: maos-${{ matrix.suffix }}
@@ -113,6 +114,10 @@ jobs:
         with:
           name: maos-wasm-runner-${{ matrix.suffix }}
           path: dist/maos-wasm-runner-${{ matrix.suffix }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: maos-policy-check-${{ matrix.suffix }}
+          path: dist/maos-policy-check-${{ matrix.suffix }}
 
   refuse-dispatch-publish:
     # `dry_run` exists to be explicit, not to be switchable: a dispatch can never publish.
@@ -127,11 +132,42 @@ jobs:
           echo "release refused: workflow_dispatch can never publish; dry_run must stay true (push a v* tag to publish)"
           exit 1
 
+  okr-report:
+    # Story 43.14 — the crash and model report, with every input produced here on the tagged tree. Its own job: it runs
+    # the test suite and the model checker, so it holds no secret and no write permission; `sign-and-publish` takes
+    # only the report. A missing result or a failed section fails this job and nothing is published.
+    needs: build
+    if: github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.dry_run == true)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+      - uses: dtolnay/rust-toolchain@v1
+        with:
+          toolchain: stable
+          targets: wasm32-wasip2
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/download-artifact@v4
+        with:
+          name: maos-linux-amd64
+          path: shipped
+      - name: Run every input and build the report
+        run: packaging/okr-inputs.sh "$RUNNER_TEMP/maos-okr-report.json" shipped/maos-linux-amd64
+      - uses: actions/upload-artifact@v4
+        with:
+          name: maos-okr-report
+          path: ${{ runner.temp }}/maos-okr-report.json
+          if-no-files-found: error
+
   sign-and-publish:
     # Runs for a tag push (publishes) and for a `dry_run` workflow_dispatch (REHEARSAL: every
     # step below runs against the dispatched commit, publication excluded).
     # ADVISORY — owner: release operator; reason: the `continue-on-error` expressions below are false on a tag push (guards stay fatal) and true only on a dispatch rehearsal, where `Rehearsal verdict` re-fails the job on any guard that did not succeed.
-    needs: build
+    needs: [build, okr-report]
     if: github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.dry_run == true)
     runs-on: ubuntu-24.04
     # Story 36.3: 60, not 30: the job also runs the evidence journey (a real Host under replay) before it publishes.
@@ -329,6 +365,15 @@ jobs:
           path: dist
           pattern: 'maos*'
           merge-multiple: true
+      - name: Fetch the pinned solver for every release target (Story 43.14)
+        run: |
+          set -euo pipefail
+          # The upstream archive and the executable inside it are each checked against the pins.
+          for pair in linux-amd64=linux-x86_64 linux-arm64=linux-aarch64 darwin-arm64=macos-aarch64; do
+            suffix="${pair%=*}"; platform="${pair#*=}"
+            scripts/policy-toolchain.sh fetch-cvc5 "$RUNNER_TEMP/cvc5-$platform" "$platform"
+            cp "$RUNNER_TEMP/cvc5-$platform/cvc5" "dist/maos-cvc5-$suffix"
+          done
       - name: Generate SHA256SUMS and sign
         run: |
           set -euo pipefail
@@ -366,6 +411,8 @@ jobs:
           cargo build --locked -p maos-cli
           cargo run --locked -p xtask -- render-packages --maosctl target/debug/maosctl
           cp dist/recipes/verify-release.py dist/
+      - name: Require the crash and model report of this commit (Story 43.14)
+        run: jq -e --arg sha "$GITHUB_SHA" '.passed == true and .revision == $sha' dist/maos-okr-report.json
       - uses: docker/setup-qemu-action@v3
       - name: Build deb and RPM for both Linux architectures without rewriting binaries
         run: |
@@ -501,16 +548,22 @@ jobs:
             dist/maos-registry-server-linux-amd64
             dist/maos-spirit-linux-amd64
             dist/maos-wasm-runner-linux-amd64
+            dist/maos-policy-check-linux-amd64
+            dist/maos-cvc5-linux-amd64
             dist/maos-linux-arm64
             dist/maosctl-linux-arm64
             dist/maos-registry-server-linux-arm64
             dist/maos-spirit-linux-arm64
             dist/maos-wasm-runner-linux-arm64
+            dist/maos-policy-check-linux-arm64
+            dist/maos-cvc5-linux-arm64
             dist/maos-darwin-arm64
             dist/maosctl-darwin-arm64
             dist/maos-registry-server-darwin-arm64
             dist/maos-spirit-darwin-arm64
             dist/maos-wasm-runner-darwin-arm64
+            dist/maos-policy-check-darwin-arm64
+            dist/maos-cvc5-darwin-arm64
             dist/SHA256SUMS
             dist/SHA256SUMS.sig
             dist/*.deb
@@ -523,6 +576,7 @@ jobs:
             dist/debian-recipes.tar.gz
             dist/verify-release.py
             dist/maos-verify-evidence.py
+            dist/maos-okr-report.json
             dist/*.cdx.json
             dist/*.provenance.intoto.json
             dist/evidence-real-run.json

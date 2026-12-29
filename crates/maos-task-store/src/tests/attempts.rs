@@ -134,7 +134,11 @@ fn the_terminal_commit_ends_the_attempt_in_flight() {
         .mark_dispatching(&task.task_id, &attempt.attempt_id)
         .unwrap();
     let ended = store
-        .terminalize(&task.task_id, &Proposal::failed("dispatch_refused"))
+        .terminalize(
+            &task.task_id,
+            &store.attempt_of(&task.task_id),
+            &Proposal::failed("dispatch_refused"),
+        )
         .expect("end");
     assert!(matches!(ended, Ended::Won(_)));
     assert_eq!(

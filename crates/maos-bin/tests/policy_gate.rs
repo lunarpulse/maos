@@ -1358,3 +1358,54 @@ fn a_tool_that_floods_stderr_is_still_judged_by_its_report() {
     rig.approve(&rig.file("v1.cedar", PAUSE_ONLY), &matrix, &noisy)
         .expect("a passing report behind a long stderr");
 }
+
+/// Story 43.14 — what `maos preflight` says when the installation cannot analyse a policy.
+#[test]
+fn preflight_names_an_absent_tool_a_wrong_solver_and_an_unpinned_platform() {
+    let _serial = serial();
+    let dir = tempfile::tempdir().expect("temp dir");
+    let tool = dir.path().join("maos-policy-check");
+    let solver = dir.path().join("cvc5");
+    let analyser = |binary: &Path, solver: &Path| Analyser {
+        binary: Some(binary.to_path_buf()),
+        solver: Some(solver.to_path_buf()),
+        timeout: Duration::from_secs(1),
+    };
+    let found = |platform: &str| {
+        maos_bin::policy_gate::installation_finding(&analyser(&tool, &solver), platform)
+            .map(|finding| (finding.code, finding.failure))
+    };
+    assert_eq!(
+        found("linux-x86_64"),
+        Some(("policy_check_unavailable", false))
+    );
+    std::fs::write(&tool, b"tool").expect("tool");
+    assert_eq!(
+        found("linux-x86_64"),
+        Some(("policy_check_unavailable", false))
+    );
+    std::fs::write(&solver, b"not the pinned solver").expect("solver");
+    for platform in ["linux-x86_64", "linux-aarch64", "macos-aarch64"] {
+        assert_eq!(
+            found(platform),
+            Some(("policy_check_digest_mismatch", true)),
+            "{platform}"
+        );
+    }
+    assert_eq!(
+        found("linux-riscv64"),
+        Some(("policy_check_platform_unsupported", false))
+    );
+    // The pinned solver, where this machine has it (CI provisions it for the policy jobs).
+    if let Some(pinned) = std::env::var_os("POLICY_CHECK_CVC5").map(PathBuf::from) {
+        if pinned.is_file() {
+            assert_eq!(
+                maos_bin::policy_gate::installation_finding(
+                    &analyser(&tool, &pinned),
+                    &maos_bin::policy_gate::platform_key()
+                ),
+                None
+            );
+        }
+    }
+}

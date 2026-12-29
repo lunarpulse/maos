@@ -22,6 +22,7 @@ pub struct Artifact {
 struct Target {
     triple: &'static str,
     suffix: &'static str,
+    solver_platform: &'static str,
 }
 
 pub const ARTIFACTS: &[Artifact] = &[
@@ -45,7 +46,15 @@ pub const ARTIFACTS: &[Artifact] = &[
         package: "maos-wasm-host",
         binary: "maos-wasm-runner",
     },
+    Artifact {
+        package: "maos-policy-check",
+        binary: "maos-policy-check",
+    },
 ];
+
+/// Story 43.14 — the pinned solver, shipped beside the policy tool and never built here:
+/// staged as `maos-cvc5-<suffix>` by `scripts/policy-toolchain.sh fetch-cvc5`.
+pub const SOLVER: &str = "maos-cvc5";
 
 /// Written by the manifest path, never a release artifact. Cleared before a
 /// rewrite so a stale signature can never outlive the manifest it signed.
@@ -55,14 +64,17 @@ const TARGETS: &[Target] = &[
     Target {
         triple: "x86_64-unknown-linux-gnu",
         suffix: "linux-amd64",
+        solver_platform: "linux-x86_64",
     },
     Target {
         triple: "aarch64-unknown-linux-gnu",
         suffix: "linux-arm64",
+        solver_platform: "linux-aarch64",
     },
     Target {
         triple: "aarch64-apple-darwin",
         suffix: "darwin-arm64",
+        solver_platform: "macos-aarch64",
     },
 ];
 
@@ -103,6 +115,8 @@ pub enum EvidencePhase {
 pub struct Evidence<'a> {
     pub phase: EvidencePhase,
     pub release_name: &'a str,
+    /// A crash and model report built elsewhere; `None` makes the rehearsal build its own.
+    pub okr_report: Option<&'a str>,
 }
 
 /// Run a command; its stdout goes to stderr so `--json` keeps one document on stdout.
@@ -153,7 +167,13 @@ fn sign_with_seed(dist_dir: &Path, sums: &str, seed: &[u8; 32]) -> Result<(), St
 /// The whole release on this host, rehearsed. The throw-away key exists before the build and
 /// its public half is embedded in the five binaries, so the staged native `maosctl` verifies
 /// the rehearsal signature itself.
-fn rehearse(dist_dir: &Path, dist: &str, target: &str, release_name: &str) -> Result<(), String> {
+fn rehearse(
+    dist_dir: &Path,
+    dist: &str,
+    target: &str,
+    release_name: &str,
+    okr_report: Option<&str>,
+) -> Result<(), String> {
     let suffix = resolve_targets(&[target])?[0].suffix;
     let mut seed = [0u8; 32];
     fs::File::open("/dev/urandom")
@@ -196,6 +216,17 @@ fn rehearse(dist_dir: &Path, dist: &str, target: &str, release_name: &str) -> Re
             &[dist, format, &packages],
             &[],
         )?;
+    }
+    let report = format!("{dist}/maos-okr-report.json");
+    match okr_report {
+        Some(built) => {
+            fs::copy(built, &report).map_err(|e| format!("stage the report {built}: {e}"))?;
+        }
+        None => run_tool(
+            "packaging/okr-inputs.sh",
+            &[&report, &format!("{dist}/maos-{suffix}")],
+            &[],
+        )?,
     }
     let arch = format!("--arch={}", suffix.trim_start_matches("linux-"));
     run_tool(
@@ -280,7 +311,13 @@ pub fn run(
                     return Err("--evidence rehearses a build; it cannot be --manifest-only".into());
                 }
                 refuse_unsupported_rehearsal(&target_refs, dist_path)?;
-                rehearse(dist_path, dist_dir, target_refs[0], evidence.release_name)?;
+                rehearse(
+                    dist_path,
+                    dist_dir,
+                    target_refs[0],
+                    evidence.release_name,
+                    evidence.okr_report,
+                )?;
                 eprintln!("release-dry-run: PASS — full release evidence rehearsed in {dist_dir}");
                 return Ok(());
             }
@@ -432,6 +469,18 @@ fn build_and_stage(
                 )
             })?;
         }
+        let cache = target_dir.join("cvc5").join(target.solver_platform);
+        let cache_text = cache.to_str().ok_or("solver cache path is not UTF-8")?;
+        run_tool(
+            "scripts/policy-toolchain.sh",
+            &["fetch-cvc5", cache_text, target.solver_platform],
+            &[],
+        )?;
+        fs::copy(
+            cache.join("cvc5"),
+            dist_dir.join(artifact_filename(SOLVER, target)),
+        )
+        .map_err(|error| format!("stage the solver for {}: {error}", target.triple))?;
     }
     Ok(())
 }
@@ -557,7 +606,9 @@ fn expected_artifacts(targets: &[Target]) -> BTreeSet<String> {
         .flat_map(|target| {
             ARTIFACTS
                 .iter()
-                .map(move |artifact| artifact_filename(artifact.binary, *target))
+                .map(|artifact| artifact.binary)
+                .chain([SOLVER])
+                .map(move |binary| artifact_filename(binary, *target))
         })
         .collect()
 }
