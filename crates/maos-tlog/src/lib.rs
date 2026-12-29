@@ -41,6 +41,8 @@ pub mod erasure_lock;
 #[cfg(feature = "store")]
 pub mod error;
 #[cfg(feature = "store")]
+pub mod exchange;
+#[cfg(feature = "store")]
 pub mod expiry;
 pub mod leaf;
 #[cfg(feature = "store")]

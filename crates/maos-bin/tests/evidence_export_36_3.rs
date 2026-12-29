@@ -19,8 +19,8 @@ use maos_audit::trust_file::TrustFile;
 use maos_cli::audit_rotation::DaemonSealer;
 use maos_domain::invariants::i3::FrameOrigin;
 use maos_iac::adapter::transparency_log::{
-    EvidenceMode, EvidenceStart, ExportError, ExportOutcome, ExportRequest, FrameKind, ResumeHead,
-    Stop, TransparencyLogAdapter,
+    Abandon, EvidenceMode, EvidenceStart, ExportError, ExportOutcome, ExportRequest, FrameKind,
+    ResumeHead, Stop, TransparencyLogAdapter,
 };
 use maos_tlog::signer::Signer;
 use maos_tlog::{open_log_connection, origin_of, read_state, signer_state, LogRole};
@@ -344,8 +344,10 @@ fn a_resume_receipt_ships_in_every_later_bundle_and_the_verifier_shows_it() {
                 root: root5,
                 note: &note5,
             },
-            true,
-            false,
+            Abandon {
+                later_heads: true,
+                witnessed: false,
+            },
             &*rig.signer,
         )
         .expect("resume");

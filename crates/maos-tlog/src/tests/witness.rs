@@ -11,7 +11,7 @@ use crate::expiry::{encode_nodes, encode_tiles, RangeTree};
 use crate::leaves::StoreLeaves;
 use crate::proof::{mth, verify_consistency};
 use crate::prune::{prune_checkpoints, DAY_NS};
-use crate::resume::{resume, ResumeError, ResumeHead};
+use crate::resume::{resume, Abandon, ResumeError, ResumeHead};
 use crate::since::StoredCheckpoint;
 use crate::store::LeafSource;
 use crate::testkit::{HostRows, TestHost, LOG_ID};
@@ -135,11 +135,12 @@ fn a_size_inside_expired_blocks_is_proven_from_their_tiles() {
 }
 
 #[test]
-fn an_abandoned_size_conflicts_and_an_unknown_one_cannot_be_proven() {
+fn an_abandoned_size_conflicts_and_a_forgotten_one_cannot_be_proven() {
     let (host, ..) = two_heads();
+    // Nothing was kept of the first block: no record of it in `tlog_expired`, no leaves.
     let leaves = Kept {
         leaves: all_leaves(&host, 2100),
-        expired: 0,
+        expired: 1024,
     };
     let head = checkpoint(2100, &leaves.leaves);
     host.writer
@@ -275,8 +276,10 @@ fn resume_refuses_to_abandon_a_witnessed_head() {
         &mut host.writer,
         &dir,
         &head,
-        true,
-        false,
+        Abandon {
+            later_heads: true,
+            witnessed: false,
+        },
         &leaves,
         &signer,
         5,
@@ -290,8 +293,10 @@ fn resume_refuses_to_abandon_a_witnessed_head() {
         &mut host.writer,
         &dir,
         &head,
-        true,
-        true,
+        Abandon {
+            later_heads: true,
+            witnessed: true,
+        },
         &leaves,
         &signer,
         5,

@@ -8,7 +8,8 @@
 use rusqlite::{params, Connection, OptionalExtension, Row};
 
 use crate::error::CycleError;
-use crate::proof::verify_consistency;
+use crate::expiry::ExpiredNodes;
+use crate::proof::{consistency_proof, verify_consistency, NodeSource};
 use crate::since::{answer_for, Since, StoredCheckpoint, Unavailable};
 use crate::store::LeafSource;
 use crate::store::{charge_row, charge_text};
@@ -321,13 +322,13 @@ pub fn proof_from(
     conn: &Connection,
     old: u64,
     old_root: Option<&Hash>,
-    head: StoredCheckpoint,
+    to: StoredCheckpoint,
     leaves: &dyn LeafSource,
 ) -> Result<ProofFrom, CycleError> {
     if old == 0 {
         return Ok(ProofFrom::Proof(Vec::new()));
     }
-    Ok(match answer_for(conn, old, old_root, head, leaves)? {
+    Ok(match answer_for(conn, old, old_root, to.clone(), leaves)? {
         Since::Proof {
             earlier,
             head,
@@ -346,6 +347,42 @@ pub fn proof_from(
             }
         }
         Since::Unavailable(Unavailable::Abandoned) => ProofFrom::Conflict,
-        Since::Unavailable(Unavailable::UnknownOrPruned) => ProofFrom::Unprovable,
+        // No checkpoint of that size (a witness may claim one the Host never signed): the tree itself.
+        Since::Unavailable(Unavailable::UnknownOrPruned) => {
+            proof_from_tree(conn, old, old_root, &to, leaves)
+        }
     })
+}
+
+/// The proof computed from the leaves and stored nodes, for a size without a checkpoint. A size whose nodes
+/// are gone, or whose tree no longer has the witness's root, cannot be proven.
+fn proof_from_tree(
+    conn: &Connection,
+    old: u64,
+    old_root: Option<&Hash>,
+    head: &StoredCheckpoint,
+    leaves: &dyn LeafSource,
+) -> ProofFrom {
+    if old > head.size {
+        return ProofFrom::Unprovable;
+    }
+    let built = ExpiredNodes::load(conn, leaves).ok().and_then(|source| {
+        let root = source.subtree(0, old).ok()?;
+        let proof = consistency_proof(&source, old, head.size).ok()?;
+        Some((root, proof))
+    });
+    match built {
+        Some((root, proof))
+            if verify_consistency(
+                old,
+                head.size,
+                old_root.unwrap_or(&root),
+                &head.root,
+                &proof,
+            ) =>
+        {
+            ProofFrom::Proof(proof)
+        }
+        _ => ProofFrom::Unprovable,
+    }
 }

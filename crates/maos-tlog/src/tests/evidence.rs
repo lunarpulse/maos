@@ -15,7 +15,7 @@ use crate::continuity::{inspect, reconcile_ahead, BreakCase, Inspection};
 use crate::cycle_lock::try_acquire;
 use crate::prune::{prune_checkpoints, DAY_NS};
 use crate::receipt::{body_of_line, hex};
-use crate::resume::{resume, ResumeError, ResumeHead};
+use crate::resume::{resume, Abandon, ResumeError, ResumeHead};
 use crate::schema::{CHECKPOINT_ROW_BYTES, ROW_OVERHEAD_BYTES};
 use crate::signer_state::{self, Head, Phase, ReadOutcome, SignerState};
 use crate::since::{answer, answer_for, Since, StoredCheckpoint, Unavailable};
@@ -418,8 +418,10 @@ fn resume_rewinds_abandons_and_the_next_cycle_leafs_the_same_positions_again() {
         &mut host.writer,
         &dir,
         &head,
-        false,
-        false,
+        Abandon {
+            later_heads: false,
+            witnessed: false,
+        },
         &leaves,
         &signer,
         5,
@@ -437,8 +439,10 @@ fn resume_rewinds_abandons_and_the_next_cycle_leafs_the_same_positions_again() {
         &mut host.writer,
         &dir,
         &head,
-        true,
-        false,
+        Abandon {
+            later_heads: true,
+            witnessed: false,
+        },
         &leaves,
         &signer,
         5,
@@ -511,8 +515,10 @@ fn a_forged_or_unreachable_head_is_refused() {
             &mut host.writer,
             &dir,
             &forged,
-            true,
-            false,
+            Abandon {
+                later_heads: true,
+                witnessed: false
+            },
             &leaves,
             &signer,
             1
@@ -530,8 +536,10 @@ fn a_forged_or_unreachable_head_is_refused() {
             &mut host.writer,
             &dir,
             &beyond,
-            true,
-            false,
+            Abandon {
+                later_heads: true,
+                witnessed: false
+            },
             &leaves,
             &signer,
             1
@@ -1133,8 +1141,10 @@ fn resume_reads_the_signers_last_head_and_abandons_it_with_the_receipt_naming_it
         &mut host.writer,
         &dir,
         &head,
-        false,
-        false,
+        Abandon {
+            later_heads: false,
+            witnessed: false,
+        },
         &leaves,
         &signer,
         5,
@@ -1147,8 +1157,10 @@ fn resume_reads_the_signers_last_head_and_abandons_it_with_the_receipt_naming_it
         &mut host.writer,
         &dir,
         &head,
-        true,
-        false,
+        Abandon {
+            later_heads: true,
+            witnessed: false,
+        },
         &leaves,
         &signer,
         6,
@@ -1184,8 +1196,10 @@ fn resume_refuses_a_head_of_another_origin_and_notes_a_lost_key_list() {
             &mut host.writer,
             &dir,
             &foreign,
-            true,
-            false,
+            Abandon {
+                later_heads: true,
+                witnessed: false
+            },
             &leaves,
             &signer,
             1
@@ -1205,8 +1219,10 @@ fn resume_refuses_a_head_of_another_origin_and_notes_a_lost_key_list() {
         &mut host.writer,
         &dir,
         &head,
-        true,
-        false,
+        Abandon {
+            later_heads: true,
+            witnessed: false,
+        },
         &leaves,
         &signer,
         2,

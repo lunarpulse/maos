@@ -71,7 +71,7 @@ pub use maos_tlog::activate::NewOrigin;
 pub use maos_tlog::continuity::{
     inspect as inspect_signer, BreakCase, ContinuityBreak, Inspection,
 };
-pub use maos_tlog::resume::{ResumeHead, ResumeOutcome};
+pub use maos_tlog::resume::{Abandon, ResumeHead, ResumeOutcome};
 pub use maos_tlog::since::{Since, Unavailable};
 pub use maos_tlog::{signer_state, CycleReport, PublishedHead, Stop};
 mod checkpoint;

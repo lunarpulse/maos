@@ -271,7 +271,14 @@ pub(crate) fn resume(head: &Path, abandon: bool, abandon_witnessed: bool) -> Exi
         root: verified.root,
         note: &text,
     };
-    match tl.resume_evidence(&head, abandon, abandon_witnessed, &*signer) {
+    match tl.resume_evidence(
+        &head,
+        maos_tlog::resume::Abandon {
+            later_heads: abandon,
+            witnessed: abandon_witnessed,
+        },
+        &*signer,
+    ) {
         Ok(done) => {
             // The key list of the rewritten file; a missing key is reported by the next start.
             let _ = signer.record_keys();

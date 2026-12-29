@@ -30,7 +30,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use maos_tlog::activate::{activate, install_triggers, new_origin, random_log_id, NewOrigin};
 use maos_tlog::continuity::{inspect, reconcile_ahead, ContinuityBreak, Inspection};
 use maos_tlog::cycle_lock::{self, CycleLock};
-use maos_tlog::resume::{resume, ResumeError, ResumeHead, ResumeOutcome};
+use maos_tlog::resume::{resume, Abandon, ResumeError, ResumeHead, ResumeOutcome};
 use maos_tlog::signer_state;
 use maos_tlog::since::{answer, Since};
 use maos_tlog::{
@@ -1258,8 +1258,7 @@ impl TransparencyLogAdapter {
     pub fn resume_evidence(
         &self,
         head: &ResumeHead<'_>,
-        abandon_later_heads: bool,
-        abandon_witnessed: bool,
+        abandon: Abandon,
         signer: &dyn Signer,
     ) -> Result<ResumeOutcome, EvidenceError> {
         let dir = self.evidence_dir()?;
@@ -1275,8 +1274,7 @@ impl TransparencyLogAdapter {
             &mut writer,
             &dir,
             head,
-            abandon_later_heads,
-            abandon_witnessed,
+            abandon,
             &leaves,
             signer,
             now_ns(),
