@@ -75,11 +75,13 @@ pub use maos_tlog::resume::{Abandon, ResumeHead, ResumeOutcome};
 pub use maos_tlog::since::{Since, Unavailable};
 pub use maos_tlog::{signer_state, CycleReport, PublishedHead, Stop};
 mod checkpoint;
+mod witness;
 pub use checkpoint::{
     parse_checkpoint_interval, BackfillProgress, CheckpointFailure, CheckpointInterval,
     CycleWriteStats, EvidenceError, EvidenceMode, EvidenceStart, EvidenceState, Recomputed,
     SegmentFault, DEFAULT_CHECKPOINT_INTERVAL, ENV_CHECKPOINT_INTERVAL_SECS, WINDOW_BYTES_CAP,
 };
+pub use witness::{WitnessAsk, WitnessRefresh};
 #[cfg(test)]
 #[path = "transparency_log/tests/checkpoint_tests/mod.rs"]
 mod checkpoint_tests;
@@ -91,7 +93,8 @@ mod expiry_tests;
 mod export;
 mod export_since;
 pub use export::{
-    BundleForm, ExportError, ExportOutcome, ExportRequest, ExportStage, HeadCheck, EXPORT_WARNING,
+    BundleForm, ExportError, ExportOutcome, ExportRequest, ExportStage, ExportedWitness, HeadCheck,
+    EXPORT_WARNING,
 };
 pub use export_since::read_earlier_note;
 #[cfg(test)]

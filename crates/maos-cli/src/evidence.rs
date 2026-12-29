@@ -127,6 +127,16 @@ pub fn export_report(outcome: &ExportOutcome) -> serde_json::Value {
         "head_root": hex::encode(outcome.head_root),
         "members": outcome.members,
         "attempts": outcome.attempts,
+        "witness": if outcome.witnesses.iter().any(|w| w.on_head) {
+            "externally witnessed"
+        } else {
+            "not externally witnessed"
+        },
+        "witnesses": outcome
+            .witnesses
+            .iter()
+            .map(|w| serde_json::json!({ "witness": w.name, "on_head": w.on_head, "refresh": w.answer }))
+            .collect::<Vec<_>>(),
         "warning": EXPORT_WARNING,
     })
 }

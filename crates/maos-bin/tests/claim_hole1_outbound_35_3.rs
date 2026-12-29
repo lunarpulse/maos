@@ -30,10 +30,10 @@ fn the_leg_is_listed_and_passes_on_any_host() {
     assert!(
         measured
             .evidence
-            .contains("8 HTTP classes and 4 stream classes")
+            .contains("9 HTTP classes and 4 stream classes")
             && measured
                 .evidence
-                .contains("8 through outbound_io::for_class or registry_port")
+                .contains("9 through outbound_io::for_class or registry_port")
             && measured.evidence.contains("this Host declares none"),
         "{}",
         measured.evidence

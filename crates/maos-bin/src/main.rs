@@ -2813,6 +2813,15 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         Arc::clone(&transparency_log),
         host_boot.is_some(),
     );
+    // Story 37.4 — one worker per configured witness, off the append path.
+    if let Err(why) = maos_bin::witness_host::start(
+        &transparency_log,
+        host_boot.is_some(),
+        &outbound_declarations,
+    ) {
+        eprintln!("maos: {why}");
+        std::process::exit(78);
+    }
 
     // Story 13.5c — single composition root.  A `cohort-a2a-daemon` process
     // already ran this entire root; it must NOT open a second Transparency Log

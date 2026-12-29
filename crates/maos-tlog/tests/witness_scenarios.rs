@@ -12,7 +12,7 @@ use std::collections::{BTreeMap, VecDeque};
 use std::path::PathBuf;
 
 use maos_audit::cosignature::CosignatureVerifier;
-use maos_tlog::exchange::{attempt, next_wake, Ask, Exchange, Reply, Transport, Witness};
+use maos_tlog::exchange::{attempt, next_wake, Ask, Exchange, NoReply, Reply, Transport, Witness};
 use maos_tlog::prune::prune_checkpoints;
 use maos_tlog::store::LeafSource;
 use maos_tlog::witness_state::{witness, witnesses};
@@ -121,7 +121,7 @@ struct Script<'a> {
 }
 
 impl Transport for Script<'_> {
-    fn post(&mut self, url: &str, body: &[u8]) -> Option<Reply> {
+    fn post(&mut self, url: &str, body: &[u8]) -> Result<Reply, NoReply> {
         let name = self.urls.get(url).expect("a configured url").clone();
         self.posts.borrow_mut().push(json!({
             "at_secs": self.at_secs, "witness": name, "url": url,
@@ -134,7 +134,7 @@ impl Transport for Script<'_> {
         }));
         let queue = self.answers.get_mut(&name).expect("a script");
         // A POST beyond the script gets no answer; the list of posts then differs.
-        let front = queue.front().cloned()?;
+        let front = queue.front().cloned().ok_or(NoReply::Unreachable)?;
         if front.get("repeat").and_then(Value::as_bool) != Some(true) {
             queue.pop_front();
         }
@@ -142,7 +142,7 @@ impl Transport for Script<'_> {
             if how == "answer_lost_with_the_process" {
                 self.dead.set(true);
             }
-            return None;
+            return Err(NoReply::Unreachable);
         }
         let body = match front.get("body_file").and_then(Value::as_str) {
             Some(file) => std::fs::read(
@@ -153,7 +153,7 @@ impl Transport for Script<'_> {
             .expect("body file"),
             None => front["body"].as_str().expect("body").as_bytes().to_vec(),
         };
-        Some(Reply {
+        Ok(Reply {
             status: u16::try_from(front["status"].as_u64().expect("status")).expect("status"),
             retry_after_secs: front["headers"]["Retry-After"]
                 .as_str()

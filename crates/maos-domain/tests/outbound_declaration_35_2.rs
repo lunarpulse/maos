@@ -39,6 +39,7 @@ fn every_contract_class_parses_and_only_those() {
         "cohort",
         "worker_egress",
         "postgres",
+        "witness",
     ];
     assert_eq!(OutboundClass::ALL.map(OutboundClass::as_str), names);
     for name in names {

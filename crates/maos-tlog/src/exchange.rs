@@ -63,6 +63,28 @@ impl Witness {
     }
 }
 
+impl Witness {
+    /// The keys as signed-note verifier keys, one per line: what the store records of this witness.
+    #[must_use]
+    pub fn vkeys(&self) -> String {
+        let lines: Vec<String> = self
+            .keys
+            .iter()
+            .map(|key| {
+                let mut material = vec![key.kind.type_byte()];
+                material.extend_from_slice(&key.public_key);
+                format!(
+                    "{}+{:08x}+{}",
+                    key.name,
+                    u32::from_be_bytes(key.key_id()),
+                    STANDARD.encode(material)
+                )
+            })
+            .collect();
+        lines.join("\n")
+    }
+}
+
 /// A signed-note verifier key `<name>+<hex id>+<base64(type || public key)>` of a cosignature type.
 fn parse_vkey(vkey: &str) -> Option<WitnessKey> {
     // The base64 part may itself hold `+`.
@@ -106,9 +128,17 @@ pub struct Reply {
     pub body: Vec<u8>,
 }
 
+/// Why there is no answer to read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NoReply {
+    /// No answer within the deadline, or no connection at all.
+    Unreachable,
+    /// An answer the transport would not hand over: over the size cap, or unreadable.
+    Refused,
+}
+
 pub trait Transport {
-    /// `None`: no answer within the deadline, or no connection at all.
-    fn post(&mut self, url: &str, body: &[u8]) -> Option<Reply>;
+    fn post(&mut self, url: &str, body: &[u8]) -> Result<Reply, NoReply>;
 }
 
 /// The Host's write path: runs `f` in one immediate transaction.
@@ -272,11 +302,15 @@ fn exchange(
             .map_err(|e| CycleError::Corrupt(format!("the stored head note: {e}")))?;
         (ctx.write)(&mut |conn| record_sent(conn, &config.name, head.size))?;
         out.posts += 1;
-        let Some(reply) = ctx.transport.post(&url, body.as_bytes()) else {
-            return Ok(Err(failure(
-                WitnessState::Unreachable,
-                "witness_unreachable",
-            )));
+        let reply = match ctx.transport.post(&url, body.as_bytes()) {
+            Ok(reply) => reply,
+            Err(NoReply::Unreachable) => {
+                return Ok(Err(failure(
+                    WitnessState::Unreachable,
+                    "witness_unreachable",
+                )))
+            }
+            Err(NoReply::Refused) => return Ok(Err(rejected("witness_bad_response"))),
         };
         let answer = match parse_answer(reply.status, &reply.body) {
             Ok(answer) => answer,
@@ -364,6 +398,7 @@ fn store(
 ) -> Result<(), CycleError> {
     let sent = checkpoint_of(&head.note)
         .map_err(|e| CycleError::Corrupt(format!("the stored head note: {e}")))?;
+    // maos-control: witness
     let mut good: Vec<(&WitnessKey, u64, SignatureLine)> = Vec::new();
     for line in lines {
         let Some(key) = config.keys.iter().find(|key| key.claims(&line)) else {

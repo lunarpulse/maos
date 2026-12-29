@@ -132,7 +132,19 @@ pub fn status_inputs(
 /// scrub) and to the next export; a read verb does not delete.
 #[must_use]
 pub fn compose(tl: &TransparencyLogAdapter, inputs: &StatusInputs) -> serde_json::Value {
-    tl.retention_status(inputs).to_json()
+    let mut body = tl.retention_status(inputs).to_json();
+    // Story 37.4: what outside witnesses have seen. It never changes the retention state.
+    let (witness, lines) = tl.witness_status().unwrap_or_else(|error| {
+        (
+            serde_json::json!({ "witness_status": "unreadable" }),
+            vec![format!("the witness state cannot be read: {error}")],
+        )
+    });
+    body["witness"] = witness;
+    if let Some(summary) = body["summary"].as_array_mut() {
+        summary.extend(lines.into_iter().map(serde_json::Value::String));
+    }
+    body
 }
 
 /// Whether a state is one the operator may leave alone.

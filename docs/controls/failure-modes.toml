@@ -902,6 +902,52 @@ holds = []
 owner = "E37"
 
 [[control]]
+id = "witness"
+title = "External witnessing is claimed only for a head with a verified line"
+guards = "The Host asks each configured witness to cosign its newest head (E37 story 37.4). A line is stored only after it verifies over the stored note under a configured key of that witness; only a verified 200 moves the pointer; a 409 size is the witness's claim. `maosctl audit status` and the export summary say `not externally witnessed` for a head without such a line."
+failure_mode = "unwitnessed_continue"
+ruling = "INV-5, AD-10, AD-11 and the operator's 2026-12-18 ruling that an unreachable witness never stops the Host"
+undecidable = "Keep appending and signing; mark the head not externally witnessed; never claim witnessing. The state and a witness_* code are recorded and shown."
+codes = []
+tests = [
+  "crates/maos-tlog/tests/witness_scenarios.rs::the_frozen_scenarios_of_one_worker",
+  "crates/maos-bin/tests/witness_host_37_4.rs::a_host_with_no_witness_says_it_is_not_externally_witnessed",
+]
+fault_injection = [
+  "crates/maos-tlog/tests/witness_scenarios.rs::the_frozen_scenarios_of_one_worker",
+]
+holds = []
+owner = "E37"
+
+[[control]]
+id = "witness_isolation"
+title = "No witness state delays an append, a head or another witness"
+guards = "One detached thread per witness with a read connection of its own; no lock is held while a request is out; the export waits on a bounded channel receive; a witness that answers badly is asked once per backoff step."
+failure_mode = "closed"
+undecidable = "An exchange without an answer inside its deadline is unreachable; nothing waits for it."
+codes = []
+tests = ["crates/maos-tlog/tests/witness_scenarios.rs::the_frozen_scenarios_of_one_worker"]
+fault_injection = [
+  "crates/maos-bin/tests/witness_host_37_4.rs::a_witness_that_never_answers_delays_no_head_no_export_and_no_other_witness",
+]
+holds = []
+owner = "E37"
+
+[[control]]
+id = "witness_refresh"
+title = "An export says whether its head is currently witnessed"
+guards = "An export asks every witness once, through the worker's one in-flight slot, between the forced head and its read, for at most audit_witness_export_wait_secs, and names what arrived; an ask made while a request is out takes that request's answer; an older line keeps its old time."
+failure_mode = "closed"
+undecidable = "Ship the export without a fresh line and say so in the export summary."
+codes = []
+tests = ["crates/maos-tlog/tests/witness_scenarios.rs::the_frozen_scenarios_of_one_worker"]
+fault_injection = [
+  "crates/maos-bin/tests/witness_host_37_4.rs::an_export_takes_the_answer_of_the_request_already_out",
+]
+holds = []
+owner = "E37"
+
+[[control]]
 id = "task_erasure"
 title = "Erasure of directed task content"
 guards = "`forget` erases the sealed request and result, the data key and the idempotency rows of every task the principal submitted (E43 story 43.10): one intent ends a task still waiting or running, tombstones carrying the task's deadline replace the mappings in one transaction, the write-ahead log is truncated, and the deletions are read back before the erasure is recorded complete. A boot finishes an interrupted erasure before intake opens."
