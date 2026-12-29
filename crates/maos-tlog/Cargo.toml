@@ -38,6 +38,8 @@ test-kit = ["store", "dep:tempfile"]
 maos-audit = { path = "../maos-audit" }
 serde_json = "1"
 hex = "0.4"
+# Story 37.1: the witness vectors verify their Ed25519 cosignatures (the codec itself signs and verifies nothing).
+ed25519-dalek = { version = "3", features = ["alloc"] }
 tempfile = "3"
 # The fixture's tar and tar.gz bundles (both already in Cargo.lock: maos-bin, maos-cli, maos-registry).
 tar = { version = "0.4", default-features = false }
