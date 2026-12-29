@@ -38,6 +38,7 @@ Moved from E39's v1.0.0 story 39.7 (ask: epic-39 asks/entry-38.11.md). Register 
 - **R11.15 — session order:** WHEN starting a later task, the runner shall open its session only after the earlier session has closed.
 - **R11.16 — single prompt:** WHILE a prompt is outstanding, the runner shall send no other prompt for that Spirit.
 - **R11.17 — completion:** WHEN the agent stops with `end_turn`, the runner shall end the task `completed` with the answer.
+- **R11.17a — only `end_turn` completes:** IF the agent stops with anything but `end_turn`, THEN the runner shall never end the task `completed`.
 - **R11.18 — redaction:** WHEN completing a task, the runner shall apply the existing redaction to the answer before the store receives it.
 - **R11.19 — refusal:** IF the agent stops with `refusal`, THEN the runner shall end the task with `inference_refused`.
 - **R11.20 — token limit:** IF the agent stops with `max_tokens`, THEN the runner shall end the task with `no_answer`.
@@ -89,7 +90,7 @@ Moved from E39's v1.0.0 story 39.7 (ask: epic-39 asks/entry-38.11.md). Register 
 |---|---|---|---|
 | V1 Directability (R11.01–R11.07) | Foreign Spirit with a runner, then without one; `expose` alias | With runner: directable, alias boots on A2A listener and door. Without: boot refuses with `its Spirit is not directable on this Host`. Row `foreign_task_runner` exists. | Boot test in both configurations |
 | V2 Session lifecycle (R11.08–R11.16) | Two tasks submitted to one foreign Spirit | Two distinct session ordinals; second opens after first closes; one prompt outstanding at most; `cwd` is `/tmp`; no MCP servers | Recorded ACP transcript, `acp.session_started` rows |
-| V3 Stop reasons (R11.17–R11.29) | `end_turn`, `refusal`, `max_tokens`, `max_turn_requests`, `cancelled`, Host stop, agent exit, shim exit, unknown string, prompt error | `completed` (redacted), `inference_refused`, `no_answer`, `no_answer`, `session_ended`, `session_ended`, `session_ended`, `session_ended`, `no_answer`, `no_answer` (code dropped) respectively | Frozen corpus on deterministic backend, stored task rows |
+| V3 Stop reasons (R11.17–R11.29, R11.17a) | `end_turn`, `refusal`, `max_tokens`, `max_turn_requests`, `cancelled`, Host stop, agent exit, shim exit, unknown string, prompt error | `completed` (redacted), `inference_refused`, `no_answer`, `no_answer`, `session_ended`, `session_ended`, `session_ended`, `session_ended`, `no_answer`, `no_answer` (code dropped) respectively | Frozen corpus on deterministic backend, stored task rows |
 | V4 Turn budget (R11.30–R11.31) | Turn budget elapses; agent answers `cancelled` | `session/cancel` sent; task ends `deadline_exceeded` | Transcript, task row |
 | V5 Agent text (R11.32–R11.33) | Answer contains `INPUT_REQUIRED`, `FAILED` or `COMPLETED` | Task state unaffected; text appears only in the sealed, redacted artifact | Compare status, reason, artifact |
 | V6 Approval hold (R11.34–R11.39) | Held operation, then approval; separately, expiry | Task stays `running`; hold listed for the Spirit with deadline; approval completes same task id; expiry refuses the operation, agent's stop reason ends task | Pending-hold read, task row, operation rows |

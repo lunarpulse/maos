@@ -23,6 +23,7 @@ A new foreign launch path under `maos-bin/src/foreign/` calls `spawn_t3` directl
 
 - **R5.01 — real image first:** WHEN story work begins, the implementer shall first run the frozen real agent image (`docker-agent serve acp /agent.yaml`) under unchanged T3 posture.
 - **R5.02 — initialize reply:** WHEN the Host sends `initialize`, the real agent shall reply with `protocolVersion` 1 within the Host's start deadline.
+- **R5.02a — start through the artifact:** WHEN the foreign launch path launches the pinned image through the artifact, the real agent shall answer `initialize`.
 - **R5.03 — start time:** WHEN the real image replies to `initialize`, the implementer shall record the measured start time in the plan.
 - **R5.04 — peak memory:** WHEN the real image replies to `initialize`, the implementer shall record the measured peak memory in the plan.
 - **R5.05 — start stop:** IF the real image cannot reach an `initialize` reply, THEN the implementer shall stop the story, reporting the observed error.
@@ -33,7 +34,7 @@ A new foreign launch path under `maos-bin/src/foreign/` calls `spawn_t3` directl
 - **R5.10 — scratch cwd:** WHEN launching a foreign artifact, the foreign launch path shall set the fixed private scratch as the working directory.
 - **R5.11 — container home:** WHEN launching a foreign artifact, the foreign launch path shall set `HOME=/tmp`.
 - **R5.12 — proxy lease:** WHEN launching a foreign artifact, the Host shall issue a per-run proxy lease, even with no declared egress.
-- **R5.13 — static shim:** WHEN launched in an image without libc, the statically linked shim shall start.
+- **R5.13 — static shim:** WHEN launched in the real agent's image, which has no libc, the statically linked shim shall start.
 - **R5.14 — shim mount:** WHEN the shim digest matches, the foreign launch path shall mount the shim read-only.
 - **R5.15 — configuration recheck:** WHEN preparing to create a container, the foreign launch path shall re-check the image configuration.
 - **R5.16 — volume refusal:** IF the image declares a volume, THEN the foreign launch path shall refuse at create.
@@ -75,7 +76,7 @@ A new foreign launch path under `maos-bin/src/foreign/` calls `spawn_t3` directl
 - **R5.52 — SDK request:** WHEN a scripted reply directs it, the real agent shall POST `/v1/chat/completions` through its ordinary SDK.
 - **R5.53 — request shape:** WHEN posting that completion, the real agent shall set `stream: true` with `max_tokens` present.
 - **R5.54 — single arrival:** WHEN the real agent posts that completion, the provider stub shall receive exactly one authorised request.
-- **R5.55 — provider credential:** WHEN that request arrives, the provider stub shall receive `Authorization` carrying only the synthetic provider credential.
+- **R5.55 — provider credential:** WHEN that request arrives, the provider stub shall receive `Authorization` carrying only the synthetic provider credential, added by the shim's forwarder.
 - **R5.56 — agent headers:** WHEN that request arrives, the provider stub shall receive no agent-chosen header beginning `Authorization`.
 - **R5.57 — operation id:** WHEN that request arrives, the provider stub shall receive `X-Maos-Operation-Id` equal to the decided row's operation id.
 - **R5.58 — operation rows:** WHEN the provider operation completes, the Host shall have journaled decided, dispatched, settled rows in that order.
@@ -117,7 +118,8 @@ A new foreign launch path under `maos-bin/src/foreign/` calls `spawn_t3` directl
 |---|---|---|---|
 | Real image start: R5.01–R5.04 | Frozen real image under unchanged T3 posture | `initialize` reply with `protocolVersion` 1 within deadline; start time, peak memory recorded | First-step live run; plan record |
 | Negative, start failure: R5.05–R5.06 | Real image gives no `initialize` reply | Story stops with observed error, re-forecast; no launch flag changed | Plan record; launch argument review |
-| Launch setup: R5.07–R5.08, R5.10–R5.14, R5.25–R5.27 | Foreign launch, no declared egress, non-default signed pin, default budget switch, image without libc | Run starts with private scratch, `HOME=/tmp`, proxy lease, read-only shim, unbudgeted warning row, `foreign_launch` row | Launch test; runtime inspect; journal rows |
+| Launch setup: R5.07–R5.08, R5.10–R5.14, R5.25–R5.27 | Foreign launch, no declared egress, non-default signed pin, default budget switch, the real agent's image (no libc) | Run starts with private scratch, `HOME=/tmp`, proxy lease, read-only shim, unbudgeted warning row, `foreign_launch` row | Launch test; runtime inspect; journal rows |
+| Artifact start: R5.02a | The real agent's pinned image launched through the artifact | `initialize` is answered | Live run through the foreign launch path |
 | Negative, workspace: R5.09 | Request a workspace | Refused `workspace_requested` | Planted-red launch test |
 | Negative, image configuration: R5.15–R5.17 | Fixture image with a volume; fixture image with a health check | Each refused at create | Planted-red fixture images |
 | Negative, digest: R5.18, R5.20, R5.24 | Tampered image digest; tampered shim digest | Each refused with typed code; no container left | Planted-red launch test; container listing |

@@ -33,6 +33,7 @@ Implement the `inference` and `tool-call` imports of `spirit-agent` in `maos-was
 - **R8.10 — undeclared tool:** IF the manifest does not declare the requested tool, THEN the Host shall return `tool-not-declared` without dispatch.
 - **R8.11 — catalogue at admission:** IF a declared tool is absent from the operator's `foreign_tools` catalogue, THEN the Host shall refuse admission as `unpriced`.
 - **R8.12 — catalogue at call:** IF a called tool is absent from the `foreign_tools` catalogue, THEN the Host shall return `unpriced` without dispatch.
+- **R8.12a — unclassified tool:** IF a tool has no classification in the `foreign_tools` catalogue, THEN the Host shall refuse it `unpriced` at admission and call.
 - **R8.13 — free only:** The Host shall dispatch only tools that the `foreign_tools` catalogue classifies as `cost = free`.
 - **R8.14 — governance refusal:** IF policy, halt or approval refuses an import call, THEN the Host shall not dispatch the call.
 - **R8.15 — decided row:** WHEN the Host permits an import call, the Host shall write its decided row before the request reaches the provider or tool.
@@ -73,6 +74,7 @@ Implement the `inference` and `tool-call` imports of `spirit-agent` in `maos-was
 | NEG model declaration: R8.05 | Undeclared model | `model-not-declared`; zero stub requests | Assert guest result and provider count |
 | Tool declaration: R8.10 | Undeclared tool | `tool-not-declared`; zero stub requests | Assert guest result and tool count |
 | NEG tool catalogue: R8.11, R8.12 | Tool absent from `foreign_tools`, at admission and at call | `unpriced` at both points; zero stub requests | Exercise admission and call separately; assert tool count |
+| NEG unclassified tool: R8.12a | A tool listed with no `cost`, at admission and at call | `unpriced` at both points; zero stub requests | Exercise admission and call separately |
 | NEG output cap: R8.06 | Inference call without `max-output-tokens` | `invalid-request`; zero stub requests | Assert guest result and provider count |
 | NEG price: R8.07 | Unpriced model | `unpriced`; zero stub requests | Assert guest result and provider count |
 | Governance: R8.14 | Policy, halt or approval refuses an inference or tool call | No dispatch; zero stub requests | Trigger each refusal for each import; assert stub counts |

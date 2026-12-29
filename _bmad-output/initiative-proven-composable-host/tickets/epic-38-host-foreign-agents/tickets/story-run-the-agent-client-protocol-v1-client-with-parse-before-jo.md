@@ -42,7 +42,7 @@ A minimal ACP v1 client in `crates/maos-acp/src/client/` (no SDK; wire version 1
 - **R6.19 — message secrecy:** The client shall keep agent message content out of every journal row.
 - **R6.20 — tool secrecy:** The client shall keep tool call titles and content out of every journal row.
 - **R6.21 — stderr secrecy:** The client shall keep agent stderr content out of every journal row.
-- **R6.22 — stream row:** The ACP client delivery shall add the row `foreign_acp_stream`.
+- **R6.22 — stream row:** The ACP client delivery shall add the failure-mode row `foreign_acp_stream`.
 - **R6.23 — observation only:** WHEN `session/update` arrives, the client shall trigger no Host action.
 - **R6.24 — permission policy:** WHEN a permission request arrives, the client shall answer it according to `foreign_acp_permission`.
 - **R6.25 — default reject:** WHERE `foreign_acp_permission` is unset, the client shall apply reject.
@@ -82,7 +82,7 @@ A minimal ACP v1 client in `crates/maos-acp/src/client/` (no SDK; wire version 1
 
 | Case / ID | Input / Condition | Expected Observable Output | Check Method |
 |---|---|---|---|
-| V1 Full session (R6.01, R6.10, R6.11, R6.17, R6.18, R6.22) | Recorded real-agent transcript: initialize, session/new, prompt, updates, permission request, end_turn | Session completes; journal holds only allow-listed `acp.*` rows; `foreign_acp_stream` row exists | Transcript replay; inspect journal rows |
+| V1 Full session (R6.01, R6.10, R6.11, R6.17, R6.18) | Recorded real-agent transcript: initialize, session/new, prompt, updates, permission request, end_turn | Session completes; journal holds only allow-listed `acp.*` rows | Transcript replay; inspect journal rows |
 | V2 Session setup (R6.02–R6.09) | Granted roots under `/tmp`; reply lists `authMethods` | Version 1; only allowed capabilities; no `terminal`; cwd `/tmp`; no MCP servers or `additionalDirectories`; no `authenticate` | Inspect client-sent frames |
 | V3 Schema tolerance (R6.12, R6.13) | 1.39 optional fields absent; unknown optional field present | Messages decode; unknown field is ignored | Transcript and fixture replay |
 | V4 NEG missing field (R6.14, R6.40) | Required field missing | Run ends with no effect | Fixture replay |
@@ -102,6 +102,7 @@ A minimal ACP v1 client in `crates/maos-acp/src/client/` (no SDK; wire version 1
 | V18 Containment (R6.42, R6.43) | `safety: autonomous` with no requests; separate run answered `allow_once` | Both runs end with identical zero unlisted effects | Compare stub effects |
 | V19 NEG cancel ordering (R6.44–R6.48) | Cancel during held operation, then approve late | Hold invalidated first; pending permissions `cancelled`; approval refused `foreign_hold_invalidated`; file or stub unchanged | Ordered frame and journal inspection; stub comparison |
 | V20 Cancelled stop (R6.49) | Turn returns stop reason `cancelled` | Stop reason recorded only; no halt or process-death record | Inspect journal rows |
+| V21 Failure-mode row (R6.22) | The control rows of this story | `foreign_acp_stream` has its failure-mode row and named fault witness; it is not a journal row | Failure-mode table check |
 
 Verify: Against recorded transcripts of the real agent (schema 0.13.5) and a hostile-agent fixture: a full session completes; markers planted independently in the agent's stdout message content, its stderr and a tool call's content are absent from the decoded rows of an exported bundle (rows read from the verifier's `rows.jsonl`, not a text search); an agent that never asks permission (author-declared `safety: autonomous`) and one answered `allow_once` leave the stubs with the same zero unlisted effects; `allow_always` is never selected even when a fixture gives it the id `allow`; a replayed permission request id, an unknown method, a version other than 1, an oversize line, a non-ACP line and a `-32000` authentication-required reply each end the run or return the typed error with no effect; a second `session/prompt` is not sent while one is pending; `session/cancel` invalidates a held operation (late approval refused), answers pending permissions `cancelled`, and a `cancelled` stop reason is not recorded as a halt or as process death.
 

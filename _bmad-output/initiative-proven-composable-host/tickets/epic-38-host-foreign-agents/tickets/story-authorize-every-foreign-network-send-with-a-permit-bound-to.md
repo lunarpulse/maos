@@ -28,7 +28,7 @@ A foreign run's proxy is built from a profile whose constructor takes an `Operat
 - **R3.05 — no foreign credential:** IF a destination differs from a credential's exact authority, THEN the foreign proxy shall withhold that credential.
 - **R3.06 — operation build:** WHEN preparing a send, the foreign proxy shall build one operation from the vetted destination, effective head, single buffered body.
 - **R3.07 — liveness check:** WHEN an operation reaches the gate, the gate shall check run liveness.
-- **R3.08 — scope check:** WHEN an operation reaches the gate, the gate shall check capability scope.
+- **R3.08 — capability and scope check:** WHEN an operation reaches the gate, the gate shall check capability and scope.
 - **R3.09 — policy check:** WHEN an operation reaches the gate, the gate shall check policy.
 - **R3.10 — scope refusal:** IF the request authority matches no declared scope, THEN the gate shall refuse `foreign_scope_denied`.
 - **R3.11 — active halt:** IF a halt is active at decision time, THEN the gate shall immediately refuse `foreign_halt_active`.
@@ -39,6 +39,7 @@ A foreign run's proxy is built from a profile whose constructor takes an `Operat
 - **R3.16 — free routes:** The gate shall decide non-POST, non-provider, token-count, Unmetered requests the same way as billable requests.
 - **R3.17 — single delivery:** WHEN an operation passes every check, the foreign proxy shall deliver the request to its destination exactly once.
 - **R3.18 — operation header:** WHERE `foreign_operation_id_header = on` for a declared loopback witness, the foreign proxy shall send the operation id in `X-Maos-Operation-Id`.
+- **R3.18a — header only there:** IF the destination is no declared loopback witness or the setting is not on, THEN the foreign proxy shall omit that header.
 - **R3.19 — gate unavailable:** IF the gate is unreachable or returns an error, THEN the foreign proxy shall refuse the request with a typed code.
 - **R3.20 — append failure:** IF the decision append fails, THEN the gate shall refuse `foreign_log_unavailable`.
 - **R3.21 — silent refusal:** IF a request is refused before sending, THEN the foreign proxy shall open zero connections to its destination.

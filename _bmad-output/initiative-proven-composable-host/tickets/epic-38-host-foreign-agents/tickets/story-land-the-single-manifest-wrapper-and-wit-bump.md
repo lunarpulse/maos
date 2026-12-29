@@ -22,9 +22,9 @@ Schema 10, `[cli_wrapper]` 3 and `maos:spirit@2.5.0` land once, additively, exac
 ## Requirements
 
 - **R1.01 — freeze pass:** WHEN `cargo xtask check-fixture-frozen` runs with the real-case row frozen and unchanged, the check shall exit 0.
-- **R1.02 — tamper refusal:** IF one byte of the frozen `real-case-v1` tree changes, THEN `check-fixture-frozen` shall exit non-zero.
+- **R1.02 — tamper refusal:** IF one byte of the frozen `crates/maos-eval/fixtures/real-case-v1/` tree changes, THEN `check-fixture-frozen` shall exit non-zero.
 - **R1.03 — tamper naming:** IF one byte of the frozen `real-case-v1` tree changes, THEN `check-fixture-frozen` shall name the changed file.
-- **R1.04 — order rule exit:** IF a shared path is added to the order rule's implementation paths, THEN `check-fixture-frozen` shall exit non-zero.
+- **R1.04 — order rule exit:** IF the shared path `crates/maos-bin/src/main.rs` is added to the order rule's implementation paths, THEN `check-fixture-frozen` shall exit non-zero.
 - **R1.05 — order finding:** IF a shared path is listed before the freeze, THEN `check-fixture-frozen` shall report `epic-order-weakened` or that path's order finding.
 - **R1.06 — pre-freeze commits:** IF pre-freeze commits touch a listed shared path, THEN `check-fixture-frozen` shall fail those commits.
 - **R1.07 — schema bump:** The manifest parser shall accept schema 10 as an additive version.
@@ -84,8 +84,8 @@ Schema 10, `[cli_wrapper]` 3 and `maos:spirit@2.5.0` land once, additively, exac
 | Case / ID | Input / Condition | Expected Observable Output | Check Method |
 |---|---|---|---|
 | Freeze pass: R1.01 | Real-case row frozen, tree unchanged | Exit 0 | `cargo xtask check-fixture-frozen` |
-| NEG frozen fixture: R1.02, R1.03 | Flip one byte under `real-case-v1` | Non-zero exit naming the file | Planted edit, then `check-fixture-frozen` |
-| NEG order rule: R1.04–R1.06 | Add the shared `maos-bin` main file to the order rule's implementation paths | Non-zero exit; pre-freeze commits touching it fail with `epic-order-weakened` or the path's order finding | Planted listing, then `check-fixture-frozen` |
+| NEG frozen fixture: R1.02, R1.03 | Flip one byte under `crates/maos-eval/fixtures/real-case-v1/` | Non-zero exit naming the file | Planted edit, then `check-fixture-frozen` |
+| NEG order rule: R1.04–R1.06 | Add `crates/maos-bin/src/main.rs` to the order rule's implementation paths | Non-zero exit; pre-freeze commits touching it fail with `epic-order-weakened` or the path's order finding | Planted listing, then `check-fixture-frozen` |
 | Version surface: R1.07–R1.13 | Schema 10, wrapper 3, WIT 2.5.0 inputs | New versions, interfaces and world accepted; both interface versions served by one implementation | Parser tests, Host linking tests, component compile check |
 | NEG unsupported major: R1.14 | Component imports a `maos:spirit` major other than 2 | Refused | Component compile check test |
 | Compatibility: R1.15–R1.18 | Existing schema 9 and wrapper 2 manifests, built 2.4.0 guest | Load and run unchanged; verdicts and frame traces equal baseline; guest gets world `spirit` | Differential run against recorded pre-change baseline |

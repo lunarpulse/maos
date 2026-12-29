@@ -49,7 +49,7 @@ For an ACP agent whose manifest names fs roots and whose operator mapped them in
 - **R7.26 — create file:** WHEN an approved write names a missing file under an existing parent, the Host shall create that file.
 - **R7.27 — no directory creation:** IF a write's parent directory is missing, THEN the Host shall refuse the write without creating a directory.
 - **R7.28 — agent permission:** WHEN the agent asks permission for a write, the Host shall answer according to `foreign_acp_permission`.
-- **R7.29 — native hold:** WHEN the Host receives a permitted write request, the Host shall hold the write on a native approval.
+- **R7.29 — native hold:** WHEN the Host receives a write request for a file under a writable root, the Host shall hold the write on a native approval.
 - **R7.30 — approval binding:** The Host shall bind each write approval to run, session, turn, request, path, length and content hash.
 - **R7.31 — write-time re-check:** WHEN writing an approved file, the Host shall re-check hold validity, run liveness, halt state, root mode and root identity.
 - **R7.32 — exact bytes:** WHEN an approved write passes every re-check, the Host shall write exactly the approved bytes once.

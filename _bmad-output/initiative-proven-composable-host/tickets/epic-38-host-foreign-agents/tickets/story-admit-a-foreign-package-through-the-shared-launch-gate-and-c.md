@@ -47,7 +47,7 @@ Extend the launch gate list (E35.7) for the `container` and ACP forms: publisher
 - **R2.24 — protected overlap:** IF a mapped root equals, contains, or lies inside a protected root, THEN the gate shall refuse the package.
 - **R2.25 — unlisted tool:** IF a tool is absent from `foreign_tools`, THEN the gate shall refuse the package as unpriced.
 - **R2.26 — free tools:** IF `foreign_tools` does not classify a named tool `cost = free`, THEN the gate shall refuse the package.
-- **R2.27 — image inspection:** WHEN judging image configuration, the gate shall read it through `image inspect` on the pinned digest.
+- **R2.27 — image inspection:** WHEN judging image configuration, the gate shall read it through `image inspect --format '{{json .Config}}'` on the pinned digest.
 - **R2.28 — admission volume:** IF the image declares a volume at admission, THEN the gate shall refuse the package.
 - **R2.29 — admission health check:** IF the image declares a health check at admission, THEN the gate shall refuse the package.
 - **R2.30 — pre-create volume:** IF the image declares a volume just before create, THEN the pre-create check shall refuse the launch.
@@ -88,8 +88,8 @@ Extend the launch gate list (E35.7) for the `container` and ACP forms: publisher
 | Negative: `foreign_agents` switch (R2.11) | Key absent, container and ACP forms | Both refused; zero `create` calls | Admission test per form |
 | Negative: fs roots (R2.22–R2.24) | Unknown name; root equal to, containing, or inside a protected root | Four typed refusals; zero `create` calls | One test per case |
 | Negative: tools (R2.25, R2.26) | Tool absent from `foreign_tools`, or not classified `cost = free` | Refused; an absent tool is refused as unpriced; zero `create` calls | Admission test with runtime stub |
-| Negative: image configuration (R2.27–R2.31) | Fixture image declaring a volume; fixture image declaring a health check | Each refused at admission and at pre-create; zero `create` calls | Test both checkpoints for each fixture |
-| Real image (R2.32) | Staged real image (`FROM scratch`: agent binary, `LICENSE`, `agent.yaml`) | No `Volumes` or `Healthcheck` keys; accepted | Read configuration through `image inspect` |
+| Negative: image configuration (R2.27–R2.31) | Fixture image with `VOLUME /data`; fixture image with `HEALTHCHECK` | Each refused at admission and at pre-create; zero `create` calls | Test both checkpoints for each fixture |
+| Real image (R2.32) | Staged real image (`FROM scratch`: agent binary, `LICENSE`, `agent.yaml`) | No `Volumes` or `Healthcheck` keys; accepted | Read configuration through `image inspect --format '{{json .Config}}'` |
 | Negative: egress (R2.20) | Loopback scope, no `outbound_private` declaration | Refused before a process exists; zero `create` calls | Admission test with runtime stub |
 | Egress declared (R2.21) | Same package with `outbound_private` declared | Accepted | Admission test |
 | Negative: budget (R2.33) | `budget_refusal = refuse`, no budget entry | Refused `budget_absent`; zero `create` calls | Admission test with runtime stub |
