@@ -250,6 +250,7 @@ pub(super) fn check(container: &Container, trust: &TrustFile) -> Result<Checked,
     let policy = SignaturePolicy {
         accept_algorithms: trust.accept_algorithms.clone(),
         required_signatures: u8::try_from(trust.required_signatures).unwrap_or(u8::MAX),
+        required_algorithms: trust.required_algorithms.clone(),
     };
     let verified = verify_head(&note, trust, &policy).map_err(|e| match e {
         HeadVerifyError::Note(error) => failed(

@@ -1,0 +1,62 @@
+{
+  "schema": "maos.anchor-scenario.v1",
+  "origin": "maos/tlog/v1/00112233445566778899aabbccddeeff",
+  "host_vkey": "maos/tlog/v1/00112233445566778899aabbccddeeff+63380acd+AY8mfW5RioOCnHAZmvGWMRYFAn4+qFQAO1kawKI8wCOd",
+  "clock_unix": 1800000000,
+  "leaf_rule": "leaf_hash(i) = SHA-256(0x00 || 'maos-golden-evidence-anchor-v1/<branch>/leaf/<i>'); branch is 'main', and a fork shares main's leaves below its fork point (fork-after-5 shares leaves 0..4); node = SHA-256(0x01 || left || right)",
+  "conventions": {
+    "clock": "virtual; the Host clock is clock_unix + at_secs",
+    "posts": "every POST the worker starts, in order; delivered false: the transport never hands it to a witness",
+    "witness_script": "consumed in order by the POSTs to that witness; repeat true answers every further POST",
+    "null": "no value"
+  },
+  "config": {
+    "audit_witnesses": [
+      "witness-one.example/maos-golden/w1 witness-one.example/maos-golden/w1+1bef784b+BPMB3EYDCkLWUvTL7VNdu2Qpi/GLXQ1SZxJcrUUbUni6 https://witness-one.example/maos"
+    ],
+    "audit_witness_interval_secs": 300,
+    "audit_witness_timeout_secs": 15,
+    "audit_witness_export_wait_secs": 20
+  },
+  "host_before": {
+    "witness_rows": [
+      {
+        "name": "witness-one.example/maos-golden/w1",
+        "state": "never",
+        "code": null,
+        "cosigned_size": null,
+        "cosigned_root": null,
+        "cosigned_unix": null,
+        "claimed_size": null,
+        "sent_size": null
+      }
+    ],
+    "checkpoints": [
+      {
+        "size": 5,
+        "root": "506f46ddc59498c638e3e9a5f105588029591568205be0f7c7e6b330c1a5ef38",
+        "note": "maos/tlog/v1/00112233445566778899aabbccddeeff\n5\nUG9G3cWUmMY44+ml8QVYgClZFWggW+D3x+azMMGl7zg=\n\n— maos/tlog/v1/00112233445566778899aabbccddeeff YzgKzaUHdMry21XSww6R2AplXCPKnYDOVyzagleqEezdNoWeg2WUEV/YGcEoRW7RY5QPMAZWF81St7lLj2bHT26QnwI=\n"
+      }
+    ]
+  },
+  "witness_script": {
+    "witness-one.example/maos-golden/w1": [
+      {
+        "status": 200,
+        "headers": {},
+        "body": "— witness-one.example/maos-golden/w1 G+94SwAAAABrSdIF73d+kl7Kr6XJ1YGyaTA410H7noBL859nrgdY0st8g4goF94Unj8qdlVrTVtB393gcTiw6cgs3B9RpSwAeLVcAA==\n",
+        "after_secs": 5
+      }
+    ]
+  },
+  "events": [
+    {
+      "at_secs": 0,
+      "event": "interval"
+    },
+    {
+      "at_secs": 1,
+      "event": "export"
+    }
+  ]
+}

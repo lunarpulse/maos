@@ -100,6 +100,12 @@ const ALLOWED: &[(&str, &str)] = &[
          per-run scratch `HOME`, `MAOS_HOME` and `XDG_DATA_HOME`; this file \
          only names the binary path and never builds a `Command` itself.",
     ),
+    (
+        "crates/maos-journey-test/tests/evidence_anchor_37.rs",
+        "Every child is spawned through `maos_journey_test::host::Host`, which sets a \
+         per-run scratch `HOME`, `MAOS_HOME` and `XDG_DATA_HOME`; this file only names the \
+         binary path.",
+    ),
 ];
 
 fn workspace_root() -> PathBuf {

@@ -229,6 +229,7 @@ fn trust_for(
     let policy = SignaturePolicy {
         accept_algorithms: vec![Algorithm::Ed25519],
         required_signatures: required,
+        required_algorithms: Vec::new(),
     };
     (
         maos_audit::trust_file::TrustFile::for_host(ORIGIN, pins, &policy).expect("trust file"),

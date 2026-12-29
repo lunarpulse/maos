@@ -1,0 +1,32 @@
+{
+  "vectors": [
+    {
+      "name": "valid_size_8",
+      "verdict": "valid"
+    },
+    {
+      "name": "valid_utf8_name_size_5",
+      "verdict": "valid"
+    },
+    {
+      "name": "valid_size_1100",
+      "verdict": "valid"
+    },
+    {
+      "name": "flipped_signature_bit",
+      "verdict": "signature_invalid"
+    },
+    {
+      "name": "timestamp_changed_after_signing",
+      "verdict": "signature_invalid"
+    },
+    {
+      "name": "line_on_note_of_other_size",
+      "verdict": "signature_invalid"
+    },
+    {
+      "name": "same_key_under_other_name",
+      "verdict": "signature_invalid"
+    }
+  ]
+}

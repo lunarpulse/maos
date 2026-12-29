@@ -41,6 +41,8 @@ pub mod erasure_lock;
 #[cfg(feature = "store")]
 pub mod error;
 #[cfg(feature = "store")]
+pub mod exchange;
+#[cfg(feature = "store")]
 pub mod expiry;
 pub mod leaf;
 #[cfg(feature = "store")]
@@ -48,6 +50,8 @@ pub mod leaves;
 #[cfg(feature = "store")]
 pub mod log_connection;
 pub mod note;
+#[cfg(feature = "store")]
+pub mod offline;
 #[cfg(feature = "store")]
 pub mod op;
 #[cfg(feature = "store")]
@@ -79,6 +83,11 @@ pub mod tree;
 pub mod value;
 #[cfg(feature = "store")]
 pub mod window;
+/// Story 37.1: the bytes of the C2SP witness protocol.
+pub mod witness;
+/// Story 37.3: what the Host remembers about each outside witness.
+#[cfg(feature = "store")]
+pub mod witness_state;
 
 #[cfg(feature = "store")]
 pub use cycle::{CycleHost, CycleReport, Cycler, OsSalts, PublishedHead, SaltSource, Stop};

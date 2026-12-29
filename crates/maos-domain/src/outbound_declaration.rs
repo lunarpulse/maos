@@ -21,7 +21,7 @@ use std::net::IpAddr;
 use std::sync::Arc;
 use url::{Host, Url};
 
-/// The twelve outbound classes of the contract (Story 35.3 added `postgres`). A class names a family of consumers that share one
+/// The thirteen outbound classes of the contract (Story 35.3 added `postgres`, 37.4 `witness`). A class names a family of consumers that share one
 /// policy decision; the Host file and the environment spell it exactly as [`Self::as_str`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum OutboundClass {
@@ -37,11 +37,13 @@ pub enum OutboundClass {
     Cohort,
     WorkerEgress,
     Postgres,
+    /// An outside witness that cosigns the Host's checkpoints (E37).
+    Witness,
 }
 
 impl OutboundClass {
     /// Every class, in contract order.
-    pub const ALL: [Self; 12] = [
+    pub const ALL: [Self; 13] = [
         Self::Provider,
         Self::Registry,
         Self::Mcp,
@@ -54,6 +56,7 @@ impl OutboundClass {
         Self::Cohort,
         Self::WorkerEgress,
         Self::Postgres,
+        Self::Witness,
     ];
 
     /// The name a declaration and the allow-list use.
@@ -72,6 +75,7 @@ impl OutboundClass {
             Self::Cohort => "cohort",
             Self::WorkerEgress => "worker_egress",
             Self::Postgres => "postgres",
+            Self::Witness => "witness",
         }
     }
 
@@ -290,7 +294,7 @@ pub enum DeclarationErrorKind {
     Empty,
     /// No `=` between the class and the endpoint.
     Shape,
-    /// The class is not one of the twelve.
+    /// The class is not one of the thirteen.
     Class,
     /// The scheme is not one the class takes.
     Scheme,
@@ -382,7 +386,7 @@ pub fn parse_element(element: &str) -> Result<(OutboundClass, Endpoint), Declara
 /// public https only.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Declarations {
-    by_class: [Arc<[Endpoint]>; 12],
+    by_class: [Arc<[Endpoint]>; OutboundClass::ALL.len()],
 }
 
 impl Default for Declarations {
@@ -400,7 +404,8 @@ impl Declarations {
     /// # Errors
     /// An empty value, or the first element that is refused, with its 1-based position.
     pub fn parse(joined: &str) -> Result<Self, DeclarationError> {
-        let mut sets: [Vec<Endpoint>; 12] = std::array::from_fn(|_| Vec::new());
+        let mut sets: [Vec<Endpoint>; OutboundClass::ALL.len()] =
+            std::array::from_fn(|_| Vec::new());
         for (index, element) in joined.split(',').enumerate() {
             let (class, endpoint) = parse_element(element).map_err(|mut error| {
                 error.element = Some(index + 1);

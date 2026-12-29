@@ -43,6 +43,7 @@ const REQUIRED_CRYPTO_PRIMITIVES: &[&str] = &[
     "TLS 1.3",     // maos-a2a-tcp — cross-host transport
     "SHA-256",     // content-addressing throughout
     "CBOR",        // maos-compliance — canonical fingerprint
+    "ML-DSA-44",   // maos-audit — signature verification (story 37.2)
 ];
 
 /// Host crates that carry a cryptographic primitive (AC-1: "every crypto
@@ -55,6 +56,7 @@ const REQUIRED_CRYPTO_CRATES: &[&str] = &[
     "maos-kernel-core",
     "maos-a2a-tcp",
     "maos-compliance",
+    "maos-audit",
 ];
 
 #[derive(Debug, Default)]
@@ -461,7 +463,7 @@ mod tests {
     use std::fs;
     use tempfile::TempDir;
 
-    const VALID_ECCN: &str = "HKDF-SHA256, Ed25519, AEAD, TLS 1.3, SHA-256, CBOR. Host crates: maos-iac, maos-kernel-core, maos-a2a-tcp, maos-compliance.";
+    const VALID_ECCN: &str = "HKDF-SHA256, Ed25519, AEAD, TLS 1.3, SHA-256, CBOR, ML-DSA-44. Host crates: maos-iac, maos-kernel-core, maos-a2a-tcp, maos-compliance, maos-audit.";
     const NON_STUB_FENCE: &str =
         "<!-- PRESERVED:export -->\nEAR99 — ancillary cryptography.\n<!-- END PRESERVED:export -->";
 

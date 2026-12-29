@@ -22,16 +22,30 @@ pub const KEEP_ALL_NS: i64 = 7 * DAY_NS;
 pub fn prune_checkpoints(conn: &mut Connection, now_ns: i64) -> Result<u64, CycleError> {
     let cutoff = now_ns.saturating_sub(KEEP_ALL_NS);
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    // Story 37.3: a size a witness holds, or is being sent, stays provable. An activated Host of an earlier
+    // version has no witness table until it starts a worker.
+    let has_witnesses: bool = tx.query_row(
+        "SELECT EXISTS (SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'tlog_witness')",
+        [],
+        |row| row.get(0),
+    )?;
+    let pin = if has_witnesses {
+        "AND size NOT IN (SELECT cosigned_size FROM tlog_witness WHERE cosigned_size IS NOT NULL
+                              UNION SELECT sent_size FROM tlog_witness WHERE sent_size IS NOT NULL)"
+    } else {
+        ""
+    };
     // One scan: the rows to go (older than the cutoff and not the last of their UTC day) are
     // deleted and counted as they are returned.
     let (rows, note_bytes) = {
-        let mut delete = tx.prepare(
+        let mut delete = tx.prepare(&format!(
             "DELETE FROM tlog_checkpoint
              WHERE signed_at_ns < ?1 AND size NOT IN
                  (SELECT max(size) FROM tlog_checkpoint WHERE signed_at_ns < ?1
                   GROUP BY signed_at_ns / ?2)
-             RETURNING length(CAST(note AS BLOB))",
-        )?;
+             {pin}
+             RETURNING length(CAST(note AS BLOB))"
+        ))?;
         let mut gone = delete.query(params![cutoff, DAY_NS])?;
         let (mut rows, mut note_bytes) = (0i64, 0i64);
         while let Some(row) = gone.next()? {

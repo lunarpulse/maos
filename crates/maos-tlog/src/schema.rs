@@ -9,8 +9,10 @@
 
 use rusqlite::{Connection, OptionalExtension};
 
+use crate::witness_state::witness_table_sql;
+
 /// Every tree-store table, in creation order.
-pub const TABLES: [&str; 11] = [
+pub const TABLES: [&str; 12] = [
     "tlog_state",
     "tlog_salt",
     "tlog_shred",
@@ -22,6 +24,7 @@ pub const TABLES: [&str; 11] = [
     "tlog_checkpoint_abandoned",
     "tlog_unreceipted",
     "tlog_op",
+    "tlog_witness",
 ];
 
 /// Overhead counted for every evidence row, on top of its column bytes (`rotation_trigger`).
@@ -141,7 +144,8 @@ CREATE TABLE IF NOT EXISTS tlog_unreceipted (
     scrubbed_at_ns INTEGER
 );
 ",
-    op_table_sql!()
+    op_table_sql!(),
+    witness_table_sql!()
 );
 
 /// Create every tree-store table. Called by activation (story 36.2-D), never by a running Host

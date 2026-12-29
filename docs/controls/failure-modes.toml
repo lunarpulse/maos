@@ -471,8 +471,10 @@ codes = [
   "evidence_export_write_failed",
   "evidence_export_busy",
   "evidence_export_no_space",
+  "evidence_inclusion_unavailable",
 ]
 tests = [
+  "crates/maos-cli/tests/inclusion_proof_37_8.rs::a_row_that_cannot_be_proven_is_refused_with_its_reason",
   "crates/maos-tlog/src/tests/evidence.rs::activation_writes_marker_then_store_then_triggers_and_a_kill_after_each_continues_with_one_log_id",
   "crates/maos-tlog/src/tests/evidence.rs::the_first_head_promotes_bootstrap_to_active_and_a_database_ahead_of_the_file_is_settled",
   "crates/maos-tlog/src/tests/evidence.rs::only_the_five_signer_cases_break_continuity_and_every_other_state_reconciles",
@@ -882,6 +884,93 @@ fault_injection = [
 ]
 holds = []
 owner = "E43"
+
+[[control]]
+id = "witnessed_tail"
+title = "A head an outside witness cosigned is not given up by accident"
+guards = "The Host keeps, per witness, the size it last verified a cosignature for (E37 story 37.3). The checkpoint of that size, and of a head being sent, is never pruned, so the consistency proof from it can always be built or says why not; only a verified 200 moves the size, a witness's 409 is stored as its claim. `maosctl audit resume` refuses to abandon such a head unless --abandon-witnessed, and then says the origin will not be cosigned by that witness again."
+failure_mode = "closed"
+undecidable = "A size the store can no longer prove is `witness_size_unprovable` and one a resume gave up is `conflict`: no proof is sent. A resume below a cosigned size changes nothing without the flag."
+codes = ["checkpoint_resume_would_abandon_witnessed"]
+tests = [
+  "crates/maos-tlog/src/tests/witness.rs::a_size_a_witness_holds_outlives_the_prune",
+  "crates/maos-tlog/src/tests/witness.rs::a_claim_moves_no_pointer_and_two_keys_share_one_row",
+  "crates/maos-tlog/src/tests/witness.rs::new_origin_drops_the_rows_of_the_old_origin",
+]
+fault_injection = [
+  "crates/maos-tlog/src/tests/witness.rs::resume_refuses_to_abandon_a_witnessed_head",
+]
+holds = []
+owner = "E37"
+
+[[control]]
+id = "witness"
+title = "External witnessing is claimed only for a head with a verified line"
+guards = "The Host asks each configured witness to cosign its newest head (E37 story 37.4). A line is stored only after it verifies over the stored note under a configured key of that witness; only a verified 200 moves the pointer; a 409 size is the witness's claim. `maosctl audit status` and the export summary say `not externally witnessed` for a head without such a line."
+failure_mode = "unwitnessed_continue"
+ruling = "INV-5, AD-10, AD-11 and the operator's 2026-12-18 ruling that an unreachable witness never stops the Host"
+undecidable = "Keep appending and signing; mark the head not externally witnessed; never claim witnessing. The state and a witness_* code are recorded and shown."
+codes = []
+tests = [
+  "crates/maos-tlog/tests/witness_scenarios.rs::the_frozen_scenarios_of_one_worker",
+  "crates/maos-bin/tests/witness_host_37_4.rs::a_host_with_no_witness_says_it_is_not_externally_witnessed",
+]
+fault_injection = [
+  "crates/maos-tlog/tests/witness_scenarios.rs::the_frozen_scenarios_of_one_worker",
+]
+holds = []
+owner = "E37"
+
+[[control]]
+id = "witness_isolation"
+title = "No witness state delays an append, a head or another witness"
+guards = "One detached thread per witness with a read connection of its own; no lock is held while a request is out; the export waits on a bounded channel receive; a witness that answers badly is asked once per backoff step."
+failure_mode = "closed"
+undecidable = "An exchange without an answer inside its deadline is unreachable; nothing waits for it."
+codes = []
+tests = ["crates/maos-tlog/tests/witness_scenarios.rs::the_frozen_scenarios_of_one_worker"]
+fault_injection = [
+  "crates/maos-bin/tests/witness_host_37_4.rs::a_witness_that_never_answers_delays_no_head_no_export_and_no_other_witness",
+]
+holds = []
+owner = "E37"
+
+[[control]]
+id = "witness_refresh"
+title = "An export says whether its head is currently witnessed"
+guards = "An export asks every witness once, through the worker's one in-flight slot, between the forced head and its read, for at most audit_witness_export_wait_secs, and names what arrived; an ask made while a request is out takes that request's answer; an older line keeps its old time."
+failure_mode = "closed"
+undecidable = "Ship the export without a fresh line and say so in the export summary."
+codes = []
+tests = ["crates/maos-tlog/tests/witness_scenarios.rs::the_frozen_scenarios_of_one_worker"]
+fault_injection = [
+  "crates/maos-bin/tests/witness_host_37_4.rs::an_export_takes_the_answer_of_the_request_already_out",
+]
+holds = []
+owner = "E37"
+
+[[control]]
+id = "witness_import"
+title = "A carried cosignature is attached only after it verifies"
+guards = "`maosctl audit witness import` (E37 story 37.5) stores a line only if it verifies under a configured key of that witness over a stored checkpoint of this origin; a 409 body, an answer older than the cosigned size and a request of another origin are refused."
+failure_mode = "closed"
+undecidable = "Refuse the import and change nothing."
+codes = [
+  "witness_import_origin",
+  "witness_import_unknown_size",
+  "witness_import_no_valid_line",
+  "witness_import_old_size_mismatch",
+  "witness_import_stale",
+]
+tests = [
+  "crates/maos-tlog/tests/witness_scenarios.rs::the_frozen_offline_scenarios",
+  "crates/maos-cli/tests/witness_offline_37_5.rs::a_request_is_carried_out_and_only_a_verifying_answer_is_imported",
+]
+fault_injection = [
+  "crates/maos-tlog/tests/witness_scenarios.rs::the_frozen_offline_scenarios",
+]
+holds = []
+owner = "E37"
 
 [[control]]
 id = "task_erasure"

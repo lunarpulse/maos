@@ -96,3 +96,32 @@ implementation_paths = [
 # Existing files these stories also change (directed_task.rs, installed_spirits.rs, native_task.rs, operator_door.rs,
 # main.rs, the log adapter, the failure-modes table) are NOT path-selected: unrelated work touches them and a branch
 # forked before the freeze would fail for ever. They are covered by the subject pattern only.
+
+# E37 story 37.0 — the anchor golden set, frozen before any code of Epic 37. `generate.py --check` also holds the
+# recorded verdicts of the second implementation (torchwood, ML-DSA from crypto/mldsa) against the expected ones;
+# `run_anchor.py` holds E36's verdicts, by this tree's verifier and by the one at E36's exit commit.
+[[fixture]]
+id = "evidence-anchor-v1"
+family = "evidence-anchor"
+version = 1
+path = "crates/maos-eval/fixtures/evidence-anchor-v1"
+manifest = "manifest.json"
+tree_sha256 = "68018a93d1cba8a4c8b36b7e60371b95d86abf08d2b6d71f0e129573fe23ee7f"
+state = "frozen"
+dual_read = [
+  ["python3", "crates/maos-eval/fixtures/evidence-anchor-v1/generate.py", "--check"],
+  ["python3", "tools/verify-evidence/tests/run_anchor.py", "--fixture", "crates/maos-eval/fixtures/evidence-anchor-v1"],
+  ["python3", "tools/verify-evidence/tests/run_anchor.py", "--fixture", "crates/maos-eval/fixtures/evidence-anchor-v1", "--pinned"],
+]
+
+[[epic_order]]
+golden = "evidence-anchor-v1"
+# Stories 37.1 to 37.11; not 37.0 and not 137.
+subject_patterns = ['^\w+\((?:pch/|epic-)?37\.(?:[1-9]|1[01])(?:-?[A-Za-z][A-Za-z0-9]*)?\)!?:']
+# Modules the stories create (contract `stories.shared_file_rule`); existing files they also edit are covered by
+# the subject pattern only.
+implementation_paths = [
+  "crates/maos-tlog/src/witness.rs",
+  "crates/maos-iac/src/adapter/transparency_log/witness.rs",
+  "crates/maos-audit/src/cosignature.rs",
+]

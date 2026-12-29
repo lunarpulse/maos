@@ -1,0 +1,196 @@
+{
+  "schema": "maos.consistency-inputs.v1",
+  "leaf_rule": "leaf_hash(i) = SHA-256(0x00 || 'maos-golden-evidence-anchor-v1/<branch>/leaf/<i>'); branch is 'main', and a fork shares main's leaves below its fork point (fork-after-5 shares leaves 0..4); node = SHA-256(0x01 || left || right)",
+  "generate": [
+    {
+      "old_size": 0,
+      "new_size": 8
+    },
+    {
+      "old_size": 1,
+      "new_size": 1
+    },
+    {
+      "old_size": 1,
+      "new_size": 2
+    },
+    {
+      "old_size": 1,
+      "new_size": 8
+    },
+    {
+      "old_size": 2,
+      "new_size": 3
+    },
+    {
+      "old_size": 3,
+      "new_size": 7
+    },
+    {
+      "old_size": 4,
+      "new_size": 7
+    },
+    {
+      "old_size": 6,
+      "new_size": 7
+    },
+    {
+      "old_size": 7,
+      "new_size": 8
+    },
+    {
+      "old_size": 8,
+      "new_size": 8
+    },
+    {
+      "old_size": 5,
+      "new_size": 13
+    },
+    {
+      "old_size": 63,
+      "new_size": 64
+    },
+    {
+      "old_size": 64,
+      "new_size": 65
+    },
+    {
+      "old_size": 255,
+      "new_size": 257
+    },
+    {
+      "old_size": 700,
+      "new_size": 1100
+    },
+    {
+      "old_size": 1023,
+      "new_size": 1025
+    },
+    {
+      "old_size": 1024,
+      "new_size": 2000
+    }
+  ],
+  "verify": [
+    {
+      "name": "good",
+      "old_size": 5,
+      "new_size": 13,
+      "old_root": "UG9G3cWUmMY44+ml8QVYgClZFWggW+D3x+azMMGl7zg=",
+      "new_root": "wI6sIPLwxhbhvjhDHbv+OS0hZiH6LP+6ke3iNQWbY1Q=",
+      "proof": [
+        "wctcx/YkQThRmMEWSOjhFNdigdf8HnJuy9Y8zmUnhyk=",
+        "CDl6p+0V5VleFc/JHwdJ384o3/5/HPXMoNFhJR3nGc4=",
+        "GM9yAty8yX6FmuSKgNFAZgu72gU0Cx5by1ZJ7YERhS4=",
+        "+kOduu9WK8mXrQbOkM+2bBDXe9RHFLnusuVRgGZzRWM=",
+        "AOUCYFy+UWspBI33Oam6XqEriymTuuyivadpbV26qNA="
+      ]
+    },
+    {
+      "name": "first_node_bit_flipped",
+      "old_size": 5,
+      "new_size": 13,
+      "old_root": "UG9G3cWUmMY44+ml8QVYgClZFWggW+D3x+azMMGl7zg=",
+      "new_root": "wI6sIPLwxhbhvjhDHbv+OS0hZiH6LP+6ke3iNQWbY1Q=",
+      "proof": [
+        "wMtcx/YkQThRmMEWSOjhFNdigdf8HnJuy9Y8zmUnhyk=",
+        "CDl6p+0V5VleFc/JHwdJ384o3/5/HPXMoNFhJR3nGc4=",
+        "GM9yAty8yX6FmuSKgNFAZgu72gU0Cx5by1ZJ7YERhS4=",
+        "+kOduu9WK8mXrQbOkM+2bBDXe9RHFLnusuVRgGZzRWM=",
+        "AOUCYFy+UWspBI33Oam6XqEriymTuuyivadpbV26qNA="
+      ]
+    },
+    {
+      "name": "last_node_dropped",
+      "old_size": 5,
+      "new_size": 13,
+      "old_root": "UG9G3cWUmMY44+ml8QVYgClZFWggW+D3x+azMMGl7zg=",
+      "new_root": "wI6sIPLwxhbhvjhDHbv+OS0hZiH6LP+6ke3iNQWbY1Q=",
+      "proof": [
+        "wctcx/YkQThRmMEWSOjhFNdigdf8HnJuy9Y8zmUnhyk=",
+        "CDl6p+0V5VleFc/JHwdJ384o3/5/HPXMoNFhJR3nGc4=",
+        "GM9yAty8yX6FmuSKgNFAZgu72gU0Cx5by1ZJ7YERhS4=",
+        "+kOduu9WK8mXrQbOkM+2bBDXe9RHFLnusuVRgGZzRWM="
+      ]
+    },
+    {
+      "name": "node_appended",
+      "old_size": 5,
+      "new_size": 13,
+      "old_root": "UG9G3cWUmMY44+ml8QVYgClZFWggW+D3x+azMMGl7zg=",
+      "new_root": "wI6sIPLwxhbhvjhDHbv+OS0hZiH6LP+6ke3iNQWbY1Q=",
+      "proof": [
+        "wctcx/YkQThRmMEWSOjhFNdigdf8HnJuy9Y8zmUnhyk=",
+        "CDl6p+0V5VleFc/JHwdJ384o3/5/HPXMoNFhJR3nGc4=",
+        "GM9yAty8yX6FmuSKgNFAZgu72gU0Cx5by1ZJ7YERhS4=",
+        "+kOduu9WK8mXrQbOkM+2bBDXe9RHFLnusuVRgGZzRWM=",
+        "AOUCYFy+UWspBI33Oam6XqEriymTuuyivadpbV26qNA=",
+        "AOUCYFy+UWspBI33Oam6XqEriymTuuyivadpbV26qNA="
+      ]
+    },
+    {
+      "name": "wrong_old_root",
+      "old_size": 5,
+      "new_size": 13,
+      "old_root": "+kOduu9WK8mXrQbOkM+2bBDXe9RHFLnusuVRgGZzRWM=",
+      "new_root": "wI6sIPLwxhbhvjhDHbv+OS0hZiH6LP+6ke3iNQWbY1Q=",
+      "proof": [
+        "wctcx/YkQThRmMEWSOjhFNdigdf8HnJuy9Y8zmUnhyk=",
+        "CDl6p+0V5VleFc/JHwdJ384o3/5/HPXMoNFhJR3nGc4=",
+        "GM9yAty8yX6FmuSKgNFAZgu72gU0Cx5by1ZJ7YERhS4=",
+        "+kOduu9WK8mXrQbOkM+2bBDXe9RHFLnusuVRgGZzRWM=",
+        "AOUCYFy+UWspBI33Oam6XqEriymTuuyivadpbV26qNA="
+      ]
+    },
+    {
+      "name": "wrong_new_root",
+      "old_size": 5,
+      "new_size": 13,
+      "old_root": "UG9G3cWUmMY44+ml8QVYgClZFWggW+D3x+azMMGl7zg=",
+      "new_root": "V4HkXF861NHGBwi9qCtprdJZiID586TiTZCnRa5F/v0=",
+      "proof": [
+        "wctcx/YkQThRmMEWSOjhFNdigdf8HnJuy9Y8zmUnhyk=",
+        "CDl6p+0V5VleFc/JHwdJ384o3/5/HPXMoNFhJR3nGc4=",
+        "GM9yAty8yX6FmuSKgNFAZgu72gU0Cx5by1ZJ7YERhS4=",
+        "+kOduu9WK8mXrQbOkM+2bBDXe9RHFLnusuVRgGZzRWM=",
+        "AOUCYFy+UWspBI33Oam6XqEriymTuuyivadpbV26qNA="
+      ]
+    },
+    {
+      "name": "sizes_swapped",
+      "old_size": 13,
+      "new_size": 5,
+      "old_root": "wI6sIPLwxhbhvjhDHbv+OS0hZiH6LP+6ke3iNQWbY1Q=",
+      "new_root": "UG9G3cWUmMY44+ml8QVYgClZFWggW+D3x+azMMGl7zg=",
+      "proof": [
+        "wctcx/YkQThRmMEWSOjhFNdigdf8HnJuy9Y8zmUnhyk=",
+        "CDl6p+0V5VleFc/JHwdJ384o3/5/HPXMoNFhJR3nGc4=",
+        "GM9yAty8yX6FmuSKgNFAZgu72gU0Cx5by1ZJ7YERhS4=",
+        "+kOduu9WK8mXrQbOkM+2bBDXe9RHFLnusuVRgGZzRWM=",
+        "AOUCYFy+UWspBI33Oam6XqEriymTuuyivadpbV26qNA="
+      ]
+    },
+    {
+      "name": "old_zero_with_a_proof",
+      "old_size": 0,
+      "new_size": 13,
+      "old_root": "47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU=",
+      "new_root": "wI6sIPLwxhbhvjhDHbv+OS0hZiH6LP+6ke3iNQWbY1Q=",
+      "proof": [
+        "wctcx/YkQThRmMEWSOjhFNdigdf8HnJuy9Y8zmUnhyk=",
+        "CDl6p+0V5VleFc/JHwdJ384o3/5/HPXMoNFhJR3nGc4=",
+        "GM9yAty8yX6FmuSKgNFAZgu72gU0Cx5by1ZJ7YERhS4=",
+        "+kOduu9WK8mXrQbOkM+2bBDXe9RHFLnusuVRgGZzRWM=",
+        "AOUCYFy+UWspBI33Oam6XqEriymTuuyivadpbV26qNA="
+      ]
+    },
+    {
+      "name": "equal_size_other_root",
+      "old_size": 8,
+      "new_size": 8,
+      "old_root": "C5Jf3d1Wx7ru1+Un/I7145kwTpQITIZ7+KFFbzIWbHU=",
+      "new_root": "dxiDkbzRjcA0Z1Kr4+Cb2WURsKhVp5fyyLyy9Tej7OM=",
+      "proof": []
+    }
+  ]
+}

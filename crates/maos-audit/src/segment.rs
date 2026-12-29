@@ -29,6 +29,8 @@ use std::path::{Path, PathBuf};
 
 /// The manifest schema id `maosctl audit verify-bundle` dispatches on.
 pub const SEGMENT_SCHEMA: &str = "maos.audit-segment.v1";
+/// Read, never written here (E37 OD-4a): a manifest that is its signature list only, ML-DSA-44 entries allowed.
+pub const SEGMENT_SCHEMA_V2: &str = "maos.audit-segment.v2";
 /// Intent of the live-log row journaled before an expired segment is unlinked.
 pub const SEGMENT_EXPIRED_INTENT: &str = "audit.segment.expired";
 const CONTENT_DOMAIN: &[u8] = b"maos.audit-segment.content.v1\n";
@@ -384,10 +386,19 @@ pub fn parse_manifest(bytes: &[u8]) -> Result<SegmentManifest, SegmentError> {
     }
     let manifest: SegmentManifest =
         serde_json::from_value(value).map_err(|e| SegmentError::Parse(e.to_string()))?;
-    if manifest.schema_version != SEGMENT_SCHEMA {
-        return Err(SegmentError::Schema(manifest.schema_version));
+    match manifest.schema_version.as_str() {
+        SEGMENT_SCHEMA => Ok(manifest),
+        SEGMENT_SCHEMA_V2
+            if manifest.signature_block.is_none()
+                && manifest.signatures.as_ref().is_some_and(|l| !l.is_empty()) =>
+        {
+            Ok(manifest)
+        }
+        SEGMENT_SCHEMA_V2 => Err(SegmentError::Parse(
+            "a v2 manifest has a non-empty signature list and no signature_block".into(),
+        )),
+        _ => Err(SegmentError::Schema(manifest.schema_version)),
     }
-    Ok(manifest)
 }
 
 /// The 32 bytes a manifest signature covers: SHA-256 of the canonical JSON (sorted keys, compact)
@@ -463,6 +474,59 @@ pub fn verify_manifest_signature_accepting(
         SegmentError::NoValidSignature("signature is not 128 lowercase hex characters".into())
     })?;
     signature::verify_ed25519(pubkey, &digest, &signature).map_err(signature_failure)
+}
+
+/// A manifest against an auditor's pinned keys of either algorithm (E37): one valid entry, and a valid
+/// entry of every algorithm in `required`. A schema v1 manifest without a list is its Ed25519 block.
+pub fn verify_manifest_pinned(
+    manifest: &SegmentManifest,
+    keys: &[PinnedKey],
+    accept: &[Algorithm],
+    required: &[Algorithm],
+) -> Result<(), SegmentError> {
+    let manifest_keys: Vec<PinnedKey> = keys
+        .iter()
+        .filter(|key| key.is_eligible(KeyUse::Manifest))
+        .cloned()
+        .collect();
+    let Some(list) = &manifest.signatures else {
+        if let Some(missing) = required.iter().find(|a| **a != Algorithm::Ed25519) {
+            return Err(SegmentError::NoValidSignature(format!(
+                "no valid {} signature",
+                missing.as_str()
+            )));
+        }
+        return manifest_keys
+            .iter()
+            .filter_map(PinnedKey::ed25519)
+            .map(|key| verify_manifest_signature_accepting(manifest, &key, accept))
+            .find(Result::is_ok)
+            .unwrap_or_else(|| {
+                Err(SegmentError::NoValidSignature(
+                    "no pinned manifest key signed".into(),
+                ))
+            });
+    };
+    let digest = signed_bytes(manifest)?;
+    list.verify_one(&Purpose::Manifest, &digest, &manifest_keys, accept, None)
+        .map_err(signature_failure)?;
+    for algorithm in required {
+        let of_algorithm: Vec<PinnedKey> = manifest_keys
+            .iter()
+            .filter(|key| key.algorithm == *algorithm)
+            .cloned()
+            .collect();
+        if list
+            .verify_one(&Purpose::Manifest, &digest, &of_algorithm, accept, None)
+            .is_err()
+        {
+            return Err(SegmentError::NoValidSignature(format!(
+                "no valid {} signature",
+                algorithm.as_str()
+            )));
+        }
+    }
+    Ok(())
 }
 
 fn check_declared_algorithm(

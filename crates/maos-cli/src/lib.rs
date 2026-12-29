@@ -20,6 +20,7 @@ pub mod door_client;
 pub mod evidence;
 pub mod inbox;
 pub mod subcommands;
+mod witness_cli;
 use clap::Parser;
 
 /// Library-level entry point. Returns a `std::process::ExitCode`

@@ -1,0 +1,66 @@
+{
+  "schema": "maos.anchor-scenario-variants-expected.v1",
+  "variants": [
+    {
+      "name": "63_lines_sent",
+      "schema": "maos.anchor-scenario-expected.v1",
+      "posts": [
+        {
+          "at_secs": 0,
+          "witness": "witness-one.example/maos-golden/w1",
+          "url": "https://witness-one.example/maos/add-checkpoint",
+          "delivered": true,
+          "body": "old 4611686018427387903\nWmAoqeO2y0dLQast9bCJ2zlaVdMrL5vxWsEC4QL6sYA=\nUpSycyynJfu1P1Kg56dyC/dAywW9bUGKPTkqcyHlhRA=\nD2BcKPKcJNyDJwcT3LP0TgrjlalRcXFq7V0Z99+wyNY=\nIG4K+TogXqc89PlQUuHV4G5RXB9zTqWUncDD/Ak/T58=\nspIIwRK28HM3dh7VP+7hpTWA6VEQOfCM+goL/cEik+M=\nIfAuauYMW6feR/JXXO1GpAm3v1DU4fjYKNbSBcLyMQQ=\n9JlMKZnXg+C/e81saVjSIzLtGalXv8sOyk0phEgdKyQ=\n5w8801iz2cxtkTbRdbMFl8u9cmsaNgV8CIUU8rXtegM=\nzV3+XKwMqe2+sh1RMcCTsiRbKq6e+ewYTfeiXTM6VAE=\n48/uCrQImke0eogZScj6Dw3cXoBbnjo1cRP7qV3Knj8=\nrnMqnxlFxUldnnNLAOD7sy7BkAAhgP0zlTe1ZbdzRqI=\nEAD8k00drlYzrD1Uv60MGue2Bbj2Nj2UR4JegOiS+zM=\n9Kz2JU0gYfYcNm1+ACaEu4bzXOAKSOpK9gyJLsWZ1r0=\nOqmmOmEsCeHYzI8pFEgWRFCuW03ugihCzRXMmnh6avQ=\n/a/6UeseO/5G0WZKqpciJPfAic4AEq1qNb3wxfk/ySA=\nAIucW4Ufqqrhxiti54j3Lz4QUzwBufCWgMybHx3k4Bg=\nFuFi9Ah26AAD9pqa/u5F/yb8pj0uH0crKoaOt2JW1lM=\npXppGPTvOUWl0Tbss3sh6h5ozpBmTzpNS6IyCUTOzHU=\nrmk0pvLRFXdO2khnDqwe1DZ0m0uHz4b2yW/qbbvt96E=\nntXDmM+XlVGDANThC+/ZEbKRzjrSauhd1sHS00cEU8Y=\nz+ocy6yaVraqHNjEJqJvfZOQaLQFEPj3dAlKbA34Ml8=\ng0wxRqIjKgTiDgS1+YLwC/az4JF4EagU3cqEXpK+7VU=\nWLtRsr38DhArLBwQ+FGg4XdRmKbg4n53+9fY0JmuhZs=\npeG9GkTYOwAFyRuPio3GfyU0lwxQThwAA87st9cyxlg=\nKGi/KlpOUXSYM15HZKBz1zH2VxCeukXNkWAb2NwmmUc=\n68RXVxGlT74XMrh04S2xWuViOZw3zrNAgd/oCxHKmfg=\nxlLnid1qwXqr4AD3bt6PtryZM4HgErNZ73dnrkxhO3U=\nrnvwLWm8PUCSFQ/5C8f6T2aM/FhOdLVCz2VmsFT27tA=\nAdgYrISjxVrGjOFxGMj0JBZEBJhlW38K6J3ga1ha7pM=\nflhdJTP1uPfvms05+0q15ARFWIdRwmadDCfff4uLvCo=\nDtWjRqTLQVBjHLeIXHG3UmNMQnxVenOIL036J199Oxo=\nd/6OOd/hEPlT6B6mu5Qh5Nmv4YBYn4EZYyEjWX0cKkc=\nqWSkR2tdZa2lIUzCYDzS3KtrXi4ioG4SnOHUIf4j4+w=\nU942rKJxe8+Btmt5XgH/qf26WvNCXhyob7fCkIL0Owo=\nXhZpdW4VedsaJDGKkXn1saimoqD1crE7qwin8tp8XMo=\n2pzdIMRyF74bMQiDmogLUEc7ulBQ8977VUdt9lSIYCk=\nTZTBInKYP2tD3hwWa6DL/Qlq4oE4foyAy7a83OKeBBw=\nlI2B5CT97V1W2XqFVhFVhb5RPG/hFbFpBPtypR/sR/8=\nZChjcItvRJonxRwJnb/7ySfRdyaKjebXV0DEf/za05k=\nkrSrEh/iLRxO1gzXm6BCmRM4EiGOEYr6c8gQtbUmJDg=\nSousVNegwKXSM+rL3Y1sOz8yvF1y7cM2jDI9yDdlU/8=\noOXDHONTwvlYW78rpiGyRiZs76f2sUvwH9uo6kbxL5Q=\nBh5FMSN4D7vuyJnxRUNMdPvk2v3tqB2frZW5yXn0Coc=\nsvc7CkGf0X9Hgdzdoyta5Lix4otYRZvjGHIqcRHSYD4=\nF4M0UVwJinI1KDPn1wbwPHjWjM9nbeL1iE4d1ozYIKg=\nv7wHDk5qI4xxRW02XM1eZbgBBbY+CDhcLjiW2m/1yUI=\n6W2+uh68LOpCc94w7AIEzU4SD0E2XGVqKVSgur6HdHI=\nNPQKlPPnekQ+epIvKyppaF7U42QB+tFH45m+8ktDBRU=\nZ0u8DgyWhHrBVztch8ChoDih69r/BiOZe9cQDTL/bGg=\nSbGLfZrwwfoSJG/yk1BIhfGg//icCNRtmsuI9SNfS3M=\nnVsVtLOW1ox1M/xKIKUhtlRFxA2fyOhg7NA1Hh6WTTM=\nHZxwO/C6VSmLje55hbIeaAlhMmScRLcRnGx6Cqr1iH0=\n6S9vzoahB2W+6qTvQdkLxXnfF9asf3q1dA48FaVxBlE=\n8Og0DOCHAFhvvq3/4v6OYIK6dSN0WxwE1daPxos2I18=\nfcBZNtrXzPoY3UO75b7I1iTZ23DGdp3BMqvPGGWUeBc=\npd5oMPqwObo7MictZ+iIAVCby/F20tgfV1I+DhunQ/o=\nDkao4GBd5z0L3DszItm5eXd/XZg5zWTz/4prFQFTAsM=\nQYfrNVy7EPKAKsOe2U+sNNVE17EHlrzbQIB4zDzwbbI=\nIXEGOJbFXedXroUsoQJe0KwEl6YOLAoC/d+0ijg9xfE=\nFUh1nvYdjQw7Yf3om3O7Cc0J9MaE7XOlC8to3nkOKvg=\ne7FFmZEchbTSbLs8fWngN/2PEzNnrwPRAibgJz3mg+8=\ncKta6wkM0+2SA1D6tc6DsvFeVd1oX8TGoDQeVXhjXho=\ndvcB4FZzrYSuJWFvidjaADSe6IfWAuk03+ObXFtwQbE=\n\nmaos/tlog/v1/00112233445566778899aabbccddeeff\n4611686018427387904\n9i1CiuQQPwUYejdiMMjBvbQSN04wPvzxsre7GhhCWsk=\n\n— maos/tlog/v1/00112233445566778899aabbccddeeff YzgKzczaSmdSYVYUf+wCx4jZbBFaID7wAynzfZvdKhkDPpZ6MFvMei1qIqvC4SmNnNYvan6Hh43hgppglCYN/khpSwI=\n"
+        }
+      ],
+      "witnesses": [
+        {
+          "name": "witness-one.example/maos-golden/w1",
+          "state": "witnessing",
+          "code": null,
+          "cosigned_size": 4611686018427387904,
+          "cosigned_root": "f62d428ae4103f05187a376230c8c1bdb412374e303efcf1b2b7bb1a18425ac9",
+          "cosigned_unix": 1800000000,
+          "claimed_size": null,
+          "sent_size": null
+        }
+      ],
+      "journal": [],
+      "checkpoints": [
+        {
+          "size": 4611686018427387904,
+          "root": "f62d428ae4103f05187a376230c8c1bdb412374e303efcf1b2b7bb1a18425ac9",
+          "note": "maos/tlog/v1/00112233445566778899aabbccddeeff\n4611686018427387904\n9i1CiuQQPwUYejdiMMjBvbQSN04wPvzxsre7GhhCWsk=\n\n— maos/tlog/v1/00112233445566778899aabbccddeeff YzgKzczaSmdSYVYUf+wCx4jZbBFaID7wAynzfZvdKhkDPpZ6MFvMei1qIqvC4SmNnNYvan6Hh43hgppglCYN/khpSwI=\n— witness-one.example/maos-golden/w1 G+94SwAAAABrSdIA+KICT6/FYlADB/dXoVlfzdOFoNDsYbj+ygJx3RfagvBSkwThqM3LftcIm4rNJ/ogsG3x8YZjPF0J5itdr/VYAw==\n"
+        }
+      ],
+      "proof_lines": 63
+    },
+    {
+      "name": "64_lines_not_sent",
+      "schema": "maos.anchor-scenario-expected.v1",
+      "posts": [],
+      "witnesses": [
+        {
+          "name": "witness-one.example/maos-golden/w1",
+          "state": "rejected",
+          "code": "witness_proof_too_long",
+          "cosigned_size": 4611686018427387905,
+          "cosigned_root": "d49d63662d4f305307559e45263d1dba8a39e835c7112ad45b6f5f0e2bfd2945",
+          "cosigned_unix": 1799999700,
+          "claimed_size": null,
+          "sent_size": null
+        }
+      ],
+      "journal": [],
+      "checkpoints": [
+        {
+          "size": 9223372036854775807,
+          "root": "2f853026202da5e4526fc2c6e625d42a4fd3dd3cd6ae49fc4df588cf0d7cede5",
+          "note": "maos/tlog/v1/00112233445566778899aabbccddeeff\n9223372036854775807\nL4UwJiAtpeRSb8LG5iXUKk/T3TzWrkn8TfWIzw187eU=\n\n— maos/tlog/v1/00112233445566778899aabbccddeeff YzgKzVck7GKaKLHCA4e8cjwoXy6sIhHX7RrAnQ0gUxZNUSZfDxq8N5SUsv7GwaQQcnFZh+DwOSCTbWaeARflUsABXQQ=\n"
+        }
+      ],
+      "proof_lines": 64,
+      "proof_line_limit": 63
+    }
+  ]
+}

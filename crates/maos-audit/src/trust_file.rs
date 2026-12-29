@@ -18,8 +18,10 @@ use crate::signature::{
     SignaturePolicy,
 };
 
-/// The schema every trust file names.
+/// The schema of a file that pins Ed25519 keys only: what a Host writes.
 pub const TRUST_SCHEMA: &str = "maos.verifier-trust.v1";
+/// The schema that may pin ML-DSA-44 keys and names the algorithms a head must carry (E37, read only).
+pub const TRUST_SCHEMA_V2: &str = "maos.verifier-trust.v2";
 /// Deepest JSON nesting accepted: the top-level value counts as 1.
 pub const MAX_JSON_DEPTH: usize = 16;
 /// Largest trust file read.
@@ -75,6 +77,10 @@ pub struct TrustFile {
     pub unimplemented: Vec<UnimplementedKey>,
     pub accept_algorithms: Vec<Algorithm>,
     pub required_signatures: usize,
+    /// Whether the file is `maos.verifier-trust.v2`.
+    pub v2: bool,
+    /// Each must appear among the signatures of a head; empty for a v1 file.
+    pub required_algorithms: Vec<Algorithm>,
 }
 
 #[derive(serde::Deserialize)]
@@ -85,6 +91,8 @@ struct RawTrust {
     keys: Vec<RawKey>,
     accept_algorithms: Vec<String>,
     required_signatures: u64,
+    #[serde(default, deserialize_with = "present")]
+    required_algorithms: Option<Vec<String>>,
 }
 
 #[derive(serde::Deserialize)]
@@ -116,6 +124,8 @@ struct OutTrust<'a> {
     keys: Vec<OutKey>,
     accept_algorithms: Vec<&'static str>,
     required_signatures: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    required_algorithms: Option<Vec<&'static str>>,
 }
 
 #[derive(serde::Serialize)]
@@ -289,10 +299,18 @@ impl TrustFile {
         }
         let raw: RawTrust = serde_json::from_value(value)
             .map_err(|e| unreadable(format!("not a {TRUST_SCHEMA} file: {e}")))?;
-        if raw.schema != TRUST_SCHEMA {
+        let v2 = match raw.schema.as_str() {
+            TRUST_SCHEMA => false,
+            TRUST_SCHEMA_V2 => true,
+            other => {
+                return Err(unreadable(format!(
+                    "schema `{other}` is not `{TRUST_SCHEMA}` or `{TRUST_SCHEMA_V2}`"
+                )))
+            }
+        };
+        if raw.required_algorithms.is_some() != v2 {
             return Err(unreadable(format!(
-                "schema `{}` is not `{TRUST_SCHEMA}`",
-                raw.schema
+                "`required_algorithms` belongs to a {TRUST_SCHEMA_V2} file, and each one has it"
             )));
         }
         if !origin_is_well_formed(&raw.origin) {
@@ -336,6 +354,14 @@ impl TrustFile {
                 )));
             }
             seen_raw.push(key_bytes.clone());
+            if v2 && key_type == 0x06 {
+                let mut pinned = PinnedKey::new_ml_dsa_44(&name, key_bytes, uses)
+                    .map_err(|e| unreadable(format!("vkey `{}`: {e}", raw_key.vkey)))?;
+                pinned.valid_through_size = raw_key.valid_through_size;
+                pinned.retired = raw_key.retired;
+                keys.push(pinned);
+                continue;
+            }
             if key_type != 0x01 {
                 unimplemented.push(UnimplementedKey {
                     name,
@@ -368,15 +394,25 @@ impl TrustFile {
             pinned.retired = raw_key.retired;
             keys.push(pinned);
         }
-        let mut accept_algorithms = Vec::new();
-        for name in &raw.accept_algorithms {
-            let algorithm = Algorithm::parse(name).map_err(|_| {
-                unreadable(format!("accept_algorithms: unknown algorithm `{name}`"))
-            })?;
-            if !accept_algorithms.contains(&algorithm) {
-                accept_algorithms.push(algorithm);
+        let algorithms = |field: &str, names: &[String]| {
+            let mut list: Vec<Algorithm> = Vec::new();
+            for name in names {
+                // A v1 file knows Ed25519 only.
+                let algorithm = Algorithm::parse(name)
+                    .ok()
+                    .filter(|algorithm| v2 || *algorithm == Algorithm::Ed25519)
+                    .ok_or_else(|| unreadable(format!("{field}: unknown algorithm `{name}`")))?;
+                if !list.contains(&algorithm) {
+                    list.push(algorithm);
+                }
             }
-        }
+            Ok::<_, TrustFileError>(list)
+        };
+        let accept_algorithms = algorithms("accept_algorithms", &raw.accept_algorithms)?;
+        let required_algorithms = algorithms(
+            "required_algorithms",
+            raw.required_algorithms.as_deref().unwrap_or_default(),
+        )?;
         let required = usize::try_from(raw.required_signatures)
             .ok()
             .filter(|required| (1..=checkpoint_keys).contains(required))
@@ -392,6 +428,8 @@ impl TrustFile {
             unimplemented,
             accept_algorithms,
             required_signatures: required,
+            v2,
+            required_algorithms,
         })
     }
 
@@ -400,7 +438,7 @@ impl TrustFile {
         self.keys
             .iter()
             .filter(|key| key.is_eligible(KeyUse::Manifest))
-            .map(|key| key.public_key)
+            .filter_map(PinnedKey::ed25519)
             .collect()
     }
 
@@ -429,6 +467,8 @@ impl TrustFile {
             unimplemented: Vec::new(),
             accept_algorithms: policy.accept_algorithms.clone(),
             required_signatures: usize::from(policy.required_signatures),
+            v2: false,
+            required_algorithms: Vec::new(),
         };
         // The file a Host writes must be one the loader accepts.
         Self::parse(&file.render()?)?;
@@ -439,7 +479,11 @@ impl TrustFile {
     /// LF at the end.
     pub fn render(&self) -> Result<Vec<u8>, TrustFileError> {
         let out = OutTrust {
-            schema: TRUST_SCHEMA,
+            schema: if self.v2 {
+                TRUST_SCHEMA_V2
+            } else {
+                TRUST_SCHEMA
+            },
             origin: &self.origin,
             keys: self
                 .keys
@@ -459,6 +503,12 @@ impl TrustFile {
                 .collect(),
             accept_algorithms: self.accept_algorithms.iter().map(|a| a.as_str()).collect(),
             required_signatures: self.required_signatures,
+            required_algorithms: self.v2.then(|| {
+                self.required_algorithms
+                    .iter()
+                    .map(|a| a.as_str())
+                    .collect()
+            }),
         };
         let mut bytes = serde_json::to_vec_pretty(&out)
             .map_err(|e| unreadable(format!("cannot render the trust file: {e}")))?;

@@ -3348,6 +3348,12 @@ fn audit_dispatch(query_kind: &Option<AuditQuery>, color: ColorChoice) -> ExitCo
         }) => audit_verify_bundle(bundle, pubkey.as_deref(), seed.as_ref(), trust.as_ref()),
         Some(AuditQuery::Rotate) => audit_rotate(),
         Some(AuditQuery::Status { config }) => crate::audit_status::status(config.as_deref()),
+        Some(AuditQuery::Witness { op }) => crate::witness_cli::run(op),
+        Some(AuditQuery::InclusionProof {
+            frame_id,
+            insertion_id,
+            out,
+        }) => crate::evidence::inclusion_proof(frame_id.as_deref(), *insertion_id, out.as_deref()),
         Some(AuditQuery::Checkpoint) => crate::evidence::checkpoint(),
         Some(AuditQuery::ExportEvidence {
             out,
@@ -3357,7 +3363,8 @@ fn audit_dispatch(query_kind: &Option<AuditQuery>, color: ColorChoice) -> ExitCo
         Some(AuditQuery::Resume {
             head,
             abandon_later_heads,
-        }) => crate::evidence::resume(head, *abandon_later_heads),
+            abandon_witnessed,
+        }) => crate::evidence::resume(head, *abandon_later_heads, *abandon_witnessed),
         Some(AuditQuery::NewOrigin) => crate::evidence::new_origin(),
         Some(AuditQuery::VerifySegments {
             dir,
@@ -4500,6 +4507,23 @@ fn audit_verify_bundle(
 
 const NO_VERIFY_KEY: &str = "maosctl: audit verify-bundle — one of --pubkey, --seed or --trust (a file with a manifest pin) is required";
 
+/// A trust file that requires algorithms (v2) holds a manifest to them whatever key is given beside it: the
+/// Ed25519 check alone would pass a manifest whose ML-DSA-44 entry was removed.
+fn required_algorithm_problem(
+    trust: Option<&maos_audit::trust_file::TrustFile>,
+    manifest: &maos_audit::segment::SegmentManifest,
+) -> Option<String> {
+    let trust = trust.filter(|trust| !trust.required_algorithms.is_empty())?;
+    maos_audit::segment::verify_manifest_pinned(
+        manifest,
+        &trust.keys,
+        &trust.accept_algorithms,
+        &trust.required_algorithms,
+    )
+    .err()
+    .map(|error| error.to_string())
+}
+
 /// The eligible manifest pins of a trust file, or `None` when there is no file or it pins none.
 fn trust_pins(trust: Option<&maos_audit::trust_file::TrustFile>) -> Option<Vec<[u8; 32]>> {
     let pins = trust?.manifest_pins();
@@ -4538,6 +4562,10 @@ fn audit_verify_segment(
             return ExitCode::from(2);
         }
     };
+    if let Some(problem) = required_algorithm_problem(trust, &manifest) {
+        eprintln!("maosctl: audit verify-bundle — verification failed: {problem}");
+        return ExitCode::from(1);
+    }
     let keys: Vec<[u8; 32]> = if pubkey_arg.is_some() || seed_path.is_some() {
         match segment_verify_key(manifest.region.as_deref(), pubkey_arg, seed_path) {
             Ok(key) => {
@@ -4653,6 +4681,12 @@ fn audit_verify_segments(
         trust_pins(trust_file.as_ref()).unwrap_or_default()
     };
     let key_for = |manifest: &maos_audit::segment::SegmentManifest| -> Option<[u8; 32]> {
+        if let Some(problem) = required_algorithm_problem(trust_file.as_ref(), manifest) {
+            unpinned
+                .borrow_mut()
+                .push(format!("segment {}: {problem}", manifest.seq));
+            return None;
+        }
         if !keyed && !pins.is_empty() {
             return pins
                 .iter()

@@ -23,6 +23,10 @@
 //! audit_required_signatures = 1        # MAOS_AUDIT_REQUIRED_SIGNATURES (default 1; 1 to 16)
 //! audit_scrub_truncate_wait_secs = 30  # MAOS_AUDIT_SCRUB_TRUNCATE_WAIT_SECS (default 30; 1 to 3600)
 //! audit_checkpoint_interval_secs = 60  # MAOS_AUDIT_CHECKPOINT_INTERVAL_SECS (default 60; 10 to 86400, or "none")
+//! audit_witnesses = ["w.example/w1 w.example/w1+<id>+<key> https://w.example/log"]  # MAOS_AUDIT_WITNESSES (list; absent: no witness)
+//! audit_witness_interval_secs = 300    # MAOS_AUDIT_WITNESS_INTERVAL_SECS (default 300; 10 to 86400)
+//! audit_witness_timeout_secs = 15      # MAOS_AUDIT_WITNESS_TIMEOUT_SECS (default 15; 1 to 120)
+//! audit_witness_export_wait_secs = 20  # MAOS_AUDIT_WITNESS_EXPORT_WAIT_SECS (default 20; 0 to 120, 0: do not wait)
 //! budget_policy_file = "/etc/maos/budget.json"   # MAOS_BUDGET_POLICY_FILE (absent: no budgets)
 //! budget_refusal = "warn"              # MAOS_BUDGET_REFUSAL: warn (absent; v1.2.0) or refuse
 //! publisher_pins_file = "/etc/maos/publisher-pins.json"  # MAOS_PUBLISHER_PINS_FILE (absent: no installed Spirit boots)
@@ -138,6 +142,27 @@ pub const HOST_SETTINGS: &[(&str, &str, Absent)] = &[
         "audit_checkpoint_interval_secs",
         maos_iac::adapter::transparency_log::ENV_CHECKPOINT_INTERVAL_SECS,
         Absent::Default("60"),
+    ),
+    // E37 story 37.4: absent, no witness, no worker and no network.
+    (
+        "audit_witnesses",
+        crate::witness_host::ENV_WITNESSES,
+        Absent::Closed,
+    ),
+    (
+        "audit_witness_interval_secs",
+        crate::witness_host::ENV_WITNESS_INTERVAL_SECS,
+        Absent::Default("300"),
+    ),
+    (
+        "audit_witness_timeout_secs",
+        crate::witness_host::ENV_WITNESS_TIMEOUT_SECS,
+        Absent::Default("15"),
+    ),
+    (
+        "audit_witness_export_wait_secs",
+        crate::witness_host::ENV_WITNESS_EXPORT_WAIT_SECS,
+        Absent::Default("20"),
     ),
     ("budget_policy_file", ENV_BUDGET_POLICY_FILE, Absent::Closed),
     // The one `warn` (E35 SQ-4): in v1.2.0 an absent switch lets an unbudgeted Spirit start with a
@@ -262,6 +287,10 @@ struct HostSection {
     audit_required_signatures: Option<SettingValue>,
     audit_scrub_truncate_wait_secs: Option<SettingValue>,
     audit_checkpoint_interval_secs: Option<SettingValue>,
+    audit_witnesses: Option<SettingValue>,
+    audit_witness_interval_secs: Option<SettingValue>,
+    audit_witness_timeout_secs: Option<SettingValue>,
+    audit_witness_export_wait_secs: Option<SettingValue>,
     budget_policy_file: Option<String>,
     budget_refusal: Option<String>,
     publisher_pins_file: Option<String>,
@@ -348,6 +377,11 @@ const SETTING_CLASS: &[(&str, bool)] = &[
     ("audit_scrub_truncate_wait_secs", false),
     // A long interval leaves rows unsigned for that long.
     ("audit_checkpoint_interval_secs", true),
+    // A witness list sends the head outside; long waits and intervals leave heads unwitnessed.
+    ("audit_witnesses", true),
+    ("audit_witness_interval_secs", true),
+    ("audit_witness_timeout_secs", false),
+    ("audit_witness_export_wait_secs", false),
     ("budget_policy_file", true),
     ("budget_refusal", true),
     ("publisher_pins_file", true),
@@ -936,6 +970,10 @@ fn setting(
         "audit_required_signatures" => scalar(&section.audit_required_signatures),
         "audit_scrub_truncate_wait_secs" => scalar(&section.audit_scrub_truncate_wait_secs),
         "audit_checkpoint_interval_secs" => scalar(&section.audit_checkpoint_interval_secs),
+        "audit_witnesses" => list(&section.audit_witnesses),
+        "audit_witness_interval_secs" => scalar(&section.audit_witness_interval_secs),
+        "audit_witness_timeout_secs" => scalar(&section.audit_witness_timeout_secs),
+        "audit_witness_export_wait_secs" => scalar(&section.audit_witness_export_wait_secs),
         "budget_policy_file" => path(&section.budget_policy_file),
         "budget_refusal" => Ok(section.budget_refusal.clone()),
         "publisher_pins_file" => path(&section.publisher_pins_file),
@@ -1106,6 +1144,18 @@ fn validate_setting(key: &str, value: &str) -> Result<(), HostConfigError> {
                 .map(|_| ())
                 .map_err(|why| refuse(HostConfigKind::Setting, format!("{key}: {why}")))
         }
+        "audit_witnesses" => maos_tlog::exchange::Witness::parse_list(value, 300)
+            .map(|_| ())
+            .map_err(|why| refuse(HostConfigKind::Setting, format!("{key}: {why}"))),
+        "audit_witness_interval_secs" => crate::witness_host::parse_interval(Some(value))
+            .map(|_| ())
+            .map_err(|why| refuse(HostConfigKind::Setting, format!("{key}: {why}"))),
+        "audit_witness_timeout_secs" => crate::witness_host::parse_timeout(Some(value))
+            .map(|_| ())
+            .map_err(|why| refuse(HostConfigKind::Setting, format!("{key}: {why}"))),
+        "audit_witness_export_wait_secs" => crate::witness_host::parse_export_wait(Some(value))
+            .map(|_| ())
+            .map_err(|why| refuse(HostConfigKind::Setting, format!("{key}: {why}"))),
         "audit_scrub_truncate_wait_secs" => {
             maos_iac::adapter::transparency_log::parse_scrub_truncate_wait(value)
                 .map(|_| ())
@@ -1258,6 +1308,10 @@ mod tests {
         ("audit_required_signatures", Absent::Default("1")),
         ("audit_scrub_truncate_wait_secs", Absent::Default("30")),
         ("audit_checkpoint_interval_secs", Absent::Default("60")),
+        ("audit_witnesses", Absent::Closed),
+        ("audit_witness_interval_secs", Absent::Default("300")),
+        ("audit_witness_timeout_secs", Absent::Default("15")),
+        ("audit_witness_export_wait_secs", Absent::Default("20")),
         ("budget_policy_file", Absent::Closed),
         ("budget_refusal", Absent::Warn),
         ("publisher_pins_file", Absent::Closed),

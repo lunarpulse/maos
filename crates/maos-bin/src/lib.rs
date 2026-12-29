@@ -286,6 +286,10 @@ pub mod worker_cli;
 /// (Trap 9: two suites assert its literal text via `include_str!`).
 #[cfg(feature = "network")]
 pub mod worker_spawn;
+
+/// Story 37.4 — outside witnesses: the Host keys, the boot refusals and one worker thread each.
+pub mod witness_host;
+
 /// Story 19-3 (AC2.2) — the per-Worker T3 workspace: created under the MAOS
 /// home, bind-mounted at `/workspace`, snapshotted before the spawn and diffed
 /// after the exit.

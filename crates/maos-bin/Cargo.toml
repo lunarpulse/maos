@@ -55,6 +55,7 @@ maos-shell = { path = "../maos-shell" }
 ulid = "1.1"
 maos-cli = { path = "../maos-cli", default-features = false }
 maos-audit = { path = "../maos-audit" }
+maos-tlog = { path = "../maos-tlog" }   # E37 story 37.4 — the witness exchange and its keys
 maos-director-surface = { path = "../maos-director-surface" }
 maos-domain = { path = "../maos-domain" }
 maos-frame-codec = { path = "../maos-frame-codec" }

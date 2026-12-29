@@ -1,0 +1,31 @@
+{
+  "witness_http_client_compiled": false,
+  "workers_started": 0,
+  "posts": [],
+  "sockets_opened": 0,
+  "offline_commands_present": [
+    "export-request",
+    "import",
+    "status"
+  ],
+  "witnesses": [
+    {
+      "name": "witness-one.example/maos-golden/w1",
+      "state": "never",
+      "code": null,
+      "cosigned_size": null,
+      "cosigned_root": null,
+      "cosigned_unix": null,
+      "claimed_size": null,
+      "sent_size": null
+    }
+  ],
+  "journal": [],
+  "checkpoints": [
+    {
+      "size": 5,
+      "root": "506f46ddc59498c638e3e9a5f105588029591568205be0f7c7e6b330c1a5ef38",
+      "note": "maos/tlog/v1/00112233445566778899aabbccddeeff\n5\nUG9G3cWUmMY44+ml8QVYgClZFWggW+D3x+azMMGl7zg=\n\n— maos/tlog/v1/00112233445566778899aabbccddeeff YzgKzaUHdMry21XSww6R2AplXCPKnYDOVyzagleqEezdNoWeg2WUEV/YGcEoRW7RY5QPMAZWF81St7lLj2bHT26QnwI=\n"
+    }
+  ]
+}

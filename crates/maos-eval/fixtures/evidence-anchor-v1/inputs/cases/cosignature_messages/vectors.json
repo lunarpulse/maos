@@ -1,0 +1,45 @@
+{
+  "schema": "maos.cosignature-message-inputs.v1",
+  "vectors": [
+    {
+      "name": "spec_example_inputs",
+      "cosigner_name": "witness.example/w1",
+      "timestamp": 1679315147,
+      "origin": "example.com/behind-the-sofa",
+      "size": 20852163,
+      "root_base64": "CsUYapGGPo4dkMgIAUqom/Xajj7h2fB2MPA3j2jxq2I="
+    },
+    {
+      "name": "maos_size_5",
+      "cosigner_name": "witness-one.example/maos-golden/w1",
+      "timestamp": 1800000000,
+      "origin": "maos/tlog/v1/00112233445566778899aabbccddeeff",
+      "size": 5,
+      "root_base64": "UG9G3cWUmMY44+ml8QVYgClZFWggW+D3x+azMMGl7zg="
+    },
+    {
+      "name": "utf8_name",
+      "cosigner_name": "wïtness.example/mldsa-π",
+      "timestamp": 1800000000,
+      "origin": "maos/tlog/v1/00112233445566778899aabbccddeeff",
+      "size": 8,
+      "root_base64": "C5Jf3d1Wx7ru1+Un/I7145kwTpQITIZ7+KFFbzIWbHU="
+    },
+    {
+      "name": "name_of_255_bytes",
+      "cosigner_name": "w.example/nnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnn",
+      "timestamp": 1800000000,
+      "origin": "maos/tlog/v1/00112233445566778899aabbccddeeff",
+      "size": 8,
+      "root_base64": "C5Jf3d1Wx7ru1+Un/I7145kwTpQITIZ7+KFFbzIWbHU="
+    },
+    {
+      "name": "large_size",
+      "cosigner_name": "witness-one.example/maos-golden/w1",
+      "timestamp": 1,
+      "origin": "maos/tlog/v1/00112233445566778899aabbccddeeff",
+      "size": 9223372036854775807,
+      "root_base64": "C5Jf3d1Wx7ru1+Un/I7145kwTpQITIZ7+KFFbzIWbHU="
+    }
+  ]
+}

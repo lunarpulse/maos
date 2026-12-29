@@ -1,0 +1,127 @@
+{
+  "source": "inputs/crypto/acvp-ml-dsa-44-sigver.json",
+  "source_sha256": "9574f2a739799755c4ebfa5afabafb21276f17c5147ef55df7375b5b62f80462",
+  "parameter_set": "ML-DSA-44",
+  "vectors": [
+    {
+      "tg_id": 1,
+      "tc_id": 1,
+      "signature_interface": "external",
+      "pre_hash": "pure",
+      "valid": true,
+      "used_by_maos": true
+    },
+    {
+      "tg_id": 1,
+      "tc_id": 2,
+      "signature_interface": "external",
+      "pre_hash": "pure",
+      "valid": false,
+      "used_by_maos": true
+    },
+    {
+      "tg_id": 1,
+      "tc_id": 3,
+      "signature_interface": "external",
+      "pre_hash": "pure",
+      "valid": true,
+      "used_by_maos": true
+    },
+    {
+      "tg_id": 1,
+      "tc_id": 4,
+      "signature_interface": "external",
+      "pre_hash": "pure",
+      "valid": false,
+      "used_by_maos": true
+    },
+    {
+      "tg_id": 1,
+      "tc_id": 5,
+      "signature_interface": "external",
+      "pre_hash": "pure",
+      "valid": false,
+      "used_by_maos": true
+    },
+    {
+      "tg_id": 1,
+      "tc_id": 6,
+      "signature_interface": "external",
+      "pre_hash": "pure",
+      "valid": false,
+      "used_by_maos": true
+    },
+    {
+      "tg_id": 1,
+      "tc_id": 7,
+      "signature_interface": "external",
+      "pre_hash": "pure",
+      "valid": true,
+      "used_by_maos": true
+    },
+    {
+      "tg_id": 1,
+      "tc_id": 8,
+      "signature_interface": "external",
+      "pre_hash": "pure",
+      "valid": false,
+      "used_by_maos": true
+    },
+    {
+      "tg_id": 1,
+      "tc_id": 9,
+      "signature_interface": "external",
+      "pre_hash": "pure",
+      "valid": false,
+      "used_by_maos": true
+    },
+    {
+      "tg_id": 1,
+      "tc_id": 10,
+      "signature_interface": "external",
+      "pre_hash": "pure",
+      "valid": false,
+      "used_by_maos": true
+    },
+    {
+      "tg_id": 1,
+      "tc_id": 11,
+      "signature_interface": "external",
+      "pre_hash": "pure",
+      "valid": false,
+      "used_by_maos": true
+    },
+    {
+      "tg_id": 1,
+      "tc_id": 12,
+      "signature_interface": "external",
+      "pre_hash": "pure",
+      "valid": false,
+      "used_by_maos": true
+    },
+    {
+      "tg_id": 1,
+      "tc_id": 13,
+      "signature_interface": "external",
+      "pre_hash": "pure",
+      "valid": false,
+      "used_by_maos": true
+    },
+    {
+      "tg_id": 1,
+      "tc_id": 14,
+      "signature_interface": "external",
+      "pre_hash": "pure",
+      "valid": false,
+      "used_by_maos": true
+    },
+    {
+      "tg_id": 1,
+      "tc_id": 15,
+      "signature_interface": "external",
+      "pre_hash": "pure",
+      "valid": false,
+      "used_by_maos": true
+    }
+  ]
+}

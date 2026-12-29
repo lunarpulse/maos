@@ -1,0 +1,43 @@
+{
+  "schema": "maos.anchor-scenario-expected.v1",
+  "posts": [
+    {
+      "at_secs": 0,
+      "witness": "witness-one.example/maos-golden/w1",
+      "url": "https://witness-one.example/maos/add-checkpoint",
+      "delivered": true,
+      "body": "old 0\n\nmaos/tlog/v1/00112233445566778899aabbccddeeff\n8\nC5Jf3d1Wx7ru1+Un/I7145kwTpQITIZ7+KFFbzIWbHU=\n\n— maos/tlog/v1/00112233445566778899aabbccddeeff YzgKzReVpxRqfbM2HYQ3zL/lQdNN8U7PAFLj4lyaKngF7kbZQdQXNUtSTa4fqEMjjAipaSknnkC/OXOMesCJfNx++Qs=\n"
+    }
+  ],
+  "witnesses": [
+    {
+      "name": "witness-one.example/maos-golden/w1",
+      "state": "claims_ahead",
+      "code": "witness_claims_ahead",
+      "cosigned_size": null,
+      "cosigned_root": null,
+      "cosigned_unix": null,
+      "claimed_size": 20,
+      "sent_size": null
+    }
+  ],
+  "journal": [
+    {
+      "row": "witness.claims_ahead",
+      "witness": "witness-one.example/maos-golden/w1"
+    }
+  ],
+  "checkpoints": [
+    {
+      "size": 8,
+      "root": "0b925fdddd56c7baeed7e527fc8ef5e399304e94084c867bf8a1456f32166c75",
+      "note": "maos/tlog/v1/00112233445566778899aabbccddeeff\n8\nC5Jf3d1Wx7ru1+Un/I7145kwTpQITIZ7+KFFbzIWbHU=\n\n— maos/tlog/v1/00112233445566778899aabbccddeeff YzgKzReVpxRqfbM2HYQ3zL/lQdNN8U7PAFLj4lyaKngF7kbZQdQXNUtSTa4fqEMjjAipaSknnkC/OXOMesCJfNx++Qs=\n"
+    }
+  ],
+  "status": {
+    "witness": "witness-one.example/maos-golden/w1",
+    "cosigned_size": null,
+    "claimed_size": 20,
+    "claimed_size_is": "the witness's claim"
+  }
+}

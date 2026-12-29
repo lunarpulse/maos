@@ -597,7 +597,8 @@ impl OperatorCommand {
                 OperatorAction::AuditRotate,
                 OperatorTarget::Host(HostResource::Audit),
             )),
-            Self::AuditExportEvidence { .. } => Ok((
+            // A proof discloses one row of what an evidence export discloses whole, so it asks the same action.
+            Self::AuditExportEvidence { .. } | Self::AuditInclusionProof { .. } => Ok((
                 OperatorAction::AuditExportEvidence,
                 OperatorTarget::Host(HostResource::Audit),
             )),

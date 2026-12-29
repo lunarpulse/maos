@@ -1,0 +1,74 @@
+{
+  "schema": "maos.anchor-scenario-variants.v1",
+  "variants": [
+    {
+      "name": "evidence_key",
+      "schema": "maos.anchor-boot.v1",
+      "origin": "maos/tlog/v1/00112233445566778899aabbccddeeff",
+      "host_vkey": "maos/tlog/v1/00112233445566778899aabbccddeeff+63380acd+AY8mfW5RioOCnHAZmvGWMRYFAn4+qFQAO1kawKI8wCOd",
+      "clock_unix": 1800000000,
+      "leaf_rule": "leaf_hash(i) = SHA-256(0x00 || 'maos-golden-evidence-anchor-v1/<branch>/leaf/<i>'); branch is 'main', and a fork shares main's leaves below its fork point (fork-after-5 shares leaves 0..4); node = SHA-256(0x01 || left || right)",
+      "conventions": {
+        "clock": "virtual; the Host clock is clock_unix + at_secs",
+        "posts": "every POST the worker starts, in order; delivered false: the transport never hands it to a witness",
+        "witness_script": "consumed in order by the POSTs to that witness; repeat true answers every further POST",
+        "null": "no value"
+      },
+      "config": {
+        "audit_witnesses": [
+          "witness-one.example/maos-golden/w1 witness-one.example/maos-golden/w1+4dcd2508+BI8mfW5RioOCnHAZmvGWMRYFAn4+qFQAO1kawKI8wCOd https://witness-one.example/maos"
+        ]
+      },
+      "host_keys": {
+        "evidence_public_key_hex": "8f267d6e518a83829c70199af196311605027e3ea854003b591ac0a23cc0239d",
+        "manifest_public_key_hex": "7544415108965b2a7953447c1b39b8c693609d5c2bc99b4e95321794e7831f09"
+      }
+    },
+    {
+      "name": "manifest_key",
+      "schema": "maos.anchor-boot.v1",
+      "origin": "maos/tlog/v1/00112233445566778899aabbccddeeff",
+      "host_vkey": "maos/tlog/v1/00112233445566778899aabbccddeeff+63380acd+AY8mfW5RioOCnHAZmvGWMRYFAn4+qFQAO1kawKI8wCOd",
+      "clock_unix": 1800000000,
+      "leaf_rule": "leaf_hash(i) = SHA-256(0x00 || 'maos-golden-evidence-anchor-v1/<branch>/leaf/<i>'); branch is 'main', and a fork shares main's leaves below its fork point (fork-after-5 shares leaves 0..4); node = SHA-256(0x01 || left || right)",
+      "conventions": {
+        "clock": "virtual; the Host clock is clock_unix + at_secs",
+        "posts": "every POST the worker starts, in order; delivered false: the transport never hands it to a witness",
+        "witness_script": "consumed in order by the POSTs to that witness; repeat true answers every further POST",
+        "null": "no value"
+      },
+      "config": {
+        "audit_witnesses": [
+          "witness-one.example/maos-golden/w1 witness-one.example/maos-golden/w1+bd2eb136+BHVEQVEIllsqeVNEfBs5uMaTYJ1cK8mbTpUyF5Tngx8J https://witness-one.example/maos"
+        ]
+      },
+      "host_keys": {
+        "evidence_public_key_hex": "8f267d6e518a83829c70199af196311605027e3ea854003b591ac0a23cc0239d",
+        "manifest_public_key_hex": "7544415108965b2a7953447c1b39b8c693609d5c2bc99b4e95321794e7831f09"
+      }
+    },
+    {
+      "name": "name_is_the_origin",
+      "schema": "maos.anchor-boot.v1",
+      "origin": "maos/tlog/v1/00112233445566778899aabbccddeeff",
+      "host_vkey": "maos/tlog/v1/00112233445566778899aabbccddeeff+63380acd+AY8mfW5RioOCnHAZmvGWMRYFAn4+qFQAO1kawKI8wCOd",
+      "clock_unix": 1800000000,
+      "leaf_rule": "leaf_hash(i) = SHA-256(0x00 || 'maos-golden-evidence-anchor-v1/<branch>/leaf/<i>'); branch is 'main', and a fork shares main's leaves below its fork point (fork-after-5 shares leaves 0..4); node = SHA-256(0x01 || left || right)",
+      "conventions": {
+        "clock": "virtual; the Host clock is clock_unix + at_secs",
+        "posts": "every POST the worker starts, in order; delivered false: the transport never hands it to a witness",
+        "witness_script": "consumed in order by the POSTs to that witness; repeat true answers every further POST",
+        "null": "no value"
+      },
+      "config": {
+        "audit_witnesses": [
+          "maos/tlog/v1/00112233445566778899aabbccddeeff maos/tlog/v1/00112233445566778899aabbccddeeff+cda9ca1b+BPMB3EYDCkLWUvTL7VNdu2Qpi/GLXQ1SZxJcrUUbUni6 https://witness-one.example/maos"
+        ]
+      },
+      "host_keys": {
+        "evidence_public_key_hex": "8f267d6e518a83829c70199af196311605027e3ea854003b591ac0a23cc0239d",
+        "manifest_public_key_hex": "7544415108965b2a7953447c1b39b8c693609d5c2bc99b4e95321794e7831f09"
+      }
+    }
+  ]
+}

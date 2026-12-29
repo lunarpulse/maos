@@ -998,7 +998,7 @@ pub const MAOS_ENV_REGISTRY: &[EnvVar] = &[
     },
     EnvVar {
         name: "MAOS_OUTBOUND_PRIVATE",
-        purpose: "daemon and maos run: comma-separated `<class>=<scheme>://<host>:<port>` endpoints that may answer a private or loopback address, each for exactly that scheme, host and port in that class (classes: provider, registry, mcp, kms, push, otlp, a2a, oidc, worker_egress, in http or https, and the raw-stream classes siem and cohort in tls and postgres in tcp; an explicit port; no path, query, userinfo or fragment; http only to a literal loopback address, localhost excluded); link-local and reserved answers stay refused; unset declares nothing, an empty or invalid value refuses the boot (Host key `outbound_private`; Stories 35.2, 35.3)",
+        purpose: "daemon and maos run: comma-separated `<class>=<scheme>://<host>:<port>` endpoints that may answer a private or loopback address, each for exactly that scheme, host and port in that class (classes: provider, registry, mcp, kms, push, otlp, a2a, oidc, worker_egress, witness, in http or https, and the raw-stream classes siem and cohort in tls and postgres in tcp; an explicit port; no path, query, userinfo or fragment; http only to a literal loopback address, localhost excluded); link-local and reserved answers stay refused; unset declares nothing, an empty or invalid value refuses the boot (Host key `outbound_private`; Stories 35.2, 35.3)",
         stability: EnvStability::UserFacing,
     },
     EnvVar {
@@ -1069,6 +1069,26 @@ pub const MAOS_ENV_REGISTRY: &[EnvVar] = &[
     EnvVar {
         name: "MAOS_AUDIT_CHECKPOINT_INTERVAL_SECS",
         purpose: "Seconds, 10 to 86400, between the signed checkpoint heads `maos serve` writes over the Transparency Log, or `none` to run no checkpoint cycle and activate no evidence store; unset means 60 (the Host file's audit_checkpoint_interval_secs key; Story 36.2-D)",
+        stability: EnvStability::UserFacing,
+    },
+    EnvVar {
+        name: "MAOS_AUDIT_WITNESSES",
+        purpose: "Comma-separated outside witnesses, each `<name> <vkey> [<vkey>...] <submission url>`, that cosign the Host's checkpoint heads; unset means none: no worker and no network (the Host file's audit_witnesses key; Story 37.4)",
+        stability: EnvStability::UserFacing,
+    },
+    EnvVar {
+        name: "MAOS_AUDIT_WITNESS_INTERVAL_SECS",
+        purpose: "Seconds, 10 to 86400, between the requests to one witness; unset means 300 (the Host file's audit_witness_interval_secs key; Story 37.4)",
+        stability: EnvStability::UserFacing,
+    },
+    EnvVar {
+        name: "MAOS_AUDIT_WITNESS_TIMEOUT_SECS",
+        purpose: "Seconds, 1 to 120, one request to a witness may take; unset means 15 (the Host file's audit_witness_timeout_secs key; Story 37.4)",
+        stability: EnvStability::UserFacing,
+    },
+    EnvVar {
+        name: "MAOS_AUDIT_WITNESS_EXPORT_WAIT_SECS",
+        purpose: "Seconds, 0 to 120, an evidence export waits for the witnesses to cosign its head; 0 does not wait, unset means 20 (the Host file's audit_witness_export_wait_secs key; Story 37.4)",
         stability: EnvStability::UserFacing,
     },
     EnvVar {

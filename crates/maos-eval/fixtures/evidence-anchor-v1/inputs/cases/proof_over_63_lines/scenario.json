@@ -1,0 +1,120 @@
+{
+  "schema": "maos.anchor-scenario.v1",
+  "origin": "maos/tlog/v1/00112233445566778899aabbccddeeff",
+  "host_vkey": "maos/tlog/v1/00112233445566778899aabbccddeeff+63380acd+AY8mfW5RioOCnHAZmvGWMRYFAn4+qFQAO1kawKI8wCOd",
+  "clock_unix": 1800000000,
+  "leaf_rule": "leaf_hash(i) = SHA-256(0x00 || 'maos-golden-evidence-anchor-v1/<branch>/leaf/<i>'); branch is 'main', and a fork shares main's leaves below its fork point (fork-after-5 shares leaves 0..4); node = SHA-256(0x01 || left || right)",
+  "conventions": {
+    "clock": "virtual; the Host clock is clock_unix + at_secs",
+    "posts": "every POST the worker starts, in order; delivered false: the transport never hands it to a witness",
+    "witness_script": "consumed in order by the POSTs to that witness; repeat true answers every further POST",
+    "null": "no value"
+  },
+  "config": {
+    "audit_witnesses": [
+      "witness-one.example/maos-golden/w1 witness-one.example/maos-golden/w1+1bef784b+BPMB3EYDCkLWUvTL7VNdu2Qpi/GLXQ1SZxJcrUUbUni6 https://witness-one.example/maos"
+    ],
+    "audit_witness_interval_secs": 300,
+    "audit_witness_timeout_secs": 15,
+    "audit_witness_export_wait_secs": 20
+  },
+  "host_before": {
+    "witness_rows": [
+      {
+        "name": "witness-one.example/maos-golden/w1",
+        "state": "witnessing",
+        "code": null,
+        "cosigned_size": 4611686018427387905,
+        "cosigned_root": "d49d63662d4f305307559e45263d1dba8a39e835c7112ad45b6f5f0e2bfd2945",
+        "cosigned_unix": 1799999700,
+        "claimed_size": null,
+        "sent_size": null
+      }
+    ],
+    "checkpoints": [
+      {
+        "size": 9223372036854775807,
+        "root": "2f853026202da5e4526fc2c6e625d42a4fd3dd3cd6ae49fc4df588cf0d7cede5",
+        "note": "maos/tlog/v1/00112233445566778899aabbccddeeff\n9223372036854775807\nL4UwJiAtpeRSb8LG5iXUKk/T3TzWrkn8TfWIzw187eU=\n\n— maos/tlog/v1/00112233445566778899aabbccddeeff YzgKzVck7GKaKLHCA4e8cjwoXy6sIhHX7RrAnQ0gUxZNUSZfDxq8N5SUsv7GwaQQcnFZh+DwOSCTbWaeARflUsABXQQ=\n"
+      }
+    ]
+  },
+  "witness_script": {
+    "witness-one.example/maos-golden/w1": []
+  },
+  "events": [
+    {
+      "at_secs": 0,
+      "event": "interval"
+    }
+  ],
+  "given": {
+    "proof_nodes": [
+      "2Tr2OyEcCBGR6jGm/i0RxpnkBQD9QJgrmRwo6AUiF9Y=",
+      "jih2tSnrIV69tmpmH5HxVtwXH4STkrKs6caqVjb6lR8=",
+      "NcpSuxw9FSQhH7O53ZNHSFFS0izZ2tnP7tqGOCuvyAU=",
+      "aPbU/jQPT2RUhov92D4/MeuuSnbPackcHF40qF80E8I=",
+      "Mp8xs4KFS8AlAqb7k11d/qZvtgtX+VPSZBN9WNn/MHs=",
+      "P350BOHhU30GuahcEhVgx8A2wCYLhfQHFiSf9lJ98OU=",
+      "n7BMR+Z5BdBb4BsaDkdgwVuuuxLvKOogvfFlfVtpHWw=",
+      "crNiMpNZ4r3/XTWwTT33LnuHXF4TlQjnOZnttYLKXYk=",
+      "B+u7DjkkcsOX5fP06TTuPzF0nVXZ93Z/2wA9+FJHJqo=",
+      "A5aqMykrOHAoquow+mNeeuFdch7u0hhPixJaNCsLtGI=",
+      "JhB0Q7Ty/oZvYxLDMtDDG0tY0v1Ck+o9QKGvxR1lfjk=",
+      "EHgm7eeIqsqap2S9peI6eo7DBG1REcijKqvnn0+3B9o=",
+      "I9CaMmJJ7fznwTvfTjNumv35zmDsp5eO2W7PMQyNQhI=",
+      "kVscCQ+weNSwm47zOhmQjRpx6UQLL5DEGo+69gYLaM0=",
+      "+Ptb6LwvWxcxkZCjHdyEtxxp0pI7G/a6w2r/yGsUBOo=",
+      "O7eoONpTkiJsR5v4DkXSr5hEaQhwvIAFBaecosjyLPU=",
+      "1hYFXUAFmeg7FF7xoWzPrUeXUEVR3QIrwFBm3kTAL8M=",
+      "IJTUrX8WxSo2XP89VaKHHs9iR1VdgSYhMiiPq8s+sTI=",
+      "aG5vgPClSZqFYVFNz39AzUu2pbQMJMUIOA2Mc1GxM34=",
+      "JI4mtMoQQVRKspIzBgoVVkCHo7sgrIvByI80aj4lMTQ=",
+      "GkiUhBXFWDrJd1v0lvjXvwrQAHiD4MUYRbDZ98L6iz4=",
+      "PS/NgBHvW8gJYuRqHWgnmJiEyjN7gnkxqEtAklPPWEs=",
+      "vA7vjO0r/aQyqM9xXZCyJAMIllYtT+KSbm9z4OkRDqY=",
+      "X1OZp1xSGPfWFOXFsVn9aVCVxy13sb0q0BLKNmVcMl8=",
+      "PDLfjXWu0gRH9uwl82YC88e8ZaM7SdMUz0UAp1qDn1w=",
+      "M5eDwwUFOr3+Z0wyhr88XgPBLdUTPVOESEjfxJwLvAM=",
+      "2xIJlxQSC/dJtaVrh+lT5reDn5+cw/QntVMdFRPCa5s=",
+      "/6DU4EClD7UyxXUDL1qx1S8R4RzE0y6hkhLOqlh24Gs=",
+      "X5IQUFXPKCon22IUxZrVPRYv/7wiTH3ZZlaxcv06+ts=",
+      "4dcBu0pGg7RoLJlbPjZNfm9eZmp4xFAR53FCWUUqO98=",
+      "DmUOn6VRwZRh+5LgdCNb88zyNMgnaAIBrGgIA+cGG/M=",
+      "M1w1R2uG7rxK4Wo7xXpJWK1DbS8TfiTBBpelkuCOjyE=",
+      "zmMnsGkWE5Y1dsUJ/TQnddvT0kvzoMZevP99wL2cCDg=",
+      "viQrbksqilGC1sSQEuze1YH3PxtPn2wSR/oiX37Yiws=",
+      "SLlqv2b56/bQePAMOs8hFHZXeZD2nPBolSvqKodPA4Q=",
+      "sJ0qb++I2hdt3jyNaitljdj/vUMtndEjfxsiS6OcB3A=",
+      "WpK1fibrwt4jkIye9/4boZn6Tezo7bLg1WtnbCNaxho=",
+      "ci3fTu0zOlaZRxiADgdaNsjfh7rblJ6RruXQa5f5wjE=",
+      "GVYy6C3pP9Py1y/Q0CT2w18wPZCOudD1XPeH+71h5/g=",
+      "yEg2K1Tq/MLXpBMI0iQMhr73p891wCtA95VHME2KxFE=",
+      "EDWBt1c4Dm7sMOJtEYzQszUnQzzjQZe7X1SbGNvb2Z8=",
+      "i6vKrgW5Li9wBVX0m8Zo0IK6KXc8+m1LAu1S9G03qjs=",
+      "7dEStC/BZW170MsoWuLXVT03dQ8HHleQrOdjEweee94=",
+      "KvSrk+ybeBzuNXTgTvdGc2i2uUsuQJz1dXRDDAIREBw=",
+      "H/GiP1bXK60gweBo1cGYvGSvtcCKXxmMFNJz1fQ6yNg=",
+      "IYmXycplXN+xbnPnVYsT5Aj/y/xtUH8hRVthsu7MFGE=",
+      "C/EQq0yiCSO+rKT4LlJojyqq8gMtaKEjluP0jBZUtUc=",
+      "B6I4qiFc5H/16z9n6yaM0i8qObniuoRr/WEEvRzk5Rc=",
+      "w4Ff1Y2TeyztMCSqcKvE8tJpOfuKjHhs4Ptao69ARi8=",
+      "JgRQeRwhc05KmeX17GMnYBR0A941Xu1rpmKYZQAvTgo=",
+      "//SpFdRHzHYmExgVUvkhPyj/VbeZ68l2q+ZCQBoulso=",
+      "H9wPyntOA6krAO9jJdpwPwH4SIxIQgbOrIc5tBKCne0=",
+      "vkD2pevs8d5uu0snA1i0unrpAEtFWO00tbMJIDilnDY=",
+      "yHjEhXzA0c6e2me8UP4OeS1yPmR5/lOL2YXKqELmCfI=",
+      "jQ580f6hX6N3aO8gc/d02az6dhyxJcK3Ad19yZLcemE=",
+      "UfBnCydP7GfC5+PwU3fW792taxyAhh/MAsa1MYzgG3E=",
+      "LlIInsH1T34gbBU7Cs7mwfMJRUDPaLu8KZbmSWfI8bc=",
+      "g3O/XxCs2o9J+WrVE3rfzMjXatVvRFV/w5JgyGaQwB0=",
+      "9d/67tWHRDb0jqmNQwZy85g5a1pej1j8X3rE9aETAMg=",
+      "6MysN6z1zYoBOF1uk973l3TyCK9Lhvxv03pWOEAvwGk=",
+      "awg3EiEYpb3NF+/aah4qFdbALnZtVb2ZhkvRjhcHufE=",
+      "acm0Q29s+6Mb7izDjtB7Bp9AOn5Z0fqgoeBgGi1l+XE=",
+      "Q3wwZk0qTSdsN0CM1g7bteVtfgkweoMLb6JO5IV1p7o=",
+      "R9ckemPtZzCTOCFtXVMYNsDmQnbqJJn16kKtQxcjKLc="
+    ],
+    "tree": "opaque: the leaves do not exist"
+  }
+}

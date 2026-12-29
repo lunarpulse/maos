@@ -498,6 +498,12 @@ pub enum OperatorCommand {
         /// Story 36.4 — an earlier head note the auditor holds (`--since`), also an absolute path.
         since: Option<String>,
     },
+    /// Story 37.8 — the inclusion proof of one row (`maosctl audit inclusion-proof`). It carries the row's
+    /// record, so it is a journaled command. Host-wide: no Spirit key. Exactly one of the two selectors.
+    AuditInclusionProof {
+        frame_id: Option<String>,
+        insertion_id: Option<i64>,
+    },
     /// An authenticated operator decision; Spirits have no decision port.
     SkillDecision {
         entry: String,
@@ -611,6 +617,7 @@ impl OperatorCommand {
             | Self::ReleaseLegalHold { .. }
             | Self::AuditRotate
             | Self::AuditExportEvidence { .. }
+            | Self::AuditInclusionProof { .. }
             | Self::AdmitGovernanceSchema { .. }
             | Self::SkillDecision { .. }
             // Story 19-7 — a host trust decision has no Spirit. The handler
@@ -2529,6 +2536,47 @@ fn route<S: SandboxReportSource>(routes: &Routes<'_, S>, request: &mut Incoming<
                     out,
                     audit_bundle,
                     since,
+                },
+            )
+        }
+        // Story 37.8 — `POST /v1/audit/inclusion-proof` with `{"insertion_id": <n>}` or `{"frame_id": "<hex32>"}`.
+        ["v1", "audit", "inclusion-proof"] => {
+            if let Err(response) = post_guard(method, request) {
+                return response;
+            }
+            let body = match body_json(request) {
+                Ok(body) => body,
+                Err(response) => return response,
+            };
+            let frame_id = match optional_str(&body, "frame_id") {
+                Ok(frame_id) => frame_id,
+                Err(response) => return response,
+            };
+            let insertion_id = match body.get("insertion_id") {
+                None | Some(serde_json::Value::Null) => None,
+                Some(value) => match value.as_i64() {
+                    Some(id) => Some(id),
+                    None => {
+                        return Response::error(
+                            400,
+                            "bad_request",
+                            "field `insertion_id` must be a whole number",
+                        )
+                    }
+                },
+            };
+            if frame_id.is_some() == insertion_id.is_some() {
+                return Response::error(
+                    400,
+                    "bad_request",
+                    "give `frame_id` or `insertion_id`, not both",
+                );
+            }
+            submit(
+                routes,
+                OperatorCommand::AuditInclusionProof {
+                    frame_id,
+                    insertion_id,
                 },
             )
         }

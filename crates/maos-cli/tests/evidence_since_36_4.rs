@@ -18,7 +18,7 @@ use maos_audit::evidence_key::EvidenceKey;
 use maos_audit::note::Note;
 use maos_iac::adapter::transparency_log::{ExportError, FrameKind};
 use maos_tlog::expiry::{decode_tiles, encode_tiles};
-use maos_tlog::resume::ResumeHead;
+use maos_tlog::resume::{Abandon, ResumeHead};
 use maos_tlog::tree::Frontier;
 use serde_json::Value;
 
@@ -169,7 +169,10 @@ fn a_head_a_resume_abandoned_is_never_proved_from_and_the_verifier_cannot_decide
                 root: root5,
                 note: &note5,
             },
-            true,
+            Abandon {
+                later_heads: true,
+                witnessed: false,
+            },
             &*rig.signer,
         )
         .expect("resume");

@@ -7,3 +7,4 @@ mod expiry;
 mod partials;
 mod schema;
 mod store;
+mod witness;

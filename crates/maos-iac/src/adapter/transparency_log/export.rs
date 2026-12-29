@@ -45,12 +45,18 @@ use maos_tlog::op::pending_ops;
 use maos_tlog::partials::Registration;
 use maos_tlog::receipt::{body_of_line, key_id, unhex};
 use maos_tlog::since::{advertised_head, StoredCheckpoint};
+use maos_tlog::witness_state::{witnesses, WitnessRow};
+
+use super::witness::{has_line, WitnessRefresh};
+
+mod inclusion;
+pub use inclusion::{InclusionProof, RowSelector};
 use maos_tlog::{
     aligned_decomposition, read_state, ClearColumns, CommittedColumns, CycleError, Frontier, Gap,
     GapReason, Hash, LeafError, Purpose, RawRow, Salt, TreeState, Value,
 };
 use rusqlite::types::ValueRef;
-use rusqlite::{params, Connection};
+use rusqlite::{params, Connection, OptionalExtension};
 
 use super::checkpoint::high_water_on;
 use super::rotation::read_registry;
@@ -188,6 +194,47 @@ pub struct ExportOutcome {
     pub members: usize,
     /// 1, or 2 when the first attempt raced an erasure.
     pub attempts: u32,
+    /// Every witness the store knows: whether the exported head carries its line (story 37.4).
+    pub witnesses: Vec<ExportedWitness>,
+}
+
+/// One witness in the export summary.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ExportedWitness {
+    pub name: String,
+    /// The exported head carries a line of this witness, verified when it was stored.
+    pub on_head: bool,
+    /// What the refresh of this export learned: `cosigned`, a `witness_*` code, `no answer`, or `None` when
+    /// no worker was asked (an offline export).
+    pub answer: Option<String>,
+}
+
+/// The newest head below `head` that a witness cosigned: shipped as `earlier.note` when the exported head has
+/// no witness line, so an auditor still has a witnessed point. An old line keeps its old time.
+fn witnessed_earlier(
+    reader: &Connection,
+    head: &StoredCheckpoint,
+    rows: &[WitnessRow],
+) -> Result<Option<Vec<u8>>, ExportError> {
+    if rows.iter().any(|row| has_line(&head.note, &row.name)) {
+        return Ok(None);
+    }
+    let Some(size) = rows
+        .iter()
+        .filter_map(|row| row.cosigned.map(|(size, _)| size))
+        .filter(|size| *size < head.size)
+        .max()
+    else {
+        return Ok(None);
+    };
+    let note: Option<String> = reader
+        .query_row(
+            "SELECT note FROM tlog_checkpoint WHERE size = ?1",
+            [i64::try_from(size).unwrap_or(i64::MAX)],
+            |r| r.get(0),
+        )
+        .optional()?;
+    Ok(note.map(String::into_bytes))
 }
 
 /// Why an export refused. Each variant has the code an operator sees ([`ExportError::code`]); no
@@ -207,6 +254,12 @@ pub enum ExportError {
     },
     #[error("no head has been signed yet")]
     NoHead,
+    /// Story 37.8: `reason` is `unknown_row`, `gap`, `expired` or `not_covered`.
+    #[error("no inclusion proof can be given ({reason}): {detail}")]
+    NotProvable {
+        reason: &'static str,
+        detail: String,
+    },
     #[error("the evidence store cannot be read: {0}")]
     StoreUnreadable(String),
     #[error("the store does not reproduce the signed head: {0}")]
@@ -246,6 +299,7 @@ impl ExportError {
             Self::KeyUnavailable(_) => "checkpoint_key_unavailable",
             Self::BackfillIncomplete { .. } => "checkpoint_backfill_incomplete",
             Self::NoHead => "evidence_export_no_head",
+            Self::NotProvable { .. } => "evidence_inclusion_unavailable",
             Self::StoreUnreadable(_) => "checkpoint_store_unreadable",
             Self::StoreDiverged(_) => "evidence_store_diverged",
             Self::ErasureOpen(_) => "evidence_export_erasure_open",
@@ -1144,7 +1198,7 @@ impl TransparencyLogAdapter {
             }
         };
         // 3. catch up and force a checkpoint.
-        let (head, state) = self.cover(&reader, &captured)?;
+        let (head, state, refreshed) = self.cover(&reader, &captured)?;
         // 4. the Host verifies its own head before it writes anything.
         let (size, root) = (request.check_head)(head.note.as_bytes()).map_err(|why| {
             ExportError::KeyUnavailable(format!("the head does not verify: {why}"))
@@ -1155,7 +1209,7 @@ impl TransparencyLogAdapter {
             ));
         }
         let result = self.write_bundle(
-            request, dir, live_path, &reader, &captured, &head, &state, attempt,
+            request, dir, live_path, &reader, &captured, &head, &state, &refreshed, attempt,
         );
         match result {
             // An anomaly that appears after an erasure moved the store is that erasure's race, not
@@ -1234,17 +1288,22 @@ impl TransparencyLogAdapter {
         &self,
         reader: &Connection,
         captured: &Captured,
-    ) -> Result<(StoredCheckpoint, TreeState), ExportError> {
+    ) -> Result<(StoredCheckpoint, TreeState, Vec<WitnessRefresh>), ExportError> {
         let mut last = String::from("no attempt");
+        let mut refreshed = None;
         for _ in 0..COVER_TRIES {
             self.force_checkpoint().map_err(ExportError::Evidence)?;
+            // Once per export, between the forced head and its read: the workers attach their lines to it.
+            if refreshed.is_none() {
+                refreshed = Some(self.refresh_witnesses());
+            }
             let (head, state) = in_read(reader, || {
                 let state = read_state(reader)?.ok_or(CycleError::StateAbsent)?;
                 Ok((advertised_head(reader)?, state))
             })?;
             let head = head.ok_or(ExportError::NoHead)?;
             if head.size == state.leaf_count && state.leafed_through_id >= captured.target {
-                return Ok((head, state));
+                return Ok((head, state, refreshed.unwrap_or_default()));
             }
             last = format!(
                 "the head has {} leaves, the tree {} (through id {}), the target is id {}",
@@ -1325,16 +1384,23 @@ impl TransparencyLogAdapter {
         captured: &Captured,
         head: &StoredCheckpoint,
         state: &TreeState,
+        refreshed: &[WitnessRefresh],
         attempt: u32,
     ) -> Result<ExportOutcome, ExportError> {
         let signer = self.started_signer()?;
         let origin = maos_tlog::origin_of(&state.log_id);
         // Before anything is written: an earlier head that cannot be answered leaves no file.
-        let since = request
-            .since
-            .as_deref()
-            .map(|note| self.since_members(reader, request.check_head, note, &origin, head))
-            .transpose()?;
+        let rows = witnesses(reader)?;
+        let since = match &request.since {
+            Some(note) => {
+                Some(self.since_members(reader, request.check_head, note, &origin, head)?)
+            }
+            // A witnessed point of our own that cannot be proven any more is left out, not an error.
+            None => witnessed_earlier(reader, head, &rows)?.and_then(|note| {
+                self.since_members(reader, request.check_head, &note, &origin, head)
+                    .ok()
+            }),
+        };
         let snapshot = self.snapshot(reader, captured, head.size)?;
         let mut work = Work::create(dir, &request.out, request.form)?;
         let mut spool = Spool {
@@ -1448,6 +1514,20 @@ impl TransparencyLogAdapter {
             head_root: head.root,
             members: spool.members.len(),
             attempts: attempt,
+            witnesses: rows
+                .iter()
+                .map(|row| ExportedWitness {
+                    name: row.name.clone(),
+                    on_head: has_line(&head.note, &row.name),
+                    answer: refreshed.iter().find(|r| r.name == row.name).map(|r| {
+                        match &r.attempt {
+                            None => "no answer".to_owned(),
+                            Some(a) if a.cosigned => "cosigned".to_owned(),
+                            Some(a) => a.code.unwrap_or("nothing new").to_owned(),
+                        }
+                    }),
+                })
+                .collect(),
         })
     }
 

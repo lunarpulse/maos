@@ -30,7 +30,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use maos_tlog::activate::{activate, install_triggers, new_origin, random_log_id, NewOrigin};
 use maos_tlog::continuity::{inspect, reconcile_ahead, ContinuityBreak, Inspection};
 use maos_tlog::cycle_lock::{self, CycleLock};
-use maos_tlog::resume::{resume, ResumeError, ResumeHead, ResumeOutcome};
+use maos_tlog::resume::{resume, Abandon, ResumeError, ResumeHead, ResumeOutcome};
 use maos_tlog::signer_state;
 use maos_tlog::since::{answer, Since};
 use maos_tlog::{
@@ -229,6 +229,8 @@ pub(super) struct CheckpointRuntime {
     state: Mutex<RuntimeState>,
     /// `(wait, hold)` in nanoseconds of every window's turn on the adapter mutex.
     write_probe: Mutex<Vec<(u64, u64)>>,
+    /// The export-ask queue of each witness worker (story 37.4).
+    pub(super) witnesses: Mutex<Vec<super::witness::Mailbox>>,
 }
 
 /// What the cycle's writes cost the appenders: for each window's write, how long it waited for
@@ -255,7 +257,7 @@ impl std::fmt::Debug for CheckpointRuntime {
     }
 }
 
-fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+pub(super) fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(|e| e.into_inner())
 }
 
@@ -263,7 +265,7 @@ fn host_error(error: impl std::fmt::Display) -> CycleError {
     CycleError::Host(error.to_string())
 }
 
-fn now_ns() -> i64 {
+pub(super) fn now_ns() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .ok()
@@ -415,7 +417,7 @@ impl RowsById for AdapterRows<'_> {
 }
 
 /// The adapter as the cycle's host.
-struct AdapterHost<'a>(&'a TransparencyLogAdapter);
+pub(super) struct AdapterHost<'a>(pub(super) &'a TransparencyLogAdapter);
 
 impl CycleHost for AdapterHost<'_> {
     fn target_id(&mut self) -> Result<i64, CycleError> {
@@ -1258,7 +1260,7 @@ impl TransparencyLogAdapter {
     pub fn resume_evidence(
         &self,
         head: &ResumeHead<'_>,
-        abandon_later_heads: bool,
+        abandon: Abandon,
         signer: &dyn Signer,
     ) -> Result<ResumeOutcome, EvidenceError> {
         let dir = self.evidence_dir()?;
@@ -1274,7 +1276,7 @@ impl TransparencyLogAdapter {
             &mut writer,
             &dir,
             head,
-            abandon_later_heads,
+            abandon,
             &leaves,
             signer,
             now_ns(),

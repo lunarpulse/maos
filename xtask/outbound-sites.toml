@@ -77,6 +77,20 @@ kind = "listener"
 reason = "the cohort A2A listener (inbound); not an outbound connect"
 
 [[site]]
+path = "crates/maos-bench/src/bin/audit_append_harness/witness.rs"
+function = "Loopback::post"
+api = "TcpStream::connect_timeout"
+kind = "fixture"
+reason = "the append benchmark's client for its own loopback witness process (E37 story 37.9); never in the Host process"
+
+[[site]]
+path = "crates/maos-bench/src/bin/audit_append_harness/witness.rs"
+function = "cmd_witness"
+api = "TcpListener::bind"
+kind = "fixture"
+reason = "the append benchmark's loopback witness (E37 story 37.9); never in the Host process"
+
+[[site]]
 path = "crates/maos-bin/src/a2a_listener.rs"
 function = "start_inner"
 api = "TcpListener::bind"

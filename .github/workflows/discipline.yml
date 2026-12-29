@@ -3381,6 +3381,7 @@ jobs:
       # `tools/verify-evidence/verify.py` for its exit assertions and, because this variable names a directory, leaves one
       # sub-directory per case (bundle, trust file, expected verdict) there. The job below, `evidence-clean-room`, verifies
       # exactly those files in `--network=none` containers.
+      - uses: ./.github/actions/provision-anchor-tools
       - name: Hermetic journey suite (replay mode — cognitive production paths)
         env:
           MAOS_JOURNEY_EVIDENCE_OUT: ${{ runner.temp }}/evidence-journey
@@ -3532,6 +3533,8 @@ jobs:
       PY312_IMAGE: python:3.12-slim@sha256:df5f432ededef71dda688441d1e57f631b2427541ac6cce5cf65da41745d3f76
     steps:
       - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0 # story 37.0: the verifier of E36's exit commit is read from history
       - name: Pull the pinned images and prove what they are
         run: |
           set -euo pipefail
@@ -3580,6 +3583,24 @@ jobs:
             echo "$id: $want cases, identical complete verdicts under Python 3.9 and 3.12"
           done
           if [ "$fixtures" -eq 0 ]; then echo "::error::no fixture directory found; nothing to verify"; exit 1; fi
+      - name: E36's verdicts hold on the anchor fixture, by this verifier and E36's own (Story 37.0)
+        run: |
+          set -euo pipefail
+          for image in "$PY39_IMAGE" "$PY312_IMAGE"; do
+            for dir in crates/maos-eval/fixtures/evidence-anchor-v*/; do
+              python3 tools/verify-evidence/tests/run_anchor.py --fixture "$dir" --container "$image"
+              python3 tools/verify-evidence/tests/run_anchor.py --fixture "$dir" --container "$image" --all
+              python3 tools/verify-evidence/tests/run_anchor.py --fixture "$dir" --container "$image" --pinned
+            done
+          done
+      # Story 37.8 (OD-6): a second implementation, pinned by go.sum, reads the inclusion-proof exports. It checks the
+      # Host and witness signatures and the inclusion of the leaf hash; binding the hash to the record is verify.py's.
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.27.5"
+          cache-dependency-path: tools/tlog-proof-reader/go.sum
+      - name: A third-party reader checks the inclusion proofs
+        run: python3 tools/tlog-proof-reader/run.py
       - uses: actions/download-artifact@v4
         with:
           name: evidence-journey-bundle
@@ -3646,6 +3667,33 @@ jobs:
           if [ "$ran" -lt 4 ]; then echo "::error::the journey left $ran case(s), expected at least 4"; exit 1; fi
           # Story 36.4: at least one case checks that a later head extends an earlier one.
           if [ "$extended" -lt 1 ]; then echo "::error::no journey case carries consistent-with.note"; exit 1; fi
+          # Story 37.10: the witness journey's cases. Each runs the flags its `args` file lists, over files of the case only.
+          for required in witnessed witnessed-after witness-gone witness-gone-no-policy witness-back truncated-tail inclusion-proof cut-back; do
+            [ -f "$cases/anchor/$required/expected.json" ] || { echo "::error::the witness journey left no case $required"; exit 1; }
+          done
+          for case_dir in "$cases"/anchor/*/; do
+            name="$(basename "$case_dir")"
+            mapfile -t args < "${case_dir}args"
+            for pair in "py39 $PY39_IMAGE" "py312 $PY312_IMAGE"; do
+              read -r tag image <<< "$pair"
+              verdict="$RUNNER_TEMP/anchor-$name-$tag.json"
+              set +e
+              docker run --rm --network=none --read-only --user 65532 --cap-drop=ALL --security-opt=no-new-privileges \
+                --tmpfs /tmp:rw,nosuid,size=512m -e HOME=/tmp -e PYTHONDONTWRITEBYTECODE=1 --workdir /case \
+                --mount "type=bind,src=$PWD/tools/verify-evidence/verify.py,dst=/verify/verify.py,readonly" \
+                --mount "type=bind,src=${case_dir%/},dst=/case,readonly" "$image" \
+                python3 /verify/verify.py "${args[@]}" --json > "$verdict"
+              status=$?
+              set -e
+              jq -e --argjson status "$status" --slurpfile want "${case_dir}expected.json" \
+                '$status == $want[0].exit and .classes == $want[0].classes and .witness == $want[0].witness' \
+                "$verdict" > /dev/null \
+                || { echo "::error::anchor case $name under $tag: exit $status, verdict $(cat "$verdict")"; exit 1; }
+            done
+            cmp "$RUNNER_TEMP/anchor-$name-py39.json" "$RUNNER_TEMP/anchor-$name-py312.json" \
+              || { echo "::error::anchor case $name: Python 3.9 and 3.12 printed different verdicts"; exit 1; }
+            echo "anchor case $name: expected verdict under Python 3.9 and 3.12"
+          done
       - name: Keep the verdict files
         if: ${{ always() }}
         uses: actions/upload-artifact@v4
@@ -5884,6 +5932,8 @@ jobs:
           # Same cargo-install recipe as the kloc-check job; rust-cache
           # absorbs the build cost on subsequent runs.
           cargo install --locked --version ${TOKEI_VERSION} tokei
+      - uses: ./.github/actions/provision-anchor-tools
+
       # ── Story 16-1 / D-16-1-Q — THE DECOY ────────────────────────────────
       # After Story 16-1 `$HOME/.maos/control.json` names ONE loopback
       # endpoint and a second root on it fails fast with `EndpointInUse`. A

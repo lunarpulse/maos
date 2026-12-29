@@ -384,6 +384,7 @@ fn policy(required: u8) -> SignaturePolicy {
     SignaturePolicy {
         accept_algorithms: vec![maos_audit::signature::Algorithm::Ed25519],
         required_signatures: required,
+        required_algorithms: Vec::new(),
     }
 }
 

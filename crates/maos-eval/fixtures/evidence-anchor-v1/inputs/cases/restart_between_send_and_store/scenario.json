@@ -1,0 +1,86 @@
+{
+  "schema": "maos.anchor-scenario.v1",
+  "origin": "maos/tlog/v1/00112233445566778899aabbccddeeff",
+  "host_vkey": "maos/tlog/v1/00112233445566778899aabbccddeeff+63380acd+AY8mfW5RioOCnHAZmvGWMRYFAn4+qFQAO1kawKI8wCOd",
+  "clock_unix": 1800000000,
+  "leaf_rule": "leaf_hash(i) = SHA-256(0x00 || 'maos-golden-evidence-anchor-v1/<branch>/leaf/<i>'); branch is 'main', and a fork shares main's leaves below its fork point (fork-after-5 shares leaves 0..4); node = SHA-256(0x01 || left || right)",
+  "conventions": {
+    "clock": "virtual; the Host clock is clock_unix + at_secs",
+    "posts": "every POST the worker starts, in order; delivered false: the transport never hands it to a witness",
+    "witness_script": "consumed in order by the POSTs to that witness; repeat true answers every further POST",
+    "null": "no value"
+  },
+  "config": {
+    "audit_witnesses": [
+      "witness-one.example/maos-golden/w1 witness-one.example/maos-golden/w1+1bef784b+BPMB3EYDCkLWUvTL7VNdu2Qpi/GLXQ1SZxJcrUUbUni6 https://witness-one.example/maos"
+    ],
+    "audit_witness_interval_secs": 300,
+    "audit_witness_timeout_secs": 15,
+    "audit_witness_export_wait_secs": 20
+  },
+  "host_before": {
+    "witness_rows": [
+      {
+        "name": "witness-one.example/maos-golden/w1",
+        "state": "witnessing",
+        "code": null,
+        "cosigned_size": 3,
+        "cosigned_root": "e03fed468d8d0dffdab5dc775a7055fe95884866853dbc40a1710b37d7994bd8",
+        "cosigned_unix": 1799999700,
+        "claimed_size": null,
+        "sent_size": null
+      }
+    ],
+    "checkpoints": [
+      {
+        "size": 3,
+        "root": "e03fed468d8d0dffdab5dc775a7055fe95884866853dbc40a1710b37d7994bd8",
+        "note": "maos/tlog/v1/00112233445566778899aabbccddeeff\n3\n4D/tRo2NDf/atdx3WnBV/pWISGaFPbxAoXELN9eZS9g=\n\n— maos/tlog/v1/00112233445566778899aabbccddeeff YzgKzWsNo3m70JAQvrOBa0W00KuqtC7FDWSks6K0UTs5SZ8PjvadxcvJvviVsi54YxM7cqoiAPh+YNGrlbCVpe8pTw4=\n— witness-one.example/maos-golden/w1 G+94SwAAAABrSdDUe4fgYwBn9f3NpK1TvbqY+J9zx5n1NC8zHsn0ATZdRzzAkTNvaZfPnf31hmfBFc1jpdHp+0jLxqcrNcrdM9oaDA==\n"
+      },
+      {
+        "size": 8,
+        "root": "0b925fdddd56c7baeed7e527fc8ef5e399304e94084c867bf8a1456f32166c75",
+        "note": "maos/tlog/v1/00112233445566778899aabbccddeeff\n8\nC5Jf3d1Wx7ru1+Un/I7145kwTpQITIZ7+KFFbzIWbHU=\n\n— maos/tlog/v1/00112233445566778899aabbccddeeff YzgKzReVpxRqfbM2HYQ3zL/lQdNN8U7PAFLj4lyaKngF7kbZQdQXNUtSTa4fqEMjjAipaSknnkC/OXOMesCJfNx++Qs=\n"
+      }
+    ]
+  },
+  "witness_script": {
+    "witness-one.example/maos-golden/w1": [
+      {
+        "transport": "answer_lost_with_the_process",
+        "witness_now_holds": 8
+      },
+      {
+        "status": 409,
+        "headers": {
+          "Content-Type": "text/x.tlog.size"
+        },
+        "body": "8\n"
+      },
+      {
+        "status": 200,
+        "headers": {},
+        "body": "— witness-one.example/maos-golden/w1 G+94SwAAAABrSdMsE8BhaCDzZ6Uo8QkHPsgNr88mU/hKk6/xVSybXgMxDNk/9EH+p7vUxF3JO9Po6/hFHQjyO4HKKwi9iCRK1wHDCQ==\n"
+      }
+    ]
+  },
+  "events": [
+    {
+      "at_secs": 0,
+      "event": "interval"
+    },
+    {
+      "at_secs": 1,
+      "event": "process_killed",
+      "point": "after the witness cosigned, before the store"
+    },
+    {
+      "at_secs": 300,
+      "event": "restart"
+    },
+    {
+      "at_secs": 300,
+      "event": "interval"
+    }
+  ]
+}

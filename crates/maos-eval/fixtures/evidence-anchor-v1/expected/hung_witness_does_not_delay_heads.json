@@ -1,0 +1,95 @@
+{
+  "schema": "maos.anchor-scenario-expected.v1",
+  "posts": [
+    {
+      "at_secs": 0,
+      "witness": "witness-one.example/maos-golden/w1",
+      "url": "https://witness-one.example/maos/add-checkpoint",
+      "delivered": false,
+      "body": "old 0\n\nmaos/tlog/v1/00112233445566778899aabbccddeeff\n5\nUG9G3cWUmMY44+ml8QVYgClZFWggW+D3x+azMMGl7zg=\n\n— maos/tlog/v1/00112233445566778899aabbccddeeff YzgKzaUHdMry21XSww6R2AplXCPKnYDOVyzagleqEezdNoWeg2WUEV/YGcEoRW7RY5QPMAZWF81St7lLj2bHT26QnwI=\n"
+    },
+    {
+      "at_secs": 0,
+      "witness": "witness-two.example/maos-golden/w2",
+      "url": "https://witness-two.example/maos/add-checkpoint",
+      "delivered": true,
+      "body": "old 0\n\nmaos/tlog/v1/00112233445566778899aabbccddeeff\n5\nUG9G3cWUmMY44+ml8QVYgClZFWggW+D3x+azMMGl7zg=\n\n— maos/tlog/v1/00112233445566778899aabbccddeeff YzgKzaUHdMry21XSww6R2AplXCPKnYDOVyzagleqEezdNoWeg2WUEV/YGcEoRW7RY5QPMAZWF81St7lLj2bHT26QnwI=\n"
+    },
+    {
+      "at_secs": 10,
+      "witness": "witness-two.example/maos-golden/w2",
+      "url": "https://witness-two.example/maos/add-checkpoint",
+      "delivered": true,
+      "body": "old 5\nwctcx/YkQThRmMEWSOjhFNdigdf8HnJuy9Y8zmUnhyk=\nCDl6p+0V5VleFc/JHwdJ384o3/5/HPXMoNFhJR3nGc4=\n+kOduu9WK8mXrQbOkM+2bBDXe9RHFLnusuVRgGZzRWM=\n\nmaos/tlog/v1/00112233445566778899aabbccddeeff\n6\n6Nn1WOWWJeWxHntnddibQ+cSj4/6Oq4cge1Bw50zQU4=\n\n— maos/tlog/v1/00112233445566778899aabbccddeeff YzgKzWj88lpJevmkx0uXmaGB9YR72Qwl1BjluJpDiYr72oAnEuZ1HbjdRFQrs36sLQCFnTws59kY6S/pTDV+oVKzwAE=\n"
+    },
+    {
+      "at_secs": 20,
+      "witness": "witness-two.example/maos-golden/w2",
+      "url": "https://witness-two.example/maos/add-checkpoint",
+      "delivered": true,
+      "body": "old 6\nYxTmS6lv5W6Ud2szR1G64mO4PFSYjQHXkVOUalGuJyw=\nikoTjdy8O4w0IrwStEsGDwOMOfnSKKffp457dx5oBkQ=\n+kOduu9WK8mXrQbOkM+2bBDXe9RHFLnusuVRgGZzRWM=\n\nmaos/tlog/v1/00112233445566778899aabbccddeeff\n7\naOBkaj8TXxTQ+lndEZcFWZ/Tyu1AJ6csstS0wEWKENY=\n\n— maos/tlog/v1/00112233445566778899aabbccddeeff YzgKzQE+0wdZ7wt2d2Pn/xjYE5b/c27d0BemYd4OQwlg5h/n27t/QOL/3MfFMaPWPbdzim8eC22SCbccA85Miy61JAM=\n"
+    }
+  ],
+  "witnesses": [
+    {
+      "name": "witness-one.example/maos-golden/w1",
+      "state": "unreachable",
+      "code": "witness_unreachable",
+      "cosigned_size": null,
+      "cosigned_root": null,
+      "cosigned_unix": null,
+      "claimed_size": null,
+      "sent_size": null
+    },
+    {
+      "name": "witness-two.example/maos-golden/w2",
+      "state": "witnessing",
+      "code": null,
+      "cosigned_size": 7,
+      "cosigned_root": "68e0646a3f135f14d0fa59dd119705599fd3caed4027a72cb2d4b4c0458a10d6",
+      "cosigned_unix": 1800000020,
+      "claimed_size": null,
+      "sent_size": null
+    }
+  ],
+  "journal": [
+    {
+      "row": "witness.unreachable",
+      "witness": "witness-one.example/maos-golden/w1"
+    }
+  ],
+  "checkpoints": [
+    {
+      "size": 5,
+      "root": "506f46ddc59498c638e3e9a5f105588029591568205be0f7c7e6b330c1a5ef38",
+      "note": "maos/tlog/v1/00112233445566778899aabbccddeeff\n5\nUG9G3cWUmMY44+ml8QVYgClZFWggW+D3x+azMMGl7zg=\n\n— maos/tlog/v1/00112233445566778899aabbccddeeff YzgKzaUHdMry21XSww6R2AplXCPKnYDOVyzagleqEezdNoWeg2WUEV/YGcEoRW7RY5QPMAZWF81St7lLj2bHT26QnwI=\n— witness-two.example/maos-golden/w2 +38TjwAAAABrSdIAl0IRhbejdrvCthMCkVT+IEzOuIfKlkbgCN9jc0NL759QZGT8L4QE9fGqCIjR8Q9mynCEaj7IXHWco2ROnrPMBw==\n"
+    },
+    {
+      "size": 6,
+      "root": "e8d9f558e59625e5b11e7b6775d89b43e7128f8ffa3aae1c81ed41c39d33414e",
+      "note": "maos/tlog/v1/00112233445566778899aabbccddeeff\n6\n6Nn1WOWWJeWxHntnddibQ+cSj4/6Oq4cge1Bw50zQU4=\n\n— maos/tlog/v1/00112233445566778899aabbccddeeff YzgKzWj88lpJevmkx0uXmaGB9YR72Qwl1BjluJpDiYr72oAnEuZ1HbjdRFQrs36sLQCFnTws59kY6S/pTDV+oVKzwAE=\n— witness-two.example/maos-golden/w2 +38TjwAAAABrSdIKgPUAr4yjj/iwYusxrx+Wk/BrnoYowc00WUIiDI7QJGM2TK4iLuDvGqX0Wm6XtSaSj3tY/EVkATgBFBO4aL4YDw==\n"
+    },
+    {
+      "size": 7,
+      "root": "68e0646a3f135f14d0fa59dd119705599fd3caed4027a72cb2d4b4c0458a10d6",
+      "note": "maos/tlog/v1/00112233445566778899aabbccddeeff\n7\naOBkaj8TXxTQ+lndEZcFWZ/Tyu1AJ6csstS0wEWKENY=\n\n— maos/tlog/v1/00112233445566778899aabbccddeeff YzgKzQE+0wdZ7wt2d2Pn/xjYE5b/c27d0BemYd4OQwlg5h/n27t/QOL/3MfFMaPWPbdzim8eC22SCbccA85Miy61JAM=\n— witness-two.example/maos-golden/w2 +38TjwAAAABrSdIUd1SBcvD5q3aK9sbs8+v/QLeYku5v9HeGO8otavgACDvf+gFbJ4FvN28LD7KHSaMUcVWv/cgOHhfRVY6GLNIwBg==\n"
+    }
+  ],
+  "head_sizes_signed_at_secs": [
+    [
+      0,
+      5
+    ],
+    [
+      10,
+      6
+    ],
+    [
+      20,
+      7
+    ]
+  ],
+  "heads_delayed": false,
+  "appends_refused": 0,
+  "max_in_flight_per_witness": 1
+}

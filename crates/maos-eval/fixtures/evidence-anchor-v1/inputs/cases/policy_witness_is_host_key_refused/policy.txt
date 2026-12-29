@@ -1,0 +1,2 @@
+witness w1 witness-one.example/maos-golden/w1+bd2eb136+BHVEQVEIllsqeVNEfBs5uMaTYJ1cK8mbTpUyF5Tngx8J
+quorum w1
