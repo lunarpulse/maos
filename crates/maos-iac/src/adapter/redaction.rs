@@ -131,6 +131,28 @@ static RULES: &[RedactionRule] = &[
     },
 ];
 
+/// The bytes a rule prefix can begin with, from [`RULES`]: every log append is scanned, and
+/// almost no byte of ordinary text starts a rule.
+static RULE_STARTS: [bool; 256] = {
+    let mut starts = [false; 256];
+    let mut rule = 0;
+    while rule < RULES.len() {
+        starts[RULES[rule].prefix[0] as usize] = true;
+        rule += 1;
+    }
+    starts
+};
+
+/// The first rule, in [`RULES`] order, whose secret begins at `index`.
+fn rule_at(bytes: &[u8], index: usize) -> Option<&'static RedactionRule> {
+    if !RULE_STARTS[bytes[index] as usize] {
+        return None;
+    }
+    RULES
+        .iter()
+        .find(|rule| prefix_matches_at(bytes, index, rule.prefix))
+}
+
 /// Token-shaped pattern: 64 consecutive hex chars (32-byte Ed25519 token).
 fn is_hex_byte(b: u8) -> bool {
     // Either case: a hex run is a possible secret whatever its letter case.
@@ -151,10 +173,6 @@ fn prefix_matches_at(bytes: &[u8], index: usize, prefix: &[u8]) -> bool {
     index == 0 || !matches!(bytes[index - 1], b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'_' | b'-')
 }
 
-fn contains_rule(bytes: &[u8], prefix: &[u8]) -> bool {
-    (0..bytes.len()).any(|index| prefix_matches_at(bytes, index, prefix))
-}
-
 /// Credential redaction with NO `clause_sources` carve-out: for free text (an operator's
 /// rationale), where a 32-hex run is a possible secret, never a trusted frame reference.
 pub fn redact_free_text(bytes: &[u8]) -> Cow<'_, [u8]> {
@@ -162,7 +180,7 @@ pub fn redact_free_text(bytes: &[u8]) -> Cow<'_, [u8]> {
 }
 
 fn redact_unscoped<'a>(bytes: &'a [u8]) -> Cow<'a, [u8]> {
-    let has_match = RULES.iter().any(|rule| contains_rule(bytes, rule.prefix));
+    let has_match = (0..bytes.len()).any(|index| rule_at(bytes, index).is_some());
     if !has_match && !contains_hex_token(bytes) {
         return Cow::Borrowed(bytes);
     }
@@ -171,21 +189,17 @@ fn redact_unscoped<'a>(bytes: &'a [u8]) -> Cow<'a, [u8]> {
     let mut i = 0;
     while i < bytes.len() {
         let mut matched = false;
-        for rule in RULES {
-            let prefix_len = rule.prefix.len();
-            if prefix_matches_at(bytes, i, rule.prefix) {
-                let end = find_secret_end(bytes, i + prefix_len);
-                let secret_len = end - i;
-                let hash_prefix = simple_hash(&bytes[i..end]);
-                let marker = format!(
-                    "<REDACTED:type={},len={},hash={:04x}>",
-                    rule.class, secret_len, hash_prefix
-                );
-                result.extend_from_slice(marker.as_bytes());
-                i = end;
-                matched = true;
-                break;
-            }
+        if let Some(rule) = rule_at(bytes, i) {
+            let end = find_secret_end(bytes, i + rule.prefix.len());
+            let secret_len = end - i;
+            let hash_prefix = simple_hash(&bytes[i..end]);
+            let marker = format!(
+                "<REDACTED:type={},len={},hash={:04x}>",
+                rule.class, secret_len, hash_prefix
+            );
+            result.extend_from_slice(marker.as_bytes());
+            i = end;
+            matched = true;
         }
         if !matched {
             if i + TOKEN_HEX_MIN_LEN <= bytes.len() {
