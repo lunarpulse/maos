@@ -240,7 +240,7 @@ fn add_need(root: &Path, job: &str, name: &str) {
 }
 
 #[test]
-fn real_tree_release_ready_is_aggregate_minus_twelve_documented_exclusions() {
+fn real_tree_release_ready_is_aggregate_minus_the_documented_exclusions() {
     let copy = tree();
     let output = run(copy.path());
     assert!(
@@ -259,7 +259,7 @@ fn real_tree_release_ready_is_aggregate_minus_twelve_documented_exclusions() {
     assert_eq!(report["release_ready_needs"], listed);
     assert_eq!(
         report["release_ready_excluded"].as_array().unwrap().len(),
-        9
+        8
     );
 }
 

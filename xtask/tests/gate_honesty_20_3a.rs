@@ -341,10 +341,13 @@ fn check_gate_workflow(workflow: &serde_yaml::Value) -> Result<Vec<(&'static str
         let job = workflow["jobs"][job_name]
             .as_mapping()
             .ok_or_else(|| format!("missing job {job_name}"))?;
-        for key in ["if", "continue-on-error"] {
-            if job.contains_key(&serde_yaml::Value::from(key)) {
-                return Err(format!("{gate}: job has {key}"));
-            }
+        if job.contains_key(&serde_yaml::Value::from("continue-on-error")) {
+            return Err(format!("{gate}: job has continue-on-error"));
+        }
+        // The release tier (ADR-091) is the one job condition: it names the event, never the evidence.
+        let condition = job.get(&serde_yaml::Value::from("if"));
+        if condition.is_some_and(|c| c != "${{ github.event_name != 'pull_request' }}") {
+            return Err(format!("{gate}: job has if"));
         }
         let steps = workflow["jobs"][job_name]["steps"]
             .as_sequence()

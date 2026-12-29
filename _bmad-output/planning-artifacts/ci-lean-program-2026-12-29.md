@@ -1,0 +1,50 @@
+# CI lean program (2026-12-29)
+
+Follows `ci-release-ready-program-2026-11-14.md`. The decision, the measurements and the retired jobs are in
+[ADR-091](../../docs/adr/ADR-091-two-tier-discipline-run.md). This file holds what is done and what comes next.
+
+## Operator rulings, 2026-12-29
+
+1. A pull request runs a merge tier of about 30 jobs. A push to `main` keeps the full run.
+2. Retire only jobs proven to be duplicates or read by nobody, and record where each control runs now.
+3. Plan, implement and open a pull request. The operator merges.
+
+## Wave 1: this change
+
+- Merge tier with one verdict job, `merge-ready`; 68 jobs run on `main` only.
+- 12 jobs leave `discipline.yml`: 9 duplicates, one folded into another job, one moved to the nightly run, one unread
+  summary.
+- A new advisory warns on a pull request and blocks on `main`.
+- A cancelled run no longer holds back the next one.
+- Caches are saved by merge-tier jobs on `main` only.
+
+Pull request #88 (`ci/lean-gates`) is separate and lands first: time-budget overruns become warnings, a pull request
+that changes only ticket documents runs one job, and two failing tests are repaired.
+
+## Wave 2: candidates, in order of expected gain
+
+Measure one week of runs after wave 1 before starting. Averages are of green jobs in the 60 measured runs.
+
+| # | Change | Why | Check first |
+|---|---|---|---|
+| 1 | Split `workspace-test-suite` with nextest `--partition` | 52 min; it sets the length of every pull request | The serial test group and the budget check read one junit file |
+| 2 | Move the whole-package leg of `check-multi-tenant-loom` to the nightly run | The job takes 42 min and that leg runs all of `maos-bin` again | It is not a plain duplicate: it runs the tests in one process to catch shared state. It is a ledger leg |
+| 3 | Fold `kloc-check`, `gen-abi-docs`, `check-workspace-count`, `check-corpus`, `invariant-lock` and `check-kernel-baseline` into `xtask-gates` | Each spends about 5 min, mostly building `xtask` | Whether the shared cache from wave 1 already removed that cost |
+| 4 | Run the 50 repeats in `a2a-tcp-tests-8-6` nightly, once on `main` | Repeats look for flakes, not regressions | The acceptance criterion names 50 runs |
+
+## Rejected
+
+- **Delete the gates of closed epics.** Release notes, `STABILITY.md` and `RELEASE-HOLDS.md` make claims that rest on
+  them. Retiring such a gate means withdrawing the claim, one ADR each.
+- **Run everything nightly instead of on `main`.** The release check needs a green verdict on the exact tagged commit.
+- **Rerun a failed job until it is green.** Ruled out on 2026-11-14.
+
+## Rule for new jobs
+
+Ask in this order. Does `workspace-test-suite` already run the test? Then add no job. Can it be a step of `xtask-gates`
+or `smoke-suite`? Then add a step. Otherwise add a job, and use the rule in ADR-091 to pick its tier.
+
+## Operator action
+
+Branch protection on `main` requires no status check today (the list is empty). After this lands, make `merge-ready`
+the one required check. Then a red pull request cannot merge by accident.

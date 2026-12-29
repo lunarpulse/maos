@@ -1,5 +1,15 @@
 name: discipline
 
+# Two tiers (ADR-091, operator ruling 2026-12-29).
+#   merge tier    a pull request runs the jobs `merge-ready` needs, and `merge-ready` is its verdict.
+#   release tier  a push to `main` or a `workflow_dispatch` runs every job; `aggregate` and `release-ready` are its
+#                 verdicts and what `check-release-precondition` reads on the tagged commit.
+# A job outside the merge tier carries `if: github.event_name != 'pull_request'`. `xtask/tests/ci_tiers.rs` fails when a
+# job is in neither tier or in both. To run the release tier on a branch before merging:
+#   gh workflow run discipline.yml --ref <branch>
+#
+# Caches: GitHub keeps 10 GB for the repository and evicts the oldest. Only merge-tier jobs save one, only on `main`
+# (a pull request's cache is invisible to every other branch), and the jobs that only build xtask share one.
 on:
   push:
     branches: [main]
@@ -90,8 +100,15 @@ jobs:
             if [ "$try" -lt 3 ]; then sleep 15; fi
           done
           exit 1
+      # A new advisory is not a change in the pull request, so there it is a warning. The push to `main` blocks on it.
       - name: cargo deny check
-        run: cargo deny check --disable-fetch
+        run: cargo deny check --disable-fetch ${{ github.event_name == 'pull_request' && 'bans licenses sources' || '' }}
+      - name: Advisories (reported on a pull request, blocking on main)
+        if: ${{ github.event_name == 'pull_request' }}
+        run: |
+          if ! cargo deny check --disable-fetch advisories; then
+            echo "::warning title=cargo-deny advisories::an advisory is open; it blocks the push to main"
+          fi
 
   # CI release-ready program W2 (2026-11-15; `_bmad-output/planning-artifacts/ci-release-ready-program-2026-11-14.md`
   # §6) — the deterministic xtask gates are NAMED STEPS of this ONE hosted job. xtask is built once (`build-xtask`)
@@ -111,7 +128,7 @@ jobs:
   # EVERY gate runs even when an earlier one is red: each gate step is `if: !cancelled() && <xtask built>`, never
   # `continue-on-error`, so a red gate is a red step and a red job. The last step lists every step whose outcome was
   # not `success` and fails the job. No retry. The per-step outcomes are also job `outputs`, so `aggregate`,
-  # `v1-0-ship-gate`, `v1-5-ship-gate` and the PR comment can read ONE gate's result, not only the job's.
+  # `v1-0-ship-gate` and `release-ready` can read ONE gate's result, not only the job's.
   xtask-gates:
     runs-on: ubuntu-24.04
     # 28 gates + 2 xtask test targets, sequential after one cold xtask build (the old jobs summed to about 3,000
@@ -163,7 +180,8 @@ jobs:
           toolchain: stable
       - uses: Swatinem/rust-cache@v2
         with:
-          key: xtask-gates-${{ hashFiles('**/Cargo.lock') }}
+          shared-key: xtask
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Build xtask once (every gate step runs this build)
         id: build-xtask
         run: cargo build -p xtask
@@ -434,7 +452,7 @@ jobs:
           toolchain: stable
       - uses: Swatinem/rust-cache@v2
         with:
-          key: smoke-suite-${{ hashFiles('**/Cargo.lock') }}
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Install the smoke harness dependencies (sqlite3, jq)
         id: smoke-deps
         run: sudo apt-get update && sudo apt-get install -y sqlite3 jq
@@ -628,7 +646,7 @@ jobs:
           components: rustfmt
       - uses: Swatinem/rust-cache@v2
         with:
-          key: ${{ hashFiles('**/Cargo.lock') }}
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Run cargo fmt --check
         run: cargo fmt --all -- --check
 
@@ -646,7 +664,8 @@ jobs:
           toolchain: stable
       - uses: Swatinem/rust-cache@v2
         with:
-          key: ${{ hashFiles('**/Cargo.lock') }}
+          shared-key: xtask
+          save-if: false
       - name: Install tokei
         run: |
           # tokei v14.0.0 ships no pre-built release assets (the previous
@@ -670,7 +689,8 @@ jobs:
           toolchain: stable
       - uses: Swatinem/rust-cache@v2
         with:
-          key: ${{ hashFiles('**/Cargo.lock') }}
+          shared-key: xtask
+          save-if: false
       - name: Install nightly toolchain for cargo-public-api
         run: rustup toolchain install nightly --profile minimal
       - name: Install cargo-public-api
@@ -690,7 +710,8 @@ jobs:
           toolchain: stable
       - uses: Swatinem/rust-cache@v2
         with:
-          key: ${{ hashFiles('**/Cargo.lock') }}
+          shared-key: xtask
+          save-if: false
       - name: Install pinned nightly for rustdoc JSON
         run: rustup toolchain install nightly-2026-05-01 --profile minimal
       - name: Run gen-abi-docs anti-rot gate
@@ -706,7 +727,8 @@ jobs:
           toolchain: stable
       - uses: Swatinem/rust-cache@v2
         with:
-          key: ${{ hashFiles('**/Cargo.lock') }}
+          shared-key: xtask
+          save-if: false
       - name: Run check-workspace-count
         run: cargo run -p xtask -- check-workspace-count --json
 
@@ -720,7 +742,7 @@ jobs:
           toolchain: stable
       - uses: Swatinem/rust-cache@v2
         with:
-          key: ${{ hashFiles('**/Cargo.lock') }}
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Run check-composition-root-completeness
         run: cargo run -p xtask -- check-composition-root-completeness --json
       - name: Exercise recording-provider governance witness
@@ -792,7 +814,8 @@ jobs:
           toolchain: stable
       - uses: Swatinem/rust-cache@v2
         with:
-          key: ${{ hashFiles('**/Cargo.lock') }}
+          shared-key: xtask
+          save-if: false
       - uses: actions/download-artifact@v4
         with:
           name: workspace-test-suite-junit
@@ -824,7 +847,8 @@ jobs:
           toolchain: stable
       - uses: Swatinem/rust-cache@v2
         with:
-          key: ${{ hashFiles('**/Cargo.lock') }}
+          shared-key: xtask
+          save-if: false
       - name: Bind guaranteed claims to executing tests and corpus evidence
         run: cargo test --locked -p xtask --test invariant_claims_20_3b
       - name: Detect changed files (full event range)
@@ -850,6 +874,7 @@ jobs:
   # step per invariant ledger proof, with the corpus path in the step env: the only step shape
   # `invariant-lock`'s claim gate accepts for `claim: guaranteed`.
   invariant-ledger-proofs:
+    if: ${{ github.event_name != 'pull_request' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     steps:
@@ -860,6 +885,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           key: ${{ hashFiles('**/Cargo.lock') }}
+          save-if: false
       - name: I1 registry mediation (non-claiming witness)
         env:
           CORPUS: crates/maos-kernel-core/tests/fixtures/invariants/i1_adversarial.jsonl
@@ -927,7 +953,8 @@ jobs:
           toolchain: stable
       - uses: Swatinem/rust-cache@v2
         with:
-          key: ${{ hashFiles('**/Cargo.lock') }}
+          shared-key: xtask
+          save-if: false
       - name: Run check-corpus
         run: cargo run -p xtask -- check-corpus --json
 
@@ -952,6 +979,7 @@ jobs:
           echo "maos-audit read-only guard passed."
 
   cap-token-verify-bench:
+    if: ${{ github.event_name != 'pull_request' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -962,10 +990,12 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           key: ${{ hashFiles('**/Cargo.lock') }}
+          save-if: false
       - name: Run cap-token-verify bench (fail-on-regress mode)
         run: cargo bench -p maos-kernel-core --bench cap_token_verify_p99 -- --test
 
   hello-spirit-bench:
+    if: ${{ github.event_name != 'pull_request' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -976,10 +1006,12 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           key: ${{ hashFiles('**/Cargo.lock') }}
+          save-if: false
       - name: Run hello-Spirit P95 latency bench (fail-on-regress mode)
         run: cargo bench -p maos-kernel-core --bench hello_spirit_p95 -- --test
 
   example-spirit-tests:
+    if: ${{ github.event_name != 'pull_request' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -990,6 +1022,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           key: ${{ hashFiles('**/Cargo.lock') }}
+          save-if: false
       - name: Run example-Spirit tests (template-baked output, v0.3 NFR-Onb-1 prerequisite)
         # The baked `tests/spirit_smoke.rs` consumes `maos_spirit_sdk::spirit_test`,
         # which is gated behind the SDK's `spirit_test` feature. This matches the
@@ -1007,6 +1040,7 @@ jobs:
   # release-ready program W1b (2026-11-15).
   # Timing regression enforcement belongs to 20-7 / ADR-068.
   founder-loop-bench:
+    if: ${{ github.event_name != 'pull_request' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
@@ -1017,10 +1051,15 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           key: ${{ hashFiles('**/Cargo.lock') }}
+          save-if: false
       - name: Run §13.1 J1 founder-loop CliWrapper IPC benchmark (Story 8.4, AC7)
         # correctness smoke (`--test`, one iteration);
         # no timing baseline exists — 20-7 owns regression.
         run: cargo bench -p maos-bench --bench section_13_1 -- --test
+      # D12 (Story 14-0 AC3.3): the bench asserts that its kind filter matches a non-empty set before it times anything.
+      # It had its own job, which no fan-in read (ADR-091).
+      - name: Run audit-query-latency in correctness mode (D12)
+        run: cargo bench -p maos-bench --bench audit_query_latency -- --test
 
   example-spirit-ts-tests:
     runs-on: ubuntu-24.04
@@ -1036,7 +1075,7 @@ jobs:
           toolchain: stable
       - uses: Swatinem/rust-cache@v2
         with:
-          key: ${{ hashFiles('**/Cargo.lock') }}
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Build, test, and componentize the TypeScript scaffold (Story 17-3b AC1)
         shell: bash
         run: |
@@ -1259,6 +1298,7 @@ jobs:
           exit "$rc"
 
   coverage-matrix-nfr-test-3:
+    if: ${{ github.event_name != 'pull_request' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     needs: [check-corpus]
@@ -1270,6 +1310,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           key: ${{ hashFiles('**/Cargo.lock') }}
+          save-if: false
       - name: Measure NFR-Test-3 coverage floor
         run: cargo run -p xtask -- coverage-matrix --measure-nfr-test-3 --dry-run
       - name: Report soft floor status
@@ -1285,6 +1326,7 @@ jobs:
   # authoring smoke. Job removed rather than parked `if: false` (no fake-green).
 
   spirit-test-tests:
+    if: ${{ github.event_name != 'pull_request' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -1295,10 +1337,12 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           key: ${{ hashFiles('**/Cargo.lock') }}
+          save-if: false
       - name: Run spirit_test SDK seed smoke tests (Story 2.4 v0.3 prerequisite)
         run: cargo test -p maos-spirit-sdk --features spirit_test --test spirit_test_smoke --locked
 
   lcas-corpus-tests:
+    if: ${{ github.event_name != 'pull_request' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -1309,10 +1353,12 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           key: ${{ hashFiles('**/Cargo.lock') }}
+          save-if: false
       - name: Run LCAS corpus smoke tests (Story 2.4 NFR-Test-6 substrate)
         run: cargo test -p maos-spirit-sdk --features spirit_test --test lcas_smoke --locked
 
   isolation-framework-tests:
+    if: ${{ github.event_name != 'pull_request' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -1323,6 +1369,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           key: ${{ hashFiles('**/Cargo.lock') }}
+          save-if: false
       - name: Run cross-Spirit isolation framework smoke tests (Story 2.4 NFR-Sec-14 substrate)
         run: cargo test -p maos-spirit-sdk --features spirit_test --test isolation_smoke --locked
 
@@ -1336,11 +1383,12 @@ jobs:
           toolchain: stable
       - uses: Swatinem/rust-cache@v2
         with:
-          key: ${{ hashFiles('**/Cargo.lock') }}
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Run NFR-Onb-2 5-minute evaluator path script
         run: bash tests/integration/onb_nfr2_timing.sh
 
   calibrate-per-commit:
+    if: ${{ github.event_name != 'pull_request' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -1351,6 +1399,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           key: ${{ hashFiles('**/Cargo.lock') }}
+          save-if: false
       - name: Check for calibration corpus
         id: check-corpus
         run: |
@@ -1365,6 +1414,7 @@ jobs:
 
   # Story 4.4 — NFR-Aud-7 five-metric distillation gate
   nfr-aud-7-distillate-five-metrics-floor:
+    if: ${{ github.event_name != 'pull_request' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -1375,6 +1425,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           key: ${{ hashFiles('**/Cargo.lock') }}
+          save-if: false
       - name: Run distillate five-metrics floor test
         run: cargo test -p maos-eval --test distillate_five_metrics_floor
       # Story 18-3 AC2.3 / CR-3 — the Researcher's five metrics over the frozen
@@ -1410,6 +1461,7 @@ jobs:
 
   # Story 4.5 — NFR-Sec-14 cross-Spirit isolation 200-corpus gate
   nfr-sec-14-cross-spirit-isolation-200:
+    if: ${{ github.event_name != 'pull_request' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -1420,10 +1472,12 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           key: ${{ hashFiles('**/Cargo.lock') }}
+          save-if: false
       - name: Run cross-spirit isolation 200-corpus test
         run: cargo test -p maos-kernel-core --test nfr_sec_14_cross_spirit_isolation -- --include-ignored
 
   nfr-rel-3-hsis-95pct:
+    if: ${{ github.event_name != 'pull_request' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -1434,11 +1488,13 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           key: ${{ hashFiles('**/Cargo.lock') }}
+          save-if: false
       - name: Run HSIS per-class pass-rate test
         run: cargo test -p maos-eval --test hsis_runner
 
   # Story 5.3 — NFR-Rel-1 crash detection ≤2s
   nfr-rel-1-crash-detection-2s:
+    if: ${{ github.event_name != 'pull_request' }}
     runs-on: ubuntu-24.04
     # ⚠ BOUNDED 2026-09-21 (Epic-16 retrospective). This job had NO
     # `timeout-minutes`, so it inherited GitHub's 6-HOUR default — and it has
@@ -1470,6 +1526,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           key: ${{ hashFiles('**/Cargo.lock') }}
+          save-if: false
       - name: Run crash detector in-process panic test
         run: cargo test -p maos-kernel-core --test crash_detector_in_process_panic --release
       - name: Build worker CLI fixture (xtask build-test-fixtures, Story 20-12)
@@ -1494,6 +1551,7 @@ jobs:
 
   # Story 5.3 — NFR-Rel-2 hung-Spirit detection ≤60s
   nfr-rel-2-hang-detection-60s:
+    if: ${{ github.event_name != 'pull_request' }}
     runs-on: ubuntu-24.04
     # Measured 20.4 min on the hosted Epic 24-30 landing runs; was 30.
     timeout-minutes: 60
@@ -1505,6 +1563,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           key: ${{ hashFiles('**/Cargo.lock') }}
+          save-if: false
       - name: Run progress watchdog smoke test
         run: cargo test -p maos-kernel-core --test progress_watchdog_smoke --release
       - name: Build worker CLI fixture (xtask build-test-fixtures, Story 20-12)
@@ -1529,6 +1588,7 @@ jobs:
 
   # Story 5.3 — NFR-Rel-4 silent-failure detection
   nfr-rel-4-silent-failure-detection:
+    if: ${{ github.event_name != 'pull_request' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -1539,11 +1599,13 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           key: ${{ hashFiles('**/Cargo.lock') }}
+          save-if: false
       - name: Run silent failure detector smoke test
         run: cargo test -p maos-kernel-core --test silent_failure_detector_smoke --release
 
   # Story 5.3 — NFR-Rel-10 cold-restart recovery
   nfr-rel-10-cold-restart:
+    if: ${{ github.event_name != 'pull_request' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -1554,11 +1616,13 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           key: ${{ hashFiles('**/Cargo.lock') }}
+          save-if: false
       - name: Run cold restart in-flight recovery test
         run: cargo test -p maos-kernel-core --test cold_restart_recover_in_flight --release
 
   # Story 5.4 — NFR-Rel-9 revocation propagation ≤5s p99
   nfr-rel-9-revocation-5s-p99:
+    if: ${{ github.event_name != 'pull_request' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -1569,6 +1633,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           key: ${{ hashFiles('**/Cargo.lock') }}
+          save-if: false
       - name: Run 10k concurrent revocation propagation experiment
         run: cargo bench -p maos-kernel-core --bench revocation_propagation_p99
       - name: Assert emitted NFR-Rel-9 p99 report
@@ -1579,6 +1644,7 @@ jobs:
   # sensitive on shared hosted runners) and is back on the release path for GA: an ordinary job,
   # no `continue-on-error`, no retry. Its 10-green evidence is the `repromotion.yml` dispatch.
   nfr-rel-11-halt-receipt-999pct:
+    if: ${{ github.event_name != 'pull_request' }}
     runs-on: ubuntu-24.04
     # Measured 28.5 min on the hosted Epic 24-30 landing runs; was 40.
     timeout-minutes: 75
@@ -1590,6 +1656,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           key: ${{ hashFiles('**/Cargo.lock') }}
+          save-if: false
       - name: Run halt receipt production rate test
         run: cargo test -p maos-kernel-core --test halt_receipt_production_rate --release
       # Story 17-1 — the root-shutdown Workers run under real T3.
@@ -1691,6 +1758,7 @@ jobs:
   # Back on the release path for GA (`aggregate.needs`, `release-ready.needs`): an ordinary job,
   # no `continue-on-error`, no retry. Its 10-green evidence is the `repromotion.yml` dispatch.
   expensive-tests:
+    if: ${{ github.event_name != 'pull_request' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     steps:
@@ -1701,6 +1769,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           key: expensive-tests-${{ hashFiles('**/Cargo.lock') }}
+          save-if: false
       - uses: taiki-e/install-action@v2
         with:
           tool: cargo-nextest@0.9.149
@@ -1724,6 +1793,7 @@ jobs:
 
   # Story 5.4 — upgrade policy corpus (AC1 + AC2 + AC3 + AC4)
   upgrade-policy-corpus:
+    if: ${{ github.event_name != 'pull_request' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -1734,11 +1804,13 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           key: ${{ hashFiles('**/Cargo.lock') }}
+          save-if: false
       - name: Run upgrade policy integration tests
         run: cargo test -p maos-kernel-core --test upgrade_orchestrator_three_policies --release
 
   # Story 5.4 — revocation corpus (AC5)
   revocation-corpus:
+    if: ${{ github.event_name != 'pull_request' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -1749,6 +1821,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           key: ${{ hashFiles('**/Cargo.lock') }}
+          save-if: false
       - name: Run revocation pipeline integration tests
         run: cargo test -p maos-kernel-core --test revocation_applier_pipeline --release
 
@@ -1762,6 +1835,7 @@ jobs:
   # D-10's confirmed-write observed-effect marker. M3 additionally checks socket
   # custody (0600 refused / 0666 reachable). A SKIP on this capable runner fails.
   t3-escape-corpus:
+    if: ${{ github.event_name != 'pull_request' }}
     strategy:
       fail-fast: false
       # 20-12 AC4 — KEPT at both x64 T3 images: containment is each image's kernel + OCI runtime (the subject).
@@ -1777,6 +1851,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           key: t3-escape-corpus-${{ matrix.image }}-${{ hashFiles('**/Cargo.lock') }}
+          save-if: false
       - uses: ./.github/actions/provision-t3-test-substrate
       - name: Build the static containment probe (all executable vectors)
         run: >-
@@ -1813,6 +1888,7 @@ jobs:
 
   # Story 5.5a — T3 image signature verification corpus
   nfr-sec-1-t3-image-signature:
+    if: ${{ github.event_name != 'pull_request' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -1823,6 +1899,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           key: ${{ hashFiles('**/Cargo.lock') }}
+          save-if: false
       - name: Run T3 image-verify tests
         run: cargo test -p maos-kernel-core --test sandbox_t3_image_verify --release
 
@@ -1831,6 +1908,7 @@ jobs:
   # names-only runtime argv, guard cleanup) on both x64 T3 images. The job id
   # is historical; the payload is a script on the signed digest-pinned image.
   t3-smoke-busybox:
+    if: ${{ github.event_name != 'pull_request' }}
     strategy:
       fail-fast: false
       # 20-12 AC4 — KEPT at both x64 T3 images: the live T3 boundary (uid/gid, netns) is each image's runtime.
@@ -1846,6 +1924,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           key: t3-smoke-${{ matrix.image }}-${{ hashFiles('**/Cargo.lock') }}
+          save-if: false
       - uses: ./.github/actions/provision-t3-test-substrate
       - name: Run the live T3 boundary test
         shell: bash
@@ -1871,6 +1950,7 @@ jobs:
   # architecture; each package/features invocation keeps its own archive (never
   # a workspace-feature-unified substitute). Artifacts are scoped to this run.
   ci-test-producer:
+    if: ${{ github.event_name != 'pull_request' }}
     strategy:
       fail-fast: false
       matrix:
@@ -2029,6 +2109,7 @@ jobs:
           overwrite: true
 
   epic-17-exit:
+    if: ${{ github.event_name != 'pull_request' }}
     needs: [ci-test-producer]
     strategy:
       fail-fast: false
@@ -2383,6 +2464,7 @@ jobs:
   # with NO halt (the standing red for line 4: a rule that ignores the window
   # halts the steady director on day 1).
   epic-18-exit:
+    if: ${{ github.event_name != 'pull_request' }}
     needs: [ci-test-producer]
     runs-on: ubuntu-24.04
     timeout-minutes: 60
@@ -2682,6 +2764,7 @@ jobs:
   # (`epic_halt_resume_19_4`: halt → door resolve → resumed section) runs last.
   # 20-1a AC5: mechanism-proven, with a fresh publisher key; not J6 independence.
   epic-20-exit:
+    if: ${{ github.event_name != 'pull_request' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     steps:
@@ -2693,6 +2776,8 @@ jobs:
         with:
           node-version: '22'
       - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: false
       - name: Build the example component at this SHA
         working-directory: examples/example-spirit-ts
         run: npm ci && npm run build && npm run componentize
@@ -2814,6 +2899,7 @@ jobs:
             component-registry.log
 
   epic-19-exit:
+    if: ${{ github.event_name != 'pull_request' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     env:
@@ -2826,6 +2912,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           key: ${{ hashFiles('**/Cargo.lock') }}
+          save-if: false
       - uses: ./.github/actions/provision-t3-test-substrate
       - name: Epic-19 exit line 1 — demo-j1 replays the founder loop (Story 19-4)
         shell: bash
@@ -2896,21 +2983,6 @@ jobs:
             ${{ runner.temp }}/twin.err
           if-no-files-found: warn
 
-  # Story 5.5b — multi-provider drift-check tool tests
-  multi-provider-drift-tests:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@v5
-      - uses: dtolnay/rust-toolchain@v1
-        with:
-          toolchain: stable
-      - uses: Swatinem/rust-cache@v2
-        with:
-          key: ${{ hashFiles('**/Cargo.lock') }}
-      - name: Run multi-provider drift-check unit + integration tests
-        run: cargo test -p xtask check_multi_provider_drift --locked
-
   # RETIRED 2026-06-12 by Story 8.16 per ADR-043 — `check-epic-6-bridge` was a
   # 4504-line Epic-6 debt-visibility beacon whose §A2/§A3/§A5/§A6 enforcement was
   # migrated to live hard-fail gates in Story 7.1.5 (check-serde-error-handling; the
@@ -2921,60 +2993,12 @@ jobs:
   # the successor gates. Removed rather than parked
   # `if: false` (no fake-green). See ADR-043 for the item-by-item successor map.
 
-  # D12 (Story 14-0 AC3.3) — `audit_query_latency` had been BROKEN SINCE 9.1 and
-  # had run ZERO times. It filtered on `"capability.invoke"`, which is not a
-  # frame kind, so `query` returned `UnknownKind` and the bench panicked. Nothing
-  # noticed, because the bench was declared in `crates/maos-bench/Cargo.toml` and
-  # appeared in NO workflow and NO xtask.
-  #
-  # The story's ruling is REPAIR, not retire: this measures the audit-query
-  # read-path floor NFR-Aud-13 rests on, and deleting it removes a real control.
-  # But repairing the string alone would leave a bench that still never runs —
-  # a D11(b) instance in its own right, and explicitly NOT a closure. This job
-  # is the execution path.
-  #
-  # NOT `continue-on-error`, unlike the nfr-perf-* benches (now nightly, in ci-nightly.yml): `-- --test`
-  # is criterion's single-iteration correctness mode, so it is deterministic and
-  # hermetic rather than wall-clock-sensitive. It asserts the kind filter matches
-  # a non-empty set BEFORE timing anything — a valid-but-wrong kind would
-  # otherwise time an empty scan and report it as a latency measurement.
-  bench-audit-query-latency:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 20
-    steps:
-      - uses: actions/checkout@v5
-      - uses: dtolnay/rust-toolchain@v1
-        with:
-          toolchain: stable
-      - uses: Swatinem/rust-cache@v2
-        with:
-          key: ${{ hashFiles('**/Cargo.lock') }}
-      - name: Run audit-query-latency in correctness mode (D12)
-        run: cargo bench -p maos-bench --bench audit_query_latency -- --test
-
-  # Story 6.2 AC4 — NFR-Aud-14: 100% intent_lineage coverage on cross-Spirit
-  # IAC frames + distillate re-emission + retract continuity. The corpus is
-  # the falsifiability artifact; the gate is HARD-FAIL (no calibration phase
-  # for I13).
-  nfr-aud-14-intent-lineage-corpus:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@v5
-      - uses: dtolnay/rust-toolchain@v1
-        with:
-          toolchain: stable
-      - uses: Swatinem/rust-cache@v2
-        with:
-          key: ${{ hashFiles('**/Cargo.lock') }}
-      - name: Run intent_lineage corpus
-        run: cargo test -p maos-kernel-core --test intent_lineage_corpus_v0 --locked
-
   # Story 8.6 AC-T13 — live cross-Host TCP/mTLS transport suite, hermetic + the
   # CI determinism repeat-runner (50× / --test-threads=8 / --retries 0). Any
   # single flake fails the AC; this is the gate that stops this security story
   # becoming §A2-style CI-only-flake debt.
   a2a-tcp-tests-8-6:
+    if: ${{ github.event_name != 'pull_request' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
@@ -2985,6 +3009,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           key: ${{ hashFiles('**/Cargo.lock') }}
+          save-if: false
       - name: Build a2a-core + a2a-tcp tests
         run: cargo test -p maos-a2a-core -p maos-a2a-tcp --locked --no-run
       - name: Run a2a-core unit tests
@@ -2997,43 +3022,9 @@ jobs:
             echo "::endgroup::"
           done
 
-  # Story 6.3 AC2 — FR23a + NFR-Sec-11/12 corpus + cross-Host AC3 + NFR-Rel-6 + chaos + churn
-  a2a-loopback-corpus-v0:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@v5
-      - uses: dtolnay/rust-toolchain@v1
-        with:
-          toolchain: stable
-      - uses: Swatinem/rust-cache@v2
-        with:
-          key: ${{ hashFiles('**/Cargo.lock') }}
-      - name: Run maos-a2a unit tests (74 tests)
-        run: cargo test -p maos-a2a --lib --locked
-      - name: Run AC3 cross-host consent v1 integration test
-        run: cargo test -p maos-a2a --test cross_host_consent_v1 --locked
-      - name: Run AC4 NFR-Rel-6 restart-pin integration test
-        run: cargo test -p maos-a2a --test restart_invalidates_pin_nfr_rel_6 --locked
-      - name: Run AC5 NFR-Sec-13 cert rotation chaos test
-        run: cargo test -p maos-a2a --test cert_rotation_chaos_3_host --locked
-  # Story 6.3 Task 6 — verify Story 6.2's lineage corpus loads the 20 NEW A2A scenarios.
-  intent-lineage-a2a-extension-6-3:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 5
-    steps:
-      - uses: actions/checkout@v5
-      - uses: dtolnay/rust-toolchain@v1
-        with:
-          toolchain: stable
-      - uses: Swatinem/rust-cache@v2
-        with:
-          key: ${{ hashFiles('**/Cargo.lock') }}
-      - name: Run intent_lineage_corpus_load
-        run: cargo test -p maos-eval --test intent_lineage_corpus_load --locked
-
   # Story 6.4 AC2 — FR26 / ADR-025 schedule firing corpus (8 integration tests).
   fr26-schedule-firing-corpus:
+    if: ${{ github.event_name != 'pull_request' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
@@ -3044,11 +3035,13 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           key: ${{ hashFiles('**/Cargo.lock') }}
+          save-if: false
       - name: Run schedule_watchdog_fr26 integration tests
         run: cargo test -p maos-kernel-core --features fixture_replay --test schedule_watchdog_fr26 --locked
 
   # Story 6.4 AC3 — ADR-034 binding-v0.9 ConsentRupture corpus (11 integration tests).
   adr-034-consent-rupture-corpus:
+    if: ${{ github.event_name != 'pull_request' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
@@ -3059,60 +3052,9 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           key: ${{ hashFiles('**/Cargo.lock') }}
+          save-if: false
       - name: Run consent_rupture_adr_034 integration tests
         run: cargo test -p maos-kernel-core --features fixture_replay --test consent_rupture_adr_034 --locked
-
-  # Story 6.4 AC4 — NFR-Scale-4 per-(provider, credential) bucket isolation (8 integration tests).
-  nfr-scale-4-rate-limit-isolation:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 5
-    steps:
-      - uses: actions/checkout@v5
-      - uses: dtolnay/rust-toolchain@v1
-        with:
-          toolchain: stable
-      - uses: Swatinem/rust-cache@v2
-        with:
-          key: ${{ hashFiles('**/Cargo.lock') }}
-      - name: Run rate_limit_isolation_nfr_scale_4 integration tests
-        run: cargo test -p maos-providers --test rate_limit_isolation_nfr_scale_4 --locked
-
-  # Story 6.4 Task 6 — lineage corpus extends to 100 scenarios with three
-  # new lineage classes (consent_rupture / rate_limited / on_schedule).
-  intent-lineage-6-4-extension:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 5
-    steps:
-      - uses: actions/checkout@v5
-      - uses: dtolnay/rust-toolchain@v1
-        with:
-          toolchain: stable
-      - uses: Swatinem/rust-cache@v2
-        with:
-          key: ${{ hashFiles('**/Cargo.lock') }}
-      - name: Run intent_lineage_corpus_load (100-scenario corpus)
-        run: cargo test -p maos-eval --test intent_lineage_corpus_load --locked
-
-  # Epic 6 §A4 (retro 2026-05-28) — Story 7.5a precursor integration test.
-  # Verifies N-1 supported floor (v1 manifest loads on v2 kernel) and the
-  # constant window invariants at runtime.
-  manifest-n-minus-1-test:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 5
-    steps:
-      - uses: actions/checkout@v5
-      - uses: dtolnay/rust-toolchain@v1
-        with:
-          toolchain: stable
-      - uses: Swatinem/rust-cache@v2
-        with:
-          key: ${{ hashFiles('**/Cargo.lock') }}
-      - name: Run maos-spirit-abi constant invariants
-        run: cargo test -p maos-spirit-abi --test manifest_n_minus_1_test --locked
-      - name: Run maos-manifest v1-load-on-current-kernel compat tests
-        run: cargo test -p maos-manifest --test manifest_n_minus_1_compat --locked
-
-
 
   # j1-crosshost-1a AC4 — the J1 `developer-remote` delegation must be provably
   # FRAME-BORNE. Hermetic and Blocking from the day it lands: the regression it
@@ -3128,6 +3070,7 @@ jobs:
   #     test not run by CI is not a control (AC5.5), so the gate's job is where they
   #     get invoked.
   check-j1-loopback-delegation:
+    if: ${{ github.event_name != 'pull_request' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -3138,6 +3081,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           key: ${{ hashFiles('**/Cargo.lock') }}
+          save-if: false
       # Story 17-1 — Host-B delegation and completion Workers run under real T3.
       - uses: ./.github/actions/provision-t3-test-substrate
       - name: Run check-j1-loopback-delegation
@@ -3245,6 +3189,7 @@ jobs:
   # `-p maos-bin` is not enrolled here: it is red under default parallel flags (D16)
   # and this story adds no `maos-bin` test target.
   check-j1-two-host-signed-run:
+    if: ${{ github.event_name != 'pull_request' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -3255,6 +3200,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           key: ${{ hashFiles('**/Cargo.lock') }}
+          save-if: false
       # §A6 review D-1 (2026-08-18): the AC2.1 stranger's path
       # (tools/verify-audit-bundle/verify.py) requires a Python Ed25519
       # backend; the Blocking lane's substrate must be guaranteed, not hoped for.
@@ -3322,7 +3268,8 @@ jobs:
           components: rustfmt
       - uses: Swatinem/rust-cache@v2
         with:
-          key: ${{ hashFiles('**/Cargo.lock') }}
+          shared-key: xtask
+          save-if: false
       - name: Run check-kernel-baseline
         run: cargo run -p xtask -- check-kernel-baseline --json
       # Named explicitly: no job in this workflow runs `cargo test -p xtask`
@@ -3353,7 +3300,7 @@ jobs:
           tool: cargo-nextest@0.9.149
       - uses: Swatinem/rust-cache@v2
         with:
-          key: ${{ hashFiles('**/Cargo.lock') }}
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       # Story 17-1 — journey_j1's delegated Worker runs under real T3.
       - uses: ./.github/actions/provision-t3-test-substrate
       # The PTY journey tests spawn the real `maos` binary, resolved via
@@ -3399,20 +3346,6 @@ jobs:
           cargo nextest run --locked --color never -p maos-bin --test skill_port_18_7 2>&1 | tee skill-port-18-7.log
           grep -q '10 tests run: 10 passed' skill-port-18-7.log
 
-  # Story 7.2 AC4 — FR59 ≤5min yank-propagation latency gate.
-  fr59-yank-propagation-5min:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@v5
-      - uses: dtolnay/rust-toolchain@v1
-        with:
-          toolchain: stable
-      - uses: Swatinem/rust-cache@v2
-        with:
-          key: ${{ hashFiles('**/Cargo.lock') }}
-      - run: cargo test -p maos-registry --test fr59_yank_propagation_within_5min_test -- --nocapture
-
   # Story 7.2 AC3 — FR60 air-gap import bundle corpus.
   air-gap-import-corpus:
     runs-on: ubuntu-24.04
@@ -3424,7 +3357,7 @@ jobs:
           toolchain: stable
       - uses: Swatinem/rust-cache@v2
         with:
-          key: ${{ hashFiles('**/Cargo.lock') }}
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Build registered siblings for the publisher package suite
         run: cargo run --locked -p xtask -- build-test-fixtures --only maosctl,maos-registry-server,maos-spirit
       - run: cargo test -p maos-registry --test import_air_gap_test -- --nocapture
@@ -3435,6 +3368,7 @@ jobs:
   # per-class floor ≥27/30, 100/100 context-drift rejected, ±2% cross-validation
   # across 3 reference contexts. NON-continue-on-error: a regression hard-fails CI.
   ccac-n600-ship-gate:
+    if: ${{ github.event_name != 'pull_request' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -3445,6 +3379,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           key: ${{ hashFiles('**/Cargo.lock') }}
+          save-if: false
       - run: cargo test -p maos-compliance --test ccac_ship_gate_test -- --nocapture
 
   # Story 10.1a AC4 — xtask CI lint: asserts expected gate job names are present
@@ -3464,7 +3399,8 @@ jobs:
       - check-multi-region-slo
       - check-multi-tenant-loom
       - check-reza-production-path
-    if: always()
+    # Not `always()`: that kept a superseded pull-request run alive for a 5-minute build, and the next run waited for it.
+    if: ${{ !cancelled() }}
     steps:
       - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@v1
@@ -3472,7 +3408,8 @@ jobs:
           toolchain: stable
       - uses: Swatinem/rust-cache@v2
         with:
-          key: ${{ hashFiles('**/Cargo.lock') }}
+          shared-key: xtask
+          save-if: false
       # Same key as the job that SIGNED the ledgers: this step re-verifies every
       # signed leg, and without the key a PROVEN_LIVE_SIGNED leg reprojects to
       # INDETERMINATE and the whole ledger set is rejected (run 36058940696).
@@ -3489,29 +3426,11 @@ jobs:
       - name: Run check-ship-gate-completeness
         # This is the ONLY job that downloads the ledger artifacts, so it is the
         # only one that may demand them. Other jobs invoke this gate for its
-        # enrolment legs and report `ledger_consumed: false`.
+        # enrolment legs and report `ledger_consumed: false`. A pull request
+        # runs no ledger gate, so there it checks the enrolment only.
         env:
-          MAOS_LEDGER_ARTIFACTS: tests/reports
+          MAOS_LEDGER_ARTIFACTS: ${{ github.event_name != 'pull_request' && 'tests/reports' || '' }}
         run: cargo run -p xtask -- check-ship-gate-completeness --json
-
-  # Story 7.5b AC8 — smoke-onb-1-7-5b: the ONE end-to-end dry-run self-trial.
-  # Scaffolds a Spirit, runs it through LocalRunner against the fixture corpus,
-  # scores it, emits one outcome, evaluates N=1 → provisional. Wiring proof,
-  # explicitly NOT the N=12 gate (the test asserts N=1 ∧ provisional).
-  smoke-onb-1-7-5b:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@v5
-      - uses: dtolnay/rust-toolchain@v1
-        with:
-          toolchain: stable
-      - uses: Swatinem/rust-cache@v2
-        with:
-          key: ${{ hashFiles('**/Cargo.lock') }}
-      - name: Run smoke-onb-1-7-5b self-trial
-        run: cargo test -p maos-eval --test onb_1_self_trial -- --nocapture
-
 
   # E36 story 36.1 (E36-REQ-20, E36-REQ-65, E36-INV-1) — the standalone evidence verifier on a machine that is not the Host.
   # The runner (`tools/verify-evidence/tests/run_fixture.py`), the manifest and the expected verdicts stay on the runner host.
@@ -3746,7 +3665,7 @@ jobs:
           toolchain: stable
       - uses: Swatinem/rust-cache@v2
         with:
-          key: ${{ hashFiles('**/Cargo.lock') }}
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Self-test, then build the release Host and scan it
         run: |
           set -euo pipefail
@@ -3757,6 +3676,7 @@ jobs:
   # build, the ordering traces of those runs checked, and the results kept for the release report. Offline after the
   # build: the Hosts use replay cassettes and loopback peers.
   task-crash-suite:
+    if: ${{ github.event_name != 'pull_request' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     steps:
@@ -3768,6 +3688,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           key: ${{ hashFiles('**/Cargo.lock') }}
+          save-if: false
       - name: Build the fixtures the Hosts run
         run: cargo run --locked -p xtask -- build-test-fixtures
       - name: Run the graded crash suite
@@ -3817,6 +3738,7 @@ jobs:
   # set. One CI run with a Postgres 16 service (job 117059607470, PR #9)
   # measured PROVEN_BLOCKING, partial=false; follow-up recorded in deferred-work.
   check-migration-merkle:
+    if: ${{ github.event_name != 'pull_request' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:
@@ -3827,6 +3749,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           key: ${{ hashFiles('**/Cargo.lock') }}
+          save-if: false
       - name: Generate the pinned migration corpus (deterministic generator)
         run: >-
           cargo run --locked --release -p maos-loom-lite --example generate_migration_corpus --
@@ -3847,7 +3770,8 @@ jobs:
           toolchain: stable
       - uses: Swatinem/rust-cache@v2
         with:
-          key: ${{ hashFiles('**/Cargo.lock') }}
+          shared-key: xtask
+          save-if: false
       - name: Check export-control classification
         run: cargo run -p xtask -- check-export-control --json
 
@@ -3866,7 +3790,8 @@ jobs:
           toolchain: stable
       - uses: Swatinem/rust-cache@v2
         with:
-          key: ${{ hashFiles('**/Cargo.lock') }}
+          shared-key: xtask
+          save-if: false
       - name: Install nightly toolchain for cargo-public-api
         run: rustup toolchain install nightly --profile minimal
       - name: Install cargo-public-api
@@ -3892,6 +3817,7 @@ jobs:
   # Story 17-2 T5 — real delegated domain and an independently enforced
   # Delegate=no negative control. Both matrices are pinned (never ubuntu-latest).
   cgroup-ceiling-delegated:
+    if: ${{ github.event_name != 'pull_request' }}
     needs: [ci-test-producer]
     strategy:
       fail-fast: false
@@ -4018,6 +3944,7 @@ jobs:
           python3 scripts/run_cgroup_ceiling_17_2.py check-log --exit-code 0 --expected-count 2 --required-test real_maos_worker_applies_independent_t3_limits_and_observes_exhaustion --required-test fd_request_above_inherited_hard_limit_refuses_before_worker_payload "$RUNNER_TEMP/worker-resource.log"
 
   cgroup-ceiling-undelegated:
+    if: ${{ github.event_name != 'pull_request' }}
     needs: [ci-test-producer]
     strategy:
       fail-fast: false
@@ -4111,6 +4038,7 @@ jobs:
           python3 scripts/run_cgroup_ceiling_17_2.py check-log --exit-code 0 --expected-count 24 "${required_tests[@]}" "$RUNNER_TEMP/undelegated-session.log"
 
   wasm-host-tests:
+    if: ${{ github.event_name != 'pull_request' }}
     needs: [ci-test-producer, example-spirit-ts-tests]
     strategy:
       fail-fast: false
@@ -4515,6 +4443,7 @@ jobs:
 
   # Story 10.3 AC-2/AC-3 (NFR-Sec-5/6) — fuzz-target existence gate (mechanics).
   check-fuzz-targets:
+    if: ${{ github.event_name != 'pull_request' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -4525,6 +4454,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           key: ${{ hashFiles('**/Cargo.lock') }}
+          save-if: false
       - name: Check fuzz targets
         run: cargo run -p xtask -- check-fuzz-targets --json
 
@@ -4532,6 +4462,7 @@ jobs:
   # The 24h T1/T2/T3 runs are operational (docs/runbooks/fuzz-cadence.md); this
   # gate only asserts the harnesses compile against libfuzzer-sys + nightly.
   fuzz-build:
+    if: ${{ github.event_name != 'pull_request' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -4582,6 +4513,7 @@ jobs:
 
   # Story 10.4b (NFR-Sec-13) — live bilateral A2A consent + binding_checked gate.
   check-live-bilateral-consent:
+    if: ${{ github.event_name != 'pull_request' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
@@ -4592,6 +4524,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           key: ${{ hashFiles('**/Cargo.lock') }}
+          save-if: false
       - name: Run check-live-bilateral-consent
         run: cargo test -p maos-a2a-tcp --test t_10_4b_live_bilateral -- --test-threads=1
 
@@ -4599,6 +4532,7 @@ jobs:
   # by 14-2 — the 30s/90s propagation floors are NFR-Sec-13's chaos scope, not
   # NFR-Rel-9's token-validation axis) — rotation real-timing gate.
   check-rotation-real-timing:
+    if: ${{ github.event_name != 'pull_request' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
@@ -4609,6 +4543,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           key: ${{ hashFiles('**/Cargo.lock') }}
+          save-if: false
       # Story 14-2 (AC5.2/AC5.5.a): the bare `cargo test` step became the
       # leg-structured gate in the SAME change that #[ignore]-gated the
       # drill's tests — one without the other would make this hard-failing
@@ -4626,6 +4561,7 @@ jobs:
   # load-bearing falsifier is the mutation test step below. Graduation to
   # v1_5=blocking is a disposition flip in gate-registry.toml.
   check-j4-latency:
+    if: ${{ github.event_name != 'pull_request' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
@@ -4636,6 +4572,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           key: ${{ hashFiles('**/Cargo.lock') }}
+          save-if: false
       - name: Run check-j4-latency (real measurement)
         run: |
           # Real in-kernel scalar.tap measurement with kernel_measurement feature.
@@ -4672,6 +4609,7 @@ jobs:
   # (assertion / binding AC / user-facing claim) appears while the J6 harness is
   # still CUT (not_measured). Blocking — a J6 latency claim requires the harness.
   check-ff-j6:
+    if: ${{ github.event_name != 'pull_request' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -4682,12 +4620,14 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           key: ${{ hashFiles('**/Cargo.lock') }}
+          save-if: false
       - name: Run FF-J6 guard
         run: cargo run -p xtask -- check-ff-j6
 
   # Story 10.4b — mobile push fires on Mira halt over the real MobilePushHttp
   # transport (operator-facing halt wire).
   check-mobile-push-on-halt:
+    if: ${{ github.event_name != 'pull_request' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
@@ -4698,11 +4638,13 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           key: ${{ hashFiles('**/Cargo.lock') }}
+          save-if: false
       - name: Run check-mobile-push-on-halt
         run: cargo test -p maos-notify-push --test t_10_4b_mobile_push_halt
 
   # Story 10.5 AC1 (NFR-Test-10) — skill-format conformance gate.
   check-skill-conformance:
+    if: ${{ github.event_name != 'pull_request' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -4713,6 +4655,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           key: ${{ hashFiles('**/Cargo.lock') }}
+          save-if: false
       - name: Run check-skill-conformance
         run: cargo run -p xtask -- check-skill-conformance
       # Story 10.5 H2 (§A2 re-review): mechanically enforce the gate's failure
@@ -4732,6 +4675,7 @@ jobs:
   # standalone-workspace path the harness resolves; the anti-canned leg runs
   # with a ≥1-test guard; the fault-inject feature is excluded from release.
   check-wasm-form-equiv:
+    if: ${{ github.event_name != 'pull_request' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -4742,6 +4686,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           key: check-wasm-form-equiv-${{ hashFiles('**/Cargo.lock') }}
+          save-if: false
       # Finding #5 / Story 20-12 AC2: the native twin (its OWN standalone
       # workspace) is built by the fixture builder and resolved by the harness
       # through the fixture manifest (`fixtures::fixture("equiv-native-twin")`);
@@ -4813,6 +4758,7 @@ jobs:
   # kernel-abi-diff. Advisory at v1.0/v1.5 (WOULD-HAVE-BLOCKED banner);
   # blocking at v2.0 (absent/unmeasured → BLOCK).
   check-cross-region-consensus:
+    if: ${{ github.event_name != 'pull_request' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     # Story 13.6c — the consensus gate runs the WHOLE cross_region_live
@@ -4847,6 +4793,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           key: check-cross-region-consensus-${{ hashFiles('**/Cargo.lock') }}
+          save-if: false
       - name: Provision Loom substrate
         uses: ./.github/actions/provision-loom-substrate
         with:
@@ -4883,6 +4830,7 @@ jobs:
   # halt-presence, live-read-region-identity (+chokepoint), kernel-abi-diff.
   # Advisory at v1.0/v1.5 (WOULD-HAVE-BLOCKED banner); blocking at v2.0.
   check-multi-region-slo:
+    if: ${{ github.event_name != 'pull_request' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     # Story 13.6c — the SLO gate filters to the three-region / roundtrip /
@@ -4912,6 +4860,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           key: check-multi-region-slo-${{ hashFiles('**/Cargo.lock') }}
+          save-if: false
       - name: Provision Loom substrate
         uses: ./.github/actions/provision-loom-substrate
         with:
@@ -4952,6 +4901,7 @@ jobs:
   # Story 11.3 (AC5, D8) — scale-envelope 25/30-host churn gate. ONE gate /
   # Story 12.1 — signed cohort manifest and real N=3/N=8 pairwise mesh.
   check-cohort-mesh:
+    if: ${{ github.event_name != 'pull_request' }}
     runs-on: ubuntu-24.04
     # Ceiling = 3x the 14.3 min measured on the hosted Epic 24-30 landing runs (cold compile).
     timeout-minutes: 45
@@ -4963,6 +4913,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           key: check-cohort-mesh-${{ hashFiles('**/Cargo.lock') }}
+          save-if: false
       - name: Run check-cohort-mesh gate
         run: cargo run -p xtask -- check-cohort-mesh --json
 
@@ -4973,6 +4924,7 @@ jobs:
   # one serialized Postgres 16 instance. 13.6a adds no new gate and no new
   # substrate: every one of its legs is hermetic (synthetic frames only).
   check-multi-tenant-loom:
+    if: ${{ github.event_name != 'pull_request' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     services:
@@ -5005,6 +4957,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           key: check-multi-tenant-loom-${{ hashFiles('**/Cargo.lock') }}
+          save-if: false
       - name: Provision Loom substrate
         # Story 13.6c — third team database (maos_team_c). The two existing
         # team DBs are unchanged; TEAM_C gains its reader (the three-team
@@ -5066,6 +5019,7 @@ jobs:
   # Story 13.5d — Reza's mediated production collective route. Hermetic legs
   # bind at HEAD; the live route runs against two databases on Postgres 16.
   check-reza-production-path:
+    if: ${{ github.event_name != 'pull_request' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     services:
@@ -5090,6 +5044,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           key: check-reza-production-path-${{ hashFiles('**/Cargo.lock') }}
+          save-if: false
       - name: Provision Loom substrate
         # Story 13.6c — consolidated onto the shared composite action. The
         # Reza substrate is UNCHANGED: two team DBs (maos_team_{a,b}), env
@@ -5155,6 +5110,7 @@ jobs:
   # Structural (no Postgres): env-consistency (D-4 catcher) + service-block
   # drift. Blocks at every phase — a substrate-config drift is a config defect.
   check-loom-substrate-drift:
+    if: ${{ github.event_name != 'pull_request' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
@@ -5165,11 +5121,13 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           key: check-loom-substrate-drift-${{ hashFiles('**/Cargo.lock') }}
+          save-if: false
       - name: Run check-loom-substrate-drift gate
         run: cargo run -p xtask -- check-loom-substrate-drift --json
   # Story 13.4 (FR37 / ADR-056) — vetting-attestation gate. All 7 legs are
   # hermetic (in-process crypto + registry admission path); no live substrate.
   check-vetting-attestation:
+    if: ${{ github.event_name != 'pull_request' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
@@ -5180,6 +5138,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           key: check-vetting-attestation-${{ hashFiles('**/Cargo.lock') }}
+          save-if: false
       - name: Run check-vetting-attestation gate
         run: cargo run -p xtask -- check-vetting-attestation --json
   # ONE disposition / FOUR independently-falsifiable legs with PER-LEG
@@ -5187,6 +5146,7 @@ jobs:
   # rto, kernel-abi-diff — each reads its OWN `cargo test` oracle). Advisory
   # at v1.0/v1.5 (WOULD-HAVE-BLOCKED banner); blocking at v2.0.
   check-scale-churn:
+    if: ${{ github.event_name != 'pull_request' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
@@ -5197,6 +5157,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           key: check-scale-churn-${{ hashFiles('**/Cargo.lock') }}
+          save-if: false
       - name: Run check-scale-churn gate
         run: |
           set -o pipefail
@@ -5217,6 +5178,7 @@ jobs:
   # fail-closed, ceiling-and-zero-config, kernel-abi-diff, release-graph-
   # absence). Advisory at v1.0/v1.5 (WOULD-HAVE-BLOCKED banner); blocking at v2.0.
   check-enterprise-pdp:
+    if: ${{ github.event_name != 'pull_request' }}
     runs-on: ubuntu-24.04
     # Ceiling = 3x the 15 min measured on the hosted Epic 24-30 landing runs (cold compile).
     timeout-minutes: 45
@@ -5228,6 +5190,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           key: check-enterprise-pdp-${{ hashFiles('**/Cargo.lock') }}
+          save-if: false
       - name: Run check-enterprise-pdp gate
         run: |
           set -o pipefail
@@ -5236,6 +5199,7 @@ jobs:
   # Per-leg OIDC/provenance/KMS/SIEM/fail-closed/release-guard oracle.
   # Advisory at v1.0/v1.5 (WOULD-HAVE-BLOCKED banner); blocking at v2.0.
   check-enterprise-identity:
+    if: ${{ github.event_name != 'pull_request' }}
     runs-on: ubuntu-24.04
     # Measured 14.6 min on the hosted Epic 24-30 landing runs; ceiling = 3x.
     timeout-minutes: 45
@@ -5247,6 +5211,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           key: check-enterprise-identity-${{ hashFiles('**/Cargo.lock') }}
+          save-if: false
       - name: Run check-enterprise-identity gate
         run: |
           set -o pipefail
@@ -5255,6 +5220,7 @@ jobs:
   # Story 11.5 (AC4/D7) — Frozen-Kernel Conformance Suite infrastructure gate.
   # Advisory at v1.0/v1.5 (WOULD-HAVE-BLOCKED banner); blocking at v2.0.
   check-fkcs:
+    if: ${{ github.event_name != 'pull_request' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
@@ -5267,6 +5233,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           key: check-fkcs-${{ hashFiles('**/Cargo.lock') }}
+          save-if: false
       # `diff-oracle-derives` and `fault-inject-falsifiers` capture the REAL
       # public API via `cargo public-api` (xtask/src/abi_diff.rs). Without these
       # two steps the capture fails with "cargo-public-api not installed" and
@@ -5285,6 +5252,7 @@ jobs:
   # Story 11.7 (AC4/D2) — v2.0 third-party trial attestation producer gate.
   # Advisory at v1.0/v1.5 (WOULD-HAVE-BLOCKED banner); blocking at v2.0.
   check-trial-attestation:
+    if: ${{ github.event_name != 'pull_request' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
@@ -5297,6 +5265,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           key: check-trial-attestation-${{ hashFiles('**/Cargo.lock') }}
+          save-if: false
       - name: Run check-trial-attestation gate (green path)
         run: |
           set -o pipefail
@@ -5321,6 +5290,7 @@ jobs:
   # leg builds the forbidden-syscall-probe fixture first (real seccomp SIGSYS
   # substrate). Advisory at v1.0/v1.5 (WOULD-HAVE-BLOCKED banner); blocking at v2.0.
   check-escape-detector:
+    if: ${{ github.event_name != 'pull_request' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
@@ -5331,6 +5301,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           key: check-escape-detector-${{ hashFiles('**/Cargo.lock') }}
+          save-if: false
       - name: Build forbidden-syscall-probe fixture (real seccomp substrate; xtask build-test-fixtures, Story 20-12)
         run: cargo run -p xtask -- build-test-fixtures --only escape-forbidden-syscall-probe
       - name: Run check-escape-detector gate
@@ -5339,6 +5310,7 @@ jobs:
           cargo run -p xtask -- check-escape-detector --json 2>&1 | tee /tmp/escape-detector-gate.json
   # Story 15-4 AC2 — secret-free release artifact build on both supported Linux targets.
   release-dry-run:
+    if: ${{ github.event_name != 'pull_request' }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     strategy:
@@ -5358,6 +5330,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           key: release-dry-run-${{ matrix.target }}-${{ hashFiles('**/Cargo.lock') }}
+          save-if: false
       - name: Install native package prerequisites
         run: |
           sudo apt-get update
@@ -5446,6 +5419,7 @@ jobs:
           retention-days: 7
 
   air-gap-netns-witness:
+    if: ${{ github.event_name != 'pull_request' }}
     needs: release-dry-run
     runs-on: ubuntu-24.04
     permissions:
@@ -5469,34 +5443,8 @@ jobs:
           name: air-gap-netns-traces
           path: ${{ runner.temp }}/netns
 
-  check-air-gap:
-    # D-20-2-02 C: T0 at cbed4dad found TcpListener/getaddrinfo.
-    # This is an advisory observation, NOT the NFR-Ops-12 witness.
-    runs-on: ubuntu-24.04
-    timeout-minutes: 45
-    steps:
-      - uses: actions/checkout@v5
-      - uses: dtolnay/rust-toolchain@v1
-        with:
-          toolchain: stable
-      - uses: Swatinem/rust-cache@v2
-      - name: Observe compile-shape network symbols (advisory, status recorded)
-        run: |
-          cargo build --locked -p maos-bin
-          cp target/debug/maos "$RUNNER_TEMP/default-maos"
-          set +e
-          cargo run --locked -p xtask -- check-air-gap --build-first --binary target/debug/maos --dirty-fixture "$RUNNER_TEMP/default-maos" --json > "$RUNNER_TEMP/air-gap-symbols.log" 2>&1
-          rc=$?
-          set -e
-          cat "$RUNNER_TEMP/air-gap-symbols.log"
-          echo "ADVISORY ONLY: check-air-gap exit=$rc; default-build netns behavior binds"
-          test "$rc" -le 1
-      - uses: actions/upload-artifact@v4
-        with:
-          name: air-gap-symbols-advisory
-          path: ${{ runner.temp }}/air-gap-symbols.log
-
   container-build:
+    if: ${{ github.event_name != 'pull_request' }}
     needs: release-dry-run
     runs-on: ubuntu-24.04
     timeout-minutes: 45
@@ -5551,6 +5499,7 @@ jobs:
         run: packaging/container/prove-helm.sh
 
   package-recipes:
+    if: ${{ github.event_name != 'pull_request' }}
     needs: release-dry-run
     runs-on: ubuntu-24.04
     timeout-minutes: 30
@@ -5568,6 +5517,7 @@ jobs:
         run: packaging/witness-recipe.sh '${{ matrix.route }}' "$PWD/dist"
 
   cargo-install:
+    if: ${{ github.event_name != 'pull_request' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:
@@ -5576,6 +5526,8 @@ jobs:
         with:
           toolchain: stable
       - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: false
       - name: Install the actual Cargo package and remove it
         run: |
           root=$(mktemp -d)
@@ -5754,7 +5706,7 @@ jobs:
           targets: aarch64-apple-darwin
       - uses: Swatinem/rust-cache@v2
         with:
-          key: macos-check-${{ hashFiles('**/Cargo.lock') }}
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       # Every workspace member and every target (lib, bin, test, bench) — a
       # superset of release.yml's `-p maos-bin -p maos-cli`, so it also sees
       # platform breaks in test code and in crates the release does not ship.
@@ -5841,6 +5793,8 @@ jobs:
           # Story 20-12: the fixture builder compiles the WASM guests tests resolve.
           targets: wasm32-wasip2
       - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       # Story 20-12 AC1 (D-20-12-A) — nextest: one process per test, the
       # `.config/nextest.toml` slow-timeout, and the junit `check-test-budget`
       # reads. Pinned to the version the 20-12 baseline was measured with.
@@ -6070,7 +6024,7 @@ jobs:
       - workspace-test-suite
       - check-test-budget
       - air-gap-netns-witness
-    if: always()
+    if: ${{ always() && github.event_name != 'pull_request' }}
     steps:
       - name: Ship gate results summary
         run: |
@@ -6209,22 +6163,13 @@ jobs:
       - epic-18-exit
       - epic-19-exit
       - epic-20-exit
-      - multi-provider-drift-tests
-      - nfr-aud-14-intent-lineage-corpus
       - a2a-tcp-tests-8-6
-      - a2a-loopback-corpus-v0
-      - intent-lineage-a2a-extension-6-3
       - fr26-schedule-firing-corpus
       - adr-034-consent-rupture-corpus
-      - nfr-scale-4-rate-limit-isolation
-      - intent-lineage-6-4-extension
-      - manifest-n-minus-1-test
       - check-kernel-baseline
       - journey-hermetic-tier-1
-      - fr59-yank-propagation-5min
       - air-gap-import-corpus
       - ccac-n600-ship-gate
-      - smoke-onb-1-7-5b
       - v1-0-ship-gate
       - check-ship-gate-completeness
       - check-owasp-freeze-hash
@@ -6252,36 +6197,12 @@ jobs:
       - macos-check
       - cgroup-ceiling-delegated
       - cgroup-ceiling-undelegated
-    if: always()
-    permissions:
-      pull-requests: write
+    if: ${{ always() && github.event_name != 'pull_request' }}
     steps:
       - name: Build results table
-        id: results
         env:
           NEEDS_JSON: ${{ toJSON(needs) }}
         run: |
-          echo "gad=${{ needs.gen-abi-docs.result }}" >> $GITHUB_OUTPUT
-          echo "kc=${{ needs.kloc-check.result }}" >> $GITHUB_OUTPUT
-          echo "ad=${{ needs.abi-diff.result }}" >> $GITHUB_OUTPUT
-          echo "il=${{ needs.invariant-lock.result }}" >> $GITHUB_OUTPUT
-          echo "cc=${{ needs.check-corpus.result }}" >> $GITHUB_OUTPUT
-          echo "mar=${{ needs.maos-audit-read-only.result }}" >> $GITHUB_OUTPUT
-          echo "ctvb=${{ needs.cap-token-verify-bench.result }}" >> $GITHUB_OUTPUT
-          echo "hsb=${{ needs.hello-spirit-bench.result }}" >> $GITHUB_OUTPUT
-          echo "onb=${{ needs.onb-nfr2-timing.result }}" >> $GITHUB_OUTPUT
-          echo "est=${{ needs.example-spirit-tests.result }}" >> $GITHUB_OUTPUT
-          echo "estts=${{ needs.example-spirit-ts-tests.result }}" >> $GITHUB_OUTPUT
-          echo "stt=${{ needs.spirit-test-tests.result }}" >> $GITHUB_OUTPUT
-          echo "cmn3=${{ needs.coverage-matrix-nfr-test-3.result }}" >> $GITHUB_OUTPUT
-          echo "lct=${{ needs.lcas-corpus-tests.result }}" >> $GITHUB_OUTPUT
-          echo "ift=${{ needs.isolation-framework-tests.result }}" >> $GITHUB_OUTPUT
-          echo "cpc=${{ needs.calibrate-per-commit.result }}" >> $GITHUB_OUTPUT
-          echo "cwc=${{ needs.check-workspace-count.result }}" >> $GITHUB_OUTPUT
-          echo "ccrc=${{ needs.check-composition-root-completeness.result }}" >> $GITHUB_OUTPUT
-          echo "ckb=${{ needs.check-kernel-baseline.result }}" >> $GITHUB_OUTPUT
-          echo "jht1=${{ needs.journey-hermetic-tier-1.result }}" >> $GITHUB_OUTPUT
-          echo "rdr=${{ needs.release-dry-run.result }}" >> $GITHUB_OUTPUT
           echo "| Required 17-2 job | Result | Scope |" >> "$GITHUB_STEP_SUMMARY"
           echo "|---|---|---|" >> "$GITHUB_STEP_SUMMARY"
           echo "| cgroup-ceiling-delegated | ${{ needs.cgroup-ceiling-delegated.result }} | 4-image real cgroup-v2 enforcement; x64 rootless T3 checks |" >> "$GITHUB_STEP_SUMMARY"
@@ -6337,171 +6258,6 @@ jobs:
           else
             echo "overall=success" >> $GITHUB_OUTPUT
           fi
-      - name: Post/update PR comment
-        if: github.event_name == 'pull_request'
-        uses: actions/github-script@v7
-        env:
-          XTASK_GATE_OUTCOMES: ${{ toJSON(needs.xtask-gates.outputs) }}
-          SMOKE_OUTCOMES: ${{ toJSON(needs.smoke-suite.outputs) }}
-        with:
-          script: |
-            // CI release-ready program W2: the deterministic xtask gates and the maos-bin smokes are named steps of
-            // `xtask-gates` / `smoke-suite`, which publish one outcome per step as job outputs. A job that published
-            // none (skipped, cancelled, failed before its steps) reads as the job's own result, so a missing outcome
-            // is never a green-looking cell.
-            const outcomes = (json) => JSON.parse(json || '{}') || {};
-            const xtaskGatesResult = '${{ needs.xtask-gates.result }}';
-            const smokeSuiteResult = '${{ needs.smoke-suite.result }}';
-            const xtaskGateOutcomes = outcomes(process.env.XTASK_GATE_OUTCOMES);
-            const smokeOutcomes = outcomes(process.env.SMOKE_OUTCOMES);
-            const xg = (gate) => xtaskGateOutcomes[gate] || xtaskGatesResult;
-            const sm = (step) => smokeOutcomes[step] || smokeSuiteResult;
-            // A gate whose old job also ran xtask-only vector steps shows the first non-success of the gate step and
-            // its vectors step, as the old per-job result did.
-            const both = (...results) => results.find((r) => r !== 'success') || 'success';
-            const cu = xg('check-unsafe');
-            const cek = xg('check-empty-kernel');
-            const cl = xg('check-loom');
-            const csb = xg('check-service-boundary');
-            const kc = '${{ needs.kloc-check.result }}';
-            const ad = '${{ needs.abi-diff.result }}';
-            const gad = '${{ needs.gen-abi-docs.result }}';
-            const il = '${{ needs.invariant-lock.result }}';
-            const cc = '${{ needs.check-corpus.result }}';
-            const mar = '${{ needs.maos-audit-read-only.result }}';
-            const cjc = xg('check-judge-config');
-            const csm = both(xg('check-security-md'), xg('check-security-md-vectors'));
-            const ctc = both(xg('check-test-cost'), xg('check-test-cost-vectors'));
-            const sed = sm('server-exit-drain');
-            const ctvb = '${{ needs.cap-token-verify-bench.result }}';
-            const crs = sm('cap-registry-smoke');
-            const aqfs = sm('audit-query-fr4-smoke');
-            const ms = sm('maosctl-smoke');
-            const hsb = '${{ needs.hello-spirit-bench.result }}';
-            const onb = '${{ needs.onb-nfr2-timing.result }}';
-            const est = '${{ needs.example-spirit-tests.result }}';
-            const esd = xg('example-spirit-drift');
-            const estts = '${{ needs.example-spirit-ts-tests.result }}';
-            const stt = '${{ needs.spirit-test-tests.result }}';
-            const cmn3 = '${{ needs.coverage-matrix-nfr-test-3.result }}';
-            const lct = '${{ needs.lcas-corpus-tests.result }}';
-            const ift = '${{ needs.isolation-framework-tests.result }}';
-            const cm = xg('coverage-matrix');
-            const cs = xg('corpus-staleness');
-            const cpc = '${{ needs.calibrate-per-commit.result }}';  // conditionally skipped until Story 0.4
-            const cf47 = xg('check-fr47');
-            const cwc = '${{ needs.check-workspace-count.result }}';
-            const cpfc = xg('check-pub-field-constructors');
-            const ctt = xg('check-ticket-tree');
-            const cfm = xg('check-failure-modes');
-            const cos = xg('check-outbound-sites');
-            const cff = xg('check-fixture-frozen');
-            const clo = xg('check-log-openers');
-            const ctr = xg('check-trace');
-            const cvi = xg('check-verifier-independence');
-            const ecr = '${{ needs.evidence-clean-room.result }}';
-            const ccrc = '${{ needs.check-composition-root-completeness.result }}';
-            const casc = xg('check-a2a-sender-completeness');
-            const safc = sm('smoke-a2a-fail-closed-8-8');
-            const ckb = '${{ needs.check-kernel-baseline.result }}';
-            const jht1 = '${{ needs.journey-hermetic-tier-1.result }}';
-            const cgd = '${{ needs.cgroup-ceiling-delegated.result }}';
-            const cgu = '${{ needs.cgroup-ceiling-undelegated.result }}';
-            const rdr = '${{ needs.release-dry-run.result }}';
-            const mcs = '${{ needs.macos-check.result }}';
-            const mcsScope = '${{ needs.macos-scope.result }}';
-            const mcsApplicable = '${{ needs.macos-scope.outputs.applicable }}';
-            const icon = (r) => r === 'success' ? '✅' : (r === 'skipped' ? '❌ NOT RUN —' : '❌');
-            // A skip is "not applicable" ONLY when the filter ran and said so; a skip behind a failed
-            // filter, or behind `applicable=true`, is a guard that did not run — never a green-looking cell.
-            // Declared AFTER `icon`: reading a `const` above its declaration throws (TDZ) and reds aggregate.
-            const mcsCell = mcs === 'skipped'
-              ? ((mcsScope === 'success' && mcsApplicable === 'false')
-                  ? '➖ NOT APPLICABLE (not a pass) — no platform-sensitive path in this diff; the pre-tag rehearsal stays mandatory'
-                  : '❌ NOT RUN — macos-scope ' + mcsScope + ', applicable=' + (mcsApplicable || 'unset'))
-              : icon(mcs) + ' ' + mcs;
-
-            const body = `## MAOS Discipline Gate Results
-
-            | Gate | Result |
-            |------|--------|
-            | check-unsafe | ${icon(cu)} ${cu} |
-            | check-empty-kernel | ${icon(cek)} ${cek} |
-            | check-loom | ${icon(cl)} ${cl} |
-            | check-service-boundary | ${icon(csb)} ${csb} |
-            | kloc-check | ${icon(kc)} ${kc} |
-            | abi-diff | ${icon(ad)} ${ad} |
-            | gen-abi-docs | ${icon(gad)} ${gad} |
-            | invariant-lock | ${icon(il)} ${il} |
-            | check-corpus | ${icon(cc)} ${cc} |
-            | maos-audit-read-only | ${icon(mar)} ${mar} |
-            | check-judge-config | ${icon(cjc)} ${cjc} |
-            | check-security-md | ${icon(csm)} ${csm} |
-            | check-test-cost | ${icon(ctc)} ${ctc} |
-            | server-exit-drain | ${icon(sed)} ${sed} |
-            | cap-token-verify-bench | ${icon(ctvb)} ${ctvb} |
-            | cap-registry-smoke | ${icon(crs)} ${crs} |
-            | audit-query-fr4-smoke | ${icon(aqfs)} ${aqfs} |
-            | maosctl-smoke | ${icon(ms)} ${ms} |
-            | hello-spirit-bench | ${icon(hsb)} ${hsb} |
-            | onb-nfr2-timing | ${icon(onb)} ${onb} |
-            | example-spirit-tests | ${icon(est)} ${est} |
-            | example-spirit-drift | ${icon(esd)} ${esd} |
-            | example-spirit-ts-tests | ${icon(estts)} ${estts} |
-            | cgroup-ceiling-delegated | ${icon(cgd)} ${cgd} |
-            | cgroup-ceiling-undelegated | ${icon(cgu)} ${cgu} |
-            | spirit-test-tests | ${icon(stt)} ${stt} |
-            | coverage-matrix-nfr-test-3 | ${icon(cmn3)} ${cmn3} |
-            | lcas-corpus-tests | ${icon(lct)} ${lct} |
-            | isolation-framework-tests | ${icon(ift)} ${ift} |
-            | coverage-matrix | ${icon(cm)} ${cm} |
-            | corpus-staleness | ${icon(cs)} ${cs} |
-            | calibrate-per-commit | ${icon(cpc)} ${cpc} |
-            | check-fr47 | ${icon(cf47)} ${cf47} |
-            | check-workspace-count | ${icon(cwc)} ${cwc} |
-            | check-pub-field-constructors | ${icon(cpfc)} ${cpfc} |
-            | check-ticket-tree | ${icon(ctt)} ${ctt} |
-            | check-failure-modes | ${icon(cfm)} ${cfm} |
-            | check-outbound-sites | ${icon(cos)} ${cos} |
-            | check-fixture-frozen | ${icon(cff)} ${cff} |
-            | check-log-openers | ${icon(clo)} ${clo} |
-            | check-trace | ${icon(ctr)} ${ctr} |
-            | check-verifier-independence | ${icon(cvi)} ${cvi} |
-            | evidence-clean-room | ${icon(ecr)} ${ecr} |
-            | check-composition-root-completeness | ${icon(ccrc)} ${ccrc} |
-            | check-a2a-sender-completeness | ${icon(casc)} ${casc} |
-            | smoke-a2a-fail-closed-8-8 | ${icon(safc)} ${safc} |
-            | check-kernel-baseline | ${icon(ckb)} ${ckb} |
-            | journey-hermetic-tier-1 | ${icon(jht1)} ${jht1} |
-            | release-dry-run | ${icon(rdr)} ${rdr} |
-            | xtask-gates (job) | ${icon(xtaskGatesResult)} ${xtaskGatesResult} |
-            | smoke-suite (job) | ${icon(smokeSuiteResult)} ${smokeSuiteResult} |
-            | macos-check (path-filtered, Story 20-6) | ${mcsCell} |
-
-            <!-- discipline-gate-comment -->`;
-
-            // Upsert: find existing comment and update, or create new.
-            const { data: comments } = await github.rest.issues.listComments({
-              owner: context.repo.owner,
-              repo: context.repo.repo,
-              issue_number: context.issue.number,
-            });
-            const existing = comments.find(c => c.body.includes('<!-- discipline-gate-comment -->'));
-            if (existing) {
-              await github.rest.issues.updateComment({
-                owner: context.repo.owner,
-                repo: context.repo.repo,
-                comment_id: existing.id,
-                body,
-              });
-            } else {
-              await github.rest.issues.createComment({
-                owner: context.repo.owner,
-                repo: context.repo.repo,
-                issue_number: context.issue.number,
-                body,
-              });
-            }
       - name: Fail if any gate failed
         if: ${{ steps.status.outputs.overall == 'failure' }}
         run: |
@@ -6518,8 +6274,8 @@ jobs:
   # CI release-ready program W4 (2026-11-15; `_bmad-output/planning-artifacts/ci-release-ready-program-2026-11-14.md`
   # §2 and §4, operator decision 1 of `decisions-2026-11-14-release-ci.md`) — the release-critical fan-in.
   # `check-release-precondition` reads THIS check-run for a release candidate (`-rc.N`); GA requires `aggregate`
-  # (strict, every gate) AND this one; the alpha line stays `aggregate`-only. `aggregate` is unchanged and stays the
-  # branch-protection check.
+  # (strict, every gate) AND this one; the alpha line stays `aggregate`-only. Neither runs on a pull request, whose
+  # verdict is `merge-ready`.
   #
   # A SUBSET of `aggregate`: its `needs` are `aggregate.needs` with `v1-0-ship-gate` expanded into the jobs it fans in,
   # MINUS the exclusion table in `xtask/src/check_ship_gate_completeness.rs` (`RELEASE_READY_EXCLUDED`, one reason per
@@ -6534,7 +6290,6 @@ jobs:
   # its applicability is judged as 20-6 AC3 does). `xtask-gates` is read per step output: a red excluded step does
   # NOT red this job, but it is never hidden (job summary plus a warning annotation), and a `xtask-gates` failure that
   # no step output explains is red. The excluded JOBS are neither waited for nor read here; `aggregate` carries them.
-  # No PR comment: `aggregate` already posts the one comment of the run.
   release-ready:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
@@ -6582,21 +6337,13 @@ jobs:
       - epic-18-exit
       - epic-19-exit
       - epic-20-exit
-      - nfr-aud-14-intent-lineage-corpus
       - a2a-tcp-tests-8-6
-      - a2a-loopback-corpus-v0
-      - intent-lineage-a2a-extension-6-3
       - fr26-schedule-firing-corpus
       - adr-034-consent-rupture-corpus
-      - nfr-scale-4-rate-limit-isolation
-      - intent-lineage-6-4-extension
-      - manifest-n-minus-1-test
       - check-kernel-baseline
       - journey-hermetic-tier-1
-      - fr59-yank-propagation-5min
       - air-gap-import-corpus
       - ccac-n600-ship-gate
-      - smoke-onb-1-7-5b
       - check-owasp-freeze-hash
       - check-trial-attestation
       - check-migration-merkle
@@ -6643,7 +6390,7 @@ jobs:
       - check-fkcs
       - check-escape-detector
       - check-vetting-attestation
-    if: always()
+    if: ${{ always() && github.event_name != 'pull_request' }}
     steps:
       - name: Judge the release-critical set
         env:
@@ -6732,48 +6479,60 @@ jobs:
           fi
           echo "release-ready: every required gate passed"
 
-  # Story 10.2 D3/F3→B — v1.5 Ship-Gate Aggregate: the phase-graduation mechanism.
-  # Mirrors v1.0-ship-gate membership but enforces gates whose registry disposition
-  # flips to "blocking-when-present" at v1.5 (currently: check-red-team-gate).
-  # This job exists NOW (advisory at v1.0 — all sub-gates pass advisory) so the
-  # v1.5 cutover is a disposition flip in gate-registry.toml, not an infrastructure
-  # fire-drill. Promoted to the top-level aggregate needs once phase == v1.5.
-  v1-5-ship-gate:
+  # ADR-091 — the pull request's verdict and the one list of the merge tier. Every result but `success` is red. The one
+  # exemption is `macos-check`, and only when `macos-scope` ran and judged the diff not applicable.
+  merge-ready:
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 10
     needs:
-      - v1-0-ship-gate
+      # Supply chain, format and the deterministic gates.
+      - cargo-deny
+      - check-fmt
       - xtask-gates
-      - check-enterprise-identity
-      - check-fkcs
-      - check-trial-attestation
+      - kloc-check
+      - abi-diff
+      - gen-abi-docs
+      - check-workspace-count
+      - check-corpus
+      - invariant-lock
+      - check-kernel-baseline
+      - check-host-surface
+      - check-export-control
+      - check-owasp-freeze-hash
+      - check-ko-coverage
+      - check-ship-gate-completeness
+      - maos-audit-read-only
+      # Every workspace test, then the feature sets the workspace build does not compile.
+      - workspace-test-suite
+      - check-test-budget
+      - smoke-suite
+      - check-composition-root-completeness
+      - example-spirit-ts-tests
+      - air-gap-import-corpus
+      - onb-nfr2-timing
+      - macos-scope
+      - macos-check
+      # The evidence core and durable tasks (E36, E43).
+      - journey-hermetic-tier-1
+      - evidence-clean-room
+      - formal-model-check
+      - release-no-crash-points
     if: always()
     steps:
-      - name: v1.5 ship gate summary
-        run: |
-          echo "=== v1.5 Ship Gate Results ==="
-          echo ""
-          echo "| Gate | Status | Disposition @ v1.5 |"
-          echo "|------|--------|---------------------|"
-          echo "| v1-0-ship-gate | ${{ needs.v1-0-ship-gate.result }} | blocking (inherited) |"
-          echo "| check-red-team-gate | ${{ needs.xtask-gates.outputs.check-red-team-gate }} | blocking-when-present |"
-          echo "| check-third-party-trial | ${{ needs.xtask-gates.outputs.check-third-party-trial }} | blocking-when-present |"
-          echo "| check-enterprise-identity | ${{ needs.check-enterprise-identity.result }} | advisory |"
-          echo "| check-fkcs | ${{ needs.check-fkcs.result }} | advisory |"
-          echo "| check-trial-attestation | ${{ needs.check-trial-attestation.result }} | advisory |"
-          echo ""
-          echo "Phase disposition source: xtask/gate-registry.toml [[ship_gate]] entries."
-      - name: Fail if any v1.5-blocking gate failed
+      - name: Judge the merge tier
         env:
           NEEDS_JSON: ${{ toJSON(needs) }}
         run: |
-          # Every result but `success` is red, `abandoned` (the job never got a runner) included.
-          red=$(jq -r 'to_entries | map(select(.value.result != "success") | "\(.key)=\(.value.result)") | join(" ")' <<< "$NEEDS_JSON")
-          if [ -z "$red" ]; then
-            echo "v1.5 ship gate: every v1.5-blocking sub-gate passed."
-            exit 0
+          set -euo pipefail
+          jq -r '"| Job | Result |", "|---|---|", (to_entries[] | "| \(.key) | \(.value.result) |")' <<< "$NEEDS_JSON" >> "$GITHUB_STEP_SUMMARY"
+          red="$(jq -r '
+            (.["macos-scope"].result == "success" and .["macos-scope"].outputs.applicable == "false") as $macos_na
+            | to_entries
+            | map(select(.value.result != "success"))
+            | map(select((.key == "macos-check" and .value.result == "skipped" and $macos_na) | not))
+            | map("\(.key)=\(.value.result)") | join(" ")' <<< "$NEEDS_JSON")"
+          if [ -n "$red" ]; then
+            echo "merge-ready FAILED: $red"
+            exit 1
           fi
-          echo "v1.5 ship gate FAILED: $red"
-          echo "  check-red-team-gate: ${{ needs.xtask-gates.outputs.check-red-team-gate }}"
-          echo "  xtask-gates: ${{ needs.xtask-gates.result }}"
-          exit 1
+          echo "merge-ready: every merge-tier job passed"

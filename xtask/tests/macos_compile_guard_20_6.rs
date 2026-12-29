@@ -267,7 +267,10 @@ fn aggregate_depends_on_both_jobs_and_reports_not_applicable_loudly() {
     let aggregate = job(&discipline, "aggregate");
     let needs = strings(key(aggregate, "needs"));
     assert!(needs.contains(&"macos-scope") && needs.contains(&"macos-check"));
-    assert_eq!(key(aggregate, "if").as_str(), Some("always()"));
+    assert_eq!(
+        key(aggregate, "if").as_str(),
+        Some("${{ always() && github.event_name != 'pull_request' }}")
+    );
 
     let disposition = script(
         aggregate,
@@ -277,8 +280,7 @@ fn aggregate_depends_on_both_jobs_and_reports_not_applicable_loudly() {
     assert!(disposition.contains("NOT APPLICABLE (not a pass)"));
     assert!(disposition.contains("pre-tag rehearsal"));
 
-    // The applicable-but-skipped failure is the LAST step, after the PR comment,
-    // so the comment is refreshed instead of left stale by an early `exit 1`.
+    // The applicable-but-skipped failure is the LAST step, after the disposition.
     let names: Vec<&str> = steps(aggregate)
         .iter()
         .filter_map(|s| get(s, "name").and_then(Value::as_str))
@@ -289,10 +291,7 @@ fn aggregate_depends_on_both_jobs_and_reports_not_applicable_loudly() {
         "Fail if the macOS guard was applicable but did not run"
     );
     let position = |name: &str| names.iter().position(|n| *n == name).expect(name);
-    assert!(
-        position("macOS guard disposition (Story 20-6 AC3)") < position("Post/update PR comment")
-            && position("Post/update PR comment") < position(last)
-    );
+    assert!(position("macOS guard disposition (Story 20-6 AC3)") < position(last));
     let final_step = step_by(aggregate, "name", last);
     assert_eq!(
         key(final_step, "if").as_str(),
@@ -310,81 +309,6 @@ fn aggregate_depends_on_both_jobs_and_reports_not_applicable_loudly() {
         .and_then(Value::as_str),
         Some("macos_guard")
     );
-}
-
-fn pr_comment_script() -> String {
-    let discipline = load("discipline.yml");
-    key(
-        key(
-            step_by(
-                job(&discipline, "aggregate"),
-                "name",
-                "Post/update PR comment",
-            ),
-            "with",
-        ),
-        "script",
-    )
-    .as_str()
-    .expect("github-script body")
-    .to_owned()
-}
-
-#[test]
-fn the_pr_comment_never_calls_a_failed_filter_not_applicable() {
-    let comment = pr_comment_script();
-    // "not applicable" is rendered only behind scope=success AND applicable=false.
-    assert!(comment.contains("mcsScope === 'success' && mcsApplicable === 'false'"));
-    assert!(comment.contains("NOT APPLICABLE (not a pass)"));
-    assert!(comment.contains("NOT RUN — macos-scope"));
-    assert!(comment.contains("${mcsCell}"));
-}
-
-#[test]
-fn the_pr_comment_script_reads_no_const_before_its_declaration() {
-    // A `const` read before its declaration throws `ReferenceError` (temporal
-    // dead zone), the github-script step fails, and `aggregate` reds on every
-    // pull request where the guard RAN (frontier review F1: `mcsCell` called
-    // `icon` above `const icon`). Same class as Story 8.16's undeclared `dt`.
-    let script = pr_comment_script();
-    let code: String = script
-        .lines()
-        .filter(|l| !l.trim_start().starts_with("//"))
-        .collect::<Vec<_>>()
-        .join("\n");
-    let is_ident = |c: char| c.is_ascii_alphanumeric() || c == '_' || c == '$';
-    let mut declared = 0;
-    for (at, _) in code.match_indices("const ") {
-        let rest = &code[at + 6..];
-        // `const name =` or `const { key: name, other } =`.
-        let names: Vec<String> = match rest.strip_prefix('{') {
-            Some(pattern) => pattern[..pattern.find('}').expect("closed pattern")]
-                .split(',')
-                .map(|b| b.rsplit(':').next().unwrap_or(b).trim().to_owned())
-                .collect(),
-            None => vec![rest.chars().take_while(|c| is_ident(*c)).collect()],
-        };
-        let before = &code[..at];
-        for name in names {
-            assert!(
-                !name.is_empty() && name.chars().all(is_ident),
-                "unparsed const `{name}`"
-            );
-            declared += 1;
-            // An identifier-bounded read, not a property (`x.name`) access.
-            let early = before.match_indices(name.as_str()).find(|(i, _)| {
-                let prev = before[..*i].chars().next_back();
-                let next = before[i + name.len()..].chars().next();
-                !prev.is_some_and(|c| is_ident(c) || c == '.') && !next.is_some_and(is_ident)
-            });
-            assert!(
-                early.is_none(),
-                "`{name}` is read on script line {} before `const {name}` (TDZ ReferenceError)",
-                early.map_or(0, |(i, _)| before[..i].lines().count())
-            );
-        }
-    }
-    assert!(declared >= 4, "the script's consts were not found");
 }
 
 // ─── the disposition step, executed ──────────────────────────────────────────

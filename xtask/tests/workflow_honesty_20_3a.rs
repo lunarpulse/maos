@@ -274,63 +274,6 @@ fn cargo_tree_failure_and_default_fault_feature_are_blocking() {
     }
 }
 
-#[test]
-fn aggregate_executes_js_and_reports_not_run() {
-    let wf = workflow("discipline.yml");
-    let comment = step(&wf, "aggregate", "Post/update PR comment");
-    for name in ["XTASK_GATE_OUTCOMES", "SMOKE_OUTCOMES"] {
-        assert!(comment["env"][name].is_string(), "{name} is not wired");
-    }
-    let source = comment["with"]["script"].as_str().unwrap();
-    let source = expand(
-        source,
-        &[
-            ("needs.smoke-suite.result", "skipped"),
-            ("needs.xtask-gates.result", "failure"),
-            ("needs.macos-check.result", "skipped"),
-            ("needs.macos-scope.outputs.applicable", "false"),
-        ],
-    );
-    let gates = json!({
-        "check-unsafe": "skipped",
-        "check-security-md": "success",
-        "check-security-md-vectors": "failure",
-        "check-test-cost": "success",
-        "check-test-cost-vectors": "cancelled"
-    });
-    let harness = format!("const context = {{repo:{{owner:'o',repo:'r'}},issue:{{number:1}}}}; const github = {{rest:{{issues:{{listComments:async()=>({{data:[]}}),createComment:async x=>console.log(x.body)}}}}}}; (async()=>{{{source}}})().catch(e=>{{console.error(e);process.exit(1)}});");
-    let out = Command::new("node")
-        .args(["-e", &harness])
-        .env("XTASK_GATE_OUTCOMES", gates.to_string())
-        .env("SMOKE_OUTCOMES", r#"{"server-exit-drain":"failure"}"#)
-        .output()
-        .expect("node executes github-script");
-    show("aggregate github-script", &out);
-    assert!(out.status.success());
-    let body = String::from_utf8(out.stdout).unwrap();
-    let lines: Vec<&str> = body.lines().collect();
-    let row = |name: &str| -> String {
-        let prefix = format!("| {name} |");
-        let found = lines.iter().find(|l| l.starts_with(&prefix));
-        let found = found.unwrap_or_else(|| panic!("no {name} row"));
-        found.to_string()
-    };
-    // `xtask-gates` publishes one outcome per gate; a gate it published none for reads as the job's result
-    // (here a failed job: an unpublished gate reads `failure`, never green).
-    assert!(row("check-unsafe").contains("NOT RUN"));
-    assert!(row("check-loom").contains("failure"));
-    // A gate and its vectors step are one row: either not `success` makes the row red.
-    assert!(row("check-security-md").contains("failure"));
-    assert!(row("check-test-cost").contains("cancelled"));
-    // The consolidated jobs' own results are rows, so a failed/skipped job is never all-green.
-    assert!(row("xtask-gates (job)").contains("failure"));
-    assert!(row("smoke-suite (job)").contains("NOT RUN"));
-    // The same for the steps of `smoke-suite` (here a skipped job: unpublished steps read NOT RUN).
-    assert!(row("server-exit-drain").contains("failure"));
-    assert!(row("cap-registry-smoke").contains("NOT RUN"));
-    assert!(body.contains("NOT APPLICABLE (not a pass)"));
-}
-
 /// A job-level `continue-on-error` reports `success` to the fan-in whatever the job
 /// did, so it proves nothing there; a gate whose registry `binding` is not `blocking`
 /// is not hermetic evidence either. Neither may be an `aggregate.needs` entry.
@@ -390,31 +333,24 @@ fn aggregate_needs_holds_no_advisory_job() {
 #[test]
 fn ship_gates_red_on_every_sub_gate_result_but_success() {
     let wf = workflow("discipline.yml");
-    for (job, name) in [
-        (
-            "v1-0-ship-gate",
-            "Fail if any sub-gate failed or was skipped",
-        ),
-        ("v1-5-ship-gate", "Fail if any v1.5-blocking gate failed"),
-    ] {
-        assert!(
-            step(&wf, job, name)["if"].is_null(),
-            "{job}: the step decides in its script, not in an `if:`"
-        );
-        // Only the log lines below the verdict interpolate; the verdict reads NEEDS_JSON.
-        let source = regex::Regex::new(r"\$\{\{.*?\}\}")
-            .unwrap()
-            .replace_all(&script(&wf, job, name), "interpolated")
-            .into_owned();
-        let dir = tempfile::tempdir().unwrap();
-        for result in ["success", "failure", "cancelled", "skipped", "abandoned"] {
-            let needs =
-                json!({"xtask-gates": {"result": "success"}, "check-fkcs": {"result": result}})
-                    .to_string();
-            let out = bash(&source, dir.path(), &[("NEEDS_JSON", needs.as_str())]);
-            show(&format!("{job} check-fkcs={result}"), &out);
-            assert_eq!(out.status.success(), result == "success", "{job}: {result}");
-        }
+    let job = "v1-0-ship-gate";
+    let name = "Fail if any sub-gate failed or was skipped";
+    assert!(
+        step(&wf, job, name)["if"].is_null(),
+        "{job}: the step decides in its script, not in an `if:`"
+    );
+    // Only the log lines below the verdict interpolate; the verdict reads NEEDS_JSON.
+    let source = regex::Regex::new(r"\$\{\{.*?\}\}")
+        .unwrap()
+        .replace_all(&script(&wf, job, name), "interpolated")
+        .into_owned();
+    let dir = tempfile::tempdir().unwrap();
+    for result in ["success", "failure", "cancelled", "skipped", "abandoned"] {
+        let needs = json!({"xtask-gates": {"result": "success"}, "check-fkcs": {"result": result}})
+            .to_string();
+        let out = bash(&source, dir.path(), &[("NEEDS_JSON", needs.as_str())]);
+        show(&format!("{job} check-fkcs={result}"), &out);
+        assert_eq!(out.status.success(), result == "success", "{job}: {result}");
     }
 }
 
