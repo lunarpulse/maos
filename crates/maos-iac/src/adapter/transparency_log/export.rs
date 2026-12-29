@@ -48,6 +48,9 @@ use maos_tlog::since::{advertised_head, StoredCheckpoint};
 use maos_tlog::witness_state::{witnesses, WitnessRow};
 
 use super::witness::{has_line, WitnessRefresh};
+
+mod inclusion;
+pub use inclusion::{InclusionProof, RowSelector};
 use maos_tlog::{
     aligned_decomposition, read_state, ClearColumns, CommittedColumns, CycleError, Frontier, Gap,
     GapReason, Hash, LeafError, Purpose, RawRow, Salt, TreeState, Value,
@@ -251,6 +254,12 @@ pub enum ExportError {
     },
     #[error("no head has been signed yet")]
     NoHead,
+    /// Story 37.8: `reason` is `unknown_row`, `gap`, `expired` or `not_covered`.
+    #[error("no inclusion proof can be given ({reason}): {detail}")]
+    NotProvable {
+        reason: &'static str,
+        detail: String,
+    },
     #[error("the evidence store cannot be read: {0}")]
     StoreUnreadable(String),
     #[error("the store does not reproduce the signed head: {0}")]
@@ -290,6 +299,7 @@ impl ExportError {
             Self::KeyUnavailable(_) => "checkpoint_key_unavailable",
             Self::BackfillIncomplete { .. } => "checkpoint_backfill_incomplete",
             Self::NoHead => "evidence_export_no_head",
+            Self::NotProvable { .. } => "evidence_inclusion_unavailable",
             Self::StoreUnreadable(_) => "checkpoint_store_unreadable",
             Self::StoreDiverged(_) => "evidence_store_diverged",
             Self::ErasureOpen(_) => "evidence_export_erasure_open",

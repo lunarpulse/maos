@@ -3349,6 +3349,11 @@ fn audit_dispatch(query_kind: &Option<AuditQuery>, color: ColorChoice) -> ExitCo
         Some(AuditQuery::Rotate) => audit_rotate(),
         Some(AuditQuery::Status { config }) => crate::audit_status::status(config.as_deref()),
         Some(AuditQuery::Witness { op }) => crate::witness_cli::run(op),
+        Some(AuditQuery::InclusionProof {
+            frame_id,
+            insertion_id,
+            out,
+        }) => crate::evidence::inclusion_proof(frame_id.as_deref(), *insertion_id, out.as_deref()),
         Some(AuditQuery::Checkpoint) => crate::evidence::checkpoint(),
         Some(AuditQuery::ExportEvidence {
             out,

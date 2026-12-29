@@ -757,6 +757,24 @@ pub enum AuditQuery {
     /// an auditor holding an earlier head cannot check this log against it. Needs the Host
     /// stopped (`checkpoint_cycle_busy` otherwise).
     NewOrigin,
+    /// Story 37.8 — export one logged row as a `.tlog-proof` another tool reads.
+    ///
+    /// The file holds the row record, its audit path and the newest signed head that covers it, preferring one
+    /// a witness cosigned. `verify.py --inclusion-proof` checks it. It is an inclusion proof, not a receipt and
+    /// not a claim that the action was authorised. It holds the row's content: keep it private. Exit 0 written,
+    /// 1 refused (`evidence_inclusion_unavailable`: unknown row, gap, expired, not covered yet), 2 input error.
+    #[command(group(clap::ArgGroup::new("row").required(true).args(["frame_id", "insertion_id"])))]
+    InclusionProof {
+        /// The frame id, 32 hex characters.
+        #[arg(long)]
+        frame_id: Option<String>,
+        /// Or the insertion id (the row's id in the log).
+        #[arg(long)]
+        insertion_id: Option<i64>,
+        /// Write the proof here instead of standard output. The file must not exist.
+        #[arg(long)]
+        out: Option<std::path::PathBuf>,
+    },
     /// Story 37.5 — outside witnesses by hand, for a Host that cannot reach one: write the request to a file,
     /// post it from another machine, import the answer. Opens no socket.
     Witness {

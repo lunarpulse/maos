@@ -1461,6 +1461,16 @@ impl DoorInner {
                     since.as_deref(),
                 )
             }),
+            OperatorCommand::AuditInclusionProof {
+                frame_id,
+                insertion_id,
+            } => tokio::task::block_in_place(|| {
+                crate::evidence_cycle::prove_row(
+                    &self.transparency_log,
+                    frame_id.as_deref(),
+                    insertion_id,
+                )
+            }),
             OperatorCommand::AdmitGovernanceSchema { schema } => {
                 self.admit_governance_schema_command(schema).await
             }
@@ -4954,6 +4964,7 @@ fn command_verb(command: &OperatorCommand) -> &'static str {
         OperatorCommand::ReleaseLegalHold { .. } => "legal-hold-release",
         OperatorCommand::AuditRotate => "audit-rotate",
         OperatorCommand::AuditExportEvidence { .. } => "audit-export-evidence",
+        OperatorCommand::AuditInclusionProof { .. } => "audit-inclusion-proof",
         OperatorCommand::AdmitGovernanceSchema { .. } => "governance-admit",
         OperatorCommand::SkillDecision { .. } => "skill-decision",
         // Story 19-7 — the completion row reads

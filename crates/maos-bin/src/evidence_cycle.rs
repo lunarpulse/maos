@@ -73,6 +73,26 @@ pub fn export_now(
     }
 }
 
+/// The `audit inclusion-proof` door verb (story 37.8): the `.tlog-proof` of one row and what it was built on.
+pub fn prove_row(
+    tl: &TransparencyLogAdapter,
+    frame_id: Option<&str>,
+    insertion_id: Option<i64>,
+) -> OperatorOutcome {
+    match maos_cli::evidence::inclusion_proof_on(tl, frame_id, insertion_id) {
+        Ok(body) => OperatorOutcome::Completed(body),
+        Err(error) => {
+            let (code, detail) = (error.code().to_owned(), error.to_string());
+            match error {
+                ExportError::StoreUnreadable(_) | ExportError::StoreDiverged(_) => {
+                    OperatorOutcome::Failed { code, detail }
+                }
+                _ => OperatorOutcome::Conflict { code, detail },
+            }
+        }
+    }
+}
+
 /// Activate the evidence store of a Host whose log has no row yet, BEFORE this boot appends its
 /// first one (story 36.3, `E36-REQ-24`). The verifier exits 0 only when `leaf_count_at_backfill` is
 /// 0, so a fresh Host must activate over an empty log; the cycle task activates later and would find

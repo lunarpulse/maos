@@ -95,7 +95,7 @@ mod export;
 mod export_since;
 pub use export::{
     BundleForm, ExportError, ExportOutcome, ExportRequest, ExportStage, ExportedWitness, HeadCheck,
-    EXPORT_WARNING,
+    InclusionProof, RowSelector, EXPORT_WARNING,
 };
 pub use export_since::read_earlier_note;
 #[cfg(test)]

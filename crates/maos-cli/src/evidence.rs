@@ -17,7 +17,7 @@ use maos_audit::signature::{KeyUse, PinnedKey, SignaturePolicy};
 use maos_audit::trust_file::TrustFile;
 use maos_iac::adapter::transparency_log::{
     signer_state, EvidenceError, EvidenceMode, EvidenceStart, ExportError, ExportOutcome,
-    ExportRequest, ResumeHead, Stop, TransparencyLogAdapter, EXPORT_WARNING,
+    ExportRequest, ResumeHead, RowSelector, Stop, TransparencyLogAdapter, EXPORT_WARNING,
 };
 
 /// The Host's evidence signer over the operator audit key (`MAOS_AUDIT_KEY`, then the default
@@ -462,6 +462,109 @@ pub(crate) fn export_evidence(
         },
         || export_offline(&out, audit_bundle.as_deref(), since.as_deref()),
     )
+}
+
+/// The body of an inclusion proof, the door's answer and the offline command's source. `frame_id` is 32 hex
+/// characters.
+pub fn inclusion_proof_on(
+    tl: &TransparencyLogAdapter,
+    frame_id: Option<&str>,
+    insertion_id: Option<i64>,
+) -> Result<serde_json::Value, ExportError> {
+    let row = match (frame_id, insertion_id) {
+        (None, Some(id)) => RowSelector::InsertionId(id),
+        (Some(text), None) => {
+            let mut frame = [0u8; 16];
+            hex::decode_to_slice(text, &mut frame).map_err(|_| ExportError::NotProvable {
+                reason: "unknown_row",
+                detail: "a frame id is 32 hex characters".into(),
+            })?;
+            RowSelector::FrameId(frame)
+        }
+        _ => {
+            return Err(ExportError::NotProvable {
+                reason: "unknown_row",
+                detail: "give a frame id or an insertion id".into(),
+            })
+        }
+    };
+    let proof = tl.inclusion_proof(row)?;
+    Ok(serde_json::json!({
+        "proof": proof.file,
+        "insertion_id": proof.insertion_id,
+        "leaf_index": proof.leaf_index,
+        "head_size": proof.head_size,
+        "witness": if proof.witnessed { "externally witnessed" } else { "not externally witnessed" },
+        "warning": EXPORT_WARNING,
+    }))
+}
+
+/// Write the proof where asked (a new file, mode 0600) or to standard output, and say what it rests on.
+fn deliver_proof(body: &serde_json::Value, out: Option<&Path>) -> ExitCode {
+    let Some(proof) = body["proof"].as_str() else {
+        return fail("inclusion-proof", "the answer holds no proof", 1);
+    };
+    match out {
+        None => print!("{proof}"),
+        Some(path) => {
+            let mut options = std::fs::File::options();
+            options.write(true).create_new(true);
+            #[cfg(unix)]
+            std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+            let written = options
+                .open(path)
+                .and_then(|mut file| std::io::Write::write_all(&mut file, proof.as_bytes()));
+            if let Err(error) = written {
+                return fail("inclusion-proof", format!("{}: {error}", path.display()), 2);
+            }
+        }
+    }
+    eprintln!(
+        "maosctl: audit inclusion-proof — leaf {} under the head of size {}, {}",
+        body["leaf_index"],
+        body["head_size"],
+        body["witness"].as_str().unwrap_or_default()
+    );
+    eprintln!("maosctl: audit inclusion-proof — warning: the file holds the row's content; keep it private");
+    ExitCode::SUCCESS
+}
+
+/// `maosctl audit inclusion-proof (--frame-id <hex32> | --insertion-id <n>) [--out FILE]`.
+pub(crate) fn inclusion_proof(
+    frame_id: Option<&str>,
+    insertion_id: Option<i64>,
+    out: Option<&Path>,
+) -> ExitCode {
+    let offline = || {
+        let (tl, _) = match open_log("inclusion-proof") {
+            Ok(opened) => opened,
+            Err(code) => return code,
+        };
+        match inclusion_proof_on(&tl, frame_id, insertion_id) {
+            Ok(body) => deliver_proof(&body, out),
+            Err(error) => fail("inclusion-proof", format!("{}: {error}", error.code()), 1),
+        }
+    };
+    let body = serde_json::json!({ "frame_id": frame_id, "insertion_id": insertion_id })
+        .to_string()
+        .into_bytes();
+    let config = match crate::door_client::resolve_door() {
+        Ok(config) => config,
+        Err(crate::door_client::DoorError::NotInitialized(_)) => return offline(),
+        Err(error) => return crate::door_client::map_error("audit inclusion-proof", error),
+    };
+    match crate::door_client::exchange(
+        &config,
+        "POST",
+        "/v1/audit/inclusion-proof",
+        Some(("application/json", &body)),
+        crate::door_client::LONG_ROUTE_BUDGET,
+    ) {
+        Ok(response) if response.status == 200 => deliver_proof(&response.body_json(), out),
+        Ok(response) => crate::door_client::map_response("audit inclusion-proof", response),
+        Err(crate::door_client::DoorError::ConnectRefused) => offline(),
+        Err(error) => crate::door_client::map_error("audit inclusion-proof", error),
+    }
 }
 
 fn export_offline(out: &Path, audit_bundle: Option<&Path>, since: Option<&Path>) -> ExitCode {

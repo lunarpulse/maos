@@ -371,3 +371,20 @@ pub fn parse_answer(status: u16, body: &[u8]) -> Result<Answer, WitnessError> {
         _ => Answer::Refused(status),
     })
 }
+
+/// A `c2sp.org/tlog-proof@v1` file: the application's extra data, the leaf index, the audit path, an empty
+/// line and the checkpoint note as stored.
+#[must_use]
+pub fn tlog_proof(extra: &[u8], index: u64, path: &[Hash], note: &str) -> String {
+    let mut file = format!(
+        "c2sp.org/tlog-proof@v1\nextra {}\nindex {index}\n",
+        STANDARD.encode(extra)
+    );
+    for hash in path {
+        STANDARD.encode_string(hash, &mut file);
+        file.push('\n');
+    }
+    file.push('\n');
+    file.push_str(note);
+    file
+}
