@@ -1,0 +1,33 @@
+{
+  "schema": "maos.verifier-trust.v2",
+  "origin": "maos/tlog/v1/00112233445566778899aabbccddeeff",
+  "keys": [
+    {
+      "vkey": "maos/tlog/v1/00112233445566778899aabbccddeeff+63380acd+AY8mfW5RioOCnHAZmvGWMRYFAn4+qFQAO1kawKI8wCOd",
+      "use": [
+        "checkpoint",
+        "receipt"
+      ]
+    },
+    {
+      "vkey": "maos/tlog/v1/00112233445566778899aabbccddeeff+56ec4256+AXVEQVEIllsqeVNEfBs5uMaTYJ1cK8mbTpUyF5Tngx8J",
+      "use": [
+        "manifest"
+      ]
+    },
+    {
+      "vkey": "maos/tlog/v1/00112233445566778899aabbccddeeff+df7d7c95+BjOwnkbk9TU7so9O4PKOghELm7n0kyz18IFsuCOqT8BMMDOU3HNzEwVDlopzof3g378Fa+EWt+9KB0Xsh/nXMh69HXGBQ2cI0A3C0SsddLUkUszQxZyxkWIIWYXpu2cJIp03AaTfOAXCyrNppoMutDG4NByk9/7QqHHnLCFE/fiE9+ZJ3IIM5FhVFg5q+NJUYjtkZN5DHxsnFeffyrbgJTRa6FJNovaEIJ2aB7gcUJzSIkCu7skADEBZdhj5+aMutoPWswirsYJAB2WNpzbLG/4ZzutEr1ubCu2RshfbgYJpcNeloWdAVB0JohN7r+QieWHSy7biie8lu0UtExJZhHWtzb8b5/TflctwxfrESBa/EEYnXTE+DFJNS++3RBN7kk04qQXsyQvkc01HYZlR6S4PrIwyuWLd6tKu5ZnxZoVUZqKnVWgfPyNI84Gkb1dZm4S6OHpO3aZBydXyNmpzRNUINxSyZBmcjFuXTeYyHiFsT7a0E3ZKf9L4lmNJSAQKKlk4eez9oasJ3nSyJdfsKoyNg9D8Np8Hc+5Asf7sI5D02VvX2Jgbv6ksq5HahaPpKU2X+/GULjBKHbDZVaWTrjZNIoqg1Du7Hdx9O1d2sftFWSPZsaiyk+J4fJK9w1BtS+MF8XKbcbQCXcVfoQBKtB0R+xR6TXarscMRp713HOId1b/qjSzxkavWyN8MuBuMvWDEJXeoO7+lNGLjBSm7aiLenpUVQyvx7o0s0rFnUBBatUciV/eNnAcwLWZZoAP2+BD1CEk/DuZhjruYOi75FwXmkQt7QdwBcd/G4uk6kDXFjuJMcSBNzxKuLUzmJVx5A0CPmyLMD4/r+t9xo0AuGlQ7JlM0fXH8ILCrzWQYvfSw9V54JbxjkukEgJXaQecYXL46r4Er6pyEW9/68V9z9IAa+HYVAtBe1wSi5oEcqaONuhvB3R7ITFCyRsTAeUIYz4pA6W22Y09Ob18p+nHb5WAC4MRFjdVmk1osgiMMgv2jg2yVp1/SqtJLqDpMqbnDv7eZU0458w0kGGMFxrCjtlitrGJitz1JhJ421dJnkdARYdhXSPdOKog/yhmAQB2WtBhmi/3DAwWYIuijYjC8c73NLFR+CSFBhcMgIYBoUOnF/juIUDdSRknMXLPX7eCkPcC6yKWlO3tMr7+JcolzYY88o+Vi0oL6fdpaMpoLGj5/bHKPM81SX85Inf387OzWgEl9d4JZVznshon2kva5lQJ/KKzEX8XjG+N/rME40uRaEiGU7DrdlWbbHeIeZd0dA4RLDB8TFEyzT6YrUF6+r1EsOa/a+5o7I4vZvliOO9ZBdI0GVpaMgKdc4uKEyqyt9Umvhe+kfXRXvhBz4KoIH8fSaQvy7u9957qMQP+XmRmbLcJRzzdMUUw+StQ11C9/tOEhVpVKRIO5adoW9Wp7ABh8hsxMWrU6QQw90/7qZpyZVRAqZdiaIvnR7x35cylA+1lSnsYe4tCNz0mDOlyTYb4V9BJ/6CjPkeN0W1qC5I00k98Ztq9fmshBSTnqeLxi3Kr1AkL0GX5EpVZXYxEAY7WJdXxh8V2oq2a7QZ85hOMlC83JiQUI2ZbbqYx6uGQIBQYsuc8Su7CwfFwExOC7/2mSRfKrFUR43WA1P/pKGbMLJI5+u9D7tQ0HqtZIQOotA0WXGdzhcJOO0NQB5vUY6S0iweunTAVyyJOcqPXge98rjnLi44ZgRBWz1CUrKSaD1IK2GHx3UXY7x4z1/Rmqk1g=",
+      "use": [
+        "checkpoint"
+      ]
+    }
+  ],
+  "accept_algorithms": [
+    "Ed25519",
+    "ML-DSA-44"
+  ],
+  "required_signatures": 1,
+  "required_algorithms": [
+    "ML-DSA-44"
+  ]
+}

@@ -1,0 +1,48 @@
+{
+  "vectors": [
+    {
+      "name": "valid_w1_size_8",
+      "verdict": "valid"
+    },
+    {
+      "name": "valid_w2_nine_digit_size",
+      "verdict": "valid"
+    },
+    {
+      "name": "flipped_signature_bit",
+      "verdict": "signature_invalid"
+    },
+    {
+      "name": "timestamp_changed_after_signing",
+      "verdict": "signature_invalid"
+    },
+    {
+      "name": "signed_over_other_size",
+      "verdict": "signature_invalid"
+    },
+    {
+      "name": "signed_over_other_root",
+      "verdict": "signature_invalid"
+    },
+    {
+      "name": "signed_over_other_origin",
+      "verdict": "signature_invalid"
+    },
+    {
+      "name": "payload_one_byte_short",
+      "verdict": "bad_payload_length"
+    },
+    {
+      "name": "payload_one_byte_long",
+      "verdict": "bad_payload_length"
+    },
+    {
+      "name": "unknown_name",
+      "verdict": "unknown_key"
+    },
+    {
+      "name": "same_name_other_key",
+      "verdict": "unknown_key"
+    }
+  ]
+}

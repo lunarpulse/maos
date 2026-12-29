@@ -1,0 +1,58 @@
+{
+ "schema": "maos.second-implementation.v1",
+ "producer": "filippo.io/torchwood v0.11.0 (a2a35f70c3c6373d9efaf0811d4e7236c5308979) for cosignatures and key ids; go1.27.5 crypto/mldsa for the ACVP tests",
+ "files": {
+  "inputs/cases/ed25519_cosignature_vectors/vectors.json": "3732b055074504a6c2b296d5e5131e7f9c66d28e010301d483bbc78fd6e77930",
+  "inputs/cases/key_id_vectors_type_0x04_0x06/vectors.json": "412c5e52ed3b51c1c4822a0701b9006884902e8ba1c8843a4ef5bfce2fb998ad",
+  "inputs/cases/ml_dsa_44_torchwood_captured_lines/vectors.json": "bb931637e3e2b0a476bb5d352945959d568037259d8e2be2e52e8e4d5547f460",
+  "inputs/crypto/acvp-ml-dsa-44-sigver.json": "9574f2a739799755c4ebfa5afabafb21276f17c5147ef55df7375b5b62f80462"
+ },
+ "verdicts": {
+  "ed25519_cosignature_vectors": {
+   "flipped_signature_bit": false,
+   "payload_one_byte_long": false,
+   "payload_one_byte_short": false,
+   "same_name_other_key": false,
+   "signed_over_other_origin": false,
+   "signed_over_other_root": false,
+   "signed_over_other_size": false,
+   "timestamp_changed_after_signing": false,
+   "unknown_name": false,
+   "valid_w1_size_8": true,
+   "valid_w2_nine_digit_size": true
+  },
+  "key_id_vectors_type_0x04_0x06": {
+   "ed25519_w1": true,
+   "ed25519_w1_key_under_other_name": true,
+   "ed25519_w2": true,
+   "mldsa_same_name_as_w1": true,
+   "mldsa_utf8_name": true
+  },
+  "ml_dsa_44_acvp_sigver_subset": {
+   "1": true,
+   "10": false,
+   "11": false,
+   "12": false,
+   "13": false,
+   "14": false,
+   "15": false,
+   "2": false,
+   "3": true,
+   "4": false,
+   "5": false,
+   "6": false,
+   "7": true,
+   "8": false,
+   "9": false
+  },
+  "ml_dsa_44_torchwood_captured_lines": {
+   "flipped_signature_bit": false,
+   "line_on_note_of_other_size": false,
+   "same_key_under_other_name": false,
+   "timestamp_changed_after_signing": false,
+   "valid_size_1100": true,
+   "valid_size_8": true,
+   "valid_utf8_name_size_5": true
+  }
+ }
+}

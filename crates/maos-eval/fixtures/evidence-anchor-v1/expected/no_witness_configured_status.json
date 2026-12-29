@@ -1,0 +1,15 @@
+{
+  "witness_status": "none_configured",
+  "workers_started": 0,
+  "witnesses": [],
+  "posts": [],
+  "sockets_opened": 0,
+  "journal": [],
+  "checkpoints": [
+    {
+      "size": 5,
+      "root": "506f46ddc59498c638e3e9a5f105588029591568205be0f7c7e6b330c1a5ef38",
+      "note": "maos/tlog/v1/00112233445566778899aabbccddeeff\n5\nUG9G3cWUmMY44+ml8QVYgClZFWggW+D3x+azMMGl7zg=\n\n— maos/tlog/v1/00112233445566778899aabbccddeeff YzgKzaUHdMry21XSww6R2AplXCPKnYDOVyzagleqEezdNoWeg2WUEV/YGcEoRW7RY5QPMAZWF81St7lLj2bHT26QnwI=\n"
+    }
+  ]
+}

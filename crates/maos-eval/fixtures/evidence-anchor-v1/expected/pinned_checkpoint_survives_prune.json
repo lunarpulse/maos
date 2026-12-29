@@ -1,0 +1,67 @@
+{
+  "schema": "maos.anchor-scenario-expected.v1",
+  "posts": [],
+  "witnesses": [
+    {
+      "name": "witness-one.example/maos-golden/w1",
+      "state": "witnessing",
+      "code": null,
+      "cosigned_size": 2,
+      "cosigned_root": "b9a1014b889fd7bace7640f4a54dd6155f4d24a89d4e437c97dced60e5cda217",
+      "cosigned_unix": 1799107400,
+      "claimed_size": null,
+      "sent_size": 3
+    }
+  ],
+  "journal": [],
+  "checkpoints": [
+    {
+      "size": 2,
+      "root": "b9a1014b889fd7bace7640f4a54dd6155f4d24a89d4e437c97dced60e5cda217",
+      "note": "maos/tlog/v1/00112233445566778899aabbccddeeff\n2\nuaEBS4if17rOdkD0pU3WFV9NJKidTkN8l9ztYOXNohc=\n\n— maos/tlog/v1/00112233445566778899aabbccddeeff YzgKzS0w0rK93EyxX/caqNfXvouUDo+TBWahzWRtYvLThEwWeTdZS4GUc82hINzkohgtOraDlMD/1NveLDLNNnTONQw=\n— witness-one.example/maos-golden/w1 G+94SwAAAABrPDNIdQnrnsDmI0YuVYWiuBw2n0r/faolO4lwU9iH9BjeV1k8vFDNVTKdYj+NuWAUpijNgsrIeVXMh2SZg++wXFc1DQ==\n",
+      "signed_at_unix": 1799107400
+    },
+    {
+      "size": 3,
+      "root": "e03fed468d8d0dffdab5dc775a7055fe95884866853dbc40a1710b37d7994bd8",
+      "note": "maos/tlog/v1/00112233445566778899aabbccddeeff\n3\n4D/tRo2NDf/atdx3WnBV/pWISGaFPbxAoXELN9eZS9g=\n\n— maos/tlog/v1/00112233445566778899aabbccddeeff YzgKzWsNo3m70JAQvrOBa0W00KuqtC7FDWSks6K0UTs5SZ8PjvadxcvJvviVsi54YxM7cqoiAPh+YNGrlbCVpe8pTw4=\n",
+      "signed_at_unix": 1799107500
+    },
+    {
+      "size": 4,
+      "root": "fa439dbaef562bc997ad06ce90cfb66c10d77bd44714b9eeb2e5518066734563",
+      "note": "maos/tlog/v1/00112233445566778899aabbccddeeff\n4\n+kOduu9WK8mXrQbOkM+2bBDXe9RHFLnusuVRgGZzRWM=\n\n— maos/tlog/v1/00112233445566778899aabbccddeeff YzgKzZ5wBol7BdUycJx6ctIpG6wmE8TUwS/oBQQoY9NLxstzLyX2TcyKEJqRmxqdouI9EIEKBhGKoS4MS+AskLYs/g0=\n",
+      "signed_at_unix": 1799107600
+    },
+    {
+      "size": 6,
+      "root": "e8d9f558e59625e5b11e7b6775d89b43e7128f8ffa3aae1c81ed41c39d33414e",
+      "note": "maos/tlog/v1/00112233445566778899aabbccddeeff\n6\n6Nn1WOWWJeWxHntnddibQ+cSj4/6Oq4cge1Bw50zQU4=\n\n— maos/tlog/v1/00112233445566778899aabbccddeeff YzgKzWj88lpJevmkx0uXmaGB9YR72Qwl1BjluJpDiYr72oAnEuZ1HbjdRFQrs36sLQCFnTws59kY6S/pTDV+oVKzwAE=\n",
+      "signed_at_unix": 1799193800
+    },
+    {
+      "size": 7,
+      "root": "68e0646a3f135f14d0fa59dd119705599fd3caed4027a72cb2d4b4c0458a10d6",
+      "note": "maos/tlog/v1/00112233445566778899aabbccddeeff\n7\naOBkaj8TXxTQ+lndEZcFWZ/Tyu1AJ6csstS0wEWKENY=\n\n— maos/tlog/v1/00112233445566778899aabbccddeeff YzgKzQE+0wdZ7wt2d2Pn/xjYE5b/c27d0BemYd4OQwlg5h/n27t/QOL/3MfFMaPWPbdzim8eC22SCbccA85Miy61JAM=\n",
+      "signed_at_unix": 1799996400
+    },
+    {
+      "size": 8,
+      "root": "0b925fdddd56c7baeed7e527fc8ef5e399304e94084c867bf8a1456f32166c75",
+      "note": "maos/tlog/v1/00112233445566778899aabbccddeeff\n8\nC5Jf3d1Wx7ru1+Un/I7145kwTpQITIZ7+KFFbzIWbHU=\n\n— maos/tlog/v1/00112233445566778899aabbccddeeff YzgKzReVpxRqfbM2HYQ3zL/lQdNN8U7PAFLj4lyaKngF7kbZQdQXNUtSTa4fqEMjjAipaSknnkC/OXOMesCJfNx++Qs=\n",
+      "signed_at_unix": 1799999940
+    }
+  ],
+  "retained_sizes": [
+    2,
+    3,
+    4,
+    6,
+    7,
+    8
+  ],
+  "pruned_sizes": [
+    1,
+    5
+  ]
+}

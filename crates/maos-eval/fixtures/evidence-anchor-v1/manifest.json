@@ -1,0 +1,4752 @@
+{
+  "schema": "maos.golden-fixture.v1",
+  "revision": "evidence-anchor-v1",
+  "contract_version": "1.1.0",
+  "generator": {
+    "path": "generate.py",
+    "author": "Murat, BMad Master Test Architect agent: a session separate from the builder of stories 37.6 and 37.7",
+    "method": "written from contract.yaml maos.e37.seams v1.1.0 and the public C2SP texts before any E37 product code existed; stdlib only; imports the frozen E36 fixture generator as a library; no MAOS product code read, imported or called; ML-DSA-44 signatures and the ACVP sigVer set are captured outside and kept byte for byte"
+  },
+  "e36_fixture": {
+    "directory": "crates/maos-eval/fixtures/evidence-core-v1/",
+    "tree_sha256": "786637c0e5cc15d0df293b9cff0661bda6717c170f31499afcc602c7a7184c94",
+    "verifier_at_e36_exit": {
+      "commit": "53b10f88bf392b7734be410c7f196a5342ebe1e6",
+      "sha256_of_verify_py": "4cea07cb8bfd10131c1f3d4e3e88370be02b170113600aca2215f3de5a09f5aa"
+    },
+    "rust_note_writer_sha256": "9e986bf1c03a8f73840b338cba0a4506716de38b79d6d9e06bc6c282d537ac6c"
+  },
+  "files": [
+    {
+      "path": "LICENSES/Apache-2.0.txt",
+      "sha256": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4",
+      "bytes": 11357
+    },
+    {
+      "path": "README.md",
+      "sha256": "51d20bfa63a1d7e389cb4173ba12d93733548fc16e743b77b64189c4cf4a36c6",
+      "bytes": 4839
+    },
+    {
+      "path": "expected/air_gap_build_has_no_client.json",
+      "sha256": "bb29cb3583f7aae6c83f9bc7024e559e27db9599bf16c0a3dcd1914888cb66ad",
+      "bytes": 872
+    },
+    {
+      "path": "expected/append_unaffected_by_witness_state.json",
+      "sha256": "f445d147d005807439b9e550a2e398234be0ed4c0b38f3c20c771ebf0d3bb8c3",
+      "bytes": 8563
+    },
+    {
+      "path": "expected/bad_cosignature_flipped_bit.json",
+      "sha256": "cf3c8a1e53a53c2ef3c001abd7aa593bdebfa9aabc315b6026ac4003b921953b",
+      "bytes": 420
+    },
+    {
+      "path": "expected/bad_signature_in_200.json",
+      "sha256": "4495e91ae186bac773985b627646da562aa9856adfc168366c634183824035ea",
+      "bytes": 1214
+    },
+    {
+      "path": "expected/behind_witness_from_verified_pointer.json",
+      "sha256": "2f05fb0f885780fa5e2560f6f73288ff6bc49933b2276e782c5f9401cab864c5",
+      "bytes": 932
+    },
+    {
+      "path": "expected/bundled_earlier_note_witnessed_through.json",
+      "sha256": "b47ca2b554fca431085ce5e9d2d066bd436a97589e5be93d11a4fe396fad9589",
+      "bytes": 395
+    },
+    {
+      "path": "expected/claims_ahead_printed_as_a_claim.json",
+      "sha256": "96a1709575f87c1a78f7e3dbb20d05a8df8f1252b9e112005d4a037571c34589",
+      "bytes": 1490
+    },
+    {
+      "path": "expected/clone_under_one_origin.json",
+      "sha256": "dd9fb56f9b5525103a6d29d59ed967b5fd8c960996bd5e13740e25ac1bb431ac",
+      "bytes": 2087
+    },
+    {
+      "path": "expected/conflict_409_twice.json",
+      "sha256": "0ee4bb32dbb4ecf4d7d22e73738ce5d0e404c72e2b00b968891e676be0792376",
+      "bytes": 2703
+    },
+    {
+      "path": "expected/conflict_422_twice.json",
+      "sha256": "fbdc111af8ee8b2dc9ebbf6f9faf9cf62620df962ff6c04c8d518af1a65ca6c9",
+      "bytes": 2706
+    },
+    {
+      "path": "expected/consistency_proof_vectors_across_sizes.json",
+      "sha256": "9f53fb082460a7adbb247ac66d1826654842c7e7230347ecd60874f20642760b",
+      "bytes": 7770
+    },
+    {
+      "path": "expected/cosignature_messages.json",
+      "sha256": "b9dbcba5ac8b02eb4227d8a81eca5ec5c4858461560ba67b4ca4b561520c4365",
+      "bytes": 3670
+    },
+    {
+      "path": "expected/cosignature_other_root.json",
+      "sha256": "cf3c8a1e53a53c2ef3c001abd7aa593bdebfa9aabc315b6026ac4003b921953b",
+      "bytes": 420
+    },
+    {
+      "path": "expected/cosignature_other_size.json",
+      "sha256": "cf3c8a1e53a53c2ef3c001abd7aa593bdebfa9aabc315b6026ac4003b921953b",
+      "bytes": 420
+    },
+    {
+      "path": "expected/cut_back_to_witnessed_head_no_new_append.json",
+      "sha256": "30f092393c5a21706a38b5afd114f1b908837476bf668b289e85423db3e2f998",
+      "bytes": 2489
+    },
+    {
+      "path": "expected/cut_back_to_witnessed_head_quorum_met_without_flag.json",
+      "sha256": "42483aaaffd36b2f82a87cc24f402128656dfbf15ce5b9dc01feee916546b787",
+      "bytes": 367
+    },
+    {
+      "path": "expected/dual_key_witness_one_pointer.json",
+      "sha256": "b8d605f8e7b6da670d659418197b292e573bf410292d6bfe01c4116bee928676",
+      "bytes": 4719
+    },
+    {
+      "path": "expected/duplicate_line.json",
+      "sha256": "98b8bb69a9e3c1b66e024733aceddeaae7ac752eda0d20fa9cde193b60074cba",
+      "bytes": 1591
+    },
+    {
+      "path": "expected/ed25519_cosignature_vectors.json",
+      "sha256": "f94d63325fc7f76a10b33d3cc331ff963187c87f5e6727f8ec6f59a480159ac0",
+      "bytes": 969
+    },
+    {
+      "path": "expected/ed25519_forged_group_all_fails.json",
+      "sha256": "b47ca2b554fca431085ce5e9d2d066bd436a97589e5be93d11a4fe396fad9589",
+      "bytes": 395
+    },
+    {
+      "path": "expected/export_ask_one_post_only.json",
+      "sha256": "51c95314146519506442603a6993bc6985c4536cfe315d80e637915d2254bf6c",
+      "bytes": 2024
+    },
+    {
+      "path": "expected/export_wait_bounded_with_stuck_worker.json",
+      "sha256": "0f4ff15fa2b234a989725a2c69628641509d79bbc4a56ed9c8271b2dbdaccdb7",
+      "bytes": 2186
+    },
+    {
+      "path": "expected/four_oh_nine_forever_no_spin.json",
+      "sha256": "4c0408d085f04cd67c2f7336e58d6a6c7ac27f61d50dbe8e4940afa1fe5ad1ee",
+      "bytes": 7905
+    },
+    {
+      "path": "expected/host_key_as_witness_refused_at_boot.json",
+      "sha256": "6bbe46b0130003ff67f503ac16aa4e23b01d9fc4394179978018aee469df8a80",
+      "bytes": 560
+    },
+    {
+      "path": "expected/hung_dns_name_of_two_witnesses.json",
+      "sha256": "63d8c229fa3d9567aa54c93e0db5c46fc9329fc7f9b0b32fb8e72495e2c521d1",
+      "bytes": 4643
+    },
+    {
+      "path": "expected/hung_witness_does_not_delay_heads.json",
+      "sha256": "63d8c229fa3d9567aa54c93e0db5c46fc9329fc7f9b0b32fb8e72495e2c521d1",
+      "bytes": 4643
+    },
+    {
+      "path": "expected/import_409_body.json",
+      "sha256": "b72f1baf44c3f0cb09343c0adab6750bb6bb763cc92f7c643b42766ae68c105d",
+      "bytes": 1632
+    },
+    {
+      "path": "expected/import_empty.json",
+      "sha256": "e5daec339b6f9bd9c07556a78fc090ad3ab66cd7b479b63bd3a4231f50c833cf",
+      "bytes": 946
+    },
+    {
+      "path": "expected/import_flipped_bit.json",
+      "sha256": "e5daec339b6f9bd9c07556a78fc090ad3ab66cd7b479b63bd3a4231f50c833cf",
+      "bytes": 946
+    },
+    {
+      "path": "expected/import_ok.json",
+      "sha256": "80ebc28d2b2b15a8bdbfc8cb75c0b6f08a99c8d3d5583cf38f40c8060e2b162b",
+      "bytes": 2198
+    },
+    {
+      "path": "expected/import_other_origin.json",
+      "sha256": "94f6efd706eafae8fdcb2600dc6ff534dd2cae04551335fcddd8a81e12d8caa8",
+      "bytes": 939
+    },
+    {
+      "path": "expected/import_other_size.json",
+      "sha256": "a54cea1f72e160faf3dac7f40ce9c1d9b7d431b7b3d5c923ca50ca218ad18b39",
+      "bytes": 1769
+    },
+    {
+      "path": "expected/import_replay_older.json",
+      "sha256": "03e510d76dbc4d986c114d8c1b461940753cd7e84856d8e223e61858bd28105d",
+      "bytes": 1544
+    },
+    {
+      "path": "expected/import_unknown_key.json",
+      "sha256": "e5daec339b6f9bd9c07556a78fc090ad3ab66cd7b479b63bd3a4231f50c833cf",
+      "bytes": 946
+    },
+    {
+      "path": "expected/k_of_n_met.json",
+      "sha256": "1f84e747a4bc1b0b64870f345846765381ac2083a6d1abd8283e4cc72d564bb9",
+      "bytes": 367
+    },
+    {
+      "path": "expected/key_id_vectors_type_0x04_0x06.json",
+      "sha256": "16e81ce36b2c671d5ddec22b622e06563132c1aa8d80f1acfa1b65f8d869f082",
+      "bytes": 4749
+    },
+    {
+      "path": "expected/key_rejected_403.json",
+      "sha256": "02b160e81680f79f25f2f1c6860a0ccf9765d6421519106e13020a7190f06a3e",
+      "bytes": 1214
+    },
+    {
+      "path": "expected/line_for_other_size.json",
+      "sha256": "4495e91ae186bac773985b627646da562aa9856adfc168366c634183824035ea",
+      "bytes": 1214
+    },
+    {
+      "path": "expected/line_wrong_length.json",
+      "sha256": "e5dbf3944ab1672dafa6491e3f487f6734792b759d60311b01e205c9f87f6412",
+      "bytes": 409
+    },
+    {
+      "path": "expected/manifest_v1_unchanged_when_ml_dsa_off.json",
+      "sha256": "9014ee0adeebd52cfe324601a688e12553759ce8757b0cbe02a5b64de0f6de74",
+      "bytes": 371
+    },
+    {
+      "path": "expected/manifest_v2_entry_stripped_under_requirement.json",
+      "sha256": "87affbd81bab49d9b3c58bcc72c333aed87ef9dce077175e07731adcdacd9093",
+      "bytes": 398
+    },
+    {
+      "path": "expected/manifest_v2_ml_dsa_entry.json",
+      "sha256": "9014ee0adeebd52cfe324601a688e12553759ce8757b0cbe02a5b64de0f6de74",
+      "bytes": 371
+    },
+    {
+      "path": "expected/ml_dsa_44_acvp_sigver_subset.json",
+      "sha256": "8ca51217c2fa5d71697ec007900f55aa7396a2528723522c48a66a6a8a155827",
+      "bytes": 2675
+    },
+    {
+      "path": "expected/ml_dsa_44_torchwood_captured_lines.json",
+      "sha256": "542da3b89ad584ea9d3b2169eb60bd860a112065f4ce860dc26420c72acd1bce",
+      "bytes": 614
+    },
+    {
+      "path": "expected/ml_dsa_signature_one_bit_flip.json",
+      "sha256": "2bc21bb30d5c1cc8f995458b0dda4e06aa8ba990674af772e29422015c958c34",
+      "bytes": 184
+    },
+    {
+      "path": "expected/ml_dsa_wrong_context.json",
+      "sha256": "2bc21bb30d5c1cc8f995458b0dda4e06aa8ba990674af772e29422015c958c34",
+      "bytes": 184
+    },
+    {
+      "path": "expected/ml_dsa_wrong_length.json",
+      "sha256": "fc39bb7a9747157130735130cbbca270d8a0a6877e10016fc8908f3cc6d02b5b",
+      "bytes": 411
+    },
+    {
+      "path": "expected/mldsa_and_ed25519_group_all.json",
+      "sha256": "1f84e747a4bc1b0b64870f345846765381ac2083a6d1abd8283e4cc72d564bb9",
+      "bytes": 367
+    },
+    {
+      "path": "expected/mldsa_witness_met.json",
+      "sha256": "1f84e747a4bc1b0b64870f345846765381ac2083a6d1abd8283e4cc72d564bb9",
+      "bytes": 367
+    },
+    {
+      "path": "expected/nested_groups_met.json",
+      "sha256": "1f84e747a4bc1b0b64870f345846765381ac2083a6d1abd8283e4cc72d564bb9",
+      "bytes": 367
+    },
+    {
+      "path": "expected/no_witness_configured_status.json",
+      "sha256": "51a47e3787fd47f937a9869add31742db24ec01bec3f824c0d3051f6c1c13864",
+      "bytes": 534
+    },
+    {
+      "path": "expected/not_met_one_of_two.json",
+      "sha256": "b47ca2b554fca431085ce5e9d2d066bd436a97589e5be93d11a4fe396fad9589",
+      "bytes": 395
+    },
+    {
+      "path": "expected/note_at_the_document_limit.json",
+      "sha256": "1f84e747a4bc1b0b64870f345846765381ac2083a6d1abd8283e4cc72d564bb9",
+      "bytes": 367
+    },
+    {
+      "path": "expected/note_with_64_lines_32_dual_key_witnesses.json",
+      "sha256": "1f84e747a4bc1b0b64870f345846765381ac2083a6d1abd8283e4cc72d564bb9",
+      "bytes": 367
+    },
+    {
+      "path": "expected/offline_commands_open_no_socket.json",
+      "sha256": "5cb17750e52aec361ba97159834a676985c8f723983748bd55296d57a96ade74",
+      "bytes": 3249
+    },
+    {
+      "path": "expected/old_size_inside_expired_block.json",
+      "sha256": "7752c19b0b3fcc3a3fa143e403a4e5195716de7506c84f425745760337a2d6f2",
+      "bytes": 2402
+    },
+    {
+      "path": "expected/origin_unknown_404.json",
+      "sha256": "979bc766d7a7352a8e4dc22745b47f558544c141b77e5a8bf09513555149db8e",
+      "bytes": 1216
+    },
+    {
+      "path": "expected/pinned_checkpoint_survives_prune.json",
+      "sha256": "2a6d679af2e21326b3e5b41dd024de0f52b5c7a893d0f6596857ec192a4874b7",
+      "bytes": 3135
+    },
+    {
+      "path": "expected/policy_absent_unchanged.json",
+      "sha256": "4d6493bc2ea6c1dc4aa62918a0844fb9295ba10516a2f1e7685c61fdbf5a220f",
+      "bytes": 371
+    },
+    {
+      "path": "expected/policy_comments_tabs_opaque_names.json",
+      "sha256": "1f84e747a4bc1b0b64870f345846765381ac2083a6d1abd8283e4cc72d564bb9",
+      "bytes": 367
+    },
+    {
+      "path": "expected/policy_dup_key.json",
+      "sha256": "f98bcc7eecde91985f50d05d4086b028cefe25792a8d8648f47d1370431530fe",
+      "bytes": 191
+    },
+    {
+      "path": "expected/policy_inside_bundle.json",
+      "sha256": "12e1cd20a01745667a99851dfb40d27b8773257e71056b28dd29cac4bfe5b1c7",
+      "bytes": 194
+    },
+    {
+      "path": "expected/policy_line_too_long.json",
+      "sha256": "f98bcc7eecde91985f50d05d4086b028cefe25792a8d8648f47d1370431530fe",
+      "bytes": 191
+    },
+    {
+      "path": "expected/policy_member_in_two_groups_refused.json",
+      "sha256": "f98bcc7eecde91985f50d05d4086b028cefe25792a8d8648f47d1370431530fe",
+      "bytes": 191
+    },
+    {
+      "path": "expected/policy_nesting_of_groups_deep.json",
+      "sha256": "f98bcc7eecde91985f50d05d4086b028cefe25792a8d8648f47d1370431530fe",
+      "bytes": 191
+    },
+    {
+      "path": "expected/policy_quorum_none.json",
+      "sha256": "4d6493bc2ea6c1dc4aa62918a0844fb9295ba10516a2f1e7685c61fdbf5a220f",
+      "bytes": 371
+    },
+    {
+      "path": "expected/policy_syntax_errors.json",
+      "sha256": "f98bcc7eecde91985f50d05d4086b028cefe25792a8d8648f47d1370431530fe",
+      "bytes": 191
+    },
+    {
+      "path": "expected/policy_unpinned_log_ignored.json",
+      "sha256": "1f84e747a4bc1b0b64870f345846765381ac2083a6d1abd8283e4cc72d564bb9",
+      "bytes": 367
+    },
+    {
+      "path": "expected/policy_witness_is_host_key_refused.json",
+      "sha256": "f98bcc7eecde91985f50d05d4086b028cefe25792a8d8648f47d1370431530fe",
+      "bytes": 191
+    },
+    {
+      "path": "expected/policy_witness_named_by_origin_refused.json",
+      "sha256": "f98bcc7eecde91985f50d05d4086b028cefe25792a8d8648f47d1370431530fe",
+      "bytes": 191
+    },
+    {
+      "path": "expected/proof_checkpoint_tampered.json",
+      "sha256": "2bc21bb30d5c1cc8f995458b0dda4e06aa8ba990674af772e29422015c958c34",
+      "bytes": 184
+    },
+    {
+      "path": "expected/proof_cosignature_missing_under_policy.json",
+      "sha256": "45114de4c903e4e87c00f4214f4be7294728a10987a8e1140e2d911bf397faf4",
+      "bytes": 189
+    },
+    {
+      "path": "expected/proof_extra_not_base64.json",
+      "sha256": "fadc16420b41df6a96f2ebdad546508ece1d6d0d02769ede514e7475cb31acc9",
+      "bytes": 181
+    },
+    {
+      "path": "expected/proof_for_row_in_gap_refused.json",
+      "sha256": "fadc16420b41df6a96f2ebdad546508ece1d6d0d02769ede514e7475cb31acc9",
+      "bytes": 181
+    },
+    {
+      "path": "expected/proof_for_scrubbed_row.json",
+      "sha256": "05912f7f04ec70c2428a079ff9e68725a12a316fcfa95cc488d330e5e987c42a",
+      "bytes": 165
+    },
+    {
+      "path": "expected/proof_over_63_lines.json",
+      "sha256": "83647ff3d927e905ac02d79ce36b5b17537058a139353bd553016eaa860a544b",
+      "bytes": 935
+    },
+    {
+      "path": "expected/proof_record_tampered.json",
+      "sha256": "16d4de8c56720e58973ba419dceda78fa00e46aec6d1f4c419edcae152ac58d5",
+      "bytes": 188
+    },
+    {
+      "path": "expected/proof_self_verified_before_post.json",
+      "sha256": "3e76bd5c8797d75da481124b6398e0709aa4a01839dcbe7ae8fd04cce8a4c502",
+      "bytes": 1351
+    },
+    {
+      "path": "expected/proof_too_long.json",
+      "sha256": "fadc16420b41df6a96f2ebdad546508ece1d6d0d02769ede514e7475cb31acc9",
+      "bytes": 181
+    },
+    {
+      "path": "expected/proof_valid_unwitnessed.json",
+      "sha256": "05912f7f04ec70c2428a079ff9e68725a12a316fcfa95cc488d330e5e987c42a",
+      "bytes": 165
+    },
+    {
+      "path": "expected/proof_valid_witnessed.json",
+      "sha256": "910adfcf44491eeee104ee070d7043465eabf7f22e0a5d6ac78d6dd856994b8c",
+      "bytes": 161
+    },
+    {
+      "path": "expected/proof_wrong_index.json",
+      "sha256": "16d4de8c56720e58973ba419dceda78fa00e46aec6d1f4c419edcae152ac58d5",
+      "bytes": 188
+    },
+    {
+      "path": "expected/proof_wrong_leaf_hash.json",
+      "sha256": "16d4de8c56720e58973ba419dceda78fa00e46aec6d1f4c419edcae152ac58d5",
+      "bytes": 188
+    },
+    {
+      "path": "expected/rate_limited_is_not_unreachable.json",
+      "sha256": "b7f9484938871cef17f820df5c455224951c62f4d3a43771cffc6bdb977a2200",
+      "bytes": 1253
+    },
+    {
+      "path": "expected/reachable_advances.json",
+      "sha256": "08c9ef5a6b8938100c11cef3345825d331c3305821188cc82ba7a38a405637f2",
+      "bytes": 2108
+    },
+    {
+      "path": "expected/reachable_first_cosignature.json",
+      "sha256": "50b63d50f76381fa291975ce9d995a545f2b51045f83aada0af9928df1c33eba",
+      "bytes": 1408
+    },
+    {
+      "path": "expected/recovered_after_outage.json",
+      "sha256": "cc39850f19950410dea12a5556972508e4492627cd5c08be0c7fee8426ad6e30",
+      "bytes": 2510
+    },
+    {
+      "path": "expected/request_file_roundtrip.json",
+      "sha256": "b3ce3df46e3697718d14657033c3c20a44d7cc92e7bfd52745db7155b13c57c9",
+      "bytes": 5569
+    },
+    {
+      "path": "expected/request_old_zero.json",
+      "sha256": "50b63d50f76381fa291975ce9d995a545f2b51045f83aada0af9928df1c33eba",
+      "bytes": 1408
+    },
+    {
+      "path": "expected/request_proof_over_63.json",
+      "sha256": "052607a7f48a5583950b4c22ce56b3e67c84b9ebcb2701db4480d57e90f8954e",
+      "bytes": 5736
+    },
+    {
+      "path": "expected/request_with_proof.json",
+      "sha256": "9c9bcd402cb9df355a6c7790edf2313772a79f0019185ed9b017604fe9cad520",
+      "bytes": 2767
+    },
+    {
+      "path": "expected/response_200_one_line.json",
+      "sha256": "5f517323903df626542703b84c23739f49a7dcf4f5c050e116a861cb961c6a02",
+      "bytes": 1449
+    },
+    {
+      "path": "expected/response_200_two_witnesses.json",
+      "sha256": "6bf5ee614c9786832aa919afd410e6f189ba9b81cd97ce973454ab90ec8c4c53",
+      "bytes": 2461
+    },
+    {
+      "path": "expected/response_200_unknown_key_ignored.json",
+      "sha256": "d278339626a22250bbdc8e92fca793e53de1f63a6dd0726dd5431a3b1433a378",
+      "bytes": 1449
+    },
+    {
+      "path": "expected/response_400.json",
+      "sha256": "f78797e39ec01c4fe94b6c226361aef4828e5cd07e4a27e37f20ed79bb19bb29",
+      "bytes": 1978
+    },
+    {
+      "path": "expected/response_403.json",
+      "sha256": "02b160e81680f79f25f2f1c6860a0ccf9765d6421519106e13020a7190f06a3e",
+      "bytes": 1214
+    },
+    {
+      "path": "expected/response_404.json",
+      "sha256": "979bc766d7a7352a8e4dc22745b47f558544c141b77e5a8bf09513555149db8e",
+      "bytes": 1216
+    },
+    {
+      "path": "expected/response_409_size.json",
+      "sha256": "bc208ed32b4216648a0a3e6ab3805db960a9c8865127fd71543c0cd6fbab639f",
+      "bytes": 2772
+    },
+    {
+      "path": "expected/response_409_twice.json",
+      "sha256": "78465d33e096cec032edd36abf019e95731fe0e8299168c24ccbea1d88eb1d72",
+      "bytes": 2519
+    },
+    {
+      "path": "expected/response_422.json",
+      "sha256": "671d287faaea51e35c84bbbe72976702238636830c48ad32d3c700455032b9a6",
+      "bytes": 2706
+    },
+    {
+      "path": "expected/response_429_retry_after.json",
+      "sha256": "8b474c5e5943ab11ed23df05553f59f58c59aabd0f2ecc1e530493b29227a764",
+      "bytes": 4351
+    },
+    {
+      "path": "expected/response_body_oversize.json",
+      "sha256": "4495e91ae186bac773985b627646da562aa9856adfc168366c634183824035ea",
+      "bytes": 1214
+    },
+    {
+      "path": "expected/response_noncanonical_base64.json",
+      "sha256": "4495e91ae186bac773985b627646da562aa9856adfc168366c634183824035ea",
+      "bytes": 1214
+    },
+    {
+      "path": "expected/response_oversize.json",
+      "sha256": "946eae733ab52a4cf895e73d34049dc69390545053c918525faad2f1320d79ba",
+      "bytes": 3022
+    },
+    {
+      "path": "expected/restart_between_send_and_store.json",
+      "sha256": "06712dbe99a6c31df66fd86012d46b366a180fed128db421bb7d2a978fbaafa1",
+      "bytes": 3503
+    },
+    {
+      "path": "expected/restore_then_appends_past_witnessed_size_conflict.json",
+      "sha256": "ce98f9015f0664f3731629bc1ac457c704f31596ef39a8ea796578aa597b0f00",
+      "bytes": 2615
+    },
+    {
+      "path": "expected/single_witness_met.json",
+      "sha256": "1f84e747a4bc1b0b64870f345846765381ac2083a6d1abd8283e4cc72d564bb9",
+      "bytes": 367
+    },
+    {
+      "path": "expected/stale_pointer_409_then_200.json",
+      "sha256": "3d8b65af0448ccf29ea2f84584002b973e8b0215fd385ae2991e29336c190df4",
+      "bytes": 2737
+    },
+    {
+      "path": "expected/timestamp_in_future_kept_with_skew_row.json",
+      "sha256": "0c2b7b38be2412fda0b15081fcce579d727c3f480e60b8bd3acb3820d7719b67",
+      "bytes": 5068
+    },
+    {
+      "path": "expected/timestamps_printed_not_judged.json",
+      "sha256": "1f84e747a4bc1b0b64870f345846765381ac2083a6d1abd8283e4cc72d564bb9",
+      "bytes": 367
+    },
+    {
+      "path": "expected/tlog_proof_oversize.json",
+      "sha256": "0b32933bbdb0e9e7784bdb600e91622154fcabe45fbf1b5b1163849d5dea5a9d",
+      "bytes": 186
+    },
+    {
+      "path": "expected/trust_v1_loads_unchanged.json",
+      "sha256": "4d6493bc2ea6c1dc4aa62918a0844fb9295ba10516a2f1e7685c61fdbf5a220f",
+      "bytes": 371
+    },
+    {
+      "path": "expected/trust_v2_empty_required_warns.json",
+      "sha256": "4d6493bc2ea6c1dc4aa62918a0844fb9295ba10516a2f1e7685c61fdbf5a220f",
+      "bytes": 371
+    },
+    {
+      "path": "expected/trust_v2_ml_dsa_head_passes.json",
+      "sha256": "4d6493bc2ea6c1dc4aa62918a0844fb9295ba10516a2f1e7685c61fdbf5a220f",
+      "bytes": 371
+    },
+    {
+      "path": "expected/trust_v2_refused_by_e36_verifier.json",
+      "sha256": "4d6493bc2ea6c1dc4aa62918a0844fb9295ba10516a2f1e7685c61fdbf5a220f",
+      "bytes": 371
+    },
+    {
+      "path": "expected/trust_v2_required_algorithm_missing_policy_downgrade.json",
+      "sha256": "a6bee26ff088829d47b357fa042e593faa46972f3a83f067e40e96baaf1fb06e",
+      "bytes": 397
+    },
+    {
+      "path": "expected/trust_v2_stripped_pq_line.json",
+      "sha256": "a6bee26ff088829d47b357fa042e593faa46972f3a83f067e40e96baaf1fb06e",
+      "bytes": 397
+    },
+    {
+      "path": "expected/unknown_witness_line_ignored.json",
+      "sha256": "1f84e747a4bc1b0b64870f345846765381ac2083a6d1abd8283e4cc72d564bb9",
+      "bytes": 367
+    },
+    {
+      "path": "expected/unreachable_5xx.json",
+      "sha256": "3b228967e8bf10452134d8a45bc64c0057e233d2915ea4616272e9c901504626",
+      "bytes": 1768
+    },
+    {
+      "path": "expected/unreachable_refused.json",
+      "sha256": "8d2658b2d4e5c87056cccb981140335e46137e073d5ddf2e2920581df374f380",
+      "bytes": 1770
+    },
+    {
+      "path": "expected/unreachable_timeout.json",
+      "sha256": "9c1b0366873aa4ae2a99148076bf206aebc65cfb1808f1c734af51f6df66cc59",
+      "bytes": 1321
+    },
+    {
+      "path": "expected/witness_checkpoint_bad_host_signature.json",
+      "sha256": "05d048af81ef344532cf79b6d0549fd240cb8c6fed31639f68a118830b072b43",
+      "bytes": 386
+    },
+    {
+      "path": "expected/witness_checkpoint_equal_other_root.json",
+      "sha256": "7b8fa1232b0491f0d0051499a7c49072794ad6c4d968139e04b0e67336de8c59",
+      "bytes": 486
+    },
+    {
+      "path": "expected/witness_checkpoint_equal_same_root.json",
+      "sha256": "2b72a1d6758ab48eaaa263ab5a319ba056d01c4e65ac2dc1dd748428fc2cad68",
+      "bytes": 471
+    },
+    {
+      "path": "expected/witness_checkpoint_inside_bundle.json",
+      "sha256": "12e1cd20a01745667a99851dfb40d27b8773257e71056b28dd29cac4bfe5b1c7",
+      "bytes": 194
+    },
+    {
+      "path": "expected/witness_checkpoint_larger_cosignatures_stripped.json",
+      "sha256": "3b0a1a17dfd8cd4f99a080585d0f97333990869e094a4208a81eb56bced16181",
+      "bytes": 488
+    },
+    {
+      "path": "expected/witness_checkpoint_larger_host_signed_truncated_tail.json",
+      "sha256": "92c69e36bfd600a2d7e5d077cc73a9368a15442335e0e81bf2e81a449274c835",
+      "bytes": 484
+    },
+    {
+      "path": "expected/witness_checkpoint_other_origin.json",
+      "sha256": "0dad2dd11820e97ad6ef26f2699b347a0dcbba28ab7e2b89e60c182e4208e22d",
+      "bytes": 392
+    },
+    {
+      "path": "expected/witness_checkpoint_smaller_bad_proof.json",
+      "sha256": "a7478e251f218c1b63e76489286114c69270a00e5b6809a67748aceb850be81d",
+      "bytes": 486
+    },
+    {
+      "path": "expected/witness_checkpoint_smaller_no_proof.json",
+      "sha256": "a5f8c9103c18080a97a399cb4309cf1162d79d9432097fd09c1a664acc2bb1be",
+      "bytes": 494
+    },
+    {
+      "path": "expected/witness_checkpoint_smaller_with_proof.json",
+      "sha256": "05f37f3b46c2803ee8e480feaa4babd4eb8025c195f85d0df3fe36e7a4e51450",
+      "bytes": 459
+    },
+    {
+      "path": "expected/witnessed_after_met.json",
+      "sha256": "1f84e747a4bc1b0b64870f345846765381ac2083a6d1abd8283e4cc72d564bb9",
+      "bytes": 367
+    },
+    {
+      "path": "expected/witnessed_after_stale.json",
+      "sha256": "fa5a51df8bf87b4370252056524e6837b0cf312923b977e31327ace2578da462",
+      "bytes": 394
+    },
+    {
+      "path": "generate.py",
+      "sha256": "d7b5fb5e3fdc9086409bafa661f277597ede07699d5963ad79a1985c52d89a1f",
+      "bytes": 129791
+    },
+    {
+      "path": "inputs/cases/air_gap_build_has_no_client/scenario.json",
+      "sha256": "45c188006d3b274dcb5a6acb664e98086c20b7e87198ec1fd9728712daf048cc",
+      "bytes": 2028
+    },
+    {
+      "path": "inputs/cases/append_unaffected_by_witness_state/scenario.json",
+      "sha256": "878e12d470e92b94edb03c3317b09b3af7bc42b90d19d890c6bc0a40529c7502",
+      "bytes": 14878
+    },
+    {
+      "path": "inputs/cases/bad_cosignature_flipped_bit/bundle/checkpoint.note",
+      "sha256": "50b76319a2dcf35509f69cf299db6ad7b334f0f5e9c0092375c9d0dc84fb04c4",
+      "bytes": 381
+    },
+    {
+      "path": "inputs/cases/bad_cosignature_flipped_bit/bundle/evidence.json",
+      "sha256": "16067cc1285c38f4ee78ccaa99120ca8c1a914351d25f97711123f3b772d69dd",
+      "bytes": 803
+    },
+    {
+      "path": "inputs/cases/bad_cosignature_flipped_bit/bundle/evidence.json.sig",
+      "sha256": "3979cf31c8de96c1e8d1fbbca42a421b50337870cabd535c841a0c581a7a0c17",
+      "bytes": 189
+    },
+    {
+      "path": "inputs/cases/bad_cosignature_flipped_bit/bundle/receipts.jsonl",
+      "sha256": "9df5c764579ef9464032019466736394ed6d7917db2cd729b5bfb98fba414329",
+      "bytes": 406
+    },
+    {
+      "path": "inputs/cases/bad_cosignature_flipped_bit/bundle/rows.jsonl",
+      "sha256": "7d0f151af2d5c231579afd5b648e415c1ab03f522c2a41e092fcc1392cae17c4",
+      "bytes": 4278
+    },
+    {
+      "path": "inputs/cases/bad_cosignature_flipped_bit/policy.txt",
+      "sha256": "5fe4ee76675bf683f9c499fc04e241ca48851c6d19a8e6cb94b015db33cf1564",
+      "bytes": 110
+    },
+    {
+      "path": "inputs/cases/bad_signature_in_200/scenario.json",
+      "sha256": "394281d7ec99a9398bfc007f158645a0e4bf3d5626558ee1fd9bedb41458e88c",
+      "bytes": 2275
+    },
+    {
+      "path": "inputs/cases/behind_witness_from_verified_pointer/scenario.json",
+      "sha256": "5ef0d9e50b860682c6f466f2d8db21c67910a6b1fb97915c7563f4ab23c872b1",
+      "bytes": 2175
+    },
+    {
+      "path": "inputs/cases/bundled_earlier_note_witnessed_through/bundle/checkpoint.note",
+      "sha256": "2ec90632431839f42e70fe3967b01a4e94f8efe74d69d0d44d6477039af5712a",
+      "bytes": 237
+    },
+    {
+      "path": "inputs/cases/bundled_earlier_note_witnessed_through/bundle/consistency.json",
+      "sha256": "4a54b52f5d22a320845cc1ed9dde275db7a96cb5543af3c857a3cd27a2a78552",
+      "bytes": 311
+    },
+    {
+      "path": "inputs/cases/bundled_earlier_note_witnessed_through/bundle/earlier.note",
+      "sha256": "fa3ee9eea900213e9c12d8fd42392f68ca6fc5b8b9c16896c94c7b26de5e2dc3",
+      "bytes": 381
+    },
+    {
+      "path": "inputs/cases/bundled_earlier_note_witnessed_through/bundle/evidence.json",
+      "sha256": "26646d189201bbf9ca8e6ad6b79b9b63c52d25a57977d2dda493bcef228ca73f",
+      "bytes": 1091
+    },
+    {
+      "path": "inputs/cases/bundled_earlier_note_witnessed_through/bundle/evidence.json.sig",
+      "sha256": "4461a32725975901d4bc15b9deae05ae4c035509341c8a63bccfeb0428ea9600",
+      "bytes": 189
+    },
+    {
+      "path": "inputs/cases/bundled_earlier_note_witnessed_through/bundle/receipts.jsonl",
+      "sha256": "9df5c764579ef9464032019466736394ed6d7917db2cd729b5bfb98fba414329",
+      "bytes": 406
+    },
+    {
+      "path": "inputs/cases/bundled_earlier_note_witnessed_through/bundle/rows.jsonl",
+      "sha256": "7d0f151af2d5c231579afd5b648e415c1ab03f522c2a41e092fcc1392cae17c4",
+      "bytes": 4278
+    },
+    {
+      "path": "inputs/cases/bundled_earlier_note_witnessed_through/policy.txt",
+      "sha256": "5fe4ee76675bf683f9c499fc04e241ca48851c6d19a8e6cb94b015db33cf1564",
+      "bytes": 110
+    },
+    {
+      "path": "inputs/cases/claims_ahead_printed_as_a_claim/scenario.json",
+      "sha256": "0b1efe1723b23822276e3af16e77232cf8100ef68eb902d5132b3d091d96bdde",
+      "bytes": 2188
+    },
+    {
+      "path": "inputs/cases/clone_under_one_origin/scenario.json",
+      "sha256": "63d75976ace94741e2b8c87c99f82d6a0fb8ec42975d5d5a73c995f3f95d1af2",
+      "bytes": 2784
+    },
+    {
+      "path": "inputs/cases/conflict_409_twice/scenario.json",
+      "sha256": "3877169611e954ae93656293261c4689156ef73490076587ef92648143f777c0",
+      "bytes": 2922
+    },
+    {
+      "path": "inputs/cases/conflict_422_twice/scenario.json",
+      "sha256": "e6b671d2ebdf21c92a7eac0f5b73d82a0430fa09d7dd2f4b3161a9df151155a8",
+      "bytes": 2808
+    },
+    {
+      "path": "inputs/cases/consistency_proof_vectors_across_sizes/vectors.json",
+      "sha256": "50f7ceada1e4be3a8d2360f3a4925bfa7c7ca4fa8b7f2fb215ef31df389674b6",
+      "bytes": 5715
+    },
+    {
+      "path": "inputs/cases/cosignature_messages/vectors.json",
+      "sha256": "545642a2838c58adb3b05176409f9675e66f74081acd7868acdbcae2b4a3dbae",
+      "bytes": 1697
+    },
+    {
+      "path": "inputs/cases/cosignature_other_root/bundle/checkpoint.note",
+      "sha256": "9e85042ddeabd135912ed447195bf4a99f51dec9696a49268e069b0b67ceb663",
+      "bytes": 381
+    },
+    {
+      "path": "inputs/cases/cosignature_other_root/bundle/evidence.json",
+      "sha256": "65126a56bc23158db1b67e03fa097d23b21d15b5a808e13cfedee2a562cde60b",
+      "bytes": 803
+    },
+    {
+      "path": "inputs/cases/cosignature_other_root/bundle/evidence.json.sig",
+      "sha256": "993457442e755b63ce14608da77d77e60cac6bd7e6cb776e0eeb6989583c1276",
+      "bytes": 189
+    },
+    {
+      "path": "inputs/cases/cosignature_other_root/bundle/receipts.jsonl",
+      "sha256": "9df5c764579ef9464032019466736394ed6d7917db2cd729b5bfb98fba414329",
+      "bytes": 406
+    },
+    {
+      "path": "inputs/cases/cosignature_other_root/bundle/rows.jsonl",
+      "sha256": "7d0f151af2d5c231579afd5b648e415c1ab03f522c2a41e092fcc1392cae17c4",
+      "bytes": 4278
+    },
+    {
+      "path": "inputs/cases/cosignature_other_root/policy.txt",
+      "sha256": "5fe4ee76675bf683f9c499fc04e241ca48851c6d19a8e6cb94b015db33cf1564",
+      "bytes": 110
+    },
+    {
+      "path": "inputs/cases/cosignature_other_size/bundle/checkpoint.note",
+      "sha256": "1a7cc86408e6c90bb0f1e1d0453aff0006f36be817b70d53c08dcf0cf45041ab",
+      "bytes": 381
+    },
+    {
+      "path": "inputs/cases/cosignature_other_size/bundle/evidence.json",
+      "sha256": "5ca1b23a3af4057e01bbfbe55dda6420a319efacff89f612bc702bd91ecb4409",
+      "bytes": 803
+    },
+    {
+      "path": "inputs/cases/cosignature_other_size/bundle/evidence.json.sig",
+      "sha256": "94c4baffb9bd7e13f376aaa0900f30f2345b1497e2ad24e18eb790a9124db0af",
+      "bytes": 189
+    },
+    {
+      "path": "inputs/cases/cosignature_other_size/bundle/receipts.jsonl",
+      "sha256": "9df5c764579ef9464032019466736394ed6d7917db2cd729b5bfb98fba414329",
+      "bytes": 406
+    },
+    {
+      "path": "inputs/cases/cosignature_other_size/bundle/rows.jsonl",
+      "sha256": "7d0f151af2d5c231579afd5b648e415c1ab03f522c2a41e092fcc1392cae17c4",
+      "bytes": 4278
+    },
+    {
+      "path": "inputs/cases/cosignature_other_size/policy.txt",
+      "sha256": "5fe4ee76675bf683f9c499fc04e241ca48851c6d19a8e6cb94b015db33cf1564",
+      "bytes": 110
+    },
+    {
+      "path": "inputs/cases/cut_back_to_witnessed_head_no_new_append/scenario.json",
+      "sha256": "cd8190b8816a7c3cc496c7c9ae977c183c486f9d19eb2690f44b813227fde0ea",
+      "bytes": 2701
+    },
+    {
+      "path": "inputs/cases/cut_back_to_witnessed_head_quorum_met_without_flag/bundle/checkpoint.note",
+      "sha256": "6f346c64aa663dc51835c334bef7e48352ae7bf22be3366113f813d71f4b3553",
+      "bytes": 381
+    },
+    {
+      "path": "inputs/cases/cut_back_to_witnessed_head_quorum_met_without_flag/bundle/evidence.json",
+      "sha256": "7d89af2154aec142ee4ed0a1dee0516ac6b91f8f222097fc41e42de1e4c39b7e",
+      "bytes": 803
+    },
+    {
+      "path": "inputs/cases/cut_back_to_witnessed_head_quorum_met_without_flag/bundle/evidence.json.sig",
+      "sha256": "7371e47994ce7e6616791acdac53cb781a5795889fbeb86df7eb67c6a58b96b6",
+      "bytes": 189
+    },
+    {
+      "path": "inputs/cases/cut_back_to_witnessed_head_quorum_met_without_flag/bundle/receipts.jsonl",
+      "sha256": "9df5c764579ef9464032019466736394ed6d7917db2cd729b5bfb98fba414329",
+      "bytes": 406
+    },
+    {
+      "path": "inputs/cases/cut_back_to_witnessed_head_quorum_met_without_flag/bundle/rows.jsonl",
+      "sha256": "aedb359c6bfbfe81ebb238fec9809f43f42bb48a400160c5852bf757d5d98e76",
+      "bytes": 2543
+    },
+    {
+      "path": "inputs/cases/cut_back_to_witnessed_head_quorum_met_without_flag/policy.txt",
+      "sha256": "5fe4ee76675bf683f9c499fc04e241ca48851c6d19a8e6cb94b015db33cf1564",
+      "bytes": 110
+    },
+    {
+      "path": "inputs/cases/dual_key_witness_one_pointer/scenario.json",
+      "sha256": "4385f4588ab25a0f721503fa50e5b88d6471d216f37c5f5774c7bc155f75447a",
+      "bytes": 7357
+    },
+    {
+      "path": "inputs/cases/duplicate_line/scenario.json",
+      "sha256": "d85df5b813ccd78806b7642c7aadd5a9149300d9bd7453fa961e1c24714b3c34",
+      "bytes": 2633
+    },
+    {
+      "path": "inputs/cases/ed25519_cosignature_vectors/vectors.json",
+      "sha256": "3732b055074504a6c2b296d5e5131e7f9c66d28e010301d483bbc78fd6e77930",
+      "bytes": 7055
+    },
+    {
+      "path": "inputs/cases/ed25519_forged_group_all_fails/bundle/checkpoint.note",
+      "sha256": "5fc37b90e7729cba7d9de1b5388aaeb96a00daae0d40ce4471e22a0e59e33dab",
+      "bytes": 381
+    },
+    {
+      "path": "inputs/cases/ed25519_forged_group_all_fails/bundle/evidence.json",
+      "sha256": "f2d2773f3accf3c8ee85b4f37856580191eda1ef41371b9d09a9d4cf8e687a9c",
+      "bytes": 803
+    },
+    {
+      "path": "inputs/cases/ed25519_forged_group_all_fails/bundle/evidence.json.sig",
+      "sha256": "c5860a0f8f6f0ea36163d4541ed12cff01cc57e9b6df46e41f39092b5ef057df",
+      "bytes": 189
+    },
+    {
+      "path": "inputs/cases/ed25519_forged_group_all_fails/bundle/receipts.jsonl",
+      "sha256": "9df5c764579ef9464032019466736394ed6d7917db2cd729b5bfb98fba414329",
+      "bytes": 406
+    },
+    {
+      "path": "inputs/cases/ed25519_forged_group_all_fails/bundle/rows.jsonl",
+      "sha256": "7d0f151af2d5c231579afd5b648e415c1ab03f522c2a41e092fcc1392cae17c4",
+      "bytes": 4278
+    },
+    {
+      "path": "inputs/cases/ed25519_forged_group_all_fails/policy.txt",
+      "sha256": "7fab17134ed91c61bf344159d1e2edf9a9cfaa79ca348e87dab5eca5af20c853",
+      "bytes": 1969
+    },
+    {
+      "path": "inputs/cases/export_ask_one_post_only/scenario.json",
+      "sha256": "9145ae7399d8137c1c06bb54ee3d0ae8e8c2ada53ec21a7e8e02b00c698e4743",
+      "bytes": 2357
+    },
+    {
+      "path": "inputs/cases/export_wait_bounded_with_stuck_worker/scenario.json",
+      "sha256": "7189581ea82ebdeea3092f8bb50cbd914cf8061c0bfd9b18ed3dddfa0ab3427b",
+      "bytes": 2320
+    },
+    {
+      "path": "inputs/cases/four_oh_nine_forever_no_spin/scenario.json",
+      "sha256": "a03e53adae5f6f74fa3dd40408066a12e88c8353b955df78dd7051445e9be4e6",
+      "bytes": 2916
+    },
+    {
+      "path": "inputs/cases/host_key_as_witness_refused_at_boot/scenario.json",
+      "sha256": "7ed1610fc0459f1db85e76adf85b7ca6efde7b3b32369f0b8a406d18e1a3bf2d",
+      "bytes": 4245
+    },
+    {
+      "path": "inputs/cases/hung_dns_name_of_two_witnesses/scenario.json",
+      "sha256": "d5cd02d1db67e52bef6b4d4f3f6b3466b12de6e56e55e640f40c807ff9e92582",
+      "bytes": 3744
+    },
+    {
+      "path": "inputs/cases/hung_witness_does_not_delay_heads/scenario.json",
+      "sha256": "1af0e2dfde73de906254bf44ea8aad5e79cd0f3d455a5433ab844de840690d9a",
+      "bytes": 3746
+    },
+    {
+      "path": "inputs/cases/import_409_body/response.txt",
+      "sha256": "06e9d52c1720fca412803e3b07c4b228ff113e303f4c7ab94665319d832bbfb7",
+      "bytes": 2
+    },
+    {
+      "path": "inputs/cases/import_409_body/scenario.json",
+      "sha256": "79685813d7f02623817d9276ee4cbf36a901f551b2307cc843067006540e0a1e",
+      "bytes": 2760
+    },
+    {
+      "path": "inputs/cases/import_empty/response.txt",
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "bytes": 0
+    },
+    {
+      "path": "inputs/cases/import_empty/scenario.json",
+      "sha256": "a66c64f268ae1dcbd6d72c91a08d4d8ce6fccecd97260645bddc696208ea8818",
+      "bytes": 2164
+    },
+    {
+      "path": "inputs/cases/import_flipped_bit/response.txt",
+      "sha256": "8ba7a0cbad6904827314c64f025e6f0143feef1ee5bb9d5d76cae27b2af91c31",
+      "bytes": 144
+    },
+    {
+      "path": "inputs/cases/import_flipped_bit/scenario.json",
+      "sha256": "a66c64f268ae1dcbd6d72c91a08d4d8ce6fccecd97260645bddc696208ea8818",
+      "bytes": 2164
+    },
+    {
+      "path": "inputs/cases/import_ok/response.txt",
+      "sha256": "53498fa4ca8f7819fa57613a97978430fece77c6a52c7373470b98112ce68da3",
+      "bytes": 144
+    },
+    {
+      "path": "inputs/cases/import_ok/scenario.json",
+      "sha256": "11fe59ab2ecf34b449b3f84530147a90f9333401f33118c5736af8c059d97729",
+      "bytes": 2417
+    },
+    {
+      "path": "inputs/cases/import_other_origin/request.txt",
+      "sha256": "f5b6681bc66fbc847cc435ce9a11882a6e8551b83ba29d963ec10c178d6957a0",
+      "bytes": 244
+    },
+    {
+      "path": "inputs/cases/import_other_origin/response.txt",
+      "sha256": "779a2d36927daa169bbb1f426629e58ee4007954e0f072023ce5cb8e248a5690",
+      "bytes": 144
+    },
+    {
+      "path": "inputs/cases/import_other_origin/scenario.json",
+      "sha256": "040a79fc6a5a5b514d693fe877ad9844bf58dec9e970eb3415d9ea6d5f6557cf",
+      "bytes": 2177
+    },
+    {
+      "path": "inputs/cases/import_other_size/request.txt",
+      "sha256": "5d54f3cd27d37b56073b74f6d40bdddad42e2493041c6eac848a7da4c935f0c5",
+      "bytes": 244
+    },
+    {
+      "path": "inputs/cases/import_other_size/response.txt",
+      "sha256": "0d8e3b6be15bee97bb42c0d7eca87315a8cb59124b7cb7223cec1fe3a491a005",
+      "bytes": 144
+    },
+    {
+      "path": "inputs/cases/import_other_size/scenario.json",
+      "sha256": "2514740de70d77bb26d61b06ed77a439e8a8eaa1d94a0bd125ee7b1eb8453d0d",
+      "bytes": 2430
+    },
+    {
+      "path": "inputs/cases/import_replay_older/response.txt",
+      "sha256": "a63e106865d92a6dc074f1f61a82e090c8b81b5828643a040c8e388d3ca7302e",
+      "bytes": 144
+    },
+    {
+      "path": "inputs/cases/import_replay_older/scenario.json",
+      "sha256": "ca3f57970c9d45f36007383777c2eae23f9f5f8344490a3f6ee098fbca275fc5",
+      "bytes": 2760
+    },
+    {
+      "path": "inputs/cases/import_unknown_key/response.txt",
+      "sha256": "22761797fd20f1a476e52a90af348ab3c9a27ef83c76f761635d514a755680cc",
+      "bytes": 284
+    },
+    {
+      "path": "inputs/cases/import_unknown_key/scenario.json",
+      "sha256": "a66c64f268ae1dcbd6d72c91a08d4d8ce6fccecd97260645bddc696208ea8818",
+      "bytes": 2164
+    },
+    {
+      "path": "inputs/cases/k_of_n_met/bundle/checkpoint.note",
+      "sha256": "43c94da021cbb26914c0d5d90e7d44d1a5b47d71a7107b3b84607df6c8f97f58",
+      "bytes": 527
+    },
+    {
+      "path": "inputs/cases/k_of_n_met/bundle/evidence.json",
+      "sha256": "5d27a8ef60735c5e25d0081baa93875ef187a853e11cc328c71d2e6b530db96f",
+      "bytes": 803
+    },
+    {
+      "path": "inputs/cases/k_of_n_met/bundle/evidence.json.sig",
+      "sha256": "698bc34dfea9923962baa46820397e4a75492fdd1cfd25f7ab95befa348abecb",
+      "bytes": 189
+    },
+    {
+      "path": "inputs/cases/k_of_n_met/bundle/receipts.jsonl",
+      "sha256": "9df5c764579ef9464032019466736394ed6d7917db2cd729b5bfb98fba414329",
+      "bytes": 406
+    },
+    {
+      "path": "inputs/cases/k_of_n_met/bundle/rows.jsonl",
+      "sha256": "7d0f151af2d5c231579afd5b648e415c1ab03f522c2a41e092fcc1392cae17c4",
+      "bytes": 4278
+    },
+    {
+      "path": "inputs/cases/k_of_n_met/policy.txt",
+      "sha256": "f2ccf1fd741f6de2a33d674299320c22c08b4f008726a34b4f8d6ddffbcc46af",
+      "bytes": 334
+    },
+    {
+      "path": "inputs/cases/key_id_vectors_type_0x04_0x06/vectors.json",
+      "sha256": "412c5e52ed3b51c1c4822a0701b9006884902e8ba1c8843a4ef5bfce2fb998ad",
+      "bytes": 6276
+    },
+    {
+      "path": "inputs/cases/key_rejected_403/scenario.json",
+      "sha256": "44bcf1f6bcb833850242dbf8a86967351dc75ead18e5dcda0c632609fed4dd62",
+      "bytes": 2130
+    },
+    {
+      "path": "inputs/cases/line_for_other_size/scenario.json",
+      "sha256": "b8382e836009e5aa8016a50574bc9cc7130ede5c76699e9f087b00aeeed0dd38",
+      "bytes": 2275
+    },
+    {
+      "path": "inputs/cases/line_wrong_length/bundle/checkpoint.note",
+      "sha256": "7ed0dc6bc5d5fc0f53240391c0c727b81097390335cfaa03283eb9fcecdd1324",
+      "bytes": 377
+    },
+    {
+      "path": "inputs/cases/line_wrong_length/bundle/evidence.json",
+      "sha256": "653d67350ecd4e32caa9756edca6af1f73db92e3961915ab49e050c53f5d93c2",
+      "bytes": 803
+    },
+    {
+      "path": "inputs/cases/line_wrong_length/bundle/evidence.json.sig",
+      "sha256": "07fc57bf8472ea411484ae21a18633b149e30590f18d5e826a776e0c2a0a0263",
+      "bytes": 189
+    },
+    {
+      "path": "inputs/cases/line_wrong_length/bundle/receipts.jsonl",
+      "sha256": "9df5c764579ef9464032019466736394ed6d7917db2cd729b5bfb98fba414329",
+      "bytes": 406
+    },
+    {
+      "path": "inputs/cases/line_wrong_length/bundle/rows.jsonl",
+      "sha256": "7d0f151af2d5c231579afd5b648e415c1ab03f522c2a41e092fcc1392cae17c4",
+      "bytes": 4278
+    },
+    {
+      "path": "inputs/cases/line_wrong_length/policy.txt",
+      "sha256": "5fe4ee76675bf683f9c499fc04e241ca48851c6d19a8e6cb94b015db33cf1564",
+      "bytes": 110
+    },
+    {
+      "path": "inputs/cases/manifest_v1_unchanged_when_ml_dsa_off/bundle/checkpoint.note",
+      "sha256": "6ad1eb02f584b287ddab0f8b74bf496818fec56a995440be323c0260b335c261",
+      "bytes": 238
+    },
+    {
+      "path": "inputs/cases/manifest_v1_unchanged_when_ml_dsa_off/bundle/evidence.json",
+      "sha256": "663346991e3b9649ab20a3c2571bfe066a22dc65560ce6d4e055a22d37feff0b",
+      "bytes": 939
+    },
+    {
+      "path": "inputs/cases/manifest_v1_unchanged_when_ml_dsa_off/bundle/evidence.json.sig",
+      "sha256": "ee221ae3ea3c2bdfb96bb69da8b898f6c15720f697f0de9e853b575e89bce4e2",
+      "bytes": 189
+    },
+    {
+      "path": "inputs/cases/manifest_v1_unchanged_when_ml_dsa_off/bundle/manifests/0000000001.manifest.json",
+      "sha256": "a922379c6dfc39aad566a5c38b7d819fe6b7fd313fb1168fc7d4a351f534df3d",
+      "bytes": 1098
+    },
+    {
+      "path": "inputs/cases/manifest_v1_unchanged_when_ml_dsa_off/bundle/receipts.jsonl",
+      "sha256": "c83742de6beb530d7a4df962d676c61612451d573eba2dc4708bfdd9074a33d1",
+      "bytes": 991
+    },
+    {
+      "path": "inputs/cases/manifest_v1_unchanged_when_ml_dsa_off/bundle/rows.jsonl",
+      "sha256": "96ed26c56e0a1af53948e212f37281353c29d2aff9b20da3e9dd17d39d522cc6",
+      "bytes": 1942
+    },
+    {
+      "path": "inputs/cases/manifest_v2_entry_stripped_under_requirement/bundle/checkpoint.note",
+      "sha256": "a6985b5ed2bb193f61c8364ed3d33ecd18175b0f0d3a6f90bf722a0c69086d4d",
+      "bytes": 3533
+    },
+    {
+      "path": "inputs/cases/manifest_v2_entry_stripped_under_requirement/bundle/evidence.json",
+      "sha256": "94e35558786526971d4cb9e13591c12050307365f25222437016d9741a5f0c88",
+      "bytes": 939
+    },
+    {
+      "path": "inputs/cases/manifest_v2_entry_stripped_under_requirement/bundle/evidence.json.sig",
+      "sha256": "57a0449a49ffd866a7b27c5bfb52eb0b9c2763680886368e40ef9ef854413aff",
+      "bytes": 189
+    },
+    {
+      "path": "inputs/cases/manifest_v2_entry_stripped_under_requirement/bundle/manifests/0000000001.manifest.json",
+      "sha256": "8526343fdaca7d681010497306b8e54b200e1baa273c2b935720ea77b606e3e9",
+      "bytes": 803
+    },
+    {
+      "path": "inputs/cases/manifest_v2_entry_stripped_under_requirement/bundle/receipts.jsonl",
+      "sha256": "299121e8e97ccb94c929d8998029daeefdd6d3f2aff01642f893c67c069a147c",
+      "bytes": 991
+    },
+    {
+      "path": "inputs/cases/manifest_v2_entry_stripped_under_requirement/bundle/rows.jsonl",
+      "sha256": "96ed26c56e0a1af53948e212f37281353c29d2aff9b20da3e9dd17d39d522cc6",
+      "bytes": 1942
+    },
+    {
+      "path": "inputs/cases/manifest_v2_ml_dsa_entry/bundle/checkpoint.note",
+      "sha256": "a6985b5ed2bb193f61c8364ed3d33ecd18175b0f0d3a6f90bf722a0c69086d4d",
+      "bytes": 3533
+    },
+    {
+      "path": "inputs/cases/manifest_v2_ml_dsa_entry/bundle/evidence.json",
+      "sha256": "d36c037b7876f2ebcbbf6b66947a28d9a4a425b93ef9d84695c020d00be49166",
+      "bytes": 940
+    },
+    {
+      "path": "inputs/cases/manifest_v2_ml_dsa_entry/bundle/evidence.json.sig",
+      "sha256": "9adbae368be5adc0dcb24cf063ae5f1a78d4f392f8b5c7dcc9843f5c37a86f00",
+      "bytes": 189
+    },
+    {
+      "path": "inputs/cases/manifest_v2_ml_dsa_entry/bundle/manifests/0000000001.manifest.json",
+      "sha256": "f7f24f86d12571302b31f6b8aa907fd63e33a736ac2857c7831d322b26c12e66",
+      "bytes": 5762
+    },
+    {
+      "path": "inputs/cases/manifest_v2_ml_dsa_entry/bundle/receipts.jsonl",
+      "sha256": "5a9fbd281dfc26913292f0210afb4b949c26e4817beb9cfaf76f74eb2d2f2676",
+      "bytes": 991
+    },
+    {
+      "path": "inputs/cases/manifest_v2_ml_dsa_entry/bundle/rows.jsonl",
+      "sha256": "96ed26c56e0a1af53948e212f37281353c29d2aff9b20da3e9dd17d39d522cc6",
+      "bytes": 1942
+    },
+    {
+      "path": "inputs/cases/ml_dsa_44_torchwood_captured_lines/vectors.json",
+      "sha256": "bb931637e3e2b0a476bb5d352945959d568037259d8e2be2e52e8e4d5547f460",
+      "bytes": 51817
+    },
+    {
+      "path": "inputs/cases/ml_dsa_signature_one_bit_flip/bundle/checkpoint.note",
+      "sha256": "4df554c9cbd3f98dee30cd5572aa38848e5170c3027acd658115de6194a8095e",
+      "bytes": 3389
+    },
+    {
+      "path": "inputs/cases/ml_dsa_signature_one_bit_flip/bundle/evidence.json",
+      "sha256": "f1c1aabc7617a3941845202e1d9ce5ea0edad2a349d629dcf77712009d5f813b",
+      "bytes": 804
+    },
+    {
+      "path": "inputs/cases/ml_dsa_signature_one_bit_flip/bundle/evidence.json.sig",
+      "sha256": "d0ecd483a3d0c7e7c7b05407b3f43736a1b281c0aa6fcc9a977a497f2a29c4b9",
+      "bytes": 189
+    },
+    {
+      "path": "inputs/cases/ml_dsa_signature_one_bit_flip/bundle/receipts.jsonl",
+      "sha256": "9df5c764579ef9464032019466736394ed6d7917db2cd729b5bfb98fba414329",
+      "bytes": 406
+    },
+    {
+      "path": "inputs/cases/ml_dsa_signature_one_bit_flip/bundle/rows.jsonl",
+      "sha256": "7d0f151af2d5c231579afd5b648e415c1ab03f522c2a41e092fcc1392cae17c4",
+      "bytes": 4278
+    },
+    {
+      "path": "inputs/cases/ml_dsa_wrong_context/bundle/checkpoint.note",
+      "sha256": "9277ad3e0574324e0fdafa52152f309ba1d1dbd3372c2b1612084301dd2b1429",
+      "bytes": 3389
+    },
+    {
+      "path": "inputs/cases/ml_dsa_wrong_context/bundle/evidence.json",
+      "sha256": "bda27f05e772c503f5855c323adee6561ce3a368a25da57bc4230d9e9db55f64",
+      "bytes": 804
+    },
+    {
+      "path": "inputs/cases/ml_dsa_wrong_context/bundle/evidence.json.sig",
+      "sha256": "36dd652fe48c6417b0a2f93cda23199d06aa530d94e48a179407ae266c28a579",
+      "bytes": 189
+    },
+    {
+      "path": "inputs/cases/ml_dsa_wrong_context/bundle/receipts.jsonl",
+      "sha256": "9df5c764579ef9464032019466736394ed6d7917db2cd729b5bfb98fba414329",
+      "bytes": 406
+    },
+    {
+      "path": "inputs/cases/ml_dsa_wrong_context/bundle/rows.jsonl",
+      "sha256": "7d0f151af2d5c231579afd5b648e415c1ab03f522c2a41e092fcc1392cae17c4",
+      "bytes": 4278
+    },
+    {
+      "path": "inputs/cases/ml_dsa_wrong_length/bundle/checkpoint.note",
+      "sha256": "e70d8bd15e943741dfc78ada9485a616e53bf54d1c51b7c358311c3767e17b46",
+      "bytes": 3532
+    },
+    {
+      "path": "inputs/cases/ml_dsa_wrong_length/bundle/evidence.json",
+      "sha256": "867e13f69369ceeba85a51a56ae99a84b26d4a9cb40b1dd3a6d55c5c5f5033ca",
+      "bytes": 804
+    },
+    {
+      "path": "inputs/cases/ml_dsa_wrong_length/bundle/evidence.json.sig",
+      "sha256": "5c3bb8cec2b60a92c4057b8ceba272455dc0a866edc6db4b8fe11ab7ab8f1961",
+      "bytes": 189
+    },
+    {
+      "path": "inputs/cases/ml_dsa_wrong_length/bundle/receipts.jsonl",
+      "sha256": "9df5c764579ef9464032019466736394ed6d7917db2cd729b5bfb98fba414329",
+      "bytes": 406
+    },
+    {
+      "path": "inputs/cases/ml_dsa_wrong_length/bundle/rows.jsonl",
+      "sha256": "7d0f151af2d5c231579afd5b648e415c1ab03f522c2a41e092fcc1392cae17c4",
+      "bytes": 4278
+    },
+    {
+      "path": "inputs/cases/mldsa_and_ed25519_group_all/bundle/checkpoint.note",
+      "sha256": "0de1b9251f401ae74b129a507e18649ccd39a2860de6b84870166fd54625f1e5",
+      "bytes": 3665
+    },
+    {
+      "path": "inputs/cases/mldsa_and_ed25519_group_all/bundle/evidence.json",
+      "sha256": "c9e9cac6f80775a6859cdf47c905e59febcfc0f44cb17017040a1733b55eac14",
+      "bytes": 804
+    },
+    {
+      "path": "inputs/cases/mldsa_and_ed25519_group_all/bundle/evidence.json.sig",
+      "sha256": "4e9e08b153ea3be71ab6c3728aa7629494e29428997f18864fe0b878105406a4",
+      "bytes": 189
+    },
+    {
+      "path": "inputs/cases/mldsa_and_ed25519_group_all/bundle/receipts.jsonl",
+      "sha256": "9df5c764579ef9464032019466736394ed6d7917db2cd729b5bfb98fba414329",
+      "bytes": 406
+    },
+    {
+      "path": "inputs/cases/mldsa_and_ed25519_group_all/bundle/rows.jsonl",
+      "sha256": "7d0f151af2d5c231579afd5b648e415c1ab03f522c2a41e092fcc1392cae17c4",
+      "bytes": 4278
+    },
+    {
+      "path": "inputs/cases/mldsa_and_ed25519_group_all/policy.txt",
+      "sha256": "7fab17134ed91c61bf344159d1e2edf9a9cfaa79ca348e87dab5eca5af20c853",
+      "bytes": 1969
+    },
+    {
+      "path": "inputs/cases/mldsa_witness_met/bundle/checkpoint.note",
+      "sha256": "0a760d8a5b9adf378d2f1398ef1d35981b62d071ccf6f54197e7c69663097cd6",
+      "bytes": 3521
+    },
+    {
+      "path": "inputs/cases/mldsa_witness_met/bundle/evidence.json",
+      "sha256": "aabf58e23664c4ba20fca4de45db6751ec21efb957531de4d5aa613fbce7ba89",
+      "bytes": 804
+    },
+    {
+      "path": "inputs/cases/mldsa_witness_met/bundle/evidence.json.sig",
+      "sha256": "14e46c9f070b7f3f966fc0e11aeda4d37f9a829a1a4e4a127f0b6f5fc02c110f",
+      "bytes": 189
+    },
+    {
+      "path": "inputs/cases/mldsa_witness_met/bundle/receipts.jsonl",
+      "sha256": "9df5c764579ef9464032019466736394ed6d7917db2cd729b5bfb98fba414329",
+      "bytes": 406
+    },
+    {
+      "path": "inputs/cases/mldsa_witness_met/bundle/rows.jsonl",
+      "sha256": "7d0f151af2d5c231579afd5b648e415c1ab03f522c2a41e092fcc1392cae17c4",
+      "bytes": 4278
+    },
+    {
+      "path": "inputs/cases/mldsa_witness_met/policy.txt",
+      "sha256": "47fcbac92516535d6b32bdb5cf13750e34128955dd79831da815bb0698504916",
+      "bytes": 1818
+    },
+    {
+      "path": "inputs/cases/nested_groups_met/bundle/checkpoint.note",
+      "sha256": "be036bc184bfd10c6305926d555f002a1c5885a154418df776e3d75a72ad646c",
+      "bytes": 672
+    },
+    {
+      "path": "inputs/cases/nested_groups_met/bundle/evidence.json",
+      "sha256": "85e655d29afb9f5ab1977763344cc05d781fe79231a5bdce705f48949093170c",
+      "bytes": 803
+    },
+    {
+      "path": "inputs/cases/nested_groups_met/bundle/evidence.json.sig",
+      "sha256": "9329bd7a6cd19e501920536321d526c2173ece4e2c92b9aad0b291c13391d49d",
+      "bytes": 189
+    },
+    {
+      "path": "inputs/cases/nested_groups_met/bundle/receipts.jsonl",
+      "sha256": "9df5c764579ef9464032019466736394ed6d7917db2cd729b5bfb98fba414329",
+      "bytes": 406
+    },
+    {
+      "path": "inputs/cases/nested_groups_met/bundle/rows.jsonl",
+      "sha256": "7d0f151af2d5c231579afd5b648e415c1ab03f522c2a41e092fcc1392cae17c4",
+      "bytes": 4278
+    },
+    {
+      "path": "inputs/cases/nested_groups_met/policy.txt",
+      "sha256": "e030e14947886c1d763fd5d4423613154f82fe713bcc05adb11ef97ab63925fa",
+      "bytes": 458
+    },
+    {
+      "path": "inputs/cases/no_witness_configured_status/scenario.json",
+      "sha256": "d9c9f490f300fca2a868464ea03378804cf0e6bb32c2bd353dbc7fc5e7edaf74",
+      "bytes": 1540
+    },
+    {
+      "path": "inputs/cases/not_met_one_of_two/bundle/checkpoint.note",
+      "sha256": "5fc37b90e7729cba7d9de1b5388aaeb96a00daae0d40ce4471e22a0e59e33dab",
+      "bytes": 381
+    },
+    {
+      "path": "inputs/cases/not_met_one_of_two/bundle/evidence.json",
+      "sha256": "f2d2773f3accf3c8ee85b4f37856580191eda1ef41371b9d09a9d4cf8e687a9c",
+      "bytes": 803
+    },
+    {
+      "path": "inputs/cases/not_met_one_of_two/bundle/evidence.json.sig",
+      "sha256": "c5860a0f8f6f0ea36163d4541ed12cff01cc57e9b6df46e41f39092b5ef057df",
+      "bytes": 189
+    },
+    {
+      "path": "inputs/cases/not_met_one_of_two/bundle/receipts.jsonl",
+      "sha256": "9df5c764579ef9464032019466736394ed6d7917db2cd729b5bfb98fba414329",
+      "bytes": 406
+    },
+    {
+      "path": "inputs/cases/not_met_one_of_two/bundle/rows.jsonl",
+      "sha256": "7d0f151af2d5c231579afd5b648e415c1ab03f522c2a41e092fcc1392cae17c4",
+      "bytes": 4278
+    },
+    {
+      "path": "inputs/cases/not_met_one_of_two/policy.txt",
+      "sha256": "7200c741a8e2c1a220e66e3dcd4707e56f325fe9384c44ee0da646baa649c5ad",
+      "bytes": 233
+    },
+    {
+      "path": "inputs/cases/note_at_the_document_limit/bundle/checkpoint.note",
+      "sha256": "d1a44d333a9be5c1aeb8fc7dd6fa2332cb16f3f2bfc00b0a19d231ea88c5a3ca",
+      "bytes": 1048576
+    },
+    {
+      "path": "inputs/cases/note_at_the_document_limit/bundle/evidence.json",
+      "sha256": "a0983ea993adc2e11ef65ca96f10d26339c89595a016b9be9b78c011a13dceda",
+      "bytes": 807
+    },
+    {
+      "path": "inputs/cases/note_at_the_document_limit/bundle/evidence.json.sig",
+      "sha256": "455bc10ed9d0bd3c5f5a64cc1057e6fce83538eeccaa59ba141905a87f3b3ec3",
+      "bytes": 189
+    },
+    {
+      "path": "inputs/cases/note_at_the_document_limit/bundle/receipts.jsonl",
+      "sha256": "9df5c764579ef9464032019466736394ed6d7917db2cd729b5bfb98fba414329",
+      "bytes": 406
+    },
+    {
+      "path": "inputs/cases/note_at_the_document_limit/bundle/rows.jsonl",
+      "sha256": "7d0f151af2d5c231579afd5b648e415c1ab03f522c2a41e092fcc1392cae17c4",
+      "bytes": 4278
+    },
+    {
+      "path": "inputs/cases/note_at_the_document_limit/policy.txt",
+      "sha256": "5fe4ee76675bf683f9c499fc04e241ca48851c6d19a8e6cb94b015db33cf1564",
+      "bytes": 110
+    },
+    {
+      "path": "inputs/cases/note_with_64_lines_32_dual_key_witnesses/bundle/checkpoint.note",
+      "sha256": "eee251350abc78124119e3e9a6ba0f8a450a5a8030368132fc4bc69064bd9054",
+      "bytes": 109613
+    },
+    {
+      "path": "inputs/cases/note_with_64_lines_32_dual_key_witnesses/bundle/evidence.json",
+      "sha256": "aca4e1a14e68633fc93475d967e82213473a8a4eeb5033a29d36686fcbaa16f0",
+      "bytes": 806
+    },
+    {
+      "path": "inputs/cases/note_with_64_lines_32_dual_key_witnesses/bundle/evidence.json.sig",
+      "sha256": "d1426dd5b60a222406480859d475baa1bcd8f2fb6138f3e5946a4eef888f5abe",
+      "bytes": 189
+    },
+    {
+      "path": "inputs/cases/note_with_64_lines_32_dual_key_witnesses/bundle/receipts.jsonl",
+      "sha256": "9df5c764579ef9464032019466736394ed6d7917db2cd729b5bfb98fba414329",
+      "bytes": 406
+    },
+    {
+      "path": "inputs/cases/note_with_64_lines_32_dual_key_witnesses/bundle/rows.jsonl",
+      "sha256": "7d0f151af2d5c231579afd5b648e415c1ab03f522c2a41e092fcc1392cae17c4",
+      "bytes": 4278
+    },
+    {
+      "path": "inputs/cases/note_with_64_lines_32_dual_key_witnesses/policy.txt",
+      "sha256": "e6f8bf6f97a8644fd6405058ce2c85f1c4bb1bf509b0e574af6edbeec36305a1",
+      "bytes": 30557
+    },
+    {
+      "path": "inputs/cases/offline_commands_open_no_socket/response.txt",
+      "sha256": "53498fa4ca8f7819fa57613a97978430fece77c6a52c7373470b98112ce68da3",
+      "bytes": 144
+    },
+    {
+      "path": "inputs/cases/offline_commands_open_no_socket/scenario.json",
+      "sha256": "f31cdcc6ac82ac4093288ddf32370456f39387194c35ace93846942dcffaf79f",
+      "bytes": 2510
+    },
+    {
+      "path": "inputs/cases/old_size_inside_expired_block/scenario.json",
+      "sha256": "f6a2394d3204ee40e4735418d3de2625828688b2f658414c5d0a24ebd1dbf891",
+      "bytes": 3002
+    },
+    {
+      "path": "inputs/cases/origin_unknown_404/scenario.json",
+      "sha256": "fa1ad981c246f80736fcd43233a0e9b48bb3eafde2457a50f6de4cbcbd3f25c4",
+      "bytes": 2130
+    },
+    {
+      "path": "inputs/cases/pinned_checkpoint_survives_prune/scenario.json",
+      "sha256": "a8aba559e74a4c5c779b2695ac23ad73633a14dfc4e7bb9b497099a05a078448",
+      "bytes": 5235
+    },
+    {
+      "path": "inputs/cases/policy_absent_unchanged/bundle/checkpoint.note",
+      "sha256": "93f20895f78cfe952eca4e6e6e319b9d5be6cc55e9d12aaea7848f8af0bd20d3",
+      "bytes": 525
+    },
+    {
+      "path": "inputs/cases/policy_absent_unchanged/bundle/evidence.json",
+      "sha256": "1ec3e575ba201c11599d050540debd57d7165a00675dc59df4e5854d07b8ca34",
+      "bytes": 803
+    },
+    {
+      "path": "inputs/cases/policy_absent_unchanged/bundle/evidence.json.sig",
+      "sha256": "8128fb77c00ca4f3dadc20a228631949b1266e20d8e646ef0fa9a0617a98d312",
+      "bytes": 189
+    },
+    {
+      "path": "inputs/cases/policy_absent_unchanged/bundle/receipts.jsonl",
+      "sha256": "9df5c764579ef9464032019466736394ed6d7917db2cd729b5bfb98fba414329",
+      "bytes": 406
+    },
+    {
+      "path": "inputs/cases/policy_absent_unchanged/bundle/rows.jsonl",
+      "sha256": "7d0f151af2d5c231579afd5b648e415c1ab03f522c2a41e092fcc1392cae17c4",
+      "bytes": 4278
+    },
+    {
+      "path": "inputs/cases/policy_comments_tabs_opaque_names/bundle/checkpoint.note",
+      "sha256": "03eeda96552c2c3faec82e9516f034243458fb1ab45dcb83f2b7c2ddce6e9c33",
+      "bytes": 525
+    },
+    {
+      "path": "inputs/cases/policy_comments_tabs_opaque_names/bundle/evidence.json",
+      "sha256": "2d1551eea4d7426bd3653554dca943bb14a1388ea484aa9bd46436eb519efd48",
+      "bytes": 803
+    },
+    {
+      "path": "inputs/cases/policy_comments_tabs_opaque_names/bundle/evidence.json.sig",
+      "sha256": "284353d2e1211c4a44defc39b49bbe585b84a107c77c94ab86d54921cbcb0b7f",
+      "bytes": 189
+    },
+    {
+      "path": "inputs/cases/policy_comments_tabs_opaque_names/bundle/receipts.jsonl",
+      "sha256": "9df5c764579ef9464032019466736394ed6d7917db2cd729b5bfb98fba414329",
+      "bytes": 406
+    },
+    {
+      "path": "inputs/cases/policy_comments_tabs_opaque_names/bundle/rows.jsonl",
+      "sha256": "7d0f151af2d5c231579afd5b648e415c1ab03f522c2a41e092fcc1392cae17c4",
+      "bytes": 4278
+    },
+    {
+      "path": "inputs/cases/policy_comments_tabs_opaque_names/policy.txt",
+      "sha256": "cd6a00c95c67d616ddbacee0544a75d0bc756d989d0a7cc8e1c36d94791bbe7f",
+      "bytes": 387
+    },
+    {
+      "path": "inputs/cases/policy_dup_key/bundle/checkpoint.note",
+      "sha256": "5fc37b90e7729cba7d9de1b5388aaeb96a00daae0d40ce4471e22a0e59e33dab",
+      "bytes": 381
+    },
+    {
+      "path": "inputs/cases/policy_dup_key/bundle/evidence.json",
+      "sha256": "f2d2773f3accf3c8ee85b4f37856580191eda1ef41371b9d09a9d4cf8e687a9c",
+      "bytes": 803
+    },
+    {
+      "path": "inputs/cases/policy_dup_key/bundle/evidence.json.sig",
+      "sha256": "c5860a0f8f6f0ea36163d4541ed12cff01cc57e9b6df46e41f39092b5ef057df",
+      "bytes": 189
+    },
+    {
+      "path": "inputs/cases/policy_dup_key/bundle/receipts.jsonl",
+      "sha256": "9df5c764579ef9464032019466736394ed6d7917db2cd729b5bfb98fba414329",
+      "bytes": 406
+    },
+    {
+      "path": "inputs/cases/policy_dup_key/bundle/rows.jsonl",
+      "sha256": "7d0f151af2d5c231579afd5b648e415c1ab03f522c2a41e092fcc1392cae17c4",
+      "bytes": 4278
+    },
+    {
+      "path": "inputs/cases/policy_dup_key/policy.txt",
+      "sha256": "02492b9fc2356002e81e559db8bf1a4810aea9b210bef2753033e0f4161e2df8",
+      "bytes": 210
+    },
+    {
+      "path": "inputs/cases/policy_inside_bundle/bundle/checkpoint.note",
+      "sha256": "5fc37b90e7729cba7d9de1b5388aaeb96a00daae0d40ce4471e22a0e59e33dab",
+      "bytes": 381
+    },
+    {
+      "path": "inputs/cases/policy_inside_bundle/bundle/evidence.json",
+      "sha256": "f2d2773f3accf3c8ee85b4f37856580191eda1ef41371b9d09a9d4cf8e687a9c",
+      "bytes": 803
+    },
+    {
+      "path": "inputs/cases/policy_inside_bundle/bundle/evidence.json.sig",
+      "sha256": "c5860a0f8f6f0ea36163d4541ed12cff01cc57e9b6df46e41f39092b5ef057df",
+      "bytes": 189
+    },
+    {
+      "path": "inputs/cases/policy_inside_bundle/bundle/policy.txt",
+      "sha256": "5fe4ee76675bf683f9c499fc04e241ca48851c6d19a8e6cb94b015db33cf1564",
+      "bytes": 110
+    },
+    {
+      "path": "inputs/cases/policy_inside_bundle/bundle/receipts.jsonl",
+      "sha256": "9df5c764579ef9464032019466736394ed6d7917db2cd729b5bfb98fba414329",
+      "bytes": 406
+    },
+    {
+      "path": "inputs/cases/policy_inside_bundle/bundle/rows.jsonl",
+      "sha256": "7d0f151af2d5c231579afd5b648e415c1ab03f522c2a41e092fcc1392cae17c4",
+      "bytes": 4278
+    },
+    {
+      "path": "inputs/cases/policy_line_too_long/bundle/checkpoint.note",
+      "sha256": "5fc37b90e7729cba7d9de1b5388aaeb96a00daae0d40ce4471e22a0e59e33dab",
+      "bytes": 381
+    },
+    {
+      "path": "inputs/cases/policy_line_too_long/bundle/evidence.json",
+      "sha256": "f2d2773f3accf3c8ee85b4f37856580191eda1ef41371b9d09a9d4cf8e687a9c",
+      "bytes": 803
+    },
+    {
+      "path": "inputs/cases/policy_line_too_long/bundle/evidence.json.sig",
+      "sha256": "c5860a0f8f6f0ea36163d4541ed12cff01cc57e9b6df46e41f39092b5ef057df",
+      "bytes": 189
+    },
+    {
+      "path": "inputs/cases/policy_line_too_long/bundle/receipts.jsonl",
+      "sha256": "9df5c764579ef9464032019466736394ed6d7917db2cd729b5bfb98fba414329",
+      "bytes": 406
+    },
+    {
+      "path": "inputs/cases/policy_line_too_long/bundle/rows.jsonl",
+      "sha256": "7d0f151af2d5c231579afd5b648e415c1ab03f522c2a41e092fcc1392cae17c4",
+      "bytes": 4278
+    },
+    {
+      "path": "inputs/cases/policy_line_too_long/policy.txt",
+      "sha256": "2cbf11138e1d357513bf7fefebdc92a4823afeff2a92460df46b7e5938be0a58",
+      "bytes": 1048687
+    },
+    {
+      "path": "inputs/cases/policy_member_in_two_groups_refused/bundle/checkpoint.note",
+      "sha256": "1f26aef40aca7baf4ec400d97eecb918a6200bc5446aec8b7c8046db088c0da8",
+      "bytes": 671
+    },
+    {
+      "path": "inputs/cases/policy_member_in_two_groups_refused/bundle/evidence.json",
+      "sha256": "f2479463906070c8462f83418b670149ff6772391d0a00e8c741d415e08e6d86",
+      "bytes": 803
+    },
+    {
+      "path": "inputs/cases/policy_member_in_two_groups_refused/bundle/evidence.json.sig",
+      "sha256": "346fa84035f10c92ae5c7220af09b5e32146e50fead7e8bc8b9f76a60c2f9cd0",
+      "bytes": 189
+    },
+    {
+      "path": "inputs/cases/policy_member_in_two_groups_refused/bundle/receipts.jsonl",
+      "sha256": "9df5c764579ef9464032019466736394ed6d7917db2cd729b5bfb98fba414329",
+      "bytes": 406
+    },
+    {
+      "path": "inputs/cases/policy_member_in_two_groups_refused/bundle/rows.jsonl",
+      "sha256": "7d0f151af2d5c231579afd5b648e415c1ab03f522c2a41e092fcc1392cae17c4",
+      "bytes": 4278
+    },
+    {
+      "path": "inputs/cases/policy_member_in_two_groups_refused/policy.txt",
+      "sha256": "a28cb673b6755fcf184447ee40ea9b7d93c684ea8a90676931553556b127cba9",
+      "bytes": 371
+    },
+    {
+      "path": "inputs/cases/policy_nesting_of_groups_deep/bundle/checkpoint.note",
+      "sha256": "5fc37b90e7729cba7d9de1b5388aaeb96a00daae0d40ce4471e22a0e59e33dab",
+      "bytes": 381
+    },
+    {
+      "path": "inputs/cases/policy_nesting_of_groups_deep/bundle/evidence.json",
+      "sha256": "f2d2773f3accf3c8ee85b4f37856580191eda1ef41371b9d09a9d4cf8e687a9c",
+      "bytes": 803
+    },
+    {
+      "path": "inputs/cases/policy_nesting_of_groups_deep/bundle/evidence.json.sig",
+      "sha256": "c5860a0f8f6f0ea36163d4541ed12cff01cc57e9b6df46e41f39092b5ef057df",
+      "bytes": 189
+    },
+    {
+      "path": "inputs/cases/policy_nesting_of_groups_deep/bundle/receipts.jsonl",
+      "sha256": "9df5c764579ef9464032019466736394ed6d7917db2cd729b5bfb98fba414329",
+      "bytes": 406
+    },
+    {
+      "path": "inputs/cases/policy_nesting_of_groups_deep/bundle/rows.jsonl",
+      "sha256": "7d0f151af2d5c231579afd5b648e415c1ab03f522c2a41e092fcc1392cae17c4",
+      "bytes": 4278
+    },
+    {
+      "path": "inputs/cases/policy_nesting_of_groups_deep/policy.txt",
+      "sha256": "dc05c6449dc7b3055e30c0f1bf7ab78819ddf05700feb7ff681b5349e46abbe2",
+      "bytes": 41896
+    },
+    {
+      "path": "inputs/cases/policy_quorum_none/bundle/checkpoint.note",
+      "sha256": "5fc37b90e7729cba7d9de1b5388aaeb96a00daae0d40ce4471e22a0e59e33dab",
+      "bytes": 381
+    },
+    {
+      "path": "inputs/cases/policy_quorum_none/bundle/evidence.json",
+      "sha256": "f2d2773f3accf3c8ee85b4f37856580191eda1ef41371b9d09a9d4cf8e687a9c",
+      "bytes": 803
+    },
+    {
+      "path": "inputs/cases/policy_quorum_none/bundle/evidence.json.sig",
+      "sha256": "c5860a0f8f6f0ea36163d4541ed12cff01cc57e9b6df46e41f39092b5ef057df",
+      "bytes": 189
+    },
+    {
+      "path": "inputs/cases/policy_quorum_none/bundle/receipts.jsonl",
+      "sha256": "9df5c764579ef9464032019466736394ed6d7917db2cd729b5bfb98fba414329",
+      "bytes": 406
+    },
+    {
+      "path": "inputs/cases/policy_quorum_none/bundle/rows.jsonl",
+      "sha256": "7d0f151af2d5c231579afd5b648e415c1ab03f522c2a41e092fcc1392cae17c4",
+      "bytes": 4278
+    },
+    {
+      "path": "inputs/cases/policy_quorum_none/policy.txt",
+      "sha256": "1980d90c90f2022e41cdd55c985f8581452e5c467b84124b6e865ff379ac5d18",
+      "bytes": 112
+    },
+    {
+      "path": "inputs/cases/policy_syntax_errors/bundle/checkpoint.note",
+      "sha256": "5fc37b90e7729cba7d9de1b5388aaeb96a00daae0d40ce4471e22a0e59e33dab",
+      "bytes": 381
+    },
+    {
+      "path": "inputs/cases/policy_syntax_errors/bundle/evidence.json",
+      "sha256": "f2d2773f3accf3c8ee85b4f37856580191eda1ef41371b9d09a9d4cf8e687a9c",
+      "bytes": 803
+    },
+    {
+      "path": "inputs/cases/policy_syntax_errors/bundle/evidence.json.sig",
+      "sha256": "c5860a0f8f6f0ea36163d4541ed12cff01cc57e9b6df46e41f39092b5ef057df",
+      "bytes": 189
+    },
+    {
+      "path": "inputs/cases/policy_syntax_errors/bundle/receipts.jsonl",
+      "sha256": "9df5c764579ef9464032019466736394ed6d7917db2cd729b5bfb98fba414329",
+      "bytes": 406
+    },
+    {
+      "path": "inputs/cases/policy_syntax_errors/bundle/rows.jsonl",
+      "sha256": "7d0f151af2d5c231579afd5b648e415c1ab03f522c2a41e092fcc1392cae17c4",
+      "bytes": 4278
+    },
+    {
+      "path": "inputs/cases/policy_syntax_errors/policy.txt",
+      "sha256": "2e05f727ce9a5a8fed2e30ec8e4dae08f675c9dd0f2b8f656a650eeb78d9987e",
+      "bytes": 122
+    },
+    {
+      "path": "inputs/cases/policy_unpinned_log_ignored/bundle/checkpoint.note",
+      "sha256": "4a921db7ded0ac3e8751728844f46286e5873a61cf55f5f7f502d705b0659df0",
+      "bytes": 524
+    },
+    {
+      "path": "inputs/cases/policy_unpinned_log_ignored/bundle/evidence.json",
+      "sha256": "85de7046777e4845c6a87be26f1347bd7d7da7511db393a8242f12c81743874e",
+      "bytes": 803
+    },
+    {
+      "path": "inputs/cases/policy_unpinned_log_ignored/bundle/evidence.json.sig",
+      "sha256": "f125c5e67ff3aef02ed3f1d0f6578a9eee54fd9500793888e79078bf1fa11e40",
+      "bytes": 189
+    },
+    {
+      "path": "inputs/cases/policy_unpinned_log_ignored/bundle/receipts.jsonl",
+      "sha256": "9df5c764579ef9464032019466736394ed6d7917db2cd729b5bfb98fba414329",
+      "bytes": 406
+    },
+    {
+      "path": "inputs/cases/policy_unpinned_log_ignored/bundle/rows.jsonl",
+      "sha256": "7d0f151af2d5c231579afd5b648e415c1ab03f522c2a41e092fcc1392cae17c4",
+      "bytes": 4278
+    },
+    {
+      "path": "inputs/cases/policy_unpinned_log_ignored/policy.txt",
+      "sha256": "0025983e977b3436cc8a9d2973f46c902d2295aaec9fb3f44e01bf05c5d99daa",
+      "bytes": 347
+    },
+    {
+      "path": "inputs/cases/policy_witness_is_host_key_refused/bundle/checkpoint.note",
+      "sha256": "b0ffc1f0d6159904b16ee75d52abb973457e073c562bda00b491607662b1839c",
+      "bytes": 381
+    },
+    {
+      "path": "inputs/cases/policy_witness_is_host_key_refused/bundle/evidence.json",
+      "sha256": "709beb5ccf24c5335230f45c94da8a8af44265e91011837bf8af5f37e9af93ab",
+      "bytes": 803
+    },
+    {
+      "path": "inputs/cases/policy_witness_is_host_key_refused/bundle/evidence.json.sig",
+      "sha256": "194a645418295debf533c1f6b68e34c54f8924c8211de28272f15d1b2560974f",
+      "bytes": 189
+    },
+    {
+      "path": "inputs/cases/policy_witness_is_host_key_refused/bundle/receipts.jsonl",
+      "sha256": "9df5c764579ef9464032019466736394ed6d7917db2cd729b5bfb98fba414329",
+      "bytes": 406
+    },
+    {
+      "path": "inputs/cases/policy_witness_is_host_key_refused/bundle/rows.jsonl",
+      "sha256": "7d0f151af2d5c231579afd5b648e415c1ab03f522c2a41e092fcc1392cae17c4",
+      "bytes": 4278
+    },
+    {
+      "path": "inputs/cases/policy_witness_is_host_key_refused/policy.txt",
+      "sha256": "dc52b98675200b76a5e416a0def621a65a05057246c16ec9852a3d5953e168be",
+      "bytes": 110
+    },
+    {
+      "path": "inputs/cases/policy_witness_named_by_origin_refused/bundle/checkpoint.note",
+      "sha256": "406f48cabef9b601d7eec723b1e24271c212ba507159bd6a71f8d50fa9854e72",
+      "bytes": 392
+    },
+    {
+      "path": "inputs/cases/policy_witness_named_by_origin_refused/bundle/evidence.json",
+      "sha256": "75b22fff0cda3a98d872291973602f0aaa5888f1389cf15e538cb9edcbc336f1",
+      "bytes": 803
+    },
+    {
+      "path": "inputs/cases/policy_witness_named_by_origin_refused/bundle/evidence.json.sig",
+      "sha256": "d4b688efd9e7bdf0d3aea9d48a2f041ee956d727a81c7a7c55ad369ae924ea4f",
+      "bytes": 189
+    },
+    {
+      "path": "inputs/cases/policy_witness_named_by_origin_refused/bundle/receipts.jsonl",
+      "sha256": "9df5c764579ef9464032019466736394ed6d7917db2cd729b5bfb98fba414329",
+      "bytes": 406
+    },
+    {
+      "path": "inputs/cases/policy_witness_named_by_origin_refused/bundle/rows.jsonl",
+      "sha256": "7d0f151af2d5c231579afd5b648e415c1ab03f522c2a41e092fcc1392cae17c4",
+      "bytes": 4278
+    },
+    {
+      "path": "inputs/cases/policy_witness_named_by_origin_refused/policy.txt",
+      "sha256": "437969182e935043eee2cab48123151f4b7948e083f9ba038a4b905045f93c50",
+      "bytes": 121
+    },
+    {
+      "path": "inputs/cases/proof_checkpoint_tampered/row.tlog-proof",
+      "sha256": "0dc45ba5e8a74cb5efd180285bb0fd01222e76ed2790c390cc92b54286539a86",
+      "bytes": 1323
+    },
+    {
+      "path": "inputs/cases/proof_cosignature_missing_under_policy/policy.txt",
+      "sha256": "5fe4ee76675bf683f9c499fc04e241ca48851c6d19a8e6cb94b015db33cf1564",
+      "bytes": 110
+    },
+    {
+      "path": "inputs/cases/proof_cosignature_missing_under_policy/row.tlog-proof",
+      "sha256": "25016fa2348f9bec68589af21db62fe1a53434fc6cf6f7627ece06547fb7d8cb",
+      "bytes": 1323
+    },
+    {
+      "path": "inputs/cases/proof_extra_not_base64/row.tlog-proof",
+      "sha256": "2a818d811012107323a631d1914b523dbfe303b8f081648dced251c918ea22ef",
+      "bytes": 422
+    },
+    {
+      "path": "inputs/cases/proof_for_row_in_gap_refused/row.tlog-proof",
+      "sha256": "5fce4c5f5921aa6476e33bd5070d904235da4af29b985678530c8c9e968f08ba",
+      "bytes": 779
+    },
+    {
+      "path": "inputs/cases/proof_for_scrubbed_row/row.tlog-proof",
+      "sha256": "fa27c91bbc0ba66e4e08797575861b06b298dde33e80735dca41310ee612fcd3",
+      "bytes": 1135
+    },
+    {
+      "path": "inputs/cases/proof_over_63_lines/scenario.json",
+      "sha256": "58507ff35a04ca5187c16baeb74bd8712f3ed4ef79bce5daa8deb6e36600deeb",
+      "bytes": 5715
+    },
+    {
+      "path": "inputs/cases/proof_record_tampered/row.tlog-proof",
+      "sha256": "7f5278bd165bce17083ba2aaa7d01f0a19d9cd769b6e32b4a3f4d574c3fc0e5b",
+      "bytes": 1323
+    },
+    {
+      "path": "inputs/cases/proof_self_verified_before_post/scenario.json",
+      "sha256": "7a83acbc952ffd349a8fd425945a4fe253502f70e3de306c2a3fd69b6e8adc31",
+      "bytes": 2789
+    },
+    {
+      "path": "inputs/cases/proof_too_long/row.tlog-proof",
+      "sha256": "9a75e5f9da0a41ce1742a4943a775b8063c75c7dede041459615a87f1a85da2f",
+      "bytes": 4068
+    },
+    {
+      "path": "inputs/cases/proof_valid_unwitnessed/row.tlog-proof",
+      "sha256": "25016fa2348f9bec68589af21db62fe1a53434fc6cf6f7627ece06547fb7d8cb",
+      "bytes": 1323
+    },
+    {
+      "path": "inputs/cases/proof_valid_witnessed/policy.txt",
+      "sha256": "5fe4ee76675bf683f9c499fc04e241ca48851c6d19a8e6cb94b015db33cf1564",
+      "bytes": 110
+    },
+    {
+      "path": "inputs/cases/proof_valid_witnessed/row.tlog-proof",
+      "sha256": "a3bbc05e96d97ef4559884341de2d1df8b149dc479356c6129e4c864f07c5094",
+      "bytes": 1467
+    },
+    {
+      "path": "inputs/cases/proof_wrong_index/row.tlog-proof",
+      "sha256": "9ac3386a83f7d53a191385543efe52546d9d868097dfe4017c115807970df5bd",
+      "bytes": 1323
+    },
+    {
+      "path": "inputs/cases/proof_wrong_leaf_hash/row.tlog-proof",
+      "sha256": "3742864c5ab423db7a70ca83af1b24edccede7276ef5bafeb23121daeb685c1f",
+      "bytes": 1323
+    },
+    {
+      "path": "inputs/cases/rate_limited_is_not_unreachable/scenario.json",
+      "sha256": "333d485622155c73a39ea6ac2d448f7c9137e13811dbb20d7a2cdc96a7e7e1a6",
+      "bytes": 2231
+    },
+    {
+      "path": "inputs/cases/reachable_advances/scenario.json",
+      "sha256": "00050ca25259aea0d78188e3b4b07762552a09aaf63f73ecca415f626c930e3a",
+      "bytes": 2871
+    },
+    {
+      "path": "inputs/cases/reachable_first_cosignature/scenario.json",
+      "sha256": "3f1b6ec65ebd29e408fc1f25bfa91b36526327542e7c24ebaddec4d5963e4f45",
+      "bytes": 2275
+    },
+    {
+      "path": "inputs/cases/recovered_after_outage/scenario.json",
+      "sha256": "945fa558cf9ce8bb85899cebafcc80a7df7fa6ee8d894bd5dcb1fdf63188e97b",
+      "bytes": 2515
+    },
+    {
+      "path": "inputs/cases/request_file_roundtrip/response.txt",
+      "sha256": "53498fa4ca8f7819fa57613a97978430fece77c6a52c7373470b98112ce68da3",
+      "bytes": 144
+    },
+    {
+      "path": "inputs/cases/request_file_roundtrip/scenario.json",
+      "sha256": "f3c75c1050aaa3b4721ae2c9538e6529e92dcf38ddfe4341ad3435163cf89a9b",
+      "bytes": 3260
+    },
+    {
+      "path": "inputs/cases/request_old_zero/scenario.json",
+      "sha256": "3f1b6ec65ebd29e408fc1f25bfa91b36526327542e7c24ebaddec4d5963e4f45",
+      "bytes": 2275
+    },
+    {
+      "path": "inputs/cases/request_proof_over_63/scenario.json",
+      "sha256": "dd4810e037d246b008ce2e2a5a39c4e10d2f679247bb2d3fc1e0b821d0ff99d3",
+      "bytes": 12726
+    },
+    {
+      "path": "inputs/cases/request_with_proof/scenario.json",
+      "sha256": "2123ea49a00142a8a6919f492cb0e254635dde3d52257682f6ba2456df78073b",
+      "bytes": 3523
+    },
+    {
+      "path": "inputs/cases/response_200_one_line/scenario.json",
+      "sha256": "2cec521b78c7f4d8e9c1c48e5c95f8e4419770dd68f4dc6123d6f8a5095b1fe4",
+      "bytes": 2275
+    },
+    {
+      "path": "inputs/cases/response_200_two_witnesses/scenario.json",
+      "sha256": "db9cc77e9a7f5258a770441448d289965270ae4b94d2d730d9fdefab2255fefa",
+      "bytes": 3155
+    },
+    {
+      "path": "inputs/cases/response_200_unknown_key_ignored/scenario.json",
+      "sha256": "2fa630f69fff13dfad12effa4dcdfefd0776687fcdf3dc7be4498acc3130b16e",
+      "bytes": 2561
+    },
+    {
+      "path": "inputs/cases/response_400/scenario.json",
+      "sha256": "5e29cf44e5ad21367cde5fda1b5295111ef7ff5a9e482204417229c0a027c10c",
+      "bytes": 2726
+    },
+    {
+      "path": "inputs/cases/response_403/scenario.json",
+      "sha256": "44bcf1f6bcb833850242dbf8a86967351dc75ead18e5dcda0c632609fed4dd62",
+      "bytes": 2130
+    },
+    {
+      "path": "inputs/cases/response_404/scenario.json",
+      "sha256": "fa1ad981c246f80736fcd43233a0e9b48bb3eafde2457a50f6de4cbcbd3f25c4",
+      "bytes": 2130
+    },
+    {
+      "path": "inputs/cases/response_409_size/scenario.json",
+      "sha256": "947bd46622ba65fdcf9f84d5d3cfcf8d5f666199f3d3970cb3ef3a1027cb9c77",
+      "bytes": 3010
+    },
+    {
+      "path": "inputs/cases/response_409_twice/scenario.json",
+      "sha256": "09326b3bf514370afa2ee1e3a4f0dc44f13df70ee3b50764a3167acb5ed12e2c",
+      "bytes": 2922
+    },
+    {
+      "path": "inputs/cases/response_422/scenario.json",
+      "sha256": "a4ab034164d971d07ec534c5b46f6a2ded353f9f1228f7d5ae338245612c546d",
+      "bytes": 2808
+    },
+    {
+      "path": "inputs/cases/response_429_retry_after/scenario.json",
+      "sha256": "b61e5a7275bcdaec71409316e5871c25ed89e0aa4433b9c6cbbe18c652420c5d",
+      "bytes": 7355
+    },
+    {
+      "path": "inputs/cases/response_body_oversize/response-1048576.txt",
+      "sha256": "df7851add0dd9e15db74955f1cec3a4277b90fddad73d10b3cea67099de501f8",
+      "bytes": 1048576
+    },
+    {
+      "path": "inputs/cases/response_body_oversize/scenario.json",
+      "sha256": "f18706951fe4e07b6d17e8aedad6262a4fde6eb5a24bc5a0259e3e724c40d47c",
+      "bytes": 2155
+    },
+    {
+      "path": "inputs/cases/response_noncanonical_base64/scenario.json",
+      "sha256": "ad0c3ffe7658142a7492be9461c8707a42f4e674b15e1b09759a03257210bd0b",
+      "bytes": 2275
+    },
+    {
+      "path": "inputs/cases/response_oversize/response-65536.txt",
+      "sha256": "96bcdfccff6ea127cc194c49a4c609e4eda36aa3282c638d1941448268cdbd52",
+      "bytes": 65536
+    },
+    {
+      "path": "inputs/cases/response_oversize/response-65537.txt",
+      "sha256": "f5c33e8124e62d46ac3caea8876532b3c2cc7f92e4afb0ea261ce0f0ad35e5d2",
+      "bytes": 65537
+    },
+    {
+      "path": "inputs/cases/response_oversize/scenario.json",
+      "sha256": "71bb1be9732e010e22ab7c95e2e8f40df621d736d55be9cd5078f2a9e9600a74",
+      "bytes": 4897
+    },
+    {
+      "path": "inputs/cases/restart_between_send_and_store/scenario.json",
+      "sha256": "097334f6e5074ef13b6b01027fbf26db3a8ee4c9c3581b15b24f31f93ff03867",
+      "bytes": 3360
+    },
+    {
+      "path": "inputs/cases/restore_then_appends_past_witnessed_size_conflict/scenario.json",
+      "sha256": "6ca9b46ac18fdb840c5aedf76bbcac7ef66c687ddc38117b944a5d48f93294f9",
+      "bytes": 3012
+    },
+    {
+      "path": "inputs/cases/single_witness_met/bundle/checkpoint.note",
+      "sha256": "5fc37b90e7729cba7d9de1b5388aaeb96a00daae0d40ce4471e22a0e59e33dab",
+      "bytes": 381
+    },
+    {
+      "path": "inputs/cases/single_witness_met/bundle/evidence.json",
+      "sha256": "f2d2773f3accf3c8ee85b4f37856580191eda1ef41371b9d09a9d4cf8e687a9c",
+      "bytes": 803
+    },
+    {
+      "path": "inputs/cases/single_witness_met/bundle/evidence.json.sig",
+      "sha256": "c5860a0f8f6f0ea36163d4541ed12cff01cc57e9b6df46e41f39092b5ef057df",
+      "bytes": 189
+    },
+    {
+      "path": "inputs/cases/single_witness_met/bundle/receipts.jsonl",
+      "sha256": "9df5c764579ef9464032019466736394ed6d7917db2cd729b5bfb98fba414329",
+      "bytes": 406
+    },
+    {
+      "path": "inputs/cases/single_witness_met/bundle/rows.jsonl",
+      "sha256": "7d0f151af2d5c231579afd5b648e415c1ab03f522c2a41e092fcc1392cae17c4",
+      "bytes": 4278
+    },
+    {
+      "path": "inputs/cases/single_witness_met/policy.txt",
+      "sha256": "5fe4ee76675bf683f9c499fc04e241ca48851c6d19a8e6cb94b015db33cf1564",
+      "bytes": 110
+    },
+    {
+      "path": "inputs/cases/stale_pointer_409_then_200/scenario.json",
+      "sha256": "947bd46622ba65fdcf9f84d5d3cfcf8d5f666199f3d3970cb3ef3a1027cb9c77",
+      "bytes": 3010
+    },
+    {
+      "path": "inputs/cases/timestamp_in_future_kept_with_skew_row/scenario.json",
+      "sha256": "b2fc79eded231f86d940cc9d9bdf986869b19a7dd5f0cba32fe0d4c66022f11f",
+      "bytes": 7680
+    },
+    {
+      "path": "inputs/cases/timestamps_printed_not_judged/bundle/checkpoint.note",
+      "sha256": "933488449574a79de90f68b7b9fec28e02e7a3185d6d39589523b63d325190bc",
+      "bytes": 525
+    },
+    {
+      "path": "inputs/cases/timestamps_printed_not_judged/bundle/evidence.json",
+      "sha256": "079a9c3a9b6bdf6d9eabc4f90f812c27ecf3476550607e72556d61ec241f1cba",
+      "bytes": 803
+    },
+    {
+      "path": "inputs/cases/timestamps_printed_not_judged/bundle/evidence.json.sig",
+      "sha256": "ffb92b8dd8e93657a035d0a0410b6f24416da7a5500865962b89a1cb6f8de5b3",
+      "bytes": 189
+    },
+    {
+      "path": "inputs/cases/timestamps_printed_not_judged/bundle/receipts.jsonl",
+      "sha256": "9df5c764579ef9464032019466736394ed6d7917db2cd729b5bfb98fba414329",
+      "bytes": 406
+    },
+    {
+      "path": "inputs/cases/timestamps_printed_not_judged/bundle/rows.jsonl",
+      "sha256": "7d0f151af2d5c231579afd5b648e415c1ab03f522c2a41e092fcc1392cae17c4",
+      "bytes": 4278
+    },
+    {
+      "path": "inputs/cases/timestamps_printed_not_judged/policy.txt",
+      "sha256": "7200c741a8e2c1a220e66e3dcd4707e56f325fe9384c44ee0da646baa649c5ad",
+      "bytes": 233
+    },
+    {
+      "path": "inputs/cases/tlog_proof_oversize/row.tlog-proof",
+      "sha256": "b7901611007db880cdff31c67d54b8c92ec707dccab78a66202b46af096dfb8f",
+      "bytes": 1048577
+    },
+    {
+      "path": "inputs/cases/trust_v1_loads_unchanged/bundle/checkpoint.note",
+      "sha256": "9b4010127bfa3b8f2eda93b81c6839c2afc768e106a6fa609e2523e76298d059",
+      "bytes": 3532
+    },
+    {
+      "path": "inputs/cases/trust_v1_loads_unchanged/bundle/evidence.json",
+      "sha256": "06867249dc18eda2ef2ac354a2eed72bbb354bf8da3b1f00ec9ef27b3a020c72",
+      "bytes": 804
+    },
+    {
+      "path": "inputs/cases/trust_v1_loads_unchanged/bundle/evidence.json.sig",
+      "sha256": "c9e20edf0902bca5bc8eeecd488d07c72b4f249050b6292e60f9072d6f9918a2",
+      "bytes": 189
+    },
+    {
+      "path": "inputs/cases/trust_v1_loads_unchanged/bundle/receipts.jsonl",
+      "sha256": "9df5c764579ef9464032019466736394ed6d7917db2cd729b5bfb98fba414329",
+      "bytes": 406
+    },
+    {
+      "path": "inputs/cases/trust_v1_loads_unchanged/bundle/rows.jsonl",
+      "sha256": "7d0f151af2d5c231579afd5b648e415c1ab03f522c2a41e092fcc1392cae17c4",
+      "bytes": 4278
+    },
+    {
+      "path": "inputs/cases/trust_v2_empty_required_warns/bundle/checkpoint.note",
+      "sha256": "2ec90632431839f42e70fe3967b01a4e94f8efe74d69d0d44d6477039af5712a",
+      "bytes": 237
+    },
+    {
+      "path": "inputs/cases/trust_v2_empty_required_warns/bundle/evidence.json",
+      "sha256": "6b69e9030cde39e288d27a2eed9dca91d5d2b23e15c8f6fe708c8f4ac5f34761",
+      "bytes": 803
+    },
+    {
+      "path": "inputs/cases/trust_v2_empty_required_warns/bundle/evidence.json.sig",
+      "sha256": "5e4480ed90b3157b12b9fdcb7a873b6d212f3dc533e12c931d5ac514473ad128",
+      "bytes": 189
+    },
+    {
+      "path": "inputs/cases/trust_v2_empty_required_warns/bundle/receipts.jsonl",
+      "sha256": "9df5c764579ef9464032019466736394ed6d7917db2cd729b5bfb98fba414329",
+      "bytes": 406
+    },
+    {
+      "path": "inputs/cases/trust_v2_empty_required_warns/bundle/rows.jsonl",
+      "sha256": "7d0f151af2d5c231579afd5b648e415c1ab03f522c2a41e092fcc1392cae17c4",
+      "bytes": 4278
+    },
+    {
+      "path": "inputs/cases/trust_v2_ml_dsa_head_passes/bundle/checkpoint.note",
+      "sha256": "9b4010127bfa3b8f2eda93b81c6839c2afc768e106a6fa609e2523e76298d059",
+      "bytes": 3532
+    },
+    {
+      "path": "inputs/cases/trust_v2_ml_dsa_head_passes/bundle/evidence.json",
+      "sha256": "06867249dc18eda2ef2ac354a2eed72bbb354bf8da3b1f00ec9ef27b3a020c72",
+      "bytes": 804
+    },
+    {
+      "path": "inputs/cases/trust_v2_ml_dsa_head_passes/bundle/evidence.json.sig",
+      "sha256": "c9e20edf0902bca5bc8eeecd488d07c72b4f249050b6292e60f9072d6f9918a2",
+      "bytes": 189
+    },
+    {
+      "path": "inputs/cases/trust_v2_ml_dsa_head_passes/bundle/receipts.jsonl",
+      "sha256": "9df5c764579ef9464032019466736394ed6d7917db2cd729b5bfb98fba414329",
+      "bytes": 406
+    },
+    {
+      "path": "inputs/cases/trust_v2_ml_dsa_head_passes/bundle/rows.jsonl",
+      "sha256": "7d0f151af2d5c231579afd5b648e415c1ab03f522c2a41e092fcc1392cae17c4",
+      "bytes": 4278
+    },
+    {
+      "path": "inputs/cases/trust_v2_refused_by_e36_verifier/bundle/checkpoint.note",
+      "sha256": "2ec90632431839f42e70fe3967b01a4e94f8efe74d69d0d44d6477039af5712a",
+      "bytes": 237
+    },
+    {
+      "path": "inputs/cases/trust_v2_refused_by_e36_verifier/bundle/evidence.json",
+      "sha256": "6b69e9030cde39e288d27a2eed9dca91d5d2b23e15c8f6fe708c8f4ac5f34761",
+      "bytes": 803
+    },
+    {
+      "path": "inputs/cases/trust_v2_refused_by_e36_verifier/bundle/evidence.json.sig",
+      "sha256": "5e4480ed90b3157b12b9fdcb7a873b6d212f3dc533e12c931d5ac514473ad128",
+      "bytes": 189
+    },
+    {
+      "path": "inputs/cases/trust_v2_refused_by_e36_verifier/bundle/receipts.jsonl",
+      "sha256": "9df5c764579ef9464032019466736394ed6d7917db2cd729b5bfb98fba414329",
+      "bytes": 406
+    },
+    {
+      "path": "inputs/cases/trust_v2_refused_by_e36_verifier/bundle/rows.jsonl",
+      "sha256": "7d0f151af2d5c231579afd5b648e415c1ab03f522c2a41e092fcc1392cae17c4",
+      "bytes": 4278
+    },
+    {
+      "path": "inputs/cases/trust_v2_required_algorithm_missing_policy_downgrade/bundle/checkpoint.note",
+      "sha256": "52e220bc739dd3225e5017608bb86a59ffd5d0d7907559ac78f02f1d55cfc86f",
+      "bytes": 3532
+    },
+    {
+      "path": "inputs/cases/trust_v2_required_algorithm_missing_policy_downgrade/bundle/evidence.json",
+      "sha256": "6ad9a78aee6089b9c1cd94d28a555e599ac858841f1143ed321a54644ec3c82d",
+      "bytes": 804
+    },
+    {
+      "path": "inputs/cases/trust_v2_required_algorithm_missing_policy_downgrade/bundle/evidence.json.sig",
+      "sha256": "5c0c4b7a74231590a2f30055b4d9442099c62c99d066010f84638b71db995699",
+      "bytes": 189
+    },
+    {
+      "path": "inputs/cases/trust_v2_required_algorithm_missing_policy_downgrade/bundle/receipts.jsonl",
+      "sha256": "9df5c764579ef9464032019466736394ed6d7917db2cd729b5bfb98fba414329",
+      "bytes": 406
+    },
+    {
+      "path": "inputs/cases/trust_v2_required_algorithm_missing_policy_downgrade/bundle/rows.jsonl",
+      "sha256": "7d0f151af2d5c231579afd5b648e415c1ab03f522c2a41e092fcc1392cae17c4",
+      "bytes": 4278
+    },
+    {
+      "path": "inputs/cases/trust_v2_stripped_pq_line/bundle/checkpoint.note",
+      "sha256": "2ec90632431839f42e70fe3967b01a4e94f8efe74d69d0d44d6477039af5712a",
+      "bytes": 237
+    },
+    {
+      "path": "inputs/cases/trust_v2_stripped_pq_line/bundle/evidence.json",
+      "sha256": "6b69e9030cde39e288d27a2eed9dca91d5d2b23e15c8f6fe708c8f4ac5f34761",
+      "bytes": 803
+    },
+    {
+      "path": "inputs/cases/trust_v2_stripped_pq_line/bundle/evidence.json.sig",
+      "sha256": "5e4480ed90b3157b12b9fdcb7a873b6d212f3dc533e12c931d5ac514473ad128",
+      "bytes": 189
+    },
+    {
+      "path": "inputs/cases/trust_v2_stripped_pq_line/bundle/receipts.jsonl",
+      "sha256": "9df5c764579ef9464032019466736394ed6d7917db2cd729b5bfb98fba414329",
+      "bytes": 406
+    },
+    {
+      "path": "inputs/cases/trust_v2_stripped_pq_line/bundle/rows.jsonl",
+      "sha256": "7d0f151af2d5c231579afd5b648e415c1ab03f522c2a41e092fcc1392cae17c4",
+      "bytes": 4278
+    },
+    {
+      "path": "inputs/cases/unknown_witness_line_ignored/bundle/checkpoint.note",
+      "sha256": "8bae620ca8eb06763fcc20bf4278ee996eb1ca15db9ba5cbf15fadc19616fdce",
+      "bytes": 805
+    },
+    {
+      "path": "inputs/cases/unknown_witness_line_ignored/bundle/evidence.json",
+      "sha256": "2386bc13605c7627e05f1b28cb149b833b202795e04aefa41c111461c21a871a",
+      "bytes": 803
+    },
+    {
+      "path": "inputs/cases/unknown_witness_line_ignored/bundle/evidence.json.sig",
+      "sha256": "0f8f52c2ad92c00bfbe4f3b42eb9f48079dc271fb5debef76a9de5e1440a2b39",
+      "bytes": 189
+    },
+    {
+      "path": "inputs/cases/unknown_witness_line_ignored/bundle/receipts.jsonl",
+      "sha256": "9df5c764579ef9464032019466736394ed6d7917db2cd729b5bfb98fba414329",
+      "bytes": 406
+    },
+    {
+      "path": "inputs/cases/unknown_witness_line_ignored/bundle/rows.jsonl",
+      "sha256": "7d0f151af2d5c231579afd5b648e415c1ab03f522c2a41e092fcc1392cae17c4",
+      "bytes": 4278
+    },
+    {
+      "path": "inputs/cases/unknown_witness_line_ignored/policy.txt",
+      "sha256": "5fe4ee76675bf683f9c499fc04e241ca48851c6d19a8e6cb94b015db33cf1564",
+      "bytes": 110
+    },
+    {
+      "path": "inputs/cases/unreachable_5xx/scenario.json",
+      "sha256": "d242fc04e00178bb8bd9905fa8a1e5af0d4768a9d4f1750cd21f933416c42f1e",
+      "bytes": 2273
+    },
+    {
+      "path": "inputs/cases/unreachable_refused/scenario.json",
+      "sha256": "3c1f4e62faaccb9626451dfab4e1504b2327b8aee0a456117ae3cbae02b6ee2b",
+      "bytes": 2227
+    },
+    {
+      "path": "inputs/cases/unreachable_timeout/scenario.json",
+      "sha256": "bc2072570c8422e1dd84301e3d296dca4966f6b12a1c659c8ce81c04c7aa41d4",
+      "bytes": 2121
+    },
+    {
+      "path": "inputs/cases/witness_checkpoint_bad_host_signature/bundle/checkpoint.note",
+      "sha256": "5fc37b90e7729cba7d9de1b5388aaeb96a00daae0d40ce4471e22a0e59e33dab",
+      "bytes": 381
+    },
+    {
+      "path": "inputs/cases/witness_checkpoint_bad_host_signature/bundle/evidence.json",
+      "sha256": "f2d2773f3accf3c8ee85b4f37856580191eda1ef41371b9d09a9d4cf8e687a9c",
+      "bytes": 803
+    },
+    {
+      "path": "inputs/cases/witness_checkpoint_bad_host_signature/bundle/evidence.json.sig",
+      "sha256": "c5860a0f8f6f0ea36163d4541ed12cff01cc57e9b6df46e41f39092b5ef057df",
+      "bytes": 189
+    },
+    {
+      "path": "inputs/cases/witness_checkpoint_bad_host_signature/bundle/receipts.jsonl",
+      "sha256": "9df5c764579ef9464032019466736394ed6d7917db2cd729b5bfb98fba414329",
+      "bytes": 406
+    },
+    {
+      "path": "inputs/cases/witness_checkpoint_bad_host_signature/bundle/rows.jsonl",
+      "sha256": "7d0f151af2d5c231579afd5b648e415c1ab03f522c2a41e092fcc1392cae17c4",
+      "bytes": 4278
+    },
+    {
+      "path": "inputs/cases/witness_checkpoint_bad_host_signature/policy.txt",
+      "sha256": "5fe4ee76675bf683f9c499fc04e241ca48851c6d19a8e6cb94b015db33cf1564",
+      "bytes": 110
+    },
+    {
+      "path": "inputs/cases/witness_checkpoint_bad_host_signature/witness-checkpoint.note",
+      "sha256": "d9f04e6ed47c0acdb35190e1cb7b4ede7cfc8a5cf32bd865ec68e65ef43872f1",
+      "bytes": 382
+    },
+    {
+      "path": "inputs/cases/witness_checkpoint_equal_other_root/bundle/checkpoint.note",
+      "sha256": "5fc37b90e7729cba7d9de1b5388aaeb96a00daae0d40ce4471e22a0e59e33dab",
+      "bytes": 381
+    },
+    {
+      "path": "inputs/cases/witness_checkpoint_equal_other_root/bundle/evidence.json",
+      "sha256": "f2d2773f3accf3c8ee85b4f37856580191eda1ef41371b9d09a9d4cf8e687a9c",
+      "bytes": 803
+    },
+    {
+      "path": "inputs/cases/witness_checkpoint_equal_other_root/bundle/evidence.json.sig",
+      "sha256": "c5860a0f8f6f0ea36163d4541ed12cff01cc57e9b6df46e41f39092b5ef057df",
+      "bytes": 189
+    },
+    {
+      "path": "inputs/cases/witness_checkpoint_equal_other_root/bundle/receipts.jsonl",
+      "sha256": "9df5c764579ef9464032019466736394ed6d7917db2cd729b5bfb98fba414329",
+      "bytes": 406
+    },
+    {
+      "path": "inputs/cases/witness_checkpoint_equal_other_root/bundle/rows.jsonl",
+      "sha256": "7d0f151af2d5c231579afd5b648e415c1ab03f522c2a41e092fcc1392cae17c4",
+      "bytes": 4278
+    },
+    {
+      "path": "inputs/cases/witness_checkpoint_equal_other_root/policy.txt",
+      "sha256": "5fe4ee76675bf683f9c499fc04e241ca48851c6d19a8e6cb94b015db33cf1564",
+      "bytes": 110
+    },
+    {
+      "path": "inputs/cases/witness_checkpoint_equal_other_root/witness-checkpoint.note",
+      "sha256": "d39a253a00a034128b920bf5886e71379ef6f684fec0fb50391eec3747eaff35",
+      "bytes": 381
+    },
+    {
+      "path": "inputs/cases/witness_checkpoint_equal_same_root/bundle/checkpoint.note",
+      "sha256": "2ec90632431839f42e70fe3967b01a4e94f8efe74d69d0d44d6477039af5712a",
+      "bytes": 237
+    },
+    {
+      "path": "inputs/cases/witness_checkpoint_equal_same_root/bundle/evidence.json",
+      "sha256": "6b69e9030cde39e288d27a2eed9dca91d5d2b23e15c8f6fe708c8f4ac5f34761",
+      "bytes": 803
+    },
+    {
+      "path": "inputs/cases/witness_checkpoint_equal_same_root/bundle/evidence.json.sig",
+      "sha256": "5e4480ed90b3157b12b9fdcb7a873b6d212f3dc533e12c931d5ac514473ad128",
+      "bytes": 189
+    },
+    {
+      "path": "inputs/cases/witness_checkpoint_equal_same_root/bundle/receipts.jsonl",
+      "sha256": "9df5c764579ef9464032019466736394ed6d7917db2cd729b5bfb98fba414329",
+      "bytes": 406
+    },
+    {
+      "path": "inputs/cases/witness_checkpoint_equal_same_root/bundle/rows.jsonl",
+      "sha256": "7d0f151af2d5c231579afd5b648e415c1ab03f522c2a41e092fcc1392cae17c4",
+      "bytes": 4278
+    },
+    {
+      "path": "inputs/cases/witness_checkpoint_equal_same_root/witness-checkpoint.note",
+      "sha256": "5fc37b90e7729cba7d9de1b5388aaeb96a00daae0d40ce4471e22a0e59e33dab",
+      "bytes": 381
+    },
+    {
+      "path": "inputs/cases/witness_checkpoint_inside_bundle/bundle/checkpoint.note",
+      "sha256": "5fc37b90e7729cba7d9de1b5388aaeb96a00daae0d40ce4471e22a0e59e33dab",
+      "bytes": 381
+    },
+    {
+      "path": "inputs/cases/witness_checkpoint_inside_bundle/bundle/consistency.json",
+      "sha256": "4a54b52f5d22a320845cc1ed9dde275db7a96cb5543af3c857a3cd27a2a78552",
+      "bytes": 311
+    },
+    {
+      "path": "inputs/cases/witness_checkpoint_inside_bundle/bundle/earlier.note",
+      "sha256": "fa3ee9eea900213e9c12d8fd42392f68ca6fc5b8b9c16896c94c7b26de5e2dc3",
+      "bytes": 381
+    },
+    {
+      "path": "inputs/cases/witness_checkpoint_inside_bundle/bundle/evidence.json",
+      "sha256": "e7f9357f378896c14605968dcb29aea874ebd66fc70e2a9b61cfc51c936f0ac5",
+      "bytes": 1091
+    },
+    {
+      "path": "inputs/cases/witness_checkpoint_inside_bundle/bundle/evidence.json.sig",
+      "sha256": "95dbd8d6628d6e404506a32b0fb9e5eb63720a5862ab05a19c914f9eeb9a178a",
+      "bytes": 189
+    },
+    {
+      "path": "inputs/cases/witness_checkpoint_inside_bundle/bundle/receipts.jsonl",
+      "sha256": "9df5c764579ef9464032019466736394ed6d7917db2cd729b5bfb98fba414329",
+      "bytes": 406
+    },
+    {
+      "path": "inputs/cases/witness_checkpoint_inside_bundle/bundle/rows.jsonl",
+      "sha256": "7d0f151af2d5c231579afd5b648e415c1ab03f522c2a41e092fcc1392cae17c4",
+      "bytes": 4278
+    },
+    {
+      "path": "inputs/cases/witness_checkpoint_larger_cosignatures_stripped/bundle/checkpoint.note",
+      "sha256": "5fc37b90e7729cba7d9de1b5388aaeb96a00daae0d40ce4471e22a0e59e33dab",
+      "bytes": 381
+    },
+    {
+      "path": "inputs/cases/witness_checkpoint_larger_cosignatures_stripped/bundle/evidence.json",
+      "sha256": "f2d2773f3accf3c8ee85b4f37856580191eda1ef41371b9d09a9d4cf8e687a9c",
+      "bytes": 803
+    },
+    {
+      "path": "inputs/cases/witness_checkpoint_larger_cosignatures_stripped/bundle/evidence.json.sig",
+      "sha256": "c5860a0f8f6f0ea36163d4541ed12cff01cc57e9b6df46e41f39092b5ef057df",
+      "bytes": 189
+    },
+    {
+      "path": "inputs/cases/witness_checkpoint_larger_cosignatures_stripped/bundle/receipts.jsonl",
+      "sha256": "9df5c764579ef9464032019466736394ed6d7917db2cd729b5bfb98fba414329",
+      "bytes": 406
+    },
+    {
+      "path": "inputs/cases/witness_checkpoint_larger_cosignatures_stripped/bundle/rows.jsonl",
+      "sha256": "7d0f151af2d5c231579afd5b648e415c1ab03f522c2a41e092fcc1392cae17c4",
+      "bytes": 4278
+    },
+    {
+      "path": "inputs/cases/witness_checkpoint_larger_cosignatures_stripped/policy.txt",
+      "sha256": "5fe4ee76675bf683f9c499fc04e241ca48851c6d19a8e6cb94b015db33cf1564",
+      "bytes": 110
+    },
+    {
+      "path": "inputs/cases/witness_checkpoint_larger_cosignatures_stripped/witness-checkpoint.note",
+      "sha256": "6ad1eb02f584b287ddab0f8b74bf496818fec56a995440be323c0260b335c261",
+      "bytes": 238
+    },
+    {
+      "path": "inputs/cases/witness_checkpoint_larger_host_signed_truncated_tail/bundle/checkpoint.note",
+      "sha256": "5fc37b90e7729cba7d9de1b5388aaeb96a00daae0d40ce4471e22a0e59e33dab",
+      "bytes": 381
+    },
+    {
+      "path": "inputs/cases/witness_checkpoint_larger_host_signed_truncated_tail/bundle/evidence.json",
+      "sha256": "f2d2773f3accf3c8ee85b4f37856580191eda1ef41371b9d09a9d4cf8e687a9c",
+      "bytes": 803
+    },
+    {
+      "path": "inputs/cases/witness_checkpoint_larger_host_signed_truncated_tail/bundle/evidence.json.sig",
+      "sha256": "c5860a0f8f6f0ea36163d4541ed12cff01cc57e9b6df46e41f39092b5ef057df",
+      "bytes": 189
+    },
+    {
+      "path": "inputs/cases/witness_checkpoint_larger_host_signed_truncated_tail/bundle/receipts.jsonl",
+      "sha256": "9df5c764579ef9464032019466736394ed6d7917db2cd729b5bfb98fba414329",
+      "bytes": 406
+    },
+    {
+      "path": "inputs/cases/witness_checkpoint_larger_host_signed_truncated_tail/bundle/rows.jsonl",
+      "sha256": "7d0f151af2d5c231579afd5b648e415c1ab03f522c2a41e092fcc1392cae17c4",
+      "bytes": 4278
+    },
+    {
+      "path": "inputs/cases/witness_checkpoint_larger_host_signed_truncated_tail/policy.txt",
+      "sha256": "5fe4ee76675bf683f9c499fc04e241ca48851c6d19a8e6cb94b015db33cf1564",
+      "bytes": 110
+    },
+    {
+      "path": "inputs/cases/witness_checkpoint_larger_host_signed_truncated_tail/witness-checkpoint.note",
+      "sha256": "42b55cdff3e5ee26fc837f48a5682890d80ed1061e3ee427902f1c546e870568",
+      "bytes": 382
+    },
+    {
+      "path": "inputs/cases/witness_checkpoint_other_origin/bundle/checkpoint.note",
+      "sha256": "5fc37b90e7729cba7d9de1b5388aaeb96a00daae0d40ce4471e22a0e59e33dab",
+      "bytes": 381
+    },
+    {
+      "path": "inputs/cases/witness_checkpoint_other_origin/bundle/evidence.json",
+      "sha256": "f2d2773f3accf3c8ee85b4f37856580191eda1ef41371b9d09a9d4cf8e687a9c",
+      "bytes": 803
+    },
+    {
+      "path": "inputs/cases/witness_checkpoint_other_origin/bundle/evidence.json.sig",
+      "sha256": "c5860a0f8f6f0ea36163d4541ed12cff01cc57e9b6df46e41f39092b5ef057df",
+      "bytes": 189
+    },
+    {
+      "path": "inputs/cases/witness_checkpoint_other_origin/bundle/receipts.jsonl",
+      "sha256": "9df5c764579ef9464032019466736394ed6d7917db2cd729b5bfb98fba414329",
+      "bytes": 406
+    },
+    {
+      "path": "inputs/cases/witness_checkpoint_other_origin/bundle/rows.jsonl",
+      "sha256": "7d0f151af2d5c231579afd5b648e415c1ab03f522c2a41e092fcc1392cae17c4",
+      "bytes": 4278
+    },
+    {
+      "path": "inputs/cases/witness_checkpoint_other_origin/policy.txt",
+      "sha256": "5fe4ee76675bf683f9c499fc04e241ca48851c6d19a8e6cb94b015db33cf1564",
+      "bytes": 110
+    },
+    {
+      "path": "inputs/cases/witness_checkpoint_other_origin/witness-checkpoint.note",
+      "sha256": "12229c5afbf83255e1d0a00049f7762b1df5885e634761d7808a83c9eb003029",
+      "bytes": 382
+    },
+    {
+      "path": "inputs/cases/witness_checkpoint_smaller_bad_proof/bundle/checkpoint.note",
+      "sha256": "5fc37b90e7729cba7d9de1b5388aaeb96a00daae0d40ce4471e22a0e59e33dab",
+      "bytes": 381
+    },
+    {
+      "path": "inputs/cases/witness_checkpoint_smaller_bad_proof/bundle/consistency.json",
+      "sha256": "4a54b52f5d22a320845cc1ed9dde275db7a96cb5543af3c857a3cd27a2a78552",
+      "bytes": 311
+    },
+    {
+      "path": "inputs/cases/witness_checkpoint_smaller_bad_proof/bundle/evidence.json",
+      "sha256": "c6edcbdc737d26bd36972c9f41eea314db0e30fac6788bb182d2776ffc19c54c",
+      "bytes": 919
+    },
+    {
+      "path": "inputs/cases/witness_checkpoint_smaller_bad_proof/bundle/evidence.json.sig",
+      "sha256": "b40894c68f2d8e6a90b2954d2730af4131a7dc4b5ab1ae78f5a6b010c3008739",
+      "bytes": 189
+    },
+    {
+      "path": "inputs/cases/witness_checkpoint_smaller_bad_proof/bundle/receipts.jsonl",
+      "sha256": "9df5c764579ef9464032019466736394ed6d7917db2cd729b5bfb98fba414329",
+      "bytes": 406
+    },
+    {
+      "path": "inputs/cases/witness_checkpoint_smaller_bad_proof/bundle/rows.jsonl",
+      "sha256": "7d0f151af2d5c231579afd5b648e415c1ab03f522c2a41e092fcc1392cae17c4",
+      "bytes": 4278
+    },
+    {
+      "path": "inputs/cases/witness_checkpoint_smaller_bad_proof/policy.txt",
+      "sha256": "5fe4ee76675bf683f9c499fc04e241ca48851c6d19a8e6cb94b015db33cf1564",
+      "bytes": 110
+    },
+    {
+      "path": "inputs/cases/witness_checkpoint_smaller_bad_proof/witness-checkpoint.note",
+      "sha256": "fe0ba64d43d67c8cc3760b0bfbdc2d0963656eaff08d527128980377e0163e93",
+      "bytes": 381
+    },
+    {
+      "path": "inputs/cases/witness_checkpoint_smaller_no_proof/bundle/checkpoint.note",
+      "sha256": "5fc37b90e7729cba7d9de1b5388aaeb96a00daae0d40ce4471e22a0e59e33dab",
+      "bytes": 381
+    },
+    {
+      "path": "inputs/cases/witness_checkpoint_smaller_no_proof/bundle/evidence.json",
+      "sha256": "f2d2773f3accf3c8ee85b4f37856580191eda1ef41371b9d09a9d4cf8e687a9c",
+      "bytes": 803
+    },
+    {
+      "path": "inputs/cases/witness_checkpoint_smaller_no_proof/bundle/evidence.json.sig",
+      "sha256": "c5860a0f8f6f0ea36163d4541ed12cff01cc57e9b6df46e41f39092b5ef057df",
+      "bytes": 189
+    },
+    {
+      "path": "inputs/cases/witness_checkpoint_smaller_no_proof/bundle/receipts.jsonl",
+      "sha256": "9df5c764579ef9464032019466736394ed6d7917db2cd729b5bfb98fba414329",
+      "bytes": 406
+    },
+    {
+      "path": "inputs/cases/witness_checkpoint_smaller_no_proof/bundle/rows.jsonl",
+      "sha256": "7d0f151af2d5c231579afd5b648e415c1ab03f522c2a41e092fcc1392cae17c4",
+      "bytes": 4278
+    },
+    {
+      "path": "inputs/cases/witness_checkpoint_smaller_no_proof/policy.txt",
+      "sha256": "5fe4ee76675bf683f9c499fc04e241ca48851c6d19a8e6cb94b015db33cf1564",
+      "bytes": 110
+    },
+    {
+      "path": "inputs/cases/witness_checkpoint_smaller_no_proof/witness-checkpoint.note",
+      "sha256": "fa3ee9eea900213e9c12d8fd42392f68ca6fc5b8b9c16896c94c7b26de5e2dc3",
+      "bytes": 381
+    },
+    {
+      "path": "inputs/cases/witness_checkpoint_smaller_with_proof/bundle/checkpoint.note",
+      "sha256": "5fc37b90e7729cba7d9de1b5388aaeb96a00daae0d40ce4471e22a0e59e33dab",
+      "bytes": 381
+    },
+    {
+      "path": "inputs/cases/witness_checkpoint_smaller_with_proof/bundle/consistency.json",
+      "sha256": "4a54b52f5d22a320845cc1ed9dde275db7a96cb5543af3c857a3cd27a2a78552",
+      "bytes": 311
+    },
+    {
+      "path": "inputs/cases/witness_checkpoint_smaller_with_proof/bundle/evidence.json",
+      "sha256": "c6edcbdc737d26bd36972c9f41eea314db0e30fac6788bb182d2776ffc19c54c",
+      "bytes": 919
+    },
+    {
+      "path": "inputs/cases/witness_checkpoint_smaller_with_proof/bundle/evidence.json.sig",
+      "sha256": "b40894c68f2d8e6a90b2954d2730af4131a7dc4b5ab1ae78f5a6b010c3008739",
+      "bytes": 189
+    },
+    {
+      "path": "inputs/cases/witness_checkpoint_smaller_with_proof/bundle/receipts.jsonl",
+      "sha256": "9df5c764579ef9464032019466736394ed6d7917db2cd729b5bfb98fba414329",
+      "bytes": 406
+    },
+    {
+      "path": "inputs/cases/witness_checkpoint_smaller_with_proof/bundle/rows.jsonl",
+      "sha256": "7d0f151af2d5c231579afd5b648e415c1ab03f522c2a41e092fcc1392cae17c4",
+      "bytes": 4278
+    },
+    {
+      "path": "inputs/cases/witness_checkpoint_smaller_with_proof/policy.txt",
+      "sha256": "5fe4ee76675bf683f9c499fc04e241ca48851c6d19a8e6cb94b015db33cf1564",
+      "bytes": 110
+    },
+    {
+      "path": "inputs/cases/witness_checkpoint_smaller_with_proof/witness-checkpoint.note",
+      "sha256": "fa3ee9eea900213e9c12d8fd42392f68ca6fc5b8b9c16896c94c7b26de5e2dc3",
+      "bytes": 381
+    },
+    {
+      "path": "inputs/cases/witnessed_after_met/bundle/checkpoint.note",
+      "sha256": "5fc37b90e7729cba7d9de1b5388aaeb96a00daae0d40ce4471e22a0e59e33dab",
+      "bytes": 381
+    },
+    {
+      "path": "inputs/cases/witnessed_after_met/bundle/evidence.json",
+      "sha256": "f2d2773f3accf3c8ee85b4f37856580191eda1ef41371b9d09a9d4cf8e687a9c",
+      "bytes": 803
+    },
+    {
+      "path": "inputs/cases/witnessed_after_met/bundle/evidence.json.sig",
+      "sha256": "c5860a0f8f6f0ea36163d4541ed12cff01cc57e9b6df46e41f39092b5ef057df",
+      "bytes": 189
+    },
+    {
+      "path": "inputs/cases/witnessed_after_met/bundle/receipts.jsonl",
+      "sha256": "9df5c764579ef9464032019466736394ed6d7917db2cd729b5bfb98fba414329",
+      "bytes": 406
+    },
+    {
+      "path": "inputs/cases/witnessed_after_met/bundle/rows.jsonl",
+      "sha256": "7d0f151af2d5c231579afd5b648e415c1ab03f522c2a41e092fcc1392cae17c4",
+      "bytes": 4278
+    },
+    {
+      "path": "inputs/cases/witnessed_after_met/policy.txt",
+      "sha256": "5fe4ee76675bf683f9c499fc04e241ca48851c6d19a8e6cb94b015db33cf1564",
+      "bytes": 110
+    },
+    {
+      "path": "inputs/cases/witnessed_after_stale/bundle/checkpoint.note",
+      "sha256": "60f0cdb00ec590d5a6bb5b961e9d8fcfcbdc842ad20f34d4e481e058aabdf85d",
+      "bytes": 525
+    },
+    {
+      "path": "inputs/cases/witnessed_after_stale/bundle/evidence.json",
+      "sha256": "f77ec3c5bd4171ee4649a75f518e63de124361a15959f976d9fce00b0cf501e6",
+      "bytes": 803
+    },
+    {
+      "path": "inputs/cases/witnessed_after_stale/bundle/evidence.json.sig",
+      "sha256": "a2e57541ebce6b03938f5182ac0184cad89ced9dd433795d9427cf00f5816def",
+      "bytes": 189
+    },
+    {
+      "path": "inputs/cases/witnessed_after_stale/bundle/receipts.jsonl",
+      "sha256": "9df5c764579ef9464032019466736394ed6d7917db2cd729b5bfb98fba414329",
+      "bytes": 406
+    },
+    {
+      "path": "inputs/cases/witnessed_after_stale/bundle/rows.jsonl",
+      "sha256": "7d0f151af2d5c231579afd5b648e415c1ab03f522c2a41e092fcc1392cae17c4",
+      "bytes": 4278
+    },
+    {
+      "path": "inputs/cases/witnessed_after_stale/policy.txt",
+      "sha256": "7200c741a8e2c1a220e66e3dcd4707e56f325fe9384c44ee0da646baa649c5ad",
+      "bytes": 233
+    },
+    {
+      "path": "inputs/crypto/acvp-ml-dsa-44-sigver.json",
+      "sha256": "9574f2a739799755c4ebfa5afabafb21276f17c5147ef55df7375b5b62f80462",
+      "bytes": 253599
+    },
+    {
+      "path": "inputs/crypto/mldsa-captured.json",
+      "sha256": "0a96b1e930d8bda0829cb508a83c0fbecefb3458a3c93649e6e5b97f3d451047",
+      "bytes": 611996
+    },
+    {
+      "path": "inputs/crypto/second-implementation.json",
+      "sha256": "c216debc83402871a365f861869202f0cb40527ca09b3e327035767c60946f5d",
+      "bytes": 1921
+    },
+    {
+      "path": "inputs/trust/anchor-v2-both-manifest.json",
+      "sha256": "f89efe7cff50be72800b291f12856e8c0071e76d2268ce9518c3f87e3d932eef",
+      "bytes": 4397
+    },
+    {
+      "path": "inputs/trust/anchor-v2-both.json",
+      "sha256": "e52df491e47339d872a2e9e188e6db4e965ade73db1a66f3cf88cfa01165e472",
+      "bytes": 2517
+    },
+    {
+      "path": "inputs/trust/anchor-v2-ed25519-only.json",
+      "sha256": "7d59eb9b797f7cad73b17a5e7e44fc16b10a7e7b58b30a0d8e45faf1c5b7b93c",
+      "bytes": 601
+    },
+    {
+      "path": "inputs/trust/anchor-v2-empty-required.json",
+      "sha256": "c744fb940c8b6805ec9e209fa209d496d6313716c802a9489982b1205619358e",
+      "bytes": 2483
+    },
+    {
+      "path": "inputs/trust/anchor-v2-mldsa-required.json",
+      "sha256": "b1e37d8cde6eca0af34b782476b0d9110d8dc1d4dde69190a4e0110cc193500f",
+      "bytes": 2502
+    },
+    {
+      "path": "inputs/trust/standard.json",
+      "sha256": "227c1778ed6a92a4ca71fb30d7951d03eff618a8bb77e7fd7e85c6df304a912d",
+      "bytes": 555
+    }
+  ],
+  "cases": [
+    {
+      "id": "ed25519_cosignature_vectors",
+      "group": "crypto",
+      "what": "Type 0x04 cosignature lines: valid ones and one change each.",
+      "history": "verifier_only",
+      "inputs": [
+        "inputs/cases/ed25519_cosignature_vectors/vectors.json"
+      ],
+      "args": [],
+      "expected": "expected/ed25519_cosignature_vectors.json"
+    },
+    {
+      "id": "ml_dsa_44_acvp_sigver_subset",
+      "group": "crypto",
+      "what": "NIST ACVP sigVer tests for ML-DSA-44; used_by_maos marks the external pure interface.",
+      "history": "verifier_only",
+      "inputs": [
+        "inputs/crypto/acvp-ml-dsa-44-sigver.json"
+      ],
+      "args": [],
+      "expected": "expected/ml_dsa_44_acvp_sigver_subset.json"
+    },
+    {
+      "id": "ml_dsa_44_torchwood_captured_lines",
+      "group": "crypto",
+      "what": "Type 0x06 lines from the captured second implementation; the message commits to the cosigner name.",
+      "history": "verifier_only",
+      "inputs": [
+        "inputs/cases/ml_dsa_44_torchwood_captured_lines/vectors.json",
+        "inputs/crypto/mldsa-captured.json"
+      ],
+      "args": [],
+      "expected": "expected/ml_dsa_44_torchwood_captured_lines.json"
+    },
+    {
+      "id": "cosignature_messages",
+      "group": "crypto",
+      "what": "The signed bytes of both cosignature types.",
+      "history": "verifier_only",
+      "inputs": [
+        "inputs/cases/cosignature_messages/vectors.json"
+      ],
+      "args": [],
+      "expected": "expected/cosignature_messages.json"
+    },
+    {
+      "id": "key_id_vectors_type_0x04_0x06",
+      "group": "crypto",
+      "what": "Note key id, verifier key string and MAOS key id for witness keys.",
+      "history": "verifier_only",
+      "inputs": [
+        "inputs/cases/key_id_vectors_type_0x04_0x06/vectors.json"
+      ],
+      "args": [],
+      "expected": "expected/key_id_vectors_type_0x04_0x06.json"
+    },
+    {
+      "id": "consistency_proof_vectors_across_sizes",
+      "group": "crypto",
+      "what": "RFC 6962 consistency proofs across sizes, built and checked.",
+      "history": "verifier_only",
+      "inputs": [
+        "inputs/cases/consistency_proof_vectors_across_sizes/vectors.json"
+      ],
+      "args": [],
+      "expected": "expected/consistency_proof_vectors_across_sizes.json"
+    },
+    {
+      "id": "request_old_zero",
+      "group": "witness_wire",
+      "what": "First request: 'old 0', no proof line, empty line, the stored note.",
+      "history": "host",
+      "inputs": [
+        "inputs/cases/request_old_zero/scenario.json"
+      ],
+      "args": [],
+      "expected": "expected/request_old_zero.json"
+    },
+    {
+      "id": "request_with_proof",
+      "group": "witness_wire",
+      "what": "A request with proof lines; the note is sent with every signature line it holds.",
+      "history": "host",
+      "inputs": [
+        "inputs/cases/request_with_proof/scenario.json"
+      ],
+      "args": [],
+      "expected": "expected/request_with_proof.json"
+    },
+    {
+      "id": "request_proof_over_63",
+      "group": "witness_wire",
+      "what": "63 proof lines are sent; 64 are not sent.",
+      "history": "host",
+      "inputs": [
+        "inputs/cases/request_proof_over_63/scenario.json"
+      ],
+      "args": [],
+      "expected": "expected/request_proof_over_63.json"
+    },
+    {
+      "id": "response_200_one_line",
+      "group": "witness_wire",
+      "what": "A 200 with one line of the configured key.",
+      "history": "host",
+      "inputs": [
+        "inputs/cases/response_200_one_line/scenario.json"
+      ],
+      "args": [],
+      "expected": "expected/response_200_one_line.json"
+    },
+    {
+      "id": "response_200_two_witnesses",
+      "group": "witness_wire",
+      "what": "Two witnesses answer for one head, the second after the first is stored; both lines are appended.",
+      "history": "host",
+      "inputs": [
+        "inputs/cases/response_200_two_witnesses/scenario.json"
+      ],
+      "args": [],
+      "expected": "expected/response_200_two_witnesses.json"
+    },
+    {
+      "id": "response_200_unknown_key_ignored",
+      "group": "witness_wire",
+      "what": "Lines of an unknown name and of the same name with another key are dropped.",
+      "history": "host",
+      "inputs": [
+        "inputs/cases/response_200_unknown_key_ignored/scenario.json"
+      ],
+      "args": [],
+      "expected": "expected/response_200_unknown_key_ignored.json"
+    },
+    {
+      "id": "response_409_size",
+      "group": "witness_wire",
+      "what": "A 409 body is a decimal size and LF; it is used once as the next old size.",
+      "history": "host",
+      "inputs": [
+        "inputs/cases/response_409_size/scenario.json"
+      ],
+      "args": [],
+      "expected": "expected/response_409_size.json"
+    },
+    {
+      "id": "response_409_twice",
+      "group": "witness_wire",
+      "what": "A witness older than v1.1.0 holds size 8 with another root and answers 409 for ever.",
+      "history": "host",
+      "inputs": [
+        "inputs/cases/response_409_twice/scenario.json"
+      ],
+      "args": [],
+      "expected": "expected/response_409_twice.json"
+    },
+    {
+      "id": "response_422",
+      "group": "witness_wire",
+      "what": "422, the same request once more, 422: conflict.",
+      "history": "host",
+      "inputs": [
+        "inputs/cases/response_422/scenario.json"
+      ],
+      "args": [],
+      "expected": "expected/response_422.json"
+    },
+    {
+      "id": "response_403",
+      "group": "witness_wire",
+      "what": "403: the witness trusts no key of this signature.",
+      "history": "host",
+      "inputs": [
+        "inputs/cases/response_403/scenario.json"
+      ],
+      "args": [],
+      "expected": "expected/response_403.json"
+    },
+    {
+      "id": "response_404",
+      "group": "witness_wire",
+      "what": "404: the witness does not know the origin.",
+      "history": "host",
+      "inputs": [
+        "inputs/cases/response_404/scenario.json"
+      ],
+      "args": [],
+      "expected": "expected/response_404.json"
+    },
+    {
+      "id": "response_400",
+      "group": "witness_wire",
+      "what": "400: the witness calls the request malformed.",
+      "history": "host",
+      "inputs": [
+        "inputs/cases/response_400/scenario.json"
+      ],
+      "args": [],
+      "expected": "expected/response_400.json"
+    },
+    {
+      "id": "response_429_retry_after",
+      "group": "witness_wire",
+      "what": "429: rate limited; Retry-After only moves the next try later.",
+      "history": "host",
+      "inputs": [
+        "inputs/cases/response_429_retry_after/scenario.json"
+      ],
+      "args": [],
+      "expected": "expected/response_429_retry_after.json"
+    },
+    {
+      "id": "response_oversize",
+      "group": "witness_wire",
+      "what": "A body of 65536 bytes is read; one byte more refuses the whole response.",
+      "history": "host",
+      "inputs": [
+        "inputs/cases/response_oversize/response-65536.txt",
+        "inputs/cases/response_oversize/response-65537.txt",
+        "inputs/cases/response_oversize/scenario.json"
+      ],
+      "args": [],
+      "expected": "expected/response_oversize.json"
+    },
+    {
+      "id": "response_noncanonical_base64",
+      "group": "witness_wire",
+      "what": "A line whose base64 has a non-zero padding bit is not accepted.",
+      "history": "host",
+      "inputs": [
+        "inputs/cases/response_noncanonical_base64/scenario.json"
+      ],
+      "args": [],
+      "expected": "expected/response_noncanonical_base64.json"
+    },
+    {
+      "id": "reachable_first_cosignature",
+      "group": "host_scenarios",
+      "what": "The first cosignature of a Host that has none.",
+      "history": "host",
+      "inputs": [
+        "inputs/cases/reachable_first_cosignature/scenario.json"
+      ],
+      "args": [],
+      "expected": "expected/reachable_first_cosignature.json"
+    },
+    {
+      "id": "reachable_advances",
+      "group": "host_scenarios",
+      "what": "The pointer advances from 5 to 8; the older note keeps its line.",
+      "history": "host",
+      "inputs": [
+        "inputs/cases/reachable_advances/scenario.json"
+      ],
+      "args": [],
+      "expected": "expected/reachable_advances.json"
+    },
+    {
+      "id": "restart_between_send_and_store",
+      "group": "host_scenarios",
+      "what": "The process dies after the witness cosigned and before the store; after restart a 409 heals the pointer.",
+      "history": "host",
+      "inputs": [
+        "inputs/cases/restart_between_send_and_store/scenario.json"
+      ],
+      "args": [],
+      "expected": "expected/restart_between_send_and_store.json"
+    },
+    {
+      "id": "unreachable_refused",
+      "group": "host_scenarios",
+      "what": "Connection refused twice: one journal row for the episode.",
+      "history": "host",
+      "inputs": [
+        "inputs/cases/unreachable_refused/scenario.json"
+      ],
+      "args": [],
+      "expected": "expected/unreachable_refused.json"
+    },
+    {
+      "id": "unreachable_timeout",
+      "group": "host_scenarios",
+      "what": "The witness takes the request and never answers within the timeout.",
+      "history": "host",
+      "inputs": [
+        "inputs/cases/unreachable_timeout/scenario.json"
+      ],
+      "args": [],
+      "expected": "expected/unreachable_timeout.json"
+    },
+    {
+      "id": "unreachable_5xx",
+      "group": "host_scenarios",
+      "what": "503 and then 500 are unreachable.",
+      "history": "host",
+      "inputs": [
+        "inputs/cases/unreachable_5xx/scenario.json"
+      ],
+      "args": [],
+      "expected": "expected/unreachable_5xx.json"
+    },
+    {
+      "id": "rate_limited_is_not_unreachable",
+      "group": "host_scenarios",
+      "what": "429 with Retry-After 900: no unreachable row and no POST at the next interval.",
+      "history": "host",
+      "inputs": [
+        "inputs/cases/rate_limited_is_not_unreachable/scenario.json"
+      ],
+      "args": [],
+      "expected": "expected/rate_limited_is_not_unreachable.json"
+    },
+    {
+      "id": "recovered_after_outage",
+      "group": "host_scenarios",
+      "what": "Two refusals then a 200: one unreachable row and one recovered row.",
+      "history": "host",
+      "inputs": [
+        "inputs/cases/recovered_after_outage/scenario.json"
+      ],
+      "args": [],
+      "expected": "expected/recovered_after_outage.json"
+    },
+    {
+      "id": "stale_pointer_409_then_200",
+      "group": "host_scenarios",
+      "what": "A stale pointer is corrected by one 409 and one retry.",
+      "history": "host",
+      "inputs": [
+        "inputs/cases/stale_pointer_409_then_200/scenario.json"
+      ],
+      "args": [],
+      "expected": "expected/stale_pointer_409_then_200.json"
+    },
+    {
+      "id": "claims_ahead_printed_as_a_claim",
+      "group": "host_scenarios",
+      "what": "A 409 size above the head is printed as the witness's claim; no pointer moves and no retry is made.",
+      "history": "host",
+      "inputs": [
+        "inputs/cases/claims_ahead_printed_as_a_claim/scenario.json"
+      ],
+      "args": [],
+      "expected": "expected/claims_ahead_printed_as_a_claim.json"
+    },
+    {
+      "id": "behind_witness_from_verified_pointer",
+      "group": "host_scenarios",
+      "what": "The head (5) is below the verified cosigned size (8): no POST at either interval.",
+      "history": "host",
+      "inputs": [
+        "inputs/cases/behind_witness_from_verified_pointer/scenario.json"
+      ],
+      "args": [],
+      "expected": "expected/behind_witness_from_verified_pointer.json"
+    },
+    {
+      "id": "conflict_422_twice",
+      "group": "host_scenarios",
+      "what": "Two 422 answers in one attempt: conflict.",
+      "history": "host",
+      "inputs": [
+        "inputs/cases/conflict_422_twice/scenario.json"
+      ],
+      "args": [],
+      "expected": "expected/conflict_422_twice.json"
+    },
+    {
+      "id": "conflict_409_twice",
+      "group": "host_scenarios",
+      "what": "A second 409 in one attempt: conflict; the pointer stays.",
+      "history": "host",
+      "inputs": [
+        "inputs/cases/conflict_409_twice/scenario.json"
+      ],
+      "args": [],
+      "expected": "expected/conflict_409_twice.json"
+    },
+    {
+      "id": "key_rejected_403",
+      "group": "host_scenarios",
+      "what": "403 puts the witness in state rejected.",
+      "history": "host",
+      "inputs": [
+        "inputs/cases/key_rejected_403/scenario.json"
+      ],
+      "args": [],
+      "expected": "expected/key_rejected_403.json"
+    },
+    {
+      "id": "origin_unknown_404",
+      "group": "host_scenarios",
+      "what": "404 puts the witness in state rejected.",
+      "history": "host",
+      "inputs": [
+        "inputs/cases/origin_unknown_404/scenario.json"
+      ],
+      "args": [],
+      "expected": "expected/origin_unknown_404.json"
+    },
+    {
+      "id": "bad_signature_in_200",
+      "group": "host_scenarios",
+      "what": "A 200 whose line fails verification stores nothing.",
+      "history": "host",
+      "inputs": [
+        "inputs/cases/bad_signature_in_200/scenario.json"
+      ],
+      "args": [],
+      "expected": "expected/bad_signature_in_200.json"
+    },
+    {
+      "id": "line_for_other_size",
+      "group": "host_scenarios",
+      "what": "A 200 whose line cosigns size 7 for a sent head of size 8 stores nothing.",
+      "history": "host",
+      "inputs": [
+        "inputs/cases/line_for_other_size/scenario.json"
+      ],
+      "args": [],
+      "expected": "expected/line_for_other_size.json"
+    },
+    {
+      "id": "timestamp_in_future_kept_with_skew_row",
+      "group": "host_scenarios",
+      "what": "A future timestamp never drops a valid line; more than 300 s ahead journals a row.",
+      "history": "host",
+      "inputs": [
+        "inputs/cases/timestamp_in_future_kept_with_skew_row/scenario.json"
+      ],
+      "args": [],
+      "expected": "expected/timestamp_in_future_kept_with_skew_row.json"
+    },
+    {
+      "id": "duplicate_line",
+      "group": "host_scenarios",
+      "what": "One response carries two lines of one key, the later first: the note keeps one line, the latest.",
+      "history": "host",
+      "inputs": [
+        "inputs/cases/duplicate_line/scenario.json"
+      ],
+      "args": [],
+      "expected": "expected/duplicate_line.json"
+    },
+    {
+      "id": "old_size_inside_expired_block",
+      "group": "host_scenarios",
+      "what": "The old size 700 lies inside an expired block; the proof comes from tiles and equals the full-tree proof.",
+      "history": "host",
+      "inputs": [
+        "inputs/cases/old_size_inside_expired_block/scenario.json"
+      ],
+      "args": [],
+      "expected": "expected/old_size_inside_expired_block.json"
+    },
+    {
+      "id": "pinned_checkpoint_survives_prune",
+      "group": "host_scenarios",
+      "what": "Pruning keeps the cosigned size and the size being sent besides the newest of each old day.",
+      "history": "host",
+      "inputs": [
+        "inputs/cases/pinned_checkpoint_survives_prune/scenario.json"
+      ],
+      "args": [],
+      "expected": "expected/pinned_checkpoint_survives_prune.json"
+    },
+    {
+      "id": "proof_over_63_lines",
+      "group": "host_scenarios",
+      "what": "A proof of 64 lines is not sent.",
+      "history": "host",
+      "inputs": [
+        "inputs/cases/proof_over_63_lines/scenario.json"
+      ],
+      "args": [],
+      "expected": "expected/proof_over_63_lines.json"
+    },
+    {
+      "id": "proof_self_verified_before_post",
+      "group": "host_scenarios",
+      "what": "A corrupted stored node makes the proof fail its own check: nothing is sent.",
+      "history": "host",
+      "inputs": [
+        "inputs/cases/proof_self_verified_before_post/scenario.json"
+      ],
+      "args": [],
+      "expected": "expected/proof_self_verified_before_post.json"
+    },
+    {
+      "id": "hung_witness_does_not_delay_heads",
+      "group": "host_scenarios",
+      "what": "HARD: one black-holed witness of two. The other cosigns every interval; heads are not delayed.",
+      "history": "host",
+      "inputs": [
+        "inputs/cases/hung_witness_does_not_delay_heads/scenario.json"
+      ],
+      "args": [],
+      "expected": "expected/hung_witness_does_not_delay_heads.json"
+    },
+    {
+      "id": "hung_dns_name_of_two_witnesses",
+      "group": "host_scenarios",
+      "what": "HARD: a witness name that never resolves. The other witness and the heads go on.",
+      "history": "host",
+      "inputs": [
+        "inputs/cases/hung_dns_name_of_two_witnesses/scenario.json"
+      ],
+      "args": [],
+      "expected": "expected/hung_dns_name_of_two_witnesses.json"
+    },
+    {
+      "id": "four_oh_nine_forever_no_spin",
+      "group": "host_scenarios",
+      "what": "HARD: a witness that answers 409 for ever. Attempts follow the backoff; no spin; the pointer stays.",
+      "history": "host",
+      "inputs": [
+        "inputs/cases/four_oh_nine_forever_no_spin/scenario.json"
+      ],
+      "args": [],
+      "expected": "expected/four_oh_nine_forever_no_spin.json"
+    },
+    {
+      "id": "export_ask_one_post_only",
+      "group": "host_scenarios",
+      "what": "An export asks while the request for the same head is in flight: one POST.",
+      "history": "host",
+      "inputs": [
+        "inputs/cases/export_ask_one_post_only/scenario.json"
+      ],
+      "args": [],
+      "expected": "expected/export_ask_one_post_only.json"
+    },
+    {
+      "id": "export_wait_bounded_with_stuck_worker",
+      "group": "host_scenarios",
+      "what": "The worker is stuck in name resolution: the export returns at its own wait with the old line.",
+      "history": "host",
+      "inputs": [
+        "inputs/cases/export_wait_bounded_with_stuck_worker/scenario.json"
+      ],
+      "args": [],
+      "expected": "expected/export_wait_bounded_with_stuck_worker.json"
+    },
+    {
+      "id": "cut_back_to_witnessed_head_no_new_append",
+      "group": "host_scenarios",
+      "what": "HARD: database cut back to a witnessed head, no new append. The witness refuses the refresh.",
+      "history": "host",
+      "inputs": [
+        "inputs/cases/cut_back_to_witnessed_head_no_new_append/scenario.json"
+      ],
+      "args": [],
+      "expected": "expected/cut_back_to_witnessed_head_no_new_append.json"
+    },
+    {
+      "id": "restore_then_appends_past_witnessed_size_conflict",
+      "group": "host_scenarios",
+      "what": "Restore to size 5, then other appends to 10: 409 with 8, then 422 from 8: conflict.",
+      "history": "host",
+      "inputs": [
+        "inputs/cases/restore_then_appends_past_witnessed_size_conflict/scenario.json"
+      ],
+      "args": [],
+      "expected": "expected/restore_then_appends_past_witnessed_size_conflict.json"
+    },
+    {
+      "id": "clone_under_one_origin",
+      "group": "host_scenarios",
+      "what": "Another copy of the log got size 12 cosigned: claims_ahead, printed as a claim, pointer unmoved.",
+      "history": "host",
+      "inputs": [
+        "inputs/cases/clone_under_one_origin/scenario.json"
+      ],
+      "args": [],
+      "expected": "expected/clone_under_one_origin.json"
+    },
+    {
+      "id": "dual_key_witness_one_pointer",
+      "group": "host_scenarios",
+      "what": "A witness with an Ed25519 and an ML-DSA-44 key: two lines, one row, one pointer.",
+      "history": "host",
+      "inputs": [
+        "inputs/cases/dual_key_witness_one_pointer/scenario.json"
+      ],
+      "args": [],
+      "expected": "expected/dual_key_witness_one_pointer.json"
+    },
+    {
+      "id": "append_unaffected_by_witness_state",
+      "group": "host_scenarios",
+      "what": "Appends and heads go on in every failure state.",
+      "history": "host",
+      "inputs": [
+        "inputs/cases/append_unaffected_by_witness_state/scenario.json"
+      ],
+      "args": [],
+      "expected": "expected/append_unaffected_by_witness_state.json"
+    },
+    {
+      "id": "host_key_as_witness_refused_at_boot",
+      "group": "host_scenarios",
+      "what": "A Host is never its own witness: boot refuses.",
+      "history": "host",
+      "inputs": [
+        "inputs/cases/host_key_as_witness_refused_at_boot/scenario.json"
+      ],
+      "args": [],
+      "expected": "expected/host_key_as_witness_refused_at_boot.json"
+    },
+    {
+      "id": "request_file_roundtrip",
+      "group": "offline",
+      "what": "export-request writes the exact add-checkpoint body; its answer is imported; --old 0 is honoured.",
+      "history": "host",
+      "inputs": [
+        "inputs/cases/request_file_roundtrip/response.txt",
+        "inputs/cases/request_file_roundtrip/scenario.json"
+      ],
+      "args": [],
+      "expected": "expected/request_file_roundtrip.json"
+    },
+    {
+      "id": "import_ok",
+      "group": "offline",
+      "what": "A carried 200 body is imported; importing it again adds no line.",
+      "history": "host",
+      "inputs": [
+        "inputs/cases/import_ok/response.txt",
+        "inputs/cases/import_ok/scenario.json"
+      ],
+      "args": [],
+      "expected": "expected/import_ok.json"
+    },
+    {
+      "id": "import_other_origin",
+      "group": "offline",
+      "what": "The request file belongs to another origin.",
+      "history": "host",
+      "inputs": [
+        "inputs/cases/import_other_origin/request.txt",
+        "inputs/cases/import_other_origin/response.txt",
+        "inputs/cases/import_other_origin/scenario.json"
+      ],
+      "args": [],
+      "expected": "expected/import_other_origin.json"
+    },
+    {
+      "id": "import_other_size",
+      "group": "offline",
+      "what": "An answer for size 7 against a request for 8; then --size 7, which no stored checkpoint has.",
+      "history": "host",
+      "inputs": [
+        "inputs/cases/import_other_size/request.txt",
+        "inputs/cases/import_other_size/response.txt",
+        "inputs/cases/import_other_size/scenario.json"
+      ],
+      "args": [],
+      "expected": "expected/import_other_size.json"
+    },
+    {
+      "id": "import_unknown_key",
+      "group": "offline",
+      "what": "No line is of a configured key of this witness.",
+      "history": "host",
+      "inputs": [
+        "inputs/cases/import_unknown_key/response.txt",
+        "inputs/cases/import_unknown_key/scenario.json"
+      ],
+      "args": [],
+      "expected": "expected/import_unknown_key.json"
+    },
+    {
+      "id": "import_flipped_bit",
+      "group": "offline",
+      "what": "One flipped signature bit.",
+      "history": "host",
+      "inputs": [
+        "inputs/cases/import_flipped_bit/response.txt",
+        "inputs/cases/import_flipped_bit/scenario.json"
+      ],
+      "args": [],
+      "expected": "expected/import_flipped_bit.json"
+    },
+    {
+      "id": "import_409_body",
+      "group": "offline",
+      "what": "A carried 409 body is refused; its size is printed as the witness's claim.",
+      "history": "host",
+      "inputs": [
+        "inputs/cases/import_409_body/response.txt",
+        "inputs/cases/import_409_body/scenario.json"
+      ],
+      "args": [],
+      "expected": "expected/import_409_body.json"
+    },
+    {
+      "id": "import_replay_older",
+      "group": "offline",
+      "what": "A valid answer for size 5 after size 8 is verified as cosigned.",
+      "history": "host",
+      "inputs": [
+        "inputs/cases/import_replay_older/response.txt",
+        "inputs/cases/import_replay_older/scenario.json"
+      ],
+      "args": [],
+      "expected": "expected/import_replay_older.json"
+    },
+    {
+      "id": "import_empty",
+      "group": "offline",
+      "what": "An empty response file.",
+      "history": "host",
+      "inputs": [
+        "inputs/cases/import_empty/response.txt",
+        "inputs/cases/import_empty/scenario.json"
+      ],
+      "args": [],
+      "expected": "expected/import_empty.json"
+    },
+    {
+      "id": "policy_absent_unchanged",
+      "group": "verifier_witness",
+      "what": "No --witness-policy: exit 0 and 'not externally witnessed' exactly as E36, although the note holds a good line and a broken one, because no witness class is reachable without the flag.",
+      "history": "verifier_only",
+      "inputs": [
+        "inputs/cases/policy_absent_unchanged/bundle",
+        "inputs/trust/standard.json"
+      ],
+      "args": [
+        "--trust",
+        "inputs/trust/standard.json"
+      ],
+      "expected": "expected/policy_absent_unchanged.json"
+    },
+    {
+      "id": "policy_quorum_none",
+      "group": "verifier_witness",
+      "what": "The policy says 'quorum none': exit 0 and not externally witnessed, because the policy requires no witness even though a listed witness cosigned the head.",
+      "history": "host",
+      "inputs": [
+        "inputs/cases/policy_quorum_none/bundle",
+        "inputs/trust/standard.json",
+        "inputs/cases/policy_quorum_none/policy.txt"
+      ],
+      "args": [
+        "--trust",
+        "inputs/trust/standard.json",
+        "--witness-policy",
+        "inputs/cases/policy_quorum_none/policy.txt"
+      ],
+      "expected": "expected/policy_quorum_none.json"
+    },
+    {
+      "id": "single_witness_met",
+      "group": "verifier_witness",
+      "what": "The one required witness cosigned the head: exit 0, externally witnessed.",
+      "history": "host",
+      "inputs": [
+        "inputs/cases/single_witness_met/bundle",
+        "inputs/trust/standard.json",
+        "inputs/cases/single_witness_met/policy.txt"
+      ],
+      "args": [
+        "--trust",
+        "inputs/trust/standard.json",
+        "--witness-policy",
+        "inputs/cases/single_witness_met/policy.txt"
+      ],
+      "expected": "expected/single_witness_met.json"
+    },
+    {
+      "id": "k_of_n_met",
+      "group": "verifier_witness",
+      "what": "Group 2 of three witnesses with genuine lines of the first and third: the quorum is met, exit 0.",
+      "history": "host",
+      "inputs": [
+        "inputs/cases/k_of_n_met/bundle",
+        "inputs/trust/standard.json",
+        "inputs/cases/k_of_n_met/policy.txt"
+      ],
+      "args": [
+        "--trust",
+        "inputs/trust/standard.json",
+        "--witness-policy",
+        "inputs/cases/k_of_n_met/policy.txt"
+      ],
+      "expected": "expected/k_of_n_met.json"
+    },
+    {
+      "id": "nested_groups_met",
+      "group": "verifier_witness",
+      "what": "Quorum is all of (2 of w1, w2, w3) and w4; w2, w3 and w4 cosigned, so the inner group and then the outer one are met: exit 0.",
+      "history": "host",
+      "inputs": [
+        "inputs/cases/nested_groups_met/bundle",
+        "inputs/trust/standard.json",
+        "inputs/cases/nested_groups_met/policy.txt"
+      ],
+      "args": [
+        "--trust",
+        "inputs/trust/standard.json",
+        "--witness-policy",
+        "inputs/cases/nested_groups_met/policy.txt"
+      ],
+      "expected": "expected/nested_groups_met.json"
+    },
+    {
+      "id": "not_met_one_of_two",
+      "group": "verifier_witness",
+      "what": "Group all of two witnesses and only one cosigned: witness_quorum, exit 1, with the counts of the otherwise good bundle.",
+      "history": "host",
+      "inputs": [
+        "inputs/cases/not_met_one_of_two/bundle",
+        "inputs/trust/standard.json",
+        "inputs/cases/not_met_one_of_two/policy.txt"
+      ],
+      "args": [
+        "--trust",
+        "inputs/trust/standard.json",
+        "--witness-policy",
+        "inputs/cases/not_met_one_of_two/policy.txt"
+      ],
+      "expected": "expected/not_met_one_of_two.json"
+    },
+    {
+      "id": "bad_cosignature_flipped_bit",
+      "group": "verifier_witness",
+      "what": "The required witness's line has one signature bit flipped: witness_signature, and the quorum is not met because a failing line counts for nothing.",
+      "history": "verifier_only",
+      "inputs": [
+        "inputs/cases/bad_cosignature_flipped_bit/bundle",
+        "inputs/trust/standard.json",
+        "inputs/cases/bad_cosignature_flipped_bit/policy.txt"
+      ],
+      "args": [
+        "--trust",
+        "inputs/trust/standard.json",
+        "--witness-policy",
+        "inputs/cases/bad_cosignature_flipped_bit/policy.txt"
+      ],
+      "expected": "expected/bad_cosignature_flipped_bit.json"
+    },
+    {
+      "id": "cosignature_other_size",
+      "group": "verifier_witness",
+      "what": "A genuine cosignature of the size-7 head sits on the size-8 note: it fails over the stored note, so witness_signature and witness_quorum.",
+      "history": "verifier_only",
+      "inputs": [
+        "inputs/cases/cosignature_other_size/bundle",
+        "inputs/trust/standard.json",
+        "inputs/cases/cosignature_other_size/policy.txt"
+      ],
+      "args": [
+        "--trust",
+        "inputs/trust/standard.json",
+        "--witness-policy",
+        "inputs/cases/cosignature_other_size/policy.txt"
+      ],
+      "expected": "expected/cosignature_other_size.json"
+    },
+    {
+      "id": "cosignature_other_root",
+      "group": "verifier_witness",
+      "what": "A genuine cosignature of another size-8 root sits on this head: it fails over the stored note, so witness_signature and witness_quorum.",
+      "history": "verifier_only",
+      "inputs": [
+        "inputs/cases/cosignature_other_root/bundle",
+        "inputs/trust/standard.json",
+        "inputs/cases/cosignature_other_root/policy.txt"
+      ],
+      "args": [
+        "--trust",
+        "inputs/trust/standard.json",
+        "--witness-policy",
+        "inputs/cases/cosignature_other_root/policy.txt"
+      ],
+      "expected": "expected/cosignature_other_root.json"
+    },
+    {
+      "id": "unknown_witness_line_ignored",
+      "group": "verifier_witness",
+      "what": "Lines of an unlisted name, one of them broken, and a line with the witness's name under another key are not candidates; the genuine line meets the quorum: exit 0.",
+      "history": "host",
+      "inputs": [
+        "inputs/cases/unknown_witness_line_ignored/bundle",
+        "inputs/trust/standard.json",
+        "inputs/cases/unknown_witness_line_ignored/policy.txt"
+      ],
+      "args": [
+        "--trust",
+        "inputs/trust/standard.json",
+        "--witness-policy",
+        "inputs/cases/unknown_witness_line_ignored/policy.txt"
+      ],
+      "expected": "expected/unknown_witness_line_ignored.json"
+    },
+    {
+      "id": "line_wrong_length",
+      "group": "verifier_witness",
+      "what": "A line matching the witness by name and id4 has a 75-byte payload where type 0x04 has 76: format, and the quorum is not met.",
+      "history": "verifier_only",
+      "inputs": [
+        "inputs/cases/line_wrong_length/bundle",
+        "inputs/trust/standard.json",
+        "inputs/cases/line_wrong_length/policy.txt"
+      ],
+      "args": [
+        "--trust",
+        "inputs/trust/standard.json",
+        "--witness-policy",
+        "inputs/cases/line_wrong_length/policy.txt"
+      ],
+      "expected": "expected/line_wrong_length.json"
+    },
+    {
+      "id": "policy_dup_key",
+      "group": "verifier_witness",
+      "what": "One public key is listed under two witness names, which would let one signer count twice: the policy is refused, input_unreadable, exit 2.",
+      "history": "host",
+      "inputs": [
+        "inputs/cases/policy_dup_key/bundle",
+        "inputs/trust/standard.json",
+        "inputs/cases/policy_dup_key/policy.txt"
+      ],
+      "args": [
+        "--trust",
+        "inputs/trust/standard.json",
+        "--witness-policy",
+        "inputs/cases/policy_dup_key/policy.txt"
+      ],
+      "expected": "expected/policy_dup_key.json"
+    },
+    {
+      "id": "policy_syntax_errors",
+      "group": "verifier_witness",
+      "what": "An otherwise good policy holds the unknown line 'threshold 1': any other line is refused, input_unreadable, exit 2.",
+      "history": "host",
+      "inputs": [
+        "inputs/cases/policy_syntax_errors/bundle",
+        "inputs/trust/standard.json",
+        "inputs/cases/policy_syntax_errors/policy.txt"
+      ],
+      "args": [
+        "--trust",
+        "inputs/trust/standard.json",
+        "--witness-policy",
+        "inputs/cases/policy_syntax_errors/policy.txt"
+      ],
+      "expected": "expected/policy_syntax_errors.json"
+    },
+    {
+      "id": "policy_comments_tabs_opaque_names",
+      "group": "verifier_witness",
+      "what": "Comments, blank lines, runs of spaces and tabs and trailing white space are accepted, and two names that differ only in Unicode normalisation are two names: the quorum is met, exit 0.",
+      "history": "host",
+      "inputs": [
+        "inputs/cases/policy_comments_tabs_opaque_names/bundle",
+        "inputs/trust/standard.json",
+        "inputs/cases/policy_comments_tabs_opaque_names/policy.txt"
+      ],
+      "args": [
+        "--trust",
+        "inputs/trust/standard.json",
+        "--witness-policy",
+        "inputs/cases/policy_comments_tabs_opaque_names/policy.txt"
+      ],
+      "expected": "expected/policy_comments_tabs_opaque_names.json"
+    },
+    {
+      "id": "policy_member_in_two_groups_refused",
+      "group": "verifier_witness",
+      "what": "Witness w1 is a member of two groups; a name is a group member at most once, so the policy is refused: input_unreadable, exit 2.",
+      "history": "host",
+      "inputs": [
+        "inputs/cases/policy_member_in_two_groups_refused/bundle",
+        "inputs/trust/standard.json",
+        "inputs/cases/policy_member_in_two_groups_refused/policy.txt"
+      ],
+      "args": [
+        "--trust",
+        "inputs/trust/standard.json",
+        "--witness-policy",
+        "inputs/cases/policy_member_in_two_groups_refused/policy.txt"
+      ],
+      "expected": "expected/policy_member_in_two_groups_refused.json"
+    },
+    {
+      "id": "policy_unpinned_log_ignored",
+      "group": "verifier_witness",
+      "what": "A policy log line names a key the trust file does not pin, and the head also carries that key's line: both are ignored, the pinned Host line and the witness decide, exit 0.",
+      "history": "verifier_only",
+      "inputs": [
+        "inputs/cases/policy_unpinned_log_ignored/bundle",
+        "inputs/trust/standard.json",
+        "inputs/cases/policy_unpinned_log_ignored/policy.txt"
+      ],
+      "args": [
+        "--trust",
+        "inputs/trust/standard.json",
+        "--witness-policy",
+        "inputs/cases/policy_unpinned_log_ignored/policy.txt"
+      ],
+      "expected": "expected/policy_unpinned_log_ignored.json"
+    },
+    {
+      "id": "policy_inside_bundle",
+      "group": "verifier_witness",
+      "what": "--witness-policy points at a file inside the bundle directory: the party under audit would choose the witnesses, so trust_inside_bundle as for a trust file.",
+      "history": "verifier_only",
+      "inputs": [
+        "inputs/cases/policy_inside_bundle/bundle",
+        "inputs/trust/standard.json"
+      ],
+      "args": [
+        "--trust",
+        "inputs/trust/standard.json",
+        "--witness-policy",
+        "inputs/cases/policy_inside_bundle/bundle/policy.txt"
+      ],
+      "expected": "expected/policy_inside_bundle.json"
+    },
+    {
+      "id": "policy_witness_is_host_key_refused",
+      "group": "verifier_witness",
+      "what": "The policy's witness key is the manifest key pinned in the trust file, and its cosignature verifies: a Host is not its own witness, so the policy is refused, input_unreadable.",
+      "history": "verifier_only",
+      "inputs": [
+        "inputs/cases/policy_witness_is_host_key_refused/bundle",
+        "inputs/trust/standard.json",
+        "inputs/cases/policy_witness_is_host_key_refused/policy.txt"
+      ],
+      "args": [
+        "--trust",
+        "inputs/trust/standard.json",
+        "--witness-policy",
+        "inputs/cases/policy_witness_is_host_key_refused/policy.txt"
+      ],
+      "expected": "expected/policy_witness_is_host_key_refused.json"
+    },
+    {
+      "id": "policy_witness_named_by_origin_refused",
+      "group": "verifier_witness",
+      "what": "The witness vkey's name is the log origin, and its cosignature verifies: the policy is refused, input_unreadable.",
+      "history": "verifier_only",
+      "inputs": [
+        "inputs/cases/policy_witness_named_by_origin_refused/bundle",
+        "inputs/trust/standard.json",
+        "inputs/cases/policy_witness_named_by_origin_refused/policy.txt"
+      ],
+      "args": [
+        "--trust",
+        "inputs/trust/standard.json",
+        "--witness-policy",
+        "inputs/cases/policy_witness_named_by_origin_refused/policy.txt"
+      ],
+      "expected": "expected/policy_witness_named_by_origin_refused.json"
+    },
+    {
+      "id": "mldsa_witness_met",
+      "group": "verifier_witness",
+      "what": "The required witness key is ML-DSA-44 (type 0x06) and its line verifies: exit 0.",
+      "history": "host",
+      "inputs": [
+        "inputs/cases/mldsa_witness_met/bundle",
+        "inputs/trust/standard.json",
+        "inputs/cases/mldsa_witness_met/policy.txt"
+      ],
+      "args": [
+        "--trust",
+        "inputs/trust/standard.json",
+        "--witness-policy",
+        "inputs/cases/mldsa_witness_met/policy.txt"
+      ],
+      "expected": "expected/mldsa_witness_met.json"
+    },
+    {
+      "id": "mldsa_and_ed25519_group_all",
+      "group": "verifier_witness",
+      "what": "Group all of one witness's Ed25519 and ML-DSA-44 keys and both lines verify: exit 0.",
+      "history": "host",
+      "inputs": [
+        "inputs/cases/mldsa_and_ed25519_group_all/bundle",
+        "inputs/trust/standard.json",
+        "inputs/cases/mldsa_and_ed25519_group_all/policy.txt"
+      ],
+      "args": [
+        "--trust",
+        "inputs/trust/standard.json",
+        "--witness-policy",
+        "inputs/cases/mldsa_and_ed25519_group_all/policy.txt"
+      ],
+      "expected": "expected/mldsa_and_ed25519_group_all.json"
+    },
+    {
+      "id": "ed25519_forged_group_all_fails",
+      "group": "verifier_witness",
+      "what": "A forger who holds only the witness's Ed25519 key makes a line that verifies and no ML-DSA-44 line: group all is not met, witness_quorum.",
+      "history": "host",
+      "inputs": [
+        "inputs/cases/ed25519_forged_group_all_fails/bundle",
+        "inputs/trust/standard.json",
+        "inputs/cases/ed25519_forged_group_all_fails/policy.txt"
+      ],
+      "args": [
+        "--trust",
+        "inputs/trust/standard.json",
+        "--witness-policy",
+        "inputs/cases/ed25519_forged_group_all_fails/policy.txt"
+      ],
+      "expected": "expected/ed25519_forged_group_all_fails.json"
+    },
+    {
+      "id": "timestamps_printed_not_judged",
+      "group": "verifier_witness",
+      "what": "One cosignature says time 1 and the other a time in the year 2100: without --witnessed-after the verifier prints both and judges neither, because it reads no clock. Exit 0.",
+      "history": "host",
+      "inputs": [
+        "inputs/cases/timestamps_printed_not_judged/bundle",
+        "inputs/trust/standard.json",
+        "inputs/cases/timestamps_printed_not_judged/policy.txt"
+      ],
+      "args": [
+        "--trust",
+        "inputs/trust/standard.json",
+        "--witness-policy",
+        "inputs/cases/timestamps_printed_not_judged/policy.txt"
+      ],
+      "expected": "expected/timestamps_printed_not_judged.json"
+    },
+    {
+      "id": "witnessed_after_met",
+      "group": "verifier_witness",
+      "what": "--witnessed-after equals the cosignature time; 'at least' includes equality: exit 0.",
+      "history": "host",
+      "inputs": [
+        "inputs/cases/witnessed_after_met/bundle",
+        "inputs/trust/standard.json",
+        "inputs/cases/witnessed_after_met/policy.txt"
+      ],
+      "args": [
+        "--trust",
+        "inputs/trust/standard.json",
+        "--witness-policy",
+        "inputs/cases/witnessed_after_met/policy.txt",
+        "--witnessed-after",
+        "1800000000"
+      ],
+      "expected": "expected/witnessed_after_met.json"
+    },
+    {
+      "id": "witnessed_after_stale",
+      "group": "verifier_witness",
+      "what": "Both witnesses of a group all cosigned, one of them one second before --witnessed-after: the lines present meet the quorum and the fresh ones do not, so witness_stale.",
+      "history": "host",
+      "inputs": [
+        "inputs/cases/witnessed_after_stale/bundle",
+        "inputs/trust/standard.json",
+        "inputs/cases/witnessed_after_stale/policy.txt"
+      ],
+      "args": [
+        "--trust",
+        "inputs/trust/standard.json",
+        "--witness-policy",
+        "inputs/cases/witnessed_after_stale/policy.txt",
+        "--witnessed-after",
+        "1800000000"
+      ],
+      "expected": "expected/witnessed_after_stale.json"
+    },
+    {
+      "id": "cut_back_to_witnessed_head_quorum_met_without_flag",
+      "group": "verifier_witness",
+      "what": "A log cut back to a witnessed size-5 head still carries its old cosignature: without --witnessed-after or a larger note the verifier can only say a witness saw this head. Exit 0.",
+      "history": "host",
+      "inputs": [
+        "inputs/cases/cut_back_to_witnessed_head_quorum_met_without_flag/bundle",
+        "inputs/trust/standard.json",
+        "inputs/cases/cut_back_to_witnessed_head_quorum_met_without_flag/policy.txt"
+      ],
+      "args": [
+        "--trust",
+        "inputs/trust/standard.json",
+        "--witness-policy",
+        "inputs/cases/cut_back_to_witnessed_head_quorum_met_without_flag/policy.txt"
+      ],
+      "expected": "expected/cut_back_to_witnessed_head_quorum_met_without_flag.json"
+    },
+    {
+      "id": "witness_checkpoint_larger_host_signed_truncated_tail",
+      "group": "tail",
+      "what": "The auditor supplies a Host-signed, cosigned size-10 note for a bundle that ends at 8: truncated_tail; the head itself still meets the quorum.",
+      "history": "host",
+      "inputs": [
+        "inputs/cases/witness_checkpoint_larger_host_signed_truncated_tail/bundle",
+        "inputs/trust/standard.json",
+        "inputs/cases/witness_checkpoint_larger_host_signed_truncated_tail/policy.txt",
+        "inputs/cases/witness_checkpoint_larger_host_signed_truncated_tail/witness-checkpoint.note"
+      ],
+      "args": [
+        "--trust",
+        "inputs/trust/standard.json",
+        "--witness-policy",
+        "inputs/cases/witness_checkpoint_larger_host_signed_truncated_tail/policy.txt",
+        "--witness-checkpoint",
+        "inputs/cases/witness_checkpoint_larger_host_signed_truncated_tail/witness-checkpoint.note"
+      ],
+      "expected": "expected/witness_checkpoint_larger_host_signed_truncated_tail.json"
+    },
+    {
+      "id": "witness_checkpoint_larger_cosignatures_stripped",
+      "group": "tail",
+      "what": "The larger note has its cosignature lines stripped: truncated_tail on the Host signature alone; the note's quorum is reported as not met and adds no class.",
+      "history": "host",
+      "inputs": [
+        "inputs/cases/witness_checkpoint_larger_cosignatures_stripped/bundle",
+        "inputs/trust/standard.json",
+        "inputs/cases/witness_checkpoint_larger_cosignatures_stripped/policy.txt",
+        "inputs/cases/witness_checkpoint_larger_cosignatures_stripped/witness-checkpoint.note"
+      ],
+      "args": [
+        "--trust",
+        "inputs/trust/standard.json",
+        "--witness-policy",
+        "inputs/cases/witness_checkpoint_larger_cosignatures_stripped/policy.txt",
+        "--witness-checkpoint",
+        "inputs/cases/witness_checkpoint_larger_cosignatures_stripped/witness-checkpoint.note"
+      ],
+      "expected": "expected/witness_checkpoint_larger_cosignatures_stripped.json"
+    },
+    {
+      "id": "witness_checkpoint_equal_same_root",
+      "group": "tail",
+      "what": "The supplied note has the head's size and root and no policy is given: consistent, exit 0, the note's quorum is not checked and nothing is claimed as witnessed.",
+      "history": "host",
+      "inputs": [
+        "inputs/cases/witness_checkpoint_equal_same_root/bundle",
+        "inputs/trust/standard.json",
+        "inputs/cases/witness_checkpoint_equal_same_root/witness-checkpoint.note"
+      ],
+      "args": [
+        "--trust",
+        "inputs/trust/standard.json",
+        "--witness-checkpoint",
+        "inputs/cases/witness_checkpoint_equal_same_root/witness-checkpoint.note"
+      ],
+      "expected": "expected/witness_checkpoint_equal_same_root.json"
+    },
+    {
+      "id": "witness_checkpoint_equal_other_root",
+      "group": "tail",
+      "what": "The supplied note has size 8 and another root, signed by the Host and cosigned: two heads of one size, inconsistent_head.",
+      "history": "host",
+      "inputs": [
+        "inputs/cases/witness_checkpoint_equal_other_root/bundle",
+        "inputs/trust/standard.json",
+        "inputs/cases/witness_checkpoint_equal_other_root/policy.txt",
+        "inputs/cases/witness_checkpoint_equal_other_root/witness-checkpoint.note"
+      ],
+      "args": [
+        "--trust",
+        "inputs/trust/standard.json",
+        "--witness-policy",
+        "inputs/cases/witness_checkpoint_equal_other_root/policy.txt",
+        "--witness-checkpoint",
+        "inputs/cases/witness_checkpoint_equal_other_root/witness-checkpoint.note"
+      ],
+      "expected": "expected/witness_checkpoint_equal_other_root.json"
+    },
+    {
+      "id": "witness_checkpoint_smaller_with_proof",
+      "group": "tail",
+      "what": "The supplied note has size 5 and consistency.json proves 5 to 8: the head extends it, exit 0.",
+      "history": "host",
+      "inputs": [
+        "inputs/cases/witness_checkpoint_smaller_with_proof/bundle",
+        "inputs/trust/standard.json",
+        "inputs/cases/witness_checkpoint_smaller_with_proof/policy.txt",
+        "inputs/cases/witness_checkpoint_smaller_with_proof/witness-checkpoint.note"
+      ],
+      "args": [
+        "--trust",
+        "inputs/trust/standard.json",
+        "--witness-policy",
+        "inputs/cases/witness_checkpoint_smaller_with_proof/policy.txt",
+        "--witness-checkpoint",
+        "inputs/cases/witness_checkpoint_smaller_with_proof/witness-checkpoint.note"
+      ],
+      "expected": "expected/witness_checkpoint_smaller_with_proof.json"
+    },
+    {
+      "id": "witness_checkpoint_smaller_no_proof",
+      "group": "tail",
+      "what": "The supplied note has size 5 and the bundle ships no consistency.json: the needed proof is absent, evidence_required_missing.",
+      "history": "host",
+      "inputs": [
+        "inputs/cases/witness_checkpoint_smaller_no_proof/bundle",
+        "inputs/trust/standard.json",
+        "inputs/cases/witness_checkpoint_smaller_no_proof/policy.txt",
+        "inputs/cases/witness_checkpoint_smaller_no_proof/witness-checkpoint.note"
+      ],
+      "args": [
+        "--trust",
+        "inputs/trust/standard.json",
+        "--witness-policy",
+        "inputs/cases/witness_checkpoint_smaller_no_proof/policy.txt",
+        "--witness-checkpoint",
+        "inputs/cases/witness_checkpoint_smaller_no_proof/witness-checkpoint.note"
+      ],
+      "expected": "expected/witness_checkpoint_smaller_no_proof.json"
+    },
+    {
+      "id": "witness_checkpoint_smaller_bad_proof",
+      "group": "tail",
+      "what": "The supplied cosigned size-5 root is not a prefix of this log, so the bundle's 5-to-8 proof fails against it: inconsistent_head.",
+      "history": "host",
+      "inputs": [
+        "inputs/cases/witness_checkpoint_smaller_bad_proof/bundle",
+        "inputs/trust/standard.json",
+        "inputs/cases/witness_checkpoint_smaller_bad_proof/policy.txt",
+        "inputs/cases/witness_checkpoint_smaller_bad_proof/witness-checkpoint.note"
+      ],
+      "args": [
+        "--trust",
+        "inputs/trust/standard.json",
+        "--witness-policy",
+        "inputs/cases/witness_checkpoint_smaller_bad_proof/policy.txt",
+        "--witness-checkpoint",
+        "inputs/cases/witness_checkpoint_smaller_bad_proof/witness-checkpoint.note"
+      ],
+      "expected": "expected/witness_checkpoint_smaller_bad_proof.json"
+    },
+    {
+      "id": "witness_checkpoint_other_origin",
+      "group": "tail",
+      "what": "The larger supplied note is signed by the Host key under another origin: it says nothing about this log, so origin_mismatch and no truncated_tail.",
+      "history": "host",
+      "inputs": [
+        "inputs/cases/witness_checkpoint_other_origin/bundle",
+        "inputs/trust/standard.json",
+        "inputs/cases/witness_checkpoint_other_origin/policy.txt",
+        "inputs/cases/witness_checkpoint_other_origin/witness-checkpoint.note"
+      ],
+      "args": [
+        "--trust",
+        "inputs/trust/standard.json",
+        "--witness-policy",
+        "inputs/cases/witness_checkpoint_other_origin/policy.txt",
+        "--witness-checkpoint",
+        "inputs/cases/witness_checkpoint_other_origin/witness-checkpoint.note"
+      ],
+      "expected": "expected/witness_checkpoint_other_origin.json"
+    },
+    {
+      "id": "witness_checkpoint_bad_host_signature",
+      "group": "tail",
+      "what": "The larger note's Host signature does not verify although a witness line does: the note fails the head policy, so the signature class of E36 and no truncated_tail.",
+      "history": "host",
+      "inputs": [
+        "inputs/cases/witness_checkpoint_bad_host_signature/bundle",
+        "inputs/trust/standard.json",
+        "inputs/cases/witness_checkpoint_bad_host_signature/policy.txt",
+        "inputs/cases/witness_checkpoint_bad_host_signature/witness-checkpoint.note"
+      ],
+      "args": [
+        "--trust",
+        "inputs/trust/standard.json",
+        "--witness-policy",
+        "inputs/cases/witness_checkpoint_bad_host_signature/policy.txt",
+        "--witness-checkpoint",
+        "inputs/cases/witness_checkpoint_bad_host_signature/witness-checkpoint.note"
+      ],
+      "expected": "expected/witness_checkpoint_bad_host_signature.json"
+    },
+    {
+      "id": "witness_checkpoint_inside_bundle",
+      "group": "tail",
+      "what": "--witness-checkpoint points at the bundle's own earlier.note: a note from the party under audit is not the auditor's, so it is refused as a trust input inside the bundle.",
+      "history": "host",
+      "inputs": [
+        "inputs/cases/witness_checkpoint_inside_bundle/bundle",
+        "inputs/trust/standard.json"
+      ],
+      "args": [
+        "--trust",
+        "inputs/trust/standard.json",
+        "--witness-checkpoint",
+        "inputs/cases/witness_checkpoint_inside_bundle/bundle/earlier.note"
+      ],
+      "expected": "expected/witness_checkpoint_inside_bundle.json"
+    },
+    {
+      "id": "bundled_earlier_note_witnessed_through",
+      "group": "tail",
+      "what": "The bundled earlier.note (size 5) meets the quorum and the head (size 8) has no cosignature: witnessed through 5 only, and the head fails the policy with witness_quorum.",
+      "history": "host",
+      "inputs": [
+        "inputs/cases/bundled_earlier_note_witnessed_through/bundle",
+        "inputs/trust/standard.json",
+        "inputs/cases/bundled_earlier_note_witnessed_through/policy.txt"
+      ],
+      "args": [
+        "--trust",
+        "inputs/trust/standard.json",
+        "--witness-policy",
+        "inputs/cases/bundled_earlier_note_witnessed_through/policy.txt"
+      ],
+      "expected": "expected/bundled_earlier_note_witnessed_through.json"
+    },
+    {
+      "id": "trust_v1_loads_unchanged",
+      "group": "algorithms",
+      "what": "A v1 trust file and a head with the Host's Ed25519 line and an ML-DSA-44 line: the v1 file loads unchanged, pins no ML-DSA key, so the 0x06 line is of an unknown key and is ignored: exit 0.",
+      "history": "verifier_only",
+      "inputs": [
+        "inputs/cases/trust_v1_loads_unchanged/bundle",
+        "inputs/trust/standard.json"
+      ],
+      "args": [
+        "--trust",
+        "inputs/trust/standard.json"
+      ],
+      "expected": "expected/trust_v1_loads_unchanged.json"
+    },
+    {
+      "id": "trust_v2_ml_dsa_head_passes",
+      "group": "algorithms",
+      "what": "A v2 trust file requires Ed25519 and ML-DSA-44 and the head carries a verifying line of each pinned Host key: exit 0.",
+      "history": "verifier_only",
+      "inputs": [
+        "inputs/cases/trust_v2_ml_dsa_head_passes/bundle",
+        "inputs/trust/anchor-v2-both.json"
+      ],
+      "args": [
+        "--trust",
+        "inputs/trust/anchor-v2-both.json"
+      ],
+      "expected": "expected/trust_v2_ml_dsa_head_passes.json"
+    },
+    {
+      "id": "trust_v2_required_algorithm_missing_policy_downgrade",
+      "group": "algorithms",
+      "what": "The trust file requires ML-DSA-44; the head's only 0x06 line is of a key that is not pinned, so no counted signature carries ML-DSA-44 although the Ed25519 head policy passes: policy_downgrade, exit 1.",
+      "history": "verifier_only",
+      "inputs": [
+        "inputs/cases/trust_v2_required_algorithm_missing_policy_downgrade/bundle",
+        "inputs/trust/anchor-v2-both.json"
+      ],
+      "args": [
+        "--trust",
+        "inputs/trust/anchor-v2-both.json"
+      ],
+      "expected": "expected/trust_v2_required_algorithm_missing_policy_downgrade.json"
+    },
+    {
+      "id": "trust_v2_empty_required_warns",
+      "group": "algorithms",
+      "what": "required_algorithms is empty and the head is Ed25519 only: exit 0, and the verifier must print 'downgrade protection is off: required_algorithms is empty' because nothing requires ML-DSA-44.",
+      "history": "host",
+      "inputs": [
+        "inputs/cases/trust_v2_empty_required_warns/bundle",
+        "inputs/trust/anchor-v2-empty-required.json"
+      ],
+      "args": [
+        "--trust",
+        "inputs/trust/anchor-v2-empty-required.json"
+      ],
+      "expected": "expected/trust_v2_empty_required_warns.json"
+    },
+    {
+      "id": "trust_v2_stripped_pq_line",
+      "group": "algorithms",
+      "what": "The ML-DSA-44 line was removed from checkpoint.note and the index re-issued; the Ed25519 line still verifies, but the trust file requires ML-DSA-44: policy_downgrade, exit 1.",
+      "history": "verifier_only",
+      "inputs": [
+        "inputs/cases/trust_v2_stripped_pq_line/bundle",
+        "inputs/trust/anchor-v2-both.json"
+      ],
+      "args": [
+        "--trust",
+        "inputs/trust/anchor-v2-both.json"
+      ],
+      "expected": "expected/trust_v2_stripped_pq_line.json"
+    },
+    {
+      "id": "trust_v2_refused_by_e36_verifier",
+      "group": "algorithms",
+      "what": "A v2 trust file that requires only Ed25519, over a plain bundle: the NEW verifier loads it and exits 0. The E36 verifier must refuse the same file as input_unreadable (exit 2), because it does not know the schema maos.verifier-trust.v2.",
+      "history": "host",
+      "inputs": [
+        "inputs/cases/trust_v2_refused_by_e36_verifier/bundle",
+        "inputs/trust/anchor-v2-ed25519-only.json"
+      ],
+      "args": [
+        "--trust",
+        "inputs/trust/anchor-v2-ed25519-only.json"
+      ],
+      "expected": "expected/trust_v2_refused_by_e36_verifier.json"
+    },
+    {
+      "id": "ml_dsa_signature_one_bit_flip",
+      "group": "algorithms",
+      "what": "The head's only line is the pinned ML-DSA-44 key's, with one signature bit flipped: it does not verify, so the head fails exactly as an E36 head whose only signature is bad. Exit 1.",
+      "history": "verifier_only",
+      "inputs": [
+        "inputs/cases/ml_dsa_signature_one_bit_flip/bundle",
+        "inputs/trust/anchor-v2-mldsa-required.json"
+      ],
+      "args": [
+        "--trust",
+        "inputs/trust/anchor-v2-mldsa-required.json"
+      ],
+      "expected": "expected/ml_dsa_signature_one_bit_flip.json"
+    },
+    {
+      "id": "ml_dsa_wrong_context",
+      "group": "algorithms",
+      "what": "The head's ML-DSA-44 signature was made with the manifest context maos.audit-signature.v2; a note signature uses the empty context, so it does not verify and the head fails. Exit 1.",
+      "history": "verifier_only",
+      "inputs": [
+        "inputs/cases/ml_dsa_wrong_context/bundle",
+        "inputs/trust/anchor-v2-mldsa-required.json"
+      ],
+      "args": [
+        "--trust",
+        "inputs/trust/anchor-v2-mldsa-required.json"
+      ],
+      "expected": "expected/ml_dsa_wrong_context.json"
+    },
+    {
+      "id": "ml_dsa_wrong_length",
+      "group": "algorithms",
+      "what": "The pinned ML-DSA-44 key's line has a 2431-byte payload where type 0x06 has 2432: format; it counts for nothing, so the required ML-DSA-44 is also missing: policy_downgrade. Exit 1.",
+      "history": "verifier_only",
+      "inputs": [
+        "inputs/cases/ml_dsa_wrong_length/bundle",
+        "inputs/trust/anchor-v2-both.json"
+      ],
+      "args": [
+        "--trust",
+        "inputs/trust/anchor-v2-both.json"
+      ],
+      "expected": "expected/ml_dsa_wrong_length.json"
+    },
+    {
+      "id": "manifest_v2_ml_dsa_entry",
+      "group": "algorithms",
+      "what": "The expired range's manifest is maos.audit-segment.v2 with verifying Ed25519 and ML-DSA-44 entries (context maos.audit-signature.v2) and the head carries both Host lines: the range is accepted as in E36's retained_expired_retained.",
+      "history": "verifier_only",
+      "inputs": [
+        "inputs/cases/manifest_v2_ml_dsa_entry/bundle",
+        "inputs/trust/anchor-v2-both-manifest.json"
+      ],
+      "args": [
+        "--trust",
+        "inputs/trust/anchor-v2-both-manifest.json"
+      ],
+      "expected": "expected/manifest_v2_ml_dsa_entry.json"
+    },
+    {
+      "id": "manifest_v2_entry_stripped_under_requirement",
+      "group": "algorithms",
+      "what": "The v2 manifest has lost its ML-DSA-44 entry (expiry receipt and index re-issued over the stripped file) while the trust file requires ML-DSA-44: the manifest is refused, so the expiry is not recorded and its positions are unaccounted. Exit 1.",
+      "history": "verifier_only",
+      "inputs": [
+        "inputs/cases/manifest_v2_entry_stripped_under_requirement/bundle",
+        "inputs/trust/anchor-v2-both-manifest.json"
+      ],
+      "args": [
+        "--trust",
+        "inputs/trust/anchor-v2-both-manifest.json"
+      ],
+      "expected": "expected/manifest_v2_entry_stripped_under_requirement.json"
+    },
+    {
+      "id": "manifest_v1_unchanged_when_ml_dsa_off",
+      "group": "algorithms",
+      "what": "With ML-DSA signing off the Host writes v1 manifests and a v1 trust file; this is E36's retained_expired_retained and the new verifier must give E36's verdict.",
+      "history": "host",
+      "inputs": [
+        "inputs/cases/manifest_v1_unchanged_when_ml_dsa_off/bundle",
+        "inputs/trust/standard.json"
+      ],
+      "args": [
+        "--trust",
+        "inputs/trust/standard.json"
+      ],
+      "expected": "expected/manifest_v1_unchanged_when_ml_dsa_off.json"
+    },
+    {
+      "id": "proof_valid_unwitnessed",
+      "group": "inclusion_proof",
+      "what": "A proof of the row at leaf index 4 under a Host-signed size-8 head: signature, recomputed leaf and audit path all hold: exit 0, not externally witnessed, since no policy is given.",
+      "history": "host",
+      "inputs": [
+        "inputs/trust/standard.json",
+        "inputs/cases/proof_valid_unwitnessed/row.tlog-proof"
+      ],
+      "args": [
+        "--trust",
+        "inputs/trust/standard.json",
+        "--inclusion-proof",
+        "inputs/cases/proof_valid_unwitnessed/row.tlog-proof"
+      ],
+      "expected": "expected/proof_valid_unwitnessed.json"
+    },
+    {
+      "id": "proof_valid_witnessed",
+      "group": "inclusion_proof",
+      "what": "The same proof whose checkpoint carries the required witness's cosignature: exit 0, externally witnessed, because the quorum is met on the proof's checkpoint.",
+      "history": "host",
+      "inputs": [
+        "inputs/trust/standard.json",
+        "inputs/cases/proof_valid_witnessed/policy.txt",
+        "inputs/cases/proof_valid_witnessed/row.tlog-proof"
+      ],
+      "args": [
+        "--trust",
+        "inputs/trust/standard.json",
+        "--inclusion-proof",
+        "inputs/cases/proof_valid_witnessed/row.tlog-proof",
+        "--witness-policy",
+        "inputs/cases/proof_valid_witnessed/policy.txt"
+      ],
+      "expected": "expected/proof_valid_witnessed.json"
+    },
+    {
+      "id": "proof_wrong_index",
+      "group": "inclusion_proof",
+      "what": "The index line and leaf_index both say 5 for the leaf at 4: the audit path does not reach the signed root at that position, so the record is not proven there. Exit 1.",
+      "history": "verifier_only",
+      "inputs": [
+        "inputs/trust/standard.json",
+        "inputs/cases/proof_wrong_index/row.tlog-proof"
+      ],
+      "args": [
+        "--trust",
+        "inputs/trust/standard.json",
+        "--inclusion-proof",
+        "inputs/cases/proof_wrong_index/row.tlog-proof"
+      ],
+      "expected": "expected/proof_wrong_index.json"
+    },
+    {
+      "id": "proof_wrong_leaf_hash",
+      "group": "inclusion_proof",
+      "what": "leaf_hash in the extra line is that of another row; the leaf recomputed from the record differs, so the unauthenticated field must not be trusted. Exit 1.",
+      "history": "verifier_only",
+      "inputs": [
+        "inputs/trust/standard.json",
+        "inputs/cases/proof_wrong_leaf_hash/row.tlog-proof"
+      ],
+      "args": [
+        "--trust",
+        "inputs/trust/standard.json",
+        "--inclusion-proof",
+        "inputs/cases/proof_wrong_leaf_hash/row.tlog-proof"
+      ],
+      "expected": "expected/proof_wrong_leaf_hash.json"
+    },
+    {
+      "id": "proof_record_tampered",
+      "group": "inclusion_proof",
+      "what": "timestamp_ns in the record is one higher than what was logged, leaf_hash and path untouched: the leaf recomputed by the E36 rules is not the proven one. Exit 1.",
+      "history": "verifier_only",
+      "inputs": [
+        "inputs/trust/standard.json",
+        "inputs/cases/proof_record_tampered/row.tlog-proof"
+      ],
+      "args": [
+        "--trust",
+        "inputs/trust/standard.json",
+        "--inclusion-proof",
+        "inputs/cases/proof_record_tampered/row.tlog-proof"
+      ],
+      "expected": "expected/proof_record_tampered.json"
+    },
+    {
+      "id": "proof_checkpoint_tampered",
+      "group": "inclusion_proof",
+      "what": "Record, leaf hash, path and checkpoint root are replaced consistently, but the Host signature is the one over the true root: the proof is internally sound and the checkpoint is not signed. Exit 1.",
+      "history": "verifier_only",
+      "inputs": [
+        "inputs/trust/standard.json",
+        "inputs/cases/proof_checkpoint_tampered/row.tlog-proof"
+      ],
+      "args": [
+        "--trust",
+        "inputs/trust/standard.json",
+        "--inclusion-proof",
+        "inputs/cases/proof_checkpoint_tampered/row.tlog-proof"
+      ],
+      "expected": "expected/proof_checkpoint_tampered.json"
+    },
+    {
+      "id": "proof_cosignature_missing_under_policy",
+      "group": "inclusion_proof",
+      "what": "The policy requires w1 and the proof's checkpoint holds only the Host line: witness_quorum, exit 1.",
+      "history": "host",
+      "inputs": [
+        "inputs/trust/standard.json",
+        "inputs/cases/proof_cosignature_missing_under_policy/policy.txt",
+        "inputs/cases/proof_cosignature_missing_under_policy/row.tlog-proof"
+      ],
+      "args": [
+        "--trust",
+        "inputs/trust/standard.json",
+        "--inclusion-proof",
+        "inputs/cases/proof_cosignature_missing_under_policy/row.tlog-proof",
+        "--witness-policy",
+        "inputs/cases/proof_cosignature_missing_under_policy/policy.txt"
+      ],
+      "expected": "expected/proof_cosignature_missing_under_policy.json"
+    },
+    {
+      "id": "proof_extra_not_base64",
+      "group": "inclusion_proof",
+      "what": "The extra line holds characters outside the base64 alphabet: the file breaks its grammar: format, exit 1.",
+      "history": "verifier_only",
+      "inputs": [
+        "inputs/trust/standard.json",
+        "inputs/cases/proof_extra_not_base64/row.tlog-proof"
+      ],
+      "args": [
+        "--trust",
+        "inputs/trust/standard.json",
+        "--inclusion-proof",
+        "inputs/cases/proof_extra_not_base64/row.tlog-proof"
+      ],
+      "expected": "expected/proof_extra_not_base64.json"
+    },
+    {
+      "id": "proof_too_long",
+      "group": "inclusion_proof",
+      "what": "64 proof lines: no tree below 2^63 leaves has a path longer than 63, and this size-8 tree needs 3: format, exit 1.",
+      "history": "verifier_only",
+      "inputs": [
+        "inputs/trust/standard.json",
+        "inputs/cases/proof_too_long/row.tlog-proof"
+      ],
+      "args": [
+        "--trust",
+        "inputs/trust/standard.json",
+        "--inclusion-proof",
+        "inputs/cases/proof_too_long/row.tlog-proof"
+      ],
+      "expected": "expected/proof_too_long.json"
+    },
+    {
+      "id": "proof_for_scrubbed_row",
+      "group": "inclusion_proof",
+      "what": "The record of a scrubbed row, as rows.jsonl writes it, still recomputes to the logged leaf: inclusion is proven, exit 0. A proof carries no receipts, so it says nothing about why the payload is gone.",
+      "history": "host",
+      "inputs": [
+        "inputs/trust/standard.json",
+        "inputs/cases/proof_for_scrubbed_row/row.tlog-proof"
+      ],
+      "args": [
+        "--trust",
+        "inputs/trust/standard.json",
+        "--inclusion-proof",
+        "inputs/cases/proof_for_scrubbed_row/row.tlog-proof"
+      ],
+      "expected": "expected/proof_for_scrubbed_row.json"
+    },
+    {
+      "id": "proof_for_row_in_gap_refused",
+      "group": "inclusion_proof",
+      "what": "The record offered is a gap record, not a row record: the leaf is in the tree but no logged row is proven by it, so the file is refused: format, exit 1.",
+      "history": "verifier_only",
+      "inputs": [
+        "inputs/trust/standard.json",
+        "inputs/cases/proof_for_row_in_gap_refused/row.tlog-proof"
+      ],
+      "args": [
+        "--trust",
+        "inputs/trust/standard.json",
+        "--inclusion-proof",
+        "inputs/cases/proof_for_row_in_gap_refused/row.tlog-proof"
+      ],
+      "expected": "expected/proof_for_row_in_gap_refused.json"
+    },
+    {
+      "id": "policy_line_too_long",
+      "group": "hostile",
+      "what": "A policy holds one line of 1048576 octets that is no policy keyword: whatever the line limit, the file is refused without a crash: input_unreadable, exit 2.",
+      "history": "verifier_only",
+      "inputs": [
+        "inputs/cases/policy_line_too_long/bundle",
+        "inputs/trust/standard.json",
+        "inputs/cases/policy_line_too_long/policy.txt"
+      ],
+      "args": [
+        "--trust",
+        "inputs/trust/standard.json",
+        "--witness-policy",
+        "inputs/cases/policy_line_too_long/policy.txt"
+      ],
+      "expected": "expected/policy_line_too_long.json"
+    },
+    {
+      "id": "policy_nesting_of_groups_deep",
+      "group": "hostile",
+      "what": "2000 groups, each holding the one before it: over the limit of 32 groups, so the policy is refused without recursion failure: input_unreadable, exit 2.",
+      "history": "verifier_only",
+      "inputs": [
+        "inputs/cases/policy_nesting_of_groups_deep/bundle",
+        "inputs/trust/standard.json",
+        "inputs/cases/policy_nesting_of_groups_deep/policy.txt"
+      ],
+      "args": [
+        "--trust",
+        "inputs/trust/standard.json",
+        "--witness-policy",
+        "inputs/cases/policy_nesting_of_groups_deep/policy.txt"
+      ],
+      "expected": "expected/policy_nesting_of_groups_deep.json"
+    },
+    {
+      "id": "note_with_64_lines_32_dual_key_witnesses",
+      "group": "hostile",
+      "what": "64 cosignature lines of 32 dual-key witnesses; the policy names 32 keys (Ed25519 of the first 16, ML-DSA-44 of the last 16) in a group all. The note has no line cap, the other 32 lines are of unlisted keys, and every listed key verifies: exit 0.",
+      "history": "host",
+      "inputs": [
+        "inputs/cases/note_with_64_lines_32_dual_key_witnesses/bundle",
+        "inputs/trust/standard.json",
+        "inputs/cases/note_with_64_lines_32_dual_key_witnesses/policy.txt"
+      ],
+      "args": [
+        "--trust",
+        "inputs/trust/standard.json",
+        "--witness-policy",
+        "inputs/cases/note_with_64_lines_32_dual_key_witnesses/policy.txt"
+      ],
+      "expected": "expected/note_with_64_lines_32_dual_key_witnesses.json"
+    },
+    {
+      "id": "note_at_the_document_limit",
+      "group": "hostile",
+      "what": "checkpoint.note is exactly 1048576 bytes, padded with lines of unknown keys after the Host and witness lines: at the limit it is read whole, the unknown lines are ignored: exit 0.",
+      "history": "verifier_only",
+      "inputs": [
+        "inputs/cases/note_at_the_document_limit/bundle",
+        "inputs/trust/standard.json",
+        "inputs/cases/note_at_the_document_limit/policy.txt"
+      ],
+      "args": [
+        "--trust",
+        "inputs/trust/standard.json",
+        "--witness-policy",
+        "inputs/cases/note_at_the_document_limit/policy.txt",
+        "--max-document-bytes",
+        "1048576"
+      ],
+      "expected": "expected/note_at_the_document_limit.json"
+    },
+    {
+      "id": "tlog_proof_oversize",
+      "group": "hostile",
+      "what": "An otherwise valid proof file one byte over 1048576 bytes: it is refused for its size, as E36 refuses an input over a byte limit, and is not judged.",
+      "history": "verifier_only",
+      "inputs": [
+        "inputs/trust/standard.json",
+        "inputs/cases/tlog_proof_oversize/row.tlog-proof"
+      ],
+      "args": [
+        "--trust",
+        "inputs/trust/standard.json",
+        "--inclusion-proof",
+        "inputs/cases/tlog_proof_oversize/row.tlog-proof",
+        "--max-document-bytes",
+        "1048576"
+      ],
+      "expected": "expected/tlog_proof_oversize.json"
+    },
+    {
+      "id": "response_body_oversize",
+      "group": "hostile",
+      "what": "A 200 body of 1048576 bytes that begins with a valid line: the Host reads no more than 65536 bytes, refuses the whole response and stores nothing, because a cut body is not a response.",
+      "history": "host",
+      "inputs": [
+        "inputs/cases/response_body_oversize/response-1048576.txt",
+        "inputs/cases/response_body_oversize/scenario.json"
+      ],
+      "args": [],
+      "expected": "expected/response_body_oversize.json"
+    },
+    {
+      "id": "no_witness_configured_status",
+      "group": "air_gap",
+      "what": "audit_witnesses absent: no witness, no worker, no network.",
+      "history": "host",
+      "inputs": [
+        "inputs/cases/no_witness_configured_status/scenario.json"
+      ],
+      "args": [],
+      "expected": "expected/no_witness_configured_status.json"
+    },
+    {
+      "id": "air_gap_build_has_no_client",
+      "group": "air_gap",
+      "what": "The air-gap build holds no witness HTTP client; the offline commands are present.",
+      "history": "host",
+      "inputs": [
+        "inputs/cases/air_gap_build_has_no_client/scenario.json"
+      ],
+      "args": [],
+      "expected": "expected/air_gap_build_has_no_client.json"
+    },
+    {
+      "id": "offline_commands_open_no_socket",
+      "group": "air_gap",
+      "what": "export-request, import and status, each with a witness configured, open no socket.",
+      "history": "host",
+      "inputs": [
+        "inputs/cases/offline_commands_open_no_socket/response.txt",
+        "inputs/cases/offline_commands_open_no_socket/scenario.json"
+      ],
+      "args": [],
+      "expected": "expected/offline_commands_open_no_socket.json"
+    }
+  ]
+}

@@ -1,0 +1,29 @@
+{
+  "schema": "maos.anchor-scenario-variants-expected.v1",
+  "variants": [
+    {
+      "name": "evidence_key",
+      "boot": "refused",
+      "workers_started": 0,
+      "posts": [],
+      "witnesses": [],
+      "journal": []
+    },
+    {
+      "name": "manifest_key",
+      "boot": "refused",
+      "workers_started": 0,
+      "posts": [],
+      "witnesses": [],
+      "journal": []
+    },
+    {
+      "name": "name_is_the_origin",
+      "boot": "refused",
+      "workers_started": 0,
+      "posts": [],
+      "witnesses": [],
+      "journal": []
+    }
+  ]
+}

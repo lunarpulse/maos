@@ -3532,6 +3532,8 @@ jobs:
       PY312_IMAGE: python:3.12-slim@sha256:df5f432ededef71dda688441d1e57f631b2427541ac6cce5cf65da41745d3f76
     steps:
       - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0 # story 37.0: the verifier of E36's exit commit is read from history
       - name: Pull the pinned images and prove what they are
         run: |
           set -euo pipefail
@@ -3580,6 +3582,15 @@ jobs:
             echo "$id: $want cases, identical complete verdicts under Python 3.9 and 3.12"
           done
           if [ "$fixtures" -eq 0 ]; then echo "::error::no fixture directory found; nothing to verify"; exit 1; fi
+      - name: E36's verdicts hold on the anchor fixture, by this verifier and E36's own (Story 37.0)
+        run: |
+          set -euo pipefail
+          for image in "$PY39_IMAGE" "$PY312_IMAGE"; do
+            for dir in crates/maos-eval/fixtures/evidence-anchor-v*/; do
+              python3 tools/verify-evidence/tests/run_anchor.py --fixture "$dir" --container "$image"
+              python3 tools/verify-evidence/tests/run_anchor.py --fixture "$dir" --container "$image" --pinned
+            done
+          done
       - uses: actions/download-artifact@v4
         with:
           name: evidence-journey-bundle

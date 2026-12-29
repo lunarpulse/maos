@@ -1,0 +1,44 @@
+{
+  "schema": "maos.anchor-scenario-expected.v1",
+  "posts": [
+    {
+      "at_secs": 0,
+      "witness": "witness-one.example/maos-golden/w1",
+      "url": "https://witness-one.example/maos/add-checkpoint",
+      "delivered": false,
+      "body": "old 5\n\nmaos/tlog/v1/00112233445566778899aabbccddeeff\n5\nUG9G3cWUmMY44+ml8QVYgClZFWggW+D3x+azMMGl7zg=\n\n— maos/tlog/v1/00112233445566778899aabbccddeeff YzgKzaUHdMry21XSww6R2AplXCPKnYDOVyzagleqEezdNoWeg2WUEV/YGcEoRW7RY5QPMAZWF81St7lLj2bHT26QnwI=\n— witness-one.example/maos-golden/w1 G+94SwAAAABrSc+oBiiJFgUH59vjEsh/68+fqtEfgNp5fjroQ9uqg1xHSLNBCPoyrd/iAjZPyQetp4106qwlf8cto0aBsDBIHyxBAw==\n"
+    }
+  ],
+  "witnesses": [
+    {
+      "name": "witness-one.example/maos-golden/w1",
+      "state": "witnessing",
+      "code": null,
+      "cosigned_size": 5,
+      "cosigned_root": "506f46ddc59498c638e3e9a5f105588029591568205be0f7c7e6b330c1a5ef38",
+      "cosigned_unix": 1799999400,
+      "claimed_size": null,
+      "sent_size": 5
+    }
+  ],
+  "journal": [],
+  "checkpoints": [
+    {
+      "size": 5,
+      "root": "506f46ddc59498c638e3e9a5f105588029591568205be0f7c7e6b330c1a5ef38",
+      "note": "maos/tlog/v1/00112233445566778899aabbccddeeff\n5\nUG9G3cWUmMY44+ml8QVYgClZFWggW+D3x+azMMGl7zg=\n\n— maos/tlog/v1/00112233445566778899aabbccddeeff YzgKzaUHdMry21XSww6R2AplXCPKnYDOVyzagleqEezdNoWeg2WUEV/YGcEoRW7RY5QPMAZWF81St7lLj2bHT26QnwI=\n— witness-one.example/maos-golden/w1 G+94SwAAAABrSc+oBiiJFgUH59vjEsh/68+fqtEfgNp5fjroQ9uqg1xHSLNBCPoyrd/iAjZPyQetp4106qwlf8cto0aBsDBIHyxBAw==\n"
+    }
+  ],
+  "export": {
+    "head_size": 5,
+    "head_note": "maos/tlog/v1/00112233445566778899aabbccddeeff\n5\nUG9G3cWUmMY44+ml8QVYgClZFWggW+D3x+azMMGl7zg=\n\n— maos/tlog/v1/00112233445566778899aabbccddeeff YzgKzaUHdMry21XSww6R2AplXCPKnYDOVyzagleqEezdNoWeg2WUEV/YGcEoRW7RY5QPMAZWF81St7lLj2bHT26QnwI=\n— witness-one.example/maos-golden/w1 G+94SwAAAABrSc+oBiiJFgUH59vjEsh/68+fqtEfgNp5fjroQ9uqg1xHSLNBCPoyrd/iAjZPyQetp4106qwlf8cto0aBsDBIHyxBAw==\n",
+    "returned_at_secs": 20,
+    "refresh": [
+      {
+        "witness": "witness-one.example/maos-golden/w1",
+        "arrived": false,
+        "code": "witness_unreachable"
+      }
+    ]
+  }
+}
