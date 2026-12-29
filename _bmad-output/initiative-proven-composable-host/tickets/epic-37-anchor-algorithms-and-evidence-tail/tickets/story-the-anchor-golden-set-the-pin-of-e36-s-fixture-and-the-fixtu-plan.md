@@ -2,7 +2,7 @@
 
 ## Built
 
-- `crates/maos-eval/fixtures/evidence-anchor-v1/`: 135 cases in the ten groups of `fixture.case_groups`, 563 files;
+- `crates/maos-eval/fixtures/evidence-anchor-v1/`: 133 cases in the ten groups of `fixture.case_groups`, 563 files;
   frozen row and E37 order rule in `xtask/frozen-fixtures.toml`.
 - `tools/verify-evidence/tests/run_anchor.py`, and two legs of it in `evidence-clean-room`.
 - Authorship, capture tools, spec hashes, the v1.0.0 to v1.1.0 differences and the choices the contract left open
