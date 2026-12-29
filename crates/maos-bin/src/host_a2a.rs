@@ -86,7 +86,12 @@ struct A2aSection {
 pub struct OutboundEntry {
     pub name: String,
     pub card_url: String,
-    pub key: serde_json::Value,
+    /// One pinned JWK. Exactly one of `key` and `keys`.
+    pub key: Option<serde_json::Value>,
+    /// One to three pinned JWKs, each with an optional `retire_after`.
+    pub keys: Option<Vec<serde_json::Value>>,
+    /// Require exactly this version of the peer's card.
+    pub card_version: Option<String>,
     pub bearer_file: Option<PathBuf>,
 }
 
@@ -506,9 +511,19 @@ impl A2aHostConfig {
                 Some(path) => Some(read_outbound_bearer(path)?),
                 None => None,
             };
+            let keys = match (&entry.key, &entry.keys) {
+                (Some(key), None) => std::slice::from_ref(key),
+                (None, Some(keys)) => keys.as_slice(),
+                _ => {
+                    return Err(refuse_a2a(
+                        crate::a2a_outbound::OutboundConfigError::Pins.to_string(),
+                    ))
+                }
+            };
             peers.push(
-                OutboundPeer::new(&entry.name, &entry.card_url, &entry.key, bearer)
-                    .map_err(|error| refuse_a2a(error.to_string()))?,
+                OutboundPeer::pinned(&entry.name, &entry.card_url, keys, bearer)
+                    .map_err(|error| refuse_a2a(error.to_string()))?
+                    .with_card_version(entry.card_version.clone()),
             );
         }
         Ok(peers)
@@ -554,7 +569,8 @@ impl A2aHostConfig {
         }
         let peers = self.outbound_peers()?;
         let io = outbound_port(self.outbound_allow_private, declarations);
-        let client = A2aOutbound::new(peers, io, door.a2a_verdict_sink())
+        let floors = maos_domain::data_root::resolve("a2a").join("card-floor");
+        let client = A2aOutbound::new(peers, io, door.a2a_verdict_sink(), floors)
             .map_err(|error| refuse_a2a(error.to_string()))?;
         door.set_a2a_outbound(std::sync::Arc::new(client));
         Ok(())

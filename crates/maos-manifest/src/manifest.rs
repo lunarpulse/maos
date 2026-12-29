@@ -2544,7 +2544,7 @@ fn is_leap_year(y: i64) -> bool {
 /// `YYYY-MM-DDTHH:MM:SSZ` (no offsets, no fractional seconds) so that v1.0
 /// model-provenance timestamps stay unambiguous and dependency-free. Returns a
 /// human-readable reason on malformed input.
-fn parse_rfc3339_utc_secs(s: &str) -> Result<i64, String> {
+pub fn parse_rfc3339_utc_secs(s: &str) -> Result<i64, String> {
     let b = s.as_bytes();
     if b.len() != 20
         || b[4] != b'-'

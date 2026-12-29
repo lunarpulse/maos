@@ -281,6 +281,7 @@ impl Rig {
                 vec![peer],
                 outbound_port(false, &declared_origin(card_url)),
                 door.a2a_verdict_sink(),
+                world.dir.path().join("card-floor"),
             )
             .unwrap();
             door.set_a2a_outbound(Arc::new(client) as Arc<dyn A2aOutboundPort>);
@@ -660,6 +661,7 @@ fn the_verdict_sink_reports_false_when_the_journal_write_fails() {
     let rig = Rig::new(None);
     let sink = rig.door.a2a_verdict_sink();
     let verdict = A2aCardVerdict {
+        changed_card_sha256: None,
         peer: "partner".into(),
         kid: Some("kid-1".into()),
         verdict: "verified",
@@ -673,6 +675,7 @@ fn the_verdict_sink_reports_false_when_the_journal_write_fails() {
     rig.break_card_journal();
     assert!(!sink(&verdict), "a failed write must report false");
     assert!(!sink(&A2aCardVerdict {
+        changed_card_sha256: None,
         peer: "partner".into(),
         kid: None,
         verdict: "card_signature_invalid",
@@ -682,4 +685,36 @@ fn the_verdict_sink_reports_false_when_the_journal_write_fails() {
         1,
         "nothing new was written"
     );
+}
+
+/// Story 39.3 — a changed card writes `a2a.card_change` before its verdict row; if it cannot be written there is no
+/// verdict, so nothing is sent.
+#[test]
+fn a_changed_card_is_journaled_before_its_verdict() {
+    let rig = Rig::new(None);
+    let sink = rig.door.a2a_verdict_sink();
+    let changed = A2aCardVerdict {
+        peer: "partner".into(),
+        kid: Some("kid-1".into()),
+        verdict: "verified",
+        changed_card_sha256: Some("ab12".into()),
+    };
+    assert!(sink(&changed));
+    let rows = rig.rows_with("a2a.card");
+    assert_eq!(
+        rows.iter().map(|row| row.0.as_str()).collect::<Vec<_>>(),
+        ["a2a.card_change", "a2a.card.partner:verified"]
+    );
+    assert_eq!(payload(&rows[0])["card_sha256"], "ab12");
+    assert_eq!(payload(&rows[0])["peer"], "partner");
+
+    let conn = Connection::open(&rig.db).unwrap();
+    conn.execute_batch(
+        "CREATE TRIGGER a2a_card_change_down BEFORE INSERT ON transparency_log \
+         WHEN NEW.intent = 'a2a.card_change' \
+         BEGIN SELECT RAISE(ABORT, 'journal down'); END;",
+    )
+    .unwrap();
+    assert!(!sink(&changed));
+    assert_eq!(rig.rows_with("a2a.card").len(), 2, "no verdict either");
 }

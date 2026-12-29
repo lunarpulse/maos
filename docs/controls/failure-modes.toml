@@ -187,6 +187,48 @@ holds = []
 owner = "E35"
 
 [[control]]
+id = "a2a_card_admit"
+title = "Peer Agent Card admission"
+guards = "No A2A operation is sent to an outbound peer unless its card is verified by a pinned key that has not retired (a2a_outbound.rs), over the specification's signed form, at the configured origin and, where configured, the exact card_version."
+failure_mode = "closed"
+undecidable = "A card that cannot be parsed, verified or recorded refuses the operation with its code; an unrecorded verdict is card_verdict_not_recorded and nothing is sent."
+codes = [
+  "card_key_retired",
+  "card_signature_invalid",
+  "card_key_unknown",
+  "card_header_untrusted",
+  "card_version_mismatch",
+]
+tests = [
+  "crates/maos-bin/tests/a2a_card_39_3.rs::every_frozen_card_case_is_judged_as_recorded",
+  "crates/maos-bin/tests/a2a_card_39_3.rs::a_member_the_table_does_not_know_is_signed",
+]
+fault_injection = []
+holds = []
+owner = "E39"
+
+[[control]]
+id = "a2a_card_floor"
+title = "Peer Agent Card floor"
+guards = "A card with the MAOS epoch never goes back behind the per-peer floor file, raised durably before the verdict says verified; a key with retire_after never raises it (a2a_card.rs)."
+failure_mode = "closed"
+undecidable = "An unreadable floor is card_floor_unreadable, never first sight; a floor that must rise and cannot be written is card_floor_unwritable; both send nothing. Stated limits: the first sight of a peer sets the floor, a restore of the data root takes it back, and a card without the epoch is not order-checked."
+codes = [
+  "card_rolled_back",
+  "card_changed_without_epoch",
+  "card_epoch_malformed",
+  "card_floor_unreadable",
+  "card_floor_unwritable",
+]
+tests = [
+  "crates/maos-bin/tests/a2a_card_39_3.rs::a_retiring_key_never_raises_the_floor_and_the_floor_outlives_a_rotation",
+  "crates/maos-bin/tests/a2a_card_39_3.rs::the_card_floor_verbs_show_and_reset_one_peer",
+]
+fault_injection = []
+holds = []
+owner = "E39"
+
+[[control]]
 id = "launch_preflight"
 title = "Launch gate list"
 guards = "Installed-Spirit launch (launch_preflight.rs, AD-23): one ordered gate list, each gate the function boot calls, evaluated without a side effect and returning one disposition (accepted, held or refused) to installed boot and to maos preflight."

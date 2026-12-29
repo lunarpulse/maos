@@ -1700,7 +1700,8 @@ fn main() {
             | verbs::VerbName::Workflow
             | verbs::VerbName::Serve
             | verbs::VerbName::Preflight
-            | verbs::VerbName::Policy => unreachable!("network-only verb in the air-gap table"),
+            | verbs::VerbName::Policy
+            | verbs::VerbName::A2a => unreachable!("network-only verb in the air-gap table"),
         },
     }
 }
@@ -2144,6 +2145,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             verbs::VerbName::Policy => {
                 std::process::exit(maos_bin::policy_cmd::run_main(&argv[1..]))
             }
+            verbs::VerbName::A2a => std::process::exit(maos_bin::a2a_cmd::run_main(&argv[1..])),
             verbs::VerbName::Shell => {
                 plain_flag = argv.iter().skip(1).any(|a| a == "--plain");
                 shell_mode = true;

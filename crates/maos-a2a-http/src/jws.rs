@@ -213,11 +213,15 @@ impl CardSigner {
     }
 }
 
-fn signing_payload(card: &Value) -> Result<Vec<u8>, JwsError> {
+/// The bytes a card's signatures are over: the specification's form (A2A 8.4.1) without `signatures`, in JCS.
+///
+/// # Errors
+/// [`JwsError::Card`] for a value that is no JSON object or cannot be canonicalized.
+pub fn signing_payload(card: &Value) -> Result<Vec<u8>, JwsError> {
     let obj = card.as_object().ok_or(JwsError::Card)?;
-    let mut stripped: Map<String, Value> = obj.clone();
-    stripped.remove("signatures");
-    crate::jcs::canonicalize(&Value::Object(stripped)).map_err(|_| JwsError::Card)
+    let mut form: Map<String, Value> = crate::canonical::specification_form(obj);
+    form.remove("signatures");
+    crate::jcs::canonicalize(&Value::Object(form)).map_err(|_| JwsError::Card)
 }
 
 /// Parse a wire card without duplicate fields and verify that exact value.
@@ -227,19 +231,36 @@ pub fn verify_card_json(bytes: &[u8], trusted: &[TrustedKey]) -> Result<(Value, 
     Ok((card, kid))
 }
 
-/// Verify `card` against pinned keys. Every signature entry must be
-/// well-formed and free of untrusted headers; at least one must verify under
-/// a pinned key. Returns the `kid` that verified.
-pub fn verify_card(card: &Value, trusted: &[TrustedKey]) -> Result<String, JwsError> {
+/// The signature entries of `card`: one to [`MAX_SIGNATURES`].
+///
+/// # Errors
+/// [`JwsError::Card`] for a value that is no object, [`JwsError::NoSignature`] otherwise.
+pub fn signature_entries(card: &Value) -> Result<&[Value], JwsError> {
     let obj = card.as_object().ok_or(JwsError::Card)?;
-    let sigs = obj
-        .get("signatures")
+    obj.get("signatures")
         .and_then(Value::as_array)
         .filter(|s| !s.is_empty() && s.len() <= MAX_SIGNATURES)
-        .ok_or(JwsError::NoSignature)?;
+        .map(Vec::as_slice)
+        .ok_or(JwsError::NoSignature)
+}
+
+/// Verify `card` against pinned keys. Every signature entry must be
+/// well-formed and free of untrusted headers; at least one must verify under
+/// a pinned key. Returns the `kid` that verified first.
+pub fn verify_card(card: &Value, trusted: &[TrustedKey]) -> Result<String, JwsError> {
+    let keys: Vec<&TrustedKey> = trusted.iter().collect();
+    verify_card_by(card, &keys).map(|mut kids| kids.swap_remove(0))
+}
+
+/// [`verify_card`], returning the `kid` of every pinned key that verified an entry, in entry order. Never empty.
+///
+/// # Errors
+/// As [`verify_card`].
+pub fn verify_card_by(card: &Value, trusted: &[&TrustedKey]) -> Result<Vec<String>, JwsError> {
+    let sigs = signature_entries(card)?;
     let payload_b64 = b64(&signing_payload(card)?);
 
-    let mut verified: Option<String> = None;
+    let mut verified: Vec<String> = Vec::new();
     let mut matched_key_failed = false;
     for entry in sigs {
         let e = entry.as_object().ok_or(JwsError::Malformed)?;
@@ -297,7 +318,7 @@ pub fn verify_card(card: &Value, trusted: &[TrustedKey]) -> Result<String, JwsEr
                 .is_ok()
         });
         match ok {
-            Some(key) => verified = verified.or_else(|| Some(key.kid.clone())),
+            Some(key) => verified.push(key.kid.clone()),
             None => {
                 if kid_hint.is_some_and(|k| trusted.iter().any(|t| t.kid == k)) {
                     matched_key_failed = true;
@@ -308,7 +329,10 @@ pub fn verify_card(card: &Value, trusted: &[TrustedKey]) -> Result<String, JwsEr
     if matched_key_failed {
         return Err(JwsError::BadSignature);
     }
-    verified.ok_or(JwsError::UnknownKey)
+    if verified.is_empty() {
+        return Err(JwsError::UnknownKey);
+    }
+    Ok(verified)
 }
 
 #[cfg(test)]

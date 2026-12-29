@@ -4,6 +4,9 @@
 /// directed task of origin `a2a` (the only path from a peer's request to a task).
 #[cfg(feature = "network")]
 pub mod a2a_authority;
+#[cfg(feature = "online-adapters")]
+pub mod a2a_card;
+pub mod a2a_cmd; // Story 39.3 — `maos a2a card-floor show|reset`
 /// Story 23-5 — the A2A v1.0 listener's composition: TLS, per-issuer bearer and certificate
 /// authentication, the card key and the four methods over the authority. Online adapters only.
 #[cfg(feature = "online-adapters")]

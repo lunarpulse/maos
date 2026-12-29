@@ -249,7 +249,8 @@ fn hand_signed(pkcs8: &[u8], protected_json: &str) -> (Value, maos_a2a_http::Tru
     .unwrap();
     let mut card = build_card(&input()).unwrap();
     card.as_object_mut().unwrap().remove("signatures");
-    let payload = jcs::canonicalize(&card).unwrap();
+    // A third party signs the specification's form (A2A 8.4.1), default values removed.
+    let payload = maos_a2a_http::signing_payload(&card).unwrap();
     let protected = b64(protected_json.as_bytes());
     let signing_input = format!("{protected}.{}", b64(&payload));
     let sig = pair.sign(&rng, signing_input.as_bytes()).unwrap();
