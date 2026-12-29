@@ -17,7 +17,6 @@ attestation or on a resume receipt. See README.md for the verdict vocabulary.
 """
 import argparse
 import base64
-import functools
 import hashlib
 import io
 import json
@@ -329,12 +328,22 @@ def _sample_in_ball(seed):
         n += 136
 
 
-@functools.lru_cache(maxsize=128)
+# Expanded keys, so a note or manifest set signed by one key expands it once. A trust file and a policy name at
+# most a few dozen keys; the cache starts over if a hostile input names more.
+_ML_DSA_KEYS = {}
+
+
 def _ml_dsa_key(pk):
     """(A-hat, NTT(t1 * 2^d), tr) of a public key."""
+    known = _ML_DSA_KEYS.get(pk)
+    if known is not None:
+        return known
     a_hat = tuple(tuple(_rej_ntt(pk[:32] + bytes([s, r])) for s in range(4)) for r in range(4))
     t1_hat = tuple(_ntt([v << 13 for v in _bits(pk[32 + 320 * i:352 + 320 * i], 10)]) for i in range(4))
-    return a_hat, t1_hat, hashlib.shake_256(pk).digest(64)
+    if len(_ML_DSA_KEYS) >= 128:
+        _ML_DSA_KEYS.clear()
+    known = _ML_DSA_KEYS[pk] = (a_hat, t1_hat, hashlib.shake_256(pk).digest(64))
+    return known
 
 
 def ml_dsa_44_verify(public_key: bytes, message: bytes, context: bytes, signature: bytes) -> bool:
