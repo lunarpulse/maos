@@ -12,10 +12,11 @@ use std::collections::BTreeSet;
 use ed25519_dalek::SigningKey;
 
 use crate::signature::{
-    decode_lower_hex, note_key_hint, origin_is_well_formed, verify_ed25519, Algorithm, KeyUse,
-    PinnedKey, Purpose, SignatureEntry, SignatureList, SignaturePolicy,
+    decode_lower_hex, note_key_hint, origin_is_well_formed, verify_ed25519, verify_ml_dsa_44,
+    Algorithm, KeyUse, PinnedKey, Purpose, SignatureEntry, SignatureList, SignaturePolicy,
 };
 use crate::trust_file::{TrustFile, UnimplementedKey};
+use maos_tlog::witness::{ml_dsa_44_message, CosignatureType, SignatureLine};
 
 const STD_ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
 /// U+2014 and the space that follows it: how every signature line starts.
@@ -91,6 +92,8 @@ pub enum HeadError {
     KeyRetired,
     #[error("fewer valid signatures than required")]
     PolicyThreshold,
+    #[error("a required algorithm did not sign this head")]
+    PolicyDowngrade,
 }
 
 /// One signature line: the name, and the decoded `id4 || signature` bytes (at least 5).
@@ -130,7 +133,7 @@ pub struct VerifiedHead {
     pub size: u64,
     pub root: [u8; 32],
     /// The distinct public keys whose lines counted, in ascending order.
-    pub signers: Vec<[u8; 32]>,
+    pub signers: Vec<Vec<u8>>,
 }
 
 /// The one head-verification entry point: parse `note_bytes` strictly, require its origin to be
@@ -156,6 +159,20 @@ pub fn verify_head(
         &policy.accept_algorithms,
         usize::from(policy.required_signatures),
     )?;
+    // What the auditor's file and the reader's own policy require must each have signed (E37).
+    let signed_with = |algorithm: &Algorithm| {
+        trust.keys.iter().any(|key| {
+            key.algorithm == *algorithm && signers.iter().any(|signer| *signer == key.public_key)
+        })
+    };
+    if !trust
+        .required_algorithms
+        .iter()
+        .chain(&policy.required_algorithms)
+        .all(signed_with)
+    {
+        return Err(HeadError::PolicyDowngrade.into());
+    }
     Ok(VerifiedHead {
         origin: note.origin,
         size: note.size,
@@ -341,8 +358,8 @@ impl Note {
         unsupported: &[UnimplementedKey],
         accept: &[Algorithm],
         required: usize,
-    ) -> Result<Vec<[u8; 32]>, HeadError> {
-        let mut counted: BTreeSet<[u8; 32]> = BTreeSet::new();
+    ) -> Result<Vec<Vec<u8>>, HeadError> {
+        let mut counted: BTreeSet<Vec<u8>> = BTreeSet::new();
         let mut any_candidate = false;
         let mut algorithm_noted = false;
         let mut retired_noted = false;
@@ -377,12 +394,7 @@ impl Note {
             if allowed.is_empty() {
                 continue;
             }
-            let signature: Option<[u8; 64]> = line.payload[4..].try_into().ok();
-            let verified = signature.and_then(|signature| {
-                allowed
-                    .iter()
-                    .find(|key| verify_ed25519(&key.public_key, &self.text, &signature).is_ok())
-            });
+            let verified = allowed.iter().find(|key| self.line_is_signed_by(line, key));
             let Some(key) = verified else {
                 return Err(HeadError::Signature);
             };
@@ -390,7 +402,7 @@ impl Note {
                 retired_noted = true;
                 continue;
             }
-            counted.insert(key.public_key);
+            counted.insert(key.public_key.clone());
         }
         if !any_candidate {
             return Err(HeadError::KeyUnknown);
@@ -404,6 +416,33 @@ impl Note {
             Err(HeadError::KeyRetired)
         } else {
             Err(HeadError::PolicyThreshold)
+        }
+    }
+
+    /// Whether `line` carries `key`'s signature over this head. An Ed25519 line signs the note text; an
+    /// ML-DSA-44 line (type 0x06) carries a time and signs the subtree message under the key's name.
+    fn line_is_signed_by(&self, line: &NoteLine, key: &PinnedKey) -> bool {
+        match key.algorithm {
+            Algorithm::Ed25519 => {
+                let (Some(public_key), Ok(signature)) =
+                    (key.ed25519(), <[u8; 64]>::try_from(&line.payload[4..]))
+                else {
+                    return false;
+                };
+                verify_ed25519(&public_key, &self.text, &signature).is_ok()
+            }
+            Algorithm::MlDsa44 => {
+                let parsed = SignatureLine {
+                    name: line.name.clone(),
+                    payload: line.payload.clone(),
+                };
+                let Ok((time, signature)) = parsed.cosignature(CosignatureType::MlDsa44) else {
+                    return false;
+                };
+                ml_dsa_44_message(&key.name, time, &self.origin, self.size, &self.root).is_ok_and(
+                    |message| verify_ml_dsa_44(&key.public_key, &message, &[], signature),
+                )
+            }
         }
     }
 

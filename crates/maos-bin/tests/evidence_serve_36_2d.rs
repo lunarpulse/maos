@@ -362,6 +362,7 @@ fn activation_refuses_a_policy_the_host_cannot_meet_and_the_off_value_activates_
     ));
     let two = SignaturePolicy {
         required_signatures: 2,
+        required_algorithms: Vec::new(),
         ..SignaturePolicy::default()
     };
     let every = CheckpointInterval::Every(Duration::from_secs(10));

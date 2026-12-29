@@ -22,6 +22,8 @@ pub mod replay;
 pub mod session;
 
 pub mod backup;
+/// Story 37.2: witness cosignature verification.
+pub mod cosignature;
 pub mod evidence_key;
 pub mod host_signer;
 pub mod insertion;

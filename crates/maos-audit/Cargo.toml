@@ -17,6 +17,8 @@ maos-domain = { path = "../maos-domain" }
 maos-tlog = { path = "../maos-tlog" }
 # Story 9.1 FR44 — sealed-export Ed25519 signing (Decision B: NOT ring)
 ed25519-dalek = { version = "3", features = ["alloc"] }
+# Story 37.2 (operator ruling OD-3): ML-DSA-44 verification only; no signing call and no key derivation.
+ml-dsa = { version = "=0.1.3", default-features = false }
 sha2 = "0.10"
 hex = "0.4"
 # Story 9.4b AC-5 (re-ratification R3) — region-bound TL signing-key derivation.
@@ -32,6 +34,8 @@ tempfile = "3"
 siem-fault-inject = []
 
 [dev-dependencies]
+# Story 37.2: the vkeys of the frozen cosignature vectors.
+base64 = "0.22"
 maos-kernel-core = { path = "../maos-kernel-core" }
 syn = { version = "2", features = ["full", "visit"] }
 proc-macro2 = { version = "1", features = ["span-locations"] }

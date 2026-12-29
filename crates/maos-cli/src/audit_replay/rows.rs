@@ -898,14 +898,13 @@ fn manifest_ok(
     let Ok(manifest) = maos_audit::segment::parse_manifest(&bytes) else {
         return Ok(false);
     };
-    let signed = trust.manifest_pins().iter().any(|key| {
-        maos_audit::segment::verify_manifest_signature_accepting(
-            &manifest,
-            key,
-            &trust.accept_algorithms,
-        )
-        .is_ok()
-    });
+    let signed = maos_audit::segment::verify_manifest_pinned(
+        &manifest,
+        &trust.keys,
+        &trust.accept_algorithms,
+        &trust.required_algorithms,
+    )
+    .is_ok();
     let same = i64::try_from(receipt.after_id).ok() == Some(manifest.after_rowid)
         && i64::try_from(receipt.first_id).ok() == Some(manifest.first_rowid)
         && i64::try_from(receipt.last_id).ok() == Some(manifest.last_rowid)

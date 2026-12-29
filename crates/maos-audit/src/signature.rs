@@ -36,16 +36,24 @@ pub const HOST_CHECKPOINT_KEYS: u8 = 1;
 /// The most valid signatures a head may be required to carry.
 pub const MAX_REQUIRED_SIGNATURES: u64 = 16;
 
-/// A signature algorithm this build implements. The contract's `enum_now` is `[Ed25519]`.
+/// The FIPS 204 context of an ML-DSA-44 manifest signature. A C2SP note or cosignature uses the empty context.
+pub const MANIFEST_CONTEXT: &[u8] = b"maos.audit-signature.v2";
+/// Raw public key and signature lengths of ML-DSA-44 (FIPS 204).
+pub const ML_DSA_44_PUBLIC_KEY_BYTES: usize = 1312;
+pub const ML_DSA_44_SIGNATURE_BYTES: usize = 2420;
+
+/// A signature algorithm this build verifies. It signs with Ed25519 only (E37 OD-4b).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Algorithm {
     Ed25519,
+    MlDsa44,
 }
 
 impl Algorithm {
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::Ed25519 => "Ed25519",
+            Self::MlDsa44 => "ML-DSA-44",
         }
     }
 
@@ -53,6 +61,7 @@ impl Algorithm {
     pub fn parse(name: &str) -> Result<Self, SignatureError> {
         match name {
             "Ed25519" => Ok(Self::Ed25519),
+            "ML-DSA-44" => Ok(Self::MlDsa44),
             other => Err(SignatureError::AlgorithmNotAccepted(other.to_owned())),
         }
     }
@@ -201,7 +210,7 @@ pub fn origin_of(log_id: &[u8; 16]) -> String {
 }
 
 /// `hex(SHA-256('maos.key-id.v1' || 0x0A || algorithm || 0x0A || public_key)[:16])`.
-pub fn key_id(algorithm: Algorithm, public_key: &[u8; 32]) -> String {
+pub fn key_id(algorithm: Algorithm, public_key: &[u8]) -> String {
     let mut hasher = Sha256::new();
     hasher.update(KEY_ID_DOMAIN);
     hasher.update(algorithm.as_str().as_bytes());
@@ -296,7 +305,8 @@ pub struct PinnedKey {
     /// identity.
     pub id4: [u8; 4],
     pub algorithm: Algorithm,
-    pub public_key: [u8; 32],
+    /// The raw key: 32 bytes for Ed25519, 1312 for ML-DSA-44.
+    pub public_key: Vec<u8>,
     pub key_id: String,
     pub uses: Vec<KeyUse>,
     /// A leaf count: positions `0 .. valid_through_size - 1` are covered.
@@ -305,11 +315,16 @@ pub struct PinnedKey {
     pub retired: Option<bool>,
 }
 
-/// The note key hint of `public_key` under `name`.
+/// The note key hint of an Ed25519 `public_key` under `name`.
 pub fn note_key_hint(name: &str, public_key: &[u8]) -> [u8; 4] {
+    typed_key_hint(name, 0x01, public_key)
+}
+
+/// The note key hint of a key of signed-note type `key_type`.
+pub(crate) fn typed_key_hint(name: &str, key_type: u8, public_key: &[u8]) -> [u8; 4] {
     let mut hasher = Sha256::new();
     hasher.update(name.as_bytes());
-    hasher.update([0x0A, 0x01]);
+    hasher.update([0x0A, key_type]);
     hasher.update(public_key);
     let digest = hasher.finalize();
     [digest[0], digest[1], digest[2], digest[3]]
@@ -334,6 +349,33 @@ impl PinnedKey {
             id4: note_key_hint(name, &public_key),
             algorithm: Algorithm::Ed25519,
             key_id: key_id(Algorithm::Ed25519, &public_key),
+            public_key: public_key.to_vec(),
+            uses,
+            valid_through_size: None,
+            retired: None,
+        })
+    }
+
+    /// A pinned ML-DSA-44 key, as a `maos.verifier-trust.v2` file pins it.
+    ///
+    /// # Errors
+    /// The key is not 1312 bytes, or `uses` is empty.
+    pub fn new_ml_dsa_44(
+        name: &str,
+        public_key: Vec<u8>,
+        uses: Vec<KeyUse>,
+    ) -> Result<Self, SignatureError> {
+        if public_key.len() != ML_DSA_44_PUBLIC_KEY_BYTES {
+            return Err(SignatureError::Key("an ML-DSA-44 key is 1312 bytes".into()));
+        }
+        if uses.is_empty() {
+            return Err(SignatureError::Key("a key needs at least one use".into()));
+        }
+        Ok(Self {
+            name: name.to_owned(),
+            id4: typed_key_hint(name, 0x06, &public_key),
+            algorithm: Algorithm::MlDsa44,
+            key_id: key_id(Algorithm::MlDsa44, &public_key),
             public_key,
             uses,
             valid_through_size: None,
@@ -341,10 +383,26 @@ impl PinnedKey {
         })
     }
 
-    /// The C2SP vkey text: `<name>+<8 lowercase hex of id4>+<base64 of 0x01 || public_key>`.
+    /// The signed-note type byte of this key.
+    pub const fn key_type(&self) -> u8 {
+        match self.algorithm {
+            Algorithm::Ed25519 => 0x01,
+            Algorithm::MlDsa44 => 0x06,
+        }
+    }
+
+    /// The raw key when it is an Ed25519 one.
+    pub fn ed25519(&self) -> Option<[u8; 32]> {
+        match self.algorithm {
+            Algorithm::Ed25519 => self.public_key.as_slice().try_into().ok(),
+            Algorithm::MlDsa44 => None,
+        }
+    }
+
+    /// The C2SP vkey text: `<name>+<8 lowercase hex of id4>+<base64 of type || public_key>`.
     pub fn vkey(&self) -> String {
-        let mut material = Vec::with_capacity(33);
-        material.push(0x01);
+        let mut material = Vec::with_capacity(1 + self.public_key.len());
+        material.push(self.key_type());
         material.extend_from_slice(&self.public_key);
         format!(
             "{}+{}+{}",
@@ -391,7 +449,7 @@ pub struct SignatureEntry {
     pub algorithm: String,
     /// 32 lowercase hex characters.
     pub key_id: String,
-    /// 128 lowercase hex characters.
+    /// Lowercase hex: 128 characters for Ed25519, 4840 for ML-DSA-44.
     pub signature: String,
 }
 
@@ -455,13 +513,36 @@ impl SignatureEntry {
             .find(|key| key.key_id == self.key_id && key.uses.contains(&needed))
             .ok_or_else(|| SignatureError::KeyUnknown(self.key_id.clone()))?;
         let named = Algorithm::parse(&self.algorithm)?;
-        if !accept.contains(&named) || !accept.contains(&key.algorithm) {
+        // The entry names the pinned key's own algorithm; naming another is no signature of that key.
+        if named != key.algorithm || !accept.contains(&named) {
             return Err(SignatureError::AlgorithmNotAccepted(self.algorithm.clone()));
         }
-        let signature: [u8; 64] = decode_lower_hex(&self.signature).ok_or_else(|| {
-            SignatureError::Format("signature must be 128 lowercase hex characters".into())
-        })?;
-        verify_ed25519(&key.public_key, message, &signature)?;
+        match key.algorithm {
+            Algorithm::Ed25519 => {
+                let signature: [u8; 64] = decode_lower_hex(&self.signature).ok_or_else(|| {
+                    SignatureError::Format("signature must be 128 lowercase hex characters".into())
+                })?;
+                let public_key = key
+                    .ed25519()
+                    .ok_or_else(|| SignatureError::Key("an Ed25519 key is 32 bytes".into()))?;
+                verify_ed25519(&public_key, message, &signature)?;
+            }
+            Algorithm::MlDsa44 => {
+                let signature: [u8; ML_DSA_44_SIGNATURE_BYTES] = decode_lower_hex(&self.signature)
+                    .ok_or_else(|| {
+                        SignatureError::Format(
+                            "signature must be 4840 lowercase hex characters".into(),
+                        )
+                    })?;
+                let context = match needed {
+                    KeyUse::Manifest => MANIFEST_CONTEXT,
+                    KeyUse::Checkpoint | KeyUse::Receipt => &[],
+                };
+                if !verify_ml_dsa_44(&key.public_key, message, context, &signature) {
+                    return Err(SignatureError::BadSignature);
+                }
+            }
+        }
         key.covers(covered_size)
     }
 }
@@ -490,6 +571,27 @@ impl From<SignatureList> for Vec<SignatureEntry> {
     fn from(list: SignatureList) -> Self {
         list.0
     }
+}
+
+/// FIPS 204 `ML-DSA.Verify` (pure) with ML-DSA-44. Verification only: a wrong length or a malformed key or
+/// signature is simply not a valid signature.
+#[must_use]
+pub fn verify_ml_dsa_44(
+    public_key: &[u8],
+    message: &[u8],
+    context: &[u8],
+    signature: &[u8],
+) -> bool {
+    use ml_dsa::{EncodedSignature, EncodedVerifyingKey, MlDsa44, Signature, VerifyingKey};
+    let (Ok(key), Ok(signature)) = (
+        EncodedVerifyingKey::<MlDsa44>::try_from(public_key),
+        EncodedSignature::<MlDsa44>::try_from(signature),
+    ) else {
+        return false;
+    };
+    Signature::<MlDsa44>::decode(&signature).is_some_and(|signature| {
+        VerifyingKey::<MlDsa44>::decode(&key).verify_with_context(message, context, &signature)
+    })
 }
 
 /// A signature as receipts and the bundle index carry it: a key id and a signature, no algorithm
@@ -573,6 +675,8 @@ impl SignatureList {
 pub struct SignaturePolicy {
     pub accept_algorithms: Vec<Algorithm>,
     pub required_signatures: u8,
+    /// Each of these must appear among the counted signatures of a head (E37 `downgrade_refusal`).
+    pub required_algorithms: Vec<Algorithm>,
 }
 
 impl Default for SignaturePolicy {
@@ -580,6 +684,7 @@ impl Default for SignaturePolicy {
         Self {
             accept_algorithms: DEFAULT_ACCEPT.to_vec(),
             required_signatures: 1,
+            required_algorithms: Vec::new(),
         }
     }
 }
@@ -595,7 +700,7 @@ impl SignaturePolicy {
                 return Err("an element must not be empty".into());
             }
             let algorithm = Algorithm::parse(name)
-                .map_err(|_| format!("unknown algorithm `{name}` (known: Ed25519)"))?;
+                .map_err(|_| format!("unknown algorithm `{name}` (known: Ed25519, ML-DSA-44)"))?;
             if accepted.contains(&algorithm) {
                 return Err(format!("algorithm `{name}` is listed twice"));
             }

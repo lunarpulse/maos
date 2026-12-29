@@ -47,6 +47,8 @@ argument for counsel to evaluate, not a determination:**
    own EAR determinations:
    - `ring` (AEAD, HKDF) — EAR99-eligible mass-market.
    - `ed25519-dalek` (Ed25519) — EAR99-eligible mass-market.
+   - `ml-dsa` (ML-DSA-44, FIPS 204) — publicly available open-source library, verification only here; no
+     classification of its own has been looked up.
    - `rustls` (TLS 1.3) — EAR99-eligible mass-market.
 
 The WASM hosting surface (the Wasmtime engine, `maos-wasm-host`,
@@ -70,6 +72,7 @@ note; it is not a determination.
 |---|---|---|---|
 | **HKDF-SHA256** | Key derivation — operator-seed → Transparency Log signing key (no online CA/OCSP) | `maos-iac` (via `ring`) | Not classified; candidate argument: ancillary + mass-market lib |
 | **Ed25519** | Signing — capability tokens, signed revocations | `maos-kernel-core/capability` (via `ed25519-dalek`) | Not classified; candidate argument: ancillary + mass-market lib |
+| **ML-DSA-44** | Signature verification only — witness cosignatures and v2 audit manifests an auditor reads (E37); nothing is signed with it | `maos-audit` (via `ml-dsa` 0.1.3) | Not classified; candidate argument: ancillary + mass-market lib; post-quantum signature, verification only |
 | **AEAD** | Sealed export — `CryptoProvider::seal_for_export` confidentiality for external audit bundles | `maos-kernel-core` (via `ring`) | Not classified; candidate argument: ancillary + mass-market lib |
 | **TLS 1.3** | Cross-host A2A transport confidentiality + mTLS peer authentication | `maos-a2a-tcp` (via `rustls`) | Not classified; candidate argument: ancillary + mass-market lib |
 | **SHA-256** | Content-addressing — Transparency Log frame digests, corpus hashes, manifest fingerprints | throughout (`sha2`) | Not classified; candidate argument: hash function (§740.13(b)) / mass-market |

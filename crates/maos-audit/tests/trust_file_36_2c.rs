@@ -392,6 +392,7 @@ fn the_host_trust_file_writes_the_host_policy() {
     let policy = SignaturePolicy {
         accept_algorithms: Vec::new(),
         required_signatures: 1,
+        required_algorithms: Vec::new(),
     };
     let file = TrustFile::for_host(ORIGIN, host_keys(), &policy).expect("an empty list loads");
     let bytes = file.render().expect("render");
@@ -400,6 +401,7 @@ fn the_host_trust_file_writes_the_host_policy() {
     let greedy = SignaturePolicy {
         accept_algorithms: vec![Algorithm::Ed25519],
         required_signatures: 2,
+        required_algorithms: Vec::new(),
     };
     assert!(matches!(
         TrustFile::for_host(ORIGIN, host_keys(), &greedy),
