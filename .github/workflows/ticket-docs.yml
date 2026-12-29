@@ -1,0 +1,36 @@
+name: ticket-docs
+
+# The check for a pull request that changes only ticket-tree documents. `discipline.yml` ignores exactly
+# these paths, so such a pull request runs this one job. A mixed pull request runs both.
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - '_bmad-output/initiative-*/**/*.md'
+      - '_bmad-output/initiative-*/**/tickets.toml'
+
+concurrency:
+  group: ticket-docs-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: never
+  CARGO_NET_RETRY: "10"
+
+jobs:
+  ticket-tree:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@v1
+        with:
+          toolchain: stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: xtask-gates-${{ hashFiles('**/Cargo.lock') }}
+      - name: check-ticket-tree
+        run: cargo run --locked -p xtask -- check-ticket-tree --json

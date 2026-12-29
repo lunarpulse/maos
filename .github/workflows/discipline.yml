@@ -3,8 +3,15 @@ name: discipline
 on:
   push:
     branches: [main]
+  # A pull request that changes only ticket-tree documents (story, epic and plan text, ticket
+  # indexes) runs `ticket-docs.yml` instead: about 950 runner-minutes judge nothing in it. One other
+  # changed path brings the whole run back, and the push to `main` always runs everything, because
+  # the release precondition reads its verdict on the tagged commit.
   pull_request:
     branches: [main]
+    paths-ignore:
+      - '_bmad-output/initiative-*/**/*.md'
+      - '_bmad-output/initiative-*/**/tickets.toml'
   workflow_dispatch:
 
 # Added 2026-09-21 (Epic-16 retrospective). Five consecutive pushes to `main`
@@ -773,8 +780,9 @@ jobs:
           grep -q "test a_build_without_network_skips_the_operator_door_leg_and_cannot_pass_it ... ok" "$RUNNER_TEMP/verify-network-free.log"
 
   # Story 20-12 AC1 — every test binary in the workspace suite's nextest junit
-  # keeps its Σ per-test time under its `xtask/test-budgets.toml` budget
-  # (default 30 s, total 300 s). Reads the junit `workspace-test-suite`
+  # is held to its `xtask/test-budgets.toml` budget. Over budget is a warning; more
+  # than twice the budget, or a stale register row, is red (operator ruling
+  # 2026-12-29: runner speed must not block). Reads the junit `workspace-test-suite`
   # uploads; runs even when the suite went red (a red suite still has a cost to
   # judge) but not when it was cancelled. In `aggregate.needs` (AC4) and
   # `v1-0-ship-gate.needs`; BLOCKING at v1_0 in `gate-registry.toml` since
