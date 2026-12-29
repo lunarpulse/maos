@@ -126,16 +126,28 @@ implementation_paths = [
   "crates/maos-audit/src/cosignature.rs",
 ]
 
-# E38 — the real case (corpus freeze task, the epic's entry condition). A draft until the image digest is also recorded
-# from the operator's machine (repro/RESULT.md); the freeze sets `tree_sha256`, `state = "frozen"` and adds the order
-# rule for the 38.x subjects in the same commit.
+# E38 — the real case (corpus freeze task, the epic's entry condition). Frozen after the image digest reproduced on two
+# clean CI runners, under the operator machine's podman version and on the operator machine (repro/RESULT.md).
 [[fixture]]
 id = "real-case-v1"
 family = "real-case"
 version = 1
 path = "crates/maos-eval/fixtures/real-case-v1"
 manifest = "manifest.json"
-tree_sha256 = ""
-state = "draft"
+tree_sha256 = "9665f528930e203e40760ac4d8a827001f746299fc787696bd00285235f9794b"
+state = "frozen"
 dual_read = [["python3", "crates/maos-eval/fixtures/real-case-v1/generate.py", "--check"]]
 complete_against = ["python3", "crates/maos-eval/fixtures/real-case-v1/generate.py", "--against-contract"]
+
+# Only paths that do not exist before E38: the checker walks the whole history of every listed path. Edits to shared
+# files are covered by the subject pattern.
+[[epic_order]]
+golden = "real-case-v1"
+subject_patterns = ['^\w+\((?:pch/|epic-)?38\.(?:[1-9]|1[01])(?:-?[A-Za-z][A-Za-z0-9]*)?\)!?:']
+implementation_paths = [
+  "crates/maos-bin/src/foreign/",
+  "crates/maos-foreign-shim/",
+  "crates/maos-acp/src/client/",
+  "crates/maos-egress/src/foreign.rs",
+  "crates/maos-journey-test/tests/foreign_hosting_38.rs",
+]
