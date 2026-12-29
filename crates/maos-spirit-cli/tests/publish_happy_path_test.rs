@@ -13,14 +13,13 @@ use maos_spirit_cli::publish::{
 };
 
 fn write_temp(contents: &[u8], suffix: &str) -> std::path::PathBuf {
+    // A counter, not the clock: two parallel tests can read the same nanosecond.
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let mut path = std::env::temp_dir();
     let stem = format!(
         "maos-spirit-cli-test-{}-{}",
         std::process::id(),
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_nanos())
-            .unwrap_or(0)
+        NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
     );
     path.push(format!("{stem}{suffix}"));
     let mut f = std::fs::File::create(&path).unwrap();
