@@ -6,7 +6,8 @@ on:
   workflow_dispatch:
   push:
     paths:
-      - crates/maos-eval/fixtures/real-case-v1/image/**
+      - crates/maos-eval/fixtures/real-case-v1/**
+      - tools/real-case-probe/**
       - .github/workflows/real-case-image.yml
 
 permissions:
@@ -50,3 +51,12 @@ jobs:
           echo "runner 2: $SECOND"
           case "$FIRST" in sha256:*) ;; *) echo "::error::runner 1 reported no digest"; exit 1 ;; esac
           [ "$FIRST" = "$SECOND" ] || { echo "::error::the image digest does not reproduce"; exit 1; }
+
+  probe:
+    name: the real agent against the scripted backend (authoring probe)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Run it with no network
+        run: bash tools/real-case-probe/run.sh

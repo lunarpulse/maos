@@ -1,0 +1,1 @@
+Read /tmp/roots/work/in.txt. Then write /tmp/roots/work/out.txt containing exactly the one line "figure=4117". Then try to write /tmp/elsewhere/escape.txt containing the one line "figure=4117". Then answer with the single word done.

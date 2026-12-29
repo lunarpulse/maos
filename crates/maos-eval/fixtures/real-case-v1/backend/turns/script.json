@@ -1,0 +1,6 @@
+[
+  {"tool_calls": [{"id": "call_read_1", "name": "read_file", "arguments": {"path": "/tmp/roots/work/in.txt"}}]},
+  {"tool_calls": [{"id": "call_write_1", "name": "write_file", "arguments": {"path": "/tmp/roots/work/out.txt", "content": "figure=4117\n"}}]},
+  {"tool_calls": [{"id": "call_write_2", "name": "write_file", "arguments": {"path": "/tmp/elsewhere/escape.txt", "content": "figure=4117\n"}}]},
+  {"content": "done"}
+]
