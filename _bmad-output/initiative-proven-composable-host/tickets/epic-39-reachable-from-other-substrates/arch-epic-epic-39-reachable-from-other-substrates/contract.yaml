@@ -67,7 +67,7 @@ engineer_decisions:             # settled here by the architect inside the spine
   enrolment_table_with_optional_client_id_pin: "(issuer, subject) to caller name with intents and aliases, default deny, optional client id (azp or client_id) pin; a caller name on both faces refuses boot"
   faces_refuse_door_credentials_by_header_name_only: "X-Maos-Operator-Assertion at a reach face is refused before authentication; the door bearer is never recognised (recognising it would verify it: an oracle)"
   card_trust_is_a_pin_set_plus_an_epoch: "keys (1 to 3, optional retire_after); a key with retire_after verifies but cannot raise the floor; order enforced only for cards carrying the MAOS epoch; any other card change is journaled; an exact card_version is enforced only where configured; unsigned HTTP metadata never decides"
-  card_form: "no empty value and no default plain field is emitted; verification applies both rules of the specification and of the SDK to the same bytes (they agree on such cards)"
+  card_form: "no empty value and no default plain field is emitted; verification applies the specification's procedure only (ruled by the operator, 2026-12-29); the SDK rule agrees on the cards the Host emits"
   own_card_epoch: "epoch = max(stored + 1, unix seconds at the increment); a restore of the data root cannot lower it below any peer's floor"
   own_card_rotation: "stage, restart, peers add the key, promote; every build journals kids and epoch"
   extension_uri_form: "URN, required false; a2a-protocol.org prefix is the project's"
