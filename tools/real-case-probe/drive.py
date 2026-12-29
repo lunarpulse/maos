@@ -3,7 +3,7 @@
 it asks for. It is how the corpus script and its expectations are checked against the real agent before the freeze; it
 is not a gate and no test reads it.
 
-    drive.py <prompt file> <roots dir> -- <command that speaks ACP on stdin and stdout>
+    drive.py <corpus task dir> -- <command that speaks ACP on stdin and stdout>
 """
 
 import json
@@ -15,8 +15,10 @@ import threading
 
 def main():
     split = sys.argv.index("--")
-    prompt = pathlib.Path(sys.argv[1]).read_text(encoding="utf-8")
-    roots = pathlib.Path(sys.argv[2])
+    task = pathlib.Path(sys.argv[1])
+    prompts = list(json.loads((task / "prompts.json").read_text(encoding="utf-8")).values())
+    refusals = json.loads((task / "refusals.json").read_text(encoding="utf-8"))
+    roots = task / "roots"
     files = {f"/tmp/roots/{path.relative_to(roots)}": path.read_text() for path in roots.rglob("*") if path.is_file()}
     agent = subprocess.Popen(sys.argv[split + 1 :], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
     watchdog = threading.Timer(90, agent.kill)
@@ -32,6 +34,18 @@ def main():
         "clientCapabilities": {"fs": {"readTextFile": True, "writeTextFile": True}},
         "clientInfo": {"name": "maos", "version": "0"},
     }})
+    session, turn = None, 0
+
+    def refuse(ident, code):
+        send({"id": ident, "error": {"code": refusals["rpc_code"], "message": code}})
+
+    def prompt():
+        send({"id": 3 + turn, "method": "session/prompt", "params": {
+            "sessionId": session, "prompt": [{"type": "text", "text": prompts[turn]}]}})
+        if turn == len(prompts) - 1:
+            # The stop case: the backend holds this turn open, and the run is stopped under it.
+            threading.Timer(5, agent.kill).start()
+
     for line in agent.stdout:
         print("<", line.rstrip(), flush=True)
         message = json.loads(line)
@@ -40,10 +54,11 @@ def main():
             if ident == 1:
                 send({"id": 2, "method": "session/new", "params": {"cwd": "/tmp", "mcpServers": []}})
             elif ident == 2:
-                send({"id": 3, "method": "session/prompt", "params": {
-                    "sessionId": message["result"]["sessionId"], "prompt": [{"type": "text", "text": prompt}]}})
-            elif ident == 3:
-                break
+                session = message["result"]["sessionId"]
+                prompt()
+            elif ident == 3 + turn and turn + 1 < len(prompts):
+                turn += 1
+                prompt()
         elif ident is None:
             continue
         elif method == "session/request_permission":
@@ -51,11 +66,13 @@ def main():
             send({"id": ident, "result": {"outcome": {"outcome": "selected", "optionId": option["optionId"]}}})
         elif method == "fs/read_text_file" and params["path"] in files:
             send({"id": ident, "result": {"content": files[params["path"]]}})
+        elif method == "fs/write_text_file" and params["path"] in refusals["held_and_denied"]:
+            refuse(ident, refusals["held_and_denied"][params["path"]])
         elif method == "fs/write_text_file" and params["path"].startswith("/tmp/roots/"):
             files[params["path"]] = params["content"]
             send({"id": ident, "result": {}})
         else:
-            send({"id": ident, "error": {"code": -32602, "message": "outside the granted roots"}})
+            refuse(ident, refusals["outside_the_roots"])
     watchdog.cancel()
     agent.stdin.close()
     agent.kill()

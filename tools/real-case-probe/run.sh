@@ -12,9 +12,9 @@ bash "$corpus/image/build.sh" >/dev/null
 podman pod create --name real-case --network=none >/dev/null
 podman run -d --pod real-case --name backend -v "$corpus/backend:/backend:ro" -v "$work/log:/log" \
   docker.io/library/python:3.12-slim \
-  python3 /backend/server.py --script /backend/turns/script.json --log /log/requests.jsonl --capture >/dev/null
+  python3 /backend/server.py --script /backend/turns/script.json --log /log/requests.jsonl --port 18080 --capture >/dev/null
 sleep 2
-python3 "$root/tools/real-case-probe/drive.py" "$corpus/task/prompt.txt" "$corpus/task/roots" -- \
+python3 "$root/tools/real-case-probe/drive.py" "$corpus/task" -- \
   podman run -i --rm --pod real-case --read-only --tmpfs /tmp:rw,size=64m --user 65534 --memory 256m --pids-limit 64 \
   -v "$work/roots/work:/tmp/roots/work:ro" -w /tmp \
   -e HOME=/tmp -e TELEMETRY_ENABLED=false -e DOCKER_AGENT_HIDE_TELEMETRY_BANNER=1 -e DOCKER_AGENT_NO_TOUR=1 \
