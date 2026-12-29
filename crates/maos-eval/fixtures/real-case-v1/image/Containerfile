@@ -1,0 +1,8 @@
+# The image of the real case (E38, operator rulings OD-2 A and OD-3 A): the published release binary, the agent
+# definition and the licence, and nothing else. No VOLUME and no HEALTHCHECK: admission refuses an image that declares
+# either.
+FROM scratch
+COPY docker-agent /docker-agent
+COPY agent.yaml /agent.yaml
+COPY LICENSE /LICENSE
+ENTRYPOINT ["/docker-agent"]

@@ -1,0 +1,52 @@
+name: real-case-image
+
+# Epic 38, the corpus freeze task, first acceptance: the image of the real case must have the same digest on two clean
+# runners and on the operator machine. Built from the pinned release asset; never pushed.
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - crates/maos-eval/fixtures/real-case-v1/image/**
+      - .github/workflows/real-case-image.yml
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: real-case image (clean runner ${{ matrix.runner-index }})
+    strategy:
+      fail-fast: false
+      matrix:
+        runner-index: [1, 2]
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    outputs:
+      digest-1: ${{ steps.build.outputs.digest-1 }}
+      digest-2: ${{ steps.build.outputs.digest-2 }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build from the pinned asset
+        id: build
+        run: |
+          set -euo pipefail
+          podman --version
+          out="$(bash crates/maos-eval/fixtures/real-case-v1/image/build.sh)"
+          printf '%s\n' "$out"
+          echo "digest-${{ matrix.runner-index }}=$(printf '%s\n' "$out" | sed -n 's/^manifest //p')" >> "$GITHUB_OUTPUT"
+
+  reproduces:
+    name: real-case image digest reproduces
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - name: Compare the two runners
+        env:
+          FIRST: ${{ needs.build.outputs.digest-1 }}
+          SECOND: ${{ needs.build.outputs.digest-2 }}
+        run: |
+          set -euo pipefail
+          echo "runner 1: $FIRST"
+          echo "runner 2: $SECOND"
+          case "$FIRST" in sha256:*) ;; *) echo "::error::runner 1 reported no digest"; exit 1 ;; esac
+          [ "$FIRST" = "$SECOND" ] || { echo "::error::the image digest does not reproduce"; exit 1; }
