@@ -339,11 +339,12 @@ pub fn parse_send(params: &Value, limits: &Limits) -> Result<SendRequest, A2aErr
         parts.push(text.to_owned());
     }
     // Client-chosen context or task ids are refused: the server mints both.
+    // maos-control: reach_caller_input
     for key in ["contextId", "taskId"] {
         match mm.get(key) {
             None | Some(Value::Null) => {}
             Some(Value::String(s)) if s.is_empty() => {}
-            Some(Value::String(_)) => return Err(A2aError::UnsupportedOperation),
+            Some(Value::String(_)) => return Err(A2aError::HeldForOperator),
             Some(_) => return Err(A2aError::InvalidParams),
         }
     }

@@ -25,8 +25,8 @@ use maos_bin::a2a_listener::{
     ListenerDeps, RefusalReporter, REFUSAL_REPORT_INTERVAL,
 };
 use maos_bin::directed_task::{
-    DirectedTasks, PeerTask, RowError, RowWrite, RunFailure, SpiritRunState, TaskHalt, TaskHost,
-    TaskLimits, TaskRecord, TaskRunner,
+    DirectedTasks, HistoryUnreadable, PeerTask, RowError, RowWrite, RunFailure, SpiritHold,
+    SpiritRunState, TaskHalt, TaskHost, TaskLimits, TaskRecord, TaskRunner,
 };
 use maos_bin::host_config::{HostConfig, HostConfigError, HostConfigKind};
 use maos_domain::frame::IacFrame;
@@ -49,6 +49,26 @@ mod task_store_kit;
 struct FakeHost {
     accepted: Mutex<HashMap<String, TaskRecord>>,
     terminals: Mutex<HashMap<String, TaskRecord>>,
+    /// The turn ends at this halt.
+    halt: Mutex<Option<String>>,
+    /// The durable decision of that halt; `Err` is a history that cannot be read.
+    decision: Mutex<Result<Option<&'static str>, ()>>,
+    /// Whether the registry still holds the halt pending.
+    pending: Mutex<bool>,
+    hold: Mutex<Option<SpiritHold>>,
+}
+
+impl Default for FakeHost {
+    fn default() -> Self {
+        Self {
+            accepted: Mutex::default(),
+            terminals: Mutex::default(),
+            halt: Mutex::default(),
+            decision: Mutex::new(Ok(None)),
+            pending: Mutex::default(),
+            hold: Mutex::default(),
+        }
+    }
 }
 
 impl TaskHost for FakeHost {
@@ -93,7 +113,22 @@ impl TaskHost for FakeHost {
         false
     }
     fn halt_since(&self, _spirit_id: &str, _since_ns: u64) -> Option<TaskHalt> {
-        None
+        self.halt.lock().unwrap().clone().map(|halt_id| TaskHalt {
+            halt_id,
+            state: "PendingResolution".to_owned(),
+        })
+    }
+    fn halt_history(&self, _halt_id: &str) -> Result<Option<&'static str>, HistoryUnreadable> {
+        self.decision
+            .lock()
+            .unwrap()
+            .map_err(|()| HistoryUnreadable)
+    }
+    fn halt_pending_since(&self, _halt_id: &str) -> Option<u64> {
+        self.pending.lock().unwrap().then_some(3_000_000_000)
+    }
+    fn spirit_hold(&self, _spirit_id: &str) -> Option<SpiritHold> {
+        *self.hold.lock().unwrap()
     }
 }
 
@@ -404,6 +439,7 @@ struct Fixture {
     issuer: Issuer,
     config: Arc<maos_bin::host_a2a::A2aHostConfig>,
     tasks: Arc<DirectedTasks>,
+    host: Arc<FakeHost>,
     ruptures: Arc<Ruptures>,
     log: Arc<maos_iac::TransparencyLogAdapter>,
     log_path: PathBuf,
@@ -449,11 +485,9 @@ impl Fixture {
 
         let log_path = dir.path().join("audit.db");
         let log = Arc::new(maos_iac::TransparencyLogAdapter::open(&log_path, 0x23_05).unwrap());
+        let host = Arc::new(FakeHost::default());
         let tasks = DirectedTasks::new(
-            Arc::new(FakeHost {
-                accepted: Mutex::default(),
-                terminals: Mutex::default(),
-            }),
+            Arc::clone(&host) as Arc<dyn TaskHost>,
             task_store_kit::task_store_state_traced(
                 dir.path(),
                 Some(&dir.path().join("task-trace.jsonl")),
@@ -467,6 +501,8 @@ impl Fixture {
             ),
         );
         let gate = Arc::new(Gate::default());
+        // The face binds only after boot recovery (E39).
+        tasks.recover(&Default::default(), false).expect("recover");
         tasks.register(
             "mira-spirit",
             Arc::new(GatedRunner(Arc::clone(&gate), Arc::clone(&log))),
@@ -479,6 +515,7 @@ impl Fixture {
             issuer,
             config,
             tasks,
+            host,
             ruptures: Arc::new(Ruptures::default()),
             log,
             log_path,
@@ -1115,6 +1152,8 @@ async fn a_send_is_acknowledged_after_its_commit_and_a_retry_is_a_replay() {
     assert_eq!(
         events,
         [
+            // The rig's boot recovery, which the face waits for.
+            "boot",
             "client_request",
             "store_commit",
             "acceptance_append",
@@ -1459,4 +1498,212 @@ async fn served_card_verifies(key: TrustedKey, fx: &Fixture) {
     .await;
     assert_eq!(status, 200, "{body}");
     maos_a2a_http::verify_card_json(body.as_bytes(), &[key]).expect("card signed by the key");
+}
+
+// ------------------------------------------------------------------ outside words (story 39.2)
+
+const NEEDS_OPERATOR: &str = "urn:maos:a2a:ext:needs-operator:v1";
+
+impl Fixture {
+    /// One call as `acme`, activating `extension`; the JSON-RPC answer.
+    async fn ask(&self, method: &str, params: &Value, extension: Option<&str>) -> Value {
+        let mut bytes = request(
+            "POST",
+            "/a2a/mira",
+            Some(&self.issuer.token(
+                &self.issuer.kid,
+                &claims(ISSUER, SUBJECT, &self.interface(), 600, None),
+            )),
+            &rpc_body(1, method, params),
+        );
+        if let Some(extension) = extension {
+            let at = bytes
+                .windows(16)
+                .position(|window| window == b"Content-Length: ")
+                .expect("a length header");
+            bytes.splice(
+                at..at,
+                format!("A2A-Extensions: {extension}\r\n").into_bytes(),
+            );
+        }
+        let (status, body) = raw(self.addr(), &self.server, None, bytes).await;
+        assert_eq!(status, 200, "{body}");
+        serde_json::from_str(&body).unwrap()
+    }
+}
+
+fn state(task: &Value) -> &str {
+    task["status"]["state"].as_str().unwrap()
+}
+
+fn phrase(task: &Value) -> &str {
+    task["status"]["message"]["parts"][0]["text"]
+        .as_str()
+        .unwrap()
+}
+
+/// A halted turn reads as needing the operator; a reply and a cancel change nothing; the metadata is served only when
+/// activated; the operator's decision makes the word terminal, and it then never changes.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_halted_task_needs_the_operator_and_its_terminal_word_is_settled() {
+    let fx = Fixture::new(&Opts::default());
+    let listener = fx.start(None, None).await.expect("start");
+    *fx.host.halt.lock().unwrap() = Some("halt-canary".to_owned());
+    *fx.host.pending.lock().unwrap() = true;
+    fx.gate.release();
+
+    let sent = fx
+        .ask("SendMessage", &send_params("m-1", false), None)
+        .await;
+    let task = &sent["result"]["task"];
+    assert_eq!(state(task), "TASK_STATE_INPUT_REQUIRED", "{sent}");
+    assert_eq!(
+        phrase(task),
+        "held for a decision by the Host's operator; a reply cannot release it"
+    );
+    assert!(
+        task["metadata"][NEEDS_OPERATOR].is_null(),
+        "not activated: {task}"
+    );
+    assert!(!sent.to_string().contains("halt-canary"), "{sent}");
+    let id = task["id"].as_str().unwrap().to_owned();
+
+    let described = fx
+        .ask("GetTask", &json!({ "id": id }), Some(NEEDS_OPERATOR))
+        .await;
+    assert_eq!(
+        described["result"]["metadata"][NEEDS_OPERATOR],
+        json!({ "kind": "halt", "resolver": "operator", "callerInput": "not_accepted",
+                "heldSince": "1970-01-01T00:00:03.000Z" })
+    );
+
+    let reply = json!({ "message": { "messageId": "m-2", "taskId": id, "role": "ROLE_USER",
+                                     "parts": [{ "text": "go on" }] } });
+    let refused = fx.ask("SendMessage", &reply, None).await;
+    assert_eq!(refused["error"]["code"], -32004);
+    assert_eq!(
+        refused["error"]["message"],
+        "this task is held for the Host's operator; a reply cannot release it"
+    );
+    assert_eq!(
+        fx.ask("CancelTask", &json!({ "id": id }), None).await["error"]["code"],
+        -32002
+    );
+    let listed = fx
+        .ask(
+            "ListTasks",
+            &json!({ "status": "TASK_STATE_INPUT_REQUIRED" }),
+            None,
+        )
+        .await;
+    assert_eq!(
+        listed["result"]["totalSize"], 1,
+        "the filter reads the word: {listed}"
+    );
+
+    // A history that cannot be read is an error, never a word.
+    *fx.host.decision.lock().unwrap() = Err(());
+    let unreadable = fx.ask("GetTask", &json!({ "id": id }), None).await;
+    assert_eq!(unreadable["error"]["code"], -32603, "{unreadable}");
+
+    // The durable decision wins over a registry that still holds the halt pending; while the word cannot be settled
+    // it is not told.
+    *fx.host.decision.lock().unwrap() = Ok(Some("terminated"));
+    let store =
+        rusqlite::Connection::open(fx.dir.path().join("tasks").join(maos_task_store::DB_FILE))
+            .unwrap();
+    store
+        .execute_batch(
+            "CREATE TRIGGER word_down BEFORE INSERT ON task_outside_word BEGIN SELECT RAISE(ABORT, 'down'); END;",
+        )
+        .unwrap();
+    let unsettled = fx.ask("GetTask", &json!({ "id": id }), None).await;
+    assert_eq!(unsettled["error"]["code"], -32603, "{unsettled}");
+    store.execute_batch("DROP TRIGGER word_down;").unwrap();
+    let ended = fx
+        .ask("GetTask", &json!({ "id": id }), Some(NEEDS_OPERATOR))
+        .await;
+    assert_eq!(state(&ended["result"]), "TASK_STATE_FAILED");
+    assert_eq!(
+        phrase(&ended["result"]),
+        "the operator accepted the halt as final"
+    );
+    assert_eq!(
+        ended["result"]["metadata"][NEEDS_OPERATOR]["reason"],
+        "halt_accepted"
+    );
+
+    // Settled: another history and a halt carried back do not change what was told.
+    *fx.host.decision.lock().unwrap() = Ok(Some("resumed"));
+    let again = fx.ask("GetTask", &json!({ "id": id }), None).await;
+    assert_eq!(
+        phrase(&again["result"]),
+        "the operator accepted the halt as final"
+    );
+    listener.shutdown().await;
+}
+
+/// A held Spirit: its running task needs the operator, the task queued behind it says it is blocked, and a blocking
+/// send answers although no task ended.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_blocking_send_answers_when_a_hold_is_raised_under_it() {
+    let fx = Arc::new(Fixture::new(&Opts::default()));
+    let listener = fx.start(None, None).await.expect("start");
+    let waiting = {
+        let fx = Arc::clone(&fx);
+        tokio::spawn(async move {
+            fx.ask("SendMessage", &send_params("m-1", false), None)
+                .await
+        })
+    };
+    let until = Instant::now() + WAIT;
+    while fx.gate.runs.load(Ordering::SeqCst) == 0 {
+        assert!(Instant::now() < until, "the turn never started");
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    *fx.host.hold.lock().unwrap() = Some(SpiritHold {
+        block: maos_reach::Block::Approval,
+        since_ns: None,
+    });
+    let held = tokio::time::timeout(WAIT, waiting)
+        .await
+        .expect("answered")
+        .unwrap();
+    assert_eq!(
+        state(&held["result"]["task"]),
+        "TASK_STATE_INPUT_REQUIRED",
+        "{held}"
+    );
+
+    let queued = fx
+        .ask(
+            "SendMessage",
+            &send_params("m-2", false),
+            Some(NEEDS_OPERATOR),
+        )
+        .await;
+    let task = &queued["result"]["task"];
+    assert_eq!(state(task), "TASK_STATE_SUBMITTED", "{queued}");
+    assert_eq!(task["metadata"][NEEDS_OPERATOR]["blockedBy"], "approval");
+    assert!(task["metadata"][NEEDS_OPERATOR]["kind"].is_null());
+    fx.gate.release();
+    listener.shutdown().await;
+}
+
+/// No word is told before boot recovery: the face does not bind.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_face_is_not_bound_before_recovery() {
+    let mut fx = Fixture::new(&Opts::default());
+    std::fs::create_dir(fx.dir.path().join("unrecovered")).unwrap();
+    fx.tasks = DirectedTasks::new(
+        Arc::clone(&fx.host) as Arc<dyn TaskHost>,
+        task_store_kit::task_store_state_traced(&fx.dir.path().join("unrecovered"), None),
+        TaskLimits::default(),
+    );
+    fx.tasks.register(
+        "mira-spirit",
+        Arc::new(GatedRunner(Arc::clone(&fx.gate), Arc::clone(&fx.log))),
+    );
+    let refused = fx.start(None, None).await.err().expect("refused");
+    assert!(refused.detail.contains("recovery"), "{}", refused.detail);
 }

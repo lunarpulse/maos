@@ -42,6 +42,9 @@ use crate::dispatch::{error_body, CallContext, Dispatcher};
 use crate::error::A2aError;
 use crate::wire::VERSION_HEADER;
 
+/// A2A 1.0 names the extensions a request activates in this header (`specification.md` 3.2.6).
+const EXTENSIONS_HEADER: &str = "a2a-extensions";
+
 // ------------------------------------------------------------------ clock
 
 /// Injected time source (rate limiting never reads the wall clock directly).
@@ -727,9 +730,18 @@ async fn handle(
                 .headers
                 .get(VERSION_HEADER)
                 .and_then(|v| v.to_str().ok());
+            let extensions = parts
+                .headers
+                .get_all(EXTENSIONS_HEADER)
+                .iter()
+                .filter_map(|value| value.to_str().ok())
+                .flat_map(|value| value.split(','))
+                .map(|uri| uri.trim().to_owned())
+                .filter(|uri| !uri.is_empty())
+                .collect();
             let reply = inner
                 .dispatcher
-                .handle(&CallContext { peer }, alias, version, &bytes)
+                .handle(&CallContext { peer, extensions }, alias, version, &bytes)
                 .await;
             respond(
                 StatusCode::from_u16(reply.status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR),

@@ -24,7 +24,7 @@
 
 use crate::a2a_authority::{A2aAuthority, AuthorityRefusal, Authorized, CancelOutcome};
 use crate::a2a_view;
-use crate::directed_task::{AcceptError, DirectedTasks, TaskRecord};
+use crate::directed_task::{AcceptError, DirectedTasks, Outside, RecoveryState, TaskRecord};
 use crate::host_a2a::{A2aCredential, A2aHostConfig, INTENT_CANCEL, INTENT_READ, INTENT_SEND};
 use crate::host_config::{refuse, HostConfigError, HostConfigKind};
 use async_trait::async_trait;
@@ -298,6 +298,13 @@ async fn start_inner(
     if !config.listens() {
         return Err(refuse_a2a(
             "[host.a2a] has outbound entries only: it opens no listener",
+        ));
+    }
+    // E39: no outside word is told before boot recovery has classified the tasks an earlier process left, so the
+    // face is not bound while it runs.
+    if tasks.recovery_state() == RecoveryState::Booting {
+        return Err(refuse_a2a(
+            "the task store has not finished its recovery: the face does not bind",
         ));
     }
     // The audience registry (AD-21, D-35.9-09 A): the door's `sso_audience` against every
@@ -679,6 +686,8 @@ impl Authenticator for PeerAuthenticator {
 /// only reached with the [`Authorized`] it returns.
 struct Backend {
     authority: Arc<A2aAuthority>,
+    /// How often a blocking send re-reads its word.
+    recheck: Duration,
     /// Held for a blocking send before minting the task.
     blocking_slots: HashMap<String, Arc<Semaphore>>,
     wait: Duration,
@@ -704,6 +713,7 @@ impl Backend {
             })
             .collect();
         Self {
+            recheck: Duration::from_millis(authority.config().blocking_recheck_ms),
             authority,
             blocking_slots,
             wait: wait_override.unwrap_or(Duration::from_secs(limits.blocking_wait_secs)),
@@ -738,6 +748,29 @@ impl Backend {
             .map_err(|_| A2aError::Internal)
     }
 
+    /// The word of one task the peer owns.
+    async fn word(&self, task_id: &str) -> Result<Outside, A2aError> {
+        let task_id = task_id.to_owned();
+        self.blocking(move |authority| authority.word(&task_id))
+            .await?
+            .map_err(|_| A2aError::Internal)
+    }
+
+    async fn served(
+        &self,
+        ctx: &CallContext,
+        record: TaskRecord,
+        include_artifacts: bool,
+    ) -> Result<Task, A2aError> {
+        let outside = self.word(&record.task_id).await?;
+        Ok(a2a_view::task_view(
+            &record,
+            &outside,
+            include_artifacts,
+            describes(ctx),
+        ))
+    }
+
     async fn sent(&self, auth: &Authorized, task_id: &str) -> Result<TaskRecord, A2aError> {
         let (auth, task_id) = (auth.clone(), task_id.to_owned());
         self.blocking(move |authority| authority.sent_task(&auth, &task_id))
@@ -745,6 +778,13 @@ impl Backend {
             .map_err(|_| A2aError::Internal)?
             .ok_or(A2aError::TaskNotFound)
     }
+}
+
+/// Whether the request activated the extension whose metadata says what holds a task.
+fn describes(ctx: &CallContext) -> bool {
+    ctx.extensions
+        .iter()
+        .any(|uri| uri == a2a_view::NEEDS_OPERATOR_EXTENSION)
 }
 
 fn refusal_error(refusal: AuthorityRefusal) -> A2aError {
@@ -795,18 +835,24 @@ impl A2aBackend for Backend {
                 .map_err(|e| accept_error(&e))?
         };
         let mut record = self.sent(&auth, &accepted.task_id).await?;
-        if permit.is_some() && !a2a_view::is_terminal(record.state) {
+        if permit.is_some() {
+            // A blocking send answers at a terminal or interrupted word, or at a task queued behind a held Spirit. A
+            // hold raises no completion, so the word is also re-read on a timer.
             let waited = tokio::time::timeout(self.wait, async {
                 let changed = self.authority.peer_completed().notified();
                 tokio::pin!(changed);
                 loop {
                     changed.as_mut().enable();
                     let latest = self.sent(&auth, &accepted.task_id).await?;
-                    if a2a_view::is_terminal(latest.state) {
+                    if a2a_view::answers_now(&self.word(&latest.task_id).await?) {
                         return Ok::<_, A2aError>(latest);
                     }
-                    changed.as_mut().await;
-                    changed.set(self.authority.peer_completed().notified());
+                    tokio::select! {
+                        () = changed.as_mut() => {
+                            changed.set(self.authority.peer_completed().notified());
+                        }
+                        () = tokio::time::sleep(self.recheck) => {}
+                    }
                 }
             })
             .await;
@@ -815,7 +861,7 @@ impl A2aBackend for Backend {
                 Ok(latest) => latest?,
                 Err(_) => {
                     let latest = self.sent(&auth, &accepted.task_id).await?;
-                    if !a2a_view::is_terminal(latest.state) {
+                    if !a2a_view::answers_now(&self.word(&latest.task_id).await?) {
                         let log = Arc::clone(&self.log);
                         let payload =
                             serde_json::json!({"task_id": latest.task_id, "peer": ctx.peer});
@@ -836,7 +882,7 @@ impl A2aBackend for Backend {
         }
         drop(permit);
         self.authority.acknowledged(&accepted.task_id);
-        Ok(a2a_view::task_view(&record, true))
+        self.served(ctx, record, true).await
     }
 
     async fn get_task(
@@ -851,7 +897,7 @@ impl A2aBackend for Backend {
             .await?
             .map_err(|_| A2aError::Internal)?
             .ok_or(A2aError::TaskNotFound)?;
-        Ok(a2a_view::task_view(&record, true))
+        self.served(ctx, record, true).await
     }
 
     async fn list_tasks(
@@ -862,10 +908,19 @@ impl A2aBackend for Backend {
     ) -> Result<TaskPage, A2aError> {
         let auth = self.authorize(ctx, alias, INTENT_READ).await?;
         let records = self
-            .blocking(move |authority| authority.list_tasks(&auth))
+            .blocking(move |authority| {
+                authority
+                    .list_tasks(&auth)?
+                    .into_iter()
+                    .map(|record| {
+                        let outside = authority.word(&record.task_id)?;
+                        Ok((record, outside))
+                    })
+                    .collect::<Result<Vec<_>, AuthorityRefusal>>()
+            })
             .await?
             .map_err(|_| A2aError::Internal)?;
-        a2a_view::page(&records, &req)
+        a2a_view::page(&records, &req, describes(ctx))
     }
 
     async fn cancel_task(

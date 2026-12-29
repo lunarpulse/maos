@@ -210,6 +210,11 @@ impl A2aPeer {
 }
 
 /// A validated `[host.a2a]` table.
+/// A blocking send re-reads its word this often unless `[host.reach]` says otherwise.
+pub const DEFAULT_BLOCKING_RECHECK_MS: u64 = 250;
+/// The smallest `blocking_recheck_ms` accepted.
+pub const MIN_BLOCKING_RECHECK_MS: u64 = 50;
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct A2aHostConfig {
     pub bind: SocketAddr,
@@ -221,6 +226,8 @@ pub struct A2aHostConfig {
     pub expose: Vec<A2aExpose>,
     pub peers: Vec<A2aPeer>,
     pub limits: A2aLimits,
+    /// `[host.reach] blocking_recheck_ms`: how often a blocking send re-reads its task's word.
+    pub blocking_recheck_ms: u64,
     /// issuer → static JWKS file; every key is the issuer of a bearer peer.
     pub issuer_jwks: BTreeMap<String, PathBuf>,
     /// Whether this table opens the inbound listener. A table of `[[host.a2a.outbound]]`
@@ -487,6 +494,7 @@ impl A2aHostConfig {
             expose,
             peers,
             limits,
+            blocking_recheck_ms: DEFAULT_BLOCKING_RECHECK_MS,
             issuer_jwks,
             listens,
             #[cfg(feature = "online-adapters")]

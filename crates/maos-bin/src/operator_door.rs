@@ -967,6 +967,11 @@ impl OperatorDoor {
         let _ = self.0.approval_hold.set(hold);
     }
 
+    /// The installed approval hold, for the faces that tell a caller a Spirit waits for one (Story 39.2).
+    pub fn approval_hold(&self) -> Option<Arc<crate::approval_hold::ApprovalHold>> {
+        self.0.approval_hold.get().cloned()
+    }
+
     /// Story 24.1 — install the daemon's operator admission (set once). Without it the door
     /// answers every request `operator_unavailable`.
     pub fn set_operator_admission(

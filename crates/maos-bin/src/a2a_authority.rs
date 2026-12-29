@@ -15,7 +15,7 @@
 //! `a2a` and actor = the peer name, carry no assertion, are bounded by their own quotas, and
 //! are read back only by the peer that submitted them ([`DirectedTasks::get_for_peer`]).
 
-use crate::directed_task::{AcceptError, Accepted, DirectedTasks, TaskRecord};
+use crate::directed_task::{AcceptError, Accepted, DirectedTasks, Outside, TaskRecord};
 use crate::host_a2a::{A2aHostConfig, INTENT_CANCEL, INTENT_READ, INTENT_SEND, PEER_INTENTS};
 use maos_a2a_core::cohort::ConsentRuptureSink;
 use maos_a2a_core::{
@@ -259,6 +259,21 @@ impl A2aAuthority {
         } else {
             CancelOutcome::NotFound
         })
+    }
+
+    /// The word of a task one of the reads above returned (ownership is theirs to check).
+    ///
+    /// # Errors
+    /// `StoreUnavailable` when the store or the halt history cannot answer, or a terminal word cannot be settled.
+    pub fn word(&self, task_id: &str) -> Result<Outside, AuthorityRefusal> {
+        match self.tasks.outside(task_id) {
+            Ok(Some(outside)) => Ok(outside),
+            Ok(None) => Err(AuthorityRefusal::StoreUnavailable),
+            Err(error) => {
+                eprintln!("maos: the outside word of task {task_id} cannot be told: {error:?}");
+                Err(AuthorityRefusal::StoreUnavailable)
+            }
+        }
     }
 
     #[cfg(feature = "online-adapters")]

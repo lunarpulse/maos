@@ -24,7 +24,9 @@ use std::time::Duration;
 
 mod acceptance;
 mod erasure;
+mod outside;
 mod recovery;
+pub use outside::{HistoryUnreadable, Outside, OutsideError, SpiritHold};
 
 pub use acceptance::Reconciled;
 pub use erasure::{erase_offline, ErasureReport};
@@ -462,6 +464,20 @@ pub trait TaskHost: Send + Sync {
     fn halt_since(&self, spirit_id: &str, since_ns: u64) -> Option<TaskHalt>;
     /// The durable resolution of the halt `halt_id` (`terminated`, `resumed` or `overridden`), read from the decision
     /// row; `None` when there is none, or for a host with no decision log.
+    fn halt_history(
+        &self,
+        halt_id: &str,
+    ) -> Result<Option<&'static str>, outside::HistoryUnreadable> {
+        Ok(self.halt_decision(halt_id))
+    }
+    /// Since when the registry has held `halt_id` pending; `None` when it does not hold it so.
+    fn halt_pending_since(&self, _halt_id: &str) -> Option<u64> {
+        None
+    }
+    /// The pending halt or approval of `spirit_id`, which its queued and running tasks wait behind.
+    fn spirit_hold(&self, _spirit_id: &str) -> Option<outside::SpiritHold> {
+        None
+    }
     fn halt_decision(&self, _halt_id: &str) -> Option<&'static str> {
         None
     }
@@ -2213,6 +2229,7 @@ pub struct KernelTaskHost {
     capability: Arc<maos_kernel_core::api::CapabilityRegistryAdapter>,
     halt_registry: Arc<maos_kernel_core::halt::HaltRegistry>,
     log: TaskLog,
+    approvals: std::sync::OnceLock<Arc<crate::approval_hold::ApprovalHold>>,
 }
 
 impl KernelTaskHost {
@@ -2227,7 +2244,13 @@ impl KernelTaskHost {
             capability,
             halt_registry,
             log: TaskLog::new(log),
+            approvals: std::sync::OnceLock::new(),
         })
+    }
+
+    /// The native approvals, so a Spirit that waits for one reads as held.
+    pub fn set_approvals(&self, approvals: Arc<crate::approval_hold::ApprovalHold>) {
+        let _ = self.approvals.set(approvals);
     }
 
     fn pid(&self, spirit_id: &str) -> u32 {
@@ -2304,18 +2327,67 @@ impl TaskHost for KernelTaskHost {
     }
 
     fn halt_decision(&self, halt_id: &str) -> Option<&'static str> {
+        self.halt_history(halt_id).ok().flatten()
+    }
+
+    fn halt_history(
+        &self,
+        halt_id: &str,
+    ) -> Result<Option<&'static str>, outside::HistoryUnreadable> {
         match self.log.halt_decision(halt_id) {
-            Ok(Some(label)) => match label.as_str() {
+            Ok(label) => Ok(label.and_then(|label| match label.as_str() {
                 "provided_context" => Some("resumed"),
                 "accepted_halt" => Some("terminated"),
                 "authorized_override" => Some("overridden"),
                 _ => None,
-            },
-            Ok(None) => None,
+            })),
             Err(error) => {
                 eprintln!("maos: the decision of a halt could not be read ({error})");
-                None
+                Err(outside::HistoryUnreadable)
             }
         }
+    }
+
+    fn halt_pending_since(&self, halt_id: &str) -> Option<u64> {
+        let halt_id = maos_domain::halt::HaltId::new(halt_id).ok()?;
+        (self.halt_registry.lookup_state(&halt_id)
+            == Some(maos_domain::halt::HaltState::PendingResolution))
+        .then(|| {
+            self.halt_registry
+                .lookup_pending_metadata(&halt_id)
+                .map_or(0, |metadata| metadata.fired_ns)
+        })
+    }
+
+    fn spirit_hold(&self, spirit_id: &str) -> Option<outside::SpiritHold> {
+        let pid = self.scheduler.resolve_pid(spirit_id)?;
+        let halted = self
+            .halt_registry
+            .halt_metadata_for_spirit(pid, 0)
+            .into_iter()
+            .filter(|(id, _)| {
+                self.halt_registry.lookup_state(id)
+                    == Some(maos_domain::halt::HaltState::PendingResolution)
+            })
+            .map(|(_, metadata)| metadata.fired_ns)
+            .min();
+        if let Some(since_ns) = halted {
+            return Some(outside::SpiritHold {
+                block: maos_reach::Block::Halt,
+                since_ns: Some(since_ns),
+            });
+        }
+        let target = format!("spirit:{spirit_id}");
+        let waiting = match self.approvals.get()?.pending() {
+            Ok(pending) => pending.iter().any(|approval| approval.target == target),
+            Err(error) => {
+                eprintln!("maos: the pending approvals could not be read ({error})");
+                false
+            }
+        };
+        waiting.then_some(outside::SpiritHold {
+            block: maos_reach::Block::Approval,
+            since_ns: None,
+        })
     }
 }

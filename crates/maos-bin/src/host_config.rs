@@ -321,6 +321,16 @@ struct HostSection {
     /// `host_config_tasks` refusal. Absent: the defaults (a 7-day replay window, 30-day retention, 1 GiB).
     #[serde(default)]
     tasks: Option<toml::Value>,
+    /// Story 39.2 — `[host.reach]`: how the outside faces answer. Absent: the defaults.
+    #[serde(default)]
+    reach: Option<toml::Value>,
+}
+
+/// `[host.reach]`.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ReachSection {
+    blocking_recheck_ms: Option<u64>,
 }
 
 /// The keys of `[[topology.spirits]]` plus `installed`. `host` is parsed only so its
@@ -625,6 +635,33 @@ impl HostConfig {
             .clone()
             .map(|table| crate::host_a2a::A2aHostConfig::admit(table, base))
             .transpose()?;
+        let recheck = section
+            .reach
+            .clone()
+            .map(|table| {
+                table
+                    .try_into::<ReachSection>()
+                    .ok()
+                    .filter(|reach| {
+                        reach
+                            .blocking_recheck_ms
+                            .is_none_or(|ms| ms >= crate::host_a2a::MIN_BLOCKING_RECHECK_MS)
+                    })
+                    .ok_or_else(|| {
+                        refuse(
+                            HostConfigKind::A2a,
+                            "[host.reach] takes blocking_recheck_ms, at least 50",
+                        )
+                    })
+            })
+            .transpose()?
+            .and_then(|reach| reach.blocking_recheck_ms);
+        let a2a = a2a.map(|mut a2a| {
+            if let Some(ms) = recheck {
+                a2a.blocking_recheck_ms = ms;
+            }
+            a2a
+        });
         let tasks = section
             .tasks
             .clone()
@@ -706,6 +743,9 @@ impl HostConfig {
         }
         if self.section.remote_door.is_some() {
             keys.push("host.remote_door");
+        }
+        if self.section.reach.is_some() {
+            keys.push("host.reach");
         }
         keys
     }

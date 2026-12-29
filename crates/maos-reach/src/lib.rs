@@ -230,6 +230,7 @@ pub struct OutsideWord {
 
 /// The word for a task. A settled word is returned as it was: nothing is recomputed. `spirit` is the block on the
 /// task's Spirit, `halt` the standing of the task's own halt (read only for a halted task).
+// maos-control: reach_word_table
 #[must_use]
 pub fn outside_word(
     stored: Stored<'_>,

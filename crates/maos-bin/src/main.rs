@@ -5407,6 +5407,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         booted.state
     };
     let intake_open = matches!(task_state, maos_bin::directed_task::TaskStoreState::Open(_));
+    // Story 39.2 — a Spirit that waits for a native approval reads as held to an outside caller.
+    if let Some(hold) = operator_door_port
+        .as_ref()
+        .and_then(|door| door.approval_hold())
+    {
+        kernel_task_host.set_approvals(hold);
+    }
     let mut task_registry: Option<Arc<maos_bin::directed_task::DirectedTasks>> = {
         let registry = maos_bin::directed_task::DirectedTasks::new(
             kernel_task_host,

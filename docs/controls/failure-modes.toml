@@ -229,6 +229,63 @@ holds = []
 owner = "E39"
 
 [[control]]
+id = "reach_word_table"
+title = "Outside word table"
+guards = "An outside caller is told a word from one closed table (maos-reach): a state or reason without a row is never WORKING."
+failure_mode = "closed"
+undecidable = "A state or reason the table does not know reads FAILED with unmapped_state or unmapped_reason."
+codes = []
+tests = [
+  "crates/maos-reach/tests/words_golden.rs::every_frozen_case_reads_the_same_word",
+  "crates/maos-bin/tests/reach_parity_39_1.rs::every_failure_reason_of_the_store_has_a_row",
+]
+fault_injection = []
+holds = []
+owner = "E39"
+
+[[control]]
+id = "reach_word_settled"
+title = "Settled outside word"
+guards = "The first terminal word is stored before it is served and never changes (directed_task/outside.rs)."
+failure_mode = "closed"
+undecidable = "A word that cannot be settled is an error to the caller, not a word."
+codes = []
+tests = [
+  "crates/maos-bin/tests/a2a_listener_23_5.rs::a_halted_task_needs_the_operator_and_its_terminal_word_is_settled",
+]
+fault_injection = []
+holds = []
+owner = "E39"
+
+[[control]]
+id = "reach_halt_decision_first"
+title = "Durable halt decision first"
+guards = "A halted task's word reads the durable decision before the registry, which answers only pending (directed_task/outside.rs)."
+failure_mode = "closed"
+undecidable = "A halt history that cannot be read is an error to the caller, never a word."
+codes = []
+tests = [
+  "crates/maos-bin/tests/a2a_listener_23_5.rs::a_halted_task_needs_the_operator_and_its_terminal_word_is_settled",
+]
+fault_injection = []
+holds = []
+owner = "E39"
+
+[[control]]
+id = "reach_caller_input"
+title = "Caller input on a held task"
+guards = "A follow-up message naming a task is refused with a fixed text and a cancel is refused; neither reaches a resolver (maos-a2a-http/src/wire.rs)."
+failure_mode = "closed"
+undecidable = "Any contextId or taskId is refused before the request reaches the Host."
+codes = []
+tests = [
+  "crates/maos-bin/tests/a2a_listener_23_5.rs::a_halted_task_needs_the_operator_and_its_terminal_word_is_settled",
+]
+fault_injection = []
+holds = []
+owner = "E39"
+
+[[control]]
 id = "launch_preflight"
 title = "Launch gate list"
 guards = "Installed-Spirit launch (launch_preflight.rs, AD-23): one ordered gate list, each gate the function boot calls, evaluated without a side effect and returning one disposition (accepted, held or refused) to installed boot and to maos preflight."

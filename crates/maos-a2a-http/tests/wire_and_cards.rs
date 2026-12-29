@@ -535,7 +535,10 @@ impl Harness {
         let reply = self
             .d
             .handle(
-                &CallContext { peer: peer.into() },
+                &CallContext {
+                    peer: peer.into(),
+                    extensions: Vec::new(),
+                },
                 "mira",
                 version,
                 body.as_bytes(),
