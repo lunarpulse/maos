@@ -130,6 +130,27 @@ pub fn refuse_self(
     Ok(())
 }
 
+/// A submission URL is https, or plain http to a literal loopback address the operator declared for the class.
+pub fn refuse_urls(witnesses: &[Witness], declarations: &Declarations) -> Result<(), String> {
+    use maos_domain::outbound_declaration::parse_element;
+    for witness in witnesses {
+        if witness.url.starts_with("https://") {
+            continue;
+        }
+        let declared = crate::outbound_io::declaration_for(OutboundClass::Witness, &witness.url)
+            .and_then(|element| parse_element(&element).ok())
+            .is_some_and(|(class, endpoint)| declarations.declares(class, &endpoint));
+        if !(witness.url.starts_with("http://") && declared) {
+            return Err(format!(
+                "witness `{}`: the submission url must be https, or http to a loopback address declared in \
+                 outbound_private as `witness=http://<address>:<port>`",
+                witness.name
+            ));
+        }
+    }
+    Ok(())
+}
+
 /// Read the four keys from the process environment (the Host file has been applied to it).
 pub fn settings_from_env() -> Result<WitnessSettings, String> {
     let var = |name: &str| std::env::var(name).ok();
@@ -247,6 +268,7 @@ pub fn start(
     if settings.witnesses.is_empty() {
         return Ok(());
     }
+    refuse_urls(&settings.witnesses, declarations)?;
     let Some(dir) = tl.segments_dir().and_then(std::path::Path::parent) else {
         return Ok(());
     };

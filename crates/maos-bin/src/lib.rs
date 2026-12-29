@@ -267,6 +267,14 @@ pub mod verify_exercises;
 pub mod verify_hole2;
 /// Story 43.9 — the hole 6 and hole 7 claim legs.
 pub mod verify_intake;
+/// The Worker-CLI **adapter** seam (J1 Tier-2 bridge). In the library, not
+/// `main.rs`, so `crates/maos-bin/tests/` can execute it — an in-`src` test
+/// module is budget-charged and CI-invisible. j1-crosshost-2a AC1.1 relocated
+/// this module and its tests for exactly that reason: the completion oracle's
+/// proven-red vector needs to name `ClaudeCli`/`CodexCli`/`parse_completion`
+/// from an integration test.
+#[cfg(feature = "network")]
+pub mod worker_cli;
 /// The `maos run` **worker-spawn surface** — `[cli_wrapper]` admission, the
 /// host-managed grant allowlist, the enterprise-governed capability mint and the
 /// real subprocess bridge. Relocated out of `main.rs` by j1-crosshost-2b AC1.1
@@ -277,16 +285,11 @@ pub mod verify_intake;
 /// call this surface directly. The `cohort-a2a-daemon` region did NOT move
 /// (Trap 9: two suites assert its literal text via `include_str!`).
 #[cfg(feature = "network")]
-pub mod witness_host;
-/// The Worker-CLI **adapter** seam (J1 Tier-2 bridge). In the library, not
-/// `main.rs`, so `crates/maos-bin/tests/` can execute it — an in-`src` test
-/// module is budget-charged and CI-invisible. j1-crosshost-2a AC1.1 relocated
-/// this module and its tests for exactly that reason: the completion oracle's
-/// proven-red vector needs to name `ClaudeCli`/`CodexCli`/`parse_completion`
-/// from an integration test.
-#[cfg(feature = "network")]
-pub mod worker_cli;
 pub mod worker_spawn;
+
+/// Story 37.4 — outside witnesses: the Host keys, the boot refusals and one worker thread each.
+pub mod witness_host;
+
 /// Story 19-3 (AC2.2) — the per-Worker T3 workspace: created under the MAOS
 /// home, bind-mounted at `/workspace`, snapshotted before the spawn and diffed
 /// after the exit.

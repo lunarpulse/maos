@@ -16,9 +16,10 @@ use maos_audit::cosignature::CosignatureVerifier;
 use maos_audit::host_signer::{pins_from_state, HostEvidenceSigner};
 use maos_audit::signature::SignaturePolicy;
 use maos_audit::trust_file::TrustFile;
-use maos_bin::witness_host::refuse_self;
+use maos_bin::witness_host::{refuse_self, refuse_urls};
 use maos_cli::audit_rotation::DaemonSealer;
 use maos_domain::invariants::i3::FrameOrigin;
+use maos_domain::outbound_declaration::Declarations;
 use maos_iac::adapter::transparency_log::{
     EvidenceMode, EvidenceStart, ExportError, ExportOutcome, ExportRequest, ExportedWitness,
     FrameKind, Stop, TransparencyLogAdapter,
@@ -356,6 +357,28 @@ fn a_host_with_no_witness_says_it_is_not_externally_witnessed() {
     let (status, lines) = rig.tl.witness_status().expect("status");
     assert_eq!(status["witness_status"], "none_configured");
     assert!(lines.is_empty());
+}
+
+#[test]
+fn a_submission_url_is_https_or_a_declared_loopback() {
+    let witness = |url: &str| Witness {
+        name: "w.example/w1".to_owned(),
+        keys: Vec::new(),
+        url: url.to_owned(),
+        interval_secs: 300,
+    };
+    let none = Declarations::default();
+    let declared = Declarations::parse("witness=http://127.0.0.1:8080").expect("declaration");
+    assert!(refuse_urls(&[witness("https://w.example/log")], &none).is_ok());
+    assert!(refuse_urls(&[witness("http://127.0.0.1:8080/log")], &declared).is_ok());
+    for (url, declarations) in [
+        ("http://127.0.0.1:8080/log", &none),
+        ("http://127.0.0.1:8081/log", &declared),
+        ("http://w.example:8080/log", &declared),
+        ("ftp://w.example/log", &declared),
+    ] {
+        assert!(refuse_urls(&[witness(url)], declarations).is_err(), "{url}");
+    }
 }
 
 #[test]
