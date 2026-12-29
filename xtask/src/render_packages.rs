@@ -182,7 +182,17 @@ pub fn run(dist: &str, output: &str, maosctl: &str, base_url: Option<&str>) -> R
         ("VERIFIER_HASH".into(), sha256_hex(&verifier)),
     ]);
     values.extend(service_values(root)?);
-    values.insert("CVC5_COPYING".into(), solver_notice(root)?);
+    let notice = solver_notice(root)?;
+    // The formula's here-document is indented under its statement (`brew style`); blank lines stay empty.
+    let indented = notice
+        .lines()
+        .map(|line| match line {
+            "" => "\n".to_owned(),
+            line => format!("      {line}\n"),
+        })
+        .collect();
+    values.insert("CVC5_COPYING_INDENTED".into(), indented);
+    values.insert("CVC5_COPYING".into(), notice);
     let mut brew = String::new();
     let mut sources = String::new();
     let mut arches = Vec::new();

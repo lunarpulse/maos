@@ -360,7 +360,9 @@ git -c user.useConfigOnly=true var GIT_COMMITTER_IDENT
                       BASE_URL='https://github.com/lunarpulse/maos/releases/download/v0.1.0-alpha.1',
                       BREW_RELEASES='    "linux-amd64" => %w[\n'+
                       '\n'.join('      '+'a'*64 for _ in range(7))+'\n    ],',
-                      CVC5_COPYING=(ROOT/'packaging/licenses/cvc5-COPYING').read_text(encoding='utf-8'))
+                      CVC5_COPYING_INDENTED=''.join(
+                          '      '+line+'\n' if line.strip() else '\n'
+                          for line in (ROOT/'packaging/licenses/cvc5-COPYING').read_text(encoding='utf-8').splitlines()))
         for name, value in values.items():
             formula = formula.replace('@'+name+'@', value)
         self.assertNotRegex(formula, r'@[A-Z_]+@')

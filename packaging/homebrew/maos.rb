@@ -63,8 +63,8 @@ class Maos < Formula
     chmod 0555, names.map { |name| bin/name }
     (libexec/"maos").install "maos-cvc5-#{suffix}" => "cvc5"
     chmod 0555, libexec/"maos/cvc5"
-    (pkgshare/"cvc5-COPYING").write <<~'MAOS_RENDERED_EOF'
-@CVC5_COPYING@MAOS_RENDERED_EOF
+    (pkgshare/"cvc5-COPYING").write <<~MAOS_RENDERED_EOF
+@CVC5_COPYING_INDENTED@    MAOS_RENDERED_EOF
   end
 
   test do
