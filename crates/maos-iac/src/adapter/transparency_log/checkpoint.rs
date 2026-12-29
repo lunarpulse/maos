@@ -1259,6 +1259,7 @@ impl TransparencyLogAdapter {
         &self,
         head: &ResumeHead<'_>,
         abandon_later_heads: bool,
+        abandon_witnessed: bool,
         signer: &dyn Signer,
     ) -> Result<ResumeOutcome, EvidenceError> {
         let dir = self.evidence_dir()?;
@@ -1275,6 +1276,7 @@ impl TransparencyLogAdapter {
             &dir,
             head,
             abandon_later_heads,
+            abandon_witnessed,
             &leaves,
             signer,
             now_ns(),

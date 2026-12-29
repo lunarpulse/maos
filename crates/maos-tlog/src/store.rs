@@ -57,6 +57,11 @@ pub fn release_bulk(conn: &Connection, rows: i64, column_bytes: i64) -> Result<(
     )
 }
 
+/// Text bytes added to (or, negative, taken from) a row already charged: no row overhead.
+pub fn charge_text(conn: &Connection, delta: i64) -> Result<(), CycleError> {
+    adjust(conn, delta)
+}
+
 fn bump(conn: &Connection, column: &str) -> Result<(), CycleError> {
     let changed = conn.execute(
         &format!("UPDATE tlog_state SET {column} = {column} + 1 WHERE id = 1"),

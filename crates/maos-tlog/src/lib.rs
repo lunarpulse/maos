@@ -81,6 +81,9 @@ pub mod value;
 pub mod window;
 /// Story 37.1: the bytes of the C2SP witness protocol.
 pub mod witness;
+/// Story 37.3: what the Host remembers about each outside witness.
+#[cfg(feature = "store")]
+pub mod witness_state;
 
 #[cfg(feature = "store")]
 pub use cycle::{CycleHost, CycleReport, Cycler, OsSalts, PublishedHead, SaltSource, Stop};

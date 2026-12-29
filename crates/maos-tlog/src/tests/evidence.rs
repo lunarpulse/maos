@@ -30,14 +30,14 @@ use crate::{
 
 /// A signer that writes the signer state file the way the Host's does, and can be told to die
 /// between the checkpoint transaction and that write.
-struct FileSigner {
+pub(super) struct FileSigner {
     dir: PathBuf,
     fail_persist: Cell<bool>,
     receipts: RefCell<Vec<String>>,
 }
 
 impl FileSigner {
-    fn new(host: &TestHost) -> Self {
+    pub(super) fn new(host: &TestHost) -> Self {
         Self {
             dir: host.dir.path().to_path_buf(),
             fail_persist: Cell::new(false),
@@ -360,7 +360,7 @@ fn a_database_that_does_not_reproduce_its_signed_root_is_not_reconciled() {
 
 // ── resume and new origin ───────────────────────────────────────────────────
 
-fn two_heads() -> (TestHost, FileSigner, Hash, String) {
+pub(super) fn two_heads() -> (TestHost, FileSigner, Hash, String) {
     let mut host = TestHost::dormant();
     host.insert_rows("transparency_log", 1..=2100);
     host.activate(2100);
@@ -414,7 +414,16 @@ fn resume_rewinds_abandons_and_the_next_cycle_leafs_the_same_positions_again() {
     };
 
     // Below the latest signed size it refuses without the flag, and changes nothing.
-    let refused = resume(&mut host.writer, &dir, &head, false, &leaves, &signer, 5);
+    let refused = resume(
+        &mut host.writer,
+        &dir,
+        &head,
+        false,
+        false,
+        &leaves,
+        &signer,
+        5,
+    );
     assert!(matches!(
         refused,
         Err(ResumeError::WouldAbandon {
@@ -424,7 +433,17 @@ fn resume_rewinds_abandons_and_the_next_cycle_leafs_the_same_positions_again() {
     ));
     assert_eq!(host.state().leaf_count, 2100);
 
-    let done = resume(&mut host.writer, &dir, &head, true, &leaves, &signer, 5).expect("resume");
+    let done = resume(
+        &mut host.writer,
+        &dir,
+        &head,
+        true,
+        false,
+        &leaves,
+        &signer,
+        5,
+    )
+    .expect("resume");
     assert_eq!((done.resumed_size, done.abandoned), (1500, 1));
     assert_eq!(done.last_abandoned.map(|(size, _)| size), Some(2100));
     assert_eq!(host.checkpoint_sizes(), vec![1500]);
@@ -488,7 +507,16 @@ fn a_forged_or_unreachable_head_is_refused() {
         note: "forged",
     };
     assert!(matches!(
-        resume(&mut host.writer, &dir, &forged, true, &leaves, &signer, 1),
+        resume(
+            &mut host.writer,
+            &dir,
+            &forged,
+            true,
+            false,
+            &leaves,
+            &signer,
+            1
+        ),
         Err(ResumeError::NotReproduced(_))
     ));
     let beyond = ResumeHead {
@@ -498,7 +526,16 @@ fn a_forged_or_unreachable_head_is_refused() {
         note: "beyond",
     };
     assert!(matches!(
-        resume(&mut host.writer, &dir, &beyond, true, &leaves, &signer, 1),
+        resume(
+            &mut host.writer,
+            &dir,
+            &beyond,
+            true,
+            false,
+            &leaves,
+            &signer,
+            1
+        ),
         Err(ResumeError::NotReproduced(_))
     ));
     assert_eq!(host.state().leaf_count, 30);
@@ -550,7 +587,7 @@ fn new_origin_keeps_and_marks_the_old_state_and_mints_a_new_log_id() {
 
 // ── retention and the store-side answer ─────────────────────────────────────
 
-fn put_checkpoint(host: &TestHost, size: i64, signed_at_ns: i64) {
+pub(super) fn put_checkpoint(host: &TestHost, size: i64, signed_at_ns: i64) {
     host.writer
         .execute(
             "INSERT INTO tlog_checkpoint (size, root, note, signed_at_ns)
@@ -1092,12 +1129,31 @@ fn resume_reads_the_signers_last_head_and_abandons_it_with_the_receipt_naming_it
         note: &note,
     };
     // Only the database's own rows are compared, so it needs no flag: the signer's head counts.
-    let refused = resume(&mut host.writer, &dir, &head, false, &leaves, &signer, 5);
+    let refused = resume(
+        &mut host.writer,
+        &dir,
+        &head,
+        false,
+        false,
+        &leaves,
+        &signer,
+        5,
+    );
     assert!(
         matches!(refused, Err(ResumeError::WouldAbandon { latest: 2100, .. })),
         "{refused:?}"
     );
-    let done = resume(&mut host.writer, &dir, &head, true, &leaves, &signer, 6).expect("resume");
+    let done = resume(
+        &mut host.writer,
+        &dir,
+        &head,
+        true,
+        false,
+        &leaves,
+        &signer,
+        6,
+    )
+    .expect("resume");
     assert_eq!(done.last_abandoned.map(|(size, _)| size), Some(2100));
     assert_eq!(done.abandoned, 1);
     let body = body_of_line(&done.receipt_line).expect("body");
@@ -1124,7 +1180,16 @@ fn resume_refuses_a_head_of_another_origin_and_notes_a_lost_key_list() {
         note: &note,
     };
     assert!(matches!(
-        resume(&mut host.writer, &dir, &foreign, true, &leaves, &signer, 1),
+        resume(
+            &mut host.writer,
+            &dir,
+            &foreign,
+            true,
+            false,
+            &leaves,
+            &signer,
+            1
+        ),
         Err(ResumeError::ForeignOrigin)
     ));
     assert_eq!(host.checkpoint_sizes(), vec![1500, 2100], "nothing moved");
@@ -1136,7 +1201,17 @@ fn resume_refuses_a_head_of_another_origin_and_notes_a_lost_key_list() {
         root,
         note: &note,
     };
-    let done = resume(&mut host.writer, &dir, &head, true, &leaves, &signer, 2).expect("resume");
+    let done = resume(
+        &mut host.writer,
+        &dir,
+        &head,
+        true,
+        false,
+        &leaves,
+        &signer,
+        2,
+    )
+    .expect("resume");
     assert!(done.keys_lost);
     assert_eq!(state_file(&host).last.map(|h| h.size), Some(1500));
 }

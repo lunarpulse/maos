@@ -211,8 +211,8 @@ pub(crate) fn checkpoint() -> ExitCode {
     }
 }
 
-/// `maosctl audit resume --head <note> [--abandon-later-heads]`.
-pub(crate) fn resume(head: &Path, abandon: bool) -> ExitCode {
+/// `maosctl audit resume --head <note> [--abandon-later-heads] [--abandon-witnessed]`.
+pub(crate) fn resume(head: &Path, abandon: bool, abandon_witnessed: bool) -> ExitCode {
     let bytes = match std::fs::read(head) {
         Ok(bytes) => bytes,
         Err(error) => {
@@ -271,7 +271,7 @@ pub(crate) fn resume(head: &Path, abandon: bool) -> ExitCode {
         root: verified.root,
         note: &text,
     };
-    match tl.resume_evidence(&head, abandon, &*signer) {
+    match tl.resume_evidence(&head, abandon, abandon_witnessed, &*signer) {
         Ok(done) => {
             // The key list of the rewritten file; a missing key is reported by the next start.
             let _ = signer.record_keys();
@@ -296,6 +296,12 @@ pub(crate) fn resume(head: &Path, abandon: bool) -> ExitCode {
                  receipt (receipt {}) names it and is shipped in every later bundle",
                 done.receipt_seq
             );
+            if let Some((witness, size)) = &done.witnessed_abandoned {
+                println!(
+                    "witness `{witness}` cosigned size {size}, which this resume gave up: it will never \
+                     cosign this origin again; run `maosctl audit new-origin` to be witnessed again"
+                );
+            }
             ExitCode::SUCCESS
         }
         Err(error) => refuse("resume", &error),

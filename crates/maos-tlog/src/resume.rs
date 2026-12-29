@@ -27,6 +27,7 @@ use crate::signer_state::{self, Head, Phase, ReadOutcome, SignerState};
 use crate::state::read_state;
 use crate::store::{charge_row, leaf_kind, rewind_on, LeafKind, LeafSource};
 use crate::tree::Hash;
+use crate::witness_state::witnessed_above;
 
 /// The head the operator supplies, already verified by the caller.
 #[derive(Debug, Clone, Copy)]
@@ -47,6 +48,12 @@ pub enum ResumeError {
         resumed: u64,
         latest: u64,
     },
+    /// `checkpoint_resume_would_abandon_witnessed`: an outside witness cosigned a head above the resumed size.
+    WouldAbandonWitnessed {
+        resumed: u64,
+        witness: String,
+        cosigned: u64,
+    },
     /// The database's tree at that size is not the head's (`resume` only resumes what the
     /// database reproduces).
     NotReproduced(String),
@@ -63,6 +70,16 @@ impl std::fmt::Display for ResumeError {
                 f,
                 "checkpoint_resume_would_abandon: size {resumed} is below the latest signed size \
                  {latest}; pass --abandon-later-heads to abandon the heads above it"
+            ),
+            Self::WouldAbandonWitnessed {
+                resumed,
+                witness,
+                cosigned,
+            } => write!(
+                f,
+                "checkpoint_resume_would_abandon_witnessed: witness `{witness}` cosigned size {cosigned}, above \
+                 size {resumed}; it will never cosign this origin again. Pass --abandon-witnessed to give that \
+                 up, and then `new-origin` to be witnessed again"
             ),
             Self::NotReproduced(why) => {
                 write!(f, "the database does not reproduce the head: {why}")
@@ -108,6 +125,8 @@ pub struct ResumeOutcome {
     pub receipt_seq: u64,
     /// The `receipts.jsonl` line that was stored.
     pub receipt_line: String,
+    /// The witness whose cosigned head was given up, with that size (`--abandon-witnessed`).
+    pub witnessed_abandoned: Option<(String, u64)>,
 }
 
 /// Resume at `head`. The caller holds the cycle lock.
@@ -116,6 +135,7 @@ pub fn resume(
     dir: &Path,
     head: &ResumeHead<'_>,
     abandon_later_heads: bool,
+    abandon_witnessed: bool,
     leaves: &dyn LeafSource,
     signer: &dyn Signer,
     now_ns: i64,
@@ -163,6 +183,15 @@ pub fn resume(
                 latest,
             });
         }
+    }
+    // maos-control: witnessed_tail
+    let witnessed = witnessed_above(conn, head.size)?;
+    if let Some((witness, cosigned)) = witnessed.as_ref().filter(|_| !abandon_witnessed) {
+        return Err(ResumeError::WouldAbandonWitnessed {
+            resumed: head.size,
+            witness: witness.clone(),
+            cosigned: *cosigned,
+        });
     }
     let size_i = i64::try_from(head.size).map_err(|e| CycleError::Corrupt(e.to_string()))?;
     let last_in_database: Option<(u64, Hash)> = conn
@@ -288,5 +317,6 @@ pub fn resume(
         keys_lost,
         receipt_seq: u64::try_from(seq).unwrap_or(0),
         receipt_line: line,
+        witnessed_abandoned: witnessed,
     })
 }

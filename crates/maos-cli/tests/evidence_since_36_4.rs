@@ -170,6 +170,7 @@ fn a_head_a_resume_abandoned_is_never_proved_from_and_the_verifier_cannot_decide
                 note: &note5,
             },
             true,
+            false,
             &*rig.signer,
         )
         .expect("resume");

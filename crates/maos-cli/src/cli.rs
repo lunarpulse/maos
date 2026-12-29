@@ -745,6 +745,10 @@ pub enum AuditQuery {
         /// Abandon every checkpoint above the resumed size.
         #[arg(long)]
         abandon_later_heads: bool,
+        /// Abandon also a head an outside witness cosigned. That witness never cosigns this origin
+        /// again; `new-origin` is the way to be witnessed afterwards.
+        #[arg(long)]
+        abandon_witnessed: bool,
     },
     /// Story 36.2-D — start a new origin: the only way to a new `log_id`.
     ///

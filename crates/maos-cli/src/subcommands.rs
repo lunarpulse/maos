@@ -3357,7 +3357,8 @@ fn audit_dispatch(query_kind: &Option<AuditQuery>, color: ColorChoice) -> ExitCo
         Some(AuditQuery::Resume {
             head,
             abandon_later_heads,
-        }) => crate::evidence::resume(head, *abandon_later_heads),
+            abandon_witnessed,
+        }) => crate::evidence::resume(head, *abandon_later_heads, *abandon_witnessed),
         Some(AuditQuery::NewOrigin) => crate::evidence::new_origin(),
         Some(AuditQuery::VerifySegments {
             dir,

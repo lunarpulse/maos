@@ -345,6 +345,7 @@ fn a_resume_receipt_ships_in_every_later_bundle_and_the_verifier_shows_it() {
                 note: &note5,
             },
             true,
+            false,
             &*rig.signer,
         )
         .expect("resume");

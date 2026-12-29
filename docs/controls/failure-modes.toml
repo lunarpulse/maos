@@ -884,6 +884,24 @@ holds = []
 owner = "E43"
 
 [[control]]
+id = "witnessed_tail"
+title = "A head an outside witness cosigned is not given up by accident"
+guards = "The Host keeps, per witness, the size it last verified a cosignature for (E37 story 37.3). The checkpoint of that size, and of a head being sent, is never pruned, so the consistency proof from it can always be built or says why not; only a verified 200 moves the size, a witness's 409 is stored as its claim. `maosctl audit resume` refuses to abandon such a head unless --abandon-witnessed, and then says the origin will not be cosigned by that witness again."
+failure_mode = "closed"
+undecidable = "A size the store can no longer prove is `witness_size_unprovable` and one a resume gave up is `conflict`: no proof is sent. A resume below a cosigned size changes nothing without the flag."
+codes = ["checkpoint_resume_would_abandon_witnessed"]
+tests = [
+  "crates/maos-tlog/src/tests/witness.rs::a_size_a_witness_holds_outlives_the_prune",
+  "crates/maos-tlog/src/tests/witness.rs::a_claim_moves_no_pointer_and_two_keys_share_one_row",
+  "crates/maos-tlog/src/tests/witness.rs::new_origin_drops_the_rows_of_the_old_origin",
+]
+fault_injection = [
+  "crates/maos-tlog/src/tests/witness.rs::resume_refuses_to_abandon_a_witnessed_head",
+]
+holds = []
+owner = "E37"
+
+[[control]]
 id = "task_erasure"
 title = "Erasure of directed task content"
 guards = "`forget` erases the sealed request and result, the data key and the idempotency rows of every task the principal submitted (E43 story 43.10): one intent ends a task still waiting or running, tombstones carrying the task's deadline replace the mappings in one transaction, the write-ahead log is truncated, and the deletions are read back before the erasure is recorded complete. A boot finishes an interrupted erasure before intake opens."

@@ -20,7 +20,7 @@ fn columns(conn: &Connection, table: &str) -> Vec<String> {
 #[test]
 fn the_tables_hold_exactly_the_contract_columns() {
     let host = TestHost::active(0, 0);
-    let expected: [(&str, &[&str]); 11] = [
+    let expected: [(&str, &[&str]); 12] = [
         (
             "tlog_state",
             &[
@@ -94,6 +94,23 @@ fn the_tables_hold_exactly_the_contract_columns() {
                 "new_file_sha256",
                 "new_manifest_sha256",
                 "started_ns",
+            ],
+        ),
+        (
+            "tlog_witness",
+            &[
+                "name",
+                "keys",
+                "cosigned_size",
+                "cosigned_root",
+                "cosigned_unix",
+                "sent_size",
+                "claimed_size",
+                "state",
+                "state_since_ns",
+                "last_code",
+                "failures",
+                "next_try_ns",
             ],
         ),
     ];
