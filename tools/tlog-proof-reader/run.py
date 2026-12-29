@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Story 37.8 — the frozen inclusion proofs through torchwood, a C2SP implementation that shares no code with MAOS.
 
-Builds ../torchwood (go.sum pins it) and runs it on the proofs of every evidence-anchor-v*. It must accept what
+Builds the reader beside this file (go.sum pins torchwood) and runs it on the proofs of every evidence-anchor-v*. It must accept what
 is sound and refuse what a signature or an audit path can show to be wrong. It cannot bind the leaf hash to the
 record beside it, so `proof_record_tampered` is accepted by it and refused only by verify.py.
 
@@ -14,7 +14,7 @@ import sys
 import tempfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-ROOT = os.path.join(HERE, "..", "..", "..")
+ROOT = os.path.join(HERE, "..", "..")
 # case -> whether torchwood accepts it
 CASES = {
     "proof_valid_unwitnessed": True,
@@ -34,7 +34,7 @@ def main():
     with tempfile.TemporaryDirectory(prefix="tlogproof-") as directory:
         tool = os.path.join(directory, "tlogproof")
         subprocess.run(["go", "build", "-mod=readonly", "-trimpath", "-o", tool, "."],
-                       cwd=os.path.join(HERE, "..", "torchwood"), check=True)
+                       cwd=HERE, check=True)
         for fixture in fixtures:
             inputs = os.path.join(fixture, "inputs")
             for case, accepted in sorted(CASES.items()):

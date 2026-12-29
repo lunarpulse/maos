@@ -3597,9 +3597,9 @@ jobs:
       - uses: actions/setup-go@v5
         with:
           go-version: "1.27.5"
-          cache-dependency-path: tools/verify-evidence/torchwood/go.sum
+          cache-dependency-path: tools/tlog-proof-reader/go.sum
       - name: A third-party reader checks the inclusion proofs
-        run: python3 tools/verify-evidence/tests/run_torchwood.py
+        run: python3 tools/tlog-proof-reader/run.py
       - uses: actions/download-artifact@v4
         with:
           name: evidence-journey-bundle

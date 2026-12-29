@@ -471,8 +471,10 @@ codes = [
   "evidence_export_write_failed",
   "evidence_export_busy",
   "evidence_export_no_space",
+  "evidence_inclusion_unavailable",
 ]
 tests = [
+  "crates/maos-cli/tests/inclusion_proof_37_8.rs::a_row_that_cannot_be_proven_is_refused_with_its_reason",
   "crates/maos-tlog/src/tests/evidence.rs::activation_writes_marker_then_store_then_triggers_and_a_kill_after_each_continues_with_one_log_id",
   "crates/maos-tlog/src/tests/evidence.rs::the_first_head_promotes_bootstrap_to_active_and_a_database_ahead_of_the_file_is_settled",
   "crates/maos-tlog/src/tests/evidence.rs::only_the_five_signer_cases_break_continuity_and_every_other_state_reconciles",
