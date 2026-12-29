@@ -3,10 +3,13 @@
 
 It needs Python 3.9 or later and the standard library only. It reads three
 inputs: the bundle (a directory, a .tar or a .tar.gz), the auditor's trust file
-(maos.verifier-trust.v1) and, optionally, an earlier signed head. It never
+(maos.verifier-trust.v1 or .v2) and, optionally, an earlier signed head. It never
 reads the network, the clock, or keys and policy from the bundle.
 
     python3 verify.py --trust trust.json [--json] [--consistent-with earlier.note] BUNDLE
+        [--witness-policy policy.txt [--witnessed-after UNIX]] [--witness-checkpoint larger.note]
+    python3 verify.py --trust trust.json [--json] --inclusion-proof row.tlog-proof
+        [--witness-policy policy.txt [--witnessed-after UNIX]]
 
 Exit status: 0 full coverage, 1 a verification class failed, 2 could not run
 (unreadable input, a limit, internal error), 3 pass resting on a backfill
@@ -14,6 +17,7 @@ attestation or on a resume receipt. See README.md for the verdict vocabulary.
 """
 import argparse
 import base64
+import functools
 import hashlib
 import io
 import json
@@ -25,7 +29,10 @@ import tarfile
 SCHEMA_VERDICT = "maos.evidence-verdict.v1"
 SCHEMA_INDEX = "maos.evidence-bundle.v1"
 SCHEMA_TRUST = "maos.verifier-trust.v1"
+SCHEMA_TRUST_V2 = "maos.verifier-trust.v2"
 SCHEMA_MANIFEST = "maos.audit-segment.v1"
+SCHEMA_MANIFEST_V2 = "maos.audit-segment.v2"
+MANIFEST_V2_CONTEXT = b"maos.audit-signature.v2"
 WITNESS_TEXT = "not externally witnessed"
 
 CLASSES_EXIT_2 = frozenset(
@@ -245,6 +252,136 @@ def ed25519_verify(pk, msg, sig):
         return False
     k = int.from_bytes(hashlib.sha512(sig[:32] + pk + msg).digest(), "little") % _L
     return _encode(_mul(_B, s)) == _encode(_add(r, _mul(a, k)))
+
+
+# --------------------------------------------------------------------------
+# ML-DSA-44 verification (FIPS 204, pure external interface with context). Public data only.
+
+_Q = 8380417
+_ZETAS = tuple(pow(1753, int("{:08b}".format(i)[::-1], 2), _Q) for i in range(256))
+
+
+def _ntt(a):
+    w = list(a)
+    m, n = 0, 128
+    while n:
+        for start in range(0, 256, 2 * n):
+            m += 1
+            z = _ZETAS[m]
+            for j in range(start, start + n):
+                t = z * w[j + n] % _Q
+                w[j + n] = (w[j] - t) % _Q
+                w[j] = (w[j] + t) % _Q
+        n >>= 1
+    return w
+
+
+def _intt(a):
+    w = list(a)
+    m, n = 256, 1
+    while n < 256:
+        for start in range(0, 256, 2 * n):
+            m -= 1
+            z = _Q - _ZETAS[m]
+            for j in range(start, start + n):
+                t = w[j]
+                w[j] = (t + w[j + n]) % _Q
+                w[j + n] = (t - w[j + n]) * z % _Q
+        n <<= 1
+    return [x * 8347681 % _Q for x in w]
+
+
+def _bits(data, width):
+    """256 little-endian fields of width bits."""
+    x = int.from_bytes(data, "little")
+    mask = (1 << width) - 1
+    return [(x >> (width * i)) & mask for i in range(256)]
+
+
+def _rej_ntt(seed):
+    n = 840
+    while True:
+        s = hashlib.shake_128(seed).digest(n)
+        out = [c for c in (int.from_bytes(s[i:i + 3], "little") & 0x7FFFFF for i in range(0, n, 3)) if c < _Q]
+        if len(out) >= 256:
+            return out[:256]
+        n += 168
+
+
+def _sample_in_ball(seed):
+    n = 272
+    while True:
+        s = hashlib.shake_256(seed).digest(n)
+        signs = int.from_bytes(s[:8], "little")
+        c = [0] * 256
+        pos = 8
+        for i in range(217, 256):
+            while pos < n and s[pos] > i:
+                pos += 1
+            if pos == n:
+                break
+            j = s[pos]
+            pos += 1
+            c[i] = c[j]
+            c[j] = -1 if (signs >> (i - 217)) & 1 else 1
+        else:
+            return c
+        n += 136
+
+
+@functools.lru_cache(maxsize=128)
+def _ml_dsa_key(pk):
+    """(A-hat, NTT(t1 * 2^d), tr) of a public key."""
+    a_hat = tuple(tuple(_rej_ntt(pk[:32] + bytes([s, r])) for s in range(4)) for r in range(4))
+    t1_hat = tuple(_ntt([v << 13 for v in _bits(pk[32 + 320 * i:352 + 320 * i], 10)]) for i in range(4))
+    return a_hat, t1_hat, hashlib.shake_256(pk).digest(64)
+
+
+def ml_dsa_44_verify(public_key: bytes, message: bytes, context: bytes, signature: bytes) -> bool:
+    if len(public_key) != 1312 or len(signature) != 2420 or len(context) > 255:
+        return False
+    challenge = signature[:32]
+    z = []
+    for i in range(4):
+        poly = [(1 << 17) - v for v in _bits(signature[32 + 576 * i:608 + 576 * i], 18)]
+        if max(poly) >= (1 << 17) - 78 or min(poly) <= 78 - (1 << 17):
+            return False
+        z.append(poly)
+    y = signature[2336:]
+    hints, index = [], 0
+    for i in range(4):
+        end = y[80 + i]
+        if end < index or end > 80:
+            return False
+        part = y[index:end]
+        if any(a >= b for a, b in zip(part, part[1:])):
+            return False
+        hints.append(frozenset(part))
+        index = end
+    if any(y[index:80]):
+        return False
+    a_hat, t1_hat, tr = _ml_dsa_key(bytes(public_key))
+    mu = hashlib.shake_256(tr + b"\x00" + bytes([len(context)]) + context + message).digest(64)
+    c_hat = _ntt(_sample_in_ball(challenge))
+    z_hat = [_ntt(p) for p in z]
+    packed = b""
+    for row, t1, hint in zip(a_hat, t1_hat, hints):
+        w = _intt([(a0 * b0 + a1 * b1 + a2 * b2 + a3 * b3 - c * t) % _Q
+                   for a0, a1, a2, a3, b0, b1, b2, b3, c, t in zip(*row, *z_hat, c_hat, t1)])
+        acc = 0
+        for n, r in enumerate(w):
+            r0 = r % 190464
+            if r0 > 95232:
+                r0 -= 190464
+            if r - r0 == _Q - 1:
+                r1, r0 = 0, r0 - 1
+            else:
+                r1 = (r - r0) // 190464
+            if n in hint:
+                r1 = (r1 + 1) % 44 if r0 > 0 else (r1 - 1) % 44
+            acc |= r1 << (6 * n)
+        packed += acc.to_bytes(192, "little")
+    return hashlib.shake_256(mu + packed).digest(32) == challenge
 
 
 # --------------------------------------------------------------------------
@@ -536,6 +673,7 @@ class Trust:
         self.keys = []
         self.accept = []
         self.required = 0
+        self.required_algorithms = None    # None: a v1 file
         self.by_key_id = {}
 
     @property
@@ -543,8 +681,8 @@ class Trust:
         return self.origin[len("maos/tlog/v1/"):]
 
 
-def key_id_of(pk):
-    return sha256(b"maos.key-id.v1\nEd25519\n" + pk)[:16].hex()
+def key_id_of(pk, algorithm="Ed25519"):
+    return sha256(b"maos.key-id.v1\n" + algorithm.encode("ascii") + b"\n" + pk)[:16].hex()
 
 
 def id4_of(name, type_byte, pk):
@@ -556,19 +694,30 @@ def load_trust(path, strict):
         raise Halt("input_unreadable", "trust file %s: %s" % (esc(path), rule))
 
     obj = strict.loads(read_whole_file(path, "trust file", strict.lim.document_bytes), "trust file")
-    if type(obj) is not dict or set(obj) != {"schema", "origin", "keys", "accept_algorithms", "required_signatures"}:
-        refuse("top-level keys must be exactly schema, origin, keys, accept_algorithms, required_signatures")
-    if obj["schema"] != SCHEMA_TRUST:
-        refuse("schema is not " + SCHEMA_TRUST)
+    v2 = type(obj) is dict and obj.get("schema") == SCHEMA_TRUST_V2
+    want = {"schema", "origin", "keys", "accept_algorithms", "required_signatures"}
+    if v2:
+        want.add("required_algorithms")
+    if type(obj) is not dict or set(obj) != want:
+        refuse("top-level keys must be exactly schema, origin, keys, accept_algorithms, required_signatures"
+               " (and required_algorithms in a v2 file)")
+    if not v2 and obj["schema"] != SCHEMA_TRUST:
+        refuse("schema is not %s or %s" % (SCHEMA_TRUST, SCHEMA_TRUST_V2))
     t = Trust()
     t.path = path
     if type(obj["origin"]) is not str or RE_ORIGIN.fullmatch(obj["origin"]) is None:
         refuse("origin must be maos/tlog/v1/<32 lowercase hex>")
     t.origin = obj["origin"]
+    known = ("Ed25519", "ML-DSA-44") if v2 else ("Ed25519",)
     algs = obj["accept_algorithms"]
-    if type(algs) is not list or any(type(a) is not str or a != "Ed25519" for a in algs):
-        refuse("accept_algorithms must be a list of known algorithm names (Ed25519)")
+    if type(algs) is not list or any(type(a) is not str or a not in known for a in algs):
+        refuse("accept_algorithms must be a list of known algorithm names (%s)" % ", ".join(known))
     t.accept = list(algs)
+    if v2:
+        req = obj["required_algorithms"]
+        if type(req) is not list or any(type(a) is not str or a not in known for a in req):
+            refuse("required_algorithms must be a list of known algorithm names (%s)" % ", ".join(known))
+        t.required_algorithms = list(req)
     keys = obj["keys"]
     if type(keys) is not list:
         refuse("keys must be a list")
@@ -599,6 +748,11 @@ def load_trust(path, strict):
                 refuse("public key is small-order or not canonical")
             k.algorithm = "Ed25519"
             k.key_id = key_id_of(pk)
+        elif type_byte == 6 and v2:
+            if len(pk) != 1312:
+                refuse("an ML-DSA-44 key is 1312 bytes")
+            k.algorithm = "ML-DSA-44"
+            k.key_id = key_id_of(pk, k.algorithm)
         if id4_of(parts[0], type_byte, pk) != bytes.fromhex(parts[1]):
             refuse("vkey id is not derived from the key")
         if pk in seen_pk:
@@ -674,25 +828,43 @@ def parse_note(data):
     return Note(origin, int(size), root_raw, body, sigs)
 
 
-def head_policy(note, trust):
-    """Returns (counted_keys, None) on a pass or (None, class). One class for a note."""
-    cands = []
+def ml_dsa_line_ok(pk, name, raw, note):
+    """A type 0x06 line (id4, timestamp, signature) over the CosignedSubtree of the whole tree, empty context."""
+    n, o = name.encode("utf-8"), note.origin.encode("utf-8")
+    if len(n) > 255 or len(o) > 255:
+        return False
+    msg = (b"subtree/v1\n\x00" + bytes([len(n)]) + n + raw[4:12] + bytes([len(o)]) + o + u64(0)
+           + u64(note.size) + note.root)
+    return ml_dsa_44_verify(pk, msg, b"", raw[12:])
+
+
+def head_policy(note, trust, bad):
+    """Returns (counted_keys, None) on a pass or (None, class). One class for a note.
+
+    An ML-DSA-44 line of a wrong length counts for nothing; on a pass it adds format to bad."""
+    cands, seen = [], set()
     for name, raw in note.sigs:
         keys = [k for k in trust.keys if "checkpoint" in k.uses and k.name == name and k.id4 == raw[:4]]
-        if keys:
+        if keys and (name, raw) not in seen:
+            seen.add((name, raw))
             cands.append((raw, keys))
     if not cands:
         return None, "key_unknown"
-    noted_alg = noted_retired = False
+    noted_alg = noted_retired = malformed = False
     counted = {}
     for raw, keys in cands:
         usable = [k for k in keys if k.algorithm is not None and k.algorithm in trust.accept]
         if not usable:
             noted_alg = True
             continue
-        if len(raw) != 68:
-            return None, "signature"
-        good = [k for k in usable if ed25519_verify(k.pk, note.body, raw[4:])]
+        sized = [k for k in usable if len(raw) == (2432 if k.algorithm == "ML-DSA-44" else 68)]
+        if not sized:
+            if any(k.algorithm != "ML-DSA-44" for k in usable):
+                return None, "signature"
+            malformed = True
+            continue
+        good = [k for k in sized if (ml_dsa_line_ok(k.pk, k.name, raw, note) if k.algorithm == "ML-DSA-44"
+                                     else ed25519_verify(k.pk, note.body, raw[4:]))]
         if not good:
             return None, "signature"
         key = good[0]
@@ -701,12 +873,14 @@ def head_policy(note, trust):
             continue
         counted[key.pk] = key
     if len(counted) >= trust.required:
+        if malformed:
+            bad.add("format")
         return sorted(counted.values(), key=lambda k: k.pk), None
     if noted_alg:
         return None, "policy_algorithm"
     if noted_retired:
         return None, "key_retired"
-    return None, "policy_threshold"
+    return None, "format" if malformed else "policy_threshold"
 
 
 def single_signature(trust, key_id, msg, sig, use):
@@ -719,6 +893,214 @@ def single_signature(trust, key_id, msg, sig, use):
     if not ed25519_verify(key.pk, msg, sig):
         return None, "signature"
     return key, None
+
+
+# --------------------------------------------------------------------------
+# Witness policy (C2SP tlog-policy) and cosignatures (C2SP tlog-cosignature)
+
+POLICY_CAP = 32
+RE_POLICY_CONTROL = re.compile(rb"[\x00-\x08\x0b-\x1f\x7f]")
+
+
+class Witness:
+    def __init__(self, name, key_name, type_byte, pk):
+        self.name = name
+        self.key_name = key_name
+        self.type_byte = type_byte
+        self.pk = pk
+
+
+class Policy:
+    def __init__(self):
+        self.path = ""
+        self.sha256 = ""
+        self.groups = []      # (name, k, members) in definition order
+        self.quorum = None    # None: quorum none
+        self.by_line = {}     # (key name, id4) -> witnesses
+
+    def met(self, names):
+        have = set(names)
+        for name, k, members in self.groups:
+            if sum(1 for m in members if m in have) >= k:
+                have.add(name)
+        return self.quorum in have
+
+    def under(self):
+        """The quorum name and every name below it."""
+        names = {self.quorum}
+        for name, _k, members in reversed(self.groups):
+            if name in names:
+                names.update(members)
+        return names
+
+
+def policy_vkey(token, refuse):
+    try:
+        parts = token.decode("utf-8").split("+", 2)
+    except UnicodeDecodeError:
+        refuse("a vkey is not UTF-8")
+    if len(parts) != 3 or re.fullmatch(r"[^\s+]+", parts[0]) is None or re.fullmatch(r"[0-9a-f]{8}", parts[1]) is None:
+        refuse("a vkey must be <name>+<8 hex>+<base64>")
+    try:
+        raw = b64canon(parts[2])
+    except Reject:
+        refuse("vkey key text is not canonical base64")
+    if len(raw) < 2:
+        refuse("vkey key text is too short")
+    type_byte, pk = raw[0], raw[1:]
+    if type_byte in (1, 4) and (len(pk) != 32 or not public_key_ok(pk)):
+        refuse("an Ed25519 key is 32 bytes, canonical and not of small order")
+    if type_byte == 6 and len(pk) != 1312:
+        refuse("an ML-DSA-44 key is 1312 bytes")
+    id4 = bytes.fromhex(parts[1])
+    if type_byte in (1, 4, 6) and id4_of(parts[0], type_byte, pk) != id4:
+        refuse("vkey id is not derived from the key")
+    return parts[0], type_byte, pk, id4
+
+
+def load_policy(path, trust, lim):
+    def refuse(rule):
+        raise Halt("input_unreadable", "witness policy %s: %s" % (esc(path), rule))
+
+    def limit(rule):
+        raise Halt("input_limit", "witness policy: more than %s" % rule)
+
+    data = read_whole_file(path, "witness policy", lim.document_bytes)
+    if RE_POLICY_CONTROL.search(data) is not None:
+        refuse("a control character other than tab and newline")
+    pol = Policy()
+    pol.path = path
+    pol.sha256 = sha256(data).hex()
+    names = {b"none"}
+    grouped, logs, witnesses = set(), set(), set()
+    quorum_lines = 0
+    for line in io.BytesIO(data):
+        line = line.rstrip(b"\n")
+        if len(line) > lim.line_bytes:
+            limit("%d bytes in a line" % lim.line_bytes)
+        line = line.strip(b" \t")
+        if not line or line.startswith(b"#"):
+            continue
+        # A valid line has far fewer fields; a longer one ends in a field that names nothing.
+        f = re.split(rb"[ \t]+", line, maxsplit=2 * POLICY_CAP + 8)
+        if f[0] == b"log" and len(f) in (2, 3):
+            pk = policy_vkey(f[1], refuse)[2]
+            if pk in logs:
+                refuse("a log key is listed twice")
+            logs.add(pk)
+            if len(logs) > POLICY_CAP:
+                refuse("more than %d logs" % POLICY_CAP)
+        elif f[0] == b"witness" and len(f) in (3, 4):
+            key_name, type_byte, pk, id4 = policy_vkey(f[2], refuse)
+            if f[1] in names:
+                refuse("a name is defined twice")
+            if pk in witnesses:
+                refuse("a witness key is listed twice")
+            if key_name == trust.origin or any(k.pk == pk for k in trust.keys):
+                refuse("a witness has a key the trust file pins, or the origin as its name")
+            names.add(f[1])
+            witnesses.add(pk)
+            if len(witnesses) > POLICY_CAP:
+                refuse("more than %d witnesses" % POLICY_CAP)
+            pol.by_line.setdefault((key_name, id4), []).append(Witness(f[1], key_name, type_byte, pk))
+        elif f[0] == b"group" and len(f) >= 4:
+            name, how, members = f[1], f[2], f[3:]
+            if name in names:
+                refuse("a name is defined twice")
+            for m in members:
+                if m == b"none" or m not in names:
+                    refuse("a group member is not defined above")
+                if m in grouped:
+                    refuse("a name is a group member twice")
+                grouped.add(m)
+            if how == b"all":
+                k = len(members)
+            elif how == b"any":
+                k = 1
+            elif re.fullmatch(rb"[0-9]{1,4}", how) is not None and 1 <= int(how) <= len(members):
+                k = int(how)
+            else:
+                refuse("a group threshold must be all, any or 1 to the number of members")
+            names.add(name)
+            pol.groups.append((name, k, members))
+            if len(pol.groups) > POLICY_CAP:
+                refuse("more than %d groups" % POLICY_CAP)
+        elif f[0] == b"quorum" and len(f) == 2:
+            quorum_lines += 1
+            if quorum_lines > 1:
+                refuse("two quorum lines")
+            if f[1] != b"none":
+                if f[1] not in names:
+                    refuse("the quorum name is not defined above")
+                pol.quorum = f[1]
+        else:
+            refuse("a line that is not a log, witness, group or quorum line")
+    if quorum_lines != 1:
+        refuse("no quorum line")
+    return pol
+
+
+def cosignatures(note, policy):
+    """([(witness, time)] of the verified lines, failure classes) for the policy witnesses on a note."""
+    lines, bad, seen = [], set(), set()
+    for name, raw in note.sigs:
+        if (name, raw) in seen:
+            continue
+        seen.add((name, raw))
+        known = [w for w in policy.by_line.get((name, raw[:4]), ()) if w.type_byte in (4, 6)]
+        if not known:
+            continue
+        sized = [w for w in known if len(raw) == (2432 if w.type_byte == 6 else 76)]
+        if not sized:
+            bad.add("format")
+            continue
+        ts = int.from_bytes(raw[4:12], "big")
+        msg = b"cosignature/v1\ntime %d\n" % ts + note.body
+        good = [w for w in sized if (ml_dsa_line_ok(w.pk, w.key_name, raw, note) if w.type_byte == 6
+                                     else ed25519_verify(w.pk, msg, raw[12:]))]
+        if not good:
+            bad.add("witness_signature")
+        lines.extend((w, ts) for w in good)
+    return lines, bad
+
+
+def judge_quorum(policy, lines, after):
+    """'met', 'stale', 'not_met', or 'not_checked' for quorum none."""
+    if policy.quorum is None:
+        return "not_checked"
+    if not policy.met(w.name for w, _t in lines):
+        return "not_met"
+    if after is not None and not policy.met(w.name for w, t in lines if t >= after):
+        return "stale"
+    return "met"
+
+
+# --------------------------------------------------------------------------
+# Inclusion-proof export (C2SP tlog-proof)
+
+SCHEMA_INCLUSION = "maos.inclusion-record.v1"
+PROOF_MAGIC = b"c2sp.org/tlog-proof@v1"
+PROOF_PATH_CAP = 63
+
+
+def parse_tlog_proof(data, lim):
+    """(extra bytes, leaf index, audit path, note bytes); the extra line is required here. Reject on a breach."""
+    head, sep, note = data.partition(b"\n\n")
+    if not sep or head.count(b"\n") > PROOF_PATH_CAP + 2:
+        raise Reject()
+    lines = head.split(b"\n")
+    if any(len(x) > lim.line_bytes for x in lines):
+        raise Halt("input_limit", "a line of the inclusion proof is longer than %d bytes" % lim.line_bytes)
+    if len(lines) < 3 or lines[0] != PROOF_MAGIC or not lines[1].startswith(b"extra ") \
+            or not lines[2].startswith(b"index "):
+        raise Reject()
+    num = lines[2][6:].decode("latin-1")
+    if RE_NUM.fullmatch(num) is None or len(num) > 20 or int(num) > U64_MAX:
+        raise Reject()
+    path = [b64canon(x.decode("latin-1")) for x in lines[3:]]
+    if any(len(h) != 32 for h in path):
+        raise Reject()
+    return b64canon(lines[1][6:].decode("latin-1")), int(num), path, note
 
 
 # --------------------------------------------------------------------------
@@ -1253,11 +1635,11 @@ MANIFEST_OPT_STR = ("prev_manifest_sha256", "region", "host")
 MANIFEST_OPT_LIST = ("supersedes", "scrubbed_frame_ids")
 
 
-def manifest_projection(obj):
-    """The signed projection of a manifest object: (preimage bytes, digest) or None if no v1 manifest."""
-    if type(obj) is not dict or obj.get("schema_version") != SCHEMA_MANIFEST:
+def manifest_projection(obj, schema=SCHEMA_MANIFEST):
+    """The signed projection of a manifest object: (preimage bytes, digest) or None if no manifest of the schema."""
+    if type(obj) is not dict or obj.get("schema_version") != schema:
         return None
-    keep = {"schema_version": SCHEMA_MANIFEST}
+    keep = {"schema_version": schema}
     for k in MANIFEST_INT_U64 + MANIFEST_INT_I64:
         v = obj.get(k)
         lo, hi = (0, U64_MAX) if k in MANIFEST_INT_U64 else (I64_MIN, I64_MAX)
@@ -1294,6 +1676,32 @@ def real_time(text):
     leap = y % 4 == 0 and (y % 100 != 0 or y % 400 == 0)
     days = (31, 29 if leap else 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31)
     return 1 <= mo <= 12 and 1 <= d <= days[mo - 1] and hh <= 23 and mi <= 59 and ss <= 59
+
+
+def manifest_v2_signature_ok(obj, digest, trust):
+    """A v2 manifest: a non-empty signature list, no signature_block, every required algorithm verified."""
+    sigs = obj.get("signatures")
+    if "signature_block" in obj or type(sigs) is not list or not sigs:
+        return False
+    if any(type(e) is not dict or e.get("algorithm") not in ("Ed25519", "ML-DSA-44") for e in sigs):
+        return False
+    good = set()
+    for e in sigs:
+        alg, kid, sg = e["algorithm"], e.get("key_id"), e.get("signature")
+        if alg in good or type(kid) is not str or type(sg) is not str or RE_HEX32.fullmatch(kid) is None:
+            continue
+        if len(sg) != (4840 if alg == "ML-DSA-44" else 128) or RE_HEX_EVEN.fullmatch(sg) is None:
+            continue
+        key = trust.by_key_id.get(kid)
+        if key is None or "manifest" not in key.uses or key.retired:
+            continue
+        if key.algorithm != alg or alg not in trust.accept:
+            continue
+        raw = bytes.fromhex(sg)
+        if (ml_dsa_44_verify(key.pk, digest, MANIFEST_V2_CONTEXT, raw) if alg == "ML-DSA-44"
+                else ed25519_verify(key.pk, digest, raw)):
+            good.add(alg)
+    return bool(good) and good.issuperset(trust.required_algorithms or ())
 
 
 def manifest_signature_ok(obj, digest, trust):
@@ -1356,6 +1764,7 @@ class Run:
         self.head_size = None
         self.head_signed_at_ns = None
         self.head_keys = []
+        self.head_classes = set()
         self.index_key = None
         self.boundary = None
         self.counts = None
@@ -1373,6 +1782,15 @@ class Run:
         self.rows_partial = None
         self.rows_checked = False
         self._gaps_digest = hashlib.sha256()
+        self.policy = None
+        self.head_note = None
+        self.witness_state = None
+        self.witness_lines = []
+        self.witnessed_through = None
+        self.witness_checkpoint = None
+        self.witness_checkpoint_text = None
+        self.earlier_text = None
+        self.proof_row = None
 
     def _exclude(self, kind, first_index, last_index, first_id, last_id, accepted, cls, keep_days=None, now_ns=None):
         self.excluded.append({"kind": kind, "first_index": first_index, "last_index": last_index,
@@ -1423,7 +1841,8 @@ class Run:
         if a.rows is None:
             return
         target = os.path.realpath(a.rows)
-        for p in [a.bundle, a.trust] + ([a.consistent_with] if a.consistent_with is not None else []):
+        others = (a.consistent_with, a.witness_policy, a.witness_checkpoint)
+        for p in [a.bundle, a.trust] + [p for p in others if p is not None]:
             real = os.path.realpath(p).rstrip(os.sep)
             same = False
             try:
@@ -1469,18 +1888,68 @@ class Run:
     def stage_a(self):
         a = self.args
         bundle = a.bundle
-        if os.path.isdir(bundle):
+        if bundle is not None and os.path.isdir(bundle):
             b = os.path.realpath(bundle).rstrip(os.sep)
             t = os.path.realpath(a.trust)
             if t == b or t.startswith(b + os.sep):
                 raise Halt("trust_inside_bundle", "the trust file lies inside the bundle directory")
-            if a.consistent_with is not None:
-                n = os.path.realpath(a.consistent_with)
+            for p, what in ((a.consistent_with, "the supplied head"), (a.witness_policy, "the witness policy"),
+                            (a.witness_checkpoint, "the witness checkpoint")):
+                if p is None:
+                    continue
+                n = os.path.realpath(p)
                 if n == b or n.startswith(b + os.sep):
-                    raise Halt("trust_inside_bundle", "the supplied head lies inside the bundle directory")
+                    raise Halt("trust_inside_bundle", what + " lies inside the bundle directory")
         self.trust = load_trust(a.trust, self.strict)
+        if a.witness_policy is not None:
+            self.policy = load_policy(a.witness_policy, self.trust, self.lim)
+        if bundle is None:
+            return
         self.cont = Container(bundle, self.lim)
         self.cont.scan()
+
+    def stage_proof(self):
+        """--inclusion-proof: the checkpoint, its witnesses, then the leaf of the record against the audit path."""
+        trust = self.trust
+        data = read_whole_file(self.args.inclusion_proof, "inclusion proof", self.lim.document_bytes)
+        try:
+            extra, index, path, note_bytes = parse_tlog_proof(data, self.lim)
+            note = parse_note(note_bytes)
+        except Reject:
+            raise Halt("format", "the file breaks the tlog-proof or checkpoint note grammar")
+        if note.origin != trust.origin:
+            raise Halt("origin_mismatch", "the note origin differs from the trust file origin")
+        keys, cls = head_policy(note, trust, self.classes)
+        if cls is not None:
+            raise Halt(cls, "the checkpoint signature policy is not met")
+        if set(trust.required_algorithms or ()) - {k.algorithm for k in keys}:
+            self.classes.add("policy_downgrade")
+        self.head_keys, self.head_note, self.head_size, self.head_root = keys, note, note.size, note.root
+        if self.policy is not None:
+            self._witness_head()
+        obj = self.strict.loads(extra, "the extra line")
+        try:
+            if type(obj) is not dict or set(obj) != {"schema", "leaf_index", "leaf_hash", "record"} \
+                    or obj["schema"] != SCHEMA_INCLUSION:
+                raise Reject()
+            stated_index = as_int(obj["leaf_index"])
+            stated_leaf = as_hex(obj["leaf_hash"], RE_HEX64)
+            rec = obj["record"]
+            if type(rec) is not dict or rec.get("t") != "row":
+                raise Reject()
+            r = parse_row(rec)
+            row_index = as_int(rec["index"])
+        except Reject:
+            self.classes.add("format")
+            return
+        leaf = r.computed_leaf
+        if leaf != stated_leaf or leaf != rec["leaf"] \
+                or not verify_inclusion(bytes.fromhex(leaf), index, note.size, path, note.root):
+            self.classes.add("root_mismatch")
+        elif stated_index != index or row_index != index:
+            self.classes.add("format")
+        else:
+            self.proof_row = (index, r.id, r.is_salt)
 
     def stage_b(self):
         c, trust = self.cont, self.trust
@@ -1521,10 +1990,13 @@ class Run:
             raise Halt("origin_mismatch", "the note origin differs from the trust file origin")
         if note.size != idx["head_size"] or note.root.hex() != idx["head_root"]:
             raise Halt("format", "the index head differs from checkpoint.note")
-        keys, cls = head_policy(note, trust)
+        keys, cls = head_policy(note, trust, self.head_classes)
         if cls is not None:
             raise Halt(cls, "the head signature policy is not met")
+        if set(trust.required_algorithms or ()) - {k.algorithm for k in keys}:
+            self.head_classes.add("policy_downgrade")
         self.head_keys = keys
+        self.head_note = note
         self.head_size = note.size
         self.head_root = note.root
         self.head_signed_at_ns = idx["head_signed_at_ns"]
@@ -1604,7 +2076,7 @@ class Run:
 
     def stage_c(self):
         c, trust = self.cont, self.trust
-        self.classes = set()
+        self.classes = set(self.head_classes)
         self.open_rows()
         self._receipts()
         self._unreceipted()
@@ -1612,6 +2084,11 @@ class Run:
         self._root_gate()
         if self.args.consistent_with is not None:
             self._consistency()
+        if self.policy is not None:
+            self._witness_head()
+            self._bundled_note()
+        if self.args.witness_checkpoint is not None:
+            self._witness_checkpoint()
         counts = self.counts
         if self.root_ok:
             if self.head_size == 0:
@@ -2014,8 +2491,10 @@ class Run:
         if hashlib.sha256(data).hexdigest() != f["manifest_sha256"]:
             return "expiry_unrecorded", None
         obj = self.strict.loads(data, name)
-        proj = manifest_projection(obj)
-        if proj is None or not manifest_signature_ok(obj, proj[1], self.trust):
+        v2 = type(obj) is dict and obj.get("schema_version") == SCHEMA_MANIFEST_V2
+        proj = manifest_projection(obj, SCHEMA_MANIFEST_V2 if v2 else SCHEMA_MANIFEST)
+        check = manifest_v2_signature_ok if v2 else manifest_signature_ok
+        if proj is None or not check(obj, proj[1], self.trust):
             return "expiry_unrecorded", None
         if obj["after_rowid"] != f["after_id"] or obj["first_rowid"] != f["first_id"] \
                 or obj["last_rowid"] != f["last_id"] or obj["row_count"] != f["row_count"]:
@@ -2037,42 +2516,39 @@ class Run:
         self.root_ok = True
 
     def _consistency(self):
-        a = self.args
-        try:
-            data = read_whole_file(a.consistent_with, "the supplied head", self.lim.document_bytes)
-        except Halt:
-            raise
+        data = read_whole_file(self.args.consistent_with, "the supplied head", self.lim.document_bytes)
+        note, cls, text = self._signed_note(data)
+        if cls is None:
+            if note.size > self.head_size:
+                cls, text = "inconsistent_head", "INCONSISTENT: the supplied head is larger than the bundle head"
+            else:
+                cls, text = self._extends(note)
+        if cls is not None:
+            self.classes.add(cls)
+        self.consistency = text
+
+    def _signed_note(self, data):
+        """(note, None, None) for a note of this origin that passes the head policy, else (None, class, text)."""
         try:
             note = parse_note(data)
         except Reject:
-            self.classes.add("format")
-            self.consistency = "refused: the supplied note breaks the note grammar"
-            return
+            return None, "format", "refused: the supplied note breaks the note grammar"
         if note.origin != self.trust.origin:
-            self.classes.add("origin_mismatch")
-            self.consistency = "refused: the supplied note has another origin"
-            return
-        keys, cls = head_policy(note, self.trust)
+            return None, "origin_mismatch", "refused: the supplied note has another origin"
+        _keys, cls = head_policy(note, self.trust, self.classes)
         if cls is not None:
-            self.classes.add(cls)
-            self.consistency = "refused: the supplied note fails the signature policy (%s)" % cls
-            return
+            return None, cls, "refused: the supplied note fails the signature policy (%s)" % cls
+        return note, None, None
+
+    def _extends(self, note):
+        """(class or None, text): does the bundle head extend a signed note that is not larger?"""
         head = self.head_size
-        if note.size > head:
-            self.classes.add("inconsistent_head")
-            self.consistency = "INCONSISTENT: the supplied head is larger than the bundle head"
-            return
         if note.size == head:
             if note.root != self.head_root:
-                self.classes.add("inconsistent_head")
-                self.consistency = "INCONSISTENT: equal sizes, different roots"
-            else:
-                self.consistency = "consistent: the supplied head is the bundle head"
-            return
+                return "inconsistent_head", "INCONSISTENT: equal sizes, different roots"
+            return None, "consistent: the supplied head is the bundle head"
         if not self.cont.has("consistency.json"):
-            self.classes.add("evidence_required_missing")
-            self.consistency = "not decided: consistency.json is absent"
-            return
+            return "evidence_required_missing", "not decided: consistency.json is absent"
         obj = self.cont.single_line_json("consistency.json", self.strict)
         try:
             if type(obj) is not dict or set(obj) != {"earlier_size", "head_size", "proof"}:
@@ -2082,18 +2558,73 @@ class Run:
                 raise Reject()
             proof = [bytes.fromhex(as_hex(p, RE_HEX64)) for p in obj["proof"]]
         except Reject:
-            self.classes.add("format")
-            self.consistency = "refused: consistency.json has an unusable shape"
-            return
+            return "format", "refused: consistency.json has an unusable shape"
         if es != note.size or hs != head:
-            self.classes.add("evidence_required_missing")
-            self.consistency = "not decided: consistency.json is for other sizes"
-            return
+            return "evidence_required_missing", "not decided: consistency.json is for other sizes"
         if verify_consistency(note.size, head, note.root, self.head_root, proof):
-            self.consistency = "consistent: proof from size %d to size %d verifies" % (note.size, head)
+            return None, "consistent: proof from size %d to size %d verifies" % (note.size, head)
+        return "inconsistent_head", "INCONSISTENT: the proof does not verify"
+
+    # ---- witnesses ----
+
+    def _witness_head(self):
+        self.witness_lines, bad = cosignatures(self.head_note, self.policy)
+        self.classes |= bad
+        self.witness_state = judge_quorum(self.policy, self.witness_lines, self.args.witnessed_after)
+        if self.witness_state == "met":
+            self.witnessed_through = self.head_size
+        elif self.witness_state == "stale":
+            self.classes.add("witness_stale")
+        elif self.witness_state == "not_met":
+            self.classes.add("witness_quorum")
+
+    def _note_quorum(self, note):
+        lines, bad = cosignatures(note, self.policy)
+        self.classes |= bad
+        return judge_quorum(self.policy, lines, self.args.witnessed_after)
+
+    def _through(self, size):
+        if self.witnessed_through is None or size > self.witnessed_through:
+            self.witnessed_through = size
+
+    def _bundled_note(self):
+        c = self.cont
+        if not (c.has("earlier.note") and c.has("consistency.json")):
+            return
+        note, cls, text = self._signed_note(c.read_whole("earlier.note"))
+        if cls is None:
+            if note.size > self.head_size:
+                cls, text = "inconsistent_head", "INCONSISTENT: it is larger than the bundle head"
+            else:
+                cls, text = self._extends(note)
+        self.earlier_text = text
+        if cls is not None:
+            self.classes.add(cls)
+        elif self._note_quorum(note) == "met":
+            self._through(note.size)
+
+    def _witness_checkpoint(self):
+        data = read_whole_file(self.args.witness_checkpoint, "the witness checkpoint", self.lim.document_bytes)
+        note, cls, text = self._signed_note(data)
+        if cls is not None:
+            self.classes.add(cls)
+            self.witness_checkpoint_text = text
+            return
+        state = "not_checked" if self.policy is None else self._note_quorum(note)
+        head = self.head_size
+        if note.size > head:
+            # decided by the Host's signature alone; the note's quorum is no condition
+            cls = "truncated_tail"
+            text = "TRUNCATED TAIL: the Host signed size %d and the bundle ends at size %d" % (note.size, head)
         else:
-            self.classes.add("inconsistent_head")
-            self.consistency = "INCONSISTENT: the proof does not verify"
+            cls, text = self._extends(note)
+            if cls is None and state == "met" and note.size < head:
+                self._through(note.size)
+        if cls is not None:
+            self.classes.add(cls)
+        self.witness_checkpoint_text = text
+        self.witness_checkpoint = {"witness_size": note.size, "head_size": head, "host_signature": "ok",
+                                   "quorum": "not_met" if state == "stale" else state}
 
 
 # --------------------------------------------------------------------------
@@ -2147,7 +2678,16 @@ def build_verdict(run, classes, exit_code, message):
         "origin": run.trust.origin if auth else None,
         "head_signed_at_ns": run.head_signed_at_ns if auth else None,
         "head_keys": [{"key_id": k.key_id, "algorithm": k.algorithm} for k in run.head_keys] if auth else None,
-        "witness": WITNESS_TEXT if auth else None,
+        "witness": ("externally witnessed" if auth and run.witness_state == "met" else WITNESS_TEXT)
+        if auth or run.args.witness_policy is not None or run.args.witness_checkpoint is not None
+        or run.args.inclusion_proof is not None else None,
+        "witnesses": [{"name": w.key_name, "key_type": "0x%02x" % w.type_byte,
+                       "algorithm": "ML-DSA-44" if w.type_byte == 6 else "Ed25519", "size": run.head_size,
+                       "timestamp_unix": t} for w, t in run.witness_lines] if auth else [],
+        "witnessed_through": run.witnessed_through if auth else None,
+        "witness_policy_sha256": run.policy.sha256 if run.policy is not None else None,
+        "witness_checkpoint": run.witness_checkpoint if auth else None,
+        "required_algorithms": run.trust.required_algorithms if auth else None,
         "freshness": "freshness not established" if auth else None,
         "backfill_boundary": run.boundary if auth else None,
         "consistency": (consistency_code(run.consistency) if run.args.consistent_with is not None
@@ -2158,6 +2698,29 @@ def build_verdict(run, classes, exit_code, message):
         "limits": run.lim.as_dict(),
         "message": message,
     }
+
+
+def witness_line(run):
+    p = run.policy
+    if p is None:
+        return WITNESS_TEXT
+    if p.quorum is None:
+        return WITNESS_TEXT + " (the policy requires none)"
+    if run.witness_state != "met":
+        return WITNESS_TEXT
+
+    def shown(name):
+        return esc(name.decode("utf-8", "backslashreplace"))
+
+    after = run.args.witnessed_after
+    under = p.under()
+    used = [(w, t) for w, t in run.witness_lines if w.name in under and (after is None or t >= after)]
+    text = ("externally witnessed: quorum %s met by %s; cosignature times as signed by the witnesses: %s "
+            "(a witness's claim)" % (shown(p.quorum), ", ".join(dict.fromkeys(shown(w.name) for w, _t in used)),
+                                     ", ".join(str(t) for _w, t in used)))
+    if after is None:
+        text += "; a quorum shows a witness saw this head at some time, not that it is current"
+    return text
 
 
 def report_text(run, verdict):
@@ -2176,13 +2739,39 @@ def report_text(run, verdict):
     if run.head_size is None:
         add("head: not authenticated; no row verdict, count or share is reported")
         return lines
-    add("head: tree size %d (leaf count); signing time as claimed by the Host: %d ns (%s)"
-        % (run.head_size, run.head_signed_at_ns, civil_utc(run.head_signed_at_ns) if run.head_signed_at_ns >= 0 else "before 1970"))
+    proof = run.args.inclusion_proof is not None
+    if proof:
+        add("head: tree size %d (leaf count); an inclusion proof carries no signing time" % run.head_size)
+    else:
+        add("head: tree size %d (leaf count); signing time as claimed by the Host: %d ns (%s)"
+            % (run.head_size, run.head_signed_at_ns,
+               civil_utc(run.head_signed_at_ns) if run.head_signed_at_ns >= 0 else "before 1970"))
     ks = ", ".join("%s (%s)" % (k.key_id or k.vkey, k.algorithm) for k in run.head_keys)
     add("signed by the Host's own key: %s" % ks)
     add("origin and log id are Host-chosen: %s" % t.origin)
-    add("witness: " + WITNESS_TEXT)
+    add("witness: " + witness_line(run))
+    w = run.witnessed_through
+    if w is not None and w < run.head_size:
+        add("witnessed through size %d of %d; the last %d leaves are Host-signed only"
+            % (w, run.head_size, run.head_size - w))
+    if run.earlier_text is not None:
+        add("bundled earlier note: " + run.earlier_text)
+    if run.witness_checkpoint_text is not None:
+        add("witness checkpoint: " + run.witness_checkpoint_text)
+    if run.witness_checkpoint is not None:
+        add("quorum on the witness checkpoint (reported apart): " + run.witness_checkpoint["quorum"])
     add("freshness is not established: nothing here shows this is the Host's latest head")
+    if proof:
+        if run.proof_row is None:
+            add("no row is proven by this file")
+        else:
+            index, rid, is_salt = run.proof_row
+            add("row: leaf index %d id %d: included under this head" % (index, rid))
+            if not is_salt:
+                add("the row is scrubbed: the leaf binds its payload commitment, not the payload bytes in this file")
+        add("an inclusion proof is not an agent receipt: it carries no receipts and does not show that the action "
+            "was authorised")
+        return lines
     add("rows below index %d held as at backfill (first attested at backfill, not provable here)" % run.boundary)
     if run.args.consistent_with is None:
         add("consistency with an auditor-held head was not checked (no --consistent-with)")
@@ -2236,6 +2825,10 @@ def header_lines(run):
 def trust_lines(t):
     out = ["trust file: %s (origin %s; accepts %s; requires %d distinct checkpoint signature(s))"
            % (esc(t.path), t.origin, ",".join(t.accept) or "no algorithm", t.required)]
+    if t.required_algorithms is not None:
+        out.append("trust file required_algorithms: %s" % (",".join(t.required_algorithms) or "none"))
+        if not t.required_algorithms:
+            out.append("downgrade protection is off: required_algorithms is empty")
     for k in t.keys:
         out.append("pinned key: %s use %s%s%s" % (
             k.key_id or ("type-%s" % k.vkey), "+".join(k.uses),
@@ -2257,13 +2850,21 @@ def execute(args, lim):
         if text:
             for ln in trust_lines(run.trust):
                 print(ln)
-            print("bundle: %s (%s, %d members)" % (esc(args.bundle), run.cont.form, len(run.cont.names)))
-        run.stage_b()
-        run.stage_c()
+            if run.policy is not None:
+                print("witness policy: %s (sha256 %s)" % (esc(run.policy.path), run.policy.sha256))
+            if run.cont is None:
+                print("inclusion proof: %s" % esc(args.inclusion_proof))
+            else:
+                print("bundle: %s (%s, %d members)" % (esc(args.bundle), run.cont.form, len(run.cont.names)))
+        if run.cont is None:
+            run.stage_proof()
+        else:
+            run.stage_b()
+            run.stage_c()
         classes = set(run.classes)
         if classes:
             exit_code = 1
-        elif run.boundary > 0 or run.resumed:
+        elif (run.boundary or 0) > 0 or run.resumed:
             exit_code = 3
         else:
             exit_code = 0
@@ -2459,6 +3060,14 @@ def build_parser():
     p.add_argument("--json", action="store_true", help="print the JSON verdict instead of the text report")
     p.add_argument("--consistent-with", dest="consistent_with", metavar="EARLIER.NOTE",
                    help="a signed head the auditor holds; check that the bundle head extends it")
+    p.add_argument("--witness-policy", dest="witness_policy", metavar="FILE",
+                   help="a C2SP tlog-policy file; its quorum must be met by cosignatures on the bundle head")
+    p.add_argument("--witnessed-after", dest="witnessed_after", type=_natural, metavar="UNIX",
+                   help="with --witness-policy: the quorum needs cosignature times of at least UNIX seconds")
+    p.add_argument("--witness-checkpoint", dest="witness_checkpoint", metavar="NOTE",
+                   help="a larger or other signed note obtained outside the bundle; detects a cut or forked log")
+    p.add_argument("--inclusion-proof", dest="inclusion_proof", metavar="FILE",
+                   help="verify one .tlog-proof export instead of a bundle")
     for name, flag, default in LIMITS:
         p.add_argument(flag, dest=name, type=_natural, default=default, metavar="N",
                        help="limit %s (default %d)" % (name, default))
@@ -2493,8 +3102,15 @@ def main(argv=None):
             code = 2
         sys.stdout.write(json.dumps(res, separators=(",", ":")) + "\n")
         return code
-    if args.bundle is None or args.trust is None:
+    if args.inclusion_proof is not None:
+        if args.trust is None:
+            parser.error("--trust is required")
+        if any(v is not None for v in (args.bundle, args.consistent_with, args.witness_checkpoint, args.rows)):
+            parser.error("--inclusion-proof takes no bundle, --consistent-with, --witness-checkpoint or --rows")
+    elif args.bundle is None or args.trust is None:
         parser.error("a bundle path and --trust are required")
+    if args.witnessed_after is not None and args.witness_policy is None:
+        parser.error("--witnessed-after needs --witness-policy")
     return execute(args, lim)
 
 
