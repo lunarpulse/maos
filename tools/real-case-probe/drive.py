@@ -3,7 +3,7 @@
 it asks for. It is how the corpus script and its expectations are checked against the real agent before the freeze; it
 is not a gate and no test reads it.
 
-    drive.py <corpus task dir> -- <command that speaks ACP on stdin and stdout>
+    drive.py <corpus task dir> <run name> -- <command that speaks ACP on stdin and stdout>
 """
 
 import json
@@ -16,7 +16,9 @@ import threading
 def main():
     split = sys.argv.index("--")
     task = pathlib.Path(sys.argv[1])
-    prompts = list(json.loads((task / "prompts.json").read_text(encoding="utf-8")).values())
+    run = sys.argv[2]
+    texts = json.loads((task / "prompts.json").read_text(encoding="utf-8"))
+    prompts = [texts[name] for name in json.loads((task / "runs.json").read_text(encoding="utf-8"))[run]]
     refusals = json.loads((task / "refusals.json").read_text(encoding="utf-8"))
     roots = task / "roots"
     files = {f"/tmp/roots/{path.relative_to(roots)}": path.read_text() for path in roots.rglob("*") if path.is_file()}
@@ -42,7 +44,7 @@ def main():
     def prompt():
         send({"id": 3 + turn, "method": "session/prompt", "params": {
             "sessionId": session, "prompt": [{"type": "text", "text": prompts[turn]}]}})
-        if turn == len(prompts) - 1:
+        if run == "stop":
             # The stop case: the backend holds this turn open, and the run is stopped under it.
             threading.Timer(5, agent.kill).start()
 
@@ -56,7 +58,9 @@ def main():
             elif ident == 2:
                 session = message["result"]["sessionId"]
                 prompt()
-            elif ident == 3 + turn and turn + 1 < len(prompts):
+            elif ident == 3 + turn:
+                if turn + 1 == len(prompts):
+                    break
                 turn += 1
                 prompt()
         elif ident is None:
