@@ -2695,6 +2695,7 @@ dependencies = [
  "maos-pdp",
  "maos-persistence",
  "maos-providers",
+ "maos-reach",
  "maos-registry",
  "maos-secrets",
  "maos-shell",
@@ -3238,6 +3239,13 @@ dependencies = [
  "sha2 0.10.9",
  "thiserror 2.0.18",
  "tokio",
+]
+
+[[package]]
+name = "maos-reach"
+version = "1.1.0"
+dependencies = [
+ "serde_json",
 ]
 
 [[package]]
