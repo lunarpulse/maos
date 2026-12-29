@@ -11,7 +11,7 @@
   "recipe_sha256": "0fbf9fc10f6adff87097bf60bb03fa62f6b3f722ae1ca3aa96aab318246b323c",
   "image": {
     "reference": "localhost/maos-real-case:v1",
-    "manifest_digest": "sha256:5bc2761f3de2b7d9027843bca9ae9b7efd9619097c05401bb19ce1e4299bd47c",
+    "manifest_digest": "sha256:9935487d11685bc70da8f8748292c4d707f14536c50739073fdd116a02cd36f9",
     "diff_ids": [
       "sha256:6b07eaf27a30facf4cc95f3fcf43f8d75831d636960d5229ec7ff09d5ac382cc",
       "sha256:60eeebf55b528bab6b95faa172d35b80b871f47f6b215d16873b1cb290a103b4",
