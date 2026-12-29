@@ -39,7 +39,7 @@ A foreign run's proxy is built from a profile whose constructor takes an `Operat
 - **R3.16 — free routes:** The gate shall decide non-POST, non-provider, token-count, Unmetered requests the same way as billable requests.
 - **R3.17 — single delivery:** WHEN an operation passes every check, the foreign proxy shall deliver the request to its destination exactly once.
 - **R3.18 — operation header:** WHERE `foreign_operation_id_header = on` for a declared loopback witness, the foreign proxy shall send the operation id in `X-Maos-Operation-Id`.
-- **R3.18a — header only there:** IF the destination is no declared loopback witness or the setting is not on, THEN the foreign proxy shall omit that header.
+- **R3.18a — header only there:** IF the destination is no declared loopback witness or the setting is off, THEN the foreign proxy shall omit that header.
 - **R3.19 — gate unavailable:** IF the gate is unreachable or returns an error, THEN the foreign proxy shall refuse the request with a typed code.
 - **R3.20 — append failure:** IF the decision append fails, THEN the gate shall refuse `foreign_log_unavailable`.
 - **R3.21 — silent refusal:** IF a request is refused before sending, THEN the foreign proxy shall open zero connections to its destination.
