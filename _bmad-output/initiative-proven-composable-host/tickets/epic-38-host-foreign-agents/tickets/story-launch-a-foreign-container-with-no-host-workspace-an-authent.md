@@ -8,7 +8,7 @@ okrs: [OKR-3]
 invariants: [INV-2, INV-3]
 context: [crates/maos-bin/src/worker_spawn.rs, crates/maos-kernel-core/src/security/sandbox/t3/argv.rs, crates/maos-kernel-core/src/security/sandbox/t3/spawn.rs, crates/maos-kernel-core/src/lifecycle/cli_wrapper/runtime.rs, crates/maos-egress/src/proxy.rs, crates/maos-egress/src/forwarder.rs]
 after: [2, 3]
-refined: false
+refined: true
 hitl: true
 risk: high
 ---

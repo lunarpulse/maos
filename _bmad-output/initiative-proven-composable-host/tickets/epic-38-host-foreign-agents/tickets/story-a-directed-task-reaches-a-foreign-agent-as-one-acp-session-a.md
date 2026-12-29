@@ -8,7 +8,7 @@ okrs: [OKR-3]
 invariants: [INV-2, INV-3, INV-5, INV-11]
 context: [crates/maos-bin/src/directed_task.rs, crates/maos-bin/src/a2a_listener.rs, crates/maos-bin/src/approval_hold.rs, crates/maos-domain/src/approval_hold.rs, crates/maos-kernel-core/src/halt/mod.rs, crates/maos-bin/src/halt_carry.rs, crates/maos-bin/src/installed_spirits.rs]
 after: [4, 5, 6, 9]
-refined: false
+refined: true
 hitl: false
 risk: high
 ---

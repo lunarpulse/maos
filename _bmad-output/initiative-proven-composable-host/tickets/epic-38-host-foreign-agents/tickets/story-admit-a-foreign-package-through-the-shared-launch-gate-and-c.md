@@ -8,7 +8,7 @@ okrs: [OKR-3, OKR-1]
 invariants: [INV-3, INV-5]
 context: [crates/maos-bin/src/launch_preflight.rs, crates/maos-bin/src/host_config.rs, crates/maos-bin/src/budget_gate.rs, crates/maos-bin/src/publisher_trust.rs, crates/maos-kernel-core/src/security/sandbox/t3/image_lock.rs, crates/maos-kernel-core/src/security/sandbox/t3/image_verify.rs, docs/controls/failure-modes.toml]
 after: [1, '35.5', '35.6', '35.7']
-refined: false
+refined: true
 hitl: false
 risk: high
 ---

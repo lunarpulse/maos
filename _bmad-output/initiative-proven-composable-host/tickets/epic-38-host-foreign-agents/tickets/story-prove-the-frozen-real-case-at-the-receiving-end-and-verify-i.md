@@ -8,7 +8,7 @@ okrs: [OKR-3]
 invariants: [INV-4, INV-6, INV-11]
 context: [xtask/frozen-fixtures.toml, RELEASE-HOLDS.md, crates/maos-journey-test, crates/maos-eval/fixtures]
 after: [6, 7, 8, 9]
-refined: false
+refined: true
 hitl: true
 risk: high
 ---

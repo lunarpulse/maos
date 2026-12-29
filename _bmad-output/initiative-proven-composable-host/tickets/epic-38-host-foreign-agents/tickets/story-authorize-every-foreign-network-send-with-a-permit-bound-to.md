@@ -8,7 +8,7 @@ okrs: [OKR-3]
 invariants: [INV-2, INV-3, INV-11]
 context: [crates/maos-egress/src/proxy.rs, crates/maos-egress/src/upstream.rs, crates/maos-bin/src/egress.rs, crates/maos-bin/src/egress_usage.rs, crates/maos-bin/src/egress_budget.rs, docs/controls/failure-modes.toml]
 after: [2, '35.3']
-refined: false
+refined: true
 hitl: false
 risk: high
 ---

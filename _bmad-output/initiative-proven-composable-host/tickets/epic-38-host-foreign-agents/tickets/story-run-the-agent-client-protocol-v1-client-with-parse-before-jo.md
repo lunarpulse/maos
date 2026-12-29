@@ -8,7 +8,7 @@ okrs: [OKR-3]
 invariants: [INV-3, INV-11]
 context: [crates/maos-acp/src/lib.rs, crates/maos-bin/src/approval_hold.rs, crates/maos-kernel-core/src/lifecycle/cli_wrapper/runtime.rs]
 after: [4, 5]
-refined: false
+refined: true
 hitl: true
 risk: high
 ---

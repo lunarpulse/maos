@@ -8,7 +8,7 @@ okrs: [OKR-3]
 invariants: [INV-2, INV-3]
 context: [crates/maos-bin/src/approval_hold.rs, crates/maos-domain/src/approval_hold.rs, crates/maos-kernel-core/src/halt/mod.rs, crates/maos-acp/src/lib.rs]
 after: [4, 6]
-refined: false
+refined: true
 hitl: false
 risk: high
 ---

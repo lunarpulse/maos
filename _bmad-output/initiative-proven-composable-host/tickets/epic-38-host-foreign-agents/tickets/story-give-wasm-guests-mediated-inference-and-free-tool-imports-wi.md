@@ -8,7 +8,7 @@ okrs: [OKR-3, OKR-1]
 invariants: [INV-3, INV-5]
 context: [crates/maos-wasm-host/src/host_state.rs, crates/maos-wasm-host/src/recall_wire.rs, crates/maos-wasm-host/src/compile.rs, crates/maos-bin/src/budget_control.rs, crates/maos-bin/src/budget_gate.rs]
 after: [1, 3, 4]
-refined: false
+refined: true
 hitl: false
 risk: high
 ---

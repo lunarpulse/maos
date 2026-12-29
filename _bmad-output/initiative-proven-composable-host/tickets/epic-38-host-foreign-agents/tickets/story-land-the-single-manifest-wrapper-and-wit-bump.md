@@ -8,7 +8,7 @@ okrs: [OKR-3]
 invariants: [INV-8, INV-10]
 context: [crates/maos-manifest/src/manifest.rs, crates/maos-spirit-abi/src/lib.rs, wit/spirit.wit, crates/maos-wasm-host/src/compile.rs, crates/maos-bin/src/spirit_session.rs, xtask/frozen-fixtures.toml, xtask/src/check_fixture_frozen.rs, STABILITY.md]
 after: []
-refined: false
+refined: true
 hitl: true
 risk: high
 ---
