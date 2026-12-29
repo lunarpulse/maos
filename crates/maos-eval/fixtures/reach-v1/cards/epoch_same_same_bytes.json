@@ -1,0 +1,27 @@
+{
+  "card": "{\"name\":\"Peer Agent\",\"description\":\"A peer agent used by the golden card cases\",\"supportedInterfaces\":[{\"url\":\"https://peer.example:8443/a2a\",\"protocolBinding\":\"JSONRPC\",\"protocolVersion\":\"1.0\"}],\"version\":\"1.2.3\",\"capabilities\":{\"streaming\":false,\"pushNotifications\":false,\"extendedAgentCard\":false,\"extensions\":[{\"uri\":\"urn:maos:a2a:ext:card-epoch:v1\",\"description\":\"monotone card epoch\",\"params\":{\"epoch\":1798400000,\"issuedAt\":\"2026-12-28T00:00:00Z\"}}]},\"defaultInputModes\":[\"text/plain\"],\"defaultOutputModes\":[\"text/plain\"],\"skills\":[{\"id\":\"echo\",\"name\":\"Echo\",\"description\":\"Returns the text it receives\",\"tags\":[\"echo\"]}],\"signatures\":[{\"protected\":\"eyJhbGciOiJFUzI1NiIsInR5cCI6IkpPU0UiLCJraWQiOiJlWGRiMEM3TW5nZDB1Q2l0SVl2LU8tMXllNDFEVW1CUUY3UzVHSDl6eGlvIn0\",\"signature\":\"zCjVJvucZmFah6j5tBq4AClKyg3VJO5COYF6lMhCGeRES2u58Q_fqYbzVDA9_IL_wYeOFCfKBpIgeUw1wOIxTg\"}]}",
+  "case": "epoch_same_same_bytes",
+  "clause": "contract card.order_rules",
+  "etag": null,
+  "floor": {
+    "card_sha256": "fe1696c88ea711dd1f7b9e206ba30cc11f6ec00bbe30889b4082b81a3864544c",
+    "epoch": 1798400000
+  },
+  "floor_writable": true,
+  "now": "2026-12-29T00:00:00Z",
+  "peer": {
+    "card_version": null,
+    "keys": [
+      {
+        "jwk": {
+          "crv": "P-256",
+          "kty": "EC",
+          "x": "hcooulqowmbIVzDRept-Co2mjPTlj3ZV_Y8ZVgMaPDI",
+          "y": "wtwblxLeJxhu4AfEEZX7QF2Lm_MBsZfGjNkIFWJz-3I"
+        },
+        "retire_after": null
+      }
+    ],
+    "origin": "https://peer.example:8443"
+  }
+}

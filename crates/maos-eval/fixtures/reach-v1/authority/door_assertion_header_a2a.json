@@ -1,0 +1,26 @@
+{
+  "caller": null,
+  "case": "door_assertion_header_a2a",
+  "clause": "contract authority.door_credentials (door_credential_on_reach_face, before authentication)",
+  "face": "a2a",
+  "request": {
+    "body": null,
+    "headers": {
+      "Content-Type": "application/json",
+      "X-Maos-Operator-Assertion": "fixture-door-assertion"
+    },
+    "method": "POST",
+    "path": "/"
+  },
+  "server": {
+    "exposed_aliases": [
+      "writer",
+      "reader"
+    ],
+    "origin_allow": [],
+    "public_url": "https://host.example:8443"
+  },
+  "setup": {
+    "tasks": []
+  }
+}

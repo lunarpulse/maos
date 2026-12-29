@@ -1,0 +1,11 @@
+{
+  "assert": "crate_closure_excludes",
+  "case": "mcp_crate_closure_has_no_operator_door",
+  "clause": "contract authority.structure_rules[0], mcp_face.crate",
+  "crate": "maos-mcp-server",
+  "names": [
+    "maos-control",
+    "maos-kernel-core",
+    "operator_door"
+  ]
+}
