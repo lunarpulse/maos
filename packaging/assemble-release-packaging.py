@@ -21,6 +21,8 @@ EVIDENCE_VERIFIER_SOURCE = ROOT / 'tools/verify-evidence/verify.py'
 EVIDENCE_VERIFIER_NAME = 'maos-verify-evidence.py'
 # Story 43.14: written into `dist` by packaging/okr-inputs.sh before assembly.
 OKR_REPORT_NAME = 'maos-okr-report.json'
+# Written into `dist` by `scripts/policy-toolchain.sh bundle-sources` before assembly.
+SOLVER_SOURCES_NAME = 'maos-cvc5-sources.tar'
 
 
 def assemble(directory, arches=('amd64', 'arm64'), verifier_source=EVIDENCE_VERIFIER_SOURCE):
@@ -36,6 +38,9 @@ def assemble(directory, arches=('amd64', 'arm64'), verifier_source=EVIDENCE_VERI
                          'subject; build it with packaging/okr-inputs.sh')
     if json.loads((dist / OKR_REPORT_NAME).read_bytes()).get('passed') is not True:
         raise ValueError(f'{OKR_REPORT_NAME} does not say passed: a failed report is never signed')
+    if not (dist / SOLVER_SOURCES_NAME).is_file():
+        raise ValueError(f'the solver sources are missing: the LGPL asks for them beside the cvc5 executable; write '
+                         f'{dist / SOLVER_SOURCES_NAME} with scripts/policy-toolchain.sh bundle-sources')
     packages = sorted((dist / 'packages').glob('*.deb')) + sorted((dist / 'packages').glob('*.rpm'))
     if len(packages) != 2 * len(arches):
         raise ValueError(f'expected {len(arches)} deb and {len(arches)} RPM package(s): {packages}')
@@ -47,7 +52,8 @@ def assemble(directory, arches=('amd64', 'arm64'), verifier_source=EVIDENCE_VERI
     shutil.copyfile(verifier_source, dist / EVIDENCE_VERIFIER_NAME)
     with tarfile.open(dist / 'debian-recipes.tar.gz', 'w:gz') as archive:
         archive.add(dist / 'recipes' / 'debian', arcname='debian')
-    names = [source.name for source in packages] + recipes + [EVIDENCE_VERIFIER_NAME, OKR_REPORT_NAME, 'debian-recipes.tar.gz']
+    names = [source.name for source in packages] + recipes + [
+        EVIDENCE_VERIFIER_NAME, OKR_REPORT_NAME, SOLVER_SOURCES_NAME, 'debian-recipes.tar.gz']
     lines = []
     for name in sorted(names):
         with (dist / name).open('rb') as artifact:

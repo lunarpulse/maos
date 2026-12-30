@@ -6,6 +6,11 @@
 #                    for PLATFORM, default this one (URL and digests from crates/maos-policy-check/pins.json),
 #                    checks the zip digest, extracts the executable, checks ITS digest, and
 #                    installs it as DIR/cvc5. Any mismatch deletes what it fetched and exits 1.
+#   bundle-sources OUT CACHE
+#                    Also uses the network. Writes OUT, one tar with the source of cvc5 and of each library
+#                    linked into it (`cvc5.sources` in pins.json, each digest checked), the licence texts and
+#                    the relink instructions: what the LGPL asks of whoever ships the executable. Archives
+#                    already in CACHE are reused if they are the pinned ones. Equal inputs give equal bytes.
 #   verify-cvc5 FILE Check FILE against the pinned executable digest. No network.
 #   offline-proof    Run `policy-check` with the network namespace emptied (`unshare -rn`, or the
 #                    command in UNSHARE_CMD: hosted Ubuntu 24.04 forbids unprivileged user
@@ -72,6 +77,38 @@ case "${1:-}" in
     install -m 0755 "$work/x/$(pin executable)" "$dir/cvc5"
     echo "installed $dir/cvc5 sha256 $(sha256_of "$dir/cvc5")"
     ;;
+  bundle-sources)
+    out="${2:?usage: bundle-sources OUT CACHE}"
+    cache="${3:?usage: bundle-sources OUT CACHE}"
+    mkdir -p "$cache"
+    work="$(mktemp -d)"
+    trap 'rm -rf "$work"' EXIT
+    top="$work/maos-cvc5-sources"
+    mkdir -p "$top/sources" "$top/licenses"
+    python3 -c '
+import json, sys
+for source in json.load(open(sys.argv[1]))["cvc5"]["sources"]:
+    print(source["sha256"], source["file"], source["url"], sep="\t")
+' "$PINS" > "$work/list"
+    test -s "$work/list"
+    while IFS=$'\t' read -r digest file url; do
+      if [ ! -f "$cache/$file" ] || [ "$(sha256_of "$cache/$file")" != "$digest" ]; then
+        curl --fail --silent --show-error --location --retry 5 --retry-all-errors --output "$work/fetched" "$url"
+        if [ "$(sha256_of "$work/fetched")" != "$digest" ]; then
+          echo "the downloaded source is not the pinned one ($url)" >&2
+          exit 1
+        fi
+        mv "$work/fetched" "$cache/$file"
+      fi
+      cp "$cache/$file" "$top/sources/$file"
+    done < "$work/list"
+    cp "$ROOT"/packaging/licenses/* "$top/licenses/"
+    mv "$top/licenses/cvc5-RELINK.md" "$top/README.md"
+    cp "$PINS" "$top/pins.json"
+    chmod -R u=rwX,go=rX "$top"
+    tar --sort=name --mtime=@0 --owner=0 --group=0 --numeric-owner --format=ustar -C "$work" -cf "$out" maos-cvc5-sources
+    echo "bundled $(wc -l < "$work/list") sources in $out sha256 $(sha256_of "$out")"
+    ;;
   verify-cvc5)
     file="${2:?usage: verify-cvc5 FILE}"
     if [ "$(sha256_of "$file")" != "$(pin executable_sha256)" ]; then
@@ -123,7 +160,7 @@ CEDAR
     echo "offline proof ok: $(cat "$work/out.json")"
     ;;
   *)
-    echo "usage: $0 fetch-cvc5 DIR [PLATFORM] | verify-cvc5 FILE | offline-proof" >&2
+    echo "usage: $0 fetch-cvc5 DIR [PLATFORM] | bundle-sources OUT CACHE | verify-cvc5 FILE | offline-proof" >&2
     exit 2
     ;;
 esac

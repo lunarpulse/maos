@@ -1,6 +1,5 @@
 MAOS is licensed under Apache-2.0 OR MIT: https://github.com/lunarpulse/maos
 
-/usr/libexec/maos/cvc5 is the unmodified static non-GPL build of cvc5 published by its
-authors; the release record names the upstream archive and its digest. Its licence:
+/usr/libexec/maos/cvc5 is a separate program under its own licences:
 
 @CVC5_COPYING@
