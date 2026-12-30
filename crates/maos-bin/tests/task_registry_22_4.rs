@@ -510,7 +510,9 @@ fn a_halt_on_the_target_during_the_task_is_reported() {
         })
     );
     assert_eq!(record.result, None, "a halted task carries no answer");
-    assert_eq!(host.count("terminal:"), 1, "its end is journaled");
+    // The store commits the end first and the row follows, so an ended task may have no row yet.
+    wait_until("the end is journaled", || host.count("terminal:") >= 1);
+    assert_eq!(host.count("terminal:"), 1, "its end is journaled once");
 
     drop(journal_dir);
 }
@@ -551,6 +553,7 @@ fn a_halt_before_the_task_started_is_not() {
         "an earlier halt is not the task's: {record:?}"
     );
     assert_eq!(record.halt, None);
+    wait_until("the end is journaled", || host.count("terminal:") >= 1);
     assert_eq!(
         host.count("terminal:"),
         1,
