@@ -67,6 +67,10 @@ Median paired regression; a positive figure is a cost.
   and no baseline run here, 2 and none in `e36-audit-baseline.md` section 9.2. Whether the cycle prolongs this start-up
   phase is not known.
 
+**What the build covers.** The remaining sessions use the same binary, so that all eight compare. The harness measures
+log appends beside the evidence cycle and dispatches no task. PR #99 (Epic 43, A2 and A3) adds one small log record to
+each task dispatch; that cost is outside this measurement whichever build is used, and no figure here may be quoted for it.
+
 Owed: `answers-2s`, `never-answers`, `refuses`, `name-never-resolves`, `always-409`, `one-of-two-black-holed`, and the
 plant run.
 
