@@ -2057,16 +2057,19 @@ impl TaskLog {
         self.try_orphan_row(task_id).unwrap_or(false)
     }
 
-    /// The legacy scan (Story 43.3): every task an older binary (or the previous run) accepted
-    /// after log row `after_rowid`, and the door keys that named them. Rows are read in insertion
-    /// order, a page at a time; nothing is written. The door keys survive in the log only as the
-    /// SHA-256 of the key ([`ask_replay_key`]), on the `task.key.*` rows and the first
+    /// The legacy scan (Story 43.3): every task an older binary accepted after log row
+    /// `after_rowid`, and the door keys that named them. An acceptance row this Host wrote is known
+    /// by its frame id, which is derived from the task id; an older binary's is random. The Host's
+    /// own tasks are skipped: the store is their authority, and one it no longer holds has expired.
+    /// Rows are read in insertion order, a page at a time; nothing is written. The door keys
+    /// survive in the log only as the SHA-256 of the key ([`ask_replay_key`]), on the `task.key.*` rows and the first
     /// `operator.ask.*` completion row of an accept.
     ///
     /// # Errors
     /// The log cannot be read: whether a task was accepted is then unknown and the import must not
     /// run (absence is never inferred from a failed read).
     pub fn legacy_scan(&self, after_rowid: i64) -> Result<LegacyScan, String> {
+        use maos_iac::adapter::transparency_log::{task_event_frame_id, TaskEventKind};
         use maos_kernel_core::iac::transparency_log::{FrameFilter, FrameKind};
         const PAGE: usize = 500;
         let mut scan = LegacyScan {
@@ -2095,7 +2098,9 @@ impl TaskLog {
                     .and_then(|rest| rest.strip_suffix(":accepted"))
                     .filter(|id| !id.is_empty() && !id.contains(':') && !id.starts_with("key."))
                 {
-                    scan.accepted.push(id.to_owned());
+                    if row.frame_id != task_event_frame_id(id, TaskEventKind::Accepted) {
+                        scan.accepted.push(id.to_owned());
+                    }
                     continue;
                 }
                 let is_key_row =
