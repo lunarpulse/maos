@@ -129,8 +129,8 @@ owner = "21-3-durable-peer-pins"
 
 [[exception]]
 binary = "xtask::spirit_eval_protocol_28_1"
-seconds = 150
-reason = "28-1 eval protocol (59 tests); first hosted run of the Epic 24-30 landing measured Σ 61.8 s (run 49095187622) and 102.2 s on a contended runner (run 49109024893); budget = worst observed + about 45 %"
+seconds = 95
+reason = "28-1 eval protocol (64 tests); hosted Σ 64.2 s on run 52631686577 after the redaction scan and the bundled C were made cheaper (152.0 s before, run 52493721843); budget = observed + about 45 %"
 owner = "28-1-spirit-evaluation-protocol"
 
 [[exception]]

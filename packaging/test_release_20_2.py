@@ -123,13 +123,16 @@ class ReleaseControls(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'does not say passed'):
             assembly.assemble(self.dist, verifier_source=evidence_verifier)
         (self.dist/'maos-okr-report.json').write_bytes(b'{"passed": true}\n')
+        with self.assertRaisesRegex(ValueError, 'solver sources are missing'):
+            assembly.assemble(self.dist, verifier_source=evidence_verifier)
+        (self.dist/'maos-cvc5-sources.tar').write_bytes(b'opaque manifest-unit-test sources fixture')
         assembly.assemble(self.dist, verifier_source=evidence_verifier)
         manifest = (self.dist/'SHA256SUMS-packages').read_bytes()
         self.sign(manifest)
         names = [line.split('  ')[1] for line in manifest.decode().splitlines()]
         self.assertIn('maos-verify-evidence.py', names)
         verifier.verify(self.dist, self.pubkey, names, sums=('SHA256SUMS',))
-        for name in ['verify-release.py', 'maos-verify-evidence.py', 'maos-okr-report.json', 'maos.rb', 'PKGBUILD', 'maos.spec', 'debian-recipes.tar.gz']:
+        for name in ['verify-release.py', 'maos-verify-evidence.py', 'maos-okr-report.json', 'maos-cvc5-sources.tar', 'maos.rb', 'PKGBUILD', 'maos.spec', 'debian-recipes.tar.gz']:
             with self.subTest(asset=name):
                 original = (self.dist/name).read_bytes()
                 (self.dist/name).write_bytes(original+b'changed asset')

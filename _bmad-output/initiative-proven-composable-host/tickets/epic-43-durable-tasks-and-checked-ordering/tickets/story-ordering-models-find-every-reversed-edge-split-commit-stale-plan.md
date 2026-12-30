@@ -3,7 +3,7 @@ title: 'pch/43.1 Ordering models find every reversed edge, split commit, stale a
 type: feature
 ticket: 1
 created: '2026-12-25'
-status: in-review
+status: done
 baseline_revision: '9abd128b'
 route: full
 risk: high
