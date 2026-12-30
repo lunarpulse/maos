@@ -53,7 +53,7 @@ pub const PUBLIC_JWK_FILE: &str = "card-signing-key.pub.jwk";
 
 /// How long one credential check may take: twice the discovering verifier's own wait for a
 /// refresh it asked for. A check that misses it is a refusal.
-const VERIFY_BOUND: Duration =
+pub(crate) const VERIFY_BOUND: Duration =
     Duration::from_secs(2 * maos_sso::discovery::DEFAULT_VERIFY_WAIT.as_secs());
 /// The algorithms a peer's token may be signed with (as 23-2).
 const ALGORITHMS: [OidcAlgorithm; 2] = [OidcAlgorithm::Rs256, OidcAlgorithm::Es256];
@@ -201,6 +201,7 @@ pub struct AuthRefusalCounts {
     pub refused_bearer: u64,
     pub identity_not_admitted: u64,
     pub rate_limited: u64,
+    pub door_credential: u64,
 }
 
 impl AuthRefusalCounts {
@@ -212,6 +213,7 @@ impl AuthRefusalCounts {
             refused_bearer: Counters::get(&counters.auth_bearer_refused),
             identity_not_admitted: Counters::get(&counters.auth_not_admitted),
             rate_limited: Counters::get(&counters.rate_limited),
+            door_credential: Counters::get(&counters.door_credential_refused),
         }
     }
 
@@ -220,12 +222,13 @@ impl AuthRefusalCounts {
     pub fn line(&self) -> String {
         format!(
             "maos: a2a auth refusals: no_credential={} refused_certificate={} refused_bearer={} \
-             identity_not_admitted={} rate_limited={}",
+             identity_not_admitted={} rate_limited={} door_credential={}",
             self.no_credential,
             self.refused_certificate,
             self.refused_bearer,
             self.identity_not_admitted,
-            self.rate_limited
+            self.rate_limited,
+            self.door_credential
         )
     }
 }
@@ -551,6 +554,34 @@ fn tls_config(cert: &Path, key: &Path) -> Result<Arc<rustls::ServerConfig>, Stri
 
 type VerifierKey = (String, String);
 
+/// A verifier of `issuer`'s tokens for `audience`: from its static key file, else through OIDC discovery.
+pub(crate) fn verifier_for(
+    issuer: &str,
+    jwks: Option<&Path>,
+    audience: &str,
+    discovery: &mut Option<DiscoveryParts>,
+    declarations: &maos_domain::outbound_declaration::Declarations,
+) -> Result<Arc<dyn IdentityAssertionPort>, String> {
+    if let Some(path) = jwks {
+        let keys =
+            std::fs::read_to_string(path).map_err(|e| format!("jwks {}: {e}", path.display()))?;
+        let verifier = OidcVerifier::from_static_jwks(&keys, &ALGORITHMS, &[issuer], audience)
+            .map_err(|e| format!("jwks for {issuer:?}: {e}"))?;
+        return Ok(Arc::new(verifier));
+    }
+    let parts = discovery.get_or_insert_with(|| DiscoveryParts::production(declarations));
+    let verifier = maos_sso::discovery::DiscoveringVerifier::start(
+        maos_sso::discovery::DiscoveryConfig::new(issuer),
+        &ALGORITHMS,
+        &[issuer],
+        audience,
+        Arc::clone(&parts.fetcher),
+        Arc::clone(&parts.clock),
+    )
+    .map_err(|e| format!("discovery for {issuer:?}: {e}"))?;
+    Ok(Arc::new(verifier))
+}
+
 /// One verifier per (issuer, audience): the issuer is trusted by its own verifier only.
 fn build_verifiers(
     config: &A2aHostConfig,
@@ -569,32 +600,13 @@ fn build_verifiers(
     let mut verifiers: HashMap<VerifierKey, Arc<dyn IdentityAssertionPort>> = HashMap::new();
     for issuer in issuers {
         for audience in &audiences {
-            let verifier: Arc<dyn IdentityAssertionPort> = match config.issuer_jwks.get(issuer) {
-                Some(path) => {
-                    let jwks = std::fs::read_to_string(path)
-                        .map_err(|e| format!("jwks {}: {e}", path.display()))?;
-                    let verifier =
-                        OidcVerifier::from_static_jwks(&jwks, &ALGORITHMS, &[issuer], audience)
-                            .map_err(|e| format!("jwks for {issuer:?}: {e}"))?;
-                    Arc::new(verifier)
-                }
-                None => {
-                    if discovery.is_none() {
-                        discovery = Some(DiscoveryParts::production(declarations));
-                    }
-                    let parts = discovery.as_ref().ok_or("no discovery wiring")?;
-                    let verifier = maos_sso::discovery::DiscoveringVerifier::start(
-                        maos_sso::discovery::DiscoveryConfig::new(issuer),
-                        &ALGORITHMS,
-                        &[issuer],
-                        audience,
-                        Arc::clone(&parts.fetcher),
-                        Arc::clone(&parts.clock),
-                    )
-                    .map_err(|e| format!("discovery for {issuer:?}: {e}"))?;
-                    Arc::new(verifier)
-                }
-            };
+            let verifier = verifier_for(
+                issuer,
+                config.issuer_jwks.get(issuer).map(PathBuf::as_path),
+                audience,
+                &mut discovery,
+                declarations,
+            )?;
             verifiers.insert((issuer.to_owned(), audience.clone()), verifier);
         }
     }
@@ -603,7 +615,7 @@ fn build_verifiers(
 
 /// The `iss` claim of a compact JWT, UNVERIFIED. It only selects one of the configured
 /// verifiers; nothing it says is believed until that verifier has checked the token.
-fn unverified_issuer(token: &str) -> Option<String> {
+pub(crate) fn unverified_issuer(token: &str) -> Option<String> {
     let mut parts = token.split('.');
     let (_header, payload, _signature) = (parts.next()?, parts.next()?, parts.next()?);
     if parts.next().is_some() {

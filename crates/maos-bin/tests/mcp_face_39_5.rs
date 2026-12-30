@@ -23,6 +23,16 @@ use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 #[path = "support/task_store_kit.rs"]
 mod task_store_kit;
 
+#[derive(Default)]
+struct Ruptures(Mutex<u32>);
+
+impl maos_a2a_core::cohort::ConsentRuptureSink for Ruptures {
+    fn append(&self, _: &maos_domain::frame::IacFrame) -> Result<(), String> {
+        *self.0.lock().unwrap() += 1;
+        Ok(())
+    }
+}
+
 /// Rows in memory: the store is the real one.
 #[derive(Default)]
 struct Rows(Mutex<HashMap<String, TaskRecord>>);
@@ -73,6 +83,25 @@ impl TaskHost for Rows {
     }
 }
 
+/// Holds its turn until the test lets go.
+#[derive(Default)]
+struct Held(Mutex<bool>, std::sync::Condvar);
+
+impl TaskRunner for Held {
+    fn run(
+        &self,
+        _: [u8; 16],
+        _: &str,
+        _: Option<&maos_control::Assertion>,
+    ) -> Result<String, RunFailure> {
+        let mut open = self.0.lock().unwrap();
+        while !*open {
+            open = self.1.wait(open).unwrap();
+        }
+        Ok("done".into())
+    }
+}
+
 struct Answers;
 
 impl TaskRunner for Answers {
@@ -86,19 +115,19 @@ impl TaskRunner for Answers {
     }
 }
 
-/// Two fixed tokens. `acme` is granted `writer`; `other` is granted `reader`.
+/// Two fixed tokens. The Host file grants `acme` `writer` and `other` `reader`.
 struct Fake;
 
 #[async_trait::async_trait]
 impl Authenticator for Fake {
     async fn authenticate(&self, bearer: Option<&str>) -> Result<Caller, AuthFailure> {
-        let caller = |name: &str, alias: &str| Caller {
+        let caller = |name: &str| Caller {
             name: name.into(),
-            aliases: vec![alias.into()],
+            scopes: vec!["maos.task.run".into()],
         };
         match bearer {
-            Some("acme-token") => Ok(caller("acme", "writer")),
-            Some("other-token") => Ok(caller("other", "reader")),
+            Some("acme-token") => Ok(caller("acme")),
+            Some("other-token") => Ok(caller("other")),
             None => Err(AuthFailure::Missing),
             Some(_) => Err(AuthFailure::Rejected),
         }
@@ -110,6 +139,7 @@ struct World {
     port: u16,
     cert_der: Vec<u8>,
     config: Arc<maos_bin::host_mcp::McpHostConfig>,
+    ruptures: Arc<Ruptures>,
 }
 
 impl World {
@@ -142,6 +172,20 @@ spirit = "writer-spirit"
 alias = "reader"
 spirit = "reader-spirit"
 
+[[host.mcp.client]]
+name = "acme"
+issuer = "https://idp.example"
+subject = "acme-subject"
+aliases = ["writer"]
+intents = ["mcp-task:run"]
+
+[[host.mcp.client]]
+name = "other"
+issuer = "https://idp.example"
+subject = "other-subject"
+aliases = ["reader"]
+intents = ["mcp-task:run"]
+
 [host.mcp.limits]
 rate_per_sec = 1000
 rate_burst = 1000
@@ -157,6 +201,7 @@ caller_queued = 1
             port,
             cert_der: made.cert.der().to_vec(),
             config,
+            ruptures: Arc::new(Ruptures::default()),
         }
     }
 
@@ -188,6 +233,7 @@ caller_queued = 1
             config: Arc::clone(&self.config),
             tasks: Arc::clone(&tasks),
             authenticator: Arc::new(Fake),
+            rupture: Arc::clone(&self.ruptures) as _,
             retention_ms: 2_592_000_000,
         })
         .await
@@ -366,6 +412,11 @@ async fn refusals_make_no_task() {
     assert_eq!(reason(&short), "idempotency_key_required");
     let foreign = world.run_task("acme-token", "reader", "t", key).await;
     assert_eq!(reason(&foreign), "alias_not_granted");
+    assert_eq!(
+        *world.ruptures.0.lock().unwrap(),
+        1,
+        "a denial leaves its row"
+    );
     let (status, plain) = world
         .call(
             "acme-token",
@@ -407,6 +458,42 @@ async fn refusals_make_no_task() {
             .query_row("SELECT COUNT(*) FROM task", [], |row| row.get(0))
             .unwrap();
     assert_eq!(count, 0, "a refused call made a task");
+    listener.shutdown().await;
+    tasks.shutdown();
+}
+
+/// `caller_queued = 1`: a second unfinished task is refused, the first one's retry is not, and the door header is
+/// counted.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_caller_at_its_quota_gets_no_new_task() {
+    let world = World::new();
+    let (tasks, listener) = world.boot().await;
+    let held = Arc::new(Held::default());
+    tasks.register("writer-spirit", held.clone());
+    let first = world
+        .run_task("acme-token", "writer", "first", "test-key-000000003")
+        .await;
+    let task_id = first["result"]["taskId"].as_str().unwrap().to_owned();
+    let second = world
+        .run_task("acme-token", "writer", "second", "test-key-000000004")
+        .await;
+    assert_eq!(
+        second["result"]["structuredContent"]["reason"], "task_quota_exceeded",
+        "{second}"
+    );
+    let again = world
+        .run_task("acme-token", "writer", "first", "test-key-000000003")
+        .await;
+    assert_eq!(again["result"]["taskId"], task_id.as_str(), "{again}");
+
+    assert_eq!(listener.door_credential_refusals(), 0);
+    world
+        .exchange(&[("X-Maos-Operator-Assertion", "x")], &json!({}))
+        .await;
+    assert_eq!(listener.door_credential_refusals(), 1);
+
+    *held.0.lock().unwrap() = true;
+    held.1.notify_all();
     listener.shutdown().await;
     tasks.shutdown();
 }

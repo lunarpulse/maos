@@ -13,7 +13,7 @@ mod limit;
 use async_trait::async_trait;
 use maos_reach::McpStatus;
 
-pub use face::{tool_names, Face, FaceConfig};
+pub use face::{tool_names, Face, FaceConfig, Metadata};
 pub use limit::Limits;
 
 /// The one protocol revision served.
@@ -28,11 +28,19 @@ pub const KEY_META: &str = "maos.reach/idempotency-key";
 /// What a client is told to wait between polls.
 pub const POLL_INTERVAL_MS: u64 = 1000;
 
-/// An authenticated caller: the operator's name for it and the aliases it is granted.
+/// The header of the operator door's credential. A reach face refuses it by name, before any credential is read.
+pub const DOOR_ASSERTION_HEADER: &str = "x-maos-operator-assertion";
+/// The token scope `tools/call` needs.
+pub const SCOPE_RUN: &str = "maos.task.run";
+/// The token scope reading a task needs (Story 39.7).
+pub const SCOPE_READ: &str = "maos.task.read";
+
+/// An authenticated caller: the operator's name for it and the scopes its token carries. What the operator grants
+/// it is the backend's to decide; a right needs both.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Caller {
     pub name: String,
-    pub aliases: Vec<String>,
+    pub scopes: Vec<String>,
 }
 
 /// Why a request has no caller. The wire sees the same fixed 401.
@@ -64,6 +72,8 @@ pub struct Task {
 /// Why the backend made no task.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Refusal {
+    /// The operator grants this caller no such right on the alias; an alias that does not exist answers alike.
+    NotGranted,
     QuotaExceeded,
     /// The key already names a different request.
     KeyReused,

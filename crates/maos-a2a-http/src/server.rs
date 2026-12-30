@@ -42,6 +42,9 @@ use crate::dispatch::{error_body, CallContext, Dispatcher};
 use crate::error::A2aError;
 use crate::wire::VERSION_HEADER;
 
+/// The header of the operator door's credential, which no outside face accepts.
+const DOOR_ASSERTION_HEADER: &str = "x-maos-operator-assertion";
+
 /// A2A 1.0 names the extensions a request activates in this header (`specification.md` 3.2.6).
 const EXTENSIONS_HEADER: &str = "a2a-extensions";
 
@@ -240,6 +243,8 @@ pub struct Counters {
     pub connections_refused: AtomicU64,
     pub tls_handshake_failed: AtomicU64,
     pub tls_handshake_timeout: AtomicU64,
+    /// Requests that carried the operator door's credential header, refused unread.
+    pub door_credential_refused: AtomicU64,
     /// Requests that presented no credential.
     pub auth_missing: AtomicU64,
     /// Credentials (certificate or bearer) that were not even well-formed.
@@ -617,6 +622,17 @@ async fn handle(
 ) -> Response<Full<Bytes>> {
     let (parts, body) = req.into_parts();
     let path = parts.uri.path().to_owned();
+    // The operator door's credential is refused by its header name, on every path and before any credential of
+    // this face is read: saying more about it would let this face confirm a door token. A counter, never a row.
+    // maos-control: reach_authority
+    if parts.headers.contains_key(DOOR_ASSERTION_HEADER) {
+        Counters::bump(&inner.counters.door_credential_refused);
+        return respond(
+            StatusCode::FORBIDDEN,
+            br#"{"code":"door_credential_on_reach_face"}"#.to_vec(),
+            &[],
+        );
+    }
     match route(&path) {
         Route::Unknown => refuse(StatusCode::NOT_FOUND, A2aError::InvalidRequest),
         Route::RootCard | Route::Card(_) => {

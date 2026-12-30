@@ -11771,7 +11771,7 @@ description = "smoke test spirit successor"
         }
     };
     // Story 39.5 — the MCP face, started only for a present `[host.mcp]` table, after every cast member
-    // registered. Until story 39.6 wires its token check, no credential names a caller.
+    // registered. Story 39.6 — only an enrolled caller's token for this server is admitted.
     #[cfg(feature = "online-adapters")]
     let mut mcp_listener = match host_boot
         .as_ref()
@@ -11789,7 +11789,20 @@ description = "smoke test spirit successor"
             let deps = maos_bin::mcp_listener::ListenerDeps {
                 config: Arc::new(mcp.clone()),
                 tasks: Arc::clone(tasks),
-                authenticator: Arc::new(maos_bin::mcp_listener::NoCallers),
+                authenticator: match maos_bin::mcp_listener::authenticator(
+                    mcp,
+                    None,
+                    &outbound_declarations,
+                ) {
+                    Ok(authenticator) => authenticator,
+                    Err(error) => {
+                        eprintln!("maos serve: {error}");
+                        std::process::exit(78)
+                    }
+                },
+                rupture: Arc::new(maos_cohort::CohortRuptureLogSink::new(Arc::clone(
+                    &transparency_log,
+                ))),
                 retention_ms: host
                     .tasks()
                     .result_retention_days

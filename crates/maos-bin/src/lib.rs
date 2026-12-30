@@ -73,6 +73,9 @@ pub mod collective_read_port;
 pub mod continuation_replay;
 /// The native consumer of a provider tool turn and its registry-backed owner authority.
 pub mod continuation_tracer;
+/// Story 39.6 — the one consent entry both outside faces call.
+#[cfg(feature = "network")]
+pub mod reach_authority;
 /// Story 43.3 — the crash points of the Host's intake and legacy import; compiled only with the cargo
 /// feature `crash-points`, never into a shipped build.
 #[cfg(all(feature = "crash-points", not(debug_assertions)))]

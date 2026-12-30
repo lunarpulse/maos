@@ -30,19 +30,26 @@ impl Authenticator for Fake {
     }
 }
 
+/// The grants are the backend's to check, as on the Host.
 #[derive(Default)]
-struct Recording(Mutex<Vec<String>>);
+struct Recording {
+    granted: Vec<String>,
+    created: Mutex<Vec<String>>,
+}
 
 #[async_trait]
 impl Backend for Recording {
     async fn run_task(
         &self,
         _caller: &str,
-        _alias: &str,
+        alias: &str,
         _text: &str,
         key: &str,
     ) -> Result<Task, Refusal> {
-        self.0.lock().unwrap().push(key.to_owned());
+        if !self.granted.iter().any(|granted| granted == alias) {
+            return Err(Refusal::NotGranted);
+        }
+        self.created.lock().unwrap().push(key.to_owned());
         Ok(Task {
             task_id: "task-1".into(),
             status: McpStatus::Working,
@@ -83,9 +90,12 @@ async fn run(case: &Value) -> (u16, hyper::HeaderMap, Value, usize) {
     let server = &case["server"];
     let caller = case["caller"].as_object().map(|caller| Caller {
         name: caller["name"].as_str().unwrap().to_owned(),
-        aliases: serde_json::from_value(caller["grants"].clone()).unwrap(),
+        scopes: serde_json::from_value(caller["scopes"].clone()).unwrap(),
     });
-    let backend = Arc::new(Recording::default());
+    let backend = Arc::new(Recording {
+        granted: serde_json::from_value(case["caller"]["grants"].clone()).unwrap_or_default(),
+        created: Mutex::default(),
+    });
     let face = Face::new(
         FaceConfig {
             path: "/mcp".into(),
@@ -93,6 +103,7 @@ async fn run(case: &Value) -> (u16, hyper::HeaderMap, Value, usize) {
             max_body_bytes: 256 * 1024,
             max_text_bytes: 32 * 1024,
             limits: Limits::default(),
+            metadata: None,
         },
         Arc::new(Fake(caller)),
         backend.clone(),
@@ -116,7 +127,7 @@ async fn run(case: &Value) -> (u16, hyper::HeaderMap, Value, usize) {
     let headers = response.headers().clone();
     let bytes = response.into_body().collect().await.unwrap().to_bytes();
     let body = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
-    let created = backend.0.lock().unwrap().len();
+    let created = backend.created.lock().unwrap().len();
     (status, headers, body, created)
 }
 
@@ -208,4 +219,43 @@ fn the_tool_list_holds_one_name_and_no_operator_verb() {
             .iter()
             .any(|name| name.contains(forbidden.as_str().unwrap())));
     }
+}
+
+/// Requests closer together than the clock's step still refill the bucket: a hot loop is slowed, not locked out.
+#[tokio::test]
+async fn a_hot_loop_keeps_its_configured_rate() {
+    let face = Face::new(
+        FaceConfig {
+            path: "/mcp".into(),
+            allowed_origins: Vec::new(),
+            max_body_bytes: 1024,
+            max_text_bytes: 1024,
+            limits: Limits {
+                in_flight: 4,
+                rate_per_sec: 1000,
+                rate_burst: 1,
+            },
+            metadata: None,
+        },
+        Arc::new(Fake(Some(Caller {
+            name: "acme".into(),
+            scopes: Vec::new(),
+        }))),
+        Arc::new(Recording::default()),
+    );
+    let started = std::time::Instant::now();
+    let mut admitted = 0;
+    while started.elapsed() < std::time::Duration::from_millis(100) {
+        let request = Request::builder()
+            .method("POST")
+            .uri("/mcp")
+            .header("Authorization", "Bearer fixture-token-acme")
+            .body(Full::new(Bytes::new()))
+            .unwrap();
+        // 415 is a request past the limit (it names no content type); 429 is one refused by it.
+        if face.handle(request).await.status() != 429 {
+            admitted += 1;
+        }
+    }
+    assert!(admitted > 10, "a hot loop got {admitted} requests through");
 }

@@ -1422,11 +1422,12 @@ fn the_refusal_line_carries_counts_only() {
         refused_bearer: 3,
         identity_not_admitted: 4,
         rate_limited: 5,
+        door_credential: 6,
     };
     assert_eq!(
         counts.line(),
         "maos: a2a auth refusals: no_credential=1 refused_certificate=2 refused_bearer=3 \
-         identity_not_admitted=4 rate_limited=5"
+         identity_not_admitted=4 rate_limited=5 door_credential=6"
     );
 }
 
@@ -1731,4 +1732,39 @@ async fn each_start_journals_the_card_it_signed() {
     let digest = rows[0]["card_sha256"].as_str().unwrap();
     assert_eq!(digest.len(), 43, "{digest}");
     assert!(!digest.contains("REDACTED"), "{digest}");
+}
+
+/// Story 39.6 — the frozen `door_assertion_header_a2a`: the operator door's credential header is refused by name,
+/// before any credential of this face is read, and counted without a row.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_door_assertion_header_is_refused_by_name_and_counted() {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../maos-eval/fixtures/reach-v1");
+    let read = |name: &str| -> Value {
+        serde_json::from_slice(&std::fs::read(dir.join(name)).unwrap()).unwrap()
+    };
+    let case = read("authority/door_assertion_header_a2a.json");
+    let expected = read("expected/authority/door_assertion_header_a2a.json");
+    let fx = Fixture::new(&Opts::default());
+    let listener = fx.start(None, None).await.expect("start");
+    let wire = &case["request"];
+    let mut request = format!(
+        "{} {} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\nContent-Length: 0\r\nAuthorization: Bearer {}\r\n",
+        wire["method"].as_str().unwrap(),
+        wire["path"].as_str().unwrap(),
+        fx.issuer.good(&fx.interface()),
+    );
+    for (name, value) in wire["headers"].as_object().unwrap() {
+        request.push_str(&format!("{name}: {}\r\n", value.as_str().unwrap()));
+    }
+    request.push_str("\r\n");
+    let (status, answer) = raw(fx.addr(), &fx.server, None, request.into_bytes()).await;
+    assert_eq!(
+        u64::from(status),
+        expected["status"].as_u64().unwrap(),
+        "{answer}"
+    );
+    assert!(answer.contains("door_credential_on_reach_face"), "{answer}");
+    let counters = listener.counters();
+    assert_eq!(Counters::get(&counters.door_credential_refused), 1);
+    listener.shutdown().await;
 }

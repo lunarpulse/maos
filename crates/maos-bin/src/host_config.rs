@@ -709,6 +709,24 @@ impl HostConfig {
             .clone()
             .map(|table| crate::host_mcp::McpHostConfig::admit(table, base))
             .transpose()?;
+        // A task's actor is its caller's name: one name may not be a caller of both faces, or each would read the
+        // other's tasks.
+        #[cfg(feature = "online-adapters")]
+        if let (Some(a2a), Some(mcp)) = (&a2a, &mcp) {
+            if let Some(shared) = mcp
+                .clients
+                .iter()
+                .find(|client| a2a.peers.iter().any(|peer| peer.name == client.name))
+            {
+                return Err(refuse(
+                    HostConfigKind::Mcp,
+                    format!(
+                        "client {:?} is also an A2A peer name: give each face its own",
+                        shared.name
+                    ),
+                ));
+            }
+        }
         let config = Self {
             path: path.to_path_buf(),
             section,

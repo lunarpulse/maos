@@ -14,6 +14,17 @@
 //! alias = "writer"
 //! spirit = "mira"
 //!
+//! [[host.mcp.client]]                     # nobody else is admitted
+//! name = "acme"                           # also the actor of its tasks; not a name of an A2A peer
+//! issuer = "https://idp.example"
+//! subject = "agent-7"
+//! # client_id = "cli-1"                   # pins the token's `azp` or `client_id`
+//! aliases = ["writer"]
+//! intents = ["mcp-task:run", "mcp-task:read"]
+//!
+//! [host.mcp.jwks]                         # an issuer with no entry is read through OIDC discovery
+//! "https://idp.example" = "idp.jwks.json"
+//!
 //! [host.mcp.limits]                       # all optional, each at least 1
 //! connections = 64
 //! caller_in_flight = 4
@@ -23,6 +34,7 @@
 //! host_queued = 128
 //! ```
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 
@@ -32,6 +44,10 @@ use crate::host_config::{refuse, HostConfigError, HostConfigKind};
 
 /// The path the face serves under `public_url`.
 pub const MCP_PATH: &str = "/mcp";
+/// The consent intents of the face, as an operator grants them.
+pub const INTENT_RUN: &str = crate::directed_task::INTENT_MCP_RUN;
+pub const INTENT_READ: &str = "mcp-task:read";
+pub const CLIENT_INTENTS: [&str; 2] = [INTENT_RUN, INTENT_READ];
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -46,7 +62,50 @@ struct McpSection {
     #[serde(default)]
     expose: Vec<ExposeEntry>,
     #[serde(default)]
+    client: Vec<ClientEntry>,
+    /// issuer → static JWKS file, relative to the Host file.
+    #[serde(default)]
+    jwks: BTreeMap<String, String>,
+    #[serde(default)]
     limits: LimitsEntry,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ClientEntry {
+    name: String,
+    issuer: String,
+    subject: String,
+    client_id: Option<String>,
+    aliases: Vec<String>,
+    intents: Vec<String>,
+}
+
+/// One enrolled caller.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct McpClient {
+    pub name: String,
+    pub issuer: String,
+    pub subject: String,
+    pub client_id: Option<String>,
+    pub aliases: BTreeSet<String>,
+    pub intents: BTreeSet<String>,
+}
+
+impl McpClient {
+    /// What the operator accepts from this caller on `alias`: nothing for an alias it was not given.
+    #[must_use]
+    pub fn allowlists_for(&self, alias: &str) -> maos_a2a_core::ConsentAllowlists {
+        maos_a2a_core::ConsentAllowlists {
+            send_allowlist: Vec::new(),
+            accept_allowlist: self
+                .intents
+                .iter()
+                .filter(|_| self.aliases.contains(alias))
+                .map(|intent| maos_domain::invariants::i8::A2AIntent::new(intent.as_str()))
+                .collect(),
+        }
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -120,6 +179,8 @@ pub struct McpHostConfig {
     pub allowed_origins: Vec<String>,
     /// `(alias, spirit)`.
     pub expose: Vec<(String, String)>,
+    pub clients: Vec<McpClient>,
+    pub issuer_jwks: BTreeMap<String, PathBuf>,
     pub limits: McpLimits,
 }
 
@@ -144,6 +205,15 @@ impl McpHostConfig {
             return Err(refuse_mcp("bind: port 0 is not a configured listener"));
         }
         let public_url = crate::host_a2a::admit_public_url(&section.public_url).map_err(relabel)?;
+        // The face serves `<origin>/mcp`, and RFC 9728 puts its metadata relative to the origin.
+        if public_url
+            .split_once("://")
+            .is_some_and(|(_, rest)| rest.contains('/'))
+        {
+            return Err(refuse_mcp(
+                "public_url: an origin (scheme, host, port) with no path",
+            ));
+        }
         let tls_cert =
             crate::host_a2a::admit_file(base, "tls_cert", &section.tls_cert).map_err(relabel)?;
         let tls_key_pem = crate::host_remote_door::admit_key(base, &section.tls_key)
@@ -190,6 +260,70 @@ impl McpHostConfig {
             }
             expose.push((entry.alias, entry.spirit));
         }
+        let mut clients: Vec<McpClient> = Vec::with_capacity(section.client.len());
+        for entry in section.client {
+            crate::host_a2a::check_name("client.name", &entry.name, true).map_err(relabel)?;
+            let issuer = crate::host_a2a::admit_https_url("client.issuer", &entry.issuer, true)
+                .map_err(relabel)?;
+            let name = entry.name;
+            let printable = |text: &str| {
+                !text.is_empty() && text.len() <= 256 && !text.chars().any(char::is_control)
+            };
+            if !printable(&entry.subject) || !entry.client_id.as_deref().is_none_or(printable) {
+                return Err(refuse_mcp(format!(
+                    "client {name:?}: subject or client_id is empty, too long or has control chars"
+                )));
+            }
+            if clients.iter().any(|held| {
+                held.name == name || (held.issuer == issuer && held.subject == entry.subject)
+            }) {
+                return Err(refuse_mcp(format!(
+                    "client {name:?}: its name or its (issuer, subject) is listed twice"
+                )));
+            }
+            if entry.aliases.is_empty()
+                || entry
+                    .aliases
+                    .iter()
+                    .any(|alias| !expose.iter().any(|(held, _)| held == alias))
+            {
+                return Err(refuse_mcp(format!(
+                    "client {name:?}: aliases must name exposed aliases, at least one"
+                )));
+            }
+            if entry.intents.is_empty()
+                || entry
+                    .intents
+                    .iter()
+                    .any(|intent| !CLIENT_INTENTS.contains(&intent.as_str()))
+            {
+                return Err(refuse_mcp(format!(
+                    "client {name:?}: intents must be of {CLIENT_INTENTS:?}, at least one"
+                )));
+            }
+            clients.push(McpClient {
+                name,
+                issuer,
+                subject: entry.subject,
+                client_id: entry.client_id,
+                aliases: entry.aliases.into_iter().collect(),
+                intents: entry.intents.into_iter().collect(),
+            });
+        }
+        let mut issuer_jwks = BTreeMap::new();
+        for (issuer, file) in &section.jwks {
+            let issuer =
+                crate::host_a2a::admit_https_url("jwks issuer", issuer, true).map_err(relabel)?;
+            if !clients.iter().any(|client| client.issuer == issuer) {
+                return Err(refuse_mcp(format!(
+                    "jwks names issuer {issuer:?}, which no client uses"
+                )));
+            }
+            let path = crate::host_a2a::admit_file(base, "jwks", file).map_err(relabel)?;
+            if issuer_jwks.insert(issuer.clone(), path).is_some() {
+                return Err(refuse_mcp(format!("jwks lists issuer {issuer:?} twice")));
+            }
+        }
         let defaults = McpLimits::default();
         let limits = McpLimits {
             connections: section.limits.connections.unwrap_or(defaults.connections),
@@ -225,6 +359,8 @@ impl McpHostConfig {
             audience,
             allowed_origins: section.allowed_origins,
             expose,
+            clients,
+            issuer_jwks,
             limits,
         })
     }

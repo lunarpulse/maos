@@ -2,6 +2,7 @@
 //! bounded body → JSON-RPC envelope → protocol headers against the body → method.
 
 use std::convert::Infallible;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
 use bytes::Bytes;
@@ -18,8 +19,8 @@ use tokio::io::{AsyncRead, AsyncWrite};
 
 use crate::limit::{Gate, Limits};
 use crate::{
-    Authenticator, Backend, Caller, Refusal, Task, KEY_META, POLL_INTERVAL_MS, PROTOCOL_VERSION,
-    TASKS_EXTENSION, TOOL_NAME,
+    Authenticator, Backend, Caller, Refusal, Task, DOOR_ASSERTION_HEADER, KEY_META,
+    POLL_INTERVAL_MS, PROTOCOL_VERSION, SCOPE_RUN, TASKS_EXTENSION, TOOL_NAME,
 };
 
 const META_PREFIX_PROTOCOL: &str = "io.modelcontextprotocol/protocolVersion";
@@ -43,6 +44,17 @@ pub struct FaceConfig {
     pub max_body_bytes: usize,
     pub max_text_bytes: usize,
     pub limits: Limits,
+    /// The protected-resource metadata of RFC 9728: its path, served without a credential, and its document. The
+    /// 401 challenge names `url`.
+    pub metadata: Option<Metadata>,
+}
+
+/// RFC 9728.
+#[derive(Debug, Clone)]
+pub struct Metadata {
+    pub path: String,
+    pub url: String,
+    pub document: Value,
 }
 
 pub struct Face {
@@ -50,6 +62,7 @@ pub struct Face {
     authenticator: Arc<dyn Authenticator>,
     backend: Arc<dyn Backend>,
     gate: Gate,
+    door_credentials: AtomicU64,
 }
 
 /// The names `tools/list` answers.
@@ -196,7 +209,14 @@ impl Face {
             authenticator,
             backend,
             gate,
+            door_credentials: AtomicU64::new(0),
         }
+    }
+
+    /// Requests refused because they carried the operator door's credential header. A counter, never a row.
+    #[must_use]
+    pub fn door_credential_refusals(&self) -> u64 {
+        self.door_credentials.load(Ordering::Relaxed)
     }
 
     /// Serve HTTP/1.1 on `io` (a connection whose TLS handshake and deadline the listener owns) until it closes.
@@ -219,10 +239,20 @@ impl Face {
         B: Body,
         B::Error: Into<Box<dyn std::error::Error + Send + Sync>>,
     {
-        if request.uri().path() != self.config.path {
+        let metadata = self
+            .config
+            .metadata
+            .as_ref()
+            .filter(|metadata| request.uri().path() == metadata.path);
+        if metadata.is_none() && request.uri().path() != self.config.path {
             return bare(StatusCode::NOT_FOUND);
         }
-        if request.method() != Method::POST {
+        let wanted = if metadata.is_some() {
+            Method::GET
+        } else {
+            Method::POST
+        };
+        if request.method() != wanted {
             return bare(StatusCode::METHOD_NOT_ALLOWED);
         }
         let headers = request.headers();
@@ -234,17 +264,26 @@ impl Face {
         {
             return bare(StatusCode::FORBIDDEN);
         }
+        // The door's credential is refused by its header name, unread: saying more about a token would let this
+        // face confirm a door token.
+        // maos-control: reach_authority
+        if headers.contains_key(DOOR_ASSERTION_HEADER) {
+            self.door_credentials.fetch_add(1, Ordering::Relaxed);
+            return reply(
+                StatusCode::FORBIDDEN,
+                br#"{"code":"door_credential_on_reach_face"}"#.to_vec(),
+            );
+        }
+        if let Some(metadata) = metadata {
+            return reply(StatusCode::OK, metadata.document.to_string().into_bytes());
+        }
         let bearer = single(headers, "authorization").and_then(|value| {
             let (scheme, token) = value.split_once(' ')?;
             (scheme.eq_ignore_ascii_case("bearer") && !token.trim().is_empty())
                 .then(|| token.trim())
         });
         let Ok(caller) = self.authenticator.authenticate(bearer).await else {
-            let mut response = bare(StatusCode::UNAUTHORIZED);
-            response
-                .headers_mut()
-                .insert(header::WWW_AUTHENTICATE, HeaderValue::from_static("Bearer"));
-            return response;
+            return self.challenge(StatusCode::UNAUTHORIZED, None);
         };
         let Some(_held) = self.gate.enter(&caller.name) else {
             return bare(StatusCode::TOO_MANY_REQUESTS);
@@ -271,10 +310,40 @@ impl Face {
             .dispatch(&caller, &parts.headers, &body.to_bytes())
             .await
         {
+            // A token without the scope the call needs.
+            Some((StatusCode::FORBIDDEN, body)) => self.challenge(
+                StatusCode::FORBIDDEN,
+                body["error"]["data"]["scope"].as_str(),
+            ),
             Some((status, body)) => reply(status, body.to_string().into_bytes()),
             // A notification: accepted, no body.
             None => bare(StatusCode::ACCEPTED),
         }
+    }
+
+    /// The `WWW-Authenticate` challenge of RFC 6750, naming the metadata of RFC 9728 and, for a token that
+    /// verified but lacks a scope, that scope.
+    fn challenge(&self, status: StatusCode, missing_scope: Option<&str>) -> Response<Full<Bytes>> {
+        let mut parts = Vec::new();
+        if let Some(scope) = missing_scope {
+            parts.push("error=\"insufficient_scope\"".to_owned());
+            parts.push(format!("scope=\"{scope}\""));
+        }
+        if let Some(metadata) = &self.config.metadata {
+            parts.push(format!("resource_metadata=\"{}\"", metadata.url));
+        }
+        let value = if parts.is_empty() {
+            "Bearer".to_owned()
+        } else {
+            format!("Bearer {}", parts.join(", "))
+        };
+        let mut response = bare(status);
+        if let Ok(value) = HeaderValue::from_str(&value) {
+            response
+                .headers_mut()
+                .insert(header::WWW_AUTHENTICATE, value);
+        }
+        response
     }
 
     async fn dispatch(&self, caller: &Caller, headers: &HeaderMap, body: &[u8]) -> Option<Answer> {
@@ -363,6 +432,16 @@ impl Face {
                 json!({ "resultType": "complete", "tools": tools(), "ttlMs": 0, "cacheScope": "private" }),
             ),
             "tools/call" => {
+                // The scope comes first: without it nothing about tools or arguments is answered.
+                if !caller.scopes.iter().any(|scope| scope == SCOPE_RUN) {
+                    return Some(error(
+                        StatusCode::FORBIDDEN,
+                        &id,
+                        INVALID_REQUEST,
+                        "insufficient scope",
+                        Some(json!({ "scope": SCOPE_RUN })),
+                    ));
+                }
                 if params.get("name").and_then(Value::as_str) != Some(TOOL_NAME) {
                     return Some(error(
                         StatusCode::OK,
@@ -425,10 +504,6 @@ impl Face {
         ) else {
             return refused(id, "invalid_arguments");
         };
-        // An alias that is not granted and one that does not exist answer alike.
-        if !caller.aliases.iter().any(|alias| alias == agent) {
-            return refused(id, "alias_not_granted");
-        }
         if text.len() > self.config.max_text_bytes {
             return refused(id, "text_too_large");
         }
@@ -437,6 +512,8 @@ impl Face {
         }
         match self.backend.run_task(&caller.name, agent, text, key).await {
             Ok(task) => result(id, task_object(&task)),
+            // An alias that is not granted and one that does not exist answer alike.
+            Err(Refusal::NotGranted) => refused(id, "alias_not_granted"),
             Err(Refusal::QuotaExceeded) => refused(id, "task_quota_exceeded"),
             Err(Refusal::TextTooLarge) => refused(id, "text_too_large"),
             Err(Refusal::KeyReused) => error(

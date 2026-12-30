@@ -25,13 +25,15 @@ impl Default for Limits {
 
 struct State {
     milli_tokens: u64,
-    at: Instant,
+    /// Milliseconds since the gate was made. Whole milliseconds, so requests closer than one lose no refill.
+    at_ms: u64,
     in_flight: u32,
 }
 
 /// Keyed by caller name, which only an authenticated request carries: the map is bounded by the operator's table.
 pub(crate) struct Gate {
     limits: Limits,
+    started: Instant,
     callers: Mutex<HashMap<String, State>>,
 }
 
@@ -44,6 +46,7 @@ impl Gate {
     pub(crate) fn new(limits: Limits) -> Self {
         Self {
             limits,
+            started: Instant::now(),
             callers: Mutex::new(HashMap::new()),
         }
     }
@@ -52,19 +55,19 @@ impl Gate {
     pub(crate) fn enter(&self, caller: &str) -> Option<Held<'_>> {
         let burst = u64::from(self.limits.rate_burst.max(1)) * 1000;
         let mut callers = self.callers.lock().unwrap_or_else(|e| e.into_inner());
-        let now = Instant::now();
+        let now_ms = u64::try_from(self.started.elapsed().as_millis()).unwrap_or(u64::MAX);
         let state = callers.entry(caller.to_owned()).or_insert(State {
             milli_tokens: burst,
-            at: now,
+            at_ms: now_ms,
             in_flight: 0,
         });
         // `rate` tokens a second is `rate` milli-tokens a millisecond.
-        let elapsed = u64::try_from(now.duration_since(state.at).as_millis()).unwrap_or(u64::MAX);
+        let elapsed = now_ms.saturating_sub(state.at_ms);
         state.milli_tokens = elapsed
             .saturating_mul(u64::from(self.limits.rate_per_sec))
             .saturating_add(state.milli_tokens)
             .min(burst);
-        state.at = now;
+        state.at_ms = now_ms;
         if state.milli_tokens < 1000 || state.in_flight >= self.limits.in_flight.max(1) {
             return None;
         }
