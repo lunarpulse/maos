@@ -357,3 +357,12 @@ adr_ref = "ADR-045,ADR-069"
 status = "ratified"
 covered_changes = ["MANIFEST_SCHEMA_VERSION", "CONSENT_SINCE_SCHEMA", "ConsentSection::from_toml_str_at", "AdmissionRefusal::ConsentRecipientUnknown"]
 ratified_at = "2026-11-26"
+
+# Story 38.1 — the single additive bump of Epic 38. Proposed: the operator has not ruled on it, and the story does
+# not land before `status = "ratified"` with its date.
+[[ratification]]
+proposal_id = "38.1-manifest-10-wrapper-3-wit-2.5.0"
+summary = "MANIFEST_SCHEMA_VERSION 9→10 (container class form with [container]; [capabilities.required.inference] and .tool_call); CLI_WRAPPER_SCHEMA_VERSION 2→3 (protocol = acp with [cli_wrapper.acp]); maos:spirit 2.4.0→2.5.0 (inference and tool-call interfaces, spirit-agent world; defined, not served); ABI_VERSION unchanged"
+adr_ref = "ADR-045"
+status = "proposed"
+covered_changes = ["MANIFEST_SCHEMA_VERSION", "CLI_WRAPPER_SCHEMA_VERSION", "CONTAINER_SINCE_SCHEMA", "ACP_SINCE_WRAPPER_SCHEMA", "ContainerSection", "AcpSection", "ModelCapabilities", "AdmissionRefusal::ContainerUnsupported", "maos:spirit@2.5.0"]

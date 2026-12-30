@@ -9,7 +9,7 @@
 - [v2 → v3 Migration](/migrate/v2-to-v3) — what changed at manifest schema version 3
 
 
-*ABI_VERSION = 1 · MANIFEST_SCHEMA_VERSION = 9*
+*ABI_VERSION = 1 · MANIFEST_SCHEMA_VERSION = 10*
 
 
 ## Constants {#maos-spirit-abi-constants}
@@ -93,12 +93,12 @@ constant directly.
 ```rust
 use maos_spirit_abi::MANIFEST_SCHEMA_VERSION;
 
-assert_eq!(MANIFEST_SCHEMA_VERSION, 9);
+assert_eq!(MANIFEST_SCHEMA_VERSION, 10);
 ```
 
 
 ```rust
-pub const MANIFEST_SCHEMA_VERSION: u32 = 9u32;
+pub const MANIFEST_SCHEMA_VERSION: u32 = 10u32;
 ```
 
 ### `MIN_SUPPORTED_MANIFEST_SCHEMA_VERSION` {#maos-spirit-abi-min-supported-manifest-schema-version}
@@ -152,14 +152,14 @@ fn is_version_supported(v: u32) -> bool {
 assert!(is_version_supported(1));  // Oldest supported
 assert!(is_version_supported(2));  // Supported
 assert!(is_version_supported(3));  // Supported
-assert!(is_version_supported(8));  // N-1 — supported
-assert!(is_version_supported(9));  // Current — supported
+assert!(is_version_supported(9));  // N-1 — supported
+assert!(is_version_supported(10)); // Current — supported
 assert!(!is_version_supported(0)); // Below floor — EAbiTooOld
 ```
 
 
 ```rust
-pub const MAX_SUPPORTED_MANIFEST_SCHEMA_VERSION: u32 = 9u32;
+pub const MAX_SUPPORTED_MANIFEST_SCHEMA_VERSION: u32 = 10u32;
 ```
 
 ### `CLI_WRAPPER_SCHEMA_VERSION` {#maos-spirit-abi-cli-wrapper-schema-version}
@@ -170,11 +170,12 @@ A counter separate from [`MANIFEST_SCHEMA_VERSION`]: a Worker manifest has no
 `[class]`, so it carries no ABI triple. An absent
 `[cli_wrapper] manifest_schema_version` means `1`. Schema `2`
 (later-registry-quarantine-closure D-LRQC-04 A) requires `class_name` + `class_version`, the
-Worker's CRL-addressable identity; schema `1` cannot carry them.
+Worker's CRL-addressable identity; schema `1` cannot carry them. Schema `3` (Story 38.1) may declare
+`protocol = "acp"` with `[cli_wrapper.acp]`.
 
 
 ```rust
-pub const CLI_WRAPPER_SCHEMA_VERSION: u32 = 2u32;
+pub const CLI_WRAPPER_SCHEMA_VERSION: u32 = 3u32;
 ```
 
 ### `MIN_SUPPORTED_CLI_WRAPPER_SCHEMA_VERSION` {#maos-spirit-abi-min-supported-cli-wrapper-schema-version}
@@ -193,5 +194,5 @@ with `CliWrapperAdmissionError::ECliWrapperSchemaUnsupported`.
 
 
 ```rust
-pub const MAX_SUPPORTED_CLI_WRAPPER_SCHEMA_VERSION: u32 = 2u32;
+pub const MAX_SUPPORTED_CLI_WRAPPER_SCHEMA_VERSION: u32 = 3u32;
 ```

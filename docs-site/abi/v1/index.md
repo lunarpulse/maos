@@ -8,7 +8,7 @@
 - [Constants](./constants) — `ABI_VERSION` and `MANIFEST_SCHEMA_VERSION` reference
 
 
-*ABI_VERSION = 1 · MANIFEST_SCHEMA_VERSION = 9*
+*ABI_VERSION = 1 · MANIFEST_SCHEMA_VERSION = 10*
 
 `maos-spirit-abi` — wire-stable types ONLY (`#![no_std]`).
 
@@ -43,6 +43,8 @@ All additions are ABI-additive per §8.5 rows 7+8. `ABI_VERSION` remains `1`.
 | `MANIFEST_SCHEMA_VERSION = 7` | Story 20-8 | FR8 contract declarations |
 | `MANIFEST_SCHEMA_VERSION = 8` | Story 21-9 | `[lifecycle.telemetry]` subscription (D-21-9-02 A; schema ratified) |
 | `MANIFEST_SCHEMA_VERSION = 9` | Story 22-9 | `[consent]` floor (D-22-9-04 A; ratification proposed) |
+| `MANIFEST_SCHEMA_VERSION = 10` | Story 38.1 | `container` form and the two model tables of `[capabilities.required]` (ratification proposed) |
+| `CLI_WRAPPER_SCHEMA_VERSION = 3` | Story 38.1 | `protocol = "acp"` with `[cli_wrapper.acp]` (ratification proposed) |
 
 ## Modules {#maos-spirit-abi-modules}
 | Module | Description | Introduced |
