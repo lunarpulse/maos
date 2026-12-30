@@ -170,10 +170,6 @@ const RELEASE_READY_EXCLUDED: &[(&str, &str)] = &[
         "merge hygiene (plan section 4): per-binary time budget over the workspace junit; flaky (10 red runs)",
     ),
     (
-        "multi-provider-drift-tests",
-        "merge path (plan section 4): xtask unit tests of the drift checker, which workspace-test-suite also runs; no registry row",
-    ),
-    (
         "check-env-contract",
         "merge hygiene (plan section 4): maos-bin env registry over committed files; a step of xtask-gates",
     ),
@@ -970,7 +966,6 @@ jobs:
                 "check-test-cost",
                 "check-test-cost-vectors",
                 "fuzz-build",
-                "multi-provider-drift-tests",
             ]
         );
         assert!(RELEASE_READY_EXCLUDED
