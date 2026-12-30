@@ -167,3 +167,14 @@ dual_read = [["python3", "crates/maos-eval/fixtures/reach-words-v1/generate.py",
 golden = "reach-words-v1"
 subject_patterns = ['^\w+\((?:pch/|epic-)?39\.[1-9](?:-?[A-Za-z][A-Za-z0-9]*)?\)!?:']
 implementation_paths = ["crates/maos-reach/"]
+
+# E39 story 39.4 — how this Host issues its own Agent Card: form, epoch and key rotation.
+[[fixture]]
+id = "reach-cards-issue-v1"
+family = "reach-cards-issue"
+version = 1
+path = "crates/maos-eval/fixtures/reach-cards-issue-v1"
+manifest = "manifest.json"
+tree_sha256 = "8bac44e6916bdc733ecd09f350afc0e8143a118aa220a71fb073170c56155d00"
+state = "frozen"
+dual_read = [["python3", "crates/maos-eval/fixtures/reach-cards-issue-v1/generate.py", "--check"]]
