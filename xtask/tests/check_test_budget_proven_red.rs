@@ -94,14 +94,29 @@ fn a_binary_under_its_budget_is_green() {
 }
 
 #[test]
-fn a_planted_31_second_test_in_an_unbudgeted_binary_reds() {
+fn a_binary_over_its_budget_warns_and_a_runaway_one_reds() {
+    // Up to twice the 30 s budget is runner speed: said, not blocking.
+    for seconds in [31.0, 60.0] {
+        let report = audit(
+            &plain(),
+            parse_junit(&junit("fast::suite", &[seconds])).unwrap(),
+        );
+        assert!(report.findings.is_empty(), "{:#?}", report.findings);
+        assert_eq!(report.warnings.len(), 1, "{:#?}", report.warnings);
+        assert!(
+            report.warnings[0].starts_with(&format!("fast::suite took {seconds:.3} s")),
+            "{:#?}",
+            report.warnings
+        );
+    }
     let report = audit(
         &plain(),
-        parse_junit(&junit("fast::suite", &[0.2, 31.0])).unwrap(),
+        parse_junit(&junit("fast::suite", &[0.2, 60.0])).unwrap(),
     );
+    assert!(report.warnings.is_empty(), "{:#?}", report.warnings);
     assert_eq!(report.findings.len(), 1, "{:#?}", report.findings);
     assert!(
-        report.findings[0].starts_with("fast::suite took 31.200 s"),
+        report.findings[0].starts_with("fast::suite took 60.200 s"),
         "{:#?}",
         report.findings
     );
@@ -114,9 +129,10 @@ fn an_exception_with_reason_and_owner_raises_only_its_binary() {
         parse_junit(&junit("slow::daemon", &[40.0])).unwrap(),
     );
     assert!(report.findings.is_empty(), "{:#?}", report.findings);
+    assert!(report.warnings.is_empty(), "{:#?}", report.warnings);
     let report = audit(
         &register(),
-        parse_junit(&junit("slow::daemon", &[46.0])).unwrap(),
+        parse_junit(&junit("slow::daemon", &[91.0])).unwrap(),
     );
     assert!(
         report.findings[0].contains("budget 45.000 s"),
@@ -127,7 +143,7 @@ fn an_exception_with_reason_and_owner_raises_only_its_binary() {
 
 #[test]
 fn the_budget_is_the_sum_of_test_times_not_the_span() {
-    // Two 20 s tests that ran together: span 20 s, Σ 40 s — red on Σ, whatever
+    // Two 20 s tests that ran together: span 20 s, Σ 40 s — over budget on Σ, whatever
     // the scheduler did.
     let parallel = parse_junit(&junit("x::y", &[20.0, 20.0])).unwrap();
     assert!((parallel[0].span_seconds - 20.0).abs() < 1e-6);
@@ -135,11 +151,11 @@ fn the_budget_is_the_sum_of_test_times_not_the_span() {
     let report = audit(&plain(), parallel);
     assert!(
         report
-            .findings
+            .warnings
             .iter()
             .any(|f| f.starts_with("x::y took 40.000 s")),
         "{:#?}",
-        report.findings
+        report.warnings
     );
     // The same tests back to back: span 40 s, Σ unchanged.
     let serial = format!(
@@ -156,15 +172,19 @@ fn the_budget_is_the_sum_of_test_times_not_the_span() {
 fn the_suite_total_is_budgeted() {
     let mut tight = plain();
     tight.total_seconds = 10.0;
-    let report = audit(&tight, parse_junit(&junit("fast::suite", &[11.0])).unwrap());
-    assert!(
-        report
-            .findings
+    let over = |seconds| {
+        audit(
+            &tight,
+            parse_junit(&junit("fast::suite", &[seconds])).unwrap(),
+        )
+    };
+    let total = |found: &[String]| {
+        found
             .iter()
-            .any(|f| f.contains("exceeds total_seconds 10.000")),
-        "{:#?}",
-        report.findings
-    );
+            .any(|f| f.contains("exceeds total_seconds 10.000"))
+    };
+    assert!(total(&over(11.0).warnings) && over(11.0).findings.is_empty());
+    assert!(total(&over(21.0).findings));
 }
 
 #[test]

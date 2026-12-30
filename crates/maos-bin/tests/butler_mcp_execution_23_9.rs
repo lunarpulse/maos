@@ -1855,7 +1855,13 @@ fn late_resolver(oauth: bool, cancelled: bool) {
         paused_rt().block_on(async {
             let (dispatcher, scb) = (rig.dispatcher.clone(), Arc::clone(&rig.scb));
             let task = tokio::spawn(async move { dispatcher.fire_on_idle_scoped(&scb).await });
-            until_async("a lookup to be parked", || lookups.arrived() >= 1).await;
+            // Both workers must have minted before the wall: one parked lookup says nothing
+            // about the other worker, which the wall would then stop before its mint.
+            until_async(
+                "a lookup to be parked and both workers to have minted",
+                || lookups.arrived() >= 1 && rig.world.mints() >= 2,
+            )
+            .await;
             tokio::time::advance(Duration::from_secs(3600)).await;
             let outcome = task.await.unwrap();
             assert!(
