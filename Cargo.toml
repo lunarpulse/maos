@@ -102,6 +102,15 @@ opt-level = 3
 [profile.dev.package.sha2]
 opt-level = 3
 
+# SQLite is C, and at opt-level 0 it is compiled `-O0`. Most suites open a Transparency Log per case
+# (`spirit_eval_protocol_28_1` spent about a quarter of its time in it). `ring` signs every capability
+# token and is C for the same reason. Dev/test only.
+[profile.dev.package.libsqlite3-sys]
+opt-level = 3
+
+[profile.dev.package.ring]
+opt-level = 3
+
 # Story 22-7 (E55): the Wasmtime/Cranelift COMPILER, compiled optimised in dev/test. `maos-wasm-runner`
 # compiles the component on every start (the `cache` feature is excluded, see maos-wasm-host/Cargo.toml).
 # The shipped componentized-JS domain Spirit (examples/incident-triage-ts, 12.6 MB) took 179 s to compile on
