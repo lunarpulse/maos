@@ -871,13 +871,15 @@ owner = "E43"
 [[control]]
 id = "task_restore_check"
 title = "A task store and a log restored out of step"
-guards = "At boot, before anything is imported or recovered, the store is judged against the log's claims (E43 story 43.11): a claim the store cannot account for (a store older than the log), a marker with no claim on a task whose claims are not retiring (a log older than the store), a store id the log or the sidecar marker does not name, a missing database and a missing sealing key each refuse. `maosctl backup` writes a generation manifest over the store, the log, the signer state and the segment registry, and `backup restore` checks every field and the key custody before it writes anything."
+guards = "At boot, before anything is imported or recovered, the store is judged against the log's claims (E43 story 43.11): a claim the store cannot account for (a store older than the log), a store commit below the one the log recorded before a task was delivered or an erasure was reported complete, a marker with no claim on a task whose claims are not retiring (a log older than the store), a store id the log or the sidecar marker does not name, a missing database and a missing sealing key each refuse. `maosctl backup` writes a generation manifest over the store, the log, the signer state and the segment registry, and `backup restore` checks every field and the key custody before it writes anything."
 failure_mode = "closed"
 undecidable = "Claims that cannot be read refuse task intake. A daemon does not start over an out-of-step store: it exits 78 naming task_store_out_of_step and creates no empty store."
 codes = ["task_store_out_of_step"]
 tests = [
   "crates/maos-bin/tests/task_restore_43_11.rs::mismatched_generation_fences_start",
   "crates/maos-bin/tests/task_restore_43_11.rs::a_consistent_backup_restores_and_a_mismatch_is_refused_by_name",
+  "crates/maos-bin/tests/task_lifetimes_43.rs::a_store_put_back_to_before_a_dispatch_does_not_start",
+  "crates/maos-bin/tests/task_lifetimes_43.rs::a_store_put_back_to_before_a_forget_does_not_start",
 ]
 fault_injection = [
   "crates/maos-bin/tests/task_restore_43_11.rs::mismatched_generation_fences_start",

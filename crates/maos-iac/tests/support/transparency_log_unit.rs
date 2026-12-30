@@ -453,10 +453,12 @@ fn approval_log_is_distinct_table() {
             "transparency_log_segments",
             // Story 43.4 — one claim per accepted or ended task row, so the row is appended once.
             "transparency_log_task_events",
+            // Epic 43 retrospective A2 — how far each task store had come; one row per store.
+            "transparency_log_task_stores",
             // Story 36.6-B — the principals of an unfinished uninstall; deleted by its terminal row.
             "uninstall_open"
         ],
-        "expected exactly sixteen tables"
+        "expected exactly seventeen tables"
     );
 
     // 2. No foreign keys on transparency_log

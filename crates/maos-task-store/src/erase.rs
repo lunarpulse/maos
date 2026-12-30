@@ -103,6 +103,8 @@ impl TaskStore {
                         params![task_id, until],
                     )
                     .map_err(db)?;
+                    // A new commit, so a copy taken before the erasure is recognisably older.
+                    crate::intake::advance(tx, &task_id)?;
                 } else {
                     end_erased(tx, &task_id, now, until)?;
                     intent.ended_live.push(task_id.clone());

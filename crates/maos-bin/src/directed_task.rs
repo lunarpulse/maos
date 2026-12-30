@@ -446,6 +446,9 @@ pub trait TaskHost: Send + Sync {
     /// The `store_opened` claim naming `store_id`: written at the first open and backfilled for a store an
     /// earlier build opened; a repeat inserts nothing.
     fn write_store_opened(&self, store_id: &str) -> Result<RowWrite, RowError>;
+    /// Record in the log that the store `store_id` has durably committed `commit_seq`; the record only rises. A later
+    /// start refuses a store that is behind it.
+    fn raise_store_generation(&self, store_id: &str, commit_seq: i64) -> Result<(), RowError>;
     /// Retirement step 2 for `task_id`: delete its claims, release their bytes and write the metadata row, in one
     /// log transaction. The number of claims deleted; `0` for a repeat.
     fn retire_claims(&self, task_id: &str, spirit_id: &str) -> Result<usize, RowError>;
@@ -1336,17 +1339,22 @@ impl DirectedTasks {
             // The dispatch marker is committed and synced before the router (installed Spirits) or `handle_task`
             // (native Mira) is called. It, and never a log row or the frame-id index, is the evidence that this
             // attempt may have been dispatched: a failure to commit it dispatches nothing.
-            let marked = match self.store() {
-                Ok(store) => store.mark_dispatching(&task_id, &attempt_id),
-                Err(error) => Err(error),
-            };
+            // The log then records how far the store has come, so this store put back to before the marker does not
+            // start: it would deliver the task again.
+            let marked = self.store().and_then(|store| {
+                let marked = store.mark_dispatching(&task_id, &attempt_id)?;
+                if marked {
+                    self.record_generation(store)?;
+                }
+                Ok(marked)
+            });
             if !matches!(marked, Ok(true)) {
                 self.finish(
                     spirit_id,
                     &task_id,
                     &attempt_id,
                     started_ns,
-                    refused("the dispatch marker could not be committed"),
+                    refused("the dispatch could not be recorded"),
                 );
                 continue;
             }
@@ -1760,6 +1768,17 @@ impl DirectedTasks {
         Ok(())
     }
 
+    /// Record in the log how far the store has come.
+    fn record_generation(&self, store: &TaskStore) -> Result<(), StoreError> {
+        self.host
+            .raise_store_generation(store.store_id(), store.commit_seq()?)
+            .map_err(|error| {
+                StoreError::Unavailable(format!(
+                    "the log did not record the task store's generation: {error}"
+                ))
+            })
+    }
+
     fn clear_running(&self, spirit_id: &str, task_id: &str) {
         let mut inner = self.lock();
         if let Some(slot) = inner.spirits.get_mut(spirit_id) {
@@ -1974,6 +1993,26 @@ impl TaskLog {
             "task.store:opened",
             &serde_json::json!({ "store_id": store_id }),
         )
+    }
+
+    /// Record that the task store `store_id` has durably committed `commit_seq`.
+    ///
+    /// # Errors
+    /// [`RowError::Unavailable`].
+    pub fn raise_store_generation(&self, store_id: &str, commit_seq: i64) -> Result<(), RowError> {
+        self.log
+            .raise_store_generation(store_id, commit_seq)
+            .map_err(|error| RowError::Unavailable(error.to_string()))
+    }
+
+    /// The newest commit the log knows of the task store `store_id`.
+    ///
+    /// # Errors
+    /// The log cannot be read.
+    pub fn store_generation(&self, store_id: &str) -> Result<Option<i64>, String> {
+        self.log
+            .store_generation(store_id)
+            .map_err(|error| error.to_string())
     }
 
     /// Retirement step 2 for `task_id`: the claims go, their bytes are released and `task.<id>:claims_retired` is
@@ -2283,6 +2322,9 @@ impl TaskHost for KernelTaskHost {
 
     fn write_store_opened(&self, store_id: &str) -> Result<RowWrite, RowError> {
         self.log.write_store_opened(store_id)
+    }
+    fn raise_store_generation(&self, store_id: &str, commit_seq: i64) -> Result<(), RowError> {
+        self.log.raise_store_generation(store_id, commit_seq)
     }
 
     fn retire_claims(&self, task_id: &str, spirit_id: &str) -> Result<usize, RowError> {

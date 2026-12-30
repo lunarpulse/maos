@@ -57,6 +57,7 @@ struct LogHost {
     fail_accepted: AtomicBool,
     uncertain_accepted: AtomicBool,
     fail_terminal: AtomicBool,
+    fail_generation: AtomicBool,
     /// The halt the kernel recorded on the Spirit during the turn.
     halt: Mutex<Option<TaskHalt>>,
     /// The resolution the decision log holds for any halt.
@@ -72,6 +73,7 @@ impl LogHost {
             fail_accepted: AtomicBool::new(false),
             uncertain_accepted: AtomicBool::new(false),
             fail_terminal: AtomicBool::new(false),
+            fail_generation: AtomicBool::new(false),
             halt: Mutex::new(None),
             decision: Mutex::new(None),
         })
@@ -117,6 +119,12 @@ impl TaskHost for LogHost {
     }
     fn write_store_opened(&self, store_id: &str) -> Result<RowWrite, RowError> {
         self.log.write_store_opened(store_id)
+    }
+    fn raise_store_generation(&self, store_id: &str, commit_seq: i64) -> Result<(), RowError> {
+        if self.fail_generation.load(Ordering::SeqCst) {
+            return Err(RowError::Unavailable("the log refused the record".into()));
+        }
+        self.log.raise_store_generation(store_id, commit_seq)
     }
     fn retire_claims(&self, task_id: &str, _spirit_id: &str) -> Result<usize, RowError> {
         self.log.retire_claims(task_id, 0)
@@ -341,6 +349,76 @@ fn append_error_fails_task_and_never_delivers() {
     assert_eq!(healthy.rows(&format!("task.{id}:failed")), 1);
 }
 
+/// Epic 43 retrospective A2: at the moment of the delivery the log knows the store as it is with the dispatch marker,
+/// so the store put back to before the marker is refused at the next start.
+#[test]
+fn the_log_knows_the_stores_generation_before_the_delivery() {
+    struct Seen {
+        store: Arc<TaskStore>,
+        adapter: Arc<TransparencyLogAdapter>,
+        at_delivery: Mutex<Option<(i64, Option<i64>)>>,
+    }
+    impl TaskRunner for Seen {
+        fn run(
+            &self,
+            _: [u8; 16],
+            text: &str,
+            _: Option<&maos_control::Assertion>,
+        ) -> Result<String, RunFailure> {
+            *self.at_delivery.lock().unwrap() = Some((
+                self.store.commit_seq().unwrap(),
+                self.adapter
+                    .store_generation(self.store.store_id())
+                    .unwrap(),
+            ));
+            Ok(text.to_owned())
+        }
+    }
+    let world = World::new();
+    let host = world.host();
+    let tasks = DirectedTasks::new(
+        host.clone(),
+        TaskStoreState::Open(Arc::clone(&world.store)),
+        TaskLimits::default(),
+    );
+    let seen = Arc::new(Seen {
+        store: Arc::clone(&world.store),
+        adapter: Arc::clone(&world.adapter),
+        at_delivery: Mutex::new(None),
+    });
+    tasks.register("probe", seen.clone());
+    let accepted = tasks
+        .accept(&operator(), "probe", "hello", None, None)
+        .expect("accept");
+    finished(&tasks, &accepted.task_id);
+    let (store, log) = seen.at_delivery.lock().unwrap().expect("delivered");
+    assert_eq!(log, Some(store));
+}
+
+/// Epic 43 retrospective A2: a log that cannot record the store's generation stops the delivery, and keeps an erasure
+/// pending, because a later start could not recognise the older store.
+#[test]
+fn a_generation_that_cannot_be_recorded_delivers_nothing_and_completes_no_erasure() {
+    let world = World::new();
+    let host = world.host();
+    let (tasks, turns) = world.boot(&host);
+    host.fail_generation.store(true, Ordering::SeqCst);
+    let accepted = tasks
+        .accept(&operator(), "probe", "never delivered", None, None)
+        .expect("accept");
+    let record = finished(&tasks, &accepted.task_id);
+    assert_eq!(record.state, TaskState::Failed);
+    assert_eq!(turns.runs.load(Ordering::SeqCst), 0);
+
+    let actor = record.actor;
+    let report = tasks.erase_actor(&actor).expect("the intent commits");
+    assert_eq!(report.pending, vec![accepted.task_id.clone()]);
+    assert!(report.erased.is_empty());
+    host.fail_generation.store(false, Ordering::SeqCst);
+    let report = tasks.erase_actor(&actor).expect("the retry");
+    assert_eq!(report.erased, vec![accepted.task_id]);
+}
+
 /// R5 (uncertain claim table): whether the row exists is not known, so nothing is inserted and the task is never
 /// delivered; the caller is told the truth (the task is ended `accept_audit_unavailable`, not "nothing was queued"),
 /// and a release cannot queue it.
@@ -398,6 +476,9 @@ fn a_marker_that_cannot_be_set_ends_the_task_and_it_never_runs() {
         }
         fn write_store_opened(&self, s: &str) -> Result<RowWrite, RowError> {
             self.0.write_store_opened(s)
+        }
+        fn raise_store_generation(&self, store_id: &str, commit_seq: i64) -> Result<(), RowError> {
+            self.0.raise_store_generation(store_id, commit_seq)
         }
         fn retire_claims(&self, t: &str, s: &str) -> Result<usize, RowError> {
             self.0.retire_claims(t, s)

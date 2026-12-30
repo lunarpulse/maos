@@ -136,6 +136,9 @@ impl TaskHost for LogHost {
     fn write_store_opened(&self, store_id: &str) -> Result<RowWrite, RowError> {
         self.log.write_store_opened(store_id)
     }
+    fn raise_store_generation(&self, store_id: &str, commit_seq: i64) -> Result<(), RowError> {
+        self.log.raise_store_generation(store_id, commit_seq)
+    }
 
     fn retire_claims(&self, task_id: &str, _spirit_id: &str) -> Result<usize, RowError> {
         self.log.retire_claims(task_id, PID)

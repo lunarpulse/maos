@@ -46,6 +46,19 @@ CREATE TRIGGER IF NOT EXISTS transparency_log_task_events_retire_only
     BEGIN SELECT RAISE(ABORT, 'a task event claim is deleted only by the retirement path'); END;
 ";
 
+/// How far each task store had come when the log last heard of it: one row per store, which only rises. It outlives
+/// every claim, so a store put back to an earlier point is known however long ago its tasks' claims retired.
+const STORES_SQL: &str = "\
+CREATE TABLE IF NOT EXISTS transparency_log_task_stores (
+    store_id   TEXT    NOT NULL PRIMARY KEY,
+    commit_seq INTEGER NOT NULL
+) WITHOUT ROWID;
+CREATE TRIGGER IF NOT EXISTS transparency_log_task_stores_only_rise
+    BEFORE UPDATE ON transparency_log_task_stores
+    WHEN NEW.store_id IS NOT OLD.store_id OR NEW.commit_seq < OLD.commit_seq
+    BEGIN SELECT RAISE(ABORT, 'the recorded generation of a task store never falls'); END;
+";
+
 /// What a claim costs the evidence counter beyond its column bytes: with the counter's own 8 bytes of row overhead
 /// the claim is charged its columns plus 48 bytes (the contract's figure for the claim table's per-row cost).
 pub const CLAIM_OVERHEAD_BYTES: i64 = 40;
@@ -55,7 +68,8 @@ pub const CLAIM_OVERHEAD_BYTES: i64 = 40;
 /// [`register_writer_for_memory`].
 pub(super) fn ensure_claims(conn: &Connection) -> rusqlite::Result<()> {
     widen_claim_kinds(conn)?;
-    conn.execute_batch(CLAIMS_SQL)
+    conn.execute_batch(CLAIMS_SQL)?;
+    conn.execute_batch(STORES_SQL)
 }
 
 /// A log written before `halt_resolved` existed holds the claim table with a narrower `CHECK`, which SQLite cannot
@@ -364,6 +378,48 @@ impl TransparencyLogAdapter {
             .and_then(|rows| rows.collect::<Result<Vec<_>, _>>())
             .map_err(|_| TaskLogError::ClaimsUnreadable)?;
         Ok(claims)
+    }
+
+    /// Record that the task store `store_id` has committed `commit_seq`. A lower number than the one held changes
+    /// nothing. Call it only for a commit that is already durable in the store.
+    ///
+    /// # Errors
+    /// [`TaskLogError::WriteFailed`].
+    pub fn raise_store_generation(
+        &self,
+        store_id: &str,
+        commit_seq: i64,
+    ) -> Result<(), TaskLogError> {
+        let _gate = self.gate();
+        let inner = self.inner.lock();
+        let _rank = maos_tlog::erasure_lock::held(maos_tlog::erasure_lock::Rank::Inner);
+        inner
+            .conn
+            .execute(
+                "INSERT INTO transparency_log_task_stores (store_id, commit_seq) VALUES (?1, ?2)
+                 ON CONFLICT (store_id) DO UPDATE SET commit_seq = excluded.commit_seq
+                 WHERE excluded.commit_seq > commit_seq",
+                params![store_id, commit_seq],
+            )
+            .map(|_| ())
+            .map_err(|_| TaskLogError::WriteFailed)
+    }
+
+    /// The highest commit the log knows of the task store `store_id`; `None` when it knows none.
+    ///
+    /// # Errors
+    /// [`TaskLogError::ClaimsUnreadable`].
+    pub fn store_generation(&self, store_id: &str) -> Result<Option<i64>, TaskLogError> {
+        self.inner
+            .lock()
+            .conn
+            .query_row(
+                "SELECT commit_seq FROM transparency_log_task_stores WHERE store_id = ?1",
+                [store_id],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(|_| TaskLogError::ClaimsUnreadable)
     }
 
     /// Step 2 of claim retirement: in one transaction delete every claim of `task_id`, release exactly the bytes

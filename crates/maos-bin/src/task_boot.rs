@@ -221,13 +221,7 @@ pub fn open_and_import(
     };
     // Before anything is written: a store and a log that were not restored together start nothing.
     if let Some(log) = log {
-        let judged = log
-            .claims()
-            .map_err(|why| {
-                StoreError::Unavailable(format!("the log's claims could not be read: {why}"))
-            })
-            .and_then(|claims| store.out_of_step(&claims));
-        match judged {
+        match judge(&store, log) {
             Ok(None) => {}
             Ok(Some(why)) => return refused(StoreError::OutOfStep(why), custody),
             Err(error) => return refused(error, custody),
@@ -250,6 +244,26 @@ pub fn open_and_import(
         }
         Err(error) => refused(error, custody),
     }
+}
+
+/// Whether the store and the log are out of step. The generation is asked first: it says which of the two is the older
+/// one even when the claims that differ have retired.
+fn judge(store: &TaskStore, log: &TaskLog) -> Result<Option<String>, StoreError> {
+    let unread = |what: &str, why: String| {
+        StoreError::Unavailable(format!("{what} could not be read: {why}"))
+    };
+    let recorded = log
+        .store_generation(store.store_id())
+        .map_err(|why| unread("the log's record of the task store", why))?;
+    if let Some(recorded) = recorded {
+        if let Some(why) = store.older_than(recorded)? {
+            return Ok(Some(why));
+        }
+    }
+    let claims = log
+        .claims()
+        .map_err(|why| unread("the log's claims", why))?;
+    store.out_of_step(&claims)
 }
 
 /// Import every `task.<id>:accepted` row after the stored log position whose task the store does not hold,

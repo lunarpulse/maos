@@ -25,6 +25,34 @@ struct Row {
 }
 
 impl TaskStore {
+    /// The newest commit of this store. It never goes backwards in the life of a store.
+    ///
+    /// # Errors
+    /// The store is fenced or cannot be read.
+    pub fn commit_seq(&self) -> Result<i64, StoreError> {
+        self.fence.check()?;
+        self.lock()
+            .query_row(
+                "SELECT COALESCE(MAX(commit_seq), 0) FROM ledger",
+                [],
+                |row| row.get(0),
+            )
+            .map_err(db)
+    }
+
+    /// Whether this store is older than `recorded`, the newest commit the log knows of it: it was put back to an
+    /// earlier point. The log records a commit before a task is delivered and before an erasure is complete, so
+    /// such a store could run a delivered task again or show an erased answer.
+    ///
+    /// # Errors
+    /// The store cannot be read.
+    pub fn older_than(&self, recorded: i64) -> Result<Option<String>, StoreError> {
+        let held = self.commit_seq()?;
+        Ok((held < recorded).then(|| {
+            format!("the task store is older than the log: it is at commit {held}, the log knows of {recorded}")
+        }))
+    }
+
     /// What is out of step between this store and the `claims` of the log, as `(task id, claim kind)` pairs; the
     /// claim of a store names it `store:<id>`. `None` is in step.
     ///

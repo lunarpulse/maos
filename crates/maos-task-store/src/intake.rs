@@ -573,6 +573,19 @@ pub(crate) fn next_seq(tx: &Transaction<'_>) -> Result<i64, StoreError> {
     .map_err(db)
 }
 
+/// Give `task_id` the next commit sequence, for a change that alters neither its state nor its outcome.
+pub(crate) fn advance(tx: &Transaction<'_>, task_id: &str) -> Result<(), StoreError> {
+    let seq = next_seq(tx)?;
+    for table in ["task", "ledger"] {
+        tx.execute(
+            &format!("UPDATE {table} SET commit_seq = ?2 WHERE task_id = ?1"),
+            params![task_id, seq],
+        )
+        .map_err(db)?;
+    }
+    Ok(())
+}
+
 fn load(tx: &Transaction<'_>, task_id: &str) -> Result<Option<TaskView>, StoreError> {
     tx.query_row(
         &format!("SELECT {VIEW_COLUMNS} FROM task WHERE task_id = ?1"),
