@@ -1,3 +1,8 @@
+---
+title: "The release journey proves OKR-2 Good on a real Host against an independent witness, with E36's journey and fixture still green"
+ticket: 10
+status: done
+---
 # 37.10 — build record
 
 ## Built

@@ -1,3 +1,8 @@
+---
+title: "The anchor golden set, the pin of E36's fixture and the fixture-unchanged gate exist before any code"
+ticket: 0
+status: done
+---
 # 37.0 — build record
 
 ## Built
