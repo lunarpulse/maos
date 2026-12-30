@@ -3,7 +3,7 @@ title: 'pch/43.8 A restart gives every acknowledged task an outcome, whatever ru
 type: feature
 ticket: 8
 created: '2026-12-28'
-status: in-review
+status: done
 baseline_revision: 'ffee91be'
 route: full
 risk: high

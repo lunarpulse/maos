@@ -3,7 +3,7 @@ title: 'pch/43.4 Recovery writes one acceptance row before any delivery, and cla
 type: feature
 ticket: 4
 created: '2026-12-25'
-status: in-review
+status: done
 baseline_revision: 'f6535cdb'
 route: full
 risk: high

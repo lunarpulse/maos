@@ -1,3 +1,11 @@
+---
+title: 'pch/43.14 The crash report, the policy tool and the pinned solver are release subjects'
+type: feature
+ticket: 14
+created: '2026-12-28'
+status: done
+---
+
 # 43.14 — build record
 
 ## Built
@@ -27,11 +35,19 @@ The deb `control` file is unchanged: the licence ships as `debian/copyright`.
 E36's release evidence now counts six programs and the solver per target (21 binary-class subjects, not 15), the
 inventory takes a `vendored` field, and there is one more recipe subject.
 
-## Open for the operator before a tag
+## Decided by the operator before a tag: cvc5's LGPL libraries (2026-12-30)
 
-The pinned cvc5 is a static build that links GMP (LGPL-3.0) and libstdc++ (GPL-3.0 with the runtime exception).
-The packages ship cvc5's `COPYING` and the upstream archive digests. Whether that meets the LGPL's terms for a
-statically linked redistribution is a legal decision, not made here.
+Option A: ship the licence texts and the sources. The pinned cvc5 links GMP and LibPoly (LGPL-3.0), and its Linux
+executables are fully static, so they also contain glibc (LGPL-2.1 or later), which the first record missed.
+
+- Every release carries `maos-cvc5-sources.tar`: the source of cvc5 and of each linked library, the licence texts and
+  relink instructions. `scripts/policy-toolchain.sh bundle-sources` builds it from the digests in `pins.json`; assembly
+  refuses a release without it.
+- Every package installs all the licence texts and the address of that file, not cvc5's `COPYING` alone.
+- Followed once from the bundle, with no network and a changed GMP: cvc5 linked with the changed library and solved a
+  problem (x86-64, without line editing). The glibc instructions were not run.
+
+This is not legal advice. Whether it meets each licence for a commercial distribution is for a lawyer.
 
 ## Review
 

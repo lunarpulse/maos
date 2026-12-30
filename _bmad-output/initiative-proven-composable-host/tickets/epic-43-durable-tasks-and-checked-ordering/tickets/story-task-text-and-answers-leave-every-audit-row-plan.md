@@ -3,7 +3,7 @@ title: 'pch/43.7 Task text and answers leave every audit row'
 type: feature
 ticket: 7
 created: '2026-12-28'
-status: in-review
+status: done
 baseline_revision: '6c6c673b'
 route: full
 risk: high

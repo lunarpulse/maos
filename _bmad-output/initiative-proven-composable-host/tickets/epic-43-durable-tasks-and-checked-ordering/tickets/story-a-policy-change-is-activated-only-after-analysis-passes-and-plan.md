@@ -3,7 +3,7 @@ title: 'pch/43.13 A policy change is activated only after analysis passes, and a
 type: feature
 ticket: 13
 created: '2026-12-25'
-status: built
+status: done
 baseline_revision: '0f6d3c2d'
 route: full
 route_source: auto
