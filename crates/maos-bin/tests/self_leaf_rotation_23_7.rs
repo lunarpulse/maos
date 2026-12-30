@@ -166,8 +166,7 @@ async fn t_23_7_w1_alternate_holder_recovers_on_the_next_existing_pull_after_con
         "X serves its current (rotated) leaf"
     );
     // Y holds v2 on disk. Its pin for P carries a nonce P will NOT present (P→Y needs consent);
-    // its pins for Q and the rotated X are exact. It starts right before P, so the two 15 s
-    // sweeps stay one boot apart and never run together (step 3 needs them apart).
+    // its pins for Q and the rotated X are exact.
     let mut daemon_y = start(
         &y,
         &y.id,
@@ -183,6 +182,9 @@ async fn t_23_7_w1_alternate_holder_recovers_on_the_next_existing_pull_after_con
     // invalidate P's pin for Y, and P could never dial Y again. Until step 1 the route to P is
     // closed; from then on Y's own pin for P is invalidated, so Y cannot dial P before consent.
     p.relay.sever(true);
+    // Each daemon sweeps every 15 s from its own start, so this gap is how long step 3 has between
+    // Y's sweep and P's. One daemon boot (about one POLL) is too short: a poll then sees both.
+    tokio::time::sleep(Duration::from_secs(5)).await;
     // P is stale at v1: it pins the RETIRED X leaf, with X's live nonce, and a wrong nonce for Y.
     let mut daemon_p = start(
         &p,

@@ -3,7 +3,7 @@ title: 'pch/43.12 The policy toolchain is pinned and proven offline against the 
 type: feature
 ticket: 12
 created: '2026-12-25'
-status: in-review
+status: done
 baseline_revision: '8d612b19'
 route: full
 route_source: auto

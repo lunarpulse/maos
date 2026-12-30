@@ -1,7 +1,8 @@
 # Epic 43 release journey (story 43.15)
 
 Run on commit `65de259b` with `packaging/okr-inputs.sh`, on one Linux x86-64 workstation, 2026-12-28. The report
-it wrote says every section passed. **This record is not accepted until the operator accepts it.**
+it wrote says every section passed. **Accepted by the operator on 2026-12-30**, with the limits below; OKR-1 reads
+Good.
 
 ## Crash suite
 
@@ -37,8 +38,7 @@ Outcomes: 31 completed, 1 halted, 18 failed with a typed reason (7 `interrupted_
   with the model and trace checks: every declared boundary reached, the model checked, the event order of the
   suite checked against it.
 - **OKR-1:** all seven holes are closed and their legs pass, which is the Good band. Whether the seven witnesses
-  amount to "held by fault injection in CI", the Excellent band, is the operator's reading; this record does not
-  claim it.
+  amount to "held by fault injection in CI", the Excellent band, was not ruled; this record does not claim it.
 
 ## Limits
 

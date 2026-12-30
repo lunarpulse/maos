@@ -16,17 +16,24 @@ the direct closure of the tool; `cargo tree -p maos-policy-check` prints the ful
 | `cedar-policy-symcc` | 0.10.0 | Apache-2.0 | `license = "Apache-2.0"` in the packaged `Cargo.toml` |
 | cvc5 | 1.3.1 (`git ea1b484`, GCC 11.4.0, built 2025-09-24) | modified BSD (BSD-3-Clause) | `COPYING` in the release zip (sha256 `80db70e4356d36d724054e06c1926846bbf8902f7ef7d0809dbc733cb3e123e2`) |
 
-The cvc5 executable is **not** linked into any MAOS binary and is **not** redistributed by MAOS:
-the operator provisions it from the release named in `pins.json`, and `policy-check` runs it
-as a child process after checking its digest. The pinned build is the static **non-GPL** zip
+The cvc5 executable is **not** linked into any MAOS binary: `maos-policy-check` runs it as a child process
+after checking its digest. MAOS **does** redistribute it, unmodified: each release carries `maos-cvc5-<target>`
+and the deb, rpm, AUR and Homebrew packages install it. Decided by the operator on 2026-12-30: every release
+therefore also carries `maos-cvc5-sources.tar` (the sources of cvc5 and the libraries below, the licence texts
+and relink instructions, `packaging/licenses/cvc5-RELINK.md`), and every package installs all the licence texts.
+Whether this meets each licence for a given use is a question for a lawyer; this file records what is shipped.
+
+The pinned build is the static **non-GPL** zip
 (`--show-config`: `glpk: no`, `cryptominisat: no`, `kissat: no`, `gmp: yes`, `poly: yes`,
 `editline: yes`; run on the x86_64 executable only, the arm64 one was digested, not run). Its
 `COPYING` and `licenses/` directory name these third-party terms:
 
 | Library inside the executable | Licence |
 |---|---|
-| GMP, LibPoly | LGPL-3.0 (`licenses/lgpl-3.0.txt`, sha256 `e3a994d8…f23118`) |
-| CaDiCaL, editline | not (L)GPL: `cvc5 --show-config` lists both under "non-(L)GPL'ed" libraries; CaDiCaL is MIT per `COPYING` |
+| GMP 6.3.0, LibPoly 0.2.0 | LGPL-3.0 (`licenses/lgpl-3.0.txt`, sha256 `e3a994d8…f23118`) |
+| glibc 2.35-0ubuntu3.10, Linux only | LGPL-2.1 or later. cvc5's `COPYING` does not name it; the Linux executables are fully static, so it is inside them. The version was read from their code bytes (`sources_note` in `pins.json`) |
+| CaDiCaL, SymFPU | MIT; BSD |
+| libedit, libbsd, libtinfo, Linux only | BSD; BSD; MIT-style. macOS links its system libedit dynamically |
 | MiniSat code | MIT-style (`licenses/minisat-LICENSE`) |
 | libgcc, libstdc++ | GPL-3.0 with the GCC Runtime Library Exception (`licenses/gpl-3.0.txt`, `licenses/GCC-exception-3.1.txt`) |
 

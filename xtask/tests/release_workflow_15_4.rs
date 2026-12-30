@@ -231,6 +231,7 @@ fn release_workflow_flattens_and_publishes_the_explicit_artifact_set() {
             "dist/verify-release.py",
             "dist/maos-verify-evidence.py",
             "dist/maos-okr-report.json",
+            "dist/maos-cvc5-sources.tar",
             "dist/*.cdx.json",
             "dist/*.provenance.intoto.json",
             "dist/evidence-real-run.json",

@@ -374,6 +374,8 @@ jobs:
             scripts/policy-toolchain.sh fetch-cvc5 "$RUNNER_TEMP/cvc5-$platform" "$platform"
             cp "$RUNNER_TEMP/cvc5-$platform/cvc5" "dist/maos-cvc5-$suffix"
           done
+          # The solver contains LGPL libraries: their sources ship in the same release.
+          scripts/policy-toolchain.sh bundle-sources dist/maos-cvc5-sources.tar "$RUNNER_TEMP/cvc5-sources"
       - name: Generate SHA256SUMS and sign
         run: |
           set -euo pipefail
@@ -577,6 +579,7 @@ jobs:
             dist/verify-release.py
             dist/maos-verify-evidence.py
             dist/maos-okr-report.json
+            dist/maos-cvc5-sources.tar
             dist/*.cdx.json
             dist/*.provenance.intoto.json
             dist/evidence-real-run.json

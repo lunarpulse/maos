@@ -3,7 +3,7 @@ title: 'pch/43.3 The door and A2A accept only through the store, and the store o
 type: feature
 ticket: 3
 created: '2026-12-25'
-status: in-review
+status: done
 baseline_revision: '9abd128b'
 route: full
 risk: high

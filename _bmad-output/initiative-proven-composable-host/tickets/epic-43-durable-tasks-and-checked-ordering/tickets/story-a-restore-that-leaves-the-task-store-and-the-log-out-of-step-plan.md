@@ -3,7 +3,7 @@ title: 'pch/43.11 A restore that leaves the task store and the log out of step f
 type: feature
 ticket: 11
 created: '2026-12-28'
-status: in-review
+status: done
 baseline_revision: 'd113f5c5'
 route: full
 risk: high
