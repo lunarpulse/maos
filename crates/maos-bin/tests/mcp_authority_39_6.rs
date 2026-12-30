@@ -11,8 +11,8 @@ use std::time::Duration;
 
 use base64::Engine as _;
 use maos_bin::directed_task::{
-    DirectedTasks, HistoryUnreadable, RowError, RowWrite, RunFailure, SpiritHold, SpiritRunState,
-    TaskHalt, TaskHost, TaskLimits, TaskRecord, TaskRunner,
+    DirectedTasks, HistoryUnreadable, PeerTask, RowError, RowWrite, RunFailure, SpiritHold,
+    SpiritRunState, TaskHalt, TaskHost, TaskLimits, TaskRecord, TaskRunner,
 };
 use maos_bin::host_config::{HostConfig, HostConfigKind};
 use maos_bin::mcp_listener::{authenticator, start, ListenerDeps, McpListener, METADATA_PATH};
@@ -87,6 +87,11 @@ impl TaskRunner for Answers {
         _: &str,
         _: Option<&maos_control::Assertion>,
     ) -> Result<String, RunFailure> {
+        Ok("done".into())
+    }
+
+    /// A task from outside is a peer's turn.
+    fn run_peer(&self, _: [u8; 16], _: &str, _: &PeerTask<'_>) -> Result<String, RunFailure> {
         Ok("done".into())
     }
 }

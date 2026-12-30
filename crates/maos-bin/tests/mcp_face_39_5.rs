@@ -10,8 +10,8 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use maos_bin::directed_task::{
-    DirectedTasks, HistoryUnreadable, RowError, RowWrite, RunFailure, SpiritHold, SpiritRunState,
-    TaskHalt, TaskHost, TaskLimits, TaskRecord, TaskRunner,
+    DirectedTasks, HistoryUnreadable, PeerTask, RowError, RowWrite, RunFailure, SpiritHold,
+    SpiritRunState, TaskHalt, TaskHost, TaskLimits, TaskRecord, TaskRunner,
 };
 use maos_bin::host_config::HostConfig;
 use maos_bin::mcp_listener::{start, ListenerDeps, McpListener};
@@ -87,6 +87,16 @@ impl TaskHost for Rows {
 #[derive(Default)]
 struct Held(Mutex<bool>, std::sync::Condvar);
 
+impl Held {
+    fn wait(&self) -> Result<String, RunFailure> {
+        let mut open = self.0.lock().unwrap();
+        while !*open {
+            open = self.1.wait(open).unwrap();
+        }
+        Ok("done".into())
+    }
+}
+
 impl TaskRunner for Held {
     fn run(
         &self,
@@ -94,11 +104,12 @@ impl TaskRunner for Held {
         _: &str,
         _: Option<&maos_control::Assertion>,
     ) -> Result<String, RunFailure> {
-        let mut open = self.0.lock().unwrap();
-        while !*open {
-            open = self.1.wait(open).unwrap();
-        }
-        Ok("done".into())
+        self.wait()
+    }
+
+    /// A task from outside is a peer's turn: without this it would end at once, refused.
+    fn run_peer(&self, _: [u8; 16], _: &str, _: &PeerTask<'_>) -> Result<String, RunFailure> {
+        self.wait()
     }
 }
 
@@ -111,6 +122,11 @@ impl TaskRunner for Answers {
         _: &str,
         _: Option<&maos_control::Assertion>,
     ) -> Result<String, RunFailure> {
+        Ok("done".into())
+    }
+
+    /// A task from outside is a peer's turn.
+    fn run_peer(&self, _: [u8; 16], _: &str, _: &PeerTask<'_>) -> Result<String, RunFailure> {
         Ok("done".into())
     }
 }
