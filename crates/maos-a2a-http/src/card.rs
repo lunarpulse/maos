@@ -100,6 +100,11 @@ pub struct PublicCardInput<'a> {
     pub mtls: bool,
 }
 
+/// The extension that says a held task reads `INPUT_REQUIRED` and what its `metadata` object holds.
+pub const NEEDS_OPERATOR_EXTENSION: &str = "urn:maos:a2a:ext:needs-operator:v1";
+/// The extension that carries the monotone card epoch.
+pub const CARD_EPOCH_EXTENSION: &str = "urn:maos:a2a:ext:card-epoch:v1";
+
 /// The JSON-RPC interface URL for `alias`.
 pub fn interface_url(public_url: &str, alias: &str) -> String {
     format!("{}/a2a/{alias}", public_url.trim_end_matches('/'))
@@ -124,18 +129,21 @@ pub fn build_card(input: &PublicCardInput<'_>) -> Result<Value, CardError> {
     if !input.bearer && !input.mtls {
         return Err(CardError::NoAuthScheme);
     }
+    // No `securityRequirements` (operator decision OD-3 B): a requirement without scopes cannot agree in both
+    // canonical forms. Nothing below holds an empty value or a default plain field, so the specification's form and
+    // the reference SDK's give the same bytes.
     let mut schemes = serde_json::Map::new();
-    let mut requirements = Vec::new();
     if input.bearer {
         schemes.insert(
             "bearer".into(),
             json!({ "httpAuthSecurityScheme": { "scheme": "Bearer", "bearerFormat": "JWT" } }),
         );
-        requirements.push(json!({ "schemes": { "bearer": { "list": [] } } }));
     }
     if input.mtls {
-        schemes.insert("mtls".into(), json!({ "mtlsSecurityScheme": {} }));
-        requirements.push(json!({ "schemes": { "mtls": { "list": [] } } }));
+        schemes.insert(
+            "mtls".into(),
+            json!({ "mtlsSecurityScheme": { "description": "mutual TLS with a pinned client certificate" } }),
+        );
     }
     Ok(json!({
         "name": input.alias,
@@ -150,18 +158,41 @@ pub fn build_card(input: &PublicCardInput<'_>) -> Result<Value, CardError> {
             "streaming": false,
             "pushNotifications": false,
             "extendedAgentCard": false,
+            "extensions": [{
+                "uri": NEEDS_OPERATOR_EXTENSION,
+                "description": "a task held for the Host's operator reads TASK_STATE_INPUT_REQUIRED; a reply cannot release it",
+                "params": {
+                    "states": ["TASK_STATE_INPUT_REQUIRED"],
+                    "resolver": "operator",
+                    "replyToHeldTask": "unsupported",
+                    "metadataKey": NEEDS_OPERATOR_EXTENSION,
+                },
+            }],
         },
         "securitySchemes": Value::Object(schemes),
-        "securityRequirements": requirements,
         "defaultInputModes": ["text/plain"],
         "defaultOutputModes": ["text/plain"],
         "skills": [{
             "id": input.alias,
             "name": input.alias,
             "description": input.description,
-            "tags": [],
+            "tags": ["directed-task"],
         }],
     }))
+}
+
+/// `card` carrying the card-epoch extension: `epoch` orders the cards this Host issues, and `issued_at` is that
+/// epoch written as a time. Both are inside the signed bytes.
+#[must_use]
+pub fn with_epoch(mut card: Value, epoch: u64, issued_at: &str) -> Value {
+    if let Some(extensions) = card["capabilities"]["extensions"].as_array_mut() {
+        extensions.push(json!({
+            "uri": CARD_EPOCH_EXTENSION,
+            "description": "monotone card epoch",
+            "params": { "epoch": epoch, "issuedAt": issued_at },
+        }));
+    }
+    card
 }
 
 /// One served card: exact body bytes plus a strong ETag from their hash.

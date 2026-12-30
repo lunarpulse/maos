@@ -1707,3 +1707,28 @@ async fn the_face_is_not_bound_before_recovery() {
     let refused = fx.start(None, None).await.err().expect("refused");
     assert!(refused.detail.contains("recovery"), "{}", refused.detail);
 }
+
+/// Every start journals what it signed each card with, before it serves one.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn each_start_journals_the_card_it_signed() {
+    let fx = Fixture::new(&Opts::default());
+    let listener = fx.start(None, None).await.expect("start");
+    listener.shutdown().await;
+    let conn = rusqlite::Connection::open(&fx.log_path).unwrap();
+    let mut query = conn
+        .prepare("SELECT payload_redacted FROM transparency_log WHERE intent = 'a2a.card_key'")
+        .unwrap();
+    let rows: Vec<Value> = query
+        .query_map([], |row| row.get::<_, Vec<u8>>(0))
+        .unwrap()
+        .map(|bytes| serde_json::from_slice(&bytes.unwrap()).unwrap())
+        .collect();
+    assert_eq!(rows.len(), 1, "one served alias, one row: {rows:?}");
+    assert_eq!(rows[0]["alias"], "mira");
+    assert!(rows[0]["epoch"].as_u64().unwrap() > 0);
+    assert_eq!(rows[0]["kids"].as_array().unwrap().len(), 1);
+    // The log redacts a run of hex as a possible token: the digest must be readable.
+    let digest = rows[0]["card_sha256"].as_str().unwrap();
+    assert_eq!(digest.len(), 43, "{digest}");
+    assert!(!digest.contains("REDACTED"), "{digest}");
+}

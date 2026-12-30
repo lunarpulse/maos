@@ -14,7 +14,7 @@ use serde_json::Value;
 
 /// The extension under whose URI a task's `metadata` says what holds it or why it ended, served only when the
 /// request activated it (contract `wire.a2a.extension_activation`).
-pub const NEEDS_OPERATOR_EXTENSION: &str = "urn:maos:a2a:ext:needs-operator:v1";
+pub use maos_a2a_http::NEEDS_OPERATOR_EXTENSION;
 /// The id of the one artifact a completed task carries.
 pub const RESULT_ARTIFACT: &str = "result";
 /// The `metadata` key under which an ended task publishes when its message id stops naming it (Story 43.3):

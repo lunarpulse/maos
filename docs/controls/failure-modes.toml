@@ -286,6 +286,21 @@ holds = []
 owner = "E39"
 
 [[control]]
+id = "a2a_card_issue"
+title = "Own Agent Card issuing"
+guards = "The Host serves only a card it signed in the form both canonical rules agree on, at a stored epoch no lower than the clock when the set changed, with every key recorded in the boot row (a2a_card_issue.rs, a2a_listener.rs)."
+failure_mode = "closed"
+undecidable = "An unreadable, loose or malformed key or epoch file, an epoch that cannot be stored or a boot row that cannot be written refuses the listener's start. No KMS holds the card key."
+codes = []
+tests = [
+  "crates/maos-bin/tests/a2a_card_issue_39_4.rs::every_frozen_issuing_scenario_runs_as_recorded",
+  "crates/maos-bin/tests/a2a_listener_23_5.rs::each_start_journals_the_card_it_signed",
+]
+fault_injection = []
+holds = []
+owner = "E39"
+
+[[control]]
 id = "launch_preflight"
 title = "Launch gate list"
 guards = "Installed-Spirit launch (launch_preflight.rs, AD-23): one ordered gate list, each gate the function boot calls, evaluated without a side effect and returning one disposition (accepted, held or refused) to installed boot and to maos preflight."

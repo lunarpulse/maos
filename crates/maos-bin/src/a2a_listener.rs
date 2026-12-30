@@ -330,8 +330,6 @@ async fn start_inner(
         texts.push((entry.alias.clone(), text));
     }
 
-    let signer =
-        load_or_create_signer(&key_dir).map_err(|e| refuse_a2a(format!("card key: {e}")))?;
     let (bearer, mtls) =
         config
             .peers
@@ -340,7 +338,7 @@ async fn start_inner(
                 A2aCredential::Bearer { .. } => (true, m),
                 A2aCredential::Mtls { .. } => (b, true),
             });
-    let mut cards = Vec::with_capacity(texts.len());
+    let mut unsigned = Vec::with_capacity(texts.len());
     for (alias, text) in &texts {
         let card = build_card(&PublicCardInput {
             alias,
@@ -351,11 +349,30 @@ async fn start_inner(
             mtls,
         })
         .map_err(|e| refuse_a2a(format!("card {alias:?}: {e:?}")))?;
-        let signed = signer
-            .sign_card(card)
-            .map_err(|e| refuse_a2a(format!("card {alias:?}: signing failed: {e:?}")))?;
-        cards.push((alias.clone(), signed));
+        unsigned.push((alias.clone(), card));
     }
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |since| since.as_secs());
+    let issued = crate::a2a_card_issue::issue(&key_dir, unsigned, now)
+        .map_err(|error| refuse_a2a(format!("card key: {error}")))?;
+    // One row per served alias records what this boot signed it with; a Host that cannot record it serves nothing.
+    for card in &issued.cards {
+        let row = serde_json::json!({
+            "alias": card.alias,
+            "epoch": issued.epoch,
+            "card_sha256": card.card_sha256,
+            "kids": issued.kids,
+        });
+        // maos-control: a2a_card_issue
+        log.try_append_telemetry_event("a2a.card_key", None, row.to_string().as_bytes())
+            .map_err(|error| refuse_a2a(format!("card {:?}: {error}", card.alias)))?;
+    }
+    let cards = issued
+        .cards
+        .into_iter()
+        .map(|card| (card.alias, card.card))
+        .collect();
     let cards = CardSet::new(cards).map_err(|e| refuse_a2a(format!("cards: {e:?}")))?;
 
     let tls = tls_config(&config.tls_cert, &config.tls_key).map_err(refuse_a2a)?;
@@ -433,7 +450,7 @@ async fn start_inner(
 
 /// The card-signing key of `dir`: loaded when present (it must be a `0600` regular file),
 /// else generated and written `0600`. The public JWK is (re)written beside it.
-fn load_or_create_signer(dir: &Path) -> Result<CardSigner, String> {
+pub(crate) fn load_or_create_signer(dir: &Path) -> Result<CardSigner, String> {
     create_private_dir(dir)?;
     let key_path = dir.join(KEY_FILE);
     let pkcs8 = match read_private(&key_path)? {
@@ -519,7 +536,7 @@ const KEY_FILE_LIMIT: usize = 16 * 1024;
 
 /// The bytes of `path`, `None` when it does not exist. A symlink, a non-regular file or a
 /// file readable by anyone else is refused: a key that others could have read is not used.
-fn read_private(path: &Path) -> Result<Option<Vec<u8>>, String> {
+pub(crate) fn read_private(path: &Path) -> Result<Option<Vec<u8>>, String> {
     crate::host_a2a::read_private_file(path, KEY_FILE_LIMIT)
 }
 

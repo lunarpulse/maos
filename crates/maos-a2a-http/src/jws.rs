@@ -191,6 +191,24 @@ impl CardSigner {
         self.sign_with_protected(card, &header)
     }
 
+    /// Add this key's signature beside the ones `card` carries (a staged rotation key). The payload excludes
+    /// `signatures`, so every entry signs the same bytes.
+    ///
+    /// # Errors
+    /// As [`Self::sign_card`], or a card without a `signatures` list.
+    pub fn co_sign(&self, mut card: Value) -> Result<Value, JwsError> {
+        let mut own = self.sign_card(card.clone())?;
+        let entry = own["signatures"]
+            .as_array_mut()
+            .and_then(Vec::pop)
+            .ok_or(JwsError::Card)?;
+        card["signatures"]
+            .as_array_mut()
+            .ok_or(JwsError::NoSignature)?
+            .push(entry);
+        Ok(card)
+    }
+
     pub(crate) fn sign_with_protected(
         &self,
         mut card: Value,

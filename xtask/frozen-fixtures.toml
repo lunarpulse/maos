@@ -178,3 +178,8 @@ manifest = "manifest.json"
 tree_sha256 = "8bac44e6916bdc733ecd09f350afc0e8143a118aa220a71fb073170c56155d00"
 state = "frozen"
 dual_read = [["python3", "crates/maos-eval/fixtures/reach-cards-issue-v1/generate.py", "--check"]]
+
+[[epic_order]]
+golden = "reach-cards-issue-v1"
+subject_patterns = ['^\w+\((?:pch/|epic-)?39\.[4-9](?:-?[A-Za-z][A-Za-z0-9]*)?\)!?:']
+implementation_paths = ["crates/maos-bin/src/a2a_card_issue.rs"]

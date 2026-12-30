@@ -27,6 +27,7 @@ pub mod types;
 pub mod wire;
 
 pub use card::{build_card, valid_alias, CardError, CardSet, PublicCardInput};
+pub use card::{with_epoch, CARD_EPOCH_EXTENSION, NEEDS_OPERATOR_EXTENSION};
 pub use dispatch::{A2aBackend, CallContext, Dispatcher, Reply};
 pub use error::A2aError;
 pub use jws::{

@@ -14,7 +14,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 /// The card extension that carries the monotone epoch.
-pub const EPOCH_EXTENSION: &str = "urn:maos:a2a:ext:card-epoch:v1";
+pub use maos_a2a_http::CARD_EPOCH_EXTENSION as EPOCH_EXTENSION;
 /// The largest epoch: 2^53 - 1, the largest integer JSON numbers carry exactly.
 pub const MAX_EPOCH: u64 = (1 << 53) - 1;
 /// How many keys one peer may pin.
@@ -253,10 +253,17 @@ pub(crate) fn admit(
             })
             .map_err(|_| "card_floor_unwritable")?;
     }
-    Ok((differs && !raised).then_some(digest))
+    Ok((differs && !raised).then(|| row_digest(verified.payload)))
 }
 
 fn sha256_hex(bytes: &[u8]) -> String {
     use sha2::{Digest as _, Sha256};
     hex::encode(Sha256::digest(bytes))
+}
+
+/// A card digest as a log row carries it: base64url, because the log redacts a run of hex as a possible token.
+pub(crate) fn row_digest(bytes: &[u8]) -> String {
+    use base64::Engine as _;
+    use sha2::{Digest as _, Sha256};
+    base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(Sha256::digest(bytes))
 }

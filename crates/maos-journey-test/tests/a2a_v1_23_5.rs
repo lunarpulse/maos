@@ -612,8 +612,28 @@ fn ac1_the_card_is_signed_public_built_from_the_manifest_and_its_key_is_kept() {
         }])
     );
     assert_eq!(
-        card["capabilities"],
-        json!({ "streaming": false, "pushNotifications": false, "extendedAgentCard": false })
+        (
+            &card["capabilities"]["streaming"],
+            &card["capabilities"]["pushNotifications"],
+            &card["capabilities"]["extendedAgentCard"],
+        ),
+        (&json!(false), &json!(false), &json!(false))
+    );
+    assert_eq!(
+        card["capabilities"]["extensions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|extension| extension["uri"].as_str().unwrap())
+            .collect::<Vec<_>>(),
+        [
+            "urn:maos:a2a:ext:needs-operator:v1",
+            "urn:maos:a2a:ext:card-epoch:v1"
+        ]
+    );
+    assert!(
+        card.get("securityRequirements").is_none(),
+        "no requirement is declared (OD-3 B)"
     );
     assert_eq!(card["defaultInputModes"], json!(["text/plain"]));
     assert_eq!(card["defaultOutputModes"], json!(["text/plain"]));
@@ -632,7 +652,7 @@ fn ac1_the_card_is_signed_public_built_from_the_manifest_and_its_key_is_kept() {
         json!({ "scheme": "Bearer", "bearerFormat": "JWT" })
     );
 
-    // (b) one ES256 signature over JCS(the specification's form of the card, without signatures), kid = the key's RFC 7638
+    // (b) one ES256 signature over JCS(card without signatures), kid = the key's RFC 7638
     // thumbprint, no jku; verified here with ring and with the crate's own verifier.
     let jwk: Value = serde_json::from_slice(
         &std::fs::read(world.host.home.join("a2a/card-signing-key.pub.jwk")).unwrap(),
@@ -652,14 +672,7 @@ fn ac1_the_card_is_signed_public_built_from_the_manifest_and_its_key_is_kept() {
     );
     let mut unsigned = card.clone();
     unsigned.as_object_mut().unwrap().remove("signatures");
-    // The specification's signed form drops empty non-REQUIRED repeated fields (A2A 8.4.1; Story 39.3). Today's card
-    // carries one kind, each requirement's scope `list`; Story 39.4 stops emitting it.
-    for requirement in unsigned["securityRequirements"].as_array_mut().unwrap() {
-        for scopes in requirement["schemes"].as_object_mut().unwrap().values_mut() {
-            assert_eq!(scopes, &json!({ "list": [] }));
-            *scopes = json!({});
-        }
-    }
+    // The card holds no empty value and no default plain field, so its signed form is the card itself (Story 39.4).
     let payload = maos_a2a_http::jcs::canonicalize(&unsigned).unwrap();
     let mut point = vec![4u8];
     point.extend(b64url_decode(x));

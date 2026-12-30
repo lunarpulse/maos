@@ -6,6 +6,8 @@
 pub mod a2a_authority;
 #[cfg(feature = "online-adapters")]
 pub mod a2a_card;
+#[cfg(feature = "online-adapters")]
+pub mod a2a_card_issue;
 pub mod a2a_cmd; // Story 39.3 — `maos a2a card-floor show|reset`
 /// Story 23-5 — the A2A v1.0 listener's composition: TLS, per-issuer bearer and certificate
 /// authentication, the card key and the four methods over the authority. Online adapters only.

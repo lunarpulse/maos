@@ -697,7 +697,7 @@ fn a_changed_card_is_journaled_before_its_verdict() {
         peer: "partner".into(),
         kid: Some("kid-1".into()),
         verdict: "verified",
-        changed_card_sha256: Some("ab12".into()),
+        changed_card_sha256: Some("n4bQgYhMfWWaL-qgxVrQFaO_TxsrC4Is0V1sFbDwCgg".into()),
     };
     assert!(sink(&changed));
     let rows = rig.rows_with("a2a.card");
@@ -705,7 +705,11 @@ fn a_changed_card_is_journaled_before_its_verdict() {
         rows.iter().map(|row| row.0.as_str()).collect::<Vec<_>>(),
         ["a2a.card_change", "a2a.card.partner:verified"]
     );
-    assert_eq!(payload(&rows[0])["card_sha256"], "ab12");
+    assert_eq!(
+        payload(&rows[0])["card_sha256"],
+        "n4bQgYhMfWWaL-qgxVrQFaO_TxsrC4Is0V1sFbDwCgg",
+        "the digest survives the log's redaction"
+    );
     assert_eq!(payload(&rows[0])["peer"], "partner");
 
     let conn = Connection::open(&rig.db).unwrap();

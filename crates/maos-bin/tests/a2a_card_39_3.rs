@@ -325,7 +325,13 @@ fn a_changed_card_without_an_epoch_is_journaled_once() {
             let peer = pinned(&jwk, "https://peer.example", None);
             let got = fetch(peer, dir.path(), NOW, card(description));
             assert_eq!(got.verdicts[0].verdict, "verified");
-            got.verdicts[0].changed_card_sha256.is_some()
+            let changed = got.verdicts[0].changed_card_sha256.as_deref();
+            // Base64url: a hex digest would be redacted in the row.
+            assert!(
+                changed.is_none_or(|digest| digest.len() == 43),
+                "{changed:?}"
+            );
+            changed.is_some()
         })
         .collect();
     assert_eq!(changes, [false, false, true, false, true]);

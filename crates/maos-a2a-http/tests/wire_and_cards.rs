@@ -114,15 +114,17 @@ fn card_has_the_v1_field_set_and_no_unset_optionals() {
         card["supportedInterfaces"][0],
         json!({"url":"https://agents.example.com/a2a/mira","protocolBinding":"JSONRPC","protocolVersion":"1.0"})
     );
+    assert_eq!(card["capabilities"]["streaming"], json!(false));
     assert_eq!(
-        card["capabilities"],
-        json!({"streaming":false,"pushNotifications":false,"extendedAgentCard":false})
+        card["capabilities"]["extensions"][0]["uri"],
+        maos_a2a_http::NEEDS_OPERATOR_EXTENSION
     );
     assert_eq!(
         card["securitySchemes"]["bearer"]["httpAuthSecurityScheme"]["scheme"],
         "Bearer"
     );
-    assert!(card["securitySchemes"]["mtls"]["mtlsSecurityScheme"].is_object());
+    assert!(card["securitySchemes"]["mtls"]["mtlsSecurityScheme"]["description"].is_string());
+    assert!(card.get("securityRequirements").is_none());
     assert!(card.get("signatures").is_none());
     assert!(!card.to_string().contains("null"));
 }
