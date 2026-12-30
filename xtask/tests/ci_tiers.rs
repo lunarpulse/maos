@@ -41,10 +41,13 @@ fn root() -> PathBuf {
         .to_path_buf()
 }
 
+fn workflow(file: &str) -> Value {
+    let text = fs::read_to_string(root().join(".github/workflows").join(file)).unwrap();
+    serde_yaml::from_str(&text).unwrap()
+}
+
 fn jobs() -> Value {
-    let text = fs::read_to_string(root().join(".github/workflows/discipline.yml")).unwrap();
-    let workflow: Value = serde_yaml::from_str(&text).unwrap();
-    workflow["jobs"].clone()
+    workflow("discipline.yml")["jobs"].clone()
 }
 
 fn needs(job: &Value) -> BTreeSet<String> {
@@ -172,6 +175,90 @@ fn a_skipped_macos_check_passes_only_when_the_scope_job_ruled_it_out() {
     assert!(!judge(&[skipped, scope("failure", "false")]).0);
     let failed = ("macos-check", json!({"result": "failure"}));
     assert!(!judge(&[failed, scope("success", "false")]).0);
+}
+
+/// `discipline.yml` does not run for a pull request that changes only ticket documents, so `ticket-docs.yml` reports
+/// `merge-ready` there. With different path lists a pull request could get no verdict at all.
+#[test]
+fn a_ticket_document_pull_request_gets_its_verdict_from_ticket_docs() {
+    let docs = workflow("ticket-docs.yml");
+    let paths = &docs["on"]["pull_request"]["paths"];
+    assert!(paths.is_sequence());
+    assert_eq!(
+        *paths,
+        workflow("discipline.yml")["on"]["pull_request"]["paths-ignore"]
+    );
+    let job = &docs["jobs"]["ticket-tree"];
+    assert_eq!(
+        job["name"].as_str(),
+        Some("${{ needs.scope.outputs.docs_only == 'true' && 'merge-ready' || 'ticket-tree' }}")
+    );
+    assert_eq!(
+        job["if"].as_str(),
+        Some("${{ !cancelled() }}"),
+        "a skipped required check counts as passed"
+    );
+}
+
+/// Run the real scope script against a `gh` that answers with `changed`; `None` is a failing API call.
+fn docs_only(changed: Option<&str>) -> Option<String> {
+    use std::os::unix::fs::PermissionsExt;
+    let docs = workflow("ticket-docs.yml");
+    let script = docs["jobs"]["scope"]["steps"][0]["run"].as_str().unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let gh = dir.path().join("gh");
+    fs::write(
+        &gh,
+        "#!/bin/sh\n[ -n \"${CHANGED+x}\" ] || exit 1\nprintf '%s' \"$CHANGED\"\n",
+    )
+    .unwrap();
+    fs::set_permissions(&gh, fs::Permissions::from_mode(0o755)).unwrap();
+    let path = format!(
+        "{}:{}",
+        dir.path().display(),
+        std::env::var("PATH").unwrap()
+    );
+    let output = dir.path().join("output");
+    let mut bash = Command::new("bash");
+    bash.args(["-c", script])
+        .env("PATH", path)
+        .env("FILES_URL", "unused")
+        .env("RUNNER_TEMP", dir.path())
+        .env("GITHUB_OUTPUT", &output)
+        .env_remove("CHANGED");
+    if let Some(changed) = changed {
+        bash.env("CHANGED", changed);
+    }
+    let ran = bash.output().expect("bash");
+    ran.status
+        .success()
+        .then(|| fs::read_to_string(output).unwrap().trim().to_owned())
+}
+
+#[test]
+fn only_a_diff_of_ticket_documents_alone_is_docs_only() {
+    let yes = Some("docs_only=true".to_owned());
+    let no = Some("docs_only=false".to_owned());
+    let story = "_bmad-output/initiative-pch/epic-36/story-1.md\n";
+    assert_eq!(docs_only(Some(story)), yes);
+    assert_eq!(
+        docs_only(Some(
+            "_bmad-output/initiative-pch/README.md\n_bmad-output/initiative-pch/epic-36/tickets.toml\n"
+        )),
+        yes
+    );
+    for other in [
+        "xtask/src/main.rs",
+        "docs/adr/index.md",
+        "_bmad-output/planning-artifacts/plan.md",
+        "_bmad-output/initiative-pch/epic-36/run.sh",
+        "_bmad-output/initiative-pch/epic-36/my-tickets.toml",
+        "x/_bmad-output/initiative-pch/story.md",
+    ] {
+        assert_eq!(docs_only(Some(&format!("{story}{other}\n"))), no, "{other}");
+    }
+    assert_eq!(docs_only(Some("")), no, "no files listed");
+    assert_eq!(docs_only(None), None, "a failed API call fails the job");
 }
 
 /// The retired jobs named these binaries, so deleting one was a red job. The suite would not notice.

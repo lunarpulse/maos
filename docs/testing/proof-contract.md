@@ -104,7 +104,8 @@ count beside the row when the kernel pin moved during the epic. Append the row; 
   is red, and so is a stale row (operator ruling 2026-12-29: runner speed must not block a merge). The gate is
   blocking at v1.0 since `18-0-green-main-ci-baseline` (operator ruling R3 2026-10-24).
 - A pull request that changes only `_bmad-output/initiative-*/` Markdown or `tickets.toml` files runs
-  `ticket-docs.yml` (the ticket-tree check), not `discipline.yml`. The push to `main` always runs `discipline.yml`.
+  `ticket-docs.yml` (the ticket-tree check, reported as `merge-ready`), not `discipline.yml`. The push to `main` always
+  runs `discipline.yml`.
 - No test spawns `cargo` (`Command::new("cargo")`, `env!("CARGO")`, `var("CARGO")`/`var_os("CARGO")`),
   `rustc` or `trybuild` unless the line before the call says `// expensive: <reason>`, the test is
   `#[ignore = "expensive: <reason>"]`, and its binary is listed in `[[expensive]]`

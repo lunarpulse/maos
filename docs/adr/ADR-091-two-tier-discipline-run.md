@@ -47,6 +47,9 @@ pull request. The logs of the failed jobs show "No cache found" 37 times and one
 5. **One cache policy.** Only merge-tier jobs save a cache, and only on `main`. The jobs that only build `xtask` share
    one.
 6. **No gate table in a pull-request comment.** GitHub's check list and the job summary show the same results.
+7. **Every pull request gets a `merge-ready`.** `discipline.yml` does not run when only ticket documents changed, so the
+   job in `ticket-docs.yml` reports under that name there. When other files changed too, both workflows run and the
+   `ticket-docs.yml` job is called `ticket-tree`, so it cannot stand in for the real verdict.
 
 ### How to choose a tier
 

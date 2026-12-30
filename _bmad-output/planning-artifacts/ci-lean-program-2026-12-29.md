@@ -19,7 +19,11 @@ Follows `ci-release-ready-program-2026-11-14.md`. The decision, the measurements
 - Caches are saved by merge-tier jobs on `main` only.
 
 Pull request #88 (`ci/lean-gates`) is separate and lands first: time-budget overruns become warnings, a pull request
-that changes only ticket documents runs one job, and two failing tests are repaired.
+that changes only ticket documents runs `ticket-docs.yml` alone, and two failing tests are repaired. This change makes
+that workflow report `merge-ready`.
+
+First hosted run of the merge tier (52641631552, before #88 was merged in): 258 runner-minutes, 73 minutes from start to
+end, red only on the time budget that #88 turns into a warning.
 
 ## Wave 2: candidates, in order of expected gain
 
@@ -47,4 +51,8 @@ or `smoke-suite`? Then add a step. Otherwise add a job, and use the rule in ADR-
 ## Operator action
 
 Branch protection on `main` requires no status check today (the list is empty). After this lands, make `merge-ready`
-the one required check. Then a red pull request cannot merge by accident.
+the one required check. Then a red pull request cannot merge by accident; an administrator can still override it.
+
+Turn off "Require branches to be up to date before merging" at the same time. It is on, and has no effect while the list
+is empty. With a required check it makes every open pull request merge `main` and run again after each merge. The cost of
+turning it off: two pull requests that pass alone and break together are found by the run on `main`.
