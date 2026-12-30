@@ -63,6 +63,35 @@ fn an_unsupported_spirit_major_is_an_incompatible_world() {
     );
 }
 
+/// Story 38.1 — the two model interfaces are defined in 2.5.0 and not served yet: a component that imports either,
+/// at any version, is refused by the compile check and by the runner before anything of it runs.
+#[test]
+fn a_component_importing_a_model_interface_is_an_incompatible_world() {
+    for name in [
+        "maos:spirit/inference@2.5.0",
+        "maos:spirit/tool-call@2.5.0",
+        "maos:spirit/inference@3.0.0",
+    ] {
+        let bytes = format!(r#"(component (import "{name}" (instance)))"#).into_bytes();
+        assert_eq!(
+            compile_check(bytes.clone()),
+            Err(CompileFailure::IncompatibleWorld(name.into()))
+        );
+        let (code, stderr) = runner_exit(&bytes);
+        assert_eq!(code, 2, "{stderr}");
+        assert!(stderr.contains(name), "{stderr}");
+    }
+    // The interfaces 2.4.0 guests import stay admitted at the new minor.
+    for name in [
+        "maos:spirit/recall@2.5.0",
+        "maos:spirit/context@2.4.0",
+        "maos:spirit/skills@2.5.0",
+    ] {
+        let bytes = format!(r#"(component (import "{name}" (instance)))"#).into_bytes();
+        assert_eq!(compile_check(bytes), Ok(()), "{name}");
+    }
+}
+
 fn runner() -> PathBuf {
     let path = layout::binary("maos-wasm-runner", env!("CARGO_BIN_EXE_maos-wasm-runner"));
     assert!(path.exists(), "runner binary missing at {}", path.display());

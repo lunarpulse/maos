@@ -1,7 +1,7 @@
 # incident-triage-ts
 
 The worked **domain Spirit** of the [authoring kit](../../kit/spirit-author/AGENTS.md): a TypeScript
-WebAssembly component implementing `maos:spirit@2.4.0` (world `spirit-lifecycle`) that triages an incident
+WebAssembly component implementing `maos:spirit@2.5.0` (world `spirit-lifecycle`) that triages an incident
 description. It is built from [`templates/spirit-ts`](../../templates/spirit-ts/) and answers
 `maosctl ask`.
 

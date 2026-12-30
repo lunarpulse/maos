@@ -1,6 +1,6 @@
-import type { IacFrame } from "maos:spirit/spirit-lifecycle@2.4.0";
-import { recall, fetch } from "maos:spirit/recall@2.4.0";
-import { author } from "maos:spirit/skills@2.4.0";
+import type { IacFrame } from "maos:spirit/spirit-lifecycle@2.5.0";
+import { recall, fetch } from "maos:spirit/recall@2.5.0";
+import { author } from "maos:spirit/skills@2.5.0";
 
 import { halt } from "./halt.js";
 
@@ -115,7 +115,7 @@ const text = new TextEncoder();
 const plain = new TextDecoder();
 
 /**
- * The optional `maos:spirit/lifecycle@2.4.0` export (Story 20-9). The kernel calls one
+ * The optional `maos:spirit/lifecycle@2.5.0` export (Story 20-9). The kernel calls one
  * export at a time, under the manifest's `[budget].time_cap_seconds`, and never during a
  * `handleFrame` turn. A Spirit without this export keeps working: it is simply never called.
  *

@@ -1,14 +1,14 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { readFileSync } from "node:fs";
 
-vi.mock("maos:spirit/recall@2.4.0", () => ({
+vi.mock("maos:spirit/recall@2.5.0", () => ({
   recall: vi.fn(),
   fetch: vi.fn(),
 }));
-vi.mock("maos:spirit/skills@2.4.0", () => ({ author: vi.fn() }));
+vi.mock("maos:spirit/skills@2.5.0", () => ({ author: vi.fn() }));
 
-import { recall, fetch } from "maos:spirit/recall@2.4.0";
-import { author } from "maos:spirit/skills@2.4.0";
+import { recall, fetch } from "maos:spirit/recall@2.5.0";
+import { author } from "maos:spirit/skills@2.5.0";
 import { handleFrame, lifecycle, onShutdown, onStart } from "../src/index.js";
 
 // Imported WIT result errors are wrapped by componentize-js in this shape.

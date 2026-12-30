@@ -34,7 +34,7 @@ impl std::fmt::Display for CompileFailure {
             CompileFailure::Compile(e) => f.write_str(e),
             CompileFailure::IncompatibleWorld(import) => write!(
                 f,
-                "component imports {import}; this runner implements maos:spirit@2.4.0"
+                "component imports {import}; this runner implements maos:spirit@2.5.0 without inference or tool-call"
             ),
             CompileFailure::TimedOut => write!(
                 f,
@@ -94,8 +94,10 @@ pub fn compile_with_timeout(engine: &Engine, bytes: Vec<u8>) -> Result<Component
     }
 }
 
-/// Reject unsupported major versions of Spirit host interfaces and of the `lifecycle` export.
-/// Semver-compatible 2.0–2.3 imports resolve against the 2.4 definitions.
+/// Reject a Spirit interface this runner does not serve: an unsupported major of a host interface or of the
+/// `lifecycle` export, and (Story 38.1) any import of `inference` or `tool-call`, which are defined in 2.5.0 and
+/// not served yet, so a component built for `spirit-agent` is refused before anything of it runs. Imports of an
+/// earlier 2.x minor resolve against the 2.5 definitions.
 pub fn incompatible_spirit_import(component: &Component, engine: &Engine) -> Option<String> {
     let ty = component.component_type();
     let major_is_not_2 = |name: &str, version: &str| -> Option<String> {
@@ -103,6 +105,10 @@ pub fn incompatible_spirit_import(component: &Component, engine: &Engine) -> Opt
         (major != 2).then(|| name.to_owned())
     };
     let import = ty.imports(engine).find_map(|(name, _)| {
+        if name.starts_with("maos:spirit/inference@") || name.starts_with("maos:spirit/tool-call@")
+        {
+            return Some(name.to_owned());
+        }
         let version = name
             .strip_prefix("maos:spirit/frames@")
             .or_else(|| name.strip_prefix("maos:spirit/recall@"))
