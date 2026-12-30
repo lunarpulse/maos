@@ -785,13 +785,22 @@ impl Backend {
             .map_err(|_| A2aError::Internal)
     }
 
+    /// The record of one task the peer owns with its word, the word read first.
+    async fn told(&self, task_id: &str) -> Result<(TaskRecord, Outside), A2aError> {
+        let task_id = task_id.to_owned();
+        self.blocking(move |authority| authority.told(&task_id))
+            .await?
+            .map_err(|_| A2aError::Internal)
+    }
+
     async fn served(
         &self,
         ctx: &CallContext,
         record: TaskRecord,
         include_artifacts: bool,
     ) -> Result<Task, A2aError> {
-        let outside = self.word(&record.task_id).await?;
+        // The record passed in was read before the word, to authorize: the one served is read after it.
+        let (record, outside) = self.told(&record.task_id).await?;
         Ok(a2a_view::task_view(
             &record,
             &outside,
@@ -941,10 +950,7 @@ impl A2aBackend for Backend {
                 authority
                     .list_tasks(&auth)?
                     .into_iter()
-                    .map(|record| {
-                        let outside = authority.word(&record.task_id)?;
-                        Ok((record, outside))
-                    })
+                    .map(|record| authority.told(&record.task_id))
                     .collect::<Result<Vec<_>, AuthorityRefusal>>()
             })
             .await?

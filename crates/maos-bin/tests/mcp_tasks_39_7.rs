@@ -409,7 +409,8 @@ impl World {
         (status, body)
     }
 
-    async fn run(&self, running: &Running, caller: &str, text: &str, key: &str) -> String {
+    /// The result of `maos.run_task`.
+    async fn called(&self, running: &Running, caller: &str, text: &str, key: &str) -> Value {
         let (_, body) = self
             .call(
                 running,
@@ -423,10 +424,31 @@ impl World {
                 tasks_capability(),
             )
             .await;
-        body["result"]["taskId"]
+        body["result"].clone()
+    }
+
+    async fn run(&self, running: &Running, caller: &str, text: &str, key: &str) -> String {
+        let result = self.called(running, caller, text, key).await;
+        result["taskId"]
             .as_str()
-            .unwrap_or_else(|| panic!("no task: {body}"))
+            .unwrap_or_else(|| panic!("no task: {result}"))
             .to_owned()
+    }
+
+    /// The same call until it answers `wanted`, for a caller that may not read.
+    async fn reads_status(
+        &self,
+        running: &Running,
+        caller: &str,
+        text: &str,
+        key: &str,
+        wanted: &str,
+    ) {
+        let until = Instant::now() + Duration::from_secs(10);
+        while self.called(running, caller, text, key).await["status"] != wanted {
+            assert!(Instant::now() < until, "never {wanted}");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
     }
 
     async fn get(
@@ -687,6 +709,27 @@ async fn only_the_owner_with_a_read_grant_reads_a_task() {
         absent
     );
     assert_eq!(*world.ruptures.0.lock().unwrap(), 1);
+    // A retry of the call answers where the task stands, and nothing about what holds it.
+    let held = world
+        .run(&running, "blind", "halt", "test-key-000000007")
+        .await;
+    world
+        .reads_status(
+            &running,
+            "blind",
+            "halt",
+            "test-key-000000007",
+            "input_required",
+        )
+        .await;
+    let again = world
+        .called(&running, "blind", "halt", "test-key-000000007")
+        .await;
+    assert_eq!(again["taskId"], held.as_str());
+    assert!(
+        again["_meta"].get("maos.reach/needs-operator").is_none(),
+        "{again}"
+    );
     running.stop().await;
 }
 

@@ -6,6 +6,7 @@ use maos_reach::{outside_word, Block, Halt, OutsideWord, Stored};
 use maos_task_store::{Annotated, StoreError, StoredState};
 
 use super::DirectedTasks;
+use super::TaskRecord;
 
 /// The history of a halt could not be read: an error to the caller, never a word.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -42,6 +43,19 @@ impl From<StoreError> for OutsideError {
 }
 
 impl DirectedTasks {
+    /// The word for `task_id` and the record it is served with. The word is read first: a terminal word is told only
+    /// once its end is committed, so the record read after it holds that end. A record read before the word could
+    /// be told as completed with no answer.
+    ///
+    /// # Errors
+    /// As [`Self::outside`].
+    pub fn told(&self, task_id: &str) -> Result<Option<(TaskRecord, Outside)>, OutsideError> {
+        let Some(outside) = self.outside(task_id)? else {
+            return Ok(None);
+        };
+        Ok(self.get(task_id)?.map(|record| (record, outside)))
+    }
+
     /// The word for `task_id`, `Ok(None)` for a task the store does not hold.
     ///
     /// # Errors

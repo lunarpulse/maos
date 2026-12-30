@@ -60,6 +60,7 @@ impl Backend for Recording {
             answer: None,
             reason: None,
             retry: None,
+            held_since: None,
             meta: Default::default(),
         })
     }

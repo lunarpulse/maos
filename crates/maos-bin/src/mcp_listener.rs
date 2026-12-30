@@ -202,9 +202,10 @@ struct Tasks {
 }
 
 /// The committed task as the protocol shows it, with its outside word (and the word settled, when it is terminal).
-fn view(tasks: &DirectedTasks, record: TaskRecord, ttl_ms: u64) -> Result<Task, Refusal> {
-    let outside = tasks
-        .outside(&record.task_id)
+/// It takes an id, never a record read earlier: the record is read after the word ([`DirectedTasks::told`]).
+fn view(tasks: &DirectedTasks, task_id: &str, ttl_ms: u64) -> Result<Task, Refusal> {
+    let (record, outside) = tasks
+        .told(task_id)
         .ok()
         .flatten()
         .ok_or(Refusal::Unavailable)?;
@@ -233,6 +234,7 @@ fn view(tasks: &DirectedTasks, record: TaskRecord, ttl_ms: u64) -> Result<Task, 
             .filter(|_| word.mcp == McpStatus::Completed { is_error: false }),
         reason: word.reason,
         retry: word.retry.map(retry_code),
+        held_since: outside.held_since_ns,
         meta,
     })
 }
@@ -327,13 +329,11 @@ impl Backend for Tasks {
             let accepted = tasks
                 .accept_caller(&caller, &spirit, &text, &key)
                 .map_err(refusal)?;
-            // Read back what was committed: a replayed key answers the task it already named, as it stands now.
-            let record = tasks
-                .get(&accepted.task_id)
-                .ok()
-                .flatten()
-                .ok_or(Refusal::Unavailable)?;
-            view(&tasks, record, retention_ms)
+            // A replayed key answers the task it already named, as it stands now. Running a task is not reading it:
+            // the answer carries nothing about what holds it or why it ended, which need the read rights.
+            let mut task = view(&tasks, &accepted.task_id, retention_ms)?;
+            task.meta.remove(META_NEEDS_OPERATOR);
+            Ok(task)
         })
         .await
         .unwrap_or(Err(Refusal::Unavailable))
@@ -345,7 +345,7 @@ impl Backend for Tasks {
         };
         let tasks = Arc::clone(&self.tasks);
         let retention_ms = self.retention_ms;
-        tokio::task::spawn_blocking(move || view(&tasks, record, retention_ms).map(Some))
+        tokio::task::spawn_blocking(move || view(&tasks, &record.task_id, retention_ms).map(Some))
             .await
             .unwrap_or(Err(Refusal::Unavailable))
     }

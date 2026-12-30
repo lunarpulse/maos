@@ -72,6 +72,8 @@ pub struct Task {
     /// Why an abnormal end happened and whether a retry is safe: fixed codes.
     pub reason: Option<&'static str>,
     pub retry: Option<&'static str>,
+    /// Since when a held task has been held (nanoseconds): it names the hold, so a later hold asks anew.
+    pub held_since: Option<u64>,
     /// What `_meta` carries beside the status (`maos.reach/*`).
     pub meta: serde_json::Map<String, serde_json::Value>,
 }

@@ -255,6 +255,18 @@ impl A2aAuthority {
         }
     }
 
+    /// [`Self::word`] with the record read after it ([`DirectedTasks::told`]).
+    ///
+    /// # Errors
+    /// `StoreUnavailable`.
+    pub fn told(&self, task_id: &str) -> Result<(TaskRecord, Outside), AuthorityRefusal> {
+        self.tasks
+            .told(task_id)
+            .ok()
+            .flatten()
+            .ok_or(AuthorityRefusal::StoreUnavailable)
+    }
+
     #[cfg(feature = "online-adapters")]
     pub(crate) fn peer_completed(&self) -> &tokio::sync::Notify {
         self.tasks.peer_completed()

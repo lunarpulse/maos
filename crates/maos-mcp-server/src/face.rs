@@ -252,7 +252,9 @@ fn detailed_task(task: &Task, elicits: bool) -> Value {
         // request with no field to fill; one that did not is never sent a request.
         McpStatus::InputRequired => {
             object["inputRequests"] = if elicits {
-                json!({ "halt-1": {
+                // A request's key is not reused over the task's lifetime: it names this hold.
+                let key = format!("halt-{}", task.held_since.unwrap_or_default());
+                json!({ key: {
                     "method": "elicitation/create",
                     "params": {
                         "mode": "form",

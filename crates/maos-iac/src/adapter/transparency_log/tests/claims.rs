@@ -183,6 +183,16 @@ fn an_unreadable_claim_table_inserts_nothing_and_says_so() {
 /// claims it holds, immutable as before.
 #[test]
 fn an_older_claim_table_is_widened_on_open_and_keeps_its_claims() {
+    // The first shape, and the one with `halt_resolved` that a released build writes.
+    for kinds in [
+        "'accepted', 'terminal', 'store_opened'",
+        "'accepted', 'terminal', 'store_opened', 'halt_resolved'",
+    ] {
+        widened_from(kinds);
+    }
+}
+
+fn widened_from(kinds: &str) {
     let fx = Fx::dormant();
     append(&fx.log, TASK, TaskEventKind::Accepted).expect("accepted");
     let held = claims_of(&fx, TASK);
@@ -190,15 +200,15 @@ fn an_older_claim_table_is_widened_on_open_and_keeps_its_claims() {
         let inner = fx.log.inner.lock();
         inner
             .conn
-            .execute_batch(
+            .execute_batch(&format!(
                 "CREATE TABLE narrow (task_id TEXT NOT NULL,
-                     event_kind TEXT NOT NULL CHECK (event_kind IN ('accepted', 'terminal', 'store_opened')),
+                     event_kind TEXT NOT NULL CHECK (event_kind IN ({kinds})),
                      frame_id BLOB NOT NULL, committed_ns INTEGER NOT NULL,
                      counted_bytes INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (task_id, event_kind)) WITHOUT ROWID;
                  INSERT INTO narrow SELECT * FROM transparency_log_task_events;
                  DROP TABLE transparency_log_task_events;
                  ALTER TABLE narrow RENAME TO transparency_log_task_events;",
-            )
+            ))
             .expect("the earlier shape");
         task_claims::ensure_claims(&inner.conn).expect("open the older log");
     }
