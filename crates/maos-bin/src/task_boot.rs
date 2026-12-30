@@ -167,14 +167,26 @@ pub fn open_and_import(
     // Both are judged before the open, which would otherwise record a fence an operator has to clear by hand.
     if !TaskStore::exists(&store_dir) {
         match maos_task_store::restore::marker_store_id(&store_dir) {
-            // Neither the database nor the marker, and a log that holds a store's claims: nothing new is created, so
-            // the restore that repairs it finds the place empty.
+            // Neither the database nor the marker, and a log that knows a store: nothing new is created, so the restore
+            // that repairs it finds the place empty.
             Ok(None) => {
-                if let Some(Ok(claims)) = log.map(TaskLog::claims) {
-                    if !claims.is_empty() {
+                let known = log.map_or(Ok(false), |log| -> Result<bool, String> {
+                    Ok(!log.claims()?.is_empty() || !log.task_stores()?.is_empty())
+                });
+                match known {
+                    Ok(false) => {}
+                    Err(why) => {
+                        return refused(
+                            StoreError::Unavailable(format!(
+                                "whether the log knows a task store could not be read: {why}"
+                            )),
+                            "none".to_owned(),
+                        );
+                    }
+                    Ok(true) => {
                         return refused(
                             StoreError::OutOfStep(
-                                "the log holds claims of a task store and there is none; no empty store is created"
+                                "the log knows a task store and there is none; no empty store is created"
                                     .to_owned(),
                             ),
                             "none".to_owned(),
@@ -248,16 +260,26 @@ pub fn open_and_import(
 
 /// Whether the store and the log are out of step. The generation is asked first: it says which of the two is the older
 /// one even when the claims that differ have retired.
-fn judge(store: &TaskStore, log: &TaskLog) -> Result<Option<String>, StoreError> {
+pub(crate) fn judge(store: &TaskStore, log: &TaskLog) -> Result<Option<String>, StoreError> {
     let unread = |what: &str, why: String| {
         StoreError::Unavailable(format!("{what} could not be read: {why}"))
     };
-    let recorded = log
-        .store_generation(store.store_id())
+    let known = log
+        .task_stores()
         .map_err(|why| unread("the log's record of the task store", why))?;
-    if let Some(recorded) = recorded {
-        if let Some(why) = store.older_than(recorded)? {
-            return Ok(Some(why));
+    match known.iter().find(|(id, _)| id == store.store_id()) {
+        Some((_, recorded)) => {
+            if let Some(why) = store.older_than(*recorded)? {
+                return Ok(Some(why));
+            }
+        }
+        None => {
+            if let Some((other, _)) = known.first() {
+                return Ok(Some(format!(
+                    "the log names task store {other}, this is task store {}",
+                    store.store_id()
+                )));
+            }
         }
     }
     let claims = log

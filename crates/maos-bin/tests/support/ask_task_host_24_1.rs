@@ -89,6 +89,7 @@ impl TaskHost for LogHost {
         _task_id: &str,
         _spirit_id: &str,
         _resolution: &str,
+        _: bool,
     ) -> Result<RowWrite, RowError> {
         Ok(RowWrite::Written)
     }
@@ -187,6 +188,7 @@ impl TaskHost for GatedHost {
         _task_id: &str,
         _spirit_id: &str,
         _resolution: &str,
+        _: bool,
     ) -> Result<RowWrite, RowError> {
         Ok(RowWrite::Written)
     }

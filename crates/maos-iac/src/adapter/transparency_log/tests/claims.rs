@@ -19,6 +19,7 @@ fn append(
         intent: &intent,
         correlation_id: &correlation,
         payload: br#"{"task_id":"x"}"#,
+        claimed: true,
     })
 }
 

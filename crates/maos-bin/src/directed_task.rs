@@ -34,8 +34,8 @@ use crate::task_attempt::{effect_key, AttemptContext, ClassDecl, Effect};
 use maos_control::Assertion;
 use maos_iac::adapter::redaction::redact_free_text;
 use maos_task_store::{
-    decide, AcceptRequest, Ended, Evidence, Limits, Scope, ScopedKey, StoreError, StoredState,
-    TaskStore, TaskView,
+    decide, AcceptRequest, Ended, Evidence, Limits, Proposal, Scope, ScopedKey, StoreError,
+    StoredState, TaskStore, TaskView,
 };
 
 /// `origin` of a task handed over the operator door (23-5 adds its own origin).
@@ -458,6 +458,7 @@ pub trait TaskHost: Send + Sync {
         task_id: &str,
         spirit_id: &str,
         resolution: &str,
+        claims_retired: bool,
     ) -> Result<RowWrite, RowError>;
     /// Whether the kernel journaled `task.orphaned` for `turn:<attempt_id>`.
     fn orphan_row(&self, attempt_id: &str) -> bool;
@@ -563,6 +564,12 @@ struct Inner {
     /// row or `to_row`; dropped when the task starts, ends or is drained. A task whose
     /// assertion is lost with the process is failed `assertion_not_replayable` at boot.
     assertions: HashMap<String, Assertion>,
+    /// Tasks whose release could not read the store: the maintenance thread releases them.
+    unreleased: std::collections::BTreeSet<String>,
+    /// Spirits whose waiting tasks could not be listed when they registered: the maintenance thread queues them.
+    unlisted: std::collections::BTreeSet<String>,
+    /// Tasks this process accepted and has not released: their caller has no answer yet, so nothing else queues them.
+    held: std::collections::BTreeSet<String>,
     shutdown: bool,
 }
 
@@ -612,13 +619,20 @@ pub struct DirectedTasks {
     adopts_backlog: std::sync::atomic::AtomicBool,
     /// Set when the boot recovery failed: every later use of the store answers this error.
     recovery_failure: Mutex<Option<StoreError>>,
-    /// The Host clock of the last claim sweep (`0` before the first), so one pump in ten minutes does it.
+    /// What the Host file lets run again, as [`Self::recover`] was given it.
+    rules: std::sync::OnceLock<RecoveryRules>,
+    /// Held while a task's claims retire and while resolution rows are written: a row written with a claim after the
+    /// task's claims are gone would leave a claim nothing retires.
+    claims: Mutex<()>,
+    /// Whether the maintenance thread runs: the first registration starts it.
+    maintained: std::sync::atomic::AtomicBool,
+    /// The Host clock of the last claim sweep (`0` before the first).
     last_sweep_ns: std::sync::atomic::AtomicU64,
     /// Boot recovery's position: 0 booting, 1 pass 1 done, 2 boot complete.
     recovery_phase: std::sync::atomic::AtomicU8,
-    /// A terminal or halt row could not be written: the idle tick tries again.
+    /// A terminal or halt row could not be written: the maintenance thread tries again.
     rows_owed: std::sync::atomic::AtomicBool,
-    /// Whether the pumps sweep for claims due for retirement (see `set_sweeps`).
+    /// Whether the maintenance thread sweeps for claims due for retirement (see `set_sweeps`).
     sweeps_on: std::sync::atomic::AtomicBool,
     /// Why a task stays queued, so a hold that lasts is logged once per change.
     holds: HoldLog,
@@ -649,6 +663,9 @@ impl DirectedTasks {
             assertion_check: Mutex::new(None),
             adopts_backlog: std::sync::atomic::AtomicBool::new(true),
             recovery_failure: Mutex::new(None),
+            rules: std::sync::OnceLock::new(),
+            claims: Mutex::new(()),
+            maintained: std::sync::atomic::AtomicBool::new(false),
             last_sweep_ns: std::sync::atomic::AtomicU64::new(0),
             rows_owed: std::sync::atomic::AtomicBool::new(false),
             recovery_phase: std::sync::atomic::AtomicU8::new(0),
@@ -703,8 +720,10 @@ impl DirectedTasks {
             return;
         }
         // Read and journal with the registry unlocked: the log write may block.
-        let waiting = self.requeue_candidates(spirit_id);
+        let listed = self.requeue_candidates(spirit_id);
         let mut inner = self.lock();
+        // Under the lock that adds the slot: a release before that would find no queue.
+        let waiting = Self::keep_unread(&mut inner, spirit_id, listed);
         if let Some(slot) = inner.spirits.get_mut(spirit_id) {
             slot.runner = runner;
             return;
@@ -724,10 +743,55 @@ impl DirectedTasks {
             .name(format!("maos-task-pump-{spirit_id}"))
             .spawn(move || registry.pump(&spirit))
             .expect("task pump thread");
-        self.threads
+        let mut threads = self
+            .threads
             .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .push(thread);
+            .unwrap_or_else(|error| error.into_inner());
+        threads.push(thread);
+        if !self
+            .maintained
+            .swap(true, std::sync::atomic::Ordering::SeqCst)
+        {
+            let registry = Arc::clone(self);
+            threads.push(
+                std::thread::Builder::new()
+                    .name("maos-task-maintenance".into())
+                    .spawn(move || registry.maintain())
+                    .expect("task maintenance thread"),
+            );
+        }
+    }
+
+    /// The work no turn waits for: releases that failed, rows that are owed and the claim sweep. It has a thread of
+    /// its own, so a Spirit that is busy, or paused with tasks waiting, does not hold it up.
+    fn maintain(self: Arc<Self>) {
+        loop {
+            let (unlisted, unreleased) = {
+                let mut inner = self.lock();
+                if inner.shutdown {
+                    return;
+                }
+                (
+                    std::mem::take(&mut inner.unlisted),
+                    std::mem::take(&mut inner.unreleased),
+                )
+            };
+            for spirit_id in unlisted {
+                self.requeue(&spirit_id);
+            }
+            for task_id in unreleased {
+                self.release(&task_id);
+            }
+            // The registry's lock is not held while the log is called: no task mutex is held while the rotation gate
+            // or the log's writer is taken.
+            self.retry_owed_rows();
+            self.maybe_sweep();
+            let inner = self.lock();
+            if inner.shutdown {
+                return;
+            }
+            let _ = self.wake.wait_timeout(inner, PUMP_TICK);
+        }
     }
 
     /// An ad-hoc root (`maos run`, `maos shell`) calls this with `false`: the tasks another process accepted are not
@@ -740,24 +804,29 @@ impl DirectedTasks {
     /// The tasks the store holds `accepted` for `spirit_id` that carry the `acceptance_logged` marker, in commit
     /// order. The marker is the only thing that lets a task be queued: one without it (its row could not be
     /// written at boot) stays out and is repaired by the next boot's [`Self::reconcile_acceptance`].
-    fn requeue_candidates(&self, spirit_id: &str) -> VecDeque<String> {
+    /// The second list is those whose rows could not be read now; `None` when they could not be listed.
+    fn requeue_candidates(&self, spirit_id: &str) -> Option<(VecDeque<String>, Vec<String>)> {
+        let mut waiting = VecDeque::new();
+        let mut unread = Vec::new();
         if !self
             .adopts_backlog
             .load(std::sync::atomic::Ordering::SeqCst)
         {
-            return VecDeque::new();
+            return Some((waiting, unread));
         }
         let Ok(store) = self.store() else {
-            return VecDeque::new();
+            return Some((waiting, unread));
         };
         let tasks = match store.non_terminal() {
             Ok(tasks) => tasks,
             Err(error) => {
-                eprintln!("maos: tasks of '{spirit_id}' were not requeued ({error})");
-                return VecDeque::new();
+                let line = format!("were not requeued ({error}); tried again");
+                if self.holds.first_time(spirit_id, &line) {
+                    eprintln!("maos: tasks of '{spirit_id}' {line}");
+                }
+                return None;
             }
         };
-        let mut waiting = VecDeque::new();
         for task in tasks
             .iter()
             .filter(|task| task.spirit_id == spirit_id && task.state == StoredState::Accepted)
@@ -770,10 +839,80 @@ impl DirectedTasks {
                 }
                 continue;
             }
+            match self.may_queue(store, task) {
+                Ok(true) => {}
+                Ok(false) => continue,
+                Err(error) => {
+                    self.note_hold(&task.task_id, "could not be queued", &error);
+                    unread.push(task.task_id.clone());
+                    continue;
+                }
+            }
             store.trace_event("enqueue", Some(&task.task_id));
             waiting.push_back(task.task_id.clone());
         }
+        Some((waiting, unread))
+    }
+
+    /// Note what [`Self::requeue_candidates`] could not read for the maintenance thread, and return what is to be
+    /// queued.
+    fn keep_unread(
+        inner: &mut Inner,
+        spirit_id: &str,
+        listed: Option<(VecDeque<String>, Vec<String>)>,
+    ) -> VecDeque<String> {
+        let Some((waiting, unread)) = listed else {
+            inner.unlisted.insert(spirit_id.to_owned());
+            return VecDeque::new();
+        };
+        inner.unreleased.extend(unread);
         waiting
+    }
+
+    /// Queue the waiting tasks of a Spirit that registered while they could not be listed.
+    fn requeue(&self, spirit_id: &str) {
+        let listed = self.requeue_candidates(spirit_id);
+        let mut inner = self.lock();
+        let waiting = Self::keep_unread(&mut inner, spirit_id, listed);
+        let Inner { spirits, held, .. } = &mut *inner;
+        if let Some(slot) = spirits.get_mut(spirit_id) {
+            for task_id in waiting {
+                if !held.contains(&task_id)
+                    && !slot.queue.contains(&task_id)
+                    && slot.running.as_ref() != Some(&task_id)
+                {
+                    slot.queue.push_back(task_id);
+                }
+            }
+        }
+        drop(inner);
+        self.wake.notify_all();
+    }
+
+    /// Whether a waiting task may be queued. One that may already have been dispatched is judged by the rules of this
+    /// process: an earlier one put it back under its own, and the operator may have changed the Host file since. A task
+    /// they refuse is ended here.
+    fn may_queue(&self, store: &TaskStore, task: &TaskView) -> Result<bool, StoreError> {
+        if store.dispatches_possible(&task.task_id)? == 0 {
+            return Ok(true);
+        }
+        let rules = self.rules.get().cloned().unwrap_or_default();
+        match recovery::rerun_refusal(store, task, &task.class_id, &rules)? {
+            None => Ok(true),
+            Some(reason) => {
+                if matches!(store.fail_unstarted(&task.task_id, reason)?, Ended::Won(_)) {
+                    self.holds.forget(&task.task_id);
+                    self.publish(&task.task_id);
+                }
+                Ok(false)
+            }
+        }
+    }
+
+    /// Have the maintenance thread release `task_id`, whose store row could not be read now.
+    fn release_later(&self, task_id: &str, error: &StoreError) {
+        self.note_hold(task_id, "could not be queued", error);
+        self.lock().unreleased.insert(task_id.to_owned());
     }
 
     /// Whether `spirit_id` has a pump (is an installed component under a door root).
@@ -1148,7 +1287,10 @@ impl DirectedTasks {
             // The row is in the log (written now, or found by its claim): set the marker. Until it is set the task
             // is never queued. A marker that cannot be set ends the task like a failed append.
             Ok(write) => {
+                // Before the marker: whoever finds the marked task in the store finds it held.
+                self.lock().held.insert(acceptance.task_id.clone());
                 if let Err(error) = self.confirm_acceptance(store, &acceptance.task_id, write) {
+                    self.lock().held.remove(&acceptance.task_id);
                     return Err(unsettled_accept(
                         store,
                         &acceptance.task_id,
@@ -1174,17 +1316,28 @@ impl DirectedTasks {
     }
 
     /// Queue an accepted task for its Spirit's pump and wake it. Idempotent: a task already
-    /// queued or running is left alone.
+    /// queued or running is left alone. When the store cannot be read now, the maintenance thread tries again.
     pub fn release(&self, task_id: &str) {
+        self.lock().held.remove(task_id);
         let Ok(store) = self.store() else {
             return;
         };
-        let Ok(Some(task)) = store.task(task_id) else {
-            return;
+        let task = match store.task(task_id) {
+            Ok(Some(task)) => task,
+            Ok(None) => return,
+            Err(error) => return self.release_later(task_id, &error),
         };
-        let mut inner = self.lock();
         // The marker is the only thing that lets a task be queued.
-        if inner.shutdown || task.state != StoredState::Accepted || !task.acceptance_logged {
+        if task.state != StoredState::Accepted || !task.acceptance_logged {
+            return;
+        }
+        match self.may_queue(store, &task) {
+            Ok(true) => {}
+            Ok(false) => return,
+            Err(error) => return self.release_later(task_id, &error),
+        }
+        let mut inner = self.lock();
+        if inner.shutdown {
             return;
         }
         if let Some(slot) = inner.spirits.get_mut(&task.spirit_id) {
@@ -1271,7 +1424,6 @@ impl DirectedTasks {
         loop {
             let (task_id, runner) = {
                 let mut inner = self.lock();
-                let mut swept = false;
                 loop {
                     if inner.shutdown {
                         return;
@@ -1282,17 +1434,6 @@ impl DirectedTasks {
                     if let Some(front) = slot.queue.front() {
                         break (front.clone(), Arc::clone(&slot.runner));
                     }
-                    // Idle: the registry's lock is released while the log is called (no task mutex is held
-                    // while the rotation gate or the log's writer is taken), then the queue is read again.
-                    if !swept {
-                        drop(inner);
-                        self.retry_owed_rows();
-                        self.maybe_sweep();
-                        inner = self.lock();
-                        swept = true;
-                        continue;
-                    }
-                    swept = false;
                     inner = self
                         .wake
                         .wait_timeout(inner, PUMP_TICK)
@@ -1612,16 +1753,26 @@ impl DirectedTasks {
             self.clear_running(spirit_id, task_id);
             return;
         }
-        let halt_ref = halt
-            .as_ref()
-            .map(|halt| (halt.halt_id.as_str(), halt.state.as_str()));
-        let proposal = decide(&Evidence {
-            halt: halt_ref,
-            answer: answer.as_deref(),
-            orphaned,
-            failure,
+        let propose = |halt: Option<&TaskHalt>| {
+            decide(&Evidence {
+                halt: halt.map(|halt| (halt.halt_id.as_str(), halt.state.as_str())),
+                answer: answer.as_deref(),
+                orphaned,
+                failure,
+            })
+        };
+        let mut proposal = propose(halt.as_ref());
+        let ended = self.commit_terminal(task_id, attempt_id, &mut proposal, || {
+            // The halt is asked for again after the result is sealed: the seal may wait on the key service, and a
+            // halt recorded meanwhile wins over the answer too. One recorded during the commit itself comes after it.
+            if halt.is_some() {
+                return None;
+            }
+            self.host
+                .halt_since(spirit_id, started_ns)
+                .map(|halt| propose(Some(&halt)))
         });
-        match self.commit_terminal(task_id, attempt_id, &proposal) {
+        match ended {
             Ok(Ended::Won(_)) => {
                 #[cfg(feature = "crash-points")]
                 crate::crash_points::kill_point(crate::crash_points::TERMINAL_AFTER_COMMIT);
@@ -1711,26 +1862,32 @@ impl DirectedTasks {
 
     /// The one terminal commit of a running attempt. A result that cannot be sealed ends the task `failed` with
     /// `reply_unavailable` rather than leaving it running: its effects happened, and no answer is exposed that the
-    /// store could not hold.
+    /// store could not hold. `last_word` is asked after the seal and may replace the proposal; `proposal` is what was
+    /// committed.
     fn commit_terminal(
         &self,
         task_id: &str,
         attempt_id: &str,
-        proposal: &maos_task_store::Proposal,
+        proposal: &mut Proposal,
+        last_word: impl FnOnce() -> Option<Proposal>,
     ) -> Result<Ended, StoreError> {
         let store = self.store()?;
-        match store.terminalize(task_id, attempt_id, proposal) {
-            Err(StoreError::SealUnavailable(_)) if proposal.result.is_some() => store.terminalize(
-                task_id,
-                attempt_id,
-                &maos_task_store::Proposal::failed("reply_unavailable"),
-            ),
-            other => other,
+        let mut sealed = match store.seal_outcome(task_id, proposal) {
+            Err(StoreError::SealUnavailable(_)) => {
+                *proposal = Proposal::failed("reply_unavailable");
+                store.seal_outcome(task_id, proposal)?
+            }
+            sealed => sealed?,
+        };
+        if let Some(replacement) = last_word() {
+            sealed = store.seal_outcome(task_id, &replacement)?;
+            *proposal = replacement;
         }
+        store.terminalize_sealed(task_id, attempt_id, proposal, sealed)
     }
 
-    /// Make a committed end visible: journal its terminal row unless it is logged, then wake whoever waits. The idle
-    /// tick may have logged the row first and wakes nobody, so the wake does not depend on who wrote it.
+    /// Make a committed end visible: journal its terminal row unless it is logged, then wake whoever waits. An end that
+    /// cannot be read back now is published by the maintenance thread.
     pub fn publish(&self, task_id: &str) {
         let Ok(store) = self.store() else {
             return;
@@ -1753,7 +1910,7 @@ impl DirectedTasks {
     }
 
     /// Record how the halt `halt_id` was resolved on the tasks it ended, then log it. Called after the decision row
-    /// of `halt.resolve` is durable; a row that cannot be logged now is retried on the idle tick.
+    /// of `halt.resolve` is durable; a row that cannot be logged now is retried by the maintenance thread.
     ///
     /// # Errors
     /// The store refuses or cannot be written.
@@ -1873,6 +2030,18 @@ impl TaskLog {
         intent: &str,
         payload: &serde_json::Value,
     ) -> Result<RowWrite, RowError> {
+        self.append(task_id, kind, pid, intent, payload, true)
+    }
+
+    fn append(
+        &self,
+        task_id: &str,
+        kind: maos_kernel_core::iac::transparency_log::TaskEventKind,
+        pid: u32,
+        intent: &str,
+        payload: &serde_json::Value,
+        claimed: bool,
+    ) -> Result<RowWrite, RowError> {
         use maos_kernel_core::iac::transparency_log::{TaskAppend, TaskEvent, TaskLogError};
         let correlation = Self::correlation(task_id);
         let body = payload.to_string();
@@ -1883,6 +2052,7 @@ impl TaskLog {
             intent,
             correlation_id: &correlation,
             payload: body.as_bytes(),
+            claimed,
         };
         match self.log.append_task_event(&event) {
             Ok(TaskAppend::Written(_)) => Ok(RowWrite::Written),
@@ -1963,13 +2133,15 @@ impl TaskLog {
         task_id: &str,
         resolution: &str,
         pid: u32,
+        claims_retired: bool,
     ) -> Result<RowWrite, RowError> {
-        self.append_once(
+        self.append(
             task_id,
             maos_kernel_core::iac::transparency_log::TaskEventKind::HaltResolved,
             pid,
             &format!("task.{task_id}:halt_resolved"),
             &serde_json::json!({ "task_id": task_id, "resolution": resolution }),
+            !claims_retired,
         )
     }
 
@@ -2005,14 +2177,12 @@ impl TaskLog {
             .map_err(|error| RowError::Unavailable(error.to_string()))
     }
 
-    /// The newest commit the log knows of the task store `store_id`.
+    /// Every task store the log knows, as `(store id, highest commit)`.
     ///
     /// # Errors
     /// The log cannot be read.
-    pub fn store_generation(&self, store_id: &str) -> Result<Option<i64>, String> {
-        self.log
-            .store_generation(store_id)
-            .map_err(|error| error.to_string())
+    pub fn task_stores(&self) -> Result<Vec<(String, i64)>, String> {
+        self.log.task_stores().map_err(|error| error.to_string())
     }
 
     /// Retirement step 2 for `task_id`: the claims go, their bytes are released and `task.<id>:claims_retired` is
@@ -2336,9 +2506,10 @@ impl TaskHost for KernelTaskHost {
         task_id: &str,
         spirit_id: &str,
         resolution: &str,
+        claims_retired: bool,
     ) -> Result<RowWrite, RowError> {
         self.log
-            .write_halt_resolved(task_id, resolution, self.pid(spirit_id))
+            .write_halt_resolved(task_id, resolution, self.pid(spirit_id), claims_retired)
     }
 
     fn orphan_row(&self, task_id: &str) -> bool {

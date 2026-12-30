@@ -30,14 +30,15 @@ impl TaskStore {
     /// # Errors
     /// The store is fenced or cannot be read.
     pub fn commit_seq(&self) -> Result<i64, StoreError> {
+        // The writer raises a fence before it lets go of the connection: checked under it, the number read is durable.
+        let conn = self.lock();
         self.fence.check()?;
-        self.lock()
-            .query_row(
-                "SELECT COALESCE(MAX(commit_seq), 0) FROM ledger",
-                [],
-                |row| row.get(0),
-            )
-            .map_err(db)
+        conn.query_row(
+            "SELECT COALESCE(MAX(commit_seq), 0) FROM ledger",
+            [],
+            |row| row.get(0),
+        )
+        .map_err(db)
     }
 
     /// Whether this store is older than `recorded`, the newest commit the log knows of it: it was put back to an

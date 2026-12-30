@@ -186,6 +186,9 @@ pub struct TaskEvent<'a> {
     pub correlation_id: &'a str,
     /// Metadata only (ids, state, reason code, halt id); the adapter's redaction runs over it as for every row.
     pub payload: &'a [u8],
+    /// Whether the row gets a claim. A row written after its task's claims retired gets none, because nothing would
+    /// retire it; it is then written once only while the log still knows its frame id.
+    pub claimed: bool,
 }
 
 /// The outcome of [`TransparencyLogAdapter::append_task_event`].
@@ -295,19 +298,21 @@ impl TransparencyLogAdapter {
             }
             Err(_) => return Err(TaskLogError::WriteFailed),
         }
-        let counted = charge_claim(&tx, claim_column_bytes(event.task_id, event.kind))?;
-        tx.execute(
-            "INSERT INTO transparency_log_task_events (task_id, event_kind, frame_id, committed_ns, counted_bytes)
-             VALUES (?1, ?2, ?3, ?4, ?5)",
-            params![
-                event.task_id,
-                event.kind.as_str(),
-                &frame_id[..],
-                timestamp_ns as i64,
-                counted,
-            ],
-        )
-        .map_err(|_| TaskLogError::WriteFailed)?;
+        if event.claimed {
+            let counted = charge_claim(&tx, claim_column_bytes(event.task_id, event.kind))?;
+            tx.execute(
+                "INSERT INTO transparency_log_task_events (task_id, event_kind, frame_id, committed_ns, counted_bytes)
+                 VALUES (?1, ?2, ?3, ?4, ?5)",
+                params![
+                    event.task_id,
+                    event.kind.as_str(),
+                    &frame_id[..],
+                    timestamp_ns as i64,
+                    counted,
+                ],
+            )
+            .map_err(|_| TaskLogError::WriteFailed)?;
+        }
         #[cfg(feature = "crash-points")]
         if event.kind == TaskEventKind::Accepted {
             crate::crash::kill_point_with(
@@ -405,20 +410,22 @@ impl TransparencyLogAdapter {
             .map_err(|_| TaskLogError::WriteFailed)
     }
 
-    /// The highest commit the log knows of the task store `store_id`; `None` when it knows none.
+    /// Every task store the log knows, as `(store id, highest commit)`.
     ///
     /// # Errors
     /// [`TaskLogError::ClaimsUnreadable`].
-    pub fn store_generation(&self, store_id: &str) -> Result<Option<i64>, TaskLogError> {
-        self.inner
-            .lock()
+    pub fn task_stores(&self) -> Result<Vec<(String, i64)>, TaskLogError> {
+        let inner = self.inner.lock();
+        let mut statement = inner
             .conn
-            .query_row(
-                "SELECT commit_seq FROM transparency_log_task_stores WHERE store_id = ?1",
-                [store_id],
-                |row| row.get(0),
+            .prepare(
+                "SELECT store_id, commit_seq FROM transparency_log_task_stores ORDER BY store_id",
             )
-            .optional()
+            .map_err(|_| TaskLogError::ClaimsUnreadable)?;
+        let rows = statement
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+            .map_err(|_| TaskLogError::ClaimsUnreadable)?;
+        rows.collect::<Result<Vec<_>, _>>()
             .map_err(|_| TaskLogError::ClaimsUnreadable)
     }
 

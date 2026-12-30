@@ -88,6 +88,7 @@ impl TaskHost for Host {
         _task_id: &str,
         _spirit_id: &str,
         _resolution: &str,
+        _: bool,
     ) -> Result<RowWrite, RowError> {
         Ok(RowWrite::Written)
     }

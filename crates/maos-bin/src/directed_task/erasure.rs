@@ -148,6 +148,10 @@ pub fn erase_offline(home: &Path, actor: &str, log: &TaskLog) -> Result<ErasureR
         None,
         std::sync::Arc::new(maos_task_store::SystemClock),
     )?;
+    // Asked before anything is written: the erasure is a commit, and an older store would catch up with the log by it.
+    if let Some(why) = crate::task_boot::judge(&store, log)? {
+        return Err(StoreError::OutOfStep(why));
+    }
     let intent = store.begin_erasure(actor)?;
     Ok(run_erasure(&store, &intent.tasks, &|| {
         log.raise_store_generation(store.store_id(), store.commit_seq()?)

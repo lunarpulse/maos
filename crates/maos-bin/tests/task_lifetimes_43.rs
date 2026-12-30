@@ -288,3 +288,52 @@ fn a_store_put_back_to_before_a_forget_does_not_start() {
     copy_tree(&earlier, &home.store_dir());
     assert_older(home.boot());
 }
+
+/// F3, the offline `forget`: it writes to the store, so an older store would catch up with the log by it and start.
+#[test]
+fn an_offline_forget_refuses_an_older_store() {
+    let home = Home::new();
+    let store = home.open();
+    for text in ["first", "second"] {
+        let id = home.accept(&store, text);
+        home.complete(&store, &id, "an answer");
+    }
+    drop(store);
+    let earlier = home.dir.path().join("earlier");
+    copy_tree(&home.store_dir(), &earlier);
+    erase_offline(&home.home(), ACTOR, &home.log()).expect("forget");
+
+    copy_tree(&earlier, &home.store_dir());
+    let again = erase_offline(&home.home(), ACTOR, &home.log());
+    assert!(matches!(again, Err(StoreError::OutOfStep(_))), "{again:?}");
+    assert_older(home.boot());
+}
+
+/// A root without the Host file writes no `store_opened` claim, and its tasks' claims retire. The log still knows the
+/// store: neither a new one nor another one takes its place.
+#[test]
+fn a_store_the_log_knows_only_by_its_generation_is_not_replaced() {
+    let home = Home::new();
+    let store = home.open();
+    home.log()
+        .raise_store_generation(store.store_id(), 0)
+        .expect("record");
+    drop(store);
+    std::fs::remove_dir_all(home.store_dir()).expect("remove");
+    let refused = |boot: TaskStoreBoot, what: &str| match boot.state {
+        TaskStoreState::Refused(StoreError::OutOfStep(why)) => {
+            assert!(why.contains(what), "{why}");
+        }
+        TaskStoreState::Refused(error) => panic!("refused for another reason: {error}"),
+        TaskStoreState::Open(_) => panic!("the store was replaced"),
+    };
+    refused(home.boot(), "there is none");
+
+    // Another store, sealed under the same key: only its identity differs.
+    let other = Home::new();
+    std::fs::create_dir_all(other.home()).expect("directory");
+    copy_tree(&home.home().join("secrets"), &other.home().join("secrets"));
+    drop(other.open());
+    copy_tree(&other.store_dir(), &home.store_dir());
+    refused(home.boot(), "the log names task store");
+}
