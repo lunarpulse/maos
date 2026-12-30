@@ -99,9 +99,12 @@ count beside the row when the kernel pin moved during the epic. Append the row; 
   (`workspace-test-suite`); its junit (`target/nextest/ci/junit.xml`) feeds
   `cargo run -p xtask -- check-test-budget --junit <path>`. The same job runs `cargo test --locked --workspace --doc`
   (nextest does not run doctests) and `cargo test -p maos-kernel-core --lib`; neither is in the junit budget.
-- Every test binary's Σ per-test time stays under its budget in `xtask/test-budgets.toml` (default 30 s; an
-  `[[exception]]` names `binary`, `seconds`, `reason`, `owner`). `check-test-budget` is blocking at v1.0 since
-  `18-0-green-main-ci-baseline` (operator ruling R3 2026-10-24: calibrated on five CI junits, total 800 s).
+- Every test binary's Σ per-test time has a budget in `xtask/test-budgets.toml` (`default_seconds`; an
+  `[[exception]]` names `binary`, `seconds`, `reason`, `owner`). Over budget is a warning. More than twice the budget
+  is red, and so is a stale row (operator ruling 2026-12-29: runner speed must not block a merge). The gate is
+  blocking at v1.0 since `18-0-green-main-ci-baseline` (operator ruling R3 2026-10-24).
+- A pull request that changes only `_bmad-output/initiative-*/` Markdown or `tickets.toml` files runs
+  `ticket-docs.yml` (the ticket-tree check), not `discipline.yml`. The push to `main` always runs `discipline.yml`.
 - No test spawns `cargo` (`Command::new("cargo")`, `env!("CARGO")`, `var("CARGO")`/`var_os("CARGO")`),
   `rustc` or `trybuild` unless the line before the call says `// expensive: <reason>`, the test is
   `#[ignore = "expensive: <reason>"]`, and its binary is listed in `[[expensive]]`
