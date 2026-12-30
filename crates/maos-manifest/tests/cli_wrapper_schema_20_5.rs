@@ -22,10 +22,10 @@ fn peel(extra: &str) -> (Result<u32, CliWrapperAdmissionError>, toml::Value) {
 }
 
 #[test]
-fn the_window_is_one_through_two_and_the_counter_is_separate() {
-    assert_eq!(CLI_WRAPPER_SCHEMA_VERSION, 2);
+fn the_window_is_one_through_three_and_the_counter_is_separate() {
+    assert_eq!(CLI_WRAPPER_SCHEMA_VERSION, 3);
     assert_eq!(MIN_SUPPORTED_CLI_WRAPPER_SCHEMA_VERSION, 1);
-    assert_eq!(MAX_SUPPORTED_CLI_WRAPPER_SCHEMA_VERSION, 2);
+    assert_eq!(MAX_SUPPORTED_CLI_WRAPPER_SCHEMA_VERSION, 3);
 }
 
 #[test]
@@ -50,13 +50,13 @@ fn a_declared_version_in_the_window_is_removed_so_the_strict_parse_accepts_the_t
 
 #[test]
 fn a_newer_version_is_refused_typed_before_an_unknown_key_can_be_reported() {
-    let (result, value) = peel("manifest_schema_version = 3\nfrobnicate = true");
+    let (result, value) = peel("manifest_schema_version = 4\nfrobnicate = true");
     assert_eq!(
         result,
         Err(CliWrapperAdmissionError::ECliWrapperSchemaUnsupported {
-            declared: "3".to_string(),
+            declared: "4".to_string(),
             min_supported: 1,
-            max_supported: 2,
+            max_supported: 3,
         })
     );
     // The key is removed even on refusal; the unknown key is left for the strict parse
@@ -70,7 +70,7 @@ fn zero_negative_oversized_and_non_integer_values_are_refused_naming_the_window(
     for (literal, shown) in [
         ("0", "0"),
         ("-1", "-1"),
-        ("3", "3"),
+        ("4", "4"),
         ("4294967297", "4294967297"),
         ("\"1\"", "\"1\""),
         ("1.0", "1.0"),
@@ -87,14 +87,14 @@ fn zero_negative_oversized_and_non_integer_values_are_refused_naming_the_window(
             panic!("{literal} must be refused, got {result:?}");
         };
         assert_eq!(declared, shown);
-        assert_eq!((min_supported, max_supported), (1, 2));
+        assert_eq!((min_supported, max_supported), (1, 3));
         assert!(CliWrapperAdmissionError::ECliWrapperSchemaUnsupported {
             declared,
             min_supported,
             max_supported,
         }
         .to_string()
-        .contains("accepts 1..=2"));
+        .contains("accepts 1..=3"));
     }
 }
 

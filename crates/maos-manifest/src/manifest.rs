@@ -500,7 +500,7 @@ impl RawClassSection {
             }
         }
         // forms: non-empty + every value ∈ {rust-inproc, subprocess,
-        // wasm-component} (Story 17-3b, ADR-060 cl. 2). `wasm` stays refused.
+        // wasm-component, container} (Story 17-3b, ADR-060 cl. 2; Story 38.1). `wasm` stays refused.
         if self.forms.is_empty() {
             return Err(ManifestError::Toml(validation_msg(
                 "class.forms",
@@ -508,10 +508,31 @@ impl RawClassSection {
             )));
         }
         for f in &self.forms {
-            if !matches!(f.as_str(), "rust-inproc" | "subprocess" | "wasm-component") {
+            if !matches!(
+                f.as_str(),
+                "rust-inproc" | "subprocess" | "wasm-component" | "container"
+            ) {
                 return Err(ManifestError::Toml(validation_msg(
                     "class.forms",
                     &format!("unknown form: {f}"),
+                )));
+            }
+        }
+        if self.forms.iter().any(|f| f == "container") {
+            if self.forms.len() != 1 {
+                return Err(ManifestError::Toml(validation_msg(
+                    "class.forms",
+                    "container must be the only form",
+                )));
+            }
+            if self.manifest_schema_version < crate::CONTAINER_SINCE_SCHEMA {
+                return Err(ManifestError::Toml(validation_msg(
+                    "class.forms",
+                    &format!(
+                        "container requires manifest_schema_version >= {}, got {}",
+                        crate::CONTAINER_SINCE_SCHEMA,
+                        self.manifest_schema_version
+                    ),
                 )));
             }
         }
@@ -741,6 +762,12 @@ struct RawCapabilitiesRequired {
     log: RawLogCapabilities,
     #[serde(default)]
     skill: SkillCapabilities,
+    /// Story 38.1 — checked here so a malformed table is refused by every reader of this section; read through
+    /// [`crate::ModelCapabilities`], which also refuses them below schema 10.
+    #[serde(default)]
+    inference: Option<toml::Value>,
+    #[serde(default)]
+    tool_call: Option<toml::Value>,
 }
 
 #[derive(Debug, Clone, serde::Deserialize, Default)]
@@ -795,6 +822,7 @@ struct RawMcpCapabilityServerEntry {
 
 impl RawCapabilitiesRequired {
     fn validate(self) -> Result<CapabilitiesRequired, ManifestError> {
+        crate::ModelCapabilities::parse(self.inference, self.tool_call)?;
         let complete = match self.provider.complete {
             Some(c) if c.is_empty() => {
                 return Err(ManifestError::Toml(validation_msg(

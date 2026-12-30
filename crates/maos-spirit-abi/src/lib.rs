@@ -129,9 +129,9 @@ pub const ABI_VERSION: u32 = 1;
 /// ```rust
 /// use maos_spirit_abi::MANIFEST_SCHEMA_VERSION;
 ///
-/// assert_eq!(MANIFEST_SCHEMA_VERSION, 9);
+/// assert_eq!(MANIFEST_SCHEMA_VERSION, 10);
 /// ```
-pub const MANIFEST_SCHEMA_VERSION: u32 = 9;
+pub const MANIFEST_SCHEMA_VERSION: u32 = 10;
 
 /// Lowest manifest schema version this kernel accepts at admission.
 ///
@@ -176,8 +176,8 @@ pub const MIN_SUPPORTED_MANIFEST_SCHEMA_VERSION: u32 = 1;
 /// assert!(is_version_supported(1));  // Oldest supported
 /// assert!(is_version_supported(2));  // Supported
 /// assert!(is_version_supported(3));  // Supported
-/// assert!(is_version_supported(8));  // N-1 — supported
-/// assert!(is_version_supported(9));  // Current — supported
+/// assert!(is_version_supported(9));  // N-1 — supported
+/// assert!(is_version_supported(10)); // Current — supported
 /// assert!(!is_version_supported(0)); // Below floor — EAbiTooOld
 /// ```
 pub const MAX_SUPPORTED_MANIFEST_SCHEMA_VERSION: u32 = MANIFEST_SCHEMA_VERSION;
@@ -188,8 +188,9 @@ pub const MAX_SUPPORTED_MANIFEST_SCHEMA_VERSION: u32 = MANIFEST_SCHEMA_VERSION;
 /// `[class]`, so it carries no ABI triple. An absent
 /// `[cli_wrapper] manifest_schema_version` means `1`. Schema `2`
 /// (later-registry-quarantine-closure D-LRQC-04 A) requires `class_name` + `class_version`, the
-/// Worker's CRL-addressable identity; schema `1` cannot carry them.
-pub const CLI_WRAPPER_SCHEMA_VERSION: u32 = 2;
+/// Worker's CRL-addressable identity; schema `1` cannot carry them. Schema `3` (Story 38.1) may declare
+/// `protocol = "acp"` with `[cli_wrapper.acp]`.
+pub const CLI_WRAPPER_SCHEMA_VERSION: u32 = 3;
 
 /// Oldest `[cli_wrapper]` schema version this kernel accepts.
 pub const MIN_SUPPORTED_CLI_WRAPPER_SCHEMA_VERSION: u32 = 1;

@@ -2,7 +2,7 @@
 #![forbid(unsafe_code)]
 
 //! Story 20-5 AC3 — a Worker manifest's `[cli_wrapper]` table carries a schema version
-//! (`manifest_schema_version`, absent means 1, window `1..=2`) that is read and checked
+//! (`manifest_schema_version`, absent means 1, window `1..=3`) that is read and checked
 //! BEFORE the strict parse, through the real `maos run` composition root.
 //!
 //! "Admitted" is observed as the run reaching the stage after the `[cli_wrapper]` parse
@@ -105,8 +105,8 @@ fn assert_refused_as_unsupported(outcome: &Outcome, declared: &str) {
     // `maos run` prints its error through `{:?}`, which escapes the quotes of a string value.
     let shown = outcome.stderr.replace("\\\"", "\"");
     assert!(
-        shown.contains(&needle) && shown.contains("1..=2"),
-        "expected the typed refusal naming 1..=2 ({needle}); stderr:\n{}",
+        shown.contains(&needle) && shown.contains("1..=3"),
+        "expected the typed refusal naming 1..=3 ({needle}); stderr:\n{}",
         outcome.stderr
     );
     assert!(
@@ -139,10 +139,10 @@ fn version_one_is_admitted() {
 #[test]
 fn a_newer_manifest_with_an_unknown_key_is_refused_as_too_new_not_as_an_unknown_field() {
     let outcome = run(
-        &worker_manifest("manifest_schema_version = 3\nfrobnicate = true"),
+        &worker_manifest("manifest_schema_version = 4\nfrobnicate = true"),
         "three",
     );
-    assert_refused_as_unsupported(&outcome, "3");
+    assert_refused_as_unsupported(&outcome, "4");
 }
 
 const IDENTITY: &str = "class_name = \"worker-x\"\nclass_version = \"1.0.0\"";

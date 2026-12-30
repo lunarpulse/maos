@@ -328,6 +328,8 @@ pub enum AdmissionRefusal {
     WasmComponentRequiresT2 {
         tier: maos_domain::invariants::i9::SandboxTier,
     },
+    /// Story 38.1 — a valid `container` package: this Host cannot launch a foreign agent yet.
+    ContainerUnsupported,
     /// Last gate — the published default build omits the WASM engine.
     WasmEngineOff,
     /// A WASM-capable build on a platform with no held-artifact handoff to the sandboxed runner.
@@ -417,6 +419,7 @@ impl AdmissionRefusal {
             Self::UnknownClass { .. } => "unknown_spirit_class",
             Self::RustInprocRequiresT0 { .. } => "rust_inproc_requires_t0",
             Self::WasmComponentRequiresT2 { .. } => "wasm_component_requires_t2",
+            Self::ContainerUnsupported => "container_unsupported",
             Self::WasmEngineOff => "wasm_engine_off",
             Self::WasmTransportUnsupported { .. } => "wasm_transport_unsupported",
             Self::SpawnedSurfaceUnsupported { .. } => "spawned_surface_unsupported",
@@ -504,6 +507,9 @@ impl std::fmt::Display for AdmissionRefusal {
                     "wasm_component_requires_t2: wasm-component requires sandbox tier T2, got {tier}"
                 )
             }
+            Self::ContainerUnsupported => f.write_str(
+                "container_unsupported: this Host cannot launch a container agent yet",
+            ),
             Self::WasmEngineOff => f.write_str(
                 "wasm_engine_off: this MAOS build omits the WASM engine; \
                  use the default MAOS build on a supported host",
@@ -953,6 +959,18 @@ pub fn gate_manifest(
 
     // Gate 4 — `[class]` present and parsing.
     let class_section = class_identity(&root)?;
+
+    // Story 38.1 — the new declarations are checked before any class is matched: a `container` package is not yet
+    // launchable, and one named like an in-process class must never run as that class.
+    let model_tables_refused =
+        |error: maos_manifest::ManifestError| parse_err("capabilities.required")(error.to_string());
+    maos_manifest::ContainerSection::of(&root, &class_section.forms)
+        .map_err(|error| parse_err("container")(error.to_string()))?;
+    maos_manifest::ModelCapabilities::of(&root, class_section.manifest_schema_version)
+        .map_err(model_tables_refused)?;
+    if class_section.forms == ["container"] {
+        return Err(AdmissionRefusal::ContainerUnsupported);
+    }
 
     let wasm = class_section.forms == ["wasm-component"];
 

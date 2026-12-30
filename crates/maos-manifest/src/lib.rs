@@ -9,9 +9,14 @@
 //! `[on_crash]`, `[on_revocation]`, `[schedules]`, `[supervision]`,
 //! `[providers]`, `[mcp]` — live here.
 
+pub mod foreign;
 pub mod manifest;
 
 // Re-export the most commonly used types at crate root for ergonomic access.
+pub use foreign::{
+    AcpFs, AcpSection, ContainerSection, ContainerWire, InferenceCapability, ModelCapabilities,
+    ToolCallCapability, ACP_SINCE_WRAPPER_SCHEMA, CONTAINER_SINCE_SCHEMA,
+};
 pub use manifest::{
     capabilities_required_to_scopes, parse_manifest_trust_tier, pinned_model, resolve_caps,
     split_provider_pin, validate_telemetry_subscription, warn_n_minus_1_degradations, Author,
