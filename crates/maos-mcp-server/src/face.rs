@@ -19,8 +19,8 @@ use tokio::io::{AsyncRead, AsyncWrite};
 
 use crate::limit::{Gate, Limits};
 use crate::{
-    Authenticator, Backend, Caller, Refusal, Task, DOOR_ASSERTION_HEADER, KEY_META,
-    POLL_INTERVAL_MS, PROTOCOL_VERSION, SCOPE_RUN, TASKS_EXTENSION, TOOL_NAME,
+    Authenticator, Backend, Caller, Ignored, Refusal, Task, DOOR_ASSERTION_HEADER, KEY_META,
+    POLL_INTERVAL_MS, PROTOCOL_VERSION, SCOPE_READ, SCOPE_RUN, TASKS_EXTENSION, TOOL_NAME,
 };
 
 const META_PREFIX_PROTOCOL: &str = "io.modelcontextprotocol/protocolVersion";
@@ -127,6 +127,44 @@ fn refused(id: &Value, reason: &str) -> Answer {
     )
 }
 
+fn insufficient_scope(id: &Value, scope: &str) -> Answer {
+    error(
+        StatusCode::FORBIDDEN,
+        id,
+        INVALID_REQUEST,
+        "insufficient scope",
+        Some(json!({ "scope": scope })),
+    )
+}
+
+fn declares_tasks(capabilities: &Map<String, Value>) -> bool {
+    capabilities
+        .get("extensions")
+        .and_then(|extensions| extensions.get(TASKS_EXTENSION))
+        .is_some_and(Value::is_object)
+}
+
+fn missing_tasks(id: &Value) -> Answer {
+    error(
+        StatusCode::BAD_REQUEST,
+        id,
+        MISSING_CAPABILITY,
+        "this request needs the tasks extension",
+        Some(json!({ "requiredCapabilities": { "extensions": { TASKS_EXTENSION: {} } } })),
+    )
+}
+
+/// The backend could not answer.
+fn unavailable(id: &Value) -> Answer {
+    error(
+        StatusCode::OK,
+        id,
+        INTERNAL_ERROR,
+        "the Host cannot answer for this task now",
+        None,
+    )
+}
+
 fn reply(status: StatusCode, body: Vec<u8>) -> Response<Full<Bytes>> {
     let mut response = Response::new(Full::new(Bytes::from(body)));
     *response.status_mut() = status;
@@ -177,23 +215,85 @@ fn idempotency_key(meta: &Map<String, Value>) -> Option<&str> {
     })
 }
 
-fn task_object(task: &Task) -> Value {
-    let status = match task.status {
+fn status_name(status: McpStatus) -> &'static str {
+    match status {
         McpStatus::Working => "working",
         McpStatus::InputRequired => "input_required",
         McpStatus::Completed { .. } => "completed",
         McpStatus::Failed { .. } => "failed",
-    };
-    json!({
-        "resultType": "task",
+    }
+}
+
+/// The members every task carries; `resultType` is `task` for a created one and `complete` for a read.
+fn task_object(task: &Task, result_type: &str) -> Value {
+    let mut object = json!({
+        "resultType": result_type,
         "taskId": task.task_id,
-        "status": status,
+        "status": status_name(task.status),
         "statusMessage": task.status_message,
         "createdAt": task.created_at,
         "lastUpdatedAt": task.last_updated_at,
         "ttlMs": task.ttl_ms,
         "pollIntervalMs": POLL_INTERVAL_MS,
-    })
+    });
+    if !task.meta.is_empty() {
+        object["_meta"] = Value::Object(task.meta.clone());
+    }
+    object
+}
+
+/// `tasks/get`: the task with what its status carries. `elicits` is whether the client declared form elicitation.
+fn detailed_task(task: &Task, elicits: bool) -> Value {
+    let mut object = task_object(task, "complete");
+    let data = json!({ "reason": task.reason, "retry": task.retry });
+    match task.status {
+        McpStatus::Working => {}
+        // A held task is released by the Host's operator alone. A client that declared elicitation is shown one
+        // request with no field to fill; one that did not is never sent a request.
+        McpStatus::InputRequired => {
+            object["inputRequests"] = if elicits {
+                json!({ "halt-1": {
+                    "method": "elicitation/create",
+                    "params": {
+                        "mode": "form",
+                        "message": task.status_message,
+                        "requestedSchema": { "type": "object", "properties": {} },
+                    },
+                }})
+            } else {
+                json!({})
+            };
+        }
+        McpStatus::Completed { is_error: false } => {
+            let content: Vec<Value> = task
+                .answer
+                .iter()
+                .map(|text| json!({ "type": "text", "text": text }))
+                .collect();
+            object["result"] =
+                json!({ "resultType": "complete", "content": content, "isError": false });
+        }
+        McpStatus::Completed { is_error: true } => {
+            object["result"] = json!({
+                "resultType": "complete",
+                "content": [{ "type": "text", "text": task.status_message }],
+                "isError": true,
+                "structuredContent": data,
+            });
+        }
+        McpStatus::Failed { code } => {
+            object["error"] = json!({ "code": code, "message": task.status_message, "data": data });
+        }
+    }
+    object
+}
+
+/// Form elicitation is declared by an `elicitation` object naming `form`, or naming no mode at all.
+fn declares_form_elicitation(capabilities: &Map<String, Value>) -> bool {
+    capabilities
+        .get("elicitation")
+        .and_then(Value::as_object)
+        .is_some_and(|modes| modes.contains_key("form") || modes.is_empty())
 }
 
 impl Face {
@@ -434,13 +534,7 @@ impl Face {
             "tools/call" => {
                 // The scope comes first: without it nothing about tools or arguments is answered.
                 if !caller.scopes.iter().any(|scope| scope == SCOPE_RUN) {
-                    return Some(error(
-                        StatusCode::FORBIDDEN,
-                        &id,
-                        INVALID_REQUEST,
-                        "insufficient scope",
-                        Some(json!({ "scope": SCOPE_RUN })),
-                    ));
+                    return Some(insufficient_scope(&id, SCOPE_RUN));
                 }
                 if params.get("name").and_then(Value::as_str) != Some(TOOL_NAME) {
                     return Some(error(
@@ -451,23 +545,21 @@ impl Face {
                         None,
                     ));
                 }
-                let declares_tasks = capabilities
-                    .get("extensions")
-                    .and_then(|extensions| extensions.get(TASKS_EXTENSION))
-                    .is_some_and(Value::is_object);
-                if !declares_tasks {
+                if !declares_tasks(capabilities) {
                     // The tool only ever answers with a task, so a client that cannot take one is refused.
-                    return Some(error(
-                        bad,
-                        &id,
-                        MISSING_CAPABILITY,
-                        "this tool needs the tasks extension",
-                        Some(
-                            json!({ "requiredCapabilities": { "extensions": { TASKS_EXTENSION: {} } } }),
-                        ),
-                    ));
+                    return Some(missing_tasks(&id));
                 }
                 self.run_task(caller, &id, meta, params.get("arguments"))
+                    .await
+            }
+            "tasks/get" | "tasks/update" | "tasks/cancel" => {
+                if !caller.scopes.iter().any(|scope| scope == SCOPE_READ) {
+                    return Some(insufficient_scope(&id, SCOPE_READ));
+                }
+                if !declares_tasks(capabilities) {
+                    return Some(missing_tasks(&id));
+                }
+                self.task_method(caller, &id, method, params, capabilities)
                     .await
             }
             _ => error(
@@ -478,6 +570,44 @@ impl Face {
                 None,
             ),
         })
+    }
+
+    async fn task_method(
+        &self,
+        caller: &Caller,
+        id: &Value,
+        method: &str,
+        params: &Map<String, Value>,
+        capabilities: &Map<String, Value>,
+    ) -> Answer {
+        // Present and equal to `Mcp-Name`: checked with the headers.
+        let task_id = params
+            .get("taskId")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        // An id of another caller and one that never was answer with the same bytes.
+        let unknown = || error(StatusCode::OK, id, INVALID_PARAMS, "unknown task", None);
+        if method == "tasks/get" {
+            return match self.backend.task(&caller.name, task_id).await {
+                Ok(Some(task)) => result(
+                    id,
+                    detailed_task(&task, declares_form_elicitation(capabilities)),
+                ),
+                Ok(None) => unknown(),
+                Err(_) => unavailable(id),
+            };
+        }
+        let what = if method == "tasks/update" {
+            Ignored::Input
+        } else {
+            Ignored::Cancel
+        };
+        // Acknowledged as the extension requires; what was sent is not read, let alone acted on.
+        match self.backend.ignore(&caller.name, task_id, what).await {
+            Ok(true) => result(id, json!({ "resultType": "complete" })),
+            Ok(false) => unknown(),
+            Err(_) => unavailable(id),
+        }
     }
 
     async fn run_task(
@@ -511,7 +641,7 @@ impl Face {
             return refused(id, "invalid_arguments");
         }
         match self.backend.run_task(&caller.name, agent, text, key).await {
-            Ok(task) => result(id, task_object(&task)),
+            Ok(task) => result(id, task_object(&task, "task")),
             // An alias that is not granted and one that does not exist answer alike.
             Err(Refusal::NotGranted) => refused(id, "alias_not_granted"),
             Err(Refusal::QuotaExceeded) => refused(id, "task_quota_exceeded"),

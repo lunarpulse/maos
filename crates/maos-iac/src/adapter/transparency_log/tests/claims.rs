@@ -203,8 +203,14 @@ fn an_older_claim_table_is_widened_on_open_and_keeps_its_claims() {
         task_claims::ensure_claims(&inner.conn).expect("open the older log");
     }
     assert_eq!(claims_of(&fx, TASK), held, "the claim survived");
-    append(&fx.log, TASK, TaskEventKind::HaltResolved).expect("the newer kind is accepted");
-    assert_eq!(claims_of(&fx, TASK), held + 1);
+    for kind in [
+        TaskEventKind::HaltResolved,
+        TaskEventKind::CallerInputIgnored,
+        TaskEventKind::CancelIgnored,
+    ] {
+        append(&fx.log, TASK, kind).expect("a newer kind is accepted");
+    }
+    assert_eq!(claims_of(&fx, TASK), held + 3);
     let inner = fx.log.inner.lock();
     assert!(
         inner

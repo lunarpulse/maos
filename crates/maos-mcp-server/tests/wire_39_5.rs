@@ -10,7 +10,7 @@ use bytes::Bytes;
 use http_body_util::{BodyExt, Full};
 use hyper::Request;
 use maos_mcp_server::{
-    AuthFailure, Authenticator, Backend, Caller, Face, FaceConfig, Limits, Refusal, Task,
+    AuthFailure, Authenticator, Backend, Caller, Face, FaceConfig, Ignored, Limits, Refusal, Task,
 };
 use maos_reach::McpStatus;
 use serde_json::Value;
@@ -57,7 +57,19 @@ impl Backend for Recording {
             created_at: "2026-12-29T00:00:00.000Z".into(),
             last_updated_at: "2026-12-29T00:00:00.000Z".into(),
             ttl_ms: 2_592_000_000,
+            answer: None,
+            reason: None,
+            retry: None,
+            meta: Default::default(),
         })
+    }
+
+    async fn task(&self, _caller: &str, _task_id: &str) -> Result<Option<Task>, Refusal> {
+        Ok(None)
+    }
+
+    async fn ignore(&self, _caller: &str, _id: &str, _what: Ignored) -> Result<bool, Refusal> {
+        Ok(false)
     }
 }
 

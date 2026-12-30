@@ -660,6 +660,47 @@ tls_key = "tls/door.key"          # a private regular file: not a symlink, mode 
 - `maos verify --offline` leg `claim.hole2.operator` re-derives the refusals (bearer 400, no assertion 401) over a loopback
   scratch listener.
 
+### Let an MCP client run a task (`[host.mcp]`)
+
+An MCP client (protocol revision `2026-07-28`, with the `io.modelcontextprotocol/tasks` extension) can give one text task
+to an exposed Spirit and poll it. Absent table: no listener.
+
+```toml
+[host.mcp]
+bind = "0.0.0.0:8444"
+public_url = "https://host.example:8444"     # an origin; the server is <public_url>/mcp
+tls_cert = "tls/server.pem"                  # relative to the Host file
+tls_key = "tls/server.key"                   # a private file (0600)
+
+[[host.mcp.expose]]
+alias = "writer"                             # what a caller names
+spirit = "mira"
+
+[[host.mcp.client]]                          # nobody else is admitted
+name = "acme"                                # not also an A2A peer name
+issuer = "https://idp.example"
+subject = "agent-7"
+# client_id = "cli-1"                        # pins the token's `azp` or `client_id`
+aliases = ["writer"]
+intents = ["mcp-task:run", "mcp-task:read"]
+
+[host.mcp.jwks]                              # optional; an issuer with no entry is read through OIDC discovery
+"https://idp.example" = "idp.jwks.json"
+```
+
+- **Token.** A bearer whose `aud` is `<public_url>/mcp` (or `audience`), RS256 or ES256. Its scopes are the `scope`
+  string, else `scp` (a string or an array): `maos.task.run` to run, `maos.task.read` to read. A right needs the scope
+  and the grant. `GET <public_url>/.well-known/oauth-protected-resource/mcp` names the issuers.
+- **The tool** is `maos.run_task` (`agent`, `text`). The client's code, not the model, puts a key of 16 to 128 characters
+  of `A-Za-z0-9._~:-` in `params._meta["maos.reach/idempotency-key"]`; a retry with the same key names the same task.
+- **Held tasks** read `input_required`. Only the Host's operator releases them: `tasks/update` and `tasks/cancel` are
+  acknowledged, recorded once per task (`task.<id>:caller_input_ignored`, `task.<id>:cancel_ignored`) and change nothing.
+- **Browsers.** A request with an `Origin` header is refused unless `allowed_origins` lists it (default: none).
+- **Limits** (`[host.mcp.limits]`): `connections`, `caller_in_flight`, `rate_per_sec`, `rate_burst`, `caller_queued`,
+  `host_queued`.
+- A shape error refuses the boot with `host_config_mcp`.
+- **Not offered:** streams, notifications, `tasks/list`, resources, prompts, sampling, cancellation.
+
 ### Anchor an installed Spirit's publisher
 
 An installed Spirit boots only against a publisher key you anchor in the publisher pins file. The file lives

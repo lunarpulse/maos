@@ -1291,6 +1291,21 @@ impl DirectedTasks {
             .filter(|record| record.origin == ORIGIN_A2A && record.actor == peer))
     }
 
+    /// Story 39.7 — one task, only if it is an `mcp` task of `caller`, read by (origin, actor) as
+    /// [`Self::get_for_peer`] does.
+    ///
+    /// # Errors
+    /// As [`Self::get`].
+    pub fn get_for_caller(
+        &self,
+        caller: &str,
+        task_id: &str,
+    ) -> Result<Option<TaskRecord>, StoreError> {
+        Ok(self
+            .get(task_id)?
+            .filter(|record| record.origin == ORIGIN_MCP && record.actor == caller))
+    }
+
     /// `peer`'s own `a2a` tasks, newest first (end time, else accept time, then id).
     ///
     /// # Errors

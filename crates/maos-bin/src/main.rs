@@ -11803,6 +11803,7 @@ description = "smoke test spirit successor"
                 rupture: Arc::new(maos_cohort::CohortRuptureLogSink::new(Arc::clone(
                     &transparency_log,
                 ))),
+                log: Arc::clone(&transparency_log),
                 retention_ms: host
                     .tasks()
                     .result_retention_days

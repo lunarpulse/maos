@@ -11,7 +11,7 @@ mod face;
 mod limit;
 
 use async_trait::async_trait;
-use maos_reach::McpStatus;
+pub use maos_reach::McpStatus;
 
 pub use face::{tool_names, Face, FaceConfig, Metadata};
 pub use limit::Limits;
@@ -67,9 +67,25 @@ pub struct Task {
     pub last_updated_at: String,
     /// The retention of the result from creation.
     pub ttl_ms: u64,
+    /// The answer of a task that completed without error, while it is kept.
+    pub answer: Option<String>,
+    /// Why an abnormal end happened and whether a retry is safe: fixed codes.
+    pub reason: Option<&'static str>,
+    pub retry: Option<&'static str>,
+    /// What `_meta` carries beside the status (`maos.reach/*`).
+    pub meta: serde_json::Map<String, serde_json::Value>,
 }
 
-/// Why the backend made no task.
+/// What a caller sent that changes nothing on this Host.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Ignored {
+    /// A `tasks/update`: only the Host's operator releases a held task.
+    Input,
+    /// A `tasks/cancel`: a task is not cancelled from outside.
+    Cancel,
+}
+
+/// Why the backend did not do what was asked.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Refusal {
     /// The operator grants this caller no such right on the alias; an alias that does not exist answers alike.
@@ -91,4 +107,11 @@ pub trait Backend: Send + Sync {
         text: &str,
         key: &str,
     ) -> Result<Task, Refusal>;
+
+    /// `caller`'s own task. `None` for an id that does not exist, is another caller's, or that the caller may not
+    /// read: the three answer alike.
+    async fn task(&self, caller: &str, task_id: &str) -> Result<Option<Task>, Refusal>;
+
+    /// Record, once per task, that `caller` sent `what`; `false` for a task it may not read. Nothing else changes.
+    async fn ignore(&self, caller: &str, task_id: &str, what: Ignored) -> Result<bool, Refusal>;
 }

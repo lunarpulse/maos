@@ -96,13 +96,18 @@ fn block(block: Block) -> &'static str {
 }
 
 /// The extension's object: a member is present only when it has a value.
-fn needs_operator(outside: &Outside) -> serde_json::Map<String, Value> {
-    let word = &outside.word;
-    let retry = word.retry.map(|retry| match retry {
+pub(crate) fn retry_code(retry: Retry) -> &'static str {
+    match retry {
         Retry::Safe => "safe",
         Retry::Unknown => "unknown",
         Retry::No => "no",
-    });
+    }
+}
+
+/// The `needs-operator` object: what holds a task or why it ended, in closed codes. Both faces serve it.
+pub(crate) fn needs_operator(outside: &Outside) -> serde_json::Map<String, Value> {
+    let word = &outside.word;
+    let retry = word.retry.map(retry_code);
     [
         ("reason", word.reason.map(Value::from)),
         ("retry", retry.map(Value::from)),

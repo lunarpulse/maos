@@ -278,6 +278,10 @@ impl World {
             config: Arc::clone(&config),
             tasks: Arc::clone(&tasks),
             rupture: Arc::clone(&self.ruptures) as _,
+            log: Arc::new(
+                maos_iac::TransparencyLogAdapter::open(&self.dir.path().join("audit.db"), 0x39_07)
+                    .unwrap(),
+            ),
             retention_ms: 2_592_000_000,
         })
         .await
