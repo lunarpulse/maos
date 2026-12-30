@@ -148,19 +148,6 @@ async fn t_23_7_w1_alternate_holder_recovers_on_the_next_existing_pull_after_con
     let (fy, fp, fq) = (&y.id.fingerprint, &p.id.fingerprint, &q.id.fingerprint);
     let (fx_old, fx_new) = (&x.id.fingerprint, &x_new.fingerprint);
 
-    // Y holds v2 on disk. Its pin for P carries a nonce P will NOT present (P→Y needs consent);
-    // its pins for Q and the rotated X are exact.
-    let mut daemon_y = start(
-        &y,
-        &y.id,
-        &v2,
-        vec![
-            peer(&p, fp, fp, stale_p_at_y),
-            peer(&q, fq, fq, nq),
-            peer(&x, fx_new, fx_new, nx),
-        ],
-        ny,
-    );
     // X is the ROTATED host: a real daemon whose installed, served leaf is the declared one.
     let mut daemon_x = start(
         &x,
@@ -178,6 +165,24 @@ async fn t_23_7_w1_alternate_holder_recovers_on_the_next_existing_pull_after_con
         Ok(fx_new),
         "X serves its current (rotated) leaf"
     );
+    // Y holds v2 on disk. Its pin for P carries a nonce P will NOT present (P→Y needs consent);
+    // its pins for Q and the rotated X are exact. It starts right before P, so the two 15 s
+    // sweeps stay one boot apart and never run together (step 3 needs them apart).
+    let mut daemon_y = start(
+        &y,
+        &y.id,
+        &v2,
+        vec![
+            peer(&p, fp, fp, stale_p_at_y),
+            peer(&q, fq, fq, nq),
+            peer(&x, fx_new, fx_new, nx),
+        ],
+        ny,
+    );
+    // Y must not reach P before P's boot Pull reaches Y: a Pull from Y would carry Y's new nonce,
+    // invalidate P's pin for Y, and P could never dial Y again. Until step 1 the route to P is
+    // closed; from then on Y's own pin for P is invalidated, so Y cannot dial P before consent.
+    p.relay.sever(true);
     // P is stale at v1: it pins the RETIRED X leaf, with X's live nonce, and a wrong nonce for Y.
     let mut daemon_p = start(
         &p,
@@ -225,6 +230,7 @@ async fn t_23_7_w1_alternate_holder_recovers_on_the_next_existing_pull_after_con
         daemon_y.pending_for("host-p")
     })
     .await;
+    p.relay.sever(false);
     assert_eq!(nonce_of(&pending, "observed_boot_nonce"), np);
     assert_eq!(pending["pinned_fingerprint"], p.id.fingerprint.wire());
     assert!(

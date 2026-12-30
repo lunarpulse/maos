@@ -1,9 +1,11 @@
 # Story 20-12 AC1/AC2 — the test-cost register.
 #
-# `check-test-budget --junit <nextest junit>` reds any test binary whose time
+# `check-test-budget --junit <nextest junit>` judges each test binary's time
 # (Σ of its tests' junit `time` — review 2026-10-23; the first-start ->
-# last-end span is reported only, it includes queue time) exceeds its budget,
-# and the suite whose Σ over every binary exceeds `total_seconds`. Blocking at
+# last-end span is reported only, it includes queue time) against its budget,
+# and the suite's Σ over every binary against `total_seconds`. Over budget is a
+# warning; more than twice the budget is red (operator ruling 2026-12-29: hosted
+# runners differ by about 1.5x on unchanged code). The gate is blocking at
 # v1_0 since 18-0-green-main-ci-baseline (operator ruling R3, 2026-10-24):
 # calibrated on the five post-20-12 main-run junits (`20-12-evidence/ci-after.json`
 # + run 40080259088, `18-0-evidence/creation/test-budget-calibration.txt`). Before this file the
