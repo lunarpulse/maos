@@ -39,9 +39,10 @@ fn workflow(name: &str) -> Value {
         .unwrap_or_else(|e| panic!("parse {name}: {e}"))
 }
 
-/// Jobs moved off the merge and release path by lean-gates WP-06 (advisory, `continue-on-error`). They carry
-/// no `deferred-work.md` row: the tracker rows that recorded earlier moves are not part of this move.
-const LEAN_GATES_ADVISORY: [&str; 5] = [
+/// Jobs moved off the merge and release path by lean-gates WP-06 and ADR-091 (advisory, `continue-on-error`). They
+/// carry no `deferred-work.md` row: the tracker rows that recorded earlier moves are not part of this move.
+const LEAN_GATES_ADVISORY: [&str; 6] = [
+    "check-air-gap",
     "windows-check",
     "check-perf-counts",
     "check-perf-runner-policy",
@@ -170,7 +171,7 @@ fn moved_jobs_run_nightly_and_are_on_no_merge_or_ship_gate_path() {
             discipline["jobs"][name].is_null(),
             "{name} runs nightly; it must not also be a discipline job"
         );
-        for gate in ["aggregate", "v1-0-ship-gate", "v1-5-ship-gate"] {
+        for gate in ["aggregate", "v1-0-ship-gate", "merge-ready"] {
             assert!(
                 !needs(&discipline["jobs"][gate]).iter().any(|n| n == name),
                 "{name} must not be in {gate}.needs"

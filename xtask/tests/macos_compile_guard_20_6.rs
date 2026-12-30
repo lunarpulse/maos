@@ -267,7 +267,10 @@ fn aggregate_depends_on_both_jobs_and_reports_not_applicable_loudly() {
     let aggregate = job(&discipline, "aggregate");
     let needs = strings(key(aggregate, "needs"));
     assert!(needs.contains(&"macos-scope") && needs.contains(&"macos-check"));
-    assert_eq!(key(aggregate, "if").as_str(), Some("always()"));
+    assert_eq!(
+        key(aggregate, "if").as_str(),
+        Some("${{ always() && github.event_name != 'pull_request' }}")
+    );
 
     let disposition = script(
         aggregate,
@@ -277,8 +280,7 @@ fn aggregate_depends_on_both_jobs_and_reports_not_applicable_loudly() {
     assert!(disposition.contains("NOT APPLICABLE (not a pass)"));
     assert!(disposition.contains("pre-tag rehearsal"));
 
-    // The applicable-but-skipped failure is the LAST step, after the PR comment,
-    // so the comment is refreshed instead of left stale by an early `exit 1`.
+    // The applicable-but-skipped failure is the LAST step, after the disposition.
     let names: Vec<&str> = steps(aggregate)
         .iter()
         .filter_map(|s| get(s, "name").and_then(Value::as_str))
@@ -289,10 +291,7 @@ fn aggregate_depends_on_both_jobs_and_reports_not_applicable_loudly() {
         "Fail if the macOS guard was applicable but did not run"
     );
     let position = |name: &str| names.iter().position(|n| *n == name).expect(name);
-    assert!(
-        position("macOS guard disposition (Story 20-6 AC3)") < position("Post/update PR comment")
-            && position("Post/update PR comment") < position(last)
-    );
+    assert!(position("macOS guard disposition (Story 20-6 AC3)") < position(last));
     let final_step = step_by(aggregate, "name", last);
     assert_eq!(
         key(final_step, "if").as_str(),
@@ -310,81 +309,6 @@ fn aggregate_depends_on_both_jobs_and_reports_not_applicable_loudly() {
         .and_then(Value::as_str),
         Some("macos_guard")
     );
-}
-
-fn pr_comment_script() -> String {
-    let discipline = load("discipline.yml");
-    key(
-        key(
-            step_by(
-                job(&discipline, "aggregate"),
-                "name",
-                "Post/update PR comment",
-            ),
-            "with",
-        ),
-        "script",
-    )
-    .as_str()
-    .expect("github-script body")
-    .to_owned()
-}
-
-#[test]
-fn the_pr_comment_never_calls_a_failed_filter_not_applicable() {
-    let comment = pr_comment_script();
-    // "not applicable" is rendered only behind scope=success AND applicable=false.
-    assert!(comment.contains("mcsScope === 'success' && mcsApplicable === 'false'"));
-    assert!(comment.contains("NOT APPLICABLE (not a pass)"));
-    assert!(comment.contains("NOT RUN — macos-scope"));
-    assert!(comment.contains("${mcsCell}"));
-}
-
-#[test]
-fn the_pr_comment_script_reads_no_const_before_its_declaration() {
-    // A `const` read before its declaration throws `ReferenceError` (temporal
-    // dead zone), the github-script step fails, and `aggregate` reds on every
-    // pull request where the guard RAN (frontier review F1: `mcsCell` called
-    // `icon` above `const icon`). Same class as Story 8.16's undeclared `dt`.
-    let script = pr_comment_script();
-    let code: String = script
-        .lines()
-        .filter(|l| !l.trim_start().starts_with("//"))
-        .collect::<Vec<_>>()
-        .join("\n");
-    let is_ident = |c: char| c.is_ascii_alphanumeric() || c == '_' || c == '$';
-    let mut declared = 0;
-    for (at, _) in code.match_indices("const ") {
-        let rest = &code[at + 6..];
-        // `const name =` or `const { key: name, other } =`.
-        let names: Vec<String> = match rest.strip_prefix('{') {
-            Some(pattern) => pattern[..pattern.find('}').expect("closed pattern")]
-                .split(',')
-                .map(|b| b.rsplit(':').next().unwrap_or(b).trim().to_owned())
-                .collect(),
-            None => vec![rest.chars().take_while(|c| is_ident(*c)).collect()],
-        };
-        let before = &code[..at];
-        for name in names {
-            assert!(
-                !name.is_empty() && name.chars().all(is_ident),
-                "unparsed const `{name}`"
-            );
-            declared += 1;
-            // An identifier-bounded read, not a property (`x.name`) access.
-            let early = before.match_indices(name.as_str()).find(|(i, _)| {
-                let prev = before[..*i].chars().next_back();
-                let next = before[i + name.len()..].chars().next();
-                !prev.is_some_and(|c| is_ident(c) || c == '.') && !next.is_some_and(is_ident)
-            });
-            assert!(
-                early.is_none(),
-                "`{name}` is read on script line {} before `const {name}` (TDZ ReferenceError)",
-                early.map_or(0, |(i, _)| before[..i].lines().count())
-            );
-        }
-    }
-    assert!(declared >= 4, "the script's consts were not found");
 }
 
 // ─── the disposition step, executed ──────────────────────────────────────────
@@ -512,10 +436,6 @@ fn commit(dir: &Path, files: &[(&str, Option<&str>)], message: &str) -> String {
 }
 
 fn run_scope(dir: &Path, base: &str, head: &str) -> Scope {
-    run_scope_event(dir, "push", base, head)
-}
-
-fn run_scope_event(dir: &Path, event: &str, base: &str, head: &str) -> Scope {
     let discipline = load("discipline.yml");
     let body = script(job(&discipline, "macos-scope"), "id", "scope");
     let outputs = dir.join("../github-output");
@@ -525,7 +445,6 @@ fn run_scope_event(dir: &Path, event: &str, base: &str, head: &str) -> Scope {
     let out = Command::new("bash")
         .current_dir(dir)
         .args(["-c", &body])
-        .env("EVENT_NAME", event)
         .env("BASE_SHA", base)
         .env("HEAD_SHA", head)
         .env("GITHUB_OUTPUT", &outputs)
@@ -887,49 +806,6 @@ fn the_filter_reads_the_whole_pushed_range_not_the_last_commit() {
     let scope = run_scope(&dir, &base, &head);
     assert!(scope.applicable, "{}", scope.reason);
     assert!(scope.reason.contains("macos.rs"), "{}", scope.reason);
-}
-
-#[test]
-fn a_pull_request_is_diffed_against_its_merge_commits_first_parent_not_a_stale_base() {
-    // `pull_request.base.sha` is the base tip when the PR was opened; `main`
-    // has since moved (touching Cargo.lock). The PR itself only edits docs, so
-    // charging it for main's commits would start a macOS runner it did not earn.
-    let tmp = tempfile::tempdir().expect("tempdir");
-    let dir = tmp.path().join("repo");
-    fs::create_dir_all(&dir).unwrap();
-    git(&dir, &["init", "-q", "-b", "main"]);
-    let opened_at = commit(
-        &dir,
-        &[(LIB, Some(PORTABLE)), ("docs/a.md", Some("a\n"))],
-        "base",
-    );
-    git(&dir, &["checkout", "-q", "-b", "pr"]);
-    commit(&dir, &[("docs/a.md", Some("pr edit\n"))], "docs only PR");
-    git(&dir, &["checkout", "-q", "main"]);
-    commit(&dir, &[("Cargo.lock", Some("moved on\n"))], "main moved");
-    git(&dir, &["merge", "--no-ff", "-q", "pr", "-m", "merge pr"]);
-    let merge = git(&dir, &["rev-parse", "HEAD"]);
-
-    let stale = run_scope(&dir, &opened_at, &merge);
-    assert!(
-        stale.applicable,
-        "sanity: the stale range DOES look platform-sensitive"
-    );
-    let scope = run_scope_event(&dir, "pull_request", &opened_at, &merge);
-    assert!(!scope.applicable, "{}", scope.reason);
-
-    // And a PR that really edits a platform file still starts the guard.
-    git(&dir, &["checkout", "-q", "-b", "pr2"]);
-    commit(&dir, &[(MACOS_RS, Some(PORTABLE))], "platform PR");
-    git(&dir, &["checkout", "-q", "main"]);
-    git(&dir, &["merge", "--no-ff", "-q", "pr2", "-m", "merge pr2"]);
-    let merge2 = git(&dir, &["rev-parse", "HEAD"]);
-    let scope = run_scope_event(&dir, "pull_request", &opened_at, &merge2);
-    assert!(
-        scope.applicable && scope.reason.contains("macos.rs"),
-        "{}",
-        scope.reason
-    );
 }
 
 #[test]
