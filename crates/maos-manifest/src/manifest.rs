@@ -344,6 +344,10 @@ impl ManifestDocument {
 /// `check-manifest-schema-version` forbids literal schema compares.
 const WASM_COMPONENT_SINCE_SCHEMA: u32 = 5;
 
+/// Every form `[class].forms` may name (ADR-060; Story 38.1 added `container`). One line: ADR-060's anchor.
+#[rustfmt::skip]
+const CLASS_FORMS: [&str; 4] = ["rust-inproc", "subprocess", "wasm-component", "container"];
+
 /// First schema supporting the four FR8 contract declarations.
 pub const FR8_DECLARATIONS_SINCE_SCHEMA: u32 = 7;
 
@@ -508,10 +512,7 @@ impl RawClassSection {
             )));
         }
         for f in &self.forms {
-            if !matches!(
-                f.as_str(),
-                "rust-inproc" | "subprocess" | "wasm-component" | "container"
-            ) {
+            if !CLASS_FORMS.contains(&f.as_str()) {
                 return Err(ManifestError::Toml(validation_msg(
                     "class.forms",
                     &format!("unknown form: {f}"),

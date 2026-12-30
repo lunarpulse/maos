@@ -19,6 +19,10 @@ The manifest taxonomy is the string list `ClassSection.forms` in
 only form and requires `[class].artifact` and manifest schema 5. The shipped
 negative test still uses `wasm` as the unknown value.
 
+Story 38.1 adds a fourth value, `container` (manifest schema 10, the only form,
+with a `[container]` table). Admission refuses it `container_unsupported` until
+Story 38.2 can launch it.
+
 The host-port taxonomy is `maos_host::SpiritForm` at
 `crates/maos-host/src/lib.rs:48`. It contains `NativeSubprocess` and
 `WasmComponent`. It describes the executable host adapter, not manifest trust
