@@ -871,7 +871,8 @@ class CommittedInventory(unittest.TestCase):
             by_class.setdefault(subject['class'], []).append(subject.get('name') or subject['glob'])
         self.assertEqual(sorted(by_class['script']), ['maos-verify-evidence.py', 'verify-release.py'])
         self.assertEqual(sorted(by_class['recipe']),
-                         ['PKGBUILD', 'debian-recipes.tar.gz', 'maos-okr-report.json', 'maos.rb', 'maos.spec'])
+                         ['PKGBUILD', 'debian-recipes.tar.gz', 'maos-cvc5-sources.tar', 'maos-okr-report.json',
+                          'maos.rb', 'maos.spec'])
         self.assertEqual(sorted(by_class['package']), ['*.deb', '*.rpm'])
         self.assertEqual(len(by_class['binary']), 21)
         floors = {s['name']: s['python_floor'] for s in self.inv.subjects if s['class'] == 'script'}

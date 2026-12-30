@@ -73,9 +73,28 @@ pub fn service_values(root: &Path) -> Result<BTreeMap<String, String>, String> {
     .collect()
 }
 
-/// cvc5's licence and the upstream archives its executable is taken from, ending in one newline
-/// (the recipes close their here-documents on the line after it).
-fn solver_notice(root: &Path) -> Result<String, String> {
+/// The licence texts of what is linked into the solver, in the order the notice prints them.
+const SOLVER_LICENCES: &[(&str, &str)] = &[
+    ("cvc5", "cvc5-COPYING"),
+    ("GMP and LibPoly: GNU LGPL 3.0", "lgpl-3.0.txt"),
+    ("GNU GPL 3.0, which the LGPL 3.0 builds on", "gpl-3.0.txt"),
+    ("glibc (Linux): GNU LGPL 2.1", "lgpl-2.1.txt"),
+    ("glibc (Linux): other notices", "glibc-LICENSES"),
+    (
+        "libgcc and libstdc++ (Linux): GPL 3.0 with this exception",
+        "gcc-exception-3.1.txt",
+    ),
+    ("CaDiCaL", "cadical-LICENSE"),
+    ("SymFPU", "symfpu-LICENSE"),
+    ("MiniSat", "minisat-LICENSE"),
+    ("libedit (Linux)", "libedit-COPYING"),
+    ("libbsd (Linux)", "libbsd-COPYING"),
+    ("libtinfo of ncurses (Linux)", "ncurses-COPYING"),
+];
+
+/// What every package installs beside the solver: what is linked into it, where the sources are, and each
+/// licence in full. It ends in one newline: the recipes close their here-documents on the line after it.
+fn solver_notice(root: &Path, base_url: &str) -> Result<String, String> {
     let read = |path: &str| fs::read_to_string(root.join(path)).map_err(|e| format!("{path}: {e}"));
     let pins: serde_json::Value =
         serde_json::from_str(&read("crates/maos-policy-check/pins.json")?)
@@ -83,16 +102,42 @@ fn solver_notice(root: &Path) -> Result<String, String> {
     let platforms = pins["cvc5"]["platforms"]
         .as_object()
         .ok_or("solver pins name no platform")?;
-    let mut notice = read("packaging/licenses/cvc5-COPYING")?
-        .trim_end()
-        .to_owned();
-    notice.push_str("\n\nThe installed executable comes unmodified from one of these upstream archives (SHA-256):\n");
+    let mut notice = format!(
+        "The cvc5 executable MAOS installs is the unmodified build published by its authors. These
+libraries are linked into it: GMP and LibPoly, which are covered by the GNU Lesser General Public
+License version 3, and on Linux the GNU C Library (glibc), which is covered by the GNU Lesser
+General Public License version 2.1 or later. The others are named with their licences below.
+
+The source of cvc5 and of these libraries, with instructions to change a library and link cvc5
+again, is in the file maos-cvc5-sources.tar of the same release:
+{base_url}/maos-cvc5-sources.tar
+You may make such changes, and reverse engineer the executable to debug them.
+
+The executable comes from one of these upstream archives (SHA-256):\n"
+    );
     for pin in platforms.values() {
         let text = |key: &str| pin[key].as_str().ok_or(format!("solver pin lacks {key}"));
         notice.push_str(&format!(
             "{}\n  {}\n",
             text("url")?,
             text("archive_sha256")?
+        ));
+    }
+    for (heading, file) in SOLVER_LICENCES {
+        let licence = read(&format!("packaging/licenses/{file}"))?;
+        notice.push_str(&format!(
+            "\n{}\n{heading}\n{0}\n\n{}\n",
+            "-".repeat(72),
+            licence.trim_end()
+        ));
+    }
+    // The notice is pasted into here-documents that RPM and Ruby expand.
+    if let Some(line) = notice
+        .lines()
+        .find(|line| line.contains(['%', '\\', '\u{c}']) || line.contains("#{"))
+    {
+        return Err(format!(
+            "a solver licence line would be expanded by a recipe: {line}"
         ));
     }
     Ok(notice)
@@ -182,7 +227,7 @@ pub fn run(dist: &str, output: &str, maosctl: &str, base_url: Option<&str>) -> R
         ("VERIFIER_HASH".into(), sha256_hex(&verifier)),
     ]);
     values.extend(service_values(root)?);
-    let notice = solver_notice(root)?;
+    let notice = solver_notice(root, &url)?;
     // The formula's here-document is indented under its statement (`brew style`); blank lines stay empty.
     let indented = notice
         .lines()

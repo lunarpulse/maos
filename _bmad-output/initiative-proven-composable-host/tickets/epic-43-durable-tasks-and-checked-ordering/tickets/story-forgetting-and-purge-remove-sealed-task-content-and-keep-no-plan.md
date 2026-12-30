@@ -3,7 +3,7 @@ title: 'pch/43.10 Forgetting and purge remove sealed task content and keep no re
 type: feature
 ticket: 10
 created: '2026-12-28'
-status: in-review
+status: done
 baseline_revision: '2322d660'
 route: full
 risk: high

@@ -3,7 +3,7 @@ title: 'pch/43.9 Door and peer retries survive every boundary: the witness for h
 type: feature
 ticket: 9
 created: '2026-12-28'
-status: in-review
+status: done
 baseline_revision: '17615a22'
 route: full
 risk: high

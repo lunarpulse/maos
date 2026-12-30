@@ -228,6 +228,17 @@ fn rehearse(
             &[],
         )?,
     }
+    let root = std::env::current_dir().map_err(|e| format!("release working directory: {e}"))?;
+    let cache = crate::build_test_fixtures::target_dir("cargo", &root)?.join("cvc5/sources");
+    run_tool(
+        "scripts/policy-toolchain.sh",
+        &[
+            "bundle-sources",
+            &format!("{dist}/maos-cvc5-sources.tar"),
+            cache.to_str().ok_or("solver cache path is not UTF-8")?,
+        ],
+        &[],
+    )?;
     let arch = format!("--arch={}", suffix.trim_start_matches("linux-"));
     run_tool(
         "python3",

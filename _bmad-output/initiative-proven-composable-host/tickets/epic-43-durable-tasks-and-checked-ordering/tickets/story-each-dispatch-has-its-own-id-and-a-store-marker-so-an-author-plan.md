@@ -3,7 +3,7 @@ title: 'pch/43.5 Each dispatch has its own id and a store marker'
 type: feature
 ticket: 5
 created: '2026-12-25'
-status: in-review
+status: done
 baseline_revision: 'f6535cdb'
 route: full
 risk: high

@@ -3,7 +3,7 @@ title: 'pch/43.2 A task and its replay identity commit together in a sealed stan
 type: feature
 ticket: 2
 created: '2026-12-25'
-status: in-review
+status: done
 baseline_revision: '9abd128b'
 route: full
 risk: high

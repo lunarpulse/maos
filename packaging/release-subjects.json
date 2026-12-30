@@ -81,7 +81,7 @@
         "platform": "linux-x86_64",
         "url": "https://github.com/cvc5/cvc5/releases/download/cvc5-1.3.1/cvc5-Linux-x86_64-static.zip",
         "sha256": "1a1cda20d2df4938fa4944a69f33ddc9172e319ece0eed0aa09c4d7abede3ed1",
-        "licence": "BSD-3-Clause; statically links GMP (LGPL-3.0), CaDiCaL (MIT), libgcc and libstdc++ (GPL-3.0 with the GCC Runtime Library Exception)"
+        "licence": "BSD-3-Clause; statically links GMP and LibPoly (LGPL-3.0), glibc (LGPL-2.1-or-later), CaDiCaL (MIT), SymFPU, libedit and libbsd (BSD), libtinfo (MIT-style), libgcc and libstdc++ (GPL-3.0 with the GCC Runtime Library Exception)"
       },
       "target": "x86_64-unknown-linux-gnu"
     },
@@ -137,7 +137,7 @@
         "platform": "linux-aarch64",
         "url": "https://github.com/cvc5/cvc5/releases/download/cvc5-1.3.1/cvc5-Linux-arm64-static.zip",
         "sha256": "fe2b661834a82fd8830f7a757c340f0e20041fa41e19b038fa02ace0eaf1c6f2",
-        "licence": "BSD-3-Clause; statically links GMP (LGPL-3.0), CaDiCaL (MIT), libgcc and libstdc++ (GPL-3.0 with the GCC Runtime Library Exception)"
+        "licence": "BSD-3-Clause; statically links GMP and LibPoly (LGPL-3.0), glibc (LGPL-2.1-or-later), CaDiCaL (MIT), SymFPU, libedit and libbsd (BSD), libtinfo (MIT-style), libgcc and libstdc++ (GPL-3.0 with the GCC Runtime Library Exception)"
       },
       "target": "aarch64-unknown-linux-gnu"
     },
@@ -193,7 +193,7 @@
         "platform": "macos-aarch64",
         "url": "https://github.com/cvc5/cvc5/releases/download/cvc5-1.3.1/cvc5-macOS-arm64-static.zip",
         "sha256": "a0e7f5b03b1bc4284fbfff7cdfb08c704801701cf7ece83a13f8a505e7581215",
-        "licence": "BSD-3-Clause; statically links GMP (LGPL-3.0), CaDiCaL (MIT), libgcc and libstdc++ (GPL-3.0 with the GCC Runtime Library Exception)"
+        "licence": "BSD-3-Clause; statically links GMP and LibPoly (LGPL-3.0), CaDiCaL (MIT) and SymFPU (BSD)"
       },
       "target": "aarch64-apple-darwin"
     },
@@ -236,6 +236,11 @@
       "step": "packages",
       "class": "recipe",
       "name": "maos-okr-report.json"
+    },
+    {
+      "step": "packages",
+      "class": "recipe",
+      "name": "maos-cvc5-sources.tar"
     },
     {
       "step": "packages",
