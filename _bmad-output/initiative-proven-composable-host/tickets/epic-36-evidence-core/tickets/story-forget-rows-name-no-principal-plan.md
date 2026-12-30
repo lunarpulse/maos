@@ -3,7 +3,7 @@ title: 'pch/36.6-B Forget rows name no principal'
 type: design-note
 ticket: '6B'
 created: '2026-12-25'
-status: in-review
+status: done
 decision: 'OD-16, operator, 2026-12-25'
 context:
   - _bmad-output/initiative-proven-composable-host/tickets/epic-36-evidence-core/arch-epic-epic-36-evidence-core/contract.yaml

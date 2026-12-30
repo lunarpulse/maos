@@ -21,6 +21,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           key: ${{ hashFiles('**/Cargo.lock') }}
+          save-if: false
       - name: Run multi-provider fixture suite for ${{ matrix.provider }}
         run: |
           cargo test -p maos-providers --features fixture_replay \
@@ -45,6 +46,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           key: ${{ hashFiles('**/Cargo.lock') }}
+          save-if: false
       - name: Download all per-provider reports
         uses: actions/download-artifact@v4
         with:

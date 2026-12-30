@@ -3,7 +3,7 @@ title: 'pch/36.6 Replay says which rows were verified'
 type: feature
 ticket: 6
 created: '2026-12-25'
-status: built
+status: done
 route: full
 risk: medium
 context:
