@@ -51,6 +51,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           key: journey-${{ hashFiles('**/Cargo.lock') }}
+          save-if: false
       # Story 17-1 — journey_j1's delegated Worker runs under real T3.
       - uses: ./.github/actions/provision-t3-test-substrate
 
@@ -124,6 +125,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           key: journey-rerecord-${{ hashFiles('**/Cargo.lock') }}
+          save-if: false
       - uses: ./.github/actions/provision-t3-test-substrate
       - uses: taiki-e/install-action@v2
         with:
@@ -419,6 +421,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           key: j6-${{ hashFiles('**/Cargo.lock') }}
+          save-if: false
 
       - name: Run J6 real cold-start measurement (kernel_measurement feature)
         run: cargo bench --locked -p maos-bench --bench section_13_1 --features kernel_measurement

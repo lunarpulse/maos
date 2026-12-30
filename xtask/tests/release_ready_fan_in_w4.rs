@@ -294,12 +294,12 @@ fn only_the_pinned_excluded_steps_are_excused() {
 }
 
 #[test]
-fn the_fan_in_runs_always_and_carries_a_ceiling() {
+fn the_fan_in_runs_always_off_a_pull_request_and_carries_a_ceiling() {
     let workflow = workflow();
     let job = &workflow["jobs"]["release-ready"];
     assert_eq!(
         job["if"].as_str(),
-        Some("always()"),
+        Some("${{ always() && github.event_name != 'pull_request' }}"),
         "a skipped fan-in must not read as a pass"
     );
     assert!(job["timeout-minutes"].as_u64().is_some());

@@ -16,8 +16,9 @@ Since the 2026-11-30 cutover, E0–E22 status is frozen in
 **Proven-red on ONE image; green on the matrix once; a story owes one run on its final tree plus one planted-red run
 on one image.**
 
-- *Green on the matrix once.* `discipline.yml` runs every job (including the image matrices below) on the story's
-  final tree. That single run is the story's green proof. A story does not re-run the matrix to re-prove a tree that
+- *Green on the matrix once.* `discipline.yml` runs every job (including the image matrices below) on a push to `main`
+  and on `gh workflow run discipline.yml --ref <branch>`; a pull request runs the merge tier only (ADR-091). One full
+  run on the story's final tree is the story's green proof. A story does not re-run the matrix to re-prove a tree that
   has not changed.
 - *Proven-red on one image.* A planted mutation proves its control can fail. It is run once, on one image
   (`ubuntu-24.04` unless the plant's subject is image-specific), and recorded once under
@@ -103,7 +104,8 @@ count beside the row when the kernel pin moved during the epic. Append the row; 
   is red, and so is a stale row (operator ruling 2026-12-29: runner speed must not block a merge). The gate is
   blocking at v1.0 since `18-0-green-main-ci-baseline` (operator ruling R3 2026-10-24).
 - A pull request that changes only `_bmad-output/initiative-*/` Markdown or `tickets.toml` files runs
-  `ticket-docs.yml` (the ticket-tree check), not `discipline.yml`. The push to `main` always runs `discipline.yml`.
+  `ticket-docs.yml` (the ticket-tree check, reported as `merge-ready`), not `discipline.yml`. The push to `main` always
+  runs `discipline.yml`.
 - No test spawns `cargo` (`Command::new("cargo")`, `env!("CARGO")`, `var("CARGO")`/`var_os("CARGO")`),
   `rustc` or `trybuild` unless the line before the call says `// expensive: <reason>`, the test is
   `#[ignore = "expensive: <reason>"]`, and its binary is listed in `[[expensive]]`
@@ -380,12 +382,12 @@ run remains authoritative, and a local pass does not prove substrate-dependent m
   jobs because other jobs `needs` them. The pin above reads the steps of `xtask-gates` exactly as it read the old jobs.
   Release gating (CI release-ready program W4, 2026-11-15; operator decision 1 of
   `_bmad-output/planning-artifacts/decisions-2026-11-14-release-ci.md`): `discipline.yml` has a second fan-in,
-  `release-ready`, the release-critical SUBSET of `aggregate`. `aggregate` stays the branch-protection check and is
-  unchanged. `release-ready.needs` is `aggregate.needs` (with `v1-0-ship-gate` expanded into the jobs it fans in)
+  `release-ready`, the release-critical SUBSET of `aggregate`. Neither runs on a pull request, whose verdict is
+  `merge-ready` (ADR-091). `release-ready.needs` is `aggregate.needs` (with `v1-0-ship-gate` expanded into the jobs it fans in)
   minus the exclusion table `RELEASE_READY_EXCLUDED` in `xtask/src/check_ship_gate_completeness.rs`, one reason per row
   (merge-hygiene gates the plan names: `check-fuzz-targets`, `fuzz-build`, `check-env-contract`,
   `check-loom-substrate-drift`, `check-ship-gate-completeness`,
-  `check-test-cost`, `check-test-budget`, `multi-provider-drift-tests`);
+  `check-test-cost`, `check-test-budget`);
   `check-ship-gate-completeness` fails when the workflow drifts from the table or when a release-critical gate
   (`RELEASE_READY_R_SET`, including `check-stability-matrix`, `check-breaking-md`, `check-export-control`,
   `check-ko-coverage` and `workspace-test-suite`) is excluded. A red excluded `xtask-gates` STEP does not red

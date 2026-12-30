@@ -1,7 +1,9 @@
 name: ticket-docs
 
 # The check for a pull request that changes only ticket-tree documents. `discipline.yml` ignores exactly
-# these paths, so such a pull request runs this one job. A mixed pull request runs both.
+# these paths, so such a pull request runs this workflow alone and `ticket-tree` reports as `merge-ready`, the
+# pull request's verdict (ADR-091). A mixed pull request runs both workflows; there the job keeps its own name,
+# because a second `merge-ready` would be green long before the real one.
 on:
   pull_request:
     branches: [main]
@@ -15,13 +17,40 @@ concurrency:
 
 permissions:
   contents: read
+  pull-requests: read
 
 env:
   CARGO_TERM_COLOR: never
   CARGO_NET_RETRY: "10"
 
 jobs:
+  scope:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    outputs:
+      docs_only: ${{ steps.scope.outputs.docs_only }}
+    steps:
+      # The same paths as the filters above. A file moved in from elsewhere counts as a change outside them.
+      - name: Judge whether every changed file is a ticket document
+        id: scope
+        env:
+          GH_TOKEN: ${{ github.token }}
+          FILES_URL: repos/${{ github.repository }}/pulls/${{ github.event.pull_request.number }}/files?per_page=100
+        run: |
+          set -euo pipefail
+          changed="$RUNNER_TEMP/changed-files"
+          gh api --paginate "$FILES_URL" --jq '.[] | .filename, (.previous_filename // empty)' > "$changed"
+          other="$(awk '!/^_bmad-output\/initiative-[^\/]*\/(.*\/)?([^\/]*\.md|tickets\.toml)$/' "$changed")"
+          docs_only=false
+          if [ -s "$changed" ] && [ -z "$other" ]; then docs_only=true; fi
+          echo "docs_only=$docs_only" >> "$GITHUB_OUTPUT"
+          echo "docs_only=$docs_only"
+
   ticket-tree:
+    name: ${{ needs.scope.outputs.docs_only == 'true' && 'merge-ready' || 'ticket-tree' }}
+    needs: scope
+    # Not skipped when `scope` fails: GitHub counts a skipped required check as passed.
+    if: ${{ !cancelled() }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -31,6 +60,7 @@ jobs:
           toolchain: stable
       - uses: Swatinem/rust-cache@v2
         with:
-          key: xtask-gates-${{ hashFiles('**/Cargo.lock') }}
+          shared-key: xtask
+          save-if: false
       - name: check-ticket-tree
         run: cargo run --locked -p xtask -- check-ticket-tree --json
