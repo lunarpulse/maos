@@ -5554,21 +5554,23 @@ jobs:
   # (`macos.rs` E0425; `st_dev` u64 vs `dev_t` i32 in `purge.rs` and
   # `operator_door.rs`), each visible only after the previous crate compiled.
   #
-  # COST (D-15-4-F, which otherwise STANDS): macOS bills ~10x and `aggregate` is
-  # the branch-protection check, so macOS stays out of every matrix and off an
-  # ordinary pull request. The operator ruled this ONE exception (2026-09-25):
+  # COST (D-15-4-F, which otherwise STANDS): macOS bills ~10x, so macOS stays out
+  # of every matrix. The operator ruled this ONE exception (2026-09-25):
   # `macos-scope` (ubuntu, seconds) reads the diff and starts a macOS runner
-  # only when the diff touches a platform-sensitive path. Its rule, in full, is
+  # only when the diff touches a platform-sensitive path. It is in the release
+  # tier (operator ruling 2026-12-30, ADR-091): GitHub often had no macOS runner
+  # to give, and that turned pull requests red. Its rule, in full, is
   # the script below; `xtask/tests/macos_compile_guard_20_6.rs` EXECUTES that
   # script against planted diffs, so the filter cannot rot unseen.
   #
   # NOT-APPLICABLE IS NOT A PASS (AC3): when the filter skips `macos-check`,
-  # `aggregate` says "NOT APPLICABLE" in its log, its step summary and the PR
-  # comment — never a bare green. This job does NOT replace the pre-tag
+  # `aggregate` says "NOT APPLICABLE" in its log and its step summary — never a
+  # bare green. This job does NOT replace the pre-tag
   # rehearsal (docs/release/tag-procedure.md step 6): that stays mandatory
   # regardless, because a diff the filter judged irrelevant can still change
   # what `release.yml` builds.
   macos-scope:
+    if: ${{ github.event_name != 'pull_request' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     outputs:
@@ -5577,15 +5579,14 @@ jobs:
     steps:
       - uses: actions/checkout@v5
         with:
-          # Full history: the diff base (PR base tip, or the push's `before`)
-          # must be reachable from the checked-out commit.
+          # Full history: the diff base (the push's `before`) must be reachable
+          # from the checked-out commit.
           fetch-depth: 0
       - name: Decide whether the diff is platform-sensitive
         id: scope
         env:
-          EVENT_NAME: ${{ github.event_name }}
-          # Push: the whole pushed range (`before`..`sha`), not just the last
-          # commit. (Pull request: derived below from the merge commit.)
+          # The whole pushed range (`before`..`sha`), not just the last commit.
+          # Empty on a `workflow_dispatch`, so the guard runs there (fail open).
           BASE_SHA: ${{ github.event.before }}
           HEAD_SHA: ${{ github.sha }}
         run: |
@@ -5597,13 +5598,6 @@ jobs:
             echo "macos-scope: applicable=$1 — $reason"
             echo "- macos-check applicable=$1 — $reason" >> "${GITHUB_STEP_SUMMARY:-/dev/null}"
           }
-          # Pull request: `github.sha` is the MERGE commit checkout builds, and
-          # its first parent is the base tip it lands on. `pull_request.base.sha`
-          # is NOT used: it is not refreshed when `main` moves, so diffing
-          # against it would charge the PR for every commit merged since it opened.
-          if [ "$EVENT_NAME" = "pull_request" ]; then
-            BASE_SHA="$(git rev-parse --verify --quiet "${HEAD_SHA}^1" || true)"
-          fi
           # FAIL OPEN: with no usable base (new branch, force-push, unreachable
           # commit) the diff is unknown, and an unknown diff runs the guard.
           if [ -z "${BASE_SHA:-}" ] || [[ "$BASE_SHA" =~ ^0+$ ]] || ! git cat-file -e "${BASE_SHA}^{commit}" 2>/dev/null; then
@@ -5640,7 +5634,7 @@ jobs:
           done
 
           # (2) This job's own definition, so a change to the guard is exercised
-          #     by the PR that makes it: (a) the macos-scope/macos-check job
+          #     by the push that lands it: (a) the macos-scope/macos-check job
           #     blocks differ between base and head (any edit, not just one that
           #     spells "macos"), or (b) any other discipline.yml line that
           #     mentions macos/darwin changed. The many unrelated edits to this
@@ -5696,6 +5690,7 @@ jobs:
 
   macos-check:
     needs: macos-scope
+    # Skipped on a pull request, because `macos-scope` is.
     if: needs.macos-scope.outputs.applicable == 'true'
     # The SAME runner label as release.yml's `aarch64-apple-darwin` leg, so the
     # guard cannot compile under a different SDK than the artifact it protects;
@@ -5714,7 +5709,7 @@ jobs:
           targets: aarch64-apple-darwin
       - uses: Swatinem/rust-cache@v2
         with:
-          save-if: ${{ github.ref == 'refs/heads/main' }}
+          save-if: false
       # Every workspace member and every target (lib, bin, test, bench) — a
       # superset of release.yml's `-p maos-bin -p maos-cli`, so it also sees
       # platform breaks in test code and in crates the release does not ship.
@@ -6243,8 +6238,7 @@ jobs:
                 line="macos-check: NOT RUN because macos-scope was $SCOPE_RESULT — that failure already reds this aggregate."
               else
                 # Applicable, yet skipped: the guard did not run. Recorded as an
-                # output and failed by the LAST step, so the PR comment (which
-                # sits between) is still refreshed instead of left stale.
+                # output and failed by the LAST step.
                 line="macos-check: SKIPPED although macos-scope judged it applicable ($SCOPE_REASON) — the guard did not run; this reds the aggregate."
                 echo "unran=true" >> "$GITHUB_OUTPUT"
               fi ;;
@@ -6271,8 +6265,8 @@ jobs:
         run: |
           echo "One or more discipline gates failed."
           exit 1
-      # Story 20-6 AC3 — LAST on purpose (after the PR comment): an applicable
-      # guard that was skipped is a red aggregate, and the comment still says why.
+      # Story 20-6 AC3 — LAST on purpose: an applicable guard that was skipped is a
+      # red aggregate, and the summary above still says why.
       - name: Fail if the macOS guard was applicable but did not run
         if: ${{ steps.macos_guard.outputs.unran == 'true' }}
         run: |
@@ -6487,8 +6481,7 @@ jobs:
           fi
           echo "release-ready: every required gate passed"
 
-  # ADR-091 — the pull request's verdict and the one list of the merge tier. Every result but `success` is red. The one
-  # exemption is `macos-check`, and only when `macos-scope` ran and judged the diff not applicable.
+  # ADR-091 — the pull request's verdict and the one list of the merge tier. Every result but `success` is red.
   merge-ready:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -6518,8 +6511,6 @@ jobs:
       - example-spirit-ts-tests
       - air-gap-import-corpus
       - onb-nfr2-timing
-      - macos-scope
-      - macos-check
       # The evidence core and durable tasks (E36, E43).
       - journey-hermetic-tier-1
       - evidence-clean-room
@@ -6533,12 +6524,7 @@ jobs:
         run: |
           set -euo pipefail
           jq -r '"| Job | Result |", "|---|---|", (to_entries[] | "| \(.key) | \(.value.result) |")' <<< "$NEEDS_JSON" >> "$GITHUB_STEP_SUMMARY"
-          red="$(jq -r '
-            (.["macos-scope"].result == "success" and .["macos-scope"].outputs.applicable == "false") as $macos_na
-            | to_entries
-            | map(select(.value.result != "success"))
-            | map(select((.key == "macos-check" and .value.result == "skipped" and $macos_na) | not))
-            | map("\(.key)=\(.value.result)") | join(" ")' <<< "$NEEDS_JSON")"
+          red="$(jq -r 'to_entries | map(select(.value.result != "success") | "\(.key)=\(.value.result)") | join(" ")' <<< "$NEEDS_JSON")"
           if [ -n "$red" ]; then
             echo "merge-ready FAILED: $red"
             exit 1

@@ -35,8 +35,8 @@ pull request. The logs of the failed jobs show "No cache found" 37 times and one
 
 ## Decision
 
-1. **Two tiers.** A pull request runs the 29 jobs in `merge-ready.needs`, and `merge-ready` is its verdict. Every other
-   job carries `if: github.event_name != 'pull_request'`. A push to `main` and a `workflow_dispatch` run every job.
+1. **Two tiers.** A pull request runs the 27 jobs in `merge-ready.needs`, and `merge-ready` is its verdict. Every other
+   job is skipped by `if: github.event_name != 'pull_request'`. A push to `main` and a `workflow_dispatch` run every job.
 2. **Release evidence is unchanged.** `aggregate`, `v1-0-ship-gate` and `release-ready` judge what they judged before,
    less the retired jobs below, and `check-release-precondition` still reads them on the tagged commit. They do not run
    on a pull request.
@@ -50,6 +50,8 @@ pull request. The logs of the failed jobs show "No cache found" 37 times and one
 7. **Every pull request gets a `merge-ready`.** `discipline.yml` does not run when only ticket documents changed, so the
    job in `ticket-docs.yml` reports under that name there. When other files changed too, both workflows run and the
    `ticket-docs.yml` job is called `ticket-tree`, so it cannot stand in for the real verdict.
+8. **`macos-check` is in the release tier** (operator ruling 2026-12-30). It was in the merge tier at first. On commit
+   82a6d2c1 GitHub found no macOS runner for it in three attempts, and every other merge-tier job had passed.
 
 ### How to choose a tier
 
@@ -82,9 +84,16 @@ it fails when one of these files is deleted or one of its tests is ignored.
 ## Consequences
 
 - Replaying the 60 runs with the merge tier gives 13,782 runner-minutes instead of 32,039, 57 % less. This counts
-  neither the retired jobs nor the cache change. A pull request goes from 128 job legs to 30.
+  neither the retired jobs, the cache change nor the later move of `macos-check`. A pull request goes from 128 job legs
+  to 28.
 - **Some regressions surface on `main` after the merge.** In the replayed runs that is at least two: a Homebrew recipe
   lint and one leg of `check-j1-two-host-signed-run`. Before merging a change to packaging, sandboxing or cross-host
   code, run `gh workflow run discipline.yml --ref <branch>`.
+- **A macOS compile error surfaces on `main`, and only the push that caused it shows it.** `macos-scope` reads the pushed
+  range, so the next push that touches nothing platform-sensitive is green again without a fix. Fix a red `macos-check`
+  before the next merge. The pre-tag rehearsal (tag procedure, step 6) is what stops a broken macOS build from shipping.
+  A dispatched run always includes `macos-check`.
+- When `macos-check` on `main` got no runner, run the failed jobs of that run again. Nothing was judged, so this is not
+  a retry of a red result.
 - A pull request still takes about as long as `workspace-test-suite` (52 min on average), the longest job.
 - Whoever merges watches the `main` run. A red `main` blocks a release tag, as before.

@@ -436,10 +436,6 @@ fn commit(dir: &Path, files: &[(&str, Option<&str>)], message: &str) -> String {
 }
 
 fn run_scope(dir: &Path, base: &str, head: &str) -> Scope {
-    run_scope_event(dir, "push", base, head)
-}
-
-fn run_scope_event(dir: &Path, event: &str, base: &str, head: &str) -> Scope {
     let discipline = load("discipline.yml");
     let body = script(job(&discipline, "macos-scope"), "id", "scope");
     let outputs = dir.join("../github-output");
@@ -449,7 +445,6 @@ fn run_scope_event(dir: &Path, event: &str, base: &str, head: &str) -> Scope {
     let out = Command::new("bash")
         .current_dir(dir)
         .args(["-c", &body])
-        .env("EVENT_NAME", event)
         .env("BASE_SHA", base)
         .env("HEAD_SHA", head)
         .env("GITHUB_OUTPUT", &outputs)
@@ -811,49 +806,6 @@ fn the_filter_reads_the_whole_pushed_range_not_the_last_commit() {
     let scope = run_scope(&dir, &base, &head);
     assert!(scope.applicable, "{}", scope.reason);
     assert!(scope.reason.contains("macos.rs"), "{}", scope.reason);
-}
-
-#[test]
-fn a_pull_request_is_diffed_against_its_merge_commits_first_parent_not_a_stale_base() {
-    // `pull_request.base.sha` is the base tip when the PR was opened; `main`
-    // has since moved (touching Cargo.lock). The PR itself only edits docs, so
-    // charging it for main's commits would start a macOS runner it did not earn.
-    let tmp = tempfile::tempdir().expect("tempdir");
-    let dir = tmp.path().join("repo");
-    fs::create_dir_all(&dir).unwrap();
-    git(&dir, &["init", "-q", "-b", "main"]);
-    let opened_at = commit(
-        &dir,
-        &[(LIB, Some(PORTABLE)), ("docs/a.md", Some("a\n"))],
-        "base",
-    );
-    git(&dir, &["checkout", "-q", "-b", "pr"]);
-    commit(&dir, &[("docs/a.md", Some("pr edit\n"))], "docs only PR");
-    git(&dir, &["checkout", "-q", "main"]);
-    commit(&dir, &[("Cargo.lock", Some("moved on\n"))], "main moved");
-    git(&dir, &["merge", "--no-ff", "-q", "pr", "-m", "merge pr"]);
-    let merge = git(&dir, &["rev-parse", "HEAD"]);
-
-    let stale = run_scope(&dir, &opened_at, &merge);
-    assert!(
-        stale.applicable,
-        "sanity: the stale range DOES look platform-sensitive"
-    );
-    let scope = run_scope_event(&dir, "pull_request", &opened_at, &merge);
-    assert!(!scope.applicable, "{}", scope.reason);
-
-    // And a PR that really edits a platform file still starts the guard.
-    git(&dir, &["checkout", "-q", "-b", "pr2"]);
-    commit(&dir, &[(MACOS_RS, Some(PORTABLE))], "platform PR");
-    git(&dir, &["checkout", "-q", "main"]);
-    git(&dir, &["merge", "--no-ff", "-q", "pr2", "-m", "merge pr2"]);
-    let merge2 = git(&dir, &["rev-parse", "HEAD"]);
-    let scope = run_scope_event(&dir, "pull_request", &opened_at, &merge2);
-    assert!(
-        scope.applicable && scope.reason.contains("macos.rs"),
-        "{}",
-        scope.reason
-    );
 }
 
 #[test]

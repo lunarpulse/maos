@@ -3,15 +3,16 @@
 Follows `ci-release-ready-program-2026-11-14.md`. The decision, the measurements and the retired jobs are in
 [ADR-091](../../docs/adr/ADR-091-two-tier-discipline-run.md). This file holds what is done and what comes next.
 
-## Operator rulings, 2026-12-29
+## Operator rulings, 2026-12-29 and 2026-12-30
 
 1. A pull request runs a merge tier of about 30 jobs. A push to `main` keeps the full run.
 2. Retire only jobs proven to be duplicates or read by nobody, and record where each control runs now.
 3. Plan, implement and open a pull request. The operator merges.
+4. (2026-12-30) `macos-check` runs on `main` only.
 
 ## Wave 1: this change
 
-- Merge tier with one verdict job, `merge-ready`; 68 jobs run on `main` only.
+- Merge tier of 27 jobs with one verdict job, `merge-ready`; 70 jobs run on `main` only.
 - 12 jobs leave `discipline.yml`: 9 duplicates, one folded into another job, one moved to the nightly run, one unread
   summary.
 - A new advisory warns on a pull request and blocks on `main`.

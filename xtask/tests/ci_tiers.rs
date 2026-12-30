@@ -70,7 +70,13 @@ fn every_job_is_in_exactly_one_tier() {
         if FAN_INS.contains(&name) {
             continue;
         }
-        let release_only = job["if"].as_str() == Some(RELEASE_TIER);
+        // `macos-check` carries the condition of the scope job it needs, and is skipped with it.
+        let tier = if name == "macos-check" {
+            &jobs["macos-scope"]
+        } else {
+            job
+        };
+        let release_only = tier["if"].as_str() == Some(RELEASE_TIER);
         assert_ne!(
             merge.contains(name),
             release_only,
@@ -158,23 +164,6 @@ fn the_verdict_is_red_on_every_result_but_success() {
             "{text}"
         );
     }
-}
-
-#[test]
-fn a_skipped_macos_check_passes_only_when_the_scope_job_ruled_it_out() {
-    let skipped = ("macos-check", json!({"result": "skipped"}));
-    let scope = |result: &str, applicable: &str| {
-        (
-            "macos-scope",
-            json!({"result": result, "outputs": {"applicable": applicable}}),
-        )
-    };
-    assert!(judge(&[skipped.clone(), scope("success", "false")]).0);
-    assert!(!judge(&[skipped.clone(), scope("success", "true")]).0);
-    assert!(!judge(&[skipped.clone(), scope("success", "")]).0);
-    assert!(!judge(&[skipped, scope("failure", "false")]).0);
-    let failed = ("macos-check", json!({"result": "failure"}));
-    assert!(!judge(&[failed, scope("success", "false")]).0);
 }
 
 /// `discipline.yml` does not run for a pull request that changes only ticket documents, so `ticket-docs.yml` reports
