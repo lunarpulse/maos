@@ -17,8 +17,8 @@ The machine verdict is `rejected`: four declared requirements are not fully met 
 - Size over `crates`, `xtask`, `packaging`, `.github`, `scripts` and `docs`: PR #83 41,560 insertions in 219 files (some commits are another change, `skill-gate`); PR #85 9,701 insertions in 131 files.
 - `tickets.py trace`: no uncovered requirement, no dangling cover. The epic file declares no `OKR` or `INV` ids of its own, so the tool lists every story's `invariants` as dangling; the ids belong to the initiative.
 - Evidence read: the epic file, the design and contract, all plans, the merged diffs, CI runs, `docs/testing/e43-release-journey.md`.
-- Review: four fresh-context reviewers read the merged code across story boundaries (task lifecycle; erasure, restore and policy; the proof itself; the 16 requirements). Main then opened the cited code for every finding below. "Confirmed" means confirmed by reading, not by a failing test.
-- Missing evidence: no session logs were read. Plans of 43.0 and 43.15 hold no build or review record. No code, test or build ran for this retrospective: the workstation was reserved for a measurement.
+- Review: four fresh-context reviewers read the merged code across story boundaries (task lifecycle; erasure, restore and policy; the proof itself; the 16 requirements). Main then opened the cited code for every finding below. F1 to F3 were then reproduced by failing tests on `9fef8bf4`, through the Host's own start path (`open_and_import`). The others are confirmed by reading only.
+- Missing evidence: no session logs were read. Plans of 43.0 and 43.15 hold no build or review record. Apart from those four tests, nothing was run for this retrospective.
 
 ## Findings
 
@@ -26,9 +26,9 @@ The machine verdict is `rejected`: four declared requirements are not fully met 
 
 | # | Finding | Source | Requirement | Disposition |
 |---|---|---|---|---|
-| F1 | **A Host that runs longer than result retention mistakes its own tasks for an older binary's at the next start.** The log position moves only at boot, so the scan reads every task accepted since the last start. The importer looks only in the `task` table. Retention (30 days by default) has deleted the row. If the task's ledger row is kept, which is so for the newest one, the insert breaks the ledger's primary key: the store is refused at every boot, and the daemon runs without task intake. Otherwise the expired task comes back as a legacy task and `legacy_writer_detected` is reported falsely. Needs the acceptance row to be still in the live log. No test crosses retention with a boot. Stories 43.3 and 43.10. | `task_boot.rs:263-338`, `intake.rs:404-420`, `erase.rs:351-360`, `schema.rs:80` | R4, R9 | fix now, A1 |
-| F2 | **A task store restored alone to an earlier point can run a task again.** Save the store while a task waits, let the task be delivered, stop the Host before its end commits, put the old store back. The start check compares claims only. The acceptance claim matches and there is no terminal claim, so the store passes and the task is dispatched again. The assignment row in the log proves the first delivery; nothing reads it. K37 covers the mirror case, the log restored alone. | `restore.rs:33-94`, `attempts.rs:68-73` | R12, OKR-7 | fix now, A2 |
-| F3 | **A task store restored alone brings a forgotten answer back.** `forget` leaves nothing in the log that the start check reads. The old store, with the sealed answer and its key, is in step and `task show` opens the answer. Hold 43-10.a says backups are not erased; it does not say that a one-sided restore passes the check. | `erase.rs`, `restore.rs:33-94`, `RELEASE-HOLDS.md` 43-10.a and 43-11.a | R11, R12 | fix now, A2 |
+| F1 | **A Host that runs longer than result retention mistakes its own tasks for an older binary's at the next start.** The log position moves only at boot, so the scan reads every task accepted since the last start. The importer looks only in the `task` table. Retention (30 days by default) has deleted the row. If the task's ledger row is kept, which is so for the newest one, the insert breaks the ledger's primary key: the store is refused at every boot, and the daemon runs without task intake. Otherwise the expired task comes back as a legacy task and `legacy_writer_detected` is reported falsely. Needs the acceptance row to be still in the live log. No test crossed retention with a boot. Stories 43.3 and 43.10. Reproduced: `UNIQUE constraint failed: ledger.task_id`, and a false `legacy_writer_detected`. | `task_boot.rs:263-338`, `intake.rs:404-420`, `erase.rs:351-360`, `schema.rs:80` | R4, R9 | fix ready on `pch/e43-lifetimes`, A1 |
+| F2 | **A task store restored alone to an earlier point can run a task again.** Save the store while a task waits, let the task be delivered, stop the Host before its end commits, put the old store back. The start check compares claims only. The acceptance claim matches and there is no terminal claim, so the store passes and the task is dispatched again. The assignment row in the log proves the first delivery; nothing reads it. K37 covers the mirror case, the log restored alone. Reproduced: a second attempt of a marked task begins. | `restore.rs:33-94`, `attempts.rs:68-73` | R12, OKR-7 | fix now, A2 |
+| F3 | **A task store restored alone brings a forgotten answer back.** `forget` leaves nothing in the log that the start check reads. The old store, with the sealed answer and its key, is in step and `task show` opens the answer. Hold 43-10.a says backups are not erased; it does not say that a one-sided restore passes the check. Reproduced: the old store starts and reads the erased answer. | `erase.rs`, `restore.rs:33-94`, `RELEASE-HOLDS.md` 43-10.a and 43-11.a | R11, R12 | fix now, A2 |
 | F4 | A log restored to before a terminal row, with a current store, starts. The plan of 43.11 records this ("the design names the acceptance marker only"), and the report states it. Recovery never rewrites the missing row, because the store says it is logged. | `restore.rs:76-91`, `log_markers.rs:68` | R7, R12 | decide with A2 |
 | F5 | The replay rule is not checked again at dispatch. Recovery puts an interrupted safe task back to `accepted`. If the Host stops again and the operator removes the class or lowers `max_dispatches` before the next start, the task is still dispatched. | `recovery.rs:115-128, 165-178`, `directed_task.rs:740-770, 1330-1345` | R6 | fix now, A3 |
 | F6 | One failed store read in `release` leaves an acknowledged task unqueued until the next start. An identical retry does not queue it. | `directed_task.rs:1179-1186`, `operator_door.rs:4356-4365` | R9 | fix now, A3 |
@@ -66,7 +66,7 @@ None of these shows that a task was lost or ran twice. They show that the suite 
 
 ## Behaviour verification
 
-Not exercised in this retrospective. Existing evidence:
+Only F1 to F3 were exercised, by tests over the real store, log and start path, not by a running daemon. Existing evidence:
 
 - `discipline` run 52426368634 on `7c8549a0`: 128 jobs, all successful, among them the real crash suite.
 - `discipline` run 52764574484 on `032d2689` (after PR #92): all jobs that apply were successful, macOS and the deb and rpm builds among them.
@@ -124,7 +124,7 @@ Declared criteria: the requirements R1 to R16 of the epic file.
 | R16 | **not met** as written: the journey does not re-run the seven legs (F18), and its suite does not measure two of its named observations (F13, F14) |
 | Kernel: epic net zero or below | met: no kernel file in the epic's diffs |
 
-**Rejected** (machine verdict). The central path holds in the evidence: 39 crash points, one crash each, nothing lost and nothing delivered twice. The failures are at long lifetimes and one-sided restores, which no test covers. A human decision overrides this verdict.
+**Rejected** (machine verdict). The central path holds in the evidence: 39 crash points, one crash each, nothing lost and nothing delivered twice. The failures are at long lifetimes and one-sided restores, which no test covered. A human decision overrides this verdict.
 
 ## Open questions
 
