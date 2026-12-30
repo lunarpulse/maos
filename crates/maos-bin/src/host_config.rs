@@ -214,6 +214,7 @@ pub enum HostConfigKind {
     A2aPeer,
     A2a,
     A2aUnsupportedBuild,
+    Mcp,
     Tasks,
     RemoteDoor,
     RemoteDoorSso,
@@ -234,6 +235,7 @@ impl HostConfigKind {
             Self::A2aPeer => "host_config_a2a_peer",
             Self::A2a => "host_config_a2a",
             Self::A2aUnsupportedBuild => "a2a_unsupported_build",
+            Self::Mcp => "host_config_mcp",
             Self::Tasks => "host_config_tasks",
             // maos-control: remote_operator_door
             Self::RemoteDoor => "host_config_remote_door",
@@ -321,6 +323,10 @@ struct HostSection {
     /// `host_config_tasks` refusal. Absent: the defaults (a 7-day replay window, 30-day retention, 1 GiB).
     #[serde(default)]
     tasks: Option<toml::Value>,
+    /// Story 39.5 — `[host.mcp]`, parsed as a value so every shape error is the typed `host_config_mcp` refusal.
+    /// Absent: no MCP listener.
+    #[serde(default)]
+    mcp: Option<toml::Value>,
     /// Story 39.2 — `[host.reach]`: how the outside faces answer. Absent: the defaults.
     #[serde(default)]
     reach: Option<toml::Value>,
@@ -365,6 +371,8 @@ pub struct HostConfig {
     tasks: crate::host_tasks::TasksSettings,
     #[cfg(feature = "online-adapters")]
     remote_door: Option<crate::host_remote_door::RemoteDoorHostConfig>,
+    #[cfg(feature = "online-adapters")]
+    mcp: Option<crate::host_mcp::McpHostConfig>,
 }
 
 /// Every `HOST_SETTINGS` key, classified: `true` when a value set by a Host file someone else can
@@ -372,7 +380,7 @@ pub struct HostConfig {
 /// changes crypto, region, inference or SSO trust, or relaxes the audit or budget policy),
 /// `false` for pure tuning (rotation size and age, the scrub wait). A key missing here fails
 /// `every_host_setting_is_classified`, so a new key cannot go unreported by default. Tables
-/// `host.a2a` and `host.remote_door` open a listener and are reported beside them.
+/// `host.a2a`, `host.mcp` and `host.remote_door` open a listener and are reported beside them.
 const SETTING_CLASS: &[(&str, bool)] = &[
     ("home", true),
     ("door_bind", true),
@@ -431,6 +439,7 @@ impl HostFileExposure {
 /// declared here. An absent table opens nothing.
 pub const HOST_TABLES: &[(&str, Absent)] = &[
     ("host.a2a", Absent::Closed),
+    ("host.mcp", Absent::Closed),
     ("host.remote_door", Absent::Closed),
     (
         "host.tasks",
@@ -686,6 +695,20 @@ impl HostConfig {
         if remote_door.is_some() {
             require_sso(&settings, env)?;
         }
+        // The MCP face is an online adapter as well.
+        #[cfg(not(feature = "online-adapters"))]
+        if section.mcp.is_some() {
+            return Err(refuse(
+                HostConfigKind::Mcp,
+                "[host.mcp] is configured, but this build has no online adapters (the MCP face is unsupported)",
+            ));
+        }
+        #[cfg(feature = "online-adapters")]
+        let mcp = section
+            .mcp
+            .clone()
+            .map(|table| crate::host_mcp::McpHostConfig::admit(table, base))
+            .transpose()?;
         let config = Self {
             path: path.to_path_buf(),
             section,
@@ -696,6 +719,8 @@ impl HostConfig {
             tasks,
             #[cfg(feature = "online-adapters")]
             remote_door,
+            #[cfg(feature = "online-adapters")]
+            mcp,
         };
         let topology: toml::Value = toml::from_str(&config.topology_toml())
             .map_err(|e| refuse(HostConfigKind::A2aPeer, e.to_string()))?;
@@ -741,6 +766,9 @@ impl HostConfig {
         if self.section.a2a.is_some() {
             keys.push("host.a2a");
         }
+        if self.section.mcp.is_some() {
+            keys.push("host.mcp");
+        }
         if self.section.remote_door.is_some() {
             keys.push("host.remote_door");
         }
@@ -780,6 +808,12 @@ impl HostConfig {
     /// The validated `[host.a2a]` table; `None` means the Host opens no A2A listener.
     pub fn a2a(&self) -> Option<&crate::host_a2a::A2aHostConfig> {
         self.a2a.as_ref()
+    }
+
+    /// The validated `[host.mcp]` table; `None` means the Host opens no MCP listener.
+    #[cfg(feature = "online-adapters")]
+    pub fn mcp(&self) -> Option<&crate::host_mcp::McpHostConfig> {
+        self.mcp.as_ref()
     }
 
     /// The validated `[host.remote_door]` table; `None` means the Host serves no off-host door.
@@ -1301,6 +1335,7 @@ mod tests {
             HOST_TABLES,
             &[
                 ("host.a2a", Absent::Closed),
+                ("host.mcp", Absent::Closed),
                 ("host.remote_door", Absent::Closed),
                 (
                     "host.tasks",

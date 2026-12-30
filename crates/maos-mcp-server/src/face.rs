@@ -1,0 +1,458 @@
+//! One request to one answer. Order: path and method → `Origin` → credential → per-caller limit → content headers →
+//! bounded body → JSON-RPC envelope → protocol headers against the body → method.
+
+use std::convert::Infallible;
+use std::sync::Arc;
+
+use bytes::Bytes;
+use http_body_util::{BodyExt, Full, Limited};
+use hyper::body::Body;
+use hyper::header::{self, HeaderMap, HeaderValue};
+use hyper::server::conn::http1;
+use hyper::service::service_fn;
+use hyper::{Method, Request, Response, StatusCode};
+use hyper_util::rt::TokioIo;
+use maos_reach::McpStatus;
+use serde_json::{json, Map, Value};
+use tokio::io::{AsyncRead, AsyncWrite};
+
+use crate::limit::{Gate, Limits};
+use crate::{
+    Authenticator, Backend, Caller, Refusal, Task, KEY_META, POLL_INTERVAL_MS, PROTOCOL_VERSION,
+    TASKS_EXTENSION, TOOL_NAME,
+};
+
+const META_PREFIX_PROTOCOL: &str = "io.modelcontextprotocol/protocolVersion";
+const META_PREFIX_CAPABILITIES: &str = "io.modelcontextprotocol/clientCapabilities";
+const PARSE_ERROR: i64 = -32700;
+const INVALID_REQUEST: i64 = -32600;
+const METHOD_NOT_FOUND: i64 = -32601;
+const INVALID_PARAMS: i64 = -32602;
+const INTERNAL_ERROR: i64 = -32603;
+const HEADER_MISMATCH: i64 = -32020;
+const MISSING_CAPABILITY: i64 = -32021;
+const UNSUPPORTED_VERSION: i64 = -32022;
+
+/// What the operator configured for the face.
+#[derive(Debug, Clone)]
+pub struct FaceConfig {
+    /// The one path served, e.g. `/mcp`.
+    pub path: String,
+    /// Origins admitted. Empty admits only requests that carry no `Origin`.
+    pub allowed_origins: Vec<String>,
+    pub max_body_bytes: usize,
+    pub max_text_bytes: usize,
+    pub limits: Limits,
+}
+
+pub struct Face {
+    config: FaceConfig,
+    authenticator: Arc<dyn Authenticator>,
+    backend: Arc<dyn Backend>,
+    gate: Gate,
+}
+
+/// The names `tools/list` answers.
+#[must_use]
+pub fn tool_names() -> Vec<String> {
+    tools()
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|tool| tool["name"].as_str().map(str::to_owned))
+        .collect()
+}
+
+fn tools() -> Value {
+    json!([{
+        "name": TOOL_NAME,
+        "description": "Give one text task to a named agent of this Host. The call returns a task to poll. \
+    The client's code, not the model, sets the idempotency key in _meta.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "agent": { "type": "string", "description": "the alias of an agent you are granted" },
+                "text": { "type": "string", "description": "the task" },
+            },
+            "required": ["agent", "text"],
+            "additionalProperties": false,
+        },
+    }])
+}
+
+/// A JSON-RPC answer: the HTTP status and the body.
+type Answer = (StatusCode, Value);
+
+fn result(id: &Value, result: Value) -> Answer {
+    (
+        StatusCode::OK,
+        json!({ "jsonrpc": "2.0", "id": id, "result": result }),
+    )
+}
+
+fn error(status: StatusCode, id: &Value, code: i64, message: &str, data: Option<Value>) -> Answer {
+    let mut error = json!({ "code": code, "message": message });
+    if let Some(data) = data {
+        error["data"] = data;
+    }
+    (
+        status,
+        json!({ "jsonrpc": "2.0", "id": id, "error": error }),
+    )
+}
+
+/// A tool call that ran and refused: the reason is a fixed code.
+fn refused(id: &Value, reason: &str) -> Answer {
+    result(
+        id,
+        json!({
+            "resultType": "complete",
+            "isError": true,
+            "content": [{ "type": "text", "text": reason }],
+            "structuredContent": { "reason": reason },
+        }),
+    )
+}
+
+fn reply(status: StatusCode, body: Vec<u8>) -> Response<Full<Bytes>> {
+    let mut response = Response::new(Full::new(Bytes::from(body)));
+    *response.status_mut() = status;
+    let headers = response.headers_mut();
+    headers.insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("application/json"),
+    );
+    headers.insert(
+        header::X_CONTENT_TYPE_OPTIONS,
+        HeaderValue::from_static("nosniff"),
+    );
+    response
+}
+
+/// A transport refusal: no JSON-RPC body.
+fn bare(status: StatusCode) -> Response<Full<Bytes>> {
+    reply(status, Vec::new())
+}
+
+/// The one value of a header, or `None` when it is absent, repeated or not text.
+fn single<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
+    let mut values = headers.get_all(name).iter();
+    let first = values.next()?.to_str().ok()?;
+    values.next().is_none().then_some(first)
+}
+
+fn accepts_json_and_events(headers: &HeaderMap) -> bool {
+    let offered: Vec<&str> = headers
+        .get_all(header::ACCEPT)
+        .iter()
+        .filter_map(|value| value.to_str().ok())
+        .flat_map(|value| value.split(','))
+        .filter_map(|item| item.split(';').next())
+        .map(str::trim)
+        .collect();
+    ["application/json", "text/event-stream"]
+        .iter()
+        .all(|wanted| offered.iter().any(|item| item.eq_ignore_ascii_case(wanted)))
+}
+
+fn idempotency_key(meta: &Map<String, Value>) -> Option<&str> {
+    meta.get(KEY_META)?.as_str().filter(|key| {
+        (16..=128).contains(&key.len())
+            && key
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || b"._~:-".contains(&byte))
+    })
+}
+
+fn task_object(task: &Task) -> Value {
+    let status = match task.status {
+        McpStatus::Working => "working",
+        McpStatus::InputRequired => "input_required",
+        McpStatus::Completed { .. } => "completed",
+        McpStatus::Failed { .. } => "failed",
+    };
+    json!({
+        "resultType": "task",
+        "taskId": task.task_id,
+        "status": status,
+        "statusMessage": task.status_message,
+        "createdAt": task.created_at,
+        "lastUpdatedAt": task.last_updated_at,
+        "ttlMs": task.ttl_ms,
+        "pollIntervalMs": POLL_INTERVAL_MS,
+    })
+}
+
+impl Face {
+    #[must_use]
+    pub fn new(
+        config: FaceConfig,
+        authenticator: Arc<dyn Authenticator>,
+        backend: Arc<dyn Backend>,
+    ) -> Self {
+        let gate = Gate::new(config.limits);
+        Self {
+            config,
+            authenticator,
+            backend,
+            gate,
+        }
+    }
+
+    /// Serve HTTP/1.1 on `io` (a connection whose TLS handshake and deadline the listener owns) until it closes.
+    pub async fn serve<IO>(self: Arc<Self>, io: IO)
+    where
+        IO: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+    {
+        let service = service_fn(move |request| {
+            let face = Arc::clone(&self);
+            async move { Ok::<_, Infallible>(face.handle(request).await) }
+        });
+        let mut builder = http1::Builder::new();
+        builder.max_headers(64);
+        let _ = builder.serve_connection(TokioIo::new(io), service).await;
+    }
+
+    /// The answer to one request.
+    pub async fn handle<B>(&self, request: Request<B>) -> Response<Full<Bytes>>
+    where
+        B: Body,
+        B::Error: Into<Box<dyn std::error::Error + Send + Sync>>,
+    {
+        if request.uri().path() != self.config.path {
+            return bare(StatusCode::NOT_FOUND);
+        }
+        if request.method() != Method::POST {
+            return bare(StatusCode::METHOD_NOT_ALLOWED);
+        }
+        let headers = request.headers();
+        // A browser page on another origin must not drive the Host (DNS rebinding).
+        // maos-control: reach_origin
+        if headers.contains_key(header::ORIGIN)
+            && !single(headers, "origin")
+                .is_some_and(|origin| self.config.allowed_origins.iter().any(|a| a == origin))
+        {
+            return bare(StatusCode::FORBIDDEN);
+        }
+        let bearer = single(headers, "authorization").and_then(|value| {
+            let (scheme, token) = value.split_once(' ')?;
+            (scheme.eq_ignore_ascii_case("bearer") && !token.trim().is_empty())
+                .then(|| token.trim())
+        });
+        let Ok(caller) = self.authenticator.authenticate(bearer).await else {
+            let mut response = bare(StatusCode::UNAUTHORIZED);
+            response
+                .headers_mut()
+                .insert(header::WWW_AUTHENTICATE, HeaderValue::from_static("Bearer"));
+            return response;
+        };
+        let Some(_held) = self.gate.enter(&caller.name) else {
+            return bare(StatusCode::TOO_MANY_REQUESTS);
+        };
+        if !single(headers, "content-type").is_some_and(|value| {
+            value
+                .split(';')
+                .next()
+                .is_some_and(|kind| kind.trim().eq_ignore_ascii_case("application/json"))
+        }) {
+            return bare(StatusCode::UNSUPPORTED_MEDIA_TYPE);
+        }
+        if !accepts_json_and_events(headers) {
+            return bare(StatusCode::NOT_ACCEPTABLE);
+        }
+        let (parts, body) = request.into_parts();
+        let Ok(body) = Limited::new(body, self.config.max_body_bytes)
+            .collect()
+            .await
+        else {
+            return bare(StatusCode::PAYLOAD_TOO_LARGE);
+        };
+        match self
+            .dispatch(&caller, &parts.headers, &body.to_bytes())
+            .await
+        {
+            Some((status, body)) => reply(status, body.to_string().into_bytes()),
+            // A notification: accepted, no body.
+            None => bare(StatusCode::ACCEPTED),
+        }
+    }
+
+    async fn dispatch(&self, caller: &Caller, headers: &HeaderMap, body: &[u8]) -> Option<Answer> {
+        let bad = StatusCode::BAD_REQUEST;
+        let Ok(message) = serde_json::from_slice::<Value>(body) else {
+            return Some(error(bad, &Value::Null, PARSE_ERROR, "parse error", None));
+        };
+        let invalid = |id: &Value| error(bad, id, INVALID_REQUEST, "invalid request", None);
+        let (Some("2.0"), Some(method)) = (message["jsonrpc"].as_str(), message["method"].as_str())
+        else {
+            return Some(invalid(&Value::Null));
+        };
+        let id = match message.get("id") {
+            None => return None,
+            Some(id @ (Value::String(_) | Value::Number(_))) => id.clone(),
+            Some(_) => return Some(invalid(&Value::Null)),
+        };
+        let empty = Map::new();
+        let params = message["params"].as_object().unwrap_or(&empty);
+        let meta = params
+            .get("_meta")
+            .and_then(Value::as_object)
+            .unwrap_or(&empty);
+        let mismatch = || {
+            Some(error(
+                bad,
+                &id,
+                HEADER_MISMATCH,
+                "a protocol header is missing or does not match the body",
+                None,
+            ))
+        };
+        let version = meta.get(META_PREFIX_PROTOCOL).and_then(Value::as_str);
+        let Some(version) = version.filter(|v| single(headers, "mcp-protocol-version") == Some(*v))
+        else {
+            return mismatch();
+        };
+        if single(headers, "mcp-method") != Some(method) {
+            return mismatch();
+        }
+        let named = match method {
+            "tools/call" => Some("name"),
+            "tasks/get" | "tasks/update" | "tasks/cancel" => Some("taskId"),
+            _ => None,
+        };
+        if let Some(member) = named {
+            let value = params.get(member).and_then(Value::as_str);
+            if value.is_none() || single(headers, "mcp-name") != value {
+                return mismatch();
+            }
+        }
+        if version != PROTOCOL_VERSION {
+            return Some(error(
+                bad,
+                &id,
+                UNSUPPORTED_VERSION,
+                "unsupported protocol version",
+                Some(json!({ "supported": [PROTOCOL_VERSION], "requested": version })),
+            ));
+        }
+        let Some(capabilities) = meta
+            .get(META_PREFIX_CAPABILITIES)
+            .and_then(Value::as_object)
+        else {
+            return Some(error(
+                bad,
+                &id,
+                INVALID_PARAMS,
+                "_meta lacks the client capabilities",
+                None,
+            ));
+        };
+        Some(match method {
+            "server/discover" => result(
+                &id,
+                json!({
+                    "resultType": "complete",
+                    "supportedVersions": [PROTOCOL_VERSION],
+                    "capabilities": { "tools": {}, "extensions": { TASKS_EXTENSION: {} } },
+                    "ttlMs": 0,
+                    "cacheScope": "private",
+                }),
+            ),
+            "tools/list" => result(
+                &id,
+                json!({ "resultType": "complete", "tools": tools(), "ttlMs": 0, "cacheScope": "private" }),
+            ),
+            "tools/call" => {
+                if params.get("name").and_then(Value::as_str) != Some(TOOL_NAME) {
+                    return Some(error(
+                        StatusCode::OK,
+                        &id,
+                        INVALID_PARAMS,
+                        "unknown tool",
+                        None,
+                    ));
+                }
+                let declares_tasks = capabilities
+                    .get("extensions")
+                    .and_then(|extensions| extensions.get(TASKS_EXTENSION))
+                    .is_some_and(Value::is_object);
+                if !declares_tasks {
+                    // The tool only ever answers with a task, so a client that cannot take one is refused.
+                    return Some(error(
+                        bad,
+                        &id,
+                        MISSING_CAPABILITY,
+                        "this tool needs the tasks extension",
+                        Some(
+                            json!({ "requiredCapabilities": { "extensions": { TASKS_EXTENSION: {} } } }),
+                        ),
+                    ));
+                }
+                self.run_task(caller, &id, meta, params.get("arguments"))
+                    .await
+            }
+            _ => error(
+                StatusCode::NOT_FOUND,
+                &id,
+                METHOD_NOT_FOUND,
+                "method not found",
+                None,
+            ),
+        })
+    }
+
+    async fn run_task(
+        &self,
+        caller: &Caller,
+        id: &Value,
+        meta: &Map<String, Value>,
+        arguments: Option<&Value>,
+    ) -> Answer {
+        // The key is the client code's, from `_meta` only.
+        // maos-control: reach_idempotency
+        let Some(key) = idempotency_key(meta) else {
+            return refused(id, "idempotency_key_required");
+        };
+        let arguments = arguments.and_then(Value::as_object);
+        let (Some(agent), Some(text), Some(2)) = (
+            arguments
+                .and_then(|a| a.get("agent"))
+                .and_then(Value::as_str),
+            arguments
+                .and_then(|a| a.get("text"))
+                .and_then(Value::as_str),
+            arguments.map(Map::len),
+        ) else {
+            return refused(id, "invalid_arguments");
+        };
+        // An alias that is not granted and one that does not exist answer alike.
+        if !caller.aliases.iter().any(|alias| alias == agent) {
+            return refused(id, "alias_not_granted");
+        }
+        if text.len() > self.config.max_text_bytes {
+            return refused(id, "text_too_large");
+        }
+        if text.trim().is_empty() {
+            return refused(id, "invalid_arguments");
+        }
+        match self.backend.run_task(&caller.name, agent, text, key).await {
+            Ok(task) => result(id, task_object(&task)),
+            Err(Refusal::QuotaExceeded) => refused(id, "task_quota_exceeded"),
+            Err(Refusal::TextTooLarge) => refused(id, "text_too_large"),
+            Err(Refusal::KeyReused) => error(
+                StatusCode::OK,
+                id,
+                INVALID_PARAMS,
+                "this idempotency key names a different request",
+                None,
+            ),
+            Err(Refusal::Unavailable) => error(
+                StatusCode::OK,
+                id,
+                INTERNAL_ERROR,
+                "the Host cannot record a task now",
+                None,
+            ),
+        }
+    }
+}

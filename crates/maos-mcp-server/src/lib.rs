@@ -1,0 +1,84 @@
+//! Story 39.5 — the MCP face of MAOS: Streamable HTTP of the 2026-07-28 revision. One `POST` per message, a JSON
+//! answer only (no stream, no session, no server-to-client request), and one tool, [`TOOL_NAME`], that starts a task.
+//!
+//! The crate holds transport and dispatch. The credential check is the injected [`Authenticator`], the task is the
+//! injected [`Backend`]'s. It depends on no `maos-*` crate but `maos-reach`, so nothing here can resolve a halt,
+//! revoke, or change a budget.
+
+#![forbid(unsafe_code)]
+
+mod face;
+mod limit;
+
+use async_trait::async_trait;
+use maos_reach::McpStatus;
+
+pub use face::{tool_names, Face, FaceConfig};
+pub use limit::Limits;
+
+/// The one protocol revision served.
+pub const PROTOCOL_VERSION: &str = "2026-07-28";
+/// The extension a client declares to be given a task.
+pub const TASKS_EXTENSION: &str = "io.modelcontextprotocol/tasks";
+/// The one tool.
+pub const TOOL_NAME: &str = "maos.run_task";
+/// Where the client's code puts the idempotency key: `params._meta`, never a tool argument, which the caller's model
+/// writes and changes on a retry.
+pub const KEY_META: &str = "maos.reach/idempotency-key";
+/// What a client is told to wait between polls.
+pub const POLL_INTERVAL_MS: u64 = 1000;
+
+/// An authenticated caller: the operator's name for it and the aliases it is granted.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Caller {
+    pub name: String,
+    pub aliases: Vec<String>,
+}
+
+/// Why a request has no caller. The wire sees the same fixed 401.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AuthFailure {
+    Missing,
+    Rejected,
+}
+
+/// Maps a bearer credential to the operator's caller.
+#[async_trait]
+pub trait Authenticator: Send + Sync {
+    async fn authenticate(&self, bearer: Option<&str>) -> Result<Caller, AuthFailure>;
+}
+
+/// A task as the protocol shows it.
+#[derive(Debug, Clone)]
+pub struct Task {
+    pub task_id: String,
+    pub status: McpStatus,
+    /// One of the fixed phrases; never agent or Spirit text.
+    pub status_message: &'static str,
+    pub created_at: String,
+    pub last_updated_at: String,
+    /// The retention of the result from creation.
+    pub ttl_ms: u64,
+}
+
+/// Why the backend made no task.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Refusal {
+    QuotaExceeded,
+    /// The key already names a different request.
+    KeyReused,
+    TextTooLarge,
+    Unavailable,
+}
+
+/// Where tasks live. A task returned here is already committed: `tasks/get` for it resolves.
+#[async_trait]
+pub trait Backend: Send + Sync {
+    async fn run_task(
+        &self,
+        caller: &str,
+        alias: &str,
+        text: &str,
+        key: &str,
+    ) -> Result<Task, Refusal>;
+}

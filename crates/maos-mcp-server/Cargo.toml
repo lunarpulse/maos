@@ -1,0 +1,24 @@
+[package]
+name = "maos-mcp-server"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+publish = false
+description = "MAOS MCP face: Streamable HTTP of 2026-07-28 for one task tool (Story 39.5)"
+
+# Story 39.5: the MCP face. It holds transport and dispatch only; the credential check and the task store are
+# injected, and no `maos-*` crate but `maos-reach` may enter its closure (tests/closure.rs).
+[dependencies]
+async-trait = "0.1"
+bytes = "1"
+http-body-util = "0.1"
+hyper = { version = "1", default-features = false, features = ["server", "http1"] }
+hyper-util = { version = "0.1", default-features = false, features = ["tokio"] }
+maos-reach = { path = "../maos-reach" }
+serde_json = "1.0"
+tokio = { version = "1", features = ["io-util", "rt"] }
+
+[dev-dependencies]
+tokio = { version = "1", features = ["io-util", "macros", "rt", "rt-multi-thread"] }

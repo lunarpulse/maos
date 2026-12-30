@@ -5332,10 +5332,16 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .as_ref()
         .and_then(|(host, _)| host.a2a())
         .is_some_and(|a2a| a2a.listens());
+    #[cfg(feature = "online-adapters")]
+    let mcp_listens = host_boot
+        .as_ref()
+        .is_some_and(|(host, _)| host.mcp().is_some());
+    #[cfg(not(feature = "online-adapters"))]
+    let mcp_listens = false;
     let serves_intake = !governed_direct
         && !run_args.as_ref().is_some_and(|run| run.once)
         && matches!(one_shot_mode.as_deref(), None | Some("cohort-a2a-daemon"))
-        && (operator_http_server.is_some() || a2a_listens);
+        && (operator_http_server.is_some() || a2a_listens || mcp_listens);
     // A daemon (`maos serve`, the cohort daemon) may be started while its predecessor is still exiting.
     let intake_daemon =
         host_boot.is_some() || one_shot_mode.as_deref() == Some("cohort-a2a-daemon");
@@ -5415,14 +5421,17 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         kernel_task_host.set_approvals(hold);
     }
     let mut task_registry: Option<Arc<maos_bin::directed_task::DirectedTasks>> = {
-        let registry = maos_bin::directed_task::DirectedTasks::new(
-            kernel_task_host,
-            task_state,
-            maos_bin::host_a2a::task_limits(
-                host_boot.as_ref().and_then(|(host, _)| host.a2a()),
-                maos_bin::directed_task::TaskLimits::default(),
-            ),
+        let limits = maos_bin::host_a2a::task_limits(
+            host_boot.as_ref().and_then(|(host, _)| host.a2a()),
+            maos_bin::directed_task::TaskLimits::default(),
         );
+        #[cfg(feature = "online-adapters")]
+        let limits = match host_boot.as_ref().and_then(|(host, _)| host.mcp()) {
+            Some(mcp) => mcp.limits.task_limits(limits),
+            None => limits,
+        };
+        let registry =
+            maos_bin::directed_task::DirectedTasks::new(kernel_task_host, task_state, limits);
         // Boot recovery, pass 1 (story 43.8): before any intake and before any Spirit registers. Only the root the
         // Host file describes repairs the log rows an earlier process owed. A recovery that fails refuses intake for
         // the rest of the process (the registry holds the error).
@@ -11761,6 +11770,43 @@ description = "smoke test spirit successor"
             }
         }
     };
+    // Story 39.5 — the MCP face, started only for a present `[host.mcp]` table, after every cast member
+    // registered. Until story 39.6 wires its token check, no credential names a caller.
+    #[cfg(feature = "online-adapters")]
+    let mut mcp_listener = match host_boot
+        .as_ref()
+        .and_then(|(host, _)| Some((host.mcp()?, host)))
+    {
+        None => None,
+        Some((mcp, host)) => {
+            let Some(tasks) = directed_tasks.as_ref() else {
+                eprintln!(
+                    "maos serve: host_config_mcp: [host.mcp] needs the directed-task door, \
+                     and this Host has none"
+                );
+                std::process::exit(78)
+            };
+            let deps = maos_bin::mcp_listener::ListenerDeps {
+                config: Arc::new(mcp.clone()),
+                tasks: Arc::clone(tasks),
+                authenticator: Arc::new(maos_bin::mcp_listener::NoCallers),
+                retention_ms: host
+                    .tasks()
+                    .result_retention_days
+                    .saturating_mul(86_400_000),
+            };
+            match maos_bin::mcp_listener::start(deps).await {
+                Ok(listener) => {
+                    eprintln!("maos: MCP face serving on {}", listener.local_addr());
+                    Some(listener)
+                }
+                Err(error) => {
+                    eprintln!("maos serve: {error}");
+                    std::process::exit(78)
+                }
+            }
+        }
+    };
     // Story 35.9 (Q2, D-35.9-07 A) — the remote operator door, started only for a present
     // `[host.remote_door]` table and only here: after `operator_wiring::install` (the door port
     // carries its admission; a port without one answers every remote request 503) and after
@@ -11828,6 +11874,15 @@ description = "smoke test spirit successor"
     };
     #[cfg(not(feature = "online-adapters"))]
     let remote_door_exited = std::future::pending::<()>();
+    #[cfg(feature = "online-adapters")]
+    let mcp_exited = async {
+        match mcp_listener.as_ref() {
+            Some(listener) => listener.exited().await,
+            None => std::future::pending::<()>().await,
+        }
+    };
+    #[cfg(not(feature = "online-adapters"))]
+    let mcp_exited = std::future::pending::<()>();
     // Story 16-3 (D-16-3-H/M) — the serving loop also wakes on the root
     // listener's `root_shutdown`. It cannot wait for a SECOND signal: tokio's
     // delivery is a `watch` broadcast and a registration never restores the
@@ -11848,6 +11903,7 @@ description = "smoke test spirit successor"
         } => "root-supervision-shutdown",
         _ = a2a_exited => "a2a-listener-exited",
         _ = remote_door_exited => "remote-door-exited",
+        _ = mcp_exited => "mcp-face-exited",
     };
     // Signal yank poller to exit gracefully.
     yank_poller_task.shutdown().await;
@@ -11872,6 +11928,10 @@ description = "smoke test spirit successor"
     // being quiesced.
     #[cfg(feature = "online-adapters")]
     if let Some(listener) = a2a_listener.take() {
+        listener.shutdown().await;
+    }
+    #[cfg(feature = "online-adapters")]
+    if let Some(listener) = mcp_listener.take() {
         listener.shutdown().await;
     }
     // Story 35.9 — the remote door stops right after the A2A listener and before the registry is

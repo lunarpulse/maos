@@ -140,6 +140,9 @@ pub mod host_a2a;
 /// Story 22-1 — the Host configuration file and the standing cast (`maos serve`).
 #[cfg(feature = "network")]
 pub mod host_config;
+/// Story 39.5 — the `[host.mcp]` table and the MCP face it opens. Online adapters only.
+#[cfg(feature = "online-adapters")]
+pub mod host_mcp;
 pub mod host_paths; // Story 35.7 — paths the root and `maos preflight` resolve alike
 /// Story 35.9 — the `[host.remote_door]` table: the operator door served off-host over TLS.
 #[cfg(feature = "online-adapters")]
@@ -166,6 +169,8 @@ pub mod launch_preflight; // Story 35.7 — the launch gate list installed boot 
 /// `[[topology.a2a_peers]]`, Mira's advisory route and Nash's intake consumer.
 #[cfg(feature = "network")]
 pub mod loopback_cast;
+#[cfg(feature = "online-adapters")]
+pub mod mcp_listener;
 /// Story 18-8 CR-5, Story 35.2 — one `--live` MCP server's policed client (Butler and Researcher).
 #[cfg(feature = "network")]
 pub mod mcp_live;

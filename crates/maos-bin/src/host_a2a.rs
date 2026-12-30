@@ -646,7 +646,7 @@ fn admit_limits(entry: &LimitsEntry) -> Result<A2aLimits, HostConfigError> {
 }
 
 /// A peer or alias name: lowercase ASCII, digits, `-`; peers may also use `_` and `.`.
-fn check_name(what: &str, value: &str, peer: bool) -> Result<(), HostConfigError> {
+pub(crate) fn check_name(what: &str, value: &str, peer: bool) -> Result<(), HostConfigError> {
     let ok_char = |c: char| {
         c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-' || (peer && (c == '_' || c == '.'))
     };
@@ -694,7 +694,7 @@ fn admit_credential(entry: &PeerEntry) -> Result<A2aCredential, HostConfigError>
 
 /// `public_url`: https, or http only to a literal loopback address. No userinfo, query or
 /// fragment; a trailing `/` is dropped.
-fn admit_public_url(url: &str) -> Result<String, HostConfigError> {
+pub(crate) fn admit_public_url(url: &str) -> Result<String, HostConfigError> {
     let (scheme, rest) = url
         .split_once("://")
         .ok_or_else(|| refuse_a2a(format!("public_url = {url:?}: not an absolute URL")))?;
@@ -713,7 +713,7 @@ fn admit_public_url(url: &str) -> Result<String, HostConfigError> {
 }
 
 /// An https URL (an `http` one only when `allow_loopback_http` and a literal loopback host).
-fn admit_https_url(
+pub(crate) fn admit_https_url(
     what: &str,
     url: &str,
     allow_loopback_http: bool,
@@ -771,7 +771,7 @@ fn is_literal_loopback(host: &str) -> bool {
     host.parse::<IpAddr>().is_ok_and(|ip| ip.is_loopback())
 }
 
-fn admit_file(base: &Path, key: &str, value: &str) -> Result<PathBuf, HostConfigError> {
+pub(crate) fn admit_file(base: &Path, key: &str, value: &str) -> Result<PathBuf, HostConfigError> {
     if value.is_empty() {
         return Err(refuse_a2a(format!("{key} is empty")));
     }

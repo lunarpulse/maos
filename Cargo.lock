@@ -2690,6 +2690,7 @@ dependencies = [
  "maos-loom-lite",
  "maos-manifest",
  "maos-mcp",
+ "maos-mcp-server",
  "maos-notify-push",
  "maos-orchestrator-buffer",
  "maos-pdp",
@@ -3153,6 +3154,20 @@ dependencies = [
  "thiserror 2.0.18",
  "url",
  "zeroize",
+]
+
+[[package]]
+name = "maos-mcp-server"
+version = "1.1.0"
+dependencies = [
+ "async-trait",
+ "bytes",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
+ "maos-reach",
+ "serde_json",
+ "tokio",
 ]
 
 [[package]]

@@ -50,6 +50,10 @@ pub const ACTOR_LEGACY: &str = "legacy-unattributed";
 pub const ORIGIN_A2A: &str = "a2a";
 /// The intent a peer task is consented under, and its frame's intent lineage (D-23-5-11 A).
 pub const INTENT_A2A_SEND: &str = "a2a-task:send";
+/// The origin of a task an MCP caller submitted (Story 39.5).
+pub const ORIGIN_MCP: &str = "mcp";
+/// The intent that becomes the lineage of an MCP caller's turn.
+pub const INTENT_MCP_RUN: &str = "mcp-task:run";
 
 /// Who submits a task: the operator's door (by the authenticated principal's tagged key), or an
 /// authenticated peer (by operator name).
@@ -57,6 +61,8 @@ pub const INTENT_A2A_SEND: &str = "a2a-task:send";
 enum Submitter<'a> {
     Door(&'a str),
     Peer(&'a str),
+    /// An authenticated MCP caller: a peer in every bound and in how its turn is authored.
+    Caller(&'a str),
 }
 
 impl<'a> Submitter<'a> {
@@ -64,13 +70,14 @@ impl<'a> Submitter<'a> {
         match self {
             Self::Door(_) => ORIGIN_DOOR,
             Self::Peer(_) => ORIGIN_A2A,
+            Self::Caller(_) => ORIGIN_MCP,
         }
     }
 
     fn actor(self) -> &'a str {
         match self {
             Self::Door(actor) => actor,
-            Self::Peer(peer) => peer,
+            Self::Peer(peer) | Self::Caller(peer) => peer,
         }
     }
 
@@ -78,7 +85,17 @@ impl<'a> Submitter<'a> {
         match self {
             Self::Door(_) => Scope::Door,
             Self::Peer(_) => Scope::A2a,
+            Self::Caller(_) => Scope::Mcp,
         }
+    }
+}
+
+/// The intent an outside origin's turn carries; `None` for the operator's own door.
+fn outside_intent(origin: &str) -> Option<&'static str> {
+    match origin {
+        ORIGIN_A2A => Some(INTENT_A2A_SEND),
+        ORIGIN_MCP => Some(INTENT_MCP_RUN),
+        _ => None,
     }
 }
 
@@ -96,6 +113,9 @@ pub struct TaskLimits {
     pub a2a_peer: usize,
     /// Queued and running `a2a` tasks across the Host (a quarter of `host`).
     pub a2a_host: usize,
+    /// Story 39.5 — queued and running `mcp` tasks per caller, and across the Host.
+    pub mcp_caller: usize,
+    pub mcp_host: usize,
     // The per-Spirit room of `a2a` tasks is not a field: it is half of `per_spirit` (no
     // floor), see `TaskLimits::a2a_spirit_room`, so the rest of an exposed Spirit's queue is
     // always the operator door's (D-23-5-22 A).
@@ -109,6 +129,8 @@ impl Default for TaskLimits {
             orphan_grace: Duration::from_secs(2),
             a2a_peer: 8,
             a2a_host: 128,
+            mcp_caller: 8,
+            mcp_host: 128,
         }
     }
 }
@@ -125,15 +147,17 @@ impl TaskLimits {
 
     fn store_limits(&self, who: Submitter<'_>) -> Limits {
         let count = |n: usize| Some(u64::try_from(n).unwrap_or(u64::MAX));
+        let outside = match who {
+            Submitter::Door(_) => None,
+            Submitter::Peer(_) => Some((self.a2a_peer, self.a2a_host)),
+            Submitter::Caller(_) => Some((self.mcp_caller, self.mcp_host)),
+        };
         Limits {
             spirit_queued: count(self.per_spirit),
             host_active: count(self.host),
-            a2a_spirit_active: matches!(who, Submitter::Peer(_))
-                .then(|| u64::try_from(self.a2a_spirit_room()).unwrap_or(u64::MAX)),
-            a2a_peer_active: matches!(who, Submitter::Peer(_))
-                .then(|| u64::try_from(self.a2a_peer).unwrap_or(u64::MAX)),
-            a2a_host_active: matches!(who, Submitter::Peer(_))
-                .then(|| u64::try_from(self.a2a_host).unwrap_or(u64::MAX)),
+            peer_spirit_active: outside.and_then(|_| count(self.a2a_spirit_room())),
+            peer_active: outside.and_then(|(actor, _)| count(actor)),
+            peer_host_active: outside.and_then(|(_, host)| count(host)),
         }
     }
 }
@@ -643,7 +667,8 @@ pub struct DirectedTasks {
 /// that was begun for it.
 struct Dispatch {
     text: String,
-    peer: Option<String>,
+    /// The outside actor and the intent its turn carries.
+    peer: Option<(String, &'static str)>,
     attempt: maos_task_store::Attempt,
 }
 
@@ -1077,6 +1102,29 @@ impl DirectedTasks {
         )
     }
 
+    /// Story 39.5 — accept, journal and queue one task for an authenticated MCP caller. `key` is the caller's
+    /// idempotency key, scoped to (caller, Spirit).
+    ///
+    /// # Errors
+    /// As [`Self::accept_peer`].
+    pub fn accept_caller(
+        &self,
+        caller: &str,
+        spirit_id: &str,
+        text: &str,
+        key: &str,
+    ) -> Result<Accepted, AcceptError> {
+        self.accept_as(
+            Submitter::Caller(caller),
+            spirit_id,
+            text,
+            Some(key),
+            None,
+            None,
+            true,
+        )
+    }
+
     // maos-control: task_idempotency
     #[allow(clippy::too_many_arguments)]
     fn accept_as(
@@ -1102,7 +1150,7 @@ impl DirectedTasks {
                 return Err(AcceptError::NotDirectable);
             };
             slot.runner
-                .class_for(spirit_id, matches!(who, Submitter::Peer(_)), text)
+                .class_for(spirit_id, !matches!(who, Submitter::Door(_)), text)
                 .id
         };
         let operation = operation_id.map_or_else(
@@ -1398,14 +1446,9 @@ impl DirectedTasks {
                 class: &class,
             };
             let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match &peer {
-                Some(peer) => runner.run_peer_attempt(
-                    &context,
-                    &text,
-                    &PeerTask {
-                        peer,
-                        intent: INTENT_A2A_SEND,
-                    },
-                ),
+                Some((peer, intent)) => {
+                    runner.run_peer_attempt(&context, &text, &PeerTask { peer, intent })
+                }
                 None => runner.run_attempt(&context, &text, assertion.as_ref()),
             }))
             .unwrap_or_else(|_| {
@@ -1505,7 +1548,7 @@ impl DirectedTasks {
             slot.queue.pop_front();
         }
         slot.running = Some(task_id.to_owned());
-        let peer = (view.origin == ORIGIN_A2A).then_some(view.actor);
+        let peer = outside_intent(&view.origin).map(|intent| (view.actor, intent));
         Some(Dispatch {
             text,
             peer,
@@ -1589,11 +1632,11 @@ impl DirectedTasks {
                     .store()
                     .ok()
                     .and_then(|store| store.task(task_id).ok().flatten())
-                    .is_some_and(|view| view.origin == ORIGIN_A2A);
+                    .is_some_and(|view| outside_intent(&view.origin).is_some());
                 if is_peer {
                     // A peer's task never prints the Spirit id or the runner's detail.
                     eprintln!(
-                        "maos: a2a task {task_id} gave no answer: {}",
+                        "maos: outside task {task_id} gave no answer: {}",
                         run_failure.reason
                     );
                 } else {

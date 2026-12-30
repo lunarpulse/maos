@@ -301,6 +301,36 @@ holds = []
 owner = "E39"
 
 [[control]]
+id = "reach_idempotency"
+title = "MCP idempotency key"
+guards = "A task is made only for a call whose params._meta carries a 16 to 128 character idempotency key; a tool argument is never read as one (maos-mcp-server face.rs)."
+failure_mode = "closed"
+undecidable = "A missing, short or ill-formed key is refused idempotency_key_required and no task is made."
+codes = []
+tests = [
+  "crates/maos-mcp-server/tests/wire_39_5.rs::every_frozen_wire_case_of_this_story_answers_as_recorded",
+  "crates/maos-mcp-server/tests/wire_39_5.rs::a_key_given_as_a_tool_argument_is_no_key",
+]
+fault_injection = []
+holds = []
+owner = "E39"
+
+[[control]]
+id = "reach_origin"
+title = "MCP Origin check"
+guards = "A request whose Origin is not on the operator's list is refused 403 before the credential is read; the list is empty by default (maos-mcp-server face.rs)."
+failure_mode = "closed"
+undecidable = "A repeated or unreadable Origin header is not on the list."
+codes = []
+tests = [
+  "crates/maos-mcp-server/tests/wire_39_5.rs::only_a_listed_origin_is_admitted",
+  "crates/maos-bin/tests/mcp_face_39_5.rs::refusals_make_no_task",
+]
+fault_injection = []
+holds = []
+owner = "E39"
+
+[[control]]
 id = "launch_preflight"
 title = "Launch gate list"
 guards = "Installed-Spirit launch (launch_preflight.rs, AD-23): one ordered gate list, each gate the function boot calls, evaluated without a side effect and returning one disposition (accepted, held or refused) to installed boot and to maos preflight."
