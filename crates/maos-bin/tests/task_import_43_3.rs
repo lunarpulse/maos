@@ -54,16 +54,26 @@ fn keys() -> SealKeys {
     )
 }
 
-/// What the previous binary left in the log for one task: the accept row, and optionally a reply
-/// row, a door key row, as `KernelTaskHost` and the door wrote them.
-fn old_binary_wrote(
-    log: &Arc<TransparencyLogAdapter>,
-    task_log: &TaskLog,
-    id: &str,
-    accepted_ns: u64,
-) {
-    let _ = task_log.write_accepted(&record(id, accepted_ns), 0);
-    let _ = log; // the accept row is the only row every task has
+/// The accept row the previous binary (v1.1.0) left for one task: the content this Host writes, under a random
+/// frame id and with no claim.
+fn old_binary_wrote(log: &TransparencyLogAdapter, id: &str, accepted_ns: u64) {
+    let record = record(id, accepted_ns);
+    let payload = serde_json::json!({
+        "task_id": record.task_id,
+        "spirit_id": record.spirit_id,
+        "origin": record.origin,
+        "actor": record.actor,
+        "accepted_ns": record.accepted_ns,
+    });
+    let _ = log.insert_frame_event_with_correlation(
+        FrameKind::TelemetryEvent,
+        0,
+        None,
+        &format!("maos.task/{id}"),
+        &format!("task.{id}:accepted"),
+        payload.to_string().as_bytes(),
+        maos_domain::invariants::i3::FrameOrigin::Kernel,
+    );
 }
 
 fn reply_row(log: &TransparencyLogAdapter, id: &str, answer: &str) {
@@ -155,10 +165,10 @@ fn legacy_tasks_and_keys_import_once_and_an_old_writer_after_the_cutover_is_dete
     let (L1, L2, L3) = (l1.as_str(), l2.as_str(), l3.as_str());
 
     // l1: accepted, answered, with a door key. l2: accepted and never finished. A key whose rows rotated away.
-    old_binary_wrote(&log, &task_log, L1, before_cutover);
+    old_binary_wrote(&log, L1, before_cutover);
     reply_row(&log, L1, "the old answer");
     key_row(&log, "K", L1, "op-old");
-    old_binary_wrote(&log, &task_log, L2, before_cutover);
+    old_binary_wrote(&log, L2, before_cutover);
 
     let first = maos_bin::task_boot::import_legacy(&store, &task_log).expect("import");
     assert_eq!(first.imported, vec![L1.to_owned(), L2.to_owned()]);
@@ -217,7 +227,7 @@ fn legacy_tasks_and_keys_import_once_and_an_old_writer_after_the_cutover_is_dete
     assert!(!rotated.replayed);
 
     // An older binary accepts a task after the cutover: the next start finds it from the stored position.
-    old_binary_wrote(&log, &task_log, L3, now_ns() + 1_000_000_000);
+    old_binary_wrote(&log, L3, now_ns() + 1_000_000_000);
     let detected = maos_bin::task_boot::import_legacy(&store, &task_log).expect("forward scan");
     assert_eq!(detected.legacy_writer_detected, vec![L3.to_owned()]);
     assert!(detected.imported.is_empty());
@@ -245,12 +255,7 @@ fn a_failed_log_read_stops_the_import_and_leaves_the_mark_where_it_was() {
         .expect("open"),
     );
     let id = ulid::Ulid::new().to_string();
-    old_binary_wrote(
-        &log,
-        &task_log,
-        &id,
-        now_ns().saturating_sub(60_000_000_000),
-    );
+    old_binary_wrote(&log, &id, now_ns().saturating_sub(60_000_000_000));
     reply_row(&log, &id, "the old answer");
 
     // A row of the task's own correlation that does not decode: the scan (telemetry rows) never reads it, the
