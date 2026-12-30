@@ -656,7 +656,7 @@ jobs:
           components: rustfmt
       - uses: Swatinem/rust-cache@v2
         with:
-          save-if: ${{ github.ref == 'refs/heads/main' }}
+          save-if: false
       - name: Run cargo fmt --check
         run: cargo fmt --all -- --check
 
@@ -752,7 +752,7 @@ jobs:
           toolchain: stable
       - uses: Swatinem/rust-cache@v2
         with:
-          save-if: ${{ github.ref == 'refs/heads/main' }}
+          save-if: false
       - name: Run check-composition-root-completeness
         run: cargo run -p xtask -- check-composition-root-completeness --json
       - name: Exercise recording-provider governance witness
@@ -1398,7 +1398,7 @@ jobs:
           toolchain: stable
       - uses: Swatinem/rust-cache@v2
         with:
-          save-if: ${{ github.ref == 'refs/heads/main' }}
+          save-if: false
       - name: Run NFR-Onb-2 5-minute evaluator path script
         run: bash tests/integration/onb_nfr2_timing.sh
 
@@ -3372,7 +3372,7 @@ jobs:
           toolchain: stable
       - uses: Swatinem/rust-cache@v2
         with:
-          save-if: ${{ github.ref == 'refs/heads/main' }}
+          save-if: false
       - name: Build registered siblings for the publisher package suite
         run: cargo run --locked -p xtask -- build-test-fixtures --only maosctl,maos-registry-server,maos-spirit
       - run: cargo test -p maos-registry --test import_air_gap_test -- --nocapture
@@ -3680,7 +3680,7 @@ jobs:
           toolchain: stable
       - uses: Swatinem/rust-cache@v2
         with:
-          save-if: ${{ github.ref == 'refs/heads/main' }}
+          save-if: false
       - name: Self-test, then build the release Host and scan it
         run: |
           set -euo pipefail
