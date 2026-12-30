@@ -2,10 +2,10 @@
 title: "MAOS: Proven and Composable Host"
 template: prd
 label: "Initiative PRD"
-version: 1.4.0
+version: 1.5.0
 status: final
 created: "2026-12-18"
-updated: "2026-12-18"
+updated: "2026-12-30"
 sources:
   - _bmad-output/initiative-maos/research-agent-substrate-landscape-and-maos-next/research-agent-substrate-landscape-and-maos-next.md
   - _bmad-output/initiative-proven-composable-host/solution-design-next-initiative-effort/solution-design-next-initiative-effort.md
@@ -64,13 +64,13 @@ The operator accepted the bands below on 2026-12-18 as the starting contract. Ea
 |---|---|---|---|---|---|---|---|
 | **OKR-3 Real cases** | Real cases run end to end: a foreign agent hosted, governed, called from outside, leaving a verifiable evidence bundle | 0 | 1 case | 3 cases across 2 protocols | Good, plus 1 of the cases run by someone outside the project (not agreed until OQ-14 settles) | Each case scored against a golden set by the operator, a user and an LLM judge; read when E40 exits | E38, E39, E40 |
 | **OKR-4 Admitted skills and tools are signed and scoped** | Share of admitted skills and MCP servers with a verified signature and a declared capability manifest | Skills are opaque and unsigned | 100% for tools MAOS mediates; unsigned is refused | Plus the Spirit's token is narrowed to the manifest while the skill runs, for MAOS-mediated tools and WASM guests | Plus skills inside CLI Workers | Admission log, plus a runtime test that a call outside the manifest is refused; read per release | E41 |
-| **OKR-8 Ready environment** | Time from an empty machine to an environment that passes its own check | Never measured; setup is manual | Reached by an agent following the setup skill with defaults, with no manual step outside it | In 30 minutes or less | In 10 minutes or less | Timed run on a clean machine; read when E44 exits | E44 |
+| **OKR-8 Ready environment** | Time from an empty machine to an environment that passes its own check | Never measured; setup is manual | Reached by an agent following the setup skill with defaults, with no manual step outside it | In 30 minutes or less | In 10 minutes or less | Timed runs of the setup skill's scripted follower on a clean machine; read when E44 exits. A script is not an agent, so these runs give a floor and no band: OKR-8 reads "not scored" until the operator approves an agent run (E44 OD-5) | E44 |
 
 **Objective 3. Oversight is measured, not asserted.**
 
 | Id | Measure | Today | Passable | Good | Excellent | How it is measured, and when | Epics |
 |---|---|---|---|---|---|---|---|
-| **OKR-5 Halt accuracy** | Precision and recall of a halt, per halt-capable reference Spirit, on a public benchmark | Not published; only one Spirit can raise a halt | Published for 1 Spirit | Precision at or above 0.80 | Precision at or above 0.90, recall published beside it | Evaluator run on a golden set declared in advance; read when E42 exits | E42 |
+| **OKR-5 Halt accuracy** | Precision and recall of a halt, per halt-capable reference Spirit, on the repository's own frozen golden set `halt-accuracy-v1`, labelled by the operator and a second labeller blind to the Spirit, read on the model-driven stratum and published with its 95% interval | Not published; only one Spirit can raise a halt | Published for 1 Spirit | Precision at or above 0.80 | Precision at or above 0.90, recall published beside it | Evaluator run on a golden set declared in advance; read when E42 exits | E42 |
 | **OKR-6 Stop bound** | Time from revocation to no further effects from in-flight work, P99 | Not measured | Measured and published with a declared bound | At or under 1 s | At or under 100 ms | Stop-latency harness in CI; read per release | E42 |
 | **OKR-7 Tasks survive a crash** | Share of accepted tasks that, after a daemon crash, are re-run or explicitly failed, with no duplicates (what counts as a duplicate is OQ-17) | Interrupted tasks are not re-run; two idempotency gaps | 100% get an explicit outcome and 0 duplicates in the crash-injection suite | Plus re-run according to a declared policy | Holds for a kill at every write boundary, with the ordering model-checked | Crash-injection suite; read per release | E43 |
 
@@ -182,7 +182,6 @@ stateDiagram-v2
 | A cloud agent registry | Registration out, quarantine signal in | AWS, Google or Microsoft, not chosen (OQ-13) |
 | OAuth and OIDC providers | User-delegated tokens, operator assertions | The adopter's identity team |
 | OCI registries | Exported Spirit images, SBOM and provenance | The registry operator |
-| A public halt benchmark | Tasks in, scores out | Its authors; licence unverified (OQ-5) |
 | Cedar | Operator policy and its symbolic analysis | The Cedar project |
 | Agents that run the setup skill | The skill in, a checked environment out | Whichever agent the operator already uses (OQ-1) |
 
@@ -296,7 +295,7 @@ Saved for this epic:
 Gives the operator numbers for halting and stopping. Checkable outcome: published halt precision and recall for one Spirit, and a measured stop bound. Moves OKR-5 and OKR-6.
 
 Saved for this epic:
-- Halt accuracy on a public benchmark, graded on a golden set declared in advance.
+- Halt accuracy on the repository's own golden set, declared in advance (OQ-5, settled).
 - Revocation that prevents further effects from in-flight work within a measured time.
 - A declared failure mode for every control, proven by fault injection.
 
@@ -311,7 +310,7 @@ Saved for this epic:
 - Cedar symbolic analysis of operator policy changes; state the proof boundary.
 
 ### E44 — Assisted setup
-Gets an operator from an empty machine to a ready environment. Checkable outcome: an agent following the setup skill reaches an environment that passes its own check, with no manual step outside the skill. Moves OKR-8.
+Gets an operator from an empty machine to a ready environment. Checkable outcome: the setup skill's scripted follower reaches an environment that passes its own check, with no manual step outside the skill. Measures the OKR-8 floor; claims no OKR-8 band.
 
 Saved for this epic:
 - "a ready to use environent."
@@ -329,7 +328,7 @@ Saved for this epic:
 | **OQ-2 Connection red tape** | Which approvals and connections the operator means | Operator | E44's inception |
 | **OQ-3 Size of E44** | Not sized by Winston | Winston | Before E44 is scheduled |
 | **OQ-4 Band sharpening** | Each epic's inception sharpens the bands it moves | Operator | Each epic's inception |
-| **OQ-5 Halt benchmark** | Which public benchmark, its licence, and what counts as a reference Spirit when only one can halt | Operator | Before E42; no spend before |
+| **OQ-5 Halt benchmark** | Settled 2026-12-25 (E42 OD-1 A): no public benchmark; the repository's own set `halt-accuracy-v1`, with Butler as the reference Spirit. The second labeller is not named yet | Operator | The labeller: before E42 freezes the set |
 | **OQ-6 Kernel ruling record** | Enter the 2026-12-18 ruling where the project records rulings, and define what size-optimisation work is owed per story | Operator | Before the first story that grows the kernel |
 | **OQ-7 Off-host door** | TLS with an operator assertion, or mutual TLS | Operator, security reviewer | E35 |
 | **OQ-8 Unmetered Spirits** | Refused, or given a default cap | Operator | E35 |
@@ -350,7 +349,7 @@ Saved for this epic:
 - **Unfrozen standards.** ACP v2, the C2SP editor's copies and the IETF receipt draft can change. Handling: start with A2A and MCP, which are frozen, and keep a seam.
 - **Evidence may not differentiate.** The research red team found a vendor announcement and competing projects, and buyer demand is not established. Handling: build it because the claims need it, and do not promise differentiation.
 - **Judges.** LLM judges are only as good as their golden sets. Handling: INV-8.
-- **Benchmark.** The halt benchmark's licence and one score are unverified. Handling: OQ-5 before any spend.
+- **Halt golden set.** The project writes and labels its own set, so the score is not comparable with outside results. Handling: a labeller blind to the Spirit, and a test split sealed before the first run (OQ-5).
 - **Setup has no design.** E44 rests on an idea with an unsolved bootstrap. Handling: OQ-1 before it is sliced.
 
 ## Assumptions
