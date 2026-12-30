@@ -1,14 +1,14 @@
 ---
 epic: epic-43-durable-tasks-and-checked-ordering
 date: 2026-12-30
-verdict: rejected
+verdict: accepted-with-open-items
 criteria: declared
 headless: true
 ---
 
 # Epic 43 retrospective: durable tasks and checked ordering
 
-The machine verdict is `rejected`: four declared requirements are not fully met (R4, R9, R12, R16). See [Acceptance verdict](#acceptance-verdict). The operator accepted the release journey of story 43.15 on 2026-12-30, before these findings existed. No human decision on this verdict is recorded yet. No release carries this code: the last tag is v1.1.0.
+The operator decided on 2026-12-30: the epic stays accepted, on the condition that actions A1 to A3 land before a v1.2.0 tag. This overrides the machine verdict, which was `rejected` because four declared requirements were not fully met (R4, R9, R12, R16). See [Acceptance verdict](#acceptance-verdict). No release carries this code: the last tag is v1.1.0.
 
 ## Epic summary
 
@@ -26,7 +26,7 @@ The machine verdict is `rejected`: four declared requirements are not fully met 
 
 | # | Finding | Source | Requirement | Disposition |
 |---|---|---|---|---|
-| F1 | **A Host that runs longer than result retention mistakes its own tasks for an older binary's at the next start.** The log position moves only at boot, so the scan reads every task accepted since the last start. The importer looks only in the `task` table. Retention (30 days by default) has deleted the row. If the task's ledger row is kept, which is so for the newest one, the insert breaks the ledger's primary key: the store is refused at every boot, and the daemon runs without task intake. Otherwise the expired task comes back as a legacy task and `legacy_writer_detected` is reported falsely. Needs the acceptance row to be still in the live log. No test crossed retention with a boot. Stories 43.3 and 43.10. Reproduced: `UNIQUE constraint failed: ledger.task_id`, and a false `legacy_writer_detected`. | `task_boot.rs:263-338`, `intake.rs:404-420`, `erase.rs:351-360`, `schema.rs:80` | R4, R9 | fix ready on `pch/e43-lifetimes`, A1 |
+| F1 | **A Host that runs longer than result retention mistakes its own tasks for an older binary's at the next start.** The log position moves only at boot, so the scan reads every task accepted since the last start. The importer looks only in the `task` table. Retention (30 days by default) has deleted the row. If the task's ledger row is kept, which is so for the newest one, the insert breaks the ledger's primary key: the store is refused at every boot, and the daemon runs without task intake. Otherwise the expired task comes back as a legacy task and `legacy_writer_detected` is reported falsely. Needs the acceptance row to be still in the live log. No test crossed retention with a boot. Stories 43.3 and 43.10. Reproduced: `UNIQUE constraint failed: ledger.task_id`, and a false `legacy_writer_detected`. | `task_boot.rs:263-338`, `intake.rs:404-420`, `erase.rs:351-360`, `schema.rs:80` | R4, R9 | fixed, PR #95 (`d6558b10`), A1 |
 | F2 | **A task store restored alone to an earlier point can run a task again.** Save the store while a task waits, let the task be delivered, stop the Host before its end commits, put the old store back. The start check compares claims only. The acceptance claim matches and there is no terminal claim, so the store passes and the task is dispatched again. The assignment row in the log proves the first delivery; nothing reads it. K37 covers the mirror case, the log restored alone. Reproduced: a second attempt of a marked task begins. | `restore.rs:33-94`, `attempts.rs:68-73` | R12, OKR-7 | fix now, A2 |
 | F3 | **A task store restored alone brings a forgotten answer back.** `forget` leaves nothing in the log that the start check reads. The old store, with the sealed answer and its key, is in step and `task show` opens the answer. Hold 43-10.a says backups are not erased; it does not say that a one-sided restore passes the check. Reproduced: the old store starts and reads the erased answer. | `erase.rs`, `restore.rs:33-94`, `RELEASE-HOLDS.md` 43-10.a and 43-11.a | R11, R12 | fix now, A2 |
 | F4 | A log restored to before a terminal row, with a current store, starts. The plan of 43.11 records this ("the design names the acceptance marker only"), and the report states it. Recovery never rewrites the missing row, because the store says it is logged. | `restore.rs:76-91`, `log_markers.rs:68` | R7, R12 | decide with A2 |
@@ -86,12 +86,12 @@ Epic 36's retrospective.
 
 ## Action items
 
-Proposed, not applied. A1 to A3 change task handling and should land before a v1.2.0 tag.
+A1 to A3 are conditions of the v1.2.0 tag (operator, 2026-12-30). A1 is done. The others are proposed.
 
 | # | Action | Findings | Owner |
 |---|---|---|---|
-| A1 | Skip the Host's own acceptance rows in the legacy import, and check the ledger before inserting. Test: accept, finish, pass retention, restart; with the task newest and not newest | F1 | dev |
-| A2 | Give the log a content-free claim for a possible dispatch and for an erasure, and refuse an older store that cannot account for them. Decide F4 in the same change. New frozen cases go into a new fixture version | F2, F3, F4 | operator (design), dev |
+| A1 (done, PR #95) | Skip the Host's own acceptance rows in the legacy import, and check the ledger before inserting. Test: accept, finish, pass retention, restart; with the task newest and not newest | F1 | dev |
+| A2 | Refuse to start over a task store that is older than what the log knows of it (operator, 2026-12-30). F4, the log restored alone to before a terminal row, was not ruled and stays a stated limit | F2, F3 | dev |
 | A3 | Check the replay rule at dispatch; make release independent of a second read; run owed work on its own timer; one completion path that always wakes; order the last halt check with the commit | F5 to F8 | dev |
 | A4 | Restore the verified signer sidecar; check for an existing backup before the marker; compare resolved paths; report a missing store with a marker as pending | F9, F10 | dev |
 | A5 | Make the suite measure what it names, run the seven legs in the journey, tie the report to its inputs, read the scanner's list from the manifest. Then run the journey again and correct its record | F12 to F20 | dev, operator (new acceptance) |
@@ -124,15 +124,14 @@ Declared criteria: the requirements R1 to R16 of the epic file.
 | R16 | **not met** as written: the journey does not re-run the seven legs (F18), and its suite does not measure two of its named observations (F13, F14) |
 | Kernel: epic net zero or below | met: no kernel file in the epic's diffs |
 
-**Rejected** (machine verdict). The central path holds in the evidence: 39 crash points, one crash each, nothing lost and nothing delivered twice. The failures are at long lifetimes and one-sided restores, which no test covered. A human decision overrides this verdict.
+**Accepted with open items** (operator, 2026-12-30), on condition that A1 to A3 land before a v1.2.0 tag. The machine verdict was **rejected**. The central path holds in the evidence: 39 crash points, one crash each, nothing lost and nothing delivered twice. The failures are at long lifetimes and one-sided restores, which no test covered.
 
 ## Open questions
 
-- Does the operator uphold the acceptance of 43.15, withdraw it until A5 is done, or accept with A1 to A3 as conditions of the v1.2.0 tag?
-- F2 and F3: refuse an older store (more claims in the log), or state the one-sided restore as a limit?
+- F4: refuse a log that lost a terminal row the store says it holds, or keep it as a limit?
 
 ## Assumptions
 
 - The epic was taken from the operator's instruction to proceed after accepting 43.15.
-- The verdict follows the rule that an unmet declared requirement is `rejected`; no human decision was available.
+- The machine verdict followed the rule that an unmet declared requirement is `rejected`. The operator decided afterwards, in the session.
 - No team discussion (headless). Action items and decision records are proposals.
