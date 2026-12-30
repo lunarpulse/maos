@@ -15,7 +15,8 @@ name: ci-nightly
 #   * Advisory / measurement jobs (`reproducible-build`, `determinism-tests`,
 #     `nfr-perf-1-iac-routing-budget`, `nfr-perf-j4-latency`, `nfr-perf-8-orchestrator-fanout`,
 #     `clippy-advisory`, and, since lean-gates WP-06, `windows-check`, `check-perf-counts`,
-#     `check-perf-runner-policy`, `check-cert-rotation-trigger`, `check-model-currency`): they carried `continue-on-error` in `discipline.yml` and keep it
+#     `check-perf-runner-policy`, `check-cert-rotation-trigger`, `check-model-currency`, and, since ADR-091,
+#     `check-air-gap`): they carried `continue-on-error` in `discipline.yml` or gated nothing there, and carry it here
 #     with the same ADVISORY label (owner and reason). They report, they gate nothing; the
 #     recorded line says `failure` when one fails.
 #
@@ -43,6 +44,43 @@ env:
   CARGO_NET_RETRY: "10"
 
 jobs:
+  # D-20-2-02 C: an observation of the compile shape, NOT the NFR-Ops-12 witness. `air-gap-netns-witness`
+  # (`discipline.yml`) is the blocking one.
+  check-air-gap:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    # ADVISORY — owner: ops-ci-release-ready; reason: no fan-in read its verdict in `discipline.yml` (ADR-091); it reports, it gates nothing.
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@v1
+        with:
+          toolchain: stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: false
+      - name: Observe compile-shape network symbols (advisory, status recorded)
+        run: |
+          cargo build --locked -p maos-bin
+          cp target/debug/maos "$RUNNER_TEMP/default-maos"
+          set +e
+          cargo run --locked -p xtask -- check-air-gap --build-first --binary target/debug/maos --dirty-fixture "$RUNNER_TEMP/default-maos" --json > "$RUNNER_TEMP/air-gap-symbols.log" 2>&1
+          rc=$?
+          set -e
+          cat "$RUNNER_TEMP/air-gap-symbols.log"
+          echo "ADVISORY ONLY: check-air-gap exit=$rc; default-build netns behavior binds"
+          test "$rc" -le 1
+      - uses: actions/upload-artifact@v4
+        with:
+          name: air-gap-symbols-advisory
+          path: ${{ runner.temp }}/air-gap-symbols.log
+      - name: Record the nightly result
+        if: ${{ always() }}
+        uses: ./.github/actions/record-nightly-result
+        with:
+          job: check-air-gap
+          status: ${{ job.status }}
+
   reproducible-build:
     runs-on: ubuntu-24.04
     timeout-minutes: 50
@@ -69,6 +107,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           key: ${{ hashFiles('**/Cargo.lock') }}
+          save-if: false
       - name: Build (first pass)
         run: cargo build --locked --all-targets --workspace
       - name: Capture first-pass artifact hashes
@@ -176,6 +215,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           key: ${{ hashFiles('**/Cargo.lock') }}
+          save-if: false
       - name: Run determinism integration tests (advisory at v0.1-α per DF6)
         id: dtests
         continue-on-error: true
@@ -216,6 +256,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           key: ${{ hashFiles('**/Cargo.lock') }}
+          save-if: false
       - name: Run iac-routing-budget bench
         run: cargo bench -p maos-bench --bench iac_routing_budget --features kernel_measurement -- --quick
       - name: Record the nightly result
@@ -244,6 +285,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           key: ${{ hashFiles('**/Cargo.lock') }}
+          save-if: false
       - name: Run J4 latency regression bench
         run: cargo bench -p maos-bench --bench j4_latency_regression --features kernel_measurement -- --quick
       - name: Record the nightly result
@@ -270,6 +312,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           key: ${{ hashFiles('**/Cargo.lock') }}
+          save-if: false
       - name: Run the in-process dispatch smoke (renamed from orchestrator_fanout_nfr_perf_8, 20-7 AC4; NOT an NFR-Perf-8 claim)
         run: cargo bench -p maos-bench --bench orchestrator_inproc_dispatch --features kernel_measurement -- --quick
       - name: Record the nightly result
@@ -296,6 +339,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           key: clippy-advisory-${{ hashFiles('**/Cargo.lock') }}
+          save-if: false
       - name: Collect warnings without deny-warnings
         run: env -u CI -u GITHUB_ACTIONS cargo clippy --workspace --all-targets --locked --message-format=json > clippy.jsonl
       - name: Refuse warning-count growth against T0
@@ -328,6 +372,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           key: ${{ hashFiles('**/Cargo.lock') }}
+          save-if: false
       # R1/AC3: a REAL build on Windows, not just `cargo check`. This is the only
       # place the kernel's unsafe Windows sandbox FFI actually compiles for its
       # target (the dev host cannot cross-build it — ring/libsqlite3-sys need a
@@ -462,6 +507,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           key: perf-counts-${{ hashFiles('**/Cargo.lock') }}
+          save-if: false
       - name: Install valgrind
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends valgrind
       - name: Build the Tier C harness
@@ -514,6 +560,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           key: ${{ hashFiles('**/Cargo.lock') }}
+          save-if: false
       - name: Run check-perf-runner-policy
         run: cargo run -p xtask -- check-perf-runner-policy --json
       # 18-0 AC6: runs after a red gate step too (the vectors prove the gate can red).
@@ -549,6 +596,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           key: ${{ hashFiles('**/Cargo.lock') }}
+          save-if: false
       - name: Run check-cert-rotation-trigger
         run: cargo run -p xtask -- check-cert-rotation-trigger --json
       - name: Run the gate's own oracle unit tests
@@ -580,6 +628,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           key: ${{ hashFiles('**/Cargo.lock') }}
+          save-if: false
       - name: Run check-model-currency
         run: cargo run -p xtask -- check-model-currency --json
       - name: Run the 17-5 proven-red vectors

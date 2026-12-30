@@ -256,8 +256,8 @@ gates = [
 # The flat `gates` list above is the coverage-matrix validation set (NFR-Meta-3).
 # The `[[ship_gate]]` table below records each Story-10.x ship gate's verdict
 # disposition per phase, mechanizing the advisory→blocking cutover. The
-# `check-ship-gate-completeness` lint and the `v1.5-ship-gate` aggregate job
-# consume this to enforce that a gate's phase disposition is explicit and that
+# `check-ship-gate-completeness` lint
+# consumes this to enforce that a gate's phase disposition is explicit and that
 # the "WILL block at v1.5" promise is testable, not aspirational. A gate whose per-commit
 # enrolment is a step of the consolidated `xtask-gates` job (CI release-ready program W2)
 # keeps its row, and its name, here: the lint resolves it by step name.
