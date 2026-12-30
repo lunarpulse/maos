@@ -26,13 +26,23 @@ that workflow report `merge-ready`.
 First hosted run of the merge tier (52641631552, before #88 was merged in): 258 runner-minutes, 73 minutes from start to
 end, red only on the time budget that #88 turns into a warning.
 
+## Wave 2, first item: `workspace-test-suite` in two shards (2026-12-30)
+
+- With a cache the job took 33 to 41 min: about 18 min to set up and build, 19 min to run the tests.
+- Shard 2 runs the integration tests whose target name starts with `s` or later and compiles only those. Shard 1 runs
+  the whole suite without them. nextest's `--partition` would have compiled all 1,049 test binaries in both.
+- Two shards, not more: every shard repeats about 10 min of set-up and fixture builds, and the tests that must run one
+  at a time (17 min in all) are mostly in one letter.
+- Expected: about 26 min. A model from one run's test times, not a measurement.
+- Five caches of little use are no longer saved, because the total was over GitHub's 10 GB.
+
 ## Wave 2: candidates, in order of expected gain
 
 Measure one week of runs after wave 1 before starting. Averages are of green jobs in the 60 measured runs.
 
 | # | Change | Why | Check first |
 |---|---|---|---|
-| 1 | Split `workspace-test-suite` with nextest `--partition` | 52 min; it sets the length of every pull request | The serial test group and the budget check read one junit file |
+| 1 | Done, see above: split `workspace-test-suite` | It sets the length of every pull request | |
 | 2 | Move the whole-package leg of `check-multi-tenant-loom` to the nightly run | The job takes 42 min and that leg runs all of `maos-bin` again | It is not a plain duplicate: it runs the tests in one process to catch shared state. It is a ledger leg |
 | 3 | Fold `kloc-check`, `gen-abi-docs`, `check-workspace-count`, `check-corpus`, `invariant-lock` and `check-kernel-baseline` into `xtask-gates` | Each spends about 5 min, mostly building `xtask` | Whether the shared cache from wave 1 already removed that cost |
 | 4 | Run the 50 repeats in `a2a-tcp-tests-8-6` nightly, once on `main` | Repeats look for flakes, not regressions | The acceptance criterion names 50 runs |

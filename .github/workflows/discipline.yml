@@ -8,8 +8,11 @@ name: discipline
 # job is in neither tier or in both. To run the release tier on a branch before merging:
 #   gh workflow run discipline.yml --ref <branch>
 #
-# Caches: GitHub keeps 10 GB for the repository and evicts the oldest. Only merge-tier jobs save one, only on `main`
-# (a pull request's cache is invisible to every other branch), and the jobs that only build xtask share one.
+# Caches: GitHub keeps 10 GB for the repository and evicts the least recently used. Only five merge-tier jobs save one,
+# only on `main` (a pull request's cache is invisible to every other branch): `workspace-test-suite` (2.4 GB),
+# `example-spirit-ts-tests` (2.3), `smoke-suite` (1.3), `journey-hermetic-tier-1` (1.3) and the one the jobs that only
+# build xtask share (0.8). Measured 2026-12-30: five more took the total over 10 GB, and the suite lost its cache, which
+# saves it 18 minutes. Add up the sizes before another job saves one.
 on:
   push:
     branches: [main]
@@ -826,10 +829,14 @@ jobs:
           save-if: false
       - uses: actions/download-artifact@v4
         with:
-          name: workspace-test-suite-junit
+          pattern: workspace-test-suite-junit-*
           path: workspace-junit
-      - name: Run check-test-budget on the workspace junit
-        run: cargo run -p xtask -- check-test-budget --junit workspace-junit/junit.xml --json
+      # Both shards by name: with one missing the suite was not measured, and the gate reds.
+      - name: Run check-test-budget on the workspace junits
+        run: >-
+          cargo run -p xtask -- check-test-budget --json
+          --junit workspace-junit/workspace-test-suite-junit-1/junit.xml
+          --junit workspace-junit/workspace-test-suite-junit-2/junit.xml
       # 18-0 AC6: runs after a red gate step too (the vectors prove the gate can red).
       - name: Run the 20-12 AC1 proven-red vectors
         if: ${{ !cancelled() }}
@@ -5758,7 +5765,20 @@ jobs:
   # worker-cli-fixture pre-build mirrors journey-hermetic-tier-1: maos-bin
   # tests spawn that binary and it is a `[[bin]]` of the separate `worker`
   # package (the j1-crosshost-2a P1 shape; the systemic fix is 20-3's).
+  #
+  # Two shards (ADR-091). Shard 2 has the integration-test targets whose name matches `SHARD_2_TESTS`; shard 1 runs the
+  # whole suite without them, so a new target of any kind is in shard 1 unless its name says otherwise. Shard 2 picks
+  # its targets with Cargo's `--test` and not nextest's `--partition`: it then compiles only those, and `--workspace`
+  # keeps the feature set of the whole workspace. (`--test` refuses a target whose `required-features` are off, which
+  # an unfiltered run skips; such a target needs a name for shard 1.) The cut is at `s` because the daemon tests of the
+  # `serial` nextest group (`spawned_*`, `self_leaf_rotation_*`) are there: shard 2 compiles little and waits long,
+  # shard 1 the reverse.
   workspace-test-suite:
+    name: workspace-test-suite (${{ matrix.shard }}/2)
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2]
     runs-on: ubuntu-24.04
     # ⚠ 45 -> 90 (Epic-16 retrospective, 2026-09-21). MEASURED, not guessed: on
     # PR #7 at `ddb7441b` this job ran 10:09:20 -> 10:54:35 = exactly 45m15s and
@@ -5795,9 +5815,10 @@ jobs:
           toolchain: stable
           # Story 20-12: the fixture builder compiles the WASM guests tests resolve.
           targets: wasm32-wasip2
+      # Both shards read one cache.
       - uses: Swatinem/rust-cache@v2
         with:
-          save-if: ${{ github.ref == 'refs/heads/main' }}
+          save-if: ${{ github.ref == 'refs/heads/main' && matrix.shard == 1 }}
       # Story 20-12 AC1 (D-20-12-A) — nextest: one process per test, the
       # `.config/nextest.toml` slow-timeout, and the junit `check-test-budget`
       # reads. Pinned to the version the 20-12 baseline was measured with.
@@ -5825,12 +5846,14 @@ jobs:
           scripts/policy-toolchain.sh fetch-cvc5 "$RUNNER_TEMP/cvc5"
           echo "POLICY_CHECK_CVC5=$RUNNER_TEMP/cvc5/cvc5" >> "$GITHUB_ENV"
       - name: policy-check runs with no network (E43 43.12 offline proof)
+        if: ${{ matrix.shard == 1 }}
         run: |
           set -euo pipefail
           cargo build --locked -p maos-policy-check --bin maos-policy-check
           POLICY_CHECK="$PWD/target/debug/maos-policy-check" UNSHARE_CMD="sudo -E unshare -n" \
             scripts/policy-toolchain.sh offline-proof
       - name: Observe all three telemetry air-gap controls (no green skips)
+        if: ${{ matrix.shard == 1 }}
         run: |
           set -euo pipefail
           cargo test -p maos-telemetry --test otel_gates gate_otel_airgap_ -- --nocapture 2>&1 | tee otel-airgap.log
@@ -5939,28 +5962,38 @@ jobs:
               sys.exit(0)
           print(f"decoy door holding {host}:{port} (pid {pid})")
           PY
-      - name: Run the full workspace test suite (nextest)
+      - name: Run this shard of the workspace test suite (nextest)
+        env:
+          SHARD: ${{ matrix.shard }}
+          SHARD_2_TESTS: '[!a-r]*'
         run: |
           set +e
-          python3 scripts/run_cgroup_ceiling_17_2.py run --mode delegated --unit maos-17-2-workspace --timeout 5400 --rootless-canary -- cargo nextest run --workspace --locked --no-fail-fast --profile ci 2>&1 | tee workspace-test-suite.log
+          if [ "$SHARD" = 1 ]; then
+            select=(-E "not (kind(test) & binary(#$SHARD_2_TESTS))")
+          else
+            select=(--test "$SHARD_2_TESTS")
+          fi
+          python3 scripts/run_cgroup_ceiling_17_2.py run --mode delegated --unit maos-17-2-workspace --timeout 5400 --rootless-canary -- cargo nextest run --workspace "${select[@]}" --locked --no-fail-fast --profile ci 2>&1 | tee workspace-test-suite.log
           pipeline=("${PIPESTATUS[@]}")
           result=${pipeline[0]}
           if [ "$result" -eq 0 ]; then result=${pipeline[1]}; fi
-          # `.config/nextest.toml` default-filter leaves maos-kernel-core's lib
-          # unit tests to libtest (they share a process-global clock base a
-          # sibling test initialises; kernel src is frozen). Run them here.
-          cargo test --locked -p maos-kernel-core --lib 2>&1 | tee -a workspace-test-suite.log
-          lib=${PIPESTATUS[0]}
-          if [ "$result" -eq 0 ]; then result=$lib; fi
-          # nextest never runs doctests (20-12 review 2026-10-23): ~61 runnable
-          # doctests incl. the `compile_fail` invariant proofs in
-          # `maos-domain/src/invariants/i*.rs`. Timed here, outside the junit
-          # budget; its exit is part of this job's result.
-          doc_start=$(date +%s)
-          cargo test --locked --workspace --doc 2>&1 | tee -a workspace-test-suite.log
-          doc=${PIPESTATUS[0]}
-          echo "workspace doctests: exit=${doc} wall=$(( $(date +%s) - doc_start ))s" | tee -a workspace-test-suite.log
-          if [ "$result" -eq 0 ]; then result=$doc; fi
+          if [ "$SHARD" = 1 ]; then
+            # `.config/nextest.toml` default-filter leaves maos-kernel-core's lib
+            # unit tests to libtest (they share a process-global clock base a
+            # sibling test initialises; kernel src is frozen). Run them here.
+            cargo test --locked -p maos-kernel-core --lib 2>&1 | tee -a workspace-test-suite.log
+            lib=${PIPESTATUS[0]}
+            if [ "$result" -eq 0 ]; then result=$lib; fi
+            # nextest never runs doctests (20-12 review 2026-10-23): ~61 runnable
+            # doctests incl. the `compile_fail` invariant proofs in
+            # `maos-domain/src/invariants/i*.rs`. Timed here, outside the junit
+            # budget; its exit is part of this job's result.
+            doc_start=$(date +%s)
+            cargo test --locked --workspace --doc 2>&1 | tee -a workspace-test-suite.log
+            doc=${PIPESTATUS[0]}
+            echo "workspace doctests: exit=${doc} wall=$(( $(date +%s) - doc_start ))s" | tee -a workspace-test-suite.log
+            if [ "$result" -eq 0 ]; then result=$doc; fi
+          fi
           WORKSPACE_EXIT="$result" python3 - <<'PY'
           import os
           status = int(os.environ["WORKSPACE_EXIT"])
@@ -5972,7 +6005,7 @@ jobs:
               excerpt = excerpt.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
               print(f"::error title=17-2 actual workspace failure::exit={status} {excerpt}", flush=True)
           else:
-              print("::notice title=17-2 actual workspace execution::command=cargo nextest run --workspace --locked --no-fail-fast --profile ci (+ cargo test -p maos-kernel-core --lib, + cargo test --workspace --doc) exit=0", flush=True)
+              print(f"::notice title=17-2 actual workspace execution::shard {os.environ['SHARD']}/2 of cargo nextest run --workspace --locked --no-fail-fast --profile ci (shard 1 also: cargo test -p maos-kernel-core --lib, cargo test --workspace --doc) exit=0", flush=True)
           PY
           report=$?
           if [ "$result" -eq 0 ]; then result=$report; fi
@@ -5981,7 +6014,7 @@ jobs:
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@v4
         with:
-          name: workspace-test-suite-junit
+          name: workspace-test-suite-junit-${{ matrix.shard }}
           path: target/nextest/ci/junit.xml
           if-no-files-found: error
 

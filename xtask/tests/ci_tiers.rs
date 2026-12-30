@@ -250,6 +250,46 @@ fn only_a_diff_of_ticket_documents_alone_is_docs_only() {
     assert_eq!(docs_only(None), None, "a failed API call fails the job");
 }
 
+/// Shard 1 leaves out what shard 2 selects, by the same pattern. With two patterns a test could be in neither shard, and
+/// nothing would be red.
+#[test]
+fn the_two_shards_of_the_workspace_suite_are_the_whole_suite() {
+    let jobs = jobs();
+    let job = &jobs["workspace-test-suite"];
+    assert_eq!(
+        job["strategy"]["matrix"]["shard"],
+        serde_yaml::from_str::<Value>("[1, 2]").unwrap()
+    );
+    let step = job["steps"]
+        .as_sequence()
+        .unwrap()
+        .iter()
+        .find(|step| step["env"]["SHARD_2_TESTS"].is_string())
+        .unwrap();
+    let run = step["run"].as_str().unwrap();
+    // The selection of the real step, with the runner stubbed out.
+    let select = run
+        .lines()
+        .take_while(|line| !line.contains("cargo nextest run"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(run.contains("cargo nextest run --workspace \"${select[@]}\" --locked"));
+    let selected = |shard: &str| {
+        let output = Command::new("bash")
+            .args([
+                "-c",
+                &format!("{select}\nprintf '%s\\n' \"${{select[@]}}\""),
+            ])
+            .env("SHARD", shard)
+            .env("SHARD_2_TESTS", "PATTERN")
+            .output()
+            .expect("bash");
+        String::from_utf8(output.stdout).unwrap()
+    };
+    assert_eq!(selected("1"), "-E\nnot (kind(test) & binary(#PATTERN))\n");
+    assert_eq!(selected("2"), "--test\nPATTERN\n");
+}
+
 /// The retired jobs named these binaries, so deleting one was a red job. The suite would not notice.
 #[test]
 fn the_tests_of_the_retired_jobs_still_run_in_the_workspace_suite() {
