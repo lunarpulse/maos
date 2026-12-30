@@ -183,6 +183,11 @@ pub fn parse_junit(text: &str) -> Result<Vec<BinaryTime>, String> {
         .collect())
 }
 
+/// A measured time blocks only beyond this multiple of its budget (operator ruling
+/// 2026-12-29). Hosted runners differ by about 1.5x on unchanged code (`spirit_eval_protocol_28_1`:
+/// 102 s to 152 s), so a smaller overrun is a warning and a larger one is a real regression.
+pub const RUNAWAY_FACTOR: f64 = 2.0;
+
 #[derive(Debug, serde::Serialize)]
 pub struct Report {
     pub binaries: Vec<BinaryTime>,
@@ -190,26 +195,49 @@ pub struct Report {
     pub total_sum_seconds: f64,
     /// Σ per-binary span (reported only).
     pub total_span_seconds: f64,
+    /// Blocking: a time beyond [`RUNAWAY_FACTOR`] times its budget, or a stale register row.
     pub findings: Vec<String>,
+    /// Over budget but within [`RUNAWAY_FACTOR`]: printed as a warning, never red.
+    pub warnings: Vec<String>,
 }
 
 /// Judge measured binaries against the register.
 pub fn audit(budgets: &Budgets, binaries: Vec<BinaryTime>) -> Report {
-    let mut findings = Vec::new();
+    let (mut findings, mut warnings) = (Vec::new(), Vec::new());
+    let mut judge = |seconds: f64, budget: f64, text: String| {
+        if seconds > budget * RUNAWAY_FACTOR {
+            findings.push(text);
+        } else if seconds > budget {
+            warnings.push(text);
+        }
+    };
     for binary in &binaries {
         let budget = budgets
             .exceptions
             .iter()
             .find(|row| row.binary == binary.binary)
             .map_or(budgets.default_seconds, |row| row.seconds);
-        if binary.sum_seconds > budget {
-            findings.push(format!(
+        judge(
+            binary.sum_seconds,
+            budget,
+            format!(
                 "{} took {:.3} s (Σ per-test time) over {} test(s), budget {budget:.3} s — make \
                  it cheaper, or add an [[exception]] with reason + owner to {BUDGETS_PATH}",
                 binary.binary, binary.sum_seconds, binary.tests
-            ));
-        }
+            ),
+        );
     }
+    let total_sum_seconds: f64 = binaries.iter().map(|b| b.sum_seconds).sum();
+    let total_span_seconds: f64 = binaries.iter().map(|b| b.span_seconds).sum();
+    judge(
+        total_sum_seconds,
+        budgets.total_seconds,
+        format!(
+            "suite test time {total_sum_seconds:.3} s (Σ per-test time) exceeds total_seconds \
+             {:.3}",
+            budgets.total_seconds
+        ),
+    );
     for row in &budgets.exceptions {
         if !binaries.iter().any(|b| b.binary == row.binary) {
             findings.push(format!(
@@ -219,20 +247,12 @@ pub fn audit(budgets: &Budgets, binaries: Vec<BinaryTime>) -> Report {
             ));
         }
     }
-    let total_sum_seconds: f64 = binaries.iter().map(|b| b.sum_seconds).sum();
-    let total_span_seconds: f64 = binaries.iter().map(|b| b.span_seconds).sum();
-    if total_sum_seconds > budgets.total_seconds {
-        findings.push(format!(
-            "suite test time {total_sum_seconds:.3} s (Σ per-test time) exceeds total_seconds \
-             {:.3}",
-            budgets.total_seconds
-        ));
-    }
     Report {
         binaries,
         total_sum_seconds,
         total_span_seconds,
         findings,
+        warnings,
     }
 }
 
@@ -257,8 +277,12 @@ pub fn run(junit: &Path, json: bool) -> Result<(), String> {
                 "total_span_seconds": report.total_span_seconds,
                 "total_sum_seconds": report.total_sum_seconds,
                 "findings": report.findings,
+                "warnings": report.warnings,
             })
         );
+    }
+    for warning in &report.warnings {
+        crate::gate_common::emit_command(json, "warning", &format!("{GATE}: {warning}"));
     }
     if passed {
         if !json {
