@@ -95,8 +95,8 @@ Run these checks against the exact commit that will be tagged:
    a **release candidate (`vX.Y.Z-rc.N`) is gated on `release-ready`**, the
    release-critical subset of `aggregate`; **GA (`vX.Y.Z`) is gated on BOTH
    `aggregate` (strict, every gate) and `release-ready`**; the `v0.x.y-alpha.N`
-   line stays gated on `aggregate` alone. `aggregate` is the merge-path check
-   (branch protection) and stays unchanged; an rc whose `release-ready` is green is
+   line stays gated on `aggregate` alone. Both checks run on a push to `main`, never on a
+   pull request, whose verdict is `merge-ready` (ADR-091); an rc whose `release-ready` is green is
    allowed even when a merge-hygiene gate `release-ready` excludes (see
    `RELEASE_READY_EXCLUDED` in `xtask/src/check_ship_gate_completeness.rs`) left
    `aggregate` red, and the release log records the `aggregate` verdict it did not
@@ -247,9 +247,10 @@ Run these checks against the exact commit that will be tagged:
    depends on it. There are two paths; **prefer the first.**
 
    **The discipline `macos-check` job does not replace this step (Story
-   20-6).** Since 2026-10 a pull request or push that touches a
+   20-6).** A push to `main` that touches a
    platform-sensitive path also runs `cargo check --target aarch64-apple-darwin`
-   on a macOS runner (`discipline.yml` `macos-scope` → `macos-check`). When the
+   on a macOS runner (`discipline.yml` `macos-scope` → `macos-check`). A pull
+   request does not (ADR-091). When the
    path filter judges a diff irrelevant, `aggregate` and `release-ready` report the guard as
    **NOT APPLICABLE — not a pass**, and the filter cannot see a change that
    alters what `release.yml` builds without touching a filtered path (a
