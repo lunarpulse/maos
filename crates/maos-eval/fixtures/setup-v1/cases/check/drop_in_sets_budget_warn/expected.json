@@ -1,0 +1,7 @@
+{
+  "failed_legs": [
+    "floors.hold",
+    "service.environment"
+  ],
+  "verdict": "not_ready"
+}

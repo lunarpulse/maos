@@ -1,0 +1,11 @@
+{
+  "answers": "@oversized:16385",
+  "state": {
+    "cast_manifests": true,
+    "files": {},
+    "service_environment": {
+      "MAOS_HOME": "/var/lib/maos"
+    },
+    "symlinks": {}
+  }
+}

@@ -1,0 +1,13 @@
+{
+  "class": "seven_step_plan",
+  "stable_digest": true,
+  "steps": [
+    "recheck_ancestors",
+    "write_budget_policy",
+    "write_pins_file",
+    "write_operator_policy",
+    "write_host_file",
+    "write_receipt",
+    "check_gate"
+  ]
+}

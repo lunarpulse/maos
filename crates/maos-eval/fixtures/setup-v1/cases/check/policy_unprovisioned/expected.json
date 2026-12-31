@@ -1,0 +1,7 @@
+{
+  "failed_legs": [
+    "floors.hold",
+    "policy.provisioned"
+  ],
+  "verdict": "not_ready"
+}

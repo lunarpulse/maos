@@ -1,0 +1,6 @@
+{
+  "failed_legs": [
+    "service.environment"
+  ],
+  "verdict": "not_ready"
+}

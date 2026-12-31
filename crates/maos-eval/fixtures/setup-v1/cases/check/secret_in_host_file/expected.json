@@ -1,0 +1,7 @@
+{
+  "failed_legs": [
+    "floors.hold",
+    "secrets.absent_from_files"
+  ],
+  "verdict": "not_ready"
+}

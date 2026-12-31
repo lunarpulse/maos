@@ -1,0 +1,7 @@
+{
+  "failed_legs": [
+    "budget.explicit",
+    "floors.hold"
+  ],
+  "verdict": "not_ready"
+}

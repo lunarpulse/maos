@@ -1,0 +1,9 @@
+{
+  "prompts": [
+    "release_key_entry",
+    "package_install_authentication",
+    "apply_authentication",
+    "apply_confirmation"
+  ],
+  "schema": "maos.setup-prompts.v1"
+}

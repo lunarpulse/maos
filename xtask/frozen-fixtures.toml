@@ -209,3 +209,29 @@ implementation_paths = [
   "crates/maos-egress/src/foreign.rs",
   "crates/maos-journey-test/tests/foreign_hosting_38.rs",
 ]
+
+# E44 story 44.0 — the golden set of assisted setup: plan, check and protocol cases, the declared prompts, the
+# timed-run protocol and its evaluator, and the published release's own `verify` output on a clean machine. A draft
+# until the operator has read the cases; no E44 implementation is committed before it is frozen.
+[[fixture]]
+id = "setup-v1"
+family = "setup"
+version = 1
+path = "crates/maos-eval/fixtures/setup-v1"
+manifest = "manifest.json"
+tree_sha256 = ""
+state = "draft"
+dual_read = [
+  ["python3", "crates/maos-eval/fixtures/setup-v1/generate.py", "--check"],
+  ["python3", "crates/maos-eval/fixtures/setup-v1/evaluate.py", "--check"],
+]
+
+# Only paths that do not exist before E44: the checker walks the whole history of every listed path.
+[[epic_order]]
+golden = "setup-v1"
+subject_patterns = ['^\w+\((?:pch/|epic-)?44\.[1-7](?:-?[A-Za-z][A-Za-z0-9]*)?\)!?:']
+implementation_paths = [
+  "crates/maos-bin/src/setup/",
+  "kit/setup/",
+  "crates/maos-journey-test/tests/setup_44.rs",
+]

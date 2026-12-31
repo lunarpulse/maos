@@ -1,0 +1,6 @@
+{
+  "failed_legs": [
+    "host_file.protected"
+  ],
+  "verdict": "not_ready"
+}

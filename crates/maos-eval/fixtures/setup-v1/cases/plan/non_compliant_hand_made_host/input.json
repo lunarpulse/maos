@@ -1,0 +1,21 @@
+{
+  "answers": {
+    "install": "system",
+    "profile": "local-default",
+    "schema": "maos.setup-answers.v1"
+  },
+  "state": {
+    "cast_manifests": true,
+    "files": {
+      "/etc/maos/host.toml": {
+        "content": "[host]\nhome = \"/var/lib/maos\"\ndoor_bind = \"127.0.0.1:7600\"\nbudget_refusal = \"warn\"\npublisher_pins_file = \"/etc/maos/publisher-pins.json\"\noperator_policy_file = \"/etc/maos/operator-policy.cedar\"\n\n[[host.spirits]]\nmanifest = \"/usr/share/maos/spirits/nash/manifest.toml\"\n\n[[host.spirits]]\nmanifest = \"/usr/share/maos/spirits/observer/manifest.toml\"\n",
+        "mode": "0644",
+        "owner": "root"
+      }
+    },
+    "service_environment": {
+      "MAOS_HOME": "/var/lib/maos"
+    },
+    "symlinks": {}
+  }
+}

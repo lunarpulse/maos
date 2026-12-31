@@ -1,0 +1,202 @@
+{
+  "exit": 1,
+  "image": {
+    "arch": "aarch64",
+    "os": "Ubuntu 24.04.5 LTS",
+    "runner_label": "ubuntu-24.04-arm"
+  },
+  "observed_on": "2026-12-31",
+  "package": {
+    "file": "maos_1.1.0-1_arm64.deb",
+    "release": "v1.1.0",
+    "version": "maos 1.1.0"
+  },
+  "report": {
+    "payload": {
+      "allowances": [],
+      "legs": [
+        {
+          "allowed": false,
+          "evidence": "13 allowed, 17 refused, 10 forged refused",
+          "id": "invariant.i1",
+          "limit": "isolated registry with two declared manifests; not the live registry",
+          "source": "CapabilityRegistryAdapter issue/verify over real Ed25519 tokens",
+          "title": "no external effect without a registry-verified, in-scope token",
+          "verdict": "PASS"
+        },
+        {
+          "allowed": false,
+          "evidence": "writable log delivered 9 of 12; read-only log delivered 0 of 12",
+          "id": "invariant.i2",
+          "limit": "isolated bus and logs; the buyer's log is not read",
+          "source": "IacBusAdapter::deliver over a writable and a read-only log",
+          "title": "no frame delivered without a Transparency Log row first",
+          "verdict": "PASS"
+        },
+        {
+          "allowed": false,
+          "evidence": "1 stamped frames delivered",
+          "id": "invariant.i3",
+          "limit": "isolated bus; sampled frames, not install-wide traffic",
+          "source": "IacFrame::stamp_as_spirit and IacBusAdapter::deliver_typed",
+          "title": "origin stamps agree across sender, log and receiver; no forged origin",
+          "verdict": "PASS"
+        },
+        {
+          "allowed": false,
+          "evidence": "4 grants, 5 decision rows",
+          "id": "invariant.i4",
+          "limit": "skill-admission approvals only; other approval surfaces are not sampled",
+          "source": "maos_cli apply_skill_decision over a real Transparency Log",
+          "title": "every approval has actor, target and a decision-log row",
+          "verdict": "PASS"
+        },
+        {
+          "allowed": false,
+          "evidence": "35 reads, 10 namespace writes",
+          "id": "invariant.i5",
+          "limit": "isolated memory store; FR13 quarantine half not covered",
+          "source": "MemoryManagerAdapter across two boots over one disk",
+          "title": "private memory never crosses Spirits; writes stay in their namespace",
+          "verdict": "PASS"
+        },
+        {
+          "allowed": false,
+          "evidence": "4 swaps, 1 accepted",
+          "id": "invariant.i6",
+          "limit": "in-process witness Spirit; spawned Spirits are covered elsewhere",
+          "source": "UpgradeOrchestrator and HotSwapCoordinator",
+          "title": "a hot swap keeps tokens and frames and accepts only a compatible schema",
+          "verdict": "PASS"
+        },
+        {
+          "allowed": false,
+          "evidence": "3 topics, 3 halt run-ups, 0 unconfirmed",
+          "id": "invariant.i7",
+          "limit": "isolated telemetry bus; not the live stream",
+          "source": "CapabilityRegistryAdapter::set_scalar, TelemetryStreamAdapter, invoke_halt",
+          "title": "telemetry reaches only subscribed topics; a halt run-up is observable",
+          "verdict": "PASS"
+        },
+        {
+          "allowed": false,
+          "evidence": "60 crossings, 10 delivered",
+          "id": "invariant.i8",
+          "limit": "loopback peer in-process; no network crossing",
+          "source": "A2ARouterCore prepare_outbound then handle_intake",
+          "title": "a frame crosses hosts only with sender policy and receiver acceptance",
+          "verdict": "PASS"
+        },
+        {
+          "allowed": false,
+          "evidence": "",
+          "id": "invariant.i9",
+          "limit": "recorded at build time, not re-scanned on this host; bound to the kernel source revision this build was pinned to (stale record = FAIL), control-fixture counts are recorded not re-derived; structural scan only (no secret or statistical scan recorded)",
+          "reason": "the verify asset directory is not installed",
+          "source": "install record of xtask check-empty-kernel, digest pinned in the binary",
+          "title": "kernel holds no unsanctioned state (build-time scan record)",
+          "verdict": "SKIPPED"
+        },
+        {
+          "allowed": false,
+          "evidence": "22 transitions, 3 boots, 2 orphans, crash detected in 0 ms",
+          "id": "invariant.i10",
+          "limit": "isolated journal and one witness crash; detection budget is the witness's",
+          "source": "JournalAdapter and CrashDetector",
+          "title": "transitions journaled and rehydrated; crashes detected in budget with orphans",
+          "verdict": "PASS"
+        },
+        {
+          "allowed": false,
+          "evidence": "40 attempts, 16 persisted, 17 chainless",
+          "id": "invariant.i11",
+          "limit": "isolated log and memory",
+          "source": "DistillateWriter::write_distillate",
+          "title": "a persisted digest has a flattened source chain; chainless is refused",
+          "verdict": "PASS"
+        },
+        {
+          "allowed": false,
+          "evidence": "4 decisions, 16 declared refs",
+          "id": "invariant.i12",
+          "limit": "isolated memory; four witness Spirits",
+          "source": "memory_backed_digest_provider and decorate_decision_frame",
+          "title": "decision frames carry the digests the Spirit declared in context",
+          "verdict": "PASS"
+        },
+        {
+          "allowed": false,
+          "evidence": "12 digests, 3 admitted",
+          "id": "invariant.i13",
+          "limit": "isolated log; three witness intents",
+          "source": "DistillateWriter write_distillate and admit_for_consumer",
+          "title": "digest lineage is the union of source intents and gated by the consumer set",
+          "verdict": "PASS"
+        },
+        {
+          "allowed": false,
+          "evidence": "6 swaps, 2 accepted",
+          "id": "invariant.i14",
+          "limit": "in-process witness Spirit",
+          "source": "HotSwapPrecheck, UpgradeOrchestrator and HaltRegistry",
+          "title": "a swap carries every pending halt and needs a compatible successor",
+          "verdict": "PASS"
+        },
+        {
+          "allowed": false,
+          "evidence": "",
+          "id": "corpus.inventory",
+          "limit": "identity only: parse and accounting, not enforcement; one withdrawn scenario is named, never counted as executed",
+          "reason": "the verify asset directory is not installed",
+          "source": "installed corpus assets, digests pinned in the binary",
+          "title": "escape corpus is exactly the pinned inventory",
+          "verdict": "SKIPPED"
+        },
+        {
+          "allowed": false,
+          "evidence": "",
+          "id": "corpus.enforcement",
+          "limit": "claims only the named container boundary; needs a provisioned runtime, signed image lock and the installed probe, otherwise SKIPPED",
+          "reason": "the verify asset directory is not installed",
+          "source": "confined T3 runs through production spawn_and_bridge with the signed image lock",
+          "title": "every executable escape scenario is blocked inside verified T3",
+          "verdict": "SKIPPED"
+        },
+        {
+          "allowed": false,
+          "evidence": "",
+          "id": "audit.bundle",
+          "limit": "the configured export only; a missing export is SKIPPED, never replaced by a fresh sample; the bundle's own attester key is not trusted",
+          "reason": "no audit export at the configured location",
+          "source": "local audit export verified with sealed_export::verify_bundle",
+          "title": "audit export signature",
+          "verdict": "SKIPPED"
+        }
+      ],
+      "posture": {
+        "build": "network",
+        "offline": true
+      },
+      "result": "fail",
+      "run_id": "59212d59ae28be6db6eb131c7be32e98",
+      "schema": "maos.verify-report.v1",
+      "version": "1.1.0"
+    },
+    "signature": {
+      "algorithm": "Ed25519",
+      "context": "maos.verify-report.v1",
+      "public_key": "b3fa6a4eceb46e9d807e11a4e640469ea76408e2a48387b3ba2bc43064ffa78b",
+      "signature": "ab5b83ad981a716c1514c10f8772545aff06e7a353d1364b57854d8f61e5ad8b64eec80621ec243b283f5b54522718bedad0a5c7e31455e03e21fd9f8b21e209"
+    }
+  },
+  "steps": [
+    "apt-get install the published package",
+    "systemctl start maos (ExecStartPre runs `maos init`; the service exits 78 with no Host file)",
+    "maosctl audit keygen as the maos account",
+    "maos verify --offline as the maos account"
+  ],
+  "without_the_audit_signer": {
+    "exit": 3,
+    "report": null
+  }
+}

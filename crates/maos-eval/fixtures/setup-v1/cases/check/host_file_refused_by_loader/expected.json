@@ -1,0 +1,6 @@
+{
+  "failed_legs": [
+    "host_file.loads"
+  ],
+  "verdict": "host_file_refused"
+}

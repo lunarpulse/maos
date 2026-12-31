@@ -1,0 +1,37 @@
+{
+  "invocation": {},
+  "state": {
+    "cast_manifests": true,
+    "files": {
+      "/etc/maos/budget.json": {
+        "content": "@planned:/etc/maos/budget.json",
+        "mode": "0644",
+        "owner": "root"
+      },
+      "/etc/maos/host.toml": {
+        "content": "[host]\nnot_a_key = true\n",
+        "mode": "0644",
+        "owner": "root"
+      },
+      "/etc/maos/operator-policy.cedar": {
+        "content": "@planned:/etc/maos/operator-policy.cedar",
+        "mode": "0644",
+        "owner": "root"
+      },
+      "/etc/maos/publisher-pins.json": {
+        "content": "{\"version\": 1, \"pins\": []}",
+        "mode": "0644",
+        "owner": "root"
+      },
+      "/etc/maos/setup-receipt.json": {
+        "content": "@planned:/etc/maos/setup-receipt.json",
+        "mode": "0644",
+        "owner": "root"
+      }
+    },
+    "service_environment": {
+      "MAOS_HOME": "/var/lib/maos"
+    },
+    "symlinks": {}
+  }
+}

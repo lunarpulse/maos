@@ -1,0 +1,16 @@
+{
+  "answers": {
+    "install": "system",
+    "profile": "local-default",
+    "schema": "maos.setup-answers.v1",
+    "unknown": true
+  },
+  "state": {
+    "cast_manifests": true,
+    "files": {},
+    "service_environment": {
+      "MAOS_HOME": "/var/lib/maos"
+    },
+    "symlinks": {}
+  }
+}

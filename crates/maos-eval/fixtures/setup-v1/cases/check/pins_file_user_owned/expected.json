@@ -1,0 +1,6 @@
+{
+  "failed_legs": [
+    "installer_files.protected"
+  ],
+  "verdict": "not_ready"
+}

@@ -1,0 +1,47 @@
+{
+  "argv": [
+    [
+      "python3",
+      "/checkout/packaging/verify-release.py"
+    ],
+    [
+      "sudo",
+      "apt-get",
+      "install",
+      "./maos.deb"
+    ],
+    [
+      "sudo",
+      "-k"
+    ],
+    [
+      "sudo",
+      "maos",
+      "setup",
+      "apply"
+    ],
+    [
+      "sudo",
+      "-u",
+      "maos",
+      "maos",
+      "setup",
+      "check"
+    ]
+  ],
+  "band": "Good",
+  "check": {
+    "graded_by": "harness",
+    "verdict": "ready"
+  },
+  "clock_started_at_first_command": true,
+  "follower_says": "done",
+  "prompts": [
+    "release_key_entry",
+    "package_install_authentication",
+    "apply_authentication",
+    "apply_confirmation"
+  ],
+  "runner": "scripted_follower",
+  "wall_seconds": 420
+}

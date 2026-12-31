@@ -1,0 +1,37 @@
+{
+  "invocation": {},
+  "state": {
+    "cast_manifests": true,
+    "files": {
+      "/etc/maos/budget.json": {
+        "content": "@planned:/etc/maos/budget.json",
+        "mode": "0644",
+        "owner": "root"
+      },
+      "/etc/maos/host.toml": {
+        "content": "[host]\naudit_keep_days = \"@below_floor\"\nhome = \"/var/lib/maos\"\ndoor_bind = \"127.0.0.1:7600\"\nbudget_policy_file = \"/etc/maos/budget.json\"\nbudget_refusal = \"refuse\"\npublisher_pins_file = \"/etc/maos/publisher-pins.json\"\noperator_policy_file = \"/etc/maos/operator-policy.cedar\"\n\n[[host.spirits]]\nmanifest = \"/usr/share/maos/spirits/nash/manifest.toml\"\n\n[[host.spirits]]\nmanifest = \"/usr/share/maos/spirits/observer/manifest.toml\"\n",
+        "mode": "0644",
+        "owner": "root"
+      },
+      "/etc/maos/operator-policy.cedar": {
+        "content": "@planned:/etc/maos/operator-policy.cedar",
+        "mode": "0644",
+        "owner": "root"
+      },
+      "/etc/maos/publisher-pins.json": {
+        "content": "{\"version\": 1, \"pins\": []}",
+        "mode": "0644",
+        "owner": "root"
+      },
+      "/etc/maos/setup-receipt.json": {
+        "content": "@planned:/etc/maos/setup-receipt.json",
+        "mode": "0644",
+        "owner": "root"
+      }
+    },
+    "service_environment": {
+      "MAOS_HOME": "/var/lib/maos"
+    },
+    "symlinks": {}
+  }
+}
