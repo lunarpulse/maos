@@ -498,11 +498,12 @@ enum Commands {
     },
     /// Story 20-12 AC1 — every test binary in a nextest junit report keeps its
     /// Σ per-test time under its `xtask/test-budgets.toml` budget, and the suite
-    /// under its total; stale `[[exception]]` rows red.
+    /// under its total; stale `[[exception]]` rows red. Repeat `--junit` for a
+    /// suite that ran in shards: the reports are judged as one.
     #[command(name = "check-test-budget")]
     CheckTestBudget {
-        #[arg(long)]
-        junit: PathBuf,
+        #[arg(long, required = true)]
+        junit: Vec<PathBuf>,
         #[arg(long)]
         json: bool,
     },

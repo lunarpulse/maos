@@ -44,8 +44,9 @@ pull request. The logs of the failed jobs show "No cache found" 37 times and one
    warns on advisories. On `main` it blocks on all four.
 4. **A superseded run stops.** `check-ship-gate-completeness` is `!cancelled()`, not `always()`. It used to build for a
    median of 5 minutes after the cancel while the next run waited.
-5. **One cache policy.** Only merge-tier jobs save a cache, and only on `main`. The jobs that only build `xtask` share
-   one.
+5. **One cache policy.** Five merge-tier jobs save a cache, and only on `main`. The jobs that only build `xtask` share
+   one. At first ten jobs saved one. That was more than the 10 GB GitHub keeps, and the largest and most useful cache,
+   the one of `workspace-test-suite`, was evicted within a day.
 6. **No gate table in a pull-request comment.** GitHub's check list and the job summary show the same results.
 7. **Every pull request gets a `merge-ready`.** `discipline.yml` does not run when only ticket documents changed, so the
    job in `ticket-docs.yml` reports under that name there. When other files changed too, both workflows run and the
@@ -95,5 +96,6 @@ it fails when one of these files is deleted or one of its tests is ignored.
   A dispatched run always includes `macos-check`.
 - When `macos-check` on `main` got no runner, run the failed jobs of that run again. Nothing was judged, so this is not
   a retry of a red result.
-- A pull request still takes about as long as `workspace-test-suite` (52 min on average), the longest job.
+- A pull request still takes about as long as `workspace-test-suite`, the longest job. It took 52 min on average, and
+  33 to 41 min with a cache. Since 2026-12-30 it runs in two shards.
 - Whoever merges watches the `main` run. A red `main` blocks a release tag, as before.
