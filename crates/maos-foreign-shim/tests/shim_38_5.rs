@@ -97,6 +97,19 @@ fn read_head(stream: &mut UnixStream) -> String {
     String::from_utf8(head).expect("utf-8")
 }
 
+/// The frame that says the agent is running.
+fn started(stream: &mut UnixStream) {
+    let first = wire::read_frame(stream).expect("started").expect("frame");
+    assert_eq!(first, (wire::AGENT_ERR_COUNT, vec![0; 16]));
+}
+
+/// The shim says why no agent runs, and closes.
+fn no_agent(stream: &mut UnixStream, code: i32) {
+    let said = wire::read_frame(stream).expect("exit").expect("frame");
+    assert_eq!(said, (wire::EXIT, code.to_be_bytes().to_vec()));
+    assert_eq!(wire::read_frame(stream).expect("closed"), None);
+}
+
 /// Everything until the shim closes the stream: the agent's lines, the last error counts and the exit status.
 fn drain(stream: &mut UnixStream) -> (Vec<String>, Option<(u64, u64)>, Option<i32>) {
     let (mut lines, mut counts, mut exit) = (Vec::new(), None, None);
@@ -142,6 +155,7 @@ fn the_agent_gets_the_roots_the_environment_and_three_descriptors() {
     );
     let ack = host.ack(&["/bin/bash", "-c", &script]);
     let mut stream = host.open(&ack);
+    started(&mut stream);
     wire::write_frame(&mut stream, wire::AGENT_IN, b"ping").expect("in");
     let (lines, counts, exit) = drain(&mut stream);
     let mut expected = vec![
@@ -183,6 +197,7 @@ fn a_provider_request_leaves_in_reverse_route_form_with_the_hosts_bearer_only() 
     );
     ack.command = vec!["/bin/bash".into(), "-c".into(), script];
     let mut stream = host.open(&ack);
+    started(&mut stream);
 
     let (mut proxy, _) = host.listener.accept().expect("the forwarded request");
     proxy
@@ -216,6 +231,7 @@ fn a_length_framed_message_crosses_whole_in_both_directions() {
     let mut ack = host.ack(&["/bin/cat"]);
     ack.wire = Wire::ContentLength;
     let mut stream = host.open(&ack);
+    started(&mut stream);
     let message = b"Content-Length: 3\r\n\r\nabc";
     // In two writes, so the shim reassembles it from fragments.
     let mut framed = Vec::new();
@@ -270,14 +286,20 @@ fn a_root_that_cannot_be_made_stops_the_start_before_the_agent() {
     // A file where the base directory should be.
     std::fs::write(host.dir.path().join("roots"), b"x").expect("write");
     let mut stream = host.open(&ack);
-    assert_eq!(wire::read_frame(&mut stream).expect("closed"), None);
+    no_agent(&mut stream, wire::EXIT_ROOTS);
     assert_eq!(wait(&mut shim).code(), Some(70));
     assert!(!std::path::Path::new(&marker).exists());
     ack.roots = vec!["../up".into()];
     std::fs::remove_file(host.dir.path().join("roots")).expect("remove");
     let mut shim = host.start();
     let mut stream = host.open(&ack);
-    assert_eq!(wire::read_frame(&mut stream).expect("closed"), None);
+    no_agent(&mut stream, wire::EXIT_ROOTS);
+    assert_eq!(wait(&mut shim).code(), Some(70));
+    ack.roots.clear();
+    ack.command = vec!["/no/such/program".into()];
+    let mut shim = host.start();
+    let mut stream = host.open(&ack);
+    no_agent(&mut stream, wire::EXIT_SPAWN);
     assert_eq!(wait(&mut shim).code(), Some(70));
 }
 

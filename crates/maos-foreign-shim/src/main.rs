@@ -21,7 +21,7 @@ use std::process::{Command, ExitCode, Stdio};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread;
 
-use wire::{Ack, Wire};
+use wire::{Ack, Wire, EXIT_ROOTS, EXIT_SPAWN};
 
 const SOCKET: &str = "/proxy/egress.sock";
 /// The longest response head of the upgrade.
@@ -94,12 +94,9 @@ fn send(stream: &Stream, kind: u8, payload: &[u8]) -> io::Result<()> {
 
 fn run(socket: &Path) -> io::Result<u8> {
     let (mut inbound, ack) = handshake(socket)?;
-    for root in &ack.roots {
-        if root.is_empty() || root == "." || root == ".." || root.contains('/') {
-            return Err(io::Error::other("a root name is not one path segment"));
-        }
-        std::fs::create_dir_all(Path::new(&ack.roots_base).join(root))
-            .map_err(|error| io::Error::other(format!("cannot create a granted root: {error}")))?;
+    if let Err(error) = make_roots(&ack) {
+        refuse(&inbound, EXIT_ROOTS)?;
+        return Err(error);
     }
     let listener = TcpListener::bind(&ack.listen)?;
     let route = forward::Route {
@@ -122,9 +119,13 @@ fn run(socket: &Path) -> io::Result<u8> {
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     only_stdio(&mut command);
-    let mut child = command
-        .spawn()
-        .map_err(|error| io::Error::other(format!("cannot start the agent: {error}")))?;
+    let mut child = match command.spawn() {
+        Ok(child) => child,
+        Err(error) => {
+            refuse(&inbound, EXIT_SPAWN)?;
+            return Err(io::Error::other(format!("cannot start the agent: {error}")));
+        }
+    };
     let (Some(mut stdin), Some(stdout), Some(stderr)) =
         (child.stdin.take(), child.stdout.take(), child.stderr.take())
     else {
@@ -132,6 +133,8 @@ fn run(socket: &Path) -> io::Result<u8> {
     };
 
     let stream: Stream = Arc::new(Mutex::new(inbound.get_ref().try_clone()?));
+    // The first frame after the acknowledgement says the agent is running.
+    send(&stream, wire::AGENT_ERR_COUNT, &[0; 16])?;
     let mode = ack.wire;
     // A lost or broken stream ends the run: the process exits, and as PID 1 takes the container with it.
     thread::Builder::new().spawn(move || loop {
@@ -169,6 +172,23 @@ fn run(socket: &Path) -> io::Result<u8> {
         .unwrap_or_else(|| 128 + status.signal().unwrap_or(0));
     send(&stream, wire::EXIT, &code.to_be_bytes())?;
     Ok(u8::try_from(code).unwrap_or(FAILED))
+}
+
+/// Tell the Host why no agent will run, before the stream closes.
+fn refuse(inbound: &BufReader<UnixStream>, code: i32) -> io::Result<()> {
+    wire::write_frame(&mut inbound.get_ref(), wire::EXIT, &code.to_be_bytes())
+}
+
+/// An empty directory for each granted root name.
+fn make_roots(ack: &Ack) -> io::Result<()> {
+    for root in &ack.roots {
+        if root.is_empty() || root == "." || root == ".." || root.contains('/') {
+            return Err(io::Error::other("a root name is not one path segment"));
+        }
+        std::fs::create_dir_all(Path::new(&ack.roots_base).join(root))
+            .map_err(|error| io::Error::other(format!("cannot create a granted root: {error}")))?;
+    }
+    Ok(())
 }
 
 /// Open the frame stream: the run's secret, the Host's nonce back, and the `ack`.

@@ -33,6 +33,11 @@ pub const AGENT_ERR_COUNT: u8 = 5;
 /// The agent's exit status as an i32. Advisory: the Host confirms an exit through its container custody.
 pub const EXIT: u8 = 6;
 
+/// Sent in `exit` instead of the first `agent_err_count` when no agent will run: a granted root could not be made,
+/// or the program could not be started.
+pub const EXIT_ROOTS: i32 = 74;
+pub const EXIT_SPAWN: i32 = 127;
+
 /// How the agent's stdio is cut into messages.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Wire {
