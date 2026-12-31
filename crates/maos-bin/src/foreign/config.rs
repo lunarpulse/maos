@@ -133,7 +133,6 @@ fn resolved_as_far_as_it_exists(path: &Path) -> PathBuf {
 pub fn host_protected_roots() -> Vec<PathBuf> {
     let mut held = vec![maos_audit::default_archive_dir()];
     held.extend(maos_domain::operator_door::maos_home().ok().flatten());
-    #[cfg(feature = "network")]
     held.extend(crate::host_paths::transparency_log_path().ok());
     for name in [
         crate::budget_policy::POLICY_FILE_ENV,

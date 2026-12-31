@@ -117,6 +117,7 @@ async fn crypto_provider_one_boot_reaches_all_four_surfaces() {
             selected.provider.as_ref(),
         ),
         &maos_bin::launch_preflight::NoRunner,
+        None,
         #[cfg(feature = "wasm-host")]
         None,
         #[cfg(feature = "wasm-host")]

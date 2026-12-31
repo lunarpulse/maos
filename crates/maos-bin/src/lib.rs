@@ -126,6 +126,7 @@ pub mod evidence_cycle;
 #[cfg(feature = "network")]
 pub mod fleet;
 // Story 38.2 — hosting foreign agents (the `container` form and the ACP Worker).
+#[cfg(feature = "network")]
 pub mod foreign;
 /// Story 13.5a / 23-2 — the governed decorator over the daemon's collective-serve seam; its
 /// governance chain runs in the cohort admission guard and never waits on key discovery.

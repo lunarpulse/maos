@@ -610,24 +610,23 @@ fn granted_roots(
 }
 
 /// Whether `host` names this machine: a loopback or unspecified address in any spelling a URL parser accepts
-/// (IPv4-mapped included), or a `localhost` name.
+/// (IPv4-mapped included), a `localhost` name, or a host that does not parse at all.
 fn is_this_machine(host: &str) -> bool {
-    let name = host.trim_start_matches('[').trim_end_matches(']');
-    let address = |ip: IpAddr| {
-        let ip = ip.to_canonical();
-        ip.is_loopback() || ip.is_unspecified()
+    // The domain's canonical spelling: `127.1` is `127.0.0.1`, a name is lower case.
+    let Some(endpoint) = Endpoint::of_host_port(Scheme::Http, host, 1) else {
+        return true;
     };
-    if let Ok(ip) = name.parse::<IpAddr>() {
-        return address(ip);
-    }
-    match url::Host::parse(name) {
-        Ok(url::Host::Ipv4(ip)) => address(ip.into()),
-        Ok(url::Host::Ipv6(ip)) => address(ip.into()),
-        Ok(url::Host::Domain(domain)) => {
-            let domain = domain.trim_end_matches('.');
-            domain == "localhost" || domain.ends_with(".localhost")
+    let name = endpoint
+        .host()
+        .trim_start_matches('[')
+        .trim_end_matches(']')
+        .trim_end_matches('.');
+    match name.parse::<IpAddr>() {
+        Ok(ip) => {
+            let ip = ip.to_canonical();
+            ip.is_loopback() || ip.is_unspecified()
         }
-        Err(_) => true,
+        Err(_) => name == "localhost" || name.ends_with(".localhost"),
     }
 }
 
