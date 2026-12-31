@@ -70,9 +70,10 @@ Median paired regression; a positive figure is a cost.
 - **An unexplained load shared the first session.** Between 11:13 and 13:40 UTC the 1-minute load rose above 8 in eleven
   bursts, up to 25; it stayed below 8 for the rest of that session and below 5 for the whole second one. The logs of the
   other agent sessions show no local build or test in that time, and two git commits, whose hook can rebuild a code graph;
-  only one of them falls in a burst. The rest probably came from outside the container, which the watch could not see. Pairs 0 to 2 of `answers-1ms` ran wholly or
-  partly in it; no run is dropped. From the next session on the log also records host-wide CPU use, disk writes, blocked
-  processes and that hook.
+  only one of them falls in a burst. The operator confirmed on 2026-12-31 that other dev containers were working on this
+  workstation at the time; the watch could not see their processes, so no burst is matched to one of them. Pairs 0 to 2
+  of `answers-1ms` ran wholly or partly in it; no run is dropped. From the next session on the log also records host-wide
+  CPU use, disk writes, blocked processes and that hook.
 
 **What the build covers.** The remaining sessions use the same binary, so that all eight compare. The harness measures
 log appends beside the evidence cycle and dispatches no task. PR #99 (Epic 43, A2 and A3) adds one small log record to
