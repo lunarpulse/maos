@@ -114,6 +114,9 @@ pub struct PendingApproval {
     pub target: String,
     /// The capability key.
     pub capability: String,
+    /// What the request is about, where whoever asks said it (a file and its size). It may hold text an agent
+    /// chose; it is never journaled.
+    pub display: Option<String>,
     pub approval_class: String,
     /// Unix seconds; display only (authority is the monotonic deadline).
     pub expires_at_secs: u64,

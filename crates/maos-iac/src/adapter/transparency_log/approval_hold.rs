@@ -102,6 +102,21 @@ impl TransparencyLogAdapter {
     pub fn hold_init(&self, authority: &HoldAuthority) -> Result<(), AuditError> {
         let inner = self.inner.lock();
         inner.conn.execute_batch(SCHEMA).map_err(store_error)?;
+        // Display text of a pending request (E38). A store made before it gains the column here.
+        let described = inner
+            .conn
+            .query_row(
+                "SELECT COUNT(*) FROM pragma_table_info('approval_hold') WHERE name = 'display'",
+                [],
+                |row| row.get::<_, i64>(0),
+            )
+            .map_err(store_error)?;
+        if described == 0 {
+            inner
+                .conn
+                .execute("ALTER TABLE approval_hold ADD COLUMN display TEXT", [])
+                .map_err(store_error)?;
+        }
         inner
             .conn
             .execute(
@@ -324,6 +339,23 @@ impl TransparencyLogAdapter {
         })
     }
 
+    /// Say what the pending request of `binding` is about, for whoever decides it. The text is shown with the
+    /// pending approval and nowhere else: no decision row and no log row holds it.
+    ///
+    /// # Errors
+    /// [`AuditError`] when the update fails.
+    pub fn hold_describe(&self, binding: &str, display: &str) -> Result<(), AuditError> {
+        let inner = self.inner.lock();
+        inner
+            .conn
+            .execute(
+                "UPDATE approval_hold SET display = ?2 WHERE binding = ?1 AND state = 'pending'",
+                rusqlite::params![binding, display],
+            )
+            .map(drop)
+            .map_err(store_error)
+    }
+
     /// Every live, same-boot, unexpired pending generation, oldest first.
     ///
     /// # Errors
@@ -336,7 +368,7 @@ impl TransparencyLogAdapter {
         let mut statement = inner
             .conn
             .prepare(
-                "SELECT approval_id, target, capability, approval_class, expires_wall_ns
+                "SELECT approval_id, target, capability, approval_class, expires_wall_ns, display
                  FROM approval_hold
                  WHERE state = 'pending' AND boot_id = ?1 AND deadline_mono_ns > ?2
                  ORDER BY created_ns, approval_id",
@@ -352,6 +384,7 @@ impl TransparencyLogAdapter {
                         capability: row.get(2)?,
                         approval_class: row.get(3)?,
                         expires_at_secs: (row.get::<_, i64>(4)?.max(0) as u64) / 1_000_000_000,
+                        display: row.get(5)?,
                     })
                 },
             )

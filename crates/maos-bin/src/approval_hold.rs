@@ -107,6 +107,17 @@ impl ApprovalHold {
             .hold_decide(&self.authority, id, verdict, actor, intent)
     }
 
+    /// Say what the pending `request` is about, for whoever decides it. Without the text the request still stands.
+    ///
+    /// # Errors
+    /// The store cannot be written.
+    pub fn describe(&self, request: &ApprovalRequest<'_>, display: &str) -> Result<(), AuditError> {
+        let Some((binding, _)) = self.bind(request) else {
+            return Ok(());
+        };
+        self.log.hold_describe(&binding, display)
+    }
+
     /// Live pending generations (empty is `Ok(vec![])`; unreadable is `Err`).
     ///
     /// # Errors

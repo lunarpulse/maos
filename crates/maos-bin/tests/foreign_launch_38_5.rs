@@ -553,6 +553,12 @@ fn files_case() {
                     std::thread::sleep(Duration::from_millis(20));
                 };
                 assert_eq!(waiting.capability, "fs.write");
+                // The operator is shown which file and how much.
+                let shown = waiting.display.clone().expect("a described write");
+                assert!(
+                    shown.starts_with("write ") && shown.contains("/project/"),
+                    "{shown}"
+                );
                 assert!(
                     waiting.approval_class.contains(":foreign-write:"),
                     "{}",
@@ -584,6 +590,11 @@ fn files_case() {
         "one\ntwo\nthree\n"
     );
     assert!(!case.host.path("escape").exists());
+
+    // The path reaches the operator and no log row.
+    for (intent, payload) in case.rows() {
+        assert!(!payload.contains("out.txt"), "{intent}: {payload}");
+    }
 
     let operations: Vec<(String, String)> = case
         .rows()

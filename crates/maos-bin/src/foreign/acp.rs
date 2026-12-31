@@ -205,6 +205,18 @@ impl RunHost {
             subtree: self.roots.host_path(&named),
         };
         let _ = files::approval(approvals, self.spirit_pid, self.ttl(), &scope, &label);
+        files::describe(
+            approvals,
+            self.spirit_pid,
+            self.ttl(),
+            &scope,
+            &label,
+            &format!(
+                "write {} bytes to {}",
+                content.len(),
+                self.roots.host_path(&named)
+            ),
+        );
         self.writes.insert(
             seq,
             HeldWrite {

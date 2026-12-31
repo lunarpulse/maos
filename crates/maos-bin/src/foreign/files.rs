@@ -282,6 +282,28 @@ pub fn write_label(
     )
 }
 
+/// Say what the pending approval `label` of `scope` is about: shown to the operator, journaled nowhere.
+pub fn describe(
+    approvals: &crate::approval_hold::ApprovalHold,
+    spirit_pid: u32,
+    ttl_secs: u32,
+    scope: &Scope,
+    label: &str,
+    display: &str,
+) {
+    let request = ApprovalRequest {
+        spirit_pid,
+        scope,
+        ttl_secs,
+        posture_hash: [0; 32],
+        intent_class: IntentClass::Standard,
+        approval_class: label,
+    };
+    if approvals.describe(&request, display).is_err() {
+        eprintln!("maos: a pending foreign approval could not be described; it shows no path");
+    }
+}
+
 /// Spend the approval `label` of `scope` if a human gave it: `None` while it waits, `Some(false)` when denied or
 /// expired. The operator is shown the scope's kind, not its contents.
 pub fn approval(
