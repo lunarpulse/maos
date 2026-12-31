@@ -1,0 +1,29 @@
+{
+  "body_absent": [
+    "error",
+    "result.capabilities.resources",
+    "result.capabilities.prompts",
+    "result.capabilities.tools.listChanged"
+  ],
+  "body_subset": {
+    "id": 1,
+    "jsonrpc": "2.0",
+    "result": {
+      "capabilities": {
+        "extensions": {
+          "io.modelcontextprotocol/tasks": {}
+        },
+        "tools": {}
+      },
+      "resultType": "complete",
+      "supportedVersions": [
+        "2026-07-28"
+      ]
+    }
+  },
+  "headers": {
+    "Content-Type": "application/json"
+  },
+  "status": 200,
+  "tasks_created": 0
+}

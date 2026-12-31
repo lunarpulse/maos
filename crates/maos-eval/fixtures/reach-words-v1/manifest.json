@@ -1,0 +1,26 @@
+{
+  "schema": "maos.golden-fixture.v1",
+  "revision": "reach-words-v1",
+  "files": [
+    {
+      "path": "README.md",
+      "sha256": "c4538c859c14afb9d9b91bddb45fc2703ddcdd95c8ebfed6d2521e6324e9380a",
+      "bytes": 1205
+    },
+    {
+      "path": "cases.json",
+      "sha256": "38b58d4f5103e3357e004eb72d420020ecd4751abf018974d90862bfbf12545a",
+      "bytes": 304646
+    },
+    {
+      "path": "generate.py",
+      "sha256": "45ef5e430a79d848e442834df1461152c8fa711d046ec319b607fccfb7ea267a",
+      "bytes": 14685
+    },
+    {
+      "path": "table.json",
+      "sha256": "9ee7c89c165e6cdc3c6bccd9f7d38318bbe1178d86d3a0199e4686e5c52127ad",
+      "bytes": 3797
+    }
+  ]
+}

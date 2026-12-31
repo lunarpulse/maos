@@ -1,3 +1,8 @@
+---
+title: "An air-gapped Host cosigns offline through two files, and a Host with no witness behaves as in E36"
+ticket: 5
+status: done
+---
 # 37.5 — build record
 
 ## Built

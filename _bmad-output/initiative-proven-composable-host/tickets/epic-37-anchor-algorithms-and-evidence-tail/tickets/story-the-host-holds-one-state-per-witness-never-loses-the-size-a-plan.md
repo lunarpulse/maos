@@ -1,3 +1,8 @@
+---
+title: "The Host holds one state per witness, never loses the size a witness holds, builds the proof from it and refuses to abandon a witnessed head"
+ticket: 3
+status: done
+---
 # 37.3 — build record
 
 ## Built

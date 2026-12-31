@@ -612,8 +612,28 @@ fn ac1_the_card_is_signed_public_built_from_the_manifest_and_its_key_is_kept() {
         }])
     );
     assert_eq!(
-        card["capabilities"],
-        json!({ "streaming": false, "pushNotifications": false, "extendedAgentCard": false })
+        (
+            &card["capabilities"]["streaming"],
+            &card["capabilities"]["pushNotifications"],
+            &card["capabilities"]["extendedAgentCard"],
+        ),
+        (&json!(false), &json!(false), &json!(false))
+    );
+    assert_eq!(
+        card["capabilities"]["extensions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|extension| extension["uri"].as_str().unwrap())
+            .collect::<Vec<_>>(),
+        [
+            "urn:maos:a2a:ext:needs-operator:v1",
+            "urn:maos:a2a:ext:card-epoch:v1"
+        ]
+    );
+    assert!(
+        card.get("securityRequirements").is_none(),
+        "no requirement is declared (OD-3 B)"
     );
     assert_eq!(card["defaultInputModes"], json!(["text/plain"]));
     assert_eq!(card["defaultOutputModes"], json!(["text/plain"]));
@@ -652,6 +672,7 @@ fn ac1_the_card_is_signed_public_built_from_the_manifest_and_its_key_is_kept() {
     );
     let mut unsigned = card.clone();
     unsigned.as_object_mut().unwrap().remove("signatures");
+    // The card holds no empty value and no default plain field, so its signed form is the card itself (Story 39.4).
     let payload = maos_a2a_http::jcs::canonicalize(&unsigned).unwrap();
     let mut point = vec![4u8];
     point.extend(b64url_decode(x));

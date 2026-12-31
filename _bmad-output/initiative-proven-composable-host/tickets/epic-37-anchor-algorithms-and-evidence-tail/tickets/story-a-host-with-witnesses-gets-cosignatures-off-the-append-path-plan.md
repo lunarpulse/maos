@@ -1,3 +1,8 @@
+---
+title: "A Host with witnesses gets cosignatures off the append path, one thread per witness, and a hung, hostile or missing witness never blocks it"
+ticket: 4
+status: done
+---
 # 37.4 — build record
 
 ## Built

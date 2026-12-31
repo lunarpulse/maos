@@ -6,13 +6,15 @@
 
 use ring::hmac;
 
-/// The two namespaces of a scoped key. A door key and a peer message id never meet.
+/// The namespaces of a scoped key. A door key, an A2A message id and an MCP idempotency key never meet.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Scope {
     /// The operator door: `(actor, spirit, key)`.
     Door,
     /// An A2A peer: `(peer, spirit, messageId)`.
     A2a,
+    /// An MCP caller (Story 39.5): `(caller, spirit, idempotency key)`.
+    Mcp,
 }
 
 impl Scope {
@@ -21,6 +23,7 @@ impl Scope {
         match self {
             Self::Door => "door",
             Self::A2a => "a2a",
+            Self::Mcp => "mcp",
         }
     }
 }

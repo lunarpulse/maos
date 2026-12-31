@@ -15,6 +15,7 @@
 
 #![forbid(unsafe_code)]
 
+mod canonical;
 pub mod card;
 pub mod dispatch;
 pub mod error;
@@ -26,9 +27,13 @@ pub mod types;
 pub mod wire;
 
 pub use card::{build_card, valid_alias, CardError, CardSet, PublicCardInput};
+pub use card::{with_epoch, CARD_EPOCH_EXTENSION, NEEDS_OPERATOR_EXTENSION};
 pub use dispatch::{A2aBackend, CallContext, Dispatcher, Reply};
 pub use error::A2aError;
-pub use jws::{verify_card, verify_card_json, CardSigner, JwsError, TrustedKey};
+pub use jws::{
+    signature_entries, signing_payload, verify_card, verify_card_by, verify_card_json, CardSigner,
+    JwsError, TrustedKey,
+};
 pub use server::{
     cert_fingerprint, cert_fingerprint_hex, tls_server_config, A2aServer, AuthFailure,
     Authenticator, Clock, Counters, ServerLimits, SystemClock,

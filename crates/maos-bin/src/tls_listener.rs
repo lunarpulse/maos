@@ -222,13 +222,17 @@ pub fn claim_face_audiences(
     host: &crate::host_config::HostConfig,
     door_audience: Option<String>,
 ) -> Result<(), HostConfigError> {
-    if host.remote_door().is_none() {
+    // The A2A listener checks its own audiences against the door's; only a second face on this endpoint needs more.
+    if host.remote_door().is_none() && host.mcp().is_none() {
         return Ok(());
     }
     let mut audiences = AudienceRegistry::default();
     audiences.claim(Face::Door, door_audience)?;
-    match host.a2a().filter(|a2a| a2a.listens()) {
-        Some(a2a) => audiences.claim(Face::A2a, a2a.effective_audiences()),
+    if let Some(a2a) = host.a2a().filter(|a2a| a2a.listens()) {
+        audiences.claim(Face::A2a, a2a.effective_audiences())?;
+    }
+    match host.mcp() {
+        Some(mcp) => audiences.claim(Face::Mounted("MCP face"), [mcp.audience.clone()]),
         None => Ok(()),
     }
 }

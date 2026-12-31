@@ -1,0 +1,24 @@
+{
+  "card": "{\"name\":\"Example Agent\",\"description\":\"\",\"capabilities\":{\"streaming\":false,\"pushNotifications\":false,\"extensions\":[]},\"skills\":[],\"supportedInterfaces\":[{\"url\":\"https://peer.example:8443/a2a\",\"protocolBinding\":\"JSONRPC\",\"protocolVersion\":\"1.0\"}],\"version\":\"1.0.0\",\"defaultInputModes\":[\"text/plain\"],\"defaultOutputModes\":[\"text/plain\"],\"signatures\":[{\"protected\":\"eyJhbGciOiJFUzI1NiIsInR5cCI6IkpPU0UiLCJraWQiOiJlWGRiMEM3TW5nZDB1Q2l0SVl2LU8tMXllNDFEVW1CUUY3UzVHSDl6eGlvIn0\",\"signature\":\"VI5NmfkrrlzE91pnycfAc-zZLQ1tOz-YJkO0oiFupzSg8T57SgSoNTPo2d_u1_Z5uVJ-C1hIQTVysW0FTZwjTQ\"}]}",
+  "case": "spec_worked_example_canonical",
+  "clause": "A2A specification.md:2006-2056",
+  "etag": null,
+  "floor": null,
+  "floor_writable": true,
+  "now": "2026-12-29T00:00:00Z",
+  "peer": {
+    "card_version": null,
+    "keys": [
+      {
+        "jwk": {
+          "crv": "P-256",
+          "kty": "EC",
+          "x": "hcooulqowmbIVzDRept-Co2mjPTlj3ZV_Y8ZVgMaPDI",
+          "y": "wtwblxLeJxhu4AfEEZX7QF2Lm_MBsZfGjNkIFWJz-3I"
+        },
+        "retire_after": null
+      }
+    ],
+    "origin": "https://peer.example:8443"
+  }
+}

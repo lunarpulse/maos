@@ -1,3 +1,8 @@
+---
+title: "Witness wire codecs and cosignature messages are byte-exact for both signature types"
+ticket: 1
+status: done
+---
 # 37.1 — build record
 
 `crates/maos-tlog/src/witness.rs` (request body, answers, both cosigned messages, key hints, signature lines,

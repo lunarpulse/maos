@@ -1,3 +1,8 @@
+---
+title: "The signature object verifies ML-DSA-44 beside Ed25519 and the dependency passes the gates"
+ticket: 2
+status: done
+---
 # 37.2 — build record
 
 ## Built

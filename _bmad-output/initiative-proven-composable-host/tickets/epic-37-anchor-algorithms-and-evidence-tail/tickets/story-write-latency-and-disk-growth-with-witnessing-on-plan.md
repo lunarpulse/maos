@@ -1,3 +1,9 @@
+---
+title: "Write latency and disk growth with witnessing on stay inside E36's baseline, also under a hung name, a witness that answers 409 forever and one black-holed witness"
+ticket: 9
+status: in-review
+blocked_reason: "the paired write-latency run on the OD-10 machine is owed by the operator (docs/testing/e37-witness-paired-run.md)"
+---
 # 37.9 — build record (mode delivered; the run is owed)
 
 ## Built

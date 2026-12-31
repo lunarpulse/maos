@@ -24,7 +24,7 @@
 
 use crate::a2a_authority::{A2aAuthority, AuthorityRefusal, Authorized, CancelOutcome};
 use crate::a2a_view;
-use crate::directed_task::{AcceptError, DirectedTasks, TaskRecord};
+use crate::directed_task::{AcceptError, DirectedTasks, Outside, RecoveryState, TaskRecord};
 use crate::host_a2a::{A2aCredential, A2aHostConfig, INTENT_CANCEL, INTENT_READ, INTENT_SEND};
 use crate::host_config::{refuse, HostConfigError, HostConfigKind};
 use async_trait::async_trait;
@@ -53,7 +53,7 @@ pub const PUBLIC_JWK_FILE: &str = "card-signing-key.pub.jwk";
 
 /// How long one credential check may take: twice the discovering verifier's own wait for a
 /// refresh it asked for. A check that misses it is a refusal.
-const VERIFY_BOUND: Duration =
+pub(crate) const VERIFY_BOUND: Duration =
     Duration::from_secs(2 * maos_sso::discovery::DEFAULT_VERIFY_WAIT.as_secs());
 /// The algorithms a peer's token may be signed with (as 23-2).
 const ALGORITHMS: [OidcAlgorithm; 2] = [OidcAlgorithm::Rs256, OidcAlgorithm::Es256];
@@ -201,6 +201,7 @@ pub struct AuthRefusalCounts {
     pub refused_bearer: u64,
     pub identity_not_admitted: u64,
     pub rate_limited: u64,
+    pub door_credential: u64,
 }
 
 impl AuthRefusalCounts {
@@ -212,6 +213,7 @@ impl AuthRefusalCounts {
             refused_bearer: Counters::get(&counters.auth_bearer_refused),
             identity_not_admitted: Counters::get(&counters.auth_not_admitted),
             rate_limited: Counters::get(&counters.rate_limited),
+            door_credential: Counters::get(&counters.door_credential_refused),
         }
     }
 
@@ -220,12 +222,13 @@ impl AuthRefusalCounts {
     pub fn line(&self) -> String {
         format!(
             "maos: a2a auth refusals: no_credential={} refused_certificate={} refused_bearer={} \
-             identity_not_admitted={} rate_limited={}",
+             identity_not_admitted={} rate_limited={} door_credential={}",
             self.no_credential,
             self.refused_certificate,
             self.refused_bearer,
             self.identity_not_admitted,
-            self.rate_limited
+            self.rate_limited,
+            self.door_credential
         )
     }
 }
@@ -300,6 +303,13 @@ async fn start_inner(
             "[host.a2a] has outbound entries only: it opens no listener",
         ));
     }
+    // E39: no outside word is told before boot recovery has classified the tasks an earlier process left, so the
+    // face is not bound while it runs.
+    if tasks.recovery_state() == RecoveryState::Booting {
+        return Err(refuse_a2a(
+            "the task store has not finished its recovery: the face does not bind",
+        ));
+    }
     // The audience registry (AD-21, D-35.9-09 A): the door's `sso_audience` against every
     // effective A2A audience, refused `host_config_a2a`.
     let mut audiences = crate::tls_listener::AudienceRegistry::default();
@@ -323,8 +333,6 @@ async fn start_inner(
         texts.push((entry.alias.clone(), text));
     }
 
-    let signer =
-        load_or_create_signer(&key_dir).map_err(|e| refuse_a2a(format!("card key: {e}")))?;
     let (bearer, mtls) =
         config
             .peers
@@ -333,7 +341,7 @@ async fn start_inner(
                 A2aCredential::Bearer { .. } => (true, m),
                 A2aCredential::Mtls { .. } => (b, true),
             });
-    let mut cards = Vec::with_capacity(texts.len());
+    let mut unsigned = Vec::with_capacity(texts.len());
     for (alias, text) in &texts {
         let card = build_card(&PublicCardInput {
             alias,
@@ -344,11 +352,30 @@ async fn start_inner(
             mtls,
         })
         .map_err(|e| refuse_a2a(format!("card {alias:?}: {e:?}")))?;
-        let signed = signer
-            .sign_card(card)
-            .map_err(|e| refuse_a2a(format!("card {alias:?}: signing failed: {e:?}")))?;
-        cards.push((alias.clone(), signed));
+        unsigned.push((alias.clone(), card));
     }
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |since| since.as_secs());
+    let issued = crate::a2a_card_issue::issue(&key_dir, unsigned, now)
+        .map_err(|error| refuse_a2a(format!("card key: {error}")))?;
+    // One row per served alias records what this boot signed it with; a Host that cannot record it serves nothing.
+    for card in &issued.cards {
+        let row = serde_json::json!({
+            "alias": card.alias,
+            "epoch": issued.epoch,
+            "card_sha256": card.card_sha256,
+            "kids": issued.kids,
+        });
+        // maos-control: a2a_card_issue
+        log.try_append_telemetry_event("a2a.card_key", None, row.to_string().as_bytes())
+            .map_err(|error| refuse_a2a(format!("card {:?}: {error}", card.alias)))?;
+    }
+    let cards = issued
+        .cards
+        .into_iter()
+        .map(|card| (card.alias, card.card))
+        .collect();
     let cards = CardSet::new(cards).map_err(|e| refuse_a2a(format!("cards: {e:?}")))?;
 
     let tls = tls_config(&config.tls_cert, &config.tls_key).map_err(refuse_a2a)?;
@@ -426,7 +453,7 @@ async fn start_inner(
 
 /// The card-signing key of `dir`: loaded when present (it must be a `0600` regular file),
 /// else generated and written `0600`. The public JWK is (re)written beside it.
-fn load_or_create_signer(dir: &Path) -> Result<CardSigner, String> {
+pub(crate) fn load_or_create_signer(dir: &Path) -> Result<CardSigner, String> {
     create_private_dir(dir)?;
     let key_path = dir.join(KEY_FILE);
     let pkcs8 = match read_private(&key_path)? {
@@ -512,7 +539,7 @@ const KEY_FILE_LIMIT: usize = 16 * 1024;
 
 /// The bytes of `path`, `None` when it does not exist. A symlink, a non-regular file or a
 /// file readable by anyone else is refused: a key that others could have read is not used.
-fn read_private(path: &Path) -> Result<Option<Vec<u8>>, String> {
+pub(crate) fn read_private(path: &Path) -> Result<Option<Vec<u8>>, String> {
     crate::host_a2a::read_private_file(path, KEY_FILE_LIMIT)
 }
 
@@ -526,6 +553,34 @@ fn tls_config(cert: &Path, key: &Path) -> Result<Arc<rustls::ServerConfig>, Stri
 // ------------------------------------------------------------- authentication
 
 type VerifierKey = (String, String);
+
+/// A verifier of `issuer`'s tokens for `audience`: from its static key file, else through OIDC discovery.
+pub(crate) fn verifier_for(
+    issuer: &str,
+    jwks: Option<&Path>,
+    audience: &str,
+    discovery: &mut Option<DiscoveryParts>,
+    declarations: &maos_domain::outbound_declaration::Declarations,
+) -> Result<Arc<dyn IdentityAssertionPort>, String> {
+    if let Some(path) = jwks {
+        let keys =
+            std::fs::read_to_string(path).map_err(|e| format!("jwks {}: {e}", path.display()))?;
+        let verifier = OidcVerifier::from_static_jwks(&keys, &ALGORITHMS, &[issuer], audience)
+            .map_err(|e| format!("jwks for {issuer:?}: {e}"))?;
+        return Ok(Arc::new(verifier));
+    }
+    let parts = discovery.get_or_insert_with(|| DiscoveryParts::production(declarations));
+    let verifier = maos_sso::discovery::DiscoveringVerifier::start(
+        maos_sso::discovery::DiscoveryConfig::new(issuer),
+        &ALGORITHMS,
+        &[issuer],
+        audience,
+        Arc::clone(&parts.fetcher),
+        Arc::clone(&parts.clock),
+    )
+    .map_err(|e| format!("discovery for {issuer:?}: {e}"))?;
+    Ok(Arc::new(verifier))
+}
 
 /// One verifier per (issuer, audience): the issuer is trusted by its own verifier only.
 fn build_verifiers(
@@ -545,32 +600,13 @@ fn build_verifiers(
     let mut verifiers: HashMap<VerifierKey, Arc<dyn IdentityAssertionPort>> = HashMap::new();
     for issuer in issuers {
         for audience in &audiences {
-            let verifier: Arc<dyn IdentityAssertionPort> = match config.issuer_jwks.get(issuer) {
-                Some(path) => {
-                    let jwks = std::fs::read_to_string(path)
-                        .map_err(|e| format!("jwks {}: {e}", path.display()))?;
-                    let verifier =
-                        OidcVerifier::from_static_jwks(&jwks, &ALGORITHMS, &[issuer], audience)
-                            .map_err(|e| format!("jwks for {issuer:?}: {e}"))?;
-                    Arc::new(verifier)
-                }
-                None => {
-                    if discovery.is_none() {
-                        discovery = Some(DiscoveryParts::production(declarations));
-                    }
-                    let parts = discovery.as_ref().ok_or("no discovery wiring")?;
-                    let verifier = maos_sso::discovery::DiscoveringVerifier::start(
-                        maos_sso::discovery::DiscoveryConfig::new(issuer),
-                        &ALGORITHMS,
-                        &[issuer],
-                        audience,
-                        Arc::clone(&parts.fetcher),
-                        Arc::clone(&parts.clock),
-                    )
-                    .map_err(|e| format!("discovery for {issuer:?}: {e}"))?;
-                    Arc::new(verifier)
-                }
-            };
+            let verifier = verifier_for(
+                issuer,
+                config.issuer_jwks.get(issuer).map(PathBuf::as_path),
+                audience,
+                &mut discovery,
+                declarations,
+            )?;
             verifiers.insert((issuer.to_owned(), audience.clone()), verifier);
         }
     }
@@ -579,7 +615,7 @@ fn build_verifiers(
 
 /// The `iss` claim of a compact JWT, UNVERIFIED. It only selects one of the configured
 /// verifiers; nothing it says is believed until that verifier has checked the token.
-fn unverified_issuer(token: &str) -> Option<String> {
+pub(crate) fn unverified_issuer(token: &str) -> Option<String> {
     let mut parts = token.split('.');
     let (_header, payload, _signature) = (parts.next()?, parts.next()?, parts.next()?);
     if parts.next().is_some() {
@@ -679,6 +715,8 @@ impl Authenticator for PeerAuthenticator {
 /// only reached with the [`Authorized`] it returns.
 struct Backend {
     authority: Arc<A2aAuthority>,
+    /// How often a blocking send re-reads its word.
+    recheck: Duration,
     /// Held for a blocking send before minting the task.
     blocking_slots: HashMap<String, Arc<Semaphore>>,
     wait: Duration,
@@ -704,6 +742,7 @@ impl Backend {
             })
             .collect();
         Self {
+            recheck: Duration::from_millis(authority.config().blocking_recheck_ms),
             authority,
             blocking_slots,
             wait: wait_override.unwrap_or(Duration::from_secs(limits.blocking_wait_secs)),
@@ -738,6 +777,38 @@ impl Backend {
             .map_err(|_| A2aError::Internal)
     }
 
+    /// The word of one task the peer owns.
+    async fn word(&self, task_id: &str) -> Result<Outside, A2aError> {
+        let task_id = task_id.to_owned();
+        self.blocking(move |authority| authority.word(&task_id))
+            .await?
+            .map_err(|_| A2aError::Internal)
+    }
+
+    /// The record of one task the peer owns with its word, the word read first.
+    async fn told(&self, task_id: &str) -> Result<(TaskRecord, Outside), A2aError> {
+        let task_id = task_id.to_owned();
+        self.blocking(move |authority| authority.told(&task_id))
+            .await?
+            .map_err(|_| A2aError::Internal)
+    }
+
+    async fn served(
+        &self,
+        ctx: &CallContext,
+        record: TaskRecord,
+        include_artifacts: bool,
+    ) -> Result<Task, A2aError> {
+        // The record passed in was read before the word, to authorize: the one served is read after it.
+        let (record, outside) = self.told(&record.task_id).await?;
+        Ok(a2a_view::task_view(
+            &record,
+            &outside,
+            include_artifacts,
+            describes(ctx),
+        ))
+    }
+
     async fn sent(&self, auth: &Authorized, task_id: &str) -> Result<TaskRecord, A2aError> {
         let (auth, task_id) = (auth.clone(), task_id.to_owned());
         self.blocking(move |authority| authority.sent_task(&auth, &task_id))
@@ -745,6 +816,13 @@ impl Backend {
             .map_err(|_| A2aError::Internal)?
             .ok_or(A2aError::TaskNotFound)
     }
+}
+
+/// Whether the request activated the extension whose metadata says what holds a task.
+fn describes(ctx: &CallContext) -> bool {
+    ctx.extensions
+        .iter()
+        .any(|uri| uri == a2a_view::NEEDS_OPERATOR_EXTENSION)
 }
 
 fn refusal_error(refusal: AuthorityRefusal) -> A2aError {
@@ -795,18 +873,24 @@ impl A2aBackend for Backend {
                 .map_err(|e| accept_error(&e))?
         };
         let mut record = self.sent(&auth, &accepted.task_id).await?;
-        if permit.is_some() && !a2a_view::is_terminal(record.state) {
+        if permit.is_some() {
+            // A blocking send answers at a terminal or interrupted word, or at a task queued behind a held Spirit. A
+            // hold raises no completion, so the word is also re-read on a timer.
             let waited = tokio::time::timeout(self.wait, async {
                 let changed = self.authority.peer_completed().notified();
                 tokio::pin!(changed);
                 loop {
                     changed.as_mut().enable();
                     let latest = self.sent(&auth, &accepted.task_id).await?;
-                    if a2a_view::is_terminal(latest.state) {
+                    if a2a_view::answers_now(&self.word(&latest.task_id).await?) {
                         return Ok::<_, A2aError>(latest);
                     }
-                    changed.as_mut().await;
-                    changed.set(self.authority.peer_completed().notified());
+                    tokio::select! {
+                        () = changed.as_mut() => {
+                            changed.set(self.authority.peer_completed().notified());
+                        }
+                        () = tokio::time::sleep(self.recheck) => {}
+                    }
                 }
             })
             .await;
@@ -815,7 +899,7 @@ impl A2aBackend for Backend {
                 Ok(latest) => latest?,
                 Err(_) => {
                     let latest = self.sent(&auth, &accepted.task_id).await?;
-                    if !a2a_view::is_terminal(latest.state) {
+                    if !a2a_view::answers_now(&self.word(&latest.task_id).await?) {
                         let log = Arc::clone(&self.log);
                         let payload =
                             serde_json::json!({"task_id": latest.task_id, "peer": ctx.peer});
@@ -836,7 +920,7 @@ impl A2aBackend for Backend {
         }
         drop(permit);
         self.authority.acknowledged(&accepted.task_id);
-        Ok(a2a_view::task_view(&record, true))
+        self.served(ctx, record, true).await
     }
 
     async fn get_task(
@@ -851,7 +935,7 @@ impl A2aBackend for Backend {
             .await?
             .map_err(|_| A2aError::Internal)?
             .ok_or(A2aError::TaskNotFound)?;
-        Ok(a2a_view::task_view(&record, true))
+        self.served(ctx, record, true).await
     }
 
     async fn list_tasks(
@@ -862,10 +946,16 @@ impl A2aBackend for Backend {
     ) -> Result<TaskPage, A2aError> {
         let auth = self.authorize(ctx, alias, INTENT_READ).await?;
         let records = self
-            .blocking(move |authority| authority.list_tasks(&auth))
+            .blocking(move |authority| {
+                authority
+                    .list_tasks(&auth)?
+                    .into_iter()
+                    .map(|record| authority.told(&record.task_id))
+                    .collect::<Result<Vec<_>, AuthorityRefusal>>()
+            })
             .await?
             .map_err(|_| A2aError::Internal)?;
-        a2a_view::page(&records, &req)
+        a2a_view::page(&records, &req, describes(ctx))
     }
 
     async fn cancel_task(

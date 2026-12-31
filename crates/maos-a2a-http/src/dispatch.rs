@@ -20,6 +20,8 @@ use crate::wire::{
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CallContext {
     pub peer: String,
+    /// The extension URIs the request named in `A2A-Extensions`.
+    pub extensions: Vec<String>,
 }
 
 /// The host side of the four served methods. Implementations enforce

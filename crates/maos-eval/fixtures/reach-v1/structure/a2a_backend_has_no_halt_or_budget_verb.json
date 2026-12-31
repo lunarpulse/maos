@@ -1,0 +1,12 @@
+{
+  "assert": "backend_trait_excludes",
+  "case": "a2a_backend_has_no_halt_or_budget_verb",
+  "clause": "contract authority.structure_rules[1]",
+  "names": [
+    "accept",
+    "budget",
+    "override",
+    "resolve",
+    "revoke"
+  ]
+}

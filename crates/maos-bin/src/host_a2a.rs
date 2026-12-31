@@ -86,7 +86,12 @@ struct A2aSection {
 pub struct OutboundEntry {
     pub name: String,
     pub card_url: String,
-    pub key: serde_json::Value,
+    /// One pinned JWK. Exactly one of `key` and `keys`.
+    pub key: Option<serde_json::Value>,
+    /// One to three pinned JWKs, each with an optional `retire_after`.
+    pub keys: Option<Vec<serde_json::Value>>,
+    /// Require exactly this version of the peer's card.
+    pub card_version: Option<String>,
     pub bearer_file: Option<PathBuf>,
 }
 
@@ -205,6 +210,11 @@ impl A2aPeer {
 }
 
 /// A validated `[host.a2a]` table.
+/// A blocking send re-reads its word this often unless `[host.reach]` says otherwise.
+pub const DEFAULT_BLOCKING_RECHECK_MS: u64 = 250;
+/// The smallest `blocking_recheck_ms` accepted.
+pub const MIN_BLOCKING_RECHECK_MS: u64 = 50;
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct A2aHostConfig {
     pub bind: SocketAddr,
@@ -216,6 +226,8 @@ pub struct A2aHostConfig {
     pub expose: Vec<A2aExpose>,
     pub peers: Vec<A2aPeer>,
     pub limits: A2aLimits,
+    /// `[host.reach] blocking_recheck_ms`: how often a blocking send re-reads its task's word.
+    pub blocking_recheck_ms: u64,
     /// issuer → static JWKS file; every key is the issuer of a bearer peer.
     pub issuer_jwks: BTreeMap<String, PathBuf>,
     /// Whether this table opens the inbound listener. A table of `[[host.a2a.outbound]]`
@@ -482,6 +494,7 @@ impl A2aHostConfig {
             expose,
             peers,
             limits,
+            blocking_recheck_ms: DEFAULT_BLOCKING_RECHECK_MS,
             issuer_jwks,
             listens,
             #[cfg(feature = "online-adapters")]
@@ -506,9 +519,19 @@ impl A2aHostConfig {
                 Some(path) => Some(read_outbound_bearer(path)?),
                 None => None,
             };
+            let keys = match (&entry.key, &entry.keys) {
+                (Some(key), None) => std::slice::from_ref(key),
+                (None, Some(keys)) => keys.as_slice(),
+                _ => {
+                    return Err(refuse_a2a(
+                        crate::a2a_outbound::OutboundConfigError::Pins.to_string(),
+                    ))
+                }
+            };
             peers.push(
-                OutboundPeer::new(&entry.name, &entry.card_url, &entry.key, bearer)
-                    .map_err(|error| refuse_a2a(error.to_string()))?,
+                OutboundPeer::pinned(&entry.name, &entry.card_url, keys, bearer)
+                    .map_err(|error| refuse_a2a(error.to_string()))?
+                    .with_card_version(entry.card_version.clone()),
             );
         }
         Ok(peers)
@@ -554,7 +577,8 @@ impl A2aHostConfig {
         }
         let peers = self.outbound_peers()?;
         let io = outbound_port(self.outbound_allow_private, declarations);
-        let client = A2aOutbound::new(peers, io, door.a2a_verdict_sink())
+        let floors = maos_domain::data_root::resolve("a2a").join("card-floor");
+        let client = A2aOutbound::new(peers, io, door.a2a_verdict_sink(), floors)
             .map_err(|error| refuse_a2a(error.to_string()))?;
         door.set_a2a_outbound(std::sync::Arc::new(client));
         Ok(())
@@ -622,7 +646,7 @@ fn admit_limits(entry: &LimitsEntry) -> Result<A2aLimits, HostConfigError> {
 }
 
 /// A peer or alias name: lowercase ASCII, digits, `-`; peers may also use `_` and `.`.
-fn check_name(what: &str, value: &str, peer: bool) -> Result<(), HostConfigError> {
+pub(crate) fn check_name(what: &str, value: &str, peer: bool) -> Result<(), HostConfigError> {
     let ok_char = |c: char| {
         c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-' || (peer && (c == '_' || c == '.'))
     };
@@ -670,7 +694,7 @@ fn admit_credential(entry: &PeerEntry) -> Result<A2aCredential, HostConfigError>
 
 /// `public_url`: https, or http only to a literal loopback address. No userinfo, query or
 /// fragment; a trailing `/` is dropped.
-fn admit_public_url(url: &str) -> Result<String, HostConfigError> {
+pub(crate) fn admit_public_url(url: &str) -> Result<String, HostConfigError> {
     let (scheme, rest) = url
         .split_once("://")
         .ok_or_else(|| refuse_a2a(format!("public_url = {url:?}: not an absolute URL")))?;
@@ -689,7 +713,7 @@ fn admit_public_url(url: &str) -> Result<String, HostConfigError> {
 }
 
 /// An https URL (an `http` one only when `allow_loopback_http` and a literal loopback host).
-fn admit_https_url(
+pub(crate) fn admit_https_url(
     what: &str,
     url: &str,
     allow_loopback_http: bool,
@@ -747,7 +771,7 @@ fn is_literal_loopback(host: &str) -> bool {
     host.parse::<IpAddr>().is_ok_and(|ip| ip.is_loopback())
 }
 
-fn admit_file(base: &Path, key: &str, value: &str) -> Result<PathBuf, HostConfigError> {
+pub(crate) fn admit_file(base: &Path, key: &str, value: &str) -> Result<PathBuf, HostConfigError> {
     if value.is_empty() {
         return Err(refuse_a2a(format!("{key} is empty")));
     }

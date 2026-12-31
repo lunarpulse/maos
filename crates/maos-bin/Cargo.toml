@@ -33,7 +33,7 @@ network = [
     "maos-secrets/timed-http",  # Story 23-9 (D-23-9-21 B) — the scoped per-call socket (`TimedHttp::scoped`) is in every `network` build; `http-kms` stays under `online-adapters`.
 ]
 # Story 23-0 (D-23-6-02 A, D-23-6-01 A iii) — the one umbrella for every online adapter. It enables `network`; `network` must NOT enable it, so `--no-default-features --features network,wasm-host` builds the profile without online adapters. Story 23-8 (D-23-8-09 A) adds the first member: the external KMS adapter (`maos-secrets/http-kms`), the sixth adapter that dials out. Story 23-2 adds OIDC discovery (`maos-sso/discovery`). Story 23-1 adds MCP OAuth (`maos-mcp/oauth`).
-online-adapters = ["network", "maos-secrets/http-kms", "maos-sso/discovery", "maos-mcp/oauth", "dep:maos-telemetry", "dep:url", "maos-siem/tls-sink", "dep:maos-a2a-http", "dep:rustls", "dep:base64", "dep:tokio-rustls", "tokio/net"]  # Story 35.10 — `dep:tokio-rustls` and `tokio/net` carry the shared TLS endpoint's async driver (`tls_listener::AsyncDriver`); no air-gap or network-only build links them.
+online-adapters = ["network", "maos-secrets/http-kms", "maos-sso/discovery", "maos-mcp/oauth", "dep:maos-telemetry", "dep:url", "maos-siem/tls-sink", "dep:maos-a2a-http", "dep:maos-mcp-server", "dep:rustls", "dep:base64", "dep:tokio-rustls", "tokio/net"]  # Story 35.10 — `dep:tokio-rustls` and `tokio/net` carry the shared TLS endpoint's async driver (`tls_listener::AsyncDriver`); no air-gap or network-only build links them.
 air-gap = []  # Compile-out all networking: reqwest, hyper client, tokio::net, DNS resolvers
 wasm-host = ["dep:maos-wasm-host"]  # Story 11.1a / 21-9 — ON by default. Gates the vendored `wasmtime` engine + maos-wasm-host (the `maos-wasm-runner` bin lives in maos-wasm-host, released as its own artifact). 5D002.c.1 stays unclassified; no counsel review or ECCN determination is claimed — see docs/compliance/export-counsel-precondition.md. Engine-free build: `--no-default-features` (drops `network` too; add `--features network` as needed).
 spirit_test = ["network", "maos-kernel-core/spirit_test", "maos-spirit-sdk/spirit_test"]
@@ -69,6 +69,7 @@ maos-pdp = { path = "../maos-pdp" }   # Story 11.4a — enterprise PDP (Cedar) a
 maos-escape-detector = { path = "../maos-escape-detector" }   # Story 11.4b — out-of-kernel sandbox-escape detector (ADR-024); read-only TL consumer wired at the composition root (NOT a kernel-core adapter; stays out of api.rs)
 maos-sso = { path = "../maos-sso", optional = true }   # Story 11.4c — OIDC verify adapter (network-gated; composed at the root)
 maos-secrets = { path = "../maos-secrets", default-features = false, features = ["encrypted-file"] }   # Story 16-4 — env/encrypted-file secret stores in every build; the keyring stack is unix-only (below) so non-unix targets compile it OUT (air-gap D2/D3)
+maos-reach = { path = "../maos-reach" }        # Story 39.2 — the words an outside caller is told (pure, no dependencies)
 maos-task-store = { path = "../maos-task-store" }   # Story 43.3 — the sealed task store directed-task intake commits into (opened once at boot)
 maos-siem = { path = "../maos-siem", optional = true }   # Story 11.4c — read-only TL projection + localhost SIEM sink (network-gated; composed at the root, stays out of api.rs)
 maos-host = { path = "../maos-host" }   # Story 11.1a — Spirit Host Port trait types (needed even without wasmtime; the host abstraction is engine-agnostic)
@@ -86,6 +87,7 @@ maos-a2a = { path = "../maos-a2a", optional = true }  # Story 6.3 — compositio
 maos-iac = { path = "../maos-iac" }              # Story 12.1 — daemon-owned Transparency Log for cohort audit
 maos-a2a-core = { path = "../maos-a2a-core" }  # Story 8.6 — protocol substrate (config/pin types for the daemon binding)
 maos-a2a-http = { path = "../maos-a2a-http", optional = true }
+maos-mcp-server = { path = "../maos-mcp-server", optional = true }   # Story 39.5 — the MCP face (hand-built, OD-4 A)
 maos-a2a-tcp = { path = "../maos-a2a-tcp", optional = true }    # Story 8.6 — live cross-Host TCP/mTLS transport + smoke-a2a-tcp-8-6
 maos-cohort = { path = "../maos-cohort", optional = true }      # Story 12.1 — signed cohort manifest state + distribution
 maos-persistence = { path = "../maos-persistence", optional = true }  # Story 21-3 — durable TOFU pin file (`FilePinStore`), opened only by the cohort-a2a-daemon root
@@ -161,4 +163,4 @@ tokio-postgres = "0.7"   # Story 13.6c CI remediation — raw physical row oracl
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }
 futures-util = { version = "0.3", features = ["sink"] }
-time = "0.3"
+time = { version = "0.3", features = ["parsing"] }
