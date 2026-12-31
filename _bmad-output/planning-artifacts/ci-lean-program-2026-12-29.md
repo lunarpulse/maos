@@ -33,8 +33,17 @@ end, red only on the time budget that #88 turns into a warning.
   the whole suite without them. nextest's `--partition` would have compiled all 1,049 test binaries in both.
 - Two shards, not more: every shard repeats about 10 min of set-up and fixture builds, and the tests that must run one
   at a time (17 min in all) are mostly in one letter.
-- Expected: about 26 min. A model from one run's test times, not a measurement.
+- Measured with a warm cache (run 52852089321): shard 1 took 30 min, shard 2 took 24. The whole run took 146 min,
+  because its jobs waited for runners.
 - Five caches of little use are no longer saved, because the total was over GitHub's 10 GB.
+
+## Wave 2, second item: one wait less at the end of a pull request (2026-12-31)
+
+- In that run `check-test-budget` waited 35 min to work for 2, then `merge-ready` waited 25 min to work for seconds.
+- `merge-ready` now judges the time budget itself on a pull request. `main` is unchanged.
+- Still open, an operator decision: every merge starts a full run of about 115 jobs on `main`, which competes for the
+  same 20 runners. Running only the newest commit when merges pile up would shorten the queue, but a skipped commit
+  could not be tagged.
 
 ## Wave 2: candidates, in order of expected gain
 

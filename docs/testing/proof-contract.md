@@ -98,7 +98,8 @@ count beside the row when the kernel pin moved during the epic. Append the row; 
 - `cargo nextest run --workspace --locked --no-fail-fast --profile ci` is the CI workspace command
   (`workspace-test-suite`), run in two shards that split the integration tests by the first letter of the target name.
   The junit of each (`target/nextest/ci/junit.xml`) feeds `cargo run -p xtask -- check-test-budget --junit <path>
-  --junit <path>`, which judges them as one suite. Shard 1 also runs `cargo test --locked --workspace --doc`
+  --junit <path>`, which judges them as one suite: a step of `merge-ready` on a pull request, the job
+  `check-test-budget` on `main` (ADR-091). Shard 1 also runs `cargo test --locked --workspace --doc`
   (nextest does not run doctests) and `cargo test -p maos-kernel-core --lib`; neither is in the junit budget.
 - Every test binary's Σ per-test time has a budget in `xtask/test-budgets.toml` (`default_seconds`; an
   `[[exception]]` names `binary`, `seconds`, `reason`, `owner`). Over budget is a warning. More than twice the budget

@@ -35,7 +35,7 @@ pull request. The logs of the failed jobs show "No cache found" 37 times and one
 
 ## Decision
 
-1. **Two tiers.** A pull request runs the 27 jobs in `merge-ready.needs`, and `merge-ready` is its verdict. Every other
+1. **Two tiers.** A pull request runs the 26 jobs in `merge-ready.needs`, and `merge-ready` is its verdict. Every other
    job is skipped by `if: github.event_name != 'pull_request'`. A push to `main` and a `workflow_dispatch` run every job.
 2. **Release evidence is unchanged.** `aggregate`, `v1-0-ship-gate` and `release-ready` judge what they judged before,
    less the retired jobs below, and `check-release-precondition` still reads them on the tagged commit. They do not run
@@ -53,6 +53,9 @@ pull request. The logs of the failed jobs show "No cache found" 37 times and one
    `ticket-docs.yml` job is called `ticket-tree`, so it cannot stand in for the real verdict.
 8. **`macos-check` is in the release tier** (operator ruling 2026-12-30). It was in the merge tier at first. On commit
    82a6d2c1 GitHub found no macOS runner for it in three attempts, and every other merge-tier job had passed.
+9. **On a pull request the time budget is a step of `merge-ready`** (operator ruling 2026-12-31). `check-test-budget`
+   and `merge-ready` ran one after the other, each for minutes or seconds, and each waited for a runner: 35 and 25
+   minutes in run 52852089321. On `main` the job stays, because the release gates read it by name.
 
 ### How to choose a tier
 
@@ -85,8 +88,9 @@ it fails when one of these files is deleted or one of its tests is ignored.
 ## Consequences
 
 - Replaying the 60 runs with the merge tier gives 13,782 runner-minutes instead of 32,039, 57 % less. This counts
-  neither the retired jobs, the cache change nor the later move of `macos-check`. A pull request goes from 128 job legs
-  to 28.
+  neither the retired jobs, the cache change nor the later moves of `macos-check` and `check-test-budget`. A pull
+  request goes from 128 job legs to 28.
+- A pull request that is red for another reason does not show a time-budget overrun until that reason is fixed.
 - **Some regressions surface on `main` after the merge.** In the replayed runs that is at least two: a Homebrew recipe
   lint and one leg of `check-j1-two-host-signed-run`. Before merging a change to packaging, sandboxing or cross-host
   code, run `gh workflow run discipline.yml --ref <branch>`.

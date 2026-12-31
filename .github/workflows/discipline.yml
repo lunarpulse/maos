@@ -813,9 +813,11 @@ jobs:
   # `v1-0-ship-gate.needs`; BLOCKING at v1_0 in `gate-registry.toml` since
   # 18-0-green-main-ci-baseline (operator ruling R3 2026-10-24: four calibrated
   # exceptions, total 800 s, from `20-12-evidence/ci-after.json` + run 40080259088).
+  # On a pull request the same gate is a step of `merge-ready` (ADR-091), to wait for
+  # one runner less. `xtask/tests/ci_tiers.rs` keeps the two commands the same.
   check-test-budget:
     needs: [workspace-test-suite]
-    if: ${{ !cancelled() }}
+    if: ${{ !cancelled() && github.event_name != 'pull_request' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -6515,9 +6517,11 @@ jobs:
           echo "release-ready: every required gate passed"
 
   # ADR-091 — the pull request's verdict and the one list of the merge tier. Every result but `success` is red.
+  # On a pull request it then judges the time budget itself: as a job of its own, `check-test-budget` waited for a
+  # runner a second time after the suite. The verdict on `needs` comes first, so a red or cancelled run builds nothing.
   merge-ready:
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    timeout-minutes: 30
     needs:
       # Supply chain, format and the deterministic gates.
       - cargo-deny
@@ -6538,7 +6542,6 @@ jobs:
       - maos-audit-read-only
       # Every workspace test, then the feature sets the workspace build does not compile.
       - workspace-test-suite
-      - check-test-budget
       - smoke-suite
       - check-composition-root-completeness
       - example-spirit-ts-tests
@@ -6563,3 +6566,25 @@ jobs:
             exit 1
           fi
           echo "merge-ready: every merge-tier job passed"
+      - uses: actions/checkout@v5
+        if: ${{ github.event_name == 'pull_request' }}
+      - uses: dtolnay/rust-toolchain@v1
+        if: ${{ github.event_name == 'pull_request' }}
+        with:
+          toolchain: stable
+      - uses: Swatinem/rust-cache@v2
+        if: ${{ github.event_name == 'pull_request' }}
+        with:
+          shared-key: xtask
+          save-if: false
+      - uses: actions/download-artifact@v4
+        if: ${{ github.event_name == 'pull_request' }}
+        with:
+          pattern: workspace-test-suite-junit-*
+          path: workspace-junit
+      - name: Run check-test-budget on the workspace junits
+        if: ${{ github.event_name == 'pull_request' }}
+        run: >-
+          cargo run -p xtask -- check-test-budget --json
+          --junit workspace-junit/workspace-test-suite-junit-1/junit.xml
+          --junit workspace-junit/workspace-test-suite-junit-2/junit.xml

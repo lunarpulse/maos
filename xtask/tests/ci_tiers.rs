@@ -10,6 +10,8 @@ use serde_json::json;
 use serde_yaml::Value;
 
 const RELEASE_TIER: &str = "${{ github.event_name != 'pull_request' }}";
+/// The release tier for a job that also judges a red suite.
+const RELEASE_TIER_AFTER_RED: &str = "${{ !cancelled() && github.event_name != 'pull_request' }}";
 const FAN_INS: [&str; 4] = [
     "merge-ready",
     "v1-0-ship-gate",
@@ -76,7 +78,10 @@ fn every_job_is_in_exactly_one_tier() {
         } else {
             job
         };
-        let release_only = tier["if"].as_str() == Some(RELEASE_TIER);
+        let release_only = matches!(
+            tier["if"].as_str(),
+            Some(RELEASE_TIER | RELEASE_TIER_AFTER_RED)
+        );
         assert_ne!(
             merge.contains(name),
             release_only,
@@ -106,6 +111,41 @@ fn no_merge_tier_job_waits_for_a_job_a_pull_request_skips() {
             );
         }
     }
+}
+
+/// On a pull request `merge-ready` judges the time budget itself, with the inputs and the command of the
+/// `check-test-budget` job that `main` runs. It must do so after the verdict on its needs: a cancelled run would
+/// otherwise build while the next one waits.
+#[test]
+fn a_pull_request_judges_the_time_budget_as_main_does() {
+    let jobs = jobs();
+    let merge = &jobs["merge-ready"];
+    assert!(needs(merge).contains("workspace-test-suite"));
+    assert!(!needs(merge).contains("check-test-budget"));
+    assert!(merge["continue-on-error"].is_null());
+
+    let mut steps = merge["steps"].as_sequence().unwrap().clone();
+    let verdict = steps.remove(0);
+    assert!(verdict["env"]["NEEDS_JSON"].is_string());
+    assert!(verdict["if"].is_null() && verdict["continue-on-error"].is_null());
+    for step in &mut steps {
+        assert_eq!(
+            step.as_mapping_mut().unwrap().remove("if"),
+            Some(Value::from("${{ github.event_name == 'pull_request' }}"))
+        );
+    }
+
+    let mut main = jobs["check-test-budget"]["steps"]
+        .as_sequence()
+        .unwrap()
+        .clone();
+    // `workspace-test-suite` runs the vectors on a pull request.
+    let vectors = main.pop().unwrap();
+    assert!(vectors["run"]
+        .as_str()
+        .unwrap()
+        .contains("check_test_budget_proven_red"));
+    assert_eq!(steps, main);
 }
 
 #[test]
