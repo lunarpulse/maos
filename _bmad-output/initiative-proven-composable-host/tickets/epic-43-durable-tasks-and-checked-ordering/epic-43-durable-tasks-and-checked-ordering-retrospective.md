@@ -8,7 +8,7 @@ headless: true
 
 # Epic 43 retrospective: durable tasks and checked ordering
 
-The operator decided on 2026-12-30: the epic stays accepted, on the condition that actions A1 to A3 land before a v1.2.0 tag. This overrides the machine verdict, which was `rejected` because four declared requirements were not fully met (R4, R9, R12, R16). See [Acceptance verdict](#acceptance-verdict). No release carries this code: the last tag is v1.1.0.
+The operator decided on 2026-12-30: the epic stays accepted, on the condition that actions A1 to A4 land before a v1.2.0 tag (A4 was added on 2026-12-31). This overrides the machine verdict, which was `rejected` because four declared requirements were not fully met (R4, R9, R12, R16). See [Acceptance verdict](#acceptance-verdict). No release carries this code: the last tag is v1.1.0.
 
 ## Epic summary
 
@@ -86,12 +86,12 @@ Epic 36's retrospective.
 
 ## Action items
 
-A1 to A3 are conditions of the v1.2.0 tag (operator, 2026-12-30). A1 is done. The others are proposed.
+A1 to A4 are conditions of the v1.2.0 tag (operator, 2026-12-30; A4 added 2026-12-31). A1 is done (PR #95). A2 and A3 are in PR #99, A4 is in the PR after it. A5 to A7 are proposed.
 
 | # | Action | Findings | Owner |
 |---|---|---|---|
 | A1 (done, PR #95) | Skip the Host's own acceptance rows in the legacy import, and check the ledger before inserting. Test: accept, finish, pass retention, restart; with the task newest and not newest | F1 | dev |
-| A2 | Refuse to start over a task store that is older than what the log knows of it (operator, 2026-12-30). F4, the log restored alone to before a terminal row, was not ruled and stays a stated limit | F2, F3 | dev |
+| A2 | Refuse to start over a task store that is older than what the log knows of it (operator, 2026-12-30). Refuse a log put back alone to before a terminal row too (operator, 2026-12-31) | F2, F3, F4 | dev |
 | A3 | Check the replay rule at dispatch; make release independent of a second read; run owed work on its own timer; one completion path that always wakes; order the last halt check with the commit | F5 to F8 | dev |
 | A4 | Restore the verified signer sidecar; check for an existing backup before the marker; compare resolved paths; report a missing store with a marker as pending | F9, F10 | dev |
 | A5 | Make the suite measure what it names, run the seven legs in the journey, tie the report to its inputs, read the scanner's list from the manifest. Then run the journey again and correct its record | F12 to F20 | dev, operator (new acceptance) |
@@ -124,11 +124,11 @@ Declared criteria: the requirements R1 to R16 of the epic file.
 | R16 | **not met** as written: the journey does not re-run the seven legs (F18), and its suite does not measure two of its named observations (F13, F14) |
 | Kernel: epic net zero or below | met: no kernel file in the epic's diffs |
 
-**Accepted with open items** (operator, 2026-12-30), on condition that A1 to A3 land before a v1.2.0 tag. The machine verdict was **rejected**. The central path holds in the evidence: 39 crash points, one crash each, nothing lost and nothing delivered twice. The failures are at long lifetimes and one-sided restores, which no test covered.
+**Accepted with open items** (operator, 2026-12-30), on condition that A1 to A4 land before a v1.2.0 tag. The machine verdict was **rejected**. The central path holds in the evidence: 39 crash points, one crash each, nothing lost and nothing delivered twice. The failures are at long lifetimes and one-sided restores, which no test covered.
 
 ## Open questions
 
-- F4: refuse a log that lost a terminal row the store says it holds, or keep it as a limit?
+None. The operator ruled on F4 on 2026-12-31: such a log refuses the start.
 
 ## Assumptions
 

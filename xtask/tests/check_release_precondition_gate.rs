@@ -1,7 +1,6 @@
 //! Story 15-4 AC3 — the release workflow and these vectors share one predicate.
 //! CI release-ready program W4 — the check-run(s) judged are a function of the tag kind: a release
-//! candidate needs `release-ready`, GA needs `aggregate` AND `release-ready`, the alpha line keeps
-//! `aggregate` alone, and a run under any other name never matches.
+//! candidate and GA need `release-ready`, the alpha line keeps `aggregate` alone, and a run under any other name never matches.
 
 use std::io::Write;
 use std::process::{Command, Output, Stdio};
@@ -60,15 +59,6 @@ fn check_run(name: &str, status: &str, conclusion: Option<&str>) -> Value {
 /// One `check_name=<name>&filter=latest` response, as `gh api` prints it.
 fn queried(name: &str, status: &str, conclusion: Option<&str>) -> Value {
     json!({"total_count": 1, "check_runs": [check_run(name, status, conclusion)]})
-}
-
-/// Both GA queries concatenated, as `release.yml` pipes them: one JSON document per name.
-fn ga_stdin(aggregate: (&str, Option<&str>), ready: (&str, Option<&str>)) -> String {
-    format!(
-        "{}\n{}\n",
-        queried("aggregate", aggregate.0, aggregate.1),
-        queried("release-ready", ready.0, ready.1)
-    )
 }
 
 fn stderr_of(output: &Output) -> String {
@@ -229,75 +219,22 @@ fn rc_never_accepts_a_green_aggregate_in_place_of_release_ready() {
     assert_refused(output, "release-ready", "main");
 }
 
-// ---- ga: strict, aggregate AND release-ready --------------------------------------------------
+// ---- ga: release-ready, as an rc (operator ruling 2026-12-31) ---------------------------------
 
 #[test]
-fn ga_allows_only_when_both_are_green() {
-    let output = run_stdin_text(
-        "ga",
-        &ga_stdin(
-            ("completed", Some("success")),
-            ("completed", Some("success")),
-        ),
-    );
+fn ga_needs_release_ready_and_only_it() {
+    let output = run("ga", queried("release-ready", "completed", Some("success")));
     let report = assert_allowed(&output);
     assert_eq!(report["kind"], "ga");
-    assert_eq!(report["check_names"], json!(["aggregate", "release-ready"]));
-}
-
-/// A red `aggregate` refuses GA although release-ready is green (the case an rc is allowed).
-#[test]
-fn ga_refuses_a_red_aggregate_even_with_a_green_release_ready() {
-    let stdin = ga_stdin(
-        ("completed", Some("failure")),
-        ("completed", Some("success")),
-    );
-    let output = run_stdin_text("ga", &stdin);
-    assert_refused(output, "aggregate", "failure");
+    assert_eq!(report["check_names"], json!(["release-ready"]));
 }
 
 #[test]
-fn ga_refuses_a_red_release_ready_even_with_a_green_aggregate() {
-    let stdin = ga_stdin(
-        ("completed", Some("success")),
-        ("completed", Some("failure")),
-    );
-    let output = run_stdin_text("ga", &stdin);
-    assert_refused(output, "release-ready", "failure");
-}
-
-/// GA with only `aggregate` green: release-ready is absent and the tag is refused.
-#[test]
-fn ga_refuses_when_only_aggregate_is_green() {
-    let output = run_stdin("ga", queried("aggregate", "completed", Some("success")));
+fn ga_refuses_a_red_or_missing_release_ready_whatever_aggregate_says() {
+    let red = queried("release-ready", "completed", Some("failure"));
+    assert_refused(run("ga", red), "release-ready", "failure");
+    let output = run("ga", queried("aggregate", "completed", Some("success")));
     assert_refused(output, "release-ready", "main");
-    let green = check_run("aggregate", "completed", Some("success"));
-    let output = run("ga", json!({"total_count": 1, "check_runs": [green]}));
-    assert_refused(output, "release-ready", "main");
-}
-
-/// GA with only `release-ready` green: the strict aggregate is absent and the tag is refused.
-#[test]
-fn ga_refuses_when_only_release_ready_is_green() {
-    let output = run_stdin("ga", queried("release-ready", "completed", Some("success")));
-    assert_refused(output, "aggregate", "main");
-}
-
-/// Both red: the refusal names both, not only the first.
-#[test]
-fn ga_names_every_red_check() {
-    let stdin = ga_stdin(("completed", Some("failure")), ("in_progress", None));
-    let output = run_stdin_text("ga", &stdin);
-    assert!(!output.status.success());
-    let stderr = stderr_of(&output);
-    assert!(
-        stderr.contains("aggregate check-run conclusion is failure"),
-        "{stderr}"
-    );
-    assert!(
-        stderr.contains("release-ready check-run status is in_progress"),
-        "{stderr}"
-    );
 }
 
 // ---- the kind itself ------------------------------------------------------------------------

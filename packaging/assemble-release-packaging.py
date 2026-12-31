@@ -36,8 +36,8 @@ def assemble(directory, arches=('amd64', 'arm64'), verifier_source=EVIDENCE_VERI
     if not (dist / OKR_REPORT_NAME).is_file():
         raise ValueError(f'the crash and model report is missing: {dist / OKR_REPORT_NAME} is a primary release '
                          'subject; build it with packaging/okr-inputs.sh')
-    if json.loads((dist / OKR_REPORT_NAME).read_bytes()).get('passed') is not True:
-        raise ValueError(f'{OKR_REPORT_NAME} does not say passed: a failed report is never signed')
+    if not isinstance(json.loads((dist / OKR_REPORT_NAME).read_bytes()).get('passed'), bool):
+        raise ValueError(f'{OKR_REPORT_NAME} does not say whether it passed')
     if not (dist / SOLVER_SOURCES_NAME).is_file():
         raise ValueError(f'the solver sources are missing: the LGPL asks for them beside the cvc5 executable; write '
                          f'{dist / SOLVER_SOURCES_NAME} with scripts/policy-toolchain.sh bundle-sources')

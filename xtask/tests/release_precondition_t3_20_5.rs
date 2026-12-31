@@ -363,10 +363,9 @@ fn the_release_job_passes_the_fuzz_ledger_to_the_precondition_for_rc_and_ga_tags
         "rc and GA kinds require the chain, the alpha kind has no chain requirement: {run}"
     );
     assert!(
-        run.contains("check_names=(release-ready) ;;")
-            && run.contains("check_names=(aggregate release-ready) ;;")
+        run.matches("check_names=(release-ready) ;;").count() == 2
             && run.contains("alpha) check_names=(aggregate) ;;"),
-        "rc judges release-ready, GA aggregate AND release-ready, alpha aggregate: {run}"
+        "rc and GA judge release-ready, alpha aggregate: {run}"
     );
 }
 

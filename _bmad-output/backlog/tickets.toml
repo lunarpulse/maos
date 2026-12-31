@@ -11,3 +11,17 @@ references = ["architecture — _bmad-output/initiative-proven-composable-host/t
 notes = ["Moved from E37 (37.11) on 2026-12-30 by the operator, who had deferred it to the minor release after v1.2.0 on 2026-12-25 (E37 OD-4b B, with OD-2 E and OD-3). `covers` names the requirement in E37's architecture document, section 16.", "Its prerequisites 37.2, 37.3, 37.7 and 36.2D are built, so `after` is empty: a backlog entry cannot name entries of another epic.", "Not planned here: before it is built, choose the release and re-read the signing-side advisories of the pinned `ml-dsa` crate, which 37.2 uses to verify only.", "Invariants INV-4, INV-5 and INV-10; key result OKR-2. The files it touches are listed in the dropped entry 37.11."]
 refine = true
 plan_checkpoint = true
+
+[[entry]]
+id = 2
+type = "story"
+title = "Write latency and disk growth with witnessing on are measured against E36's baseline, also under slow, hung and hostile witnesses"
+description = "Make the paired run that `docs/testing/e37-witness-paired-run.md` describes with the harness mode story 37.9 built: eight sessions, one per witness condition and one without a witness, on one machine, then the plant run. Write `docs/testing/e37-witness-paired-run.json` and settle hold 37.l."
+verify = "`docs/testing/e37-witness-paired-run.json` shows five counterbalanced pairs per load and condition within the runbook's rule, bytes per row after a forced rotation at most +2% over the cycle without a witness, the checkpoint bytes against the closed form of the design, and resident memory and threads. The plant run fails with a witness call inside the cycle thread and with one shared thread for two witnesses. A failure stops the story for an operator decision."
+covers = ["E37-REQ-10"]
+hitl = true
+risk = "medium"
+references = ["runbook — docs/testing/e37-witness-paired-run.md", "architecture — _bmad-output/initiative-proven-composable-host/tickets/epic-37-anchor-algorithms-and-evidence-tail/arch-epic-epic-37-anchor-algorithms-and-evidence-tail/arch-epic-epic-37-anchor-algorithms-and-evidence-tail.md#13-cost-write-latency-and-disk-growth"]
+notes = ["Moved from E37 (37.9) on 2026-12-31 by the operator, as not needed now. No release waits for it; until it passes, none may state a latency or disk bound with witnessing on (hold 37.l). `covers` names the requirement in E37's architecture document, section 16.", "It needs a machine whose disk keeps a steady speed, which need not be a dedicated one. The runbook gives the repeat test a machine must pass first; the workstation was too busy and two virtual machines failed it. If the machine or the build changes, all eight sessions are run again.", "The report states that checkpoint bytes are counted as characters (E37 retrospective F22), lists the POST count of every measured run (F24) and names any row-count failure (F23)."]
+refine = true
+plan_checkpoint = true

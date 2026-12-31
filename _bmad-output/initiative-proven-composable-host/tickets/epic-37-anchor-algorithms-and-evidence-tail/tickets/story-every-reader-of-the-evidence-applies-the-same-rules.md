@@ -63,6 +63,6 @@ Verify: An Ed25519-only note or manifest is refused wherever ML-DSA-44 is requir
 
 - Decision (operator, 2026-12-31, F20): the `maos.audit-bundle.v2` reader is built in this story; writing stays deferred (OD-4b).
 - Assumption: a new frozen case needs a new fixture version, as E37-REQ-01 rules; otherwise the case is a test beside the fixture.
-- Decision (operator, 2026-12-31): story of the Epic 37 replan. The fixes for F16 to F19 and F21 are conditions of the v1.2.0 tag.
+- Decision (operator, 2026-12-31): story of the Epic 37 replan. Of its fixes, F17 and F18 are conditions of the v1.2.0 tag (narrowed by the operator on the same day from F16 to F19 and F21); they are fixed ahead of this story, with `tools/verify-evidence/tests/test_required_algorithms.py` as their test.
 - Decision (operator, 2026-12-31): Requirements and Verification approved.
 - Decision (Sofia, 2026-12-31): this story narrows `RELEASE-HOLDS.md` row 37.m for its findings; the last of 37.12 to 37.14 to close removes it.

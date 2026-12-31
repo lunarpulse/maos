@@ -25,7 +25,7 @@ A checkpoint carries an outside witness cosignature, and signatures name their a
 ## Done when
 
 - OKR-2 reads Good: an external witness cosignature verifies offline and a truncated tail is detected in test.
-- E36's verifier fixture still passes unchanged, a checkpoint written while the witness is unreachable is marked as not externally witnessed, an inclusion proof exports in a format another tool reads, and log write latency and disk growth stay within E36's baseline with witnessing on.
+- E36's verifier fixture still passes unchanged, a checkpoint written while the witness is unreachable is marked as not externally witnessed, and an inclusion proof exports in a format another tool reads. The cost of witnessing on log write latency and disk growth is not established here and nothing may claim it: hold 37.l stands until the backlog's run is done.
 
 ## Boundaries
 
@@ -50,12 +50,12 @@ A checkpoint carries an outside witness cosignature, and signatures name their a
 - Decision (architect, 2026-12-25; not an operator ruling): E37 does not claim OKR-2 Excellent. An outside tool can verify the cosigned checkpoint and an inclusion proof, not the rows, whose leaf rules are MAOS-specific; the proposed Good band is in the design contract's `measurement` and the operator ratifies it at inception (PRD OQ-4).
 - Dropped: 37.11 (Host ML-DSA-44 signing and the v2 writers), moved to the backlog by the operator, 2026-12-30: `_bmad-output/backlog/tickets.toml`, entry 1. It was deferred to the minor release after v1.2.0 on 2026-12-25 (OD-4b B). E37 no longer owns E37-REQ-12; no other story of this epic depends on it. The dropped entry stays in this epic's table so its id is not reused.
 - Refinement: stories 37.0 to 37.5 are written as full story files (`refined: false` until the operator approves their Requirements and Verification), anchored to the worktree `/mnt/build/wt/36.6` at HEAD 5af52a76. 37.6 to 37.11 stay thin entries.
-- Decision (operator, 2026-12-31): after the retrospective (verdict `rejected`), the epic is replanned with 37.12 to 37.14. It closes when those three and 37.9 are done, 37.3 to 37.5 are approved and the retrospective is judged again.
+- Decision (operator, 2026-12-31): after the retrospective (verdict `rejected`), the epic is replanned with 37.12 to 37.14. It closes when those three are done, 37.3 to 37.5 are approved and the retrospective is judged again.
 - Decision (operator, 2026-12-31): the Requirements and Verification of 37.0 to 37.2 are approved. 37.3 to 37.5 wait for the fixes of 37.12 and 37.13.
 - Decision (operator, 2026-12-31): the fixes of retrospective actions A1 to A5 are conditions of the v1.2.0 tag.
+- Decision (operator, 2026-12-31, later; replaces the line above): only F17 and F18 are conditions of the v1.2.0 tag. They land before 37.12, in their own change. Witnessing ships as a preview until 37.12 and 37.13 are done.
 - Decision (operator, 2026-12-31): 37.13 and 37.14 each follow 37.12, which shares code with both; they do not depend on each other.
-- Decision (operator, 2026-12-31): the remaining 37.9 sessions run on the current build. They are measured again only if a fix changes the append path.
+- Dropped: 37.9 (the paired cost run), moved to the backlog by the operator, 2026-12-31, as not needed now: `_bmad-output/backlog/tickets.toml`, entry 2. The harness mode is built and merged and two of eight sessions pass, which is no verdict. E37 no longer owns E37-REQ-10, and the dropped entry stays in this epic's table so its id is not reused.
 - Decision (operator, 2026-12-31, retrospective F25): the backfill runs of 37.9 use E36's amended floors, +30% append P99 and -15% committed appends per second.
-- Decision (operator, 2026-12-31): the OKR-2 Good band is ratified or changed after the 37.9 result.
-- Decision (Sofia, 2026-12-31): the 37.9 report states that checkpoint bytes are counted as characters (F22), lists the POST count of every measured run (F24) and names any row-count failure from F23. The harness binary does not change during the run.
+- Decision (operator, 2026-12-31): the OKR-2 Good band is ratified or changed when the retrospective is judged again. This replaces the ruling of the same day that it follows the 37.9 result.
 - Source conflict: E37-REQ-04g says `store_bytes` equals `counted_used_bytes`; the design and the 37.3 test exclude note bytes from `counted_used_bytes` (retrospective F29). Correct the clause before 37.3 is approved.

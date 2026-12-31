@@ -1027,18 +1027,24 @@ fn dispatch_backup(args: &BackupArgs, _color: ColorChoice) -> ExitCode {
         BackupOp::Restore { backup, target } => {
             let start = std::time::Instant::now();
             let backup_path = std::path::Path::new(backup);
-            let target_path = std::path::Path::new(target);
+            let target_path = match crate::backup::resolved(std::path::Path::new(target)) {
+                Ok(path) => path,
+                Err(e) => {
+                    eprintln!("error: restore failed: {e}");
+                    return ExitCode::FAILURE;
+                }
+            };
             // Restore = copy backup to target via the same backup API.
-            match crate::backup::restore_generation(backup_path, target_path) {
-                Ok(true) => eprintln!("task store restored into the MAOS home"),
-                Ok(false) => {}
+            match crate::backup::restore_generation(backup_path, &target_path) {
+                Ok(Some(store)) => eprintln!("task store restored to {}", store.display()),
+                Ok(None) => {}
                 Err(e) => {
                     eprintln!("error: restore failed: {e}");
                     return ExitCode::FAILURE;
                 }
             }
             // Verify the restored copy against the backup via cold restore.
-            match verify_backup_via_cold_restore(backup_path, target_path) {
+            match verify_backup_via_cold_restore(backup_path, &target_path) {
                 Ok(()) => {
                     let elapsed = start.elapsed();
                     eprintln!(

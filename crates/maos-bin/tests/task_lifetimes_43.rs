@@ -337,3 +337,57 @@ fn a_store_the_log_knows_only_by_its_generation_is_not_replaced() {
     copy_tree(&other.store_dir(), &home.store_dir());
     refused(home.boot(), "the log names task store");
 }
+
+/// F4: the log alone is put back to before the task's end. The store holds the end as logged, so the missing row would
+/// never be written again.
+#[test]
+fn a_log_put_back_to_before_an_end_does_not_start() {
+    let home = Home::new();
+    let store = home.open();
+    let id = home.accept(&store, "ended");
+    drop(store);
+    let earlier = home.dir.path().join("earlier");
+    copy_tree(&home.home().join("audit"), &earlier);
+    let store = home.open();
+    home.complete(&store, &id, "an answer");
+    drop(store);
+    drop(home.open());
+
+    copy_tree(&earlier, &home.home().join("audit"));
+    match home.boot().state {
+        TaskStoreState::Refused(StoreError::OutOfStep(why)) => {
+            assert!(
+                why.contains("the log is older") && why.contains("the end"),
+                "{why}"
+            );
+        }
+        TaskStoreState::Refused(error) => panic!("refused for another reason: {error}"),
+        TaskStoreState::Open(_) => panic!("the log without the end started"),
+    }
+}
+
+/// F10: the database is gone and its marker, or the log, still names it: what the tasks hold is somewhere else, and a
+/// `forget` must not say that nothing is left. A home that never had a store has nothing to erase.
+#[test]
+fn an_offline_forget_does_not_call_a_missing_store_empty() {
+    let fresh = Home::new();
+    let report = erase_offline(&fresh.home(), ACTOR, &fresh.log()).expect("nothing to erase");
+    assert!(report.erased.is_empty() && report.pending.is_empty());
+
+    let home = Home::new();
+    let store = home.open();
+    home.accept(&store, "somewhere");
+    drop(store);
+    std::fs::remove_file(home.store_dir().join(maos_task_store::DB_FILE)).expect("lose it");
+    let refused = erase_offline(&home.home(), ACTOR, &home.log());
+    assert!(
+        matches!(refused, Err(StoreError::OutOfStep(_))),
+        "{refused:?}"
+    );
+    std::fs::remove_dir_all(home.store_dir()).expect("lose the marker too");
+    let refused = erase_offline(&home.home(), ACTOR, &home.log());
+    assert!(
+        matches!(refused, Err(StoreError::OutOfStep(_))),
+        "{refused:?}"
+    );
+}
