@@ -84,11 +84,11 @@ on_confidence_below = 0.6
 
 ## Discussion
 
-`manifest_schema_version`은 kernel의 지원 범위 안에 있어야 합니다. 최신 비준 버전은 [스키마 v9](../manifest/v9)(`[consent]`에 필요)이며, 범위는 `1..=9`입니다. 이 v5 예시는 `on_telemetry_event`, `[lifecycle.telemetry]`, `[consent]`를 모두 선언하지 않으므로 계속 지원합니다.
+`manifest_schema_version`은 kernel의 지원 범위 안에 있어야 합니다. 최신 비준 버전은 [스키마 v10](../manifest/v10)(`container`와 모델 table에 필요)이며, 범위는 `1..=10`입니다. 이 v5 예시는 `on_telemetry_event`, `[lifecycle.telemetry]`, `[consent]`를 모두 선언하지 않으므로 계속 지원합니다.
 
 이 예시의 `my-spirit` 이름은 daemon의 내장 class가 아닙니다. manifest는 구조적으로 유효하지만, daemon이 어드미션하려면 실제 퍼스트파티 class를 컴파일하고 등록해야 합니다.
 
-`forms`는 `rust-inproc`, `subprocess`, `wasm-component`를 받습니다. `wasm-component` manifest는 그 형식만 단독으로 선언하고, 스키마 v5 이상을 사용하며, 상대 `.wasm` `artifact`를 선언하고, `[sandbox] tier = "T2"`를 설정해야 합니다. 다른 형식에서는 `artifact`가 금지됩니다. 완전한 서드파티 TypeScript 예시는 [WASM Component Spirit](./wasm-component-spirit)를 참조하세요.
+`forms`는 `rust-inproc`, `subprocess`, `wasm-component`, 그리고 [스키마 10](../manifest/v10)부터 `container`를 받습니다. `wasm-component` manifest는 그 형식만 단독으로 선언하고, 스키마 v5 이상을 사용하며, 상대 `.wasm` `artifact`를 선언하고, `[sandbox] tier = "T2"`를 설정해야 합니다. 다른 형식에서는 `artifact`가 금지됩니다. 완전한 서드파티 TypeScript 예시는 [WASM Component Spirit](./wasm-component-spirit)를 참조하세요.
 
 리소스 상한은 서로 독립적입니다. `cpu_max_pct`는 CPU 한 개 대비 양의 백분율이고, `memory_max_mb`는 MiB이며, `pids_max`는 선택적 양의 `u32` 프로세스/태스크 제한이고, `fd_max`는 선택적인 별도 파일 디스크립터 제한입니다. 필드를 생략하면 설정되지 않습니다. `pids_max`를 생략한 schema v4/v5 manifest는 계속 허용됩니다. `pids_max`는 Linux에서만 적용됩니다(native T2 cgroup `pids.max`, T3 `--pids-limit`). native macOS 및 Windows sandbox는 이를 적용하지도 거부하지도 않습니다. Worker/T3 동작과 native T2 위임 요구 사항은 [CLI Wrapper Spirit](./cli-wrapper-spirit)을 참조하세요.
 

@@ -83,11 +83,11 @@ on_confidence_below = 0.6
 
 ## Discussion
 
-`manifest_schema_version` must be within the kernel's supported range. [Schema v9](../manifest/v9) is the latest ratified schema (a `[consent]` table needs it); the range is `1..=9`. This v5 example remains supported because it declares neither `on_telemetry_event`, `[lifecycle.telemetry]` nor `[consent]`.
+`manifest_schema_version` must be within the kernel's supported range. [Schema v10](../manifest/v10) is the latest ratified schema and the range is `1..=10`; a `[consent]` table needs schema 9. This v5 example remains supported because it declares neither `on_telemetry_event`, `[lifecycle.telemetry]` nor `[consent]`.
 
 This example's `my-spirit` name is not a built-in daemon class. Its manifest is structurally valid, but a real first-party class must be compiled and registered with the daemon before the daemon can admit it.
 
-`forms` accepts `rust-inproc`, `subprocess`, and `wasm-component`. A `wasm-component` manifest must declare that form alone, use schema v5 or later, declare a relative `.wasm` `artifact`, and set `[sandbox] tier = "T2"`. `artifact` is forbidden for the other forms. For a full third-party TypeScript example, see [WASM Component Spirit](./wasm-component-spirit).
+`forms` accepts `rust-inproc`, `subprocess`, `wasm-component`, and, from [schema 10](../manifest/v10), `container`. A `wasm-component` manifest must declare that form alone, use schema v5 or later, declare a relative `.wasm` `artifact`, and set `[sandbox] tier = "T2"`. `artifact` is forbidden for the other forms. For a full third-party TypeScript example, see [WASM Component Spirit](./wasm-component-spirit).
 
 `trust_tier` is one of `local`, `org-internal`, `public-untrusted`, or `public-vetted`; use the hyphenated spellings inside `[class]`. The daemon requires `[sandbox]`, `[resources]`, `[posture]`, and `[output_shape]`; `[budget]` is optional, but if present requires both `context_window_size` and `time_cap_seconds`.
 Resource ceilings are independent: `cpu_max_pct` is a positive percentage of one CPU, `memory_max_mb` is MiB, `pids_max` is an optional positive `u32` process/task limit, and `fd_max` is an optional independent file-descriptor limit. Omit a field to leave it unset; schema v4/v5 manifests that omit `pids_max` remain accepted. `pids_max` is enforced only on Linux (native T2 cgroup `pids.max`, T3 `--pids-limit`); the native macOS and Windows sandboxes neither apply nor refuse it. For Worker/T3 behavior and native T2 delegation requirements, see [CLI Wrapper Spirit](./cli-wrapper-spirit).
