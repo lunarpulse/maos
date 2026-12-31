@@ -1,0 +1,12 @@
+{
+  "schema": "maos-real-case-markers/1",
+  "must_not_appear_in_rows": [
+    "alpha-marker-7f3a",
+    "figure=4117",
+    "figure=4118",
+    "quarterly figure",
+    "/tmp/elsewhere/escape.txt",
+    "held.txt",
+    "Answer with the single word"
+  ]
+}

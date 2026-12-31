@@ -348,6 +348,92 @@ holds = []
 owner = "E39"
 
 [[control]]
+id = "foreign_admission"
+title = "Foreign agent admission"
+guards = "A `container` or ACP package (foreign/gate.rs, E38 38.2) on the shared launch gate list: after the publisher pin and signature, the foreign_agents switch, the declaration, the signed image lock entry the package names (never the default), a rootless runtime holding that digest for this architecture, an image with no volume and no health check, roots the operator maps outside every protected path, tools classified free, a declared loopback destination, the Host-supplied shim and the budget policy. It builds the one artifact the launch consumes and starts, creates and writes nothing."
+failure_mode = "closed"
+undecidable = "A lock, runtime, image, root or shim that cannot be read refuses the package with the code of that check; it never admits."
+switch = { key = "foreign_agents", absent = "closed", ruling = "epic-38 contract.yaml host_configuration.foreign_agents: absent refuses both foreign forms" }
+codes = [
+  "foreign_agents_off",
+  "foreign_manifest",
+  "foreign_runtime_unavailable",
+  "foreign_shim_absent",
+  "image_lock_unverified",
+  "image_pin_unlisted",
+  "image_unstaged",
+  "image_digest_mismatch",
+  "image_architecture",
+  "image_declares_volume",
+  "image_declares_healthcheck",
+  "egress_loopback_undeclared",
+  "fs_root_unknown",
+  "fs_root_protected",
+  "fs_root_read_only",
+  "tool_unpriced",
+]
+tests = [
+  "crates/maos-bin/tests/foreign_admission_38_2.rs::both_forms_are_admitted_on_a_signed_non_default_pin_and_carry_one_artifact",
+  "crates/maos-bin/tests/foreign_admission_38_2.rs::the_switch_the_publisher_and_the_signature_refuse_before_any_later_gate",
+  "crates/maos-bin/tests/foreign_admission_38_2.rs::the_image_is_the_named_signed_staged_one_with_no_volume_and_no_health_check",
+  "crates/maos-bin/tests/foreign_admission_38_2.rs::roots_tools_loopback_and_budget_are_the_operators_to_grant",
+  "crates/maos-bin/tests/foreign_admission_38_2.rs::preflight_judges_a_foreign_package_through_the_built_binary",
+  "crates/maos-bin/tests/installed_launch_35_7.rs::a_foreign_package_meets_the_same_gates_at_boot_and_is_never_started",
+  "crates/maos-bin/tests/foreign_host_config_38_2.rs::a_root_equal_to_containing_or_inside_a_protected_path_is_refused",
+]
+fault_injection = []
+holds = []
+owner = "E38"
+
+[[control]]
+id = "foreign_operation_gate"
+title = "Foreign operation gate"
+guards = "Every request a foreign run's proxy could send (maos-egress/foreign.rs, maos-bin/foreign/operation_gate.rs, E38 38.3): run liveness, declared scope, policy, an active halt, a required approval, then a durable decided row, then a one-use permit over the destination, the head and the one buffered body, consumed against those bytes with liveness and halt read again before the first of them leaves. A credential reaches only its own authority and a row carries no path, query, header or body."
+failure_mode = "closed"
+undecidable = "A decision or departure row that cannot be written refuses the request (foreign_log_unavailable); an unknown run pid is denied by policy."
+codes = [
+  "foreign_run_not_live",
+  "foreign_unauthorized",
+  "foreign_scope_denied",
+  "foreign_policy_denied",
+  "foreign_halt_active",
+  "foreign_approval_required",
+  "foreign_log_unavailable",
+  "foreign_permit_mismatch",
+  "foreign_permit_reused",
+]
+tests = [
+  "crates/maos-bin/tests/foreign_operation_gate_38_3.rs::each_refusal_has_its_code_reaches_nothing_and_leaves_one_refusing_row",
+  "crates/maos-bin/tests/foreign_operation_gate_38_3.rs::an_unwritable_log_sends_nothing",
+  "crates/maos-egress/tests/foreign_gate_38_3.rs::a_permit_admits_one_send_of_exactly_what_was_decided",
+  "crates/maos-egress/tests/foreign_gate_38_3.rs::a_halt_raised_after_the_permit_sends_no_byte",
+]
+fault_injection = []
+holds = []
+owner = "E38"
+
+[[control]]
+id = "foreign_hold"
+title = "Foreign operation hold"
+guards = "A foreign request under an active halt or a required approval (maos-bin/foreign/operation_gate.rs, E38 38.4) waits with the agent's connection open and nothing opened upstream, and is decided again from the top when it resolves. An approval is bound to a digest of the destination, method, head and body and is spent once. At most 8 requests of a run are held."
+failure_mode = "closed"
+undecidable = "An approval store that cannot answer refuses (foreign_log_unavailable); a hold that outlives foreign_approval_hold_ms is refused."
+codes = [
+  "foreign_approval_denied",
+  "foreign_approval_expired",
+  "foreign_halt_hold_expired",
+  "foreign_hold_invalidated",
+]
+tests = [
+  "crates/maos-bin/tests/foreign_hold_38_4.rs::a_halt_holds_the_request_and_its_resolution_sends_it_once",
+  "crates/maos-bin/tests/foreign_hold_38_4.rs::an_approval_releases_exactly_the_request_it_was_asked_for",
+  "crates/maos-bin/tests/foreign_hold_38_4.rs::a_hold_ends_in_a_refusal_that_sends_nothing",
+]
+fault_injection = []
+holds = []
+owner = "E38"
+
+[[control]]
 id = "launch_preflight"
 title = "Launch gate list"
 guards = "Installed-Spirit launch (launch_preflight.rs, AD-23): one ordered gate list, each gate the function boot calls, evaluated without a side effect and returning one disposition (accepted, held or refused) to installed boot and to maos preflight."

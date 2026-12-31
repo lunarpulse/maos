@@ -22,10 +22,6 @@ fn a_consent_section_below_schema_9_is_refused() {
 
 #[test]
 fn a_consent_section_at_schema_9_parses() {
-    assert_eq!(
-        CONSENT_SINCE_SCHEMA,
-        maos_spirit_abi::MANIFEST_SCHEMA_VERSION
-    );
     let section = ConsentSection::from_toml_str_at(CONSENT_SINCE_SCHEMA, DECLARATION)
         .expect("the floor schema admits the declaration");
     assert_eq!(section.recall["peer-b"], ConsentRecall::HeaderOnly);

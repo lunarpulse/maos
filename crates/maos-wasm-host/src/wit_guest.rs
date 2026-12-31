@@ -1,4 +1,4 @@
-//! Wasmtime-generated host bindings for the `maos:spirit@2.4.0` worlds.
+//! Wasmtime-generated host bindings for the `maos:spirit@2.5.0` worlds.
 //!
 //! Real component-model call path (Story 11.1a AC3) — NOT a hand-rolled
 //! echo loop. The `bindgen!` macro reads `wit/spirit.wit` at compile time

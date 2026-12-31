@@ -723,6 +723,17 @@ pub fn take_worker_section(
     // D-LRQC-04 A: the schema-2 Worker identity a CRL can name (removed before the strict parse).
     let identity =
         CliWrapperConfig::take_worker_identity(&mut section, schema).map_err(|e| e.to_string())?;
+    // Story 38.1 — a schema-3 ACP declaration is checked here and not yet launched: its command is inside an image
+    // and is never run from the Host's PATH.
+    if maos_manifest::AcpSection::take(&mut section, schema)
+        .map_err(|e| e.to_string())?
+        .is_some()
+    {
+        return Err(
+            "[cli_wrapper] protocol = \"acp\": this Host cannot launch a foreign agent yet"
+                .to_owned(),
+        );
+    }
     Ok((section, identity))
 }
 

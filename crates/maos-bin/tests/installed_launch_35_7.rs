@@ -14,6 +14,8 @@
 
 #[path = "../../../tests/harness/fixtures.rs"]
 mod fixtures;
+#[path = "support/foreign_38_2.rs"]
+mod foreign;
 #[path = "support/launch_host_35_7.rs"]
 mod host;
 
@@ -24,6 +26,8 @@ use host::{echo, pins, signed_crl, Host};
 use maos_bin::admission::AdmissionDeps;
 use maos_bin::budget_gate::{BudgetGate, RefusalMode};
 use maos_bin::crypto_provider::SelectedCrypto;
+use maos_bin::foreign::config::ForeignGrants;
+use maos_bin::foreign::gate::ForeignDeps;
 use maos_bin::installed_spirits::InstalledSpirits;
 use maos_bin::launch_compile::RunnerCompile;
 use maos_bin::launch_preflight::Member;
@@ -125,6 +129,7 @@ struct Boot<'a> {
     revocations: &'a dyn RevocationReader,
     quarantine: Option<&'a QuarantineGate>,
     budget: BudgetGate,
+    foreign: Option<&'a ForeignDeps<'a>>,
 }
 
 impl World {
@@ -167,6 +172,7 @@ impl World {
             None,
             case.revocations,
             &compile,
+            case.foreign,
             Some(&adapter as &dyn maos_host::SpiritHostPort),
             None,
         )
@@ -214,6 +220,7 @@ fn case<'a>(pins: PublisherPins, revocations: &'a dyn RevocationReader) -> Boot<
         revocations,
         quarantine: None,
         budget: BudgetGate::new(None, RefusalMode::Warn),
+        foreign: None,
     }
 }
 
@@ -407,4 +414,77 @@ async fn a_held_member_that_does_not_compile_is_refused() {
         Some("launch_compile_failed")
     );
     assert_eq!(spirits.dispositions()["held-bad"].outcome, Outcome::Refused);
+}
+
+/// Story 38.2 — installed boot runs the foreign gates `maos preflight` runs. A refused package is journaled by its
+/// code; an admitted one is accepted by the list and not started, since no launch path exists yet.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_foreign_package_meets_the_same_gates_at_boot_and_is_never_started() {
+    let dir = tempfile::tempdir().unwrap();
+    foreign::stub_runtime(dir.path(), &foreign::Answers::default());
+    foreign::write_lock(dir.path(), false);
+    std::fs::write(dir.path().join("shim"), b"shim").unwrap();
+    let grants = ForeignGrants::default();
+    let declarations = maos_domain::outbound_declaration::Declarations::default();
+    let on = ForeignDeps {
+        grants: &grants,
+        protected: Vec::new(),
+        declarations: &declarations,
+        runtime: Some(foreign::stub(dir.path())),
+        lock: Some(dir.path().join("image.lock")),
+        anchor: Some(foreign::anchor()),
+        shim: dir.path().join("shim"),
+    };
+    for (index, manifest) in [
+        foreign::container(foreign::PIN, "", ""),
+        foreign::acp(foreign::PIN, ""),
+    ]
+    .iter()
+    .enumerate()
+    {
+        let package = foreign::sign(&dir.path().join(format!("work-{index}")), 0x38, manifest);
+        let member = foreign::install(&dir.path().join(format!("installed-{index}")), &package);
+        let pins = foreign::pins_json(&package);
+        for (switch, code) in [
+            (None, "foreign_agents_off"),
+            (Some(&on), "foreign_launch_unavailable"),
+        ] {
+            let w = world();
+            let spirits = w
+                .boot(
+                    &[("agent", member.manifest.clone())],
+                    &Boot {
+                        foreign: switch,
+                        ..case(PublisherPins::parse(pins.as_bytes()).unwrap(), &NoCrl)
+                    },
+                )
+                .await;
+            assert_eq!(spirits.refusal_code("agent"), Some(code), "{manifest}");
+            assert_eq!(
+                w.scheduler.resolve_pid("agent"),
+                None,
+                "no pid was allocated"
+            );
+            let outcome = &spirits.dispositions()["agent"];
+            let accepted = switch.is_some();
+            assert_eq!(
+                outcome.outcome,
+                if accepted {
+                    Outcome::Accepted
+                } else {
+                    Outcome::Refused
+                }
+            );
+            let rows = w.launch_rows();
+            assert_eq!(rows.len(), 1, "{rows:?}");
+            assert_eq!(
+                rows[0].0,
+                if accepted {
+                    "launch.agent:accepted"
+                } else {
+                    "launch.agent:refused"
+                }
+            );
+        }
+    }
 }

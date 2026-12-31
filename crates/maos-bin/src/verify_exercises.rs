@@ -2597,6 +2597,7 @@ fn hole5(base: &Path, _: &EffectiveSettings) -> Produced {
         yanks: &yanks,
         revocations: &crl,
         compile: &compile,
+        foreign: None,
     };
     let list: Vec<Hole5Verdict> = manifests
         .iter()
@@ -2648,6 +2649,7 @@ fn hole5(base: &Path, _: &EffectiveSettings) -> Produced {
         None,
         &crl,
         &compile,
+        None,
         Some(&adapter as &dyn maos_host::SpiritHostPort),
         None,
     ));

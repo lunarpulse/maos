@@ -1,4 +1,4 @@
-import type { IacFrame } from "maos:spirit/spirit-lifecycle@2.4.0";
+import type { IacFrame } from "maos:spirit/spirit-lifecycle@2.5.0";
 
 import { halt } from "./halt.js";
 
@@ -113,7 +113,7 @@ export function onShutdown(): void {
 }
 
 /**
- * The optional `maos:spirit/lifecycle@2.4.0` export, required by the `spirit-lifecycle` world the
+ * The optional `maos:spirit/lifecycle@2.5.0` export, required by the `spirit-lifecycle` world the
  * toolchain targets. This Spirit keeps no state, so every hook is a no-op and a hot swap carries
  * nothing across.
  */

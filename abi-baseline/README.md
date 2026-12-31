@@ -62,3 +62,6 @@ cargo xtask abi-diff --base abi-baseline/v1-pre-bump.txt
   freeze: serde derives added, `Uuid` newtype constructors added, `ABI_VERSION`
   bumped `0` → `1`. 74 lines; zero removed, only added. This is the
   **sanctioned ABI break** for Epic 1b.
+- `v1-schema-10.txt` — recorded by Story 38.1 (manifest schema 10, `[cli_wrapper]` 3, `maos:spirit@2.5.0`).
+  `ABI_VERSION` stays `1` and the bump adds no public item to `maos-spirit-abi` (only constant values change, which
+  this listing does not show): the snapshot records the surface the bump landed on.

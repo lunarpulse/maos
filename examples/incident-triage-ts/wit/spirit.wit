@@ -1,4 +1,4 @@
-// `maos:spirit@2.4.0` — lossless frames, participant-scoped log recall,
+// `maos:spirit@2.5.0` — lossless frames, participant-scoped log recall,
 // Spirit-self-reported context budgets, governed skill authoring and the
 // optional `lifecycle` export (kernel triggers and the state-preserving swap).
 //
@@ -24,6 +24,10 @@
 // triggers and takes part in a state-preserving swap; every older guest runs
 // unchanged and is answered `unsupported`.
 //
+// Story 38.1 (`38-1-wit-spirit-2.5.0`) adds the `inference` and `tool-call`
+// interfaces and the `spirit-agent` world that imports them; nothing of 2.4.0
+// changes shape.
+//
 // Every byte of this file feeds the four provenance-pinned components'
 // `source_sha256` (`tests/fixtures/wasm/equiv-fixtures.provenance.toml`): an
 // edit re-issues all four and needs a ratified ABI-extension entry.
@@ -33,7 +37,7 @@
 //   FramePayload / IacFrame  — crates/maos-domain/src/frame.rs
 //   Scope                    — crates/maos-domain/src/invariants/i1.rs
 
-package maos:spirit@2.4.0;
+package maos:spirit@2.5.0;
 
 interface frames {
     // ── FrameKind (identity.rs:30-79) ──────────────────────────────────
@@ -413,6 +417,64 @@ interface lifecycle {
     migrate: func(state: list<u8>) -> result<list<u8>, lifecycle-error>;
 }
 
+// Story 38.1 — mediated inference. The Host decides every request: the model
+// must be declared, priced and in budget, and the call may be held or refused.
+interface inference {
+    record model-ref { provider: string, model: string }
+    enum chat-role { system, user, assistant }
+    record chat-message { role: chat-role, content: string }
+    record infer-request {
+        // Guest-chosen, 1..64 bytes of [A-Za-z0-9_-]; the Host also assigns its own sequence.
+        request-id: string,
+        model: model-ref,
+        // 1..64 messages, 256 KiB in total.
+        messages: list<chat-message>,
+        // Required, at least 1; there is no default.
+        max-output-tokens: u32,
+    }
+    record infer-response { text: string, input-tokens: u32, output-tokens: u32 }
+    variant infer-error {
+        // The manifest declares no inference table.
+        capability-denied,
+        model-not-declared,
+        invalid-request(string),
+        // A typed `budget_*` code.
+        budget-refused(string),
+        unpriced,
+        approval-denied,
+        halted,
+        stopped,
+        log-unavailable,
+        // A typed code, never the provider's text.
+        provider-failed(string),
+        // A dispatched attempt whose outcome is unknown; the Host never retries it.
+        ambiguous,
+    }
+    infer: func(req: infer-request) -> result<infer-response, infer-error>;
+}
+
+// Story 38.1 — tool calls the Host performs for the guest; free tools only.
+interface tool-call {
+    // `arguments` is one JSON text of at most 64 KiB.
+    record tool-request { request-id: string, tool: string, arguments: string }
+    // `content` is at most 256 KiB.
+    record tool-response { content: string, is-error: bool }
+    variant tool-error {
+        capability-denied,
+        tool-not-declared,
+        // The tool has no cost class the Host can prove.
+        unpriced,
+        invalid-arguments(string),
+        approval-denied,
+        halted,
+        stopped,
+        log-unavailable,
+        tool-failed(string),
+        ambiguous,
+    }
+    call: func(req: tool-request) -> result<tool-response, tool-error>;
+}
+
 // The Spirit world a WASM-component author implements. The host
 // (maos-wasm-host's `maos-wasm-runner`) drives it: feeds inbound frames decoded
 // from the ADR-032 stdio stream, and writes the guest's emitted frames back to
@@ -441,4 +503,20 @@ world spirit {
 world spirit-lifecycle {
     include spirit;
     export lifecycle;
+}
+
+// Story 38.1 — a Spirit that asks the Host for inference and tool calls. It is
+// accepted only when its manifest declares the matching tables of
+// `[capabilities.required]`.
+world spirit-agent {
+    use frames.{iac-frame, halt};
+    import recall;
+    import context;
+    import skills;
+    import inference;
+    import tool-call;
+
+    export handle-frame: func(frame: iac-frame) -> result<list<iac-frame>, halt>;
+    export on-start: func() -> result<_, halt>;
+    export on-shutdown: func();
 }

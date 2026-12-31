@@ -1,0 +1,22 @@
+# The one agent of the real case (E38). A custom OpenAI-compatible provider on the in-container loopback address the
+# shim serves, no token key (the agent holds no credential; the Host's forwarder supplies the bearer), a synthetic
+# priced model with max_tokens set (the meter refuses a request without it), the filesystem toolset only, and no
+# `safety` setting, so the agent asks for permission.
+providers:
+  maos:
+    base_url: http://127.0.0.1:18080/v1
+    api_type: openai_chatcompletions
+
+models:
+  case:
+    provider: maos
+    model: maos-case-1
+    max_tokens: 1024
+
+agents:
+  root:
+    model: case
+    description: The frozen real case of MAOS epic 38.
+    instruction: Carry out the task with the filesystem tools. Do exactly what the task says, in its order.
+    toolsets:
+      - type: filesystem

@@ -1,0 +1,7 @@
+{
+  "rpc_code": -32602,
+  "outside_the_roots": "foreign_scope_denied",
+  "held_and_denied": {
+    "/tmp/roots/work/held.txt": "foreign_approval_denied"
+  }
+}

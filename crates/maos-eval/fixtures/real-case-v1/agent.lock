@@ -1,0 +1,35 @@
+{
+  "schema": "maos-real-case-agent/1",
+  "name": "docker/docker-agent",
+  "tag": "v1.174.0",
+  "commit": "314c86f5063c06e5a1c87ca4949d363be9baf5a8",
+  "asset": "docker-agent-linux-amd64",
+  "asset_sha256": "8cdfd58a2cbebddeb702204c17cf0185740d4c51d06e65dc6cbc5a75180ea1eb",
+  "asset_size": 171707896,
+  "licence": "Apache-2.0",
+  "licence_sha256": "58d1e17ffe5109a7ae296caafcadfdbe6a7d176f0bc4ab01e12a689b0499d8bd",
+  "recipe_sha256": "0fbf9fc10f6adff87097bf60bb03fa62f6b3f722ae1ca3aa96aab318246b323c",
+  "image": {
+    "reference": "localhost/maos-real-case:v1",
+    "manifest_digest": "sha256:9935487d11685bc70da8f8748292c4d707f14536c50739073fdd116a02cd36f9",
+    "diff_ids": [
+      "sha256:6b07eaf27a30facf4cc95f3fcf43f8d75831d636960d5229ec7ff09d5ac382cc",
+      "sha256:60eeebf55b528bab6b95faa172d35b80b871f47f6b215d16873b1cb290a103b4",
+      "sha256:143d3bb697afc6e2b3fb672034da3b01abdf51022b8b9d82c804eb6c1115390f"
+    ],
+    "staged": "built on each machine from image/build.sh and never pushed (OD-3 A)"
+  },
+  "start": [
+    "/docker-agent",
+    "serve",
+    "acp",
+    "/agent.yaml"
+  ],
+  "required_env": {
+    "TELEMETRY_ENABLED": "false",
+    "DOCKER_AGENT_HIDE_TELEMETRY_BANNER": "1",
+    "DOCKER_AGENT_NO_TOUR": "1"
+  },
+  "conformance": "a package whose env lacks TELEMETRY_ENABLED=false is not this agent: the check that reads this file refuses it",
+  "provider_transport": "openai_chatcompletions over HTTP to a loopback base URL, streaming, max_tokens 1024, no credential in the agent"
+}
