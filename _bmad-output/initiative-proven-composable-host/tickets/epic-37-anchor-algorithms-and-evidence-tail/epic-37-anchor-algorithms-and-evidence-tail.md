@@ -53,6 +53,7 @@ A checkpoint carries an outside witness cosignature, and signatures name their a
 - Decision (operator, 2026-12-31): after the retrospective (verdict `rejected`), the epic is replanned with 37.12 to 37.14. It closes when those three and 37.9 are done, 37.3 to 37.5 are approved and the retrospective is judged again.
 - Decision (operator, 2026-12-31): the Requirements and Verification of 37.0 to 37.2 are approved. 37.3 to 37.5 wait for the fixes of 37.12 and 37.13.
 - Decision (operator, 2026-12-31): the fixes of retrospective actions A1 to A5 are conditions of the v1.2.0 tag.
+- Decision (operator, 2026-12-31, later; replaces the line above): only F17 and F18 are conditions of the v1.2.0 tag. They land before 37.12, in their own change. Witnessing ships as a preview until 37.12 and 37.13 are done.
 - Decision (operator, 2026-12-31): 37.13 and 37.14 each follow 37.12, which shares code with both; they do not depend on each other.
 - Decision (operator, 2026-12-31): the remaining 37.9 sessions run on the current build. They are measured again only if a fix changes the append path.
 - Decision (operator, 2026-12-31, retrospective F25): the backfill runs of 37.9 use E36's amended floors, +30% append P99 and -15% committed appends per second.

@@ -159,6 +159,7 @@ Operator, 2026-12-31:
 - The verdict is not overridden. The operator ordered a replan so that the epic can close.
 - Stories 37.0, 37.1 and 37.2 are approved. Stories 37.3, 37.4 and 37.5 wait for the fixes of A1 to A3.
 - A1 to A5 are conditions of the v1.2.0 tag. `RELEASE-HOLDS.md` row 37.m records them.
+- Later the same day the operator reduced this to F17 and F18 of A5. Witnessing ships as a preview, and the other fixes follow the tag.
 - Later the same day the Requirements and Verification of 37.12 to 37.14 were approved.
 
 ## Open questions
