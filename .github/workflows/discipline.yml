@@ -5329,7 +5329,8 @@ jobs:
   release-dry-run:
     if: ${{ github.event_name != 'pull_request' }}
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 45
+    # 60, not 45: a passing run takes 30 to 44 minutes depending on the runner, and two were cut off at 45.
+    timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
@@ -5348,6 +5349,13 @@ jobs:
         with:
           key: release-dry-run-${{ matrix.target }}-${{ hashFiles('**/Cargo.lock') }}
           save-if: false
+      # LGPL sources come from GitHub and Launchpad, which answer 503 at times. `policy-toolchain.sh bundle-sources`
+      # holds every cached file to its pinned digest, so a cache can only save the download.
+      - name: Cache the pinned cvc5 sources
+        uses: actions/cache@v4
+        with:
+          path: target/cvc5/sources
+          key: cvc5-sources-${{ hashFiles('crates/maos-policy-check/pins.json') }}
       - name: Install native package prerequisites
         run: |
           sudo apt-get update

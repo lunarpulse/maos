@@ -369,6 +369,13 @@ jobs:
           path: dist
           pattern: 'maos*'
           merge-multiple: true
+      # LGPL sources come from GitHub and Launchpad, which answer 503 at times. `policy-toolchain.sh bundle-sources`
+      # holds every cached file to its pinned digest, so a cache can only save the download.
+      - name: Cache the pinned cvc5 sources
+        uses: actions/cache@v4
+        with:
+          path: target/cvc5/sources
+          key: cvc5-sources-${{ hashFiles('crates/maos-policy-check/pins.json') }}
       - name: Fetch the pinned solver for every release target (Story 43.14)
         run: |
           set -euo pipefail
@@ -379,7 +386,7 @@ jobs:
             cp "$RUNNER_TEMP/cvc5-$platform/cvc5" "dist/maos-cvc5-$suffix"
           done
           # The solver contains LGPL libraries: their sources ship in the same release.
-          scripts/policy-toolchain.sh bundle-sources dist/maos-cvc5-sources.tar "$RUNNER_TEMP/cvc5-sources"
+          scripts/policy-toolchain.sh bundle-sources dist/maos-cvc5-sources.tar target/cvc5/sources
       - name: Generate SHA256SUMS and sign
         run: |
           set -euo pipefail
