@@ -156,6 +156,8 @@ jobs:
         with:
           name: maos-linux-amd64
           path: shipped
+      - name: Install tokei (the version `kloc-check` pins)
+        run: cargo install --locked --version "$(sed -n 's/^const TOKEI_VERSION: &str = "\(.*\)";$/\1/p' xtask/src/kloc_check.rs)" tokei
       - name: Run every input and build the report
         run: packaging/okr-inputs.sh "$RUNNER_TEMP/maos-okr-report.json" shipped/maos-linux-amd64
       - uses: actions/upload-artifact@v4
