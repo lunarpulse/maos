@@ -119,10 +119,11 @@ class ReleaseControls(unittest.TestCase):
         evidence_verifier.write_bytes(b'# synthetic stand-in for the test\n')
         with self.assertRaisesRegex(ValueError, 'crash and model report is missing'):
             assembly.assemble(self.dist, verifier_source=evidence_verifier)
-        (self.dist/'maos-okr-report.json').write_bytes(b'{"passed": false}\n')
-        with self.assertRaisesRegex(ValueError, 'does not say passed'):
+        (self.dist/'maos-okr-report.json').write_bytes(b'{}\n')
+        with self.assertRaisesRegex(ValueError, 'does not say whether it passed'):
             assembly.assemble(self.dist, verifier_source=evidence_verifier)
-        (self.dist/'maos-okr-report.json').write_bytes(b'{"passed": true}\n')
+        # A failed report ships and says so: it does not hold the release (operator ruling 2026-12-31).
+        (self.dist/'maos-okr-report.json').write_bytes(b'{"passed": false}\n')
         with self.assertRaisesRegex(ValueError, 'solver sources are missing'):
             assembly.assemble(self.dist, verifier_source=evidence_verifier)
         (self.dist/'maos-cvc5-sources.tar').write_bytes(b'opaque manifest-unit-test sources fixture')

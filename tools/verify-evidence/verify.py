@@ -892,6 +892,11 @@ def head_policy(note, trust, bad):
     return None, "format" if malformed else "policy_threshold"
 
 
+def missing_algorithms(trust, verified):
+    """The algorithms the trust file requires and no verified signature has."""
+    return set(trust.required_algorithms or ()) - verified
+
+
 def single_signature(trust, key_id, msg, sig, use):
     """The class of the first failing step, or None. Position is checked by the caller."""
     key = trust.by_key_id.get(key_id)
@@ -1710,7 +1715,7 @@ def manifest_v2_signature_ok(obj, digest, trust):
         if (ml_dsa_44_verify(key.pk, digest, MANIFEST_V2_CONTEXT, raw) if alg == "ML-DSA-44"
                 else ed25519_verify(key.pk, digest, raw)):
             good.add(alg)
-    return bool(good) and good.issuperset(trust.required_algorithms or ())
+    return bool(good) and not missing_algorithms(trust, good)
 
 
 def manifest_signature_ok(obj, digest, trust):
@@ -1931,7 +1936,7 @@ class Run:
         keys, cls = head_policy(note, trust, self.classes)
         if cls is not None:
             raise Halt(cls, "the checkpoint signature policy is not met")
-        if set(trust.required_algorithms or ()) - {k.algorithm for k in keys}:
+        if missing_algorithms(trust, {k.algorithm for k in keys}):
             self.classes.add("policy_downgrade")
         self.head_keys, self.head_note, self.head_size, self.head_root = keys, note, note.size, note.root
         if self.policy is not None:
@@ -2002,7 +2007,7 @@ class Run:
         keys, cls = head_policy(note, trust, self.head_classes)
         if cls is not None:
             raise Halt(cls, "the head signature policy is not met")
-        if set(trust.required_algorithms or ()) - {k.algorithm for k in keys}:
+        if missing_algorithms(trust, {k.algorithm for k in keys}):
             self.head_classes.add("policy_downgrade")
         self.head_keys = keys
         self.head_note = note
@@ -2489,6 +2494,8 @@ class Run:
         for cls, c in verdicts:
             if cls is None:
                 return None, c
+        if any(cls == "policy_downgrade" for cls, _c in verdicts):
+            return "policy_downgrade", None
         return "expiry_unrecorded", None
 
     def _receipt_manifest(self, rc):
@@ -2505,6 +2512,8 @@ class Run:
         check = manifest_v2_signature_ok if v2 else manifest_signature_ok
         if proj is None or not check(obj, proj[1], self.trust):
             return "expiry_unrecorded", None
+        if not v2 and missing_algorithms(self.trust, {"Ed25519"}):
+            return "policy_downgrade", None    # a v1 manifest carries Ed25519 signatures only
         if obj["after_rowid"] != f["after_id"] or obj["first_rowid"] != f["first_id"] \
                 or obj["last_rowid"] != f["last_id"] or obj["row_count"] != f["row_count"]:
             return "expiry_unrecorded", None
@@ -2544,7 +2553,9 @@ class Run:
             return None, "format", "refused: the supplied note breaks the note grammar"
         if note.origin != self.trust.origin:
             return None, "origin_mismatch", "refused: the supplied note has another origin"
-        _keys, cls = head_policy(note, self.trust, self.classes)
+        keys, cls = head_policy(note, self.trust, self.classes)
+        if cls is None and missing_algorithms(self.trust, {k.algorithm for k in keys}):
+            cls = "policy_downgrade"
         if cls is not None:
             return None, cls, "refused: the supplied note fails the signature policy (%s)" % cls
         return note, None, None

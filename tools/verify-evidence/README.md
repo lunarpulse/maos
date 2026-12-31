@@ -142,6 +142,7 @@ Failure classes (the `classes` list of the JSON verdict, sorted):
 | `key_retired` | 1 | the key is retired or the position lies at or beyond its `valid_through_size` |
 | `policy_algorithm` | 1 | the signing key's algorithm is not in `accept_algorithms` |
 | `policy_threshold` | 1 | fewer distinct valid keys than `required_signatures` |
+| `policy_downgrade` | 1 | the head, a note you supply, the bundled earlier note or a v1 segment manifest lacks a signature of an algorithm in `required_algorithms` |
 | `origin_mismatch` | 1 | index, note or receipt names another origin or log id than your trust file |
 | `root_mismatch` | 1 | the shipped leaves do not rebuild the signed root |
 | `row_mismatch` | 1 | a row does not match its leaf, or its replacement body does not match its receipt |

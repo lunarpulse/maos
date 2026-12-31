@@ -1,9 +1,8 @@
 //! Story 15-4 AC3 — publication requires successful discipline check-run(s) on the tagged SHA.
 //! CI release-ready program W4 (operator decision 1, `decisions-2026-11-14-release-ci.md`) — WHICH
-//! check-run(s) is a function of the tag kind `release.yml` classified: a release candidate (`rc`) is
-//! judged on `release-ready` (the release-critical subset of `aggregate`), GA (`ga`) on `aggregate`
-//! (strict, every gate) AND `release-ready`, the alpha line on `aggregate` alone; any other kind is
-//! refused before anything is read.
+//! check-run(s) is a function of the tag kind `release.yml` classified: a release candidate (`rc`) and GA
+//! (`ga`, operator ruling 2026-12-31) are judged on `release-ready` (the release-critical subset of
+//! `aggregate`), the alpha line on `aggregate` alone; any other kind is refused before anything is read.
 //! Story 20-5 AC4 — and, when `--fuzz-ledger` is given, a complete T3 fuzz chain for the
 //! released SHA (the `fuzz-prerelease.yml` collector's rule, one source for both).
 //! Operator ruling 2026-11-12 (rc = b) — and, when `--perf-verdicts` is given, the
@@ -17,13 +16,13 @@ use serde::{Deserialize, Serialize};
 
 use crate::check_ship_gate_completeness::RELEASE_READY_JOB;
 
-/// The merge-path check `aggregate`: the branch-protection name, required in full for GA and alpha.
+/// The merge-path check `aggregate`: the branch-protection name, required in full for the alpha line.
 const AGGREGATE_JOB: &str = "aggregate";
 
 /// The check-run names a release candidate must carry green: the release-critical subset only.
 const RC_CHECKS: &[&str] = &[RELEASE_READY_JOB];
-/// GA stays strict: every gate (`aggregate`) AND the release-critical set.
-const GA_CHECKS: &[&str] = &[AGGREGATE_JOB, RELEASE_READY_JOB];
+/// GA carries the same one: `aggregate` adds six checks of the tree's own bookkeeping to it (operator, 2026-12-31).
+const GA_CHECKS: &[&str] = &[RELEASE_READY_JOB];
 /// The alpha line keeps its aggregate-only rule.
 const ALPHA_CHECKS: &[&str] = &[AGGREGATE_JOB];
 

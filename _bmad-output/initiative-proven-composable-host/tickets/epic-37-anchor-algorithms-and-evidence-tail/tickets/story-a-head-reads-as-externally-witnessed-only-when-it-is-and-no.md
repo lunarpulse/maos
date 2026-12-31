@@ -65,7 +65,7 @@ Verify: Each row above fails on `f05dda9a` where the retrospective marks its fin
 
 ## Notes
 
-- Decision (operator, 2026-12-31): story of the Epic 37 replan; a condition of the v1.2.0 tag.
+- Decision (operator, 2026-12-31): story of the Epic 37 replan; at first a condition of the v1.2.0 tag, withdrawn by the operator on the same day.
 - Decision (high risk): one extra check, an independent code review by a fresh context, recorded in the plan.
 - Decision (operator, 2026-12-31): Requirements and Verification approved.
 - Decision (Sofia, 2026-12-31): this story narrows `RELEASE-HOLDS.md` row 37.m for its findings; the last of 37.12 to 37.14 to close removes it.
