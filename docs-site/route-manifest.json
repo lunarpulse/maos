@@ -29,6 +29,10 @@
       "content_floor": "link list"
     },
     {
+      "path": "/manifest/v10",
+      "label": "Manifest v10 Reference"
+    },
+    {
       "path": "/manifest/v9",
       "label": "Manifest v9 Reference"
     },

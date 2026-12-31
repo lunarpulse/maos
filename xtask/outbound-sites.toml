@@ -286,6 +286,13 @@ kind = "vetted_client"
 reason = "Worker egress upstream TLS over the stream `VettedAddrs::connect_std` opened"
 
 [[site]]
+path = "crates/maos-foreign-shim/src/main.rs"
+function = "run"
+api = "TcpListener::bind"
+kind = "listener"
+reason = "the in-container loopback forwarder of a foreign run (inbound from the agent only); the address is the Host's, its requests leave over the run's proxy socket (E38 38.5)"
+
+[[site]]
 path = "crates/maos-journey-test/src/lib.rs"
 function = "ConformantMcp::start"
 api = "TcpListener::bind"
