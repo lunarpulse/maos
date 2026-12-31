@@ -63,6 +63,8 @@ pub struct Case {
     pub log_read_only: bool,
     pub store: bool,
     pub hold: Duration,
+    /// The upstream takes the request and never answers.
+    pub silent: bool,
 }
 
 impl Default for Case {
@@ -76,6 +78,7 @@ impl Default for Case {
             log_read_only: false,
             store: true,
             hold: Duration::from_millis(400),
+            silent: false,
         }
     }
 }
@@ -91,11 +94,12 @@ pub struct Rig {
     pub approvals: Option<Arc<ApprovalHold>>,
     pub live: Arc<AtomicBool>,
     pub turn: Arc<AtomicU64>,
+    pub gate: Arc<HostGate>,
     log_read_only: bool,
 }
 
 /// A loopback upstream that counts the requests that reached it.
-fn upstream() -> (EgressDestination, Arc<AtomicUsize>) {
+fn upstream(silent: bool) -> (EgressDestination, Arc<AtomicUsize>) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let destination = format!("127.0.0.1:{}", listener.local_addr().unwrap().port())
         .try_into()
@@ -103,11 +107,16 @@ fn upstream() -> (EgressDestination, Arc<AtomicUsize>) {
     let arrived: Arc<AtomicUsize> = Arc::default();
     let count = Arc::clone(&arrived);
     std::thread::spawn(move || {
+        let mut kept = Vec::new();
         for stream in listener.incoming() {
             let Ok(mut stream) = stream else { break };
             let mut buffer = [0u8; 4096];
             if stream.read(&mut buffer).is_ok_and(|read| read > 0) {
                 count.fetch_add(1, Ordering::SeqCst);
+                if silent {
+                    kept.push(stream);
+                    continue;
+                }
                 let _ = stream.write_all(
                     b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok",
                 );
@@ -141,7 +150,7 @@ impl Rig {
             )
             .unwrap()
         });
-        let (destination, arrived) = upstream();
+        let (destination, arrived) = upstream(case.silent);
 
         let policy = Arc::new(PolicyTable::new());
         let mut inner = PolicyTableInner::default();
@@ -209,6 +218,7 @@ impl Rig {
             },
             witnesses: Vec::new(),
         }));
+        let kept = Arc::clone(&gate);
 
         let table = Arc::new(BearerTable::default());
         let allowed = std::slice::from_ref(&destination);
@@ -248,6 +258,7 @@ impl Rig {
             live,
             turn,
             log_read_only: case.log_read_only,
+            gate: kept,
         }
     }
 

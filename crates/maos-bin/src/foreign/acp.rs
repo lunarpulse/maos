@@ -16,6 +16,7 @@ use serde_json::{json, Value};
 use super::files::{self, Named, Roots, CODE_PATH};
 use super::launch::ForeignRun;
 use super::session::{Event as Frame, Session};
+use super::stop::TurnSignals;
 use crate::approval_hold::ApprovalHold;
 
 pub use maos_acp::client::Policy;
@@ -48,8 +49,8 @@ pub struct RunHost {
     approvals: Option<Arc<ApprovalHold>>,
     /// The longest a permission waits for a human.
     hold: Duration,
-    /// Set by whatever stops the task.
-    pub stop: Arc<AtomicBool>,
+    /// What this client and the run's stop hooks tell each other.
+    signals: Arc<TurnSignals>,
     /// The approval label of each held permission.
     asked: BTreeMap<u64, String>,
     halts: Arc<HaltRegistry>,
@@ -192,7 +193,7 @@ impl RunHost {
                 super::operation_gate::CODE_HOLD_INVALIDATED,
             );
         }
-        if !self.live.load(Ordering::Acquire) || self.stop.load(Ordering::Acquire) {
+        if !self.live.load(Ordering::Acquire) || self.signals.stop.load(Ordering::Acquire) {
             return self.refused(seq, "fs_write", super::operation_gate::CODE_RUN_NOT_LIVE);
         }
         if self.halted() {
@@ -213,6 +214,13 @@ impl RunHost {
 
 impl AcpHost for RunHost {
     fn record(&mut self, event: Event) -> std::io::Result<()> {
+        match event {
+            Event::PromptSent { .. } => self.signals.in_turn.store(true, Ordering::Release),
+            Event::Stopped { .. } | Event::ProtocolError { .. } => {
+                self.signals.in_turn.store(false, Ordering::Release);
+            }
+            _ => {}
+        }
         let (noun, mut fields) = event.row();
         fields["run_id"] = self.run_id.as_str().into();
         self.log
@@ -287,8 +295,12 @@ impl AcpHost for RunHost {
         }
     }
 
+    fn cancel_sent(&mut self) {
+        self.signals.cancel_sent.store(true, Ordering::Release);
+    }
+
     fn stopping(&mut self) -> bool {
-        self.stop.load(Ordering::Acquire) || !self.live.load(Ordering::Acquire)
+        self.signals.stop.load(Ordering::Acquire) || !self.live.load(Ordering::Acquire)
     }
 }
 
@@ -313,7 +325,7 @@ pub fn client<'a>(
         turn: Arc::clone(&run.turn),
         approvals,
         hold,
-        stop: Arc::default(),
+        signals: Arc::clone(&run.control().signals),
         asked: BTreeMap::new(),
         halts,
         roots,

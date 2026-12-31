@@ -32,6 +32,7 @@ use super::gate::{
 };
 use super::operation_gate::{HostGate, RunAuthority};
 use super::session::Session;
+use super::stop::RunControl;
 use crate::egress::{EgressHandle, Metering, WorkerEgress};
 use crate::egress_usage::ProviderKind;
 
@@ -120,11 +121,10 @@ pub struct ForeignRun {
     /// Moved on when a turn ends or is cancelled.
     pub turn: Arc<AtomicU64>,
     pub client_output: Arc<ClientOutput>,
+    control: Arc<RunControl>,
     child: Option<SandboxedContainerChild>,
     lease: WorkerEgress,
     log: Arc<TransparencyLogAdapter>,
-    policy: Arc<PolicyTable>,
-    spirit_pid: u32,
     directory: PathBuf,
 }
 
@@ -134,7 +134,13 @@ impl ForeignRun {
     }
 
     pub(super) fn spirit_pid(&self) -> u32 {
-        self.spirit_pid
+        self.control.spirit_pid
+    }
+
+    /// What stops this run, to register with whoever may.
+    #[must_use]
+    pub fn control(&self) -> Arc<RunControl> {
+        Arc::clone(&self.control)
     }
 
     /// The container's custody: what confirms an exit, and what kills.
@@ -153,30 +159,17 @@ impl ForeignRun {
         let Some(child) = self.child.take() else {
             return true;
         };
-        self.live.store(false, Ordering::Release);
+        let confirmed = self.control.stop("run_ended");
         self.session.cut();
-        let terminal = Arc::clone(child.terminal());
-        // The child's drop runs the one teardown of this container.
+        // The child's drop joins the teardown's verdict.
         drop(child);
-        let confirmed = terminal.termination_confirmed();
         if let Err(error) = self.lease.finish(confirmed) {
             eprintln!(
                 "maos: foreign run {}: proxy cleanup failed: {error}",
                 self.run_id
             );
         }
-        let pid = self.spirit_pid;
-        self.policy.mutate(|next| {
-            next.manifest_scopes.remove(&pid);
-        });
         remove(&self.directory);
-        row(
-            &self.log,
-            pid,
-            &self.run_id,
-            "stopped",
-            serde_json::json!({ "confirmed": confirmed }),
-        );
         confirmed
     }
 }
@@ -349,7 +342,7 @@ pub fn launch_with(
             domain: destination.host.clone(),
         })
         .collect();
-    let gate: Arc<dyn OperationGate> = Arc::new(HostGate::new(RunAuthority {
+    let host_gate = Arc::new(HostGate::new(RunAuthority {
         run_id: run_id.clone(),
         spirit_pid: pid,
         log: Arc::clone(&deps.log),
@@ -362,6 +355,7 @@ pub fn launch_with(
         scope: artifact.egress.clone(),
         witnesses: deps.witnesses,
     }));
+    let gate: Arc<dyn OperationGate> = Arc::clone(&host_gate) as _;
     let (route, stream) = FrameRoute::new(&secret, nonce.clone());
     let credentials = providers
         .iter()
@@ -494,17 +488,28 @@ pub fn launch_with(
             return Err(refusal);
         }
     };
+    let control = Arc::new(RunControl::new(
+        run_id.clone(),
+        pid,
+        Arc::clone(&deps.log),
+        Arc::clone(&live),
+        Arc::clone(&turn),
+        host_gate,
+        deps.policy,
+        lease.revoker(),
+        lease.stopper(),
+        Arc::clone(&terminal),
+    ));
     let run = ForeignRun {
         run_id,
         session,
         live,
         turn,
         client_output,
+        control,
         child: Some(child),
         lease,
         log: deps.log,
-        policy: deps.policy,
-        spirit_pid: pid,
         directory,
     };
     if artifact.budget == crate::budget_gate::Standing::Unbudgeted {

@@ -376,6 +376,17 @@ impl WorkerEgress {
         Arc::new(move || retain_unconfirmed(&owner, pid))
     }
 
+    /// Close the proxy and every connection it holds, from whoever stops the run; [`Self::finish`] still releases
+    /// the lease.
+    pub fn stopper(&self) -> Arc<dyn Fn() + Send + Sync> {
+        let proxy = Arc::clone(&self.proxy);
+        Arc::new(move || {
+            if let Err(error) = proxy.lock().stop_and_join() {
+                eprintln!("maos: proxy cleanup failed: {error}");
+            }
+        })
+    }
+
     pub fn finish(&mut self, termination_confirmed: bool) -> io::Result<()> {
         if self.finished {
             return Ok(());

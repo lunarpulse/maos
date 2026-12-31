@@ -12,3 +12,5 @@ pub mod launch;
 pub mod operation_gate;
 #[cfg(all(feature = "network", unix))]
 pub mod session;
+#[cfg(all(feature = "network", unix))]
+pub mod stop;

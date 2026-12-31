@@ -71,6 +71,8 @@ struct Decided {
     scope_entry: usize,
     /// The turn the request arrived in.
     turn: u64,
+    /// Its departure row is written: its effect may have happened.
+    dispatched: bool,
 }
 
 pub struct HostGate {
@@ -102,6 +104,24 @@ enum Standing {
 }
 
 impl HostGate {
+    /// At a stop: an operation that left and has not ended is `ambiguous` — it may have had its effect, it is never
+    /// sent again and nothing says it was taken back. Whatever the proxy reports afterwards is not recorded.
+    pub fn abandon(&self) {
+        let open = std::mem::take(&mut *self.open());
+        for (seq, decided) in open {
+            if decided.dispatched {
+                let _ = self.row(
+                    seq,
+                    "ambiguous",
+                    serde_json::json!({
+                        "operation_id": operation_id_text(&decided.operation_id),
+                        "scope_entry": decided.scope_entry,
+                    }),
+                );
+            }
+        }
+    }
+
     #[must_use]
     pub fn new(run: RunAuthority) -> Self {
         Self {
@@ -311,6 +331,7 @@ impl HostGate {
                         operation_id: opened.operation_id,
                         scope_entry: entry,
                         turn,
+                        dispatched: false,
                     },
                 );
                 *hold = Some(opened);
@@ -421,6 +442,7 @@ impl OperationGate for HostGate {
                 operation_id,
                 scope_entry,
                 turn,
+                dispatched: false,
             },
         );
         Ok(Permit::issue(
@@ -443,10 +465,11 @@ impl OperationGate for HostGate {
 
     fn dispatch(&self, permit: &Permit) -> Result<(), &'static str> {
         // One lock over the re-read and the row: two departures cannot interleave with it.
-        let open = self.open();
-        let decided = open.get(&permit.seq()).ok_or(CODE_RUN_NOT_LIVE)?;
+        let mut open = self.open();
+        let decided = open.get_mut(&permit.seq()).ok_or(CODE_RUN_NOT_LIVE)?;
+        let turn = decided.turn;
         let same_turn = || {
-            if self.run.turn.load(Ordering::Acquire) == decided.turn {
+            if self.run.turn.load(Ordering::Acquire) == turn {
                 Ok(())
             } else {
                 Err(CODE_HOLD_INVALIDATED)
@@ -463,6 +486,7 @@ impl OperationGate for HostGate {
             }),
         )
         .map_err(|_| CODE_LOG_UNAVAILABLE)?;
+        decided.dispatched = true;
         // A turn, a halt or a stop that moved while the row was being written still holds the request back.
         same_turn()?;
         self.live()

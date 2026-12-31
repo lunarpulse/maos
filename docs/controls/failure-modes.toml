@@ -1330,3 +1330,19 @@ tests = [
 fault_injection = []
 holds = []
 owner = "E38"
+
+[[control]]
+id = "foreign_stop_hooks"
+title = "Foreign run stop"
+guards = "Stopping a foreign run (maos-bin/foreign/stop.rs, E38 38.9) fences its gate, removes its scopes and proxy bearer, cancels its turn and holds, records a departed operation as ambiguous, closes its proxy and kills its container through custody. No step waits on a signal handler or on the agent."
+failure_mode = "closed"
+undecidable = "A container that custody cannot verify gone gets no stopped row."
+codes = [
+  "foreign_run_not_live",
+]
+tests = [
+  "crates/maos-bin/tests/foreign_launch_38_5.rs::a_stop_refuses_what_waits_and_ends_an_agent_that_ignores_the_cancel",
+]
+fault_injection = []
+holds = []
+owner = "E38"

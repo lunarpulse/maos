@@ -29,6 +29,7 @@ use maos_bin::foreign::launch::{
     CODE_WORKSPACE,
 };
 use maos_bin::foreign::session::Event;
+use maos_bin::foreign::stop::ForeignRuns;
 use maos_domain::approval_hold::{ApprovalGate, ApprovalVerdict};
 use maos_domain::host_grant::EgressDestination;
 use maos_domain::invariants::i9::SandboxTier;
@@ -575,10 +576,9 @@ fn files_case() {
     assert_eq!(turn.stop, Some(Stop::EndTurn));
     // The second line, and only it.
     assert!(turn.answer.contains("content:twon"), "{}", turn.answer);
-    assert_eq!(
-        std::fs::read_to_string(project.join("out.txt")).unwrap(),
-        "approved\n"
-    );
+    let written = std::fs::read_to_string(project.join("out.txt"))
+        .unwrap_or_else(|_| panic!("turn {turn:?}; rows {:#?}", case.rows()));
+    assert_eq!(written, "approved\n");
     assert_eq!(
         std::fs::read_to_string(project.join("in.txt")).unwrap(),
         "one\ntwo\nthree\n"
@@ -613,4 +613,108 @@ fn files_case() {
     );
     drop(client);
     assert!(run.stop());
+}
+
+/// An agent that asks for a write and then answers nothing, a cancel included.
+const DEAF_AGENT: &str = r#"trap '' TERM
+while read -r line; do
+[[ $line =~ \"id\":([0-9]+) ]] && id=${BASH_REMATCH[1]}
+r() { printf '{"jsonrpc":"2.0","id":%s,"result":%s}\n' "$1" "$2"; }
+case $line in
+*'"method":"initialize"'*) r $id '{"protocolVersion":1}' ;;
+*'"method":"session/new"'*) r $id '{"sessionId":"s"}' ;;
+*'"method":"session/prompt"'*)
+printf '{"jsonrpc":"2.0","id":501,"method":"fs/write_text_file","params":{"path":"/tmp/roots/project/out.txt","content":"late"}}\n' ;;
+esac
+done"#;
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stop_refuses_what_waits_and_ends_an_agent_that_ignores_the_cancel() {
+    tokio::task::spawn_blocking(stop_case).await.unwrap();
+}
+
+fn stop_case() {
+    maos_kernel_core::capability::cap_tokens::init_monotonic_base();
+    let case = Case::of(DEAF_AGENT);
+    let project = case.host.path("project");
+    let approvals = ApprovalHold::open(
+        Arc::clone(&case.log),
+        Arc::new(SystemHoldClock),
+        1,
+        Box::new(|pid| (pid == PID).then(|| ("agent".to_owned(), 1, 1))),
+    )
+    .unwrap();
+    let run = case.launch(&case.artifact, None).expect("the run starts");
+    let runs = Arc::new(ForeignRuns::default());
+    runs.register(run.control());
+    let shim = std::fs::read_to_string(case.host.path("container/running")).unwrap();
+    let roots = Arc::new(Roots::open(&case.artifact.fs_roots, Vec::new()).expect("roots"));
+    let mut client = client(
+        &run,
+        Policy::Reject,
+        Some(Arc::clone(&approvals)),
+        Arc::new(HaltRegistry::new()),
+        Arc::clone(&roots),
+        Duration::from_secs(20),
+    );
+    client.initialize(true, true).expect("initialize");
+    let session = client.new_session().expect("session");
+    // The operator revokes the run while its write waits.
+    let operator = {
+        let (approvals, runs, run_id) = (
+            Arc::clone(&approvals),
+            Arc::clone(&runs),
+            run.run_id.clone(),
+        );
+        std::thread::spawn(move || {
+            let by = Instant::now() + Duration::from_secs(20);
+            let waiting = loop {
+                if let Some(waiting) = approvals.pending().unwrap().pop() {
+                    break waiting;
+                }
+                assert!(Instant::now() < by, "no write was held");
+                std::thread::sleep(Duration::from_millis(20));
+            };
+            let started = Instant::now();
+            assert_eq!(runs.stop_foreign_run(&run_id, "revoked"), Some(true));
+            assert!(started.elapsed() < Duration::from_secs(10));
+            // The approval arrives after the stop.
+            let _ = approvals.decide(&waiting.id, ApprovalVerdict::Approve, "operator", "late");
+            assert_eq!(runs.stop_foreign_run(&run_id, "revoked"), None);
+        })
+    };
+    let ended = client.prompt(&session, "a task", Duration::from_secs(40));
+    operator.join().unwrap();
+    assert!(
+        ended.map_or(true, |turn| turn.host_stopped),
+        "the turn ran on"
+    );
+    assert!(!project.join("out.txt").exists());
+    assert!(
+        !std::process::Command::new("kill")
+            .args(["-0", shim.trim()])
+            .status()
+            .unwrap()
+            .success()
+            || std::fs::read_to_string(format!("/proc/{}/stat", shim.trim()))
+                .is_ok_and(|stat| stat.contains(") Z ")),
+        "the container's process is still running"
+    );
+    let stopped = |rows: Vec<(String, String)>| {
+        rows.into_iter()
+            .filter(|(intent, _)| intent == &format!("foreign.{}:stopped", run.run_id))
+            .count()
+    };
+    assert_eq!(stopped(case.rows()), 1);
+    drop(client);
+    let run_id = run.run_id.clone();
+    assert!(run.stop());
+    assert_eq!(
+        case.rows()
+            .iter()
+            .filter(|(intent, _)| intent == &format!("foreign.{run_id}:stopped"))
+            .count(),
+        1
+    );
+    assert_eq!(case.left_over(), Vec::<PathBuf>::new());
 }

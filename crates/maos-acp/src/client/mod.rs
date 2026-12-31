@@ -294,6 +294,9 @@ pub trait AcpHost {
     /// Cancel every undispatched hold of the turn, before any cancellation is acknowledged.
     fn invalidate_holds(&mut self) {}
 
+    /// `session/cancel` has been written.
+    fn cancel_sent(&mut self) {}
+
     /// Whether the Host wants the turn stopped.
     fn stopping(&mut self) -> bool {
         false
@@ -672,6 +675,7 @@ impl<T: Transport, H: AcpHost> Client<T, H> {
             "method": "session/cancel",
             "params": { "sessionId": turn.session_id },
         }))?;
+        self.host.cancel_sent();
         turn.cancelling = Some(Instant::now());
         Ok(())
     }
