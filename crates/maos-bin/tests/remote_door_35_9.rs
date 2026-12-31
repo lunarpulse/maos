@@ -353,6 +353,13 @@ impl World {
         std::fs::read_to_string(&self.stderr).unwrap_or_default()
     }
 
+    /// Keep the door's port taken while a Host that must refuse its boot runs. A Host that binds before it refuses
+    /// then fails on the port instead, with another message. Probing the port afterwards cannot tell this Host from
+    /// a parallel test that was given the same free port.
+    fn hold_door(&self) -> Option<TcpListener> {
+        TcpListener::bind(self.door).ok()
+    }
+
     /// Run `maos serve` to its exit (a refused boot): the status and the stderr.
     fn serve_to_exit(&self) -> (ExitStatus, String) {
         let out = self
@@ -1093,6 +1100,7 @@ fn the_table_without_sso_refuses_the_boot_exit_78_before_any_store() {
     let mut spec = Spec::new();
     spec.sso = Sso::Healthy;
     let world = World::new("no-sso", spec);
+    let _held = world.hold_door();
     let mut command = world.serve_command();
     for name in [
         "MAOS_SSO_JWKS",
@@ -1110,10 +1118,6 @@ fn the_table_without_sso_refuses_the_boot_exit_78_before_any_store() {
         !stderr.contains("remote operator door serving"),
         "nothing bound: {stderr}"
     );
-    assert!(
-        TcpStream::connect_timeout(&world.door, Duration::from_millis(300)).is_err(),
-        "no remote socket"
-    );
 }
 
 #[cfg(feature = "online-adapters")]
@@ -1122,16 +1126,13 @@ fn a_refused_operator_admission_exits_78_and_binds_no_remote_socket() {
     let mut spec = Spec::new();
     spec.policy = "this is not a cedar policy".to_owned();
     let world = World::new("bad-policy", spec);
+    let _held = world.hold_door();
     let (status, stderr) = world.serve_to_exit();
     assert_eq!(status.code(), Some(78), "{stderr}");
     assert!(stderr.contains("not a valid Cedar policy set"), "{stderr}");
     assert!(
         !stderr.contains("remote operator door serving"),
         "the door binds only after the admission is installed: {stderr}"
-    );
-    assert!(
-        TcpStream::connect_timeout(&world.door, Duration::from_millis(300)).is_err(),
-        "no remote socket"
     );
 }
 
@@ -1151,8 +1152,9 @@ fn a_malformed_table_refuses_the_boot_through_the_binary() {
 #[test]
 fn equal_audiences_refuse_the_boot_exit_78_before_either_listener_binds() {
     // The A2A listener's explicit audience equals the door's `sso_audience`, a trailing `/`
-    // ignored: the registry refuses with the A2A code and neither face binds.
-    let a2a_port = free_port();
+    // ignored: the registry refuses with the A2A code and neither face binds (both ports are held).
+    let a2a_held = TcpListener::bind("127.0.0.1:0").unwrap();
+    let a2a_port = a2a_held.local_addr().unwrap().port();
     let tail = format!(
         "\n[host.a2a]\nbind = '127.0.0.1:{a2a_port}'\npublic_url = 'https://127.0.0.1:{a2a_port}'\n\
          tls_cert = 'door.pem'\ntls_key = 'door.key'\naudience = '{AUD}/'\n\n\
@@ -1164,6 +1166,7 @@ fn equal_audiences_refuse_the_boot_exit_78_before_either_listener_binds() {
     let mut spec = Spec::new();
     spec.tail = tail;
     let world = World::new("audience", spec);
+    let _held = world.hold_door();
     let (status, stderr) = world.serve_to_exit();
     assert_eq!(status.code(), Some(78), "{stderr}");
     assert!(stderr.contains("host_config_a2a"), "{stderr}");
@@ -1173,13 +1176,6 @@ fn equal_audiences_refuse_the_boot_exit_78_before_either_listener_binds() {
     );
     assert!(!stderr.contains("remote operator door serving"), "{stderr}");
     assert!(!stderr.contains("A2A v1.0 listener serving"), "{stderr}");
-    for port in [a2a_port, world.door.port()] {
-        let addr: SocketAddr = format!("127.0.0.1:{port}").parse().unwrap();
-        assert!(
-            TcpStream::connect_timeout(&addr, Duration::from_millis(300)).is_err(),
-            "nothing listens on {port}"
-        );
-    }
 }
 
 /// The upgrade report runs the check boot runs (`tls_listener::claim_face_audiences`): the same

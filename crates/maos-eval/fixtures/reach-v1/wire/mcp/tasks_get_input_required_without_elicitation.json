@@ -1,0 +1,63 @@
+{
+  "caller": {
+    "grants": [
+      "writer"
+    ],
+    "name": "acme",
+    "scopes": [
+      "maos.task.run",
+      "maos.task.read"
+    ]
+  },
+  "case": "tasks_get_input_required_without_elicitation",
+  "clause": "contract wire.mcp.input_requests.undeclared; mrtr.mdx:246",
+  "request": {
+    "body": {
+      "id": 1,
+      "jsonrpc": "2.0",
+      "method": "tasks/get",
+      "params": {
+        "_meta": {
+          "io.modelcontextprotocol/clientCapabilities": {
+            "extensions": {
+              "io.modelcontextprotocol/tasks": {}
+            }
+          },
+          "io.modelcontextprotocol/clientInfo": {
+            "name": "fixture-client",
+            "version": "1.0.0"
+          },
+          "io.modelcontextprotocol/protocolVersion": "2026-07-28"
+        },
+        "taskId": "task-fixture-0001"
+      }
+    },
+    "headers": {
+      "Accept": "application/json, text/event-stream",
+      "Authorization": "Bearer fixture-token-acme",
+      "Content-Type": "application/json",
+      "MCP-Protocol-Version": "2026-07-28",
+      "Mcp-Method": "tasks/get",
+      "Mcp-Name": "task-fixture-0001"
+    },
+    "method": "POST",
+    "path": "/mcp"
+  },
+  "server": {
+    "exposed_aliases": [
+      "writer",
+      "reader"
+    ],
+    "origin_allow": [],
+    "public_url": "https://host.example:8443"
+  },
+  "setup": {
+    "tasks": [
+      {
+        "owner": "acme",
+        "state": "input_required",
+        "taskId": "task-fixture-0001"
+      }
+    ]
+  }
+}

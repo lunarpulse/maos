@@ -34,10 +34,13 @@
 
 use crate::operator_door::{A2aCardVerdict, A2aOutboundPort, A2aVerdictSink};
 use maos_a2a_http::{
-    parse_strict_json, valid_id as peer_valid_id, verify_card_json, JwsError, TaskState, TrustedKey,
+    parse_strict_json, signature_entries, signing_payload, valid_id as peer_valid_id,
+    verify_card_by, JwsError, TaskState, TrustedKey,
 };
 use maos_control::OperatorOutcome;
 use maos_domain::outbound::{OutboundRefusal, PolicedPort};
+
+use crate::a2a_card::{admit, Floors, PinnedKey, Verified, MAX_PINS};
 use maos_domain::ports::io_subsystem::{HttpExchange, IoError, IoSubsystemPort};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
@@ -66,8 +69,10 @@ pub enum OutboundConfigError {
     DuplicatePeer,
     /// `card_url` is not an `http(s)` URL without userinfo or fragment.
     CardUrl,
-    /// The pinned key is not a public P-256 JWK.
+    /// A pinned key is not a public P-256 JWK with at most a UTC `retire_after`.
     Key,
+    /// No pinned key, more than three, or both `key` and `keys`.
+    Pins,
     /// The bearer holds a control character or is empty.
     Bearer,
 }
@@ -79,6 +84,7 @@ impl std::fmt::Display for OutboundConfigError {
             Self::DuplicatePeer => f.write_str("outbound peer name is duplicated"),
             Self::CardUrl => f.write_str("outbound card_url is invalid"),
             Self::Key => f.write_str("outbound pinned key is not a public P-256 JWK"),
+            Self::Pins => f.write_str("outbound peer needs `key` or one to three `keys`, not both"),
             Self::Bearer => f.write_str("outbound bearer is not usable"),
         }
     }
@@ -92,7 +98,8 @@ pub struct OutboundPeer {
     name: String,
     card_url: String,
     origin: Origin,
-    key: TrustedKey,
+    keys: Vec<PinnedKey>,
+    card_version: Option<String>,
     bearer: Option<String>,
 }
 
@@ -100,7 +107,7 @@ impl std::fmt::Debug for OutboundPeer {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("OutboundPeer")
             .field("name", &self.name)
-            .field("key", &self.key)
+            .field("keys", &self.keys)
             .finish_non_exhaustive()
     }
 }
@@ -114,11 +121,30 @@ impl OutboundPeer {
         key_jwk: &Value,
         bearer: Option<String>,
     ) -> Result<Self, OutboundConfigError> {
+        Self::pinned(name, card_url, std::slice::from_ref(key_jwk), bearer)
+    }
+
+    /// A peer with one to three pinned keys, each with an optional `retire_after`.
+    ///
+    /// # Errors
+    /// The first [`OutboundConfigError`] the inputs earn.
+    pub fn pinned(
+        name: &str,
+        card_url: &str,
+        key_jwks: &[Value],
+        bearer: Option<String>,
+    ) -> Result<Self, OutboundConfigError> {
         if !valid_id(name) {
             return Err(OutboundConfigError::PeerName);
         }
         let origin = Origin::of(card_url).ok_or(OutboundConfigError::CardUrl)?;
-        let key = TrustedKey::from_jwk(key_jwk).map_err(|_| OutboundConfigError::Key)?;
+        if key_jwks.is_empty() || key_jwks.len() > MAX_PINS {
+            return Err(OutboundConfigError::Pins);
+        }
+        let keys = key_jwks
+            .iter()
+            .map(|jwk| PinnedKey::parse(jwk).ok_or(OutboundConfigError::Key))
+            .collect::<Result<_, _>>()?;
         if bearer
             .as_deref()
             .is_some_and(|b| b.is_empty() || b.chars().any(|c| c.is_control() || c == ' '))
@@ -129,9 +155,17 @@ impl OutboundPeer {
             name: name.to_owned(),
             card_url: card_url.to_owned(),
             origin,
-            key,
+            keys,
+            card_version: None,
             bearer,
         })
+    }
+
+    /// Require exactly this `version` of the peer's card.
+    #[must_use]
+    pub fn with_card_version(mut self, version: Option<String>) -> Self {
+        self.card_version = version;
+        self
     }
 }
 
@@ -262,6 +296,8 @@ pub struct A2aOutbound {
     io: PolicedPort,
     sink: A2aVerdictSink,
     in_flight: AtomicUsize,
+    floors: Floors,
+    clock: Box<dyn Fn() -> i64 + Send + Sync>,
 }
 
 struct Slot<'a>(&'a AtomicUsize);
@@ -296,12 +332,15 @@ pub fn outbound_port(
 }
 
 impl A2aOutbound {
+    /// `floor_dir` holds the per-peer card floors (`<data root>/a2a/card-floor`).
+    ///
     /// # Errors
     /// [`OutboundConfigError::DuplicatePeer`] when two peers share a name.
     pub fn new(
         peers: Vec<OutboundPeer>,
         io: PolicedPort,
         sink: A2aVerdictSink,
+        floor_dir: std::path::PathBuf,
     ) -> Result<Self, OutboundConfigError> {
         let mut by_name = BTreeMap::new();
         for peer in peers {
@@ -314,7 +353,23 @@ impl A2aOutbound {
             io,
             sink,
             in_flight: AtomicUsize::new(0),
+            floors: Floors::new(floor_dir),
+            clock: Box::new(|| {
+                // Before 1970 no key is retired; a clock that far wrong fails every TLS peer first.
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map_or(0, |since| {
+                        i64::try_from(since.as_secs()).unwrap_or(i64::MAX)
+                    })
+            }),
         })
+    }
+
+    /// Replace the Host clock that key retirement is read by (tests).
+    #[must_use]
+    pub fn with_clock(mut self, clock: impl Fn() -> i64 + Send + Sync + 'static) -> Self {
+        self.clock = Box::new(clock);
+        self
     }
 
     fn slot(&self) -> Option<Slot<'_>> {
@@ -328,15 +383,22 @@ impl A2aOutbound {
 
     /// Fetch the configured card, verify it, pick its interface; journal ONE verdict.
     /// Returns the interface URL and the verifying `kid`.
+    // maos-control: a2a_card_admit
     fn verified_interface(&self, peer: &OutboundPeer) -> Result<(String, String), Refusal> {
-        let verdict = |kid: Option<String>, code: &'static str| {
+        let record = |kid: Option<String>, code: &'static str, changed: Option<String>| {
             (self.sink)(&A2aCardVerdict {
                 peer: peer.name.clone(),
                 kid,
                 verdict: code,
+                changed_card_sha256: changed,
             })
             .then_some(())
             .ok_or(Refusal::Card("card_verdict_not_recorded"))
+        };
+        let verdict = |kid: Option<String>, code: &'static str| record(kid, code, None);
+        let refused = |kid: Option<String>, code: &'static str| match verdict(kid, code) {
+            Ok(()) => Refusal::Card(code),
+            Err(not_recorded) => not_recorded,
         };
         let bytes = match self.io.http_get(&peer.card_url) {
             Ok(bytes) if bytes.len() <= MAX_BODY_BYTES => bytes,
@@ -354,14 +416,29 @@ impl A2aOutbound {
                 });
             }
         };
-        let (card, kid) = match verify_card_json(&bytes, std::slice::from_ref(&peer.key)) {
-            Ok(verified) => verified,
-            Err(error) => {
-                let code = jws_code(error);
-                verdict(None, code)?;
-                return Err(Refusal::Card(code));
-            }
+        let now = (self.clock)();
+        let Ok(card) = parse_strict_json(&bytes) else {
+            return Err(refused(None, "card_malformed"));
         };
+        if let Err(error) = signature_entries(&card) {
+            return Err(refused(None, jws_code(error)));
+        }
+        let pins: Vec<&PinnedKey> = peer.keys.iter().filter(|pin| !pin.retired(now)).collect();
+        if pins.is_empty() {
+            return Err(refused(None, "card_key_retired"));
+        }
+        let trusted: Vec<&TrustedKey> = pins.iter().map(|pin| &pin.key).collect();
+        let verified = verify_card_by(&card, &trusted)
+            .and_then(|kids| signing_payload(&card).map(|payload| (kids, payload)));
+        let (kids, payload) = match verified {
+            Ok(verified) => verified,
+            Err(error) => return Err(refused(None, jws_code(error))),
+        };
+        let only_retiring = pins
+            .iter()
+            .filter(|pin| kids.iter().any(|kid| kid == pin.key.kid()))
+            .all(|pin| pin.retire_after.is_some());
+        let kid = kids[0].clone();
         let interface = card
             .get("supportedInterfaces")
             .and_then(Value::as_array)
@@ -375,16 +452,30 @@ impl A2aOutbound {
                 })
             });
         let Some(interface) = interface else {
-            verdict(Some(kid), "card_interface_missing")?;
-            return Err(Refusal::Card("card_interface_missing"));
+            return Err(refused(Some(kid), "card_interface_missing"));
         };
         // The signature binds the card, not where it was fetched from: a card signed by the
         // pinned key must still not send us to another origin than the configured one.
         if Origin::of(interface).as_ref() != Some(&peer.origin) {
-            verdict(Some(kid), "card_origin_mismatch")?;
-            return Err(Refusal::Card("card_origin_mismatch"));
+            return Err(refused(Some(kid), "card_origin_mismatch"));
         }
-        verdict(Some(kid.clone()), "verified")?;
+        // The floor is raised durably here, before the row that says `verified`.
+        let changed = match admit(
+            &self.floors,
+            &Verified {
+                peer: &peer.name,
+                card: &card,
+                payload: &payload,
+                kid: &kid,
+                only_retiring,
+                card_version: peer.card_version.as_deref(),
+            },
+            now,
+        ) {
+            Ok(changed) => changed,
+            Err(code) => return Err(refused(Some(kid), code)),
+        };
+        record(Some(kid.clone()), "verified", changed)?;
         Ok((interface.to_owned(), kid))
     }
 

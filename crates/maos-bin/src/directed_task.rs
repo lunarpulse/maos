@@ -24,7 +24,9 @@ use std::time::Duration;
 
 mod acceptance;
 mod erasure;
+mod outside;
 mod recovery;
+pub use outside::{HistoryUnreadable, Outside, OutsideError, SpiritHold};
 
 pub use acceptance::Reconciled;
 pub use erasure::{erase_offline, ErasureReport};
@@ -48,6 +50,10 @@ pub const ACTOR_LEGACY: &str = "legacy-unattributed";
 pub const ORIGIN_A2A: &str = "a2a";
 /// The intent a peer task is consented under, and its frame's intent lineage (D-23-5-11 A).
 pub const INTENT_A2A_SEND: &str = "a2a-task:send";
+/// The origin of a task an MCP caller submitted (Story 39.5).
+pub const ORIGIN_MCP: &str = "mcp";
+/// The intent that becomes the lineage of an MCP caller's turn.
+pub const INTENT_MCP_RUN: &str = "mcp-task:run";
 
 /// Who submits a task: the operator's door (by the authenticated principal's tagged key), or an
 /// authenticated peer (by operator name).
@@ -55,6 +61,8 @@ pub const INTENT_A2A_SEND: &str = "a2a-task:send";
 enum Submitter<'a> {
     Door(&'a str),
     Peer(&'a str),
+    /// An authenticated MCP caller: a peer in every bound and in how its turn is authored.
+    Caller(&'a str),
 }
 
 impl<'a> Submitter<'a> {
@@ -62,13 +70,14 @@ impl<'a> Submitter<'a> {
         match self {
             Self::Door(_) => ORIGIN_DOOR,
             Self::Peer(_) => ORIGIN_A2A,
+            Self::Caller(_) => ORIGIN_MCP,
         }
     }
 
     fn actor(self) -> &'a str {
         match self {
             Self::Door(actor) => actor,
-            Self::Peer(peer) => peer,
+            Self::Peer(peer) | Self::Caller(peer) => peer,
         }
     }
 
@@ -76,7 +85,17 @@ impl<'a> Submitter<'a> {
         match self {
             Self::Door(_) => Scope::Door,
             Self::Peer(_) => Scope::A2a,
+            Self::Caller(_) => Scope::Mcp,
         }
+    }
+}
+
+/// The intent an outside origin's turn carries; `None` for the operator's own door.
+fn outside_intent(origin: &str) -> Option<&'static str> {
+    match origin {
+        ORIGIN_A2A => Some(INTENT_A2A_SEND),
+        ORIGIN_MCP => Some(INTENT_MCP_RUN),
+        _ => None,
     }
 }
 
@@ -94,6 +113,9 @@ pub struct TaskLimits {
     pub a2a_peer: usize,
     /// Queued and running `a2a` tasks across the Host (a quarter of `host`).
     pub a2a_host: usize,
+    /// Story 39.5 — queued and running `mcp` tasks per caller, and across the Host.
+    pub mcp_caller: usize,
+    pub mcp_host: usize,
     // The per-Spirit room of `a2a` tasks is not a field: it is half of `per_spirit` (no
     // floor), see `TaskLimits::a2a_spirit_room`, so the rest of an exposed Spirit's queue is
     // always the operator door's (D-23-5-22 A).
@@ -107,6 +129,8 @@ impl Default for TaskLimits {
             orphan_grace: Duration::from_secs(2),
             a2a_peer: 8,
             a2a_host: 128,
+            mcp_caller: 8,
+            mcp_host: 128,
         }
     }
 }
@@ -123,15 +147,17 @@ impl TaskLimits {
 
     fn store_limits(&self, who: Submitter<'_>) -> Limits {
         let count = |n: usize| Some(u64::try_from(n).unwrap_or(u64::MAX));
+        let outside = match who {
+            Submitter::Door(_) => None,
+            Submitter::Peer(_) => Some((self.a2a_peer, self.a2a_host)),
+            Submitter::Caller(_) => Some((self.mcp_caller, self.mcp_host)),
+        };
         Limits {
             spirit_queued: count(self.per_spirit),
             host_active: count(self.host),
-            a2a_spirit_active: matches!(who, Submitter::Peer(_))
-                .then(|| u64::try_from(self.a2a_spirit_room()).unwrap_or(u64::MAX)),
-            a2a_peer_active: matches!(who, Submitter::Peer(_))
-                .then(|| u64::try_from(self.a2a_peer).unwrap_or(u64::MAX)),
-            a2a_host_active: matches!(who, Submitter::Peer(_))
-                .then(|| u64::try_from(self.a2a_host).unwrap_or(u64::MAX)),
+            peer_spirit_active: outside.and_then(|_| count(self.a2a_spirit_room())),
+            peer_active: outside.and_then(|(actor, _)| count(actor)),
+            peer_host_active: outside.and_then(|(_, host)| count(host)),
         }
     }
 }
@@ -462,6 +488,20 @@ pub trait TaskHost: Send + Sync {
     fn halt_since(&self, spirit_id: &str, since_ns: u64) -> Option<TaskHalt>;
     /// The durable resolution of the halt `halt_id` (`terminated`, `resumed` or `overridden`), read from the decision
     /// row; `None` when there is none, or for a host with no decision log.
+    fn halt_history(
+        &self,
+        halt_id: &str,
+    ) -> Result<Option<&'static str>, outside::HistoryUnreadable> {
+        Ok(self.halt_decision(halt_id))
+    }
+    /// Since when the registry has held `halt_id` pending; `None` when it does not hold it so.
+    fn halt_pending_since(&self, _halt_id: &str) -> Option<u64> {
+        None
+    }
+    /// The pending halt or approval of `spirit_id`, which its queued and running tasks wait behind.
+    fn spirit_hold(&self, _spirit_id: &str) -> Option<outside::SpiritHold> {
+        None
+    }
     fn halt_decision(&self, _halt_id: &str) -> Option<&'static str> {
         None
     }
@@ -627,7 +667,8 @@ pub struct DirectedTasks {
 /// that was begun for it.
 struct Dispatch {
     text: String,
-    peer: Option<String>,
+    /// The outside actor and the intent its turn carries.
+    peer: Option<(String, &'static str)>,
     attempt: maos_task_store::Attempt,
 }
 
@@ -1061,6 +1102,29 @@ impl DirectedTasks {
         )
     }
 
+    /// Story 39.5 — accept, journal and queue one task for an authenticated MCP caller. `key` is the caller's
+    /// idempotency key, scoped to (caller, Spirit).
+    ///
+    /// # Errors
+    /// As [`Self::accept_peer`].
+    pub fn accept_caller(
+        &self,
+        caller: &str,
+        spirit_id: &str,
+        text: &str,
+        key: &str,
+    ) -> Result<Accepted, AcceptError> {
+        self.accept_as(
+            Submitter::Caller(caller),
+            spirit_id,
+            text,
+            Some(key),
+            None,
+            None,
+            true,
+        )
+    }
+
     // maos-control: task_idempotency
     #[allow(clippy::too_many_arguments)]
     fn accept_as(
@@ -1086,7 +1150,7 @@ impl DirectedTasks {
                 return Err(AcceptError::NotDirectable);
             };
             slot.runner
-                .class_for(spirit_id, matches!(who, Submitter::Peer(_)), text)
+                .class_for(spirit_id, !matches!(who, Submitter::Door(_)), text)
                 .id
         };
         let operation = operation_id.map_or_else(
@@ -1225,6 +1289,21 @@ impl DirectedTasks {
         Ok(self
             .get(task_id)?
             .filter(|record| record.origin == ORIGIN_A2A && record.actor == peer))
+    }
+
+    /// Story 39.7 — one task, only if it is an `mcp` task of `caller`, read by (origin, actor) as
+    /// [`Self::get_for_peer`] does.
+    ///
+    /// # Errors
+    /// As [`Self::get`].
+    pub fn get_for_caller(
+        &self,
+        caller: &str,
+        task_id: &str,
+    ) -> Result<Option<TaskRecord>, StoreError> {
+        Ok(self
+            .get(task_id)?
+            .filter(|record| record.origin == ORIGIN_MCP && record.actor == caller))
     }
 
     /// `peer`'s own `a2a` tasks, newest first (end time, else accept time, then id).
@@ -1382,14 +1461,9 @@ impl DirectedTasks {
                 class: &class,
             };
             let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match &peer {
-                Some(peer) => runner.run_peer_attempt(
-                    &context,
-                    &text,
-                    &PeerTask {
-                        peer,
-                        intent: INTENT_A2A_SEND,
-                    },
-                ),
+                Some((peer, intent)) => {
+                    runner.run_peer_attempt(&context, &text, &PeerTask { peer, intent })
+                }
                 None => runner.run_attempt(&context, &text, assertion.as_ref()),
             }))
             .unwrap_or_else(|_| {
@@ -1489,7 +1563,7 @@ impl DirectedTasks {
             slot.queue.pop_front();
         }
         slot.running = Some(task_id.to_owned());
-        let peer = (view.origin == ORIGIN_A2A).then_some(view.actor);
+        let peer = outside_intent(&view.origin).map(|intent| (view.actor, intent));
         Some(Dispatch {
             text,
             peer,
@@ -1573,11 +1647,11 @@ impl DirectedTasks {
                     .store()
                     .ok()
                     .and_then(|store| store.task(task_id).ok().flatten())
-                    .is_some_and(|view| view.origin == ORIGIN_A2A);
+                    .is_some_and(|view| outside_intent(&view.origin).is_some());
                 if is_peer {
                     // A peer's task never prints the Spirit id or the runner's detail.
                     eprintln!(
-                        "maos: a2a task {task_id} gave no answer: {}",
+                        "maos: outside task {task_id} gave no answer: {}",
                         run_failure.reason
                     );
                 } else {
@@ -2057,16 +2131,19 @@ impl TaskLog {
         self.try_orphan_row(task_id).unwrap_or(false)
     }
 
-    /// The legacy scan (Story 43.3): every task an older binary (or the previous run) accepted
-    /// after log row `after_rowid`, and the door keys that named them. Rows are read in insertion
-    /// order, a page at a time; nothing is written. The door keys survive in the log only as the
-    /// SHA-256 of the key ([`ask_replay_key`]), on the `task.key.*` rows and the first
+    /// The legacy scan (Story 43.3): every task an older binary accepted after log row
+    /// `after_rowid`, and the door keys that named them. An acceptance row this Host wrote is known
+    /// by its frame id, which is derived from the task id; an older binary's is random. The Host's
+    /// own tasks are skipped: the store is their authority, and one it no longer holds has expired.
+    /// Rows are read in insertion order, a page at a time; nothing is written. The door keys
+    /// survive in the log only as the SHA-256 of the key ([`ask_replay_key`]), on the `task.key.*` rows and the first
     /// `operator.ask.*` completion row of an accept.
     ///
     /// # Errors
     /// The log cannot be read: whether a task was accepted is then unknown and the import must not
     /// run (absence is never inferred from a failed read).
     pub fn legacy_scan(&self, after_rowid: i64) -> Result<LegacyScan, String> {
+        use maos_iac::adapter::transparency_log::{task_event_frame_id, TaskEventKind};
         use maos_kernel_core::iac::transparency_log::{FrameFilter, FrameKind};
         const PAGE: usize = 500;
         let mut scan = LegacyScan {
@@ -2095,7 +2172,9 @@ impl TaskLog {
                     .and_then(|rest| rest.strip_suffix(":accepted"))
                     .filter(|id| !id.is_empty() && !id.contains(':') && !id.starts_with("key."))
                 {
-                    scan.accepted.push(id.to_owned());
+                    if row.frame_id != task_event_frame_id(id, TaskEventKind::Accepted) {
+                        scan.accepted.push(id.to_owned());
+                    }
                     continue;
                 }
                 let is_key_row =
@@ -2213,6 +2292,7 @@ pub struct KernelTaskHost {
     capability: Arc<maos_kernel_core::api::CapabilityRegistryAdapter>,
     halt_registry: Arc<maos_kernel_core::halt::HaltRegistry>,
     log: TaskLog,
+    approvals: std::sync::OnceLock<Arc<crate::approval_hold::ApprovalHold>>,
 }
 
 impl KernelTaskHost {
@@ -2227,7 +2307,13 @@ impl KernelTaskHost {
             capability,
             halt_registry,
             log: TaskLog::new(log),
+            approvals: std::sync::OnceLock::new(),
         })
+    }
+
+    /// The native approvals, so a Spirit that waits for one reads as held.
+    pub fn set_approvals(&self, approvals: Arc<crate::approval_hold::ApprovalHold>) {
+        let _ = self.approvals.set(approvals);
     }
 
     fn pid(&self, spirit_id: &str) -> u32 {
@@ -2304,18 +2390,67 @@ impl TaskHost for KernelTaskHost {
     }
 
     fn halt_decision(&self, halt_id: &str) -> Option<&'static str> {
+        self.halt_history(halt_id).ok().flatten()
+    }
+
+    fn halt_history(
+        &self,
+        halt_id: &str,
+    ) -> Result<Option<&'static str>, outside::HistoryUnreadable> {
         match self.log.halt_decision(halt_id) {
-            Ok(Some(label)) => match label.as_str() {
+            Ok(label) => Ok(label.and_then(|label| match label.as_str() {
                 "provided_context" => Some("resumed"),
                 "accepted_halt" => Some("terminated"),
                 "authorized_override" => Some("overridden"),
                 _ => None,
-            },
-            Ok(None) => None,
+            })),
             Err(error) => {
                 eprintln!("maos: the decision of a halt could not be read ({error})");
-                None
+                Err(outside::HistoryUnreadable)
             }
         }
+    }
+
+    fn halt_pending_since(&self, halt_id: &str) -> Option<u64> {
+        let halt_id = maos_domain::halt::HaltId::new(halt_id).ok()?;
+        (self.halt_registry.lookup_state(&halt_id)
+            == Some(maos_domain::halt::HaltState::PendingResolution))
+        .then(|| {
+            self.halt_registry
+                .lookup_pending_metadata(&halt_id)
+                .map_or(0, |metadata| metadata.fired_ns)
+        })
+    }
+
+    fn spirit_hold(&self, spirit_id: &str) -> Option<outside::SpiritHold> {
+        let pid = self.scheduler.resolve_pid(spirit_id)?;
+        let halted = self
+            .halt_registry
+            .halt_metadata_for_spirit(pid, 0)
+            .into_iter()
+            .filter(|(id, _)| {
+                self.halt_registry.lookup_state(id)
+                    == Some(maos_domain::halt::HaltState::PendingResolution)
+            })
+            .map(|(_, metadata)| metadata.fired_ns)
+            .min();
+        if let Some(since_ns) = halted {
+            return Some(outside::SpiritHold {
+                block: maos_reach::Block::Halt,
+                since_ns: Some(since_ns),
+            });
+        }
+        let target = format!("spirit:{spirit_id}");
+        let waiting = match self.approvals.get()?.pending() {
+            Ok(pending) => pending.iter().any(|approval| approval.target == target),
+            Err(error) => {
+                eprintln!("maos: the pending approvals could not be read ({error})");
+                false
+            }
+        };
+        waiting.then_some(outside::SpiritHold {
+            block: maos_reach::Block::Approval,
+            since_ns: None,
+        })
     }
 }

@@ -1,0 +1,43 @@
+{
+  "caller": null,
+  "case": "caller_name_on_both_faces",
+  "clause": "contract authority.names (host_config_mcp)",
+  "config": {
+    "a2a": {
+      "callers": [
+        {
+          "name": "acme"
+        }
+      ]
+    },
+    "mcp": {
+      "callers": [
+        {
+          "grants": [
+            "writer"
+          ],
+          "name": "acme"
+        }
+      ],
+      "exposed_aliases": [
+        "writer",
+        "reader"
+      ],
+      "origin_allow": [],
+      "public_url": "https://host.example:8443"
+    }
+  },
+  "face": "mcp",
+  "request": null,
+  "server": {
+    "exposed_aliases": [
+      "writer",
+      "reader"
+    ],
+    "origin_allow": [],
+    "public_url": "https://host.example:8443"
+  },
+  "setup": {
+    "tasks": []
+  }
+}

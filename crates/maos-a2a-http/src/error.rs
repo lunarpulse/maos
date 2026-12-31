@@ -17,6 +17,8 @@ pub enum A2aError {
     TaskNotCancelable,
     PushNotificationNotSupported,
     UnsupportedOperation,
+    /// A follow-up message named a task (E39): the Host's operator alone can act on a held task.
+    HeldForOperator,
     ContentTypeNotSupported,
     InvalidAgentResponse,
     ExtendedCardNotConfigured,
@@ -40,7 +42,7 @@ impl A2aError {
             Self::TaskNotFound => -32001,
             Self::TaskNotCancelable => -32002,
             Self::PushNotificationNotSupported => -32003,
-            Self::UnsupportedOperation => -32004,
+            Self::UnsupportedOperation | Self::HeldForOperator => -32004,
             Self::ContentTypeNotSupported => -32005,
             Self::InvalidAgentResponse => -32006,
             Self::ExtendedCardNotConfigured => -32007,
@@ -62,6 +64,9 @@ impl A2aError {
             Self::TaskNotCancelable => "task cannot be canceled",
             Self::PushNotificationNotSupported => "push notifications are not supported",
             Self::UnsupportedOperation => "operation is not supported",
+            Self::HeldForOperator => {
+                "this task is held for the Host's operator; a reply cannot release it"
+            }
             Self::ContentTypeNotSupported => "content type is not supported",
             Self::InvalidAgentResponse => "invalid agent response",
             Self::ExtendedCardNotConfigured => "extended agent card is not configured",

@@ -1,0 +1,24 @@
+{
+  "card": "{\"name\":\"Peer Agent\",\"description\":\"A peer agent used by the golden card cases\",\"supportedInterfaces\":[{\"url\":\"https://peer.example:8443/a2a\",\"protocolBinding\":\"JSONRPC\",\"protocolVersion\":\"1.0\"}],\"version\":\"1.2.3\",\"capabilities\":{\"streaming\":false,\"pushNotifications\":false,\"extendedAgentCard\":false},\"defaultInputModes\":[\"text/plain\"],\"defaultOutputModes\":[\"text/plain\"],\"skills\":[{\"id\":\"echo\",\"name\":\"Echo\",\"description\":\"Returns the text it receives\",\"tags\":[\"echo\"]}],\"signatures\":[{\"protected\":\"eyJhbGciOiJFUzI1NiIsInR5cCI6IkpPU0UiLCJraWQiOiJlWGRiMEM3TW5nZDB1Q2l0SVl2LU8tMXllNDFEVW1CUUY3UzVHSDl6eGlvIn0\",\"signature\":\"Lsj-IoUUa46g1ij_Hs1IwGzNvpKJafUecqI8oCj3O6BfC2JCGHogxPGOj3e2Bzuw8lVKLyiBEV1_BFSOjaykWg\"},{\"protected\":\"eyJhbGciOiJFUzI1NiIsInR5cCI6IkpPU0UiLCJraWQiOiJqaUI4NXp1Z1I0WG9La19XLVNZcnFGOGRmNVliZ3lkbFAwcE9IeEFjLXRnIn0\",\"signature\":\"z5oiD17dzvGlAMQxZiJ1740amlBXqwi1hRDKoJkdN4tuLT98Il7Jifzv3xOQDHqWbltHljE252KFAWhkCf6RnA\"},{\"protected\":\"eyJhbGciOiJFUzI1NiIsInR5cCI6IkpPU0UiLCJraWQiOiJtelJKUXN1OE1NRk5zdEN3TGF3R2FPM1JQOVV6QWxBak9iRWZpZ2J3alRFIn0\",\"signature\":\"alXoooqd6gZvEewALLCe5eOC8MeEgNfqvRVmYAlr-gPAEEMMK93BUc-2P01NWfMz9rs1zBjtl_jF0rWNmlkRtA\"},{\"protected\":\"eyJhbGciOiJFUzI1NiIsInR5cCI6IkpPU0UiLCJraWQiOiJKRDBOR3NoXzFJUllEcU1PWW1UZV94OTdFc1lwZDlMalFYSzZ3V1BMSk1VIn0\",\"signature\":\"8v6CMR1Ytm_wv1iG1jNZn08c07PIIxpC1x2-JnusfE_YtStSOFCqOxWt82nZEToa_VI7-3BCbTVgrALi84Ri1g\"},{\"protected\":\"eyJhbGciOiJFUzI1NiIsInR5cCI6IkpPU0UiLCJraWQiOiJyN2ZsRUdjR21VRVZoajdodjVRZ1pyRC1YWU9mMDREdlI0SUNrQ21YLWhBIn0\",\"signature\":\"idFmrLVYMuHfUX7NhixcYrPxU053lrR0wK1M_iobey6eH4pknnMeSX5I6qVz--D87cExvZcB4TNXwUBjJjDBQA\"}]}",
+  "case": "five_signatures",
+  "clause": "contract card.verify",
+  "etag": null,
+  "floor": null,
+  "floor_writable": true,
+  "now": "2026-12-29T00:00:00Z",
+  "peer": {
+    "card_version": null,
+    "keys": [
+      {
+        "jwk": {
+          "crv": "P-256",
+          "kty": "EC",
+          "x": "hcooulqowmbIVzDRept-Co2mjPTlj3ZV_Y8ZVgMaPDI",
+          "y": "wtwblxLeJxhu4AfEEZX7QF2Lm_MBsZfGjNkIFWJz-3I"
+        },
+        "retire_after": null
+      }
+    ],
+    "origin": "https://peer.example:8443"
+  }
+}

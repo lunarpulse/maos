@@ -1,0 +1,27 @@
+{
+  "body_absent": [
+    "error",
+    "result.task",
+    "result.content",
+    "result.isError",
+    "result.result",
+    "result.error",
+    "result.inputRequests",
+    "result.requestState"
+  ],
+  "body_subset": {
+    "id": 1,
+    "jsonrpc": "2.0",
+    "result": {
+      "pollIntervalMs": 1000,
+      "resultType": "task",
+      "status": "working",
+      "ttlMs": 2592000000
+    }
+  },
+  "headers": {
+    "Content-Type": "application/json"
+  },
+  "status": 200,
+  "tasks_created": 1
+}

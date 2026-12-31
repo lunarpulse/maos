@@ -1,0 +1,37 @@
+name: reach-card-gate
+
+# Epic 39 story 39.4: a card this Host signs verifies in the reference SDK (pinned by hash) and in the
+# standard-library verifier.
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - crates/maos-a2a-http/**
+      - crates/maos-bin/src/a2a_card_issue.rs
+      - crates/maos-bin/tests/a2a_card_issue_39_4.rs
+      - tools/verify-agent-card/**
+      - .github/workflows/reach-card-gate.yml
+
+permissions:
+  contents: read
+
+jobs:
+  sdk:
+    name: the Host's card verifies in a2a-sdk
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - name: Sign a card with a staged key
+        env:
+          REACH_CARD_OUT: ${{ runner.temp }}/reach-card
+        run: cargo test --locked -p maos-bin --test a2a_card_issue_39_4 a_card_with_a_staged_key
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - name: Verify it with the pinned SDK and the standard-library verifier
+        run: |
+          set -euo pipefail
+          python3 -m venv "$RUNNER_TEMP/sdk"
+          "$RUNNER_TEMP/sdk/bin/pip" install --require-hashes -r tools/verify-agent-card/requirements-sdk.txt
+          "$RUNNER_TEMP/sdk/bin/python" tools/verify-agent-card/sdk_gate.py "$RUNNER_TEMP/reach-card"

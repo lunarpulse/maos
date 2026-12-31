@@ -1,0 +1,11 @@
+{
+  "body_absent": [
+    "result"
+  ],
+  "body_subset": null,
+  "headers": {
+    "WWW-Authenticate": "present"
+  },
+  "status": 401,
+  "tasks_created": 0
+}

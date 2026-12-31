@@ -425,6 +425,22 @@ impl Claims {
         for (key, value) in self.extra {
             if let Some(s) = value.as_str() {
                 attributes.entry(key).or_insert_with(|| s.to_string());
+            } else if key == "scp" {
+                // Story 39.6 — some issuers send the scopes as an array: joined as the `scope` string is written.
+                // An array holding anything but non-empty strings without spaces grants nothing.
+                let joined = value.as_array().and_then(|scopes| {
+                    scopes
+                        .iter()
+                        .map(|scope| {
+                            scope
+                                .as_str()
+                                .filter(|s| !s.is_empty() && !s.contains(char::is_whitespace))
+                        })
+                        .collect::<Option<Vec<_>>>()
+                });
+                if let Some(joined) = joined {
+                    attributes.entry(key).or_insert_with(|| joined.join(" "));
+                }
             }
         }
         Ok(AuthenticatedPrincipal {

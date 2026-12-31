@@ -1,0 +1,12 @@
+{
+  "assert": "tool_list_excludes",
+  "case": "tool_list_has_no_halt_or_budget_verb",
+  "clause": "contract authority.structure_rules[1]",
+  "names": [
+    "accept",
+    "budget",
+    "override",
+    "resolve",
+    "revoke"
+  ]
+}

@@ -15,22 +15,11 @@
 //! `a2a` and actor = the peer name, carry no assertion, are bounded by their own quotas, and
 //! are read back only by the peer that submitted them ([`DirectedTasks::get_for_peer`]).
 
-use crate::directed_task::{AcceptError, Accepted, DirectedTasks, TaskRecord};
+use crate::directed_task::{AcceptError, Accepted, DirectedTasks, Outside, TaskRecord};
 use crate::host_a2a::{A2aHostConfig, INTENT_CANCEL, INTENT_READ, INTENT_SEND, PEER_INTENTS};
+use crate::reach_authority::{ReachAuthority, ReachFace};
 use maos_a2a_core::cohort::ConsentRuptureSink;
-use maos_a2a_core::{
-    A2ARouterCore, ConsentAllowlists, ConsentRefusalKind, ExternalPeerConsent, InMemoryTofuPinStore,
-};
-use maos_domain::frame::{
-    ConsentEnvelope, ConsentRecall, FrameAddress, FramePayload, IacFrame, PosturePreferences,
-    TaskAssignPayload,
-};
-use maos_domain::invariants::i1::IntentClass;
-use maos_domain::invariants::i13::IntentLineage;
-use maos_domain::invariants::i3::FrameOrigin;
-use maos_domain::invariants::i8::A2AIntent;
-use maos_spirit_abi::identity::{FrameKind, HostId, SpiritId};
-use smallvec::smallvec;
+use maos_a2a_core::{ConsentAllowlists, ConsentRefusalKind};
 use std::sync::Arc;
 
 /// Why the authority refused. None of these minted a task id.
@@ -76,7 +65,7 @@ pub enum CancelOutcome {
 
 pub struct A2aAuthority {
     config: Arc<A2aHostConfig>,
-    core: A2ARouterCore,
+    reach: ReachAuthority,
     tasks: Arc<DirectedTasks>,
 }
 
@@ -89,12 +78,9 @@ impl A2aAuthority {
         tasks: Arc<DirectedTasks>,
         rupture: Arc<dyn ConsentRuptureSink>,
     ) -> Self {
-        // No cohort peer is configured: the external entry needs neither peers nor pins.
-        let core = A2ARouterCore::new(Vec::new(), Arc::new(InMemoryTofuPinStore::new()));
-        core.install_rupture_sink(rupture).await;
         Self {
             config,
-            core,
+            reach: ReachAuthority::new(rupture).await,
             tasks,
         }
     }
@@ -139,17 +125,10 @@ impl A2aAuthority {
                 accept_allowlist: Vec::new(),
             },
         };
-        let frame = consent_frame(peer, alias, intent);
-        self.core
-            .admit_external(
-                ExternalPeerConsent {
-                    peer,
-                    allowlists: &allowlists,
-                },
-                &frame,
-            )
+        self.reach
+            .admit(ReachFace::A2a, peer, alias, &allowlists, intent)
             .await
-            .map_err(|refusal| AuthorityRefusal::Consent(refusal.kind))?;
+            .map_err(AuthorityRefusal::Consent)?;
         // Consent passed, so the peer holds a grant on `alias`, which is exposed.
         let spirit = spirit.ok_or(AuthorityRefusal::Consent(ConsentRefusalKind::Denied))?;
         Ok(Authorized {
@@ -261,6 +240,33 @@ impl A2aAuthority {
         })
     }
 
+    /// The word of a task one of the reads above returned (ownership is theirs to check).
+    ///
+    /// # Errors
+    /// `StoreUnavailable` when the store or the halt history cannot answer, or a terminal word cannot be settled.
+    pub fn word(&self, task_id: &str) -> Result<Outside, AuthorityRefusal> {
+        match self.tasks.outside(task_id) {
+            Ok(Some(outside)) => Ok(outside),
+            Ok(None) => Err(AuthorityRefusal::StoreUnavailable),
+            Err(error) => {
+                eprintln!("maos: the outside word of task {task_id} cannot be told: {error:?}");
+                Err(AuthorityRefusal::StoreUnavailable)
+            }
+        }
+    }
+
+    /// [`Self::word`] with the record read after it ([`DirectedTasks::told`]).
+    ///
+    /// # Errors
+    /// `StoreUnavailable`.
+    pub fn told(&self, task_id: &str) -> Result<(TaskRecord, Outside), AuthorityRefusal> {
+        self.tasks
+            .told(task_id)
+            .ok()
+            .flatten()
+            .ok_or(AuthorityRefusal::StoreUnavailable)
+    }
+
     #[cfg(feature = "online-adapters")]
     pub(crate) fn peer_completed(&self) -> &tokio::sync::Notify {
         self.tasks.peer_completed()
@@ -278,53 +284,4 @@ fn is_alias(alias: &str) -> bool {
         && alias
             .chars()
             .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
-}
-
-/// The consent subject of one request: a peer-authored frame from the peer to the PUBLIC
-/// alias (never the Spirit id), carrying only the intent. No request text is ever in it, so
-/// the rupture row of a denial holds the peer name, the alias and the intent only.
-fn consent_frame(peer: &str, alias: &str, intent: &'static str) -> IacFrame {
-    let from = FrameAddress {
-        spirit_id: SpiritId::from(peer),
-        host_id: Some(HostId(format!("a2a:{peer}"))),
-        role: None,
-    };
-    let now_ns = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_nanos() as u64;
-    IacFrame {
-        frame_id: ulid::Ulid::new().to_bytes(),
-        timestamp_ns: now_ns,
-        logical_clock: 0,
-        from: from.clone(),
-        to: smallvec![FrameAddress {
-            spirit_id: SpiritId::from(alias),
-            host_id: None,
-            role: None,
-        }],
-        kind: FrameKind::TaskAssign,
-        intent: if intent == INTENT_READ {
-            IntentClass::Readonly
-        } else {
-            IntentClass::Standard
-        },
-        payload: FramePayload::TaskAssign(TaskAssignPayload {
-            goal: intent.to_owned(),
-            scope: Vec::new(),
-            success_criteria: String::new(),
-            posture_preferences: PosturePreferences::default(),
-            prior_distillate_ref: None,
-        }),
-        auto_marker: FrameOrigin::SpiritAuto,
-        consent_envelope: Some(ConsentEnvelope {
-            consent_id: ulid::Ulid::new().to_bytes(),
-            granter: from,
-            timestamp_ns: now_ns,
-            intent_class: Some(A2AIntent::new(intent)),
-            valid_until_ns: None,
-            recall: ConsentRecall::Full,
-        }),
-        intent_lineage: IntentLineage::new(vec![A2AIntent::new(intent)]),
-    }
 }

@@ -347,7 +347,7 @@ maos/
 
 ## The workspace: crates and Spirits
 
-A Cargo workspace of **64 members** on Rust **1.88 (stable)**.
+A Cargo workspace of **65 members** on Rust **1.88 (stable)**.
 
 ### Kernel & substrate crates
 
@@ -364,6 +364,7 @@ A Cargo workspace of **64 members** on Rust **1.88 (stable)**.
 | `maos-persistence` | Storage adapters for journal, transparency log, memory tiers |
 | `maos-secrets` | OS keyring & secret-provider adapters (NFR-Sec-16) |
 | `maos-manifest` | Spirit manifest parsing and validation |
+| `maos-reach` | Pure outside words — what an A2A or MCP caller is told about a task |
 | `maos-compliance` | ComplianceClaim semantic evaluator + execution-context drift |
 | `maos-control` | `maosctl` orchestration & Host-management primitives |
 

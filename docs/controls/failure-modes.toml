@@ -187,6 +187,167 @@ holds = []
 owner = "E35"
 
 [[control]]
+id = "a2a_card_admit"
+title = "Peer Agent Card admission"
+guards = "No A2A operation is sent to an outbound peer unless its card is verified by a pinned key that has not retired (a2a_outbound.rs), over the specification's signed form, at the configured origin and, where configured, the exact card_version."
+failure_mode = "closed"
+undecidable = "A card that cannot be parsed, verified or recorded refuses the operation with its code; an unrecorded verdict is card_verdict_not_recorded and nothing is sent."
+codes = [
+  "card_key_retired",
+  "card_signature_invalid",
+  "card_key_unknown",
+  "card_header_untrusted",
+  "card_version_mismatch",
+]
+tests = [
+  "crates/maos-bin/tests/a2a_card_39_3.rs::every_frozen_card_case_is_judged_as_recorded",
+  "crates/maos-bin/tests/a2a_card_39_3.rs::a_member_the_table_does_not_know_is_signed",
+]
+fault_injection = []
+holds = []
+owner = "E39"
+
+[[control]]
+id = "a2a_card_floor"
+title = "Peer Agent Card floor"
+guards = "A card with the MAOS epoch never goes back behind the per-peer floor file, raised durably before the verdict says verified; a key with retire_after never raises it (a2a_card.rs)."
+failure_mode = "closed"
+undecidable = "An unreadable floor is card_floor_unreadable, never first sight; a floor that must rise and cannot be written is card_floor_unwritable; both send nothing. Stated limits: the first sight of a peer sets the floor, a restore of the data root takes it back, and a card without the epoch is not order-checked."
+codes = [
+  "card_rolled_back",
+  "card_changed_without_epoch",
+  "card_epoch_malformed",
+  "card_floor_unreadable",
+  "card_floor_unwritable",
+]
+tests = [
+  "crates/maos-bin/tests/a2a_card_39_3.rs::a_retiring_key_never_raises_the_floor_and_the_floor_outlives_a_rotation",
+  "crates/maos-bin/tests/a2a_card_39_3.rs::the_card_floor_verbs_show_and_reset_one_peer",
+]
+fault_injection = []
+holds = []
+owner = "E39"
+
+[[control]]
+id = "reach_word_table"
+title = "Outside word table"
+guards = "An outside caller is told a word from one closed table (maos-reach): a state or reason without a row is never WORKING."
+failure_mode = "closed"
+undecidable = "A state or reason the table does not know reads FAILED with unmapped_state or unmapped_reason."
+codes = []
+tests = [
+  "crates/maos-reach/tests/words_golden.rs::every_frozen_case_reads_the_same_word",
+  "crates/maos-bin/tests/reach_parity_39_1.rs::every_failure_reason_of_the_store_has_a_row",
+]
+fault_injection = []
+holds = []
+owner = "E39"
+
+[[control]]
+id = "reach_word_settled"
+title = "Settled outside word"
+guards = "The first terminal word is stored before it is served and never changes (directed_task/outside.rs)."
+failure_mode = "closed"
+undecidable = "A word that cannot be settled is an error to the caller, not a word."
+codes = []
+tests = [
+  "crates/maos-bin/tests/a2a_listener_23_5.rs::a_halted_task_needs_the_operator_and_its_terminal_word_is_settled",
+]
+fault_injection = []
+holds = []
+owner = "E39"
+
+[[control]]
+id = "reach_halt_decision_first"
+title = "Durable halt decision first"
+guards = "A halted task's word reads the durable decision before the registry, which answers only pending (directed_task/outside.rs)."
+failure_mode = "closed"
+undecidable = "A halt history that cannot be read is an error to the caller, never a word."
+codes = []
+tests = [
+  "crates/maos-bin/tests/a2a_listener_23_5.rs::a_halted_task_needs_the_operator_and_its_terminal_word_is_settled",
+]
+fault_injection = []
+holds = []
+owner = "E39"
+
+[[control]]
+id = "reach_caller_input"
+title = "Caller input on a held task"
+guards = "A follow-up message naming a task is refused with a fixed text and a cancel is refused; neither reaches a resolver (maos-a2a-http/src/wire.rs)."
+failure_mode = "closed"
+undecidable = "Any contextId or taskId is refused before the request reaches the Host."
+codes = []
+tests = [
+  "crates/maos-bin/tests/a2a_listener_23_5.rs::a_halted_task_needs_the_operator_and_its_terminal_word_is_settled",
+]
+fault_injection = []
+holds = []
+owner = "E39"
+
+[[control]]
+id = "a2a_card_issue"
+title = "Own Agent Card issuing"
+guards = "The Host serves only a card it signed in the form both canonical rules agree on, at a stored epoch no lower than the clock when the set changed, with every key recorded in the boot row (a2a_card_issue.rs, a2a_listener.rs)."
+failure_mode = "closed"
+undecidable = "An unreadable, loose or malformed key or epoch file, an epoch that cannot be stored or a boot row that cannot be written refuses the listener's start. No KMS holds the card key."
+codes = []
+tests = [
+  "crates/maos-bin/tests/a2a_card_issue_39_4.rs::every_frozen_issuing_scenario_runs_as_recorded",
+  "crates/maos-bin/tests/a2a_listener_23_5.rs::each_start_journals_the_card_it_signed",
+]
+fault_injection = []
+holds = []
+owner = "E39"
+
+[[control]]
+id = "reach_authority"
+title = "Outside face authority"
+guards = "A caller of an outside face is enrolled, its token names that face, and a right needs the token's scope and the operator's grant through the one consent entry; the operator door's credential header is refused by name (mcp_listener.rs, reach_authority.rs, maos-mcp-server, maos-a2a-http)."
+failure_mode = "closed"
+undecidable = "An unverifiable token is a fixed 401; a scopes claim that cannot be read grants nothing; a consent row that cannot be written refuses the call; a caller name on both faces refuses the boot."
+codes = []
+tests = [
+  "crates/maos-bin/tests/mcp_authority_39_6.rs::only_an_enrolled_token_for_this_server_is_admitted",
+  "crates/maos-bin/tests/mcp_authority_39_6.rs::a_right_needs_the_scope_and_the_grant",
+  "crates/maos-bin/tests/a2a_listener_23_5.rs::the_door_assertion_header_is_refused_by_name_and_counted",
+  "crates/maos-mcp-server/tests/closure_39_5.rs::the_closure_holds_no_operator_door_kernel_or_control_crate",
+]
+fault_injection = []
+holds = []
+owner = "E39"
+
+[[control]]
+id = "reach_idempotency"
+title = "MCP idempotency key"
+guards = "A task is made only for a call whose params._meta carries a 16 to 128 character idempotency key; a tool argument is never read as one (maos-mcp-server face.rs)."
+failure_mode = "closed"
+undecidable = "A missing, short or ill-formed key is refused idempotency_key_required and no task is made."
+codes = []
+tests = [
+  "crates/maos-mcp-server/tests/wire_39_5.rs::every_frozen_wire_case_of_this_story_answers_as_recorded",
+  "crates/maos-mcp-server/tests/wire_39_5.rs::a_key_given_as_a_tool_argument_is_no_key",
+]
+fault_injection = []
+holds = []
+owner = "E39"
+
+[[control]]
+id = "reach_origin"
+title = "MCP Origin check"
+guards = "A request whose Origin is not on the operator's list is refused 403 before the credential is read; the list is empty by default (maos-mcp-server face.rs)."
+failure_mode = "closed"
+undecidable = "A repeated or unreadable Origin header is not on the list."
+codes = []
+tests = [
+  "crates/maos-mcp-server/tests/wire_39_5.rs::only_a_listed_origin_is_admitted",
+  "crates/maos-bin/tests/mcp_face_39_5.rs::refusals_make_no_task",
+]
+fault_injection = []
+holds = []
+owner = "E39"
+
+[[control]]
 id = "launch_preflight"
 title = "Launch gate list"
 guards = "Installed-Spirit launch (launch_preflight.rs, AD-23): one ordered gate list, each gate the function boot calls, evaluated without a side effect and returning one disposition (accepted, held or refused) to installed boot and to maos preflight."
