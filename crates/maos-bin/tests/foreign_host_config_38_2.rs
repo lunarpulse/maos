@@ -172,3 +172,29 @@ fn a_bad_name_mode_key_or_cost_is_refused() {
         refused(host.load(&body), "host_config_foreign", says);
     }
 }
+
+#[test]
+fn a_root_inside_a_writable_root_is_refused() {
+    let host = host();
+    std::fs::create_dir_all(host.work.join("sub")).unwrap();
+    refused(
+        host.load(&format!(
+            "[host.foreign_fs_roots]\nwork = {{ path = {:?}, mode = \"rw\" }}\nsub = {{ path = {:?}, mode = \"ro\" }}\n",
+            host.work.display().to_string(),
+            host.work.join("sub").display().to_string()
+        )),
+        "host_config_foreign",
+        "lies inside the writable root",
+    );
+}
+
+#[test]
+fn a_root_holding_this_program_is_refused() {
+    let host = host();
+    let own = std::env::current_exe().unwrap();
+    refused(
+        host.root(own.parent().unwrap(), "rw"),
+        "host_config_foreign",
+        "overlaps the protected path",
+    );
+}

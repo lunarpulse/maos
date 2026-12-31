@@ -135,12 +135,14 @@ impl InstalledSpirits {
                 continue;
             }
             // Story 38.2 admits a foreign package and builds its artifact; the path that launches it is 38.5's.
-            if evaluation.foreign.is_some() {
+            // Only a foreign member passes the list without a `launch`: accepted, or held by the operator.
+            if evaluation.launch.is_none() {
+                let code = evaluation.disposition.code.unwrap_or(CODE_FOREIGN_LAUNCH);
                 eprintln!(
-                    "maos: installed spirit '{name}' admitted and not started: {CODE_FOREIGN_LAUNCH} (this build launches no foreign agent)"
+                    "maos: installed spirit '{name}' not started: {code} (this build launches no foreign agent)"
                 );
                 result.settle(deps, &name, MemberOutcome::of(&evaluation.disposition));
-                result.refusals.insert(name, CODE_FOREIGN_LAUNCH);
+                result.refusals.insert(name, code);
                 continue;
             }
             let Evaluation {

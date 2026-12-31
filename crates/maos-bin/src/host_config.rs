@@ -1126,7 +1126,12 @@ fn foreign_grants(
             std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf()),
             maos_audit::default_archive_dir(),
         ];
-        for name in [ENV_HOME, ENV_BUDGET_POLICY_FILE, ENV_PUBLISHER_PINS_FILE] {
+        for name in [
+            ENV_HOME,
+            ENV_BUDGET_POLICY_FILE,
+            ENV_PUBLISHER_PINS_FILE,
+            "MAOS_T3_IMAGE_LOCK_PATH",
+        ] {
             held.extend(env(name).filter(|v| !v.is_empty()).map(PathBuf::from));
             held.extend(
                 settings
@@ -1135,8 +1140,17 @@ fn foreign_grants(
                     .map(|(_, value)| PathBuf::from(value)),
             );
         }
-        let user_home = env("HOME").filter(|v| !v.is_empty()).map(PathBuf::from);
-        crate::foreign::config::protected_roots(user_home.as_deref(), &held)
+        // Without a home the credential directories are unknown, so no root can be cleared.
+        let user_home = env("HOME")
+            .filter(|v| !v.is_empty())
+            .map(PathBuf::from)
+            .ok_or_else(|| {
+                refuse(
+                    HostConfigKind::Foreign,
+                    "[host.foreign_fs_roots] needs HOME to know the credential directories",
+                )
+            })?;
+        crate::foreign::config::protected_roots(Some(&user_home), &held)
     } else {
         Vec::new()
     };

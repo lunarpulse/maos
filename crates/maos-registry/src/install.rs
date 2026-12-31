@@ -244,6 +244,9 @@ fn installed_origin(root: &Path, pkg: &SignedPackage) -> Option<RegistryOrigin> 
 pub(crate) fn check_identity(document: &toml::Value, id: &str, version: &str) -> Result<(), Error> {
     // A `[cli_wrapper]` package has no `[class]`: its identity is the wrapper's `class_name` and `class_version`
     // (schema 2, Story 20-5).
+    if document.get("cli_wrapper").is_some() && document.get("class").is_some() {
+        return Err("manifest declares both [cli_wrapper] and [class]".into());
+    }
     let (identity, name_key, version_key) = match document.get("cli_wrapper") {
         Some(wrapper) => (wrapper, "class_name", "class_version"),
         None => (

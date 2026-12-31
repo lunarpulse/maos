@@ -379,7 +379,9 @@ pub fn evaluate(member: &Member, deps: &Deps<'_>) -> Evaluation {
         if let Some(form) = gate::declared_form(&root) {
             let foreign = foreign_gates(&mut run, deps, name, &root, form, &text, publisher);
             let mut evaluation = run.finish(None, Some(text));
-            evaluation.foreign = foreign;
+            // A held member has no artifact to launch.
+            evaluation.foreign =
+                foreign.filter(|_| evaluation.disposition.outcome == Outcome::Accepted);
             return evaluation;
         }
     }

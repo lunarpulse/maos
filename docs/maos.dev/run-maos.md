@@ -506,7 +506,8 @@ echo = { cost = "free" }
 A root must be an existing directory. One that equals, contains or lies inside a protected path is refused
 `host_config_foreign`: `/proc`, `/sys`, `/dev`, `/etc`, `/run`, `/var/lib/maos`, `/var/log/maos`, the credential and
 state directories of the user's home, and this Host's own file, data root, archive, budget policy file and publisher
-pins file.
+pins file. The directory `maos` runs from and the image lock are protected too, a root may not lie inside a writable
+root, and a root that later resolves elsewhere is refused at admission. `HOME` must be set.
 
 **What an absent key means.** Each key has one class in `host_config::HOST_SETTINGS`: `closed` (absent leaves the
 guarded capability off or refusing: `door_bind`, `budget_policy_file`, `publisher_pins_file`, `outbound_private`, `foreign_agents`, `sso_issuers`, `sso_audience`,

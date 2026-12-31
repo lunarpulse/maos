@@ -202,6 +202,11 @@ pub fn extract_spirit_id_and_version(manifest_toml: &[u8]) -> Result<(String, St
         .map_err(|e| CliError::ManifestParse(format!("TOML parse error: {e}")))?;
 
     // A `[cli_wrapper]` manifest has no `[class]`: its identity is the wrapper's (schema 2, Story 20-5).
+    if manifest.get("cli_wrapper").is_some() && manifest.get("class").is_some() {
+        return Err(CliError::ManifestParse(
+            "manifest declares both [cli_wrapper] and [class]".into(),
+        ));
+    }
     let (spirit_id, version) = match manifest.get("cli_wrapper") {
         Some(wrapper) => (wrapper.get("class_name"), wrapper.get("class_version")),
         None => {

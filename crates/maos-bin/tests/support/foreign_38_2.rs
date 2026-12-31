@@ -24,6 +24,8 @@ pub struct Answers {
     pub rootless: &'static str,
     pub staged: &'static str,
     pub config: &'static str,
+    /// The top-level `HealthCheck` of the whole inspect document, where podman puts it.
+    pub health: &'static str,
 }
 
 impl Default for Answers {
@@ -32,6 +34,7 @@ impl Default for Answers {
             rootless: "true",
             staged: "b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7",
             config: r#"{"Entrypoint":["/agent"]}"#,
+            health: "null",
         }
     }
 }
@@ -39,11 +42,12 @@ impl Default for Answers {
 /// Write the stub runtime into `dir`: one line per call in `dir/calls`.
 pub fn stub_runtime(dir: &Path, answers: &Answers) {
     let script = format!(
-        "#!/bin/sh\necho \"$*\" >> {calls}\ncase \"$*\" in\n  info*) echo {rootless};;\n  *RepoDigests*) echo '[\"{PIN}@sha256:{staged}\"]';;\n  *Architecture*) echo {arch};;\n  *'json .Config'*) printf '%s\\n' '{config}';;\n  *) exit 1;;\nesac\n",
+        "#!/bin/sh\necho \"$*\" >> {calls}\ncase \"$*\" in\n  info*) echo {rootless};;\n  *RepoDigests*) echo '[\"{PIN}@sha256:{staged}\"]';;\n  *Architecture*) echo {arch};;\n  *'json .Config'*) printf '%s\\n' '{config}';;\n  *'json .}}'*) printf '%s\\n' '{{\"HealthCheck\":{health}}}';;\n  *) exit 1;;\nesac\n",
         calls = dir.join("calls").display(),
         rootless = answers.rootless,
         staged = answers.staged,
         config = answers.config,
+        health = answers.health,
         arch = if cfg!(target_arch = "aarch64") { "arm64" } else { "amd64" },
     );
     let path = dir.join("podman");

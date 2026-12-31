@@ -53,6 +53,8 @@ pub struct FsRoot {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ForeignGrants {
     roots: BTreeMap<String, FsRoot>,
+    /// The protected paths the roots were judged against at load, the Host file among them.
+    protected: Vec<PathBuf>,
     free_tools: BTreeSet<String>,
 }
 
@@ -91,15 +93,39 @@ pub fn protected_roots(user_home: Option<&Path>, held: &[PathBuf]) -> Vec<PathBu
     if let Some(home) = user_home {
         protected.extend(HOME_PROTECTED.iter().map(|entry| home.join(entry)));
     }
-    protected.extend_from_slice(held);
+    protected.extend(
+        held.iter()
+            .map(|path| std::path::absolute(path).unwrap_or_else(|_| path.clone())),
+    );
+    // This program and what is installed beside it (the WASM runner, the foreign shim): an agent that could write
+    // there would run on the Host.
+    protected.extend(
+        std::env::current_exe()
+            .ok()
+            .and_then(|exe| exe.parent().map(Path::to_path_buf)),
+    );
     // A protected path reached through a symlink is protected under both names.
     let resolved: Vec<PathBuf> = protected
         .iter()
-        .filter_map(|path| std::fs::canonicalize(path).ok())
+        .map(|path| resolved_as_far_as_it_exists(path))
         .filter(|path| !protected.contains(path))
         .collect();
     protected.extend(resolved);
     protected
+}
+
+/// `path` with its deepest existing ancestor resolved, so that a path not made yet is still held under a linked
+/// parent.
+fn resolved_as_far_as_it_exists(path: &Path) -> PathBuf {
+    path.ancestors()
+        .find_map(|ancestor| {
+            let resolved = std::fs::canonicalize(ancestor).ok()?;
+            Some(match path.strip_prefix(ancestor) {
+                Ok(rest) if !rest.as_os_str().is_empty() => resolved.join(rest),
+                _ => resolved,
+            })
+        })
+        .unwrap_or_else(|| path.to_path_buf())
 }
 
 /// [`protected_roots`] of the running Host: its data root, archive, log, budget policy and publisher pins.
@@ -112,6 +138,7 @@ pub fn host_protected_roots() -> Vec<PathBuf> {
     for name in [
         crate::budget_policy::POLICY_FILE_ENV,
         crate::publisher_trust::FILE_ENV,
+        "MAOS_T3_IMAGE_LOCK_PATH",
     ] {
         held.extend(
             std::env::var_os(name)
@@ -181,6 +208,20 @@ impl ForeignGrants {
             let writable = matches!(entry.mode, Mode::Rw);
             grants.roots.insert(name, FsRoot { path, writable });
         }
+        // A directory inside a writable root can be replaced by whoever writes that root.
+        for (name, inner) in &grants.roots {
+            let outer = grants.roots.iter().find(|(_, outer)| {
+                outer.writable && inner.path != outer.path && inner.path.starts_with(&outer.path)
+            });
+            if let Some((outer, _)) = outer {
+                return Err(format!(
+                    "[host.foreign_fs_roots] {name:?} lies inside the writable root {outer:?}"
+                ));
+            }
+        }
+        if !grants.roots.is_empty() {
+            grants.protected = protected.to_vec();
+        }
         for (name, table) in entries("host.foreign_tools", tools)? {
             let key = format!("[host.foreign_tools] {name:?}");
             if !maos_manifest::is_tool_name(&name) {
@@ -192,6 +233,12 @@ impl ForeignGrants {
             grants.free_tools.insert(name);
         }
         Ok(grants)
+    }
+
+    /// The protected paths known when the roots were loaded.
+    #[must_use]
+    pub fn protected(&self) -> &[PathBuf] {
+        &self.protected
     }
 
     /// The root the operator mapped `name` to.

@@ -1438,7 +1438,9 @@ fn optional_section<T, E: std::fmt::Display>(
 /// `[capabilities.required]`, or the empty set. Absent capabilities are a
 /// legitimate manifest shape (a Spirit that needs nothing), not a refusal —
 /// this mirrors `maos run`'s own `caps_required_or_empty`.
-fn caps_required_or_empty(root: &toml::Value) -> Result<CapabilitiesRequired, AdmissionRefusal> {
+pub(crate) fn caps_required_or_empty(
+    root: &toml::Value,
+) -> Result<CapabilitiesRequired, AdmissionRefusal> {
     let fail = |error: String| AdmissionRefusal::SectionParse {
         section: "capabilities.required",
         detail: error,

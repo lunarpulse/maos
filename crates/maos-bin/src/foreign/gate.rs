@@ -138,6 +138,8 @@ pub struct Declared {
 /// [`CODE_MANIFEST`] naming the field.
 pub fn declare(root: &toml::Value, form: ForeignForm) -> Result<Declared, ForeignRefusal> {
     let bad = |detail: String| refuse(CODE_MANIFEST, detail);
+    closed_sections(root, form)?;
+    crate::admission::caps_required_or_empty(root).map_err(|error| bad(error.to_string()))?;
     match form {
         ForeignForm::Container => declare_container(root),
         ForeignForm::AcpWorker => declare_acp(root),
@@ -156,6 +158,35 @@ pub fn declare(root: &toml::Value, form: ForeignForm) -> Result<Declared, Foreig
     })
 }
 
+/// The sections a foreign manifest may carry. Any other one would be silently ignored by a Host that mediates a
+/// foreign agent only at its edges, so it is refused (`contract.yaml` `manifest.unsupported`).
+fn closed_sections(root: &toml::Value, form: ForeignForm) -> Result<(), ForeignRefusal> {
+    let own: &[&str] = match form {
+        ForeignForm::Container => &["class", "container"],
+        ForeignForm::AcpWorker => &["cli_wrapper"],
+    };
+    const SHARED: [&str; 6] = [
+        "author",
+        "capabilities",
+        "output_shape",
+        "posture",
+        "resources",
+        "sandbox",
+    ];
+    let unknown = root
+        .as_table()
+        .into_iter()
+        .flat_map(|table| table.keys())
+        .find(|key| !own.contains(&key.as_str()) && !SHARED.contains(&key.as_str()));
+    match unknown {
+        Some(key) => Err(refuse(
+            CODE_MANIFEST,
+            format!("[{key}] is not supported for a foreign agent"),
+        )),
+        None => Ok(()),
+    }
+}
+
 fn declared_schema(root: &toml::Value) -> u32 {
     root.get("class")
         .and_then(|class| class.get("manifest_schema_version"))
@@ -164,24 +195,28 @@ fn declared_schema(root: &toml::Value) -> u32 {
         .unwrap_or(0)
 }
 
-fn declare_container(root: &toml::Value) -> Result<Declared, ForeignRefusal> {
-    let bad = |detail: String| refuse(CODE_MANIFEST, detail);
-    if root.get("cli_wrapper").is_some() {
-        return Err(bad(
-            "a manifest declares [class] or [cli_wrapper], never both".into(),
-        ));
-    }
-    let class = crate::admission::class_identity(root).map_err(|error| bad(error.to_string()))?;
-    let section = maos_manifest::ContainerSection::of(root, &class.forms)
-        .map_err(|error| bad(error.to_string()))?
-        .ok_or_else(|| bad("[container] is required with forms = [\"container\"]".into()))?;
+fn require_t3(root: &toml::Value) -> Result<(), ForeignRefusal> {
     let tier = root
         .get("sandbox")
         .and_then(|sandbox| sandbox.get("tier"))
         .and_then(toml::Value::as_str);
-    if tier != Some("T3") {
-        return Err(bad("sandbox.tier: a foreign agent runs under T3".into()));
+    if tier == Some("T3") {
+        Ok(())
+    } else {
+        Err(refuse(
+            CODE_MANIFEST,
+            "sandbox.tier: a foreign agent runs under T3",
+        ))
     }
+}
+
+fn declare_container(root: &toml::Value) -> Result<Declared, ForeignRefusal> {
+    let bad = |detail: String| refuse(CODE_MANIFEST, detail);
+    let class = crate::admission::class_identity(root).map_err(|error| bad(error.to_string()))?;
+    let section = maos_manifest::ContainerSection::of(root, &class.forms)
+        .map_err(|error| bad(error.to_string()))?
+        .ok_or_else(|| bad("[container] is required with forms = [\"container\"]".into()))?;
+    require_t3(root)?;
     Ok(Declared {
         form: ForeignForm::Container,
         spirit_id: class.name,
@@ -201,11 +236,6 @@ fn declare_container(root: &toml::Value) -> Result<Declared, ForeignRefusal> {
 fn declare_acp(root: &toml::Value) -> Result<Declared, ForeignRefusal> {
     use maos_kernel_core::security::manifest::CliWrapperConfig;
     let bad = |detail: String| refuse(CODE_MANIFEST, detail);
-    if root.get("class").is_some() {
-        return Err(bad(
-            "a manifest declares [class] or [cli_wrapper], never both".into(),
-        ));
-    }
     let mut section = root
         .get("cli_wrapper")
         .cloned()
@@ -218,6 +248,7 @@ fn declare_acp(root: &toml::Value) -> Result<Declared, ForeignRefusal> {
     let acp = maos_manifest::AcpSection::take(&mut section, schema)
         .map_err(|error| bad(error.to_string()))?
         .ok_or_else(|| bad("cli_wrapper.protocol = \"acp\" is required".into()))?;
+    require_t3(root)?;
     let text = toml::to_string(&section).map_err(|error| bad(error.to_string()))?;
     let wrapper = CliWrapperConfig::from_toml_str(&text).map_err(|error| bad(error.to_string()))?;
     Ok(Declared {
@@ -358,9 +389,14 @@ fn locked_image(
     let attestation = lock
         .resolve_pin(pin)
         .map_err(|_| refuse(CODE_PIN_UNLISTED, format!("the lock lists no {pin:?}")))?;
-    // The verified selection exposes no digest, so the same bytes are read for it.
+    // The verified selection exposes no digest, so these bytes are parsed and their signatures checked again: the
+    // digest used here is always a signed one.
     let entries: Vec<maos_domain::sandbox::T3ImageAttestation> =
         serde_json::from_slice(&bytes).map_err(|error| unverified(error.to_string()))?;
+    for attestation in &entries {
+        image_verify::verify_image_attestation(attestation, &anchor, crypto)
+            .map_err(|error| unverified(error.to_string()))?;
+    }
     let entry = entries
         .iter()
         .flat_map(|attestation| &attestation.entries)
@@ -455,7 +491,7 @@ pub fn check_image_config(
         .map_err(|_| refuse(CODE_RUNTIME, "the image configuration is not JSON"))?;
     let config = match config {
         serde_json::Value::Object(map) => map,
-        serde_json::Value::Null => return Ok(()),
+        serde_json::Value::Null => serde_json::Map::new(),
         _ => {
             return Err(refuse(
                 CODE_RUNTIME,
@@ -467,7 +503,19 @@ pub fn check_image_config(
     if declares("Volumes") {
         return Err(refuse(CODE_IMAGE_VOLUME, "the image declares a volume"));
     }
-    if declares("Healthcheck") {
+    // Podman reports an image's HEALTHCHECK beside `Config`, not inside it (the OCI image configuration has no such
+    // field), so the whole inspect document is read too.
+    let whole = run(
+        runtime,
+        &["image", "inspect", "--format", "{{json .}}", reference],
+    )
+    .ok_or_else(|| refuse(CODE_RUNTIME, "the image could not be inspected"))?;
+    let whole: serde_json::Map<String, serde_json::Value> = serde_json::from_str(whole.trim())
+        .map_err(|_| refuse(CODE_RUNTIME, "the image inspection is not a JSON object"))?;
+    let beside = whole
+        .iter()
+        .any(|(key, value)| key.eq_ignore_ascii_case("healthcheck") && !value.is_null());
+    if declares("Healthcheck") || beside {
         return Err(refuse(
             CODE_IMAGE_HEALTHCHECK,
             "the image declares a health check",
@@ -535,8 +583,20 @@ fn granted_roots(
                 format!("root {name:?} is mapped read-only and the manifest writes it"),
             ));
         }
-        let path = resolve_root(&root.path, &deps.protected)
+        let protected: Vec<PathBuf> = deps
+            .protected
+            .iter()
+            .chain(deps.grants.protected())
+            .cloned()
+            .collect();
+        let path = resolve_root(&root.path, &protected)
             .map_err(|why| refuse(CODE_ROOT_PROTECTED, format!("root {name:?}: {why}")))?;
+        if path != root.path {
+            return Err(refuse(
+                CODE_ROOT_PROTECTED,
+                format!("root {name:?} no longer names the directory the operator granted"),
+            ));
+        }
         granted.insert(
             name,
             GrantedRoot {
@@ -549,18 +609,35 @@ fn granted_roots(
     Ok(granted.into_values().collect())
 }
 
+/// Whether `host` names this machine: a loopback or unspecified address in any spelling a URL parser accepts
+/// (IPv4-mapped included), or a `localhost` name.
+fn is_this_machine(host: &str) -> bool {
+    let name = host.trim_start_matches('[').trim_end_matches(']');
+    let address = |ip: IpAddr| {
+        let ip = ip.to_canonical();
+        ip.is_loopback() || ip.is_unspecified()
+    };
+    if let Ok(ip) = name.parse::<IpAddr>() {
+        return address(ip);
+    }
+    match url::Host::parse(name) {
+        Ok(url::Host::Ipv4(ip)) => address(ip.into()),
+        Ok(url::Host::Ipv6(ip)) => address(ip.into()),
+        Ok(url::Host::Domain(domain)) => {
+            let domain = domain.trim_end_matches('.');
+            domain == "localhost" || domain.ends_with(".localhost")
+        }
+        Err(_) => true,
+    }
+}
+
 /// A loopback destination is the Host's own machine: it needs the operator's `outbound_private` declaration.
 fn check_egress(
     egress: &[EgressDestination],
     declarations: &Declarations,
 ) -> Result<(), ForeignRefusal> {
     for destination in egress {
-        let host = destination
-            .host
-            .trim_start_matches('[')
-            .trim_end_matches(']');
-        let loopback = host.eq_ignore_ascii_case("localhost")
-            || host.parse::<IpAddr>().is_ok_and(|ip| ip.is_loopback());
+        let loopback = is_this_machine(&destination.host);
         let declared = || {
             [Scheme::Http, Scheme::Https].into_iter().any(|scheme| {
                 Endpoint::of_host_port(scheme, &destination.host, destination.port).is_some_and(
@@ -580,7 +657,12 @@ fn check_egress(
 
 /// The digest of the shim the launch mounts.
 fn shim_digest(path: &Path) -> Result<[u8; 32], ForeignRefusal> {
-    let bytes = std::fs::read(path)
-        .map_err(|error| refuse(CODE_SHIM, format!("{}: {}", path.display(), error.kind())))?;
+    const MOST: u64 = 64 * 1024 * 1024;
+    let absent = |why: String| refuse(CODE_SHIM, format!("{}: {why}", path.display()));
+    let metadata = std::fs::metadata(path).map_err(|error| absent(error.kind().to_string()))?;
+    if !metadata.is_file() || metadata.len() > MOST {
+        return Err(absent("not a regular file of at most 64 MiB".into()));
+    }
+    let bytes = std::fs::read(path).map_err(|error| absent(error.kind().to_string()))?;
     Ok(Sha256::digest(&bytes).into())
 }

@@ -20,7 +20,7 @@ use maos_bin::foreign::gate::{
     check_image_config, ForeignDeps, ForeignForm, ForeignLaunchArtifact, GrantedRoot,
 };
 use maos_bin::launch_preflight::{
-    evaluate, CrlFile, Deps, Evaluation, FileHolds, Gate, LogYanks, Member, NoRunner, Outcome,
+    evaluate, CrlFile, Deps, Evaluation, Gate, HoldReader, LogYanks, Member, NoRunner, Outcome,
 };
 use maos_bin::publisher_trust::PublisherPins;
 use maos_domain::outbound_declaration::Declarations;
@@ -40,6 +40,17 @@ struct Grant {
     declared: Option<&'static str>,
     budget: BudgetGate,
     lock: bool,
+    held: bool,
+    /// Replace the granted directory by a link to this one after the Host loaded its grants.
+    swap_root: Option<PathBuf>,
+}
+
+struct Holding(bool);
+
+impl HoldReader for Holding {
+    fn is_held(&self, _: &str, _: &str) -> Result<bool, String> {
+        Ok(self.0)
+    }
 }
 
 struct Host {
@@ -107,6 +118,8 @@ impl Host {
             declared: None,
             budget: BudgetGate::new(None, RefusalMode::Warn),
             lock: true,
+            held: false,
+            swap_root: None,
         }
     }
 
@@ -124,6 +137,10 @@ impl Host {
             &[],
         )
         .unwrap();
+        if let Some(target) = &grant.swap_root {
+            std::fs::remove_dir(self.path("project")).unwrap();
+            std::os::unix::fs::symlink(target, self.path("project")).unwrap();
+        }
         let declarations = match grant.declared {
             Some(text) => Declarations::parse(text).unwrap(),
             None => Declarations::default(),
@@ -145,7 +162,7 @@ impl Host {
             provider: Arc::new(RingCryptoProvider),
         };
         let log = TransparencyLogAdapter::open_in_memory(0);
-        let holds = FileHolds::read(None);
+        let holds = Holding(grant.held);
         let yanks = LogYanks::read(&log);
         let revocations = CrlFile::read(&self.path("crl"), None, &RingCryptoProvider);
         let archive = self.path("archive");
@@ -374,6 +391,13 @@ fn the_image_is_the_named_signed_staged_one_with_no_volume_and_no_health_check()
             },
             "image_declares_healthcheck",
         ),
+        (
+            Answers {
+                health: r#"{"Test":["CMD","true"]}"#,
+                ..Answers::default()
+            },
+            "image_declares_healthcheck",
+        ),
     ] {
         host.runtime(&answers);
         refused(
@@ -436,6 +460,25 @@ fn roots_tools_loopback_and_budget_are_the_operators_to_grant() {
         Gate::LaunchArtifact,
         "egress_loopback_undeclared",
     );
+    for spelling in [
+        "0.0.0.0",
+        "[::]",
+        "[::ffff:127.0.0.1]",
+        "localhost.",
+        "a.localhost",
+        "127.1",
+    ] {
+        let egress = format!("egress = [\"{spelling}:8080\"]");
+        let spelled = host.package(7, &container(PIN, &egress, ""), true);
+        let code = host.judge(&host.granted(), &spelled).disposition.code;
+        assert!(
+            matches!(
+                code,
+                Some("egress_loopback_undeclared" | "foreign_manifest")
+            ),
+            "{spelling}: {code:?}"
+        );
+    }
     let declared = Grant {
         declared: Some("worker_egress=http://127.0.0.1:8080"),
         ..host.granted()
@@ -511,4 +554,49 @@ fn preflight(host: &Host, body: &str, pins: &Path, package: &Path) -> serde_json
         .last()
         .unwrap()
         .clone()
+}
+
+#[test]
+fn an_unsupported_section_is_refused_and_a_held_package_has_no_artifact() {
+    let mut host = Host::new();
+    for manifest in [
+        container(PIN, "", "[providers]\nprimary = \"openai\""),
+        format!("{}[skills]\nrequired = []\n", acp(PIN, "")),
+    ] {
+        let package = host.package(7, &manifest, true);
+        refused(
+            &host.judge(&host.granted(), &package),
+            Gate::GateManifest,
+            "foreign_manifest",
+        );
+    }
+    let package = host.package(7, &container(PIN, "", ""), true);
+    let held = Grant {
+        held: true,
+        ..host.granted()
+    };
+    let evaluation = host.judge(&held, &package);
+    assert_eq!(evaluation.disposition.outcome, Outcome::Held);
+    assert!(
+        evaluation.foreign.is_none(),
+        "a held package is not launchable"
+    );
+}
+
+/// A link put where a granted directory was is not the granted directory.
+#[test]
+fn a_root_that_moved_after_it_was_granted_is_refused() {
+    let mut host = Host::new();
+    let worker = host.package(7, &acp(PIN, FS), true);
+    let elsewhere = host.path("elsewhere");
+    std::fs::create_dir_all(&elsewhere).unwrap();
+    let moved = Grant {
+        swap_root: Some(elsewhere),
+        ..host.granted()
+    };
+    refused(
+        &host.judge(&moved, &worker),
+        Gate::LaunchArtifact,
+        "fs_root_protected",
+    );
 }
