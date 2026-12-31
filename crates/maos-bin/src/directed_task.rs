@@ -2251,6 +2251,29 @@ impl TaskLog {
             .map_err(|error| RowError::Unavailable(error.to_string()))
     }
 
+    /// Why a home whose store database is missing at `dir` must not go on as one without a store: a marker or this
+    /// log still names it. `None` for a home that never had one.
+    ///
+    /// # Errors
+    /// The marker or the log cannot be read.
+    pub fn lost_store(&self, dir: &std::path::Path) -> Result<Option<String>, StoreError> {
+        if let Some(named) = maos_task_store::restore::marker_store_id(dir)? {
+            return Ok(Some(format!(
+                "the marker names store {named} and its database is missing; no empty store is created"
+            )));
+        }
+        let unread = |why: String| {
+            StoreError::Unavailable(format!(
+                "whether the log knows a task store could not be read: {why}"
+            ))
+        };
+        let known = !self.claims().map_err(unread)?.is_empty()
+            || !self.task_stores().map_err(unread)?.is_empty();
+        Ok(known.then(|| {
+            "the log knows a task store and there is none; no empty store is created".to_owned()
+        }))
+    }
+
     /// How `store` and this log are out of step, `None` when they are not. The generation is asked first: it says which
     /// of the two is the older one even when the claims that differ have retired.
     ///

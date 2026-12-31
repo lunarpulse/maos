@@ -123,6 +123,12 @@ mod task_restore {
         }
     }
 
+    fn beside(path: &Path, suffix: &str) -> PathBuf {
+        let mut name = path.as_os_str().to_owned();
+        name.push(suffix);
+        PathBuf::from(name)
+    }
+
     fn copy_tree(from: &Path, to: &Path) {
         let _ = std::fs::remove_dir_all(to);
         std::fs::create_dir_all(to).expect("directory");
@@ -227,7 +233,7 @@ mod task_restore {
         std::fs::remove_dir_all(&tasks).expect("clean");
 
         // A drill onto another path leaves the home as it is.
-        let drill = home.dir.path().join("drill/log.sqlite");
+        let drill = home.dir.path().join("new/../drill/log.sqlite");
         let out = home.maosctl(&[
             "backup",
             "restore",
@@ -243,8 +249,10 @@ mod task_restore {
         // A create that stopped before its manifest is refused, never restored as a log alone.
         let unfinished = backups.join("generation.sqlite.incomplete");
         std::fs::write(&unfinished, b"").expect("unfinished");
+        std::fs::remove_file(&manifest).expect("no manifest yet");
         refused(restore(&home), "never completed");
         std::fs::remove_file(&unfinished).expect("finished");
+        std::fs::write(&manifest, &original).expect("the manifest");
 
         // With the store and the marker both gone, a boot creates nothing for the restore to trip over.
         std::fs::create_dir_all(home.home().join("audit")).expect("audit directory");
@@ -257,6 +265,171 @@ mod task_restore {
         let _ = std::fs::remove_dir_all(home.home().join("tasks"));
         std::fs::create_dir_all(home.home().join("audit")).expect("audit directory");
         let done = restore(&home);
+        assert!(done.status.success(), "{done:?}");
+        assert!(matches!(home.boot(), TaskStoreState::Open(_)));
+    }
+
+    /// A second create at the same place is refused and leaves the first backup as good as it was.
+    #[test]
+    fn a_repeated_create_does_not_spoil_the_backup() {
+        let home = Home::new();
+        home.accept("kept");
+        let backup = home.dir.path().join("backups/log.sqlite");
+        let dest = backup.to_str().expect("utf-8");
+        let made = home.maosctl(&["backup", "create", "--dest", dest]);
+        assert!(made.status.success(), "{made:?}");
+        let again = home.maosctl(&["backup", "create", "--dest", dest]);
+        assert!(!again.status.success(), "{again:?}");
+        let good = || {
+            let verified = home.maosctl(&["backup", "verify", "--backup", dest]);
+            assert!(verified.status.success(), "{verified:?}");
+        };
+        good();
+        // Nor does the marker of a create that lost a race for this place and was killed.
+        std::fs::write(beside(&backup, ".incomplete"), b"").expect("marker");
+        good();
+    }
+
+    /// A signer state a failed create left at the destination is not taken for the new backup's own.
+    #[test]
+    fn a_create_does_not_adopt_a_left_behind_signer_state() {
+        let home = Home::new();
+        home.accept("kept");
+        let backup = home.dir.path().join("log.sqlite");
+        std::fs::write(beside(&backup, ".signer-state"), b"another log's").expect("a state");
+        let made = home.maosctl(&[
+            "backup",
+            "create",
+            "--dest",
+            backup.to_str().expect("utf-8"),
+        ]);
+        assert!(!made.status.success(), "{made:?}");
+        assert!(!backup.exists());
+    }
+
+    /// The live log is there: another spelling of its path, through a directory that does not exist, does not hide it.
+    #[test]
+    fn a_restore_never_writes_over_a_log_that_is_there() {
+        let home = Home::new();
+        home.accept("kept");
+        let backup = home.dir.path().join("backups/log.sqlite");
+        let dest = backup.to_str().expect("utf-8");
+        let made = home.maosctl(&["backup", "create", "--dest", dest]);
+        assert!(made.status.success(), "{made:?}");
+        home.accept("later");
+        std::fs::remove_dir_all(home.home().join("tasks")).expect("lose the store");
+        let before = std::fs::read(home.log_path()).expect("the log");
+        let target = home.home().join("audit/new/../transparency.sqlite");
+        let target = target.to_str().expect("utf-8");
+        let out = home.maosctl(&["backup", "restore", "--backup", dest, "--target", target]);
+        assert!(!out.status.success(), "{out:?}");
+        assert_eq!(std::fs::read(home.log_path()).expect("the log"), before);
+        assert!(!home.home().join("audit/new").exists());
+    }
+
+    /// While another create writes to a place, or after one stopped there, a create touches nothing.
+    #[test]
+    fn a_create_does_not_enter_a_place_another_create_holds() {
+        let home = Home::new();
+        home.accept("kept");
+        let backup = home.dir.path().join("log.sqlite");
+        let marker = home.dir.path().join("log.sqlite.incomplete");
+        std::fs::write(&marker, b"").expect("another create");
+        let made = home.maosctl(&[
+            "backup",
+            "create",
+            "--dest",
+            backup.to_str().expect("utf-8"),
+        ]);
+        assert!(!made.status.success(), "{made:?}");
+        assert!(marker.exists() && !backup.exists());
+    }
+
+    /// The backup holds no signer state, and another log's state is where the restored log goes: it is not adopted.
+    #[test]
+    fn a_backup_without_a_signer_state_is_not_restored_beside_another_logs() {
+        let home = Home::new();
+        home.accept("kept");
+        let state = home
+            .home()
+            .join("audit")
+            .join(maos_iac::adapter::transparency_log::signer_state::SIGNER_STATE_NAME);
+        assert!(!state.exists(), "this home never signed");
+        let backup = home.dir.path().join("backups/log.sqlite");
+        let dest = backup.to_str().expect("utf-8");
+        let made = home.maosctl(&["backup", "create", "--dest", dest]);
+        assert!(made.status.success(), "{made:?}");
+        let log = home.log_path();
+        let target = log.to_str().expect("utf-8");
+        let restore = || home.maosctl(&["backup", "restore", "--backup", dest, "--target", target]);
+        for left in [
+            state,
+            home.home().join("audit/transparency.sqlite.signer-state"),
+        ] {
+            for dir in ["tasks", "audit"] {
+                let _ = std::fs::remove_dir_all(home.home().join(dir));
+            }
+            std::fs::create_dir_all(home.home().join("audit")).expect("audit directory");
+            std::fs::write(&left, b"another log's").expect("a state left behind");
+            let refused = restore();
+            assert!(!refused.status.success(), "{refused:?}");
+            assert!(!log.exists() && !home.home().join("tasks").exists());
+            std::fs::remove_file(&left).expect("clean");
+        }
+        let done = restore();
+        assert!(done.status.success(), "{done:?}");
+    }
+
+    /// A home team's Host keeps its log in the team's directory: a restore there is a live one.
+    #[test]
+    fn a_restore_onto_the_home_teams_log_restores_the_store_into_the_home() {
+        let home = Home::new();
+        home.accept("kept");
+        let backup = home.dir.path().join("backups/log.sqlite");
+        let dest = backup.to_str().expect("utf-8");
+        let made = home.maosctl(&["backup", "create", "--dest", dest]);
+        assert!(made.status.success(), "{made:?}");
+        std::fs::remove_dir_all(home.home().join("tasks")).expect("lose the store");
+        let target = home.home().join("audit/teams/security/transparency.sqlite");
+        let _ = Command::new(fixtures::profile_binary("maosctl"))
+            .args(["backup", "restore", "--backup", dest, "--target"])
+            .arg(&target)
+            .env_clear()
+            .env("HOME", home.dir.path())
+            .env("MAOS_HOME", home.home())
+            .env("MAOS_LOOM_POSTGRES", "postgres://unused")
+            .env("MAOS_LOOM_HOME_TEAM", "security")
+            .output()
+            .expect("maosctl");
+        assert!(home
+            .home()
+            .join("tasks")
+            .join(maos_task_store::DB_FILE)
+            .exists());
+        assert!(!target.with_file_name("transparency.sqlite.tasks").exists());
+    }
+
+    /// The live log named by a relative path is still the live log: the store goes into the home.
+    #[test]
+    fn a_relative_target_that_is_the_live_log_restores_the_store_into_the_home() {
+        let home = Home::new();
+        home.accept("kept");
+        let backup = home.dir.path().join("backups/log.sqlite");
+        let dest = backup.to_str().expect("utf-8");
+        let made = home.maosctl(&["backup", "create", "--dest", dest]);
+        assert!(made.status.success(), "{made:?}");
+        std::fs::remove_dir_all(home.home().join("tasks")).expect("lose the store");
+        std::fs::remove_dir_all(home.home().join("audit")).expect("lose the log");
+
+        let done = Command::new(fixtures::profile_binary("maosctl"))
+            .args(["backup", "restore", "--backup", dest])
+            .args(["--target", "secrets/../audit/transparency.sqlite"])
+            .current_dir(home.home())
+            .env_clear()
+            .env("HOME", home.dir.path())
+            .env("MAOS_HOME", home.home())
+            .output()
+            .expect("maosctl");
         assert!(done.status.success(), "{done:?}");
         assert!(matches!(home.boot(), TaskStoreState::Open(_)));
     }

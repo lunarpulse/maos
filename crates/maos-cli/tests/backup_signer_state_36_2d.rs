@@ -17,3 +17,22 @@ fn the_signer_state_is_saved_before_the_database_is_read() {
         .expect("the signer state was saved first");
     assert_eq!(saved, b"the state of the signer");
 }
+
+/// A backup may lie in the directory of a log. Its restore brings the state saved with it, not that log's present one.
+#[test]
+fn a_restore_takes_the_state_saved_with_the_backup() {
+    use maos_iac::adapter::transparency_log::TransparencyLogAdapter;
+    let dir = tempfile::tempdir().expect("dir");
+    let source = dir.path().join("transparency.sqlite");
+    drop(TransparencyLogAdapter::open(&source, 1).expect("a log"));
+    let state = dir.path().join(SIGNER_STATE_NAME);
+    std::fs::write(&state, b"when it was saved").expect("state");
+    let backup = dir.path().join("copy.sqlite");
+    maos_cli::backup::backup_transparency_log(&source, &backup).expect("backup");
+    std::fs::write(&state, b"later").expect("state");
+
+    let target = dir.path().join("elsewhere").join("restored.sqlite");
+    maos_cli::backup::restore_transparency_log(&backup, &target).expect("restore");
+    let restored = std::fs::read(target.with_file_name("restored.sqlite.signer-state"));
+    assert_eq!(restored.expect("state"), b"when it was saved");
+}

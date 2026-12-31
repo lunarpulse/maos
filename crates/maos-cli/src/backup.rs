@@ -60,6 +60,29 @@ fn team_from_transparency_log_path(
 /// Fails if `dest_path` already exists (no silent overwrite) or if
 /// `source_path == dest_path`.
 pub fn backup_transparency_log(source_path: &Path, dest_path: &Path) -> Result<(), BackupError> {
+    copy_transparency_log(source_path, dest_path, live_signer_state(source_path))
+}
+
+/// Restore the log of the backup at `backup` to `target`, with the signer state that was saved with it. The backup
+/// may lie in the directory of a log: that log's own state is another state and is not taken.
+pub fn restore_transparency_log(backup: &Path, target: &Path) -> Result<(), BackupError> {
+    let saved = signer_state_sidecar(backup);
+    let saved = saved.is_file().then_some(saved);
+    let left = signer_state_sidecar(target);
+    if saved.is_none() && left.exists() {
+        return Err(BackupError::IntegrityFailure(format!(
+            "the backup holds no signer state and one is already there: {}",
+            left.display()
+        )));
+    }
+    copy_transparency_log(backup, target, saved)
+}
+
+fn copy_transparency_log(
+    source_path: &Path,
+    dest_path: &Path,
+    signer_state: Option<std::path::PathBuf>,
+) -> Result<(), BackupError> {
     if source_path == dest_path {
         return Err(BackupError::IntegrityFailure(
             "source and destination paths must differ".to_string(),
@@ -85,7 +108,9 @@ pub fn backup_transparency_log(source_path: &Path, dest_path: &Path) -> Result<(
 
     // E36 (E36-REQ-187): the signer state is saved FIRST and the database second, so a restore
     // finds the database ahead of the file (normal) and never the file ahead of the database.
-    copy_signer_state_first(source_path, dest_path)?;
+    if let Some(state) = signer_state {
+        copy_signer_state(&state, dest_path)?;
+    }
     // The opener refuses a link anywhere in a path; an operator's path may go through one.
     let src = open_log_connection(&canonical_log_path(source_path)?, LogRole::ReadOnly)?;
     let mut dst = open_log_connection(&canonical_log_path(dest_path)?, LogRole::Staged)?;
@@ -124,24 +149,22 @@ fn signer_state_sidecar(database: &Path) -> std::path::PathBuf {
     std::path::PathBuf::from(name)
 }
 
-/// Copy `tlog-signer.state` (beside a live log) or `<backup>.signer-state` (beside a backup) to
-/// `<dest>.signer-state`, durably, before the database is read. No state file, nothing to copy.
-fn copy_signer_state_first(source_path: &Path, dest_path: &Path) -> Result<(), BackupError> {
-    let live = source_path
-        .parent()
-        .map(|dir| dir.join(maos_iac::adapter::transparency_log::signer_state::SIGNER_STATE_NAME));
-    let beside = signer_state_sidecar(source_path);
-    let Some(found) = live
+/// The signer state of the live log at `log`: `tlog-signer.state` in its directory, else the file a restore left
+/// beside it.
+fn live_signer_state(log: &Path) -> Option<std::path::PathBuf> {
+    log.parent()
+        .map(|dir| dir.join(maos_iac::adapter::transparency_log::signer_state::SIGNER_STATE_NAME))
         .filter(|path| path.is_file())
-        .or_else(|| beside.is_file().then_some(beside))
-    else {
-        return Ok(());
-    };
+        .or_else(|| Some(signer_state_sidecar(log)).filter(|path| path.is_file()))
+}
+
+/// Copy the signer state `found` to `<dest>.signer-state`, durably, before the database is read.
+fn copy_signer_state(found: &Path, dest_path: &Path) -> Result<(), BackupError> {
     let target = signer_state_sidecar(dest_path);
     if found == target {
         return Ok(());
     }
-    std::fs::copy(&found, &target)?;
+    std::fs::copy(found, &target)?;
     std::fs::File::open(&target)?.sync_all()?;
     Ok(())
 }
@@ -152,7 +175,7 @@ pub fn cold_restore_to_temp(backup_path: &Path) -> Result<std::path::PathBuf, Ba
     let temp_dir = std::env::temp_dir().join(format!("maos-cold-restore-{}", std::process::id()));
     std::fs::create_dir_all(&temp_dir)?;
     let restored = temp_dir.join("restored.sqlite");
-    backup_transparency_log(backup_path, &restored)?;
+    restore_transparency_log(backup_path, &restored)?;
     Ok(restored)
 }
 
@@ -467,9 +490,36 @@ fn segment_registry_digest(conn: &rusqlite::Connection) -> Result<String, Backup
     ))
 }
 
+/// Refuse a destination where a file of a backup set already is, one a failed create left included: it would be taken
+/// for this backup's own.
+fn destination_is_free(dest: &Path) -> Result<(), BackupError> {
+    const SET: [&str; 8] = [
+        "",
+        "-wal",
+        "-shm",
+        "-journal",
+        ".signer-state",
+        ".tasks.sqlite3",
+        ".tasks.marker",
+        ".manifest.json",
+    ];
+    match SET
+        .iter()
+        .map(|suffix| beside(dest, suffix))
+        .find(|path| path.exists())
+    {
+        Some(taken) => Err(integrity(format!(
+            "destination already exists: {}",
+            taken.display()
+        ))),
+        None => Ok(()),
+    }
+}
+
 /// Back the log up to `dest` and, when this home has a task store, the store with it at the same point, plus the
 /// generation manifest. `true` when a store was included.
 pub fn backup_generation(source: &Path, dest: &Path) -> Result<bool, BackupError> {
+    destination_is_free(dest)?;
     let store = match home_store()? {
         Some((_, dir)) if maos_task_store::generation::holds_a_store(&dir) => {
             Some(open_store(&dir)?)
@@ -480,12 +530,28 @@ pub fn backup_generation(source: &Path, dest: &Path) -> Result<bool, BackupError
         backup_transparency_log(source, dest)?;
         return Ok(false);
     };
-    // Held until the manifest is durable: a create that stops between leaves it, and verify and restore refuse.
-    let unfinished = beside(dest, ".incomplete");
     if let Some(parent) = dest.parent() {
         std::fs::create_dir_all(parent)?;
     }
-    std::fs::File::create(&unfinished)?.sync_all()?;
+    // Held until the manifest is durable: a create that stops between leaves it and no manifest, and verify and restore
+    // refuse. It is made only if it is not there, so two creates never write to one destination.
+    let unfinished = beside(dest, ".incomplete");
+    std::fs::File::create_new(&unfinished)
+        .map_err(|error| match error.kind() {
+            std::io::ErrorKind::AlreadyExists => integrity(format!(
+                "another create is writing here, or one stopped: remove {} and the files beside it, or choose \
+                 another destination",
+                unfinished.display()
+            )),
+            _ => error.into(),
+        })?
+        .sync_all()?;
+    // Another create may have finished since the first look. Its manifest says that it is complete, whatever becomes
+    // of this call's marker.
+    if let Err(taken) = destination_is_free(dest) {
+        std::fs::remove_file(&unfinished)?;
+        return Err(taken);
+    }
     backup_transparency_log(source, dest)?;
     store
         .copy_to(
@@ -508,15 +574,15 @@ pub fn backup_generation(source: &Path, dest: &Path) -> Result<bool, BackupError
 /// # Errors
 /// The first field that does not match, by name.
 pub fn verify_generation(backup: &Path) -> Result<Option<serde_json::Value>, BackupError> {
-    if beside(backup, ".incomplete").exists() {
-        return Err(integrity(
-            "this backup was never completed: create it again".to_owned(),
-        ));
-    }
     let path = beside(backup, ".manifest.json");
     let text = match std::fs::read(&path) {
         Ok(text) => text,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            if beside(backup, ".incomplete").exists() {
+                return Err(integrity(
+                    "this backup was never completed: create it again".to_owned(),
+                ));
+            }
             if beside(backup, ".tasks.sqlite3").exists() {
                 return Err(integrity(
                     "the backup holds a task store and no manifest".to_owned(),
@@ -539,18 +605,113 @@ pub fn verify_generation(backup: &Path) -> Result<Option<serde_json::Value>, Bac
     Ok(Some(written))
 }
 
+/// Where the Host of this environment keeps its log: a home team's shard under a collective tier, else the global
+/// path. The log need not exist: a restore is what brings it back.
+fn live_log_path() -> Result<std::path::PathBuf, BackupError> {
+    let team = std::env::var("MAOS_LOOM_HOME_TEAM").ok();
+    let collective = std::env::var_os("MAOS_LOOM_POSTGRES").is_some();
+    maos_audit::transparency_log_path_for_tenant_mode(collective, team.as_deref())
+        .map_err(|error| integrity(format!("the path of the live log: {error}")))
+}
+
+/// `path` as one absolute path without links or `..`, so two spellings of one place compare equal. What does not exist
+/// yet is taken as it is written.
+///
+/// # Errors
+/// A part cannot be read, or is a link to something that is not there.
+pub fn resolved(path: &Path) -> Result<std::path::PathBuf, BackupError> {
+    let mut place = std::path::PathBuf::new();
+    for part in std::path::absolute(path)?.components() {
+        if part == std::path::Component::ParentDir {
+            if place.exists() && !place.is_dir() {
+                return Err(integrity(format!("{} is not a directory", place.display())));
+            }
+            // `place` holds no link, so its parent is the directory `..` names.
+            place.pop();
+            continue;
+        }
+        place.push(part);
+        match place.canonicalize() {
+            Ok(real) => place = real,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                if place.is_symlink() {
+                    return Err(integrity(format!(
+                        "{} is a link to something that is not there",
+                        place.display()
+                    )));
+                }
+            }
+            Err(error) => return Err(error.into()),
+        }
+    }
+    Ok(place)
+}
+
 /// Restore `backup` to `target` and, when it holds a task store, the store into this home. Every check runs before
-/// anything is written. `true` when a store was restored.
-pub fn restore_generation(backup: &Path, target: &Path) -> Result<bool, BackupError> {
-    let Some(manifest) = verify_generation(backup)? else {
-        backup_transparency_log(backup, target)?;
-        return Ok(false);
+/// anything is written. The directory the store was restored into, `None` when the backup holds none.
+pub fn restore_generation(
+    backup: &Path,
+    target: &Path,
+) -> Result<Option<std::path::PathBuf>, BackupError> {
+    let manifest = verify_generation(backup)?;
+    // Every check and every write below names one place, however the caller spelled it.
+    let target = resolved(target)?;
+    // Only a restore onto the live log puts the store into the home and the signer state beside the log; a restore
+    // elsewhere (a drill) keeps both beside its own target, so it never changes what the Host would start from.
+    let live = target == resolved(&live_log_path()?)?;
+    if let Some(left) = ["", "-wal", "-shm", "-journal"]
+        .iter()
+        .map(|suffix| beside(&target, suffix))
+        .find(|path| path.exists())
+    {
+        return Err(integrity(format!(
+            "destination already exists: {}",
+            left.display()
+        )));
+    }
+    let saved_state = signer_state_sidecar(backup);
+    let live_state = target
+        .parent()
+        .map(|dir| dir.join(maos_iac::adapter::transparency_log::signer_state::SIGNER_STATE_NAME))
+        .filter(|_| live);
+    if let Some(present) = live_state.as_deref().filter(|path| path.exists()) {
+        // A backup that holds no state does not go beside one either: it belongs to another log.
+        if !saved_state.is_file() || std::fs::read(present)? != std::fs::read(&saved_state)? {
+            return Err(integrity(format!(
+                "destination already exists with another signer state: {}",
+                present.display()
+            )));
+        }
+    }
+    let store_dir = match &manifest {
+        Some(manifest) => Some(store_destination(manifest, &target, live)?),
+        None => None,
     };
+    restore_transparency_log(backup, &target)?;
+    // The Host reads the signer state beside the log; the log's own restore leaves it beside the file.
+    let restored_state = signer_state_sidecar(&target);
+    if let Some(present) = live_state.filter(|path| restored_state.is_file() && !path.exists()) {
+        std::fs::copy(&restored_state, present)?;
+    }
+    if let Some(store_dir) = &store_dir {
+        maos_task_store::generation::restore_into(
+            store_dir,
+            &beside(backup, ".tasks.sqlite3"),
+            &beside(backup, ".tasks.marker"),
+        )
+        .map_err(|error| integrity(format!("the task store: {error}")))?;
+    }
+    Ok(store_dir)
+}
+
+/// Where the store of a backup goes, once nothing is in its way and this home holds the key it was sealed under.
+fn store_destination(
+    manifest: &serde_json::Value,
+    target: &Path,
+    live: bool,
+) -> Result<std::path::PathBuf, BackupError> {
     let (home, home_dir) = home_store()?
         .ok_or_else(|| integrity("no MAOS home to check the key custody of".to_owned()))?;
-    // Only a restore onto the live log puts the store into the home; a restore elsewhere (a drill) keeps it beside
-    // its own target, so it never changes what the Host would start from.
-    let live = target == maos_audit::default_transparency_log_path();
     let store_dir = if live {
         home_dir
     } else {
@@ -560,28 +721,6 @@ pub fn restore_generation(backup: &Path, target: &Path) -> Result<bool, BackupEr
         return Err(integrity(format!(
             "destination already exists: {}",
             found.display()
-        )));
-    }
-    let signer = signer_state_sidecar(backup);
-    let live_signer = target
-        .parent()
-        .map(|dir| dir.join(maos_iac::adapter::transparency_log::signer_state::SIGNER_STATE_NAME));
-    if let (true, true, Some(present)) = (live, signer.is_file(), live_signer.as_deref()) {
-        if present.is_file() && std::fs::read(present)? != std::fs::read(&signer)? {
-            return Err(integrity(format!(
-                "destination already exists with another signer state: {}",
-                present.display()
-            )));
-        }
-    }
-    if let Some(left) = ["-wal", "-shm", "-journal"]
-        .iter()
-        .map(|suffix| beside(target, suffix))
-        .find(|path| path.exists())
-    {
-        return Err(integrity(format!(
-            "destination already exists: {}",
-            left.display()
         )));
     }
     let sealed_under = manifest["seal_key_id"].as_str().unwrap_or_default();
@@ -595,19 +734,5 @@ pub fn restore_generation(backup: &Path, target: &Path) -> Result<bool, BackupEr
             )));
         }
     }
-    backup_transparency_log(backup, target)?;
-    // The Host reads the signer state beside the log; the log's own restore leaves it beside the file.
-    let restored_state = signer_state_sidecar(target);
-    if let (true, true, Some(present)) = (live, restored_state.is_file(), live_signer.as_deref()) {
-        if !present.exists() {
-            std::fs::copy(&restored_state, present)?;
-        }
-    }
-    maos_task_store::generation::restore_into(
-        &store_dir,
-        &beside(backup, ".tasks.sqlite3"),
-        &beside(backup, ".tasks.marker"),
-    )
-    .map_err(|error| integrity(format!("the task store: {error}")))?;
-    Ok(true)
+    Ok(store_dir)
 }
