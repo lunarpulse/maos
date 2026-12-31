@@ -56,5 +56,5 @@ A checkpoint carries an outside witness cosignature, and signatures name their a
 - Decision (operator, 2026-12-31): 37.13 and 37.14 each follow 37.12, which shares code with both; they do not depend on each other.
 - Dropped: 37.9 (the paired cost run), moved to the backlog by the operator, 2026-12-31, as not needed now: `_bmad-output/backlog/tickets.toml`, entry 2. The harness mode is built and merged and two of eight sessions pass, which is no verdict. E37 no longer owns E37-REQ-10, and the dropped entry stays in this epic's table so its id is not reused.
 - Decision (operator, 2026-12-31, retrospective F25): the backfill runs of 37.9 use E36's amended floors, +30% append P99 and -15% committed appends per second.
-- Open question: when the operator ratifies or changes the OKR-2 Good band. On 2026-12-31 it was set to follow the 37.9 result, which will not come in this epic. Proposed: when the retrospective is judged again.
+- Decision (operator, 2026-12-31): the OKR-2 Good band is ratified or changed when the retrospective is judged again. This replaces the ruling of the same day that it follows the 37.9 result.
 - Source conflict: E37-REQ-04g says `store_bytes` equals `counted_used_bytes`; the design and the 37.3 test exclude note bytes from `counted_used_bytes` (retrospective F29). Correct the clause before 37.3 is approved.
