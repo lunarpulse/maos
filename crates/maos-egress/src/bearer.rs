@@ -104,6 +104,24 @@ impl BearerTable {
         destination: &EgressDestination,
         bearer: &str,
     ) -> bool {
+        self.live(pid, spirit_id, bearer, |allowlist| {
+            allowlist.contains(destination)
+        })
+    }
+
+    /// Whether `bearer` is the live credential of this process, whatever it asks for.
+    #[must_use]
+    pub fn authenticates(&self, pid: u32, spirit_id: &str, bearer: &str) -> bool {
+        self.live(pid, spirit_id, bearer, |_| true)
+    }
+
+    fn live(
+        &self,
+        pid: u32,
+        spirit_id: &str,
+        bearer: &str,
+        admits: impl FnOnce(&Allowlist) -> bool,
+    ) -> bool {
         if self.fence.get().is_some_and(|fenced| fenced(pid)) {
             return false;
         }
@@ -124,7 +142,7 @@ impl BearerTable {
         token_matches
             && grant.expires_at > Instant::now()
             && grant.spirit_id == spirit_id
-            && grant.allowlist.contains(destination)
+            && admits(&grant.allowlist)
     }
 
     /// Remove the credential for this process; repeated revocation is harmless.

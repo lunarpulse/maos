@@ -193,12 +193,16 @@ impl Metered<'_> {
         }
     }
 
-    fn finish(&mut self, end: StreamEnd) {
+    fn finish_usage(&mut self, end: StreamEnd) {
         if let Some(observer) = self.observer.take() {
             if observer.finish(end).is_err() {
                 self.shared.fail("egress usage journal confirmation failed");
             }
         }
+    }
+
+    fn finish(&mut self, end: StreamEnd) {
+        self.finish_usage(end);
         if let Some((gate, permit)) = self.gated.take() {
             if gate.ended(&permit, end).is_err() {
                 self.shared
@@ -832,6 +836,8 @@ struct Refuser<'a> {
     shared: &'a Shared,
     /// The sequence of the operation, once a foreign gate has numbered it.
     seq: Option<u64>,
+    /// The operation left its gate: the gate records how it ended.
+    departed: bool,
 }
 
 impl Refuser<'_> {
@@ -860,11 +866,15 @@ impl Refuser<'_> {
         status: u16,
         body: &'static str,
     ) {
-        if self.shared.stop.load(Ordering::Acquire) {
+        let foreign = self.served.foreign.is_some();
+        // A CLI Worker's stopped proxy says nothing more; a foreign run's refusal is recorded even then.
+        if !foreign && self.shared.stop.load(Ordering::Acquire) {
             return;
         }
-        if self.record(destination, reason, status).is_err() {
-            // Never retain/format an injected sink's error: it may contain secrets.
+        // Never retain/format an injected sink's error: it may contain secrets.
+        let recorded = self.record(destination, reason, status).is_ok();
+        // A foreign agent is still told the closed code before the proxy latches.
+        if !recorded && !foreign {
             self.shared
                 .fail("egress refusal journal confirmation failed");
             return;
@@ -880,6 +890,10 @@ impl Refuser<'_> {
             body.len()
         );
         let _ = socket.write_all(response.as_bytes());
+        if !recorded {
+            self.shared
+                .fail("egress refusal journal confirmation failed");
+        }
     }
 
     fn record(
@@ -889,6 +903,7 @@ impl Refuser<'_> {
         status: u16,
     ) -> io::Result<()> {
         match &self.served.foreign {
+            Some(_) if self.departed => Ok(()),
             Some(profile) => profile.gate.refused(self.seq, reason, status),
             None => self.served.config.sink.confirm(&Refusal {
                 spirit_pid: self.served.config.spirit_pid,
@@ -912,6 +927,7 @@ fn handle_connection(
         served,
         shared,
         seq: None,
+        departed: false,
     };
     let (bytes, prefix) = match read_head(socket, accepted, &config.limits) {
         Ok(value) => value,
@@ -939,10 +955,17 @@ fn handle_connection(
         refuser.refuse(
             socket,
             destination,
-            if served.foreign.is_some() {
+            // A foreign run is told which it was: no live credential, or a destination outside its scope.
+            if served.foreign.is_none() {
+                "unauthorized-destination"
+            } else if config.table.authenticates(
+                config.spirit_pid,
+                &config.spirit_id,
+                head.bearer.unwrap_or_default(),
+            ) {
                 crate::foreign::CODE_SCOPE_DENIED
             } else {
-                "unauthorized-destination"
+                crate::foreign::CODE_UNAUTHORIZED
             },
             403,
         );
@@ -1026,7 +1049,8 @@ fn handle_connection(
             profile.credential(&head.destination)
         });
     let own = served.foreign.is_some();
-    let mut outgoing = match request_head(&head, &authority, credential, &config.limits, own, None)
+    let mut outgoing = match head_lines(&head, &authority, &config.limits, own)
+        .and_then(|lines| finish_head(lines, credential, None, &config.limits))
     {
         Ok(value) => value,
         Err(_) => {
@@ -1036,15 +1060,8 @@ fn handle_connection(
     };
     // Story 38.3 — a foreign run's request is decided before the meter and before any connection: the operation is the
     // head the proxy will write (without the credential) and the one buffered body.
-    let effective = match served.foreign {
-        Some(_) => match request_head(
-            &head,
-            &authority,
-            &Credential::None,
-            &config.limits,
-            true,
-            None,
-        ) {
+    let decided_lines = match served.foreign {
+        Some(_) => match head_lines(&head, &authority, &config.limits, true) {
             Ok(value) => value,
             Err(_) => {
                 refuser.refuse(socket, destination, "invalid-request-head", 403);
@@ -1060,7 +1077,7 @@ fn handle_connection(
             destination: &head.destination,
             scheme,
             addresses: &addresses,
-            head: &effective,
+            head: &decided_lines,
             credentialed: !matches!(credential, Credential::None),
             body: &body,
             path_len: head.path.len(),
@@ -1074,22 +1091,19 @@ fn handle_connection(
             }
         };
         refuser.seq = Some(permit.seq());
-        if profile.gate.names_operation_to(&head.destination) {
-            outgoing = match request_head(
-                &head,
-                &authority,
-                credential,
-                &config.limits,
-                true,
-                Some(permit.operation_id()),
-            ) {
-                Ok(value) => value,
-                Err(_) => {
-                    refuser.refuse(socket, destination, "invalid-proxy-credential", 502);
-                    return;
-                }
-            };
-        }
+        // What is written is the decided lines followed by the Host's own, so the send can be checked against
+        // the very buffer it writes.
+        let id = profile
+            .gate
+            .names_operation_to(&head.destination)
+            .then(|| permit.operation_id());
+        outgoing = match finish_head(decided_lines.clone(), credential, id, &config.limits) {
+            Ok(value) => value,
+            Err(_) => {
+                refuser.refuse(socket, destination, "invalid-proxy-credential", 502);
+                return;
+            }
+        };
         gated = Some((profile, permit, operation));
     }
     // The meter decides BEFORE the upstream connect (Story 35.5, D-35.5-01 A): a refusal opens no
@@ -1125,6 +1139,14 @@ fn handle_connection(
     }
     let unjournaled = std::cell::Cell::new(false);
     let dispatched = std::cell::Cell::new(false);
+    // Halt and stop are read before the destination is even contacted, and again at departure.
+    if let Some((profile, _, _)) = &gated {
+        if let Err(code) = profile.gate.live() {
+            metered.finish(StreamEnd::NotSent);
+            refuser.refuse(socket, destination, code, 403);
+            return;
+        }
+    }
     let denied = std::cell::Cell::new(None);
     let left_gate = std::cell::Cell::new(false);
     let response = Connection::connect(
@@ -1153,8 +1175,13 @@ fn handle_connection(
         // written, and halt and stop are read again as the departure is recorded.
         if let Some((profile, permit, operation)) = &gated {
             let gate = &profile.gate;
+            let writing = Operation {
+                head: &outgoing[..decided_lines.len()],
+                body: &body,
+                ..*operation
+            };
             if let Err(code) = permit
-                .consume(gate.run_id(), operation)
+                .consume(gate.run_id(), &writing)
                 .and_then(|()| gate.dispatch(permit))
             {
                 denied.set(Some(code));
@@ -1169,6 +1196,8 @@ fn handle_connection(
     });
     if left_gate.get() {
         metered.gated = gated.map(|(profile, permit, _)| (&*profile.gate, permit));
+        // Its end is what the gate records from here: no second, refusing row.
+        refuser.departed = true;
     }
     let mut response = match response {
         Ok(response) => response,
@@ -1232,7 +1261,8 @@ fn handle_connection(
     if response.headers.iter().any(|(name, value)| {
         name == "content-encoding" && !value.trim().eq_ignore_ascii_case("identity")
     }) {
-        metered.finish(StreamEnd::Encoded);
+        // The meter cannot read it; the exchange itself is not over.
+        metered.finish_usage(StreamEnd::Encoded);
     }
     loop {
         if shared.stop.load(Ordering::Acquire) {
@@ -1317,13 +1347,12 @@ fn success_head(response: &Response, limits: &Limits) -> io::Result<Vec<u8>> {
     Ok(bytes)
 }
 
-fn request_head(
+/// The request line and every forwarded header, without the Host's own lines or the blank line.
+fn head_lines(
     head: &Head<'_>,
     authority: &str,
-    credential: &Credential,
     limits: &Limits,
     foreign: bool,
-    operation_id: Option<&[u8; 16]>,
 ) -> io::Result<Vec<u8>> {
     let mut bytes = Vec::with_capacity(limits.header_bytes.min(4096));
     append_parts(
@@ -1358,6 +1387,16 @@ fn request_head(
             )?;
         }
     }
+    Ok(bytes)
+}
+
+/// Append the Host's own lines (the credential, the operation id) and end the head.
+fn finish_head(
+    mut bytes: Vec<u8>,
+    credential: &Credential,
+    operation_id: Option<&[u8; 16]>,
+    limits: &Limits,
+) -> io::Result<Vec<u8>> {
     match credential {
         Credential::Bearer(key) | Credential::ApiKey(key) => {
             if key

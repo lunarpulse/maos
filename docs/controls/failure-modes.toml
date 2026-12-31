@@ -393,6 +393,7 @@ failure_mode = "closed"
 undecidable = "A decision or departure row that cannot be written refuses the request (foreign_log_unavailable); an unknown run pid is denied by policy."
 codes = [
   "foreign_run_not_live",
+  "foreign_unauthorized",
   "foreign_scope_denied",
   "foreign_policy_denied",
   "foreign_halt_active",

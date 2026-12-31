@@ -25,6 +25,8 @@ const DOMAIN: &[u8] = b"maos.foreign-op.v2";
 pub const CODE_PERMIT_REUSED: &str = "foreign_permit_reused";
 /// The code of a permit presented for a request other than the one it was issued over.
 pub const CODE_PERMIT_MISMATCH: &str = "foreign_permit_mismatch";
+/// The code of a request that carries no live credential of the run.
+pub const CODE_UNAUTHORIZED: &str = "foreign_unauthorized";
 /// The code of a request whose authority no declared scope matches.
 pub const CODE_SCOPE_DENIED: &str = "foreign_scope_denied";
 
@@ -39,7 +41,8 @@ pub struct Operation<'a> {
     pub scheme: &'static str,
     /// What the destination resolved to; the connection goes nowhere else.
     pub addresses: &'a VettedAddrs,
-    /// The request line and headers the proxy will write, without the credential.
+    /// The request line and forwarded headers the proxy will write: without the Host's own lines (the credential,
+    /// the operation id) and without the blank line.
     pub head: &'a [u8],
     /// Whether the destination's own credential will be attached.
     pub credentialed: bool,
@@ -160,6 +163,12 @@ pub trait OperationGate: Send + Sync {
     /// The refusal; the proxy records it through [`Self::refused`].
     fn decide(&self, operation: &Operation<'_>) -> Result<Permit, GateRefusal>;
 
+    /// Whether the run may still send: live, not stopping, not halted. Read before a destination is contacted.
+    ///
+    /// # Errors
+    /// The code.
+    fn live(&self) -> Result<(), &'static str>;
+
     /// At the instant of sending: read the run's liveness, stop and halt state again and, in the same step, record
     /// that the request is leaving.
     ///
@@ -190,11 +199,13 @@ pub struct ForeignProfile {
 }
 
 impl ForeignProfile {
+    /// `bearers` are sent as `Authorization: Bearer`, each to its own authority only.
     #[must_use]
-    pub fn new(
-        gate: Arc<dyn OperationGate>,
-        credentials: Vec<(EgressDestination, Credential)>,
-    ) -> Self {
+    pub fn new(gate: Arc<dyn OperationGate>, bearers: Vec<(EgressDestination, String)>) -> Self {
+        let credentials = bearers
+            .into_iter()
+            .map(|(authority, key)| (authority, Credential::Bearer(key)))
+            .collect();
         Self { gate, credentials }
     }
 

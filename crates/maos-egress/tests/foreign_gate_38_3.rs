@@ -18,9 +18,8 @@ use maos_domain::host_grant::EgressDestination;
 use maos_domain::outbound::VettedAddrs;
 use maos_domain::outbound_declaration::Scheme;
 use maos_egress::{
-    Allowlist, Attempt, BearerTable, BeginOutcome, Credential, ForeignConfig, ForeignProfile,
-    GateRefusal, JournalError, Limits, Operation, OperationGate, Permit, ProxyGuard, StreamEnd,
-    UsageSink,
+    Allowlist, Attempt, BearerTable, BeginOutcome, ForeignConfig, ForeignProfile, GateRefusal,
+    JournalError, Limits, Operation, OperationGate, Permit, ProxyGuard, StreamEnd, UsageSink,
 };
 use parking_lot::Mutex;
 
@@ -99,6 +98,8 @@ struct Gate {
     deny: Option<&'static str>,
     /// Let the decision pass and refuse at the instant of sending.
     halt_before_send: Option<&'static str>,
+    /// Refuse before the destination is contacted.
+    halt_before_connect: Option<&'static str>,
     witness: bool,
 }
 
@@ -123,6 +124,10 @@ impl OperationGate for Gate {
             [u8::try_from(seq).unwrap(); 16],
             operation,
         ))
+    }
+
+    fn live(&self) -> Result<(), &'static str> {
+        self.halt_before_connect.map_or(Ok(()), Err)
     }
 
     fn dispatch(&self, permit: &Permit) -> Result<(), &'static str> {
@@ -168,7 +173,7 @@ impl Run {
     fn new(
         gate: &Arc<Gate>,
         scope: &[&Stub],
-        credentials: Vec<(EgressDestination, Credential)>,
+        bearers: Vec<(EgressDestination, String)>,
         usage: Option<Arc<dyn UsageSink>>,
     ) -> Self {
         let directory = tempfile::tempdir().unwrap();
@@ -194,7 +199,7 @@ impl Run {
                 limits: Limits::default(),
                 outbound: support::outbound(),
             },
-            ForeignProfile::new(Arc::clone(gate) as Arc<dyn OperationGate>, credentials),
+            ForeignProfile::new(Arc::clone(gate) as Arc<dyn OperationGate>, bearers),
         )
         .unwrap();
         Self {
@@ -254,7 +259,7 @@ fn each_request_is_decided_then_sent_once_with_its_own_authoritys_credential_onl
         &[&provider, &tool],
         vec![(
             provider.destination.clone(),
-            Credential::Bearer("synthetic-provider-key".into()),
+            "synthetic-provider-key".to_owned(),
         )],
         None,
     );
@@ -468,4 +473,49 @@ fn a_permit_admits_one_send_of_exactly_what_was_decided() {
         Err("foreign_permit_mismatch"),
         "another run"
     );
+}
+
+/// A request with a wrong token is told it is unauthenticated, not out of scope; a halt seen before the connect
+/// opens no connection; and a failure before departure is the refusal of the decided operation.
+#[test]
+fn a_refusal_names_what_it_was_and_contacts_nothing_it_need_not() {
+    let stub = Stub::new();
+    let gate = Arc::new(Gate::default());
+    let mut run = Run::new(&gate, &[&stub], Vec::new(), None);
+    let good = std::mem::replace(&mut run.bearer, "0".repeat(64));
+    let reply = run.send("GET", &stub, "/x", "", "");
+    assert!(reply.ends_with("foreign_unauthorized"), "{reply}");
+    run.bearer = good;
+    run.stop();
+    assert!(stub.requests().is_empty());
+
+    let gate = Arc::new(Gate {
+        halt_before_connect: Some("foreign_halt_active"),
+        ..Gate::default()
+    });
+    let run = Run::new(&gate, &[&stub], Vec::new(), None);
+    let reply = run.send("GET", &stub, "/x", "", "");
+    assert!(reply.ends_with("foreign_halt_active"), "{reply}");
+    run.stop();
+    assert!(stub.requests().is_empty(), "{:?}", stub.requests());
+
+    // Nothing listens: the connection fails before departure.
+    let closed: EgressDestination = {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        format!("127.0.0.1:{}", listener.local_addr().unwrap().port())
+            .try_into()
+            .unwrap()
+    };
+    let unreachable = Stub {
+        destination: closed,
+        seen: Arc::default(),
+    };
+    let gate = Arc::new(Gate::default());
+    let run = Run::new(&gate, &[&unreachable], Vec::new(), None);
+    let reply = run.send("GET", &unreachable, "/x", "", "");
+    assert!(reply.starts_with("HTTP/1.1 502"), "{reply}");
+    run.stop();
+    let told = gate.told.lock();
+    assert!(told.dispatched.is_empty() && told.ended.is_empty());
+    assert_eq!(told.refused, [(Some(1), "upstream-transport-failed", 502)]);
 }

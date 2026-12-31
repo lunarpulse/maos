@@ -185,16 +185,21 @@ impl OperationGate for HostGate {
         ))
     }
 
+    fn live(&self) -> Result<(), &'static str> {
+        if !self.run.live.load(Ordering::Acquire) {
+            Err(CODE_RUN_NOT_LIVE)
+        } else if self.halted() {
+            Err(CODE_HALT_ACTIVE)
+        } else {
+            Ok(())
+        }
+    }
+
     fn dispatch(&self, permit: &Permit) -> Result<(), &'static str> {
         // One lock over the re-read and the row: two departures cannot interleave with it.
         let open = self.open();
         let decided = open.get(&permit.seq()).ok_or(CODE_RUN_NOT_LIVE)?;
-        if !self.run.live.load(Ordering::Acquire) {
-            return Err(CODE_RUN_NOT_LIVE);
-        }
-        if self.halted() {
-            return Err(CODE_HALT_ACTIVE);
-        }
+        self.live()?;
         self.row(
             permit.seq(),
             "dispatched",
@@ -203,29 +208,33 @@ impl OperationGate for HostGate {
                 "scope_entry": decided.scope_entry,
             }),
         )
-        .map_err(|_| CODE_LOG_UNAVAILABLE)
+        .map_err(|_| CODE_LOG_UNAVAILABLE)?;
+        // A halt or a stop raised while the row was being written still holds the request back.
+        self.live()
     }
 
     fn ended(&self, permit: &Permit, end: StreamEnd) -> io::Result<()> {
         // Only a complete reply settles; after a dispatch anything else may or may not have had its effect.
         let state = match end {
-            StreamEnd::Complete | StreamEnd::Encoded => "settled",
-            StreamEnd::Interrupted
+            StreamEnd::Complete => "settled",
+            // Stopped between the departure row and the first byte: nothing was sent.
+            StreamEnd::NotSent => "refused",
+            StreamEnd::Encoded
+            | StreamEnd::Interrupted
             | StreamEnd::ClientGone
-            | StreamEnd::NotDelivered
-            | StreamEnd::NotSent => "ambiguous",
+            | StreamEnd::NotDelivered => "ambiguous",
         };
         let Some(decided) = self.open().remove(&permit.seq()) else {
             return Ok(());
         };
-        self.row(
-            permit.seq(),
-            state,
-            serde_json::json!({
-                "operation_id": operation_id_text(&decided.operation_id),
-                "scope_entry": decided.scope_entry,
-            }),
-        )
+        let mut fields = serde_json::json!({
+            "operation_id": operation_id_text(&decided.operation_id),
+            "scope_entry": decided.scope_entry,
+        });
+        if state == "refused" {
+            fields["code"] = CODE_RUN_NOT_LIVE.into();
+        }
+        self.row(permit.seq(), state, fields)
     }
 
     fn refused(&self, seq: Option<u64>, reason: &'static str, status: u16) -> io::Result<()> {
@@ -241,6 +250,13 @@ impl OperationGate for HostGate {
     }
 
     fn names_operation_to(&self, destination: &EgressDestination) -> bool {
+        // Only a loopback witness is ever told: the id names the Host's own log row.
         self.run.witnesses.contains(destination)
+            && destination
+                .host
+                .trim_start_matches('[')
+                .trim_end_matches(']')
+                .parse::<std::net::IpAddr>()
+                .is_ok_and(|ip| ip.is_loopback())
     }
 }
