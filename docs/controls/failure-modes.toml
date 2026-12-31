@@ -1153,6 +1153,8 @@ tests = [
   "crates/maos-bin/tests/task_lifetimes_43.rs::a_store_put_back_to_before_a_dispatch_does_not_start",
   "crates/maos-bin/tests/task_lifetimes_43.rs::a_store_put_back_to_before_a_forget_does_not_start",
   "crates/maos-bin/tests/task_lifetimes_43.rs::an_offline_forget_refuses_an_older_store",
+  "crates/maos-bin/tests/task_lifetimes_43.rs::a_log_put_back_to_before_an_end_does_not_start",
+  "crates/maos-bin/tests/task_restore_43_11.rs::a_relative_target_that_is_the_live_log_restores_the_store_into_the_home",
 ]
 fault_injection = [
   "crates/maos-bin/tests/task_restore_43_11.rs::mismatched_generation_fences_start",

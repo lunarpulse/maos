@@ -822,6 +822,9 @@ Replace the seed and restart to rotate the key: the file records the size at whi
 
 ### Outside witnesses
 
+**Preview.** Do not rely on `externally witnessed` alone yet: it can be reported for a head no witness signed
+(`RELEASE-HOLDS.md`, row 37.m). Check the exported evidence with the standalone verifier.
+
 A witness is a server someone else runs that signs the Host's signed heads after checking that each one extends the head it signed before (the C2SP tlog-witness protocol). With `audit_witnesses` set, `maos serve` runs one worker per witness beside the checkpoint cycle. A witness that is slow, wrong or gone delays no append, head, export or other witness; the head then stays signed by the Host only.
 
 - A witness is reached under the outbound class `witness`: https to a public address, or an endpoint declared in `outbound_private`. Redirects are refused.

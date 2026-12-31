@@ -135,7 +135,8 @@ jobs:
   okr-report:
     # Story 43.14 — the crash and model report, with every input produced here on the tagged tree. Its own job: it runs
     # the test suite and the model checker, so it holds no secret and no write permission; `sign-and-publish` takes
-    # only the report. A missing result or a failed section fails this job and nothing is published.
+    # only the report. It does not hold the release (operator ruling 2026-12-31: the same suites already ran on this
+    # commit in `discipline`): when it fails, the release ships a report that says so.
     needs: build
     if: github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.dry_run == true)
     runs-on: ubuntu-24.04
@@ -168,7 +169,10 @@ jobs:
     # step below runs against the dispatched commit, publication excluded).
     # ADVISORY — owner: release operator; reason: the `continue-on-error` expressions below are false on a tag push (guards stay fatal) and true only on a dispatch rehearsal, where `Rehearsal verdict` re-fails the job on any guard that did not succeed.
     needs: [build, okr-report]
-    if: github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.dry_run == true)
+    # `!cancelled()`: a failed `okr-report` does not stop the release, a failed `build` does.
+    if: >-
+      !cancelled() && needs.build.result == 'success' &&
+      (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.dry_run == true))
     runs-on: ubuntu-24.04
     # Story 36.3: 60, not 30: the job also runs the evidence journey (a real Host under replay) before it publishes.
     timeout-minutes: 60
@@ -240,8 +244,8 @@ jobs:
           # CI release-ready program W4 (operator decision 1, decisions-2026-11-14-release-ci.md):
           # WHICH discipline check-run is judged is a function of the tag kind, the one
           # classification above. A release candidate is judged on `release-ready` (the
-          # release-critical subset of `aggregate`); GA stays strict and needs `aggregate`
-          # AND `release-ready`; the alpha line keeps the `aggregate`-only rule. The names
+          # release-critical subset of `aggregate`), and so is GA since the operator ruling of
+          # 2026-12-31; the alpha line keeps the `aggregate`-only rule. The names
           # below are the ones `check-release-precondition --kind` requires: a name queried
           # here that the xtask does not require is ignored, a name it requires that is
           # missing from the input is refused.
@@ -261,7 +265,7 @@ jobs:
           check_names=()
           case "$KIND" in
             rc) fuzz_args=(--fuzz-ledger "$RUNNER_TEMP/fuzz-ledger.json"); perf_args=(--perf-verdicts "$RUNNER_TEMP/perf-verdicts.json" --perf-absent-ok); check_names=(release-ready) ;;
-            ga) fuzz_args=(--fuzz-ledger "$RUNNER_TEMP/fuzz-ledger.json"); perf_args=(--perf-verdicts "$RUNNER_TEMP/perf-verdicts.json" --perf-absent-ok); check_names=(aggregate release-ready) ;;
+            ga) fuzz_args=(--fuzz-ledger "$RUNNER_TEMP/fuzz-ledger.json"); perf_args=(--perf-verdicts "$RUNNER_TEMP/perf-verdicts.json" --perf-absent-ok); check_names=(release-ready) ;;
             alpha) check_names=(aggregate) ;;
             *) echo "release refused: unclassified tag kind '$KIND'"; exit 1 ;;
           esac
@@ -294,14 +298,14 @@ jobs:
             # never read as ABSENT.
             cargo run --locked -p xtask -- check-perf-verdict --sha "${{ github.sha }}" --ledger "$RUNNER_TEMP/perf-ledger.jsonl" --json > "$RUNNER_TEMP/perf-verdicts.json" || true
           fi
-          if [ "$KIND" = rc ]; then
-            # Recorded, never judged: a release candidate does not require the merge-path
+          if [ "$KIND" != alpha ]; then
+            # Recorded, never judged: a release candidate or GA does not require the merge-path
             # `aggregate`, so a red one is stated here instead of being invisible in the
             # release log. The verdict printed cannot pass or fail the step, but the query
             # itself is not swallowed: if the API cannot be read the step fails loudly (the
             # judged queries below would fail on the same API anyway).
             merge_path="$(gh api "repos/${{ github.repository }}/commits/${{ github.sha }}/check-runs?check_name=aggregate&filter=latest" --jq 'if (.check_runs | length) == 0 then "absent" else "\(.check_runs[0].status)/\(.check_runs[0].conclusion)" end')"
-            echo "::notice title=rc judged on release-ready::merge-path aggregate (not required for a release candidate; GA requires it): $merge_path"
+            echo "::notice title=$KIND judged on release-ready::merge-path aggregate (not required): $merge_path"
           fi
           # Review GLM F6: no status filter, so a newer run still in progress is the run
           # judged (and refused) instead of an older green one. One server-side
@@ -413,8 +417,16 @@ jobs:
           cargo build --locked -p maos-cli
           cargo run --locked -p xtask -- render-packages --maosctl target/debug/maosctl
           cp dist/recipes/verify-release.py dist/
-      - name: Require the crash and model report of this commit (Story 43.14)
-        run: jq -e --arg sha "$GITHUB_SHA" '.passed == true and .revision == $sha' dist/maos-okr-report.json
+      - name: Take the crash and model report of this commit, or say that there is none (Story 43.14)
+        run: |
+          set -euo pipefail
+          report=dist/maos-okr-report.json
+          if ! jq -e --arg sha "$GITHUB_SHA" '.passed == true and .revision == $sha' "$report"; then
+            echo "::warning::the crash and model report of $GITHUB_SHA is missing or failed; the release says so"
+            jq -n --arg sha "$GITHUB_SHA" '{schema: "maos.okr-report.v1", passed: false, revision: $sha,
+              reason: "no passing report was produced for this commit; see the okr-report job of its release run"}' > "$report.new"
+            mv "$report.new" "$report"
+          fi
       - uses: docker/setup-qemu-action@v3
       - name: Build deb and RPM for both Linux architectures without rewriting binaries
         run: |

@@ -77,7 +77,8 @@ fn release_workflow_flattens_and_publishes_the_explicit_artifact_set() {
     );
     // Rehearsal contract (rc.1 failure, run 43544486838): a dispatch with `dry_run` true runs
     // the whole job, and NOTHING but the publishing step is gated on the event itself.
-    const PUBLISH_IF: &str = "github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.dry_run == true)";
+    // `!cancelled()` + the build's result: only a failed `okr-report` may be passed over.
+    const PUBLISH_IF: &str = "!cancelled() && needs.build.result == 'success' && (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.dry_run == true))";
     assert_eq!(
         key(publish, "if").as_str(),
         Some(PUBLISH_IF),

@@ -766,16 +766,13 @@ fn judged_queries(calls: &str) -> Vec<String> {
 }
 
 /// CI release-ready program W4: the check-run(s) judged are a function of the one classification.
-/// rc -> `release-ready`; GA -> `aggregate` AND `release-ready`; alpha -> `aggregate`; the xtask is
+/// rc and GA -> `release-ready`; alpha -> `aggregate`; the xtask is
 /// told the kind so it requires the same names.
 #[test]
 fn each_tag_kind_queries_and_requires_its_own_check_runs() {
     for (kind, expected) in [
         ("rc", vec!["release-ready&filter=latest"]),
-        (
-            "ga",
-            vec!["aggregate&filter=latest", "release-ready&filter=latest"],
-        ),
+        ("ga", vec!["release-ready&filter=latest"]),
         ("alpha", vec!["aggregate&filter=latest"]),
     ] {
         let (output, calls) = aggregate_step(kind);
@@ -788,31 +785,32 @@ fn each_tag_kind_queries_and_requires_its_own_check_runs() {
     }
 }
 
-/// An rc does not require the merge-path `aggregate`, but its verdict is recorded in the release log
-/// (best effort, never judged); GA and alpha judge it and print no such line.
+/// An rc or GA does not require the merge-path `aggregate`, but its verdict is recorded in the release log
+/// (best effort, never judged); alpha judges it and prints no such line.
 #[test]
-fn an_rc_records_the_unjudged_merge_path_aggregate() {
-    let (output, calls) = aggregate_step("rc");
-    assert!(output.status.success(), "{}", text(&output));
-    assert!(
-        calls.lines().any(
-            |line| line.contains("check_name=aggregate&filter=latest") && line.contains("--jq")
-        ),
-        "{calls}"
-    );
-    assert!(
-        text(&output).contains("merge-path aggregate (not required for a release candidate"),
-        "{}",
-        text(&output)
-    );
-    for kind in ["ga", "alpha"] {
-        let (output, _) = aggregate_step(kind);
+fn an_rc_and_ga_record_the_unjudged_merge_path_aggregate() {
+    for kind in ["rc", "ga"] {
+        let (output, calls) = aggregate_step(kind);
+        assert!(output.status.success(), "{kind}: {}", text(&output));
         assert!(
-            !text(&output).contains("not required for a release candidate"),
+            calls
+                .lines()
+                .any(|line| line.contains("check_name=aggregate&filter=latest")
+                    && line.contains("--jq")),
+            "{kind}: {calls}"
+        );
+        assert!(
+            text(&output).contains("merge-path aggregate (not required)"),
             "{kind}: {}",
             text(&output)
         );
     }
+    let (output, _) = aggregate_step("alpha");
+    assert!(
+        !text(&output).contains("merge-path aggregate"),
+        "{}",
+        text(&output)
+    );
 }
 
 // ---- GLM F3: the tagged commit must be on main ---------------------------------------

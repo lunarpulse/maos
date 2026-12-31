@@ -9,8 +9,8 @@ cut `v0.1.0-alpha.1` (Story 15-4; the alpha-specific history is kept below and
 marked). A pre-release is not the GA tag; Holds 1–2 in
 [`RELEASE-HOLDS.md`](../../RELEASE-HOLDS.md) are claim boundaries (no GA effect)
 and a release candidate starts no LTS clock. The GA tag differs in four ways: it
-skips `check-rc-readiness` (rc-only), it needs the T3 chain and the `aggregate` and
-`release-ready` check-runs on the exact tagged SHA, its notes are
+skips `check-rc-readiness` (rc-only), it needs the T3 chain and the
+`release-ready` check-run on the exact tagged SHA (an rc needs both too), its notes are
 `docs/release/v1.0.0.md` with the exact line `Perf verdicts: ABSENT`, and it
 publishes as `latest` and starts the LTS clock (`lts-policy.md`).
 
@@ -92,16 +92,14 @@ Run these checks against the exact commit that will be tagged:
    successful, **and a complete T3 fuzz chain for the same commit** (Story 20-5).
    Which check run is a function of the tag kind (CI release-ready program W4,
    operator decision 1, `_bmad-output/planning-artifacts/decisions-2026-11-14-release-ci.md`):
-   a **release candidate (`vX.Y.Z-rc.N`) is gated on `release-ready`**, the
-   release-critical subset of `aggregate`; **GA (`vX.Y.Z`) is gated on BOTH
-   `aggregate` (strict, every gate) and `release-ready`**; the `v0.x.y-alpha.N`
+   a **release candidate (`vX.Y.Z-rc.N`) and GA (`vX.Y.Z`) are gated on `release-ready`**, the
+   release-critical subset of `aggregate` (GA since the operator ruling of 2026-12-31); the `v0.x.y-alpha.N`
    line stays gated on `aggregate` alone. Both checks run on a push to `main`, never on a
-   pull request, whose verdict is `merge-ready` (ADR-091); an rc whose `release-ready` is green is
+   pull request, whose verdict is `merge-ready` (ADR-091); a tag whose `release-ready` is green is
    allowed even when a merge-hygiene gate `release-ready` excludes (see
    `RELEASE_READY_EXCLUDED` in `xtask/src/check_ship_gate_completeness.rs`) left
    `aggregate` red, and the release log records the `aggregate` verdict it did not
-   judge. GA stays strict on the CI evidence: it needs `aggregate` green (every gate,
-   so no excluded gate may be red) AND `release-ready`. Perf is unchanged by the split
+   judge. Perf is unchanged by the split
    (ruling 2026-11-12, B1): GA, like an rc, passes `--perf-absent-ok` (ABSENT accepted and
    labelled `Perf verdicts: ABSENT` in the notes, which the perf-label step enforces for
    GA), and FAIL or INDETERMINATE are always refused.
@@ -138,13 +136,8 @@ Run these checks against the exact commit that will be tagged:
    repo="$(gh repo view --json nameWithOwner --jq .nameWithOwner)"
    gh api -H "Accept: application/vnd.github.raw+json" \
      "repos/${repo}/contents/fuzz-ledger.json?ref=fuzz-ledger" > fuzz-ledger.json
-   # release candidate: release-ready
+   # `--kind rc` for a release candidate
    gh api "repos/${repo}/commits/${candidate_sha}/check-runs?check_name=release-ready&filter=latest" \
-     | cargo run --locked -p xtask -- check-release-precondition --kind rc --fuzz-ledger fuzz-ledger.json
-   # GA: aggregate AND release-ready, one query per name, both documents piped in
-   { for name in aggregate release-ready; do
-       gh api "repos/${repo}/commits/${candidate_sha}/check-runs?check_name=${name}&filter=latest"
-     done; } \
      | cargo run --locked -p xtask -- check-release-precondition --kind ga --fuzz-ledger fuzz-ledger.json
    ```
 
@@ -160,7 +153,7 @@ Run these checks against the exact commit that will be tagged:
    passes the report as `--perf-verdicts`; release candidates and GA both add
    `--perf-absent-ok` (ABSENT accepted, labelled in the notes), and FAIL or
    INDETERMINATE are always refused. The server-side `check_name=<name>&filter=latest` filter is mandatory
-   for every judged name (`release-ready` for an rc, `aggregate` and `release-ready` for GA, `aggregate` for the
+   for every judged name (`release-ready` for an rc and GA, `aggregate` for the
    alpha line; no `status=completed` filter: a newer run still in progress is the run judged and
    refused, never hidden behind an older green one) and matches
    the queries the `Require successful main discipline aggregate` step runs in
@@ -297,7 +290,7 @@ Run these checks against the exact commit that will be tagged:
    a branch commit is therefore expected to be red on the ancestry and ledger guards; at the
    candidate `origin/main` tip, with the T3 chain present, it must be fully green.
    **Order for GA:** the rehearsal that counts is a dispatch made **after** the discipline
-   run (`aggregate` and `release-ready`) and the T3 chain are green on that exact SHA. A
+   run (`release-ready`) and the T3 chain are green on that exact SHA. A
    rehearsal dispatched earlier (for example concurrently with T3) is red by design on the
    `aggregate and ledgers` guard and is useful only as an early packaging, signing and
    macOS signal; it does not satisfy this step.
@@ -343,6 +336,13 @@ Run these checks against the exact commit that will be tagged:
    ```bash
    "$(git rev-parse --show-toplevel)/target/release/maos" preflight --help 2>&1 | grep -q -- --upgrade
    ```
+
+9. **v1.2.0 only (operator ruling 2026-12-31).** The one condition of this tag besides the checklist above is
+   that retrospective actions A1 to A4 of Epic 43 are merged.
+
+   The release notes say that outside witnessing (row 37.m) and the `inference` and `tool-call` interfaces of
+   `maos:spirit@2.5.0` (row 38-1.a) are previews. A failed `okr-report` job does not stop the release: the report
+   it ships then says `"passed": false`, and the notes say so too. No other story holds this tag.
 
 ## Cut the tag
 
