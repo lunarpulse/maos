@@ -69,6 +69,8 @@ pub struct RunAuthority {
 struct Decided {
     operation_id: [u8; 16],
     scope_entry: usize,
+    /// The turn the request arrived in.
+    turn: u64,
 }
 
 pub struct HostGate {
@@ -81,7 +83,8 @@ pub struct HostGate {
 /// One request's wait: the turn it belongs to and when it gives up. It counts against the run's bound while alive.
 struct Hold<'a> {
     held: &'a AtomicUsize,
-    turn: u64,
+    /// `halt` or `approval`: what it was first held for.
+    waiting_for: &'static str,
     deadline: Instant,
     operation_id: [u8; 16],
 }
@@ -173,7 +176,12 @@ impl HostGate {
     }
 
     /// Open a hold, or refuse with `full` when the run already holds as many as it may.
-    fn hold(&self, full: &'static str) -> Result<Hold<'_>, &'static str> {
+    fn hold(&self, waiting_for: &'static str) -> Result<Hold<'_>, &'static str> {
+        let full = if waiting_for == "halt" {
+            CODE_HALT_ACTIVE
+        } else {
+            CODE_APPROVAL_REQUIRED
+        };
         if self.held.fetch_add(1, Ordering::AcqRel) >= MAX_HELD {
             self.held.fetch_sub(1, Ordering::AcqRel);
             return Err(full);
@@ -182,7 +190,7 @@ impl HostGate {
         let filled = getrandom::fill(&mut operation_id);
         let hold = Hold {
             held: &self.held,
-            turn: self.run.turn.load(Ordering::Acquire),
+            waiting_for,
             deadline: Instant::now() + self.run.hold,
             operation_id,
         };
@@ -195,7 +203,7 @@ impl HostGate {
         &self,
         seq: u64,
         scope_entry: usize,
-        hold: &Hold<'_>,
+        operation_id: &[u8; 16],
         waiting_for: &str,
         outcome: &str,
     ) -> Result<(), &'static str> {
@@ -203,7 +211,7 @@ impl HostGate {
             seq,
             "decided",
             serde_json::json!({
-                "operation_id": operation_id_text(&hold.operation_id),
+                "operation_id": operation_id_text(operation_id),
                 "kind": "net_http",
                 "scope_entry": scope_entry,
                 "waiting_for": waiting_for,
@@ -213,16 +221,54 @@ impl HostGate {
         .map_err(|_| CODE_LOG_UNAVAILABLE)
     }
 
-    /// Wait until `operation` may be decided `allow`, holding it for a halt or an approval as needed; the scope
-    /// entry matched.
+    /// Wait until the request may be decided `allow`, and record how a hold ended, whichever way it ended. `turn`
+    /// is the turn the request arrived in.
     fn wait_until_allowed(
         &self,
         seq: u64,
+        turn: u64,
         operation: &Operation<'_>,
     ) -> Result<usize, &'static str> {
-        let destination = operation.destination;
-        let mut hold: Option<Hold<'_>> = None;
-        let mut waiting_for = "";
+        let mut hold = None;
+        let ended = self.wait(seq, turn, operation, &mut hold);
+        let Some(hold) = hold else {
+            return ended;
+        };
+        let (outcome, entry) = match ended {
+            Ok(entry) => ("resolved", entry),
+            Err(code) => {
+                let entry = self.open().get(&seq).map_or(0, |open| open.scope_entry);
+                let outcome = match code {
+                    CODE_APPROVAL_DENIED => "denied",
+                    CODE_APPROVAL_EXPIRED | CODE_HALT_HOLD_EXPIRED => "expired",
+                    CODE_HOLD_INVALIDATED => "invalidated",
+                    CODE_RUN_NOT_LIVE => "stopped",
+                    // The decision made again says no: it is a decision of its own, under its own id.
+                    _ => {
+                        let mut operation_id = [0; 16];
+                        getrandom::fill(&mut operation_id).map_err(|_| CODE_LOG_UNAVAILABLE)?;
+                        if let Some(open) = self.open().get_mut(&seq) {
+                            open.operation_id = operation_id;
+                        }
+                        self.hold_row(seq, entry, &operation_id, hold.waiting_for, "deny")?;
+                        return Err(code);
+                    }
+                };
+                (outcome, entry)
+            }
+        };
+        self.hold_row(seq, entry, &hold.operation_id, hold.waiting_for, outcome)?;
+        ended
+    }
+
+    /// The loop of [`Self::wait_until_allowed`]; the hold it opens, if any, is left in `hold`.
+    fn wait<'a>(
+        &'a self,
+        seq: u64,
+        turn: u64,
+        operation: &Operation<'_>,
+        hold: &mut Option<Hold<'a>>,
+    ) -> Result<usize, &'static str> {
         // The class of an approval this request has already spent.
         let mut spent: Option<String> = None;
         loop {
@@ -230,13 +276,20 @@ impl HostGate {
             if operation.stopping.load(Ordering::Acquire) {
                 return Err(CODE_RUN_NOT_LIVE);
             }
-            let (entry, standing) = self.standing(destination)?;
-            if let Some(held) = &hold {
-                if self.run.turn.load(Ordering::Acquire) != held.turn {
-                    self.hold_row(seq, entry, held, waiting_for, "invalidated")?;
-                    return Err(CODE_HOLD_INVALIDATED);
+            if self.run.turn.load(Ordering::Acquire) != turn {
+                return Err(CODE_HOLD_INVALIDATED);
+            }
+            // Past the deadline nothing releases the request, however it would resolve now.
+            if let Some(held) = hold.as_ref() {
+                if Instant::now() >= held.deadline {
+                    return Err(if held.waiting_for == "halt" {
+                        CODE_HALT_HOLD_EXPIRED
+                    } else {
+                        CODE_APPROVAL_EXPIRED
+                    });
                 }
             }
+            let (entry, standing) = self.standing(operation.destination)?;
             let needs = if self.halted() {
                 Some(("halt", None))
             } else {
@@ -247,47 +300,27 @@ impl HostGate {
                 }
             };
             let Some((reason, class)) = needs else {
-                if let Some(held) = &hold {
-                    self.hold_row(seq, entry, held, waiting_for, "resolved")?;
-                }
                 return Ok(entry);
             };
-            let held = match &hold {
-                Some(held) => held,
-                None => {
-                    let full = if reason == "halt" {
-                        CODE_HALT_ACTIVE
-                    } else {
-                        CODE_APPROVAL_REQUIRED
-                    };
-                    let opened = self.hold(full)?;
-                    waiting_for = reason;
-                    self.hold_row(seq, entry, &opened, reason, "held")?;
-                    self.open().insert(
-                        seq,
-                        Decided {
-                            operation_id: opened.operation_id,
-                            scope_entry: entry,
-                        },
-                    );
-                    hold.insert(opened)
-                }
-            };
+            if hold.is_none() {
+                let opened = self.hold(reason)?;
+                self.hold_row(seq, entry, &opened.operation_id, reason, "held")?;
+                self.open().insert(
+                    seq,
+                    Decided {
+                        operation_id: opened.operation_id,
+                        scope_entry: entry,
+                        turn,
+                    },
+                );
+                *hold = Some(opened);
+            }
             if let Some(class) = class {
-                if self.approve(operation, &class)? {
+                if self.approve(seq, turn, operation, &class)? {
                     // Spent once; the request is now decided again from the top.
                     spent = Some(class);
                     continue;
                 }
-            }
-            if Instant::now() >= held.deadline {
-                let (outcome, code) = if reason == "halt" {
-                    ("expired", CODE_HALT_HOLD_EXPIRED)
-                } else {
-                    ("expired", CODE_APPROVAL_EXPIRED)
-                };
-                self.hold_row(seq, entry, held, reason, outcome)?;
-                return Err(code);
             }
             std::thread::sleep(POLL);
         }
@@ -297,13 +330,24 @@ impl HostGate {
     ///
     /// # Errors
     /// Denied, or the store cannot answer.
-    fn approve(&self, operation: &Operation<'_>, class: &str) -> Result<bool, &'static str> {
+    fn approve(
+        &self,
+        seq: u64,
+        turn: u64,
+        operation: &Operation<'_>,
+        class: &str,
+    ) -> Result<bool, &'static str> {
         let approvals = self.run.approvals.as_ref().ok_or(CODE_APPROVAL_REQUIRED)?;
         let scope = Scope::NetHttps {
             domain: operation.destination.host.clone(),
         };
-        // The store binds the class label, so the request's digest travels in it.
-        let label = format!("{class}:foreign:{}", operation.content_digest());
+        // The store binds the class label, so the request travels in it: this run, this turn, this request's sequence
+        // and its content. A prompt left behind by a hold that ended releases nothing else.
+        let label = format!(
+            "{class}:foreign:{}:{turn}:{seq}:{}",
+            self.run.run_id,
+            operation.content_digest()
+        );
         let request = ApprovalRequest {
             spirit_pid: self.run.spirit_pid,
             scope: &scope,
@@ -344,12 +388,16 @@ impl OperationGate for HostGate {
     }
 
     fn decide(&self, operation: &Operation<'_>) -> Result<Permit, GateRefusal> {
+        // Read first: a turn that ends while the request is judged invalidates it.
+        let turn = self.run.turn.load(Ordering::Acquire);
         let seq = self.seq();
         let refusal = |code| GateRefusal {
             code,
             seq: Some(seq),
         };
-        let scope_entry = self.wait_until_allowed(seq, operation).map_err(refusal)?;
+        let scope_entry = self
+            .wait_until_allowed(seq, turn, operation)
+            .map_err(refusal)?;
         let mut operation_id = [0; 16];
         getrandom::fill(&mut operation_id).map_err(|_| refusal(CODE_LOG_UNAVAILABLE))?;
         self.row(
@@ -372,6 +420,7 @@ impl OperationGate for HostGate {
             Decided {
                 operation_id,
                 scope_entry,
+                turn,
             },
         );
         Ok(Permit::issue(
@@ -396,6 +445,14 @@ impl OperationGate for HostGate {
         // One lock over the re-read and the row: two departures cannot interleave with it.
         let open = self.open();
         let decided = open.get(&permit.seq()).ok_or(CODE_RUN_NOT_LIVE)?;
+        let same_turn = || {
+            if self.run.turn.load(Ordering::Acquire) == decided.turn {
+                Ok(())
+            } else {
+                Err(CODE_HOLD_INVALIDATED)
+            }
+        };
+        same_turn()?;
         self.live()?;
         self.row(
             permit.seq(),
@@ -406,7 +463,8 @@ impl OperationGate for HostGate {
             }),
         )
         .map_err(|_| CODE_LOG_UNAVAILABLE)?;
-        // A halt or a stop raised while the row was being written still holds the request back.
+        // A turn, a halt or a stop that moved while the row was being written still holds the request back.
+        same_turn()?;
         self.live()
     }
 

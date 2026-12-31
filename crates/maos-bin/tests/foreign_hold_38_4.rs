@@ -95,15 +95,17 @@ fn an_approval_releases_exactly_the_request_it_was_asked_for() {
     assert!(reply.starts_with("HTTP/1.1 200"), "{reply}");
     assert_eq!(rig.arrived(), 1);
 
-    // Another body, and the same request again: each needs an approval of its own.
+    // Another body, and the same request again: each needs an approval of its own, and the spent one releases
+    // neither.
     for body in ["b", "a"] {
         let held = rig.post(body);
         let next = waiting(&rig);
         assert_ne!(next.id, asked.id);
+        assert_ne!(next.approval_class, asked.approval_class);
         assert_eq!(
-            next.approval_class == asked.approval_class,
+            next.approval_class.rsplit(':').next() == asked.approval_class.rsplit(':').next(),
             body == "a",
-            "the label is the request's digest"
+            "the label ends in the content digest"
         );
         std::thread::sleep(Duration::from_millis(150));
         assert!(!held.is_finished(), "{body} was released");
@@ -208,4 +210,22 @@ fn stopping_the_proxy_does_not_wait_out_a_hold() {
     assert!(started.elapsed() < Duration::from_secs(5));
     let reply = reply.join().unwrap();
     assert!(!reply.starts_with("HTTP/1.1 200"), "{reply}");
+}
+
+/// A prompt left by a request that gave up releases nothing later, even the same request again.
+#[test]
+fn an_approval_that_arrives_late_releases_no_later_request() {
+    let rig = Rig::new(&Case {
+        approval: true,
+        ..Case::default()
+    });
+    let reply = rig.post("x");
+    let asked = waiting(&rig);
+    let reply = reply.join().unwrap();
+    assert!(reply.ends_with("foreign_approval_expired"), "{reply}");
+    decide(&rig, &asked.id, ApprovalVerdict::Approve);
+    let again = rig.post("x").join().unwrap();
+    assert!(again.ends_with("foreign_approval_expired"), "{again}");
+    assert_eq!(rig.arrived(), 0);
+    rig.stop();
 }
