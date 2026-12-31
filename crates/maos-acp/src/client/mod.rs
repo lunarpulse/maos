@@ -260,6 +260,18 @@ impl Event {
     }
 }
 
+/// How the Host takes a file request.
+#[derive(Debug)]
+pub enum FileReply {
+    /// The result, or a JSON-RPC error code.
+    Done(Result<Value, i64>),
+    /// Waiting for a human; [`AcpHost::file_done`] has the result under this ticket.
+    Held(u64),
+}
+
+/// The error a held file request is answered with when its turn is cancelled.
+const CANCELLED_REQUEST: i64 = -32800;
+
 /// What the client asks of the Host.
 pub trait AcpHost {
     /// Make `event` durable.
@@ -287,13 +299,16 @@ pub trait AcpHost {
         false
     }
 
-    /// Answer `fs/read_text_file` or `fs/write_text_file` (Story 38.7), when the capability was advertised.
-    ///
-    /// # Errors
-    /// A JSON-RPC error code.
-    fn file(&mut self, session: u64, method: &str, params: &Value) -> Result<Value, i64> {
+    /// Take `fs/read_text_file` or `fs/write_text_file` (Story 38.7), when the capability was advertised.
+    fn file(&mut self, session: u64, method: &str, params: &Value) -> FileReply {
         let _ = (session, method, params);
-        Err(-32601)
+        FileReply::Done(Err(-32601))
+    }
+
+    /// The result of a held file request, once there is one.
+    fn file_done(&mut self, ticket: u64) -> Option<Result<Value, i64>> {
+        let _ = ticket;
+        Some(Err(-32601))
     }
 }
 
@@ -340,6 +355,8 @@ struct TurnState {
     calls: Vec<(String, ToolKind)>,
     /// Permission requests awaiting the Host: ticket, request id, allow id, reject id, kind, option count.
     pending: Vec<Pending>,
+    /// File requests the Host holds: its ticket and the request's id.
+    files: Vec<(u64, Value)>,
     cancelling: Option<Instant>,
 }
 
@@ -577,6 +594,7 @@ impl<T: Transport, H: AcpHost> Client<T, H> {
             counts: Counts::default(),
             calls: Vec::new(),
             pending: Vec::new(),
+            files: Vec::new(),
             cancelling: None,
         };
         let (mut deadline_passed, mut host_stopped) = (false, false);
@@ -593,6 +611,7 @@ impl<T: Transport, H: AcpHost> Client<T, H> {
                 }
             }
             self.settle_permissions(&mut turn)?;
+            self.settle_files(&mut turn)?;
             match self.read(POLL)? {
                 Some(Message::Response(got, outcome)) if got == id => match outcome {
                     Ok(result) => match result.get("stopReason").and_then(Value::as_str) {
@@ -614,7 +633,7 @@ impl<T: Transport, H: AcpHost> Client<T, H> {
             }
         };
         // Whatever is still unanswered dies with its turn.
-        if !turn.pending.is_empty() {
+        if !turn.pending.is_empty() || !turn.files.is_empty() {
             self.host.invalidate_holds();
             self.cancel_pending(&mut turn)?;
         }
@@ -661,7 +680,43 @@ impl<T: Transport, H: AcpHost> Client<T, H> {
         for pending in std::mem::take(&mut turn.pending) {
             self.answer(turn.session, &pending, Answer::Cancelled)?;
         }
+        for (_, request) in std::mem::take(&mut turn.files) {
+            self.reply(&request, Err(CANCELLED_REQUEST))?;
+        }
         Ok(())
+    }
+
+    fn settle_files(&mut self, turn: &mut TurnState) -> Result<(), Ended> {
+        let mut index = 0;
+        while index < turn.files.len() {
+            let Some(result) = self.host.file_done(turn.files[index].0) else {
+                index += 1;
+                continue;
+            };
+            let (_, request) = turn.files.remove(index);
+            self.reply(&request, result)?;
+        }
+        Ok(())
+    }
+
+    fn take_file(
+        &mut self,
+        turn: &mut TurnState,
+        request: Value,
+        method: &str,
+        params: &Value,
+    ) -> Result<(), Ended> {
+        if turn.cancelling.is_some() {
+            return self.reply(&request, Err(CANCELLED_REQUEST));
+        }
+        match self.host.file(turn.session, method, params) {
+            FileReply::Done(result) => self.reply(&request, result),
+            FileReply::Held(_) if turn.files.len() >= MAX_REQUESTS => self.end(CODE_REFUSED),
+            FileReply::Held(ticket) => {
+                turn.files.push((ticket, request));
+                Ok(())
+            }
+        }
     }
 
     fn answer(&mut self, session: u64, pending: &Pending, answer: Answer) -> Result<(), Ended> {
@@ -729,14 +784,8 @@ impl<T: Transport, H: AcpHost> Client<T, H> {
     ) -> Result<(), Ended> {
         match method {
             "session/request_permission" => self.permission(turn, request, params),
-            "fs/read_text_file" if self.reads => {
-                let result = self.host.file(turn.session, method, params);
-                self.reply(&request, result)
-            }
-            "fs/write_text_file" if self.writes => {
-                let result = self.host.file(turn.session, method, params);
-                self.reply(&request, result)
-            }
+            "fs/read_text_file" if self.reads => self.take_file(turn, request, method, params),
+            "fs/write_text_file" if self.writes => self.take_file(turn, request, method, params),
             _ => self.reply(&request, Err(-32601)),
         }
     }

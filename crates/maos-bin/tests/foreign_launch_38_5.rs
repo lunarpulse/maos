@@ -18,15 +18,18 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use maos_acp::client::Stop;
+use maos_bin::approval_hold::{ApprovalHold, SystemHoldClock};
 use maos_bin::egress::{worker_outbound_over, EgressHandle, Metering};
 use maos_bin::egress_usage::ProviderKind;
 use maos_bin::foreign::acp::{client, Policy};
+use maos_bin::foreign::files::Roots;
 use maos_bin::foreign::gate::{ForeignLaunchArtifact, SHIM};
 use maos_bin::foreign::launch::{
     launch_with, ForeignRun, LaunchDeps, Placement, Provider, CODE_EXECUTABLE, CODE_SHIM_DIGEST,
     CODE_WORKSPACE,
 };
 use maos_bin::foreign::session::Event;
+use maos_domain::approval_hold::{ApprovalGate, ApprovalVerdict};
 use maos_domain::host_grant::EgressDestination;
 use maos_domain::invariants::i9::SandboxTier;
 use maos_domain::outbound::OutboundPolicy;
@@ -449,7 +452,14 @@ fn session_case() {
     maos_kernel_core::capability::cap_tokens::init_monotonic_base();
     let case = Case::of(ACP_AGENT);
     let run = case.launch(&case.artifact, None).expect("the run starts");
-    let mut client = client(&run, Policy::default(), None, Duration::from_secs(5));
+    let mut client = client(
+        &run,
+        Policy::default(),
+        None,
+        Arc::new(HaltRegistry::new()),
+        Arc::new(Roots::open(&case.artifact.fs_roots, Vec::new()).expect("roots")),
+        Duration::from_secs(5),
+    );
     client.initialize(true, true).expect("initialize");
     let session = client.new_session().expect("session");
     let turn = client
@@ -479,5 +489,128 @@ fn session_case() {
     for (intent, payload) in &rows {
         assert!(!payload.contains("MARKER"), "{intent}: {payload}");
     }
+    assert!(run.stop());
+}
+
+/// An agent that reads a granted file, writes one, tries to leave its root and writes again.
+const FILE_AGENT: &str = r#"while read -r line; do
+[[ $line =~ \"id\":([0-9]+) ]] && id=${BASH_REMATCH[1]}
+r() { printf '{"jsonrpc":"2.0","id":%s,"result":%s}\n' "$1" "$2"; }
+f() { printf '{"jsonrpc":"2.0","id":%s,"method":"fs/%s","params":{"sessionId":"s",%s}}\n' "$1" "$2" "$3"; }
+case $line in
+*'"method":"initialize"'*) r $id '{"protocolVersion":1}' ;;
+*'"method":"session/new"'*) r $id '{"sessionId":"s"}' ;;
+*'"method":"session/prompt"'*) turn=$id
+f 501 read_text_file '"path":"/tmp/roots/project/in.txt","line":2,"limit":1' ;;
+*'"id":501,'*|*'"id":501}'*) got=$line
+f 502 write_text_file '"path":"/tmp/roots/project/out.txt","content":"approved\n"' ;;
+*'"id":502,'*|*'"id":502}'*) f 503 write_text_file '"path":"/tmp/roots/project/../escape","content":"x"' ;;
+*'"id":503,'*|*'"id":503}'*) f 504 write_text_file '"path":"/tmp/roots/project/in.txt","content":"denied"' ;;
+*'"id":504,'*|*'"id":504}'*) printf '{"jsonrpc":"2.0","method":"session/update","params":{"update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":%s}}}}\n' "\"$(printf '%s' "$got" | tr -d '"\\')\""
+r $turn '{"stopReason":"end_turn"}' ;;
+esac
+done"#;
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_file_is_read_and_written_only_through_the_host_and_a_write_only_when_approved() {
+    tokio::task::spawn_blocking(files_case).await.unwrap();
+}
+
+fn files_case() {
+    maos_kernel_core::capability::cap_tokens::init_monotonic_base();
+    let case = Case::of(FILE_AGENT);
+    let project = case.host.path("project");
+    std::fs::write(project.join("in.txt"), "one\ntwo\nthree\n").unwrap();
+    let approvals = ApprovalHold::open(
+        Arc::clone(&case.log),
+        Arc::new(SystemHoldClock),
+        1,
+        Box::new(|pid| (pid == PID).then(|| ("agent".to_owned(), 1, 1))),
+    )
+    .unwrap();
+    let run = case.launch(&case.artifact, None).expect("the run starts");
+    let roots = Arc::new(Roots::open(&case.artifact.fs_roots, Vec::new()).expect("roots"));
+    let mut client = client(
+        &run,
+        Policy::Reject,
+        Some(Arc::clone(&approvals)),
+        Arc::new(HaltRegistry::new()),
+        Arc::clone(&roots),
+        Duration::from_secs(20),
+    );
+    // A human approves the first write asked for and denies the second.
+    let human = {
+        let approvals = Arc::clone(&approvals);
+        let project = project.clone();
+        std::thread::spawn(move || {
+            for verdict in [ApprovalVerdict::Approve, ApprovalVerdict::Deny] {
+                let by = Instant::now() + Duration::from_secs(20);
+                let waiting = loop {
+                    if let Some(waiting) = approvals.pending().unwrap().pop() {
+                        break waiting;
+                    }
+                    assert!(Instant::now() < by, "no write was held");
+                    std::thread::sleep(Duration::from_millis(20));
+                };
+                assert!(
+                    waiting.approval_class.contains(":foreign-write:"),
+                    "{}",
+                    waiting.approval_class
+                );
+                assert!(!project.join("out.txt").exists() || verdict == ApprovalVerdict::Deny);
+                approvals
+                    .decide(&waiting.id, verdict, "operator", "review")
+                    .unwrap();
+            }
+        })
+    };
+    client
+        .initialize(roots.readable(), roots.writable())
+        .expect("initialize");
+    let session = client.new_session().expect("session");
+    let turn = client
+        .prompt(&session, "a task", Duration::from_secs(40))
+        .expect("turn");
+    human.join().unwrap();
+    assert_eq!(turn.stop, Some(Stop::EndTurn));
+    // The second line, and only it.
+    assert!(turn.answer.contains("content:twon"), "{}", turn.answer);
+    assert_eq!(
+        std::fs::read_to_string(project.join("out.txt")).unwrap(),
+        "approved\n"
+    );
+    assert_eq!(
+        std::fs::read_to_string(project.join("in.txt")).unwrap(),
+        "one\ntwo\nthree\n"
+    );
+    assert!(!case.host.path("escape").exists());
+
+    let operations: Vec<(String, String)> = case
+        .rows()
+        .into_iter()
+        .filter_map(|(intent, payload)| {
+            let tail = intent.strip_prefix(&format!("foreign.{}.op.", run.run_id))?;
+            assert!(
+                !payload.contains("out.txt") && !payload.contains("approved"),
+                "{payload}"
+            );
+            Some((tail.to_owned(), payload))
+        })
+        .collect();
+    let states: Vec<&str> = operations.iter().map(|(tail, _)| tail.as_str()).collect();
+    assert_eq!(
+        states,
+        [
+            "1:decided",
+            "1:settled",
+            "2:decided",
+            "2:dispatched",
+            "2:settled",
+            "3:refused",
+            "4:decided",
+            "4:refused",
+        ]
+    );
+    drop(client);
     assert!(run.stop());
 }

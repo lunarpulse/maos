@@ -1306,3 +1306,25 @@ tests = [
 fault_injection = []
 holds = []
 owner = "E38"
+
+[[control]]
+id = "foreign_durable_ops"
+title = "Foreign agent file operations"
+guards = "A foreign ACP agent's file reads and writes (maos-bin/foreign/files.rs and acp.rs, E38 38.7) are the run's only durable file effect. A path is /tmp/roots/<name>/<relative> of a granted root and is reached from a directory handle held since start, following no link; the root is judged again at use. A read is logged before the file is opened. A write waits for a native approval bound to run, session, turn, request, path, length and content, and is judged again as it is performed."
+failure_mode = "closed"
+undecidable = "A path, root or size that cannot be judged, a missing approval store, a dead or halted run, or a turn that has moved on refuses and leaves every file as it was."
+codes = [
+  "foreign_file_too_large",
+  "foreign_file_unavailable",
+  "foreign_path_refused",
+  "foreign_root_read_only",
+  "foreign_root_refused",
+]
+tests = [
+  "crates/maos-bin/tests/foreign_files_38_7.rs::a_link_is_never_followed_out_of_a_root",
+  "crates/maos-bin/tests/foreign_files_38_7.rs::a_directory_swapped_after_the_file_was_named_cannot_redirect_the_write",
+  "crates/maos-bin/tests/foreign_launch_38_5.rs::a_file_is_read_and_written_only_through_the_host_and_a_write_only_when_approved",
+]
+fault_injection = []
+holds = []
+owner = "E38"

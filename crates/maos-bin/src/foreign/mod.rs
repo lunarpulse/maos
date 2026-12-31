@@ -2,6 +2,8 @@
 #[cfg(all(feature = "network", unix))]
 pub mod acp;
 pub mod config;
+#[cfg(all(feature = "network", unix))]
+pub mod files;
 #[cfg(feature = "network")]
 pub mod gate;
 #[cfg(all(feature = "network", unix))]
