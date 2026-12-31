@@ -64,7 +64,7 @@ case "${1:-}" in
     work="$(mktemp -d)"
     trap 'rm -rf "$work"' EXIT
     url="$(pin url)"
-    curl --fail --silent --show-error --location --output "$work/cvc5.zip" "$url"
+    curl --fail --silent --show-error --location --retry 5 --retry-all-errors --output "$work/cvc5.zip" "$url"
     if [ "$(sha256_of "$work/cvc5.zip")" != "$(pin archive_sha256)" ]; then
       echo "the downloaded archive is not the pinned one ($url)" >&2
       exit 1
