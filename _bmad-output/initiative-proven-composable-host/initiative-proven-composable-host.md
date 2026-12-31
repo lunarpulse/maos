@@ -32,7 +32,7 @@ An operator who runs a self-hosted Host for an audited team can defend what the 
 - R7 (E41; OKR-4): An unsigned or over-reaching skill or MCP server is stopped at admission. Shown by an unsigned skill being refused and a runtime test refusing a call outside a signed skill's manifest.
 - R8 (E42; OKR-5, OKR-6): The operator has numbers for halting and stopping. Shown by published halt precision and recall for one Spirit on a golden set declared in advance, and a measured stop bound.
 - R9 (E43; OKR-7, OKR-1): An accepted task survives a restart. Shown by every accepted task being re-run or explicitly failed after a kill with none duplicated, and a model checker passing log-before-deliver and idempotent acceptance.
-- R10 (E44; OKR-8): An operator gets from an empty machine to a ready environment. Shown by an agent following the setup skill with defaults reaching an environment that passes its own check, with no manual step outside the skill.
+- R10 (E44; OKR-8): An operator gets from an empty machine to a ready environment. Shown by the setup skill's scripted follower reaching, with defaults, an environment that passes its own check, with no manual step outside the skill. This gives a time floor and no OKR-8 band.
 
 ## Constraints
 
@@ -50,7 +50,7 @@ An operator who runs a self-hosted Host for an audited team can defend what the 
 
 ## Done when
 
-- Every key result reads Passable or better at the read point the PRD names for it, with Good as the target, each graded on a golden set committed before its epic started.
+- Every key result except OKR-8 reads Passable or better at the read point the PRD names for it, with Good as the target, each graded on a golden set committed before its epic started. OKR-8 is recorded as "not scored; scripted-follower floor T, ready" with the baseline report committed; it is not counted as met.
 - The evidence checks hold together: the named claim holes are closed in `RELEASE-HOLDS.md` and the offline control map (OKR-1), and a real-case evidence bundle verifies offline up to the latest checkpoint with an outside cosignature (OKR-2).
 - At E40's exit the operator, a user and an LLM judge have scored at least one real case of a foreign agent hosted, governed and called from outside (OKR-3). At their own epics' exits, unsigned skills and tools are refused (OKR-4) and a timed clean-machine run reaches a ready environment (OKR-8).
 - Halt precision and recall are published for one Spirit, the measured stop P99 is published against its declared bound, and the crash-injection suite shows every accepted task with an explicit outcome and no duplicate (OKR-5, OKR-6, OKR-7).
@@ -96,7 +96,10 @@ An operator who runs a self-hosted Host for an audited team can defend what the 
 - Open question: which real foreign agent is E38's real case (E38 OD-1); a shortlist was delivered 2026-12-24 (recommendation Docker Agent v1.174.0, Apache-2.0; fallback stippi/code-assistant, MIT) and the operator's choice is pending; E38 waits.
 - Open question: who the "users" are that judge real cases while outside users are out of scope (PRD OQ-14); OKR-3's grading at E40's exit waits.
 - Open question: whether narrowing covers skills inside CLI Workers, which decides OKR-4's Excellent band (PRD OQ-11); E41 waits.
-- Open question: which halt benchmark, its licence, and what counts as a reference Spirit (PRD OQ-5); whether the 100 ms stop band is reachable (spine SQ-1); E42 waits, with no spend before.
+- Decision (operator 2026-12-25, E42 OD-1 A, PRD OQ-5): halt accuracy is read on the repository's own set `halt-accuracy-v1` with Butler as the reference Spirit; the second labeller is still to be named, before the set is frozen.
+- Open question: whether the 100 ms stop band is reachable (spine SQ-1); E42 waits, with no spend before.
+- Decision (operator 2026-12-31, after E44 OD-5): R10 is shown by the setup skill's scripted follower and not by an agent. It does not show that any agent can follow the skill.
+- Decision (operator 2026-12-31): Done when excepts OKR-8, because the PRD words its bands for an agent and E44 OD-5 approves no agent run. The initiative can close with OKR-8 "not scored"; no report may say that all key results were met. An agent run approved later is scored against the PRD's bands as they stand.
 - Decision (operator 2026-12-24, E43 OD-1, OD-2, PRD OQ-9, OQ-17): interrupted tasks are re-run only for classes the operator lists in `[host.tasks].replay_safe_classes`, the list empty by default and a class also needing its runner to declare it side-effect-free or effect-keyed; a duplicate is a second task record per scoped key, a second terminal outcome, a second delivery of one attempt, or a delivery of an unlisted class.
 - Open question: E44 has no size and no bootstrap design, and "connection red tapes" is not defined (PRD OQ-1, OQ-2, OQ-3); E44 waits.
 - Decision (operator 2026-12-24, E43 OD-3, PRD OQ-16): E43 is sixteen stories, 43.0 to 43.15.

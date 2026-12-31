@@ -10,6 +10,8 @@ use serde_json::json;
 use serde_yaml::Value;
 
 const RELEASE_TIER: &str = "${{ github.event_name != 'pull_request' }}";
+/// The release tier for a job that also judges a red suite.
+const RELEASE_TIER_AFTER_RED: &str = "${{ !cancelled() && github.event_name != 'pull_request' }}";
 const FAN_INS: [&str; 4] = [
     "merge-ready",
     "v1-0-ship-gate",
@@ -76,7 +78,10 @@ fn every_job_is_in_exactly_one_tier() {
         } else {
             job
         };
-        let release_only = tier["if"].as_str() == Some(RELEASE_TIER);
+        let release_only = matches!(
+            tier["if"].as_str(),
+            Some(RELEASE_TIER | RELEASE_TIER_AFTER_RED)
+        );
         assert_ne!(
             merge.contains(name),
             release_only,
@@ -106,6 +111,41 @@ fn no_merge_tier_job_waits_for_a_job_a_pull_request_skips() {
             );
         }
     }
+}
+
+/// On a pull request `merge-ready` judges the time budget itself, with the inputs and the command of the
+/// `check-test-budget` job that `main` runs. It must do so after the verdict on its needs: a cancelled run would
+/// otherwise build while the next one waits.
+#[test]
+fn a_pull_request_judges_the_time_budget_as_main_does() {
+    let jobs = jobs();
+    let merge = &jobs["merge-ready"];
+    assert!(needs(merge).contains("workspace-test-suite"));
+    assert!(!needs(merge).contains("check-test-budget"));
+    assert!(merge["continue-on-error"].is_null());
+
+    let mut steps = merge["steps"].as_sequence().unwrap().clone();
+    let verdict = steps.remove(0);
+    assert!(verdict["env"]["NEEDS_JSON"].is_string());
+    assert!(verdict["if"].is_null() && verdict["continue-on-error"].is_null());
+    for step in &mut steps {
+        assert_eq!(
+            step.as_mapping_mut().unwrap().remove("if"),
+            Some(Value::from("${{ github.event_name == 'pull_request' }}"))
+        );
+    }
+
+    let mut main = jobs["check-test-budget"]["steps"]
+        .as_sequence()
+        .unwrap()
+        .clone();
+    // `workspace-test-suite` runs the vectors on a pull request.
+    let vectors = main.pop().unwrap();
+    assert!(vectors["run"]
+        .as_str()
+        .unwrap()
+        .contains("check_test_budget_proven_red"));
+    assert_eq!(steps, main);
 }
 
 #[test]
@@ -248,6 +288,46 @@ fn only_a_diff_of_ticket_documents_alone_is_docs_only() {
     }
     assert_eq!(docs_only(Some("")), no, "no files listed");
     assert_eq!(docs_only(None), None, "a failed API call fails the job");
+}
+
+/// Shard 1 leaves out what shard 2 selects, by the same pattern. With two patterns a test could be in neither shard, and
+/// nothing would be red.
+#[test]
+fn the_two_shards_of_the_workspace_suite_are_the_whole_suite() {
+    let jobs = jobs();
+    let job = &jobs["workspace-test-suite"];
+    assert_eq!(
+        job["strategy"]["matrix"]["shard"],
+        serde_yaml::from_str::<Value>("[1, 2]").unwrap()
+    );
+    let step = job["steps"]
+        .as_sequence()
+        .unwrap()
+        .iter()
+        .find(|step| step["env"]["SHARD_2_TESTS"].is_string())
+        .unwrap();
+    let run = step["run"].as_str().unwrap();
+    // The selection of the real step, with the runner stubbed out.
+    let select = run
+        .lines()
+        .take_while(|line| !line.contains("cargo nextest run"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(run.contains("cargo nextest run --workspace \"${select[@]}\" --locked"));
+    let selected = |shard: &str| {
+        let output = Command::new("bash")
+            .args([
+                "-c",
+                &format!("{select}\nprintf '%s\\n' \"${{select[@]}}\""),
+            ])
+            .env("SHARD", shard)
+            .env("SHARD_2_TESTS", "PATTERN")
+            .output()
+            .expect("bash");
+        String::from_utf8(output.stdout).unwrap()
+    };
+    assert_eq!(selected("1"), "-E\nnot (kind(test) & binary(#PATTERN))\n");
+    assert_eq!(selected("2"), "--test\nPATTERN\n");
 }
 
 /// The retired jobs named these binaries, so deleting one was a red job. The suite would not notice.
