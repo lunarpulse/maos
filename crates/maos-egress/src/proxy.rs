@@ -1,5 +1,6 @@
 //! Per-spawn HTTP/1.1 reverse proxy. This is a transport, not Worker isolation.
 
+use crate::foreign::{ForeignProfile, Operation, OperationGate, Permit};
 use crate::{
     bearer::BearerTable,
     upstream::{Connection, Response},
@@ -71,6 +72,32 @@ pub struct ProxyConfig {
     /// (Story 35.3): a private or loopback upstream answer is admitted only for a destination the
     /// operator declared (`worker_egress=<scheme>://host:port`), never in code.
     pub outbound: StreamPolicy,
+}
+
+/// What a foreign proxy is configured with beside its [`ForeignProfile`]: no credential and no destination-carrying
+/// refusal sink of its own.
+pub struct ForeignConfig {
+    pub spirit_pid: u32,
+    pub spirit_id: String,
+    pub table: Arc<BearerTable>,
+    pub usage: Option<Arc<dyn UsageSink>>,
+    pub limits: Limits,
+    pub outbound: StreamPolicy,
+}
+
+/// One proxy: its configuration and, for a foreign run, the gated profile.
+struct Served {
+    config: ProxyConfig,
+    foreign: Option<ForeignProfile>,
+}
+
+/// The sink slot of a foreign proxy: its refusals go to the gate, so nothing that names a destination is recorded.
+struct NoDestinationSink;
+
+impl RefusalSink for NoDestinationSink {
+    fn confirm(&self, _: &Refusal<'_>) -> io::Result<()> {
+        Err(io::Error::other("a foreign proxy records through its gate"))
+    }
 }
 
 pub struct Refusal<'a> {
@@ -154,6 +181,8 @@ pub trait UsageObserver: Send {
 /// Guarantees one outcome per dispatched attempt on every exit path, including early returns.
 struct Metered<'a> {
     observer: Option<Box<dyn UsageObserver>>,
+    /// A foreign operation that left its gate and whose end is still to be recorded.
+    gated: Option<(&'a dyn OperationGate, Permit)>,
     shared: &'a Shared,
 }
 
@@ -168,6 +197,12 @@ impl Metered<'_> {
         if let Some(observer) = self.observer.take() {
             if observer.finish(end).is_err() {
                 self.shared.fail("egress usage journal confirmation failed");
+            }
+        }
+        if let Some((gate, permit)) = self.gated.take() {
+            if gate.ended(&permit, end).is_err() {
+                self.shared
+                    .fail("egress operation journal confirmation failed");
             }
         }
     }
@@ -246,7 +281,7 @@ pub struct ProxyGuard {
     socket_path: PathBuf,
     directory: PathBuf,
     socket_identity: (u64, u64),
-    config: Arc<ProxyConfig>,
+    served: Arc<Served>,
     shared: Arc<Shared>,
     listener: Option<JoinHandle<()>>,
     cleaned: bool,
@@ -254,6 +289,45 @@ pub struct ProxyGuard {
 
 impl ProxyGuard {
     pub fn bind(run_dir: &Path, config: ProxyConfig) -> io::Result<Self> {
+        Self::serve_on(
+            run_dir,
+            Served {
+                config,
+                foreign: None,
+            },
+        )
+    }
+
+    /// The proxy of a foreign agent's run (Story 38.3): every request is decided by the profile's gate before
+    /// anything is sent, each credential reaches only its own authority, and a refusal records no destination.
+    ///
+    /// # Errors
+    /// As [`Self::bind`].
+    pub fn bind_foreign(
+        run_dir: &Path,
+        config: ForeignConfig,
+        profile: ForeignProfile,
+    ) -> io::Result<Self> {
+        Self::serve_on(
+            run_dir,
+            Served {
+                config: ProxyConfig {
+                    spirit_pid: config.spirit_pid,
+                    spirit_id: config.spirit_id,
+                    table: config.table,
+                    credential: Credential::None,
+                    sink: Arc::new(NoDestinationSink),
+                    usage: config.usage,
+                    limits: config.limits,
+                    outbound: config.outbound,
+                },
+                foreign: Some(profile),
+            },
+        )
+    }
+
+    fn serve_on(run_dir: &Path, served: Served) -> io::Result<Self> {
+        let config = &served.config;
         if config.limits.header_bytes < 4
             || config.limits.max_connections == 0
             || config.limits.header_timeout.is_zero()
@@ -292,7 +366,7 @@ impl ProxyGuard {
                 return Err(error);
             }
         };
-        let config = Arc::new(config);
+        let served = Arc::new(served);
         let shared = Arc::new(Shared {
             stop: AtomicBool::new(false),
             active: Mutex::new(Active {
@@ -302,7 +376,7 @@ impl ProxyGuard {
             }),
             wake: Condvar::new(),
         });
-        let thread_config = Arc::clone(&config);
+        let thread_config = Arc::clone(&served);
         let thread_shared = Arc::clone(&shared);
         let handle = match thread::Builder::new()
             .name("maos-egress-listener".into())
@@ -320,7 +394,7 @@ impl ProxyGuard {
             socket_path,
             directory,
             socket_identity,
-            config,
+            served,
             shared,
             listener: Some(handle),
             cleaned: false,
@@ -336,7 +410,10 @@ impl ProxyGuard {
     pub fn stop_and_join(&mut self) -> io::Result<()> {
         if self.listener.is_some() {
             // A stopped guard must not revoke a later spawn that reuses its pid.
-            self.config.table.revoke(self.config.spirit_pid);
+            self.served
+                .config
+                .table
+                .revoke(self.served.config.spirit_pid);
         }
         self.shared.stop.store(true, Ordering::Release);
         self.shared.close_connections();
@@ -390,7 +467,8 @@ impl Drop for ConnectionRegistration {
     }
 }
 
-fn serve(listener: UnixListener, config: Arc<ProxyConfig>, shared: Arc<Shared>) {
+fn serve(listener: UnixListener, served: Arc<Served>, shared: Arc<Shared>) {
+    let config = &served.config;
     let mut workers: Vec<JoinHandle<()>> = Vec::new();
     let mut next_id = 0u64;
     while !shared.stop.load(Ordering::Acquire) {
@@ -441,7 +519,7 @@ fn serve(listener: UnixListener, config: Arc<ProxyConfig>, shared: Arc<Shared>) 
                     shared: Arc::clone(&shared),
                     id,
                 };
-                let worker_config = Arc::clone(&config);
+                let worker_config = Arc::clone(&served);
                 let worker_shared = Arc::clone(&shared);
                 match thread::Builder::new()
                     .name("maos-egress-request".into())
@@ -748,75 +826,104 @@ fn read_head(
     }
 }
 
-fn refuse(
-    socket: &mut UnixStream,
-    config: &ProxyConfig,
-    shared: &Shared,
-    destination: Option<&EgressDestination>,
-    reason: &'static str,
-    status: u16,
-) {
-    refuse_with_body(socket, config, shared, destination, reason, status, "");
+/// Where one connection's refusals are recorded and what they answer.
+struct Refuser<'a> {
+    served: &'a Served,
+    shared: &'a Shared,
+    /// The sequence of the operation, once a foreign gate has numbered it.
+    seq: Option<u64>,
 }
 
-/// [`refuse`], answering with `body` (a stable code, never request or upstream text).
-fn refuse_with_body(
-    socket: &mut UnixStream,
-    config: &ProxyConfig,
-    shared: &Shared,
-    destination: Option<&EgressDestination>,
-    reason: &'static str,
-    status: u16,
-    body: &'static str,
-) {
-    if shared.stop.load(Ordering::Acquire) {
-        return;
+impl Refuser<'_> {
+    fn refuse(
+        &self,
+        socket: &mut UnixStream,
+        destination: Option<&EgressDestination>,
+        reason: &'static str,
+        status: u16,
+    ) {
+        // A foreign agent is told which closed reason refused it; a CLI Worker's answer is unchanged.
+        let body = if self.served.foreign.is_some() {
+            reason
+        } else {
+            ""
+        };
+        self.refuse_with_body(socket, destination, reason, status, body);
     }
-    if config
-        .sink
-        .confirm(&Refusal {
-            spirit_pid: config.spirit_pid,
-            spirit_id: &config.spirit_id,
-            destination,
-            reason,
-        })
-        .is_err()
-    {
-        // Never retain/format an injected sink's error: it may contain secrets.
-        shared.fail("egress refusal journal confirmation failed");
-        return;
+
+    /// Record the refusal durably, then answer with `body` (a stable code, never request or upstream text).
+    fn refuse_with_body(
+        &self,
+        socket: &mut UnixStream,
+        destination: Option<&EgressDestination>,
+        reason: &'static str,
+        status: u16,
+        body: &'static str,
+    ) {
+        if self.shared.stop.load(Ordering::Acquire) {
+            return;
+        }
+        if self.record(destination, reason, status).is_err() {
+            // Never retain/format an injected sink's error: it may contain secrets.
+            self.shared
+                .fail("egress refusal journal confirmation failed");
+            return;
+        }
+        if self.shared.stop.load(Ordering::Acquire) {
+            return;
+        }
+        let _ = socket.set_write_timeout(Some(self.served.config.limits.io_timeout));
+        // Error bodies are empty or one of the daemon's own stable codes, so they cannot echo an
+        // upstream error, a URL, a Worker token or the vendor credential.
+        let response = format!(
+            "HTTP/1.1 {status} Egress Refused\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        );
+        let _ = socket.write_all(response.as_bytes());
     }
-    if shared.stop.load(Ordering::Acquire) {
-        return;
+
+    fn record(
+        &self,
+        destination: Option<&EgressDestination>,
+        reason: &'static str,
+        status: u16,
+    ) -> io::Result<()> {
+        match &self.served.foreign {
+            Some(profile) => profile.gate.refused(self.seq, reason, status),
+            None => self.served.config.sink.confirm(&Refusal {
+                spirit_pid: self.served.config.spirit_pid,
+                spirit_id: &self.served.config.spirit_id,
+                destination,
+                reason,
+            }),
+        }
     }
-    let _ = socket.set_write_timeout(Some(config.limits.io_timeout));
-    // Error bodies are empty or one of the daemon's own stable codes, so they cannot echo an
-    // upstream error, a URL, a Worker token or the vendor credential.
-    let response = format!(
-        "HTTP/1.1 {status} Egress Refused\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-        body.len()
-    );
-    let _ = socket.write_all(response.as_bytes());
 }
 
 fn handle_connection(
     socket: &mut UnixStream,
     accepted: Instant,
-    config: &ProxyConfig,
+    served: &Served,
     shared: &Shared,
     id: u64,
 ) {
+    let config = &served.config;
+    let mut refuser = Refuser {
+        served,
+        shared,
+        seq: None,
+    };
     let (bytes, prefix) = match read_head(socket, accepted, &config.limits) {
         Ok(value) => value,
         Err(_) => {
-            refuse(socket, config, shared, None, "invalid-request-head", 403);
+            refuser.refuse(socket, None, "invalid-request-head", 403);
             return;
         }
     };
     let head = match parse_head(&bytes, &config.limits) {
         Ok(head) => head,
         Err(_) => {
-            refuse(socket, config, shared, None, "invalid-request-head", 403);
+            refuser.refuse(socket, None, "invalid-request-head", 403);
             return;
         }
     };
@@ -829,25 +936,20 @@ fn handle_connection(
             bearer,
         )
     }) {
-        refuse(
+        refuser.refuse(
             socket,
-            config,
-            shared,
             destination,
-            "unauthorized-destination",
+            if served.foreign.is_some() {
+                crate::foreign::CODE_SCOPE_DENIED
+            } else {
+                "unauthorized-destination"
+            },
             403,
         );
         return;
     }
     if prefix.len() > head.body_length {
-        refuse(
-            socket,
-            config,
-            shared,
-            destination,
-            "ambiguous-request-body",
-            403,
-        );
+        refuser.refuse(socket, destination, "ambiguous-request-body", 403);
         return;
     }
     if socket
@@ -867,14 +969,7 @@ fn handle_connection(
     let body_deadline = match accepted.checked_add(config.limits.body_timeout) {
         Some(deadline) => deadline,
         None => {
-            refuse(
-                socket,
-                config,
-                shared,
-                destination,
-                "invalid-request-body-deadline",
-                403,
-            );
+            refuser.refuse(socket, destination, "invalid-request-body-deadline", 403);
             return;
         }
     };
@@ -889,14 +984,7 @@ fn handle_connection(
             .filter(|remaining| !remaining.is_zero());
         match phase {
             None => {
-                refuse(
-                    socket,
-                    config,
-                    shared,
-                    destination,
-                    "request-body-deadline-exceeded",
-                    403,
-                );
+                refuser.refuse(socket, destination, "request-body-deadline-exceeded", 403);
                 return;
             }
             Some(phase) => {
@@ -911,14 +999,7 @@ fn handle_connection(
         let remaining = (head.body_length - body.len()).min(buffer.len());
         match socket.read(&mut buffer[..remaining]) {
             Ok(0) | Err(_) => {
-                refuse(
-                    socket,
-                    config,
-                    shared,
-                    destination,
-                    "incomplete-request-body",
-                    403,
-                );
+                refuser.refuse(socket, destination, "incomplete-request-body", 403);
                 return;
             }
             Ok(count) => body.extend_from_slice(&buffer[..count]),
@@ -930,14 +1011,7 @@ fn handle_connection(
     let (scheme, addresses) = match vetted_addresses(&head.destination, &config.outbound) {
         Ok(value) => value,
         Err(_) => {
-            refuse(
-                socket,
-                config,
-                shared,
-                destination,
-                "unsafe-upstream-resolution",
-                403,
-            );
+            refuser.refuse(socket, destination, "unsafe-upstream-resolution", 403);
             return;
         }
     };
@@ -945,25 +1019,85 @@ fn handle_connection(
         return;
     }
     let authority = head.destination.to_string();
-    let outgoing = match request_head(&head, &authority, &config.credential, &config.limits) {
+    let credential = served
+        .foreign
+        .as_ref()
+        .map_or(&config.credential, |profile| {
+            profile.credential(&head.destination)
+        });
+    let own = served.foreign.is_some();
+    let mut outgoing = match request_head(&head, &authority, credential, &config.limits, own, None)
+    {
         Ok(value) => value,
         Err(_) => {
-            refuse(
-                socket,
-                config,
-                shared,
-                destination,
-                "invalid-proxy-credential",
-                502,
-            );
+            refuser.refuse(socket, destination, "invalid-proxy-credential", 502);
             return;
         }
     };
+    // Story 38.3 — a foreign run's request is decided before the meter and before any connection: the operation is the
+    // head the proxy will write (without the credential) and the one buffered body.
+    let effective = match served.foreign {
+        Some(_) => match request_head(
+            &head,
+            &authority,
+            &Credential::None,
+            &config.limits,
+            true,
+            None,
+        ) {
+            Ok(value) => value,
+            Err(_) => {
+                refuser.refuse(socket, destination, "invalid-request-head", 403);
+                return;
+            }
+        },
+        None => Vec::new(),
+    };
+    let mut gated = None;
+    if let Some(profile) = &served.foreign {
+        let operation = Operation {
+            method: head.method,
+            destination: &head.destination,
+            scheme,
+            addresses: &addresses,
+            head: &effective,
+            credentialed: !matches!(credential, Credential::None),
+            body: &body,
+            path_len: head.path.len(),
+        };
+        let permit = match profile.gate.decide(&operation) {
+            Ok(permit) => permit,
+            Err(refusal) => {
+                refuser.seq = refusal.seq;
+                refuser.refuse(socket, destination, refusal.code, 403);
+                return;
+            }
+        };
+        refuser.seq = Some(permit.seq());
+        if profile.gate.names_operation_to(&head.destination) {
+            outgoing = match request_head(
+                &head,
+                &authority,
+                credential,
+                &config.limits,
+                true,
+                Some(permit.operation_id()),
+            ) {
+                Ok(value) => value,
+                Err(_) => {
+                    refuser.refuse(socket, destination, "invalid-proxy-credential", 502);
+                    return;
+                }
+            };
+        }
+        gated = Some((profile, permit, operation));
+    }
     // The meter decides BEFORE the upstream connect (Story 35.5, D-35.5-01 A): a refusal opens no
     // upstream connection and sends no byte. `metered` finishes the observer on every exit below,
     // including an early return, so whatever `begin` reserved is never left held.
     let mut metered = Metered {
         observer: None,
+        gated: None,
         shared,
     };
     if let Some(usage) = config.usage.as_ref() {
@@ -980,24 +1114,19 @@ fn handle_connection(
             Ok(BeginOutcome::Metered(observer)) => metered.observer = Some(observer),
             Ok(BeginOutcome::Unmetered) => {}
             Ok(BeginOutcome::Refused(code)) => {
-                refuse_with_body(socket, config, shared, destination, code, 503, code);
+                refuser.refuse_with_body(socket, destination, code, 503, code);
                 return;
             }
             Err(JournalError) => {
-                refuse(
-                    socket,
-                    config,
-                    shared,
-                    destination,
-                    "usage-journal-unavailable",
-                    502,
-                );
+                refuser.refuse(socket, destination, "usage-journal-unavailable", 502);
                 return;
             }
         }
     }
     let unjournaled = std::cell::Cell::new(false);
     let dispatched = std::cell::Cell::new(false);
+    let denied = std::cell::Cell::new(None);
+    let left_gate = std::cell::Cell::new(false);
     let response = Connection::connect(
         &head.destination.host,
         scheme == "https",
@@ -1020,14 +1149,33 @@ fn handle_connection(
         // The confirmation may have waited: a latch set meanwhile still forbids the first write, and
         // an attempt stopped here sent nothing (`NotSent`), whatever was journaled.
         shared.admit()?;
+        // Story 38.3 — the last step before the first byte: the permit is consumed against what is about to be
+        // written, and halt and stop are read again as the departure is recorded.
+        if let Some((profile, permit, operation)) = &gated {
+            let gate = &profile.gate;
+            if let Err(code) = permit
+                .consume(gate.run_id(), operation)
+                .and_then(|()| gate.dispatch(permit))
+            {
+                denied.set(Some(code));
+                return Err(io::Error::other("the operation may no longer be sent"));
+            }
+            left_gate.set(true);
+            shared.admit()?;
+        }
         dispatched.set(true);
         connection.send(&outgoing, &body)?;
         connection.response(head.method, &config.limits)
     });
+    if left_gate.get() {
+        metered.gated = gated.map(|(profile, permit, _)| (&*profile.gate, permit));
+    }
     let mut response = match response {
         Ok(response) => response,
         Err(error) => {
-            let reason = if unjournaled.get() {
+            let reason = if let Some(code) = denied.get() {
+                code
+            } else if unjournaled.get() {
                 "usage-journal-unavailable"
             } else if error.kind() == io::ErrorKind::InvalidData {
                 "invalid-upstream-head"
@@ -1041,7 +1189,8 @@ fn handle_connection(
             } else {
                 StreamEnd::NotSent
             });
-            refuse(socket, config, shared, destination, reason, 502);
+            let code_status = if denied.get().is_some() { 403 } else { 502 };
+            refuser.refuse(socket, destination, reason, code_status);
             return;
         }
     };
@@ -1058,21 +1207,14 @@ fn handle_connection(
             "upstream-request-refused"
         };
         metered.finish(StreamEnd::NotDelivered);
-        refuse(socket, config, shared, destination, reason, client_status);
+        refuser.refuse(socket, destination, reason, client_status);
         return;
     }
     let response_head = match success_head(&response, &config.limits) {
         Ok(value) => value,
         Err(_) => {
             metered.finish(StreamEnd::NotDelivered);
-            refuse(
-                socket,
-                config,
-                shared,
-                destination,
-                "invalid-upstream-head",
-                502,
-            );
+            refuser.refuse(socket, destination, "invalid-upstream-head", 502);
             return;
         }
     };
@@ -1118,14 +1260,8 @@ fn handle_connection(
                 metered.finish(StreamEnd::Interrupted);
                 // Success headers are already on the wire; only close, never append a
                 // fake HTTP error to SSE. Still confirm the refusal before returning.
-                if config
-                    .sink
-                    .confirm(&Refusal {
-                        spirit_pid: config.spirit_pid,
-                        spirit_id: &config.spirit_id,
-                        destination,
-                        reason: "upstream-stream-failed",
-                    })
+                if refuser
+                    .record(destination, "upstream-stream-failed", status)
                     .is_err()
                 {
                     shared.fail("egress refusal journal confirmation failed");
@@ -1186,6 +1322,8 @@ fn request_head(
     authority: &str,
     credential: &Credential,
     limits: &Limits,
+    foreign: bool,
+    operation_id: Option<&[u8; 16]>,
 ) -> io::Result<Vec<u8>> {
     let mut bytes = Vec::with_capacity(limits.header_bytes.min(4096));
     append_parts(
@@ -1205,6 +1343,8 @@ fn request_head(
     for (name, value) in &head.headers {
         if !matches_critical(name)
             && !hop_header(name)
+            // A foreign agent may not speak in the Host's own header names.
+            && !(foreign && name.to_ascii_lowercase().starts_with("x-maos-"))
             && !name.eq_ignore_ascii_case("accept-encoding")
             && !head
                 .connection_tokens
@@ -1238,6 +1378,17 @@ fn request_head(
             )?;
         }
         Credential::None => {}
+    }
+    if let Some(id) = operation_id {
+        append_parts(
+            &mut bytes,
+            &[
+                b"X-Maos-Operation-Id: ",
+                hex::encode(id).as_bytes(),
+                b"\r\n",
+            ],
+            limits.header_bytes,
+        )?;
     }
     append_parts(&mut bytes, &[b"\r\n"], limits.header_bytes)?;
     Ok(bytes)
