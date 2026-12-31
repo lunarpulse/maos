@@ -2683,6 +2683,7 @@ dependencies = [
  "maos-egress",
  "maos-escape-detector",
  "maos-eval",
+ "maos-foreign-shim",
  "maos-frame-codec",
  "maos-host",
  "maos-iac",

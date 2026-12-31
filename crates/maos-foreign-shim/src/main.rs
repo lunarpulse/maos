@@ -6,6 +6,7 @@
 //! when the stream is lost.
 //!
 //! `maos-foreign-shim [SOCKET]`: the socket defaults to `/proxy/egress.sock`.
+// maos-control: foreign_launch
 
 mod forward;
 // The Host's half of the wire is the library's.

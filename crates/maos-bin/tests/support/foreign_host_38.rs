@@ -1,0 +1,206 @@
+//! Story 38.2 — the Host of a foreign admission case: its stub runtime, grants and the shared gate list. The launch
+//! tests of Story 38.5 admit with it too.
+#![allow(dead_code)]
+
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use maos_bin::budget_gate::{BudgetGate, RefusalMode};
+use maos_bin::crypto_provider::SelectedCrypto;
+use maos_bin::foreign::config::ForeignGrants;
+use maos_bin::foreign::gate::{ForeignDeps, ForeignLaunchArtifact};
+use maos_bin::launch_preflight::{
+    evaluate, CrlFile, Deps, Evaluation, HoldReader, LogYanks, Member, NoRunner, Outcome,
+};
+use maos_bin::publisher_trust::PublisherPins;
+use maos_domain::outbound_declaration::Declarations;
+use maos_domain::ports::registry::SignedPackage;
+use maos_kernel_core::iac::TransparencyLogAdapter;
+use maos_kernel_core::security::sandbox::t3::runtime_detect::ContainerRuntime;
+use maos_kernel_core::security::RingCryptoProvider;
+
+use crate::foreign::{self, Answers};
+
+/// The operator's side of a case: what the Host grants and how it is configured.
+pub struct Grant {
+    pub agents_on: bool,
+    pub roots: Option<String>,
+    pub tools: bool,
+    pub declared: Option<String>,
+    pub shim: &'static [u8],
+    pub budget: BudgetGate,
+    pub lock: bool,
+    pub held: bool,
+    /// Replace the granted directory by a link to this one after the Host loaded its grants.
+    pub swap_root: Option<PathBuf>,
+}
+
+struct Holding(bool);
+
+impl HoldReader for Holding {
+    fn is_held(&self, _: &str, _: &str) -> Result<bool, String> {
+        Ok(self.0)
+    }
+}
+
+pub struct Host {
+    pub dir: tempfile::TempDir,
+    pub pins: String,
+}
+
+impl Host {
+    pub fn new() -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        for sub in ["home/.maos/audit", "stub", "project"] {
+            std::fs::create_dir_all(dir.path().join(sub)).unwrap();
+        }
+        let host = Self {
+            dir,
+            pins: String::new(),
+        };
+        host.runtime(&Answers::default());
+        host.lock(false);
+        host
+    }
+
+    pub fn path(&self, sub: &str) -> PathBuf {
+        self.dir.path().join(sub)
+    }
+
+    pub fn runtime(&self, answers: &Answers) {
+        foreign::stub_runtime(self.dir.path(), answers);
+    }
+
+    pub fn stub(&self) -> ContainerRuntime {
+        foreign::stub(self.dir.path())
+    }
+
+    pub fn calls(&self) -> String {
+        std::fs::read_to_string(self.path("stub/calls")).unwrap_or_default()
+    }
+
+    pub fn lock(&self, tamper: bool) {
+        foreign::write_lock(self.dir.path(), tamper);
+    }
+
+    /// A package of `manifest` signed by the publisher `[seed; 32]`, anchored under `agent` when `anchored`.
+    pub fn package(&mut self, seed: u8, manifest: &str, anchored: bool) -> SignedPackage {
+        let package = foreign::sign(&self.path(&format!("work-{seed}")), seed, manifest);
+        if anchored {
+            self.pins = foreign::pins_json(&package);
+        }
+        package
+    }
+
+    pub fn installed(&self, package: &SignedPackage) -> Member {
+        foreign::install(&self.path("installed"), package)
+    }
+
+    pub fn granted(&self) -> Grant {
+        Grant {
+            agents_on: true,
+            roots: Some(format!(
+                "project = {{ path = {:?}, mode = \"rw\" }}",
+                self.path("project").display().to_string()
+            )),
+            tools: true,
+            declared: None,
+            shim: b"shim",
+            budget: BudgetGate::new(None, RefusalMode::Warn),
+            lock: true,
+            held: false,
+            swap_root: None,
+        }
+    }
+
+    /// Run the shared gate list over `package`, as installed boot and `maos preflight` do. No call the stub
+    /// records may create a container.
+    pub fn judge(&self, grant: &Grant, package: &SignedPackage) -> Evaluation {
+        let member = self.installed(package);
+        let _ = std::fs::remove_file(self.path("stub/calls"));
+        let table = |text: String| toml::Value::Table(toml::from_str(&text).unwrap());
+        let grants = ForeignGrants::admit(
+            grant.roots.clone().map(table),
+            grant
+                .tools
+                .then(|| table("echo = { cost = \"free\" }".into())),
+            &[],
+        )
+        .unwrap();
+        if let Some(target) = &grant.swap_root {
+            std::fs::remove_dir(self.path("project")).unwrap();
+            std::os::unix::fs::symlink(target, self.path("project")).unwrap();
+        }
+        let declarations = match &grant.declared {
+            Some(text) => Declarations::parse(text).unwrap(),
+            None => Declarations::default(),
+        };
+        let foreign = ForeignDeps {
+            grants: &grants,
+            protected: Vec::new(),
+            declarations: &declarations,
+            runtime: Some(self.stub()),
+            lock: grant.lock.then(|| self.path("image.lock")),
+            anchor: Some(foreign::anchor()),
+            shim: grant.shim,
+        };
+        let pins = PublisherPins::parse(self.pins.as_bytes()).unwrap();
+        let crypto = SelectedCrypto {
+            name: "ring",
+            version: "test",
+            defaulted: false,
+            provider: Arc::new(RingCryptoProvider),
+        };
+        let log = TransparencyLogAdapter::open_in_memory(0);
+        let holds = Holding(grant.held);
+        let yanks = LogYanks::read(&log);
+        let revocations = CrlFile::read(&self.path("crl"), None, &RingCryptoProvider);
+        let archive = self.path("archive");
+        let evaluation = evaluate(
+            &member,
+            &Deps {
+                crypto: &crypto,
+                pins: &pins,
+                providers: None,
+                log: &log,
+                known_recipient: &|_| true,
+                promotion_bus: true,
+                // R2.04: a foreign package needs no engine.
+                wasm_engine: false,
+                archive_root: &archive,
+                budget: &grant.budget,
+                holds: &holds,
+                yanks: &yanks,
+                revocations: &revocations,
+                compile: &NoRunner,
+                foreign: grant.agents_on.then_some(&foreign),
+            },
+        );
+        let calls = self.calls();
+        assert!(
+            !calls
+                .lines()
+                .any(|call| call.starts_with("create") || call.starts_with("run")),
+            "admission started a container:\n{calls}"
+        );
+        evaluation
+    }
+}
+
+pub fn accepted(evaluation: Evaluation) -> Box<ForeignLaunchArtifact> {
+    let disposition = evaluation.disposition;
+    assert_eq!(
+        disposition.outcome,
+        Outcome::Accepted,
+        "{:?}",
+        disposition.failures
+    );
+    assert!(disposition.skipped.is_empty(), "{:?}", disposition.skipped);
+    assert!(
+        evaluation.launch.is_none(),
+        "a foreign form holds no component"
+    );
+    evaluation
+        .foreign
+        .expect("an admitted package has its artifact")
+}

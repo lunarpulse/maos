@@ -434,6 +434,29 @@ holds = []
 owner = "E38"
 
 [[control]]
+id = "foreign_launch"
+title = "Foreign container start"
+guards = "A foreign agent (maos-bin/foreign/launch.rs, maos-foreign-shim, E38 38.5) starts in T3 with no workspace: the shim and the proxy socket are its only host paths. The shim is embedded in the Host and the mounted copy is compared with the admitted digest; the image configuration is judged again before create; one upgrade holding the run's one-time secret gets the frame stream; the proxy bearer reaches the shim only. A lost stream stops the run."
+failure_mode = "closed"
+undecidable = "A start that cannot be completed or recorded is refused and leaves no container, lease or file."
+codes = [
+  "executable_missing",
+  "foreign_launch_failed",
+  "handshake_failed",
+  "shim_digest_mismatch",
+  "unrootless_runtime",
+  "workspace_requested",
+]
+tests = [
+  "crates/maos-bin/tests/foreign_launch_38_5.rs::an_admitted_agent_starts_answers_and_reaches_its_provider_through_the_gate",
+  "crates/maos-egress/tests/foreign_gate_38_3.rs::the_frame_stream_goes_to_the_first_holder_of_the_secret_only",
+  "crates/maos-foreign-shim/tests/shim_38_5.rs::the_agent_gets_the_roots_the_environment_and_three_descriptors",
+]
+fault_injection = []
+holds = []
+owner = "E38"
+
+[[control]]
 id = "launch_preflight"
 title = "Launch gate list"
 guards = "Installed-Spirit launch (launch_preflight.rs, AD-23): one ordered gate list, each gate the function boot calls, evaluated without a side effect and returning one disposition (accepted, held or refused) to installed boot and to maos preflight."

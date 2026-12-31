@@ -6,7 +6,7 @@
 // maos-control: foreign_admission
 use std::collections::BTreeMap;
 use std::net::IpAddr;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use maos_domain::host_grant::EgressDestination;
 use maos_domain::outbound_declaration::{Declarations, Endpoint, OutboundClass, Scheme};
@@ -106,7 +106,7 @@ pub struct ForeignRefusal {
     pub detail: String,
 }
 
-fn refuse(code: &'static str, detail: impl Into<String>) -> ForeignRefusal {
+pub(super) fn refuse(code: &'static str, detail: impl Into<String>) -> ForeignRefusal {
     ForeignRefusal {
         code,
         detail: detail.into(),
