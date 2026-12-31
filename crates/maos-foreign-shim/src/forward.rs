@@ -94,6 +94,10 @@ fn forward(mut agent: TcpStream, route: &Route) -> io::Result<()> {
 fn rewrite(head: &[u8], route: &Route) -> Option<(Vec<u8>, usize)> {
     let text = std::str::from_utf8(head).ok()?.strip_suffix("\r\n\r\n")?;
     let mut lines = text.split("\r\n");
+    // A bare CR or LF would let one line carry another header past the names checked below.
+    if text.split("\r\n").any(|line| line.contains(['\r', '\n'])) {
+        return None;
+    }
     let mut words = lines.next()?.split(' ');
     let (method, path, version) = (words.next()?, words.next()?, words.next()?);
     if version != "HTTP/1.1" || words.next().is_some() || !path.starts_with('/') {
@@ -111,7 +115,15 @@ fn rewrite(head: &[u8], route: &Route) -> Option<(Vec<u8>, usize)> {
     let mut length = None;
     for line in lines {
         let (name, value) = line.split_once(':')?;
+        let token = |b: u8| b.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&b);
+        if name.is_empty() || !name.bytes().all(token) {
+            return None;
+        }
         let name_lower = name.to_ascii_lowercase();
+        // A body of no declared length would be forwarded as none, and both ends would wait.
+        if name_lower == "transfer-encoding" {
+            return None;
+        }
         if name_lower == "host"
             || name_lower.starts_with("authorization")
             || name_lower == "proxy-authorization"

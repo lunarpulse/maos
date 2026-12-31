@@ -181,3 +181,32 @@ fn a_read_window_is_honoured() {
     assert_eq!(window(Some(3), Some(5)), "three\n");
     assert_eq!(window(Some(9), None), "");
 }
+
+#[test]
+fn a_write_replaces_the_file_and_leaves_its_other_names_alone() {
+    let tree = Tree::new();
+    std::fs::hard_link(tree.path("outside/secret"), tree.path("rw/linked")).unwrap();
+    let roots = tree.roots();
+    write(&roots, "/tmp/roots/work/linked", "new").unwrap();
+    assert_eq!(
+        std::fs::read_to_string(tree.path("rw/linked")).unwrap(),
+        "new"
+    );
+    tree.secret_untouched();
+    let left: Vec<_> = std::fs::read_dir(tree.path("rw"))
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .filter(|name| name.starts_with(".maos-write-"))
+        .collect();
+    assert!(left.is_empty(), "{left:?}");
+}
+
+#[test]
+fn a_path_that_could_mislead_who_reads_it_is_refused() {
+    let tree = Tree::new();
+    let roots = tree.roots();
+    for name in ["a\nb", "a\u{202e}txt.sh", "a\u{200b}b", "a\u{7}"] {
+        let path = format!("/tmp/roots/work/{name}");
+        assert_eq!(roots.name(&path).err(), Some(CODE_PATH), "{name:?}");
+    }
+}

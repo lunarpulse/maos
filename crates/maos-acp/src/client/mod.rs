@@ -24,6 +24,11 @@ const REPLY_DEADLINE: Duration = Duration::from_secs(60);
 const POLL: Duration = Duration::from_millis(50);
 /// The most permission requests one session may make.
 const MAX_REQUESTS: usize = 4096;
+/// The longest identifier the agent may give a request, a tool call or an option: they are kept, so their number
+/// bounds nothing unless their length does.
+const MAX_ID: usize = 256;
+/// The most permissions waiting for a human at once; a further one is rejected.
+const MAX_ASKS: usize = 4;
 
 pub const CODE_CLOSED: &str = "acp_stream_closed";
 pub const CODE_TIMEOUT: &str = "acp_no_reply";
@@ -33,6 +38,7 @@ pub const CODE_FIELD: &str = "acp_missing_field";
 pub const CODE_VERSION: &str = "acp_protocol_version";
 pub const CODE_AUTH: &str = "acp_auth_required";
 pub const CODE_REPLAYED: &str = "acp_replayed_request";
+pub const CODE_IDENTIFIER: &str = "acp_identifier_too_long";
 pub const CODE_REFUSED: &str = "acp_request_refused";
 pub const CODE_JOURNAL: &str = "acp_journal_unavailable";
 
@@ -97,7 +103,9 @@ impl ToolKind {
         }
     }
 
-    const fn name(self) -> &'static str {
+    /// The closed word for this kind.
+    #[must_use]
+    pub const fn name(self) -> &'static str {
         match self {
             Self::Read => "read",
             Self::Edit => "edit",
@@ -281,8 +289,8 @@ pub trait AcpHost {
     fn record(&mut self, event: Event) -> io::Result<()>;
 
     /// Under [`Policy::Ask`]: open a native approval for permission request `ticket` of this session.
-    fn ask(&mut self, session: u64, ticket: u64) {
-        let _ = (session, ticket);
+    fn ask(&mut self, session: u64, ticket: u64, kind: ToolKind) {
+        let _ = (session, ticket, kind);
     }
 
     /// The approval's verdict once there is one; an expired approval is `false`.
@@ -427,9 +435,10 @@ impl<T: Transport, H: AcpHost> Client<T, H> {
         if line.len() > MAX_LINE {
             return self.end(CODE_LINE);
         }
-        self.transport
-            .send(line.as_bytes())
-            .map_err(|_| Ended(CODE_CLOSED))
+        if self.transport.send(line.as_bytes()).is_err() {
+            return self.end(CODE_CLOSED);
+        }
+        Ok(())
     }
 
     fn call(&mut self, method: &str, params: Value) -> Result<u64, Ended> {
@@ -470,6 +479,9 @@ impl<T: Transport, H: AcpHost> Client<T, H> {
         match (object.remove("method"), id) {
             (Some(Value::String(method)), None) => Ok(Some(Message::Notification(method, params))),
             (Some(Value::String(method)), Some(id)) if id.is_number() || id.is_string() => {
+                if id.as_str().is_some_and(|id| id.len() > MAX_ID) {
+                    return self.end(CODE_IDENTIFIER);
+                }
                 Ok(Some(Message::Request(id, method, params)))
             }
             (None, Some(id)) => {
@@ -600,41 +612,12 @@ impl<T: Transport, H: AcpHost> Client<T, H> {
             files: Vec::new(),
             cancelling: None,
         };
-        let (mut deadline_passed, mut host_stopped) = (false, false);
-        let stop = loop {
-            if let Some(since) = turn.cancelling {
-                if since.elapsed() >= CANCEL_GRACE {
-                    return self.end(CODE_TIMEOUT);
-                }
-            } else {
-                deadline_passed = Instant::now() >= by;
-                host_stopped = self.host.stopping();
-                if deadline_passed || host_stopped {
-                    self.cancel(&mut turn)?;
-                }
-            }
-            self.settle_permissions(&mut turn)?;
-            self.settle_files(&mut turn)?;
-            match self.read(POLL)? {
-                Some(Message::Response(got, outcome)) if got == id => match outcome {
-                    Ok(result) => match result.get("stopReason").and_then(Value::as_str) {
-                        Some(word) => break Some(Stop::of(word)),
-                        None => return self.end(CODE_FIELD),
-                    },
-                    Err(_) => break None,
-                },
-                Some(Message::Response(..)) => return self.end(CODE_NOT_ACP),
-                Some(Message::Notification(method, params)) => {
-                    if method == "session/update" {
-                        self.observe(&mut turn, &params)?;
-                    }
-                }
-                Some(Message::Request(request, method, params)) => {
-                    self.serve(&mut turn, request, &method, &params)?;
-                }
-                None => {}
-            }
-        };
+        let turn_end = self.serve_turn(id, by, &mut turn);
+        if turn_end.is_err() {
+            // The run is over: nothing that waits may still happen.
+            self.host.invalidate_holds();
+        }
+        let (stop, deadline_passed, host_stopped) = turn_end?;
         // Whatever is still unanswered dies with its turn.
         if !turn.pending.is_empty() || !turn.files.is_empty() {
             self.host.invalidate_holds();
@@ -664,6 +647,50 @@ impl<T: Transport, H: AcpHost> Client<T, H> {
             deadline_passed,
             host_stopped,
         })
+    }
+
+    /// Serve the agent until the prompt `id` is answered: how it stopped, and whether the budget or the Host
+    /// asked for the stop.
+    fn serve_turn(
+        &mut self,
+        id: u64,
+        by: Instant,
+        turn: &mut TurnState,
+    ) -> Result<(Option<Stop>, bool, bool), Ended> {
+        let (mut deadline_passed, mut host_stopped) = (false, false);
+        let stop = loop {
+            deadline_passed = deadline_passed || Instant::now() >= by;
+            host_stopped = host_stopped || self.host.stopping();
+            if let Some(since) = turn.cancelling {
+                if since.elapsed() >= CANCEL_GRACE {
+                    return self.end(CODE_TIMEOUT);
+                }
+            } else if deadline_passed || host_stopped {
+                self.cancel(turn)?;
+            }
+            self.settle_permissions(turn)?;
+            self.settle_files(turn)?;
+            match self.read(POLL)? {
+                Some(Message::Response(got, outcome)) if got == id => match outcome {
+                    Ok(result) => match result.get("stopReason").and_then(Value::as_str) {
+                        Some(word) => break Some(Stop::of(word)),
+                        None => return self.end(CODE_FIELD),
+                    },
+                    Err(_) => break None,
+                },
+                Some(Message::Response(..)) => return self.end(CODE_NOT_ACP),
+                Some(Message::Notification(method, params)) => {
+                    if method == "session/update" {
+                        self.observe(turn, &params)?;
+                    }
+                }
+                Some(Message::Request(request, method, params)) => {
+                    self.serve(turn, request, &method, &params)?;
+                }
+                None => {}
+            }
+        };
+        Ok((stop, deadline_passed, host_stopped))
     }
 
     /// Holds first, then the pending permissions, then the agent is told.
@@ -811,6 +838,9 @@ impl<T: Transport, H: AcpHost> Client<T, H> {
         let (Some(call), Some(options)) = (call, options) else {
             return self.end(CODE_FIELD);
         };
+        if call.len() > MAX_ID {
+            return self.end(CODE_IDENTIFIER);
+        }
         let (mut allow, mut reject) = (None, None);
         for option in options {
             let (Some(id), Some(kind)) = (
@@ -819,6 +849,9 @@ impl<T: Transport, H: AcpHost> Client<T, H> {
             ) else {
                 return self.end(CODE_FIELD);
             };
+            if id.len() > MAX_ID {
+                return self.end(CODE_IDENTIFIER);
+            }
             // By kind alone: ids and names are the agent's, and a remembered grant is never taken.
             match kind {
                 "allow_once" => allow = allow.or_else(|| Some(id.to_owned())),
@@ -850,8 +883,11 @@ impl<T: Transport, H: AcpHost> Client<T, H> {
                 self.decide(turn, &pending, Answer::AllowOnce)
             }
             Policy::AllowOnce => self.decide(turn, &pending, Answer::RejectOnce),
+            Policy::Ask if turn.pending.len() >= MAX_ASKS => {
+                self.decide(turn, &pending, Answer::RejectOnce)
+            }
             Policy::Ask => {
-                self.host.ask(turn.session, pending.ticket);
+                self.host.ask(turn.session, pending.ticket, pending.kind);
                 turn.pending.push(pending);
                 Ok(())
             }
@@ -892,6 +928,9 @@ impl<T: Transport, H: AcpHost> Client<T, H> {
                 else {
                     return self.end(CODE_FIELD);
                 };
+                if call.len() > MAX_ID {
+                    return self.end(CODE_IDENTIFIER);
+                }
                 let kind = ToolKind::of(update.and_then(|update| update.get("kind")));
                 if turn.calls.len() < MAX_REQUESTS {
                     turn.calls.push((call.to_owned(), kind));

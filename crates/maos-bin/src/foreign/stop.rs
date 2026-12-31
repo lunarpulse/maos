@@ -31,6 +31,8 @@ pub struct TurnSignals {
     pub in_turn: AtomicBool,
     /// The client has written `session/cancel`.
     pub cancel_sent: AtomicBool,
+    /// Held while the Host performs an effect for the agent (a file write).
+    pub effects: parking_lot::Mutex<()>,
 }
 
 /// Everything a stop of one run acts on, shared with whoever may stop it.
@@ -48,8 +50,8 @@ pub struct RunControl {
     /// Closes the run's proxy and every connection it holds.
     pub(super) stop_proxy: Arc<dyn Fn() + Send + Sync>,
     pub(super) terminal: Arc<ContainerTerminal>,
-    /// The verdict, once the hooks have run.
-    stopped: Mutex<Option<bool>>,
+    /// Set once custody agreed the container is gone. An unconfirmed stop is tried again by the next caller.
+    stopped: Mutex<bool>,
 }
 
 impl RunControl {
@@ -78,7 +80,7 @@ impl RunControl {
             revoke_bearer,
             stop_proxy,
             terminal,
-            stopped: Mutex::new(None),
+            stopped: Mutex::new(false),
         }
     }
 
@@ -97,8 +99,9 @@ impl RunControl {
     }
 
     /// The turn is cancelled and its holds die; operations that had left are recorded ambiguous; the proxy closes
-    /// its connections.
-    pub fn cancel_inflight(&self) {
+    /// its connections. `false`: a Host effect of the run is still being performed.
+    #[must_use]
+    pub fn cancel_inflight(&self) -> bool {
         self.turn.fetch_add(1, Ordering::AcqRel);
         self.signals.stop.store(true, Ordering::Release);
         let by = Instant::now() + CANCEL_WRITE;
@@ -110,6 +113,7 @@ impl RunControl {
         }
         self.gate.abandon();
         (self.stop_proxy)();
+        self.signals.effects.try_lock_for(CUSTODY_BUDGET).is_some()
     }
 
     /// Kill the container's process tree through its custody.
@@ -125,18 +129,24 @@ impl RunControl {
             .is_ok()
     }
 
-    /// Run the five hooks once and say whether the container is verified gone. A second caller gets the first
-    /// verdict.
+    #[must_use]
+    pub fn is_stopped(&self) -> bool {
+        *self.stopped.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Run the five hooks and say whether the container is verified gone. Once it is, later callers are only told
+    /// so.
     pub fn stop(&self, reason: &'static str) -> bool {
         let mut stopped = self.stopped.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some(verdict) = *stopped {
-            return verdict;
+        if *stopped {
+            return true;
         }
         self.fence_gate();
         self.revoke_run_authority();
-        self.cancel_inflight();
+        // A file being written when the stop came is finished before the run is called stopped.
+        let quiet = self.cancel_inflight();
         self.terminate_process_tree();
-        let gone = self.verify_terminated();
+        let gone = self.verify_terminated() && quiet;
         if gone {
             let _ = self.log.try_insert_kernel_event_returning_id(
                 self.spirit_pid,
@@ -153,7 +163,7 @@ impl RunControl {
                 self.run_id
             );
         }
-        *stopped = Some(gone);
+        *stopped = gone;
         gone
     }
 }
@@ -164,10 +174,10 @@ pub struct ForeignRuns(Mutex<BTreeMap<String, Arc<RunControl>>>);
 
 impl ForeignRuns {
     pub fn register(&self, control: Arc<RunControl>) {
-        self.0
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .insert(control.run_id.clone(), control);
+        let mut runs = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        // A run that ended by itself took the same stop path and needs no entry.
+        runs.retain(|_, known| !known.is_stopped());
+        runs.insert(control.run_id.clone(), control);
     }
 
     /// Stop `run_id`: `None` when no such run is registered, else whether its container is verified gone.

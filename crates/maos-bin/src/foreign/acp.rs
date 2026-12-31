@@ -5,10 +5,11 @@
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
-use maos_acp::client::{AcpHost, Client, Event, FileReply, Received, Transport};
+use maos_acp::client::{AcpHost, Client, Event, FileReply, Received, ToolKind, Transport};
 use maos_domain::halt::HaltState;
+use maos_domain::invariants::i1::Scope;
 use maos_kernel_core::halt::HaltRegistry;
 use maos_kernel_core::iac::transparency_log::{FrameKind, TransparencyLogAdapter};
 use serde_json::{json, Value};
@@ -34,7 +35,7 @@ impl Transport for RunTransport<'_> {
             Some(Frame::Message(line)) => Received::Line(line),
             Some(Frame::Lost) => Received::Closed,
             // An exit frame is advice; the stream's end follows it.
-            Some(Frame::Stderr { .. } | Frame::Exit(_)) | None => Received::Idle,
+            Some(Frame::Exit(_)) | None => Received::Idle,
         }
     }
 }
@@ -51,8 +52,8 @@ pub struct RunHost {
     hold: Duration,
     /// What this client and the run's stop hooks tell each other.
     signals: Arc<TurnSignals>,
-    /// The approval label of each held permission.
-    asked: BTreeMap<u64, String>,
+    /// The approval kind and label of each held permission and when it gives up.
+    asked: BTreeMap<u64, (Scope, String, Instant)>,
     halts: Arc<HaltRegistry>,
     roots: Arc<Roots>,
     /// Numbers file operations and their tickets.
@@ -67,10 +68,32 @@ struct HeldWrite {
     label: String,
     /// The turn it was asked in.
     turn: u64,
+    /// When it gives up (`foreign_approval_hold_ms`).
+    by: Instant,
 }
 
 /// The JSON-RPC error of a refused file operation: the code, and nothing the Host read.
 const REFUSED: i64 = -32000;
+/// The most writes waiting for a human at once.
+const MAX_HELD_WRITES: usize = 4;
+/// The most file operations one run may make: each leaves rows.
+const MAX_OPERATIONS: u64 = 4096;
+
+/// What a permission prompt is shown as: the kind of the call, in the Host's own scope words. The agent's strings
+/// are not part of it.
+fn asked_scope(kind: ToolKind) -> Scope {
+    let own = String::new;
+    match kind {
+        ToolKind::Execute => Scope::ProcExec { binary: own() },
+        ToolKind::Edit | ToolKind::Delete | ToolKind::Move => Scope::FsWrite { subtree: own() },
+        ToolKind::Read | ToolKind::Search => Scope::FsRead { subtree: own() },
+        ToolKind::Fetch => Scope::NetHttps { domain: own() },
+        ToolKind::Think | ToolKind::SwitchMode | ToolKind::Other => Scope::McpCall {
+            server: "foreign".into(),
+            tool: kind.name().into(),
+        },
+    }
+}
 
 impl RunHost {
     fn ttl(&self) -> u32 {
@@ -113,6 +136,9 @@ impl RunHost {
     }
 
     fn read(&mut self, params: &Value) -> Result<Value, i64> {
+        if self.operations >= MAX_OPERATIONS {
+            return Err(REFUSED);
+        }
         self.operations += 1;
         let seq = self.operations;
         let named = match params
@@ -142,6 +168,9 @@ impl RunHost {
     }
 
     fn write(&mut self, session: u64, params: &Value) -> FileReply {
+        if self.operations >= MAX_OPERATIONS || self.writes.len() >= MAX_HELD_WRITES {
+            return FileReply::Done(Err(REFUSED));
+        }
         self.operations += 1;
         let seq = self.operations;
         let judged = params
@@ -170,8 +199,12 @@ impl RunHost {
         }
         let turn = self.turn.load(Ordering::Acquire);
         let label = files::write_label(&self.run_id, session, turn, seq, &named, &content);
-        // Asking is what files the prompt; a new label has no earlier approval to spend.
-        let _ = files::approval(approvals, self.spirit_pid, self.ttl(), &label);
+        // Asking is what files the prompt; a new label has no earlier approval to spend. The prompt says `fs.write`;
+        // the path is bound into what is approved.
+        let scope = Scope::FsWrite {
+            subtree: self.roots.host_path(&named),
+        };
+        let _ = files::approval(approvals, self.spirit_pid, self.ttl(), &scope, &label);
         self.writes.insert(
             seq,
             HeldWrite {
@@ -179,6 +212,7 @@ impl RunHost {
                 content,
                 label,
                 turn,
+                by: Instant::now() + self.hold,
             },
         );
         FileReply::Held(seq)
@@ -186,6 +220,9 @@ impl RunHost {
 
     /// Judge the hold, the run and the root again, then write exactly the approved bytes once.
     fn perform(&mut self, seq: u64, held: &HeldWrite) -> Result<Value, i64> {
+        // A stop waits for this before it calls the run stopped.
+        let signals = Arc::clone(&self.signals);
+        let _effect = signals.effects.lock();
         if self.turn.load(Ordering::Acquire) != held.turn {
             return self.refused(
                 seq,
@@ -215,7 +252,10 @@ impl RunHost {
 impl AcpHost for RunHost {
     fn record(&mut self, event: Event) -> std::io::Result<()> {
         match event {
-            Event::PromptSent { .. } => self.signals.in_turn.store(true, Ordering::Release),
+            Event::PromptSent { .. } => {
+                self.signals.cancel_sent.store(false, Ordering::Release);
+                self.signals.in_turn.store(true, Ordering::Release);
+            }
             Event::Stopped { .. } | Event::ProtocolError { .. } => {
                 self.signals.in_turn.store(false, Ordering::Release);
             }
@@ -235,23 +275,31 @@ impl AcpHost for RunHost {
             .map_err(|_| std::io::Error::other("the log refused the row"))
     }
 
-    fn ask(&mut self, session: u64, ticket: u64) {
+    fn ask(&mut self, session: u64, ticket: u64, kind: ToolKind) {
         let label = format!(
-            "interactive:foreign-permission:{}:{session}:{ticket}",
+            "interactive:foreign-permission:{}:{}:{session}:{ticket}",
+            kind.name(),
             self.run_id
         );
+        let scope = asked_scope(kind);
         if let Some(approvals) = &self.approvals {
             // Asking is what files the prompt.
-            let _ = files::approval(approvals, self.spirit_pid, self.ttl(), &label);
+            let _ = files::approval(approvals, self.spirit_pid, self.ttl(), &scope, &label);
         }
-        self.asked.insert(ticket, label);
+        self.asked
+            .insert(ticket, (scope, label, Instant::now() + self.hold));
     }
 
     fn answered(&mut self, ticket: u64) -> Option<bool> {
-        let (Some(approvals), Some(label)) = (&self.approvals, self.asked.get(&ticket)) else {
+        let (Some(approvals), Some((scope, label, by))) =
+            (&self.approvals, self.asked.get(&ticket))
+        else {
             return Some(false);
         };
-        files::approval(approvals, self.spirit_pid, self.ttl(), label)
+        if Instant::now() >= *by {
+            return Some(false);
+        }
+        files::approval(approvals, self.spirit_pid, self.ttl(), scope, label)
     }
 
     fn file(&mut self, session: u64, method: &str, params: &Value) -> FileReply {
@@ -267,7 +315,19 @@ impl AcpHost for RunHost {
             return Some(Err(REFUSED));
         };
         let approvals = self.approvals.as_ref()?;
-        let approved = files::approval(approvals, self.spirit_pid, self.ttl(), &held.label)?;
+        if Instant::now() >= held.by {
+            self.writes.remove(&ticket);
+            return Some(self.refused(
+                ticket,
+                "fs_write",
+                super::operation_gate::CODE_APPROVAL_EXPIRED,
+            ));
+        }
+        let scope = Scope::FsWrite {
+            subtree: self.roots.host_path(&held.named),
+        };
+        let approved =
+            files::approval(approvals, self.spirit_pid, self.ttl(), &scope, &held.label)?;
         let held = self.writes.remove(&ticket)?;
         Some(if approved {
             self.perform(ticket, &held)

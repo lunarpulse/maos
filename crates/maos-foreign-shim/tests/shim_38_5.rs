@@ -320,3 +320,71 @@ fn a_host_that_refuses_the_secret_gets_no_agent() {
     assert!(said.contains("refused the frame stream"), "{said}");
     assert!(!said.contains(SECRET));
 }
+
+#[test]
+fn what_the_agent_leaves_running_is_killed_and_cannot_keep_the_run_open() {
+    let host = Host::new();
+    let mut shim = host.start();
+    // One descendant holds stdout and stderr; one leaves the session first.
+    let ack = host.ack(&[
+        "/bin/bash",
+        "-c",
+        "sleep 60 & setsid sleep 60 & echo left; exit 3",
+    ]);
+    let mut stream = host.open(&ack);
+    started(&mut stream);
+    let began = Instant::now();
+    let (lines, _, exit) = drain(&mut stream);
+    assert_eq!(lines, ["left"]);
+    assert_eq!(exit, Some(3));
+    assert_eq!(wait(&mut shim).code(), Some(3));
+    assert!(began.elapsed() < Duration::from_secs(20));
+}
+
+#[test]
+fn an_agent_that_does_not_read_cannot_keep_the_shim_from_seeing_the_stream() {
+    let host = Host::new();
+    let mut shim = host.start();
+    let ack = host.ack(&["/bin/sleep", "60"]);
+    let mut stream = host.open(&ack);
+    started(&mut stream);
+    stream
+        .set_write_timeout(Some(Duration::from_secs(10)))
+        .expect("timeout");
+    // Past the bound on unwritten messages the shim gives the run up.
+    let message = vec![b'x'; wire::MAX_PAYLOAD - 8];
+    for _ in 0..40 {
+        if wire::write_frame(&mut stream, wire::AGENT_IN, &message).is_err() {
+            break;
+        }
+    }
+    assert_eq!(wait(&mut shim).code(), Some(70));
+}
+
+#[test]
+fn the_forwarder_refuses_a_head_that_could_hide_a_header_or_a_body() {
+    for extra in [
+        "X-A: a\\nAuthorization: Bearer b",
+        "X-A: a\\rAuthorization: Bearer b",
+        " Authorization: Bearer b",
+        "Content-Length : 0",
+        "Transfer-Encoding: chunked",
+    ] {
+        let host = Host::new();
+        let mut shim = host.start();
+        let mut ack = host.ack(&[]);
+        let port = ack.listen.rsplit(':').next().expect("port").to_owned();
+        let script = format!(
+            "exec 3<>/dev/tcp/127.0.0.1/{port}; printf 'POST /v1/x HTTP/1.1\\r\\nHost: h\\r\\n%b\\r\\n\\r\\n' \
+             '{extra}' >&3; head -n 1 <&3 | tr -d '\\r'"
+        );
+        ack.command = vec!["/bin/bash".into(), "-c".into(), script];
+        let mut stream = host.open(&ack);
+        started(&mut stream);
+        let (lines, _, _) = drain(&mut stream);
+        assert_eq!(lines, ["HTTP/1.1 400 Bad Request"], "{extra:?}");
+        assert!(wait(&mut shim).success());
+        host.listener.set_nonblocking(true).expect("nonblocking");
+        assert!(host.listener.accept().is_err(), "{extra:?} was forwarded");
+    }
+}

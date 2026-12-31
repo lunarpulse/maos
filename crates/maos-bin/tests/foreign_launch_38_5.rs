@@ -324,7 +324,6 @@ fn line(run: &ForeignRun) -> String {
     loop {
         match run.session.recv(Duration::from_secs(20)) {
             Some(Event::Message(message)) => return String::from_utf8(message).unwrap(),
-            Some(Event::Stderr { .. }) => {}
             other => panic!("expected a message, got {other:?}"),
         }
     }
@@ -553,6 +552,7 @@ fn files_case() {
                     assert!(Instant::now() < by, "no write was held");
                     std::thread::sleep(Duration::from_millis(20));
                 };
+                assert_eq!(waiting.capability, "fs.write");
                 assert!(
                     waiting.approval_class.contains(":foreign-write:"),
                     "{}",
@@ -717,4 +717,58 @@ fn stop_case() {
         1
     );
     assert_eq!(case.left_over(), Vec::<PathBuf>::new());
+}
+
+/// An agent that asks for one write and ends its turn on whatever answer it gets.
+const PATIENT_AGENT: &str = r#"while read -r line; do
+[[ $line =~ \"id\":([0-9]+) ]] && id=${BASH_REMATCH[1]}
+r() { printf '{"jsonrpc":"2.0","id":%s,"result":%s}\n' "$1" "$2"; }
+case $line in
+*'"method":"initialize"'*) r $id '{"protocolVersion":1}' ;;
+*'"method":"session/new"'*) r $id '{"sessionId":"s"}' ;;
+*'"method":"session/prompt"'*) turn=$id
+printf '{"jsonrpc":"2.0","id":501,"method":"fs/write_text_file","params":{"path":"/tmp/roots/project/out.txt","content":"x"}}\n' ;;
+*'"error"'*) r $turn '{"stopReason":"end_turn"}' ;;
+esac
+done"#;
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_write_nobody_answers_gives_up_at_the_hold_bound() {
+    tokio::task::spawn_blocking(expiry_case).await.unwrap();
+}
+
+fn expiry_case() {
+    maos_kernel_core::capability::cap_tokens::init_monotonic_base();
+    let case = Case::of(PATIENT_AGENT);
+    let approvals = ApprovalHold::open(
+        Arc::clone(&case.log),
+        Arc::new(SystemHoldClock),
+        1,
+        Box::new(|pid| (pid == PID).then(|| ("agent".to_owned(), 1, 1))),
+    )
+    .unwrap();
+    let run = case.launch(&case.artifact, None).expect("the run starts");
+    let roots = Arc::new(Roots::open(&case.artifact.fs_roots, Vec::new()).expect("roots"));
+    let mut client = client(
+        &run,
+        Policy::Reject,
+        Some(approvals),
+        Arc::new(HaltRegistry::new()),
+        roots,
+        Duration::from_millis(600),
+    );
+    client.initialize(true, true).expect("initialize");
+    let session = client.new_session().expect("session");
+    let began = Instant::now();
+    let turn = client
+        .prompt(&session, "a task", Duration::from_secs(30))
+        .expect("turn");
+    assert_eq!(turn.stop, Some(Stop::EndTurn));
+    assert!(!turn.deadline_passed && began.elapsed() < Duration::from_secs(15));
+    assert!(!case.host.path("project").join("out.txt").exists());
+    assert!(case
+        .rows()
+        .iter()
+        .any(|(intent, payload)| intent.ends_with(".op.1:refused")
+            && payload.contains("foreign_approval_expired")));
 }

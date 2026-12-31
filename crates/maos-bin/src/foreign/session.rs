@@ -2,11 +2,12 @@
 //! messages in and out. Nothing read here is trusted beyond the channel it arrived on: a frame names no run, and an
 //! `exit` frame is advice, since the Host confirms an exit through its container custody.
 
-use std::io;
+use std::io::{self, Write};
 use std::net::Shutdown;
 use std::os::unix::net::UnixStream;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{sync_channel, Receiver, RecvTimeoutError};
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use maos_foreign_shim::wire::{self, Ack};
@@ -22,17 +23,50 @@ const UNREAD: usize = 64;
 pub enum Event {
     /// One message from the agent's stdout.
     Message(Vec<u8>),
-    /// The agent's stderr so far. The text never crosses.
-    Stderr { bytes: u64, lines: u64 },
     /// The agent's exit status.
     Exit(i32),
     /// The stream is gone, or carried what the shim never sends: the run is over.
     Lost,
 }
 
+/// The longest one message to the agent may take to leave.
+const SEND_DEADLINE: Duration = Duration::from_secs(10);
+
+/// The agent's stderr so far, as counts. The text never crosses.
+#[derive(Debug, Default)]
+pub struct Stderr {
+    pub bytes: AtomicU64,
+    pub lines: AtomicU64,
+}
+
+/// A write that must be done by `by`, however slowly the other end takes it.
+struct Deadline<'a> {
+    stream: &'a UnixStream,
+    by: Instant,
+}
+
+impl Write for Deadline<'_> {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        let left = self.by.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return Err(io::ErrorKind::TimedOut.into());
+        }
+        self.stream.set_write_timeout(Some(left))?;
+        let mut stream = self.stream;
+        stream.write(bytes)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
 pub struct Session {
     writer: Mutex<UnixStream>,
+    /// The same stream, shut down without waiting for a send in progress.
+    cutter: UnixStream,
     events: Mutex<Receiver<Event>>,
+    stderr: Arc<Stderr>,
 }
 
 impl Session {
@@ -79,7 +113,12 @@ impl Session {
         let mut reader = stream
             .try_clone()
             .map_err(|_| failed("the stream could not be set up"))?;
+        let cutter = stream
+            .try_clone()
+            .map_err(|_| failed("the stream could not be set up"))?;
         let (send, events) = sync_channel(UNREAD);
+        let stderr = Arc::new(Stderr::default());
+        let counted = Arc::clone(&stderr);
         std::thread::Builder::new()
             .name("maos-foreign-frames".into())
             .spawn(move || {
@@ -92,10 +131,10 @@ impl Session {
                                 bytes.copy_from_slice(&totals[at..at + 8]);
                                 u64::from_be_bytes(bytes)
                             };
-                            Event::Stderr {
-                                bytes: number(0),
-                                lines: number(8),
-                            }
+                            // Kept, not queued: a chatty agent cannot fill the queue with them.
+                            counted.bytes.store(number(0), Ordering::Release);
+                            counted.lines.store(number(8), Ordering::Release);
+                            continue;
                         }
                         Ok(Some((wire::EXIT, code))) if code.len() == 4 => {
                             Event::Exit(i32::from_be_bytes([code[0], code[1], code[2], code[3]]))
@@ -113,8 +152,16 @@ impl Session {
             .map_err(|_| failed("the stream reader could not start"))?;
         Ok(Self {
             writer: Mutex::new(stream),
+            cutter,
             events: Mutex::new(events),
+            stderr,
         })
+    }
+
+    /// The agent's stderr counts.
+    #[must_use]
+    pub fn stderr(&self) -> &Stderr {
+        &self.stderr
     }
 
     /// Send one message to the agent's stdin.
@@ -122,8 +169,17 @@ impl Session {
     /// # Errors
     /// A message above the frame bound, or a lost stream.
     pub fn send(&self, message: &[u8]) -> io::Result<()> {
-        let mut writer = self.writer.lock().unwrap_or_else(PoisonError::into_inner);
-        wire::write_frame(&mut *writer, wire::AGENT_IN, message)
+        let writer = self.writer.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut out = Deadline {
+            stream: &writer,
+            by: Instant::now() + SEND_DEADLINE,
+        };
+        let sent = wire::write_frame(&mut out, wire::AGENT_IN, message);
+        if sent.is_err() {
+            // Part of a frame may have left: nothing can follow it.
+            self.cut();
+        }
+        sent
     }
 
     /// The next event, or `None` after `timeout` with none.
@@ -138,7 +194,6 @@ impl Session {
 
     /// End the stream; the shim, and with it the container's first process, exits.
     pub fn cut(&self) {
-        let writer = self.writer.lock().unwrap_or_else(PoisonError::into_inner);
-        let _ = writer.shutdown(Shutdown::Both);
+        let _ = self.cutter.shutdown(Shutdown::Both);
     }
 }

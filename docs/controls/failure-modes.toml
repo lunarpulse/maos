@@ -1290,6 +1290,7 @@ failure_mode = "closed"
 undecidable = "A line that is not the protocol, too long, missing a required field, a second use of a request id, another protocol version, a login demand or a journal that cannot append ends the run with a typed code and no effect."
 codes = [
   "acp_auth_required",
+  "acp_identifier_too_long",
   "acp_journal_unavailable",
   "acp_line_too_long",
   "acp_missing_field",

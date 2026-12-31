@@ -13,12 +13,15 @@ mod forward;
 #[allow(dead_code)]
 mod wire;
 
+use std::ffi::{c_long, c_ulong};
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::net::TcpListener;
 use std::os::unix::net::UnixStream;
-use std::os::unix::process::{CommandExt, ExitStatusExt};
+use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::sync_channel;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread;
 
@@ -31,25 +34,95 @@ const MAX_HEAD: usize = 4096;
 const FAILED: u8 = 70;
 
 extern "C" {
-    fn prctl(option: i32, a: u64, b: u64, c: u64, d: u64) -> i32;
-    fn syscall(number: i64, ...) -> i64;
+    fn prctl(option: i32, ...) -> i32;
+    fn syscall(number: c_long, ...) -> c_long;
+    fn waitpid(pid: i32, status: *mut i32, options: i32) -> i32;
+    fn kill(pid: i32, signal: i32) -> i32;
 }
 
 /// `PR_SET_DUMPABLE`.
 const PR_SET_DUMPABLE: i32 = 4;
 /// `close_range(2)`, the same number on every architecture.
-const SYS_CLOSE_RANGE: i64 = 436;
+const SYS_CLOSE_RANGE: c_long = 436;
 const CLOSE_RANGE_CLOEXEC: u32 = 4;
+/// `PR_SET_CHILD_SUBREAPER`: orphans of the agent's tree become this process's children, as they do for PID 1.
+const PR_SET_CHILD_SUBREAPER: i32 = 36;
+const SIGKILL: i32 = 9;
+/// Messages for the agent's stdin not yet written; past this the agent is not reading and the run ends.
+const UNWRITTEN: usize = 16;
 
 /// The agent runs as this process's user; a non-dumpable process keeps its environment, memory and descriptors from
-/// it.
+/// it. As a child subreaper it also inherits every orphan of the agent's tree.
 #[allow(unsafe_code)]
 fn hide() -> io::Result<()> {
-    // SAFETY: PR_SET_DUMPABLE takes integers only and changes this process alone.
-    if unsafe { prctl(PR_SET_DUMPABLE, 0, 0, 0, 0) } != 0 {
+    let (off, on, none): (c_ulong, c_ulong, c_ulong) = (0, 1, 0);
+    // SAFETY: both options take integers only and change this process alone.
+    let done = unsafe {
+        prctl(PR_SET_DUMPABLE, off, none, none, none) == 0
+            && prctl(PR_SET_CHILD_SUBREAPER, on, none, none, none) == 0
+    };
+    if !done {
         return Err(io::Error::last_os_error());
     }
     Ok(())
+}
+
+/// Reap one child, waiting for it: its pid and exit status (`128 + signal` when killed). `None` with no child left.
+#[allow(unsafe_code)]
+fn reap() -> Option<(i32, i32)> {
+    loop {
+        let mut status = 0;
+        // SAFETY: `status` outlives the call.
+        let pid = unsafe { waitpid(-1, &mut status, 0) };
+        if pid > 0 {
+            let signal = status & 0x7f;
+            let code = if signal == 0 {
+                (status >> 8) & 0xff
+            } else {
+                128 + signal
+            };
+            return Some((pid, code));
+        }
+        if io::Error::last_os_error().kind() != io::ErrorKind::Interrupted {
+            return None;
+        }
+    }
+}
+
+/// Kill whatever the agent left running, so no descendant keeps a pipe open or goes on speaking for it. A killed
+/// parent's children become ours, so this repeats until there are none.
+#[allow(unsafe_code)]
+fn end_descendants() {
+    let own = std::process::id();
+    loop {
+        let Ok(processes) = std::fs::read_dir("/proc") else {
+            return;
+        };
+        for process in processes.flatten() {
+            let Some(pid) = process
+                .file_name()
+                .to_str()
+                .and_then(|n| n.parse::<i32>().ok())
+            else {
+                continue;
+            };
+            let Ok(stat) = std::fs::read_to_string(process.path().join("stat")) else {
+                continue;
+            };
+            // `pid (command) state ppid …`: the command may hold anything, so read after its last parenthesis.
+            let parent = stat
+                .rsplit_once(')')
+                .and_then(|(_, rest)| rest.split_whitespace().nth(1))
+                .and_then(|ppid| ppid.parse::<u32>().ok());
+            if parent == Some(own) {
+                // SAFETY: a signal to a child of this process, which it has not yet reaped.
+                unsafe { kill(pid, SIGKILL) };
+            }
+        }
+        if reap().is_none() {
+            return;
+        }
+    }
 }
 
 /// Every descriptor above the three pipes closes at `exec`.
@@ -123,7 +196,14 @@ fn run(socket: &Path) -> io::Result<u8> {
     let mut child = match command.spawn() {
         Ok(child) => child,
         Err(error) => {
-            refuse(&inbound, EXIT_SPAWN)?;
+            // Only a program that is not there or cannot run is the image's fault (`ENOEXEC` is 8).
+            if matches!(
+                error.kind(),
+                io::ErrorKind::NotFound | io::ErrorKind::PermissionDenied
+            ) || error.raw_os_error() == Some(8)
+            {
+                refuse(&inbound, EXIT_SPAWN)?;
+            }
             return Err(io::Error::other(format!("cannot start the agent: {error}")));
         }
     };
@@ -137,40 +217,56 @@ fn run(socket: &Path) -> io::Result<u8> {
     // The first frame after the acknowledgement says the agent is running.
     send(&stream, wire::AGENT_ERR_COUNT, &[0; 16])?;
     let mode = ack.wire;
-    // A lost or broken stream ends the run: the process exits, and as PID 1 takes the container with it.
+    // The stream is read by a thread that never waits on the agent, so a lost stream is always seen: the process
+    // exits, and as PID 1 takes the container with it.
+    let (messages, unwritten) = sync_channel::<Vec<u8>>(UNWRITTEN);
     thread::Builder::new().spawn(move || loop {
         match wire::read_frame(&mut inbound) {
-            Ok(Some((wire::AGENT_IN, mut message))) => {
-                if mode == Wire::Lines {
-                    message.push(b'\n');
-                }
-                if stdin
-                    .write_all(&message)
-                    .and_then(|()| stdin.flush())
-                    .is_err()
-                {
-                    // The agent closed its stdin; its exit ends the run.
-                    return;
+            Ok(Some((wire::AGENT_IN, message))) => {
+                if messages.try_send(message).is_err() {
+                    std::process::exit(i32::from(FAILED));
                 }
             }
             _ => std::process::exit(i32::from(FAILED)),
         }
     })?;
-    let out = Arc::clone(&stream);
-    let relay =
-        thread::Builder::new().spawn(move || relay_out(BufReader::new(stdout), mode, &out))?;
+    thread::Builder::new().spawn(move || {
+        let mut closed = false;
+        for mut message in unwritten {
+            if mode == Wire::Lines {
+                message.push(b'\n');
+            }
+            // An agent that closed its stdin is given nothing more; its exit ends the run.
+            closed = closed
+                || stdin
+                    .write_all(&message)
+                    .and_then(|()| stdin.flush())
+                    .is_err();
+        }
+    })?;
+    let over = Arc::new(AtomicBool::new(false));
+    let (out, ended) = (Arc::clone(&stream), Arc::clone(&over));
+    let relay = thread::Builder::new()
+        .spawn(move || relay_out(BufReader::new(stdout), mode, &out, &ended))?;
     let counted = Arc::clone(&stream);
     let errors = thread::Builder::new().spawn(move || count(stderr, &counted))?;
 
-    let status = child.wait()?;
+    // Every child is reaped, so orphans do not pile up while the agent runs.
+    let agent = i32::try_from(child.id()).map_err(io::Error::other)?;
+    let code = loop {
+        match reap() {
+            Some((pid, code)) if pid == agent => break code,
+            Some(_) => {}
+            None => return Err(io::Error::other("the agent was lost")),
+        }
+    };
+    over.store(true, Ordering::Release);
+    end_descendants();
     let relayed = relay
         .join()
         .map_err(|_| io::Error::other("the output relay panicked"))?;
     let _ = errors.join();
     relayed?;
-    let code = status
-        .code()
-        .unwrap_or_else(|| 128 + status.signal().unwrap_or(0));
     send(&stream, wire::EXIT, &code.to_be_bytes())?;
     Ok(u8::try_from(code).unwrap_or(FAILED))
 }
@@ -243,8 +339,14 @@ fn accepted(inbound: &mut BufReader<UnixStream>) -> io::Result<String> {
     }
 }
 
-/// Cut the agent's stdout into messages and send each. A message above the bound ends the run.
-fn relay_out(mut stdout: impl BufRead, mode: Wire, stream: &Stream) -> io::Result<()> {
+/// Cut the agent's stdout into messages and send each. A message above the bound ends the run; one cut short by
+/// the kill of whatever the agent left behind is dropped.
+fn relay_out(
+    mut stdout: impl BufRead,
+    mode: Wire,
+    stream: &Stream,
+    over: &AtomicBool,
+) -> io::Result<()> {
     loop {
         let message = match mode {
             Wire::Lines => next_line(&mut stdout),
@@ -253,6 +355,7 @@ fn relay_out(mut stdout: impl BufRead, mode: Wire, stream: &Stream) -> io::Resul
         match message {
             Ok(Some(message)) => send(stream, wire::AGENT_OUT, &message)?,
             Ok(None) => return Ok(()),
+            Err(_) if over.load(Ordering::Acquire) => return Ok(()),
             Err(error) => {
                 eprintln!("shim: the agent's output is refused: {error}");
                 std::process::exit(i32::from(FAILED));

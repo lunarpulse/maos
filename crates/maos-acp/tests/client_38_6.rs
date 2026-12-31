@@ -8,8 +8,9 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use maos_acp::client::{
-    AcpHost, Client, Ended, Event, Policy, Received, Stop, Transport, Turn, CODE_AUTH, CODE_CLOSED,
-    CODE_FIELD, CODE_LINE, CODE_NOT_ACP, CODE_REPLAYED, CODE_VERSION, MAX_LINE,
+    AcpHost, Client, Ended, Event, Policy, Received, Stop, ToolKind, Transport, Turn, CODE_AUTH,
+    CODE_CLOSED, CODE_FIELD, CODE_IDENTIFIER, CODE_LINE, CODE_NOT_ACP, CODE_REPLAYED, CODE_VERSION,
+    MAX_LINE,
 };
 use serde_json::{json, Value};
 
@@ -68,7 +69,7 @@ impl AcpHost for Host {
         Ok(())
     }
 
-    fn ask(&mut self, _: u64, ticket: u64) {
+    fn ask(&mut self, _: u64, ticket: u64, _: ToolKind) {
         self.asked.push(ticket);
     }
 
@@ -319,6 +320,18 @@ fn what_is_not_the_protocol_ends_the_run_with_its_code_and_no_effect() {
             CODE_FIELD,
         ),
         (vec![b"<closed>".to_vec()], CODE_CLOSED),
+        (
+            vec![update(
+                json!({ "sessionUpdate": "tool_call", "toolCallId": "x".repeat(257) }),
+            )],
+            CODE_IDENTIFIER,
+        ),
+        (
+            vec![line(
+                json!({ "jsonrpc": "2.0", "id": "x".repeat(257), "method": "m", "params": {} }),
+            )],
+            CODE_IDENTIFIER,
+        ),
     ] {
         assert_eq!(ends(lines).0, expected);
     }

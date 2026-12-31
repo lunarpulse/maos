@@ -8,13 +8,13 @@
 // maos-control: foreign_durable_ops
 
 use std::fs::File;
-use std::io::{Read, Seek, Write};
+use std::io::{Read, Write};
 use std::os::fd::OwnedFd;
 use std::path::PathBuf;
 
 use maos_domain::approval_hold::{ApprovalGate, ApprovalRequest};
 use maos_domain::invariants::i1::{IntentClass, Scope};
-use rustix::fs::{Mode, OFlags};
+use rustix::fs::{AtFlags, FileType, Mode, OFlags};
 use sha2::{Digest, Sha256};
 
 use super::config::resolve_root;
@@ -110,6 +110,13 @@ impl Roots {
         {
             return Err(CODE_PATH);
         }
+        // A name that could rearrange or hide the text where it is read is refused.
+        if relative.chars().any(|c| {
+            c.is_control()
+                || matches!(c, '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}' | '\u{feff}')
+        }) {
+            return Err(CODE_PATH);
+        }
         let file = parents.pop().ok_or(CODE_PATH)?;
         Ok(Named {
             root,
@@ -196,19 +203,53 @@ impl Roots {
         self.parent(named).map(drop)
     }
 
-    /// Replace the content of `named`, creating it in an existing directory.
+    /// The host path of `named`: what a write's approval is bound to.
+    #[must_use]
+    pub fn host_path(&self, named: &Named) -> String {
+        let mut path = self.roots[named.root].path.clone();
+        path.extend(&named.parents);
+        path.push(&named.file);
+        path.display().to_string()
+    }
+
+    /// Replace the content of `named`, creating it in an existing directory. The new content is written beside the
+    /// file and renamed over it: a failure leaves the old file as it was, and a file reachable under another name
+    /// is left alone under that name.
     ///
     /// # Errors
     /// As [`Self::may_write`], or the write fails.
     pub fn write(&self, named: &Named, content: &str) -> Result<(), &'static str> {
         self.may_write(named, content)?;
-        let mut file = self.file(named, OFlags::WRONLY | OFlags::CREATE)?;
-        // Truncate only what was just seen to be a regular file.
-        file.set_len(0)
-            .and_then(|()| file.rewind())
-            .and_then(|()| file.write_all(content.as_bytes()))
+        let parent = self.parent(named)?;
+        let mode = match rustix::fs::statat(&parent, named.file.as_str(), AtFlags::SYMLINK_NOFOLLOW)
+        {
+            Ok(found) if FileType::from_raw_mode(found.st_mode) == FileType::RegularFile => {
+                Mode::from_raw_mode(found.st_mode & 0o777)
+            }
+            Ok(_) => return Err(CODE_FILE),
+            Err(rustix::io::Errno::NOENT) => Mode::from_raw_mode(0o600),
+            Err(_) => return Err(CODE_FILE),
+        };
+        let mut random = [0; 8];
+        getrandom::fill(&mut random).map_err(|_| CODE_FILE)?;
+        let beside = format!(".maos-write-{}", hex::encode(random));
+        let flags =
+            OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+        let fd =
+            rustix::fs::openat(&parent, beside.as_str(), flags, mode).map_err(|_| CODE_FILE)?;
+        let mut file = File::from(fd);
+        let written = file
+            .write_all(content.as_bytes())
+            .and_then(|()| rustix::fs::fchmod(&file, mode).map_err(Into::into))
             .and_then(|()| file.sync_all())
-            .map_err(|_| CODE_FILE)
+            .and_then(|()| {
+                rustix::fs::renameat(&parent, beside.as_str(), &parent, named.file.as_str())
+                    .map_err(Into::into)
+            });
+        if written.is_err() {
+            let _ = rustix::fs::unlinkat(&parent, beside.as_str(), AtFlags::empty());
+        }
+        written.map_err(|_| CODE_FILE)
     }
 }
 
@@ -241,16 +282,18 @@ pub fn write_label(
     )
 }
 
-/// Spend the approval `label` if a human gave it: `None` while it waits, `Some(false)` when denied or expired.
+/// Spend the approval `label` of `scope` if a human gave it: `None` while it waits, `Some(false)` when denied or
+/// expired. The operator is shown the scope's kind, not its contents.
 pub fn approval(
     approvals: &crate::approval_hold::ApprovalHold,
     spirit_pid: u32,
     ttl_secs: u32,
+    scope: &Scope,
     label: &str,
 ) -> Option<bool> {
     let request = ApprovalRequest {
         spirit_pid,
-        scope: &Scope::LogRecall,
+        scope,
         ttl_secs,
         posture_hash: [0; 32],
         intent_class: IntentClass::Standard,
