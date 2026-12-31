@@ -1,18 +1,18 @@
-//! Epic 43 retrospective F1 — a task's whole life across two starts of the Host, past result retention: the next start
-//! does not take the Host's own expired tasks for tasks an older binary accepted.
+//! Epic 43 retrospective F1 to F3 — a task's whole life across two starts of the Host: past result retention, and with
+//! the task store alone put back to an earlier point.
 
 #![forbid(unsafe_code)]
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
-use maos_bin::directed_task::{TaskLog, TaskRecord, TaskState, TaskStoreState};
+use maos_bin::directed_task::{erase_offline, TaskLog, TaskRecord, TaskState, TaskStoreState};
 use maos_bin::host_tasks::TasksSettings;
 use maos_bin::task_boot::{open_and_import, TaskStoreBoot};
 use maos_kernel_core::iac::transparency_log::TransparencyLogAdapter;
 use maos_task_store::{
-    AcceptRequest, Clock, Ended, Limits, Proposal, StoredState, SystemClock, TaskStore,
+    AcceptRequest, Clock, Ended, Limits, Proposal, StoreError, StoredState, SystemClock, TaskStore,
 };
 
 const ACTOR: &str = "op:alice";
@@ -129,6 +129,12 @@ impl Home {
 
     /// The Host runs on past result retention: claims retire, then the sweep removes what is due.
     fn run_past_retention(&self, ids: &[&str]) {
+        let store = self.retire_claims(ids);
+        assert_eq!(store.sweep_expired().expect("sweep").tasks, ids.len());
+    }
+
+    /// The Host runs on past the replay window: the claims of `ids` retire.
+    fn retire_claims(&self, ids: &[&str]) -> TaskStore {
         let store = TaskStore::open(
             TasksSettings::default().store_config(&self.store_dir()),
             None,
@@ -140,7 +146,28 @@ impl Home {
             self.log().retire_claims(id, 0).expect("step 2");
             store.finish_claim_retirement(id).expect("step 3");
         }
-        assert_eq!(store.sweep_expired().expect("sweep").tasks, ids.len());
+        store
+    }
+}
+
+fn copy_tree(from: &Path, to: &Path) {
+    let _ = std::fs::remove_dir_all(to);
+    std::fs::create_dir_all(to).expect("directory");
+    std::fs::set_permissions(to, std::fs::metadata(from).expect("mode").permissions())
+        .expect("directory mode");
+    for entry in std::fs::read_dir(from).expect("read").map(Result::unwrap) {
+        std::fs::copy(entry.path(), to.join(entry.file_name())).expect("copy");
+    }
+}
+
+/// The start is refused because the store is older than the log.
+fn assert_older(boot: TaskStoreBoot) {
+    match boot.state {
+        TaskStoreState::Refused(StoreError::OutOfStep(why)) => {
+            assert!(why.contains("older than the log"), "{why}");
+        }
+        TaskStoreState::Refused(error) => panic!("refused for another reason: {error}"),
+        TaskStoreState::Open(_) => panic!("the older store started"),
     }
 }
 
@@ -201,4 +228,112 @@ fn a_start_after_retention_does_not_take_this_hosts_tasks_for_an_older_binarys()
     );
     assert!(store.task(&old).expect("read").is_none(), "it expired");
     assert!(store.task(&newest).expect("read").is_some());
+}
+
+/// F2: the log knows the task was delivered, the store put back does not. The pump records the generation between the
+/// marker and the delivery (`task_log_43_4.rs::the_log_knows_the_stores_generation_before_the_delivery`).
+#[test]
+fn a_store_put_back_to_before_a_dispatch_does_not_start() {
+    let home = Home::new();
+    let store = home.open();
+    let id = home.accept(&store, "effect");
+    let attempt = store
+        .begin_attempt(&id)
+        .expect("begin")
+        .expect("an attempt");
+    drop(store);
+    // The narrowest case: the copy is taken between the attempt and its marker.
+    let earlier = home.dir.path().join("earlier");
+    copy_tree(&home.store_dir(), &earlier);
+
+    let store = TaskStore::open(
+        TasksSettings::default().store_config(&home.store_dir()),
+        None,
+        Arc::new(SystemClock),
+    )
+    .expect("open");
+    assert!(store
+        .mark_dispatching(&id, &attempt.attempt_id)
+        .expect("marker"));
+    home.log()
+        .raise_store_generation(store.store_id(), store.commit_seq().expect("read"))
+        .expect("record");
+    drop(store);
+    drop(home.open());
+
+    copy_tree(&earlier, &home.store_dir());
+    assert_older(home.boot());
+}
+
+/// F3: `forget` erased the answer, the store put back still holds it with its key. The task's claims have retired, so
+/// they no longer say anything about it.
+#[test]
+fn a_store_put_back_to_before_a_forget_does_not_start() {
+    let home = Home::new();
+    let store = home.open();
+    let id = home.accept(&store, "private");
+    home.complete(&store, &id, "the forgotten answer");
+    drop(store);
+    let earlier = home.dir.path().join("earlier");
+    copy_tree(&home.store_dir(), &earlier);
+
+    let report = erase_offline(&home.home(), ACTOR, &home.log()).expect("forget");
+    assert_eq!(report.erased, vec![id.clone()]);
+    let store = home.open();
+    assert_eq!(store.result_text(&id).ok().flatten(), None);
+    drop(store);
+    drop(home.retire_claims(&[&id]));
+    drop(home.open());
+
+    copy_tree(&earlier, &home.store_dir());
+    assert_older(home.boot());
+}
+
+/// F3, the offline `forget`: it writes to the store, so an older store would catch up with the log by it and start.
+#[test]
+fn an_offline_forget_refuses_an_older_store() {
+    let home = Home::new();
+    let store = home.open();
+    for text in ["first", "second"] {
+        let id = home.accept(&store, text);
+        home.complete(&store, &id, "an answer");
+    }
+    drop(store);
+    let earlier = home.dir.path().join("earlier");
+    copy_tree(&home.store_dir(), &earlier);
+    erase_offline(&home.home(), ACTOR, &home.log()).expect("forget");
+
+    copy_tree(&earlier, &home.store_dir());
+    let again = erase_offline(&home.home(), ACTOR, &home.log());
+    assert!(matches!(again, Err(StoreError::OutOfStep(_))), "{again:?}");
+    assert_older(home.boot());
+}
+
+/// A root without the Host file writes no `store_opened` claim, and its tasks' claims retire. The log still knows the
+/// store: neither a new one nor another one takes its place.
+#[test]
+fn a_store_the_log_knows_only_by_its_generation_is_not_replaced() {
+    let home = Home::new();
+    let store = home.open();
+    home.log()
+        .raise_store_generation(store.store_id(), 0)
+        .expect("record");
+    drop(store);
+    std::fs::remove_dir_all(home.store_dir()).expect("remove");
+    let refused = |boot: TaskStoreBoot, what: &str| match boot.state {
+        TaskStoreState::Refused(StoreError::OutOfStep(why)) => {
+            assert!(why.contains(what), "{why}");
+        }
+        TaskStoreState::Refused(error) => panic!("refused for another reason: {error}"),
+        TaskStoreState::Open(_) => panic!("the store was replaced"),
+    };
+    refused(home.boot(), "there is none");
+
+    // Another store, sealed under the same key: only its identity differs.
+    let other = Home::new();
+    std::fs::create_dir_all(other.home()).expect("directory");
+    copy_tree(&home.home().join("secrets"), &other.home().join("secrets"));
+    drop(other.open());
+    copy_tree(&other.store_dir(), &home.store_dir());
+    refused(home.boot(), "the log names task store");
 }

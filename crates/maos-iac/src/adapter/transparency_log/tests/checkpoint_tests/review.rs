@@ -384,6 +384,7 @@ fn a_rebuilt_evidence_store_keeps_the_claim_table_and_charges_the_claims_again()
                 intent: &intent,
                 correlation_id: &correlation,
                 payload: br#"{"task_id":"x"}"#,
+                claimed: true,
             })
             .expect("claim");
     }

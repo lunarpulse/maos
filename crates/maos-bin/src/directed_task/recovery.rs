@@ -57,6 +57,31 @@ pub struct RecoveryReport {
     pub erasures: super::ErasureReport,
 }
 
+const RETRY_EXHAUSTED: &str = "retry_exhausted";
+
+/// Why a task that may have been dispatched must not run again under `rules`, as the reason it ends with; `None` when
+/// it may.
+pub(super) fn rerun_refusal(
+    store: &TaskStore,
+    task: &TaskView,
+    class_id: &str,
+    rules: &RecoveryRules,
+) -> Result<Option<&'static str>, StoreError> {
+    let allowed = may_rerun(&RerunInput {
+        class_id,
+        effect: declared_effect(class_id),
+        replay_safe_classes: &rules.replay_safe_classes,
+        dispatches_possible: store.dispatches_possible(&task.task_id)?,
+        max_dispatches: rules.max_dispatches,
+        requires_assertion: task.requires_assertion,
+    });
+    Ok(match allowed {
+        Ok(()) => None,
+        Err(RerunRefusal::DispatchLimit) => Some(RETRY_EXHAUSTED),
+        Err(_) => Some("interrupted_effect_unknown"),
+    })
+}
+
 /// Where boot recovery is. A face takes requests only after `Booting`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RecoveryState {
@@ -105,6 +130,7 @@ impl DirectedTasks {
         rules: &RecoveryRules,
         repair_log: bool,
     ) -> Result<RecoveryReport, StoreError> {
+        let _ = self.rules.set(rules.clone());
         let store = self.store()?;
         store.trace_event("boot", None);
         let mut report = RecoveryReport::default();
@@ -163,28 +189,19 @@ impl DirectedTasks {
             }
             return Ok(());
         }
-        let allowed = may_rerun(&RerunInput {
-            class_id: &attempt.class_id,
-            effect: declared_effect(&attempt.class_id),
-            replay_safe_classes: &rules.replay_safe_classes,
-            dispatches_possible: store.dispatches_possible(&task.task_id)?,
-            max_dispatches: rules.max_dispatches,
-            requires_assertion: task.requires_assertion,
-        });
-        match allowed {
-            Ok(()) => {
+        match rerun_refusal(store, task, &attempt.class_id, rules)? {
+            None => {
                 if store.abandon_attempt(&task.task_id, current, "interrupted")? {
                     report.rerun.push(task.task_id.clone());
                 }
             }
-            Err(RerunRefusal::DispatchLimit) => {
-                if self.end_recovered(store, task, "retry_exhausted")? {
-                    report.retry_exhausted.push(task.task_id.clone());
-                }
-            }
-            Err(_) => {
-                if self.end_recovered(store, task, "interrupted_effect_unknown")? {
-                    report.interrupted.push(task.task_id.clone());
+            Some(reason) => {
+                if self.end_recovered(store, task, reason)? {
+                    let ended = match reason {
+                        RETRY_EXHAUSTED => &mut report.retry_exhausted,
+                        _ => &mut report.interrupted,
+                    };
+                    ended.push(task.task_id.clone());
                 }
             }
         }

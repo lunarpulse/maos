@@ -57,6 +57,8 @@ struct LogHost {
     fail_accepted: AtomicBool,
     uncertain_accepted: AtomicBool,
     fail_terminal: AtomicBool,
+    fail_generation: AtomicBool,
+    paused: AtomicBool,
     /// The halt the kernel recorded on the Spirit during the turn.
     halt: Mutex<Option<TaskHalt>>,
     /// The resolution the decision log holds for any halt.
@@ -72,6 +74,8 @@ impl LogHost {
             fail_accepted: AtomicBool::new(false),
             uncertain_accepted: AtomicBool::new(false),
             fail_terminal: AtomicBool::new(false),
+            fail_generation: AtomicBool::new(false),
+            paused: AtomicBool::new(false),
             halt: Mutex::new(None),
             decision: Mutex::new(None),
         })
@@ -95,6 +99,9 @@ impl LogHost {
 
 impl TaskHost for LogHost {
     fn spirit_state(&self, _spirit_id: &str) -> SpiritRunState {
+        if self.paused.load(Ordering::SeqCst) {
+            return SpiritRunState::NotRunning("Paused");
+        }
         SpiritRunState::Running
     }
     fn now_ns(&self) -> u64 {
@@ -118,6 +125,12 @@ impl TaskHost for LogHost {
     fn write_store_opened(&self, store_id: &str) -> Result<RowWrite, RowError> {
         self.log.write_store_opened(store_id)
     }
+    fn raise_store_generation(&self, store_id: &str, commit_seq: i64) -> Result<(), RowError> {
+        if self.fail_generation.load(Ordering::SeqCst) {
+            return Err(RowError::Unavailable("the log refused the record".into()));
+        }
+        self.log.raise_store_generation(store_id, commit_seq)
+    }
     fn retire_claims(&self, task_id: &str, _spirit_id: &str) -> Result<usize, RowError> {
         self.log.retire_claims(task_id, 0)
     }
@@ -126,8 +139,10 @@ impl TaskHost for LogHost {
         task_id: &str,
         _spirit_id: &str,
         resolution: &str,
+        claims_retired: bool,
     ) -> Result<RowWrite, RowError> {
-        self.log.write_halt_resolved(task_id, resolution, 0)
+        self.log
+            .write_halt_resolved(task_id, resolution, 0, claims_retired)
     }
     fn orphan_row(&self, _attempt_id: &str) -> bool {
         false
@@ -188,11 +203,15 @@ impl World {
     }
 
     fn build(trace: Option<&std::path::Path>) -> Self {
+        Self::sealed_with(keys(), trace)
+    }
+
+    fn sealed_with(keys: SealKeys, trace: Option<&std::path::Path>) -> Self {
         let dir = tempfile::tempdir().expect("temp dir");
         let clock = Arc::new(ManualClock(AtomicI64::new(1_000 * DAY_NS)));
         let store = TaskStore::open(
             StoreConfig::new(dir.path().join("tasks")),
-            Some(keys()),
+            Some(keys),
             Arc::clone(&clock) as Arc<dyn Clock>,
         )
         .expect("open the store");
@@ -238,6 +257,10 @@ impl World {
 
     /// Commit a task straight into the store, as an earlier boot did before it was killed.
     fn commit(&self, text: &str) -> String {
+        self.commit_class(text, "installed.probe")
+    }
+
+    fn commit_class(&self, text: &str, class_id: &str) -> String {
         self.store
             .accept(&AcceptRequest {
                 origin: "door",
@@ -245,7 +268,7 @@ impl World {
                 spirit_id: "probe",
                 text,
                 requires_assertion: false,
-                class_id: "installed.probe",
+                class_id,
                 operation_id: "op",
                 key: None,
                 limits: Limits::default(),
@@ -341,6 +364,74 @@ fn append_error_fails_task_and_never_delivers() {
     assert_eq!(healthy.rows(&format!("task.{id}:failed")), 1);
 }
 
+/// Epic 43 retrospective A2: at the moment of the delivery the log knows the store as it is with the dispatch marker,
+/// so the store put back to before the marker is refused at the next start.
+#[test]
+fn the_log_knows_the_stores_generation_before_the_delivery() {
+    struct Seen {
+        store: Arc<TaskStore>,
+        adapter: Arc<TransparencyLogAdapter>,
+        at_delivery: Mutex<Option<(i64, Vec<(String, i64)>)>>,
+    }
+    impl TaskRunner for Seen {
+        fn run(
+            &self,
+            _: [u8; 16],
+            text: &str,
+            _: Option<&maos_control::Assertion>,
+        ) -> Result<String, RunFailure> {
+            *self.at_delivery.lock().unwrap() = Some((
+                self.store.commit_seq().unwrap(),
+                self.adapter.task_stores().unwrap(),
+            ));
+            Ok(text.to_owned())
+        }
+    }
+    let world = World::new();
+    let host = world.host();
+    let tasks = DirectedTasks::new(
+        host.clone(),
+        TaskStoreState::Open(Arc::clone(&world.store)),
+        TaskLimits::default(),
+    );
+    let seen = Arc::new(Seen {
+        store: Arc::clone(&world.store),
+        adapter: Arc::clone(&world.adapter),
+        at_delivery: Mutex::new(None),
+    });
+    tasks.register("probe", seen.clone());
+    let accepted = tasks
+        .accept(&operator(), "probe", "hello", None, None)
+        .expect("accept");
+    finished(&tasks, &accepted.task_id);
+    let (commit, known) = seen.at_delivery.lock().unwrap().clone().expect("delivered");
+    assert_eq!(known, vec![(world.store.store_id().to_owned(), commit)]);
+}
+
+/// Epic 43 retrospective A2: a log that cannot record the store's generation stops the delivery, and keeps an erasure
+/// pending, because a later start could not recognise the older store.
+#[test]
+fn a_generation_that_cannot_be_recorded_delivers_nothing_and_completes_no_erasure() {
+    let world = World::new();
+    let host = world.host();
+    let (tasks, turns) = world.boot(&host);
+    host.fail_generation.store(true, Ordering::SeqCst);
+    let accepted = tasks
+        .accept(&operator(), "probe", "never delivered", None, None)
+        .expect("accept");
+    let record = finished(&tasks, &accepted.task_id);
+    assert_eq!(record.state, TaskState::Failed);
+    assert_eq!(turns.runs.load(Ordering::SeqCst), 0);
+
+    let actor = record.actor;
+    let report = tasks.erase_actor(&actor).expect("the intent commits");
+    assert_eq!(report.pending, vec![accepted.task_id.clone()]);
+    assert!(report.erased.is_empty());
+    host.fail_generation.store(false, Ordering::SeqCst);
+    let report = tasks.erase_actor(&actor).expect("the retry");
+    assert_eq!(report.erased, vec![accepted.task_id]);
+}
+
 /// R5 (uncertain claim table): whether the row exists is not known, so nothing is inserted and the task is never
 /// delivered; the caller is told the truth (the task is ended `accept_audit_unavailable`, not "nothing was queued"),
 /// and a release cannot queue it.
@@ -399,6 +490,9 @@ fn a_marker_that_cannot_be_set_ends_the_task_and_it_never_runs() {
         fn write_store_opened(&self, s: &str) -> Result<RowWrite, RowError> {
             self.0.write_store_opened(s)
         }
+        fn raise_store_generation(&self, store_id: &str, commit_seq: i64) -> Result<(), RowError> {
+            self.0.raise_store_generation(store_id, commit_seq)
+        }
         fn retire_claims(&self, t: &str, s: &str) -> Result<usize, RowError> {
             self.0.retire_claims(t, s)
         }
@@ -407,6 +501,7 @@ fn a_marker_that_cannot_be_set_ends_the_task_and_it_never_runs() {
             _task_id: &str,
             _spirit_id: &str,
             _resolution: &str,
+            _: bool,
         ) -> Result<RowWrite, RowError> {
             Ok(RowWrite::Written)
         }
@@ -569,7 +664,7 @@ fn retirement_killed_between_steps_never_fences_a_healthy_task() {
         let world = World::new();
         let host = world.host();
         let (tasks, _turns) = world.boot(&host);
-        // The pump's own sweep would finish the retirement behind the test's back: the kill is simulated by hand.
+        // The Host's own sweep would finish the retirement behind the test's back: the kill is simulated by hand.
         tasks.set_sweeps(false);
         let accepted = tasks
             .accept(&operator(), "probe", "retire me", None, None)
@@ -674,8 +769,8 @@ fn a_root_that_does_not_adopt_the_backlog_still_retires_its_own_claims() {
         .replay_until_ns
         .unwrap();
     world.clock.0.store(until + 1, Ordering::SeqCst);
-    // The idle pump's own sweep, with no call from the test, retires the claims.
-    wait_until("the pump's sweep to retire the claims", || {
+    // The Host's own sweep, with no call from the test, retires the claims.
+    wait_until("the sweep to retire the claims", || {
         world.store.task(&id).unwrap().unwrap().claims_retired
     });
     assert_eq!(
@@ -823,7 +918,7 @@ mod task_terminal {
     }
 
     #[test]
-    fn a_terminal_row_that_could_not_be_written_is_written_on_the_idle_tick() {
+    fn a_terminal_row_that_could_not_be_written_is_written_later() {
         let world = World::new();
         let host = world.host();
         host.fail_terminal.store(true, Ordering::SeqCst);
@@ -1098,5 +1193,379 @@ mod task_erasure {
         let record = tasks.get(&waiting).unwrap().unwrap();
         assert_eq!(record.reason.as_deref(), Some("erased"));
         assert_eq!(turns.runs.load(Ordering::SeqCst), 0, "no delivery");
+    }
+}
+
+/// Epic 43 retrospective A3 — work that failed once, or had to wait, is still done.
+mod deferred_work {
+    use super::*;
+    use maos_bin::directed_task::RecoveryRules;
+    use maos_domain::ports::key_management::{KeyManagementPort, KmsError};
+    use maos_task_store::StoredState;
+
+    const SAFE: &str = "native.mira.peer_signal";
+
+    /// Run `during` while no read of the store's `table` succeeds.
+    fn unreadable<T>(world: &World, table: &str, during: impl FnOnce() -> T) -> T {
+        let other = rusqlite::Connection::open(
+            world
+                ._dir
+                .path()
+                .join("tasks")
+                .join(maos_task_store::DB_FILE),
+        )
+        .expect("a second connection");
+        other
+            .execute_batch("PRAGMA foreign_keys = OFF; PRAGMA legacy_alter_table = ON;")
+            .expect("pragmas");
+        let rename = |from: &str, to: &str| {
+            other
+                .execute_batch(&format!("ALTER TABLE {from} RENAME TO {to}"))
+                .expect("rename");
+        };
+        rename(table, "away");
+        let result = during();
+        rename("away", table);
+        result
+    }
+
+    fn accept(tasks: &Arc<DirectedTasks>, text: &str) -> String {
+        tasks
+            .accept(&operator(), "probe", text, None, None)
+            .expect("accept")
+            .task_id
+    }
+
+    /// F5: a safe task goes back to waiting under one life's rules; the next life's Host file no longer lets it run.
+    #[test]
+    fn a_waiting_task_dispatched_before_is_judged_by_the_rules_of_this_start() {
+        let listed = |max_dispatches| RecoveryRules {
+            replay_safe_classes: vec![SAFE.into()],
+            max_dispatches,
+        };
+        for (now, runs, end) in [
+            (listed(2), 1, (StoredState::Completed, None)),
+            (
+                RecoveryRules::default(),
+                0,
+                (StoredState::Failed, Some("interrupted_effect_unknown")),
+            ),
+            (listed(1), 0, (StoredState::Failed, Some("retry_exhausted"))),
+        ] {
+            let world = World::new();
+            let host = world.host();
+            let id = world.commit_class("left behind", SAFE);
+            world.store.mark_acceptance_logged(&id).unwrap();
+            let attempt = world.store.begin_attempt(&id).unwrap().expect("attempt");
+            assert!(world
+                .store
+                .mark_dispatching(&id, &attempt.attempt_id)
+                .unwrap());
+            let start = |rules: &RecoveryRules| {
+                let tasks = DirectedTasks::new(
+                    host.clone(),
+                    TaskStoreState::Open(Arc::clone(&world.store)),
+                    TaskLimits::default(),
+                );
+                tasks.recover(rules, true).expect("recover");
+                tasks
+            };
+            // The first start puts it back; the Host stops before its Spirit registers.
+            drop(start(&listed(2)));
+            assert_eq!(
+                world.store.task(&id).unwrap().unwrap().state,
+                StoredState::Accepted
+            );
+
+            let tasks = start(&now);
+            let turns = Arc::new(Turns {
+                host: Arc::clone(&host),
+                runs: AtomicUsize::new(0),
+                row_present_at_delivery: Mutex::new(Vec::new()),
+            });
+            tasks.register("probe", turns.clone());
+            finished(&tasks, &id);
+            let view = world.store.task(&id).unwrap().unwrap();
+            assert_eq!((view.state, view.reason.as_deref()), end, "{now:?}");
+            assert_eq!(turns.runs.load(Ordering::SeqCst), runs, "{now:?}");
+        }
+    }
+
+    /// F6: the caller has its answer; one failed read of the store must not leave the task waiting for a restart.
+    #[test]
+    fn a_task_whose_release_could_not_read_the_store_still_runs() {
+        let world = World::new();
+        let host = world.host();
+        let (tasks, turns) = world.boot(&host);
+        let id = tasks
+            .accept_admitted(&operator(), "probe", "acknowledged", None, None, "op")
+            .expect("accept")
+            .task_id;
+        unreadable(&world, "task", || tasks.release(&id));
+        assert_eq!(finished(&tasks, &id).state, TaskState::Completed);
+        assert_eq!(turns.runs.load(Ordering::SeqCst), 1);
+    }
+
+    /// F7 (b): a paused Spirit's waiting task does not hold back the row an ended task is owed.
+    #[test]
+    fn an_owed_row_is_written_while_a_paused_spirit_has_a_task_waiting() {
+        let world = World::new();
+        let host = world.host();
+        host.fail_terminal.store(true, Ordering::SeqCst);
+        let (tasks, _turns) = world.boot(&host);
+        let ended = accept(&tasks, "ended");
+        finished(&tasks, &ended);
+        host.paused.store(true, Ordering::SeqCst);
+        let waiting = accept(&tasks, "waiting");
+        host.fail_terminal.store(false, Ordering::SeqCst);
+        wait_until("the owed row", || {
+            world.store.task(&ended).unwrap().unwrap().terminal_logged
+        });
+        assert_eq!(
+            world.store.task(&waiting).unwrap().unwrap().state,
+            StoredState::Accepted
+        );
+    }
+
+    /// F7 (a): a resolution row stays owed when the owed rows cannot be read.
+    #[test]
+    fn a_halt_resolution_row_stays_owed_when_the_store_cannot_be_read() {
+        let world = World::new();
+        let host = world.host();
+        *host.halt.lock().unwrap() = Some(TaskHalt {
+            halt_id: "halt-1".into(),
+            state: "PendingResolution".into(),
+        });
+        let (tasks, _turns) = world.boot(&host);
+        let id = accept(&tasks, "halted");
+        finished(&tasks, &id);
+        assert!(world
+            .store
+            .record_halt_resolution("halt-1", "resumed")
+            .is_ok());
+        unreadable(&world, "task_halt_resolution", || {
+            assert!(tasks.record_halt_resolution("halt-1", "resumed").is_err());
+            tasks.reconcile_terminal();
+        });
+        wait_until("the resolution row", || {
+            host.rows(&format!("task.{id}:halt_resolved")) == 1
+        });
+    }
+
+    /// F7 (c): an operator may resolve a halt after the task's claims have retired. The row is written once and its
+    /// claim goes with the others.
+    #[test]
+    fn a_halt_resolved_after_the_claims_retired_is_logged_and_leaves_no_claim() {
+        let world = World::new();
+        let host = world.host();
+        *host.halt.lock().unwrap() = Some(TaskHalt {
+            halt_id: "halt-late".into(),
+            state: "PendingResolution".into(),
+        });
+        let (tasks, _turns) = world.boot(&host);
+        let id = accept(&tasks, "halted");
+        finished(&tasks, &id);
+        wait_until("the terminal marker", || {
+            world.store.task(&id).unwrap().unwrap().terminal_logged
+        });
+        let until = world.store.task(&id).unwrap().unwrap().replay_until_ns;
+        world.clock.0.store(until.unwrap() + 1, Ordering::SeqCst);
+        wait_until("the claims to retire", || {
+            world.store.task(&id).unwrap().unwrap().claims_retired
+        });
+
+        tasks
+            .record_halt_resolution("halt-late", "resumed")
+            .unwrap();
+        tasks
+            .record_halt_resolution("halt-late", "resumed")
+            .unwrap();
+        assert_eq!(host.rows(&format!("task.{id}:halt_resolved")), 1);
+        assert!(world.store.unlogged_halt_resolutions().unwrap().is_empty());
+        assert_eq!(
+            world.adapter.task_claim_count().unwrap(),
+            1,
+            "only the store_opened claim is left"
+        );
+    }
+
+    /// F7 (c): the resolution arrives while the task's claims are half retired. It waits for the last step and is then
+    /// logged, without a claim.
+    #[test]
+    fn a_halt_resolved_while_the_claims_retire_is_logged_after_the_last_step() {
+        let world = World::new();
+        let host = world.host();
+        *host.halt.lock().unwrap() = Some(TaskHalt {
+            halt_id: "halt-between".into(),
+            state: "PendingResolution".into(),
+        });
+        let (tasks, _turns) = world.boot(&host);
+        tasks.set_sweeps(false);
+        let id = accept(&tasks, "halted");
+        finished(&tasks, &id);
+        wait_until("the terminal marker", || {
+            world.store.task(&id).unwrap().unwrap().terminal_logged
+        });
+        let until = world.store.task(&id).unwrap().unwrap().replay_until_ns;
+        world.clock.0.store(until.unwrap() + 1, Ordering::SeqCst);
+        world.store.begin_claim_retirement(&id).unwrap();
+        tasks
+            .record_halt_resolution("halt-between", "resumed")
+            .unwrap();
+        assert_eq!(host.rows(&format!("task.{id}:halt_resolved")), 0);
+
+        assert_eq!(tasks.sweep_claims(), vec![id.clone()]);
+        assert_eq!(host.rows(&format!("task.{id}:halt_resolved")), 1);
+        assert_eq!(world.adapter.task_claim_count().unwrap(), 1);
+    }
+
+    /// F5 and F6 at a start: the store cannot answer for a waiting task when its Spirit registers, or cannot take the
+    /// end the rules ask for. Both are settled without another start.
+    #[test]
+    fn a_waiting_task_the_store_could_not_settle_at_registration_is_settled_later() {
+        for table in ["attempt", "ledger"] {
+            let world = World::new();
+            let host = world.host();
+            let id = world.commit_class("left behind", SAFE);
+            world.store.mark_acceptance_logged(&id).unwrap();
+            let attempt = world.store.begin_attempt(&id).unwrap().expect("attempt");
+            world
+                .store
+                .mark_dispatching(&id, &attempt.attempt_id)
+                .unwrap();
+            world
+                .store
+                .abandon_attempt(&id, &attempt.attempt_id, "interrupted")
+                .unwrap();
+            let tasks = DirectedTasks::new(
+                host.clone(),
+                TaskStoreState::Open(Arc::clone(&world.store)),
+                TaskLimits::default(),
+            );
+            tasks.recover(&RecoveryRules::default(), true).unwrap();
+            let turns = Arc::new(Turns {
+                host: Arc::clone(&host),
+                runs: AtomicUsize::new(0),
+                row_present_at_delivery: Mutex::new(Vec::new()),
+            });
+            unreadable(&world, table, || {
+                tasks.register("probe", turns.clone());
+            });
+            let record = finished(&tasks, &id);
+            assert_eq!(
+                record.reason.as_deref(),
+                Some("interrupted_effect_unknown"),
+                "{table}"
+            );
+            assert_eq!(turns.runs.load(Ordering::SeqCst), 0, "{table}");
+        }
+    }
+
+    /// A Spirit's waiting tasks are listed late, when a new task is accepted and its caller has no answer yet: only the
+    /// release queues that one.
+    #[test]
+    fn a_late_listing_does_not_run_a_task_that_is_not_released() {
+        let world = World::new();
+        let host = world.host();
+        let old = world.commit("left behind");
+        world.store.mark_acceptance_logged(&old).unwrap();
+        let tasks = DirectedTasks::new(
+            host.clone(),
+            TaskStoreState::Open(Arc::clone(&world.store)),
+            TaskLimits::default(),
+        );
+        let turns = Arc::new(Turns {
+            host: Arc::clone(&host),
+            runs: AtomicUsize::new(0),
+            row_present_at_delivery: Mutex::new(Vec::new()),
+        });
+        let new = unreadable(&world, "attempt", || {
+            tasks.register("probe", turns.clone());
+            tasks
+                .accept_admitted(&operator(), "probe", "new", None, None, "op-new")
+                .expect("accept")
+                .task_id
+        });
+        finished(&tasks, &old);
+        std::thread::sleep(Duration::from_millis(600));
+        assert_eq!(
+            turns.runs.load(Ordering::SeqCst),
+            1,
+            "only the old task ran"
+        );
+        tasks.release(&new);
+        assert_eq!(finished(&tasks, &new).state, TaskState::Completed);
+        assert_eq!(turns.runs.load(Ordering::SeqCst), 2);
+    }
+
+    /// A key service that records a halt on the Spirit while it seals the answer.
+    struct HaltDuringSeal {
+        inner: maos_secrets::LocalMasterKeyKms,
+        host: Mutex<Option<Arc<LogHost>>>,
+    }
+
+    impl KeyManagementPort for HaltDuringSeal {
+        fn wrap_data_key(&self, data_key: &[u8]) -> Result<Vec<u8>, KmsError> {
+            self.inner.wrap_data_key(data_key)
+        }
+        fn unwrap_data_key(&self, wrapped: &[u8]) -> Result<Vec<u8>, KmsError> {
+            if let Some(host) = self.host.lock().unwrap().as_ref() {
+                *host.halt.lock().unwrap() = Some(TaskHalt {
+                    halt_id: "halt-in-seal".into(),
+                    state: "PendingResolution".into(),
+                });
+            }
+            self.inner.unwrap_data_key(wrapped)
+        }
+        fn is_healthy(&self) -> bool {
+            self.inner.is_healthy()
+        }
+    }
+
+    /// F8: the answer is ready and being sealed when the kernel records the halt. The halt wins.
+    #[test]
+    fn a_halt_recorded_while_the_answer_is_sealed_wins() {
+        struct Arming {
+            kms: Arc<HaltDuringSeal>,
+            host: Arc<LogHost>,
+        }
+        impl TaskRunner for Arming {
+            fn run(
+                &self,
+                _: [u8; 16],
+                text: &str,
+                _: Option<&maos_control::Assertion>,
+            ) -> Result<String, RunFailure> {
+                *self.kms.host.lock().unwrap() = Some(Arc::clone(&self.host));
+                Ok(text.to_owned())
+            }
+        }
+        let kms = Arc::new(HaltDuringSeal {
+            inner: maos_secrets::LocalMasterKeyKms::from_master_key(&[6u8; 32]).expect("key"),
+            host: Mutex::new(None),
+        });
+        let world = World::sealed_with(
+            SealKeys::new(
+                Arc::clone(&kms) as Arc<dyn KeyManagementPort>,
+                Arc::new(maos_kernel_core::security::RingCryptoProvider),
+                "test:log",
+            ),
+            None,
+        );
+        let host = world.host();
+        let tasks = DirectedTasks::new(
+            host.clone(),
+            TaskStoreState::Open(Arc::clone(&world.store)),
+            TaskLimits::default(),
+        );
+        tasks.register("probe", Arc::new(Arming { kms, host }));
+        let id = accept(&tasks, "answer");
+        let record = finished(&tasks, &id);
+        assert_eq!(record.state, TaskState::Halted);
+        assert_eq!(record.result, None);
+        assert_eq!(
+            record.halt.map(|halt| halt.halt_id),
+            Some("halt-in-seal".into())
+        );
     }
 }

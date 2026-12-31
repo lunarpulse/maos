@@ -103,6 +103,8 @@ impl TaskStore {
                         params![task_id, until],
                     )
                     .map_err(db)?;
+                    // A new commit, so a copy taken before the erasure is recognisably older.
+                    crate::intake::advance(tx, &task_id)?;
                 } else {
                     end_erased(tx, &task_id, now, until)?;
                     intent.ended_live.push(task_id.clone());
@@ -284,6 +286,8 @@ impl TaskStore {
                        AND (erasing = 0 OR EXISTS (SELECT 1 FROM ledger l
                                                    WHERE l.task_id = t.task_id AND l.erased = 1))
                        AND NOT EXISTS (SELECT 1 FROM idem WHERE idem.task_id = t.task_id)
+                       AND NOT EXISTS (SELECT 1 FROM task_halt_resolution r
+                                       WHERE r.task_id = t.task_id AND r.logged = 0)
                      ORDER BY commit_seq"
                 ))
                 .map_err(db)?;

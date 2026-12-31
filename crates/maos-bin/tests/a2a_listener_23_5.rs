@@ -98,6 +98,9 @@ impl TaskHost for FakeHost {
     fn write_store_opened(&self, _store_id: &str) -> Result<RowWrite, RowError> {
         Ok(RowWrite::Written)
     }
+    fn raise_store_generation(&self, _: &str, _: i64) -> Result<(), RowError> {
+        Ok(())
+    }
     fn retire_claims(&self, _task_id: &str, _spirit_id: &str) -> Result<usize, RowError> {
         Ok(0)
     }
@@ -106,6 +109,7 @@ impl TaskHost for FakeHost {
         _task_id: &str,
         _spirit_id: &str,
         _resolution: &str,
+        _: bool,
     ) -> Result<RowWrite, RowError> {
         Ok(RowWrite::Written)
     }

@@ -976,12 +976,13 @@ id = "task_terminal"
 title = "Task terminal commit"
 guards = "A directed task ends once, by one rule, for its current attempt (E43 story 43.6). The only two routes are conditional store updates: `fail_unstarted` from `accepted` and `terminalize` from `running` on exactly the current attempt, refusing a task being erased; one transaction writes state, reason, halt, the sealed redacted answer, the attempt end, the replay window and the ledger code. The outcome is decided once from the evidence in memory: a halt on the Spirit over the answer, over the orphan row, over the runner's failure, and a halted turn's answer is never stored. The end is published after its terminal row, once; a later proposal is handed the stored outcome and an earlier attempt's is refused. A halt resolution and the word served outside are annotations in their own tables that no terminal update reads."
 failure_mode = "closed"
-undecidable = "A terminal commit or durability check whose result is not known fences the store and leaves the task as the next open finds it: running, classified at boot, or ended with exactly what committed. A terminal row that cannot be written leaves `terminal_logged` unset and is tried again on the idle tick and at boot."
+undecidable = "A terminal commit or durability check whose result is not known fences the store and leaves the task as the next open finds it: running, classified at boot, or ended with exactly what committed. A terminal row that cannot be written leaves `terminal_logged` unset and is tried again by the maintenance thread and at boot."
 codes = []
 tests = [
   "crates/maos-bin/tests/task_log_43_4.rs::second_terminal_is_refused_and_published_once",
   "crates/maos-bin/tests/task_log_43_4.rs::a_halt_in_the_turn_wins_over_the_answer_and_its_resolution_is_logged_once",
-  "crates/maos-bin/tests/task_log_43_4.rs::a_terminal_row_that_could_not_be_written_is_written_on_the_idle_tick",
+  "crates/maos-bin/tests/task_log_43_4.rs::a_terminal_row_that_could_not_be_written_is_written_later",
+  "crates/maos-bin/tests/task_log_43_4.rs::a_halt_recorded_while_the_answer_is_sealed_wins",
   "crates/maos-task-store/src/tests/terminal.rs::a_proposal_of_an_earlier_attempt_cannot_end_the_task",
   "crates/maos-task-store/src/tests/intake.rs::a_task_ends_once_and_a_second_ender_gets_the_stored_outcome",
 ]
@@ -1013,13 +1014,14 @@ owner = "E43"
 [[control]]
 id = "task_recovery"
 title = "Boot recovery of directed tasks"
-guards = "Every acknowledged task gets an outcome or a new attempt after a restart, whatever runners exist (E43 story 43.8). Pass 1 runs once before any intake and any registration: the rows a kill left missing, then every non-terminal task from the store alone, never the log. A running attempt that was never marked dispatched is abandoned and the task waits for a new one; a marked one runs again only for a class declared side-effect free and listed by the operator below the dispatch limit, else it fails `retry_exhausted` or `interrupted_effect_unknown`. Pass 2 runs once after the last registration and fails a waiting task whose Spirit has no runner `spirit_unloaded`. Recovery never produces `completed` or `halted`, and running it again changes nothing."
+guards = "Every acknowledged task gets an outcome or a new attempt after a restart, whatever runners exist (E43 story 43.8). Pass 1 runs once before any intake and any registration: the rows a kill left missing, then every non-terminal task from the store alone, never the log. A running attempt that was never marked dispatched is abandoned and the task waits for a new one; a marked one runs again only for a class declared side-effect free and listed by the operator below the dispatch limit, else it fails `retry_exhausted` or `interrupted_effect_unknown`. A task that waits after a possible dispatch is judged again by the rules of the start that queues it. Pass 2 runs once after the last registration and fails a waiting task whose Spirit has no runner `spirit_unloaded`. Recovery never produces `completed` or `halted`, and running it again changes nothing."
 failure_mode = "closed"
 undecidable = "A store that cannot be read or committed during recovery refuses intake for the rest of the process and leaves the unclassified tasks as they are; a possibly dispatched attempt of a class nothing declares is never run again."
 codes = []
 tests = [
   "crates/maos-bin/tests/task_log_43_4.rs::no_runner_still_terminalizes",
   "crates/maos-bin/tests/task_log_43_4.rs::a_dispatched_attempt_runs_again_only_for_a_listed_safe_class_below_the_limit",
+  "crates/maos-bin/tests/task_log_43_4.rs::a_waiting_task_dispatched_before_is_judged_by_the_rules_of_this_start",
   "crates/maos-bin/tests/task_log_43_4.rs::a_second_recovery_changes_nothing_and_an_unlisted_safe_class_is_not_run_again",
   "crates/maos-bin/tests/task_log_43_4.rs::a_missing_halt_resolution_is_restored_from_its_decision",
 ]
@@ -1032,13 +1034,16 @@ owner = "E43"
 [[control]]
 id = "task_restore_check"
 title = "A task store and a log restored out of step"
-guards = "At boot, before anything is imported or recovered, the store is judged against the log's claims (E43 story 43.11): a claim the store cannot account for (a store older than the log), a marker with no claim on a task whose claims are not retiring (a log older than the store), a store id the log or the sidecar marker does not name, a missing database and a missing sealing key each refuse. `maosctl backup` writes a generation manifest over the store, the log, the signer state and the segment registry, and `backup restore` checks every field and the key custody before it writes anything."
+guards = "At boot, before anything is imported or recovered, the store is judged against the log's claims (E43 story 43.11): a claim the store cannot account for (a store older than the log), a store commit below the one the log recorded before a task was delivered or an erasure was reported complete, a marker with no claim on a task whose claims are not retiring (a log older than the store), a store id the log or the sidecar marker does not name (an offline `forget` asks the same before it writes), a missing database and a missing sealing key each refuse. `maosctl backup` writes a generation manifest over the store, the log, the signer state and the segment registry, and `backup restore` checks every field and the key custody before it writes anything."
 failure_mode = "closed"
 undecidable = "Claims that cannot be read refuse task intake. A daemon does not start over an out-of-step store: it exits 78 naming task_store_out_of_step and creates no empty store."
 codes = ["task_store_out_of_step"]
 tests = [
   "crates/maos-bin/tests/task_restore_43_11.rs::mismatched_generation_fences_start",
   "crates/maos-bin/tests/task_restore_43_11.rs::a_consistent_backup_restores_and_a_mismatch_is_refused_by_name",
+  "crates/maos-bin/tests/task_lifetimes_43.rs::a_store_put_back_to_before_a_dispatch_does_not_start",
+  "crates/maos-bin/tests/task_lifetimes_43.rs::a_store_put_back_to_before_a_forget_does_not_start",
+  "crates/maos-bin/tests/task_lifetimes_43.rs::an_offline_forget_refuses_an_older_store",
 ]
 fault_injection = [
   "crates/maos-bin/tests/task_restore_43_11.rs::mismatched_generation_fences_start",

@@ -122,7 +122,8 @@ impl TaskStore {
         Ok(begun)
     }
 
-    /// Commit and sync `dispatch_possible = 1` for the current, unended attempt `attempt_id` of `task_id`. Call it
+    /// Commit and sync `dispatch_possible = 1` for the current, unended attempt `attempt_id` of `task_id`, as a new
+    /// commit of the store: a copy taken before it is recognisably older. Call it
     /// before the router or the runner is called, never after. `false` when the attempt is not the task's current,
     /// unended one (nothing was changed and nothing may be dispatched). Emits the `dispatch_marker` trace event.
     ///
@@ -139,6 +140,9 @@ impl TaskStore {
                     params![task_id, attempt_id],
                 )
                 .map_err(db)?;
+            if changed == 1 {
+                crate::intake::advance(tx, task_id)?;
+            }
             Ok(changed == 1)
         })?;
         if let (true, Some(sink)) = (marked, &self.trace) {

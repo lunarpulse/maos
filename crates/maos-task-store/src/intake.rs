@@ -44,6 +44,9 @@ pub struct Proposal {
     pub result: Option<String>,
 }
 
+/// The result of a proposal, sealed under its task's data key; `None` when there is none to store.
+pub struct SealedOutcome(Option<Vec<u8>>);
+
 impl std::fmt::Debug for Proposal {
     /// Everything but the answer text, which is task content and never reaches a log or a panic message.
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -205,7 +208,28 @@ impl TaskStore {
     /// # Errors
     /// [`StoreError::Fenced`] or [`StoreError::Unavailable`].
     pub fn fail_unstarted(&self, task_id: &str, reason: &str) -> Result<Ended, StoreError> {
-        self.end(task_id, From::Accepted, &Proposal::failed(reason))
+        self.end(
+            task_id,
+            From::Accepted,
+            &Proposal::failed(reason),
+            SealedOutcome(None),
+        )
+    }
+
+    /// Seal the result of `proposal`, if it has one, for [`Self::terminalize_sealed`]. This calls the key port, which
+    /// is never done while the store's one writer is held.
+    ///
+    /// # Errors
+    /// [`StoreError::SealUnavailable`]; [`StoreError::Fenced`] or [`StoreError::Unavailable`].
+    pub fn seal_outcome(
+        &self,
+        task_id: &str,
+        proposal: &Proposal,
+    ) -> Result<SealedOutcome, StoreError> {
+        Ok(SealedOutcome(match &proposal.result {
+            Some(text) => self.seal_result(task_id, text)?,
+            None => None,
+        }))
     }
 
     /// End the running attempt `attempt_id` of a task with the proposal [`decide`] made
@@ -222,10 +246,32 @@ impl TaskStore {
         attempt_id: &str,
         proposal: &Proposal,
     ) -> Result<Ended, StoreError> {
-        self.end(task_id, From::Running(attempt_id), proposal)
+        let sealed = self.seal_outcome(task_id, proposal)?;
+        self.terminalize_sealed(task_id, attempt_id, proposal, sealed)
     }
 
-    fn end(&self, task_id: &str, from: From<'_>, proposal: &Proposal) -> Result<Ended, StoreError> {
+    /// [`Self::terminalize`] with the result of `proposal` already sealed by [`Self::seal_outcome`]: only the commit is
+    /// left, so what the caller checked last is as fresh as it can be.
+    ///
+    /// # Errors
+    /// [`StoreError::Fenced`] or [`StoreError::Unavailable`].
+    pub fn terminalize_sealed(
+        &self,
+        task_id: &str,
+        attempt_id: &str,
+        proposal: &Proposal,
+        sealed: SealedOutcome,
+    ) -> Result<Ended, StoreError> {
+        self.end(task_id, From::Running(attempt_id), proposal, sealed)
+    }
+
+    fn end(
+        &self,
+        task_id: &str,
+        from: From<'_>,
+        proposal: &Proposal,
+        SealedOutcome(sealed_result): SealedOutcome,
+    ) -> Result<Ended, StoreError> {
         if let Some(reason) = proposal.reason.as_deref() {
             if !is_failure_reason(reason) {
                 return Err(StoreError::Unavailable(format!(
@@ -235,12 +281,6 @@ impl TaskStore {
         }
         let now = self.clock.now_ns();
         let window = self.config.replay_window_ns;
-        // The result is sealed before the write transaction opens: unwrapping the task's data key calls the key
-        // port, which is never done while the store's one writer is held.
-        let sealed_result = match &proposal.result {
-            Some(text) => self.seal_result(task_id, text)?,
-            None => None,
-        };
         let (expected, sync_fault) = match from {
             From::Accepted => (StoredState::Accepted, None),
             From::Running(_) => (StoredState::Running, TERMINAL_SYNC_FAULT),
@@ -571,6 +611,19 @@ pub(crate) fn next_seq(tx: &Transaction<'_>) -> Result<i64, StoreError> {
         |row| row.get(0),
     )
     .map_err(db)
+}
+
+/// Give `task_id` the next commit sequence, for a change that alters neither its state nor its outcome.
+pub(crate) fn advance(tx: &Transaction<'_>, task_id: &str) -> Result<(), StoreError> {
+    let seq = next_seq(tx)?;
+    for table in ["task", "ledger"] {
+        tx.execute(
+            &format!("UPDATE {table} SET commit_seq = ?2 WHERE task_id = ?1"),
+            params![task_id, seq],
+        )
+        .map_err(db)?;
+    }
+    Ok(())
 }
 
 fn load(tx: &Transaction<'_>, task_id: &str) -> Result<Option<TaskView>, StoreError> {
