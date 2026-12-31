@@ -147,6 +147,9 @@ Decided here, not operator questions: ACP baseline is wire version 1 pinned to s
 
 ## Notes
 
+- Operator, 2026-12-31: the 38.1 ABI bump is ratified, the model tables stay at `[capabilities.required.inference]`
+  and `[capabilities.required.tool_call]`, and one condition holds the v1.2.0 tag: story 38.8 exercises
+  `maos:spirit@2.5.0`'s `inference` and `tool-call` with a real guest first (`RELEASE-HOLDS.md` row 38-1.a).
 - Decided by the operator, 2026-12-25: OD-1 A (Docker Agent v1.174.0, Apache-2.0); OD-2 A (the pinned v1.174.0 release asset; the trust root is the digest MAOS records); OD-3 A (CI builds from the frozen recipe and never pushes; CI test key in CI, operator key on the operator machine; the digest must reproduce, still unconfirmed, and its proof is the first acceptance of the corpus work); OD-4 B (one paid recording is allowed, its plan is written, it waits for the operator's go, and everything else works with hand-written turns). Conditional: OD-5 only if the digest does not reproduce.
 - E43 already names 22 failure reasons (`failure_reasons` in the E43 contract), so 38.11's stop-reason table uses existing words only, and E43 is asked in writing (`asks/ask-e43-foreign-class.md`) to let `is_known_class` accept `foreign.<spirit>`.
 - Verified against the real thing (web only, 2026-12-25; links in the architecture document): the release ships bare binaries with no checksum, signature or attestation; the agent speaks ACP schema 0.13.5, not 1.39.0; it checks every root with a local `stat`, so virtual `/roots/<name>` cannot work and the roots become `/tmp/roots/<name>`; it offers `allow_always` and a synthetic `max_iterations` permission request, so options are chosen by kind; telemetry is on unless `TELEMETRY_ENABLED=false`; SIGTERM and `session/cancel` do not bound its shutdown, so the stop is a container kill; the meter needs `max_tokens` in the agent's model entry. Stories 38.1 to 38.10 were refined on these facts.

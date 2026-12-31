@@ -4,6 +4,8 @@
 
 #[cfg(feature = "daemon")]
 pub mod bearer;
+#[cfg(all(unix, feature = "daemon"))]
+pub mod foreign;
 #[cfg(unix)]
 pub mod forwarder;
 #[cfg(all(unix, feature = "daemon"))]
@@ -13,10 +15,12 @@ mod upstream;
 
 #[cfg(feature = "daemon")]
 pub use bearer::{Allowlist, BearerTable};
+#[cfg(all(unix, feature = "daemon"))]
+pub use foreign::{ForeignProfile, GateRefusal, Operation, OperationGate, Permit};
 #[cfg(unix)]
 pub use forwarder::Forwarder;
 #[cfg(all(unix, feature = "daemon"))]
 pub use proxy::{
-    Attempt, BeginOutcome, Credential, JournalError, Limits, ProxyConfig, ProxyGuard, Refusal,
-    RefusalSink, StreamEnd, UsageObserver, UsageSink,
+    Attempt, BeginOutcome, Credential, ForeignConfig, JournalError, Limits, ProxyConfig,
+    ProxyGuard, Refusal, RefusalSink, StreamEnd, UsageObserver, UsageSink,
 };

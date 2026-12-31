@@ -367,3 +367,20 @@ the same change as the code it governs.
 - **Unchanged.** Every existing `MAOS_*` name keeps its meaning; a set variable beats its key. The loopback door's bind rule is
   unchanged.
 
+
+## Amendment — Epic 38, story 38.2 (foreign agents)
+
+- **`foreign_agents`** (boolean, `closed`) → `MAOS_FOREIGN_AGENTS`. Only `true` is accepted. Absent: the
+  `container` form and the ACP Worker are refused admission.
+- **`[host.foreign_fs_roots]`** (table, `closed`): `name = { path = "/abs/dir", mode = "ro" | "rw" }`. The names are
+  what an ACP manifest lists. A path that is missing, is not a directory, or equals, contains or lies inside a
+  protected path is refused `host_config_foreign`, and the same rule runs again at use. Protected: `/proc`, `/sys`,
+  `/dev`, `/etc`, `/run`, `/var/run`, `/var/lib/maos`, `/var/log/maos`; the credential and state locations under
+  the user's home; and this Host's file, data root, archive, budget policy file and publisher pins file.
+- **`[host.foreign_tools]`** (table, `closed`): `name = { cost = "free" }`. No other cost class exists, so a tool
+  whose cost cannot be proven cannot be listed.
+
+## Amendment — Epic 38, story 38.4 (`foreign_approval_hold_ms`)
+
+- **`foreign_approval_hold_ms`** (whole number, default 30000) → `MAOS_FOREIGN_APPROVAL_HOLD_MS`. 1 to 300000, the
+  approval store's own window; anything else refuses the boot.

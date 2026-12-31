@@ -5497,6 +5497,15 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     #[cfg(not(feature = "wasm-host"))]
     let launch_compile: Box<dyn maos_bin::launch_preflight::CompileCheck> =
         Box::new(maos_bin::launch_preflight::NoRunner);
+    // Story 38.2 — the operator's grants to foreign agents come from the Host file; a boot without one grants
+    // nothing.
+    let no_grants = maos_bin::foreign::config::ForeignGrants::default();
+    let foreign = maos_bin::foreign::gate::ForeignDeps::of_host(
+        host_boot
+            .as_ref()
+            .map_or(&no_grants, |(config, _)| config.foreign_grants()),
+        &outbound_declarations,
+    );
     let installed_spirits = Arc::new(
         maos_bin::installed_spirits::InstalledSpirits::boot(
             installed_manifests,
@@ -5520,6 +5529,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             directed_tasks.as_ref(),
             &launch_revocations,
             &*launch_compile,
+            foreign.as_ref(),
             #[cfg(feature = "wasm-host")]
             spirit_host.as_deref(),
             #[cfg(feature = "wasm-host")]

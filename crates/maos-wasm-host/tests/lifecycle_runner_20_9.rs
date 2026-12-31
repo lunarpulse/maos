@@ -264,6 +264,8 @@ fn a_guest_without_the_lifecycle_export_answers_unsupported_and_keeps_running() 
     for (label, component) in [
         ("2.2 guest", frozen("echo_spirit_2_2_0.wasm")),
         ("2.3 guest", frozen("echo_spirit_2_3_0.wasm")),
+        // Story 38.1: the component built at 2.4.0 runs unchanged on the 2.5.0 host.
+        ("2.4 guest built at 2.4.0", frozen("echo_spirit_2_4_0.wasm")),
         ("2.4 guest without the export", fixtures_echo()),
     ] {
         let mut s = Session::start(&component);

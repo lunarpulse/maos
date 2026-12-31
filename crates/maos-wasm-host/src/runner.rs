@@ -28,7 +28,7 @@
 //! 1. Parse CLI arguments and create a fuel-metered wasmtime engine.
 //! 2. Compile the component under a watchdog, then reject an incompatible
 //!    `maos:spirit/frames` import before instantiation.
-//! 3. Instantiate it against the `maos:spirit@2.4.0` bindings, call
+//! 3. Instantiate it against the `maos:spirit@2.5.0` bindings, call
 //!    `on-start`, and exchange typed frames with `handle-frame`.
 //! 4. On EOF or a guest-returned `Halt`, call `on-shutdown` and use the
 //!    cause-distinguishing exit codes below.
@@ -214,7 +214,7 @@ fn main() -> ExitCode {
         Err(RunError::IncompatibleWorld(import)) => {
             eprintln!(
                 "maos-wasm-runner: IncompatibleWorld: component imports {import}; \
-                 this runner implements maos:spirit@2.4.0"
+                 this runner implements maos:spirit@2.5.0 without inference or tool-call"
             );
             ExitCode::from(RunnerExit::IncompatibleWorld as u8)
         }
@@ -605,7 +605,7 @@ fn run(args: RunnerArgs) -> Result<(), RunError> {
                 return Err(RunError::OutOfFuel);
             }
             return Err(RunError::InvalidComponent(format!(
-                "component does not conform to maos:spirit@2.4.0 (instantiate failed): {error_message}"
+                "component does not conform to maos:spirit@2.5.0 (instantiate failed): {error_message}"
             )));
         }
     };

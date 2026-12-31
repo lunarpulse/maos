@@ -400,6 +400,8 @@ fn with_host<T>(
     let (runner, compile) = runner_compile();
     let known = |id: &str| crate::admission::host_knows(id, &|_| false);
     let archive_root = maos_audit::default_archive_dir();
+    let foreign =
+        crate::foreign::gate::ForeignDeps::of_host(resolved.config.foreign_grants(), &declarations);
     let deps = Deps {
         crypto: &crypto,
         pins: &pins,
@@ -414,6 +416,7 @@ fn with_host<T>(
         yanks: &yanks,
         revocations: &revocations,
         compile: &*compile,
+        foreign: foreign.as_ref(),
     };
     f(&HostRun {
         resolved: &resolved,
