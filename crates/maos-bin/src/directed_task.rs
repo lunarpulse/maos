@@ -2177,6 +2177,39 @@ impl TaskLog {
             .map_err(|error| RowError::Unavailable(error.to_string()))
     }
 
+    /// How `store` and this log are out of step, `None` when they are not. The generation is asked first: it says which
+    /// of the two is the older one even when the claims that differ have retired.
+    ///
+    /// # Errors
+    /// The log or the store cannot be read.
+    pub fn out_of_step(&self, store: &TaskStore) -> Result<Option<String>, StoreError> {
+        let unread = |what: &str, why: String| {
+            StoreError::Unavailable(format!("{what} could not be read: {why}"))
+        };
+        let known = self
+            .task_stores()
+            .map_err(|why| unread("the log's record of the task store", why))?;
+        match known.iter().find(|(id, _)| id == store.store_id()) {
+            Some((_, recorded)) => {
+                if let Some(why) = store.older_than(*recorded)? {
+                    return Ok(Some(why));
+                }
+            }
+            None => {
+                if let Some((other, _)) = known.first() {
+                    return Ok(Some(format!(
+                        "the log names task store {other}, this is task store {}",
+                        store.store_id()
+                    )));
+                }
+            }
+        }
+        let claims = self
+            .claims()
+            .map_err(|why| unread("the log's claims", why))?;
+        store.out_of_step(&claims)
+    }
+
     /// Every task store the log knows, as `(store id, highest commit)`.
     ///
     /// # Errors
