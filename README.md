@@ -450,12 +450,13 @@ cargo fmt --all && cargo clippy --workspace --all-targets
 
 ## Project status & roadmap
 
-**Workspace version: `1.1.0`.** For available releases and their publication status, see
+**Workspace version: `1.2.0`.** For available releases and their publication status, see
 [GitHub releases](https://github.com/lunarpulse/maos/releases). The `v1.0.0` tag commit starts the LTS clock.
 The kernel substrate, the Spirit ABI, the adapter ring, and all nine reference Spirits are implemented; the live
 runtime spine (`maos run`) fires real Spirit behavior through production wiring. Epics 0 through 21 are the
-`v1.0.0` scope; the `v1.1.0` notes describe the Epic 22 always-on Host, included Epic 23 stories, and other changes.
-Claim boundaries are listed in the [release notes](docs/release/v1.1.0.md) and
+`v1.0.0` scope; the `v1.1.0` notes describe the Epic 22 always-on Host and included Epic 23 stories, and the `v1.2.0`
+notes describe the changes since that tag. Claim boundaries are listed in the
+[release notes](docs/release/v1.2.0.md) and
 [`RELEASE-HOLDS.md`](RELEASE-HOLDS.md).
 
 | Phase | Milestone | Target |

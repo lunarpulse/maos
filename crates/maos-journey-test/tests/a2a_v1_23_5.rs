@@ -1517,6 +1517,10 @@ fn ac7_limits_are_enforced_at_the_wire() {
             held_through_refusal = Some(held);
             break;
         }
+        // The listener frees a permit when its task sees the socket close, so a permit of an earlier
+        // connection can still be taken here. Without a pause all eight tries end within milliseconds.
+        drop(held);
+        std::thread::sleep(std::time::Duration::from_millis(250));
     }
     let held = held_through_refusal
         .expect("six sockets stayed open through one refused attempt within eight tries");

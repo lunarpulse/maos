@@ -16,6 +16,27 @@ The ABI Stability Triple and the compatibility window live in
 [`STABILITY.md`](./STABILITY.md) (generated from workspace state). This file is
 the human-authored change ledger that complements it.
 
+## 2026-12-31 — A peer's Agent Card is verified by the specification's procedure: upgrade a called peer before its caller (Story 39.3, ships in `v1.2.0`)
+
+**What changed.** The Host verifies a peer's signed Agent Card by the A2A specification's canonical form (default values
+removed over a closed field table) against the keys pinned for that peer, and by nothing else. A peer running a release
+before this change signs its card in a form this check does not accept, so an upgraded Host refuses to call it until it
+upgrades (operator ruling, 2026-12-29). A caller on the earlier release still accepts an upgraded peer's card. No setting
+avoids the refusal.
+
+**Migration:** Upgrade a Host only after every peer it calls. Hosts that call each other need one upgrade window:
+[`docs/release/v1.2.0.md`](docs/release/v1.2.0.md), "A2A fleets". `maos preflight --upgrade` does not contact peers and
+cannot report this.
+
+## 2026-12-31 — The default OpenAI model is `gpt-6-luna`, called through the Responses API (ships in `v1.2.0`)
+
+**What changed.** With no model pin, `v1.1.0` sent `gpt-4o-mini` to `/v1/chat/completions`. The default in the reviewed
+model profiles is now `gpt-6-luna`, which is sent to `/v1/responses` with response storage disabled. The admitted model
+ids are unchanged, and `gpt-4o-mini` can still be pinned; the vendor lists it as shutting down on 2027-01-14.
+
+**Migration:** To keep a model, pin it in the manifest (`openai.<model>`). An OpenAI-compatible endpoint that serves only
+Chat Completions does not serve the new default.
+
 ## 2026-12-31 — A Worker's run ends when the Worker does, even if another process holds its output open
 
 **What changed.** After a Worker exits, the Host reads its output until the streams close, until they are silent for 2 s,
