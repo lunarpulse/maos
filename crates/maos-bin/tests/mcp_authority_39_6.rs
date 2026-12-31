@@ -58,7 +58,16 @@ impl TaskHost for Rows {
     fn retire_claims(&self, _: &str, _: &str) -> Result<usize, RowError> {
         Ok(0)
     }
-    fn write_halt_resolved(&self, _: &str, _: &str, _: &str) -> Result<RowWrite, RowError> {
+    fn raise_store_generation(&self, _: &str, _: i64) -> Result<(), RowError> {
+        Ok(())
+    }
+    fn write_halt_resolved(
+        &self,
+        _: &str,
+        _: &str,
+        _: &str,
+        _: bool,
+    ) -> Result<RowWrite, RowError> {
         Ok(RowWrite::Written)
     }
     fn orphan_row(&self, _: &str) -> bool {

@@ -123,6 +123,9 @@ impl TaskHost for Quiet {
     fn write_store_opened(&self, _: &str) -> Result<RowWrite, RowError> {
         Ok(RowWrite::Written)
     }
+    fn raise_store_generation(&self, _: &str, _: i64) -> Result<(), RowError> {
+        Ok(())
+    }
     fn retire_claims(&self, _: &str, _: &str) -> Result<usize, RowError> {
         Ok(0)
     }
@@ -131,6 +134,7 @@ impl TaskHost for Quiet {
         _task_id: &str,
         _spirit_id: &str,
         _resolution: &str,
+        _: bool,
     ) -> Result<RowWrite, RowError> {
         Ok(RowWrite::Written)
     }

@@ -1359,12 +1359,18 @@ fn mint_identity(dir: &std::path::Path, tag: &str) -> Identity {
     }
 }
 
+/// A loopback port for a listener bound a moment later: below the kernel's ephemeral range, where no `bind` to port 0
+/// and no outgoing connection can take it meanwhile, and from an offset of its own for each call.
 fn free_port() -> u16 {
-    std::net::TcpListener::bind("127.0.0.1:0")
-        .expect("bind")
-        .local_addr()
-        .expect("addr")
-        .port()
+    static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let nth = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let seed = (std::process::id() as usize)
+        .wrapping_mul(613)
+        .wrapping_add(nth.wrapping_mul(7_919));
+    (0..4_096)
+        .map(|step| 20_480 + ((seed + step) % 12_288) as u16)
+        .find(|port| std::net::TcpListener::bind(("127.0.0.1", *port)).is_ok())
+        .expect("a free loopback port below the ephemeral range")
 }
 
 fn tcp_config(own: &Identity, listen: u16, pin: (&str, &Identity)) -> maos_a2a_tcp::TcpA2AConfig {

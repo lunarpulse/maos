@@ -13,7 +13,9 @@
 
 use std::fs;
 use std::path::Path;
-use xtask::check_test_budget::{audit, load_budgets, parse_budgets, parse_junit, Budgets};
+use xtask::check_test_budget::{
+    audit, load_budgets, parse_budgets, parse_junit, read_junits, Budgets,
+};
 
 const PLAIN: &str = "default_seconds = 30\ntotal_seconds = 300\n";
 
@@ -279,6 +281,39 @@ fn a_stale_exception_reds() {
         "{:#?}",
         report.findings
     );
+}
+
+#[test]
+fn the_shards_of_a_suite_are_judged_as_one() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let shard = |name: &str, text: &str| {
+        let path = dir.path().join(name);
+        fs::write(&path, text).expect("junit");
+        path
+    };
+    let one = shard("1.xml", &junit("fast::suite", &[40.0]));
+    let two = shard(
+        "2.xml",
+        &(junit("slow::daemon", &[1.0]) + &junit("fast::suite", &[21.0])),
+    );
+    // `slow::daemon` is in the second shard only, so its row is stale for the first alone. The 61 s
+    // of `fast::suite` are beyond twice its budget only when both shards count.
+    let alone = audit(
+        &register(),
+        read_junits(std::slice::from_ref(&one)).unwrap(),
+    );
+    assert_eq!(alone.findings.len(), 1, "{:#?}", alone.findings);
+    assert!(alone.findings[0].contains("slow::daemon names a binary absent"));
+    let both = audit(&register(), read_junits(&[one.clone(), two]).unwrap());
+    assert_eq!(both.findings.len(), 1, "{:#?}", both.findings);
+    assert!(both.findings[0].starts_with("fast::suite took 61.000 s"));
+
+    let empty = shard("3.xml", "<testsuites></testsuites>\n");
+    assert!(read_junits(&[one.clone(), empty])
+        .unwrap_err()
+        .contains("3.xml"));
+    let missing = dir.path().join("4.xml");
+    assert!(read_junits(&[one, missing]).unwrap_err().contains("4.xml"));
 }
 
 #[test]

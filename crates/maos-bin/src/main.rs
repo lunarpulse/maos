@@ -9328,10 +9328,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             let mut tasks_pending = false;
             if matches!(outcome, maos_domain::memory::ForgetOutcome::Erased { .. }) {
                 let erased = match maos_domain::operator_door::maos_home() {
-                    Ok(Some(home)) => {
-                        maos_bin::directed_task::erase_offline(&home, principal.trim())
-                            .map_err(|error| error.to_string())
-                    }
+                    Ok(Some(home)) => maos_bin::directed_task::erase_offline(
+                        &home,
+                        principal.trim(),
+                        &maos_bin::directed_task::TaskLog::new(Arc::clone(&transparency_log)),
+                    )
+                    .map_err(|error| error.to_string()),
                     Ok(None) => Ok(Default::default()),
                     Err(error) => Err(error.to_string()),
                 };
