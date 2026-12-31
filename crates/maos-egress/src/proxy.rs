@@ -1384,7 +1384,7 @@ fn request_head(
             &mut bytes,
             &[
                 b"X-Maos-Operation-Id: ",
-                hex::encode(id).as_bytes(),
+                crate::foreign::operation_id_text(id).as_bytes(),
                 b"\r\n",
             ],
             limits.header_bytes,

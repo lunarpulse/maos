@@ -280,7 +280,7 @@ fn each_request_is_decided_then_sent_once_with_its_own_authoritys_credential_onl
     assert!(!to_tool[0].contains("forged"), "{}", to_tool[0]);
     // The witness is told the Host's operation id.
     assert!(
-        to_tool[0].contains(&format!("X-Maos-Operation-Id: {}\r\n", "04".repeat(16))),
+        to_tool[0].contains("X-Maos-Operation-Id: 04040404-0404-0404-0404-040404040404\r\n"),
         "{}",
         to_tool[0]
     );

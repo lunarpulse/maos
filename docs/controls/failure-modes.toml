@@ -386,6 +386,32 @@ holds = []
 owner = "E38"
 
 [[control]]
+id = "foreign_operation_gate"
+title = "Foreign operation gate"
+guards = "Every request a foreign run's proxy could send (maos-egress/foreign.rs, maos-bin/foreign/operation_gate.rs, E38 38.3): run liveness, declared scope, policy, an active halt, a required approval, then a durable decided row, then a one-use permit over the destination, the head and the one buffered body, consumed against those bytes with liveness and halt read again before the first of them leaves. A credential reaches only its own authority and a row carries no path, query, header or body."
+failure_mode = "closed"
+undecidable = "A decision or departure row that cannot be written refuses the request (foreign_log_unavailable); an unknown run pid is denied by policy."
+codes = [
+  "foreign_run_not_live",
+  "foreign_scope_denied",
+  "foreign_policy_denied",
+  "foreign_halt_active",
+  "foreign_approval_required",
+  "foreign_log_unavailable",
+  "foreign_permit_mismatch",
+  "foreign_permit_reused",
+]
+tests = [
+  "crates/maos-bin/tests/foreign_operation_gate_38_3.rs::each_refusal_has_its_code_reaches_nothing_and_leaves_one_row",
+  "crates/maos-bin/tests/foreign_operation_gate_38_3.rs::an_unwritable_log_sends_nothing",
+  "crates/maos-egress/tests/foreign_gate_38_3.rs::a_permit_admits_one_send_of_exactly_what_was_decided",
+  "crates/maos-egress/tests/foreign_gate_38_3.rs::a_halt_raised_after_the_permit_sends_no_byte",
+]
+fault_injection = []
+holds = []
+owner = "E38"
+
+[[control]]
 id = "launch_preflight"
 title = "Launch gate list"
 guards = "Installed-Spirit launch (launch_preflight.rs, AD-23): one ordered gate list, each gate the function boot calls, evaluated without a side effect and returning one disposition (accepted, held or refused) to installed boot and to maos preflight."

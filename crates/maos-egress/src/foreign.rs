@@ -1,6 +1,7 @@
 //! Story 38.3 — the gated profile of a foreign agent run's proxy. Every request such a proxy could send is first put
 //! to an [`OperationGate`], which answers with a one-use [`Permit`] over the whole request; the send consumes the
 //! permit against the bytes it is about to write.
+// maos-control: foreign_operation_gate
 //!
 //! A foreign proxy cannot be built without a gate:
 //!
@@ -124,6 +125,21 @@ impl Permit {
         }
         Ok(())
     }
+}
+
+/// How an operation id is written, in the witness header and in every row: 8-4-4-4-12. A bare run of 32 hex
+/// digits is what the Transparency Log redacts as a token.
+#[must_use]
+pub fn operation_id_text(id: &[u8; 16]) -> String {
+    let hex = hex::encode(id);
+    format!(
+        "{}-{}-{}-{}-{}",
+        &hex[..8],
+        &hex[8..12],
+        &hex[12..16],
+        &hex[16..20],
+        &hex[20..]
+    )
 }
 
 /// A refusal of the gate: its closed code and, when the request had already been numbered, its sequence.
