@@ -147,6 +147,15 @@ Decided here, not operator questions: ACP baseline is wire version 1 pinned to s
 
 ## Notes
 
+- Operator, 2026-12-31, decisions still to be built:
+  - **Provider credential of a foreign run:** a Host-file table `"host:port" → openai | anthropic`. The kind picks the
+    meter and the existing key (`MAOS_OPENAI_API_KEY`, `MAOS_ANTHROPIC_API_KEY`). An empty table sends no key anywhere.
+    Boot launch wiring, 38.11 and 38.10 depend on it.
+  - **What an approval of a file write shows:** the approval store gains a display-only field with the path and size;
+    it is not written to any log row. Until it exists the operator sees only `fs.write`.
+  - **What 38.8's `tool-call` runs:** the Host's MCP client. A `[host.foreign_tools]` entry also names the server and
+    tool.
+  - **Order:** Epic 44 is brought forward; these three are built after it.
 - Operator, 2026-12-31: the 38.1 ABI bump is ratified, the model tables stay at `[capabilities.required.inference]`
   and `[capabilities.required.tool_call]`, and one condition holds the v1.2.0 tag: story 38.8 exercises
   `maos:spirit@2.5.0`'s `inference` and `tool-call` with a real guest first (`RELEASE-HOLDS.md` row 38-1.a).
