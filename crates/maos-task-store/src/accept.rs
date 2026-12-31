@@ -26,7 +26,6 @@ use crate::seal::{Kind, SealKeys, SEAL_VERSION};
 use crate::store::StoreConfig;
 
 /// The `origin` the Host gives a task an A2A peer submitted; the `a2a_*` limits count rows with it.
-const ORIGIN_A2A: &str = "a2a";
 
 pub(crate) struct Context<'a> {
     pub fence: &'a Fence,
@@ -428,14 +427,14 @@ fn stored_bytes(tx: &Transaction<'_>) -> Result<u64, StoreError> {
 }
 
 /// The bounds, each counted from non-terminal rows inside this transaction, in the order the registry has always
-/// checked them: the Spirit's queue, the Host, then the A2A room, the peer and the A2A total.
+/// checked them: the Spirit's queue, the Host, then for an outside origin its room, its actor and its total.
 fn check_quotas(tx: &Transaction<'_>, request: &AcceptRequest<'_>) -> Result<(), StoreError> {
     let Limits {
         spirit_queued,
         host_active,
-        a2a_spirit_active,
-        a2a_peer_active,
-        a2a_host_active,
+        peer_spirit_active,
+        peer_active,
+        peer_host_active,
     } = request.limits;
     let count = |sql: &str, argument: Option<&str>| -> Result<u64, StoreError> {
         let n: i64 = match argument {
@@ -464,23 +463,41 @@ fn check_quotas(tx: &Transaction<'_>, request: &AcceptRequest<'_>) -> Result<(),
             return Err(refuse("host", limit));
         }
     }
-    if request.origin == ORIGIN_A2A {
-        if let Some(limit) = a2a_spirit_active {
-            let sql = "SELECT COUNT(*) FROM task WHERE origin = 'a2a' AND state IN ('accepted', 'running') AND spirit_id = ?1";
+    // The scope a refusal names: the origin, then what was full.
+    let scope = |of: &str| -> &'static str {
+        match (request.origin, of) {
+            ("a2a", "spirit") => "a2a_spirit",
+            ("a2a", "peer") => "a2a_peer",
+            ("a2a", _) => "a2a_host",
+            (_, "spirit") => "mcp_spirit",
+            (_, "peer") => "mcp_peer",
+            (_, _) => "mcp_host",
+        }
+    };
+    if matches!(request.origin, "a2a" | "mcp") {
+        if let Some(limit) = peer_spirit_active {
+            let sql = "SELECT COUNT(*) FROM task WHERE origin IN ('a2a', 'mcp') AND state IN ('accepted', 'running') AND spirit_id = ?1";
             if count(sql, Some(request.spirit_id))? >= limit {
-                return Err(refuse("a2a_spirit", limit));
+                return Err(refuse(scope("spirit"), limit));
             }
         }
-        if let Some(limit) = a2a_peer_active {
-            let sql = "SELECT COUNT(*) FROM task WHERE origin = 'a2a' AND state IN ('accepted', 'running') AND actor = ?1";
-            if count(sql, Some(request.actor))? >= limit {
-                return Err(refuse("a2a_peer", limit));
+        if let Some(limit) = peer_active {
+            let n: i64 = tx
+                .query_row(
+                    "SELECT COUNT(*) FROM task WHERE origin = ?1 AND state IN ('accepted', 'running') AND actor = ?2",
+                    [request.origin, request.actor],
+                    |row| row.get(0),
+                )
+                .map_err(db)?;
+            if u64::try_from(n).unwrap_or(0) >= limit {
+                return Err(refuse(scope("peer"), limit));
             }
         }
-        if let Some(limit) = a2a_host_active {
-            let sql = "SELECT COUNT(*) FROM task WHERE origin = 'a2a' AND state IN ('accepted', 'running')";
-            if count(sql, None)? >= limit {
-                return Err(refuse("a2a_host", limit));
+        if let Some(limit) = peer_host_active {
+            let sql =
+                "SELECT COUNT(*) FROM task WHERE origin = ?1 AND state IN ('accepted', 'running')";
+            if count(sql, Some(request.origin))? >= limit {
+                return Err(refuse(scope("host"), limit));
             }
         }
     }

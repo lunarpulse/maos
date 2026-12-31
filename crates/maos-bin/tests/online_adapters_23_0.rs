@@ -64,6 +64,8 @@ fn the_umbrella_is_in_default_and_enables_network() {
             "dep:url",
             "maos-siem/tls-sink",
             "dep:maos-a2a-http",
+            // Story 39.5: the MCP face.
+            "dep:maos-mcp-server",
             "dep:rustls",
             "dep:base64",
             // Story 35.10: the shared TLS endpoint's async driver.

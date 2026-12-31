@@ -125,3 +125,61 @@ implementation_paths = [
   "crates/maos-iac/src/adapter/transparency_log/witness.rs",
   "crates/maos-audit/src/cosignature.rs",
 ]
+
+# E39 story 39.0 — card verification, MCP wire and authority golden set; both specifications pinned by commit (in the
+# manifest). Frozen before any E39 code. Three independent authors wrote it from the contract and the pinned texts.
+[[fixture]]
+id = "reach-v1"
+family = "reach"
+version = 1
+path = "crates/maos-eval/fixtures/reach-v1"
+manifest = "manifest.json"
+tree_sha256 = "4c165bf650c3813816e928f1b810f3665ae8b0467ea9b94ae6633dd9e57ed533"
+state = "frozen"
+dual_read = [
+  ["python3", "crates/maos-eval/fixtures/reach-v1/generate.py", "--check"],
+  ["python3", "crates/maos-eval/fixtures/reach-v1/generate_wire.py", "--check"],
+  ["python3", "crates/maos-eval/fixtures/reach-v1/check.py"],
+  ["python3", "tools/verify-agent-card/verify_card.py", "--fixture", "crates/maos-eval/fixtures/reach-v1"],
+]
+
+[[epic_order]]
+golden = "reach-v1"
+subject_patterns = ['^\w+\((?:pch/|epic-)?39\.[1-9](?:-?[A-Za-z][A-Za-z0-9]*)?\)!?:']
+# Crates the stories create; existing files they also edit are covered by the subject pattern only.
+implementation_paths = [
+  "crates/maos-reach/",
+  "crates/maos-mcp-server/",
+]
+
+# E39 story 39.1 — the words an outside caller is told, from the contract's table, frozen before `crates/maos-reach`.
+[[fixture]]
+id = "reach-words-v1"
+family = "reach-words"
+version = 1
+path = "crates/maos-eval/fixtures/reach-words-v1"
+manifest = "manifest.json"
+tree_sha256 = "fbcd8fbe7f8e438559c3d27ced482a664fcd32a7caa5eac984201d2827119eb4"
+state = "frozen"
+dual_read = [["python3", "crates/maos-eval/fixtures/reach-words-v1/generate.py", "--check"]]
+
+[[epic_order]]
+golden = "reach-words-v1"
+subject_patterns = ['^\w+\((?:pch/|epic-)?39\.[1-9](?:-?[A-Za-z][A-Za-z0-9]*)?\)!?:']
+implementation_paths = ["crates/maos-reach/"]
+
+# E39 story 39.4 — how this Host issues its own Agent Card: form, epoch and key rotation.
+[[fixture]]
+id = "reach-cards-issue-v1"
+family = "reach-cards-issue"
+version = 1
+path = "crates/maos-eval/fixtures/reach-cards-issue-v1"
+manifest = "manifest.json"
+tree_sha256 = "8bac44e6916bdc733ecd09f350afc0e8143a118aa220a71fb073170c56155d00"
+state = "frozen"
+dual_read = [["python3", "crates/maos-eval/fixtures/reach-cards-issue-v1/generate.py", "--check"]]
+
+[[epic_order]]
+golden = "reach-cards-issue-v1"
+subject_patterns = ['^\w+\((?:pch/|epic-)?39\.[4-9](?:-?[A-Za-z][A-Za-z0-9]*)?\)!?:']
+implementation_paths = ["crates/maos-bin/src/a2a_card_issue.rs"]

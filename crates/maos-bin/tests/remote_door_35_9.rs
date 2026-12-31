@@ -167,12 +167,18 @@ fn scratch(label: &str) -> PathBuf {
     dir
 }
 
+/// A loopback port for a listener the Host binds a moment later. It lies below the kernel's ephemeral range, where no
+/// `bind` to port 0 and no outgoing connection can take it meanwhile, and each call starts from an offset of its own.
 fn free_port() -> u16 {
-    TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port()
+    static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let nth = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let seed = (std::process::id() as usize)
+        .wrapping_mul(613)
+        .wrapping_add(nth.wrapping_mul(7_919));
+    (0..4_096)
+        .map(|step| 20_480 + ((seed + step) % 12_288) as u16)
+        .find(|port| TcpListener::bind(("127.0.0.1", *port)).is_ok())
+        .expect("a free loopback port below the ephemeral range")
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]

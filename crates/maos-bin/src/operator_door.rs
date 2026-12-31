@@ -967,6 +967,11 @@ impl OperatorDoor {
         let _ = self.0.approval_hold.set(hold);
     }
 
+    /// The installed approval hold, for the faces that tell a caller a Spirit waits for one (Story 39.2).
+    pub fn approval_hold(&self) -> Option<Arc<crate::approval_hold::ApprovalHold>> {
+        self.0.approval_hold.get().cloned()
+    }
+
     /// Story 24.1 — install the daemon's operator admission (set once). Without it the door
     /// answers every request `operator_unavailable`.
     pub fn set_operator_admission(
@@ -4813,6 +4818,8 @@ pub struct A2aCardVerdict {
     pub kid: Option<String>,
     /// A stable `[a-z0-9_]` code (`verified`, `card_signature_invalid`, ...).
     pub verdict: &'static str,
+    /// The digest of a verified card that differs from the stored one and did not raise the floor.
+    pub changed_card_sha256: Option<String>,
 }
 
 /// Where the outbound client reports one verdict per card fetch.
@@ -4919,6 +4926,23 @@ impl OperatorDoor {
     pub fn a2a_verdict_sink(&self) -> A2aVerdictSink {
         let log = Arc::clone(&self.0.transparency_log);
         Arc::new(move |verdict: &A2aCardVerdict| {
+            if let Some(card_sha256) = &verdict.changed_card_sha256 {
+                let change = serde_json::json!({
+                    "peer": verdict.peer,
+                    "kid": verdict.kid,
+                    "card_sha256": card_sha256,
+                });
+                if log
+                    .try_append_telemetry_event(
+                        "a2a.card_change",
+                        None,
+                        change.to_string().as_bytes(),
+                    )
+                    .is_err()
+                {
+                    return false;
+                }
+            }
             #[derive(serde::Serialize)]
             struct Receipt<'a> {
                 peer: &'a str,

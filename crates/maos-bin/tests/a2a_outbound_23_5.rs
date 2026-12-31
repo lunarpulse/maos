@@ -143,6 +143,7 @@ fn rpc(v: Value) -> Result<HttpExchange, IoError> {
 struct Rig {
     outbound: A2aOutbound,
     verdicts: Arc<Mutex<Vec<A2aCardVerdict>>>,
+    _floors: tempfile::TempDir,
 }
 
 fn rig(io: PolicedPort, pinned: &CardSigner, card_url: &str, bearer: Option<&str>) -> Rig {
@@ -159,9 +160,11 @@ fn rig(io: PolicedPort, pinned: &CardSigner, card_url: &str, bearer: Option<&str
         bearer.map(str::to_owned),
     )
     .unwrap();
+    let floors = tempfile::tempdir().unwrap();
     Rig {
-        outbound: A2aOutbound::new(vec![peer], io, sink).unwrap(),
+        outbound: A2aOutbound::new(vec![peer], io, sink, floors.path().to_owned()).unwrap(),
         verdicts,
+        _floors: floors,
     }
 }
 
@@ -606,7 +609,7 @@ fn configuration_is_validated() {
         Err(IoError::Decode(String::new())),
     )));
     assert!(matches!(
-        A2aOutbound::new(vec![dup(), dup()], io, sink),
+        A2aOutbound::new(vec![dup(), dup()], io, sink, std::env::temp_dir()),
         Err(OutboundConfigError::DuplicatePeer)
     ));
 }
@@ -1074,7 +1077,14 @@ fn a_verdict_sink_that_cannot_record_refuses_and_sends_nothing() {
         false
     });
     let peer = OutboundPeer::new("partner", CARD_URL, &s.public_jwk(), None).unwrap();
-    let outbound = A2aOutbound::new(vec![peer], policed(Io(Arc::clone(&mock))), sink).unwrap();
+    let floors = tempfile::tempdir().unwrap();
+    let outbound = A2aOutbound::new(
+        vec![peer],
+        policed(Io(Arc::clone(&mock))),
+        sink,
+        floors.path().to_owned(),
+    )
+    .unwrap();
 
     for outcome in [
         outbound.send("partner", "hi"),

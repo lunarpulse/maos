@@ -1,0 +1,27 @@
+{
+  "body_absent": [
+    "error",
+    "result.result",
+    "result.error",
+    "result.requestState",
+    "result.inputRequests.halt-0",
+    "result.inputRequests.halt-1"
+  ],
+  "body_subset": {
+    "id": 1,
+    "jsonrpc": "2.0",
+    "result": {
+      "inputRequests": {},
+      "pollIntervalMs": 1000,
+      "resultType": "complete",
+      "status": "input_required",
+      "taskId": "task-fixture-0001",
+      "ttlMs": 2592000000
+    }
+  },
+  "headers": {
+    "Content-Type": "application/json"
+  },
+  "status": 200,
+  "tasks_created": 0
+}

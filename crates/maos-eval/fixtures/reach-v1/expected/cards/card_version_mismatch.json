@@ -1,0 +1,8 @@
+{
+  "card_change_row": false,
+  "floor_after": {
+    "card_sha256": "1e490b0b537c540af9f19efd28158c924aaafedf273872b774b27442b0d33306",
+    "epoch": 1798300000
+  },
+  "verdict": "card_version_mismatch"
+}

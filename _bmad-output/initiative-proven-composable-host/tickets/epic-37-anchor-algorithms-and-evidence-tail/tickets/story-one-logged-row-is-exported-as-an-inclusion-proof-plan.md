@@ -1,3 +1,8 @@
+---
+title: "One logged row is exported as an inclusion proof another tool reads"
+ticket: 8
+status: done
+---
 # 37.8 — build record
 
 ## Built

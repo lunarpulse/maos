@@ -105,10 +105,12 @@ mod a2a {
         let signer = CardSigner::from_pkcs8(&CardSigner::generate_pkcs8().unwrap()).unwrap();
         let peer = OutboundPeer::new("partner", card_url, &signer.public_jwk(), None).unwrap();
         let sink: maos_bin::operator_door::A2aVerdictSink = Arc::new(|_| true);
+        let floors = tempfile::tempdir().unwrap();
         let client = A2aOutbound::new(
             vec![peer],
             outbound_port(allow_private, &declarations(declared)),
             sink,
+            floors.path().to_owned(),
         )
         .unwrap();
         match client.send("partner", "ping") {

@@ -1,0 +1,17 @@
+{
+  "body_absent": [
+    "result"
+  ],
+  "body_subset": {
+    "error": {
+      "code": -32020
+    },
+    "id": 1,
+    "jsonrpc": "2.0"
+  },
+  "headers": {
+    "Content-Type": "application/json"
+  },
+  "status": 400,
+  "tasks_created": 0
+}

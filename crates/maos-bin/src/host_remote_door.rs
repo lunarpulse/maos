@@ -206,7 +206,7 @@ const MAX_KEY_BYTES: u64 = 64 * 1024;
 /// group or other mode bit, at most [`MAX_KEY_BYTES`]. Its bytes are read from the same
 /// descriptor and carried to the listener, so nothing replaced at the path afterwards is loaded.
 /// A refusal names the key and the path, never the content.
-fn admit_key(base: &Path, value: &str) -> Result<(PathBuf, KeyPem), HostConfigError> {
+pub(crate) fn admit_key(base: &Path, value: &str) -> Result<(PathBuf, KeyPem), HostConfigError> {
     let path = resolve(base, "tls_key", value)?;
     let bytes = read_private_key(&path)
         .map_err(|why| refuse_door(format!("tls_key = {}: {why}", path.display())))?;

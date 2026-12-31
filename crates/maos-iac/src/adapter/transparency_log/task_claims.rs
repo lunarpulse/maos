@@ -31,7 +31,8 @@ use super::{wall_clock_now_ns, FrameKind, TransparencyLogAdapter, FRAME_ROW_INSE
 const CLAIMS_SQL: &str = "\
 CREATE TABLE IF NOT EXISTS transparency_log_task_events (
     task_id       TEXT    NOT NULL,
-    event_kind    TEXT    NOT NULL CHECK (event_kind IN ('accepted', 'terminal', 'store_opened', 'halt_resolved')),
+    event_kind    TEXT    NOT NULL CHECK (event_kind IN ('accepted', 'terminal', 'store_opened', 'halt_resolved',
+                                                        'caller_input_ignored', 'cancel_ignored')),
     frame_id      BLOB    NOT NULL,
     committed_ns  INTEGER NOT NULL,
     counted_bytes INTEGER NOT NULL DEFAULT 0,
@@ -72,12 +73,12 @@ pub(super) fn ensure_claims(conn: &Connection) -> rusqlite::Result<()> {
     conn.execute_batch(STORES_SQL)
 }
 
-/// A log written before `halt_resolved` existed holds the claim table with a narrower `CHECK`, which SQLite cannot
+/// A log written before the newest kind existed holds the claim table with a narrower `CHECK`, which SQLite cannot
 /// alter in place: copy it into the current shape, in one transaction, so every claim survives or nothing changes.
 fn widen_claim_kinds(conn: &Connection) -> rusqlite::Result<()> {
     let narrow = || {
         conn.query_row(
-            "SELECT instr(sql, '''halt_resolved''') = 0 FROM sqlite_master
+            "SELECT instr(sql, '''cancel_ignored''') = 0 FROM sqlite_master
              WHERE type = 'table' AND name = 'transparency_log_task_events'",
             [],
             |row| row.get::<_, bool>(0),
@@ -127,6 +128,10 @@ pub enum TaskEventKind {
     Terminal,
     StoreOpened,
     HaltResolved,
+    /// An outside caller's reply to a held task, ignored (Story 39.7).
+    CallerInputIgnored,
+    /// An outside caller's cancel, acknowledged and ignored (Story 39.7).
+    CancelIgnored,
 }
 
 impl TaskEventKind {
@@ -137,6 +142,8 @@ impl TaskEventKind {
             Self::Terminal => "terminal",
             Self::StoreOpened => "store_opened",
             Self::HaltResolved => "halt_resolved",
+            Self::CallerInputIgnored => "caller_input_ignored",
+            Self::CancelIgnored => "cancel_ignored",
         }
     }
 }
