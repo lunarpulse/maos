@@ -8,7 +8,7 @@ after: [3, 4, 5]
 okrs: [OKR-2]
 invariants: [INV-4, INV-5, INV-6]
 context: [_bmad-output/initiative-proven-composable-host/tickets/epic-37-anchor-algorithms-and-evidence-tail/arch-epic-epic-37-anchor-algorithms-and-evidence-tail/contract.yaml, crates/maos-iac/src/adapter/transparency_log/export/inclusion.rs, crates/maos-tlog/src/witness_state.rs, crates/maos-tlog/src/offline.rs, crates/maos-tlog/src/resume.rs, crates/maos-tlog/src/exchange.rs, crates/maos-iac/src/adapter/transparency_log/witness.rs, crates/maos-cli/src/witness_cli.rs, crates/maos-cli/src/evidence.rs]
-refined: false
+refined: true
 hitl: false
 risk: high
 ---
@@ -67,3 +67,5 @@ Verify: Each row above fails on `f05dda9a` where the retrospective marks its fin
 
 - Decision (operator, 2026-12-31): story of the Epic 37 replan; a condition of the v1.2.0 tag.
 - Decision (high risk): one extra check, an independent code review by a fresh context, recorded in the plan.
+- Decision (operator, 2026-12-31): Requirements and Verification approved.
+- Decision (Sofia, 2026-12-31): this story narrows `RELEASE-HOLDS.md` row 37.m for its findings; the last of 37.12 to 37.14 to close removes it.

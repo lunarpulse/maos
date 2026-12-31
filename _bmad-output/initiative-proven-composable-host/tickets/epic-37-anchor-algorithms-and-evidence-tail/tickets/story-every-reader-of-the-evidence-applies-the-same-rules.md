@@ -8,7 +8,7 @@ after: [12]
 okrs: [OKR-2]
 invariants: [INV-4, INV-10, INV-11]
 context: [_bmad-output/initiative-proven-composable-host/tickets/epic-37-anchor-algorithms-and-evidence-tail/arch-epic-epic-37-anchor-algorithms-and-evidence-tail/contract.yaml, crates/maos-iac/src/adapter/transparency_log/export/inclusion.rs, tools/verify-evidence/verify.py, tools/verify-evidence/README.md, crates/maos-cli/src/subcommands.rs, crates/maos-audit/src/segment.rs, crates/maos-audit/src/sealed_export.rs, schemas/audit-bundle.schema.json, crates/maos-journey-test/tests/evidence_anchor_37.rs, tools/verify-evidence/tests/run_anchor.py]
-refined: false
+refined: true
 hitl: false
 risk: high
 ---
@@ -64,3 +64,5 @@ Verify: An Ed25519-only note or manifest is refused wherever ML-DSA-44 is requir
 - Decision (operator, 2026-12-31, F20): the `maos.audit-bundle.v2` reader is built in this story; writing stays deferred (OD-4b).
 - Assumption: a new frozen case needs a new fixture version, as E37-REQ-01 rules; otherwise the case is a test beside the fixture.
 - Decision (operator, 2026-12-31): story of the Epic 37 replan. The fixes for F16 to F19 and F21 are conditions of the v1.2.0 tag.
+- Decision (operator, 2026-12-31): Requirements and Verification approved.
+- Decision (Sofia, 2026-12-31): this story narrows `RELEASE-HOLDS.md` row 37.m for its findings; the last of 37.12 to 37.14 to close removes it.

@@ -8,7 +8,7 @@ after: [12]
 okrs: [OKR-2]
 invariants: [INV-5, INV-6]
 context: [_bmad-output/initiative-proven-composable-host/tickets/epic-37-anchor-algorithms-and-evidence-tail/arch-epic-epic-37-anchor-algorithms-and-evidence-tail/contract.yaml, crates/maos-tlog/src/exchange.rs, crates/maos-tlog/src/witness_state.rs, crates/maos-iac/src/adapter/transparency_log/witness.rs, crates/maos-bin/src/witness_host.rs, crates/maos-bin/src/bounded_resolver.rs, crates/maos-cli/src/witness_cli.rs]
-refined: false
+refined: true
 hitl: false
 risk: medium
 ---
@@ -56,3 +56,5 @@ Verify: With one witness whose name never resolves, a second witness cosigns on 
 
 - Decision (operator, 2026-12-31, F15): an export honours backoff and `Retry-After`.
 - Decision (operator, 2026-12-31): story of the Epic 37 replan; a condition of the v1.2.0 tag.
+- Decision (operator, 2026-12-31): Requirements and Verification approved.
+- Decision (Sofia, 2026-12-31): this story narrows `RELEASE-HOLDS.md` row 37.m for its findings; the last of 37.12 to 37.14 to close removes it.

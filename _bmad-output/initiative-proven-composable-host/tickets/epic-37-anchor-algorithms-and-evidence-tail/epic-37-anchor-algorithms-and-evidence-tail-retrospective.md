@@ -109,8 +109,8 @@ Epic 43's retrospective.
 | Item | Landed | Source |
 |---|---|---|
 | A1, skip own rows in the legacy import (dev) | yes | `9d121781`, PR #95 |
-| A2, refuse a store older than its log (dev) | not yet: PR #99 is open | PR #99 |
-| A3, replay rule and release fixes (dev) | not yet: PR #99 is open | PR #99 |
+| A2, refuse a store older than its log (dev) | yes, after this run first recorded it open | PR #99, `27e5681d` |
+| A3, replay rule and release fixes (dev) | yes, after this run first recorded it open | PR #99, `27e5681d` |
 | A4, backup sidecar and path checks (dev) | no evidence found | none |
 | A5, make the crash suite measure its names (dev, operator) | no evidence found | none |
 | A6, one complete release rehearsal (operator) | no evidence found: the last dispatched rehearsals are 2026-12-28 and failed | runs 52375142433, 52369273913 |
@@ -158,7 +158,8 @@ Operator, 2026-12-31:
 
 - The verdict is not overridden. The operator ordered a replan so that the epic can close.
 - Stories 37.0, 37.1 and 37.2 are approved. Stories 37.3, 37.4 and 37.5 wait for the fixes of A1 to A3.
-- A1 to A5 are conditions of the v1.2.0 tag.
+- A1 to A5 are conditions of the v1.2.0 tag. `RELEASE-HOLDS.md` row 37.m records them.
+- Later the same day the Requirements and Verification of 37.12 to 37.14 were approved.
 
 ## Open questions
 
