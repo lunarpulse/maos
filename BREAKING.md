@@ -47,10 +47,12 @@ pinned solver from the release, or set `POLICY_CHECK_BIN` and `POLICY_CHECK_CVC5
 1. A daemon whose task store and transparency log do not agree, or whose store database or local sealing key is
    missing beside its marker, exits 78 naming `task_store_out_of_step`. Before, the store was refused and the daemon
    served without task intake. This includes a store put back alone to before a task was delivered or erased;
-   an offline `maosctl forget` refuses such a store too.
+   an offline `maosctl forget` refuses such a store, and one whose database is missing, too. It also includes a log put
+   back alone to before a task ended.
 2. `maosctl backup create` in a home with a task store needs the Host stopped, and writes `<dest>.tasks.sqlite3`,
    `<dest>.tasks.marker` and `<dest>.manifest.json` beside the log backup. `backup restore` checks the manifest and
-   the key custody, refuses a home that already holds a store, and restores both.
+   the key custody, refuses a home that already holds a store, and restores both. The signer state it restores is the one
+   saved with the backup.
 
 **Migration:** Stop the Host before `backup create`, keep the three files with the log backup, and keep
 `<MAOS home>/secrets/task-store-master.key` (or the KMS key) separately: without it the restored store does not open.

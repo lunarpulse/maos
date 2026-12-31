@@ -130,7 +130,7 @@ fn run_erasure(
 }
 
 /// The offline `forget`: erase what `actor`'s tasks hold in the store under `home`, with no Host running. No key
-/// is needed to delete. A home with no store has nothing to erase. The terminal row of a task this ends is written by
+/// is needed to delete. A home that never had a store has nothing to erase; one whose store is missing is refused. The terminal row of a task this ends is written by
 /// the next boot. `log` is this home's Transparency Log.
 ///
 /// # Errors
@@ -138,7 +138,10 @@ fn run_erasure(
 pub fn erase_offline(home: &Path, actor: &str, log: &TaskLog) -> Result<ErasureReport, StoreError> {
     let dir = home.join(maos_task_store::STORE_DIR);
     if !TaskStore::exists(&dir) {
-        return Ok(Default::default());
+        return match log.lost_store(&dir)? {
+            Some(why) => Err(StoreError::OutOfStep(why)),
+            None => Ok(ErasureReport::default()),
+        };
     }
     // Deleting never needs the Host's size limit, and a smaller default must not refuse the tombstones.
     let mut config = maos_task_store::StoreConfig::new(dir);

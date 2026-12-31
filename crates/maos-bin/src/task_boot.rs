@@ -166,42 +166,18 @@ pub fn open_and_import(
     // A marker whose store is gone, and a store whose key is gone, are a restore that did not bring everything.
     // Both are judged before the open, which would otherwise record a fence an operator has to clear by hand.
     if !TaskStore::exists(&store_dir) {
-        match maos_task_store::restore::marker_store_id(&store_dir) {
-            // Neither the database nor the marker, and a log that knows a store: nothing new is created, so the restore
-            // that repairs it finds the place empty.
-            Ok(None) => {
-                let known = log.map_or(Ok(false), |log| -> Result<bool, String> {
-                    Ok(!log.claims()?.is_empty() || !log.task_stores()?.is_empty())
-                });
-                match known {
-                    Ok(false) => {}
-                    Err(why) => {
-                        return refused(
-                            StoreError::Unavailable(format!(
-                                "whether the log knows a task store could not be read: {why}"
-                            )),
-                            "none".to_owned(),
-                        );
-                    }
-                    Ok(true) => {
-                        return refused(
-                            StoreError::OutOfStep(
-                                "the log knows a task store and there is none; no empty store is created"
-                                    .to_owned(),
-                            ),
-                            "none".to_owned(),
-                        );
-                    }
-                }
-            }
-            Ok(Some(named)) => {
-                return refused(
-                    StoreError::OutOfStep(format!(
-                        "the marker names store {named} and its database is missing; no empty store is created"
-                    )),
-                    "none".to_owned(),
-                )
-            }
+        // Nothing new is created then, so the restore that repairs it finds the place empty.
+        let lost = match log {
+            Some(log) => log.lost_store(&store_dir),
+            None => maos_task_store::restore::marker_store_id(&store_dir).map(|named| {
+                named.map(|named| {
+                    format!("the marker names store {named} and its database is missing; no empty store is created")
+                })
+            }),
+        };
+        match lost {
+            Ok(None) => {}
+            Ok(Some(why)) => return refused(StoreError::OutOfStep(why), "none".to_owned()),
             Err(error) => return refused(error, "none".to_owned()),
         }
     } else if kms.is_none()

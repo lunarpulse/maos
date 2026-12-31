@@ -1819,7 +1819,7 @@ fn air_gap_backup(args: &[String]) {
                 eprintln!("restore refused (team mismatch): {error}");
                 std::process::exit(1);
             }
-            match maos_cli::backup::backup_transparency_log(backup_path, target_path) {
+            match maos_cli::backup::restore_transparency_log(backup_path, target_path) {
                 Ok(()) => {}
                 Err(e) => {
                     eprintln!("restore failed: {e}");

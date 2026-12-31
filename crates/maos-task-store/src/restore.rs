@@ -19,6 +19,7 @@ pub fn marker_store_id(dir: &Path) -> Result<Option<String>, StoreError> {
 struct Row {
     terminal: bool,
     accepted_logged: bool,
+    terminal_logged: bool,
     retiring_or_retired: bool,
     erasing: bool,
     resolution_logged: Option<bool>,
@@ -107,6 +108,9 @@ impl TaskStore {
             if row.accepted_logged && !claimed.contains(&(task.as_str(), "accepted")) {
                 return ahead("the acceptance");
             }
+            if row.terminal_logged && !claimed.contains(&(task.as_str(), "terminal")) {
+                return ahead("the end");
+            }
             if row.resolution_logged == Some(true)
                 && !claimed.contains(&(task.as_str(), "halt_resolved"))
             {
@@ -122,7 +126,7 @@ impl TaskStore {
         let mut statement = conn
             .prepare(
                 "SELECT t.task_id, t.state NOT IN ('accepted','running'), t.acceptance_logged,
-                        t.claims_retiring OR t.claims_retired, t.erasing, r.logged
+                        t.claims_retiring OR t.claims_retired, t.erasing, r.logged, t.terminal_logged
                  FROM task t LEFT JOIN task_halt_resolution r ON r.task_id = t.task_id",
             )
             .map_err(db)?;
@@ -136,6 +140,7 @@ impl TaskStore {
                         retiring_or_retired: row.get(3)?,
                         erasing: row.get(4)?,
                         resolution_logged: row.get(5)?,
+                        terminal_logged: row.get(6)?,
                     },
                 ))
             })
