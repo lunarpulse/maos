@@ -8,7 +8,7 @@ okrs: [OKR-2]
 invariants: [INV-4, INV-5, INV-10]
 context: [_bmad-output/initiative-proven-composable-host/tickets/epic-37-anchor-algorithms-and-evidence-tail/arch-epic-epic-37-anchor-algorithms-and-evidence-tail/contract.yaml, crates/maos-audit/src/signature.rs, crates/maos-audit/src/note.rs, crates/maos-audit/src/trust_file.rs, crates/maos-audit/src/segment.rs, deny.toml, xtask/src/check_export_control.rs, docs/compliance/eccn-classification.md, Cargo.lock]
 after: [0]
-refined: false
+refined: true
 hitl: false
 risk: high
 ---

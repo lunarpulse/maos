@@ -1,6 +1,6 @@
 ---
-title: "The auditor verifies a witness cosignature offline with a freshness bound of their own, and a cut tail is detected"
-ticket: 6
+title: "The standalone verifier verifies ML-DSA-44, reads the v2 trust file and refuses a stripped post-quantum signature"
+ticket: 7
 status: done
 ---
 # 37.7 — build record
