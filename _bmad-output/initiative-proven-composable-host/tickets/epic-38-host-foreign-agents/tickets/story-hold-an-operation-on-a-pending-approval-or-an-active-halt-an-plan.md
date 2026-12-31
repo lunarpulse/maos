@@ -1,7 +1,7 @@
 ---
 title: "Hold an operation on a pending approval or an active halt, and decide it again after"
 ticket: 4
-status: built
+status: done
 ---
 
 ## Decisions

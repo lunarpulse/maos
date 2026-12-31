@@ -1,7 +1,7 @@
 ---
 title: "Land the single manifest, wrapper and WIT bump"
 ticket: 1
-status: in-review
+status: done
 ---
 
 ## Decisions
