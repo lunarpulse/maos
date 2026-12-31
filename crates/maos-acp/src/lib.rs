@@ -7,6 +7,7 @@
 //!
 //! Consumer-facing surface: `AcpServer::new(lifecycle, halts).run(stdin, stdout)`.
 
+pub mod client;
 #[cfg(any(test, feature = "fixture_replay"))]
 pub mod fixture_replay;
 pub mod frame;

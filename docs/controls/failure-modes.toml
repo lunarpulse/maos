@@ -1279,3 +1279,30 @@ fault_injection = [
 ]
 holds = []
 owner = "E43"
+
+[[control]]
+id = "foreign_acp_stream"
+title = "Foreign agent protocol stream"
+guards = "Everything a foreign ACP agent sends (maos-acp/src/client, E38 38.6) is size-checked and parsed in memory, and only closed enumerations, counts and lengths are journaled. Session updates are observations: nothing is done because of one. A permission request is answered by the option's kind, never an id or name, and never with a remembered grant."
+failure_mode = "closed"
+undecidable = "A line that is not the protocol, too long, missing a required field, a second use of a request id, another protocol version, a login demand or a journal that cannot append ends the run with a typed code and no effect."
+codes = [
+  "acp_auth_required",
+  "acp_journal_unavailable",
+  "acp_line_too_long",
+  "acp_missing_field",
+  "acp_no_reply",
+  "acp_not_acp",
+  "acp_protocol_version",
+  "acp_replayed_request",
+  "acp_request_refused",
+  "acp_stream_closed",
+]
+tests = [
+  "crates/maos-acp/tests/client_38_6.rs::what_is_not_the_protocol_ends_the_run_with_its_code_and_no_effect",
+  "crates/maos-acp/tests/client_38_6.rs::a_session_runs_to_end_turn_and_only_closed_values_reach_the_journal",
+  "crates/maos-acp/tests/client_38_6.rs::an_option_is_chosen_by_its_kind_and_a_remembered_grant_never",
+]
+fault_injection = []
+holds = []
+owner = "E38"
