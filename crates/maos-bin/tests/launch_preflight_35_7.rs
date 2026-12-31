@@ -130,6 +130,7 @@ impl Case<'_> {
                 yanks: &self.yanks,
                 revocations: &self.crl,
                 compile: &self.compile,
+                foreign: None,
             },
         )
     }

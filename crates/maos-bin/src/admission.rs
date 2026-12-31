@@ -884,7 +884,7 @@ pub fn manifest_identity(text: &str) -> Result<ClassSection, AdmissionRefusal> {
     class_identity(&root)
 }
 
-fn class_identity(root: &toml::Value) -> Result<ClassSection, AdmissionRefusal> {
+pub(crate) fn class_identity(root: &toml::Value) -> Result<ClassSection, AdmissionRefusal> {
     let class = root
         .get("class")
         .ok_or_else(|| AdmissionRefusal::ClassSection {

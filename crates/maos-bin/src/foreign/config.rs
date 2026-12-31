@@ -102,6 +102,29 @@ pub fn protected_roots(user_home: Option<&Path>, held: &[PathBuf]) -> Vec<PathBu
     protected
 }
 
+/// [`protected_roots`] of the running Host: its data root, archive, log, budget policy and publisher pins.
+#[must_use]
+pub fn host_protected_roots() -> Vec<PathBuf> {
+    let mut held = vec![maos_audit::default_archive_dir()];
+    held.extend(maos_domain::operator_door::maos_home().ok().flatten());
+    #[cfg(feature = "network")]
+    held.extend(crate::host_paths::transparency_log_path().ok());
+    for name in [
+        crate::budget_policy::POLICY_FILE_ENV,
+        crate::publisher_trust::FILE_ENV,
+    ] {
+        held.extend(
+            std::env::var_os(name)
+                .filter(|value| !value.is_empty())
+                .map(PathBuf::from),
+        );
+    }
+    let user_home = std::env::var_os("HOME")
+        .filter(|value| !value.is_empty())
+        .map(PathBuf::from);
+    protected_roots(user_home.as_deref(), &held)
+}
+
 /// The first protected path `root` equals, contains or lies inside.
 fn overlapped<'a>(root: &Path, protected: &'a [PathBuf]) -> Option<&'a Path> {
     protected

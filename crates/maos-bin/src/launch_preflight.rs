@@ -22,6 +22,7 @@ use std::path::{Path, PathBuf};
 use maos_kernel_core::iac::transparency_log::{FrameFilter, FrameKind, TransparencyLogAdapter};
 
 use crate::admission::{AdmissionRefusal, GatedManifest, ProviderCatalog};
+use crate::foreign::gate::{self, ForeignDeps, ForeignForm, ForeignLaunchArtifact};
 
 /// The code of a member whose component the runner cannot compile (or that imports an
 /// unsupported `maos:spirit` major).
@@ -236,6 +237,8 @@ pub struct Deps<'a> {
     pub yanks: &'a dyn YankReader,
     pub revocations: &'a dyn RevocationReader,
     pub compile: &'a dyn CompileCheck,
+    /// What a foreign package needs; `None` while `foreign_agents` is off.
+    pub foreign: Option<&'a ForeignDeps<'a>>,
 }
 
 /// What a member leaves for boot to continue with: the gated manifest and the held component.
@@ -250,7 +253,9 @@ pub struct Launch {
 pub struct Evaluation {
     pub disposition: Disposition,
     pub launch: Option<Launch>,
-    /// The manifest text of a member whose manifest gate refused (`launch` is `None` then).
+    /// The one artifact of an admitted `container` or ACP package (`launch` is `None` for both forms).
+    pub foreign: Option<Box<ForeignLaunchArtifact>>,
+    /// The manifest text of a member whose manifest gate refused or which is foreign (`launch` is `None` then).
     rejected_manifest: Option<String>,
 }
 
@@ -318,6 +323,7 @@ impl Run {
                 effects: self.effects,
             },
             launch,
+            foreign: None,
             rejected_manifest,
         }
     }
@@ -367,6 +373,17 @@ pub fn evaluate(member: &Member, deps: &Deps<'_>) -> Evaluation {
         run.refuse(Gate::PublisherPin, &refusal);
     }
 
+    // Story 38.2 — a `container` or ACP package takes the foreign gates: no engine and no component, and nothing
+    // past a failed publisher check.
+    if let Ok(root) = toml::from_str::<toml::Value>(&text) {
+        if let Some(form) = gate::declared_form(&root) {
+            let foreign = foreign_gates(&mut run, deps, name, &root, form, &text, publisher);
+            let mut evaluation = run.finish(None, Some(text));
+            evaluation.foreign = foreign;
+            return evaluation;
+        }
+    }
+
     // Gate 3 — the manifest. Everything after it needs the gated manifest.
     let mut gated = match crate::admission::gate_manifest(&text, &|_| false) {
         Ok(gated) => gated,
@@ -387,7 +404,13 @@ pub fn evaluate(member: &Member, deps: &Deps<'_>) -> Evaluation {
 
     // Gate 12 — what the Host has recorded about the identity: a revocation list, a recorded
     // yank, an active hold.
-    yank_disposition(&mut run, deps, &gated);
+    yank_disposition(
+        &mut run,
+        deps,
+        &gated.spirit_id,
+        &gated.class_section.version,
+        &gated.class_section.name,
+    );
 
     // Gate 13 — the runner compiles the component.
     match &artifact {
@@ -487,21 +510,92 @@ fn admission_gates(run: &mut Run, deps: &Deps<'_>, gated: &GatedManifest) {
     }
 
     // Gate 11 — budget standing.
-    match deps.budget.standing(&gated.spirit_id) {
+    budget_standing(
+        run,
+        deps.budget.standing(&gated.spirit_id),
+        &gated.spirit_id,
+    );
+}
+
+/// Gate 11's disposition of `standing`.
+fn budget_standing(run: &mut Run, standing: crate::budget_gate::Standing, subject: &str) {
+    match standing {
         crate::budget_gate::Standing::Budgeted => {}
         crate::budget_gate::Standing::Unbudgeted => {
             run.warn(WARNING_UNBUDGETED);
             run.effects.push(Effect::Unbudgeted {
-                subject: gated.spirit_id.clone(),
+                subject: subject.to_owned(),
             });
         }
         crate::budget_gate::Standing::Refused => run.refuse(
             Gate::BudgetStanding,
             &AdmissionRefusal::BudgetAbsent {
-                subject: gated.spirit_id.clone(),
+                subject: subject.to_owned(),
             },
         ),
     }
+}
+
+/// The gates of a foreign package, in list order: its declaration (`gate_manifest`), every foreign check
+/// (`launch_artifact`), budget and the recorded yank disposition. The admission gates of Spirit sections and the
+/// component compile have nothing to judge.
+fn foreign_gates(
+    run: &mut Run,
+    deps: &Deps<'_>,
+    name: &str,
+    root: &toml::Value,
+    form: ForeignForm,
+    text: &str,
+    publisher: [u8; 32],
+) -> Option<Box<ForeignLaunchArtifact>> {
+    if !run.failures.is_empty() {
+        run.skip(&Gate::ALL[2..]);
+        return None;
+    }
+    let declared = match gate::declare(root, form) {
+        Ok(declared) => declared,
+        Err(refusal) => {
+            run.fail(Gate::GateManifest, refusal.code, refusal.detail);
+            run.skip(&Gate::ALL[3..]);
+            return None;
+        }
+    };
+    let (id, version) = (declared.spirit_id.clone(), declared.version.clone());
+    let admitted = match deps.foreign {
+        _ if id != name => Err((
+            gate::CODE_MANIFEST,
+            "installed name differs from signed manifest".to_owned(),
+        )),
+        None => Err((
+            gate::CODE_AGENTS_OFF,
+            "foreign_agents is not true on this Host".to_owned(),
+        )),
+        Some(foreign) => gate::admit(
+            declared,
+            text,
+            publisher,
+            foreign,
+            deps.budget,
+            deps.crypto.provider.as_ref(),
+        )
+        .map_err(|refusal| (refusal.code, refusal.detail)),
+    };
+    let artifact = match admitted {
+        Ok(artifact) => Some(Box::new(artifact)),
+        Err((code, detail)) => {
+            run.fail(Gate::LaunchArtifact, code, detail);
+            None
+        }
+    };
+    let standing = artifact
+        .as_ref()
+        .map_or_else(|| deps.budget.standing(&id), |artifact| artifact.budget);
+    budget_standing(run, standing, &id);
+    yank_disposition(run, deps, &id, &version, &id);
+    if !run.failures.is_empty() {
+        return None;
+    }
+    artifact
 }
 
 #[cfg(feature = "wasm-host")]
@@ -565,12 +659,7 @@ fn launch_artifact(
     None
 }
 
-fn yank_disposition(run: &mut Run, deps: &Deps<'_>, gated: &GatedManifest) {
-    let (id, version) = (
-        gated.spirit_id.as_str(),
-        gated.class_section.version.as_str(),
-    );
-    let class = gated.class_section.name.as_str();
+fn yank_disposition(run: &mut Run, deps: &Deps<'_>, id: &str, version: &str, class: &str) {
     let mut revoked = false;
     let mut unavailable: Option<String> = None;
     match deps.revocations.revoked(class, version) {

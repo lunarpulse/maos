@@ -242,12 +242,21 @@ fn installed_origin(root: &Path, pkg: &SignedPackage) -> Option<RegistryOrigin> 
 }
 
 pub(crate) fn check_identity(document: &toml::Value, id: &str, version: &str) -> Result<(), Error> {
-    let identity = document
-        .get("class")
-        .or_else(|| document.get("spirit"))
-        .unwrap_or(document);
-    if identity.get("name").and_then(toml::Value::as_str) != Some(id)
-        || identity.get("version").and_then(toml::Value::as_str) != Some(version)
+    // A `[cli_wrapper]` package has no `[class]`: its identity is the wrapper's `class_name` and `class_version`
+    // (schema 2, Story 20-5).
+    let (identity, name_key, version_key) = match document.get("cli_wrapper") {
+        Some(wrapper) => (wrapper, "class_name", "class_version"),
+        None => (
+            document
+                .get("class")
+                .or_else(|| document.get("spirit"))
+                .unwrap_or(document),
+            "name",
+            "version",
+        ),
+    };
+    if identity.get(name_key).and_then(toml::Value::as_str) != Some(id)
+        || identity.get(version_key).and_then(toml::Value::as_str) != Some(version)
     {
         return Err("signed manifest identity differs from requested name/version".into());
     }

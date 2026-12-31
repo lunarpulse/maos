@@ -201,18 +201,24 @@ pub fn extract_spirit_id_and_version(manifest_toml: &[u8]) -> Result<(String, St
         .parse()
         .map_err(|e| CliError::ManifestParse(format!("TOML parse error: {e}")))?;
 
-    let manifest = manifest
-        .get("class")
-        .or_else(|| manifest.get("spirit"))
-        .unwrap_or(&manifest);
-    let spirit_id = manifest
-        .get("spirit_id")
-        .or_else(|| manifest.get("name"))
+    // A `[cli_wrapper]` manifest has no `[class]`: its identity is the wrapper's (schema 2, Story 20-5).
+    let (spirit_id, version) = match manifest.get("cli_wrapper") {
+        Some(wrapper) => (wrapper.get("class_name"), wrapper.get("class_version")),
+        None => {
+            let manifest = manifest
+                .get("class")
+                .or_else(|| manifest.get("spirit"))
+                .unwrap_or(&manifest);
+            (
+                manifest.get("spirit_id").or_else(|| manifest.get("name")),
+                manifest.get("version"),
+            )
+        }
+    };
+    let spirit_id = spirit_id
         .and_then(|v| v.as_str())
         .ok_or_else(|| CliError::ManifestParse("manifest missing `spirit_id` or `name`".into()))?;
-
-    let version = manifest
-        .get("version")
+    let version = version
         .and_then(|v| v.as_str())
         .ok_or_else(|| CliError::ManifestParse("manifest missing `version`".into()))?;
 

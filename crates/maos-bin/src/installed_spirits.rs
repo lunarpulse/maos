@@ -40,6 +40,9 @@ pub struct MemberOutcome {
     pub warnings: Vec<&'static str>,
 }
 
+/// Why an admitted foreign member is not loaded.
+const CODE_FOREIGN_LAUNCH: &str = "foreign_launch_unavailable";
+
 impl MemberOutcome {
     fn of(disposition: &Disposition) -> Self {
         Self {
@@ -82,6 +85,7 @@ impl InstalledSpirits {
         directed: Option<&std::sync::Arc<crate::directed_task::DirectedTasks>>,
         revocations: &dyn RevocationReader,
         compile: &dyn CompileCheck,
+        foreign: Option<&crate::foreign::gate::ForeignDeps<'_>>,
         #[cfg(feature = "wasm-host")] host: Option<&dyn maos_host::SpiritHostPort>,
         #[cfg(feature = "wasm-host")] session_deps: Option<crate::spirit_session::SessionDeps>,
     ) -> Self {
@@ -112,6 +116,7 @@ impl InstalledSpirits {
             yanks: &yanks,
             revocations,
             compile,
+            foreign,
         };
         for (name, path) in manifests {
             let member = Member {
@@ -127,6 +132,15 @@ impl InstalledSpirits {
                 );
                 result.settle(deps, &name, MemberOutcome::of(&evaluation.disposition));
                 result.refusals.insert(name, first.code);
+                continue;
+            }
+            // Story 38.2 admits a foreign package and builds its artifact; the path that launches it is 38.5's.
+            if evaluation.foreign.is_some() {
+                eprintln!(
+                    "maos: installed spirit '{name}' admitted and not started: {CODE_FOREIGN_LAUNCH} (this build launches no foreign agent)"
+                );
+                result.settle(deps, &name, MemberOutcome::of(&evaluation.disposition));
+                result.refusals.insert(name, CODE_FOREIGN_LAUNCH);
                 continue;
             }
             let Evaluation {
