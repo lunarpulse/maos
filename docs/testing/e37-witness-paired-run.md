@@ -40,7 +40,8 @@ process of its own (`audit_append_harness witness`); `name-never-resolves` is a 
 
 ## Progress
 
-Two of eight sessions are done. Until all eight are, there is no verdict for the story and hold 37.l stands.
+Two of eight sessions are done, which is no verdict. The operator moved the rest to the backlog on 2026-12-31
+(`_bmad-output/backlog/tickets.toml`, entry 2), and hold 37.l stands until all eight are done and pass.
 
 2026-12-30, 11:10 to 19:27 UTC, commit `4c3d3a63`, harness sha256 `3136b9de...`, run directory on the Samsung 990 PRO.
 The machine was sampled every 30 s (986 samples): no build tool was running in any of them. Reports and run logs:
@@ -79,7 +80,7 @@ Median paired regression; a positive figure is a cost.
 log appends beside the evidence cycle and dispatches no task. PR #99 (Epic 43, A2 and A3) adds one small log record to
 each task dispatch; that cost is outside this measurement whichever build is used, and no figure here may be quoted for it.
 
-**Machine under review (2026-12-31).** The operator asked to move the run off the workstation, because other dev containers
+**Machines tried (2026-12-31).** The operator asked to move the run off the workstation, because other dev containers
 keep it busy. Two virtual machines on one Xeon E5-2678 v3 server were tried and not used. Their CPU is quiet (steal
 0.01%), but not their disk: six identical runs without the cycle (`run --rows 40000`) committed 111 to 641 rows a second
 with a P99 of 9 to 366 ms. After about 70 s of sustained synchronous writes the disk stalls for about 30 s; at 10 writes
@@ -87,7 +88,7 @@ a second it did not in 8 minutes. The two machines slow down together, so they a
 machine must pass this repeat test before any session. If the machine changes, all eight conditions are run on the new
 one and the two sessions above stay as information.
 
-Owed: `answers-2s`, `never-answers`, `refuses`, `name-never-resolves`, `always-409`, `one-of-two-black-holed`, and the
+Not run: `answers-2s`, `never-answers`, `refuses`, `name-never-resolves`, `always-409`, `one-of-two-black-holed`, and the
 plant run.
 
 ## Report
