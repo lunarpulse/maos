@@ -6,6 +6,7 @@
 use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -87,7 +88,20 @@ impl TaskHost for Rows {
     }
 }
 
-struct Answers;
+/// Answers at once, unless the case holds it: a task that ended before its first answer was built would be
+/// reported `completed` where a frozen case records `working`.
+struct Answers(Arc<AtomicBool>);
+
+impl Answers {
+    fn answer(&self) -> Result<String, RunFailure> {
+        // Bounded, so a failed assertion cannot leave the pump waiting for ever.
+        let by = std::time::Instant::now() + Duration::from_secs(30);
+        while self.0.load(Ordering::Acquire) && std::time::Instant::now() < by {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        Ok("done".into())
+    }
+}
 
 impl TaskRunner for Answers {
     fn run(
@@ -96,12 +110,12 @@ impl TaskRunner for Answers {
         _: &str,
         _: Option<&maos_control::Assertion>,
     ) -> Result<String, RunFailure> {
-        Ok("done".into())
+        self.answer()
     }
 
     /// A task from outside is a peer's turn.
     fn run_peer(&self, _: [u8; 16], _: &str, _: &PeerTask<'_>) -> Result<String, RunFailure> {
-        Ok("done".into())
+        self.answer()
     }
 }
 
@@ -178,6 +192,8 @@ struct World {
     issuer: Issuer,
     other: Issuer,
     ruptures: Arc<Ruptures>,
+    /// Set: every runner waits.
+    held: Arc<AtomicBool>,
 }
 
 struct Running {
@@ -270,6 +286,7 @@ impl World {
             issuer,
             other,
             ruptures: Arc::new(Ruptures::default()),
+            held: Arc::default(),
         }
     }
 
@@ -285,8 +302,8 @@ impl World {
             }),
         );
         tasks.recover(&Default::default(), false).expect("recover");
-        tasks.register("writer-spirit", Arc::new(Answers));
-        tasks.register("reader-spirit", Arc::new(Answers));
+        tasks.register("writer-spirit", Arc::new(Answers(Arc::clone(&self.held))));
+        tasks.register("reader-spirit", Arc::new(Answers(Arc::clone(&self.held))));
         let listener = start(ListenerDeps {
             authenticator: authenticator(&config, None, &Default::default()).expect("verifiers"),
             config: Arc::clone(&config),
@@ -580,6 +597,7 @@ async fn every_frozen_mcp_authority_case_answers_as_recorded() {
             assert!(refused.detail.contains(name), "{id}: {refused}");
             continue;
         }
+        world.held.store(true, Ordering::Release);
         let running = world.boot().await;
         let wire = &case["request"];
         let mut headers: Vec<(String, String)> = wire["headers"]
@@ -642,6 +660,7 @@ async fn every_frozen_mcp_authority_case_answers_as_recorded() {
             expected["tasks_created"].as_i64().unwrap(),
             "{id}"
         );
+        world.held.store(false, Ordering::Release);
         running.stop().await;
     }
     assert!(ran >= 5, "the frozen set shrank: {ran}");
