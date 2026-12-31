@@ -359,21 +359,27 @@ impl Backend for Tasks {
             Ignored::Cancel => (TaskEventKind::CancelIgnored, "cancel_ignored"),
         };
         let log = Arc::clone(&self.log);
+        let tasks = Arc::clone(&self.tasks);
         let actor = caller.to_owned();
         // Once per task: the log's claim refuses a second row. A row that cannot be written is not acknowledged.
         // maos-control: reach_caller_input
         tokio::task::spawn_blocking(move || {
             let payload = serde_json::json!({ "face": "mcp", "actor": actor }).to_string();
-            log.append_task_event(&TaskEvent {
-                task_id: &record.task_id,
-                kind,
-                spirit_pid: 0,
-                intent: &format!("task.{}:{label}", record.task_id),
-                correlation_id: &format!("maos.task/{}", record.task_id),
-                payload: payload.as_bytes(),
-            })
-            .map(|_| true)
-            .map_err(|_| Refusal::Unavailable)
+            tasks
+                .with_claims(&record.task_id, |claimed| {
+                    log.append_task_event(&TaskEvent {
+                        task_id: &record.task_id,
+                        kind,
+                        spirit_pid: 0,
+                        intent: &format!("task.{}:{label}", record.task_id),
+                        correlation_id: &format!("maos.task/{}", record.task_id),
+                        payload: payload.as_bytes(),
+                        claimed,
+                    })
+                })
+                .is_ok_and(|appended| appended.is_ok())
+                .then_some(true)
+                .ok_or(Refusal::Unavailable)
         })
         .await
         .unwrap_or(Err(Refusal::Unavailable))

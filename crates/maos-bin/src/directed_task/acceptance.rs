@@ -23,7 +23,7 @@
 
 use std::sync::atomic::Ordering;
 
-use maos_task_store::{TaskStore, TaskView};
+use maos_task_store::{StoreError, TaskStore, TaskView};
 
 use super::{DirectedTasks, RowWrite, TaskRecord};
 
@@ -260,6 +260,27 @@ impl DirectedTasks {
                 );
             }
         }
+    }
+
+    /// Run `append`, which writes a row about `task_id`, while no claim retires. It is told whether the row may have a
+    /// claim: once the task's claims retire nothing would retire a new one, and when the task expired the claim left
+    /// behind would refuse the next start.
+    ///
+    /// # Errors
+    /// The store cannot be read or no longer holds the task; `append` was not run.
+    pub fn with_claims<T>(
+        &self,
+        task_id: &str,
+        append: impl FnOnce(bool) -> T,
+    ) -> Result<T, StoreError> {
+        let _claims = self
+            .claims
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let task = self.store()?.task(task_id)?.ok_or_else(|| {
+            StoreError::Unavailable(format!("the store does not hold task {task_id}"))
+        })?;
+        Ok(append(!task.claims_retiring && !task.claims_retired))
     }
 
     /// Retire the claims of every task that is due at the Host's clock. Ids of the tasks retired.

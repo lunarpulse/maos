@@ -64,7 +64,16 @@ impl TaskHost for Rows {
     fn retire_claims(&self, _: &str, _: &str) -> Result<usize, RowError> {
         Ok(0)
     }
-    fn write_halt_resolved(&self, _: &str, _: &str, _: &str) -> Result<RowWrite, RowError> {
+    fn raise_store_generation(&self, _: &str, _: i64) -> Result<(), RowError> {
+        Ok(())
+    }
+    fn write_halt_resolved(
+        &self,
+        _: &str,
+        _: &str,
+        _: &str,
+        _: bool,
+    ) -> Result<RowWrite, RowError> {
         Ok(RowWrite::Written)
     }
     fn orphan_row(&self, _: &str) -> bool {
@@ -815,4 +824,57 @@ fn subset(wanted: &Value, got: &Value) -> bool {
             .all(|(name, value)| got.get(name).is_some_and(|g| subset(value, g))),
         _ => wanted == got,
     }
+}
+
+/// A caller may cancel an ended task it can still read, long after the log dropped the task's claims. The row is written
+/// once and without a claim: nothing would retire one, and when the task expired it would refuse the next start.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_cancel_after_the_claims_retired_leaves_no_claim() {
+    let world = World::new();
+    let running = world.boot().await;
+    let id = world
+        .called(&running, "acme", "hello", "test-key-000000009")
+        .await["taskId"]
+        .as_str()
+        .expect("a task")
+        .to_owned();
+    world.reads(&running, &id, "completed").await;
+    let store = rusqlite::Connection::open(
+        world
+            .dir
+            .path()
+            .join("tasks")
+            .join(maos_task_store::DB_FILE),
+    )
+    .unwrap();
+    let retired = store
+        .execute(
+            "UPDATE task SET claims_retiring = 1, claims_retired = 1 WHERE task_id = ?1",
+            [&id],
+        )
+        .unwrap();
+    assert_eq!(retired, 1);
+    for _ in 0..2 {
+        let (_, body) = world
+            .call(
+                &running,
+                "acme",
+                "tasks/cancel",
+                json!({ "taskId": id }),
+                elicits(),
+            )
+            .await;
+        assert_eq!(body["result"], json!({ "resultType": "complete" }));
+    }
+    assert_eq!(world.rows(&format!("task.{id}:cancel_ignored")), 1);
+    let claims: i64 = rusqlite::Connection::open(world.dir.path().join("audit.db"))
+        .unwrap()
+        .query_row(
+            "SELECT COUNT(*) FROM transparency_log_task_events WHERE task_id = ?1",
+            [&id],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(claims, 0);
+    running.stop().await;
 }
