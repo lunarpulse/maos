@@ -1,3 +1,8 @@
+---
+title: "The auditor verifies a witness cosignature offline with a freshness bound of their own, and a cut tail is detected"
+ticket: 6
+status: done
+---
 # 37.6 — build record
 
 ## Built

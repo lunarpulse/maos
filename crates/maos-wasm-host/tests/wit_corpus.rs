@@ -229,8 +229,8 @@ fn corpus_covers_all_record_types() {
     let records = wit_ast::record_names();
     assert_eq!(
         records.len(),
-        29,
-        "must cover all 29 record types from the parsed .wit AST, got {records:?}"
+        35,
+        "must cover all 35 record types from the parsed .wit AST, got {records:?}"
     );
     // Every field is also mechanically counted — adding a field to any
     // record without updating this list of expectations trips a test.
@@ -264,6 +264,13 @@ fn corpus_covers_all_record_types() {
         ("context-status", 4),
         ("queued", 2),
         ("telemetry-event", 5),
+        // Story 38.1 — `inference` and `tool-call`.
+        ("model-ref", 2),
+        ("chat-message", 2),
+        ("infer-request", 4),
+        ("infer-response", 3),
+        ("tool-request", 3),
+        ("tool-response", 2),
     ];
     for (name, expected) in expected_field_counts {
         assert_eq!(

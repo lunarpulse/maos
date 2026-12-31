@@ -65,10 +65,11 @@ pub struct Limits {
     pub spirit_queued: Option<u64>,
     /// Tasks in `accepted` or `running` across the Host.
     pub host_active: Option<u64>,
-    /// `a2a` tasks in `accepted` or `running` for this Spirit, for this peer, across the Host.
-    pub a2a_spirit_active: Option<u64>,
-    pub a2a_peer_active: Option<u64>,
-    pub a2a_host_active: Option<u64>,
+    /// Bounds on a task from outside (`a2a`, `mcp`), each on `accepted` or `running` tasks: for this Spirit from
+    /// every outside origin together; for this actor of this origin; for this origin across the Host.
+    pub peer_spirit_active: Option<u64>,
+    pub peer_active: Option<u64>,
+    pub peer_host_active: Option<u64>,
 }
 
 /// One task to accept.

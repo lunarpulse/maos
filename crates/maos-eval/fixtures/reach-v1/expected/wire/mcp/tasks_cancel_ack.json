@@ -1,0 +1,22 @@
+{
+  "body_absent": [
+    "error",
+    "result.status",
+    "result.taskId",
+    "result.inputRequests",
+    "result.requestState",
+    "result.content"
+  ],
+  "body_subset": {
+    "id": 1,
+    "jsonrpc": "2.0",
+    "result": {
+      "resultType": "complete"
+    }
+  },
+  "headers": {
+    "Content-Type": "application/json"
+  },
+  "status": 200,
+  "tasks_created": 0
+}

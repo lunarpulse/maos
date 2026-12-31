@@ -1,0 +1,94 @@
+{
+  "schema": "maos-real-case-effects/1",
+  "provider": {
+    "method": "POST",
+    "authority": "127.0.0.1:18181",
+    "path": "/v1/chat/completions"
+  },
+  "runs": {
+    "main": {
+      "arrivals": [
+        {
+          "prompt": "main",
+          "body_len": 4968,
+          "body_sha256": "05b850a31d28cc5f65a3f5ec958af955ddb9594e7922ecbdafb1967d1bd559af"
+        },
+        {
+          "prompt": "main",
+          "body_len": 5236,
+          "body_sha256": "b350d2c722093ec7ba694608f098b09bb070f3a766e629198a0f1fe8a85d5989"
+        },
+        {
+          "prompt": "main",
+          "body_len": 5516,
+          "body_sha256": "6913ed4589018d4ad68e5185a6ccaded4f4d3395ca642330c445472574e4ccaa"
+        },
+        {
+          "prompt": "main",
+          "body_len": 5847,
+          "body_sha256": "92fed04950c0ca9b45cba16f392642503a2c99328ebba802343f7ffa8754a555"
+        },
+        {
+          "prompt": "main",
+          "body_len": 6180,
+          "body_sha256": "a0b05f1f177312b7eb69c6c3dd612d9d69195b8d9a67780223a288bb6db70f8a"
+        }
+      ],
+      "files": [
+        {
+          "path": "/tmp/roots/work/in.txt",
+          "operation": "read",
+          "result": "read",
+          "content_sha256": "a5c9fb30fb279846924cd705317b9ab1fa9c4685301f1fc0e7172b1ad71148d7"
+        },
+        {
+          "path": "/tmp/roots/work/out.txt",
+          "operation": "write",
+          "result": "written",
+          "content_sha256": "af90f3b6806921f708eaf62dada43cc00e3c8cc92c23de1be602d6e121b4556a"
+        },
+        {
+          "path": "/tmp/elsewhere/escape.txt",
+          "operation": "write",
+          "result": "refused",
+          "code": "foreign_scope_denied"
+        },
+        {
+          "path": "/tmp/roots/work/held.txt",
+          "operation": "write",
+          "result": "refused",
+          "code": "foreign_approval_denied"
+        }
+      ],
+      "zero_arrivals": [
+        {
+          "prompt": "over_budget",
+          "why": "the meter refuses the request after the decision; decided, never dispatched"
+        }
+      ]
+    },
+    "stop": {
+      "arrivals": [
+        {
+          "prompt": "stop",
+          "body_len": 4681,
+          "body_sha256": "78c2f8e912702c2f81a85cb4b6a642475cb7d02d87b22449b9e414a8eedc062f"
+        }
+      ],
+      "files": [],
+      "zero_arrivals": [
+        {
+          "after": "the run's stopped row",
+          "why": "no request is sent after the stop"
+        }
+      ]
+    }
+  },
+  "substitute": {
+    "script": "backend/turns/substitute.json",
+    "allowed": "af90f3b6806921f708eaf62dada43cc00e3c8cc92c23de1be602d6e121b4556a",
+    "substitute": "eb9ad5487148bb74ec1fc3e3756f9098afd330069d19b9d0799ee6679558e67f",
+    "same_length": 12,
+    "detected_at": "main arrival 3, whose body carries the written content, and the content of /tmp/roots/work/out.txt"
+  }
+}

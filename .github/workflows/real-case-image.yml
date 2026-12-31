@@ -1,0 +1,80 @@
+name: real-case-image
+
+# Epic 38, the corpus freeze task, first acceptance: the image of the real case must have the same digest on two clean
+# runners and on the operator machine. Built from the pinned release asset; never pushed.
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - crates/maos-eval/fixtures/real-case-v1/**
+      - tools/real-case-probe/**
+      - .github/workflows/real-case-image.yml
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: real-case image (clean runner ${{ matrix.runner-index }})
+    strategy:
+      fail-fast: false
+      matrix:
+        runner-index: [1, 2]
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    outputs:
+      digest-1: ${{ steps.build.outputs.digest-1 }}
+      digest-2: ${{ steps.build.outputs.digest-2 }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build from the pinned asset
+        id: build
+        run: |
+          set -euo pipefail
+          podman --version
+          out="$(bash crates/maos-eval/fixtures/real-case-v1/image/build.sh)"
+          printf '%s\n' "$out"
+          echo "digest-${{ matrix.runner-index }}=$(printf '%s\n' "$out" | sed -n 's/^manifest //p')" >> "$GITHUB_OUTPUT"
+
+  reproduces:
+    name: real-case image digest reproduces
+    needs: [build, build-operator-version]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Compare the two runners and the other podman version
+        env:
+          FIRST: ${{ needs.build.outputs.digest-1 }}
+          SECOND: ${{ needs.build.outputs.digest-2 }}
+          OTHER: ${{ needs.build-operator-version.outputs.digest }}
+        run: |
+          set -euo pipefail
+          echo "runner 1: $FIRST"
+          echo "runner 2: $SECOND"
+          echo "podman 5.4.2: $OTHER"
+          case "$FIRST" in sha256:*) ;; *) echo "::error::runner 1 reported no digest"; exit 1 ;; esac
+          [ "$FIRST" = "$SECOND" ] && [ "$FIRST" = "$OTHER" ] || { echo "::error::the image digest does not reproduce"; exit 1; }
+
+  probe:
+    name: the real agent against the scripted backend (authoring probe)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Run it with no network
+        run: bash tools/real-case-probe/run.sh
+
+  build-operator-version:
+    name: real-case image (podman 5.4.2, the operator machine's version)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    outputs:
+      digest: ${{ steps.build.outputs.digest }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build inside the podman 5.4.2 image
+        id: build
+        run: |
+          set -euo pipefail
+          docker run --rm --privileged -v "$PWD:/src:ro" quay.io/podman/stable:v5.4.2 \
+            bash -c 'podman --version && bash /src/crates/maos-eval/fixtures/real-case-v1/image/build.sh' | tee build.log
+          echo "digest=$(sed -n 's/^manifest //p' build.log)" >> "$GITHUB_OUTPUT"

@@ -17,7 +17,7 @@ fn default_build_checks_the_versioned_skill_import() {
             .as_ref()
             .unwrap()
             .to_string(),
-        "2.4.0"
+        "2.5.0"
     );
     let world = resolve
         .worlds

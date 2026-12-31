@@ -39,7 +39,7 @@ pub enum StoreError {
     /// The scoped key was erased and its tombstone has not expired; the key cannot start a task yet.
     #[error("the scoped key was erased and cannot be used until {until_ns}")]
     KeyErased { until_ns: i64 },
-    /// A non-terminal count reached its bound. `scope` is `spirit`, `host`, `a2a_spirit`, `a2a_peer` or `a2a_host`.
+    /// A non-terminal count reached its bound. `scope` is `spirit`, `host`, or `a2a_`/`mcp_` with `spirit`, `peer` or `host`.
     #[error("the {scope} quota of {limit} tasks is reached")]
     QuotaExceeded { scope: &'static str, limit: u64 },
 }

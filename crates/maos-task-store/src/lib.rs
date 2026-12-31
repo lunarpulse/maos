@@ -58,7 +58,7 @@ pub use clock::{Clock, SystemClock};
 pub use custody::{local_custody, LocalCustody, MASTER_KEY_FILE};
 pub use error::StoreError;
 pub use fence::{clear_fence, read_fence_reason};
-pub use intake::{decide, Ended, Evidence, Imported, LegacyTask, Proposal};
+pub use intake::{decide, Ended, Evidence, Imported, LegacyTask, Proposal, SealedOutcome};
 pub use keys::Scope;
 pub use model::{
     is_failure_reason, is_settled_word, AcceptRequest, Acceptance, LedgerRow, Limits, ScopedKey,

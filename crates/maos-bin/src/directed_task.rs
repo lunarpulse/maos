@@ -24,7 +24,9 @@ use std::time::Duration;
 
 mod acceptance;
 mod erasure;
+mod outside;
 mod recovery;
+pub use outside::{HistoryUnreadable, Outside, OutsideError, SpiritHold};
 
 pub use acceptance::Reconciled;
 pub use erasure::{erase_offline, ErasureReport};
@@ -34,8 +36,8 @@ use crate::task_attempt::{effect_key, AttemptContext, ClassDecl, Effect};
 use maos_control::Assertion;
 use maos_iac::adapter::redaction::redact_free_text;
 use maos_task_store::{
-    decide, AcceptRequest, Ended, Evidence, Limits, Scope, ScopedKey, StoreError, StoredState,
-    TaskStore, TaskView,
+    decide, AcceptRequest, Ended, Evidence, Limits, Proposal, Scope, ScopedKey, StoreError,
+    StoredState, TaskStore, TaskView,
 };
 
 /// `origin` of a task handed over the operator door (23-5 adds its own origin).
@@ -48,6 +50,10 @@ pub const ACTOR_LEGACY: &str = "legacy-unattributed";
 pub const ORIGIN_A2A: &str = "a2a";
 /// The intent a peer task is consented under, and its frame's intent lineage (D-23-5-11 A).
 pub const INTENT_A2A_SEND: &str = "a2a-task:send";
+/// The origin of a task an MCP caller submitted (Story 39.5).
+pub const ORIGIN_MCP: &str = "mcp";
+/// The intent that becomes the lineage of an MCP caller's turn.
+pub const INTENT_MCP_RUN: &str = "mcp-task:run";
 
 /// Who submits a task: the operator's door (by the authenticated principal's tagged key), or an
 /// authenticated peer (by operator name).
@@ -55,6 +61,8 @@ pub const INTENT_A2A_SEND: &str = "a2a-task:send";
 enum Submitter<'a> {
     Door(&'a str),
     Peer(&'a str),
+    /// An authenticated MCP caller: a peer in every bound and in how its turn is authored.
+    Caller(&'a str),
 }
 
 impl<'a> Submitter<'a> {
@@ -62,13 +70,14 @@ impl<'a> Submitter<'a> {
         match self {
             Self::Door(_) => ORIGIN_DOOR,
             Self::Peer(_) => ORIGIN_A2A,
+            Self::Caller(_) => ORIGIN_MCP,
         }
     }
 
     fn actor(self) -> &'a str {
         match self {
             Self::Door(actor) => actor,
-            Self::Peer(peer) => peer,
+            Self::Peer(peer) | Self::Caller(peer) => peer,
         }
     }
 
@@ -76,7 +85,17 @@ impl<'a> Submitter<'a> {
         match self {
             Self::Door(_) => Scope::Door,
             Self::Peer(_) => Scope::A2a,
+            Self::Caller(_) => Scope::Mcp,
         }
+    }
+}
+
+/// The intent an outside origin's turn carries; `None` for the operator's own door.
+fn outside_intent(origin: &str) -> Option<&'static str> {
+    match origin {
+        ORIGIN_A2A => Some(INTENT_A2A_SEND),
+        ORIGIN_MCP => Some(INTENT_MCP_RUN),
+        _ => None,
     }
 }
 
@@ -94,6 +113,9 @@ pub struct TaskLimits {
     pub a2a_peer: usize,
     /// Queued and running `a2a` tasks across the Host (a quarter of `host`).
     pub a2a_host: usize,
+    /// Story 39.5 — queued and running `mcp` tasks per caller, and across the Host.
+    pub mcp_caller: usize,
+    pub mcp_host: usize,
     // The per-Spirit room of `a2a` tasks is not a field: it is half of `per_spirit` (no
     // floor), see `TaskLimits::a2a_spirit_room`, so the rest of an exposed Spirit's queue is
     // always the operator door's (D-23-5-22 A).
@@ -107,6 +129,8 @@ impl Default for TaskLimits {
             orphan_grace: Duration::from_secs(2),
             a2a_peer: 8,
             a2a_host: 128,
+            mcp_caller: 8,
+            mcp_host: 128,
         }
     }
 }
@@ -123,15 +147,17 @@ impl TaskLimits {
 
     fn store_limits(&self, who: Submitter<'_>) -> Limits {
         let count = |n: usize| Some(u64::try_from(n).unwrap_or(u64::MAX));
+        let outside = match who {
+            Submitter::Door(_) => None,
+            Submitter::Peer(_) => Some((self.a2a_peer, self.a2a_host)),
+            Submitter::Caller(_) => Some((self.mcp_caller, self.mcp_host)),
+        };
         Limits {
             spirit_queued: count(self.per_spirit),
             host_active: count(self.host),
-            a2a_spirit_active: matches!(who, Submitter::Peer(_))
-                .then(|| u64::try_from(self.a2a_spirit_room()).unwrap_or(u64::MAX)),
-            a2a_peer_active: matches!(who, Submitter::Peer(_))
-                .then(|| u64::try_from(self.a2a_peer).unwrap_or(u64::MAX)),
-            a2a_host_active: matches!(who, Submitter::Peer(_))
-                .then(|| u64::try_from(self.a2a_host).unwrap_or(u64::MAX)),
+            peer_spirit_active: outside.and_then(|_| count(self.a2a_spirit_room())),
+            peer_active: outside.and_then(|(actor, _)| count(actor)),
+            peer_host_active: outside.and_then(|(_, host)| count(host)),
         }
     }
 }
@@ -446,6 +472,9 @@ pub trait TaskHost: Send + Sync {
     /// The `store_opened` claim naming `store_id`: written at the first open and backfilled for a store an
     /// earlier build opened; a repeat inserts nothing.
     fn write_store_opened(&self, store_id: &str) -> Result<RowWrite, RowError>;
+    /// Record in the log that the store `store_id` has durably committed `commit_seq`; the record only rises. A later
+    /// start refuses a store that is behind it.
+    fn raise_store_generation(&self, store_id: &str, commit_seq: i64) -> Result<(), RowError>;
     /// Retirement step 2 for `task_id`: delete its claims, release their bytes and write the metadata row, in one
     /// log transaction. The number of claims deleted; `0` for a repeat.
     fn retire_claims(&self, task_id: &str, spirit_id: &str) -> Result<usize, RowError>;
@@ -455,6 +484,7 @@ pub trait TaskHost: Send + Sync {
         task_id: &str,
         spirit_id: &str,
         resolution: &str,
+        claims_retired: bool,
     ) -> Result<RowWrite, RowError>;
     /// Whether the kernel journaled `task.orphaned` for `turn:<attempt_id>`.
     fn orphan_row(&self, attempt_id: &str) -> bool;
@@ -462,6 +492,20 @@ pub trait TaskHost: Send + Sync {
     fn halt_since(&self, spirit_id: &str, since_ns: u64) -> Option<TaskHalt>;
     /// The durable resolution of the halt `halt_id` (`terminated`, `resumed` or `overridden`), read from the decision
     /// row; `None` when there is none, or for a host with no decision log.
+    fn halt_history(
+        &self,
+        halt_id: &str,
+    ) -> Result<Option<&'static str>, outside::HistoryUnreadable> {
+        Ok(self.halt_decision(halt_id))
+    }
+    /// Since when the registry has held `halt_id` pending; `None` when it does not hold it so.
+    fn halt_pending_since(&self, _halt_id: &str) -> Option<u64> {
+        None
+    }
+    /// The pending halt or approval of `spirit_id`, which its queued and running tasks wait behind.
+    fn spirit_hold(&self, _spirit_id: &str) -> Option<outside::SpiritHold> {
+        None
+    }
     fn halt_decision(&self, _halt_id: &str) -> Option<&'static str> {
         None
     }
@@ -560,6 +604,12 @@ struct Inner {
     /// row or `to_row`; dropped when the task starts, ends or is drained. A task whose
     /// assertion is lost with the process is failed `assertion_not_replayable` at boot.
     assertions: HashMap<String, Assertion>,
+    /// Tasks whose release could not read the store: the maintenance thread releases them.
+    unreleased: std::collections::BTreeSet<String>,
+    /// Spirits whose waiting tasks could not be listed when they registered: the maintenance thread queues them.
+    unlisted: std::collections::BTreeSet<String>,
+    /// Tasks this process accepted and has not released: their caller has no answer yet, so nothing else queues them.
+    held: std::collections::BTreeSet<String>,
     shutdown: bool,
 }
 
@@ -609,13 +659,20 @@ pub struct DirectedTasks {
     adopts_backlog: std::sync::atomic::AtomicBool,
     /// Set when the boot recovery failed: every later use of the store answers this error.
     recovery_failure: Mutex<Option<StoreError>>,
-    /// The Host clock of the last claim sweep (`0` before the first), so one pump in ten minutes does it.
+    /// What the Host file lets run again, as [`Self::recover`] was given it.
+    rules: std::sync::OnceLock<RecoveryRules>,
+    /// Held while a task's claims retire and while resolution rows are written: a row written with a claim after the
+    /// task's claims are gone would leave a claim nothing retires.
+    claims: Mutex<()>,
+    /// Whether the maintenance thread runs: the first registration starts it.
+    maintained: std::sync::atomic::AtomicBool,
+    /// The Host clock of the last claim sweep (`0` before the first).
     last_sweep_ns: std::sync::atomic::AtomicU64,
     /// Boot recovery's position: 0 booting, 1 pass 1 done, 2 boot complete.
     recovery_phase: std::sync::atomic::AtomicU8,
-    /// A terminal or halt row could not be written: the idle tick tries again.
+    /// A terminal or halt row could not be written: the maintenance thread tries again.
     rows_owed: std::sync::atomic::AtomicBool,
-    /// Whether the pumps sweep for claims due for retirement (see `set_sweeps`).
+    /// Whether the maintenance thread sweeps for claims due for retirement (see `set_sweeps`).
     sweeps_on: std::sync::atomic::AtomicBool,
     /// Why a task stays queued, so a hold that lasts is logged once per change.
     holds: HoldLog,
@@ -627,7 +684,8 @@ pub struct DirectedTasks {
 /// that was begun for it.
 struct Dispatch {
     text: String,
-    peer: Option<String>,
+    /// The outside actor and the intent its turn carries.
+    peer: Option<(String, &'static str)>,
     attempt: maos_task_store::Attempt,
 }
 
@@ -646,6 +704,9 @@ impl DirectedTasks {
             assertion_check: Mutex::new(None),
             adopts_backlog: std::sync::atomic::AtomicBool::new(true),
             recovery_failure: Mutex::new(None),
+            rules: std::sync::OnceLock::new(),
+            claims: Mutex::new(()),
+            maintained: std::sync::atomic::AtomicBool::new(false),
             last_sweep_ns: std::sync::atomic::AtomicU64::new(0),
             rows_owed: std::sync::atomic::AtomicBool::new(false),
             recovery_phase: std::sync::atomic::AtomicU8::new(0),
@@ -700,8 +761,10 @@ impl DirectedTasks {
             return;
         }
         // Read and journal with the registry unlocked: the log write may block.
-        let waiting = self.requeue_candidates(spirit_id);
+        let listed = self.requeue_candidates(spirit_id);
         let mut inner = self.lock();
+        // Under the lock that adds the slot: a release before that would find no queue.
+        let waiting = Self::keep_unread(&mut inner, spirit_id, listed);
         if let Some(slot) = inner.spirits.get_mut(spirit_id) {
             slot.runner = runner;
             return;
@@ -721,10 +784,55 @@ impl DirectedTasks {
             .name(format!("maos-task-pump-{spirit_id}"))
             .spawn(move || registry.pump(&spirit))
             .expect("task pump thread");
-        self.threads
+        let mut threads = self
+            .threads
             .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .push(thread);
+            .unwrap_or_else(|error| error.into_inner());
+        threads.push(thread);
+        if !self
+            .maintained
+            .swap(true, std::sync::atomic::Ordering::SeqCst)
+        {
+            let registry = Arc::clone(self);
+            threads.push(
+                std::thread::Builder::new()
+                    .name("maos-task-maintenance".into())
+                    .spawn(move || registry.maintain())
+                    .expect("task maintenance thread"),
+            );
+        }
+    }
+
+    /// The work no turn waits for: releases that failed, rows that are owed and the claim sweep. It has a thread of
+    /// its own, so a Spirit that is busy, or paused with tasks waiting, does not hold it up.
+    fn maintain(self: Arc<Self>) {
+        loop {
+            let (unlisted, unreleased) = {
+                let mut inner = self.lock();
+                if inner.shutdown {
+                    return;
+                }
+                (
+                    std::mem::take(&mut inner.unlisted),
+                    std::mem::take(&mut inner.unreleased),
+                )
+            };
+            for spirit_id in unlisted {
+                self.requeue(&spirit_id);
+            }
+            for task_id in unreleased {
+                self.release(&task_id);
+            }
+            // The registry's lock is not held while the log is called: no task mutex is held while the rotation gate
+            // or the log's writer is taken.
+            self.retry_owed_rows();
+            self.maybe_sweep();
+            let inner = self.lock();
+            if inner.shutdown {
+                return;
+            }
+            let _ = self.wake.wait_timeout(inner, PUMP_TICK);
+        }
     }
 
     /// An ad-hoc root (`maos run`, `maos shell`) calls this with `false`: the tasks another process accepted are not
@@ -737,24 +845,29 @@ impl DirectedTasks {
     /// The tasks the store holds `accepted` for `spirit_id` that carry the `acceptance_logged` marker, in commit
     /// order. The marker is the only thing that lets a task be queued: one without it (its row could not be
     /// written at boot) stays out and is repaired by the next boot's [`Self::reconcile_acceptance`].
-    fn requeue_candidates(&self, spirit_id: &str) -> VecDeque<String> {
+    /// The second list is those whose rows could not be read now; `None` when they could not be listed.
+    fn requeue_candidates(&self, spirit_id: &str) -> Option<(VecDeque<String>, Vec<String>)> {
+        let mut waiting = VecDeque::new();
+        let mut unread = Vec::new();
         if !self
             .adopts_backlog
             .load(std::sync::atomic::Ordering::SeqCst)
         {
-            return VecDeque::new();
+            return Some((waiting, unread));
         }
         let Ok(store) = self.store() else {
-            return VecDeque::new();
+            return Some((waiting, unread));
         };
         let tasks = match store.non_terminal() {
             Ok(tasks) => tasks,
             Err(error) => {
-                eprintln!("maos: tasks of '{spirit_id}' were not requeued ({error})");
-                return VecDeque::new();
+                let line = format!("were not requeued ({error}); tried again");
+                if self.holds.first_time(spirit_id, &line) {
+                    eprintln!("maos: tasks of '{spirit_id}' {line}");
+                }
+                return None;
             }
         };
-        let mut waiting = VecDeque::new();
         for task in tasks
             .iter()
             .filter(|task| task.spirit_id == spirit_id && task.state == StoredState::Accepted)
@@ -767,10 +880,80 @@ impl DirectedTasks {
                 }
                 continue;
             }
+            match self.may_queue(store, task) {
+                Ok(true) => {}
+                Ok(false) => continue,
+                Err(error) => {
+                    self.note_hold(&task.task_id, "could not be queued", &error);
+                    unread.push(task.task_id.clone());
+                    continue;
+                }
+            }
             store.trace_event("enqueue", Some(&task.task_id));
             waiting.push_back(task.task_id.clone());
         }
+        Some((waiting, unread))
+    }
+
+    /// Note what [`Self::requeue_candidates`] could not read for the maintenance thread, and return what is to be
+    /// queued.
+    fn keep_unread(
+        inner: &mut Inner,
+        spirit_id: &str,
+        listed: Option<(VecDeque<String>, Vec<String>)>,
+    ) -> VecDeque<String> {
+        let Some((waiting, unread)) = listed else {
+            inner.unlisted.insert(spirit_id.to_owned());
+            return VecDeque::new();
+        };
+        inner.unreleased.extend(unread);
         waiting
+    }
+
+    /// Queue the waiting tasks of a Spirit that registered while they could not be listed.
+    fn requeue(&self, spirit_id: &str) {
+        let listed = self.requeue_candidates(spirit_id);
+        let mut inner = self.lock();
+        let waiting = Self::keep_unread(&mut inner, spirit_id, listed);
+        let Inner { spirits, held, .. } = &mut *inner;
+        if let Some(slot) = spirits.get_mut(spirit_id) {
+            for task_id in waiting {
+                if !held.contains(&task_id)
+                    && !slot.queue.contains(&task_id)
+                    && slot.running.as_ref() != Some(&task_id)
+                {
+                    slot.queue.push_back(task_id);
+                }
+            }
+        }
+        drop(inner);
+        self.wake.notify_all();
+    }
+
+    /// Whether a waiting task may be queued. One that may already have been dispatched is judged by the rules of this
+    /// process: an earlier one put it back under its own, and the operator may have changed the Host file since. A task
+    /// they refuse is ended here.
+    fn may_queue(&self, store: &TaskStore, task: &TaskView) -> Result<bool, StoreError> {
+        if store.dispatches_possible(&task.task_id)? == 0 {
+            return Ok(true);
+        }
+        let rules = self.rules.get().cloned().unwrap_or_default();
+        match recovery::rerun_refusal(store, task, &task.class_id, &rules)? {
+            None => Ok(true),
+            Some(reason) => {
+                if matches!(store.fail_unstarted(&task.task_id, reason)?, Ended::Won(_)) {
+                    self.holds.forget(&task.task_id);
+                    self.publish(&task.task_id);
+                }
+                Ok(false)
+            }
+        }
+    }
+
+    /// Have the maintenance thread release `task_id`, whose store row could not be read now.
+    fn release_later(&self, task_id: &str, error: &StoreError) {
+        self.note_hold(task_id, "could not be queued", error);
+        self.lock().unreleased.insert(task_id.to_owned());
     }
 
     /// Whether `spirit_id` has a pump (is an installed component under a door root).
@@ -1061,6 +1244,29 @@ impl DirectedTasks {
         )
     }
 
+    /// Story 39.5 — accept, journal and queue one task for an authenticated MCP caller. `key` is the caller's
+    /// idempotency key, scoped to (caller, Spirit).
+    ///
+    /// # Errors
+    /// As [`Self::accept_peer`].
+    pub fn accept_caller(
+        &self,
+        caller: &str,
+        spirit_id: &str,
+        text: &str,
+        key: &str,
+    ) -> Result<Accepted, AcceptError> {
+        self.accept_as(
+            Submitter::Caller(caller),
+            spirit_id,
+            text,
+            Some(key),
+            None,
+            None,
+            true,
+        )
+    }
+
     // maos-control: task_idempotency
     #[allow(clippy::too_many_arguments)]
     fn accept_as(
@@ -1086,7 +1292,7 @@ impl DirectedTasks {
                 return Err(AcceptError::NotDirectable);
             };
             slot.runner
-                .class_for(spirit_id, matches!(who, Submitter::Peer(_)), text)
+                .class_for(spirit_id, !matches!(who, Submitter::Door(_)), text)
                 .id
         };
         let operation = operation_id.map_or_else(
@@ -1145,7 +1351,10 @@ impl DirectedTasks {
             // The row is in the log (written now, or found by its claim): set the marker. Until it is set the task
             // is never queued. A marker that cannot be set ends the task like a failed append.
             Ok(write) => {
+                // Before the marker: whoever finds the marked task in the store finds it held.
+                self.lock().held.insert(acceptance.task_id.clone());
                 if let Err(error) = self.confirm_acceptance(store, &acceptance.task_id, write) {
+                    self.lock().held.remove(&acceptance.task_id);
                     return Err(unsettled_accept(
                         store,
                         &acceptance.task_id,
@@ -1171,17 +1380,28 @@ impl DirectedTasks {
     }
 
     /// Queue an accepted task for its Spirit's pump and wake it. Idempotent: a task already
-    /// queued or running is left alone.
+    /// queued or running is left alone. When the store cannot be read now, the maintenance thread tries again.
     pub fn release(&self, task_id: &str) {
+        self.lock().held.remove(task_id);
         let Ok(store) = self.store() else {
             return;
         };
-        let Ok(Some(task)) = store.task(task_id) else {
-            return;
+        let task = match store.task(task_id) {
+            Ok(Some(task)) => task,
+            Ok(None) => return,
+            Err(error) => return self.release_later(task_id, &error),
         };
-        let mut inner = self.lock();
         // The marker is the only thing that lets a task be queued.
-        if inner.shutdown || task.state != StoredState::Accepted || !task.acceptance_logged {
+        if task.state != StoredState::Accepted || !task.acceptance_logged {
+            return;
+        }
+        match self.may_queue(store, &task) {
+            Ok(true) => {}
+            Ok(false) => return,
+            Err(error) => return self.release_later(task_id, &error),
+        }
+        let mut inner = self.lock();
+        if inner.shutdown {
             return;
         }
         if let Some(slot) = inner.spirits.get_mut(&task.spirit_id) {
@@ -1227,6 +1447,21 @@ impl DirectedTasks {
             .filter(|record| record.origin == ORIGIN_A2A && record.actor == peer))
     }
 
+    /// Story 39.7 — one task, only if it is an `mcp` task of `caller`, read by (origin, actor) as
+    /// [`Self::get_for_peer`] does.
+    ///
+    /// # Errors
+    /// As [`Self::get`].
+    pub fn get_for_caller(
+        &self,
+        caller: &str,
+        task_id: &str,
+    ) -> Result<Option<TaskRecord>, StoreError> {
+        Ok(self
+            .get(task_id)?
+            .filter(|record| record.origin == ORIGIN_MCP && record.actor == caller))
+    }
+
     /// `peer`'s own `a2a` tasks, newest first (end time, else accept time, then id).
     ///
     /// # Errors
@@ -1268,7 +1503,6 @@ impl DirectedTasks {
         loop {
             let (task_id, runner) = {
                 let mut inner = self.lock();
-                let mut swept = false;
                 loop {
                     if inner.shutdown {
                         return;
@@ -1279,17 +1513,6 @@ impl DirectedTasks {
                     if let Some(front) = slot.queue.front() {
                         break (front.clone(), Arc::clone(&slot.runner));
                     }
-                    // Idle: the registry's lock is released while the log is called (no task mutex is held
-                    // while the rotation gate or the log's writer is taken), then the queue is read again.
-                    if !swept {
-                        drop(inner);
-                        self.retry_owed_rows();
-                        self.maybe_sweep();
-                        inner = self.lock();
-                        swept = true;
-                        continue;
-                    }
-                    swept = false;
                     inner = self
                         .wake
                         .wait_timeout(inner, PUMP_TICK)
@@ -1336,17 +1559,22 @@ impl DirectedTasks {
             // The dispatch marker is committed and synced before the router (installed Spirits) or `handle_task`
             // (native Mira) is called. It, and never a log row or the frame-id index, is the evidence that this
             // attempt may have been dispatched: a failure to commit it dispatches nothing.
-            let marked = match self.store() {
-                Ok(store) => store.mark_dispatching(&task_id, &attempt_id),
-                Err(error) => Err(error),
-            };
+            // The log then records how far the store has come, so this store put back to before the marker does not
+            // start: it would deliver the task again.
+            let marked = self.store().and_then(|store| {
+                let marked = store.mark_dispatching(&task_id, &attempt_id)?;
+                if marked {
+                    self.record_generation(store)?;
+                }
+                Ok(marked)
+            });
             if !matches!(marked, Ok(true)) {
                 self.finish(
                     spirit_id,
                     &task_id,
                     &attempt_id,
                     started_ns,
-                    refused("the dispatch marker could not be committed"),
+                    refused("the dispatch could not be recorded"),
                 );
                 continue;
             }
@@ -1382,14 +1610,9 @@ impl DirectedTasks {
                 class: &class,
             };
             let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match &peer {
-                Some(peer) => runner.run_peer_attempt(
-                    &context,
-                    &text,
-                    &PeerTask {
-                        peer,
-                        intent: INTENT_A2A_SEND,
-                    },
-                ),
+                Some((peer, intent)) => {
+                    runner.run_peer_attempt(&context, &text, &PeerTask { peer, intent })
+                }
                 None => runner.run_attempt(&context, &text, assertion.as_ref()),
             }))
             .unwrap_or_else(|_| {
@@ -1489,7 +1712,7 @@ impl DirectedTasks {
             slot.queue.pop_front();
         }
         slot.running = Some(task_id.to_owned());
-        let peer = (view.origin == ORIGIN_A2A).then_some(view.actor);
+        let peer = outside_intent(&view.origin).map(|intent| (view.actor, intent));
         Some(Dispatch {
             text,
             peer,
@@ -1573,11 +1796,11 @@ impl DirectedTasks {
                     .store()
                     .ok()
                     .and_then(|store| store.task(task_id).ok().flatten())
-                    .is_some_and(|view| view.origin == ORIGIN_A2A);
+                    .is_some_and(|view| outside_intent(&view.origin).is_some());
                 if is_peer {
                     // A peer's task never prints the Spirit id or the runner's detail.
                     eprintln!(
-                        "maos: a2a task {task_id} gave no answer: {}",
+                        "maos: outside task {task_id} gave no answer: {}",
                         run_failure.reason
                     );
                 } else {
@@ -1604,16 +1827,26 @@ impl DirectedTasks {
             self.clear_running(spirit_id, task_id);
             return;
         }
-        let halt_ref = halt
-            .as_ref()
-            .map(|halt| (halt.halt_id.as_str(), halt.state.as_str()));
-        let proposal = decide(&Evidence {
-            halt: halt_ref,
-            answer: answer.as_deref(),
-            orphaned,
-            failure,
+        let propose = |halt: Option<&TaskHalt>| {
+            decide(&Evidence {
+                halt: halt.map(|halt| (halt.halt_id.as_str(), halt.state.as_str())),
+                answer: answer.as_deref(),
+                orphaned,
+                failure,
+            })
+        };
+        let mut proposal = propose(halt.as_ref());
+        let ended = self.commit_terminal(task_id, attempt_id, &mut proposal, || {
+            // The halt is asked for again after the result is sealed: the seal may wait on the key service, and a
+            // halt recorded meanwhile wins over the answer too. One recorded during the commit itself comes after it.
+            if halt.is_some() {
+                return None;
+            }
+            self.host
+                .halt_since(spirit_id, started_ns)
+                .map(|halt| propose(Some(&halt)))
         });
-        match self.commit_terminal(task_id, attempt_id, &proposal) {
+        match ended {
             Ok(Ended::Won(_)) => {
                 #[cfg(feature = "crash-points")]
                 crate::crash_points::kill_point(crate::crash_points::TERMINAL_AFTER_COMMIT);
@@ -1703,26 +1936,32 @@ impl DirectedTasks {
 
     /// The one terminal commit of a running attempt. A result that cannot be sealed ends the task `failed` with
     /// `reply_unavailable` rather than leaving it running: its effects happened, and no answer is exposed that the
-    /// store could not hold.
+    /// store could not hold. `last_word` is asked after the seal and may replace the proposal; `proposal` is what was
+    /// committed.
     fn commit_terminal(
         &self,
         task_id: &str,
         attempt_id: &str,
-        proposal: &maos_task_store::Proposal,
+        proposal: &mut Proposal,
+        last_word: impl FnOnce() -> Option<Proposal>,
     ) -> Result<Ended, StoreError> {
         let store = self.store()?;
-        match store.terminalize(task_id, attempt_id, proposal) {
-            Err(StoreError::SealUnavailable(_)) if proposal.result.is_some() => store.terminalize(
-                task_id,
-                attempt_id,
-                &maos_task_store::Proposal::failed("reply_unavailable"),
-            ),
-            other => other,
+        let mut sealed = match store.seal_outcome(task_id, proposal) {
+            Err(StoreError::SealUnavailable(_)) => {
+                *proposal = Proposal::failed("reply_unavailable");
+                store.seal_outcome(task_id, proposal)?
+            }
+            sealed => sealed?,
+        };
+        if let Some(replacement) = last_word() {
+            sealed = store.seal_outcome(task_id, &replacement)?;
+            *proposal = replacement;
         }
+        store.terminalize_sealed(task_id, attempt_id, proposal, sealed)
     }
 
-    /// Make a committed end visible: journal its terminal row unless it is logged, then wake whoever waits. The idle
-    /// tick may have logged the row first and wakes nobody, so the wake does not depend on who wrote it.
+    /// Make a committed end visible: journal its terminal row unless it is logged, then wake whoever waits. An end that
+    /// cannot be read back now is published by the maintenance thread.
     pub fn publish(&self, task_id: &str) {
         let Ok(store) = self.store() else {
             return;
@@ -1745,7 +1984,7 @@ impl DirectedTasks {
     }
 
     /// Record how the halt `halt_id` was resolved on the tasks it ended, then log it. Called after the decision row
-    /// of `halt.resolve` is durable; a row that cannot be logged now is retried on the idle tick.
+    /// of `halt.resolve` is durable; a row that cannot be logged now is retried by the maintenance thread.
     ///
     /// # Errors
     /// The store refuses or cannot be written.
@@ -1758,6 +1997,17 @@ impl DirectedTasks {
         store.record_halt_resolution(halt_id, resolution)?;
         self.log_halt_resolutions(store);
         Ok(())
+    }
+
+    /// Record in the log how far the store has come.
+    fn record_generation(&self, store: &TaskStore) -> Result<(), StoreError> {
+        self.host
+            .raise_store_generation(store.store_id(), store.commit_seq()?)
+            .map_err(|error| {
+                StoreError::Unavailable(format!(
+                    "the log did not record the task store's generation: {error}"
+                ))
+            })
     }
 
     fn clear_running(&self, spirit_id: &str, task_id: &str) {
@@ -1854,6 +2104,18 @@ impl TaskLog {
         intent: &str,
         payload: &serde_json::Value,
     ) -> Result<RowWrite, RowError> {
+        self.append(task_id, kind, pid, intent, payload, true)
+    }
+
+    fn append(
+        &self,
+        task_id: &str,
+        kind: maos_kernel_core::iac::transparency_log::TaskEventKind,
+        pid: u32,
+        intent: &str,
+        payload: &serde_json::Value,
+        claimed: bool,
+    ) -> Result<RowWrite, RowError> {
         use maos_kernel_core::iac::transparency_log::{TaskAppend, TaskEvent, TaskLogError};
         let correlation = Self::correlation(task_id);
         let body = payload.to_string();
@@ -1864,6 +2126,7 @@ impl TaskLog {
             intent,
             correlation_id: &correlation,
             payload: body.as_bytes(),
+            claimed,
         };
         match self.log.append_task_event(&event) {
             Ok(TaskAppend::Written(_)) => Ok(RowWrite::Written),
@@ -1944,13 +2207,15 @@ impl TaskLog {
         task_id: &str,
         resolution: &str,
         pid: u32,
+        claims_retired: bool,
     ) -> Result<RowWrite, RowError> {
-        self.append_once(
+        self.append(
             task_id,
             maos_kernel_core::iac::transparency_log::TaskEventKind::HaltResolved,
             pid,
             &format!("task.{task_id}:halt_resolved"),
             &serde_json::json!({ "task_id": task_id, "resolution": resolution }),
+            !claims_retired,
         )
     }
 
@@ -1974,6 +2239,57 @@ impl TaskLog {
             "task.store:opened",
             &serde_json::json!({ "store_id": store_id }),
         )
+    }
+
+    /// Record that the task store `store_id` has durably committed `commit_seq`.
+    ///
+    /// # Errors
+    /// [`RowError::Unavailable`].
+    pub fn raise_store_generation(&self, store_id: &str, commit_seq: i64) -> Result<(), RowError> {
+        self.log
+            .raise_store_generation(store_id, commit_seq)
+            .map_err(|error| RowError::Unavailable(error.to_string()))
+    }
+
+    /// How `store` and this log are out of step, `None` when they are not. The generation is asked first: it says which
+    /// of the two is the older one even when the claims that differ have retired.
+    ///
+    /// # Errors
+    /// The log or the store cannot be read.
+    pub fn out_of_step(&self, store: &TaskStore) -> Result<Option<String>, StoreError> {
+        let unread = |what: &str, why: String| {
+            StoreError::Unavailable(format!("{what} could not be read: {why}"))
+        };
+        let known = self
+            .task_stores()
+            .map_err(|why| unread("the log's record of the task store", why))?;
+        match known.iter().find(|(id, _)| id == store.store_id()) {
+            Some((_, recorded)) => {
+                if let Some(why) = store.older_than(*recorded)? {
+                    return Ok(Some(why));
+                }
+            }
+            None => {
+                if let Some((other, _)) = known.first() {
+                    return Ok(Some(format!(
+                        "the log names task store {other}, this is task store {}",
+                        store.store_id()
+                    )));
+                }
+            }
+        }
+        let claims = self
+            .claims()
+            .map_err(|why| unread("the log's claims", why))?;
+        store.out_of_step(&claims)
+    }
+
+    /// Every task store the log knows, as `(store id, highest commit)`.
+    ///
+    /// # Errors
+    /// The log cannot be read.
+    pub fn task_stores(&self) -> Result<Vec<(String, i64)>, String> {
+        self.log.task_stores().map_err(|error| error.to_string())
     }
 
     /// Retirement step 2 for `task_id`: the claims go, their bytes are released and `task.<id>:claims_retired` is
@@ -2057,16 +2373,19 @@ impl TaskLog {
         self.try_orphan_row(task_id).unwrap_or(false)
     }
 
-    /// The legacy scan (Story 43.3): every task an older binary (or the previous run) accepted
-    /// after log row `after_rowid`, and the door keys that named them. Rows are read in insertion
-    /// order, a page at a time; nothing is written. The door keys survive in the log only as the
-    /// SHA-256 of the key ([`ask_replay_key`]), on the `task.key.*` rows and the first
+    /// The legacy scan (Story 43.3): every task an older binary accepted after log row
+    /// `after_rowid`, and the door keys that named them. An acceptance row this Host wrote is known
+    /// by its frame id, which is derived from the task id; an older binary's is random. The Host's
+    /// own tasks are skipped: the store is their authority, and one it no longer holds has expired.
+    /// Rows are read in insertion order, a page at a time; nothing is written. The door keys
+    /// survive in the log only as the SHA-256 of the key ([`ask_replay_key`]), on the `task.key.*` rows and the first
     /// `operator.ask.*` completion row of an accept.
     ///
     /// # Errors
     /// The log cannot be read: whether a task was accepted is then unknown and the import must not
     /// run (absence is never inferred from a failed read).
     pub fn legacy_scan(&self, after_rowid: i64) -> Result<LegacyScan, String> {
+        use maos_iac::adapter::transparency_log::{task_event_frame_id, TaskEventKind};
         use maos_kernel_core::iac::transparency_log::{FrameFilter, FrameKind};
         const PAGE: usize = 500;
         let mut scan = LegacyScan {
@@ -2095,7 +2414,9 @@ impl TaskLog {
                     .and_then(|rest| rest.strip_suffix(":accepted"))
                     .filter(|id| !id.is_empty() && !id.contains(':') && !id.starts_with("key."))
                 {
-                    scan.accepted.push(id.to_owned());
+                    if row.frame_id != task_event_frame_id(id, TaskEventKind::Accepted) {
+                        scan.accepted.push(id.to_owned());
+                    }
                     continue;
                 }
                 let is_key_row =
@@ -2213,6 +2534,7 @@ pub struct KernelTaskHost {
     capability: Arc<maos_kernel_core::api::CapabilityRegistryAdapter>,
     halt_registry: Arc<maos_kernel_core::halt::HaltRegistry>,
     log: TaskLog,
+    approvals: std::sync::OnceLock<Arc<crate::approval_hold::ApprovalHold>>,
 }
 
 impl KernelTaskHost {
@@ -2227,7 +2549,13 @@ impl KernelTaskHost {
             capability,
             halt_registry,
             log: TaskLog::new(log),
+            approvals: std::sync::OnceLock::new(),
         })
+    }
+
+    /// The native approvals, so a Spirit that waits for one reads as held.
+    pub fn set_approvals(&self, approvals: Arc<crate::approval_hold::ApprovalHold>) {
+        let _ = self.approvals.set(approvals);
     }
 
     fn pid(&self, spirit_id: &str) -> u32 {
@@ -2279,6 +2607,9 @@ impl TaskHost for KernelTaskHost {
     fn write_store_opened(&self, store_id: &str) -> Result<RowWrite, RowError> {
         self.log.write_store_opened(store_id)
     }
+    fn raise_store_generation(&self, store_id: &str, commit_seq: i64) -> Result<(), RowError> {
+        self.log.raise_store_generation(store_id, commit_seq)
+    }
 
     fn retire_claims(&self, task_id: &str, spirit_id: &str) -> Result<usize, RowError> {
         self.log.retire_claims(task_id, self.pid(spirit_id))
@@ -2289,9 +2620,10 @@ impl TaskHost for KernelTaskHost {
         task_id: &str,
         spirit_id: &str,
         resolution: &str,
+        claims_retired: bool,
     ) -> Result<RowWrite, RowError> {
         self.log
-            .write_halt_resolved(task_id, resolution, self.pid(spirit_id))
+            .write_halt_resolved(task_id, resolution, self.pid(spirit_id), claims_retired)
     }
 
     fn orphan_row(&self, task_id: &str) -> bool {
@@ -2304,18 +2636,67 @@ impl TaskHost for KernelTaskHost {
     }
 
     fn halt_decision(&self, halt_id: &str) -> Option<&'static str> {
+        self.halt_history(halt_id).ok().flatten()
+    }
+
+    fn halt_history(
+        &self,
+        halt_id: &str,
+    ) -> Result<Option<&'static str>, outside::HistoryUnreadable> {
         match self.log.halt_decision(halt_id) {
-            Ok(Some(label)) => match label.as_str() {
+            Ok(label) => Ok(label.and_then(|label| match label.as_str() {
                 "provided_context" => Some("resumed"),
                 "accepted_halt" => Some("terminated"),
                 "authorized_override" => Some("overridden"),
                 _ => None,
-            },
-            Ok(None) => None,
+            })),
             Err(error) => {
                 eprintln!("maos: the decision of a halt could not be read ({error})");
-                None
+                Err(outside::HistoryUnreadable)
             }
         }
+    }
+
+    fn halt_pending_since(&self, halt_id: &str) -> Option<u64> {
+        let halt_id = maos_domain::halt::HaltId::new(halt_id).ok()?;
+        (self.halt_registry.lookup_state(&halt_id)
+            == Some(maos_domain::halt::HaltState::PendingResolution))
+        .then(|| {
+            self.halt_registry
+                .lookup_pending_metadata(&halt_id)
+                .map_or(0, |metadata| metadata.fired_ns)
+        })
+    }
+
+    fn spirit_hold(&self, spirit_id: &str) -> Option<outside::SpiritHold> {
+        let pid = self.scheduler.resolve_pid(spirit_id)?;
+        let halted = self
+            .halt_registry
+            .halt_metadata_for_spirit(pid, 0)
+            .into_iter()
+            .filter(|(id, _)| {
+                self.halt_registry.lookup_state(id)
+                    == Some(maos_domain::halt::HaltState::PendingResolution)
+            })
+            .map(|(_, metadata)| metadata.fired_ns)
+            .min();
+        if let Some(since_ns) = halted {
+            return Some(outside::SpiritHold {
+                block: maos_reach::Block::Halt,
+                since_ns: Some(since_ns),
+            });
+        }
+        let target = format!("spirit:{spirit_id}");
+        let waiting = match self.approvals.get()?.pending() {
+            Ok(pending) => pending.iter().any(|approval| approval.target == target),
+            Err(error) => {
+                eprintln!("maos: the pending approvals could not be read ({error})");
+                false
+            }
+        };
+        waiting.then_some(outside::SpiritHold {
+            block: maos_reach::Block::Approval,
+            since_ns: None,
+        })
     }
 }

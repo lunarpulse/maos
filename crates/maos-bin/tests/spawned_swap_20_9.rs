@@ -846,21 +846,29 @@ async fn a_successor_whose_manifest_disables_on_swap_in_is_refused_and_the_prede
 // reply must not fence a predecessor the failed swap already released.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_snapshot_answered_after_its_callers_deadline_does_not_fence_the_predecessor() {
-    let mut world = World::bare().await;
-    let (v1, v2) = (
-        capped(&world, "1.0.0", "lifecycle_probe.wasm", 3),
-        capped(&world, "2.0.0", "lifecycle_probe.wasm", 3),
-    );
-    let running = world.start(&v1).await;
-    // The next `snapshot` takes 2 s, and a 2 s turn keeps the session busy while it queues:
-    // it starts at about 2 s, answers at about 4 s, and its caller gave up at 3 s.
-    world.turn(ID, "sleep-in snapshot 2").await;
-    world.send(ID, "sleep 2").await;
-    tokio::time::sleep(Duration::from_millis(300)).await;
-    world
-        .upgrade(&v2, UpgradePolicy::HotSwap)
-        .await
-        .expect_err("the snapshot missed its caller's deadline");
+    // The next `snapshot` takes 2 s, and a 2 s turn keeps the session busy while it queues: it starts at about 2 s and
+    // answers at about 4 s. Its caller, asking at about 0.3 s, gives up after 3 s; the session would end the call 2 s
+    // later. An upgrade that asks more than 1 s into the turn (a loaded machine) gets its answer in time and swaps: then
+    // there was no late answer to judge, and the vector is set up again.
+    let mut late = None;
+    for _ in 0..5 {
+        let mut world = World::bare().await;
+        let (v1, v2) = (
+            capped(&world, "1.0.0", "lifecycle_probe.wasm", 3),
+            capped(&world, "2.0.0", "lifecycle_probe.wasm", 3),
+        );
+        let running = world.start(&v1).await;
+        world.turn(ID, "sleep-in snapshot 2").await;
+        world.send(ID, "sleep 2").await;
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        if world.upgrade(&v2, UpgradePolicy::HotSwap).await.is_err() {
+            late = Some((world, running));
+            break;
+        }
+        settle(world, running).await;
+    }
+    let (mut world, running) =
+        late.expect("no snapshot missed its caller's deadline in 5 upgrades");
     tokio::time::sleep(Duration::from_secs(3)).await;
     let busy = world
         .report(Duration::from_secs(15))

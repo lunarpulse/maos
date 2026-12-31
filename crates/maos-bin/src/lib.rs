@@ -4,6 +4,11 @@
 /// directed task of origin `a2a` (the only path from a peer's request to a task).
 #[cfg(feature = "network")]
 pub mod a2a_authority;
+#[cfg(feature = "online-adapters")]
+pub mod a2a_card;
+#[cfg(feature = "online-adapters")]
+pub mod a2a_card_issue;
+pub mod a2a_cmd; // Story 39.3 — `maos a2a card-floor show|reset`
 /// Story 23-5 — the A2A v1.0 listener's composition: TLS, per-issuer bearer and certificate
 /// authentication, the card key and the four methods over the authority. Online adapters only.
 #[cfg(feature = "online-adapters")]
@@ -68,6 +73,9 @@ pub mod collective_read_port;
 pub mod continuation_replay;
 /// The native consumer of a provider tool turn and its registry-backed owner authority.
 pub mod continuation_tracer;
+/// Story 39.6 — the one consent entry both outside faces call.
+#[cfg(feature = "network")]
+pub mod reach_authority;
 /// Story 43.3 — the crash points of the Host's intake and legacy import; compiled only with the cargo
 /// feature `crash-points`, never into a shipped build.
 #[cfg(all(feature = "crash-points", not(debug_assertions)))]
@@ -117,6 +125,9 @@ pub mod evidence_cycle;
 /// Story 26.1 — `--parallel` slot and readiness bookkeeping for the `--epic` fan-out.
 #[cfg(feature = "network")]
 pub mod fleet;
+// Story 38.2 — hosting foreign agents (the `container` form and the ACP Worker).
+#[cfg(feature = "network")]
+pub mod foreign;
 /// Story 13.5a / 23-2 — the governed decorator over the daemon's collective-serve seam; its
 /// governance chain runs in the cohort admission guard and never waits on key discovery.
 #[cfg(feature = "network")]
@@ -135,6 +146,9 @@ pub mod host_a2a;
 /// Story 22-1 — the Host configuration file and the standing cast (`maos serve`).
 #[cfg(feature = "network")]
 pub mod host_config;
+/// Story 39.5 — the `[host.mcp]` table and the MCP face it opens. Online adapters only.
+#[cfg(feature = "online-adapters")]
+pub mod host_mcp;
 pub mod host_paths; // Story 35.7 — paths the root and `maos preflight` resolve alike
 /// Story 35.9 — the `[host.remote_door]` table: the operator door served off-host over TLS.
 #[cfg(feature = "online-adapters")]
@@ -161,6 +175,8 @@ pub mod launch_preflight; // Story 35.7 — the launch gate list installed boot 
 /// `[[topology.a2a_peers]]`, Mira's advisory route and Nash's intake consumer.
 #[cfg(feature = "network")]
 pub mod loopback_cast;
+#[cfg(feature = "online-adapters")]
+pub mod mcp_listener;
 /// Story 18-8 CR-5, Story 35.2 — one `--live` MCP server's policed client (Butler and Researcher).
 #[cfg(feature = "network")]
 pub mod mcp_live;

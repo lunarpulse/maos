@@ -16,6 +16,15 @@ The ABI Stability Triple and the compatibility window live in
 [`STABILITY.md`](./STABILITY.md) (generated from workspace state). This file is
 the human-authored change ledger that complements it.
 
+## 2026-12-31 — A Worker's run ends when the Worker does, even if another process holds its output open
+
+**What changed.** After a Worker exits, the Host reads its output until the streams close, until they are silent for 2 s,
+or for 10 s, whichever comes first. Before, a process outside the Worker's group (one that called `setsid`, or a helper of
+the container runtime) that kept the streams open held the run, and the cleanup after it, for as long as it lived.
+
+**Migration:** None for a Worker that waits for what it starts. Output that a detached process writes after the Worker
+exited may be missing from the log.
+
 ## 2026-12-28 — the policy tool and its solver are part of a release (Story 43.14)
 
 **What changed.** A release now holds six programs per target and the pinned cvc5: `maos-policy-check-<target>` and
@@ -46,7 +55,8 @@ pinned solver from the release, or set `POLICY_CHECK_BIN` and `POLICY_CHECK_CVC5
 
 1. A daemon whose task store and transparency log do not agree, or whose store database or local sealing key is
    missing beside its marker, exits 78 naming `task_store_out_of_step`. Before, the store was refused and the daemon
-   served without task intake.
+   served without task intake. This includes a store put back alone to before a task was delivered or erased;
+   an offline `maosctl forget` refuses such a store too.
 2. `maosctl backup create` in a home with a task store needs the Host stopped, and writes `<dest>.tasks.sqlite3`,
    `<dest>.tasks.marker` and `<dest>.manifest.json` beside the log backup. `backup restore` checks the manifest and
    the key custody, refuses a home that already holds a store, and restores both.

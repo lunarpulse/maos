@@ -167,14 +167,26 @@ pub fn open_and_import(
     // Both are judged before the open, which would otherwise record a fence an operator has to clear by hand.
     if !TaskStore::exists(&store_dir) {
         match maos_task_store::restore::marker_store_id(&store_dir) {
-            // Neither the database nor the marker, and a log that holds a store's claims: nothing new is created, so
-            // the restore that repairs it finds the place empty.
+            // Neither the database nor the marker, and a log that knows a store: nothing new is created, so the restore
+            // that repairs it finds the place empty.
             Ok(None) => {
-                if let Some(Ok(claims)) = log.map(TaskLog::claims) {
-                    if !claims.is_empty() {
+                let known = log.map_or(Ok(false), |log| -> Result<bool, String> {
+                    Ok(!log.claims()?.is_empty() || !log.task_stores()?.is_empty())
+                });
+                match known {
+                    Ok(false) => {}
+                    Err(why) => {
+                        return refused(
+                            StoreError::Unavailable(format!(
+                                "whether the log knows a task store could not be read: {why}"
+                            )),
+                            "none".to_owned(),
+                        );
+                    }
+                    Ok(true) => {
                         return refused(
                             StoreError::OutOfStep(
-                                "the log holds claims of a task store and there is none; no empty store is created"
+                                "the log knows a task store and there is none; no empty store is created"
                                     .to_owned(),
                             ),
                             "none".to_owned(),
@@ -221,13 +233,7 @@ pub fn open_and_import(
     };
     // Before anything is written: a store and a log that were not restored together start nothing.
     if let Some(log) = log {
-        let judged = log
-            .claims()
-            .map_err(|why| {
-                StoreError::Unavailable(format!("the log's claims could not be read: {why}"))
-            })
-            .and_then(|claims| store.out_of_step(&claims));
-        match judged {
+        match log.out_of_step(&store) {
             Ok(None) => {}
             Ok(Some(why)) => return refused(StoreError::OutOfStep(why), custody),
             Err(error) => return refused(error, custody),

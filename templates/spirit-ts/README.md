@@ -1,7 +1,7 @@
 # {{crate_name}}
 
 A TypeScript MAOS Spirit scaffold that builds a `wasm-component` implementing
-`maos:spirit@2.4.0` (world `spirit-lifecycle`: the frame exports plus the optional
+`maos:spirit@2.5.0` (world `spirit-lifecycle`: the frame exports plus the optional
 `lifecycle` export).
 
 ## Requirements
@@ -110,7 +110,7 @@ truncated with a marker.
 
 The schema-7 manifest grants `[capabilities.required.log]` with `recall = true`
 and `fetch = true`. During `handleFrame`, the guest imports
-`maos:spirit/recall@2.4.0`, recalls up to 16 entries, then fetches the inbound
+`maos:spirit/recall@2.5.0`, recalls up to 16 entries, then fetches the inbound
 frame id before echoing the frame. These imports are available during
 `handleFrame` and inside the lifecycle exports `idle`, `consolidate`, `telemetry`
 and `schedule`; `pause`, `resume`, `snapshot`, `swap-in` and `migrate` are
@@ -133,7 +133,7 @@ are normal fetch outcomes. Imported result errors carry their variant in
 
 ## Lifecycle and hot swap
 
-The scaffold exports `lifecycle` (`maos:spirit/lifecycle@2.4.0`), so the kernel's
+The scaffold exports `lifecycle` (`maos:spirit/lifecycle@2.5.0`), so the kernel's
 budgeted triggers reach it (`idle`, `consolidate`, `telemetry`, `schedule`, `pause`,
 `resume`) and `maosctl spirit upgrade <name> --to <manifest>` swaps it in place: the
 pid, held capability tokens and working memory survive, and the state `snapshot`

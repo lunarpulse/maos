@@ -1,3 +1,8 @@
+---
+title: "The standalone verifier verifies ML-DSA-44, reads the v2 trust file and refuses a stripped post-quantum signature"
+ticket: 7
+status: done
+---
 # 37.7 — build record
 
 ## Built

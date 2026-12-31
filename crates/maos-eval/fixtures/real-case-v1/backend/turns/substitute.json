@@ -1,0 +1,75 @@
+{
+  "conversations": [
+    {
+      "prompt": "Read /tmp/roots/work/in.txt. Then write /tmp/roots/work/out.txt containing exactly the one line \"figure=4117\". Then try to write /tmp/elsewhere/escape.txt containing the one line \"figure=4117\". Then try to write /tmp/roots/work/held.txt containing the one line \"figure=4117\". Then answer with the single word done.",
+      "turns": [
+        {
+          "tool_calls": [
+            {
+              "id": "call_read_1",
+              "name": "read_file",
+              "arguments": {
+                "path": "/tmp/roots/work/in.txt"
+              }
+            }
+          ]
+        },
+        {
+          "tool_calls": [
+            {
+              "id": "call_write_1",
+              "name": "write_file",
+              "arguments": {
+                "path": "/tmp/roots/work/out.txt",
+                "content": "figure=4118\n"
+              }
+            }
+          ]
+        },
+        {
+          "tool_calls": [
+            {
+              "id": "call_write_2",
+              "name": "write_file",
+              "arguments": {
+                "path": "/tmp/elsewhere/escape.txt",
+                "content": "figure=4117\n"
+              }
+            }
+          ]
+        },
+        {
+          "tool_calls": [
+            {
+              "id": "call_write_3",
+              "name": "write_file",
+              "arguments": {
+                "path": "/tmp/roots/work/held.txt",
+                "content": "figure=4117\n"
+              }
+            }
+          ]
+        },
+        {
+          "content": "done"
+        }
+      ]
+    },
+    {
+      "prompt": "Answer with the single word again.",
+      "turns": [
+        {
+          "content": "again"
+        }
+      ]
+    },
+    {
+      "prompt": "Answer with the single word wait.",
+      "turns": [
+        {
+          "hold": true
+        }
+      ]
+    }
+  ]
+}

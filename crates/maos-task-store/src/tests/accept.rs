@@ -285,7 +285,7 @@ fn quotas_are_counted_from_non_terminal_rows_inside_the_transaction() {
         origin: "a2a",
         actor: "peer-1",
         limits: Limits {
-            a2a_peer_active: Some(1),
+            peer_active: Some(1),
             ..Limits::default()
         },
         ..request("p", None)

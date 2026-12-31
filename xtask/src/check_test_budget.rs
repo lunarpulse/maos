@@ -1,7 +1,7 @@
 #![forbid(unsafe_code)]
 
-//! Story 20-12 AC1 — `check-test-budget --junit <path>`: every test binary in
-//! the nextest junit the workspace suite produced finishes under its budget in
+//! Story 20-12 AC1 — `check-test-budget --junit <path>...`: every test binary in
+//! the nextest junits the workspace suite's shards produced finishes under its budget in
 //! `xtask/test-budgets.toml` (`default_seconds`, or an `[[exception]]` naming
 //! `binary`, `seconds`, `reason` and `owner`), and the suite's total test time
 //! stays under `total_seconds`.
@@ -23,7 +23,7 @@
 
 use serde::Deserialize;
 use std::collections::BTreeMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 const GATE: &str = "check-test-budget";
 /// The budget register, relative to the workspace root.
@@ -183,6 +183,21 @@ pub fn parse_junit(text: &str) -> Result<Vec<BinaryTime>, String> {
         .collect())
 }
 
+/// The reports of one suite's shards as one measurement. A shard without a test
+/// is refused by name: it would leave part of the suite unmeasured.
+pub fn read_junits(paths: &[PathBuf]) -> Result<Vec<BinaryTime>, String> {
+    let mut suite = String::new();
+    for path in paths {
+        let text = std::fs::read_to_string(path)
+            .map_err(|e| format!("cannot read junit {}: {e}", path.display()))?;
+        if !text.contains("<testcase") {
+            return Err(format!("junit {} has no <testcase>", path.display()));
+        }
+        suite.push_str(&text);
+    }
+    parse_junit(&suite)
+}
+
 /// A measured time blocks only beyond this multiple of its budget (operator ruling
 /// 2026-12-29). Hosted runners differ by about 1.5x on unchanged code (`spirit_eval_protocol_28_1`:
 /// 102 s to 152 s), so a smaller overrun is a warning and a larger one is a real regression.
@@ -256,14 +271,12 @@ pub fn audit(budgets: &Budgets, binaries: Vec<BinaryTime>) -> Report {
     }
 }
 
-pub fn run(junit: &Path, json: bool) -> Result<(), String> {
+pub fn run(junits: &[PathBuf], json: bool) -> Result<(), String> {
     let root = std::env::current_dir().map_err(|e| format!("{GATE}: no cwd: {e}"))?;
     let budgets = load_budgets(&root).map_err(|e| format!("{GATE}: {e}"))?;
-    let text = std::fs::read_to_string(junit)
-        .map_err(|e| format!("{GATE}: cannot read junit {}: {e}", junit.display()))?;
     let report = audit(
         &budgets,
-        parse_junit(&text).map_err(|e| format!("{GATE}: {e}"))?,
+        read_junits(junits).map_err(|e| format!("{GATE}: {e}"))?,
     );
     let passed = report.findings.is_empty();
     if json {
@@ -272,7 +285,7 @@ pub fn run(junit: &Path, json: bool) -> Result<(), String> {
             serde_json::json!({
                 "gate": GATE,
                 "passed": passed,
-                "junit": junit,
+                "junit": junits,
                 "binaries": report.binaries.len(),
                 "total_span_seconds": report.total_span_seconds,
                 "total_sum_seconds": report.total_sum_seconds,

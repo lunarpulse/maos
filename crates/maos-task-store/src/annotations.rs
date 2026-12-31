@@ -26,6 +26,8 @@ pub struct UnloggedResolution {
     pub spirit_id: String,
     pub halt_id: String,
     pub resolution: String,
+    /// The task's claims have retired: the row's own claim is to be retired with it.
+    pub claims_retired: bool,
 }
 
 impl TaskStore {
@@ -88,7 +90,8 @@ impl TaskStore {
         rows.collect::<Result<Vec<_>, _>>().map_err(db)
     }
 
-    /// Every halt resolution whose log row is not marked, oldest first.
+    /// Every halt resolution whose log row is not marked, oldest first. One whose task's claims are being retired
+    /// waits until they are.
     ///
     /// # Errors
     /// The store cannot be read.
@@ -97,9 +100,9 @@ impl TaskStore {
         let conn = self.lock();
         let mut statement = conn
             .prepare(
-                "SELECT r.task_id, t.spirit_id, r.halt_id, r.resolution
+                "SELECT r.task_id, t.spirit_id, r.halt_id, r.resolution, t.claims_retired
                    FROM task_halt_resolution r JOIN task t ON t.task_id = r.task_id
-                  WHERE r.logged = 0 AND t.claims_retiring = 0 AND t.claims_retired = 0
+                  WHERE r.logged = 0 AND (t.claims_retiring = 0 OR t.claims_retired = 1)
                   ORDER BY r.resolved_ns, r.task_id",
             )
             .map_err(db)?;
@@ -110,6 +113,7 @@ impl TaskStore {
                     spirit_id: row.get(1)?,
                     halt_id: row.get(2)?,
                     resolution: row.get(3)?,
+                    claims_retired: row.get(4)?,
                 })
             })
             .map_err(db)?;

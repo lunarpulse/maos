@@ -1,0 +1,13 @@
+[package]
+name = "maos-reach"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+description = "MAOS outside words: what a caller on A2A or MCP is told about a task (pure, no I/O)"
+
+[dependencies]
+
+[dev-dependencies]
+serde_json = "1"

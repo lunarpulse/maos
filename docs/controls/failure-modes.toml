@@ -187,6 +187,253 @@ holds = []
 owner = "E35"
 
 [[control]]
+id = "a2a_card_admit"
+title = "Peer Agent Card admission"
+guards = "No A2A operation is sent to an outbound peer unless its card is verified by a pinned key that has not retired (a2a_outbound.rs), over the specification's signed form, at the configured origin and, where configured, the exact card_version."
+failure_mode = "closed"
+undecidable = "A card that cannot be parsed, verified or recorded refuses the operation with its code; an unrecorded verdict is card_verdict_not_recorded and nothing is sent."
+codes = [
+  "card_key_retired",
+  "card_signature_invalid",
+  "card_key_unknown",
+  "card_header_untrusted",
+  "card_version_mismatch",
+]
+tests = [
+  "crates/maos-bin/tests/a2a_card_39_3.rs::every_frozen_card_case_is_judged_as_recorded",
+  "crates/maos-bin/tests/a2a_card_39_3.rs::a_member_the_table_does_not_know_is_signed",
+]
+fault_injection = []
+holds = []
+owner = "E39"
+
+[[control]]
+id = "a2a_card_floor"
+title = "Peer Agent Card floor"
+guards = "A card with the MAOS epoch never goes back behind the per-peer floor file, raised durably before the verdict says verified; a key with retire_after never raises it (a2a_card.rs)."
+failure_mode = "closed"
+undecidable = "An unreadable floor is card_floor_unreadable, never first sight; a floor that must rise and cannot be written is card_floor_unwritable; both send nothing. Stated limits: the first sight of a peer sets the floor, a restore of the data root takes it back, and a card without the epoch is not order-checked."
+codes = [
+  "card_rolled_back",
+  "card_changed_without_epoch",
+  "card_epoch_malformed",
+  "card_floor_unreadable",
+  "card_floor_unwritable",
+]
+tests = [
+  "crates/maos-bin/tests/a2a_card_39_3.rs::a_retiring_key_never_raises_the_floor_and_the_floor_outlives_a_rotation",
+  "crates/maos-bin/tests/a2a_card_39_3.rs::the_card_floor_verbs_show_and_reset_one_peer",
+]
+fault_injection = []
+holds = []
+owner = "E39"
+
+[[control]]
+id = "reach_word_table"
+title = "Outside word table"
+guards = "An outside caller is told a word from one closed table (maos-reach): a state or reason without a row is never WORKING."
+failure_mode = "closed"
+undecidable = "A state or reason the table does not know reads FAILED with unmapped_state or unmapped_reason."
+codes = []
+tests = [
+  "crates/maos-reach/tests/words_golden.rs::every_frozen_case_reads_the_same_word",
+  "crates/maos-bin/tests/reach_parity_39_1.rs::every_failure_reason_of_the_store_has_a_row",
+]
+fault_injection = []
+holds = []
+owner = "E39"
+
+[[control]]
+id = "reach_word_settled"
+title = "Settled outside word"
+guards = "The first terminal word is stored before it is served and never changes (directed_task/outside.rs)."
+failure_mode = "closed"
+undecidable = "A word that cannot be settled is an error to the caller, not a word."
+codes = []
+tests = [
+  "crates/maos-bin/tests/a2a_listener_23_5.rs::a_halted_task_needs_the_operator_and_its_terminal_word_is_settled",
+]
+fault_injection = []
+holds = []
+owner = "E39"
+
+[[control]]
+id = "reach_halt_decision_first"
+title = "Durable halt decision first"
+guards = "A halted task's word reads the durable decision before the registry, which answers only pending (directed_task/outside.rs)."
+failure_mode = "closed"
+undecidable = "A halt history that cannot be read is an error to the caller, never a word."
+codes = []
+tests = [
+  "crates/maos-bin/tests/a2a_listener_23_5.rs::a_halted_task_needs_the_operator_and_its_terminal_word_is_settled",
+]
+fault_injection = []
+holds = []
+owner = "E39"
+
+[[control]]
+id = "reach_caller_input"
+title = "Caller input on a held task"
+guards = "A follow-up message naming a task is refused with a fixed text and a cancel is refused; neither reaches a resolver (maos-a2a-http/src/wire.rs)."
+failure_mode = "closed"
+undecidable = "Any contextId or taskId is refused before the request reaches the Host."
+codes = []
+tests = [
+  "crates/maos-bin/tests/a2a_listener_23_5.rs::a_halted_task_needs_the_operator_and_its_terminal_word_is_settled",
+]
+fault_injection = []
+holds = []
+owner = "E39"
+
+[[control]]
+id = "a2a_card_issue"
+title = "Own Agent Card issuing"
+guards = "The Host serves only a card it signed in the form both canonical rules agree on, at a stored epoch no lower than the clock when the set changed, with every key recorded in the boot row (a2a_card_issue.rs, a2a_listener.rs)."
+failure_mode = "closed"
+undecidable = "An unreadable, loose or malformed key or epoch file, an epoch that cannot be stored or a boot row that cannot be written refuses the listener's start. No KMS holds the card key."
+codes = []
+tests = [
+  "crates/maos-bin/tests/a2a_card_issue_39_4.rs::every_frozen_issuing_scenario_runs_as_recorded",
+  "crates/maos-bin/tests/a2a_listener_23_5.rs::each_start_journals_the_card_it_signed",
+]
+fault_injection = []
+holds = []
+owner = "E39"
+
+[[control]]
+id = "reach_authority"
+title = "Outside face authority"
+guards = "A caller of an outside face is enrolled, its token names that face, and a right needs the token's scope and the operator's grant through the one consent entry; the operator door's credential header is refused by name (mcp_listener.rs, reach_authority.rs, maos-mcp-server, maos-a2a-http)."
+failure_mode = "closed"
+undecidable = "An unverifiable token is a fixed 401; a scopes claim that cannot be read grants nothing; a consent row that cannot be written refuses the call; a caller name on both faces refuses the boot."
+codes = []
+tests = [
+  "crates/maos-bin/tests/mcp_authority_39_6.rs::only_an_enrolled_token_for_this_server_is_admitted",
+  "crates/maos-bin/tests/mcp_authority_39_6.rs::a_right_needs_the_scope_and_the_grant",
+  "crates/maos-bin/tests/a2a_listener_23_5.rs::the_door_assertion_header_is_refused_by_name_and_counted",
+  "crates/maos-mcp-server/tests/closure_39_5.rs::the_closure_holds_no_operator_door_kernel_or_control_crate",
+]
+fault_injection = []
+holds = []
+owner = "E39"
+
+[[control]]
+id = "reach_idempotency"
+title = "MCP idempotency key"
+guards = "A task is made only for a call whose params._meta carries a 16 to 128 character idempotency key; a tool argument is never read as one (maos-mcp-server face.rs)."
+failure_mode = "closed"
+undecidable = "A missing, short or ill-formed key is refused idempotency_key_required and no task is made."
+codes = []
+tests = [
+  "crates/maos-mcp-server/tests/wire_39_5.rs::every_frozen_wire_case_of_this_story_answers_as_recorded",
+  "crates/maos-mcp-server/tests/wire_39_5.rs::a_key_given_as_a_tool_argument_is_no_key",
+]
+fault_injection = []
+holds = []
+owner = "E39"
+
+[[control]]
+id = "reach_origin"
+title = "MCP Origin check"
+guards = "A request whose Origin is not on the operator's list is refused 403 before the credential is read; the list is empty by default (maos-mcp-server face.rs)."
+failure_mode = "closed"
+undecidable = "A repeated or unreadable Origin header is not on the list."
+codes = []
+tests = [
+  "crates/maos-mcp-server/tests/wire_39_5.rs::only_a_listed_origin_is_admitted",
+  "crates/maos-bin/tests/mcp_face_39_5.rs::refusals_make_no_task",
+]
+fault_injection = []
+holds = []
+owner = "E39"
+
+[[control]]
+id = "foreign_admission"
+title = "Foreign agent admission"
+guards = "A `container` or ACP package (foreign/gate.rs, E38 38.2) on the shared launch gate list: after the publisher pin and signature, the foreign_agents switch, the declaration, the signed image lock entry the package names (never the default), a rootless runtime holding that digest for this architecture, an image with no volume and no health check, roots the operator maps outside every protected path, tools classified free, a declared loopback destination, the Host-supplied shim and the budget policy. It builds the one artifact the launch consumes and starts, creates and writes nothing."
+failure_mode = "closed"
+undecidable = "A lock, runtime, image, root or shim that cannot be read refuses the package with the code of that check; it never admits."
+switch = { key = "foreign_agents", absent = "closed", ruling = "epic-38 contract.yaml host_configuration.foreign_agents: absent refuses both foreign forms" }
+codes = [
+  "foreign_agents_off",
+  "foreign_manifest",
+  "foreign_runtime_unavailable",
+  "foreign_shim_absent",
+  "image_lock_unverified",
+  "image_pin_unlisted",
+  "image_unstaged",
+  "image_digest_mismatch",
+  "image_architecture",
+  "image_declares_volume",
+  "image_declares_healthcheck",
+  "egress_loopback_undeclared",
+  "fs_root_unknown",
+  "fs_root_protected",
+  "fs_root_read_only",
+  "tool_unpriced",
+]
+tests = [
+  "crates/maos-bin/tests/foreign_admission_38_2.rs::both_forms_are_admitted_on_a_signed_non_default_pin_and_carry_one_artifact",
+  "crates/maos-bin/tests/foreign_admission_38_2.rs::the_switch_the_publisher_and_the_signature_refuse_before_any_later_gate",
+  "crates/maos-bin/tests/foreign_admission_38_2.rs::the_image_is_the_named_signed_staged_one_with_no_volume_and_no_health_check",
+  "crates/maos-bin/tests/foreign_admission_38_2.rs::roots_tools_loopback_and_budget_are_the_operators_to_grant",
+  "crates/maos-bin/tests/foreign_admission_38_2.rs::preflight_judges_a_foreign_package_through_the_built_binary",
+  "crates/maos-bin/tests/installed_launch_35_7.rs::a_foreign_package_meets_the_same_gates_at_boot_and_is_never_started",
+  "crates/maos-bin/tests/foreign_host_config_38_2.rs::a_root_equal_to_containing_or_inside_a_protected_path_is_refused",
+]
+fault_injection = []
+holds = []
+owner = "E38"
+
+[[control]]
+id = "foreign_operation_gate"
+title = "Foreign operation gate"
+guards = "Every request a foreign run's proxy could send (maos-egress/foreign.rs, maos-bin/foreign/operation_gate.rs, E38 38.3): run liveness, declared scope, policy, an active halt, a required approval, then a durable decided row, then a one-use permit over the destination, the head and the one buffered body, consumed against those bytes with liveness and halt read again before the first of them leaves. A credential reaches only its own authority and a row carries no path, query, header or body."
+failure_mode = "closed"
+undecidable = "A decision or departure row that cannot be written refuses the request (foreign_log_unavailable); an unknown run pid is denied by policy."
+codes = [
+  "foreign_run_not_live",
+  "foreign_unauthorized",
+  "foreign_scope_denied",
+  "foreign_policy_denied",
+  "foreign_halt_active",
+  "foreign_approval_required",
+  "foreign_log_unavailable",
+  "foreign_permit_mismatch",
+  "foreign_permit_reused",
+]
+tests = [
+  "crates/maos-bin/tests/foreign_operation_gate_38_3.rs::each_refusal_has_its_code_reaches_nothing_and_leaves_one_refusing_row",
+  "crates/maos-bin/tests/foreign_operation_gate_38_3.rs::an_unwritable_log_sends_nothing",
+  "crates/maos-egress/tests/foreign_gate_38_3.rs::a_permit_admits_one_send_of_exactly_what_was_decided",
+  "crates/maos-egress/tests/foreign_gate_38_3.rs::a_halt_raised_after_the_permit_sends_no_byte",
+]
+fault_injection = []
+holds = []
+owner = "E38"
+
+[[control]]
+id = "foreign_hold"
+title = "Foreign operation hold"
+guards = "A foreign request under an active halt or a required approval (maos-bin/foreign/operation_gate.rs, E38 38.4) waits with the agent's connection open and nothing opened upstream, and is decided again from the top when it resolves. An approval is bound to a digest of the destination, method, head and body and is spent once. At most 8 requests of a run are held."
+failure_mode = "closed"
+undecidable = "An approval store that cannot answer refuses (foreign_log_unavailable); a hold that outlives foreign_approval_hold_ms is refused."
+codes = [
+  "foreign_approval_denied",
+  "foreign_approval_expired",
+  "foreign_halt_hold_expired",
+  "foreign_hold_invalidated",
+]
+tests = [
+  "crates/maos-bin/tests/foreign_hold_38_4.rs::a_halt_holds_the_request_and_its_resolution_sends_it_once",
+  "crates/maos-bin/tests/foreign_hold_38_4.rs::an_approval_releases_exactly_the_request_it_was_asked_for",
+  "crates/maos-bin/tests/foreign_hold_38_4.rs::a_hold_ends_in_a_refusal_that_sends_nothing",
+]
+fault_injection = []
+holds = []
+owner = "E38"
+
+[[control]]
 id = "launch_preflight"
 title = "Launch gate list"
 guards = "Installed-Spirit launch (launch_preflight.rs, AD-23): one ordered gate list, each gate the function boot calls, evaluated without a side effect and returning one disposition (accepted, held or refused) to installed boot and to maos preflight."
@@ -815,12 +1062,13 @@ id = "task_terminal"
 title = "Task terminal commit"
 guards = "A directed task ends once, by one rule, for its current attempt (E43 story 43.6). The only two routes are conditional store updates: `fail_unstarted` from `accepted` and `terminalize` from `running` on exactly the current attempt, refusing a task being erased; one transaction writes state, reason, halt, the sealed redacted answer, the attempt end, the replay window and the ledger code. The outcome is decided once from the evidence in memory: a halt on the Spirit over the answer, over the orphan row, over the runner's failure, and a halted turn's answer is never stored. The end is published after its terminal row, once; a later proposal is handed the stored outcome and an earlier attempt's is refused. A halt resolution and the word served outside are annotations in their own tables that no terminal update reads."
 failure_mode = "closed"
-undecidable = "A terminal commit or durability check whose result is not known fences the store and leaves the task as the next open finds it: running, classified at boot, or ended with exactly what committed. A terminal row that cannot be written leaves `terminal_logged` unset and is tried again on the idle tick and at boot."
+undecidable = "A terminal commit or durability check whose result is not known fences the store and leaves the task as the next open finds it: running, classified at boot, or ended with exactly what committed. A terminal row that cannot be written leaves `terminal_logged` unset and is tried again by the maintenance thread and at boot."
 codes = []
 tests = [
   "crates/maos-bin/tests/task_log_43_4.rs::second_terminal_is_refused_and_published_once",
   "crates/maos-bin/tests/task_log_43_4.rs::a_halt_in_the_turn_wins_over_the_answer_and_its_resolution_is_logged_once",
-  "crates/maos-bin/tests/task_log_43_4.rs::a_terminal_row_that_could_not_be_written_is_written_on_the_idle_tick",
+  "crates/maos-bin/tests/task_log_43_4.rs::a_terminal_row_that_could_not_be_written_is_written_later",
+  "crates/maos-bin/tests/task_log_43_4.rs::a_halt_recorded_while_the_answer_is_sealed_wins",
   "crates/maos-task-store/src/tests/terminal.rs::a_proposal_of_an_earlier_attempt_cannot_end_the_task",
   "crates/maos-task-store/src/tests/intake.rs::a_task_ends_once_and_a_second_ender_gets_the_stored_outcome",
 ]
@@ -852,13 +1100,14 @@ owner = "E43"
 [[control]]
 id = "task_recovery"
 title = "Boot recovery of directed tasks"
-guards = "Every acknowledged task gets an outcome or a new attempt after a restart, whatever runners exist (E43 story 43.8). Pass 1 runs once before any intake and any registration: the rows a kill left missing, then every non-terminal task from the store alone, never the log. A running attempt that was never marked dispatched is abandoned and the task waits for a new one; a marked one runs again only for a class declared side-effect free and listed by the operator below the dispatch limit, else it fails `retry_exhausted` or `interrupted_effect_unknown`. Pass 2 runs once after the last registration and fails a waiting task whose Spirit has no runner `spirit_unloaded`. Recovery never produces `completed` or `halted`, and running it again changes nothing."
+guards = "Every acknowledged task gets an outcome or a new attempt after a restart, whatever runners exist (E43 story 43.8). Pass 1 runs once before any intake and any registration: the rows a kill left missing, then every non-terminal task from the store alone, never the log. A running attempt that was never marked dispatched is abandoned and the task waits for a new one; a marked one runs again only for a class declared side-effect free and listed by the operator below the dispatch limit, else it fails `retry_exhausted` or `interrupted_effect_unknown`. A task that waits after a possible dispatch is judged again by the rules of the start that queues it. Pass 2 runs once after the last registration and fails a waiting task whose Spirit has no runner `spirit_unloaded`. Recovery never produces `completed` or `halted`, and running it again changes nothing."
 failure_mode = "closed"
 undecidable = "A store that cannot be read or committed during recovery refuses intake for the rest of the process and leaves the unclassified tasks as they are; a possibly dispatched attempt of a class nothing declares is never run again."
 codes = []
 tests = [
   "crates/maos-bin/tests/task_log_43_4.rs::no_runner_still_terminalizes",
   "crates/maos-bin/tests/task_log_43_4.rs::a_dispatched_attempt_runs_again_only_for_a_listed_safe_class_below_the_limit",
+  "crates/maos-bin/tests/task_log_43_4.rs::a_waiting_task_dispatched_before_is_judged_by_the_rules_of_this_start",
   "crates/maos-bin/tests/task_log_43_4.rs::a_second_recovery_changes_nothing_and_an_unlisted_safe_class_is_not_run_again",
   "crates/maos-bin/tests/task_log_43_4.rs::a_missing_halt_resolution_is_restored_from_its_decision",
 ]
@@ -871,13 +1120,16 @@ owner = "E43"
 [[control]]
 id = "task_restore_check"
 title = "A task store and a log restored out of step"
-guards = "At boot, before anything is imported or recovered, the store is judged against the log's claims (E43 story 43.11): a claim the store cannot account for (a store older than the log), a marker with no claim on a task whose claims are not retiring (a log older than the store), a store id the log or the sidecar marker does not name, a missing database and a missing sealing key each refuse. `maosctl backup` writes a generation manifest over the store, the log, the signer state and the segment registry, and `backup restore` checks every field and the key custody before it writes anything."
+guards = "At boot, before anything is imported or recovered, the store is judged against the log's claims (E43 story 43.11): a claim the store cannot account for (a store older than the log), a store commit below the one the log recorded before a task was delivered or an erasure was reported complete, a marker with no claim on a task whose claims are not retiring (a log older than the store), a store id the log or the sidecar marker does not name (an offline `forget` asks the same before it writes), a missing database and a missing sealing key each refuse. `maosctl backup` writes a generation manifest over the store, the log, the signer state and the segment registry, and `backup restore` checks every field and the key custody before it writes anything."
 failure_mode = "closed"
 undecidable = "Claims that cannot be read refuse task intake. A daemon does not start over an out-of-step store: it exits 78 naming task_store_out_of_step and creates no empty store."
 codes = ["task_store_out_of_step"]
 tests = [
   "crates/maos-bin/tests/task_restore_43_11.rs::mismatched_generation_fences_start",
   "crates/maos-bin/tests/task_restore_43_11.rs::a_consistent_backup_restores_and_a_mismatch_is_refused_by_name",
+  "crates/maos-bin/tests/task_lifetimes_43.rs::a_store_put_back_to_before_a_dispatch_does_not_start",
+  "crates/maos-bin/tests/task_lifetimes_43.rs::a_store_put_back_to_before_a_forget_does_not_start",
+  "crates/maos-bin/tests/task_lifetimes_43.rs::an_offline_forget_refuses_an_older_store",
 ]
 fault_injection = [
   "crates/maos-bin/tests/task_restore_43_11.rs::mismatched_generation_fences_start",

@@ -1,0 +1,55 @@
+{
+  "caller": {
+    "grants": [
+      "reader"
+    ],
+    "name": "globex",
+    "scopes": [
+      "maos.task.run",
+      "maos.task.read"
+    ]
+  },
+  "case": "tools_list_other_caller",
+  "clause": "contract mcp_face.tool; server/tools.mdx Capabilities (the list may vary by authorization)",
+  "request": {
+    "body": {
+      "id": 1,
+      "jsonrpc": "2.0",
+      "method": "tools/list",
+      "params": {
+        "_meta": {
+          "io.modelcontextprotocol/clientCapabilities": {
+            "extensions": {
+              "io.modelcontextprotocol/tasks": {}
+            }
+          },
+          "io.modelcontextprotocol/clientInfo": {
+            "name": "fixture-client",
+            "version": "1.0.0"
+          },
+          "io.modelcontextprotocol/protocolVersion": "2026-07-28"
+        }
+      }
+    },
+    "headers": {
+      "Accept": "application/json, text/event-stream",
+      "Authorization": "Bearer fixture-token-globex",
+      "Content-Type": "application/json",
+      "MCP-Protocol-Version": "2026-07-28",
+      "Mcp-Method": "tools/list"
+    },
+    "method": "POST",
+    "path": "/mcp"
+  },
+  "server": {
+    "exposed_aliases": [
+      "writer",
+      "reader"
+    ],
+    "origin_allow": [],
+    "public_url": "https://host.example:8443"
+  },
+  "setup": {
+    "tasks": []
+  }
+}

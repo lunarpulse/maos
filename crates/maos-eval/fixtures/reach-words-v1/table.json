@@ -1,0 +1,150 @@
+{
+  "phrases": {
+    "completed": "completed",
+    "failed": "ended with an error",
+    "halt_accepted": "the operator accepted the halt as final",
+    "halt_released_task_ended": "the operator released the Spirit; this task ended at the halt",
+    "halt_state_unknown": "the halt can no longer be resolved by anyone; this task ended",
+    "input_required_approval": "held for an approval by the Host's operator; a reply cannot release it",
+    "input_required_halt": "held for a decision by the Host's operator; a reply cannot release it",
+    "rejected": "not performed",
+    "submitted": "accepted",
+    "submitted_blocked": "accepted; the Host's operator holds the Spirit for a decision",
+    "working": "running"
+  },
+  "reasons": {
+    "accept_audit_unavailable": {
+      "class": "rejected",
+      "retry": "safe"
+    },
+    "assertion_not_replayable": {
+      "class": "rejected",
+      "retry": "safe"
+    },
+    "deadline_exceeded": {
+      "class": "failed",
+      "retry": "unknown"
+    },
+    "dispatch_evidence_unavailable": {
+      "class": "failed",
+      "retry": "unknown"
+    },
+    "dispatch_refused": {
+      "class": "rejected",
+      "retry": "safe"
+    },
+    "erased": {
+      "class": "failed",
+      "retry": "no"
+    },
+    "extraction_abstained": {
+      "class": "failed",
+      "retry": "unknown"
+    },
+    "halt_refused": {
+      "class": "failed",
+      "retry": "unknown"
+    },
+    "inference_refused": {
+      "class": "failed",
+      "retry": "unknown"
+    },
+    "interrupted_after_reply": {
+      "class": "failed",
+      "retry": "unknown"
+    },
+    "interrupted_effect_unknown": {
+      "class": "failed",
+      "retry": "unknown"
+    },
+    "invalid_task": {
+      "class": "failed",
+      "retry": "unknown"
+    },
+    "legacy_interrupted": {
+      "class": "failed",
+      "retry": "unknown"
+    },
+    "memory_refused": {
+      "class": "failed",
+      "retry": "unknown"
+    },
+    "no_answer": {
+      "class": "failed",
+      "retry": "unknown"
+    },
+    "peer_origin_unsupported": {
+      "class": "rejected",
+      "retry": "safe"
+    },
+    "reply_unavailable": {
+      "class": "failed",
+      "retry": "unknown"
+    },
+    "retry_exhausted": {
+      "class": "failed",
+      "retry": "unknown"
+    },
+    "session_changed": {
+      "class": "failed",
+      "retry": "unknown"
+    },
+    "session_ended": {
+      "class": "failed",
+      "retry": "unknown"
+    },
+    "spirit_quarantined": {
+      "class": "queued",
+      "retry": "unknown"
+    },
+    "spirit_unloaded": {
+      "class": "queued",
+      "retry": "unknown"
+    },
+    "unmapped_reason": {
+      "class": "fallback",
+      "retry": "unknown"
+    }
+  },
+  "settled_words": [
+    "completed",
+    "rejected:accept_audit_unavailable",
+    "rejected:assertion_not_replayable",
+    "rejected:dispatch_refused",
+    "rejected:peer_origin_unsupported",
+    "rejected:spirit_unloaded",
+    "rejected:spirit_quarantined",
+    "failed:interrupted_effect_unknown",
+    "failed:interrupted_after_reply",
+    "failed:retry_exhausted",
+    "failed:dispatch_evidence_unavailable",
+    "failed:legacy_interrupted",
+    "failed:session_ended",
+    "failed:reply_unavailable",
+    "failed:deadline_exceeded",
+    "failed:session_changed",
+    "failed:no_answer",
+    "failed:invalid_task",
+    "failed:inference_refused",
+    "failed:memory_refused",
+    "failed:halt_refused",
+    "failed:extraction_abstained",
+    "failed:erased",
+    "failed:spirit_unloaded",
+    "failed:spirit_quarantined",
+    "failed:orphaned",
+    "failed:halt_accepted",
+    "failed:halt_released_task_ended",
+    "failed:halt_state_unknown",
+    "failed:unmapped_state",
+    "failed:unmapped_reason"
+  ],
+  "states": [
+    "accepted",
+    "running",
+    "completed",
+    "failed",
+    "orphaned",
+    "halted"
+  ]
+}

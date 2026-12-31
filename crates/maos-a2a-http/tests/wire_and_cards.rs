@@ -114,15 +114,17 @@ fn card_has_the_v1_field_set_and_no_unset_optionals() {
         card["supportedInterfaces"][0],
         json!({"url":"https://agents.example.com/a2a/mira","protocolBinding":"JSONRPC","protocolVersion":"1.0"})
     );
+    assert_eq!(card["capabilities"]["streaming"], json!(false));
     assert_eq!(
-        card["capabilities"],
-        json!({"streaming":false,"pushNotifications":false,"extendedAgentCard":false})
+        card["capabilities"]["extensions"][0]["uri"],
+        maos_a2a_http::NEEDS_OPERATOR_EXTENSION
     );
     assert_eq!(
         card["securitySchemes"]["bearer"]["httpAuthSecurityScheme"]["scheme"],
         "Bearer"
     );
-    assert!(card["securitySchemes"]["mtls"]["mtlsSecurityScheme"].is_object());
+    assert!(card["securitySchemes"]["mtls"]["mtlsSecurityScheme"]["description"].is_string());
+    assert!(card.get("securityRequirements").is_none());
     assert!(card.get("signatures").is_none());
     assert!(!card.to_string().contains("null"));
 }
@@ -249,7 +251,8 @@ fn hand_signed(pkcs8: &[u8], protected_json: &str) -> (Value, maos_a2a_http::Tru
     .unwrap();
     let mut card = build_card(&input()).unwrap();
     card.as_object_mut().unwrap().remove("signatures");
-    let payload = jcs::canonicalize(&card).unwrap();
+    // A third party signs the specification's form (A2A 8.4.1), default values removed.
+    let payload = maos_a2a_http::signing_payload(&card).unwrap();
     let protected = b64(protected_json.as_bytes());
     let signing_input = format!("{protected}.{}", b64(&payload));
     let sig = pair.sign(&rng, signing_input.as_bytes()).unwrap();
@@ -534,7 +537,10 @@ impl Harness {
         let reply = self
             .d
             .handle(
-                &CallContext { peer: peer.into() },
+                &CallContext {
+                    peer: peer.into(),
+                    extensions: Vec::new(),
+                },
                 "mira",
                 version,
                 body.as_bytes(),

@@ -58,12 +58,14 @@ fn expected_argv(name: verbs::VerbName) -> &'static str {
         verbs::VerbName::Verify => "verify",
         verbs::VerbName::Preflight => "preflight",
         verbs::VerbName::Policy => "policy",
+        verbs::VerbName::A2a => "a2a",
     }
 }
 
 /// Every variant, spelled out — kept in sync with [`expected_argv`] (the
 /// compiler enforces both against the enum).
-const ALL_NAMES: [verbs::VerbName; 14] = [
+const ALL_NAMES: [verbs::VerbName; 15] = [
+    verbs::VerbName::A2a,
     verbs::VerbName::Init,
     verbs::VerbName::Run,
     verbs::VerbName::Shell,
@@ -146,7 +148,7 @@ fn table_is_non_empty_and_exactly_the_expected_surface() {
         !verbs::VERBS.is_empty(),
         "the verb table must not be empty — a vacuous green is the failure mode"
     );
-    assert_eq!(verbs::VERBS.len(), 14, "exact expected verb count");
+    assert_eq!(verbs::VERBS.len(), 15, "exact expected verb count");
     for name in ALL_NAMES {
         let rows: Vec<&verbs::Verb> = verbs::VERBS
             .iter()
@@ -178,6 +180,7 @@ fn table_is_non_empty_and_exactly_the_expected_surface() {
     assert_eq!(
         verbs_of_build(verbs::Build::Network),
         vec![
+            "a2a",
             "audit",
             "eval",
             "init",

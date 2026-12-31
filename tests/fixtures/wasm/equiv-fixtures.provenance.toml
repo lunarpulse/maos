@@ -21,6 +21,9 @@
 # Re-issued for maos:spirit@2.3.0 by 20-8.
 # Re-issued for maos:spirit@2.4.0 by 20-9 (additive optional `lifecycle` export, new
 # `spirit-lifecycle` world); the pinned toolchain is unchanged; all eight hashes moved.
+# Re-issued for maos:spirit@2.5.0 by 38.1 (additive inference and tool-call interfaces,
+# spirit-agent world); the pinned toolchain is unchanged; all eight hashes moved. The
+# 2.4.0 echo component stays in frozen/ as the compatibility witness.
 [toolchain]
 rustc = "rustc 1.98.1 (48a229cea 2026-09-01)"
 wit_bindgen = "0.44.0"
@@ -29,8 +32,8 @@ wasi_imports = "wasi:*@0.2.9"
 
 [[fixture]]
 component = "echo_spirit_component.wasm"
-wasm_sha256 = "d41c5927e0fecb9d286ad9f616be7793bdcc059ba0bfc106586a59aacd99bc6f"
-source_sha256 = "7d3d803b17c47c8a18d26ac1d9252c7eeade4f8f9f9ecd7770eb77364e313e9c"
+wasm_sha256 = "dfd56b74a2ba54a506fdab41e21413204ea2fd0e8c4fb33bcc1af853f4eda61d"
+source_sha256 = "8df0c829209f4978b7991e65540517f57ef63ea86dad255bc8b9f0bb558b43d3"
 source = [
     "crates/maos-wasm-host/guests/echo-spirit/Cargo.toml",
     "crates/maos-wasm-host/guests/echo-spirit/src/lib.rs",
@@ -39,8 +42,8 @@ source = [
 
 [[fixture]]
 component = "equiv_identity_spirit_component.wasm"
-wasm_sha256 = "f820c631ba4723857e4d70d7f0deaabe3994de1e0d79d07ecc5c2215071a1826"
-source_sha256 = "916f3a4087fb7cf037a76c167665b8b401cd601552d96dd0c375cf978cc94fac"
+wasm_sha256 = "730d4963dab60c052f31e23a91ed88fa568b0602e1c5904c3a851a0cea7d2ac4"
+source_sha256 = "01cefb079ba72988e392a30b833d6d070245aade1d232c5ef9934365cb035bd6"
 source = [
     "crates/maos-wasm-host/guests/equiv-fixture/logic/Cargo.toml",
     "crates/maos-wasm-host/guests/equiv-fixture/logic/src/lib.rs",
@@ -51,8 +54,8 @@ source = [
 
 [[fixture]]
 component = "equiv_divergent_spirit_component.wasm"
-wasm_sha256 = "9281d8006a9380ba44da0e10f95c6d6e0421808654574d92e211c7b65aaf97aa"
-source_sha256 = "04837d01e0018596b3ea5b3b45abc966bfe13b922a73f228850c26466904cc94"
+wasm_sha256 = "dae6730efd7aebd198a5782240d346ff1a73650fd3a48cc8698510fb5c2dd2df"
+source_sha256 = "3862c04f609188fa7c70e7c3e273de903cb4825bb5becdba9ad70d01a9b330f5"
 source = [
     "crates/maos-wasm-host/guests/equiv-fixture/divergent-guest/Cargo.toml",
     "crates/maos-wasm-host/guests/equiv-fixture/divergent-guest/src/lib.rs",
@@ -63,8 +66,8 @@ source = [
 
 [[fixture]]
 component = "equiv_cosmetic_spirit_component.wasm"
-wasm_sha256 = "44d7330a5770af83598c339f395409cd8939f608a2e6bb08d6192e566e17b638"
-source_sha256 = "0a16f4d2905afb250b85069021302c539b453d14586f807b079e132ad869acc5"
+wasm_sha256 = "6c80bdac90421e2b5bcb9c30384ce23b57cdca1426d42f80224f2eb8af1c9ba5"
+source_sha256 = "84cee1976eb6347e3781c5926a3a61f6719f2c777bb42e08615cf25e6d9da821"
 source = [
     "crates/maos-wasm-host/guests/equiv-fixture/cosmetic-guest/Cargo.toml",
     "crates/maos-wasm-host/guests/equiv-fixture/cosmetic-guest/src/lib.rs",

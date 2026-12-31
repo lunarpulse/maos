@@ -344,6 +344,10 @@ impl ManifestDocument {
 /// `check-manifest-schema-version` forbids literal schema compares.
 const WASM_COMPONENT_SINCE_SCHEMA: u32 = 5;
 
+/// Every form `[class].forms` may name (ADR-060; Story 38.1 added `container`). One line: ADR-060's anchor.
+#[rustfmt::skip]
+const CLASS_FORMS: [&str; 4] = ["rust-inproc", "subprocess", "wasm-component", "container"];
+
 /// First schema supporting the four FR8 contract declarations.
 pub const FR8_DECLARATIONS_SINCE_SCHEMA: u32 = 7;
 
@@ -500,7 +504,7 @@ impl RawClassSection {
             }
         }
         // forms: non-empty + every value ∈ {rust-inproc, subprocess,
-        // wasm-component} (Story 17-3b, ADR-060 cl. 2). `wasm` stays refused.
+        // wasm-component, container} (Story 17-3b, ADR-060 cl. 2; Story 38.1). `wasm` stays refused.
         if self.forms.is_empty() {
             return Err(ManifestError::Toml(validation_msg(
                 "class.forms",
@@ -508,10 +512,28 @@ impl RawClassSection {
             )));
         }
         for f in &self.forms {
-            if !matches!(f.as_str(), "rust-inproc" | "subprocess" | "wasm-component") {
+            if !CLASS_FORMS.contains(&f.as_str()) {
                 return Err(ManifestError::Toml(validation_msg(
                     "class.forms",
                     &format!("unknown form: {f}"),
+                )));
+            }
+        }
+        if self.forms.iter().any(|f| f == "container") {
+            if self.forms.len() != 1 {
+                return Err(ManifestError::Toml(validation_msg(
+                    "class.forms",
+                    "container must be the only form",
+                )));
+            }
+            if self.manifest_schema_version < crate::CONTAINER_SINCE_SCHEMA {
+                return Err(ManifestError::Toml(validation_msg(
+                    "class.forms",
+                    &format!(
+                        "container requires manifest_schema_version >= {}, got {}",
+                        crate::CONTAINER_SINCE_SCHEMA,
+                        self.manifest_schema_version
+                    ),
                 )));
             }
         }
@@ -741,6 +763,12 @@ struct RawCapabilitiesRequired {
     log: RawLogCapabilities,
     #[serde(default)]
     skill: SkillCapabilities,
+    /// Story 38.1 — checked here so a malformed table is refused by every reader of this section; read through
+    /// [`crate::ModelCapabilities`], which also refuses them below schema 10.
+    #[serde(default)]
+    inference: Option<toml::Value>,
+    #[serde(default)]
+    tool_call: Option<toml::Value>,
 }
 
 #[derive(Debug, Clone, serde::Deserialize, Default)]
@@ -795,6 +823,7 @@ struct RawMcpCapabilityServerEntry {
 
 impl RawCapabilitiesRequired {
     fn validate(self) -> Result<CapabilitiesRequired, ManifestError> {
+        crate::ModelCapabilities::parse(self.inference, self.tool_call)?;
         let complete = match self.provider.complete {
             Some(c) if c.is_empty() => {
                 return Err(ManifestError::Toml(validation_msg(
@@ -2544,7 +2573,7 @@ fn is_leap_year(y: i64) -> bool {
 /// `YYYY-MM-DDTHH:MM:SSZ` (no offsets, no fractional seconds) so that v1.0
 /// model-provenance timestamps stay unambiguous and dependency-free. Returns a
 /// human-readable reason on malformed input.
-fn parse_rfc3339_utc_secs(s: &str) -> Result<i64, String> {
+pub fn parse_rfc3339_utc_secs(s: &str) -> Result<i64, String> {
     let b = s.as_bytes();
     if b.len() != 20
         || b[4] != b'-'

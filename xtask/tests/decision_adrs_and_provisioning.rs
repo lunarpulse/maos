@@ -458,7 +458,7 @@ fn validate_anchors(root: &Path, number: &str, body: &str, findings: &mut Vec<St
                     "class.forms",
                     "crates/maos-manifest/src/manifest.rs",
                     &manifest,
-                    "matches!(f.as_str(), \"rust-inproc\" | \"subprocess\" | \"wasm-component\")",
+                    "const CLASS_FORMS: [&str; 4] = [\"rust-inproc\", \"subprocess\", \"wasm-component\", \"container\"];",
                     findings,
                 );
             }
@@ -1049,7 +1049,7 @@ impl Fixture {
         write_file(
             root,
             "crates/maos-manifest/src/manifest.rs",
-            "matches!(f.as_str(), \"rust-inproc\" | \"subprocess\" | \"wasm-component\")\n",
+            "const CLASS_FORMS: [&str; 4] = [\"rust-inproc\", \"subprocess\", \"wasm-component\", \"container\"];\n",
         );
         write_file(
             root,
@@ -1202,7 +1202,7 @@ fn every_clause_and_denominator_has_a_planted_red() {
     // (c) Shape remains valid but the source fact moved.
     let fx = Fixture::complete();
     fx.rewrite("crates/maos-manifest/src/manifest.rs", |_| {
-        "matches!(f.as_str(), \"rust-inproc\")\n".into()
+        "const CLASS_FORMS: [&str; 1] = [\"rust-inproc\"];\n".into()
     });
     assert_red_contains(&fx, "anti-rot anchor moved");
 

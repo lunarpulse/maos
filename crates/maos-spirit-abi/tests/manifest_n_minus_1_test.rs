@@ -109,11 +109,14 @@ fn manifest_schema_version_pinned_at_epic_6_addition_count() {
     //          ratification entry is `proposed` until the operator ratifies.
     //   8 → 9  Story 22-9 (D-22-9-04 A): [consent] schema floor + recipient roster;
     //          ratification entry `22-9-manifest-schema-9` is `proposed`.
+    //   9 → 10 Story 38.1: the container form and the two model tables of
+    //          [capabilities.required]; its ratification entry is owed before
+    //          the story lands.
     //
     // When the next bump lands, update this assertion in the same PR as the new
     // STABILITY.md / ratification entry.
     assert_eq!(
-        MANIFEST_SCHEMA_VERSION, 9,
+        MANIFEST_SCHEMA_VERSION, 10,
         "MANIFEST_SCHEMA_VERSION was changed without updating this guard — \
          add the bump to the ledger above + the governing ratification/retro entry",
     );

@@ -218,6 +218,56 @@ fn pump_returns_after_the_leader_is_killed(descendant: &str) {
     }
 }
 
+/// A descendant in a session of its own is outside the group: no kill reaches it. It must not keep the run from
+/// finishing, whether it is silent or keeps writing, nor keep the dropped bridge waiting for its pipes.
+#[test]
+fn a_descendant_outside_the_group_does_not_hold_the_run() {
+    for (descendant, bound) in [
+        ("sleep 60", Duration::from_secs(8)),
+        (
+            "while :; do echo x; sleep 0.02; done",
+            Duration::from_secs(20),
+        ),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let pid_file = dir.path().join("descendant.pid");
+        let script = format!(
+            "echo hello; setsid sh -c 'echo $$ > \"{0}\"; {descendant}' & while [ ! -s '{0}' ]; do sleep 0.01; done",
+            pid_file.display()
+        );
+        let mut bridge = bridge(&script, CliWrapperStdioShape::NdjsonOverStdio);
+        let (done, finished) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let journal = TransparencyLogAdapter::open_in_memory(0);
+            let out = bridge.pump_to_journal(&journal, 3, "operator", "sh", &[]);
+            let exit = bridge.wait_and_finalize(&journal, 3, None, |_| {});
+            drop(bridge);
+            let _ = done.send((out.stdout_lines, exit.cause));
+        });
+        let outcome = finished.recv_timeout(bound);
+        let holder = std::fs::read_to_string(&pid_file).unwrap();
+        // The writer ends by itself once nobody reads its pipe; the silent one proves that no kill reached it.
+        if descendant.starts_with("sleep") {
+            assert!(!gone(holder.trim().parse().unwrap()), "it was out of reach");
+        }
+        let _ = std::process::Command::new("kill")
+            .args(["-9", holder.trim()])
+            .status();
+        let (lines, cause) = outcome.expect("the run waited for a process it does not own");
+        assert!(lines >= 1, "what the Worker wrote is journaled");
+        assert_eq!(cause, ExitCause::Exited { code: 0 });
+    }
+}
+
+/// The bound is for a pipe somebody else holds: a Worker that exits right after a burst loses none of it.
+#[test]
+fn a_burst_before_the_exit_is_journaled_whole() {
+    let mut bridge = bridge("seq 1 20000", CliWrapperStdioShape::NdjsonOverStdio);
+    let journal = TransparencyLogAdapter::open_in_memory(0);
+    let out = bridge.pump_to_journal(&journal, 3, "operator", "sh", &[]);
+    assert_eq!((out.stdout_lines, out.dropped), (20_000, 0));
+}
+
 #[test]
 fn malformed_frame_header_is_a_terminal_error_not_eof() {
     let mut bridge = bridge(

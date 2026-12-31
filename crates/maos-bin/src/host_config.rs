@@ -66,6 +66,8 @@ const ENV_BUDGET_POLICY_FILE: &str = crate::budget_policy::POLICY_FILE_ENV;
 const ENV_BUDGET_REFUSAL: &str = crate::budget_gate::REFUSAL_ENV;
 const ENV_PUBLISHER_PINS_FILE: &str = crate::publisher_trust::FILE_ENV;
 const ENV_OUTBOUND_PRIVATE: &str = crate::outbound_io::DECLARATIONS_ENV;
+const ENV_FOREIGN_AGENTS: &str = crate::foreign::config::AGENTS_ENV;
+const ENV_FOREIGN_APPROVAL_HOLD: &str = crate::foreign::config::APPROVAL_HOLD_ENV;
 const ENV_SSO_ISSUERS: &str = "MAOS_SSO_ISSUERS";
 const ENV_SSO_AUDIENCE: &str = "MAOS_SSO_AUDIENCE";
 const ENV_SSO_JWKS: &str = "MAOS_SSO_JWKS";
@@ -176,6 +178,14 @@ pub const HOST_SETTINGS: &[(&str, &str, Absent)] = &[
     ),
     // E35 AD-18: absent, no endpoint is declared, so every outbound class admits public https only.
     ("outbound_private", ENV_OUTBOUND_PRIVATE, Absent::Closed),
+    // E38: absent, the `container` form and the ACP Worker are refused admission.
+    ("foreign_agents", ENV_FOREIGN_AGENTS, Absent::Closed),
+    // E38 38.4: the longest a foreign request is held for an approval or a halt.
+    (
+        "foreign_approval_hold_ms",
+        ENV_FOREIGN_APPROVAL_HOLD,
+        Absent::Default("30000"),
+    ),
     ("sso_issuers", ENV_SSO_ISSUERS, Absent::Closed),
     ("sso_audience", ENV_SSO_AUDIENCE, Absent::Closed),
     ("sso_jwks_file", ENV_SSO_JWKS, Absent::Closed),
@@ -214,7 +224,9 @@ pub enum HostConfigKind {
     A2aPeer,
     A2a,
     A2aUnsupportedBuild,
+    Mcp,
     Tasks,
+    Foreign,
     RemoteDoor,
     RemoteDoorSso,
     RemoteDoorUnsupportedBuild,
@@ -234,7 +246,9 @@ impl HostConfigKind {
             Self::A2aPeer => "host_config_a2a_peer",
             Self::A2a => "host_config_a2a",
             Self::A2aUnsupportedBuild => "a2a_unsupported_build",
+            Self::Mcp => "host_config_mcp",
             Self::Tasks => "host_config_tasks",
+            Self::Foreign => "host_config_foreign",
             // maos-control: remote_operator_door
             Self::RemoteDoor => "host_config_remote_door",
             // maos-control: remote_operator_door
@@ -295,6 +309,14 @@ struct HostSection {
     budget_refusal: Option<String>,
     publisher_pins_file: Option<String>,
     outbound_private: Option<SettingValue>,
+    foreign_agents: Option<bool>,
+    foreign_approval_hold_ms: Option<SettingValue>,
+    /// Story 38.2 — `[host.foreign_fs_roots]` and `[host.foreign_tools]`, the operator's grants to foreign agents
+    /// ([`crate::foreign::config::ForeignGrants`]). Tables carry no `MAOS_*` name. Absent: nothing granted.
+    #[serde(default)]
+    foreign_fs_roots: Option<toml::Value>,
+    #[serde(default)]
+    foreign_tools: Option<toml::Value>,
     sso_issuers: Option<SettingValue>,
     sso_audience: Option<String>,
     sso_jwks_file: Option<String>,
@@ -321,6 +343,20 @@ struct HostSection {
     /// `host_config_tasks` refusal. Absent: the defaults (a 7-day replay window, 30-day retention, 1 GiB).
     #[serde(default)]
     tasks: Option<toml::Value>,
+    /// Story 39.5 — `[host.mcp]`, parsed as a value so every shape error is the typed `host_config_mcp` refusal.
+    /// Absent: no MCP listener.
+    #[serde(default)]
+    mcp: Option<toml::Value>,
+    /// Story 39.2 — `[host.reach]`: how the outside faces answer. Absent: the defaults.
+    #[serde(default)]
+    reach: Option<toml::Value>,
+}
+
+/// `[host.reach]`.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ReachSection {
+    blocking_recheck_ms: Option<u64>,
 }
 
 /// The keys of `[[topology.spirits]]` plus `installed`. `host` is parsed only so its
@@ -352,9 +388,12 @@ pub struct HostConfig {
     signature_policy: maos_audit::signature::SignaturePolicy,
     cast: Vec<CastSpirit>,
     a2a: Option<crate::host_a2a::A2aHostConfig>,
+    foreign: crate::foreign::config::ForeignGrants,
     tasks: crate::host_tasks::TasksSettings,
     #[cfg(feature = "online-adapters")]
     remote_door: Option<crate::host_remote_door::RemoteDoorHostConfig>,
+    #[cfg(feature = "online-adapters")]
+    mcp: Option<crate::host_mcp::McpHostConfig>,
 }
 
 /// Every `HOST_SETTINGS` key, classified: `true` when a value set by a Host file someone else can
@@ -362,7 +401,7 @@ pub struct HostConfig {
 /// changes crypto, region, inference or SSO trust, or relaxes the audit or budget policy),
 /// `false` for pure tuning (rotation size and age, the scrub wait). A key missing here fails
 /// `every_host_setting_is_classified`, so a new key cannot go unreported by default. Tables
-/// `host.a2a` and `host.remote_door` open a listener and are reported beside them.
+/// `host.a2a`, `host.mcp` and `host.remote_door` open a listener and are reported beside them.
 const SETTING_CLASS: &[(&str, bool)] = &[
     ("home", true),
     ("door_bind", true),
@@ -386,6 +425,9 @@ const SETTING_CLASS: &[(&str, bool)] = &[
     ("budget_refusal", true),
     ("publisher_pins_file", true),
     ("outbound_private", true),
+    ("foreign_agents", true),
+    // The store's own window bounds it; a longer hold releases nothing by itself.
+    ("foreign_approval_hold_ms", false),
     ("sso_issuers", true),
     ("sso_audience", true),
     ("sso_jwks_file", true),
@@ -421,6 +463,9 @@ impl HostFileExposure {
 /// declared here. An absent table opens nothing.
 pub const HOST_TABLES: &[(&str, Absent)] = &[
     ("host.a2a", Absent::Closed),
+    ("host.foreign_fs_roots", Absent::Closed),
+    ("host.foreign_tools", Absent::Closed),
+    ("host.mcp", Absent::Closed),
     ("host.remote_door", Absent::Closed),
     (
         "host.tasks",
@@ -625,6 +670,34 @@ impl HostConfig {
             .clone()
             .map(|table| crate::host_a2a::A2aHostConfig::admit(table, base))
             .transpose()?;
+        let recheck = section
+            .reach
+            .clone()
+            .map(|table| {
+                table
+                    .try_into::<ReachSection>()
+                    .ok()
+                    .filter(|reach| {
+                        reach
+                            .blocking_recheck_ms
+                            .is_none_or(|ms| ms >= crate::host_a2a::MIN_BLOCKING_RECHECK_MS)
+                    })
+                    .ok_or_else(|| {
+                        refuse(
+                            HostConfigKind::A2a,
+                            "[host.reach] takes blocking_recheck_ms, at least 50",
+                        )
+                    })
+            })
+            .transpose()?
+            .and_then(|reach| reach.blocking_recheck_ms);
+        let a2a = a2a.map(|mut a2a| {
+            if let Some(ms) = recheck {
+                a2a.blocking_recheck_ms = ms;
+            }
+            a2a
+        });
+        let foreign = foreign_grants(&section, &settings, path, env)?;
         let tasks = section
             .tasks
             .clone()
@@ -649,6 +722,38 @@ impl HostConfig {
         if remote_door.is_some() {
             require_sso(&settings, env)?;
         }
+        // The MCP face is an online adapter as well.
+        #[cfg(not(feature = "online-adapters"))]
+        if section.mcp.is_some() {
+            return Err(refuse(
+                HostConfigKind::Mcp,
+                "[host.mcp] is configured, but this build has no online adapters (the MCP face is unsupported)",
+            ));
+        }
+        #[cfg(feature = "online-adapters")]
+        let mcp = section
+            .mcp
+            .clone()
+            .map(|table| crate::host_mcp::McpHostConfig::admit(table, base))
+            .transpose()?;
+        // A task's actor is its caller's name: one name may not be a caller of both faces, or each would read the
+        // other's tasks.
+        #[cfg(feature = "online-adapters")]
+        if let (Some(a2a), Some(mcp)) = (&a2a, &mcp) {
+            if let Some(shared) = mcp
+                .clients
+                .iter()
+                .find(|client| a2a.peers.iter().any(|peer| peer.name == client.name))
+            {
+                return Err(refuse(
+                    HostConfigKind::Mcp,
+                    format!(
+                        "client {:?} is also an A2A peer name: give each face its own",
+                        shared.name
+                    ),
+                ));
+            }
+        }
         let config = Self {
             path: path.to_path_buf(),
             section,
@@ -656,9 +761,12 @@ impl HostConfig {
             signature_policy,
             cast,
             a2a,
+            foreign,
             tasks,
             #[cfg(feature = "online-adapters")]
             remote_door,
+            #[cfg(feature = "online-adapters")]
+            mcp,
         };
         let topology: toml::Value = toml::from_str(&config.topology_toml())
             .map_err(|e| refuse(HostConfigKind::A2aPeer, e.to_string()))?;
@@ -701,11 +809,23 @@ impl HostConfig {
             })
             .map(|(key, _, _)| *key)
             .collect();
+        if self.section.foreign_fs_roots.is_some() {
+            keys.push("host.foreign_fs_roots");
+        }
+        if self.section.foreign_tools.is_some() {
+            keys.push("host.foreign_tools");
+        }
         if self.section.a2a.is_some() {
             keys.push("host.a2a");
         }
+        if self.section.mcp.is_some() {
+            keys.push("host.mcp");
+        }
         if self.section.remote_door.is_some() {
             keys.push("host.remote_door");
+        }
+        if self.section.reach.is_some() {
+            keys.push("host.reach");
         }
         keys
     }
@@ -733,6 +853,11 @@ impl HostConfig {
     }
 
     /// The validated `[host.tasks]` table, or its defaults when the table is absent.
+    /// The operator's `[host.foreign_fs_roots]` and `[host.foreign_tools]`.
+    pub fn foreign_grants(&self) -> &crate::foreign::config::ForeignGrants {
+        &self.foreign
+    }
+
     pub fn tasks(&self) -> &crate::host_tasks::TasksSettings {
         &self.tasks
     }
@@ -740,6 +865,12 @@ impl HostConfig {
     /// The validated `[host.a2a]` table; `None` means the Host opens no A2A listener.
     pub fn a2a(&self) -> Option<&crate::host_a2a::A2aHostConfig> {
         self.a2a.as_ref()
+    }
+
+    /// The validated `[host.mcp]` table; `None` means the Host opens no MCP listener.
+    #[cfg(feature = "online-adapters")]
+    pub fn mcp(&self) -> Option<&crate::host_mcp::McpHostConfig> {
+        self.mcp.as_ref()
     }
 
     /// The validated `[host.remote_door]` table; `None` means the Host serves no off-host door.
@@ -978,6 +1109,8 @@ fn setting(
         "budget_refusal" => Ok(section.budget_refusal.clone()),
         "publisher_pins_file" => path(&section.publisher_pins_file),
         "outbound_private" => list(&section.outbound_private),
+        "foreign_agents" => Ok(section.foreign_agents.map(|on| on.to_string())),
+        "foreign_approval_hold_ms" => scalar(&section.foreign_approval_hold_ms),
         "sso_issuers" => list(&section.sso_issuers),
         "sso_audience" => Ok(section.sso_audience.clone()),
         "sso_jwks_file" => path(&section.sso_jwks_file)?
@@ -989,6 +1122,55 @@ fn setting(
         "sso_jwks_min_refresh_secs" => scalar(&section.sso_jwks_min_refresh_secs),
         _ => Ok(None),
     }
+}
+
+/// The two foreign-agent tables. A root may not reach this Host's own file, data root, policy and pin files or
+/// archive, nor anything [`crate::foreign::config::protected_roots`] names; the same rule runs again at use.
+fn foreign_grants(
+    section: &HostSection,
+    settings: &[(&'static str, String)],
+    path: &Path,
+    env: &dyn Fn(&str) -> Option<String>,
+) -> Result<crate::foreign::config::ForeignGrants, HostConfigError> {
+    let protected = if section.foreign_fs_roots.is_some() {
+        let mut held = vec![
+            std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf()),
+            maos_audit::default_archive_dir(),
+        ];
+        for name in [
+            ENV_HOME,
+            ENV_BUDGET_POLICY_FILE,
+            ENV_PUBLISHER_PINS_FILE,
+            "MAOS_T3_IMAGE_LOCK_PATH",
+        ] {
+            held.extend(env(name).filter(|v| !v.is_empty()).map(PathBuf::from));
+            held.extend(
+                settings
+                    .iter()
+                    .filter(|(set, _)| *set == name)
+                    .map(|(_, value)| PathBuf::from(value)),
+            );
+        }
+        // Without a home the credential directories are unknown, so no root can be cleared.
+        let user_home = env("HOME")
+            .filter(|v| !v.is_empty())
+            .map(PathBuf::from)
+            .ok_or_else(|| {
+                refuse(
+                    HostConfigKind::Foreign,
+                    "[host.foreign_fs_roots] needs HOME to know the credential directories",
+                )
+            })?;
+        crate::foreign::config::protected_roots(Some(&user_home), &held)
+    } else {
+        Vec::new()
+    };
+    crate::foreign::config::ForeignGrants::admit(
+        section.foreign_fs_roots.clone(),
+        section.foreign_tools.clone(),
+        &protected,
+    )
+    .map_err(|why| refuse(HostConfigKind::Foreign, why))
 }
 
 /// The JSON a `sso_jwks_file` holds: at most 64 KiB, UTF-8, and it must parse as JSON. The
@@ -1126,6 +1308,12 @@ fn validate_setting(key: &str, value: &str) -> Result<(), HostConfigError> {
         "outbound_private" => maos_domain::outbound_declaration::Declarations::parse(value)
             .map(|_| ())
             .map_err(|why| refuse(HostConfigKind::Setting, format!("{key}: {why}"))),
+        "foreign_approval_hold_ms" => crate::foreign::config::parse_approval_hold(value)
+            .map(|_| ())
+            .map_err(|why| bad(why)),
+        "foreign_agents" if value != "true" => Err(bad(
+            "takes only true; leave it out to refuse foreign agents",
+        )),
         "sso_audience" | "sso_discovery_issuer" if value.trim().is_empty() => {
             Err(bad("must not be empty"))
         }
@@ -1261,6 +1449,9 @@ mod tests {
             HOST_TABLES,
             &[
                 ("host.a2a", Absent::Closed),
+                ("host.foreign_fs_roots", Absent::Closed),
+                ("host.foreign_tools", Absent::Closed),
+                ("host.mcp", Absent::Closed),
                 ("host.remote_door", Absent::Closed),
                 (
                     "host.tasks",
@@ -1316,6 +1507,8 @@ mod tests {
         ("budget_refusal", Absent::Warn),
         ("publisher_pins_file", Absent::Closed),
         ("outbound_private", Absent::Closed),
+        ("foreign_agents", Absent::Closed),
+        ("foreign_approval_hold_ms", Absent::Default("30000")),
         ("sso_issuers", Absent::Closed),
         ("sso_audience", Absent::Closed),
         ("sso_jwks_file", Absent::Closed),

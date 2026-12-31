@@ -23,7 +23,7 @@
 
 use std::sync::atomic::Ordering;
 
-use maos_task_store::{TaskStore, TaskView};
+use maos_task_store::{StoreError, TaskStore, TaskView};
 
 use super::{DirectedTasks, RowWrite, TaskRecord};
 
@@ -199,7 +199,8 @@ impl DirectedTasks {
         report
     }
 
-    /// Try the rows that could not be written when their task ended. A no-op unless one is owed.
+    /// Try the rows that could not be written when their task ended, and wake whoever waits for the end: it may not
+    /// have been read back then. A no-op unless a row is owed.
     pub(super) fn retry_owed_rows(&self) {
         if !self.rows_owed.swap(false, Ordering::SeqCst) {
             return;
@@ -211,6 +212,7 @@ impl DirectedTasks {
             Ok(views) => {
                 for view in &views {
                     self.journal_terminal(view);
+                    self.announce_end(view);
                 }
             }
             Err(error) => {
@@ -223,9 +225,14 @@ impl DirectedTasks {
 
     /// Append the `halt_resolved` row of every resolution that has none, and mark it.
     pub(super) fn log_halt_resolutions(&self, store: &TaskStore) {
+        let _claims = self
+            .claims
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
         let owed = match store.unlogged_halt_resolutions() {
             Ok(owed) => owed,
             Err(error) => {
+                self.rows_owed.store(true, Ordering::SeqCst);
                 eprintln!("maos: the unlogged halt resolutions could not be read ({error})");
                 return;
             }
@@ -233,7 +240,12 @@ impl DirectedTasks {
         for row in owed {
             let written = self
                 .host
-                .write_halt_resolved(&row.task_id, &row.spirit_id, &row.resolution)
+                .write_halt_resolved(
+                    &row.task_id,
+                    &row.spirit_id,
+                    &row.resolution,
+                    row.claims_retired,
+                )
                 .map_err(|error| error.to_string())
                 .and_then(|_| {
                     store
@@ -248,6 +260,27 @@ impl DirectedTasks {
                 );
             }
         }
+    }
+
+    /// Run `append`, which writes a row about `task_id`, while no claim retires. It is told whether the row may have a
+    /// claim: once the task's claims retire nothing would retire a new one, and when the task expired the claim left
+    /// behind would refuse the next start.
+    ///
+    /// # Errors
+    /// The store cannot be read or no longer holds the task; `append` was not run.
+    pub fn with_claims<T>(
+        &self,
+        task_id: &str,
+        append: impl FnOnce(bool) -> T,
+    ) -> Result<T, StoreError> {
+        let _claims = self
+            .claims
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let task = self.store()?.task(task_id)?.ok_or_else(|| {
+            StoreError::Unavailable(format!("the store does not hold task {task_id}"))
+        })?;
+        Ok(append(!task.claims_retiring && !task.claims_retired))
     }
 
     /// Retire the claims of every task that is due at the Host's clock. Ids of the tasks retired.
@@ -271,6 +304,8 @@ impl DirectedTasks {
             .filter(|view| self.retire_claims_of(store, view))
             .map(|view| view.task_id.clone())
             .collect();
+        // A resolution made while its task's claims were retiring waited for the last step.
+        self.log_halt_resolutions(store);
         // What a failed step or a busy log left pending, then what is past its time.
         let _ = self.finish_pending_erasures(store);
         match store.sweep_expired() {
@@ -284,13 +319,13 @@ impl DirectedTasks {
         retired
     }
 
-    /// Switch the pumps' periodic sweep on or off (on by default). Only a test that simulates a kill between
+    /// Switch the periodic sweep on or off (on by default). Only a test that simulates a kill between
     /// retirement steps turns it off.
     pub fn set_sweeps(&self, on: bool) {
         self.sweeps_on.store(on, Ordering::SeqCst);
     }
 
-    /// The pump's idle hook: sweep at most every [`CLAIM_SWEEP_INTERVAL_NS`], once across all pumps, in every root
+    /// The maintenance thread's sweep, at most every [`CLAIM_SWEEP_INTERVAL_NS`], in every root
     /// whose intake is open (a root with no store has no claims to retire: `sweep_claims` returns at once), so the
     /// claims of tasks a door-only root accepted retire too. A test switches it off with [`Self::set_sweeps`].
     pub(super) fn maybe_sweep(&self) {
@@ -302,18 +337,17 @@ impl DirectedTasks {
         if last != 0 && now.saturating_sub(last) < CLAIM_SWEEP_INTERVAL_NS {
             return;
         }
-        if self
-            .last_sweep_ns
-            .compare_exchange(last, now.max(1), Ordering::SeqCst, Ordering::SeqCst)
-            .is_ok()
-        {
-            let _ = self.sweep_claims();
-        }
+        self.last_sweep_ns.store(now.max(1), Ordering::SeqCst);
+        let _ = self.sweep_claims();
     }
 
     /// The three steps for one task. Each is idempotent, and each commits before the next starts, so a kill (or a
     /// refusal) after any step leaves a state the next call continues from. `true` when all three completed.
     fn retire_claims_of(&self, store: &TaskStore, view: &TaskView) -> bool {
+        let _claims = self
+            .claims
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
         let task_id = view.task_id.as_str();
         if let Err(error) = store.begin_claim_retirement(task_id) {
             eprintln!("maos: the claims of task {task_id} could not begin retiring ({error})");

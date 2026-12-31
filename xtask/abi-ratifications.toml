@@ -337,15 +337,17 @@ status = "ratified"
 covered_changes = ["MANIFEST_SCHEMA_VERSION", "LifecycleSection", "RawLifecycleSection", "TelemetrySubscription", "validate_telemetry_subscription"]
 ratified_at = "2026-11-21"
 
-# later-registry-quarantine-closure D-LRQC-04 A (operator-approved 2026-11-21) — PROPOSED (never
-# self-ratified). `[cli_wrapper]` schema 2 requires the Worker's CRL-addressable identity
+# later-registry-quarantine-closure D-LRQC-04 A (operator-approved 2026-11-21). The entry stayed `proposed` and the
+# schema shipped in v1.1.0; the operator ruled on 2026-12-31 that the status be corrected to ratified, dated at the
+# original approval. `[cli_wrapper]` schema 2 requires the Worker's CRL-addressable identity
 # (`class_name` + `class_version`); schema 1 manifests still load and cannot carry it.
 [[ratification]]
 proposal_id = "later-registry-quarantine-closure-cli-wrapper-schema-2"
 summary = "maos-spirit-abi CLI_WRAPPER_SCHEMA_VERSION = 2 (window 1..=2); [cli_wrapper] schema 2 requires class_name and class_version, schema 1 refuses them; the Worker bind carries them as a ClassSection so a signed CRL entry names the Worker; still no [class] (EManifestSchemaConflict holds)"
 adr_ref = "ADR-045,ADR-069"
-status = "proposed"
+status = "ratified"
 covered_changes = ["CLI_WRAPPER_SCHEMA_VERSION", "MAX_SUPPORTED_CLI_WRAPPER_SCHEMA_VERSION", "CliWrapperConfig::take_worker_identity", "ClassSection::for_worker"]
+ratified_at = "2026-11-21"
 
 # Story 22-9 D-22-9-04 A — operator ratified this schema contract on 2026-11-26 (rulings of
 # 2026-11-26). `[consent]` is refused below schema 9 (no degradation, as 21-9 did for
@@ -357,3 +359,15 @@ adr_ref = "ADR-045,ADR-069"
 status = "ratified"
 covered_changes = ["MANIFEST_SCHEMA_VERSION", "CONSENT_SINCE_SCHEMA", "ConsentSection::from_toml_str_at", "AdmissionRefusal::ConsentRecipientUnknown"]
 ratified_at = "2026-11-26"
+
+# Story 38.1 — the single additive bump of Epic 38. Operator ratified it on 2026-12-31, on one condition: before the
+# v1.2.0 tag, story 38.8 exercises `maos:spirit@2.5.0`'s `inference` and `tool-call` with a real guest
+# (RELEASE-HOLDS row 38-1.a). `infer-error` and `tool-error` are WIT variants, so a case added after release breaks
+# compatibility; a shape correction 38.8 finds before the tag needs a new ruling.
+[[ratification]]
+proposal_id = "38.1-manifest-10-wrapper-3-wit-2.5.0"
+summary = "MANIFEST_SCHEMA_VERSION 9→10 (container class form with [container]; [capabilities.required.inference] and .tool_call); CLI_WRAPPER_SCHEMA_VERSION 2→3 (protocol = acp with [cli_wrapper.acp]); maos:spirit 2.4.0→2.5.0 (inference and tool-call interfaces, spirit-agent world; defined, not served); ABI_VERSION unchanged"
+adr_ref = "ADR-045"
+status = "ratified"
+ratified_at = "2026-12-31"
+covered_changes = ["MANIFEST_SCHEMA_VERSION", "CLI_WRAPPER_SCHEMA_VERSION", "CONTAINER_SINCE_SCHEMA", "ACP_SINCE_WRAPPER_SCHEMA", "ContainerSection", "AcpSection", "ModelCapabilities", "AdmissionRefusal::ContainerUnsupported", "maos:spirit@2.5.0"]

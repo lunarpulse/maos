@@ -44,7 +44,7 @@
 //! stream, frames in-thread, and hands frames across a **bounded** `mpsc` to the
 //! kernel. The bridge owns the threads + their `JoinHandle`s and defines
 //! drop/shutdown order: on `Drop` it closes stdin, kills+reaps the child (no
-//! `<defunct>` zombie), then joins the readers (no orphaned threads).
+//! `<defunct>` zombie), then joins the readers (at most [`HELD_PIPE_QUIET`]).
 
 use std::io::{BufRead, BufReader, Write};
 use std::process::{Child, ChildStdin, Command, Stdio};
@@ -281,6 +281,13 @@ pub struct T3Launch {
     pub workspace: Option<std::path::PathBuf>,
 }
 
+/// How long a stream may stay silent after the child exited before the bridge stops waiting for its end: whoever
+/// still holds it is outside the child's group, and no kill reaches it.
+const HELD_PIPE_QUIET: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// How long the bridge reads on after the child exited when such a process keeps writing.
+const HELD_PIPE_LIMIT: std::time::Duration = std::time::Duration::from_secs(10);
+
 /// A message handed from an OS reader thread to the kernel over the bounded mpsc.
 #[derive(Debug)]
 enum ReaderMsg {
@@ -300,7 +307,8 @@ enum ReaderMsg {
 
 /// A live subprocess bridge: owns the child, its stdin (control channel), the
 /// reader threads, and the bounded receiver. RAII — `Drop` kills+reaps the child
-/// and joins the readers so no orphaned process or thread survives.
+/// and joins the readers, so no orphaned process survives, nor a thread unless
+/// a process outside the child's group holds a pipe open.
 #[maos_attrs::i9_exempt(
     reason = "live subprocess bridge RAII handle; owns OS resources (child \
               process, stdin control channel, reader thread JoinHandles, \
@@ -1156,6 +1164,9 @@ impl SpawnedBridge {
     /// payload). Blocks until the child closes both streams. For a long-lived
     /// streaming CLI the caller runs this on a dedicated thread; the founder-loop
     /// fixture is short-lived so the demo pumps inline.
+    ///
+    /// A process outside the child's group (one that called `setsid`, or a container runtime's own helper) may hold
+    /// the streams open after the child exited: the pump then stops at [`HELD_PIPE_QUIET`] or [`HELD_PIPE_LIMIT`].
     pub fn pump_to_journal(
         &mut self,
         journal: &TransparencyLogAdapter,
@@ -1172,16 +1183,29 @@ impl SpawnedBridge {
             .expect("pump_to_journal: rx already taken (double-pump?)");
         let tick = std::time::Duration::from_millis(100);
         let mut checked = std::time::Instant::now();
+        let (mut heard, mut exited) = (checked, None);
         while eofs < 2 {
             // A leader that exited while a descendant holds the pipes: its group dies. On elapsed
             // time, not on silence, or a descendant that keeps writing would keep itself alive.
             if checked.elapsed() >= tick {
                 checked = std::time::Instant::now();
                 if let Some(child) = self.child.as_mut() {
-                    group::reap_group(child.get(), false, false);
+                    if group::reap_group(child.get(), false, false) == Some(true) {
+                        exited.get_or_insert(checked);
+                    }
                 }
             }
-            match rx.recv_timeout(tick) {
+            if exited.is_some_and(|at: std::time::Instant| {
+                at.max(heard).elapsed() >= HELD_PIPE_QUIET || at.elapsed() >= HELD_PIPE_LIMIT
+            }) {
+                eprintln!("cli_wrapper: '{cli_name}' exited and another process holds its output open; reading stops");
+                break;
+            }
+            let message = rx.recv_timeout(tick);
+            if message.is_ok() {
+                heard = std::time::Instant::now();
+            }
+            match message {
                 Ok(ReaderMsg::Line {
                     stream,
                     line_no,
@@ -1460,7 +1484,8 @@ impl Drop for SpawnedBridge {
     fn drop(&mut self) {
         // Defined drop/shutdown order (AC1 pinned seam): close stdin, kill+reap
         // the child (no `<defunct>` zombie), then drop the receiver (unblocking
-        // any `Block`ed reader), then join the readers (no orphaned threads).
+        // any `Block`ed reader), then join the readers. A reader whose pipe a
+        // process outside the child's group holds open is left to end with it.
         self.stdin = None;
         let deadline = std::time::Instant::now() + TEARDOWN_BUDGET;
         if let Some(mut child) = self.child.take() {
@@ -1471,8 +1496,14 @@ impl Drop for SpawnedBridge {
         // the thread exits, then join. This MUST happen before joining — without
         // it, a reader blocked on tx.send() (channel full) deadlocks forever.
         self.rx.take();
+        let until = std::time::Instant::now() + HELD_PIPE_QUIET;
         for handle in self.readers.drain(..) {
-            let _ = handle.join();
+            while !handle.is_finished() && std::time::Instant::now() < until {
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+            if handle.is_finished() {
+                let _ = handle.join();
+            }
         }
     }
 }

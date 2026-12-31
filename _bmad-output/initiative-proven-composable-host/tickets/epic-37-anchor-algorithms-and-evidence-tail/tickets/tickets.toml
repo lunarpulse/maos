@@ -278,3 +278,45 @@ references = [
   "architecture — _bmad-output/initiative-proven-composable-host/arch-spine-proven-composable-host/arch-spine-proven-composable-host.md (AD-2, AD-6, SQ-3)",
 ]
 notes = ["Deferred to the next minor: OD-4b was decided no for v1.2.0 by the operator, 2026-12-25 (with OD-2 E and OD-3); the entry stays so the work is not lost. Nothing else in the epic depends on it: the witness lane, the verifier and the release journey are complete without it. Table order puts it last; its prerequisites are 37.2, 37.7 and 37.3."]
+
+[[entry]]
+id = 12
+type = "story"
+title = "A head reads as externally witnessed only when it is, and no writer moves the witness state backwards"
+description = "Closes retrospective findings F1 and F3 to F11: the online worker, the offline import and resume share one verified, monotonic attach path, and every witnessed statement rests on a verified line."
+verify = "A two-writer test cannot move a witness pointer backwards, and no surface calls a head witnessed without a line that verifies under a configured key."
+covers = ["E37-REQ-04", "E37-REQ-05", "E37-REQ-06"]
+okrs = ["OKR-2"]
+invariants = ["INV-4", "INV-5", "INV-6"]
+after = [3, 4, 5]
+risk = "high"
+references = ["retrospective — _bmad-output/initiative-proven-composable-host/tickets/epic-37-anchor-algorithms-and-evidence-tail/epic-37-anchor-algorithms-and-evidence-tail-retrospective.md (F1, F3 to F11)"]
+refine = true
+
+[[entry]]
+id = 13
+type = "story"
+title = "A broken or hostile witness delays nothing else and breaks no attempt"
+description = "Closes retrospective findings F2 and F12 to F15: each witness resolves names on its own, one attempt sends at most two requests, hostile answers are recorded as outcomes, and backoff binds exports too."
+verify = "With one witness whose name never resolves, a second witness cosigns on its interval, and a hostile answer leaves a recorded outcome and a backoff."
+covers = ["E37-REQ-05", "E37-REQ-06"]
+okrs = ["OKR-2"]
+invariants = ["INV-5", "INV-6"]
+after = [12]
+risk = "medium"
+references = ["retrospective — _bmad-output/initiative-proven-composable-host/tickets/epic-37-anchor-algorithms-and-evidence-tail/epic-37-anchor-algorithms-and-evidence-tail-retrospective.md (F2, F12 to F15)"]
+refine = true
+
+[[entry]]
+id = 14
+type = "story"
+title = "Every reader of the evidence applies the same rules"
+description = "Closes retrospective findings F16 to F21, F26 and F27: the inclusion proof, both verifiers and the CLI apply the same eligibility and algorithm rules, read the v2 audit schemas, and the journey asserts what it claims."
+verify = "An Ed25519-only note or manifest is refused wherever ML-DSA-44 is required, a v2 segment manifest and a v2 audit bundle verify, and the journey checks the proven row."
+covers = ["E37-REQ-03", "E37-REQ-07", "E37-REQ-08", "E37-REQ-09", "E37-REQ-11"]
+okrs = ["OKR-2"]
+invariants = ["INV-4", "INV-10", "INV-11"]
+after = [12]
+risk = "high"
+references = ["retrospective — _bmad-output/initiative-proven-composable-host/tickets/epic-37-anchor-algorithms-and-evidence-tail/epic-37-anchor-algorithms-and-evidence-tail-retrospective.md (F16 to F21, F26, F27)"]
+refine = true

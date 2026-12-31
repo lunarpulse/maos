@@ -6,6 +6,8 @@ members = [
     "crates/maos-a2a-core",
     "crates/maos-a2a-http",
     "crates/maos-a2a-tcp",
+    "crates/maos-reach",
+    "crates/maos-mcp-server",
     "crates/maos-acp",
     "crates/maos-audit",
     "crates/maos-bin",

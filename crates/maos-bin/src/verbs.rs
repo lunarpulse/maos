@@ -70,6 +70,7 @@ pub enum VerbName {
     Verify,
     Preflight,
     Policy,
+    A2a,
 }
 
 /// One row of the verb table.
@@ -174,6 +175,12 @@ pub const VERBS: &[Verb] = &[
         argv: "policy",
         builds: &[Build::Network],
         summary: "Analyse and approve an operator policy offline (policy approve --policy <f> --matrix <f>)",
+    },
+    Verb {
+        name: VerbName::A2a,
+        argv: "a2a",
+        builds: &[Build::Network],
+        summary: "Show or clear a peer's Agent Card floor (a2a card-floor show|reset <peer>)",
     },
 ];
 

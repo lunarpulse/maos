@@ -479,6 +479,8 @@ installed = "researcher"                    # a registry-installed Spirit
 | `budget_refusal` | `MAOS_BUDGET_REFUSAL` | `warn` or `refuse`; absent class `warn` in v1.2.0 (the one key that is not `closed` or `default`). Under `warn` a Spirit or CLI Worker with no entry in the budget policy starts, with one `budget.<subject>:unbudgeted` log row and one stderr line, and its router calls are forwarded unmetered. Under `refuse` it is refused `budget_absent` at start (before a pid exists, or before a Worker is bound) and at a router attempt. The release after v1.2.0 refuses by default. A Worker is budgeted by its `[cli_wrapper] class_name`; a schema-1 Worker has none and is unbudgeted. `refuse` needs `budget_policy_file`; an invalid or empty value refuses the boot (`host_config_setting`, exit 78). A zero `limit_micro_usd` is a budget: every router attempt of that Spirit is refused `budget_zero`. |
 | `publisher_pins_file` | `MAOS_PUBLISHER_PINS_FILE` | Path of the publisher pins file (relative to this file); absent class `closed`. An installed Spirit boots only when this root-owned file anchors its publisher key. Absent, or with no entry for the Spirit's name: that Spirit is refused `installed_publisher_unanchored` (under `maos serve` the Host is refused `host_config_installed_refused`, exit 78). A key outside the entry's list: `installed_publisher_mismatch`. A file that is not protected (owned by root, the invoking user in a debug build; no symlink; not group- or world-writable; at most 256 KiB) refuses the boot `publisher_pins_unprotected`; a file that is missing, unreadable or invalid refuses it `publisher_pins_invalid` (under `maos serve`: `host_config_setting`, exit 78). An empty path refuses the boot. The registry-root ledger `installed-pins.json` is not read at boot. See "Anchor an installed Spirit's publisher" below. |
 | `outbound_private` | `MAOS_OUTBOUND_PRIVATE` | A TOML array of `<class>=<scheme>://<host>:<port>` endpoints that may answer a private or loopback address; joined with `,` into the name, and a set variable wins. Absent class `closed`: nothing is declared, so every outbound HTTP client and raw stream admits public destinations only. Classes: `provider`, `registry`, `mcp`, `kms`, `push`, `otlp`, `a2a`, `oidc`, `siem`, `cohort`, `worker_egress`, `postgres`, `witness`. The raw-stream classes use their own scheme: `siem=tls://host:port`, `cohort=tls://addr:port`, `postgres=tcp://host:port` (the collective store's TCP host; a Unix-socket host needs none), and `worker_egress` keeps `http`/`https` (`worker_egress=http://127.0.0.1:8080` for a Worker granted a literal loopback address). A declaration admits exactly that scheme, host and port in that class (a declaration for another port, scheme, host or class admits nothing); a link-local or reserved answer stays refused even when declared. The port is mandatory (`https://host:443`, not `https://host`); a path, query, userinfo or fragment, a scheme other than `http` or `https`, an unknown class, an empty element, and `http` to anything but a literal loopback address (`127.0.0.1`, `[::1]`; `localhost` is a name, so write `http://127.0.0.1:11434`) each refuse the boot (`host_config_setting`, exit 78; under `maos run`, an error naming `MAOS_OUTBOUND_PRIVATE`) before any store opens. The refusal names the element's position and the rule, never the element. An existing per-endpoint flag (`MAOS_MCP_<S>_ALLOW_PRIVATE`, `MAOS_OTLP_ALLOW_PRIVATE`, `MAOS_KMS_ALLOW_PRIVATE`, `[host.a2a] outbound_allow_private`) keeps what it admits, and a flag together with a declaration admits both. |
+| `foreign_agents` | `MAOS_FOREIGN_AGENTS` | Only `true`. Absent: the `container` form and the ACP Worker are refused admission. |
+| `foreign_approval_hold_ms` | `MAOS_FOREIGN_APPROVAL_HOLD_MS` | 1 to 300000; absent 30000. The longest a foreign agent's request is held for an approval or an active halt. |
 | `sso_issuers` | `MAOS_SSO_ISSUERS` | A TOML array of issuer URLs; joined with `,` into the name. An element containing `,` refuses the boot. |
 | `sso_audience` | `MAOS_SSO_AUDIENCE` | The audience the operator door expects in an assertion. |
 | `sso_jwks_file` | `MAOS_SSO_JWKS` | Path of a JWKS file (relative to this file), at most 64 KiB and valid JSON; its JSON is placed in `MAOS_SSO_JWKS`. A set `MAOS_SSO_JWKS` wins. |
@@ -492,8 +494,24 @@ installed = "researcher"                    # a registry-installed Spirit
 `sso_audience`); a tuning knob is for discovery only. Any other combination refuses the boot with
 `host_config_setting`. A set variable counts as the key it stands for.
 
+**Grants to foreign agents.** Two tables, both absent by default, so nothing is granted:
+
+```toml
+[host.foreign_fs_roots]            # the names an ACP manifest lists
+project = { path = "/srv/agents/project", mode = "rw" }   # or "ro"
+
+[host.foreign_tools]               # the tools a manifest may list; "free" is the only cost class
+echo = { cost = "free" }
+```
+
+A root must be an existing directory. One that equals, contains or lies inside a protected path is refused
+`host_config_foreign`: `/proc`, `/sys`, `/dev`, `/etc`, `/run`, `/var/lib/maos`, `/var/log/maos`, the credential and
+state directories of the user's home, and this Host's own file, data root, archive, budget policy file and publisher
+pins file. The directory `maos` runs from and the image lock are protected too, a root may not lie inside a writable
+root, and a root that later resolves elsewhere is refused at admission. `HOME` must be set.
+
 **What an absent key means.** Each key has one class in `host_config::HOST_SETTINGS`: `closed` (absent leaves the
-guarded capability off or refusing: `door_bind`, `budget_policy_file`, `publisher_pins_file`, `outbound_private`, `sso_issuers`, `sso_audience`,
+guarded capability off or refusing: `door_bind`, `budget_policy_file`, `publisher_pins_file`, `outbound_private`, `foreign_agents`, `sso_issuers`, `sso_audience`,
 `sso_jwks_file`, `sso_discovery_issuer`), `default` (a documented default that opens no control: the rest) or
 `warn` (only `budget_refusal`: absent, an unbudgeted Spirit starts with a logged warning; v1.2.0 only).
 
@@ -659,6 +677,47 @@ tls_key = "tls/door.key"          # a private regular file: not a symlink, mode 
   `single-bearer`.
 - `maos verify --offline` leg `claim.hole2.operator` re-derives the refusals (bearer 400, no assertion 401) over a loopback
   scratch listener.
+
+### Let an MCP client run a task (`[host.mcp]`)
+
+An MCP client (protocol revision `2026-07-28`, with the `io.modelcontextprotocol/tasks` extension) can give one text task
+to an exposed Spirit and poll it. Absent table: no listener.
+
+```toml
+[host.mcp]
+bind = "0.0.0.0:8444"
+public_url = "https://host.example:8444"     # an origin; the server is <public_url>/mcp
+tls_cert = "tls/server.pem"                  # relative to the Host file
+tls_key = "tls/server.key"                   # a private file (0600)
+
+[[host.mcp.expose]]
+alias = "writer"                             # what a caller names
+spirit = "mira"
+
+[[host.mcp.client]]                          # nobody else is admitted
+name = "acme"                                # not also an A2A peer name
+issuer = "https://idp.example"
+subject = "agent-7"
+# client_id = "cli-1"                        # pins the token's `azp` or `client_id`
+aliases = ["writer"]
+intents = ["mcp-task:run", "mcp-task:read"]
+
+[host.mcp.jwks]                              # optional; an issuer with no entry is read through OIDC discovery
+"https://idp.example" = "idp.jwks.json"
+```
+
+- **Token.** A bearer whose `aud` is `<public_url>/mcp` (or `audience`), RS256 or ES256. Its scopes are the `scope`
+  string, else `scp` (a string or an array): `maos.task.run` to run, `maos.task.read` to read. A right needs the scope
+  and the grant. `GET <public_url>/.well-known/oauth-protected-resource/mcp` names the issuers.
+- **The tool** is `maos.run_task` (`agent`, `text`). The client's code, not the model, puts a key of 16 to 128 characters
+  of `A-Za-z0-9._~:-` in `params._meta["maos.reach/idempotency-key"]`; a retry with the same key names the same task.
+- **Held tasks** read `input_required`. Only the Host's operator releases them: `tasks/update` and `tasks/cancel` are
+  acknowledged, recorded once per task (`task.<id>:caller_input_ignored`, `task.<id>:cancel_ignored`) and change nothing.
+- **Browsers.** A request with an `Origin` header is refused unless `allowed_origins` lists it (default: none).
+- **Limits** (`[host.mcp.limits]`): `connections`, `caller_in_flight`, `rate_per_sec`, `rate_burst`, `caller_queued`,
+  `host_queued`.
+- A shape error refuses the boot with `host_config_mcp`.
+- **Not offered:** streams, notifications, `tasks/list`, resources, prompts, sampling, cancellation.
 
 ### Anchor an installed Spirit's publisher
 

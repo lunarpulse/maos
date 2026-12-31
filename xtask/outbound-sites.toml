@@ -40,6 +40,16 @@ dep = "hyper-util"
 reason = "the A2A HTTP listener's server runtime (`tokio` feature); no client builder is used (the scanner finds none)"
 
 [[dependent]]
+crate = "maos-mcp-server"
+dep = "hyper"
+reason = "the MCP face's server (features `server`, `http1`); no client builder is used (the scanner finds none)"
+
+[[dependent]]
+crate = "maos-mcp-server"
+dep = "hyper-util"
+reason = "the MCP face's IO adapter (`tokio` feature); no client builder is used (the scanner finds none)"
+
+[[dependent]]
 crate = "maos-cli"
 dep = "tokio-postgres"
 reason = "`maos migrate` target connection (operator tool)"
