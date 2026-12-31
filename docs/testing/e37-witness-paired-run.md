@@ -79,6 +79,14 @@ Median paired regression; a positive figure is a cost.
 log appends beside the evidence cycle and dispatches no task. PR #99 (Epic 43, A2 and A3) adds one small log record to
 each task dispatch; that cost is outside this measurement whichever build is used, and no figure here may be quoted for it.
 
+**Machine under review (2026-12-31).** The operator asked to move the run off the workstation, because other dev containers
+keep it busy. Two virtual machines on one Xeon E5-2678 v3 server were tried and not used. Their CPU is quiet (steal
+0.01%), but not their disk: six identical runs without the cycle (`run --rows 40000`) committed 111 to 641 rows a second
+with a P99 of 9 to 366 ms. After about 70 s of sustained synchronous writes the disk stalls for about 30 s; at 10 writes
+a second it did not in 8 minutes. The two machines slow down together, so they appear to share the disk. A candidate
+machine must pass this repeat test before any session. If the machine changes, all eight conditions are run on the new
+one and the two sessions above stay as information.
+
 Owed: `answers-2s`, `never-answers`, `refuses`, `name-never-resolves`, `always-409`, `one-of-two-black-holed`, and the
 plant run.
 
