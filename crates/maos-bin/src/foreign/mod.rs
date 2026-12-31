@@ -1,4 +1,6 @@
 //! Hosting an agent that is not a MAOS Spirit (Epic 38): the `container` form and the ACP Worker.
+#[cfg(all(feature = "network", unix))]
+pub mod acp;
 pub mod config;
 #[cfg(feature = "network")]
 pub mod gate;

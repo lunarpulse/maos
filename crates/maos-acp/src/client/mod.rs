@@ -385,6 +385,13 @@ impl<T: Transport, H: AcpHost> Client<T, H> {
         }
     }
 
+    /// Number the calls from `first`: an agent can only answer `initialize` by returning what it was sent.
+    #[must_use]
+    pub fn starting_at(mut self, first: u32) -> Self {
+        self.next = u64::from(first);
+        self
+    }
+
     /// Record why the run ends, and end it.
     fn end<U>(&mut self, code: &'static str) -> Result<U, Ended> {
         let _ = self.host.record(Event::ProtocolError { code });

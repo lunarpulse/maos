@@ -68,6 +68,7 @@ const ENV_PUBLISHER_PINS_FILE: &str = crate::publisher_trust::FILE_ENV;
 const ENV_OUTBOUND_PRIVATE: &str = crate::outbound_io::DECLARATIONS_ENV;
 const ENV_FOREIGN_AGENTS: &str = crate::foreign::config::AGENTS_ENV;
 const ENV_FOREIGN_APPROVAL_HOLD: &str = crate::foreign::config::APPROVAL_HOLD_ENV;
+const ENV_FOREIGN_ACP_PERMISSION: &str = crate::foreign::config::ACP_PERMISSION_ENV;
 const ENV_SSO_ISSUERS: &str = "MAOS_SSO_ISSUERS";
 const ENV_SSO_AUDIENCE: &str = "MAOS_SSO_AUDIENCE";
 const ENV_SSO_JWKS: &str = "MAOS_SSO_JWKS";
@@ -185,6 +186,12 @@ pub const HOST_SETTINGS: &[(&str, &str, Absent)] = &[
         "foreign_approval_hold_ms",
         ENV_FOREIGN_APPROVAL_HOLD,
         Absent::Default("30000"),
+    ),
+    // E38 38.6: how a foreign agent's permission requests are answered.
+    (
+        "foreign_acp_permission",
+        ENV_FOREIGN_ACP_PERMISSION,
+        Absent::Default("reject"),
     ),
     ("sso_issuers", ENV_SSO_ISSUERS, Absent::Closed),
     ("sso_audience", ENV_SSO_AUDIENCE, Absent::Closed),
@@ -311,6 +318,7 @@ struct HostSection {
     outbound_private: Option<SettingValue>,
     foreign_agents: Option<bool>,
     foreign_approval_hold_ms: Option<SettingValue>,
+    foreign_acp_permission: Option<String>,
     /// Story 38.2 — `[host.foreign_fs_roots]` and `[host.foreign_tools]`, the operator's grants to foreign agents
     /// ([`crate::foreign::config::ForeignGrants`]). Tables carry no `MAOS_*` name. Absent: nothing granted.
     #[serde(default)]
@@ -428,6 +436,8 @@ const SETTING_CLASS: &[(&str, bool)] = &[
     ("foreign_agents", true),
     // The store's own window bounds it; a longer hold releases nothing by itself.
     ("foreign_approval_hold_ms", false),
+    // `allow_once` and `ask` let an agent use tools inside its sandbox.
+    ("foreign_acp_permission", true),
     ("sso_issuers", true),
     ("sso_audience", true),
     ("sso_jwks_file", true),
@@ -1111,6 +1121,7 @@ fn setting(
         "outbound_private" => list(&section.outbound_private),
         "foreign_agents" => Ok(section.foreign_agents.map(|on| on.to_string())),
         "foreign_approval_hold_ms" => scalar(&section.foreign_approval_hold_ms),
+        "foreign_acp_permission" => Ok(section.foreign_acp_permission.clone()),
         "sso_issuers" => list(&section.sso_issuers),
         "sso_audience" => Ok(section.sso_audience.clone()),
         "sso_jwks_file" => path(&section.sso_jwks_file)?
@@ -1311,6 +1322,9 @@ fn validate_setting(key: &str, value: &str) -> Result<(), HostConfigError> {
         "foreign_approval_hold_ms" => crate::foreign::config::parse_approval_hold(value)
             .map(|_| ())
             .map_err(|why| bad(why)),
+        "foreign_acp_permission" if !matches!(value, "reject" | "allow_once" | "ask") => {
+            Err(bad("takes reject, allow_once or ask"))
+        }
         "foreign_agents" if value != "true" => Err(bad(
             "takes only true; leave it out to refuse foreign agents",
         )),
@@ -1509,6 +1523,7 @@ mod tests {
         ("outbound_private", Absent::Closed),
         ("foreign_agents", Absent::Closed),
         ("foreign_approval_hold_ms", Absent::Default("30000")),
+        ("foreign_acp_permission", Absent::Default("reject")),
         ("sso_issuers", Absent::Closed),
         ("sso_audience", Absent::Closed),
         ("sso_jwks_file", Absent::Closed),

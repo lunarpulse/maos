@@ -129,6 +129,14 @@ pub struct ForeignRun {
 }
 
 impl ForeignRun {
+    pub(super) fn log(&self) -> Arc<TransparencyLogAdapter> {
+        Arc::clone(&self.log)
+    }
+
+    pub(super) fn spirit_pid(&self) -> u32 {
+        self.spirit_pid
+    }
+
     /// The container's custody: what confirms an exit, and what kills.
     #[must_use]
     pub fn terminal(&self) -> Option<&Arc<ContainerTerminal>> {

@@ -17,8 +17,10 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use maos_acp::client::Stop;
 use maos_bin::egress::{worker_outbound_over, EgressHandle, Metering};
 use maos_bin::egress_usage::ProviderKind;
+use maos_bin::foreign::acp::{client, Policy};
 use maos_bin::foreign::gate::{ForeignLaunchArtifact, SHIM};
 use maos_bin::foreign::launch::{
     launch_with, ForeignRun, LaunchDeps, Placement, Provider, CODE_EXECUTABLE, CODE_SHIM_DIGEST,
@@ -132,6 +134,23 @@ printf 'POST /v1/chat/completions HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer a
 head -n 1 <&3 | tr -d '\r'
 read -r d"#;
 
+/// An agent that speaks ACP: it answers each call with the id it was given, asks one permission during the turn
+/// and puts a marker into everything it says.
+const ACP_AGENT: &str = r#"while read -r line; do
+[[ $line =~ \"id\":([0-9]+) ]] && id=${BASH_REMATCH[1]}
+r() { printf '{"jsonrpc":"2.0","id":%s,"result":%s}\n' "$1" "$2"; }
+case $line in
+*'"method":"initialize"'*) r $id '{"protocolVersion":1}' ;;
+*'"method":"session/new"'*) r $id '{"sessionId":"s"}' ;;
+*'"method":"session/close"'*) r $id '{}' ;;
+*'"method":"session/prompt"'*) turn=$id
+printf '{"jsonrpc":"2.0","method":"session/update","params":{"update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"MARKER-answer"}}}}\n'
+echo MARKER-stderr >&2
+printf '{"jsonrpc":"2.0","id":500,"method":"session/request_permission","params":{"toolCall":{"toolCallId":"MARKER-call"},"options":[{"optionId":"MARKER-no","kind":"reject_once"}]}}\n' ;;
+*MARKER-no*) r $turn '{"stopReason":"end_turn"}' ;;
+esac
+done"#;
+
 struct Case {
     host: Host,
     artifact: Box<ForeignLaunchArtifact>,
@@ -149,10 +168,14 @@ struct Case {
 
 impl Case {
     fn new() -> Self {
+        Self::of(AGENT)
+    }
+
+    fn of(script_text: &str) -> Self {
         let mut host = Host::new();
         let (destination, seen) = provider();
         let roots = host.path("roots");
-        let agent = AGENT.replace("ROOTS", &roots.display().to_string());
+        let agent = script_text.replace("ROOTS", &roots.display().to_string());
         // The script is a file the fixture agent is told to read: an argument may be at most 256 bytes.
         let script = host.path("agent.sh");
         std::fs::write(&script, agent).unwrap();
@@ -415,4 +438,46 @@ fn run_case() {
         .rows()
         .iter()
         .any(|(intent, _)| intent == &format!("foreign.{run_id}:stopped")));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_launched_agent_holds_a_protocol_session_and_only_closed_values_are_journaled() {
+    tokio::task::spawn_blocking(session_case).await.unwrap();
+}
+
+fn session_case() {
+    maos_kernel_core::capability::cap_tokens::init_monotonic_base();
+    let case = Case::of(ACP_AGENT);
+    let run = case.launch(&case.artifact, None).expect("the run starts");
+    let mut client = client(&run, Policy::default(), None, Duration::from_secs(5));
+    client.initialize(true, true).expect("initialize");
+    let session = client.new_session().expect("session");
+    let turn = client
+        .prompt(&session, "a task", Duration::from_secs(20))
+        .expect("turn");
+    assert_eq!(turn.stop, Some(Stop::EndTurn));
+    assert_eq!(turn.answer, "MARKER-answer");
+    client.close(session).expect("close");
+
+    let rows = case.rows();
+    let nouns: Vec<&str> = rows
+        .iter()
+        .filter_map(|(intent, _)| intent.strip_prefix(&format!("foreign.{}:", run.run_id)))
+        .filter(|noun| noun.starts_with("acp."))
+        .collect();
+    assert_eq!(
+        nouns,
+        [
+            "acp.initialized",
+            "acp.session_started",
+            "acp.prompt_sent",
+            "acp.permission",
+            "acp.update_counts",
+            "acp.stop_reason",
+        ]
+    );
+    for (intent, payload) in &rows {
+        assert!(!payload.contains("MARKER"), "{intent}: {payload}");
+    }
+    assert!(run.stop());
 }
