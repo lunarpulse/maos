@@ -49,9 +49,30 @@ pub struct Operation<'a> {
     pub body: &'a [u8],
     /// The length of the request path: what a row may say about it.
     pub path_len: usize,
+    /// Set once the proxy is stopping: a gate that makes a request wait gives up then. Not part of the permit.
+    pub stopping: &'a AtomicBool,
 }
 
 impl Operation<'_> {
+    /// What an approval is bound to: the destination, method, head and body, without the run or the sequence, so
+    /// an approval asked for one request can never release another that differs in any of them.
+    #[must_use]
+    pub fn content_digest(&self) -> String {
+        let mut hash = Sha256::new();
+        for part in [
+            self.scheme.as_bytes(),
+            self.destination.host.as_bytes(),
+            &self.destination.port.to_be_bytes(),
+            self.method.as_bytes(),
+            &Sha256::digest(self.head),
+            &Sha256::digest(self.body),
+        ] {
+            hash.update((part.len() as u64).to_be_bytes());
+            hash.update(part);
+        }
+        hex::encode(hash.finalize())
+    }
+
     fn digest(&self, run_id: &str, seq: u64, operation_id: &[u8; 16]) -> [u8; 32] {
         let mut hash = Sha256::new();
         // Every variable part is preceded by its length, so no two requests share an encoding.

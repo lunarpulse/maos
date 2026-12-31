@@ -9,6 +9,37 @@ use serde::Deserialize;
 /// `foreign_agents`: whether the two foreign forms are admitted at all. Absent: they are refused.
 pub const AGENTS_ENV: &str = "MAOS_FOREIGN_AGENTS";
 
+/// `foreign_approval_hold_ms`: the longest a request is held. Absent: 30 s.
+pub const APPROVAL_HOLD_ENV: &str = "MAOS_FOREIGN_APPROVAL_HOLD_MS";
+/// The approval store's own window: a longer hold could never be released.
+const MOST_HOLD_MS: u64 = 300_000;
+const DEFAULT_HOLD_MS: u64 = 30_000;
+
+/// # Errors
+/// The rule a value breaks.
+pub fn parse_approval_hold(value: &str) -> Result<std::time::Duration, &'static str> {
+    value
+        .parse()
+        .ok()
+        .filter(|ms| (1..=MOST_HOLD_MS).contains(ms))
+        .map(std::time::Duration::from_millis)
+        .ok_or("takes a whole number of milliseconds from 1 to 300000")
+}
+
+/// The running Host's hold window.
+///
+/// # Errors
+/// A set value out of range.
+pub fn approval_hold() -> Result<std::time::Duration, &'static str> {
+    match std::env::var(APPROVAL_HOLD_ENV) {
+        Ok(value) => parse_approval_hold(&value),
+        Err(std::env::VarError::NotPresent) => {
+            Ok(std::time::Duration::from_millis(DEFAULT_HOLD_MS))
+        }
+        Err(std::env::VarError::NotUnicode(_)) => Err("is not text"),
+    }
+}
+
 /// Directories of the user's home that hold credentials or Host state.
 const HOME_PROTECTED: [&str; 14] = [
     ".maos",

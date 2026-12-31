@@ -1,240 +1,33 @@
 #![cfg(all(target_os = "linux", feature = "network"))]
 #![forbid(unsafe_code)]
 
-//! Story 38.3 — the Host's gate behind a real foreign proxy: the kernel's policy table and halt registry decide,
-//! the Transparency Log records, and a loopback upstream counts what actually arrived.
+//! Story 38.3 — the Host's gate behind a real foreign proxy decides every request and records what became of it.
 
-use std::io::{Read, Write};
-use std::net::TcpListener;
-use std::os::unix::fs::PermissionsExt;
-use std::os::unix::net::UnixStream;
-use std::path::Path;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::Arc;
-use std::time::Duration;
+#[path = "support/foreign_gate_38.rs"]
+mod rig;
 
-use maos_bin::foreign::operation_gate::{HostGate, RunAuthority};
-use maos_domain::frame::EpistemicHaltPayload;
-use maos_domain::halt::{HaltId, HaltState};
-use maos_domain::host_grant::EgressDestination;
-use maos_domain::invariants::i1::Scope;
-use maos_domain::invariants::i9::SandboxTier;
-use maos_domain::outbound::{OutboundPolicy, ResolveFailed, ResolveHost, StreamPolicy};
-use maos_egress::{Allowlist, BearerTable, ForeignConfig, ForeignProfile, Limits, ProxyGuard};
-use maos_kernel_core::capability::cap_policy::decision::{ApprovalClass, TrustTier};
-use maos_kernel_core::capability::cap_policy::{
-    ManifestCapabilityScope, PolicyTable, PolicyTableInner,
-};
-use maos_kernel_core::halt::{HaltRegistry, PendingHaltMetadata};
-use maos_kernel_core::iac::transparency_log::{FrameFilter, TransparencyLogAdapter};
-
-const PID: u32 = 41;
-const MARKER: &str = "secret-marker-7f3a";
-
-struct Literal;
-
-impl ResolveHost for Literal {
-    fn resolve(&self, host: &str, _: u16) -> Result<Vec<std::net::IpAddr>, ResolveFailed> {
-        host.parse().map(|ip| vec![ip]).map_err(|_| ResolveFailed)
-    }
-}
-
-/// A loopback upstream that counts the requests that reached it.
-fn upstream() -> (EgressDestination, Arc<AtomicUsize>) {
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    let destination = format!("127.0.0.1:{}", listener.local_addr().unwrap().port())
-        .try_into()
-        .unwrap();
-    let arrived: Arc<AtomicUsize> = Arc::default();
-    let count = Arc::clone(&arrived);
-    std::thread::spawn(move || {
-        for stream in listener.incoming() {
-            let Ok(mut stream) = stream else { break };
-            let mut buffer = [0u8; 4096];
-            if stream.read(&mut buffer).is_ok_and(|read| read > 0) {
-                count.fetch_add(1, Ordering::SeqCst);
-                let _ = stream.write_all(
-                    b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok",
-                );
-            }
-        }
-    });
-    (destination, arrived)
-}
-
-/// How one run is set up.
-struct Case {
-    declared: bool,
-    admitted: bool,
-    approval: bool,
-    halted: bool,
-    live: bool,
-    log_read_only: bool,
-}
-
-impl Default for Case {
-    fn default() -> Self {
-        Self {
-            declared: true,
-            admitted: true,
-            approval: false,
-            halted: false,
-            live: true,
-            log_read_only: false,
-        }
-    }
-}
+use rig::{Case, Rig, MARKER};
 
 struct Ran {
     reply: String,
     arrived: usize,
-    /// `(intent, fields)` of every operation row.
     rows: Vec<(String, serde_json::Value)>,
 }
 
 fn run(case: &Case) -> Ran {
-    let dir = tempfile::tempdir().unwrap();
-    std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
-    let path = dir.path().join("log.sqlite");
-    let writer = TransparencyLogAdapter::open(&path, 1).unwrap();
-    let log = Arc::new(if case.log_read_only {
-        TransparencyLogAdapter::open_read_only(&path).unwrap()
-    } else {
-        writer
-    });
-    let (destination, arrived) = upstream();
-
-    let policy = Arc::new(PolicyTable::new());
-    let mut inner = PolicyTableInner::default();
-    inner
-        .trust_tier_floor
-        .insert(TrustTier::Verified, SandboxTier::T0);
-    if case.admitted {
-        inner.manifest_scopes.insert(
-            PID,
-            ManifestCapabilityScope {
-                scopes: vec![Scope::NetHttps {
-                    domain: destination.host.clone(),
-                }],
-                declared_tier: SandboxTier::T3,
-                trust_tier: TrustTier::Verified,
-            },
-        );
-    }
-    if case.approval {
-        inner
-            .operator_policy
-            .per_capability_approval
-            .insert("net.https".into(), ApprovalClass::Interactive);
-    }
-    policy.update(inner);
-
-    let halts = Arc::new(HaltRegistry::new());
-    if case.halted {
-        halts
-            .insert_pending_with_metadata(
-                HaltId::new("halt-1").unwrap(),
-                HaltState::PendingResolution,
-                PendingHaltMetadata {
-                    spirit_pid: PID,
-                    spirit_id: "agent".into(),
-                    payload: EpistemicHaltPayload {
-                        halt_id: "halt-1".into(),
-                        tag: "test".into(),
-                        value: 0.0,
-                        threshold: None,
-                        policy_id: String::new(),
-                        derived_from: String::new(),
-                    },
-                    fired_ns: 0,
-                },
-            )
-            .unwrap();
-    }
-    let gate = Arc::new(HostGate::new(RunAuthority {
-        run_id: "r1".into(),
-        spirit_pid: PID,
-        log: Arc::clone(&log),
-        policy,
-        halts,
-        live: Arc::new(AtomicBool::new(case.live)),
-        scope: if case.declared {
-            vec![destination.clone()]
-        } else {
-            Vec::new()
-        },
-        witnesses: Vec::new(),
-    }));
-
-    let table = Arc::new(BearerTable::default());
-    let allowed = std::slice::from_ref(&destination);
-    let bearer = table
-        .mint(
-            PID,
-            "agent",
-            Arc::new(Allowlist::intersect(allowed, allowed)),
-            Duration::from_secs(60),
-        )
-        .unwrap();
-    let mut proxy = ProxyGuard::bind_foreign(
-        dir.path(),
-        ForeignConfig {
-            spirit_pid: PID,
-            spirit_id: "agent".into(),
-            table,
-            usage: None,
-            limits: Limits::default(),
-            outbound: StreamPolicy::new(
-                OutboundPolicy::strict().allow_loopback_http(),
-                Arc::new(Literal),
-            ),
-        },
-        ForeignProfile::new(gate, Vec::new()),
-    )
-    .unwrap();
-    let reply = send(proxy.socket_path(), &destination, &bearer);
-    // A proxy that could not record a refusal latches, and says so when it stops.
-    assert_eq!(proxy.stop_and_join().is_err(), case.log_read_only);
-
-    let rows = TransparencyLogAdapter::open_read_only(&path)
-        .unwrap()
-        .query_frames(FrameFilter::default())
-        .unwrap()
-        .into_iter()
-        .filter(|row| row.intent.starts_with("foreign."))
-        .map(|row| {
-            (
-                row.intent,
-                serde_json::from_slice(&row.payload_redacted).unwrap(),
-            )
-        })
-        .collect();
-    Ran {
+    let rig = Rig::new(case);
+    let reply = rig.post("").join().unwrap();
+    let ran = Ran {
         reply,
-        arrived: arrived.load(Ordering::SeqCst),
-        rows,
-    }
+        arrived: rig.arrived(),
+        rows: rig.rows(),
+    };
+    rig.stop();
+    ran
 }
 
-/// A POST whose path, header and body all carry the marker.
-fn send(socket: &Path, destination: &EgressDestination, bearer: &str) -> String {
-    let mut socket = UnixStream::connect(socket).unwrap();
-    socket
-        .set_read_timeout(Some(Duration::from_secs(5)))
-        .unwrap();
-    write!(
-        socket,
-        "POST /{destination}/{MARKER}?q={MARKER} HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer {bearer}\r\nX-Note: {MARKER}\r\nContent-Length: {}\r\n\r\n{MARKER}",
-        MARKER.len()
-    )
-    .unwrap();
-    let mut reply = String::new();
-    let _ = socket.read_to_string(&mut reply);
-    reply
-}
-
-fn no_row_holds_agent_text(ran: &Ran) {
-    for (intent, fields) in &ran.rows {
+fn no_row_holds_agent_text(rows: &[(String, serde_json::Value)]) {
+    for (intent, fields) in rows {
         let text = format!("{intent} {fields}");
         assert!(!text.contains(MARKER), "{text}");
     }
@@ -266,11 +59,11 @@ fn an_allowed_request_is_decided_dispatched_and_settled_under_one_operation_id()
         .as_str()
         .unwrap()
         .starts_with("127.0.0.1:"));
-    no_row_holds_agent_text(&ran);
+    no_row_holds_agent_text(&ran.rows);
 }
 
 #[test]
-fn each_refusal_has_its_code_reaches_nothing_and_leaves_one_row() {
+fn each_refusal_has_its_code_reaches_nothing_and_leaves_one_refusing_row() {
     for (case, code) in [
         (
             Case {
@@ -295,14 +88,8 @@ fn each_refusal_has_its_code_reaches_nothing_and_leaves_one_row() {
         ),
         (
             Case {
-                halted: true,
-                ..Case::default()
-            },
-            "foreign_halt_active",
-        ),
-        (
-            Case {
                 approval: true,
+                store: false,
                 ..Case::default()
             },
             "foreign_approval_required",
@@ -315,10 +102,17 @@ fn each_refusal_has_its_code_reaches_nothing_and_leaves_one_row() {
             ran.reply
         );
         assert_eq!(ran.arrived, 0, "{code}");
-        assert_eq!(ran.rows.len(), 1, "{code}: {:?}", ran.rows);
-        assert_eq!(ran.rows[0].0, "foreign.r1.op.1:refused");
-        assert_eq!(ran.rows[0].1["code"], code);
-        no_row_holds_agent_text(&ran);
+        let (intent, row) = ran.rows.last().unwrap();
+        assert_eq!(intent, "foreign.r1.op.1:refused", "{code}: {:?}", ran.rows);
+        assert_eq!(row["code"], code);
+        assert_eq!(
+            ran.rows
+                .iter()
+                .filter(|(i, _)| i.ends_with(":refused"))
+                .count(),
+            1
+        );
+        no_row_holds_agent_text(&ran.rows);
     }
 }
 
@@ -327,9 +121,14 @@ fn each_refusal_has_its_code_reaches_nothing_and_leaves_one_row() {
 fn an_unwritable_log_sends_nothing() {
     let ran = run(&Case {
         log_read_only: true,
+        store: false,
         ..Case::default()
     });
     assert_eq!(ran.arrived, 0);
-    assert!(!ran.reply.starts_with("HTTP/1.1 200"), "{}", ran.reply);
+    assert!(
+        ran.reply.ends_with("foreign_log_unavailable"),
+        "{}",
+        ran.reply
+    );
     assert!(ran.rows.is_empty(), "{:?}", ran.rows);
 }

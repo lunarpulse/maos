@@ -406,6 +406,7 @@ fn a_permit_admits_one_send_of_exactly_what_was_decided() {
         credentialed: true,
         body: b"{\"n\":1}",
         path_len: 3,
+        stopping: &std::sync::atomic::AtomicBool::new(false),
     };
     let permit = || Permit::issue("run-1", 1, [9; 16], &decided);
     let once = permit();

@@ -1081,6 +1081,7 @@ fn handle_connection(
             credentialed: !matches!(credential, Credential::None),
             body: &body,
             path_len: head.path.len(),
+            stopping: &shared.stop,
         };
         let permit = match profile.gate.decide(&operation) {
             Ok(permit) => permit,

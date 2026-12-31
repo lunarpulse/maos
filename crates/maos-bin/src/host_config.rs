@@ -67,6 +67,7 @@ const ENV_BUDGET_REFUSAL: &str = crate::budget_gate::REFUSAL_ENV;
 const ENV_PUBLISHER_PINS_FILE: &str = crate::publisher_trust::FILE_ENV;
 const ENV_OUTBOUND_PRIVATE: &str = crate::outbound_io::DECLARATIONS_ENV;
 const ENV_FOREIGN_AGENTS: &str = crate::foreign::config::AGENTS_ENV;
+const ENV_FOREIGN_APPROVAL_HOLD: &str = crate::foreign::config::APPROVAL_HOLD_ENV;
 const ENV_SSO_ISSUERS: &str = "MAOS_SSO_ISSUERS";
 const ENV_SSO_AUDIENCE: &str = "MAOS_SSO_AUDIENCE";
 const ENV_SSO_JWKS: &str = "MAOS_SSO_JWKS";
@@ -179,6 +180,12 @@ pub const HOST_SETTINGS: &[(&str, &str, Absent)] = &[
     ("outbound_private", ENV_OUTBOUND_PRIVATE, Absent::Closed),
     // E38: absent, the `container` form and the ACP Worker are refused admission.
     ("foreign_agents", ENV_FOREIGN_AGENTS, Absent::Closed),
+    // E38 38.4: the longest a foreign request is held for an approval or a halt.
+    (
+        "foreign_approval_hold_ms",
+        ENV_FOREIGN_APPROVAL_HOLD,
+        Absent::Default("30000"),
+    ),
     ("sso_issuers", ENV_SSO_ISSUERS, Absent::Closed),
     ("sso_audience", ENV_SSO_AUDIENCE, Absent::Closed),
     ("sso_jwks_file", ENV_SSO_JWKS, Absent::Closed),
@@ -303,6 +310,7 @@ struct HostSection {
     publisher_pins_file: Option<String>,
     outbound_private: Option<SettingValue>,
     foreign_agents: Option<bool>,
+    foreign_approval_hold_ms: Option<SettingValue>,
     /// Story 38.2 — `[host.foreign_fs_roots]` and `[host.foreign_tools]`, the operator's grants to foreign agents
     /// ([`crate::foreign::config::ForeignGrants`]). Tables carry no `MAOS_*` name. Absent: nothing granted.
     #[serde(default)]
@@ -418,6 +426,8 @@ const SETTING_CLASS: &[(&str, bool)] = &[
     ("publisher_pins_file", true),
     ("outbound_private", true),
     ("foreign_agents", true),
+    // The store's own window bounds it; a longer hold releases nothing by itself.
+    ("foreign_approval_hold_ms", false),
     ("sso_issuers", true),
     ("sso_audience", true),
     ("sso_jwks_file", true),
@@ -1100,6 +1110,7 @@ fn setting(
         "publisher_pins_file" => path(&section.publisher_pins_file),
         "outbound_private" => list(&section.outbound_private),
         "foreign_agents" => Ok(section.foreign_agents.map(|on| on.to_string())),
+        "foreign_approval_hold_ms" => scalar(&section.foreign_approval_hold_ms),
         "sso_issuers" => list(&section.sso_issuers),
         "sso_audience" => Ok(section.sso_audience.clone()),
         "sso_jwks_file" => path(&section.sso_jwks_file)?
@@ -1297,6 +1308,9 @@ fn validate_setting(key: &str, value: &str) -> Result<(), HostConfigError> {
         "outbound_private" => maos_domain::outbound_declaration::Declarations::parse(value)
             .map(|_| ())
             .map_err(|why| refuse(HostConfigKind::Setting, format!("{key}: {why}"))),
+        "foreign_approval_hold_ms" => crate::foreign::config::parse_approval_hold(value)
+            .map(|_| ())
+            .map_err(|why| bad(why)),
         "foreign_agents" if value != "true" => Err(bad(
             "takes only true; leave it out to refuse foreign agents",
         )),
@@ -1494,6 +1508,7 @@ mod tests {
         ("publisher_pins_file", Absent::Closed),
         ("outbound_private", Absent::Closed),
         ("foreign_agents", Absent::Closed),
+        ("foreign_approval_hold_ms", Absent::Default("30000")),
         ("sso_issuers", Absent::Closed),
         ("sso_audience", Absent::Closed),
         ("sso_jwks_file", Absent::Closed),

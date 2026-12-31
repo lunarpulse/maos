@@ -3,17 +3,23 @@
 //! path, a query, a header or a body.
 //!
 //! Order: the run is live, the authority is declared, policy allows it, no halt is active, no approval is required,
-//! the decision is in the log. Only then does a permit exist. A halt or a required approval refuses at once; Story
-//! 38.4 turns those two into holds.
+//! the decision is in the log. Only then does a permit exist.
+//!
+//! Story 38.4: a halt, or a required approval, holds the request. The agent's connection stays open and nothing is
+//! opened upstream while [`HostGate::decide`] waits; on a resolution the request is decided again from the top. A
+//! hold ends in a refusal on denial, expiry, a lost approval store, an ended turn or a stopped run.
 // maos-control: foreign_operation_gate
+// maos-control: foreign_hold
 use std::collections::BTreeMap;
 use std::io;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
+use std::time::{Duration, Instant};
 
+use maos_domain::approval_hold::{ApprovalGate, ApprovalRequest};
 use maos_domain::halt::HaltState;
 use maos_domain::host_grant::EgressDestination;
-use maos_domain::invariants::i1::Scope;
+use maos_domain::invariants::i1::{IntentClass, Scope};
 use maos_egress::foreign::operation_id_text;
 use maos_egress::{GateRefusal, Operation, OperationGate, Permit, StreamEnd};
 use maos_kernel_core::capability::cap_policy::decision::{Capability, Intent, PolicyDecision};
@@ -26,6 +32,15 @@ pub const CODE_APPROVAL_REQUIRED: &str = "foreign_approval_required";
 pub const CODE_RUN_NOT_LIVE: &str = "foreign_run_not_live";
 pub const CODE_POLICY_DENIED: &str = "foreign_policy_denied";
 pub const CODE_LOG_UNAVAILABLE: &str = "foreign_log_unavailable";
+pub const CODE_APPROVAL_DENIED: &str = "foreign_approval_denied";
+pub const CODE_APPROVAL_EXPIRED: &str = "foreign_approval_expired";
+pub const CODE_HALT_HOLD_EXPIRED: &str = "foreign_halt_hold_expired";
+pub const CODE_HOLD_INVALIDATED: &str = "foreign_hold_invalidated";
+
+/// The most requests of one run held at once; the next one is refused with the reason it would have been held for.
+pub const MAX_HELD: usize = 8;
+/// How often a held request looks again.
+const POLL: Duration = Duration::from_millis(50);
 
 /// What the gate of one run reads. Every handle is the Host's own.
 pub struct RunAuthority {
@@ -37,6 +52,12 @@ pub struct RunAuthority {
     pub halts: Arc<HaltRegistry>,
     /// Cleared once, by whatever stops the run.
     pub live: Arc<AtomicBool>,
+    /// Counts turns: moved on when a turn ends or is cancelled, which invalidates the holds of that turn.
+    pub turn: Arc<AtomicU64>,
+    /// The Host's approval store; `None` refuses what would need it.
+    pub approvals: Option<Arc<crate::approval_hold::ApprovalHold>>,
+    /// The longest a request is held (`foreign_approval_hold_ms`).
+    pub hold: Duration,
     /// The destinations the run may reach, in declaration order.
     pub scope: Vec<EgressDestination>,
     /// Declared loopback witnesses told the operation id; empty unless `foreign_operation_id_header` is on.
@@ -54,6 +75,27 @@ pub struct HostGate {
     run: RunAuthority,
     next: AtomicU64,
     open: Mutex<BTreeMap<u64, Decided>>,
+    held: AtomicUsize,
+}
+
+/// One request's wait: the turn it belongs to and when it gives up. It counts against the run's bound while alive.
+struct Hold<'a> {
+    held: &'a AtomicUsize,
+    turn: u64,
+    deadline: Instant,
+    operation_id: [u8; 16],
+}
+
+impl Drop for Hold<'_> {
+    fn drop(&mut self) {
+        self.held.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
+/// What the run, the scope and the policy say of one destination, before halt and approval.
+enum Standing {
+    Allowed,
+    NeedsApproval(String),
 }
 
 impl HostGate {
@@ -63,6 +105,7 @@ impl HostGate {
             run,
             next: AtomicU64::new(1),
             open: Mutex::default(),
+            held: AtomicUsize::new(0),
         }
     }
 
@@ -99,8 +142,8 @@ impl HostGate {
             .map_err(|_| io::Error::other("the operation row was not written"))
     }
 
-    /// Run liveness, declared scope, policy, halt and approval, in that order; the scope entry matched.
-    fn allowed(&self, destination: &EgressDestination) -> Result<usize, &'static str> {
+    /// Run liveness, declared scope and policy, in that order; the scope entry matched.
+    fn standing(&self, destination: &EgressDestination) -> Result<(usize, Standing), &'static str> {
         if !self.run.live.load(Ordering::Acquire) {
             return Err(CODE_RUN_NOT_LIVE);
         }
@@ -120,15 +163,169 @@ impl HostGate {
             },
             &Intent::NetHttps { domain },
         );
-        if matches!(decision, PolicyDecision::Deny) {
-            return Err(CODE_POLICY_DENIED);
-        }
-        if self.halted() {
-            return Err(CODE_HALT_ACTIVE);
-        }
         match decision {
-            PolicyDecision::Allow => Ok(entry),
-            _ => Err(CODE_APPROVAL_REQUIRED),
+            PolicyDecision::Allow => Ok((entry, Standing::Allowed)),
+            PolicyDecision::Deny => Err(CODE_POLICY_DENIED),
+            PolicyDecision::RequireApproval { class } => {
+                Ok((entry, Standing::NeedsApproval(format!("{class:?}"))))
+            }
+        }
+    }
+
+    /// Open a hold, or refuse with `full` when the run already holds as many as it may.
+    fn hold(&self, full: &'static str) -> Result<Hold<'_>, &'static str> {
+        if self.held.fetch_add(1, Ordering::AcqRel) >= MAX_HELD {
+            self.held.fetch_sub(1, Ordering::AcqRel);
+            return Err(full);
+        }
+        let mut operation_id = [0; 16];
+        let filled = getrandom::fill(&mut operation_id);
+        let hold = Hold {
+            held: &self.held,
+            turn: self.run.turn.load(Ordering::Acquire),
+            deadline: Instant::now() + self.run.hold,
+            operation_id,
+        };
+        filled.map_err(|_| CODE_LOG_UNAVAILABLE)?;
+        Ok(hold)
+    }
+
+    /// A `decided` row of a held request: `held`, then how the wait ended.
+    fn hold_row(
+        &self,
+        seq: u64,
+        scope_entry: usize,
+        hold: &Hold<'_>,
+        waiting_for: &str,
+        outcome: &str,
+    ) -> Result<(), &'static str> {
+        self.row(
+            seq,
+            "decided",
+            serde_json::json!({
+                "operation_id": operation_id_text(&hold.operation_id),
+                "kind": "net_http",
+                "scope_entry": scope_entry,
+                "waiting_for": waiting_for,
+                "decision": outcome,
+            }),
+        )
+        .map_err(|_| CODE_LOG_UNAVAILABLE)
+    }
+
+    /// Wait until `operation` may be decided `allow`, holding it for a halt or an approval as needed; the scope
+    /// entry matched.
+    fn wait_until_allowed(
+        &self,
+        seq: u64,
+        operation: &Operation<'_>,
+    ) -> Result<usize, &'static str> {
+        let destination = operation.destination;
+        let mut hold: Option<Hold<'_>> = None;
+        let mut waiting_for = "";
+        // The class of an approval this request has already spent.
+        let mut spent: Option<String> = None;
+        loop {
+            // A stopping proxy waits for its connections: a held one must not keep it waiting.
+            if operation.stopping.load(Ordering::Acquire) {
+                return Err(CODE_RUN_NOT_LIVE);
+            }
+            let (entry, standing) = self.standing(destination)?;
+            if let Some(held) = &hold {
+                if self.run.turn.load(Ordering::Acquire) != held.turn {
+                    self.hold_row(seq, entry, held, waiting_for, "invalidated")?;
+                    return Err(CODE_HOLD_INVALIDATED);
+                }
+            }
+            let needs = if self.halted() {
+                Some(("halt", None))
+            } else {
+                match standing {
+                    Standing::Allowed => None,
+                    Standing::NeedsApproval(class) if spent.as_ref() == Some(&class) => None,
+                    Standing::NeedsApproval(class) => Some(("approval", Some(class))),
+                }
+            };
+            let Some((reason, class)) = needs else {
+                if let Some(held) = &hold {
+                    self.hold_row(seq, entry, held, waiting_for, "resolved")?;
+                }
+                return Ok(entry);
+            };
+            let held = match &hold {
+                Some(held) => held,
+                None => {
+                    let full = if reason == "halt" {
+                        CODE_HALT_ACTIVE
+                    } else {
+                        CODE_APPROVAL_REQUIRED
+                    };
+                    let opened = self.hold(full)?;
+                    waiting_for = reason;
+                    self.hold_row(seq, entry, &opened, reason, "held")?;
+                    self.open().insert(
+                        seq,
+                        Decided {
+                            operation_id: opened.operation_id,
+                            scope_entry: entry,
+                        },
+                    );
+                    hold.insert(opened)
+                }
+            };
+            if let Some(class) = class {
+                if self.approve(operation, &class)? {
+                    // Spent once; the request is now decided again from the top.
+                    spent = Some(class);
+                    continue;
+                }
+            }
+            if Instant::now() >= held.deadline {
+                let (outcome, code) = if reason == "halt" {
+                    ("expired", CODE_HALT_HOLD_EXPIRED)
+                } else {
+                    ("expired", CODE_APPROVAL_EXPIRED)
+                };
+                self.hold_row(seq, entry, held, reason, outcome)?;
+                return Err(code);
+            }
+            std::thread::sleep(POLL);
+        }
+    }
+
+    /// Spend an approval of exactly this request if a human gave one; `false` while it is still pending.
+    ///
+    /// # Errors
+    /// Denied, or the store cannot answer.
+    fn approve(&self, operation: &Operation<'_>, class: &str) -> Result<bool, &'static str> {
+        let approvals = self.run.approvals.as_ref().ok_or(CODE_APPROVAL_REQUIRED)?;
+        let scope = Scope::NetHttps {
+            domain: operation.destination.host.clone(),
+        };
+        // The store binds the class label, so the request's digest travels in it.
+        let label = format!("{class}:foreign:{}", operation.content_digest());
+        let request = ApprovalRequest {
+            spirit_pid: self.run.spirit_pid,
+            scope: &scope,
+            ttl_secs: u32::try_from(self.run.hold.as_secs().max(1)).unwrap_or(u32::MAX),
+            posture_hash: [0; 32],
+            intent_class: IntentClass::Standard,
+            approval_class: &label,
+        };
+        if approvals.approved(&request) {
+            return Ok(approvals.consume(&request));
+        }
+        // Not granted: either still waiting for a human, or no longer pending because one said no.
+        let pending = approvals.pending().map_err(|_| CODE_LOG_UNAVAILABLE)?;
+        if pending
+            .iter()
+            .any(|waiting| waiting.approval_class == label)
+        {
+            Ok(false)
+        } else if approvals.approved(&request) {
+            Ok(approvals.consume(&request))
+        } else {
+            Err(CODE_APPROVAL_DENIED)
         }
     }
 }
@@ -152,7 +349,7 @@ impl OperationGate for HostGate {
             code,
             seq: Some(seq),
         };
-        let scope_entry = self.allowed(operation.destination).map_err(refusal)?;
+        let scope_entry = self.wait_until_allowed(seq, operation).map_err(refusal)?;
         let mut operation_id = [0; 16];
         getrandom::fill(&mut operation_id).map_err(|_| refusal(CODE_LOG_UNAVAILABLE))?;
         self.row(
