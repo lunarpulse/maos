@@ -403,7 +403,7 @@ codes = [
   "foreign_permit_reused",
 ]
 tests = [
-  "crates/maos-bin/tests/foreign_operation_gate_38_3.rs::each_refusal_has_its_code_reaches_nothing_and_leaves_one_row",
+  "crates/maos-bin/tests/foreign_operation_gate_38_3.rs::each_refusal_has_its_code_reaches_nothing_and_leaves_one_refusing_row",
   "crates/maos-bin/tests/foreign_operation_gate_38_3.rs::an_unwritable_log_sends_nothing",
   "crates/maos-egress/tests/foreign_gate_38_3.rs::a_permit_admits_one_send_of_exactly_what_was_decided",
   "crates/maos-egress/tests/foreign_gate_38_3.rs::a_halt_raised_after_the_permit_sends_no_byte",
