@@ -1,0 +1,2 @@
+//! Hosting an agent that is not a MAOS Spirit (Epic 38): the `container` form and the ACP Worker.
+pub mod config;

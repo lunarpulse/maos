@@ -212,12 +212,7 @@ impl AcpSection {
             }
             let mut seen = BTreeSet::new();
             for name in names {
-                let plain = !name.is_empty()
-                    && name.len() <= 64
-                    && name.bytes().all(|b| {
-                        b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'_'
-                    });
-                if !plain || !seen.insert(name) {
+                if !is_root_name(name) || !seen.insert(name) {
                     return Err(refuse(
                         field,
                         &format!("{name:?} is not a plain name listed once"),
@@ -329,6 +324,26 @@ pub struct ModelCapabilities {
     pub tool_call: Option<ToolCallCapability>,
 }
 
+/// Whether `name` is an fs-root name, `[a-z0-9_-]{1,64}`: what a manifest lists and `[host.foreign_fs_roots]` maps.
+#[must_use]
+pub fn is_root_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 64
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'_')
+}
+
+/// Whether `name` is a tool name, `[a-z0-9_.-]{1,64}`: what a manifest lists and `[host.foreign_tools]` classifies.
+#[must_use]
+pub fn is_tool_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 64
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b"_.-".contains(&b))
+}
+
 fn distinct(field: &str, names: &[String], most: usize) -> Result<(), ManifestError> {
     if names.is_empty() || names.len() > most {
         return Err(refuse(field, &format!("1 to {most} entries")));
@@ -378,12 +393,7 @@ impl ModelCapabilities {
                 let field = "capabilities.required.tool_call.tools";
                 distinct(field, &table.tools, 32)?;
                 for tool in &table.tools {
-                    let plain = !tool.is_empty()
-                        && tool.len() <= 64
-                        && tool.bytes().all(|b| {
-                            b.is_ascii_lowercase() || b.is_ascii_digit() || b"_.-".contains(&b)
-                        });
-                    if !plain {
+                    if !is_tool_name(tool) {
                         return Err(refuse(
                             field,
                             &format!("{tool:?} is not [a-z0-9_.-]{{1,64}}"),

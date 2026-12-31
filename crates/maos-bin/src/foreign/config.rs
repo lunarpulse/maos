@@ -1,0 +1,193 @@
+//! What the operator grants to foreign agents (Story 38.2): `[host.foreign_fs_roots]` maps the names a manifest
+//! lists to host directories, and `[host.foreign_tools]` classifies the tools a manifest lists. Absent: nothing is
+//! granted.
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
+
+use serde::Deserialize;
+
+/// `foreign_agents`: whether the two foreign forms are admitted at all. Absent: they are refused.
+pub const AGENTS_ENV: &str = "MAOS_FOREIGN_AGENTS";
+
+/// Directories of the user's home that hold credentials or Host state.
+const HOME_PROTECTED: [&str; 14] = [
+    ".maos",
+    ".config",
+    ".local/share",
+    ".local/state",
+    ".ssh",
+    ".gnupg",
+    ".aws",
+    ".azure",
+    ".kube",
+    ".docker",
+    ".netrc",
+    ".git-credentials",
+    ".npmrc",
+    ".cargo/credentials.toml",
+];
+
+/// System paths no root may reach: kernel interfaces, configuration and key stores, runtime sockets and the
+/// system-wide MAOS state.
+const SYSTEM_PROTECTED: [&str; 8] = [
+    "/proc",
+    "/sys",
+    "/dev",
+    "/etc",
+    "/run",
+    "/var/run",
+    "/var/lib/maos",
+    "/var/log/maos",
+];
+
+/// One granted root.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FsRoot {
+    /// The directory, with every symlink resolved.
+    pub path: PathBuf,
+    /// Whether a manifest may name it as a write root.
+    pub writable: bool,
+}
+
+/// The operator's two tables.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ForeignGrants {
+    roots: BTreeMap<String, FsRoot>,
+    free_tools: BTreeSet<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RootEntry {
+    path: PathBuf,
+    mode: Mode,
+}
+
+#[derive(Deserialize, Clone, Copy)]
+#[serde(rename_all = "lowercase")]
+enum Mode {
+    Ro,
+    Rw,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ToolEntry {
+    cost: Cost,
+}
+
+/// The one class this epic can prove: a tool that costs nothing.
+#[derive(Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum Cost {
+    Free,
+}
+
+/// Every path a root may not equal, contain or lie inside: the system paths, the credential locations of the
+/// user's home and `held`, the directories and files this Host keeps its own state in.
+#[must_use]
+pub fn protected_roots(user_home: Option<&Path>, held: &[PathBuf]) -> Vec<PathBuf> {
+    let mut protected: Vec<PathBuf> = SYSTEM_PROTECTED.iter().map(PathBuf::from).collect();
+    if let Some(home) = user_home {
+        protected.extend(HOME_PROTECTED.iter().map(|entry| home.join(entry)));
+    }
+    protected.extend_from_slice(held);
+    // A protected path reached through a symlink is protected under both names.
+    let resolved: Vec<PathBuf> = protected
+        .iter()
+        .filter_map(|path| std::fs::canonicalize(path).ok())
+        .filter(|path| !protected.contains(path))
+        .collect();
+    protected.extend(resolved);
+    protected
+}
+
+/// The first protected path `root` equals, contains or lies inside.
+fn overlapped<'a>(root: &Path, protected: &'a [PathBuf]) -> Option<&'a Path> {
+    protected
+        .iter()
+        .find(|held| root.starts_with(held) || held.starts_with(root))
+        .map(PathBuf::as_path)
+}
+
+/// `path` resolved now, refused unless it is an existing directory clear of every protected path. Admission calls
+/// this at configuration load, and a use calls it again: a symlink may have moved since.
+///
+/// # Errors
+/// Why the directory cannot be granted.
+pub fn resolve_root(path: &Path, protected: &[PathBuf]) -> Result<PathBuf, String> {
+    if !path.is_absolute() {
+        return Err(format!("{}: not an absolute path", path.display()));
+    }
+    let resolved = std::fs::canonicalize(path)
+        .map_err(|error| format!("{}: {}", path.display(), error.kind()))?;
+    if !resolved.is_dir() {
+        return Err(format!("{}: not a directory", path.display()));
+    }
+    match overlapped(&resolved, protected) {
+        Some(held) => Err(format!(
+            "{}: overlaps the protected path {}",
+            resolved.display(),
+            held.display()
+        )),
+        None => Ok(resolved),
+    }
+}
+
+impl ForeignGrants {
+    /// Both tables, each name and entry checked.
+    ///
+    /// # Errors
+    /// The table, the name and the rule it breaks.
+    pub fn admit(
+        fs_roots: Option<toml::Value>,
+        tools: Option<toml::Value>,
+        protected: &[PathBuf],
+    ) -> Result<Self, String> {
+        let mut grants = Self::default();
+        for (name, table) in entries("host.foreign_fs_roots", fs_roots)? {
+            let key = format!("[host.foreign_fs_roots] {name:?}");
+            if !maos_manifest::is_root_name(&name) {
+                return Err(format!("{key}: a name is [a-z0-9_-]{{1,64}}"));
+            }
+            let entry: RootEntry = table
+                .try_into()
+                .map_err(|error| format!("{key}: {}", crate::toml_reason::value(&error)))?;
+            let path =
+                resolve_root(&entry.path, protected).map_err(|why| format!("{key}: {why}"))?;
+            let writable = matches!(entry.mode, Mode::Rw);
+            grants.roots.insert(name, FsRoot { path, writable });
+        }
+        for (name, table) in entries("host.foreign_tools", tools)? {
+            let key = format!("[host.foreign_tools] {name:?}");
+            if !maos_manifest::is_tool_name(&name) {
+                return Err(format!("{key}: a tool name is [a-z0-9_.-]{{1,64}}"));
+            }
+            let ToolEntry { cost: Cost::Free } = table
+                .try_into()
+                .map_err(|error| format!("{key}: {}", crate::toml_reason::value(&error)))?;
+            grants.free_tools.insert(name);
+        }
+        Ok(grants)
+    }
+
+    /// The root the operator mapped `name` to.
+    #[must_use]
+    pub fn root(&self, name: &str) -> Option<&FsRoot> {
+        self.roots.get(name)
+    }
+
+    /// Whether the operator classified `name` as costing nothing.
+    #[must_use]
+    pub fn is_free_tool(&self, name: &str) -> bool {
+        self.free_tools.contains(name)
+    }
+}
+
+fn entries(key: &str, table: Option<toml::Value>) -> Result<toml::Table, String> {
+    match table {
+        None => Ok(toml::Table::new()),
+        Some(toml::Value::Table(table)) => Ok(table),
+        Some(_) => Err(format!("[{key}] is a table of names")),
+    }
+}

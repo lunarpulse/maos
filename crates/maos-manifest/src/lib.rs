@@ -14,8 +14,9 @@ pub mod manifest;
 
 // Re-export the most commonly used types at crate root for ergonomic access.
 pub use foreign::{
-    AcpFs, AcpSection, ContainerSection, ContainerWire, InferenceCapability, ModelCapabilities,
-    ToolCallCapability, ACP_SINCE_WRAPPER_SCHEMA, CONTAINER_SINCE_SCHEMA,
+    is_root_name, is_tool_name, AcpFs, AcpSection, ContainerSection, ContainerWire,
+    InferenceCapability, ModelCapabilities, ToolCallCapability, ACP_SINCE_WRAPPER_SCHEMA,
+    CONTAINER_SINCE_SCHEMA,
 };
 pub use manifest::{
     capabilities_required_to_scopes, parse_manifest_trust_tier, parse_rfc3339_utc_secs,

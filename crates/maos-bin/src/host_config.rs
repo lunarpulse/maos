@@ -66,6 +66,7 @@ const ENV_BUDGET_POLICY_FILE: &str = crate::budget_policy::POLICY_FILE_ENV;
 const ENV_BUDGET_REFUSAL: &str = crate::budget_gate::REFUSAL_ENV;
 const ENV_PUBLISHER_PINS_FILE: &str = crate::publisher_trust::FILE_ENV;
 const ENV_OUTBOUND_PRIVATE: &str = crate::outbound_io::DECLARATIONS_ENV;
+const ENV_FOREIGN_AGENTS: &str = crate::foreign::config::AGENTS_ENV;
 const ENV_SSO_ISSUERS: &str = "MAOS_SSO_ISSUERS";
 const ENV_SSO_AUDIENCE: &str = "MAOS_SSO_AUDIENCE";
 const ENV_SSO_JWKS: &str = "MAOS_SSO_JWKS";
@@ -176,6 +177,8 @@ pub const HOST_SETTINGS: &[(&str, &str, Absent)] = &[
     ),
     // E35 AD-18: absent, no endpoint is declared, so every outbound class admits public https only.
     ("outbound_private", ENV_OUTBOUND_PRIVATE, Absent::Closed),
+    // E38: absent, the `container` form and the ACP Worker are refused admission.
+    ("foreign_agents", ENV_FOREIGN_AGENTS, Absent::Closed),
     ("sso_issuers", ENV_SSO_ISSUERS, Absent::Closed),
     ("sso_audience", ENV_SSO_AUDIENCE, Absent::Closed),
     ("sso_jwks_file", ENV_SSO_JWKS, Absent::Closed),
@@ -216,6 +219,7 @@ pub enum HostConfigKind {
     A2aUnsupportedBuild,
     Mcp,
     Tasks,
+    Foreign,
     RemoteDoor,
     RemoteDoorSso,
     RemoteDoorUnsupportedBuild,
@@ -237,6 +241,7 @@ impl HostConfigKind {
             Self::A2aUnsupportedBuild => "a2a_unsupported_build",
             Self::Mcp => "host_config_mcp",
             Self::Tasks => "host_config_tasks",
+            Self::Foreign => "host_config_foreign",
             // maos-control: remote_operator_door
             Self::RemoteDoor => "host_config_remote_door",
             // maos-control: remote_operator_door
@@ -297,6 +302,13 @@ struct HostSection {
     budget_refusal: Option<String>,
     publisher_pins_file: Option<String>,
     outbound_private: Option<SettingValue>,
+    foreign_agents: Option<bool>,
+    /// Story 38.2 — `[host.foreign_fs_roots]` and `[host.foreign_tools]`, the operator's grants to foreign agents
+    /// ([`crate::foreign::config::ForeignGrants`]). Tables carry no `MAOS_*` name. Absent: nothing granted.
+    #[serde(default)]
+    foreign_fs_roots: Option<toml::Value>,
+    #[serde(default)]
+    foreign_tools: Option<toml::Value>,
     sso_issuers: Option<SettingValue>,
     sso_audience: Option<String>,
     sso_jwks_file: Option<String>,
@@ -368,6 +380,7 @@ pub struct HostConfig {
     signature_policy: maos_audit::signature::SignaturePolicy,
     cast: Vec<CastSpirit>,
     a2a: Option<crate::host_a2a::A2aHostConfig>,
+    foreign: crate::foreign::config::ForeignGrants,
     tasks: crate::host_tasks::TasksSettings,
     #[cfg(feature = "online-adapters")]
     remote_door: Option<crate::host_remote_door::RemoteDoorHostConfig>,
@@ -404,6 +417,7 @@ const SETTING_CLASS: &[(&str, bool)] = &[
     ("budget_refusal", true),
     ("publisher_pins_file", true),
     ("outbound_private", true),
+    ("foreign_agents", true),
     ("sso_issuers", true),
     ("sso_audience", true),
     ("sso_jwks_file", true),
@@ -439,6 +453,8 @@ impl HostFileExposure {
 /// declared here. An absent table opens nothing.
 pub const HOST_TABLES: &[(&str, Absent)] = &[
     ("host.a2a", Absent::Closed),
+    ("host.foreign_fs_roots", Absent::Closed),
+    ("host.foreign_tools", Absent::Closed),
     ("host.mcp", Absent::Closed),
     ("host.remote_door", Absent::Closed),
     (
@@ -671,6 +687,7 @@ impl HostConfig {
             }
             a2a
         });
+        let foreign = foreign_grants(&section, &settings, path, env)?;
         let tasks = section
             .tasks
             .clone()
@@ -734,6 +751,7 @@ impl HostConfig {
             signature_policy,
             cast,
             a2a,
+            foreign,
             tasks,
             #[cfg(feature = "online-adapters")]
             remote_door,
@@ -781,6 +799,12 @@ impl HostConfig {
             })
             .map(|(key, _, _)| *key)
             .collect();
+        if self.section.foreign_fs_roots.is_some() {
+            keys.push("host.foreign_fs_roots");
+        }
+        if self.section.foreign_tools.is_some() {
+            keys.push("host.foreign_tools");
+        }
         if self.section.a2a.is_some() {
             keys.push("host.a2a");
         }
@@ -819,6 +843,11 @@ impl HostConfig {
     }
 
     /// The validated `[host.tasks]` table, or its defaults when the table is absent.
+    /// The operator's `[host.foreign_fs_roots]` and `[host.foreign_tools]`.
+    pub fn foreign_grants(&self) -> &crate::foreign::config::ForeignGrants {
+        &self.foreign
+    }
+
     pub fn tasks(&self) -> &crate::host_tasks::TasksSettings {
         &self.tasks
     }
@@ -1070,6 +1099,7 @@ fn setting(
         "budget_refusal" => Ok(section.budget_refusal.clone()),
         "publisher_pins_file" => path(&section.publisher_pins_file),
         "outbound_private" => list(&section.outbound_private),
+        "foreign_agents" => Ok(section.foreign_agents.map(|on| on.to_string())),
         "sso_issuers" => list(&section.sso_issuers),
         "sso_audience" => Ok(section.sso_audience.clone()),
         "sso_jwks_file" => path(&section.sso_jwks_file)?
@@ -1081,6 +1111,41 @@ fn setting(
         "sso_jwks_min_refresh_secs" => scalar(&section.sso_jwks_min_refresh_secs),
         _ => Ok(None),
     }
+}
+
+/// The two foreign-agent tables. A root may not reach this Host's own file, data root, policy and pin files or
+/// archive, nor anything [`crate::foreign::config::protected_roots`] names; the same rule runs again at use.
+fn foreign_grants(
+    section: &HostSection,
+    settings: &[(&'static str, String)],
+    path: &Path,
+    env: &dyn Fn(&str) -> Option<String>,
+) -> Result<crate::foreign::config::ForeignGrants, HostConfigError> {
+    let protected = if section.foreign_fs_roots.is_some() {
+        let mut held = vec![
+            std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf()),
+            maos_audit::default_archive_dir(),
+        ];
+        for name in [ENV_HOME, ENV_BUDGET_POLICY_FILE, ENV_PUBLISHER_PINS_FILE] {
+            held.extend(env(name).filter(|v| !v.is_empty()).map(PathBuf::from));
+            held.extend(
+                settings
+                    .iter()
+                    .filter(|(set, _)| *set == name)
+                    .map(|(_, value)| PathBuf::from(value)),
+            );
+        }
+        let user_home = env("HOME").filter(|v| !v.is_empty()).map(PathBuf::from);
+        crate::foreign::config::protected_roots(user_home.as_deref(), &held)
+    } else {
+        Vec::new()
+    };
+    crate::foreign::config::ForeignGrants::admit(
+        section.foreign_fs_roots.clone(),
+        section.foreign_tools.clone(),
+        &protected,
+    )
+    .map_err(|why| refuse(HostConfigKind::Foreign, why))
 }
 
 /// The JSON a `sso_jwks_file` holds: at most 64 KiB, UTF-8, and it must parse as JSON. The
@@ -1218,6 +1283,9 @@ fn validate_setting(key: &str, value: &str) -> Result<(), HostConfigError> {
         "outbound_private" => maos_domain::outbound_declaration::Declarations::parse(value)
             .map(|_| ())
             .map_err(|why| refuse(HostConfigKind::Setting, format!("{key}: {why}"))),
+        "foreign_agents" if value != "true" => Err(bad(
+            "takes only true; leave it out to refuse foreign agents",
+        )),
         "sso_audience" | "sso_discovery_issuer" if value.trim().is_empty() => {
             Err(bad("must not be empty"))
         }
@@ -1353,6 +1421,8 @@ mod tests {
             HOST_TABLES,
             &[
                 ("host.a2a", Absent::Closed),
+                ("host.foreign_fs_roots", Absent::Closed),
+                ("host.foreign_tools", Absent::Closed),
                 ("host.mcp", Absent::Closed),
                 ("host.remote_door", Absent::Closed),
                 (
@@ -1409,6 +1479,7 @@ mod tests {
         ("budget_refusal", Absent::Warn),
         ("publisher_pins_file", Absent::Closed),
         ("outbound_private", Absent::Closed),
+        ("foreign_agents", Absent::Closed),
         ("sso_issuers", Absent::Closed),
         ("sso_audience", Absent::Closed),
         ("sso_jwks_file", Absent::Closed),
