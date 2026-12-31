@@ -18,8 +18,9 @@ use maos_domain::host_grant::EgressDestination;
 use maos_domain::outbound::VettedAddrs;
 use maos_domain::outbound_declaration::Scheme;
 use maos_egress::{
-    Allowlist, Attempt, BearerTable, BeginOutcome, ForeignConfig, ForeignProfile, GateRefusal,
-    JournalError, Limits, Operation, OperationGate, Permit, ProxyGuard, StreamEnd, UsageSink,
+    Allowlist, Attempt, BearerTable, BeginOutcome, ForeignConfig, ForeignProfile, FrameRoute,
+    GateRefusal, JournalError, Limits, Operation, OperationGate, Permit, ProxyGuard, StreamEnd,
+    UsageSink,
 };
 use parking_lot::Mutex;
 
@@ -176,6 +177,16 @@ impl Run {
         bearers: Vec<(EgressDestination, String)>,
         usage: Option<Arc<dyn UsageSink>>,
     ) -> Self {
+        Self::framed(gate, scope, bearers, usage, None)
+    }
+
+    fn framed(
+        gate: &Arc<Gate>,
+        scope: &[&Stub],
+        bearers: Vec<(EgressDestination, String)>,
+        usage: Option<Arc<dyn UsageSink>>,
+        frames: Option<FrameRoute>,
+    ) -> Self {
         let directory = tempfile::tempdir().unwrap();
         fs::set_permissions(directory.path(), fs::Permissions::from_mode(0o700)).unwrap();
         let table = Arc::new(BearerTable::default());
@@ -199,7 +210,14 @@ impl Run {
                 limits: Limits::default(),
                 outbound: support::outbound(),
             },
-            ForeignProfile::new(Arc::clone(gate) as Arc<dyn OperationGate>, bearers),
+            {
+                let profile =
+                    ForeignProfile::new(Arc::clone(gate) as Arc<dyn OperationGate>, bearers);
+                match frames {
+                    Some(frames) => profile.with_frames(frames),
+                    None => profile,
+                }
+            },
         )
         .unwrap();
         Self {
@@ -519,4 +537,96 @@ fn a_refusal_names_what_it_was_and_contacts_nothing_it_need_not() {
     let told = gate.told.lock();
     assert!(told.dispatched.is_empty() && told.ended.is_empty());
     assert_eq!(told.refused, [(Some(1), "upstream-transport-failed", 502)]);
+}
+
+/// The answer to one upgrade request on the run's socket, and the connection.
+fn upgrade(run: &Run, request_line: &str, headers: &str) -> (String, UnixStream) {
+    let mut socket = UnixStream::connect(run.proxy.socket_path()).unwrap();
+    socket
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .unwrap();
+    write!(socket, "{request_line}\r\nHost: maos\r\n{headers}\r\n").unwrap();
+    let mut head = Vec::new();
+    let mut byte = [0];
+    while !head.ends_with(b"\r\n\r\n") && socket.read(&mut byte).unwrap() == 1 {
+        head.push(byte[0]);
+    }
+    (String::from_utf8(head).unwrap(), socket)
+}
+
+#[test]
+fn the_frame_stream_goes_to_the_first_holder_of_the_secret_only() {
+    const ROUTE: &str = "POST /maos/frames/v1 HTTP/1.1";
+    const RIGHT: &str = "Upgrade: maos-frames\r\nX-Maos-Frame-Secret: s3cret\r\n";
+    let provider = Stub::new();
+    let gate = Arc::new(Gate::default());
+    let (route, delivered) = FrameRoute::new("s3cret", "n0nce".into());
+    let run = Run::framed(&gate, &[&provider], Vec::new(), None, Some(route));
+
+    for headers in [
+        "Upgrade: maos-frames\r\n",
+        "Upgrade: maos-frames\r\nX-Maos-Frame-Secret: s3creT\r\n",
+        "Upgrade: maos-frames\r\nX-Maos-Frame-Secret: s3cret0\r\n",
+        "X-Maos-Frame-Secret: s3cret\r\n",
+        "Upgrade: websocket\r\nX-Maos-Frame-Secret: s3cret\r\n",
+    ] {
+        let (answer, _) = upgrade(&run, ROUTE, headers);
+        assert!(answer.starts_with("HTTP/1.1 403"), "{headers}: {answer}");
+        assert!(delivered.try_recv().is_err(), "{headers}");
+    }
+    // Another form of the same path goes to the request parser, which refuses every upgrade.
+    let other = format!("POST /{}/maos/frames/v1 HTTP/1.1", provider.destination);
+    let (answer, _) = upgrade(&run, &other, RIGHT);
+    assert!(answer.starts_with("HTTP/1.1 403"), "{answer}");
+
+    let (answer, mut shim) = upgrade(&run, ROUTE, RIGHT);
+    assert_eq!(
+        answer,
+        "HTTP/1.1 101 Switching Protocols\r\nUpgrade: maos-frames\r\nConnection: Upgrade\r\n\
+         X-Maos-Frame-Nonce: n0nce\r\n\r\n"
+    );
+    let mut host = delivered.recv_timeout(Duration::from_secs(5)).unwrap();
+    // The stream outlives the request that opened it, both ways.
+    std::thread::sleep(Duration::from_millis(100));
+    shim.write_all(b"up").unwrap();
+    host.write_all(b"down").unwrap();
+    let mut up = [0; 2];
+    host.read_exact(&mut up).unwrap();
+    let mut down = [0; 4];
+    shim.read_exact(&mut down).unwrap();
+    assert_eq!((&up, &down), (b"up", b"down"));
+
+    let (answer, _) = upgrade(&run, ROUTE, RIGHT);
+    assert!(
+        answer.starts_with("HTTP/1.1 403"),
+        "a second upgrade: {answer}"
+    );
+    assert!(
+        provider.requests().is_empty(),
+        "the route opens no upstream connection"
+    );
+    assert_eq!(
+        gate.told
+            .lock()
+            .refused
+            .iter()
+            .filter(|(_, reason, _)| *reason == "frame-upgrade-refused")
+            .count(),
+        6
+    );
+    run.stop();
+}
+
+#[test]
+fn a_run_without_a_frame_route_refuses_the_upgrade() {
+    let provider = Stub::new();
+    let gate = Arc::new(Gate::default());
+    let run = Run::new(&gate, &[&provider], Vec::new(), None);
+    let (answer, _) = upgrade(
+        &run,
+        "POST /maos/frames/v1 HTTP/1.1",
+        "Upgrade: maos-frames\r\nX-Maos-Frame-Secret: s3cret\r\n",
+    );
+    assert!(answer.starts_with("HTTP/1.1 403"), "{answer}");
+    run.stop();
 }

@@ -64,7 +64,6 @@ impl Host {
         for sub in ["home/.maos/audit", "stub", "project"] {
             std::fs::create_dir_all(dir.path().join(sub)).unwrap();
         }
-        std::fs::write(dir.path().join("maos-foreign-shim"), b"shim").unwrap();
         let host = Self {
             dir,
             pins: String::new(),
@@ -152,7 +151,7 @@ impl Host {
             runtime: Some(self.stub()),
             lock: grant.lock.then(|| self.path("image.lock")),
             anchor: Some(foreign::anchor()),
-            shim: self.path("maos-foreign-shim"),
+            shim: b"shim",
         };
         let pins = PublisherPins::parse(self.pins.as_bytes()).unwrap();
         let crypto = SelectedCrypto {
@@ -261,7 +260,7 @@ fn both_forms_are_admitted_on_a_signed_non_default_pin_and_carry_one_artifact() 
             artifact.image_reference,
             format!("{PIN}@sha256:{}", hex::encode(DIGEST))
         );
-        assert_eq!(artifact.shim, host.path("maos-foreign-shim"));
+        assert_eq!(artifact.shim, b"shim");
         assert_eq!(
             artifact.shim_sha256,
             <[u8; 32]>::from(Sha256::digest(b"shim"))

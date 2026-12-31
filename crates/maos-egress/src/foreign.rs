@@ -9,12 +9,15 @@
 //! let profile = maos_egress::ForeignProfile::new(Vec::new());
 //! ```
 use std::io;
+use std::os::unix::net::UnixStream;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::mpsc::{sync_channel, Receiver, SyncSender};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use maos_domain::host_grant::EgressDestination;
 use maos_domain::outbound::VettedAddrs;
 use sha2::{Digest, Sha256};
+use subtle::ConstantTimeEq;
 
 use crate::proxy::{Credential, StreamEnd};
 
@@ -213,10 +216,44 @@ pub trait OperationGate: Send + Sync {
     fn names_operation_to(&self, destination: &EgressDestination) -> bool;
 }
 
+/// The one frame stream of a foreign run (Story 38.5): the first upgrade that presents the run's secret is handed
+/// to the Host, and no other ever is.
+pub struct FrameRoute {
+    secret: Vec<u8>,
+    pub(crate) nonce: String,
+    deliver: Mutex<Option<SyncSender<UnixStream>>>,
+}
+
+impl FrameRoute {
+    /// The route and the end the Host receives the stream on. `secret` and `nonce` are ASCII without spaces.
+    #[must_use]
+    pub fn new(secret: &str, nonce: String) -> (Self, Receiver<UnixStream>) {
+        let (deliver, stream) = sync_channel(1);
+        let route = Self {
+            secret: secret.as_bytes().to_vec(),
+            nonce,
+            deliver: Mutex::new(Some(deliver)),
+        };
+        (route, stream)
+    }
+
+    /// The Host's end, once, to the holder of the secret.
+    pub(crate) fn claim(&self, presented: &[u8]) -> Option<SyncSender<UnixStream>> {
+        if self.secret.is_empty() || !bool::from(self.secret.ct_eq(presented)) {
+            return None;
+        }
+        self.deliver
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take()
+    }
+}
+
 /// What a foreign proxy is built from: the gate, and one credential per exact provider authority.
 pub struct ForeignProfile {
     pub(crate) gate: Arc<dyn OperationGate>,
     credentials: Vec<(EgressDestination, Credential)>,
+    pub(crate) frames: Option<FrameRoute>,
 }
 
 impl ForeignProfile {
@@ -227,7 +264,18 @@ impl ForeignProfile {
             .into_iter()
             .map(|(authority, key)| (authority, Credential::Bearer(key)))
             .collect();
-        Self { gate, credentials }
+        Self {
+            gate,
+            credentials,
+            frames: None,
+        }
+    }
+
+    /// Serve the run's frame stream on this proxy's socket.
+    #[must_use]
+    pub fn with_frames(mut self, frames: FrameRoute) -> Self {
+        self.frames = Some(frames);
+        self
     }
 
     /// The credential of exactly `destination`; none for any other.

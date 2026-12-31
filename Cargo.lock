@@ -2920,6 +2920,7 @@ dependencies = [
  "hex",
  "log",
  "maos-domain",
+ "maos-foreign-shim",
  "parking_lot",
  "rustls",
  "sha2 0.10.9",
@@ -2981,6 +2982,13 @@ dependencies = [
  "serde_json",
  "tempfile",
  "toml 0.8.23",
+]
+
+[[package]]
+name = "maos-foreign-shim"
+version = "1.1.0"
+dependencies = [
+ "tempfile",
 ]
 
 [[package]]

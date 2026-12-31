@@ -18,6 +18,7 @@ members = [
     "crates/maos-director-surface",
     "crates/maos-domain",
     "crates/maos-egress",
+    "crates/maos-foreign-shim",
     "crates/maos-orchestrator-buffer",
     "crates/maos-topology",
     "crates/maos-capability",

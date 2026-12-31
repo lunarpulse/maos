@@ -1,0 +1,14 @@
+[package]
+name = "maos-foreign-shim"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+description = "PID 1 of a foreign agent's container: the frame stream, the agent's stdio and its provider endpoint"
+
+# No dependency: `maos-bin`'s build script compiles `src/main.rs` with `rustc` alone, statically linked.
+[dependencies]
+
+[dev-dependencies]
+tempfile = "3"
