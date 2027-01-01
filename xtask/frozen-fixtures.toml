@@ -210,17 +210,16 @@ implementation_paths = [
   "crates/maos-journey-test/tests/foreign_hosting_38.rs",
 ]
 
-# E42 story 42.0 — the stop scenarios and the control table snapshot, frozen before any E42 code. The rows are drafts until
-# the operator freezes them: set `tree_sha256` to the output of `cargo xtask check-fixture-frozen --print-digest <id>` and
-# `state = "frozen"` in a later commit. The fixture-specific checks live in each generator's `--check` (the second reader).
+# E42 story 42.0 — the stop scenarios and the control table snapshot, frozen before any E42 code. Frozen in the
+# commit after the fixtures. The fixture-specific checks live in each generator's `--check` (the second reader).
 [[fixture]]
 id = "stop-bound-v1"
 family = "stop-bound"
 version = 1
 path = "crates/maos-eval/fixtures/stop-bound-v1"
 manifest = "manifest.json"
-tree_sha256 = ""
-state = "draft"
+tree_sha256 = "dc6eddf8f865098b327c728d3ae0ec9ef130d89875eaf1a78d41df1a10791b76"
+state = "frozen"
 dual_read = [["python3", "crates/maos-eval/fixtures/stop-bound-v1/generate.py", "--check"]]
 complete_against = [
   "python3",
@@ -235,8 +234,8 @@ family = "fault-table"
 version = 1
 path = "crates/maos-eval/fixtures/fault-table-v1"
 manifest = "manifest.json"
-tree_sha256 = ""
-state = "draft"
+tree_sha256 = "5f3f85c1fdbf2f96e0aa92dc1a9315a35f0789c2e469ef78a9676df688ed16ae"
+state = "frozen"
 dual_read = [["python3", "crates/maos-eval/fixtures/fault-table-v1/generate.py", "--check"]]
 complete_against = [
   "python3",
