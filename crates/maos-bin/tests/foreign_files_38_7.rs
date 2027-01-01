@@ -22,6 +22,10 @@ impl Tree {
         for sub in ["rw/sub", "ro", "outside"] {
             std::fs::create_dir_all(dir.path().join(sub)).unwrap();
         }
+        for sub in ["rw", "rw/sub", "ro"] {
+            let mode = std::fs::Permissions::from_mode(0o755);
+            std::fs::set_permissions(dir.path().join(sub), mode).unwrap();
+        }
         std::fs::write(dir.path().join("outside/secret"), "secret").unwrap();
         std::fs::write(dir.path().join("rw/sub/a.txt"), "one\ntwo\nthree\n").unwrap();
         std::fs::write(dir.path().join("ro/b.txt"), "b").unwrap();
@@ -270,8 +274,8 @@ fn a_directory_others_may_change_takes_no_write() {
     let mode = |sub: &str, mode| {
         std::fs::set_permissions(tree.path(sub), std::fs::Permissions::from_mode(mode)).unwrap();
     };
-    for shared in ["rw", "rw/sub"] {
-        mode(shared, 0o777);
+    for (shared, by) in [("rw", 0o777), ("rw/sub", 0o777), ("rw/sub", 0o775)] {
+        mode(shared, by);
         let refused = write(&roots, "/tmp/roots/work/sub/a.txt", "x");
         assert_eq!(refused, Err(CODE_SHARED), "{shared}");
         mode(shared, 0o755);

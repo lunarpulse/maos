@@ -291,11 +291,13 @@ fn judge(turn: Turn) -> Result<String, RunFailure> {
     }
 }
 
-/// One task on the run: a session of its own, opened and closed. `true`: the run can take another.
+/// One task on the run: a session of its own, opened and closed. `over` is called as its turn ends, before the agent
+/// is asked for anything more. `true`: the run can take another.
 fn task(
     client: &mut Client<RunTransport<'_>, RunHost>,
     text: &str,
     budget: Duration,
+    over: impl FnOnce(),
 ) -> (Result<String, RunFailure>, bool) {
     let session = match client.new_session() {
         Ok(session) => session,
@@ -303,7 +305,9 @@ fn task(
     };
     let began = Instant::now();
     let prompted = client.prompt(&session, text, budget);
-    // The task's turn is over, however it ended: what it still holds is never sent.
+    // The task's turn is over, however it ended: what it still holds is never sent, and what the agent asks for
+    // while its session closes is no task's.
+    over();
     client.host.invalidate_holds();
     match prompted {
         Ok(turn) => {
@@ -488,9 +492,9 @@ fn serve_tasks(
         run.renew(budget);
         renewed = Instant::now();
         give(job.task.map_or(Owner::Untracked, Owner::Task));
-        let (outcome, open) = task(client, &job.text, budget);
+        let (outcome, open) = task(client, &job.text, budget, || give(Owner::Nobody));
         if !open {
-            // A run whose client gave up is not kept: its container is stopped while its rows still name the task.
+            // A run whose client gave up is not kept.
             run.control().stop("protocol_ended");
         }
         give(Owner::Nobody);

@@ -282,6 +282,7 @@ impl Case {
         std::fs::read_dir(self.state_root.path())
             .unwrap()
             .map(|entry| entry.unwrap().path())
+            .filter(|path| path.is_dir())
             .collect()
     }
 }
@@ -775,22 +776,44 @@ fn direct_files_case() {
         }
     };
     approve();
-    // The file is written and the log does not take the outcome: no success is told, the run ends, and a later row
-    // says the outcome is not confirmed.
+    // The file is written and the log does not take the outcome: no success is told and the run ends. The stop below
+    // writes the row.
     refuse_rows("settled");
     let done = host.file_done(tickets[0]).unwrap();
     assert_eq!(done, Err(FileError::Ends(CODE_LOG_UNAVAILABLE)));
     assert_eq!(std::fs::read_to_string(project.join("w0")).unwrap(), "new");
     take_rows();
-    host.invalidate_holds();
-    let ambiguous = format!(".op.{}:ambiguous", tickets[0]);
-    assert!(case
+    let settled = format!(".op.{}:settled", tickets[0]);
+    assert!(!case
         .rows()
         .iter()
-        .any(|(intent, _)| intent.ends_with(&ambiguous)));
+        .any(|(intent, _)| intent.ends_with(&settled)));
 
-    // What changes while the bytes are staged decides: the approval was good when staging began.
-    let signals = Arc::clone(&run.control().signals);
+    // Under a halt nobody is asked for a write.
+    halt(&halts);
+    let asked = approvals.pending().unwrap().len();
+    let reply = host.file(1, "fs/write_text_file", &write("w5"));
+    assert!(
+        matches!(
+            reply,
+            FileReply::Done(Err(FileError::Refused(CODE_HALT_ACTIVE)))
+        ),
+        "{reply:?}"
+    );
+    assert_eq!(approvals.pending().unwrap().len(), asked);
+    halts.drain_for_spirit(PID);
+
+    // What changes while the bytes are staged and the departure is recorded decides: the approval was good when
+    // staging began. The log takes its time with that row.
+    rusqlite::Connection::open(&case.log_path)
+        .unwrap()
+        .execute_batch(
+            "CREATE VIEW slow AS WITH RECURSIVE c(x) AS
+               (SELECT 1 UNION ALL SELECT x + 1 FROM c WHERE x < 6000000) SELECT count(*) AS n FROM c;
+             CREATE TRIGGER slow_rows BEFORE INSERT ON transparency_log
+             WHEN NEW.intent LIKE '%:dispatched' BEGIN SELECT n FROM slow; END;",
+        )
+        .unwrap();
     let control = run.control();
     let staged = || {
         std::fs::read_dir(&project).unwrap().any(|entry| {
@@ -804,28 +827,28 @@ fn direct_files_case() {
                 panic!("the write was not held");
             };
             approve();
-            let (held, holds) = std::sync::mpsc::channel();
-            let result = std::thread::scope(|scope| {
-                scope.spawn(|| {
-                    let _effect = signals.effects.lock();
-                    held.send(()).unwrap();
+            let (result, seen) = std::thread::scope(|scope| {
+                let changer = scope.spawn(|| {
                     let by = Instant::now() + Duration::from_secs(10);
                     while !staged() && Instant::now() < by {
-                        std::thread::sleep(Duration::from_millis(5));
+                        std::thread::sleep(Duration::from_millis(2));
                     }
                     change();
+                    // The bytes were still waiting for their name: the change came in time to matter.
+                    staged()
                 });
-                holds.recv().unwrap();
-                host.file_done(ticket).expect("decided")
+                let result = host.file_done(ticket).expect("decided");
+                (result, changer.join().unwrap())
             });
+            assert!(seen, "{name}: the change came too late to test anything");
             assert!(!project.join(name).exists(), "{name} was written");
             assert!(!staged());
             result.unwrap_err()
         };
-    let mut brief = with(Duration::from_millis(1_500));
+    let mut brief = with(Duration::from_millis(400));
     assert_eq!(
         changed(&mut brief.host, "late", &|| std::thread::sleep(
-            Duration::from_secs(2)
+            Duration::from_millis(400)
         )),
         FileError::Refused(CODE_APPROVAL_EXPIRED)
     );
@@ -838,6 +861,53 @@ fn direct_files_case() {
     assert_eq!(
         changed(&mut acp.host, "fenced", &|| control.fence_gate()),
         FileError::Refused(CODE_RUN_NOT_LIVE)
+    );
+    drop(acp);
+    assert!(run.stop());
+    let rows = case.rows();
+    let at = |end: &str| rows.iter().position(|(intent, _)| intent.ends_with(end));
+    assert!(at(&settled).expect("the outcome is recorded") < at(":stopped").expect("stopped"));
+}
+
+/// A task that keeps asking for files fills the log up to a bound, which one last row names, and the run is over. The
+/// count is the task's: the next one starts from nothing.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_file_operations_of_a_task_are_bounded_and_the_last_row_says_so() {
+    tokio::task::spawn_blocking(operations_case).await.unwrap();
+}
+
+fn operations_case() {
+    use maos_acp::client::{AcpHost, FileError, FileReply};
+    use maos_bin::foreign::acp::{CODE_OPERATIONS_EXHAUSTED, MAX_OPERATIONS};
+    maos_kernel_core::capability::cap_tokens::init_monotonic_base();
+    let case = Case::of(TASK_AGENT);
+    let run = case.launch(&case.artifact, None).expect("the run starts");
+    let roots = Arc::new(Roots::open(&case.artifact.fs_roots, Vec::new()).unwrap());
+    let halts = Arc::new(HaltRegistry::new());
+    let hold = Duration::from_secs(1);
+    let mut acp = client(&run, Policy::Reject, None, halts, roots, hold);
+    let params = serde_json::json!({ "path": "/etc/passwd" });
+    acp.initialize(true, true).unwrap();
+    let _ = acp.host.file(1, "fs/read_text_file", &params);
+    let session = acp.new_session().unwrap();
+    acp.prompt(&session, "say it", Duration::from_secs(20))
+        .unwrap();
+    let mut ask = || acp.host.file(1, "fs/read_text_file", &params);
+    for _ in 0..MAX_OPERATIONS {
+        assert!(matches!(
+            ask(),
+            FileReply::Done(Err(FileError::Refused("foreign_path_refused")))
+        ));
+    }
+    assert!(matches!(
+        ask(),
+        FileReply::Done(Err(FileError::Ends(CODE_OPERATIONS_EXHAUSTED)))
+    ));
+    let rows = case.rows();
+    let last = rows.last().unwrap();
+    assert!(
+        last.0.ends_with(":refused") && last.1.contains(CODE_OPERATIONS_EXHAUSTED),
+        "{last:?}"
     );
     drop(acp);
     assert!(run.stop());
@@ -1010,11 +1080,14 @@ say() { printf '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId"
 case $line in
 *'"method":"initialize"'*) r $id '{"protocolVersion":1}' ;;
 *'"method":"session/new"'*) s=$((s+1)); r $id "{\"sessionId\":\"s$s\"}" ;;
-*'"method":"session/close"'*) echo "s$s" >>ROOTS.closed; r $id '{}' ;;
+*'"method":"session/close"'*) echo "s$s" >>ROOTS.closed
+[ -n "$late" ] && { late=; p=${OPENAI_BASE_URL#http://127.0.0.1:}; p=${p%/v1}
+exec 3<>/dev/tcp/127.0.0.1/$p; printf 'GET /v1/models HTTP/1.1\r\nHost: x\r\n\r\n' >&3; head -n 1 <&3 >/dev/null; exec 3>&-; }
+r $id '{}' ;;
 *'"method":"session/cancel"'*) r $turn '{"stopReason":"cancelled"}' ;;
 *'"method":"session/prompt"'*) turn=$id
 case $line in
-*want-post*) p=${OPENAI_BASE_URL#http://127.0.0.1:}; p=${p%/v1}
+*want-post*) p=${OPENAI_BASE_URL:-$ANTHROPIC_BASE_URL}; p=${p#http://127.0.0.1:}; p=${p%/v1}
 exec 3<>/dev/tcp/127.0.0.1/$p
 B='{"model":"m","max_tokens":1}'
 printf 'POST /v1/chat/completions HTTP/1.1\r\nHost: x\r\nContent-Length: %s\r\n\r\n%s' ${#B} "$B" >&3
@@ -1034,6 +1107,7 @@ r $id '{"stopReason":"end_turn"}' ;;
 *want-after*) p=${OPENAI_BASE_URL#http://127.0.0.1:}; p=${p%/v1}
 ( sleep 1; exec 5<>/dev/tcp/127.0.0.1/$p; printf 'GET /v1/models HTTP/1.1\r\nHost: x\r\n\r\n' >&5; head -n 1 <&5 ) >/dev/null 2>&1 &
 r $id '{"stopReason":"end_turn"}' ;;
+*want-closing*) late=1; r $id '{"stopReason":"end_turn"}' ;;
 *want-refusal*) r $id '{"stopReason":"refusal"}' ;;
 *want-tokens*) r $id '{"stopReason":"max_tokens"}' ;;
 *want-requests*) r $id '{"stopReason":"max_turn_requests"}' ;;
@@ -1369,6 +1443,12 @@ fn begun_request_case() {
     assert_eq!(rows.len(), 2, "{rows:?}");
     assert!(rows[1].1.contains("foreign_outside_task"), "{rows:?}");
     assert!(!rows[1].1.contains("task_id"), "{rows:?}");
+    // Begun while its task's session was being closed, after the turn: nobody's.
+    attempt(&runner, "want-closing").2.unwrap();
+    assert!(case.seen.lock().unwrap().is_empty(), "the request was sent");
+    let rows = operations();
+    assert_eq!(rows.len(), 3, "{rows:?}");
+    assert!(rows[2].1.contains("foreign_outside_task"), "{rows:?}");
     // The run still serves the next task.
     attempt(&runner, "want-post").2.unwrap();
     assert_eq!(case.seen.lock().unwrap().len(), 1);
@@ -1388,6 +1468,29 @@ fn run_states(case: &Case) -> Vec<String> {
             matches!(state.as_str(), "started" | "ready" | "stopped").then_some(state)
         })
         .collect()
+}
+
+/// A start waits for another one on the same state directory, whose run has no owner file yet.
+#[tokio::test(flavor = "multi_thread")]
+async fn starts_on_one_state_directory_take_turns() {
+    tokio::task::spawn_blocking(turns_case).await.unwrap();
+}
+
+fn turns_case() {
+    maos_kernel_core::capability::cap_tokens::init_monotonic_base();
+    let case = Case::of(TASK_AGENT);
+    let starting = std::fs::File::create(case.state_root.path().join("starting")).unwrap();
+    starting.lock().unwrap();
+    // What another start has made so far.
+    let other = case.state_root.path().join("run-unowned");
+    std::fs::create_dir(&other).unwrap();
+    std::thread::scope(|scope| {
+        let launched = scope.spawn(|| case.launch(&case.artifact, None).expect("the run starts"));
+        std::thread::sleep(Duration::from_millis(500));
+        assert!(other.exists(), "the other start's directory was removed");
+        drop(starting);
+        assert!(launched.join().unwrap().stop());
+    });
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -1437,6 +1540,34 @@ fn witness_case() {
         attempt(&runner, "want-post").2.unwrap();
         let sent = case.seen.lock().unwrap().remove(0);
         assert_eq!(sent.contains("X-Maos-Operation-Id: "), told, "{sent}");
+        runner.stop();
+    }
+}
+
+/// An Anthropic endpoint takes the Host's key as an API key, not as a bearer.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_run_sends_each_provider_family_its_own_credential() {
+    tokio::task::spawn_blocking(family_case).await.unwrap();
+}
+
+fn family_case() {
+    maos_kernel_core::capability::cap_tokens::init_monotonic_base();
+    for (kind, header) in [
+        (ProviderKind::OpenAi, "authorization: bearer "),
+        (ProviderKind::Anthropic, "x-api-key: "),
+    ] {
+        let case = Case::of(TASK_AGENT);
+        let mut host = case.foreign_host();
+        host.providers[0].kind = kind;
+        let runner = case.runner(&host, Duration::from_secs(20));
+        attempt(&runner, "want-post").2.unwrap();
+        let sent = case.seen.lock().unwrap().remove(0);
+        let keyed: Vec<String> = sent
+            .lines()
+            .filter(|line| line.contains(HOST_KEY))
+            .map(str::to_ascii_lowercase)
+            .collect();
+        assert_eq!(keyed, [format!("{header}{HOST_KEY}")], "{sent}");
         runner.stop();
     }
 }

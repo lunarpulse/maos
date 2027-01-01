@@ -531,7 +531,7 @@ refusals in one task end the run (`foreign_refusals_exhausted`).
 The agent reads and writes files of a granted root only through the Host. Each write waits for your approval, which
 shows its size and path. A file that has a second name (a hard link) is not read (`foreign_file_linked`). Nothing is
 written into a directory that another user of the machine could rename (`foreign_directory_shared`): every directory of
-the path belongs to the Host's user or root, is not world-writable, and is group-writable only for the Host's own group.
+the path belongs to the Host's user or root and is writable by nobody else, a group included (`chmod g-w`).
 
 A root must be an existing directory. One that equals, contains or lies inside a protected path is refused
 `host_config_foreign`: `/proc`, `/sys`, `/dev`, `/etc`, `/run`, `/var/lib/maos`, `/var/log/maos`, the credential and

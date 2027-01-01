@@ -153,6 +153,8 @@ pub struct HostGate {
     /// The turn whose refusals are being counted, and how many it has had.
     refusals: Mutex<(u64, u32)>,
     open: Mutex<BTreeMap<u64, Decided>>,
+    /// Last rows of operations that the log refused: each is written before the run is called stopped.
+    unsaid: Mutex<Vec<(u64, &'static str, serde_json::Value)>>,
     held: AtomicUsize,
 }
 
@@ -179,14 +181,37 @@ enum Standing {
 
 impl HostGate {
     /// At a stop: an operation that left and has not ended is `ambiguous` — it may have had its effect, it is never
-    /// sent again and nothing says it was taken back. `false`: the log refused a row; that operation stays open, so a
-    /// later call records it.
+    /// sent again and nothing says it was taken back. One that has not left is closed by whoever waits with it.
+    /// `false`: the log refused a last row, which a later call writes.
     #[must_use]
     pub fn abandon(&self) -> bool {
         self.open().retain(|seq, decided| {
-            decided.dispatched && self.row(*seq, "ambiguous", decided.fields()).is_err()
+            if decided.dispatched {
+                let _ = self.say(*seq, "ambiguous", decided.fields());
+            }
+            !decided.dispatched
         });
-        self.open().is_empty()
+        let mut unsaid = self.unsaid();
+        unsaid.retain(|(seq, state, fields)| self.row(*seq, state, fields.clone()).is_err());
+        unsaid.is_empty()
+    }
+
+    /// Write the last row of an operation now or, when the log refuses it, at a later [`Self::abandon`].
+    pub(super) fn say(
+        &self,
+        seq: u64,
+        state: &'static str,
+        fields: serde_json::Value,
+    ) -> io::Result<()> {
+        let written = self.row(seq, state, fields.clone());
+        if written.is_err() {
+            self.unsaid().push((seq, state, fields));
+        }
+        written
+    }
+
+    fn unsaid(&self) -> std::sync::MutexGuard<'_, Vec<(u64, &'static str, serde_json::Value)>> {
+        self.unsaid.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     #[must_use]
@@ -195,6 +220,7 @@ impl HostGate {
             run,
             refusals: Mutex::default(),
             open: Mutex::default(),
+            unsaid: Mutex::default(),
             held: AtomicUsize::new(0),
         }
     }
@@ -248,7 +274,12 @@ impl HostGate {
             .any(|(_, state)| *state == HaltState::PendingResolution)
     }
 
-    fn row(&self, seq: u64, state: &str, mut fields: serde_json::Value) -> io::Result<()> {
+    pub(super) fn row(
+        &self,
+        seq: u64,
+        state: &str,
+        mut fields: serde_json::Value,
+    ) -> io::Result<()> {
         fields["run_id"] = self.run.run_id.as_str().into();
         fields["seq"] = seq.into();
         // The writer that reports a failed append: the plain one halts the Host.
@@ -636,12 +667,7 @@ impl OperationGate for HostGate {
         if state == "refused" {
             fields["code"] = reason.unwrap_or(CODE_RUN_NOT_LIVE).into();
         }
-        let recorded = self.row(permit.seq(), state, fields);
-        if recorded.is_err() {
-            // Its end is not in the log: the stop of the run records it as ambiguous.
-            self.open().insert(permit.seq(), decided);
-        }
-        recorded
+        self.say(permit.seq(), state, fields)
     }
 
     fn refused(
@@ -680,7 +706,7 @@ impl OperationGate for HostGate {
                 }
             }
         }
-        self.row(seq, "refused", fields)
+        self.say(seq, "refused", fields)
     }
 
     fn names_operation_to(&self, destination: &EgressDestination) -> bool {

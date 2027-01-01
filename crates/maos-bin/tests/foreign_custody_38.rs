@@ -32,6 +32,15 @@ fn until(what: &str, within: Duration, done: impl Fn() -> bool) {
 }
 
 /// The rows of the foreign runs whose intent ends in `:<state>`.
+/// The directories of runs, the start lock's file aside.
+fn run_directories(root: &Root) -> Vec<std::path::PathBuf> {
+    std::fs::read_dir(root.state_root.path())
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .filter(|path| path.is_dir())
+        .collect()
+}
+
 fn rows(root: &Root, state: &str) -> usize {
     root.log
         .query_frames(Default::default())
@@ -91,12 +100,7 @@ impl Booted {
         until(
             "the run directory is removed",
             Duration::from_secs(5),
-            || {
-                std::fs::read_dir(self.root.state_root.path())
-                    .unwrap()
-                    .next()
-                    .is_none()
-            },
+            || run_directories(&self.root).is_empty(),
         );
     }
 }
@@ -172,10 +176,7 @@ async fn a_create_without_a_receipt_is_not_taken_for_no_container() {
     .await;
     assert!(booted.spirits.refusal_code("agent").is_some());
     assert!(booted.container("exists").exists());
-    let kept: Vec<_> = std::fs::read_dir(booted.root.state_root.path())
-        .unwrap()
-        .map(|entry| entry.unwrap().path())
-        .collect();
+    let kept = run_directories(&booted.root);
     assert_eq!(kept.len(), 1, "the directory that names it stays");
     let name = std::fs::read_to_string(kept[0].join("owner")).unwrap();
 

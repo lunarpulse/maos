@@ -106,6 +106,10 @@ impl RunControl {
         (self.latch_proxy)();
     }
 
+    pub(super) fn gate(&self) -> Arc<HostGate> {
+        Arc::clone(&self.gate)
+    }
+
     /// The run's scopes and its proxy bearer are gone. A foreign run holds no capability token.
     pub fn revoke_run_authority(&self) {
         let pid = self.spirit_pid;

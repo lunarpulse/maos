@@ -64,12 +64,14 @@ pub struct RunHost {
     roots: Arc<Roots>,
     /// The run's one operation sequence.
     sequence: Arc<AtomicU64>,
-    /// How many file operations this run has made.
+    /// How many file operations this task has made.
     operations: u64,
     writes: BTreeMap<u64, HeldWrite>,
-    /// Operations that took effect and whose outcome the log refused.
-    unsettled: Vec<(u64, &'static str, usize)>,
     task: super::operation_gate::TaskCell,
+    /// The attempt of the prompt in flight: its rows name that one, also once the run is no longer given to it.
+    attempt: Option<super::operation_gate::TaskRef>,
+    /// Writes the rows of the run's operations.
+    gate: Arc<super::operation_gate::HostGate>,
 }
 
 /// A write waiting for its approval.
@@ -87,8 +89,8 @@ type FileResult = Result<Value, FileError>;
 
 /// The most writes waiting for a human at once.
 const MAX_HELD_WRITES: usize = 4;
-/// The most file operations one run may make: each leaves rows. The next one ends the run.
-const MAX_OPERATIONS: u64 = 4096;
+/// The most file operations one task may make: each leaves rows. The next one ends the run.
+pub const MAX_OPERATIONS: u64 = 1024;
 pub const CODE_OPERATIONS_EXHAUSTED: &str = "foreign_operations_exhausted";
 
 /// What a permission prompt is shown as: the kind of the call, in the Host's own scope words. The agent's strings
@@ -123,56 +125,40 @@ impl RunHost {
             .any(|(_, state)| *state == HaltState::PendingResolution)
     }
 
-    /// One row of a file operation. It holds no path and no content.
-    fn operation(
-        &self,
-        seq: u64,
-        kind: &str,
-        state: &str,
-        length: usize,
-        code: Option<&str>,
-    ) -> bool {
-        let mut fields = json!({
-            "run_id": self.run_id, "seq": seq, "kind": kind, "body_len": length, "code": code,
-        });
-        if let Some(task) = self.task.lock().task() {
-            task.name(&mut fields);
+    /// What a row of a file operation says: no path and no content.
+    fn fields(&self, kind: &str, length: usize, code: Option<&str>) -> Value {
+        let mut fields = json!({ "kind": kind, "body_len": length, "code": code });
+        if let Some(attempt) = self.attempt {
+            attempt.name(&mut fields);
         }
-        self.log
-            .try_insert_kernel_event_returning_id(
-                self.spirit_pid,
-                FrameKind::TelemetryEvent,
-                None,
-                &format!("foreign.{}.op.{seq}:{state}", self.run_id),
-                fields.to_string().as_bytes(),
-            )
-            .is_ok()
+        fields
     }
 
-    /// Record the refusal. A refusal the log did not take ends the run.
+    /// Record the refusal. A refusal the log did not take ends the run; the row is written before the run is stopped.
     fn refused(&self, seq: u64, kind: &str, code: &'static str) -> FileError {
-        if self.operation(seq, kind, "refused", 0, Some(code)) {
-            FileError::Refused(code)
-        } else {
-            FileError::Ends(CODE_LOG_UNAVAILABLE)
+        match self
+            .gate
+            .say(seq, "refused", self.fields(kind, 0, Some(code)))
+        {
+            Ok(()) => FileError::Refused(code),
+            Err(_) => FileError::Ends(CODE_LOG_UNAVAILABLE),
         }
     }
 
-    /// Record the decision, before anything of the host's files is looked at.
-    fn decided(&self, seq: u64, kind: &str, length: usize) -> Result<(), FileError> {
-        self.operation(seq, kind, "decided", length, None)
-            .then_some(())
-            .ok_or(FileError::Refused(CODE_LOG_UNAVAILABLE))
+    /// Record how far the operation came: `decided` before anything of the host's files is looked at, `dispatched`
+    /// before they are changed. Unrecorded, it goes no further.
+    fn reached(&self, seq: u64, state: &str, kind: &str, length: usize) -> Result<(), FileError> {
+        self.gate
+            .row(seq, state, self.fields(kind, length, None))
+            .map_err(|_| self.refused(seq, kind, CODE_LOG_UNAVAILABLE))
     }
 
-    /// Record what took effect. Unrecorded, the agent is told nothing and the run ends; [`AcpHost::invalidate_holds`]
-    /// tries once more to leave a row that says the outcome is unconfirmed.
-    fn settled(&mut self, seq: u64, kind: &'static str, length: usize) -> Result<(), FileError> {
-        if self.operation(seq, kind, "settled", length, None) {
-            return Ok(());
-        }
-        self.unsettled.push((seq, kind, length));
-        Err(FileError::Ends(CODE_LOG_UNAVAILABLE))
+    /// Record what took effect. Unrecorded, the agent is told nothing and the run ends; the row is written before the
+    /// run is stopped.
+    fn settled(&self, seq: u64, kind: &str, length: usize) -> Result<(), FileError> {
+        self.gate
+            .say(seq, "settled", self.fields(kind, length, None))
+            .map_err(|_| FileError::Ends(CODE_LOG_UNAVAILABLE))
     }
 
     /// The sequence of one more file operation.
@@ -180,7 +166,7 @@ impl RunHost {
         let seq = self.seq();
         self.operations += 1;
         if self.operations > MAX_OPERATIONS {
-            self.operation(seq, kind, "refused", 0, Some(CODE_OPERATIONS_EXHAUSTED));
+            let _ = self.refused(seq, kind, CODE_OPERATIONS_EXHAUSTED);
             return Err(FileError::Ends(CODE_OPERATIONS_EXHAUSTED));
         }
         Ok(seq)
@@ -207,7 +193,7 @@ impl RunHost {
         let line = window(params, "line").map_err(refuse)?;
         let limit = window(params, "limit").map_err(refuse)?;
         self.may_act().map_err(refuse)?;
-        self.decided(seq, KIND, 0)?;
+        self.reached(seq, "decided", KIND, 0)?;
         let content = self.roots.read(&named, line, limit).map_err(refuse)?;
         self.settled(seq, KIND, content.len())?;
         Ok(json!({ "content": content }))
@@ -229,7 +215,8 @@ impl RunHost {
         if self.writes.len() >= MAX_HELD_WRITES {
             return Err(refuse(CODE_APPROVAL_REQUIRED));
         }
-        self.decided(seq, KIND, content.len())?;
+        self.may_act().map_err(refuse)?;
+        self.reached(seq, "decided", KIND, content.len())?;
         self.roots.reaches(&named).map_err(refuse)?;
         let turn = self.turn.load(Ordering::Acquire);
         let label = files::write_label(&self.run_id, session, turn, seq, &named, content);
@@ -264,27 +251,22 @@ impl RunHost {
 
     /// Stage exactly the approved bytes, then judge the hold, the run and the root again and give them the file's
     /// name, once.
-    fn perform(&mut self, seq: u64, held: &HeldWrite) -> FileResult {
+    fn perform(&self, seq: u64, held: &HeldWrite) -> FileResult {
         const KIND: &str = "fs_write";
         let length = held.content.len();
-        {
-            let refuse = |code| self.refused(seq, KIND, code);
-            self.stands(held).map_err(refuse)?;
-            let staged = self
-                .roots
-                .stage(&held.named, &held.content)
-                .map_err(refuse)?;
-            // A stop waits for this before it calls the run stopped.
-            let _effect = self.signals.effects.lock();
-            self.stands(held).map_err(refuse)?;
-            if !self.operation(seq, KIND, "dispatched", length, None) {
-                return Err(FileError::Refused(CODE_LOG_UNAVAILABLE));
-            }
-            // The row may have taken a while: what was true before it is asked again.
-            self.stands(held)
-                .and_then(|()| self.roots.publish(&held.named, staged))
-                .map_err(refuse)?;
-        }
+        let refuse = |code| self.refused(seq, KIND, code);
+        // A stop waits for this before it calls the run stopped.
+        let _effect = self.signals.effects.lock();
+        self.stands(held).map_err(refuse)?;
+        let staged = self
+            .roots
+            .stage(&held.named, &held.content)
+            .map_err(refuse)?;
+        self.reached(seq, "dispatched", KIND, length)?;
+        // Staging and the row may have taken a while.
+        self.stands(held)
+            .and_then(|()| self.roots.publish(&held.named, staged))
+            .map_err(refuse)?;
         self.settled(seq, KIND, length)?;
         Ok(json!({}))
     }
@@ -310,6 +292,8 @@ impl AcpHost for RunHost {
     fn record(&mut self, event: Event) -> std::io::Result<()> {
         match event {
             Event::PromptSent { .. } => {
+                self.operations = 0;
+                self.attempt = self.task.lock().task();
                 self.signals.cancel_sent.store(false, Ordering::Release);
                 self.signals.in_turn.store(true, Ordering::Release);
             }
@@ -397,10 +381,7 @@ impl AcpHost for RunHost {
         self.turn.fetch_add(1, Ordering::AcqRel);
         self.asked.clear();
         for seq in std::mem::take(&mut self.writes).into_keys() {
-            self.operation(seq, "fs_write", "refused", 0, Some(CODE_HOLD_INVALIDATED));
-        }
-        for (seq, kind, length) in std::mem::take(&mut self.unsettled) {
-            self.operation(seq, kind, "ambiguous", length, None);
+            let _ = self.refused(seq, "fs_write", CODE_HOLD_INVALIDATED);
         }
     }
 
@@ -441,8 +422,9 @@ pub fn client<'a>(
         sequence: Arc::clone(&run.sequence),
         operations: 0,
         writes: BTreeMap::new(),
-        unsettled: Vec::new(),
         task: Arc::clone(&run.task),
+        attempt: None,
+        gate: run.control().gate(),
     };
     Client::new(RunTransport(&run.session), host, policy)
         .starting_at(u32::from_le_bytes(nonce) >> 1)

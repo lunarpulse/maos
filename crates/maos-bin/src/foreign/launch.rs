@@ -263,6 +263,18 @@ fn own(directory: &Path, container: &str) -> std::io::Result<std::fs::File> {
     Ok(file)
 }
 
+/// Hold `state_root` for one start, among the runs of this process and of any other.
+fn one_start(state_root: &Path) -> Result<std::fs::File, ForeignRefusal> {
+    std::fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .mode(0o600)
+        .open(state_root.join("starting"))
+        .and_then(|file| file.lock().map(|()| file))
+        .map_err(|error| refuse(CODE_LAUNCH, format!("the start lock: {}", error.kind())))
+}
+
 /// Remove the containers that runs of an ended Host process left in `state_root`, and their directories. The name was
 /// written before the container could exist, so a directory without one never had a container.
 ///
@@ -466,6 +478,8 @@ pub fn launch_with(
     // Judged again just before create: the argv overrides neither a volume nor a health check.
     check_image_config(&deps.runtime, &artifact.image_reference)?;
     // Before anything of this run exists: what an ended Host left behind may still be running.
+    // One start at a time: the directory of a run that has no owner yet is not taken for one left behind.
+    let starting = one_start(deps.state_root)?;
     reconcile(deps.state_root, &deps.runtime)?;
     let directory = stage_shim(artifact, deps.state_root)?;
     let container_name = format!("maos-foreign-{run_id}");
@@ -479,6 +493,7 @@ pub fn launch_with(
             ));
         }
     };
+    drop(starting);
 
     let providers: Vec<&Provider> = deps
         .providers
@@ -650,9 +665,11 @@ pub fn launch_with(
             },
         };
         let (live, terminal) = (Arc::clone(&live), Arc::clone(&terminal));
-        // A lost stream stops the run: no request is decided afterwards and the container is killed.
+        let latch = lease.latch();
+        // A lost stream stops the run: no request is decided or sent afterwards and the container is killed.
         Session::open(stream, &nonce, &ack, by, move || {
             live.store(false, Ordering::Release);
+            latch();
             terminal.kill(Instant::now() + Duration::from_secs(10));
         })
     })();

@@ -212,3 +212,27 @@ fn refusals_before_any_decision_are_bounded_and_end_the_run() {
     );
     rig.stop();
 }
+
+/// A stop that finds a request still held leaves its record whole: the refusal names the operation that was decided.
+#[test]
+fn a_held_request_keeps_its_identity_through_a_stop() {
+    let rig = Rig::new(&Case {
+        halted: true,
+        hold: std::time::Duration::from_secs(60),
+        ..Case::default()
+    });
+    let reply = rig.post("");
+    until(|| (!rig.rows().is_empty()).then_some(()));
+    assert!(rig.gate.abandon());
+    rig.live.store(false, std::sync::atomic::Ordering::Release);
+    assert!(!reply.join().unwrap().starts_with("HTTP/1.1 200"));
+    let rows = rig.rows();
+    let last = &rows.last().unwrap();
+    assert!(last.0.ends_with(":refused"), "{rows:?}");
+    assert_eq!(
+        last.1["operation_id"], rows[0].1["operation_id"],
+        "{rows:?}"
+    );
+    assert!(last.1["operation_id"].is_string(), "{rows:?}");
+    rig.stop();
+}

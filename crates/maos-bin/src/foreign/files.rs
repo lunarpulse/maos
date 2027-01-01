@@ -333,12 +333,12 @@ fn mode_for(parent: &OwnedFd, file: &str) -> Result<Mode, &'static str> {
     }
 }
 
-/// Only this user, root and this user's own group may rename what `directory` holds.
+/// Only this user and root may rename what `directory` holds. Who else is in a group is not known here, so a group that
+/// may write is another user.
 fn private(directory: &OwnedFd) -> Result<(), &'static str> {
     let found = rustix::fs::fstat(directory).map_err(|_| CODE_ROOT)?;
     let owner = found.st_uid == 0 || found.st_uid == rustix::process::geteuid().as_raw();
-    let group = found.st_mode & 0o020 == 0 || found.st_gid == rustix::process::getegid().as_raw();
-    if owner && group && found.st_mode & 0o002 == 0 {
+    if owner && found.st_mode & 0o022 == 0 {
         Ok(())
     } else {
         Err(CODE_SHARED)

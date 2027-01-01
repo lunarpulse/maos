@@ -1347,7 +1347,7 @@ id = "foreign_durable_ops"
 title = "Foreign agent file operations"
 guards = "A foreign ACP agent's file reads and writes (maos-bin/foreign/files.rs and acp.rs, E38 38.7) are the run's only durable file effect. A path is /tmp/roots/<name>/<relative> of a granted root and is reached from a directory handle held since start, following no link; the root is judged again at use. Both are logged before anything of the host's files is looked at. A file with a second name is not read. A write waits for a native approval bound to run, session, turn, request, path, length and content, shown to the operator with its path from the moment it can be decided; its bytes are staged in a directory only the Host's user can enter and are judged again as they take the file's name. No write goes into a directory another user could rename."
 failure_mode = "closed"
-undecidable = "A path, root or size that cannot be judged, a missing approval store, a dead or halted run, or a turn that has moved on refuses and leaves every file as it was. An outcome the log does not take is never told to the agent as done: the run ends and a later row says ambiguous. Another process of the Host's own user can still move a directory while a file is written into it."
+undecidable = "A path, root or size that cannot be judged, a missing approval store, a dead or halted run, or a turn that has moved on refuses and leaves every file as it was. An outcome the log does not take is never told to the agent as done: the run ends and the row is written before the run is called stopped. Another process of the Host's own user can still move a directory while a file is written into it."
 codes = [
   "foreign_directory_shared",
   "foreign_file_linked",
@@ -1366,6 +1366,7 @@ tests = [
   "crates/maos-bin/tests/foreign_files_38_7.rs::a_write_replaces_the_file_and_leaves_its_other_names_alone",
   "crates/maos-bin/tests/foreign_files_38_7.rs::what_is_shown_of_a_write_is_one_bounded_unambiguous_line",
   "crates/maos-bin/tests/foreign_launch_38_5.rs::a_file_operation_is_logged_before_it_looks_and_judged_again_as_it_takes_effect",
+  "crates/maos-bin/tests/foreign_launch_38_5.rs::the_file_operations_of_a_task_are_bounded_and_the_last_row_says_so",
   "crates/maos-bin/tests/foreign_launch_38_5.rs::a_file_is_read_and_written_only_through_the_host_and_a_write_only_when_approved",
 ]
 fault_injection = []

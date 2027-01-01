@@ -55,6 +55,8 @@ impl Host {
         for sub in ["home/.maos/audit", "stub", "project"] {
             std::fs::create_dir_all(dir.path().join(sub)).unwrap();
         }
+        let mode = std::os::unix::fs::PermissionsExt::from_mode(0o755);
+        std::fs::set_permissions(dir.path().join("project"), mode).unwrap();
         let host = Self {
             dir,
             pins: String::new(),
@@ -208,7 +210,7 @@ pub fn accepted(evaluation: Evaluation) -> Box<ForeignLaunchArtifact> {
 
 /// A runtime whose container is an ordinary process: `start` runs the mounted shim on the mounted socket with the
 /// environment the create client was given. The container exists from `create` until an `rm` that worked. Files beside
-/// it change what it does: `no-receipt` (create fails after the container was made), `rm-fails`, `rm-slow`.
+/// it change what it does, and `inspect` says whether that process still runs: `no-receipt` (create fails after the container was made), `rm-fails`, `rm-slow`.
 pub fn launch_runtime(dir: &std::path::Path) -> PathBuf {
     let state = dir.join("container");
     std::fs::create_dir_all(&state).unwrap();
@@ -235,6 +237,9 @@ case "$1" in
     printf '%s' $id > "$cid"; echo $id ;;
   init) printf '%s' $$ > "$(cat $s/pidfile)" ;;
   start) echo $$ > $s/running; FOREIGN_SHIM_SECRET="$(cat $s/secret)" exec "$(cat $s/shim)" "$(cat $s/socket)" ;;
+  inspect) p=$(cat $s/running 2>/dev/null); at=2027-01-01T00:00:00Z
+    case "$(sed 's/.*) //' /proc/$p/stat 2>/dev/null)" in ''|Z*) is=exited ;; *) is=running ;; esac
+    echo "{{\"Status\":\"$is\",\"ExitCode\":137,\"OOMKilled\":false,\"Error\":\"\",\"StartedAt\":\"$at\",\"FinishedAt\":\"$at\"}}" ;;
   kill) [ -f $s/running ] && kill -9 "$(cat $s/running)" 2>/dev/null; true ;;
   rm) [ -f $s/rm-slow ] && sleep 2
     [ -f $s/rm-fails ] && exit 1
@@ -246,7 +251,6 @@ esac
         state = state.display()
     );
     let path = state.join("podman");
-    std::fs::write(&path, script).unwrap();
-    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700)).unwrap();
+    foreign::executable(&path, &script);
     path
 }
