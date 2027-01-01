@@ -1,6 +1,6 @@
 #![cfg(feature = "online-adapters")]
 
-//! Story 39.4 — every scenario of the frozen `reach-cards-issue-v1` against the Host's own card issuing: the form,
+//! Story 39.4 — every scenario of the frozen `reach-cards-issue-v2` against the Host's own card issuing: the form,
 //! the epoch and its store, and the staged key rotation. Each signed card also verifies under the pinned client.
 
 use std::collections::HashMap;
@@ -12,7 +12,7 @@ use serde_json::{json, Value};
 
 fn fixture(name: &str) -> Value {
     let path = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../maos-eval/fixtures/reach-cards-issue-v1")
+        .join("../maos-eval/fixtures/reach-cards-issue-v2")
         .join(name);
     serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap()
 }
@@ -311,6 +311,36 @@ fn a_card_with_a_staged_key_verifies_under_either_key() {
     }
 }
 
+fn public_kid(path: &Path) -> String {
+    let jwk = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+    TrustedKey::from_jwk(&jwk).unwrap().kid().to_owned()
+}
+
+/// What `promote` hands the operator is the promoted key's public file, and a promotion that cannot write it says so.
+#[test]
+fn promote_leaves_the_promoted_keys_public_file_or_fails() {
+    let world = World::new();
+    let cards = json!([{ "alias": "mira", "description": "a scripted Spirit" }]);
+    let public = world.path("card-signing-key.pub.jwk");
+    let kid = || public_kid(&public);
+    issue(world.dir.path(), unsigned(&cards), 1_800_000_000).unwrap();
+    let staged = stage(world.dir.path()).unwrap();
+    std::fs::remove_file(world.path("card-signing-key.next.pub.jwk")).unwrap();
+    assert_eq!(promote(world.dir.path()).unwrap(), staged);
+    assert_eq!(kid(), staged);
+
+    let staged = stage(world.dir.path()).unwrap();
+    std::fs::remove_file(&public).unwrap();
+    std::fs::create_dir(&public).unwrap();
+    let error = promote(world.dir.path()).unwrap_err();
+    assert!(error.contains(&staged), "{error}");
+    // The next start signs with the promoted key and writes its file.
+    std::fs::remove_dir(&public).unwrap();
+    let issued = issue(world.dir.path(), unsigned(&cards), 1_800_000_100).unwrap();
+    assert_eq!(issued.kids, [staged.clone()]);
+    assert_eq!(kid(), staged);
+}
+
 /// `maos a2a card-key stage|promote|abandon` on the real binary.
 #[test]
 fn the_card_key_verbs_rotate_the_key_of_the_data_root() {
@@ -338,7 +368,10 @@ fn the_card_key_verbs_rotate_the_key_of_the_data_root() {
     let after = issue(&dir, unsigned(&cards), 1_800_000_200).unwrap();
     assert_eq!(after.kids.len(), 1);
     assert_ne!(after.kids, first.kids);
-    assert_eq!(after.epoch, first.epoch, "a rotation is no card change");
+    assert_eq!(
+        public_kid(&dir.join("card-signing-key.pub.jwk")),
+        after.kids[0]
+    );
     assert!(dir.join("card-signing-key.p8.retired").is_file());
     assert_eq!(maos("shred"), Some(2), "not a verb");
 }

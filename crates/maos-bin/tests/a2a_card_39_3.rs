@@ -6,7 +6,7 @@
 
 use maos_a2a_http::CardSigner;
 use maos_bin::a2a_outbound::{A2aOutbound, OutboundPeer};
-use maos_bin::operator_door::{A2aCardVerdict, A2aOutboundPort, A2aVerdictSink};
+use maos_bin::operator_door::{A2aCardRow, A2aCardVerdict, A2aOutboundPort, A2aVerdictSink};
 use maos_control::OperatorOutcome;
 use maos_domain::outbound::fixture::policed;
 use maos_domain::ports::io_subsystem::{HttpExchange, IoError, IoSubsystemPort};
@@ -100,16 +100,43 @@ fn accepted() -> Result<HttpExchange, IoError> {
 /// One fetch and, when the card is admitted, one `SendMessage`.
 struct Fetch {
     verdicts: Vec<A2aCardVerdict>,
+    /// The digest of each `a2a.card_change` row.
+    changes: Vec<String>,
     posts: usize,
 }
 
 fn fetch(peer: OutboundPeer, floors: &Path, now: i64, card: Vec<u8>) -> Fetch {
+    fetch_when(peer, floors, now, card, true)
+}
+
+/// `change_writes` is whether the log takes a change row.
+fn fetch_when(
+    peer: OutboundPeer,
+    floors: &Path,
+    now: i64,
+    card: Vec<u8>,
+    change_writes: bool,
+) -> Fetch {
     let mock = Mock::new(Ok(card), accepted());
-    let verdicts = Arc::new(Mutex::new(Vec::new()));
-    let seen = Arc::clone(&verdicts);
-    let sink: A2aVerdictSink = Arc::new(move |verdict: &A2aCardVerdict| {
-        seen.lock().unwrap().push(verdict.clone());
-        true
+    let rows = Arc::new(Mutex::new((Vec::new(), Vec::new())));
+    let seen = Arc::clone(&rows);
+    let floor_file = floors.join("partner.json");
+    let sink: A2aVerdictSink = Arc::new(move |row: &A2aCardRow| {
+        let mut seen = seen.lock().unwrap();
+        match row {
+            A2aCardRow::Change { card_sha256, .. } => {
+                if change_writes {
+                    seen.1.push(card_sha256.clone());
+                }
+                change_writes
+            }
+            A2aCardRow::Verdict(verdict) => {
+                // The floor is on disk before the row that says the card was believed.
+                assert!(verdict.verdict != "verified" || floor_file.is_file());
+                seen.0.push(verdict.clone());
+                true
+            }
+        }
     });
     let client = A2aOutbound::new(
         vec![peer],
@@ -121,14 +148,18 @@ fn fetch(peer: OutboundPeer, floors: &Path, now: i64, card: Vec<u8>) -> Fetch {
     .with_clock(move || now);
     let outcome = client.send("partner", "hi");
     let posts = mock.posts();
-    let verdicts = verdicts.lock().unwrap().clone();
+    let (verdicts, changes) = rows.lock().unwrap().clone();
     if posts == 0 {
         assert!(
             matches!(outcome, OperatorOutcome::Conflict { .. }),
             "{outcome:?}"
         );
     }
-    Fetch { verdicts, posts }
+    Fetch {
+        verdicts,
+        changes,
+        posts,
+    }
 }
 
 fn pinned(keys: &[Value], origin: &str, card_version: Option<&str>) -> OutboundPeer {
@@ -217,7 +248,7 @@ fn run(case: &Value) -> Value {
     json!({
         "verdict": verdict.verdict,
         "floor_after": stored(floors),
-        "card_change_row": verdict.changed_card_sha256.is_some(),
+        "card_change_row": !got.changes.is_empty(),
     })
 }
 
@@ -304,28 +335,73 @@ fn a_retiring_key_never_raises_the_floor_and_the_floor_outlives_a_rotation() {
     );
 }
 
+fn plain_card(signer: &CardSigner, description: &str) -> Vec<u8> {
+    let card = json!({
+        "name": "mira", "description": description, "version": "1", "capabilities": {},
+        "supportedInterfaces": [{ "url": "https://peer.example/a2a/mira",
+            "protocolBinding": "JSONRPC", "protocolVersion": "1.0" }],
+        "defaultInputModes": ["text/plain"], "defaultOutputModes": ["text/plain"], "skills": [],
+    });
+    serde_json::to_vec(&signer.sign_card(card).unwrap()).unwrap()
+}
+
+/// A card that cannot raise the floor of an epoch peer is still one change, however often it is fetched.
+#[test]
+fn a_card_beside_the_floor_is_journaled_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let (old, new) = (signer(), signer());
+    let mut retiring = old.public_jwk();
+    retiring["retire_after"] = json!("2999-01-01T00:00:00Z");
+    let pins = [retiring, new.public_jwk()];
+    let changes = |card: Vec<u8>| {
+        let peer = pinned(&pins, "https://peer.example", None);
+        let got = fetch(peer, dir.path(), NOW, card);
+        assert_eq!(got.verdicts[0].verdict, "verified");
+        assert_eq!(stored(dir.path())["epoch"], json!(10));
+        got.changes.len()
+    };
+    let (genuine, plain) = (epoch_card(&new, 10, "genuine"), plain_card(&new, "plain"));
+    let leaked = epoch_card(&old, 99, "signed by the retiring key");
+    assert_eq!(changes(genuine.clone()), 0);
+    assert_eq!([changes(plain.clone()), changes(plain.clone())], [1, 0]);
+    assert_eq!([changes(leaked.clone()), changes(leaked)], [1, 0]);
+    // Back to the floor's card, then away again: a change each time it leaves.
+    assert_eq!([changes(genuine), changes(plain)], [0, 1]);
+}
+
+/// A change whose row cannot be written sends nothing and is not forgotten: the next fetch journals it.
+#[test]
+fn a_change_that_could_not_be_journaled_is_journaled_by_the_next_fetch() {
+    let dir = tempfile::tempdir().unwrap();
+    let key = signer();
+    let jwk = [key.public_jwk()];
+    let peer = || pinned(&jwk, "https://peer.example", None);
+    fetch(peer(), dir.path(), NOW, plain_card(&key, "one"));
+    let two = plain_card(&key, "two");
+    let failed = fetch_when(peer(), dir.path(), NOW, two.clone(), false);
+    assert_eq!(failed.verdicts.len(), 1, "one verdict per fetch");
+    assert_eq!(
+        (failed.verdicts[0].verdict, failed.posts),
+        ("card_change_not_recorded", 0)
+    );
+    let next = fetch(peer(), dir.path(), NOW, two);
+    assert_eq!((next.changes.len(), next.posts), (1, 1));
+}
+
 /// A peer without the epoch is journaled when its card changes, once per change, and never refused for it.
 #[test]
 fn a_changed_card_without_an_epoch_is_journaled_once() {
     let dir = tempfile::tempdir().unwrap();
     let key = signer();
     let jwk = [key.public_jwk()];
-    let card = |description: &str| {
-        let card = json!({
-            "name": "mira", "description": description, "version": "1", "capabilities": {},
-            "supportedInterfaces": [{ "url": "https://peer.example/a2a/mira",
-                "protocolBinding": "JSONRPC", "protocolVersion": "1.0" }],
-            "defaultInputModes": ["text/plain"], "defaultOutputModes": ["text/plain"], "skills": [],
-        });
-        serde_json::to_vec(&key.sign_card(card).unwrap()).unwrap()
-    };
+    let card = |description: &str| plain_card(&key, description);
     let changes: Vec<bool> = ["one", "one", "two", "two", "one"]
         .into_iter()
         .map(|description| {
             let peer = pinned(&jwk, "https://peer.example", None);
             let got = fetch(peer, dir.path(), NOW, card(description));
             assert_eq!(got.verdicts[0].verdict, "verified");
-            let changed = got.verdicts[0].changed_card_sha256.as_deref();
+            let changed = got.changes.first();
             // Base64url: a hex digest would be redacted in the row.
             assert!(
                 changed.is_none_or(|digest| digest.len() == 43),

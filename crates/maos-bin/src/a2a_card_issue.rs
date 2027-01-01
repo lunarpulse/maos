@@ -1,9 +1,9 @@
 //! Story 39.4 — how this Host issues its own Agent Card: the epoch that orders cards, and the signing keys with their
 //! staged rotation. Cards are built at boot, so every step takes effect at the next start.
 //!
-//! * `card-epoch.json` holds the epoch and the hash of the card set it was issued for. The epoch is
-//!   `max(stored + 1, unix seconds now)`, moves only when the card set changes, and is stored before a card is served:
-//!   a restore that takes the file back cannot issue below the clock.
+//! * `card-epoch.json` holds the epoch of the last start. Every start takes `max(stored + 1, unix seconds now)` and
+//!   stores it before a card is served: a restored data root looks like an unchanged one, so an epoch kept for an
+//!   unchanged card set could be below what a peer has already seen. Stated limit: a clock set back after a restore.
 //! * `stage` writes a second key; while it is staged every card carries two signatures. `promote` makes it the key,
 //!   `abandon` removes it. No KMS holds the card key (stated boundary).
 
@@ -25,6 +25,7 @@ const EPOCH_FILE: &str = "card-epoch.json";
 #[serde(deny_unknown_fields)]
 struct EpochRecord {
     epoch: u64,
+    /// The cards the epoch was issued for. Not read here; a v1.2.0 Host refuses a record without it.
     card_set_sha256: String,
 }
 
@@ -47,7 +48,7 @@ pub struct Issued {
 }
 
 /// Sign `unsigned` (alias, card without an epoch) with the current key, and with the staged one when there is one, at
-/// the epoch the card set earns at `now` (unix seconds).
+/// the epoch of this start, `now` in unix seconds.
 ///
 /// # Errors
 /// An unreadable, loose or malformed key or epoch file, or an epoch that cannot be stored: nothing is served.
@@ -94,7 +95,7 @@ pub fn issue(dir: &Path, unsigned: Vec<(String, Value)>, now: u64) -> Result<Iss
     Ok(Issued { epoch, kids, cards })
 }
 
-/// The stored epoch for this card set, raised and stored first when the set changed.
+/// The epoch of this start, stored before it is used.
 fn store_epoch(dir: &Path, card_set_sha256: &str, now: u64) -> Result<u64, String> {
     let path = dir.join(EPOCH_FILE);
     let stored: Option<EpochRecord> = match std::fs::read(&path) {
@@ -105,11 +106,7 @@ fn store_epoch(dir: &Path, card_set_sha256: &str, now: u64) -> Result<u64, Strin
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
         Err(error) => return Err(format!("{}: {error}", path.display())),
     };
-    let epoch = match &stored {
-        Some(stored) if stored.card_set_sha256 == card_set_sha256 => return Ok(stored.epoch),
-        Some(stored) => stored.epoch.saturating_add(1).max(now),
-        None => now,
-    };
+    let epoch = stored.map_or(now, |stored| stored.epoch.saturating_add(1).max(now));
     if epoch > crate::a2a_card::MAX_EPOCH {
         return Err("the card epoch is past what a card can carry".to_owned());
     }
@@ -175,7 +172,8 @@ pub fn stage(dir: &Path) -> Result<String, String> {
 /// Make the staged key the card key; the old one is kept as `.retired`.
 ///
 /// # Errors
-/// Nothing staged, a staged key that is not usable, or a write that fails. The current key stays in place then.
+/// Nothing staged, a staged key that is not usable, or a write that fails. The current key stays in place then, unless
+/// the error says that only the public file is missing: the next start writes that one from the key.
 pub fn promote(dir: &Path) -> Result<String, String> {
     let Some(bytes) = crate::a2a_listener::read_private(&dir.join(NEXT_KEY_FILE))? else {
         return Err("no key is staged".to_owned());
@@ -191,10 +189,17 @@ pub fn promote(dir: &Path) -> Result<String, String> {
     }
     std::fs::hard_link(dir.join(KEY_FILE), dir.join(RETIRED_KEY_FILE)).map_err(failed)?;
     std::fs::rename(dir.join(NEXT_KEY_FILE), dir.join(KEY_FILE)).map_err(failed)?;
-    let _ = std::fs::rename(dir.join(NEXT_PUBLIC_JWK_FILE), dir.join(PUBLIC_JWK_FILE));
-    std::fs::File::open(dir)
-        .and_then(|dir| dir.sync_all())
-        .map_err(failed)?;
+    // Written from the key, not renamed: the public file the operator hands out must be the promoted key's.
+    serde_json::to_vec_pretty(&signer.public_jwk())
+        .map_err(|error| error.to_string())
+        .and_then(|jwk| replace(dir, PUBLIC_JWK_FILE, &jwk))
+        .and_then(|()| remove_staged_public(dir))
+        .map_err(|error| {
+            format!(
+                "the staged key {} is now the card key, but its public file is not in place: {error}",
+                signer.kid()
+            )
+        })?;
     Ok(signer.kid().to_owned())
 }
 
@@ -210,10 +215,19 @@ pub fn abandon(dir: &Path) -> Result<(), String> {
         }
         Err(error) => return Err(format!("{NEXT_KEY_FILE}: {error}")),
     }
-    let _ = std::fs::remove_file(dir.join(NEXT_PUBLIC_JWK_FILE));
+    remove_staged_public(dir)
+}
+
+/// Remove the public file of a key that is no longer staged, and sync the directory.
+fn remove_staged_public(dir: &Path) -> Result<(), String> {
+    match std::fs::remove_file(dir.join(NEXT_PUBLIC_JWK_FILE)) {
+        Ok(()) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => return Err(format!("{NEXT_PUBLIC_JWK_FILE}: {error}")),
+    }
     std::fs::File::open(dir)
         .and_then(|dir| dir.sync_all())
-        .map_err(|error| format!("abandon: {error}"))
+        .map_err(|error| format!("{}: {error}", dir.display()))
 }
 
 fn sha256_hex(bytes: &[u8]) -> String {
