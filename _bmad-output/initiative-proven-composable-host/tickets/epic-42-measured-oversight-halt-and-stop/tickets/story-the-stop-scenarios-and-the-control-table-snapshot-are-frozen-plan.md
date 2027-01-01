@@ -3,7 +3,7 @@ title: 'Freeze the stop scenarios and the control table snapshot'
 type: feature
 ticket: '0'
 created: '2027-01-01'
-status: in-review
+status: built
 baseline_revision: '773a9f1827b952296cf9efab44ae1850bcb9cf59'
 route: full
 route_source: auto
@@ -62,16 +62,20 @@ context:
 ## Tasks & Acceptance
 
 **Execution:**
-- [ ] `crates/maos-eval/fixtures/stop-bound-v1/{generate.py,README.md,scenarios.json,manifest.json}` -- the observable definitions, triggers, loads, classes and 19 scenarios; `--check` refuses any duration, `--against-contract` compares the groups
-- [ ] `crates/maos-eval/fixtures/fault-table-v1/{generate.py,README.md,table.json,manifest.json}` -- snapshot and expected plants; `--check` re-reads the table at the commit that added the manifest (`git log --diff-filter=A`, `git show`)
-- [ ] `contract.yaml` -- replace the two stale `fault_table` case names
-- [ ] `xtask/frozen-fixtures.toml` -- both rows, and for E42 one `[[epic_order]]` per golden with subjects `42.1`-`42.9` and path `crates/maos-bin/src/stop_sequence.rs`; draft commit first, freeze commit second
+- [x] `crates/maos-eval/fixtures/stop-bound-v1/{generate.py,README.md,scenarios.json,manifest.json}` -- the observable definitions, triggers, loads, classes and 19 scenarios; `--check` refuses any duration, `--against-contract` compares the groups
+- [x] `crates/maos-eval/fixtures/fault-table-v1/{generate.py,README.md,table.json,manifest.json}` -- snapshot and expected plants; `--check` re-reads the table at the commit that added the manifest (`git log --diff-filter=A`, `git show`)
+- [x] `contract.yaml` -- replace the two stale `fault_table` case names
+- [x] `xtask/frozen-fixtures.toml` -- both rows, and for E42 one `[[epic_order]]` per golden with subjects `42.1`-`42.9` and path `crates/maos-bin/src/stop_sequence.rs`; draft commit first, freeze commit second
 
 **Acceptance Criteria:**
 - E42-REQ-01f: WHEN the story closes, both rows shall be `frozen` and `cargo run -p xtask -- check-fixture-frozen` shall pass from a clean checkout.
 - E42-REQ-01e: IF one byte of either fixture changes, THEN the gate shall fail and name the fixture.
 
 ## Implementation Notes
+
+- Draft commit 908a80ac, freeze commit 1cbac4cc (register only). Digests: `stop-bound-v1` dc6eddf8…, `fault-table-v1` 5f3f85c1….
+- Proven red (edit, run, restore): a latency key in a scenario; a removed scenario; an extra observable; a changed count in `table.json`; one appended byte in `scenarios.json` (gate: `file-changed`, `tree-digest-mismatch`); an empty `feat(pch/42.4)` commit before the freeze (gate: `order-violation` for both goldens).
+- The plants of the five OD-6 B rows have no text in the contract; their owning story writes them.
 
 ## Plan Change Log
 
