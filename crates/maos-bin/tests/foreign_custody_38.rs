@@ -183,7 +183,9 @@ async fn a_container_that_could_not_be_removed_is_tried_again() {
     }
 }
 
-async fn retried(found_by_another: bool) {
+/// A run whose Spirit was unloaded while the runtime refuses to remove its container. The run has let go of its
+/// directory: whoever looks for it finds the container in the way.
+async fn unconfirmed() -> (Booted, u32) {
     let booted = Booted::new(|root, _| {
         std::fs::write(root.rig.path("container/rm-fails"), "").unwrap();
     })
@@ -202,25 +204,69 @@ async fn retried(found_by_another: bool) {
     tokio::task::block_in_place(|| {
         assert_eq!(rows(&booted.root, "stopped"), 0);
         assert_eq!(booted.root.egress.leased(), [pid]);
-        let look = || {
-            maos_bin::foreign::launch::reconcile(
-                booted.root.state_root.path(),
-                &booted.host.runtime,
-                &booted.root.egress,
-            )
-            .is_ok()
-        };
-        if found_by_another {
-            // Refused once the ended run has let go of its directory.
-            until(
-                "the container is in the way",
-                Duration::from_secs(10),
-                || !look(),
-            );
-        }
+        until(
+            "the container is in the way",
+            Duration::from_secs(10),
+            || !look(&booted),
+        );
+    });
+    (booted, pid)
+}
+
+fn look(booted: &Booted) -> bool {
+    maos_bin::foreign::launch::reconcile(
+        booted.root.state_root.path(),
+        &booted.host.runtime,
+        &booted.root.egress,
+    )
+    .is_ok()
+}
+
+/// Longer than the pause between two looks of an ended run.
+const A_LOOK: Duration = Duration::from_secs(3);
+
+/// That the run's directory cannot be seen says nothing about its container.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_state_directory_that_went_away_does_not_end_a_run() {
+    let (booted, pid) = unconfirmed().await;
+    tokio::task::block_in_place(|| {
+        let state = booted.root.state_root.path();
+        let away = state.with_extension("away");
+        std::fs::rename(state, &away).unwrap();
+        std::thread::sleep(A_LOOK);
+        let (stopped, gone) = (
+            rows(&booted.root, "stopped"),
+            booted.host.runs.stop_pid(pid, "again"),
+        );
+        std::fs::rename(&away, state).unwrap();
+        assert_eq!((stopped, gone), (0, Some(false)));
+        std::fs::remove_file(booted.container("rm-fails")).unwrap();
+        until("the run is stopped", Duration::from_secs(15), || {
+            rows(&booted.root, "stopped") == 1
+        });
+        booted.nothing_left();
+    });
+    booted.spirits.join().await;
+}
+
+/// Another Host that is starting, or is suspended while it does, does not keep this one from stopping.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_start_lock_held_elsewhere_does_not_hold_up_the_hosts_stop() {
+    let (booted, _) = unconfirmed().await;
+    let starting = std::fs::File::open(booted.root.state_root.path().join("starting")).unwrap();
+    starting.lock().unwrap();
+    tokio::time::sleep(A_LOOK).await;
+    let joined = tokio::time::timeout(Duration::from_secs(10), booted.spirits.join()).await;
+    drop(starting);
+    assert!(joined.is_ok(), "the Host waits for somebody else's start");
+}
+
+async fn retried(found_by_another: bool) {
+    let (booted, pid) = unconfirmed().await;
+    tokio::task::block_in_place(|| {
         std::fs::remove_file(booted.container("rm-fails")).unwrap();
         if found_by_another {
-            assert!(look(), "the container is gone");
+            assert!(look(&booted), "the container is gone");
         }
         until("the run is stopped", Duration::from_secs(15), || {
             rows(&booted.root, "stopped") == 1

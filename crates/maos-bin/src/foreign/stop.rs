@@ -163,6 +163,11 @@ impl RunControl {
         self.gone.store(true, Ordering::Release);
     }
 
+    /// Whether the container is confirmed gone.
+    pub(super) fn is_gone(&self) -> bool {
+        self.gone.load(Ordering::Acquire)
+    }
+
     /// What the stop that follows is for, when whoever fences the run knows and its own thread will stop it.
     pub(super) fn intend(&self, reason: &'static str) {
         let _ = self.reason.set(reason);

@@ -496,7 +496,6 @@ fn serve(
     // The container, the lease and the run's files go now, not when the Host does.
     let control = run.control();
     host.runs.stop_foreign_run(&run.run_id, ended_by);
-    let directory = run.directory();
     run.stop();
     // The Host's own stop unloads every Spirit itself.
     if control.reason() != HOST_STOP {
@@ -511,28 +510,33 @@ fn serve(
     // tried again.
     let mut retry = Instant::now() + STOP_RETRY;
     loop {
+        // Before the next task, or a queue that is never empty would put it off.
+        if Instant::now() >= retry {
+            if !control.is_stopped() {
+                // Custody gives one verdict only. What it could not confirm, the runtime may say now.
+                if !control.is_gone()
+                    && clear_residue(
+                        &control.run_id,
+                        &host.state_root,
+                        &host.runtime,
+                        &host.egress,
+                    )
+                {
+                    control.confirmed_gone();
+                }
+                control.stop(ended_by);
+                // The registry lets go of what is done.
+                host.runs.stop_foreign_run(&control.run_id, ended_by);
+            }
+            retry = Instant::now() + STOP_RETRY;
+        }
         match queue.recv_timeout(retry.saturating_duration_since(Instant::now())) {
             Ok(job) => {
                 let _ = job.answer.send(Err(ended("the Spirit's run is over")));
-                continue;
             }
             Err(RecvTimeoutError::Disconnected) => return,
-            Err(RecvTimeoutError::Timeout) => retry = Instant::now() + STOP_RETRY,
+            Err(RecvTimeoutError::Timeout) => {}
         }
-        if control.is_stopped() {
-            continue;
-        }
-        // Custody gives one verdict only. What it could not confirm, the runtime may say now, to this run or to another
-        // one's start: either way the directory goes with the container.
-        if directory.exists() {
-            clear_residue(&host.state_root, &host.runtime, &host.egress);
-        }
-        if !directory.exists() {
-            control.confirmed_gone();
-        }
-        control.stop(ended_by);
-        // The registry lets go of what is done.
-        host.runs.stop_foreign_run(&control.run_id, ended_by);
     }
 }
 

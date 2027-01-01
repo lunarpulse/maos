@@ -175,9 +175,11 @@ impl RunHost {
 
     /// Whether the run may act on the host's files now.
     fn may_act(&self) -> Result<(), &'static str> {
+        // The halt first: looking it up takes locks, and the run may end meanwhile.
+        let halted = self.halted();
         if !self.live.load(Ordering::Acquire) || self.signals.stop.load(Ordering::Acquire) {
             Err(CODE_RUN_NOT_LIVE)
-        } else if self.halted() {
+        } else if halted {
             Err(CODE_HALT_ACTIVE)
         } else {
             Ok(())
@@ -241,13 +243,16 @@ impl RunHost {
 
     /// Whether the approved write still stands: its turn, its deadline, the run and no halt.
     fn stands(&self, held: &HeldWrite) -> Result<(), &'static str> {
+        // Looking up the halt takes locks; the clock is read after everything that may wait.
+        let may_act = self.may_act();
         if self.turn.load(Ordering::Acquire) != held.turn {
             return Err(CODE_HOLD_INVALIDATED);
         }
+        may_act?;
         if Instant::now() >= held.by {
             return Err(CODE_APPROVAL_EXPIRED);
         }
-        self.may_act()
+        Ok(())
     }
 
     /// Stage exactly the approved bytes, then judge the hold, the run and the root again and give them the file's

@@ -169,11 +169,6 @@ impl ForeignRun {
         self.child.as_ref().map(SandboxedContainerChild::terminal)
     }
 
-    /// The directory that names the run's container. It is there until the container is confirmed gone.
-    pub(super) fn directory(&self) -> PathBuf {
-        self.directory.clone()
-    }
-
     /// The agent answered `initialize`.
     pub(super) fn record_ready(&self) -> Result<(), ForeignRefusal> {
         row(
@@ -305,21 +300,57 @@ fn own(directory: &Path, container: &str) -> std::io::Result<std::fs::File> {
     Ok(file)
 }
 
-/// Hold `state_root` for one start, among the runs of this process and of any other.
-fn one_start(state_root: &Path) -> Result<std::fs::File, ForeignRefusal> {
+fn start_lock(state_root: &Path) -> std::io::Result<std::fs::File> {
     std::fs::OpenOptions::new()
         .write(true)
         .create(true)
         .truncate(false)
         .mode(0o600)
         .open(state_root.join("starting"))
+}
+
+/// Hold `state_root` for one start, among the runs of this process and of any other.
+fn one_start(state_root: &Path) -> Result<std::fs::File, ForeignRefusal> {
+    start_lock(state_root)
         .and_then(|file| file.lock().map(|()| file))
         .map_err(|error| refuse(CODE_LAUNCH, format!("the start lock: {}", error.kind())))
 }
 
-/// Look again for what earlier runs left, outside any start: a start would do the same first.
-pub(super) fn clear_residue(state_root: &Path, runtime: &ContainerRuntime, egress: &EgressHandle) {
-    let _ = one_start(state_root).and_then(|_starting| reconcile(state_root, runtime, egress));
+/// Look again for the container of the ended run `run_id` and remove it; whether the runtime says that it is gone. Its
+/// lease then goes too, whoever removed it. Never waits for a start in progress: that one looks itself.
+pub(super) fn clear_residue(
+    run_id: &str,
+    state_root: &Path,
+    runtime: &ContainerRuntime,
+    egress: &EgressHandle,
+) -> bool {
+    if let Ok(starting) = start_lock(state_root) {
+        if starting.try_lock().is_ok() {
+            let _ = reconcile(state_root, runtime, egress);
+        }
+    }
+    let name = container_name(run_id);
+    let gone = absent(runtime, &name);
+    if gone {
+        egress.release_residue(&name);
+    }
+    gone
+}
+
+/// Whether the runtime says that there is no container `name`. No answer is not that.
+fn absent(runtime: &ContainerRuntime, name: &str) -> bool {
+    use maos_kernel_core::security::sandbox::t3::spawn::{
+        invoke_bounded, Invocation, CLIENT_DEADLINE,
+    };
+    matches!(
+        invoke_bounded(
+            &runtime.path,
+            &["container", "exists", name],
+            &[],
+            Instant::now() + CLIENT_DEADLINE,
+        ),
+        Invocation::Exited { status, .. } if status.code() == Some(1)
+    )
 }
 
 /// Remove the containers that runs of an ended Host process left in `state_root`, and their directories. The name was
@@ -332,24 +363,11 @@ pub fn reconcile(
     runtime: &ContainerRuntime,
     egress: &EgressHandle,
 ) -> Result<(), ForeignRefusal> {
-    use maos_kernel_core::security::sandbox::t3::spawn::{
-        invoke_bounded, Invocation, CLIENT_DEADLINE,
-    };
+    use maos_kernel_core::security::sandbox::t3::spawn::{invoke_bounded, CLIENT_DEADLINE};
     let unreadable = |error: std::io::Error| {
         refuse(
             CODE_RESIDUE,
             format!("{}: {}", state_root.display(), error.kind()),
-        )
-    };
-    let absent = |name: &str| {
-        matches!(
-            invoke_bounded(
-                &runtime.path,
-                &["container", "exists", name],
-                &[],
-                Instant::now() + CLIENT_DEADLINE,
-            ),
-            Invocation::Exited { status, .. } if status.code() == Some(1)
         )
     };
     for entry in std::fs::read_dir(state_root).map_err(unreadable)? {
@@ -390,14 +408,14 @@ pub fn reconcile(
                 format!("{}: not a run of this Host", directory.display()),
             ));
         }
-        if !absent(&name) {
+        if !absent(runtime, &name) {
             let _ = invoke_bounded(
                 &runtime.path,
                 &["rm", "--force", "--volumes", &name],
                 &[],
                 Instant::now() + CLIENT_DEADLINE,
             );
-            if !absent(&name) {
+            if !absent(runtime, &name) {
                 return Err(refuse(
                     CODE_RESIDUE,
                     format!("container {name} of an earlier Host is not confirmed gone"),

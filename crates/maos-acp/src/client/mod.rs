@@ -782,7 +782,7 @@ impl<T: Transport, H: AcpHost> Client<T, H> {
 
     fn cancel_pending(&mut self, turn: &mut TurnState) -> Result<(), Ended> {
         for pending in std::mem::take(&mut turn.pending) {
-            self.answer(turn.session, &pending, Answer::Cancelled)?;
+            self.answer(turn, &pending, Answer::Cancelled)?;
         }
         for (_, request) in std::mem::take(&mut turn.files) {
             self.reply(&request, Err(CANCELLED_REQUEST))?;
@@ -837,7 +837,9 @@ impl<T: Transport, H: AcpHost> Client<T, H> {
         }
     }
 
-    fn answer(&mut self, session: u64, pending: &Pending, answer: Answer) -> Result<(), Ended> {
+    /// Say in the log what the agent is told, then tell it. A yes that the log held up past the budget or a stop is
+    /// taken back: a second row says that the request was cancelled, and that is what is sent.
+    fn answer(&mut self, turn: &TurnState, pending: &Pending, answer: Answer) -> Result<(), Ended> {
         let option = match answer {
             Answer::AllowOnce => pending.allow.as_deref(),
             Answer::RejectOnce => pending.reject.as_deref(),
@@ -848,12 +850,19 @@ impl<T: Transport, H: AcpHost> Client<T, H> {
         } else {
             Answer::Cancelled
         };
-        self.record(Event::Permission {
-            session,
+        let row = |answer| Event::Permission {
+            session: turn.session,
             kind: pending.kind,
             options: pending.options,
             answer,
-        })?;
+        };
+        self.record(row(answer))?;
+        let late =
+            answer == Answer::AllowOnce && (self.host.stopping() || Instant::now() >= turn.by);
+        if late {
+            self.record(row(Answer::Cancelled))?;
+        }
+        let option = option.filter(|_| !late);
         let outcome = option.map_or_else(
             || json!({ "outcome": { "outcome": "cancelled" } }),
             |id| json!({ "outcome": { "outcome": "selected", "optionId": id } }),
@@ -891,7 +900,7 @@ impl<T: Transport, H: AcpHost> Client<T, H> {
         pending: &Pending,
         answer: Answer,
     ) -> Result<(), Ended> {
-        self.answer(turn.session, pending, answer)?;
+        self.answer(turn, pending, answer)?;
         if answer == Answer::RejectOnce && pending.reject.is_none() && turn.cancelling.is_none() {
             self.cancel(turn)?;
         }
@@ -985,7 +994,7 @@ impl<T: Transport, H: AcpHost> Client<T, H> {
             options: options.len(),
         };
         if turn.cancelling.is_some() {
-            return self.answer(turn.session, &pending, Answer::Cancelled);
+            return self.answer(turn, &pending, Answer::Cancelled);
         }
         match self.policy {
             Policy::Reject => self.decide(turn, &pending, Answer::RejectOnce),

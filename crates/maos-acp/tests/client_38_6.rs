@@ -77,11 +77,20 @@ struct Host {
     stop: bool,
     /// How long the store takes to say yes, and whether the Host is stopped meanwhile.
     slow_yes: Option<(Duration, bool)>,
+    /// The same for the log, when a yes is written to it.
+    slow_log: Option<(Duration, bool)>,
 }
 
 impl AcpHost for Host {
     fn record(&mut self, event: Event) -> io::Result<()> {
-        self.rows.push(event.row());
+        let row = event.row();
+        if let (Some((takes, stopped)), "allow_once") =
+            (self.slow_log, row.1["answer"].as_str().unwrap_or_default())
+        {
+            std::thread::sleep(takes);
+            self.stop |= stopped;
+        }
+        self.rows.push(row);
         Ok(())
     }
 
@@ -604,18 +613,26 @@ fn what_arrives_as_the_budget_ends_is_late() {
 /// A yes that the approval store gives only after the budget is spent or the Host stopped the run allows nothing.
 #[test]
 fn a_yes_that_comes_back_late_allows_nothing() {
-    for (budget, takes, stopped) in [
-        (Duration::from_millis(50), Duration::from_millis(100), false),
-        (SECOND, Duration::from_millis(1), true),
+    let late = (Duration::from_millis(50), Duration::from_millis(100), false);
+    let stop = (SECOND, Duration::from_millis(1), true);
+    // Held up by the store that says yes, or by the log that the yes is written to first.
+    for (policy, in_log, (budget, takes, stopped)) in [
+        (Policy::Ask, false, late),
+        (Policy::Ask, false, stop),
+        (Policy::AllowOnce, true, late),
+        (Policy::AllowOnce, true, stop),
     ] {
-        let (mut client, sent, _) = agent(Policy::Ask, |prompt, message| {
-            match message["method"].as_str() {
+        let (mut client, sent, _) =
+            agent(policy, |prompt, message| match message["method"].as_str() {
                 Some("session/prompt") => vec![ask(7, "call", &[("yes", "allow_once")])],
                 Some("session/cancel") => vec![ok(prompt, json!({ "stopReason": "cancelled" }))],
                 _ => Vec::new(),
-            }
-        });
-        client.host.slow_yes = Some((takes, stopped));
+            });
+        if in_log {
+            client.host.slow_log = Some((takes, stopped));
+        } else {
+            client.host.slow_yes = Some((takes, stopped));
+        }
         let turn = run(&mut client, budget).expect("the turn");
         assert!(turn.deadline_passed || turn.host_stopped);
         let sent = sent.borrow();
@@ -623,6 +640,13 @@ fn a_yes_that_comes_back_late_allows_nothing() {
         assert_eq!(
             reply["result"]["outcome"]["outcome"], "cancelled",
             "{reply}"
+        );
+        let rows = &client.host.rows;
+        let last = rows.iter().rfind(|(row, _)| *row == "acp.permission");
+        assert_eq!(
+            last.expect("a row").1["answer"],
+            "cancelled",
+            "what was sent"
         );
     }
 }

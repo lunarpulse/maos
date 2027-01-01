@@ -7,8 +7,8 @@ use std::os::unix::fs::{symlink, PermissionsExt};
 use std::path::PathBuf;
 
 use maos_bin::foreign::files::{
-    Roots, CODE_FILE, CODE_LINKED, CODE_PATH, CODE_READ_ONLY, CODE_ROOT, CODE_SHARED, CODE_SIZE,
-    MAX_CONTENT,
+    anchored_for, Roots, CODE_FILE, CODE_LINKED, CODE_PATH, CODE_READ_ONLY, CODE_ROOT, CODE_SHARED,
+    CODE_SIZE, MAX_CONTENT,
 };
 use maos_bin::foreign::gate::GrantedRoot;
 
@@ -347,4 +347,15 @@ fn a_root_another_user_could_move_is_refused_at_open_and_at_use() {
         write(&roots, "/tmp/roots/work/sub/a.txt", "x"),
         Err(CODE_SHARED)
     );
+}
+
+/// In a sticky directory the owner of an entry may rename it, so the root itself must be the Host user's too.
+#[test]
+fn a_root_of_another_user_in_a_sticky_directory_is_refused() {
+    use std::os::unix::fs::MetadataExt;
+    let root = tempfile::tempdir_in("/tmp").unwrap();
+    let path = root.path().canonicalize().unwrap();
+    let me = std::fs::metadata(&path).unwrap().uid();
+    assert_eq!(anchored_for(&path, me), Ok(()));
+    assert_eq!(anchored_for(&path, me + 1), Err(CODE_SHARED));
 }

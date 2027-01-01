@@ -525,11 +525,13 @@ In the log, `foreign.<run>:started` says that the container runs and `foreign.<r
 Unloading the Spirit stops the run, also while it is still being started, and the unload answers only after that:
 `foreign_container_unconfirmed` means that the run may send nothing more but the runtime did not confirm its container
 gone. A container that an ended Host left behind is removed before the next start; while that cannot be confirmed the
-agent is refused `foreign_container_residue`.
+agent is refused `foreign_container_residue`. One that the runtime was still creating when its Host died can appear after
+that look and is then not found: look for `maos-foreign-run-` containers after a Host was killed during a start.
 
 **When a run ends by itself.** Its Spirit is unloaded with it, so a task for it is refused instead of waiting, and it is
 not started again until the Host is. The reason is in the `foreign.<run>:stopped` row and in one line on the Host's error
-output. The task that was running ends `session_ended`; the row says why:
+output. A task that was running usually ends `session_ended`; one that had already ended keeps its outcome, and one whose time
+was up ends `deadline_exceeded`. The row says why the run ended:
 
 | `reason` of `foreign.<run>:stopped` | What happened |
 |---|---|
@@ -541,14 +543,15 @@ output. The task that was running ends `session_ended`; the row says why:
 | `spirit_unloaded` | The Spirit was unloaded. |
 
 **During a halt of the Spirit** a new task still starts and its prompt goes to the agent. The network requests of the turn
-wait for the halt to be resolved, at most `foreign_approval_hold_ms`, and are then refused; file reads and writes are
-refused at once. Holding the whole queue during a halt comes with story 42.4.
+wait for the halt to be resolved, at most `foreign_approval_hold_ms`: a request is judged again when the halt is
+resolved, and may then be sent, and is refused when the time is over. File reads and writes are refused at once. Holding the whole queue during a halt comes with story 42.4.
 
 Both limits are fixed. A request the agent makes while no task runs is refused `foreign_outside_task` and counts the same
 way, over the time until the next task.
 
 The agent reads and writes files of a granted root only through the Host. Each write waits for your approval, which
-shows its size and path. A file that has a second name (a hard link) is not read (`foreign_file_linked`).
+shows its size and path. A file that has a second name (a hard link) is not read (`foreign_file_linked`); a second name that is removed in the
+moment the file is opened is not seen.
 
 Nobody but the Host's user may be able to move what the Host writes into, or the Host refuses `foreign_directory_shared`:
 
@@ -556,7 +559,8 @@ Nobody but the Host's user may be able to move what the Host writes into, or the
   user or root and neither its group nor others may write it. A checkout made with umask 002 is group-writable and needs
   `chmod g-w` on those directories.
 - **Every directory above the granted one**, up to `/`, for the run to start and for each read and write: each belongs to
-  the Host's user or root and is not writable by group or others, unless it is sticky, as `/tmp` is.
+  the Host's user or root and is not writable by group or others, unless it is sticky, as `/tmp` is. The granted
+  directory itself must belong to the Host's user or root then too.
 
 Reads do not check the directories inside the root. The Host cannot guard against another process of its own user, which
 can move a directory or a file name in the moment a file is written.

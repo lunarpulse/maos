@@ -345,28 +345,41 @@ fn mode_for(parent: &OwnedFd, file: &str) -> Result<Mode, &'static str> {
     }
 }
 
-/// No directory above `root` lets another user rename it or what leads to it: each belongs to this user or root, and
-/// either nobody else writes it or it is sticky, where only the owner of an entry renames it.
 fn anchored(root: &Path) -> Result<(), &'static str> {
+    anchored_for(root, rustix::process::geteuid().as_raw())
+}
+
+/// Nobody but `user` and root can rename `root` or what leads to it. `root` and every directory above it belong to one
+/// of them, and each of those above is written by nobody else or is sticky, where only the owner of an entry renames
+/// it.
+///
+/// # Errors
+/// [`CODE_SHARED`], or [`CODE_ROOT`] for a directory that cannot be looked at.
+#[doc(hidden)]
+pub fn anchored_for(root: &Path, user: u32) -> Result<(), &'static str> {
+    let stat = |path: &Path| rustix::fs::stat(path).map_err(|_| CODE_ROOT);
+    if !owned(&stat(root)?, user) {
+        return Err(CODE_SHARED);
+    }
     for above in root.ancestors().skip(1) {
-        let found = rustix::fs::stat(above).map_err(|_| CODE_ROOT)?;
+        let found = stat(above)?;
         let sticky = found.st_mode & 0o1000 != 0;
-        if !owned(&found) || (found.st_mode & 0o022 != 0 && !sticky) {
+        if !owned(&found, user) || (found.st_mode & 0o022 != 0 && !sticky) {
             return Err(CODE_SHARED);
         }
     }
     Ok(())
 }
 
-fn owned(found: &rustix::fs::Stat) -> bool {
-    found.st_uid == 0 || found.st_uid == rustix::process::geteuid().as_raw()
+fn owned(found: &rustix::fs::Stat, user: u32) -> bool {
+    found.st_uid == 0 || found.st_uid == user
 }
 
 /// Only this user and root may rename what `directory` holds. Who else is in a group is not known here, so a group that
 /// may write is another user.
 fn private(directory: &OwnedFd) -> Result<(), &'static str> {
     let found = rustix::fs::fstat(directory).map_err(|_| CODE_ROOT)?;
-    if owned(&found) && found.st_mode & 0o022 == 0 {
+    if owned(&found, rustix::process::geteuid().as_raw()) && found.st_mode & 0o022 == 0 {
         Ok(())
     } else {
         Err(CODE_SHARED)

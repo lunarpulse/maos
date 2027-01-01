@@ -29,7 +29,7 @@ For an ACP agent whose manifest names fs roots and whose operator mapped them in
 - **R7.06 — read-only target:** IF a write targets a read-only root, THEN the Host shall refuse the write.
 - **R7.07 — terminal refused:** IF the agent requests any `terminal/*` method, THEN the Host shall refuse the request.
 - **R7.08 — read operation:** WHEN `fs/read_text_file` names a file under a granted `/tmp/roots/<name>/`, the Host shall read it as a Host operation.
-- **R7.09 — read window:** WHEN a read request carries `line` or `limit`, the Host shall honour each supplied value.
+- **R7.09 — read window:** WHEN a read request carries `line` or `limit`, the Host shall honour each supplied value. `null` counts as not supplied and `line: 0` starts at the first line: schema-v1.39.0 (commit [`0514d64`](https://github.com/agentclientprotocol/agent-client-protocol/blob/0514d64fa228df0b9def0446829d49046fc2e0f4/schema/v1/schema.json), `ReadTextFileRequest`) types both as `integer` or `null` with minimum 0.
 - **R7.10 — write operation:** WHEN `fs/write_text_file` names a file under a writable root, the Host shall handle it as a held Host operation.
 - **R7.11 — decide first:** WHEN the Host receives an fs operation, the Host shall decide it before performing any file access.
 - **R7.12 — log first:** WHEN the Host decides an fs operation, the Host shall log the decided row before performing any file access.
