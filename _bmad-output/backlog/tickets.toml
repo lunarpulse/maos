@@ -25,3 +25,17 @@ references = ["runbook — docs/testing/e37-witness-paired-run.md", "architectur
 notes = ["Moved from E37 (37.9) on 2026-12-31 by the operator, as not needed now. No release waits for it; until it passes, none may state a latency or disk bound with witnessing on (hold 37.l). `covers` names the requirement in E37's architecture document, section 16.", "It needs a machine whose disk keeps a steady speed, which need not be a dedicated one. The runbook gives the repeat test a machine must pass first; the workstation was too busy and two virtual machines failed it. If the machine or the build changes, all eight sessions are run again.", "The report states that checkpoint bytes are counted as characters (E37 retrospective F22), lists the POST count of every measured run (F24) and names any row-count failure (F23)."]
 refine = true
 plan_checkpoint = true
+
+[[entry]]
+id = 3
+type = "story"
+title = "A caller's kept tasks stay its own when its name is reused, and an A2A list reads only the page it returns"
+description = "Two limits of the outside faces that the review of story 39.6 found. (1) A task belongs to the configured name of its caller (`[[host.a2a.peer]]`, `[[host.mcp.client]]`). If the operator gives that name to another identity, the new caller reads the old one's kept tasks by id, lists them on A2A, and is answered with the old task when it repeats an old key. Record which identity a name stood for when a task was accepted, and do not let another identity reach those tasks. (2) `ListTasks` loads every kept task of the peer and opens every kept result before it filters by Spirit and cuts the page. Select by origin, actor and Spirit in the store, and open only the results of the returned page, and only when artifacts are asked for."
+verify = "On both faces: after a restart in which a name stands for another identity, the new caller's read by id, its A2A list and its repeat of an old key reach no task of the old one, and each answers as if the task had never been there. A caller whose certificate or token key was replaced, and which the operator names as the same one, keeps its tasks. Tasks accepted before this story keep the owner they have today, and the upgrade note says so. An A2A list of one item without artifacts, for a peer with 10,000 kept results, opens no result; one with artifacts opens one. Paging, the status filter and the order are unchanged. Each test fails without the change."
+covers = ["E39-REQ-07"]
+hitl = false
+risk = "medium"
+references = ["architecture — _bmad-output/initiative-proven-composable-host/tickets/epic-39-reachable-from-other-substrates/arch-epic-epic-39-reachable-from-other-substrates/contract.yaml (claims_and_boundaries.recorded_boundaries)"]
+notes = ["Found on 2027-01-01 by the other-family review of 39.6; the operator allowed the ticket on the same day. `covers` names the requirement in E39's architecture document, section 17. Until it is built, the manual tells operators to give every client a name of its own.", "Open for the plan: what the identity of a caller is (an A2A certificate fingerprint, or issuer, subject and client id of a token), and how the operator says that a replaced certificate is the same peer.", "The task store belongs to Epic 43: its owner reviews the change of the schema and of the scoped key.", "No release waits for it."]
+refine = true
+plan_checkpoint = true
