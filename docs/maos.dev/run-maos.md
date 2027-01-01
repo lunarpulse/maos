@@ -710,6 +710,7 @@ intents = ["mcp-task:run", "mcp-task:read"]
 - **Token.** A bearer whose `aud` is `<public_url>/mcp` (or `audience`), RS256 or ES256. Its scopes are the `scope`
   string, else `scp` (a string or an array): `maos.task.run` to run, `maos.task.read` to read. A right needs the scope
   and the grant. `GET <public_url>/.well-known/oauth-protected-resource/mcp` names the issuers.
+- **Key files.** Every `kid` in a file under `[host.mcp.jwks]` must be there once; a repeated one refuses the boot.
 - **`audience`** must name this server and nothing else. If it names another service, a token made for that service
   opens this one.
 - **Client names.** A task belongs to the name of the client, not to its token. A name given to another client later lets
