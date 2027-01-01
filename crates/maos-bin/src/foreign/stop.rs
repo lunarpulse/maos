@@ -7,7 +7,7 @@
 
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, OnceLock, PoisonError};
+use std::sync::{Arc, Condvar, Mutex, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 
 use maos_kernel_core::capability::cap_policy::PolicyTable;
@@ -60,8 +60,12 @@ pub struct RunControl {
     stopping: Mutex<()>,
     /// Custody agreed the container is gone. An unconfirmed stop is tried again by the next caller.
     gone: AtomicBool,
-    /// Every outcome row of the stop is in the log. Until then the next caller writes what is missing, and only that.
+    /// The `stopped` row is in the log. Until then the next caller writes it, and only that.
     recorded: AtomicBool,
+    /// No last row of an operation waits for the log.
+    said: AtomicBool,
+    /// Why the run was first stopped.
+    reason: OnceLock<&'static str>,
 }
 
 impl RunControl {
@@ -95,6 +99,8 @@ impl RunControl {
             stopping: Mutex::default(),
             gone: AtomicBool::new(false),
             recorded: AtomicBool::new(false),
+            said: AtomicBool::new(false),
+            reason: OnceLock::new(),
         }
     }
 
@@ -132,9 +138,10 @@ impl RunControl {
         {
             std::thread::sleep(Duration::from_millis(5));
         }
-        // An outcome the log refuses now is kept and tried again once the container is gone.
-        let _ = self.gate.abandon();
+        // The proxy's threads first: each says how its own operation ended, which only it knows. What is open after
+        // them is ambiguous. An outcome the log refuses now is tried again once the container is gone.
         (self.stop_proxy)();
+        let _ = self.gate.abandon();
         self.signals.effects.try_lock_for(CUSTODY_BUDGET).is_some()
     }
 
@@ -151,17 +158,34 @@ impl RunControl {
             .is_ok()
     }
 
+    /// What the stop that follows is for, when whoever fences the run knows and its own thread will stop it.
+    pub(super) fn intend(&self, reason: &'static str) {
+        let _ = self.reason.set(reason);
+    }
+
+    /// Why the run was stopped, once it was.
+    #[must_use]
+    pub fn reason(&self) -> &'static str {
+        self.reason.get().copied().unwrap_or("running")
+    }
+
     /// The run is over: its container is gone and the log says how its operations ended. Never waits for a stop in
     /// progress.
     #[must_use]
     pub fn is_stopped(&self) -> bool {
-        self.gone.load(Ordering::Acquire) && self.recorded.load(Ordering::Acquire)
+        self.gone.load(Ordering::Acquire)
+            && self.recorded.load(Ordering::Acquire)
+            && self.said.load(Ordering::Acquire)
     }
 
     /// Run the five hooks and say whether the container is verified gone. Once it is, later callers are only told
     /// so, after another try at any outcome row the log refused before.
     pub fn stop(&self, reason: &'static str) -> bool {
         let _one = self.stopping.lock().unwrap_or_else(PoisonError::into_inner);
+        // What the gate ended the run for, else what the first caller says: a later caller repeats neither.
+        let reason = self
+            .reason
+            .get_or_init(|| self.gate.cause().unwrap_or(reason));
         if !self.gone.load(Ordering::Acquire) {
             self.fence_gate();
             self.revoke_run_authority();
@@ -177,24 +201,26 @@ impl RunControl {
             }
             self.gone.store(true, Ordering::Release);
         }
-        if self.recorded.load(Ordering::Acquire) {
-            // A row its own thread could not write after the run was called stopped.
-            let _ = self.gate.abandon();
-        } else {
-            let recorded = (0..RECORD_TRIES).any(|attempt| {
-                if attempt > 0 {
-                    std::thread::sleep(RECORD_PAUSE);
-                }
-                // The ambiguous operations first: `stopped` says that nothing of the run is unsaid.
-                self.gate.abandon() && self.record_stopped(reason)
-            });
-            self.recorded.store(recorded, Ordering::Release);
-            if !recorded {
-                eprintln!(
-                    "maos: foreign run {}: stopped, but the log refused its outcome rows",
-                    self.run_id
-                );
+        // Also once `stopped` is written: the run's own thread may have had one more row that the log refused. Until
+        // every row is in, the run stays with whoever holds it, to be asked again.
+        let said = (0..RECORD_TRIES).any(|attempt| {
+            if attempt > 0 {
+                std::thread::sleep(RECORD_PAUSE);
             }
+            // The operations first: `stopped` says that nothing known of the run is unsaid.
+            self.gate.abandon()
+                && (self.recorded.load(Ordering::Acquire) || {
+                    let recorded = self.record_stopped(reason);
+                    self.recorded.store(recorded, Ordering::Release);
+                    recorded
+                })
+        });
+        self.said.store(said, Ordering::Release);
+        if !said {
+            eprintln!(
+                "maos: foreign run {}: stopped, but the log refused its outcome rows",
+                self.run_id
+            );
         }
         true
     }
@@ -214,13 +240,58 @@ impl RunControl {
     }
 }
 
-/// The running foreign runs of this Host.
+/// How long an unload waits for the start it found in progress to take itself back.
+const START_BUDGET: Duration = Duration::from_secs(30);
+
+/// The running foreign runs of this Host and those that are being started.
 #[derive(Default)]
-pub struct ForeignRuns(Mutex<BTreeMap<String, Arc<RunControl>>>);
+pub struct ForeignRuns {
+    running: Mutex<BTreeMap<String, Arc<RunControl>>>,
+    starting: Mutex<Vec<Arc<Starting>>>,
+}
 
 impl ForeignRuns {
+    fn starting(&self) -> std::sync::MutexGuard<'_, Vec<Arc<Starting>>> {
+        self.starting.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Announce a start, before its Spirit has a pid anyone could unload.
+    pub fn begin(&self, tie: Arc<SpiritTie>) -> StartGuard<'_> {
+        let entry = Arc::new(Starting {
+            tie,
+            settled: Mutex::default(),
+            end: Condvar::new(),
+        });
+        self.starting().push(Arc::clone(&entry));
+        StartGuard { runs: self, entry }
+    }
+
+    /// Wait for the starts whose Spirit has been unloaded: `None` when there is none, else whether each is known to
+    /// have left no container.
+    fn unloaded_starts(&self) -> Option<bool> {
+        let withdrawn: Vec<Arc<Starting>> = self
+            .starting()
+            .iter()
+            .filter(|entry| entry.tie.is_unloaded())
+            .cloned()
+            .collect();
+        let by = Instant::now() + START_BUDGET;
+        withdrawn
+            .iter()
+            .map(|entry| {
+                let settled = entry.settled.lock().unwrap_or_else(PoisonError::into_inner);
+                let left = by.saturating_duration_since(Instant::now());
+                let (settled, _) = entry
+                    .end
+                    .wait_timeout_while(settled, left, |settled| settled.is_none())
+                    .unwrap_or_else(PoisonError::into_inner);
+                settled.unwrap_or(false)
+            })
+            .reduce(|all, gone| all && gone)
+    }
+
     pub fn register(&self, control: Arc<RunControl>) {
-        let mut runs = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut runs = self.running.lock().unwrap_or_else(PoisonError::into_inner);
         // A run that ended by itself took the same stop path and needs no entry.
         runs.retain(|_, known| !known.is_stopped());
         runs.insert(control.run_id.clone(), control);
@@ -231,13 +302,15 @@ impl ForeignRuns {
         self.stop(reason, |control| control.run_id == run_id)
     }
 
-    /// [`Self::stop_foreign_run`] for the run of the Spirit at `pid`: what the operator's unload calls.
+    /// [`Self::stop_foreign_run`] for the run of the Spirit at `pid`: what the operator's unload calls, after the Spirit
+    /// was unloaded. A start that the unload overtook is waited for.
     pub fn stop_pid(&self, pid: u32, reason: &'static str) -> Option<bool> {
         self.stop(reason, |control| control.spirit_pid == pid)
+            .or_else(|| self.unloaded_starts())
     }
 
     fn stop(&self, reason: &'static str, named: impl Fn(&RunControl) -> bool) -> Option<bool> {
-        let runs = || self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let runs = || self.running.lock().unwrap_or_else(PoisonError::into_inner);
         let control = runs().values().find(|control| named(control)).cloned()?;
         let gone = control.stop(reason);
         if control.is_stopped() {
@@ -247,20 +320,74 @@ impl ForeignRuns {
     }
 }
 
-/// What ties a foreign run to the Spirit that stands for it in the scheduler: set once the run exists.
+/// What ties a foreign run to the Spirit that stands for it in the scheduler, from before the Spirit has a pid.
 #[derive(Default)]
-pub struct SpiritTie(OnceLock<Arc<RunControl>>);
+pub struct SpiritTie {
+    control: OnceLock<Arc<RunControl>>,
+    unloaded: AtomicBool,
+}
 
 impl SpiritTie {
+    /// The run exists. A Spirit unloaded before is caught here.
     pub fn bind(&self, control: Arc<RunControl>) {
-        let _ = self.0.set(control);
+        let _ = self.control.set(control);
+        if self.is_unloaded() {
+            self.unloaded();
+        }
     }
 
     /// The Spirit was unloaded, by whatever route: nothing more is sent for its run, and the run's own thread ends
-    /// it.
+    /// it. A start in progress goes no further.
     pub fn unloaded(&self) {
-        if let Some(control) = self.0.get() {
+        self.unloaded.store(true, Ordering::SeqCst);
+        if let Some(control) = self.control.get() {
+            control.intend("spirit_unloaded");
             control.fence_gate();
         }
+    }
+
+    #[must_use]
+    pub fn is_unloaded(&self) -> bool {
+        self.unloaded.load(Ordering::SeqCst)
+    }
+}
+
+/// A start in progress, for an unload that comes meanwhile. Dropped without a word, it counts as unconfirmed.
+struct Starting {
+    tie: Arc<SpiritTie>,
+    /// Whether nothing of the run is left, or the run is registered: set once, at the end of the start.
+    settled: Mutex<Option<bool>>,
+    end: Condvar,
+}
+
+/// Held for the whole of one start.
+pub struct StartGuard<'a> {
+    runs: &'a ForeignRuns,
+    entry: Arc<Starting>,
+}
+
+impl StartGuard<'_> {
+    /// The start is over: `gone` when no container of it is left.
+    pub fn settle(&self, gone: bool) {
+        *self
+            .entry
+            .settled
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = Some(gone);
+        self.entry.end.notify_all();
+    }
+}
+
+impl Drop for StartGuard<'_> {
+    fn drop(&mut self) {
+        self.entry
+            .settled
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get_or_insert(false);
+        self.entry.end.notify_all();
+        self.runs
+            .starting()
+            .retain(|entry| !Arc::ptr_eq(entry, &self.entry));
     }
 }

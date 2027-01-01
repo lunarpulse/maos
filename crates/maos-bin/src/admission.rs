@@ -2007,7 +2007,7 @@ async fn admit_inner(
                 if let Some(iac) = deps.iac {
                     iac.withdraw_spirit(&spirit_id, pid);
                 }
-                remove_pid_by_spirit_id(deps, &spirit_id, pid);
+                remove_pid_by_spirit_id(deps.pid_by_spirit_id, &spirit_id, pid);
             } else {
                 rollback(deps, pid, &spirit_id).await;
             }
@@ -2041,17 +2041,12 @@ async fn admit_inner(
     })
 }
 
-/// Unwind a load whose admission or start failed.
-///
-/// A refusal must leave NOTHING behind: no SCB, no pid-by-id entry, no live
-/// tokens. This is only expressible because the kernel gained
-/// `(Loaded, Unloaded)` — before it, `scheduler.unload` on a never-started
-/// Spirit returned `InvalidStateTransition` and the SCB leaked permanently,
-/// burning the `spirit_id` for the lifetime of the daemon.
 /// A foreign Spirit has no code in this process: its pid is what the Host's grants, halts and approvals name. However
 /// it is unloaded (the operator, a revocation list, a shutdown), its run may send nothing more.
+#[cfg(unix)]
 struct ForeignSpirit(Arc<crate::foreign::stop::SpiritTie>);
 
+#[cfg(unix)]
 impl maos_spirit_abi::lifecycle::Spirit for ForeignSpirit {
     fn on_unload(&self, _ctx: &mut maos_spirit_abi::ctx::Ctx) {
         self.0.unloaded();
@@ -2063,6 +2058,7 @@ impl maos_spirit_abi::lifecycle::Spirit for ForeignSpirit {
 ///
 /// # Errors
 /// The scheduler refused the load or the start; nothing stays registered.
+#[cfg(unix)]
 pub(crate) async fn admit_foreign(
     deps: &AdmissionDeps<'_>,
     spirit_id: &str,
@@ -2109,22 +2105,40 @@ pub(crate) async fn admit_foreign(
     Ok(pid)
 }
 
-/// Take back the pid of a foreign member whose run did not start.
-pub(crate) async fn withdraw_foreign(deps: &AdmissionDeps<'_>, pid: u32, spirit_id: &str) {
-    rollback(deps, pid, spirit_id).await;
+/// Unwind a load whose admission or start failed.
+///
+/// A refusal must leave NOTHING behind: no SCB, no pid-by-id entry, no live
+/// tokens. This is only expressible because the kernel gained
+/// `(Loaded, Unloaded)` — before it, `scheduler.unload` on a never-started
+/// Spirit returned `InvalidStateTransition` and the SCB leaked permanently,
+/// burning the `spirit_id` for the lifetime of the daemon.
+async fn rollback(deps: &AdmissionDeps<'_>, pid: u32, spirit_id: &str) {
+    withdrawal(deps, pid, spirit_id).await;
 }
 
-async fn rollback(deps: &AdmissionDeps<'_>, pid: u32, spirit_id: &str) {
-    if let Err(error) = deps.scheduler.unload(pid).await {
-        eprintln!(
-            "maos: CRITICAL — rollback of partially admitted Spirit '{spirit_id}' (pid {pid}) \
-             failed: {error}"
-        );
+/// Take the Spirit's pid back: unload it if it still is loaded, and forget what admission bound to it. Owns what it
+/// needs, so it can wait for the end of a run.
+pub(crate) fn withdrawal(
+    deps: &AdmissionDeps<'_>,
+    pid: u32,
+    spirit_id: &str,
+) -> impl std::future::Future<Output = ()> + Send + 'static {
+    let scheduler = Arc::clone(deps.scheduler);
+    let pids = Arc::clone(deps.pid_by_spirit_id);
+    let iac = deps.iac.cloned();
+    let spirit_id = spirit_id.to_owned();
+    async move {
+        if let Err(error) = scheduler.unload(pid).await {
+            eprintln!(
+                "maos: CRITICAL — rollback of partially admitted Spirit '{spirit_id}' (pid {pid}) \
+                 failed: {error}"
+            );
+        }
+        if let Some(iac) = iac {
+            iac.withdraw_spirit(&spirit_id, pid);
+        }
+        remove_pid_by_spirit_id(&pids, &spirit_id, pid);
     }
-    if let Some(iac) = deps.iac {
-        iac.withdraw_spirit(spirit_id, pid);
-    }
-    remove_pid_by_spirit_id(deps, spirit_id, pid);
 }
 
 /// Undo an admission whose component never started (Story 20-9): its session has ended, which
@@ -2141,7 +2155,7 @@ pub(crate) async fn unwind_admitted(deps: &AdmissionDeps<'_>, pid: u32, spirit_i
         if let Some(iac) = deps.iac {
             iac.withdraw_spirit(spirit_id, pid);
         }
-        remove_pid_by_spirit_id(deps, spirit_id, pid);
+        remove_pid_by_spirit_id(deps.pid_by_spirit_id, spirit_id, pid);
     }
 }
 
@@ -2299,8 +2313,8 @@ fn is_path_component(text: &str) -> bool {
 /// Remove the door's lookup only (panic teardown retains scheduler ownership), and only while
 /// `spirit_id` is still bound to `pid`, so a delayed cleanup of a predecessor cannot erase a
 /// newer admission's binding.
-fn remove_pid_by_spirit_id(deps: &AdmissionDeps<'_>, spirit_id: &str, pid: u32) {
-    let mut map = deps.pid_by_spirit_id.write().unwrap_or_else(|error| {
+fn remove_pid_by_spirit_id(pids: &RwLock<BTreeMap<String, u32>>, spirit_id: &str, pid: u32) {
+    let mut map = pids.write().unwrap_or_else(|error| {
         eprintln!("maos: CRITICAL — pid_by_spirit_id RwLock poisoned (admission removal)");
         error.into_inner()
     });

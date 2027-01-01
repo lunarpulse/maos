@@ -13,7 +13,7 @@
 use std::collections::BTreeMap;
 use std::io;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 
 use maos_domain::approval_hold::{ApprovalGate, ApprovalRequest};
@@ -39,8 +39,8 @@ pub const CODE_HOLD_INVALIDATED: &str = "foreign_hold_invalidated";
 pub const CODE_OUTSIDE_TASK: &str = "foreign_outside_task";
 pub const CODE_REFUSALS_EXHAUSTED: &str = "foreign_refusals_exhausted";
 
-/// The most requests of one turn refused before any decision, each of which leaves a row. One more ends the run: an
-/// agent cannot fill the Host's log with requests it was never allowed to make.
+/// The most requests of one turn that got no answer: refused before or after their decision, not sent, or cut off. Each
+/// leaves rows. One more ends the run: an agent cannot fill the Host's log with requests that cost it nothing.
 pub const MAX_REFUSALS: u32 = 256;
 
 /// The most requests of one run held at once; the next one is refused with the reason it would have been held for.
@@ -91,6 +91,10 @@ pub type TaskCell = Arc<parking_lot::Mutex<Owner>>;
 /// never be taken for one of the new owner.
 pub fn hand_to(cell: &TaskCell, turn: &AtomicU64, owner: Owner) {
     let mut held = cell.lock();
+    // Nobody's stays nobody's: no hold is open, and what was counted in the turn goes on being counted.
+    if *held == Owner::Nobody && owner == Owner::Nobody {
+        return;
+    }
     turn.fetch_add(1, Ordering::AcqRel);
     *held = owner;
 }
@@ -150,8 +154,10 @@ impl Decided {
 
 pub struct HostGate {
     run: RunAuthority,
-    /// The turn whose refusals are being counted, and how many it has had.
-    refusals: Mutex<(u64, u32)>,
+    /// The turn whose operations without an answer are being counted, and how many it has had.
+    unanswered: Mutex<(u64, u32)>,
+    /// Why the gate ended the run.
+    cause: OnceLock<&'static str>,
     open: Mutex<BTreeMap<u64, Decided>>,
     /// Last rows of operations that the log refused: each is written before the run is called stopped.
     unsaid: Mutex<Vec<(u64, &'static str, serde_json::Value)>>,
@@ -171,6 +177,15 @@ impl Drop for Hold<'_> {
     fn drop(&mut self) {
         self.held.fetch_sub(1, Ordering::AcqRel);
     }
+}
+
+/// What [`HostGate::charge`] says of one more operation without an answer.
+#[derive(PartialEq, Eq)]
+enum Allowance {
+    Within,
+    /// The one that ends the run.
+    Last,
+    Spent,
 }
 
 /// What the run, the scope and the policy say of one destination, before halt and approval.
@@ -218,7 +233,8 @@ impl HostGate {
     pub fn new(run: RunAuthority) -> Self {
         Self {
             run,
-            refusals: Mutex::default(),
+            unanswered: Mutex::default(),
+            cause: OnceLock::new(),
             open: Mutex::default(),
             unsaid: Mutex::default(),
             held: AtomicUsize::new(0),
@@ -251,19 +267,48 @@ impl HostGate {
         }
     }
 
-    /// Count a refusal of a request nothing was decided about: whether it still gets a row. The one past the bound
-    /// gets a terminal one, and the run is over.
-    fn may_record_refusal(&self, turn: u64) -> Result<(), bool> {
-        let mut refusals = self.refusals.lock().unwrap_or_else(PoisonError::into_inner);
-        if refusals.0 != turn {
-            *refusals = (turn, 0);
+    /// Count an operation of `turn` that got no answer: refused, before or after its decision, not sent, or cut off.
+    /// Each leaves rows in the log all runs share, and costs the agent nothing. The one past the bound ends the run.
+    fn charge(&self, turn: u64) -> Allowance {
+        let mut counted = self
+            .unanswered
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        match turn.cmp(&counted.0) {
+            // Late from a turn that is over: it takes nothing from the one that runs, and no more of them can come
+            // than connections were open.
+            std::cmp::Ordering::Less => return Allowance::Within,
+            std::cmp::Ordering::Greater => *counted = (turn, 0),
+            std::cmp::Ordering::Equal => {}
         }
-        refusals.1 = refusals.1.saturating_add(1);
-        match refusals.1.cmp(&(MAX_REFUSALS + 1)) {
-            std::cmp::Ordering::Less => Ok(()),
-            std::cmp::Ordering::Equal => Err(true),
-            std::cmp::Ordering::Greater => Err(false),
+        counted.1 = counted.1.saturating_add(1);
+        match counted.1.cmp(&(MAX_REFUSALS + 1)) {
+            std::cmp::Ordering::Less => Allowance::Within,
+            std::cmp::Ordering::Equal => {
+                self.end(CODE_REFUSALS_EXHAUSTED);
+                Allowance::Last
+            }
+            std::cmp::Ordering::Greater => Allowance::Spent,
         }
+    }
+
+    /// The run is over for `cause`: nothing more is sent, its own thread ends it, and its `stopped` row says why.
+    pub(super) fn end(&self, cause: &'static str) {
+        let _ = self.cause.set(cause);
+        self.run.live.store(false, Ordering::Release);
+    }
+
+    pub(super) fn cause(&self) -> Option<&'static str> {
+        self.cause.get().copied()
+    }
+
+    /// The row that says the bound was passed, for an operation whose own rows are written.
+    fn say_exhausted(&self, task: Option<TaskRef>) -> io::Result<()> {
+        let mut fields = serde_json::json!({ "code": CODE_REFUSALS_EXHAUSTED });
+        if let Some(task) = task {
+            task.name(&mut fields);
+        }
+        self.say(self.seq(), "refused", fields)
     }
 
     fn halted(&self) -> bool {
@@ -668,7 +713,13 @@ impl OperationGate for HostGate {
         if state == "refused" {
             fields["code"] = reason.unwrap_or(CODE_RUN_NOT_LIVE).into();
         }
-        self.say(permit.seq(), state, fields)
+        let said = self.say(permit.seq(), state, fields);
+        // A reply that came whole, in a form the meter cannot read, is an answer too.
+        let answered = matches!(end, StreamEnd::Complete | StreamEnd::Encoded);
+        if !answered && self.charge(decided.turn) == Allowance::Last {
+            self.say_exhausted(decided.task)?;
+        }
+        said
     }
 
     fn refused(
@@ -680,34 +731,27 @@ impl OperationGate for HostGate {
     ) -> io::Result<()> {
         // A refusal before the gate still gets a Host sequence of its own.
         let seq = seq.unwrap_or_else(|| self.seq());
-        let decided = self.open().remove(&seq);
-        let mut reason = reason;
-        if decided.is_none() {
-            match self.may_record_refusal(self.run.turn.load(Ordering::Acquire)) {
-                Ok(()) => {}
-                Err(false) => return Ok(()),
-                Err(true) => {
-                    // Its own thread finds the run over and ends it.
-                    self.run.live.store(false, Ordering::Release);
-                    reason = CODE_REFUSALS_EXHAUSTED;
-                }
+        let Some(decided) = self.open().remove(&seq) else {
+            // Refused before the gate opened anything for it: a row only within the bound.
+            let reason = match self.charge(arrival.turn) {
+                Allowance::Within => reason,
+                Allowance::Last => CODE_REFUSALS_EXHAUSTED,
+                Allowance::Spent => return Ok(()),
+            };
+            let mut fields = serde_json::json!({ "code": reason, "status": status });
+            if let Some(task) = attempt_of(arrival) {
+                task.name(&mut fields);
             }
+            return self.say(seq, "refused", fields);
+        };
+        let mut fields = decided.fields();
+        fields["code"] = reason.into();
+        fields["status"] = status.into();
+        let said = self.say(seq, "refused", fields);
+        if self.charge(decided.turn) == Allowance::Last {
+            self.say_exhausted(decided.task)?;
         }
-        let mut fields = serde_json::json!({ "code": reason, "status": status });
-        match decided {
-            Some(decided) => {
-                for (key, value) in decided.fields().as_object().into_iter().flatten() {
-                    fields[key] = value.clone();
-                }
-            }
-            // Refused before the gate opened anything for it.
-            None => {
-                if let Some(task) = attempt_of(arrival) {
-                    task.name(&mut fields);
-                }
-            }
-        }
-        self.say(seq, "refused", fields)
+        said
     }
 
     fn names_operation_to(&self, destination: &EgressDestination) -> bool {

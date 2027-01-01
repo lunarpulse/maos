@@ -44,6 +44,9 @@ pub const CODE_EXECUTABLE: &str = "executable_missing";
 pub const CODE_UNROOTLESS: &str = "unrootless_runtime";
 pub const CODE_LAUNCH: &str = "foreign_launch_failed";
 
+/// How often a start that waits for its container looks whether the Spirit is still loaded.
+const UNLOAD_POLL: Duration = Duration::from_millis(50);
+
 /// The longest the shim may take from `start` to a running agent.
 pub const START_DEADLINE: Duration = Duration::from_secs(60);
 /// How long a run's bearer is good for without a renewal. The run's thread renews it for as long as the run lives, and
@@ -95,6 +98,8 @@ pub struct LaunchDeps<'a> {
     pub runtime: ContainerRuntime,
     /// The run's process identity in the Host.
     pub spirit_pid: u32,
+    /// The Spirit the run stands behind: unloaded, the start goes no further.
+    pub tie: Arc<super::stop::SpiritTie>,
     pub providers: Vec<Provider>,
     /// Who the provider spend is booked on.
     pub metering: Metering,
@@ -178,8 +183,10 @@ impl ForeignRun {
     }
 
     /// Keep the run's bearer good for its lifetime from now, and for `task` more.
-    pub(super) fn renew(&self, task: Duration) {
-        self.lease.renew(self.bearer_lifetime.saturating_add(task));
+    /// `false`: it had run out or was revoked, and the agent can reach nothing any more.
+    #[must_use]
+    pub(super) fn renew(&self, task: Duration) -> bool {
+        self.lease.renew(self.bearer_lifetime.saturating_add(task))
     }
 
     /// How long a renewed bearer may go without another.
@@ -201,7 +208,12 @@ impl ForeignRun {
         self.session.cut();
         // The child's drop joins the teardown's verdict.
         drop(child);
-        if let Err(error) = self.lease.finish(confirmed) {
+        let released = if confirmed {
+            self.lease.finish(true)
+        } else {
+            self.lease.retain(&container_name(&self.run_id))
+        };
+        if let Err(error) = released {
             eprintln!(
                 "maos: foreign run {}: proxy cleanup failed: {error}",
                 self.run_id
@@ -250,6 +262,23 @@ fn remove(directory: &Path) {
 /// The file of a run's directory that names its container, locked by the Host process that owns the run.
 const OWNER: &str = "owner";
 const CONTAINER_PREFIX: &str = "maos-foreign-run-";
+/// The refusal of a start whose Spirit was unloaded meanwhile.
+pub(crate) fn unloaded(container_gone: bool) -> ForeignRefusal {
+    const WHY: &str = "the Spirit was unloaded while it started";
+    if container_gone {
+        refuse(CODE_LAUNCH, WHY)
+    } else {
+        refuse(
+            CODE_RESIDUE,
+            format!("{WHY}; its container is not confirmed gone"),
+        )
+    }
+}
+
+fn container_name(run_id: &str) -> String {
+    format!("maos-foreign-{run_id}")
+}
+
 pub const CODE_RESIDUE: &str = "foreign_container_residue";
 
 fn own(directory: &Path, container: &str) -> std::io::Result<std::fs::File> {
@@ -282,7 +311,11 @@ fn one_start(state_root: &Path) -> Result<std::fs::File, ForeignRefusal> {
 ///
 /// # Errors
 /// [`CODE_RESIDUE`]: a container is not confirmed gone. Its directory stays, so the next start looks again.
-pub fn reconcile(state_root: &Path, runtime: &ContainerRuntime) -> Result<(), ForeignRefusal> {
+pub fn reconcile(
+    state_root: &Path,
+    runtime: &ContainerRuntime,
+    egress: &EgressHandle,
+) -> Result<(), ForeignRefusal> {
     use maos_kernel_core::security::sandbox::t3::spawn::{
         invoke_bounded, Invocation, CLIENT_DEADLINE,
     };
@@ -317,9 +350,11 @@ pub fn reconcile(state_root: &Path, runtime: &ContainerRuntime) -> Result<(), Fo
             }
             Err(error) => return Err(unreadable(error)),
         };
-        // A run of this process, or of another Host that is alive.
-        if owner.try_lock().is_err() {
-            continue;
+        match owner.try_lock() {
+            Ok(()) => {}
+            // A run of this process, or of another Host that is alive.
+            Err(std::fs::TryLockError::WouldBlock) => continue,
+            Err(std::fs::TryLockError::Error(error)) => return Err(unreadable(error)),
         }
         let mut name = String::new();
         (&owner)
@@ -354,6 +389,7 @@ pub fn reconcile(state_root: &Path, runtime: &ContainerRuntime) -> Result<(), Fo
             }
         }
         std::fs::remove_dir_all(&directory).map_err(unreadable)?;
+        egress.release_residue(&name);
     }
     Ok(())
 }
@@ -482,9 +518,9 @@ pub fn launch_with(
     // Before anything of this run exists: what an ended Host left behind may still be running.
     // One start at a time: the directory of a run that has no owner yet is not taken for one left behind.
     let starting = one_start(deps.state_root)?;
-    reconcile(deps.state_root, &deps.runtime)?;
+    reconcile(deps.state_root, &deps.runtime, deps.egress)?;
     let directory = stage_shim(artifact, deps.state_root)?;
-    let container_name = format!("maos-foreign-{run_id}");
+    let container_name = container_name(&run_id);
     let owner = match own(&directory, &container_name) {
         Ok(owner) => owner,
         Err(error) => {
@@ -581,19 +617,26 @@ pub fn launch_with(
         let gone = custody
             .cancel_and_teardown(Instant::now() + CUSTODY_BUDGET)
             .is_ok();
-        let _ = lease.finish(gone);
         withdraw();
         if gone {
+            let _ = lease.finish(true);
             remove(&directory);
         } else {
-            refusal.detail = format!(
-                "{}; container {container_name} is not confirmed gone",
-                refusal.detail
+            let _ = lease.retain(&container_name);
+            refusal = refuse(
+                CODE_RESIDUE,
+                format!(
+                    "{}: {}; container {container_name} is not confirmed gone",
+                    refusal.code, refusal.detail
+                ),
             );
         }
         refusal
     };
 
+    if deps.tie.is_unloaded() {
+        return Err(abandon(&mut lease, unloaded(true)));
+    }
     let mut spec = SandboxSpec::new_for_test(SandboxTier::T3);
     spec.spirit_id.clone_from(&artifact.spirit_id);
     spec.declared_scopes.clone_from(&scopes);
@@ -630,9 +673,15 @@ pub fn launch_with(
     let terminal = Arc::clone(child.terminal());
     let started = (|| {
         let by = Instant::now() + deps.start_deadline;
-        let stream = stream
-            .recv_timeout(deps.start_deadline)
-            .map_err(|_| refuse(CODE_HANDSHAKE, "the shim opened no frame stream"))?;
+        let stream = loop {
+            let left = by.saturating_duration_since(Instant::now());
+            match stream.recv_timeout(left.min(UNLOAD_POLL)) {
+                _ if deps.tie.is_unloaded() => return Err(unloaded(true)),
+                Ok(stream) => break stream,
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) if Instant::now() < by => {}
+                Err(_) => return Err(refuse(CODE_HANDSHAKE, "the shim opened no frame stream")),
+            }
+        };
         let provider = providers.first();
         let mut env: Vec<(String, String)> = artifact
             .env
@@ -695,6 +744,8 @@ pub fn launch_with(
         lease.stopper(),
         Arc::clone(&terminal),
     ));
+    // From here on an unload finds the run; one that came before is found here.
+    deps.tie.bind(Arc::clone(&control));
     let run = ForeignRun {
         run_id,
         session,

@@ -92,8 +92,16 @@ impl Booted {
         finished(&self.tasks, task).state
     }
 
-    /// No run, container, lease or directory of the agent is left.
+    /// No run, container, lease, pid or directory of the agent is left.
     fn nothing_left(&self) {
+        until("the pid is withdrawn", Duration::from_secs(5), || {
+            self.root.world.scheduler.resolve_pid("agent").is_none()
+                && !self.root.world.pids.read().unwrap().contains_key("agent")
+        });
+        assert!(
+            self.root.egress.leased().is_empty(),
+            "the lease is released"
+        );
         assert!(!self.container("exists").exists(), "the container is gone");
         assert!(!self.container("running").exists());
         assert_eq!(rows(&self.root, "stopped"), 1);
@@ -180,9 +188,19 @@ async fn a_create_without_a_receipt_is_not_taken_for_no_container() {
     assert_eq!(kept.len(), 1, "the directory that names it stays");
     let name = std::fs::read_to_string(kept[0].join("owner")).unwrap();
 
+    assert_eq!(
+        booted.spirits.refusal_code("agent").as_deref(),
+        Some("foreign_container_residue")
+    );
+    let first = booted.root.egress.leased();
+    assert_eq!(first.len(), 1, "the lease stays with the container");
+
     std::fs::remove_file(booted.container("no-receipt")).unwrap();
     let again = booted.root.boot(&booted.host, &booted.tasks).await;
     assert_eq!(again.refusal_code("agent"), None);
+    let second = booted.root.egress.leased();
+    assert_eq!(second.len(), 1, "and goes with it: {second:?}");
+    assert_ne!(first, second);
     assert!(!kept[0].exists());
     let calls = std::fs::read_to_string(booted.container("calls")).unwrap();
     assert!(
@@ -262,4 +280,62 @@ fn a_full_queue_does_not_hide_a_lost_stream() {
     until("the loss is noticed", Duration::from_secs(8), || {
         lost.load(Ordering::Acquire)
     });
+}
+
+/// An unload that comes while the agent is being started: it answers only once nothing of the start is left, and the
+/// member is refused, not published.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_unload_during_the_start_takes_the_start_back() {
+    for early in [true, false] {
+        let root = Root::new();
+        let host = root.host(stub_spawn(&root.rig.path("")));
+        if early {
+            // The container is still being created.
+            std::fs::write(root.rig.path("container/create-slow"), "").unwrap();
+        } else {
+            // It runs, and its agent does not answer `initialize`.
+            let script = root.rig.path("agent.sh");
+            let text = std::fs::read_to_string(&script).unwrap();
+            let deaf = text.replace(
+                "*'\"method\":\"initialize\"'*)",
+                "*'\"method\":\"initialize\"'*) sleep 20;",
+            );
+            assert_ne!(deaf, text);
+            std::fs::write(&script, deaf).unwrap();
+        }
+        let (_store, store) = task_store();
+        let tasks = DirectedTasks::new(Arc::new(Journal::default()), store, TaskLimits::default());
+        let calls =
+            || std::fs::read_to_string(root.rig.path("container/calls")).unwrap_or_default();
+        let unload = async {
+            let by = Instant::now() + Duration::from_secs(10);
+            while !(if early {
+                calls().contains("create ")
+            } else {
+                rows(&root, "started") == 1
+            }) {
+                assert!(Instant::now() < by, "the start never came that far");
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            let pid = root.world.scheduler.resolve_pid("agent").unwrap();
+            root.world.scheduler.unload(pid).await.unwrap();
+            let runs = Arc::clone(&host.runs);
+            let gone = tokio::task::spawn_blocking(move || runs.stop_pid(pid, "spirit_unloaded"))
+                .await
+                .unwrap();
+            assert_eq!(gone, Some(true), "early: {early}");
+            assert!(
+                !root.rig.path("container/exists").exists(),
+                "early: {early}"
+            );
+        };
+        let (spirits, ()) = tokio::join!(root.boot(&host, &tasks), unload);
+        assert!(spirits.refusal_code("agent").is_some(), "early: {early}");
+        assert_eq!(rows(&root, "ready"), 0);
+        assert!(root.world.scheduler.resolve_pid("agent").is_none());
+        assert!(!root.world.pids.read().unwrap().contains_key("agent"));
+        assert!(root.egress.leased().is_empty());
+        assert!(run_directories(&root).is_empty());
+        spirits.join().await;
+    }
 }

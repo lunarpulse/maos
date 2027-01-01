@@ -70,3 +70,14 @@ async fn a_run_that_cannot_start_refuses_the_member_and_leaves_no_pid() {
     assert!(!tasks.is_directable("agent"));
     spirits.join().await;
 }
+
+/// A Host without a component engine that admits no foreign agent starts nothing for its installed members that it did
+/// not start before.
+#[test]
+fn the_installed_root_is_armed_for_an_engine_or_for_foreign_agents_only() {
+    use maos_bin::supervision::installed_root_needed;
+    assert!(!installed_root_needed(true, false, false));
+    assert!(installed_root_needed(true, false, true));
+    assert!(installed_root_needed(true, true, false));
+    assert!(!installed_root_needed(false, true, true));
+}

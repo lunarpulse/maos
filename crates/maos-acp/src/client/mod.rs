@@ -330,8 +330,9 @@ pub trait AcpHost {
     }
 
     /// Take `fs/read_text_file` or `fs/write_text_file` (Story 38.7), when the capability was advertised.
-    fn file(&mut self, session: u64, method: &str, params: &Value) -> FileReply {
-        let _ = (session, method, params);
+    /// Nothing of it may take effect from `by` on, when the turn's budget is spent.
+    fn file(&mut self, session: u64, method: &str, params: &Value, by: Instant) -> FileReply {
+        let _ = (session, method, params, by);
         FileReply::Done(Err(FileError::Unsupported))
     }
 
@@ -380,6 +381,8 @@ struct Counts {
 
 struct TurnState {
     session: u64,
+    /// When the turn's budget is spent.
+    by: Instant,
     session_id: String,
     answer: String,
     counts: Counts,
@@ -653,6 +656,7 @@ impl<T: Transport, H: AcpHost> Client<T, H> {
         })?;
         let mut turn = TurnState {
             session: session.ordinal,
+            by,
             session_id: session.id.clone(),
             answer: String::new(),
             counts: Counts::default(),
@@ -661,7 +665,7 @@ impl<T: Transport, H: AcpHost> Client<T, H> {
             files: Vec::new(),
             cancelling: None,
         };
-        let turn_end = self.serve_turn(id, by, &mut turn);
+        let turn_end = self.serve_turn(id, &mut turn);
         if turn_end.is_err() {
             // The run is over: nothing that waits may still happen.
             self.host.invalidate_holds();
@@ -705,9 +709,9 @@ impl<T: Transport, H: AcpHost> Client<T, H> {
     fn serve_turn(
         &mut self,
         id: u64,
-        by: Instant,
         turn: &mut TurnState,
     ) -> Result<(Option<Stop>, bool, bool), Ended> {
+        let by = turn.by;
         let (mut deadline_passed, mut host_stopped) = (false, false);
         let stop = loop {
             deadline_passed = deadline_passed || Instant::now() >= by;
@@ -823,7 +827,7 @@ impl<T: Transport, H: AcpHost> Client<T, H> {
         if turn.cancelling.is_some() {
             return self.reply(&request, Err(CANCELLED_REQUEST));
         }
-        match self.host.file(turn.session, method, params) {
+        match self.host.file(turn.session, method, params, turn.by) {
             FileReply::Done(result) => self.reply_file(&request, result),
             FileReply::Held(_) if turn.files.len() >= MAX_REQUESTS => self.end(CODE_REFUSED),
             FileReply::Held(ticket) => {
@@ -864,6 +868,11 @@ impl<T: Transport, H: AcpHost> Client<T, H> {
                 index += 1;
                 continue;
             };
+            // Asking may have taken a while. A yes that comes back after the budget or a stop allows nothing: the
+            // caller cancels the turn, and the request with it.
+            if turn.cancelling.is_none() && (Instant::now() >= turn.by || self.host.stopping()) {
+                return Ok(());
+            }
             let pending = turn.pending.remove(index);
             let answer = if allowed {
                 Answer::AllowOnce

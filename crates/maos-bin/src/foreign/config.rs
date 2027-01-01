@@ -9,6 +9,12 @@ use serde::Deserialize;
 /// `foreign_agents`: whether the two foreign forms are admitted at all. Absent: they are refused.
 pub const AGENTS_ENV: &str = "MAOS_FOREIGN_AGENTS";
 
+/// Whether the running Host admits foreign agents.
+#[must_use]
+pub fn agents_on() -> bool {
+    std::env::var(AGENTS_ENV).is_ok_and(|value| value == "true")
+}
+
 /// `foreign_acp_permission`: how a foreign agent's permission requests are answered. Absent: `reject`.
 pub const ACP_PERMISSION_ENV: &str = "MAOS_FOREIGN_ACP_PERMISSION";
 

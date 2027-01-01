@@ -28,6 +28,8 @@ struct OwnerState {
     proxies: HashMap<u32, Proxy>,
     unconfirmed: HashSet<u32>,
     reported: HashSet<u32>,
+    /// Leases kept because a container was not confirmed gone, by the name of that container.
+    residue: HashMap<String, (u32, Proxy)>,
 }
 struct Shared {
     run_dir: PathBuf,
@@ -155,6 +157,7 @@ impl EgressHandle {
                 closed: false,
                 proxies: HashMap::new(),
                 unconfirmed: HashSet::new(),
+                residue: HashMap::new(),
                 reported: HashSet::new(),
             }),
             outbound,
@@ -339,6 +342,29 @@ impl EgressHandle {
             finished: false,
         })
     }
+
+    /// `container` is gone: the lease [`WorkerEgress::retain`] kept for it is released.
+    pub fn release_residue(&self, container: &str) {
+        let mut state = self.0.state.lock();
+        let Some((pid, proxy)) = state.residue.remove(container) else {
+            return;
+        };
+        if state
+            .proxies
+            .get(&pid)
+            .is_some_and(|bound| Arc::ptr_eq(bound, &proxy))
+        {
+            state.proxies.remove(&pid);
+            state.unconfirmed.remove(&pid);
+            state.reported.remove(&pid);
+        }
+    }
+
+    /// The pids that hold a lease.
+    #[must_use]
+    pub fn leased(&self) -> Vec<u32> {
+        self.0.state.lock().proxies.keys().copied().collect()
+    }
 }
 
 /// Who one lease's spend is booked on.
@@ -377,8 +403,10 @@ impl WorkerEgress {
     }
 
     /// Keep the run's bearer good for `ttl` from now.
-    pub fn renew(&self, ttl: Duration) {
-        let _ = self.owner.table.renew(self.pid, ttl);
+    /// Whether it still was good: one that ran out is not brought back.
+    #[must_use]
+    pub fn renew(&self, ttl: Duration) -> bool {
+        self.owner.table.renew(self.pid, ttl)
     }
 
     /// What keeps the run's proxy from sending anything more, without waiting for it.
@@ -395,6 +423,19 @@ impl WorkerEgress {
                 eprintln!("maos: proxy cleanup failed: {error}");
             }
         })
+    }
+
+    /// [`Self::finish`] for a container not confirmed gone: [`EgressHandle::release_residue`] releases the lease once
+    /// `container` is.
+    pub fn retain(&mut self, container: &str) -> io::Result<()> {
+        let finished = self.finish(false);
+        let kept = (self.pid, Arc::clone(&self.proxy));
+        self.owner
+            .state
+            .lock()
+            .residue
+            .insert(container.to_owned(), kept);
+        finished
     }
 
     pub fn finish(&mut self, termination_confirmed: bool) -> io::Result<()> {

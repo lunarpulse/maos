@@ -81,7 +81,7 @@ struct HeldWrite {
     label: String,
     /// The turn it was asked in.
     turn: u64,
-    /// When it gives up (`foreign_approval_hold_ms`).
+    /// When it gives up: after `foreign_approval_hold_ms`, or with the turn's budget.
     by: Instant,
 }
 
@@ -167,6 +167,7 @@ impl RunHost {
         self.operations += 1;
         if self.operations > MAX_OPERATIONS {
             let _ = self.refused(seq, kind, CODE_OPERATIONS_EXHAUSTED);
+            self.gate.end(CODE_OPERATIONS_EXHAUSTED);
             return Err(FileError::Ends(CODE_OPERATIONS_EXHAUSTED));
         }
         Ok(seq)
@@ -200,7 +201,7 @@ impl RunHost {
     }
 
     /// Hold a write for a human; its ticket is its sequence.
-    fn write(&mut self, session: u64, params: &Value) -> Result<u64, FileError> {
+    fn write(&mut self, session: u64, params: &Value, by: Instant) -> Result<u64, FileError> {
         const KIND: &str = "fs_write";
         let seq = self.next(KIND)?;
         let refuse = |code| self.refused(seq, KIND, code);
@@ -232,7 +233,7 @@ impl RunHost {
             named,
             label,
             turn,
-            by: Instant::now() + self.hold,
+            by: by.min(Instant::now() + self.hold),
         };
         self.writes.insert(seq, held);
         Ok(seq)
@@ -263,9 +264,9 @@ impl RunHost {
             .stage(&held.named, &held.content)
             .map_err(refuse)?;
         self.reached(seq, "dispatched", KIND, length)?;
-        // Staging and the row may have taken a while.
-        self.stands(held)
-            .and_then(|()| self.roots.publish(&held.named, staged))
+        // Staging, the row and the walk to the file may have taken a while: judged once more right before the rename.
+        self.roots
+            .publish(&held.named, staged, || self.stands(held))
             .map_err(refuse)?;
         self.settled(seq, KIND, length)?;
         Ok(json!({}))
@@ -277,7 +278,7 @@ fn text<'a>(params: &'a Value, name: &str) -> Result<&'a str, &'static str> {
     params.get(name).and_then(Value::as_str).ok_or(CODE_PATH)
 }
 
-/// An optional count of lines: absent or a whole number, as the protocol has it.
+/// An optional count of lines. The protocol has it absent, `null` or a whole number from 0; line 0 reads from the first.
 fn window(params: &Value, name: &str) -> Result<Option<u64>, &'static str> {
     match params.get(name) {
         None | Some(Value::Null) => Ok(None),
@@ -344,10 +345,10 @@ impl AcpHost for RunHost {
         files::approval(approvals, self.spirit_pid, self.ttl(), scope, label)
     }
 
-    fn file(&mut self, session: u64, method: &str, params: &Value) -> FileReply {
+    fn file(&mut self, session: u64, method: &str, params: &Value, by: Instant) -> FileReply {
         match method {
             "fs/read_text_file" => FileReply::Done(self.read(params)),
-            "fs/write_text_file" => match self.write(session, params) {
+            "fs/write_text_file" => match self.write(session, params, by) {
                 Ok(ticket) => FileReply::Held(ticket),
                 Err(error) => FileReply::Done(Err(error)),
             },

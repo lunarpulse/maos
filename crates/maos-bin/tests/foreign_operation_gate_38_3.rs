@@ -287,3 +287,61 @@ fn a_request_stopped_as_its_departure_is_recorded_is_refused_not_ambiguous() {
     assert_eq!(rows[2].1["operation_id"], rows[0].1["operation_id"]);
     rig.stop();
 }
+
+/// A request that was decided and never left costs the agent as little as one refused before: it counts too.
+#[test]
+fn decided_requests_that_are_never_sent_are_bounded_and_end_the_run() {
+    use maos_bin::foreign::operation_gate::MAX_REFUSALS;
+    let rig = Rig::new(&Case {
+        closed: true,
+        ..Case::default()
+    });
+    for _ in 0..MAX_REFUSALS {
+        assert!(rig.post("").join().unwrap().starts_with("HTTP/1.1 502"));
+    }
+    let live = || rig.live.load(std::sync::atomic::Ordering::Acquire);
+    assert!(live(), "the bound is not passed");
+    let _ = rig.post("").join().unwrap();
+    assert!(!live(), "the run is over");
+    let rows = rig.rows();
+    // Three rows for each, and the one that says why the run is over.
+    assert_eq!(rows.len(), 3 * (MAX_REFUSALS as usize + 1) + 1);
+    let last = &rows.last().unwrap().1;
+    assert_eq!(last["code"], "foreign_refusals_exhausted");
+    let _ = rig.post("").join().unwrap();
+    let after = rig.rows().len() - rows.len();
+    assert!(
+        after <= 1,
+        "a run that is over adds {after} rows for one request"
+    );
+    rig.stop();
+}
+
+/// What is refused late, of a turn that is over, takes nothing from the turn that runs.
+#[test]
+fn a_late_refusal_is_not_charged_to_the_turn_that_runs() {
+    use maos_bin::foreign::operation_gate::MAX_REFUSALS;
+    use maos_egress::OperationGate;
+    use std::sync::atomic::Ordering;
+    let rig = Rig::new(&Case::default());
+    let refuse = |arrival| {
+        rig.gate
+            .refused(None, arrival, "foreign_unauthorized", 403)
+            .unwrap();
+    };
+    let old = rig.gate.arrival();
+    rig.turn.fetch_add(1, Ordering::AcqRel);
+    let new = rig.gate.arrival();
+    for _ in 0..MAX_REFUSALS - 1 {
+        refuse(new);
+    }
+    // Were these charged to the running turn, or did they start its count anew, the two lines below would differ.
+    for _ in 0..3 {
+        refuse(old);
+    }
+    refuse(new);
+    assert!(rig.live.load(Ordering::Acquire), "the bound is not passed");
+    refuse(new);
+    assert!(!rig.live.load(Ordering::Acquire), "the run is over");
+    rig.stop();
+}

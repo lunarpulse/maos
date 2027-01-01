@@ -256,13 +256,20 @@ impl Shared {
         Ok(())
     }
 
-    fn register_upstream(&self, id: u64, socket: &TcpStream) -> io::Result<()> {
+    /// Start connecting `socket` under the lock that latches: no endpoint is contacted after a latch, and a connect in
+    /// progress is shut by it.
+    fn dial(
+        &self,
+        id: u64,
+        socket: &TcpStream,
+        start: &dyn Fn() -> io::Result<()>,
+    ) -> io::Result<()> {
         let registered = socket.try_clone()?;
         let mut active = self.active.lock();
         if self.stop.load(Ordering::Acquire) {
-            let _ = socket.shutdown(Shutdown::Both);
             return Err(io::Error::new(io::ErrorKind::Interrupted, "proxy stopped"));
         }
+        start()?;
         active.upstream.insert(id, registered);
         Ok(())
     }
@@ -513,6 +520,8 @@ fn serve(listener: UnixListener, served: Arc<Served>, shared: Arc<Shared>) {
         match listener.accept() {
             Ok((mut socket, _)) => {
                 let accepted = Instant::now();
+                // Here and not in the worker, which may start only when the run has moved on to another task.
+                let arrival = served.foreign.as_ref().map(|p| p.gate.arrival());
                 if shared.stop.load(Ordering::Acquire) {
                     break;
                 }
@@ -545,7 +554,7 @@ fn serve(listener: UnixListener, served: Arc<Served>, shared: Arc<Shared>) {
                         let mut handed_over = false;
                         handle_connection(
                             &mut socket,
-                            accepted,
+                            (accepted, arrival),
                             &worker_config,
                             &worker_shared,
                             id,
@@ -971,7 +980,7 @@ impl Refuser<'_> {
 
 fn handle_connection(
     socket: &mut UnixStream,
-    accepted: Instant,
+    (accepted, arrival): (Instant, Option<Arrival>),
     served: &Served,
     shared: &Shared,
     id: u64,
@@ -983,8 +992,7 @@ fn handle_connection(
         shared,
         seq: None,
         departed: false,
-        // Before the first byte is read: a request is of the task in which it was begun.
-        arrival: served.foreign.as_ref().map(|p| p.gate.arrival()),
+        arrival,
     };
     let (bytes, prefix) = match read_head(socket, accepted, &config.limits) {
         Ok(value) => value,
@@ -1256,7 +1264,7 @@ fn handle_connection(
             scheme == "https",
             &addresses,
             config.limits.io_timeout,
-            |socket| shared.register_upstream(id, socket),
+            |socket, start| shared.dial(id, socket, start),
         )
         .and_then(|mut connection| {
             shared.admit()?;
@@ -1416,6 +1424,7 @@ fn success_head(response: &Response, limits: &Limits) -> io::Result<Vec<u8>> {
     // Decode chunk framing only. Content-Encoding remains intact for the client.
     for (name, value) in &response.headers {
         if hop_header(name)
+            || name.starts_with("x-maos-")
             || matches_critical(name)
             || connection_options
                 .iter()

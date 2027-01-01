@@ -70,13 +70,15 @@ impl Roots {
     /// Open each granted root.
     ///
     /// # Errors
-    /// [`CODE_ROOT`] for a root that cannot be opened or now reaches a protected path.
+    /// [`CODE_ROOT`] for a root that cannot be opened or now reaches a protected path; [`CODE_SHARED`] for one that
+    /// another user of this machine could move.
     pub fn open(granted: &[GrantedRoot], protected: Vec<PathBuf>) -> Result<Self, &'static str> {
         let mut roots = Vec::with_capacity(granted.len());
         for grant in granted {
             if resolve_root(&grant.path, &protected).ok().as_ref() != Some(&grant.path) {
                 return Err(CODE_ROOT);
             }
+            anchored(&grant.path)?;
             let handle =
                 rustix::fs::open(&grant.path, directory(), Mode::empty()).map_err(|_| CODE_ROOT)?;
             roots.push(Root {
@@ -149,6 +151,7 @@ impl Roots {
         if (held.st_dev, held.st_ino) != (now.st_dev, now.st_ino) {
             return Err(CODE_ROOT);
         }
+        anchored(&root.path)?;
         Ok(root)
     }
 
@@ -188,6 +191,8 @@ impl Roots {
         if !found.is_file() {
             return Err(CODE_FILE);
         }
+        // A name taken away since the lookup is not seen here. Who could do that can read the file itself, and could have
+        // put its content into the root.
         if found.nlink() > 1 {
             return Err(CODE_LINKED);
         }
@@ -288,9 +293,16 @@ impl Roots {
     /// Give the staged bytes the name `named`, creating it or replacing the file under it: a failure leaves the old
     /// file as it was, and a file reachable under another name is left alone under that name.
     ///
+    /// `stands` is asked last, when nothing but the rename is left to do.
+    ///
     /// # Errors
-    /// The directory of `named` is no longer the one the bytes were staged beside, or the rename fails.
-    pub fn publish(&self, named: &Named, staged: Staged) -> Result<(), &'static str> {
+    /// The directory of `named` is no longer the one the bytes were staged beside, `stands` says no, or the rename fails.
+    pub fn publish(
+        &self,
+        named: &Named,
+        staged: Staged,
+        stands: impl FnOnce() -> Result<(), &'static str>,
+    ) -> Result<(), &'static str> {
         let parent = self.parent(named)?;
         let (was, is) = (
             rustix::fs::fstat(&staged.parent).map_err(|_| CODE_FILE)?,
@@ -300,6 +312,7 @@ impl Roots {
             return Err(CODE_PATH);
         }
         mode_for(&parent, &named.file)?;
+        stands()?;
         rustix::fs::renameat(&staged.directory, CONTENT, &parent, named.file.as_str())
             .map_err(|_| CODE_FILE)
     }
@@ -333,12 +346,28 @@ fn mode_for(parent: &OwnedFd, file: &str) -> Result<Mode, &'static str> {
     }
 }
 
+/// No directory above `root` lets another user rename it or what leads to it: each belongs to this user or root, and
+/// either nobody else writes it or it is sticky, where only the owner of an entry renames it.
+fn anchored(root: &Path) -> Result<(), &'static str> {
+    for above in root.ancestors().skip(1) {
+        let found = rustix::fs::stat(above).map_err(|_| CODE_ROOT)?;
+        let sticky = found.st_mode & 0o1000 != 0;
+        if !owned(&found) || (found.st_mode & 0o022 != 0 && !sticky) {
+            return Err(CODE_SHARED);
+        }
+    }
+    Ok(())
+}
+
+fn owned(found: &rustix::fs::Stat) -> bool {
+    found.st_uid == 0 || found.st_uid == rustix::process::geteuid().as_raw()
+}
+
 /// Only this user and root may rename what `directory` holds. Who else is in a group is not known here, so a group that
 /// may write is another user.
 fn private(directory: &OwnedFd) -> Result<(), &'static str> {
     let found = rustix::fs::fstat(directory).map_err(|_| CODE_ROOT)?;
-    let owner = found.st_uid == 0 || found.st_uid == rustix::process::geteuid().as_raw();
-    if owner && found.st_mode & 0o022 == 0 {
+    if owned(&found) && found.st_mode & 0o022 == 0 {
         Ok(())
     } else {
         Err(CODE_SHARED)

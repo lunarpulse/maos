@@ -65,6 +65,8 @@ pub struct Case {
     pub hold: Duration,
     /// The upstream takes the request and never answers.
     pub silent: bool,
+    /// Nothing listens at the destination.
+    pub closed: bool,
 }
 
 impl Default for Case {
@@ -79,6 +81,7 @@ impl Default for Case {
             store: true,
             hold: Duration::from_millis(400),
             silent: false,
+            closed: false,
         }
     }
 }
@@ -150,7 +153,11 @@ impl Rig {
             )
             .unwrap()
         });
-        let (destination, arrived) = upstream(case.silent);
+        let (mut destination, arrived) = upstream(case.silent);
+        if case.closed {
+            let free = TcpListener::bind("127.0.0.1:0").unwrap();
+            destination.port = free.local_addr().unwrap().port();
+        }
 
         let policy = Arc::new(PolicyTable::new());
         let mut inner = PolicyTableInner::default();

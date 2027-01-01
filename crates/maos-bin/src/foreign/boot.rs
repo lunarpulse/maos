@@ -30,7 +30,7 @@ use super::launch::{
 };
 use super::operation_gate::{hand_to, Owner, TaskRef};
 use super::session::UNREAD;
-use super::stop::{ForeignRuns, RunControl};
+use super::stop::{ForeignRuns, RunControl, SpiritTie};
 use crate::approval_hold::ApprovalHold;
 use crate::directed_task::{RunFailure, TaskRunner};
 use crate::egress::{EgressHandle, Metering};
@@ -147,6 +147,7 @@ pub struct ForeignRunner {
     jobs: Mutex<Option<Sender<Job>>>,
     control: Arc<RunControl>,
     thread: Mutex<Option<JoinHandle<()>>>,
+    ended: Mutex<Option<tokio::sync::oneshot::Receiver<()>>>,
 }
 
 impl ForeignRunner {
@@ -161,8 +162,18 @@ impl ForeignRunner {
         Arc::clone(&self.control)
     }
 
+    /// Resolves when the run ends other than by the Host's own stop. Taken once.
+    #[must_use]
+    pub fn ended(&self) -> Option<tokio::sync::oneshot::Receiver<()>> {
+        self.ended
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take()
+    }
+
     /// Nothing more of this run is sent from here on; [`Self::stop`] ends it.
     pub fn fence(&self) {
+        self.control.intend(HOST_STOP);
         self.control.fence_gate();
     }
 
@@ -329,6 +340,7 @@ pub fn start(
     host: &ForeignHost,
     artifact: ForeignLaunchArtifact,
     spirit_pid: u32,
+    tie: Arc<SpiritTie>,
     metering: Metering,
 ) -> Result<Arc<ForeignRunner>, ForeignRefusal> {
     if artifact.form != ForeignForm::AcpWorker {
@@ -341,12 +353,20 @@ pub fn start(
     let spirit = artifact.spirit_id.clone();
     let (jobs, queue) = channel();
     let (ready, started) = sync_channel(1);
+    let (over, ended) = tokio::sync::oneshot::channel();
     let runtime = tokio::runtime::Handle::try_current().ok();
     let thread = std::thread::Builder::new()
         .name(format!("maos-foreign-{spirit}"))
         .spawn(move || {
             let _runtime = runtime.as_ref().map(tokio::runtime::Handle::enter);
-            serve(&host, &artifact, spirit_pid, metering, &ready, &queue);
+            serve(
+                &host,
+                &artifact,
+                (spirit_pid, tie),
+                metering,
+                (&ready, over),
+                &queue,
+            );
         })
         .map_err(|_| refuse(CODE_LAUNCH, "no thread for the run"))?;
     match started.recv() {
@@ -355,6 +375,7 @@ pub fn start(
             jobs: Mutex::new(Some(jobs)),
             control,
             thread: Mutex::new(Some(thread)),
+            ended: Mutex::new(Some(ended)),
         })),
         Ok(Err(refusal)) => {
             let _ = thread.join();
@@ -374,9 +395,12 @@ pub fn start(
 fn serve(
     host: &ForeignHost,
     artifact: &ForeignLaunchArtifact,
-    spirit_pid: u32,
+    (spirit_pid, tie): (u32, Arc<SpiritTie>),
     metering: Metering,
-    ready: &SyncSender<Result<Arc<RunControl>, ForeignRefusal>>,
+    (ready, over): (
+        &SyncSender<Result<Arc<RunControl>, ForeignRefusal>>,
+        tokio::sync::oneshot::Sender<()>,
+    ),
     queue: &Receiver<Job>,
 ) {
     let roots = match Roots::open(&artifact.fs_roots, host.protected.clone()) {
@@ -403,6 +427,7 @@ fn serve(
         },
         runtime: host.runtime.clone(),
         spirit_pid,
+        tie,
         providers: host.providers.clone(),
         metering,
         state_root: &host.state_root,
@@ -421,6 +446,12 @@ fn serve(
             return;
         }
     };
+    // Before the agent is spoken to: an unload that comes meanwhile stops this run, and the wait below ends with it.
+    host.runs.register(run.control());
+    let refused = |refusal| {
+        host.runs.stop_foreign_run(&run.run_id, "start_refused");
+        let _ = ready.send(Err(refusal));
+    };
     let mut client = client(
         &run,
         host.permission,
@@ -432,27 +463,55 @@ fn serve(
     let reads = !artifact.fs_roots.is_empty();
     let writes = artifact.fs_roots.iter().any(|root| root.write);
     if let Err(end) = client.initialize(reads, writes) {
-        let _ = ready.send(Err(refuse(end.0, "the agent did not initialize")));
+        refused(refuse(end.0, "the agent did not initialize"));
+        return;
+    }
+    if !run.live.load(Ordering::Acquire) {
+        refused(refuse(CODE_LAUNCH, "the run ended while it started"));
         return;
     }
     // `started` says that the container runs; only this row says that its agent takes tasks.
     if let Err(refusal) = run.record_ready() {
-        let _ = ready.send(Err(refusal));
+        refused(refusal);
         return;
     }
-    host.runs.register(run.control());
     if ready.send(Ok(run.control())).is_err() {
         return;
     }
     let ended_by = serve_tasks(&run, &mut client, artifact.turn_budget, queue);
     drop(client);
     // The container, the lease and the run's files go now, not when the Host does.
+    let control = run.control();
     host.runs.stop_foreign_run(&run.run_id, ended_by);
     run.stop();
-    for job in queue {
-        let _ = job.answer.send(Err(ended("the Spirit's run is over")));
+    // The Host's own stop unloads every Spirit itself.
+    if control.reason() != HOST_STOP {
+        eprintln!(
+            "maos: foreign spirit '{}' is over ({}); it takes no task until the Host is started again",
+            artifact.spirit_id,
+            control.reason()
+        );
+        let _ = over.send(());
+    }
+    // Until nobody can ask any more: a task gets its answer, and what the stop could not confirm or the log refused is
+    // tried again.
+    loop {
+        match queue.recv_timeout(STOP_RETRY) {
+            Ok(job) => {
+                let _ = job.answer.send(Err(ended("the Spirit's run is over")));
+            }
+            Err(RecvTimeoutError::Disconnected) => return,
+            Err(RecvTimeoutError::Timeout) => {
+                if !control.is_stopped() {
+                    host.runs.stop_foreign_run(&control.run_id, ended_by);
+                }
+            }
+        }
     }
 }
+
+/// How often a stop that left something open is tried again.
+const STOP_RETRY: Duration = Duration::from_secs(5);
 
 /// How often an idle run is looked at: its stream, its agent's stray messages and its bearer.
 const IDLE: Duration = Duration::from_millis(100);
@@ -484,14 +543,19 @@ fn serve_tasks(
                     }
                 }
                 if renewed.elapsed() >= run.bearer_lifetime() / 2 {
-                    run.renew(Duration::ZERO);
+                    if !run.renew(Duration::ZERO) {
+                        return "bearer_lost";
+                    }
                     renewed = Instant::now();
                 }
                 continue;
             }
         };
         // Longer by the turn: no renewal happens while it is served.
-        run.renew(budget);
+        if !run.renew(budget) {
+            let _ = job.answer.send(Err(ended("the Spirit's run is over")));
+            return "bearer_lost";
+        }
         renewed = Instant::now();
         give(job.task.map_or(Owner::Untracked, Owner::Task));
         let (outcome, open) = task(client, &job.text, budget, || give(Owner::Nobody));

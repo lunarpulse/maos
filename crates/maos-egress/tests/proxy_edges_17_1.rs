@@ -263,7 +263,9 @@ fn body_bytes_read_with_a_head_at_its_limit_are_kept() {
     let upstream = thread::spawn(move || {
         let mut socket = accept(&listener);
         let _ = upstream_head(&mut socket);
-        let _ = socket.write_all(b"HTTP/1.1 204 No Content\r\n\r\n");
+        let _ = socket.write_all(
+            b"HTTP/1.1 204 No Content\r\nX-Maos-Operation-Id: echoed\r\nX-Other: kept\r\n\r\n",
+        );
     });
     let bearer = "0".repeat(64);
     let head = |padding: usize| {
@@ -287,6 +289,15 @@ fn body_bytes_read_with_a_head_at_its_limit_are_kept() {
     let wire = format!("{}12345678", wire.replace(&bearer, &running.bearer));
     let response = exchange(&running.proxy, &wire);
     assert!(response.starts_with("HTTP/1.1 204"), "{response}");
+    // The Host's own names are not given back to the agent by whoever was told them.
+    assert!(
+        response.to_ascii_lowercase().contains("x-other: kept"),
+        "{response}"
+    );
+    assert!(
+        !response.to_ascii_lowercase().contains("x-maos-"),
+        "{response}"
+    );
     upstream.join().unwrap();
     running.proxy.stop_and_join().unwrap();
 }

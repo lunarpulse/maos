@@ -73,7 +73,7 @@ fn read(roots: &Roots, path: &str) -> Result<String, &'static str> {
 
 fn write(roots: &Roots, path: &str, content: &str) -> Result<(), &'static str> {
     let named = roots.name(path)?;
-    roots.publish(&named, roots.stage(&named, content)?)
+    roots.publish(&named, roots.stage(&named, content)?, || Ok(()))
 }
 
 #[test]
@@ -118,7 +118,7 @@ fn a_directory_swapped_after_the_file_was_named_cannot_redirect_the_write() {
     let staged = roots.stage(&named, "x").unwrap();
     std::fs::rename(tree.path("rw/sub"), tree.path("rw/sub.old")).unwrap();
     symlink(tree.path("outside"), tree.path("rw/sub")).unwrap();
-    assert_eq!(roots.publish(&named, staged), Err(CODE_PATH));
+    assert_eq!(roots.publish(&named, staged, || Ok(())), Err(CODE_PATH));
     assert_eq!(roots.stage(&named, "x").err(), Some(CODE_PATH));
     tree.secret_untouched();
     // Another real directory under the name is not the one the bytes were staged beside.
@@ -127,7 +127,7 @@ fn a_directory_swapped_after_the_file_was_named_cannot_redirect_the_write() {
     let staged = roots.stage(&named, "x").unwrap();
     std::fs::rename(tree.path("rw/sub"), tree.path("rw/sub.old")).unwrap();
     std::fs::create_dir(tree.path("rw/sub")).unwrap();
-    assert_eq!(roots.publish(&named, staged), Err(CODE_PATH));
+    assert_eq!(roots.publish(&named, staged, || Ok(())), Err(CODE_PATH));
     for sub in ["rw/sub", "rw/sub.old"] {
         assert!(!tree.path(sub).join("secret").exists());
         assert!(tree.staged(sub).is_empty(), "{sub}");
@@ -306,5 +306,45 @@ fn what_is_shown_of_a_write_is_one_bounded_unambiguous_line() {
     assert!(
         one.contains("\\u{e9}") && two.contains("e\\u{301}"),
         "{one} {two}"
+    );
+}
+
+/// Whether the write still stands is asked when only the rename is left: a no leaves the old file.
+#[test]
+fn a_write_that_no_longer_stands_at_the_rename_changes_nothing() {
+    let tree = Tree::new();
+    let roots = tree.roots();
+    let named = roots.name("/tmp/roots/work/sub/a.txt").unwrap();
+    let staged = roots.stage(&named, "x").unwrap();
+    assert_eq!(roots.publish(&named, staged, || Err("no")), Err("no"));
+    assert_eq!(
+        read(&roots, "/tmp/roots/work/sub/a.txt").unwrap(),
+        "one\ntwo\nthree\n"
+    );
+    assert!(tree.staged("rw/sub").is_empty());
+}
+
+/// A root that another user of the machine could move, with what leads to it, is not used at all. Where a directory is
+/// sticky, as `/tmp` is, only the owner of an entry can rename it.
+#[test]
+fn a_root_another_user_could_move_is_refused_at_open_and_at_use() {
+    let tree = Tree::new();
+    let above = tree.path("");
+    let mode = |mode| {
+        std::fs::set_permissions(&above, std::fs::Permissions::from_mode(mode)).unwrap();
+    };
+    for shared in [0o777, 0o770] {
+        mode(shared);
+        let opened = Roots::open(&tree.granted(), Vec::new());
+        assert_eq!(opened.err(), Some(CODE_SHARED), "{shared:o}");
+    }
+    mode(0o1777);
+    let roots = tree.roots();
+    assert!(read(&roots, "/tmp/roots/work/sub/a.txt").is_ok());
+    mode(0o777);
+    assert_eq!(read(&roots, "/tmp/roots/work/sub/a.txt"), Err(CODE_SHARED));
+    assert_eq!(
+        write(&roots, "/tmp/roots/work/sub/a.txt", "x"),
+        Err(CODE_SHARED)
     );
 }

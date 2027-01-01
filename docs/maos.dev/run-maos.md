@@ -522,16 +522,40 @@ manifest's `[budget] time_cap_seconds`, else 30 seconds. A run whose agent ends 
 is. The `container` form is admitted and not started.
 
 In the log, `foreign.<run>:started` says that the container runs and `foreign.<run>:ready` that its agent takes tasks.
-Unloading the Spirit stops the run, and the unload answers only after that: `foreign_container_unconfirmed` means that
-the run may send nothing more but the runtime did not confirm its container gone. A container that an ended Host left
-behind is removed before the next start; while that cannot be confirmed the agent is refused
-`foreign_container_residue`. A request the agent makes while no task runs is refused `foreign_outside_task`, and 256
-refusals in one task end the run (`foreign_refusals_exhausted`).
+Unloading the Spirit stops the run, also while it is still being started, and the unload answers only after that:
+`foreign_container_unconfirmed` means that the run may send nothing more but the runtime did not confirm its container
+gone. A container that an ended Host left behind is removed before the next start; while that cannot be confirmed the
+agent is refused `foreign_container_residue`.
+
+**When a run ends by itself.** Its Spirit is unloaded with it, so a task for it is refused instead of waiting, and it is
+not started again until the Host is. The reason is in the `foreign.<run>:stopped` row and in one line on the Host's error
+output. The task that was running ends `session_ended`; the row says why:
+
+| `reason` of `foreign.<run>:stopped` | What happened |
+|---|---|
+| `foreign_refusals_exhausted` | More than 256 requests of one task got no answer: they were refused, before or after their decision, not sent, or cut off. |
+| `foreign_operations_exhausted` | The agent asked for more than 1024 file reads and writes in one task. |
+| `protocol_ended` | The agent broke the protocol; the `acp.protocol_error` row has the code. |
+| `run_ended` | The agent or its container went away. |
+| `bearer_lost` | The Host could not renew the run's own credential in time. |
+| `spirit_unloaded` | The Spirit was unloaded. |
+
+Both limits are fixed. A request the agent makes while no task runs is refused `foreign_outside_task` and counts the same
+way, over the time until the next task.
 
 The agent reads and writes files of a granted root only through the Host. Each write waits for your approval, which
-shows its size and path. A file that has a second name (a hard link) is not read (`foreign_file_linked`). Nothing is
-written into a directory that another user of the machine could rename (`foreign_directory_shared`): every directory of
-the path belongs to the Host's user or root and is writable by nobody else, a group included (`chmod g-w`).
+shows its size and path. A file that has a second name (a hard link) is not read (`foreign_file_linked`).
+
+Nobody but the Host's user may be able to move what the Host writes into, or the Host refuses `foreign_directory_shared`:
+
+- **The granted directory and every directory inside it on the way to the file**, for a write: each belongs to the Host's
+  user or root and neither its group nor others may write it. A checkout made with umask 002 is group-writable and needs
+  `chmod g-w` on those directories.
+- **Every directory above the granted one**, up to `/`, for the run to start and for each read and write: each belongs to
+  the Host's user or root and is not writable by group or others, unless it is sticky, as `/tmp` is.
+
+Reads do not check the directories inside the root. The Host cannot guard against another process of its own user, which
+can move a directory or a file name in the moment a file is written.
 
 A root must be an existing directory. One that equals, contains or lies inside a protected path is refused
 `host_config_foreign`: `/proc`, `/sys`, `/dev`, `/etc`, `/run`, `/var/lib/maos`, `/var/log/maos`, the credential and

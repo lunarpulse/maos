@@ -210,7 +210,7 @@ pub fn accepted(evaluation: Evaluation) -> Box<ForeignLaunchArtifact> {
 
 /// A runtime whose container is an ordinary process: `start` runs the mounted shim on the mounted socket with the
 /// environment the create client was given. The container exists from `create` until an `rm` that worked. Files beside
-/// it change what it does, and `inspect` says whether that process still runs: `no-receipt` (create fails after the container was made), `rm-fails`, `rm-slow`.
+/// it change what it does, and `inspect` says whether that process still runs: `no-receipt` (create fails after the container was made), `rm-fails`, `rm-slow`, `create-slow`.
 pub fn launch_runtime(dir: &std::path::Path) -> PathBuf {
     let state = dir.join("container");
     std::fs::create_dir_all(&state).unwrap();
@@ -233,6 +233,7 @@ case "$1" in
     printf '%s' "$FOREIGN_SHIM_SECRET" > $s/secret
     id=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
     echo 1 > $s/exists
+    [ -f $s/create-slow ] && sleep 1
     [ -f $s/no-receipt ] && exit 1
     printf '%s' $id > "$cid"; echo $id ;;
   init) printf '%s' $$ > "$(cat $s/pidfile)" ;;

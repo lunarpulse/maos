@@ -390,7 +390,7 @@ owner = "E38"
 [[control]]
 id = "foreign_operation_gate"
 title = "Foreign operation gate"
-guards = "Every request a foreign run's proxy could send (maos-egress/foreign.rs, maos-bin/foreign/operation_gate.rs, E38 38.3): run liveness, declared scope, policy, an active halt, a required approval, then a durable decided row, then a one-use permit over the destination, the head and the one buffered body, consumed against those bytes before the destination is contacted, with liveness, turn and halt read again before the first of them leaves. A request belongs to the task in which its connection was accepted; one of no task is refused. After 256 refusals in one turn one terminal row ends the run. A credential reaches only its own authority and a row carries no path, query, header or body."
+guards = "Every request a foreign run's proxy could send (maos-egress/foreign.rs, maos-bin/foreign/operation_gate.rs, E38 38.3): run liveness, declared scope, policy, an active halt, a required approval, then a durable decided row, then a one-use permit over the destination, the head and the one buffered body, consumed against those bytes before the destination is contacted, with liveness, turn and halt read again before the first of them leaves; the connect itself starts under the lock that fences the run. A request belongs to the task in which its connection was accepted, asked by the thread that accepts; one of no task is refused. 256 requests of one turn may get no answer (refused before or after the decision, not sent, cut off); the next one leaves a last row and ends the run. A credential reaches only its own authority and a row carries no path, query, header or body."
 failure_mode = "closed"
 undecidable = "A decision or departure row that cannot be written refuses the request (foreign_log_unavailable); an unknown run pid is denied by policy."
 codes = [
@@ -412,6 +412,9 @@ tests = [
   "crates/maos-egress/tests/foreign_gate_38_3.rs::a_permit_admits_one_send_of_exactly_what_was_decided",
   "crates/maos-egress/tests/foreign_gate_38_3.rs::a_halt_raised_after_the_permit_sends_no_byte",
   "crates/maos-egress/tests/foreign_gate_38_3.rs::a_latched_proxy_sends_no_byte_of_a_request_it_had_connected",
+  "crates/maos-egress/tests/foreign_gate_38_3.rs::a_latch_before_the_dial_opens_no_connection",
+  "crates/maos-egress/tests/foreign_gate_38_3.rs::whose_a_request_is_is_asked_by_the_thread_that_accepts",
+  "crates/maos-bin/tests/foreign_operation_gate_38_3.rs::decided_requests_that_are_never_sent_are_bounded_and_end_the_run",
   "crates/maos-bin/tests/foreign_launch_38_5.rs::a_request_is_of_the_task_it_was_begun_in_or_of_none",
   "crates/maos-bin/tests/foreign_operation_gate_38_3.rs::refusals_before_any_decision_are_bounded_and_end_the_run",
 ]
@@ -443,9 +446,9 @@ owner = "E38"
 [[control]]
 id = "foreign_launch"
 title = "Foreign container start"
-guards = "A foreign agent (maos-bin/foreign/launch.rs, maos-foreign-shim, E38 38.5) starts in T3 with no workspace: the shim and the proxy socket are its only host paths. The shim is embedded in the Host and the mounted copy is compared with the admitted digest; the image configuration is judged again before create; one upgrade holding the run's one-time secret gets the frame stream; the proxy bearer reaches the shim only. A lost stream stops the run and removes its container. Before a new run starts, what an ended Host left running is removed."
+guards = "A foreign agent (maos-bin/foreign/launch.rs, maos-foreign-shim, E38 38.5) starts in T3 with no workspace: the shim and the proxy socket are its only host paths. The shim is embedded in the Host and the mounted copy is compared with the admitted digest; the image configuration is judged again before create; one upgrade holding the run's one-time secret gets the frame stream; the proxy bearer reaches the shim only. A lost stream stops the run and removes its container, or reports it unconfirmed. Before a new run starts, each container a run of an ended Host named in its owner file is removed, and its lease with it. A Spirit unloaded while it starts is not published."
 failure_mode = "closed"
-undecidable = "A start that cannot be completed or recorded is refused. Its container is removed through custody; one that cannot be confirmed gone keeps its state directory, and no run starts while it is unresolved (foreign_container_residue)."
+undecidable = "A start that cannot be completed or recorded is refused. Its container is removed through custody; one that cannot be confirmed gone keeps its state directory, and no run starts while it is unresolved (foreign_container_residue). A container whose create was still under way in the runtime when its Host died can appear after the check and is not found."
 codes = [
   "executable_missing",
   "foreign_container_residue",
@@ -460,6 +463,7 @@ tests = [
   "crates/maos-bin/tests/foreign_custody_38.rs::a_create_without_a_receipt_is_not_taken_for_no_container",
   "crates/maos-bin/tests/foreign_custody_38.rs::a_container_of_an_ended_host_is_gone_before_a_new_run_starts",
   "crates/maos-bin/tests/foreign_custody_38.rs::a_stream_lost_while_idle_tears_the_run_down",
+  "crates/maos-bin/tests/foreign_custody_38.rs::an_unload_during_the_start_takes_the_start_back",
   "crates/maos-egress/tests/foreign_gate_38_3.rs::the_frame_stream_goes_to_the_first_holder_of_the_secret_only",
   "crates/maos-foreign-shim/tests/shim_38_5.rs::the_agent_gets_the_roots_the_environment_and_three_descriptors",
 ]
@@ -472,7 +476,7 @@ id = "foreign_task_runner"
 title = "Foreign directed task"
 guards = "A directed task of an admitted ACP Spirit (maos-bin/foreign/boot.rs, E38 38.5 and 38.11): installed boot gives it a pid and starts its run, one task is one fresh ACP session, and a closed table of stop reasons ends it; only end_turn completes a task, the elapsed turn budget wins over the agent's own answer, and the answer goes to the sealed artifact after redaction. Every operation row of a task names its task and attempt, a request or a message of another task has no effect in it, and a foreign class is never run again."
 failure_mode = "closed"
-undecidable = "A run that cannot start refuses the member and leaves no pid; a run whose agent or protocol is gone ends its tasks session_ended and is stopped, never restarted; an unknown stop reason is no_answer."
+undecidable = "A run that cannot start refuses the member and leaves no pid; a run whose agent or protocol is gone ends its task session_ended, is stopped with the reason in its stopped row, never restarted, and its Spirit is unloaded; an unknown stop reason is no_answer."
 codes = []
 tests = [
   "crates/maos-bin/tests/foreign_boot_38_11.rs::a_run_that_cannot_start_refuses_the_member_and_leaves_no_pid",
@@ -1313,7 +1317,7 @@ owner = "E43"
 [[control]]
 id = "foreign_acp_stream"
 title = "Foreign agent protocol stream"
-guards = "Everything a foreign ACP agent sends (maos-acp/src/client, E38 38.6) is size-checked and parsed in memory, and only closed enumerations, counts and lengths are journaled. Session updates are observations: nothing is done because of one. A permission request is answered by the option's kind, never an id or name, and never with a remembered grant. A message of another session has no effect; what arrives after the turn budget or a stop is late."
+guards = "Everything a foreign ACP agent sends (maos-acp/src/client, E38 38.6) is size-checked and parsed in memory, and only closed enumerations, counts and lengths are journaled. Session updates are observations: nothing is done because of one. A permission request is answered by the option's kind, never an id or name, and never with a remembered grant. A message of another session has no effect; what arrives after the turn budget or a stop is late, a permission given then included."
 failure_mode = "closed"
 undecidable = "A line that is not the protocol, too long, missing a required field, a second use of a request id, another protocol version, a login demand, a session id given twice, a message that names no session, a session the agent will not close or a journal that cannot append ends the run with a typed code and no effect."
 codes = [
@@ -1337,6 +1341,7 @@ tests = [
   "crates/maos-acp/tests/client_38_6.rs::a_message_of_another_session_has_no_effect_in_this_one",
   "crates/maos-acp/tests/client_38_6.rs::a_reused_session_and_a_refused_close_end_the_run",
   "crates/maos-acp/tests/client_38_6.rs::what_arrives_as_the_budget_ends_is_late",
+  "crates/maos-acp/tests/client_38_6.rs::a_yes_that_comes_back_late_allows_nothing",
 ]
 fault_injection = []
 holds = []
@@ -1345,9 +1350,9 @@ owner = "E38"
 [[control]]
 id = "foreign_durable_ops"
 title = "Foreign agent file operations"
-guards = "A foreign ACP agent's file reads and writes (maos-bin/foreign/files.rs and acp.rs, E38 38.7) are the run's only durable file effect. A path is /tmp/roots/<name>/<relative> of a granted root and is reached from a directory handle held since start, following no link; the root is judged again at use. Both are logged before anything of the host's files is looked at. A file with a second name is not read. A write waits for a native approval bound to run, session, turn, request, path, length and content, shown to the operator with its path from the moment it can be decided; its bytes are staged in a directory only the Host's user can enter and are judged again as they take the file's name. No write goes into a directory another user could rename."
+guards = "A foreign ACP agent's file reads and writes (maos-bin/foreign/files.rs and acp.rs, E38 38.7) are the run's only durable file effect. A path is /tmp/roots/<name>/<relative> of a granted root and is reached from a directory handle held since start, following no link; the root is judged again at use. Both are logged before anything of the host's files is looked at. A file with a second name is not read. A write waits for a native approval bound to run, session, turn, request, path, length and content, shown to the operator with its path from the moment it can be decided; its bytes are staged in a directory only the Host's user can enter and are judged again as they take the file's name. No write goes into a directory another user could rename: those from the root to the file must be writable by the Host's user alone, a group included. No root is used when a directory above it could be renamed by another user. 1024 operations of one task end the run at the next."
 failure_mode = "closed"
-undecidable = "A path, root or size that cannot be judged, a missing approval store, a dead or halted run, or a turn that has moved on refuses and leaves every file as it was. An outcome the log does not take is never told to the agent as done: the run ends and the row is written before the run is called stopped. Another process of the Host's own user can still move a directory while a file is written into it."
+undecidable = "A path, root or size that cannot be judged, a missing approval store, a dead or halted run, or a turn that has moved on refuses and leaves every file as it was. An outcome the log does not take is never told to the agent as done: the run ends and the row is written before the run is called stopped. Another process of the Host's own user can still move a directory while a file is written into it. A halt or a stop in the instant between the last look and the rename does not take the rename back; a stop still waits for it. A second name of a file that disappears between the lookup and the look at its link count is not seen."
 codes = [
   "foreign_directory_shared",
   "foreign_file_linked",
@@ -1363,6 +1368,8 @@ tests = [
   "crates/maos-bin/tests/foreign_files_38_7.rs::a_link_is_never_followed_out_of_a_root",
   "crates/maos-bin/tests/foreign_files_38_7.rs::a_directory_swapped_after_the_file_was_named_cannot_redirect_the_write",
   "crates/maos-bin/tests/foreign_files_38_7.rs::a_directory_others_may_change_takes_no_write",
+  "crates/maos-bin/tests/foreign_files_38_7.rs::a_root_another_user_could_move_is_refused_at_open_and_at_use",
+  "crates/maos-bin/tests/foreign_files_38_7.rs::a_write_that_no_longer_stands_at_the_rename_changes_nothing",
   "crates/maos-bin/tests/foreign_files_38_7.rs::a_write_replaces_the_file_and_leaves_its_other_names_alone",
   "crates/maos-bin/tests/foreign_files_38_7.rs::what_is_shown_of_a_write_is_one_bounded_unambiguous_line",
   "crates/maos-bin/tests/foreign_launch_38_5.rs::a_file_operation_is_logged_before_it_looks_and_judged_again_as_it_takes_effect",
@@ -1376,7 +1383,7 @@ owner = "E38"
 [[control]]
 id = "foreign_stop_hooks"
 title = "Foreign run stop"
-guards = "Stopping a foreign run (maos-bin/foreign/stop.rs, E38 38.9) fences its gate, removes its scopes and proxy bearer, cancels its turn and holds, records a departed operation as ambiguous, closes its proxy and kills its container through custody. From the fence on its proxy sends no byte. An operator's unload of the Spirit is such a stop and answers after it. No step waits on a signal handler or on the agent."
+guards = "Stopping a foreign run (maos-bin/foreign/stop.rs, E38 38.9) fences its gate, removes its scopes and proxy bearer, cancels its turn and holds, closes its proxy, lets each of its requests say how it ended and records what is left open as ambiguous, and kills its container through custody. From the fence on its proxy contacts nobody and sends no byte. An operator's unload of the Spirit is such a stop and answers after it, also when the run is still being started; an unload that waits 30 seconds for a start answers unconfirmed. No step waits on a signal handler or on the agent."
 failure_mode = "closed"
 undecidable = "A container that custody cannot verify gone gets no stopped row, and the unload answers foreign_container_unconfirmed. An outcome row the log refuses is kept and tried again."
 codes = [
@@ -1386,6 +1393,7 @@ codes = [
 tests = [
   "crates/maos-bin/tests/foreign_launch_38_5.rs::a_stop_refuses_what_waits_and_ends_an_agent_that_ignores_the_cancel",
   "crates/maos-bin/tests/foreign_custody_38.rs::an_unload_ends_the_run_in_the_middle_of_a_prompt",
+  "crates/maos-bin/tests/foreign_launch_38_5.rs::a_request_stopped_while_it_connects_is_recorded_as_not_sent",
   "crates/maos-bin/tests/foreign_operation_gate_38_3.rs::an_outcome_the_log_refused_is_recorded_by_a_later_call",
   "crates/maos-bin/tests/operator_plane_24/foreign_unload_38.rs::an_unload_reports_a_foreign_container_that_is_not_confirmed_gone",
 ]

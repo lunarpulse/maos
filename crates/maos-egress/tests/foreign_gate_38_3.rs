@@ -104,6 +104,10 @@ struct Gate {
     halt_before_connect: Option<&'static str>,
     /// Refuse once connected, before the first byte.
     halt_before_send: Option<&'static str>,
+    /// Called once the departure is recorded: what a stop does before the destination is contacted.
+    departed: Mutex<Option<Box<dyn FnOnce() + Send>>>,
+    /// The threads that asked whose a request is.
+    askers: Mutex<Vec<std::thread::ThreadId>>,
     /// Called once connected: what a stop does meanwhile.
     connected: Mutex<Option<Box<dyn FnOnce() + Send>>>,
     /// The turn the run is in.
@@ -119,6 +123,7 @@ impl OperationGate for Gate {
     }
 
     fn arrival(&self) -> Arrival {
+        self.askers.lock().push(std::thread::current().id());
         Arrival {
             turn: self.turn.load(Ordering::SeqCst),
             attempt: None,
@@ -157,6 +162,9 @@ impl OperationGate for Gate {
             Some(code) => Err(code),
             None => {
                 self.told.lock().dispatched.push(permit.seq());
+                if let Some(departed) = self.departed.lock().take() {
+                    departed();
+                }
                 Ok(())
             }
         }
@@ -724,4 +732,38 @@ fn a_run_without_a_frame_route_refuses_the_upgrade() {
     );
     assert!(answer.starts_with("HTTP/1.1 403"), "{answer}");
     run.stop();
+}
+
+/// A run that is fenced between the record of a departure and the dial contacts nobody (R9.07).
+#[test]
+fn a_latch_before_the_dial_opens_no_connection() {
+    let stub = Stub::new();
+    let gate = Arc::new(Gate::default());
+    let run = Run::new(&gate, &[&stub], Vec::new(), None);
+    let latch = run.proxy.latch();
+    *gate.departed.lock() = Some(Box::new(move || latch()));
+    run.send("POST", &stub, "/v1/chat/completions", "", "{}");
+    run.stop();
+    // A connection that was made would be on its way to the stub's thread.
+    std::thread::sleep(Duration::from_millis(200));
+    assert!(stub.requests().is_empty(), "{:?}", stub.requests());
+    let told = gate.told.lock();
+    assert_eq!(told.dispatched, [1]);
+    assert_eq!(told.ended, [(1, StreamEnd::NotSent)]);
+}
+
+/// Whose a request is is asked where the connection is accepted: a worker thread may start only when the run has moved on
+/// to another task.
+#[test]
+fn whose_a_request_is_is_asked_by_the_thread_that_accepts() {
+    let stub = Stub::new();
+    let gate = Arc::new(Gate::default());
+    let run = Run::new(&gate, &[&stub], Vec::new(), None);
+    for _ in 0..3 {
+        run.send("GET", &stub, "/x", "", "");
+    }
+    run.stop();
+    let askers = gate.askers.lock();
+    assert_eq!(askers.len(), 3, "once for each connection");
+    assert!(askers.iter().all(|asker| *asker == askers[0]), "{askers:?}");
 }

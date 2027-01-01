@@ -466,6 +466,9 @@ async fn start_foreign(
         ));
     }
     let tie = std::sync::Arc::<crate::foreign::stop::SpiritTie>::default();
+    // From before there is a pid to unload until the start is over: an unload meanwhile waits for the outcome.
+    let runs = std::sync::Arc::clone(&host.runs);
+    let guard = runs.begin(std::sync::Arc::clone(&tie));
     let pid = crate::admission::admit_foreign(
         deps,
         &spirit,
@@ -474,7 +477,10 @@ async fn start_foreign(
         std::sync::Arc::clone(&tie),
     )
     .await
-    .map_err(|refusal| (refusal.code(), refusal.to_string()))?;
+    .map_err(|refusal| {
+        guard.settle(true);
+        (refusal.code(), refusal.to_string())
+    })?;
     // A budgeted member is booked under its own name. No grant binds a model to a foreign run, so its provider
     // calls are refused `budget_model_unbound` until one can.
     let metering = crate::egress::Metering {
@@ -484,23 +490,41 @@ async fn start_foreign(
             .then(|| spirit.clone()),
     };
     let host = host.clone();
-    let started = tokio::task::spawn_blocking(move || {
-        crate::foreign::boot::start(&host, artifact, pid, metering)
+    let started = tokio::task::spawn_blocking({
+        let tie = std::sync::Arc::clone(&tie);
+        move || {
+            let runner = crate::foreign::boot::start(&host, artifact, pid, tie.clone(), metering)?;
+            if tie.is_unloaded() {
+                // The unload won: what had started is taken back and nothing is published.
+                let gone = runner.control().stop("spirit_unloaded");
+                runner.stop();
+                return Err(crate::foreign::launch::unloaded(gone));
+            }
+            Ok(runner)
+        }
     })
     .await;
+    let withdrawal = crate::admission::withdrawal(deps, pid, &spirit);
     let refused = match started {
         Ok(Ok(runner)) => {
-            tie.bind(runner.control());
-            // Unloaded while it started: the hook found no run to end.
-            if deps.scheduler.resolve_pid(&spirit) != Some(pid) {
-                tie.unloaded();
+            guard.settle(true);
+            // A run that ends by itself takes its pid along: what looks loaded can take a task.
+            if let Some(ended) = runner.ended() {
+                tokio::spawn(async move {
+                    if ended.await.is_ok() {
+                        withdrawal.await;
+                    }
+                });
             }
             return Ok(runner);
         }
-        Ok(Err(refusal)) => (refusal.code, refusal.detail),
+        Ok(Err(refusal)) => {
+            guard.settle(refusal.code != crate::foreign::launch::CODE_RESIDUE);
+            (refusal.code, refusal.detail)
+        }
         Err(error) => (CODE_FOREIGN_LAUNCH, error.to_string()),
     };
-    crate::admission::withdraw_foreign(deps, pid, &spirit).await;
+    withdrawal.await;
     Err(refused)
 }
 

@@ -60,17 +60,15 @@ impl<'a> ForeignDeps<'a> {
     #[must_use]
     pub fn of_host(grants: &'a ForeignGrants, declarations: &'a Declarations) -> Option<Self> {
         use maos_kernel_core::security::sandbox::t3::{image_verify, runtime_detect};
-        std::env::var(super::config::AGENTS_ENV)
-            .is_ok_and(|value| value == "true")
-            .then(|| Self {
-                grants,
-                protected: super::config::host_protected_roots(),
-                declarations,
-                runtime: runtime_detect::detect_container_runtime().ok(),
-                lock: std::env::var_os("MAOS_T3_IMAGE_LOCK_PATH").map(PathBuf::from),
-                anchor: image_verify::read_trust_anchor_pub().ok(),
-                shim: SHIM,
-            })
+        super::config::agents_on().then(|| Self {
+            grants,
+            protected: super::config::host_protected_roots(),
+            declarations,
+            runtime: runtime_detect::detect_container_runtime().ok(),
+            lock: std::env::var_os("MAOS_T3_IMAGE_LOCK_PATH").map(PathBuf::from),
+            anchor: image_verify::read_trust_anchor_pub().ok(),
+            shim: SHIM,
+        })
     }
 }
 

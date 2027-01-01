@@ -53,6 +53,20 @@ use rig::{accepted, launch_runtime as runtime, Grant, Host};
 const HOST_KEY: &str = "host-provider-key-9d1c";
 const PID: u32 = 57;
 
+/// A port for the shim to listen on. It is below the range the kernel takes ports for outgoing connections from, and
+/// each test process has a stretch of its own: nothing takes it between this look and the shim's bind.
+fn agent_port() -> u16 {
+    use std::sync::atomic::{AtomicU16, Ordering};
+    static NEXT: AtomicU16 = AtomicU16::new(0);
+    let stretch = u16::try_from(std::process::id() % 300).unwrap() * 64;
+    loop {
+        let port = 12_000 + stretch + NEXT.fetch_add(1, Ordering::Relaxed) % 64;
+        if TcpListener::bind(("127.0.0.1", port)).is_ok() {
+            return port;
+        }
+    }
+}
+
 /// A loopback provider that answers every request and keeps what it was sent.
 fn provider() -> (EgressDestination, Arc<Mutex<Vec<String>>>) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -141,8 +155,14 @@ impl Case {
     }
 
     fn of(script_text: &str) -> Self {
+        Self::at(script_text, provider())
+    }
+
+    fn at(
+        script_text: &str,
+        (destination, seen): (EgressDestination, Arc<Mutex<Vec<String>>>),
+    ) -> Self {
         let mut host = Host::new();
-        let (destination, seen) = provider();
         let roots = host.path("roots");
         let agent = script_text.replace("ROOTS", &roots.display().to_string());
         // The script is a file the fixture agent is told to read: an argument may be at most 256 bytes.
@@ -188,11 +208,7 @@ impl Case {
         )
         .unwrap();
         egress.bind_provider(destination.clone(), ProviderKind::OpenAi);
-        let port = TcpListener::bind("127.0.0.1:0")
-            .unwrap()
-            .local_addr()
-            .unwrap()
-            .port();
+        let port = agent_port();
         let runtime = runtime(&host.path(""));
         Self {
             host,
@@ -225,6 +241,7 @@ impl Case {
         runtime.path = self.runtime.clone();
         let deps = LaunchDeps {
             task: Default::default(),
+            tie: Arc::default(),
             egress: &self.egress,
             log: Arc::clone(&self.log),
             policy,
@@ -599,6 +616,11 @@ fn files_case() {
     assert!(run.stop());
 }
 
+/// A turn that has all the time it needs.
+fn far() -> Instant {
+    Instant::now() + Duration::from_secs(60)
+}
+
 /// A halt of the test's Spirit, unresolved.
 fn halt(halts: &HaltRegistry) -> HaltId {
     let halt = HaltId::new("halt-1").unwrap();
@@ -679,7 +701,8 @@ fn direct_files_case() {
             .extend(extra.as_object().unwrap().clone());
         params
     };
-    let FileReply::Done(Ok(content)) = host.file(1, "fs/read_text_file", &read(json!({}))) else {
+    let FileReply::Done(Ok(content)) = host.file(1, "fs/read_text_file", &read(json!({})), far())
+    else {
         panic!("the read was refused");
     };
     assert_eq!(content["content"], "one\ntwo\n");
@@ -691,13 +714,21 @@ fn direct_files_case() {
         .collect();
     assert_eq!(decided, ["1:decided", "2:decided"]);
 
+    // The protocol allows both words: `null` is no window, and line 0 is the first.
+    for whole in [json!({ "line": null, "limit": null }), json!({ "line": 0 })] {
+        let reply = host.file(1, "fs/read_text_file", &read(whole), far());
+        let FileReply::Done(Ok(content)) = reply else {
+            panic!("{reply:?}");
+        };
+        assert_eq!(content["content"], "one\ntwo\n");
+    }
     // A window that is not one reads nothing.
     for bad in [
         json!({ "limit": -1 }),
         json!({ "limit": "1" }),
         json!({ "line": 1.5 }),
     ] {
-        let reply = host.file(1, "fs/read_text_file", &read(bad));
+        let reply = host.file(1, "fs/read_text_file", &read(bad), far());
         assert!(
             matches!(
                 reply,
@@ -727,7 +758,7 @@ fn direct_files_case() {
     };
     // Without a decision row the directory is not looked for: the refusal is the log's, not the path's.
     refuse_rows("decided");
-    let reply = host.file(1, "fs/write_text_file", &write("missing/x"));
+    let reply = host.file(1, "fs/write_text_file", &write("missing/x"), far());
     assert!(
         matches!(
             reply,
@@ -736,7 +767,7 @@ fn direct_files_case() {
         "{reply:?}"
     );
     take_rows();
-    let reply = host.file(1, "fs/write_text_file", &write("missing/x"));
+    let reply = host.file(1, "fs/write_text_file", &write("missing/x"), far());
     assert!(
         matches!(
             reply,
@@ -745,17 +776,25 @@ fn direct_files_case() {
         "{reply:?}"
     );
 
+    // The text is there when the prompt is made, not put there afterwards.
+    rusqlite::Connection::open(&case.log_path)
+        .unwrap()
+        .execute_batch(
+            "CREATE TRIGGER no_blank BEFORE INSERT ON approval_hold
+             WHEN NEW.display IS NULL BEGIN SELECT RAISE(ABORT, 'no'); END;",
+        )
+        .unwrap();
     // Four writes may wait. A fifth is refused, and its row says so.
     let tickets: Vec<u64> = (0..4)
         .map(
-            |n| match host.file(1, "fs/write_text_file", &write(&format!("w{n}"))) {
+            |n| match host.file(1, "fs/write_text_file", &write(&format!("w{n}")), far()) {
                 FileReply::Held(ticket) => ticket,
                 other => panic!("{other:?}"),
             },
         )
         .collect();
     let before = case.rows().len();
-    let reply = host.file(1, "fs/write_text_file", &write("w4"));
+    let reply = host.file(1, "fs/write_text_file", &write("w4"), far());
     assert!(
         matches!(
             reply,
@@ -790,10 +829,23 @@ fn direct_files_case() {
         .iter()
         .any(|(intent, _)| intent.ends_with(&settled)));
 
+    // A write waits no longer than its turn has: a yes after that writes nothing.
+    let soon = Instant::now() + Duration::from_millis(200);
+    let FileReply::Held(ticket) = host.file(1, "fs/write_text_file", &write("w6"), soon) else {
+        panic!("the write was not held");
+    };
+    approve();
+    std::thread::sleep(Duration::from_millis(250));
+    assert_eq!(
+        host.file_done(ticket),
+        Some(Err(FileError::Refused(CODE_APPROVAL_EXPIRED)))
+    );
+    assert!(!project.join("w6").exists());
+
     // Under a halt nobody is asked for a write.
     halt(&halts);
     let asked = approvals.pending().unwrap().len();
-    let reply = host.file(1, "fs/write_text_file", &write("w5"));
+    let reply = host.file(1, "fs/write_text_file", &write("w5"), far());
     assert!(
         matches!(
             reply,
@@ -824,7 +876,8 @@ fn direct_files_case() {
     };
     let changed =
         |host: &mut maos_bin::foreign::acp::RunHost, name: &str, change: &(dyn Fn() + Sync)| {
-            let FileReply::Held(ticket) = host.file(1, "fs/write_text_file", &write(name)) else {
+            let FileReply::Held(ticket) = host.file(1, "fs/write_text_file", &write(name), far())
+            else {
                 panic!("the write was not held");
             };
             approve();
@@ -863,12 +916,14 @@ fn direct_files_case() {
         changed(&mut acp.host, "fenced", &|| control.fence_gate()),
         FileError::Refused(CODE_RUN_NOT_LIVE)
     );
-    // A row the run's own thread could not write once the run was called stopped is written at its last stop.
+    // A row that the run's own thread could not write once the run was called stopped is not given up: the run is not
+    // done until a later stop writes it, and the reason of the first stop stays.
     assert!(control.stop("operator"));
+    assert!(control.is_stopped());
     refuse_rows("refused");
     let reply = acp
         .host
-        .file(1, "fs/read_text_file", &json!({ "path": "/x" }));
+        .file(1, "fs/read_text_file", &json!({ "path": "/x" }), far());
     assert!(
         matches!(
             reply,
@@ -876,13 +931,18 @@ fn direct_files_case() {
         ),
         "{reply:?}"
     );
-    take_rows();
-    let before = case.rows().len();
     drop(acp);
     assert!(run.stop());
+    assert!(!control.is_stopped(), "a row is missing");
+    take_rows();
+    let before = case.rows().len();
+    assert!(control.stop("again"));
+    assert!(control.is_stopped());
     let rows = case.rows();
     assert_eq!(rows.len(), before + 1);
     assert!(rows.last().unwrap().0.ends_with(":refused"));
+    let stopped = rows.iter().find(|(intent, _)| intent.ends_with(":stopped"));
+    assert!(stopped.unwrap().1.contains("\"operator\""), "{stopped:?}");
     let at = |end: &str| rows.iter().position(|(intent, _)| intent.ends_with(end));
     assert!(at(&settled).expect("the outcome is recorded") < at(":stopped").expect("stopped"));
 }
@@ -906,11 +966,11 @@ fn operations_case() {
     let mut acp = client(&run, Policy::Reject, None, halts, roots, hold);
     let params = serde_json::json!({ "path": "/etc/passwd" });
     acp.initialize(true, true).unwrap();
-    let _ = acp.host.file(1, "fs/read_text_file", &params);
+    let _ = acp.host.file(1, "fs/read_text_file", &params, far());
     let session = acp.new_session().unwrap();
     acp.prompt(&session, "say it", Duration::from_secs(20))
         .unwrap();
-    let mut ask = || acp.host.file(1, "fs/read_text_file", &params);
+    let mut ask = || acp.host.file(1, "fs/read_text_file", &params, far());
     for _ in 0..MAX_OPERATIONS {
         assert!(matches!(
             ask(),
@@ -1192,6 +1252,7 @@ impl Case {
             host,
             artifact,
             PID,
+            Arc::default(),
             Metering {
                 task_ref: None,
                 models: Vec::new(),
@@ -1528,9 +1589,15 @@ fn ready_case() {
         subject: None,
     };
     let host = case.foreign_host();
-    let refusal = start(&host, (*case.artifact).clone(), PID, metering)
-        .err()
-        .expect("another protocol version is refused");
+    let refusal = start(
+        &host,
+        (*case.artifact).clone(),
+        PID,
+        Arc::default(),
+        metering,
+    )
+    .err()
+    .expect("another protocol version is refused");
     assert_eq!(refusal.code, maos_acp::client::CODE_VERSION);
     let by = Instant::now() + Duration::from_secs(20);
     while run_states(&case).last().map(String::as_str) != Some("stopped") {
@@ -1628,5 +1695,71 @@ fn nobodys_case() {
     let case = Case::of(&eager);
     let runner = case.runner(&case.foreign_host(), Duration::from_secs(20));
     outside(&case);
+    runner.stop();
+}
+
+/// A stop that finds a request still connecting: the proxy knows that nothing of it was sent, and the log says so.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_request_stopped_while_it_connects_is_recorded_as_not_sent() {
+    tokio::task::spawn_blocking(connecting_case).await.unwrap();
+}
+
+fn connecting_case() {
+    maos_kernel_core::capability::cap_tokens::init_monotonic_base();
+    // A listener whose queue is full: a further connect gets no answer.
+    let full = TcpListener::bind("127.0.0.1:0").unwrap();
+    rustix::net::listen(&full, 0).unwrap();
+    let address = full.local_addr().unwrap();
+    let _queued: Vec<_> = (0..4)
+        .map(|_| std::net::TcpStream::connect_timeout(&address, Duration::from_millis(100)))
+        .collect();
+    let destination = address.to_string().try_into().unwrap();
+    let case = Case::at(TASK_AGENT, (destination, Arc::default()));
+    let host = case.foreign_host();
+    let runner = case.runner(&host, Duration::from_secs(20));
+    let states = || -> Vec<String> {
+        case.rows()
+            .into_iter()
+            .filter_map(|(intent, _)| Some(intent.split_once(".op.")?.1.to_owned()))
+            .collect()
+    };
+    std::thread::scope(|scope| {
+        let asked = scope.spawn(|| attempt(&runner, "want-post").2);
+        let by = Instant::now() + Duration::from_secs(10);
+        while states().len() < 2 {
+            assert!(Instant::now() < by, "{:?}", states());
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        std::thread::sleep(Duration::from_millis(100));
+        assert_eq!(
+            host.runs.stop_foreign_run(runner.run_id(), "test"),
+            Some(true)
+        );
+        assert!(asked.join().unwrap().is_err());
+    });
+    assert_eq!(states(), ["1:decided", "1:dispatched", "1:refused"]);
+    runner.stop();
+}
+
+/// A bearer that ran out before it was renewed cannot be brought back: the run ends instead of serving tasks that can
+/// reach nothing, and says why.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_run_whose_bearer_ran_out_is_over() {
+    tokio::task::spawn_blocking(lost_bearer_case).await.unwrap();
+}
+
+fn lost_bearer_case() {
+    maos_kernel_core::capability::cap_tokens::init_monotonic_base();
+    let case = Case::of(TASK_AGENT);
+    let mut host = case.foreign_host();
+    host.bearer_lifetime = Duration::from_millis(1);
+    let runner = case.runner(&host, Duration::from_secs(20));
+    let by = Instant::now() + Duration::from_secs(10);
+    while !runner.control().is_stopped() {
+        assert!(Instant::now() < by, "the run goes on");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert_eq!(runner.control().reason(), "bearer_lost");
+    assert_eq!(attempt(&runner, "want-post").2, Err("session_ended"));
     runner.stop();
 }
