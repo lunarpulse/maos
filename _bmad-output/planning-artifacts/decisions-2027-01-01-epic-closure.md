@@ -70,7 +70,6 @@ Each of Epics 37, 38 and 39 closes the same way. An epic is not closed because i
 
 ## 5. Still for the operator
 
-- Epic 36: action A2 was reviewed and the review **failed** (section 6). Whether U1 is fixed in the closing PR, as `Plan` recommends, or goes to the backlog.
 - Name the E40 judge before 40.4.
 - Action A6 of Epic 37 (build the `maos.audit-bundle.v2` reader, or withdraw it).
 - Epic 43 is accepted but has no `status: done`. It is outside this order.
@@ -95,7 +94,7 @@ The saved measurements do support the ruled bounds: the five-pair session passes
 ### Steps
 
 1. Backlog entry 4: split `transparency_log.rs` (action A5).
-2. U1: recommended fix in the closing PR (register the running Spirit while the adapter lock is still held; the forget path already takes the two locks in that order). U1 needs two uninstalls of Spirits that share a principal, running at the same time. Waiting for the operator.
+2. U1 is fixed in the closing PR (operator, 2027-01-01): the running Spirit is registered while the adapter lock is still held; the forget path already takes the two locks in that order. It needed two uninstalls of Spirits that share a principal, running at the same time. No test reproduces the interleaving.
 3. B4: the backfill cost row of `RELEASE-HOLDS.md` is renumbered `36-3.u`, in the closing PR.
 4. Backlog entry 5: U2, B1, B2, B3.
 5. Record the A2 result in the retrospective. A1 stays partly open (`request_plan_parity_31_4` was not changed); A3 moved to the backlog with 37.9; A4 is done (#104).

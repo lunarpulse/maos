@@ -21,6 +21,7 @@ companions:
   - _bmad-output/initiative-proven-composable-host/tickets/epic-36-evidence-core/arch-epic-epic-36-evidence-core
 refined: true
 risk: high
+status: done
 ---
 
 # Evidence core
@@ -433,3 +434,4 @@ The single register of the PRD (OD-1 to OD-15) records the operator's decisions 
 - Parked: none. Dropped: E36-REQ-66, E36-REQ-69, E36-REQ-77, E36-REQ-96, E36-REQ-188, E36-REQ-196, E36-REQ-197 (withdrawn in the PRD as duplicates or test form; see its Requirements preamble).
 - Assumption: a native Spirit's run on a real Host counts as the real case for OKR-2 at this epic's exit; the PRD's other assumptions are John's guesses, unconfirmed by the operator.
 - The design's front matter records two rounds of three independent reviews on its v1.0.0 and v1.1.0 and no review of v1.2.0 or later; Main tested one downgrade behaviour on SQLite 3.46 and nothing else in the design was run.
+- Closed 2027-01-01 by the operator, accepted with open items. The [retrospective](epic-36-evidence-core-retrospective.md) records the actions: A4 done; A2 done, its review failed and U1 is fixed in the closing change; A3 and A5 and the other A2 findings are in the backlog (entries 2, 4 and 5); A1 stays partly done (`request_plan_parity_31_4` is unchanged).
