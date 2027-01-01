@@ -27,7 +27,8 @@ const SIGNAL: &str =
 const YEAR_2100: u64 = 4_102_444_800;
 const TASKS: &str = "io.modelcontextprotocol/tasks";
 
-/// Two ports the Host binds a moment later, below the kernel's ephemeral range.
+/// Two ports the Host binds a moment later, below the kernel's ephemeral range. Another process can still take one
+/// first: [`World::start`] then picks two others.
 fn two_ports() -> (u16, u16) {
     static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
     let nth = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -56,6 +57,21 @@ struct World {
 
 impl World {
     fn start() -> Self {
+        for _ in 0..3 {
+            let mut world = Self::configured();
+            if world.up() {
+                return world;
+            }
+            let stderr = world.host.stderr();
+            assert!(
+                stderr.contains("Address already in use"),
+                "the faces never came up:\n{stderr}"
+            );
+        }
+        panic!("three pairs of ports were taken before the Host bound them");
+    }
+
+    fn configured() -> Self {
         let (a2a, mcp) = two_ports();
         let server = Identity::new(&["localhost", "127.0.0.1"]);
         let (acme, watcher) = (Identity::new(&["acme"]), Identity::new(&["watcher"]));
@@ -104,7 +120,7 @@ impl World {
             client("desk", "'mcp-task:run', 'mcp-task:read'"),
             client("viewer", "'mcp-task:read'"),
         ));
-        let mut world = Self {
+        Self {
             host,
             server,
             acme,
@@ -113,22 +129,23 @@ impl World {
             a2a: ([127, 0, 0, 1], a2a).into(),
             mcp: ([127, 0, 0, 1], mcp).into(),
             boots: 0,
-        };
-        world.boot();
-        world
+        }
     }
 
-    fn boot(&mut self) {
+    /// Boot, and whether both faces serve; `false` once the Host has exited.
+    fn up(&mut self) -> bool {
         self.host.boot();
         self.boots += 1;
-        let served = |line: &str| self.host.stderr().matches(line).count() >= self.boots;
-        assert!(
-            wait_until(90, "both faces", || {
-                served("A2A v1.0 listener serving on") && served("MCP face serving on")
-            }),
-            "the faces never came up:\n{}",
-            self.host.stderr()
-        );
+        let (host, boots) = (&mut self.host, self.boots);
+        let mut serving = false;
+        wait_until(90, "both faces", || {
+            let stderr = host.stderr();
+            serving = ["A2A v1.0 listener serving on", "MCP face serving on"]
+                .iter()
+                .all(|line| stderr.matches(line).count() >= boots);
+            serving || host.exited().is_some()
+        });
+        serving
     }
 
     fn a2a(&self, peer: &Identity, method: &str, params: Value) -> Value {
@@ -226,15 +243,40 @@ impl World {
         conn
     }
 
-    /// How many rows the log holds, of `intent` or in all.
-    fn rows(&self, intent: Option<&str>) -> i64 {
+    /// How many rows the log holds of `intent`.
+    fn rows(&self, intent: &str) -> i64 {
         self.log()
             .query_row(
-                "SELECT COUNT(*) FROM transparency_log WHERE ?1 IS NULL OR intent = ?1",
+                "SELECT COUNT(*) FROM transparency_log WHERE intent = ?1",
                 [intent],
                 |row| row.get(0),
             )
             .unwrap()
+    }
+
+    /// The attempts at task `id` that may have reached its Spirit. One begun and cut before that is not among them: the
+    /// Host marks an attempt before it hands the text over.
+    fn dispatches(&self, id: &str) -> Vec<(i64, String, Option<String>)> {
+        let store = self.host.home.join("tasks/task-store.sqlite3");
+        let store = Connection::open_with_flags(
+            store,
+            OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        )
+        .unwrap();
+        store
+            .busy_timeout(std::time::Duration::from_secs(5))
+            .unwrap();
+        let found = store
+            .prepare(
+                "SELECT n, class_id, ended FROM attempt \
+                 WHERE task_id = ?1 AND dispatch_possible = 1 ORDER BY n",
+            )
+            .unwrap()
+            .query_map([id], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
+            .unwrap()
+            .map(Result::unwrap)
+            .collect();
+        found
     }
 }
 
@@ -262,7 +304,11 @@ fn a_retry_after_a_kill_names_the_one_task_on_both_faces() {
         .unwrap()
         .to_owned();
     world.host.kill();
-    world.boot();
+    assert!(
+        world.up(),
+        "the faces never came back:\n{}",
+        world.host.stderr()
+    );
 
     // The first answer to each retry already holds the word.
     let again = send(&world, "m-ended");
@@ -285,9 +331,19 @@ fn a_retry_after_a_kill_names_the_one_task_on_both_faces() {
         cut_mcp.as_str()
     );
 
-    // One accept row per task, whatever was retried.
-    for id in [&ended_a2a, &ended_mcp, &cut_a2a, &cut_mcp] {
-        assert_eq!(world.rows(Some(&format!("task.{id}:accepted"))), 1, "{id}");
+    // One accept row per task, whatever was retried, and no second run: the kill may have come before a cut task ran.
+    for (id, ended) in [
+        (&ended_a2a, true),
+        (&ended_mcp, true),
+        (&cut_a2a, false),
+        (&cut_mcp, false),
+    ] {
+        assert_eq!(world.rows(&format!("task.{id}:accepted")), 1, "{id}");
+        let dispatches = world.dispatches(id);
+        assert!(
+            dispatches.len() == 1 || (dispatches.is_empty() && !ended),
+            "{id}: {dispatches:?}"
+        );
     }
 }
 
@@ -300,26 +356,30 @@ fn the_door_bearer_is_noise_to_the_mcp_face() {
         &maos_domain::operator_door::control_file_path(&world.host.home),
     )
     .expect("control.json");
-    let before = world.rows(None);
+    // What the Host writes by itself while the test runs is of kinds it wrote at its start.
+    let kinds = || -> std::collections::BTreeSet<(i64, String)> {
+        world
+            .log()
+            .prepare("SELECT DISTINCT kind, intent FROM transparency_log")
+            .unwrap()
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+            .unwrap()
+            .map(Result::unwrap)
+            .collect()
+    };
+    let before = kinds();
     let answer = |bearer: &str| {
         let response = world.mcp_raw(bearer, "tools/list", json!({}));
         assert_eq!(response.status, 401);
-        response
-            .everything()
-            .lines()
-            .filter(|line| !line.to_ascii_lowercase().starts_with("date:"))
-            .map(str::to_owned)
-            .collect::<Vec<_>>()
+        let mut headers = response.headers;
+        headers.retain(|(name, _)| !name.eq_ignore_ascii_case("date"));
+        (headers, response.body)
     };
     let noise: String = control.token.chars().rev().collect();
     assert_ne!(noise, control.token);
     assert_eq!(answer(&control.token), answer(&noise));
     assert_eq!(answer(&control.token), answer("x"));
-    assert_eq!(
-        world.rows(None),
-        before,
-        "a refused credential leaves no row"
-    );
+    assert_eq!(kinds(), before, "a refused credential leaves no row");
 }
 
 /// A caller that may read and not run is refused on both faces by the one consent entry, and the two denials leave

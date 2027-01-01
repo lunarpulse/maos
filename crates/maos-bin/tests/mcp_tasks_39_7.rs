@@ -697,6 +697,38 @@ async fn only_the_owner_with_a_read_grant_reads_a_task() {
             .await,
         absent
     );
+    // A result that does not open is the owner's trouble alone: to anyone else the task still is not there.
+    let sealed = rusqlite::Connection::open(
+        world
+            .dir
+            .path()
+            .join("tasks")
+            .join(maos_task_store::DB_FILE),
+    )
+    .unwrap();
+    let broken = world
+        .run(&running, "acme", "answer", "test-key-broken-0001")
+        .await;
+    world.reads(&running, &broken, "completed").await;
+    let spoiled = sealed
+        .execute(
+            "UPDATE task SET sealed_result = X'00' WHERE task_id = ?1",
+            [&broken],
+        )
+        .unwrap();
+    assert_eq!(spoiled, 1);
+    assert_eq!(
+        world
+            .get(&running, "globex", &broken, tasks_capability())
+            .await,
+        absent
+    );
+    assert_ne!(
+        world
+            .get(&running, "acme", &broken, tasks_capability())
+            .await,
+        absent
+    );
     for method in ["tasks/update", "tasks/cancel"] {
         let (_, body) = world
             .call(

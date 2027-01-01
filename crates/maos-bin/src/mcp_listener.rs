@@ -20,7 +20,7 @@ use maos_mcp_server::{
 
 use crate::a2a_listener::DiscoveryParts;
 use crate::a2a_view::{iso_ms, needs_operator, retry_code};
-use crate::directed_task::{AcceptError, DirectedTasks, RecoveryState, TaskRecord};
+use crate::directed_task::{AcceptError, DirectedTasks, Outside, RecoveryState, TaskRecord};
 use crate::host_config::{refuse, HostConfigError, HostConfigKind};
 use crate::host_mcp::{McpClient, McpHostConfig, INTENT_READ, INTENT_RUN, MCP_PATH};
 use crate::reach_authority::{ReachAuthority, ReachFace};
@@ -209,9 +209,15 @@ fn view(tasks: &DirectedTasks, task_id: &str, ttl_ms: u64) -> Result<Task, Refus
         .ok()
         .flatten()
         .ok_or(Refusal::Unavailable)?;
+    Ok(shown(record, &outside, ttl_ms))
+}
+
+/// A task as the protocol shows it: the word's status, fixed phrase and closed codes.
+#[must_use]
+pub fn shown(record: TaskRecord, outside: &Outside, ttl_ms: u64) -> Task {
     let word = &outside.word;
     let mut meta = serde_json::Map::new();
-    let described = needs_operator(&outside);
+    let described = needs_operator(outside);
     if !described.is_empty() {
         meta.insert(META_NEEDS_OPERATOR.to_owned(), described.into());
     }
@@ -222,7 +228,7 @@ fn view(tasks: &DirectedTasks, task_id: &str, ttl_ms: u64) -> Result<Task, Refus
         .ended_ns
         .or(outside.held_since_ns)
         .unwrap_or(record.accepted_ns);
-    Ok(Task {
+    Task {
         task_id: record.task_id,
         status: word.mcp,
         status_message: word.phrase.text(),
@@ -236,7 +242,7 @@ fn view(tasks: &DirectedTasks, task_id: &str, ttl_ms: u64) -> Result<Task, Refus
         retry: word.retry.map(retry_code),
         held_since: outside.held_since_ns,
         meta,
-    })
+    }
 }
 
 impl Tasks {

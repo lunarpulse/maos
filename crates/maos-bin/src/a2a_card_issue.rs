@@ -193,13 +193,18 @@ pub fn promote(dir: &Path) -> Result<String, String> {
     serde_json::to_vec_pretty(&signer.public_jwk())
         .map_err(|error| error.to_string())
         .and_then(|jwk| replace(dir, PUBLIC_JWK_FILE, &jwk))
-        .and_then(|()| remove_staged_public(dir))
         .map_err(|error| {
             format!(
                 "the staged key {} is now the card key, but its public file is not in place: {error}",
                 signer.kid()
             )
         })?;
+    remove_staged_public(dir).map_err(|error| {
+        format!(
+            "the staged key {} is now the card key and its public file is in place; remove the staged one: {error}",
+            signer.kid()
+        )
+    })?;
     Ok(signer.kid().to_owned())
 }
 

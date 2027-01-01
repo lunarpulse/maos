@@ -321,6 +321,64 @@ fn a_card_with_a_staged_key_verifies_under_either_key() {
     }
 }
 
+/// The card as `a2a-sdk` canonicalizes it: every empty string, list and map is left out, at any depth.
+fn without_empty(value: &Value) -> Option<Value> {
+    match value {
+        Value::Null => None,
+        Value::String(text) if text.is_empty() => None,
+        Value::Array(items) => {
+            let kept: Vec<Value> = items.iter().filter_map(without_empty).collect();
+            (!kept.is_empty()).then(|| kept.into())
+        }
+        Value::Object(members) => {
+            let kept: serde_json::Map<String, Value> = members
+                .iter()
+                .filter_map(|(name, value)| Some((name.clone(), without_empty(value)?)))
+                .collect();
+            (!kept.is_empty()).then(|| kept.into())
+        }
+        other => Some(other.clone()),
+    }
+}
+
+/// The specification's rule and the SDK's give the same bytes for every form of card this Host issues, so one signature
+/// serves a reader of either.
+#[test]
+fn both_canonical_forms_of_an_issued_card_are_the_same_bytes() {
+    let mut compared = 0;
+    for (bearer, mtls) in [(true, false), (false, true), (true, true)] {
+        let world = World::new();
+        for (staged, now) in [(false, 1_800_000_000), (true, 1_800_000_100)] {
+            if staged {
+                stage(world.dir.path()).unwrap();
+            }
+            let card = build_card(&PublicCardInput {
+                alias: "mira",
+                description: "a scripted Spirit, \u{e9}t\u{e9} \u{1f6f0}",
+                version: "1.0.0",
+                public_url: "https://host.example",
+                bearer,
+                mtls,
+            })
+            .unwrap();
+            let issued = issue(world.dir.path(), vec![("mira".to_owned(), card)], now).unwrap();
+            let card = &issued.cards[0].card;
+            assert_eq!(issued.kids.len(), 1 + usize::from(staged));
+            let mut unsigned = card.clone();
+            unsigned.as_object_mut().unwrap().remove("signatures");
+            let sdk = maos_a2a_http::jcs::canonicalize(&without_empty(&unsigned).unwrap()).unwrap();
+            let specification = maos_a2a_http::jws::signing_payload(card).unwrap();
+            assert_eq!(
+                String::from_utf8(specification).unwrap(),
+                String::from_utf8(sdk).unwrap(),
+                "bearer {bearer}, mtls {mtls}, staged {staged}"
+            );
+            compared += 1;
+        }
+    }
+    assert_eq!(compared, 6);
+}
+
 fn public_kid(path: &Path) -> String {
     let jwk = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
     TrustedKey::from_jwk(&jwk).unwrap().kid().to_owned()

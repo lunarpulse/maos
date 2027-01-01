@@ -1441,9 +1441,7 @@ impl DirectedTasks {
         peer: &str,
         task_id: &str,
     ) -> Result<Option<TaskRecord>, StoreError> {
-        Ok(self
-            .get(task_id)?
-            .filter(|record| record.origin == ORIGIN_A2A && record.actor == peer))
+        self.get_owned(ORIGIN_A2A, peer, task_id)
     }
 
     /// Story 39.7 — one task, only if it is an `mcp` task of `caller`, read by (origin, actor) as
@@ -1456,9 +1454,23 @@ impl DirectedTasks {
         caller: &str,
         task_id: &str,
     ) -> Result<Option<TaskRecord>, StoreError> {
-        Ok(self
-            .get(task_id)?
-            .filter(|record| record.origin == ORIGIN_MCP && record.actor == caller))
+        self.get_owned(ORIGIN_MCP, caller, task_id)
+    }
+
+    /// The owner is checked before the result is opened: a stranger's task whose result does not open answers as one
+    /// that was never there.
+    fn get_owned(
+        &self,
+        origin: &str,
+        actor: &str,
+        task_id: &str,
+    ) -> Result<Option<TaskRecord>, StoreError> {
+        let store = self.store()?;
+        store
+            .task(task_id)?
+            .filter(|view| view.origin == origin && view.actor == actor)
+            .map(|view| self.record(store, &view))
+            .transpose()
     }
 
     /// `peer`'s own `a2a` tasks, newest first (end time, else accept time, then id).

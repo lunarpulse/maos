@@ -53,6 +53,7 @@ A card this Host signs verifies in the Rust verifier, in `tools/verify-agent-car
 ## Notes
 
 - Decided by the operator, 2027-01-01: the epoch rises at every start, not only when the card set changes, because the Host cannot tell a restored data root from an unchanged one. Accepted cost: an unwritable epoch file refuses every start of the A2A listener. Accepted limit: a clock set back after a restore. Graded by `reach-cards-issue-v2`; version 1 stays frozen.
-- The equality of both canonical forms (E39-REQ-05a) is shown by the SDK gate: the Host signs the specification's bytes and `a2a-sdk` verifies the same signature over its own.
+- A wider limit, found by the review of 2027-01-01 and recorded in version 2 and the manual: starts within one second take epochs ahead of the clock, so after a restore the clock must have passed the highest epoch a peer saw.
+- The equality of both canonical forms (E39-REQ-05a) is tested for every form of card the Host issues (`both_canonical_forms_of_an_issued_card_are_the_same_bytes`); the SDK gate verifies a real card with `a2a-sdk` itself.
 - Decided by the operator, 2026-12-25: OD-3 B (no empty value, no default plain field, `securityRequirements` omitted). Follows 39.2 (shared `a2a_listener.rs`) and 39.3. Cards are built at boot, so every rotation step takes effect at the next start. No KMS holds the card key (stated boundary).
 - Design: _bmad-output/initiative-proven-composable-host/tickets/epic-39-reachable-from-other-substrates/arch-epic-epic-39-reachable-from-other-substrates/arch-epic-epic-39-reachable-from-other-substrates.md#17-stories-and-lanes

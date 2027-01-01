@@ -62,6 +62,29 @@ fn hs256_confusion_token_is_rejected() {
     );
 }
 
+/// Two static keys of one `kid` refuse the set, as discovery does: the last one must not silently replace the first.
+/// A key of another family is never selected, so its `kid` does not count.
+#[test]
+fn two_static_keys_of_one_kid_refuse_the_set() {
+    let beside = |second: serde_json::Value| {
+        let mut jwks: serde_json::Value = serde_json::from_str(fixtures::JWKS_KEY_A).unwrap();
+        jwks["keys"].as_array_mut().unwrap().push(second);
+        OidcVerifier::from_static_jwks(
+            &jwks.to_string(),
+            &[OidcAlgorithm::Rs256],
+            &[fixtures::ISS_GOOD],
+            fixtures::AUD_EXPECTED,
+        )
+        .map(|verifier| verifier.verify(fixtures::TOKEN_GOOD_RS256).is_ok())
+        .map_err(|error| error.to_string())
+    };
+    let first: serde_json::Value = serde_json::from_str(fixtures::JWKS_KEY_A).unwrap();
+    let refused = beside(first["keys"][0].clone()).unwrap_err();
+    assert!(refused.contains("two keys have the kid"), "{refused}");
+    let other_family = serde_json::json!({ "kty": "OKP", "kid": "key-a" });
+    assert_eq!(beside(other_family), Ok(true));
+}
+
 /// AC1 - the allowlist is permissive for the allowed algorithm. The contrast
 /// leg: the SAME verifier that rejects none/HS256 ACCEPTS a valid RS256 token.
 /// (Without this, a verifier that rejected *everything* would vacuously pass the

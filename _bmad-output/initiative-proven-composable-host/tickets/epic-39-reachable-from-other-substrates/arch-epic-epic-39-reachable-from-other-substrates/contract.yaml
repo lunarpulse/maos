@@ -68,7 +68,7 @@ engineer_decisions:             # settled here by the architect inside the spine
   faces_refuse_door_credentials_by_header_name_only: "X-Maos-Operator-Assertion at a reach face is refused before authentication; the door bearer is never recognised (recognising it would verify it: an oracle)"
   card_trust_is_a_pin_set_plus_an_epoch: "keys (1 to 3, optional retire_after); a key with retire_after verifies but cannot raise the floor; order enforced only for cards carrying the MAOS epoch; any other card change is journaled; an exact card_version is enforced only where configured; unsigned HTTP metadata never decides"
   card_form: "no empty value and no default plain field is emitted; verification applies the specification's procedure only (ruled by the operator, 2026-12-29); the SDK rule agrees on the cards the Host emits"
-  own_card_epoch: "epoch = max(stored + 1, unix seconds now) at every start of the listener (operator, 2027-01-01; before, only when the card set changed); a restore of the data root cannot lower it below any peer's floor unless the clock is set back too"
+  own_card_epoch: "epoch = max(stored + 1, unix seconds now) at every start of the listener (operator, 2027-01-01; before, only when the card set changed); after a restore of the data root it is above every peer's floor once the clock has passed the highest epoch a peer saw (starts within one second take epochs ahead of the clock; a clock set back delays it further)"
   own_card_rotation: "stage, restart, peers add the key, promote; every build journals kids and epoch"
   extension_uri_form: "URN, required false; a2a-protocol.org prefix is the project's"
   foreign_runner_moved: "39.7 of v1.0.0 is E38's 38.11, taken by E38; E39 depends on it (39.8 after 38.11)"
@@ -212,7 +212,7 @@ card:                           # C-3 (verify side, 39.3) and C-4 (issue side, 3
       - "interface origin equals the configured origin (crates/maos-bin/src/a2a_outbound.rs:384)"
       - "epoch check, only for a card carrying the MAOS epoch extension, against the floor; a card verified only by keys that have retire_after does not raise the floor"
       - "exact card_version check only where configured"
-      - "journal a card that differs from the last one seen and is not a floor rise: one row per change, written before it is remembered; a row that fails refuses the operation with card_change_not_recorded and is written by the next fetch"
+      - "journal a card that differs from the last one seen and is not a floor rise: one row per change, a return to the floor's card included. The change is noted in the floor file before its row and marked after it: a file that cannot be written leaves no row, a row that fails refuses the operation with card_change_not_recorded and is written by the next fetch, and only a crash or a failed write right after the row repeats it"
       - "raise the floor durably before the verdict row says verified; one verdict row; no row, no send (a2a_outbound.rs:331-345)"
     verdict_codes_new: [card_key_retired, card_rolled_back, card_changed_without_epoch, card_version_mismatch, card_epoch_malformed, card_floor_unreadable, card_floor_unwritable, card_change_not_recorded]
     verdict_codes_existing: "the jws_code mapping at crates/maos-bin/src/a2a_outbound.rs:248-258 and the origin and size codes; unchanged"
@@ -223,9 +223,9 @@ card:                           # C-3 (verify side, 39.3) and C-4 (issue side, 3
     card_version: "optional exact version string, enforced only where configured"
   order_rules:
     with_epoch: "epoch is an integer 0..2^53-1; lower than the floor is card_rolled_back; equal with different canonical bytes is card_changed_without_epoch; higher raises the floor (unless only retiring keys verified it)"
-    without_epoch: "no floor; a changed digest is journaled (a2a.card_change), not refused; this is the stated limit for non-MAOS peers"
+    without_epoch: "no floor; a changed digest is journaled (a2a.card_change), not refused; this is the stated limit for non-MAOS peers. A card first seen under a retiring key only is remembered the same way, with no floor"
     first_sight: "sets the floor; the stated limit"
-  floor_file: {path: "<data root>/a2a/card-floor/<peer>.json", mode: "0600", write: "same-directory temp, sync_all, rename, parent sync (crates/maos-persistence/src/lib.rs:1-26)", schema: "maos.a2a-card-floor.v1", fields: [schema, peer, kid, epoch, card_sha256, "changed_card_sha256 (the last journaled card, while it is not the floor's)", first_seen_unix, last_seen_unix], survives: "key rotation", lost_by: "restore of the data root (stated)"}
+  floor_file: {path: "<data root>/a2a/card-floor/<peer>.json", mode: "0600", write: "same-directory temp, sync_all, rename, parent sync (crates/maos-persistence/src/lib.rs:1-26)", schema: "maos.a2a-card-floor.v1", fields: [schema, peer, kid, epoch, card_sha256, "change {card_sha256, journaled} (the last card seen, while it is not the floor's or its row is owed)", first_seen_unix, last_seen_unix], survives: "key rotation", lost_by: "restore of the data root (stated)"}
   operator_verbs: {show: "prints the floor", reset: "clears the floor; writes a row"}
   issue:
     emission: "no empty value and no default plain field; extension entries carry a non-empty description and no required member; skills carry at least one tag; mtlsSecurityScheme carries a description; securityRequirements omitted (OD-3 B)"
@@ -373,6 +373,14 @@ claims_and_boundaries:          # for RELEASE-HOLDS.md, written by 39.8 and 39.9
     - "The artifact text is untrusted data for the caller."
     - "The settled outside word has no log copy: a store restored to before a word was served can serve a different word (E43's disclosed limit); a halt resolution whose decision row has expired from the log cannot be repaired at boot."
     - "The caller's transcript is a witness; the join checks consistency, not honesty."
+    - "A task belongs to the enrolled name of its caller: a name given to another identity inherits the kept tasks of the old one."
+    - "A configured MCP audience is the operator's word that it names this server; the Host does not check it against public_url."
+    - "An A2A task list reads and opens every kept result of the peer before it cuts the page; rate and queue limits do not bound that."
+    - "A static key set does not read `use` (ADR-051, accepted by the operator 2026-11-26); a discovered one does. Two keys of one kid refuse both."
+    - "An A2A token check that outlives its timeout is not counted against the connection limit; A2A connections are told to stop at shutdown and not waited for; the A2A rate table holds 1024 peers and refuses later ones."
+    - "An alias an admitted caller names that this Host does not expose appears in the denial row."
+    - "A floor file that holds a change is unreadable to v1.2.0 after a downgrade: that peer is refused until its floor is reset."
+    - "A start whose store recovery failed still completes its boot: the faces bind, and the store takes no task."
 
 unconfirmed:                    # facts the architect could not confirm; each names where it is checked
   - {fact: "E43 builds what it answered (task_halt_resolution and task_outside_word and their operations in 43.6, dispatches_possible in 43.6, the 22-reason parity and recovery_state() in 43.8); until built they are read from its contract, not from code", checked_in: "39.1 and 39.2 read 43.6 and 43.8 as built"}

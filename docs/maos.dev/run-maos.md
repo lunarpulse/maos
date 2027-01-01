@@ -696,7 +696,7 @@ alias = "writer"                             # what a caller names
 spirit = "mira"
 
 [[host.mcp.client]]                          # nobody else is admitted
-name = "acme"                                # not also an A2A peer name
+name = "acme"                                # owns its tasks; not also an A2A peer name, never reused for another caller
 issuer = "https://idp.example"
 subject = "agent-7"
 # client_id = "cli-1"                        # pins the token's `azp` or `client_id`
@@ -710,6 +710,10 @@ intents = ["mcp-task:run", "mcp-task:read"]
 - **Token.** A bearer whose `aud` is `<public_url>/mcp` (or `audience`), RS256 or ES256. Its scopes are the `scope`
   string, else `scp` (a string or an array): `maos.task.run` to run, `maos.task.read` to read. A right needs the scope
   and the grant. `GET <public_url>/.well-known/oauth-protected-resource/mcp` names the issuers.
+- **`audience`** must name this server and nothing else. If it names another service, a token made for that service
+  opens this one.
+- **Client names.** A task belongs to the name of the client, not to its token. A name given to another client later lets
+  that client read the old one's kept tasks, so give every client a name of its own. The same holds for A2A peers.
 - **The tool** is `maos.run_task` (`agent`, `text`). The client's code, not the model, puts a key of 16 to 128 characters
   of `A-Za-z0-9._~:-` in `params._meta["maos.reach/idempotency-key"]`; a retry with the same key names the same task.
 - **Held tasks** read `input_required`. Only the Host's operator releases them: `tasks/update` and `tasks/cancel` are
@@ -729,8 +733,9 @@ peer operator `card-signing-key.pub.jwk` over a channel you trust: a peer believ
 Each start gives the cards a new, higher epoch (`card-epoch.json`, no lower than the clock), and a peer MAOS refuses a
 card older than the newest it has seen. So:
 
-- a restored data root needs no extra step, unless the clock was set back too: then peers answer `card_rolled_back`
-  until the clock passes the newest card they saw, or their operator runs `maos a2a card-floor reset <peer>`;
+- a restored data root needs no extra step once the clock has passed the highest epoch a peer saw. An epoch is a Unix
+  time; starts within one second take epochs a few seconds ahead. Until then, or if the clock was set back, peers
+  answer `card_rolled_back`; wait, or let their operator run `maos a2a card-floor reset <peer>`;
 - a start that cannot write `card-epoch.json` refuses the boot with `host_config_a2a`.
 
 Replace the key without a gap:

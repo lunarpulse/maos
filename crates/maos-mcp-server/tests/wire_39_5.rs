@@ -104,6 +104,12 @@ fn subset(wanted: &Value, got: &Value) -> bool {
 }
 
 async fn run(case: &Value) -> (u16, hyper::HeaderMap, Value, usize) {
+    let (answer, _) = counted(case).await;
+    answer
+}
+
+/// The answer, and how many requests were refused for the door's credential header. A string body is sent as it is.
+async fn counted(case: &Value) -> ((u16, hyper::HeaderMap, Value, usize), u64) {
     let server = &case["server"];
     let caller = case["caller"].as_object().map(|caller| Caller {
         name: caller["name"].as_str().unwrap().to_owned(),
@@ -134,6 +140,8 @@ async fn run(case: &Value) -> (u16, hyper::HeaderMap, Value, usize) {
     }
     let body = if wire["body"].is_null() {
         Vec::new()
+    } else if let Some(raw) = wire["body"].as_str() {
+        raw.as_bytes().to_vec()
     } else {
         serde_json::to_vec(&wire["body"]).unwrap()
     };
@@ -145,7 +153,10 @@ async fn run(case: &Value) -> (u16, hyper::HeaderMap, Value, usize) {
     let bytes = response.into_body().collect().await.unwrap().to_bytes();
     let body = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
     let created = backend.created.lock().unwrap().len();
-    (status, headers, body, created)
+    (
+        (status, headers, body, created),
+        face.door_credential_refusals(),
+    )
 }
 
 #[tokio::test]
@@ -200,14 +211,63 @@ async fn every_frozen_wire_case_of_this_story_answers_as_recorded() {
     );
 }
 
-/// A caller the operator granted nothing to run is offered no tool.
+/// A caller that may run nothing is offered no tool, whether the operator granted nothing or its token lacks the scope.
 #[tokio::test]
 async fn a_caller_with_nothing_to_run_is_offered_no_tool() {
+    let granted = json(&fixtures().join("wire/mcp/tools_list_granted_caller.json"));
+    let mut no_grant = granted.clone();
+    no_grant["caller"]["grants"] = serde_json::json!([]);
+    let mut read_token = granted.clone();
+    read_token["caller"]["scopes"] = serde_json::json!(["maos.task.read"]);
+    for (case, offered) in [(granted, 1), (no_grant, 0), (read_token, 0)] {
+        let (status, _, body, _) = run(&case).await;
+        assert_eq!(status, 200);
+        let tools = body["result"]["tools"].as_array().unwrap();
+        assert_eq!(tools.len(), offered, "{}: {body}", case["caller"]);
+    }
+}
+
+/// Of two members of one name a caller may mean the first and this face would run the last: the request is refused.
+#[tokio::test]
+async fn a_member_named_twice_is_refused() {
+    let case = json(&fixtures().join("wire/mcp/run_task_with_tasks_extension.json"));
+    let body = case["request"]["body"].to_string();
+    let (_, _, _, created) = run(&case).await;
+    assert_eq!(created, 1);
+    for name in ["text", "maos.reach/idempotency-key", "method", "id"] {
+        let member = format!("\"{name}\":");
+        assert!(body.contains(&member), "{name} in {body}");
+        let mut twice = case.clone();
+        twice["request"]["body"] = body
+            .replacen(&member, &format!("{member}\"other\",{member}"), 1)
+            .into();
+        let (status, _, answer, created) = run(&twice).await;
+        assert_eq!((status, created), (400, 0), "{name}: {answer}");
+        assert_eq!(answer["error"]["code"], -32700, "{name}: {answer}");
+    }
+}
+
+/// The door's credential header is counted and refused on every path and method, and before the origin is looked at.
+#[tokio::test]
+async fn the_door_credential_header_is_counted_wherever_it_is_sent() {
     let mut case = json(&fixtures().join("wire/mcp/tools_list_granted_caller.json"));
-    case["caller"]["grants"] = serde_json::json!([]);
-    let (status, _, body, _) = run(&case).await;
-    assert_eq!(status, 200);
-    assert_eq!(body["result"]["tools"], serde_json::json!([]), "{body}");
+    assert_eq!(counted(&case).await.1, 0);
+    case["request"]["headers"][maos_mcp_server::DOOR_ASSERTION_HEADER] = "unread".into();
+    for (method, path, origin) in [
+        ("POST", "/mcp", None),
+        ("POST", "/elsewhere", None),
+        ("GET", "/mcp", None),
+        ("POST", "/mcp", Some("https://evil.example")),
+    ] {
+        case["request"]["method"] = method.into();
+        case["request"]["path"] = path.into();
+        if let Some(origin) = origin {
+            case["request"]["headers"]["Origin"] = origin.into();
+        }
+        let ((status, _, body, _), refusals) = counted(&case).await;
+        assert_eq!((status, refusals), (403, 1), "{method} {path} {origin:?}");
+        assert_eq!(body["code"], "door_credential_on_reach_face");
+    }
 }
 
 /// A notification names the protocol version as every POST does; a header that contradicts its body is refused, and
@@ -245,6 +305,17 @@ async fn a_notification_whose_headers_contradict_it_is_refused() {
         let (status, _, body, _) = run(&case).await;
         assert_eq!(status, 400, "{header} {value:?}");
         assert_eq!(body["error"]["code"], code, "{header} {value:?}");
+    }
+    for stated in [Value::Null, 20_260_728.into()] {
+        let mut case = notification();
+        case["request"]["body"]["params"]["_meta"]["io.modelcontextprotocol/protocolVersion"] =
+            stated.clone();
+        let (status, _, body, _) = run(&case).await;
+        assert_eq!(
+            (status, &body["error"]["code"]),
+            (400, &(-32020).into()),
+            "{stated}"
+        );
     }
     let mut old = bare;
     old["request"]["headers"]["MCP-Protocol-Version"] = "2025-06-18".into();

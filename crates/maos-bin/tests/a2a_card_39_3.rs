@@ -379,8 +379,54 @@ fn a_card_beside_the_floor_is_journaled_once() {
     assert_eq!(changes(genuine.clone()), 0);
     assert_eq!([changes(plain.clone()), changes(plain.clone())], [1, 0]);
     assert_eq!([changes(leaked.clone()), changes(leaked)], [1, 0]);
-    // Back to the floor's card, then away again: a change each time it leaves.
-    assert_eq!([changes(genuine), changes(plain)], [0, 1]);
+    // Back to the floor's card is a change like any other, and so is leaving it again.
+    assert_eq!([changes(genuine.clone()), changes(genuine)], [1, 0]);
+    assert_eq!(changes(plain), 1);
+}
+
+/// A card first seen under a key on its way out sets no floor, and is still the one a later card is compared with.
+#[test]
+fn a_first_card_under_a_retiring_key_is_remembered_without_a_floor() {
+    let dir = tempfile::tempdir().unwrap();
+    let (old, new) = (signer(), signer());
+    let mut retiring = old.public_jwk();
+    retiring["retire_after"] = json!("2999-01-01T00:00:00Z");
+    let pins = [retiring, new.public_jwk()];
+    let changes = |card: Vec<u8>| {
+        let peer = pinned(&pins, "https://peer.example", None);
+        let got = fetch(peer, dir.path(), NOW, card);
+        assert_eq!(got.verdicts[0].verdict, "verified");
+        (got.changes.len(), stored(dir.path())["epoch"].clone())
+    };
+    assert_eq!(changes(epoch_card(&old, 50, "one")), (0, Value::Null));
+    assert_eq!(changes(epoch_card(&old, 50, "two")), (1, Value::Null));
+    assert_eq!(changes(epoch_card(&old, 50, "two")), (0, Value::Null));
+    assert_eq!(changes(epoch_card(&new, 10, "genuine")), (0, json!(10)));
+}
+
+/// A floor file that cannot be written refuses a changed card before its row, however often it is fetched.
+#[test]
+fn a_change_that_cannot_be_noted_leaves_no_row() {
+    let dir = tempfile::tempdir().unwrap();
+    let key = signer();
+    let jwk = [key.public_jwk()];
+    let peer = || pinned(&jwk, "https://peer.example", None);
+    fetch(peer(), dir.path(), NOW, plain_card(&key, "one"));
+    // A directory where the temporary file goes: the write fails for any user.
+    let blocked = dir
+        .path()
+        .join(format!(".partner.{}.tmp", std::process::id()));
+    std::fs::create_dir(&blocked).unwrap();
+    for _ in 0..2 {
+        let got = fetch(peer(), dir.path(), NOW, plain_card(&key, "two"));
+        assert_eq!(
+            (got.verdicts[0].verdict, got.changes.len(), got.posts),
+            ("card_floor_unwritable", 0, 0)
+        );
+    }
+    std::fs::remove_dir(&blocked).unwrap();
+    let got = fetch(peer(), dir.path(), NOW, plain_card(&key, "two"));
+    assert_eq!((got.changes.len(), got.posts), (1, 1));
 }
 
 /// A change whose row cannot be written sends nothing and is not forgotten: the next fetch journals it.

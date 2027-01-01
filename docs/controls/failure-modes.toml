@@ -205,6 +205,8 @@ tests = [
   "crates/maos-bin/tests/a2a_card_39_3.rs::a_member_the_table_does_not_know_is_signed",
   "crates/maos-bin/tests/a2a_card_39_3.rs::a_card_beside_the_floor_is_journaled_once",
   "crates/maos-bin/tests/a2a_card_39_3.rs::a_change_that_could_not_be_journaled_is_journaled_by_the_next_fetch",
+  "crates/maos-bin/tests/a2a_card_39_3.rs::a_change_that_cannot_be_noted_leaves_no_row",
+  "crates/maos-bin/tests/a2a_card_39_3.rs::a_first_card_under_a_retiring_key_is_remembered_without_a_floor",
 ]
 fault_injection = []
 holds = []
@@ -299,6 +301,7 @@ codes = []
 tests = [
   "crates/maos-bin/tests/a2a_card_issue_39_4.rs::every_frozen_issuing_scenario_runs_as_recorded",
   "crates/maos-bin/tests/a2a_card_issue_39_4.rs::promote_leaves_the_promoted_keys_public_file_or_fails",
+  "crates/maos-bin/tests/a2a_card_issue_39_4.rs::both_canonical_forms_of_an_issued_card_are_the_same_bytes",
   "crates/maos-bin/tests/a2a_listener_23_5.rs::each_start_journals_the_card_it_signed",
 ]
 fault_injection = []

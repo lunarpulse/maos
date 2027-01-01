@@ -90,8 +90,22 @@ fn every_state_has_a_word_and_every_word_the_store_may_be_asked_to_settle_is_acc
             }
         }
     }
+    // What a store newer than this table could hold: a state and a reason it has no row for.
+    for (state, reason) in [("a-later-state", None), ("failed", Some("a-later-reason"))] {
+        let word = outside_word(
+            Stored {
+                state,
+                reason,
+                terminal_logged: true,
+                dispatches_possible: 1,
+            },
+            None,
+            Halt::None,
+            None,
+        );
+        settled.extend(word.settled_code);
+    }
     // The other way: the store accepts no code the table never asks it to settle.
-    settled.extend(UNMAPPED_WORDS.map(str::to_owned));
     let accepted: BTreeSet<String> = std::iter::once("completed".to_owned())
         .chain(REJECTED_WORD_REASONS.map(|reason| format!("rejected:{reason}")))
         .chain(FAILED_WORD_REASONS.map(|reason| format!("failed:{reason}")))

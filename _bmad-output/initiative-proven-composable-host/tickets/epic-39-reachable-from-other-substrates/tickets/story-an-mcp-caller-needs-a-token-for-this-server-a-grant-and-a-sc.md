@@ -52,5 +52,10 @@ Over a real connection: a valid token with a grant and the `maos.task.run` scope
 
 ## Notes
 
+- Review of the trust boundary by another model family (2027-01-01, OpenAI Codex, by reading, of `ef08afd0`; the code is written by Claude). Verdict: "do not sign off Story 39.6 at `ef08afd0`", no blocker, four major and nine minor findings. Report: `/mnt/build/reviews/e39-2027-01-01-fixes/E39TrustBoundary.md` on the build host. Answered:
+  - fixed, each with a test that fails without the fix: two static keys of one `kid`; the tool list and the token's scope; an owner check before the result is opened; repeated JSON members on MCP and repeated `Content-Type` and `A2A-Version` on A2A; a notification version that is not a string; the operator-assertion header counted on every path;
+  - stated as a limit in the contract (`recorded_boundaries`) and, where an operator can act on it, in the manual: a configured `audience`; a client name given to another identity; A2A listing; verification, shutdown and rate-table bounds on A2A; the unknown alias in a denial row;
+  - not changed: a static key marked `use: "enc"`. The operator accepted on 2026-11-26 that the static key set does not read `use` (ADR-051);
+  - a string `scp` is accepted on purpose and documented in the manual.
 - The review's finding 12: refusing 'the door bearer' would be an oracle; refusal is by header name only. `maos-sso/src/lib.rs:426-428` keeps only string claims, so an array `scp` gives every call 403 until this story joins it. RFC 9728's path rules for a resource with a path component are unconfirmed (read in this story).
 - Design: _bmad-output/initiative-proven-composable-host/tickets/epic-39-reachable-from-other-substrates/arch-epic-epic-39-reachable-from-other-substrates/arch-epic-epic-39-reachable-from-other-substrates.md#17-stories-and-lanes
