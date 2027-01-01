@@ -220,7 +220,7 @@ The review found that the scrub, expiry and export run in the Host and the kill 
 
 - The kill steps take no lock a long operation holds (D10); the `intent` write is a file fsync, not a log write.
 - The `record` step is the only writer. It runs after the actions and waits for the log writer within a stated bound; if the wait ends, the verdict is `effective` with `record_pending` and the request is kept in the hold file's cause until a retry on the next boot writes it (cell: stop behind a held writer, 42.6).
-- If the Host dies between `intent` and `record`, the hold is already durable, so the restart finds the stop: admission re-applies it and the boot records `stop.<id>:recovered` (cell: Host killed mid-stop, 42.6). This replaces v1.0.0's claim that a restart "finds the stop request", which could not hold when nothing durable was written first.
+- If the Host dies between `intent` and `record`, the hold is already durable, so the restart finds the stop: admission re-applies it and the boot kills the recorded survivors (operator, 2027-01-01; section 11 record) and then records `stop.<id>:recovered` (cell: Host killed mid-stop, 42.6). This replaces v1.0.0's claim that a restart "finds the stop request", which could not hold when nothing durable was written first.
 - E36's expiry resumes after a kill at every step (E36 fault list, `a_kill_at_every_step_resumes_without_a_broken_range_and_one_journal_row`, in `/mnt/build/wt/36.6/docs/controls/failure-modes.toml`) and E43 names kill points at its write boundaries (E43 `contract.yaml:181-201`); the cells inject a **stop**, not a new kill model.
 
 ## 11. Seam S6: oversight that depends on the process it oversees

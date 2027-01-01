@@ -32,6 +32,7 @@ Replaces "the token is revoked" as the answer to a stop with one host-side seque
 - **E42-REQ-04i — Verdict:** The sequence shall return `effective` only with the hold durable, the tree confirmed gone, the tasks settled and the after-stop list empty; otherwise `incomplete` naming the steps; and shall list unsettled operations as `ambiguous` and print calls in flight and `spend_after_stop`.
 - **E42-REQ-04j — Restart:** WHEN the Host restarts after a stop, the hold shall be re-applied at the Spirit's admission and its queued task shall end `spirit_quarantined` or the stop reason, until the operator runs `quarantine-release`.
 - **E42-REQ-04k — Mid-stop death:** IF the Host dies between `intent` and `record`, THEN the restart shall record the stop as `recovered`.
+- **E42-REQ-04w — Survivors at restart:** WHEN a restart finds a stop hold with no `record`, the Host shall kill the recorded survivors, as the offline stop does, before it writes `recovered`.
 - **E42-REQ-04l — Acts first:** The kill steps shall not wait on the log writer or on a lock another operation holds, and `record` shall wait for the writer within a stated bound or print `record_pending`.
 - **E42-REQ-04m — Fence set:** A Host-side fence reason set (`quarantine_hold`, `stopped`, `halt_pending`) shall be the only writer of `set_quarantined` in `maos-bin`, and a director's resume or a `quarantine-release` shall not lift another reason.
 - **E42-REQ-04r — Kernel fence stays:** WHEN the last Host reason of a Spirit is removed, the Host shall keep the fence that the kernel's revocation applier set on that Spirit.
@@ -65,6 +66,8 @@ Replaces "the token is revoked" as the answer to a stop with one host-side seque
 | E42-REQ-04g | A host without pidfd | `incomplete: tree_kill_unavailable` | Scenario test |
 | E42-REQ-04h, E42-REQ-04i | A task that cannot be settled; an unsettled operation | `incomplete`; `ambiguous` listing it | Fault test |
 | E42-REQ-04j, E42-REQ-04k | Restart after a stop; Host killed between `intent` and `record` | Spirit fenced until release; the stop `recovered` | Scenario test |
+| E42-REQ-04w | The Host killed between `intent` and `record` with a live Worker | After the restart no process of the tree; then `recovered` | Scenario test |
+| E42-REQ-04w | Planted: the boot skips the kill | The Worker survives the restart | Planted red |
 | E42-REQ-04l | A held log writer during a stop | Kill first; `record` after or `record_pending` | Fault test |
 | E42-REQ-04m | A director's resume; a `quarantine-release` while a halt is pending | The halt fence stays | Scenario test |
 | E42-REQ-04r | A Spirit the revocation applier fenced, with a halt that is then resolved | Still fenced | Scenario test |
