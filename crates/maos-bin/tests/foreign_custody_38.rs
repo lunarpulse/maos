@@ -175,9 +175,15 @@ async fn a_stream_lost_while_idle_tears_the_run_down() {
 }
 
 /// A container that the runtime would not remove at the stop is asked for again: the run ends, and its lease and files
-/// go, without another start.
+/// go, without another start. So it does when somebody else's start was first to find the container gone.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_container_that_could_not_be_removed_is_tried_again() {
+    for found_by_another in [false, true] {
+        retried(found_by_another).await;
+    }
+}
+
+async fn retried(found_by_another: bool) {
     let booted = Booted::new(|root, _| {
         std::fs::write(root.rig.path("container/rm-fails"), "").unwrap();
     })
@@ -196,7 +202,26 @@ async fn a_container_that_could_not_be_removed_is_tried_again() {
     tokio::task::block_in_place(|| {
         assert_eq!(rows(&booted.root, "stopped"), 0);
         assert_eq!(booted.root.egress.leased(), [pid]);
+        let look = || {
+            maos_bin::foreign::launch::reconcile(
+                booted.root.state_root.path(),
+                &booted.host.runtime,
+                &booted.root.egress,
+            )
+            .is_ok()
+        };
+        if found_by_another {
+            // Refused once the ended run has let go of its directory.
+            until(
+                "the container is in the way",
+                Duration::from_secs(10),
+                || !look(),
+            );
+        }
         std::fs::remove_file(booted.container("rm-fails")).unwrap();
+        if found_by_another {
+            assert!(look(), "the container is gone");
+        }
         until("the run is stopped", Duration::from_secs(15), || {
             rows(&booted.root, "stopped") == 1
         });

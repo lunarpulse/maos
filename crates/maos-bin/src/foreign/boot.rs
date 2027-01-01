@@ -428,7 +428,7 @@ fn serve(
         },
         runtime: host.runtime.clone(),
         spirit_pid,
-        tie,
+        tie: Arc::clone(&tie),
         providers: host.providers.clone(),
         metering,
         state_root: &host.state_root,
@@ -454,8 +454,15 @@ fn serve(
         host.runs.stop_foreign_run(&run.run_id, "start_refused");
         let _ = ready.send(Err(taken_back(gone, refusal)));
     };
+    let ended_early = || {
+        if tie.is_unloaded() {
+            unloaded()
+        } else {
+            refuse(CODE_LAUNCH, "the run ended while it started")
+        }
+    };
     if !run.live.load(Ordering::Acquire) {
-        refused(unloaded());
+        refused(ended_early());
         return;
     }
     let mut client = client(
@@ -473,7 +480,7 @@ fn serve(
         return;
     }
     if !run.live.load(Ordering::Acquire) {
-        refused(refuse(CODE_LAUNCH, "the run ended while it started"));
+        refused(ended_early());
         return;
     }
     // `started` says that the container runs; only this row says that its agent takes tasks.
@@ -502,28 +509,30 @@ fn serve(
     }
     // Until nobody can ask any more: a task gets its answer, and what the stop could not confirm or the log refused is
     // tried again.
+    let mut retry = Instant::now() + STOP_RETRY;
     loop {
-        match queue.recv_timeout(STOP_RETRY) {
+        match queue.recv_timeout(retry.saturating_duration_since(Instant::now())) {
             Ok(job) => {
                 let _ = job.answer.send(Err(ended("the Spirit's run is over")));
+                continue;
             }
             Err(RecvTimeoutError::Disconnected) => return,
-            Err(RecvTimeoutError::Timeout) => {
-                if control.is_stopped() {
-                    continue;
-                }
-                // Custody gives one verdict only. What it could not confirm, the runtime may say now.
-                if directory.exists() {
-                    clear_residue(&host.state_root, &host.runtime, &host.egress);
-                    if !directory.exists() {
-                        control.confirmed_gone();
-                    }
-                }
-                control.stop(ended_by);
-                // The registry lets go of what is done.
-                host.runs.stop_foreign_run(&control.run_id, ended_by);
-            }
+            Err(RecvTimeoutError::Timeout) => retry = Instant::now() + STOP_RETRY,
         }
+        if control.is_stopped() {
+            continue;
+        }
+        // Custody gives one verdict only. What it could not confirm, the runtime may say now, to this run or to another
+        // one's start: either way the directory goes with the container.
+        if directory.exists() {
+            clear_residue(&host.state_root, &host.runtime, &host.egress);
+        }
+        if !directory.exists() {
+            control.confirmed_gone();
+        }
+        control.stop(ended_by);
+        // The registry lets go of what is done.
+        host.runs.stop_foreign_run(&control.run_id, ended_by);
     }
 }
 

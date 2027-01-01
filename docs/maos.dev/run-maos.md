@@ -540,6 +540,10 @@ output. The task that was running ends `session_ended`; the row says why:
 | `bearer_lost` | The Host could not renew the run's own credential in time. |
 | `spirit_unloaded` | The Spirit was unloaded. |
 
+**During a halt of the Spirit** a new task still starts and its prompt goes to the agent. The network requests of the turn
+wait for the halt to be resolved, at most `foreign_approval_hold_ms`, and are then refused; file reads and writes are
+refused at once. Holding the whole queue during a halt comes with story 42.4.
+
 Both limits are fixed. A request the agent makes while no task runs is refused `foreign_outside_task` and counts the same
 way, over the time until the next task.
 

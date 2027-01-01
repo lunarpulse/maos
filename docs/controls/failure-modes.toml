@@ -425,7 +425,7 @@ owner = "E38"
 [[control]]
 id = "foreign_hold"
 title = "Foreign operation hold"
-guards = "A foreign request under an active halt or a required approval (maos-bin/foreign/operation_gate.rs, E38 38.4) waits with the agent's connection open and nothing opened upstream, and is decided again from the top when it resolves. An approval is bound to a digest of the destination, method, head and body and is spent once. At most 8 requests of a run are held."
+guards = "A foreign request under an active halt or a required approval (maos-bin/foreign/operation_gate.rs, E38 38.4) waits with the agent's connection open and nothing opened upstream, and is decided again from the top when it resolves. A halt does not hold the queue: a new task still starts and its prompt goes to the agent, and file operations are refused at once instead of waiting; story 42.4 changes this. An approval is bound to a digest of the destination, method, head and body and is spent once. At most 8 requests of a run are held."
 failure_mode = "closed"
 undecidable = "An approval store that cannot answer refuses (foreign_log_unavailable); a hold that outlives foreign_approval_hold_ms is refused."
 codes = [
