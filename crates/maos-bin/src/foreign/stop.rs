@@ -158,6 +158,11 @@ impl RunControl {
             .is_ok()
     }
 
+    /// The container was found gone after custody had given up on it.
+    pub(super) fn confirmed_gone(&self) {
+        self.gone.store(true, Ordering::Release);
+    }
+
     /// What the stop that follows is for, when whoever fences the run knows and its own thread will stop it.
     pub(super) fn intend(&self, reason: &'static str) {
         let _ = self.reason.set(reason);
@@ -259,6 +264,7 @@ impl ForeignRuns {
     pub fn begin(&self, tie: Arc<SpiritTie>) -> StartGuard<'_> {
         let entry = Arc::new(Starting {
             tie,
+            pid: OnceLock::new(),
             settled: Mutex::default(),
             end: Condvar::new(),
         });
@@ -266,13 +272,15 @@ impl ForeignRuns {
         StartGuard { runs: self, entry }
     }
 
-    /// Wait for the starts whose Spirit has been unloaded: `None` when there is none, else whether each is known to
-    /// have left no container.
-    fn unloaded_starts(&self) -> Option<bool> {
+    /// Wait for the start of the Spirit at `pid`, unloaded meanwhile: `None` when there is none, else whether it is known
+    /// to have left no container. One that does not know its pid yet may be it.
+    fn unloaded_start(&self, pid: u32) -> Option<bool> {
         let withdrawn: Vec<Arc<Starting>> = self
             .starting()
             .iter()
-            .filter(|entry| entry.tie.is_unloaded())
+            .filter(|entry| {
+                entry.tie.is_unloaded() && entry.pid.get().is_none_or(|known| *known == pid)
+            })
             .cloned()
             .collect();
         let by = Instant::now() + START_BUDGET;
@@ -306,7 +314,7 @@ impl ForeignRuns {
     /// was unloaded. A start that the unload overtook is waited for.
     pub fn stop_pid(&self, pid: u32, reason: &'static str) -> Option<bool> {
         self.stop(reason, |control| control.spirit_pid == pid)
-            .or_else(|| self.unloaded_starts())
+            .or_else(|| self.unloaded_start(pid))
     }
 
     fn stop(&self, reason: &'static str, named: impl Fn(&RunControl) -> bool) -> Option<bool> {
@@ -324,6 +332,8 @@ impl ForeignRuns {
 #[derive(Default)]
 pub struct SpiritTie {
     control: OnceLock<Arc<RunControl>>,
+    /// The frame stream of a start whose agent has not answered yet.
+    stream: Mutex<Option<std::os::unix::net::UnixStream>>,
     unloaded: AtomicBool,
 }
 
@@ -340,9 +350,30 @@ impl SpiritTie {
     /// it. A start in progress goes no further.
     pub fn unloaded(&self) {
         self.unloaded.store(true, Ordering::SeqCst);
+        self.cut();
         if let Some(control) = self.control.get() {
             control.intend("spirit_unloaded");
             control.fence_gate();
+        }
+    }
+
+    /// Wait for the agent on `stream` no longer than the Spirit stays loaded.
+    pub(super) fn waits_on(&self, stream: &std::os::unix::net::UnixStream) {
+        *self.stream.lock().unwrap_or_else(PoisonError::into_inner) = stream.try_clone().ok();
+        if self.is_unloaded() {
+            self.cut();
+        }
+    }
+
+    /// The agent answered: from here on the stop of the run ends its stream.
+    pub(super) fn answered(&self) {
+        *self.stream.lock().unwrap_or_else(PoisonError::into_inner) = None;
+    }
+
+    fn cut(&self) {
+        let stream = self.stream.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(stream) = stream.as_ref() {
+            let _ = stream.shutdown(std::net::Shutdown::Both);
         }
     }
 
@@ -355,6 +386,8 @@ impl SpiritTie {
 /// A start in progress, for an unload that comes meanwhile. Dropped without a word, it counts as unconfirmed.
 struct Starting {
     tie: Arc<SpiritTie>,
+    /// Known once the Spirit has one.
+    pid: OnceLock<u32>,
     /// Whether nothing of the run is left, or the run is registered: set once, at the end of the start.
     settled: Mutex<Option<bool>>,
     end: Condvar,
@@ -367,6 +400,10 @@ pub struct StartGuard<'a> {
 }
 
 impl StartGuard<'_> {
+    pub fn admitted(&self, pid: u32) {
+        let _ = self.entry.pid.set(pid);
+    }
+
     /// The start is over: `gone` when no container of it is left.
     pub fn settle(&self, gone: bool) {
         *self

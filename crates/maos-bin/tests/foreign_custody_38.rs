@@ -174,6 +174,38 @@ async fn a_stream_lost_while_idle_tears_the_run_down() {
     booted.spirits.join().await;
 }
 
+/// A container that the runtime would not remove at the stop is asked for again: the run ends, and its lease and files
+/// go, without another start.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_container_that_could_not_be_removed_is_tried_again() {
+    let booted = Booted::new(|root, _| {
+        std::fs::write(root.rig.path("container/rm-fails"), "").unwrap();
+    })
+    .await;
+    let pid = booted.root.world.scheduler.resolve_pid("agent").unwrap();
+    booted.root.world.scheduler.unload(pid).await.unwrap();
+    let runs = Arc::clone(&booted.host.runs);
+    let gone = tokio::task::spawn_blocking(move || runs.stop_pid(pid, "spirit_unloaded"))
+        .await
+        .unwrap();
+    assert_eq!(
+        gone,
+        Some(false),
+        "the unload does not claim what is not known"
+    );
+    tokio::task::block_in_place(|| {
+        assert_eq!(rows(&booted.root, "stopped"), 0);
+        assert_eq!(booted.root.egress.leased(), [pid]);
+        std::fs::remove_file(booted.container("rm-fails")).unwrap();
+        until("the run is stopped", Duration::from_secs(15), || {
+            rows(&booted.root, "stopped") == 1
+        });
+        booted.nothing_left();
+    });
+    assert_eq!(booted.host.runs.stop_pid(pid, "again"), None);
+    booted.spirits.join().await;
+}
+
 /// `create` failed after the runtime made the container: the refusal says so, the lease stays with the Host, and the
 /// next start removes the container by the name written before it could exist.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -286,7 +318,7 @@ fn a_full_queue_does_not_hide_a_lost_stream() {
 /// member is refused, not published.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn an_unload_during_the_start_takes_the_start_back() {
-    for early in [true, false] {
+    for (early, stuck) in [(true, false), (false, false), (false, true)] {
         let root = Root::new();
         let host = root.host(stub_spawn(&root.rig.path("")));
         if early {
@@ -302,6 +334,9 @@ async fn an_unload_during_the_start_takes_the_start_back() {
             );
             assert_ne!(deaf, text);
             std::fs::write(&script, deaf).unwrap();
+        }
+        if stuck {
+            std::fs::write(root.rig.path("container/rm-fails"), "").unwrap();
         }
         let (_store, store) = task_store();
         let tasks = DirectedTasks::new(Arc::new(Journal::default()), store, TaskLimits::default());
@@ -323,19 +358,25 @@ async fn an_unload_during_the_start_takes_the_start_back() {
             let gone = tokio::task::spawn_blocking(move || runs.stop_pid(pid, "spirit_unloaded"))
                 .await
                 .unwrap();
-            assert_eq!(gone, Some(true), "early: {early}");
-            assert!(
-                !root.rig.path("container/exists").exists(),
-                "early: {early}"
-            );
+            assert_eq!(gone, Some(!stuck), "early: {early}");
+            assert_eq!(root.rig.path("container/exists").exists(), stuck);
         };
         let (spirits, ()) = tokio::join!(root.boot(&host, &tasks), unload);
+        let code = if stuck {
+            "foreign_container_residue"
+        } else {
+            "foreign_launch_failed"
+        };
+        if early || stuck {
+            assert_eq!(spirits.refusal_code("agent").as_deref(), Some(code));
+        }
         assert!(spirits.refusal_code("agent").is_some(), "early: {early}");
         assert_eq!(rows(&root, "ready"), 0);
         assert!(root.world.scheduler.resolve_pid("agent").is_none());
         assert!(!root.world.pids.read().unwrap().contains_key("agent"));
-        assert!(root.egress.leased().is_empty());
-        assert!(run_directories(&root).is_empty());
+        // What is not confirmed gone keeps its lease and the directory that names it.
+        assert_eq!(root.egress.leased().is_empty(), !stuck);
+        assert_eq!(run_directories(&root).is_empty(), !stuck);
         spirits.join().await;
     }
 }

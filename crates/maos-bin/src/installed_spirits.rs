@@ -481,6 +481,7 @@ async fn start_foreign(
         guard.settle(true);
         (refusal.code(), refusal.to_string())
     })?;
+    guard.admitted(pid);
     // A budgeted member is booked under its own name. No grant binds a model to a foreign run, so its provider
     // calls are refused `budget_model_unbound` until one can.
     let metering = crate::egress::Metering {
@@ -498,7 +499,10 @@ async fn start_foreign(
                 // The unload won: what had started is taken back and nothing is published.
                 let gone = runner.control().stop("spirit_unloaded");
                 runner.stop();
-                return Err(crate::foreign::launch::unloaded(gone));
+                return Err(crate::foreign::launch::taken_back(
+                    gone,
+                    crate::foreign::launch::unloaded(),
+                ));
             }
             Ok(runner)
         }

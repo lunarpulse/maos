@@ -26,7 +26,8 @@ use super::acp::{client, RunHost, RunTransport};
 use super::files::Roots;
 use super::gate::{refuse, ForeignForm, ForeignLaunchArtifact, ForeignRefusal};
 use super::launch::{
-    launch_with, ForeignRun, LaunchDeps, Placement, Provider, CODE_LAUNCH, START_DEADLINE,
+    clear_residue, launch_with, taken_back, unloaded, ForeignRun, LaunchDeps, Placement, Provider,
+    CODE_LAUNCH, START_DEADLINE,
 };
 use super::operation_gate::{hand_to, Owner, TaskRef};
 use super::session::UNREAD;
@@ -449,9 +450,14 @@ fn serve(
     // Before the agent is spoken to: an unload that comes meanwhile stops this run, and the wait below ends with it.
     host.runs.register(run.control());
     let refused = |refusal| {
+        let gone = run.control().stop("start_refused");
         host.runs.stop_foreign_run(&run.run_id, "start_refused");
-        let _ = ready.send(Err(refusal));
+        let _ = ready.send(Err(taken_back(gone, refusal)));
     };
+    if !run.live.load(Ordering::Acquire) {
+        refused(unloaded());
+        return;
+    }
     let mut client = client(
         &run,
         host.permission,
@@ -483,6 +489,7 @@ fn serve(
     // The container, the lease and the run's files go now, not when the Host does.
     let control = run.control();
     host.runs.stop_foreign_run(&run.run_id, ended_by);
+    let directory = run.directory();
     run.stop();
     // The Host's own stop unloads every Spirit itself.
     if control.reason() != HOST_STOP {
@@ -502,16 +509,26 @@ fn serve(
             }
             Err(RecvTimeoutError::Disconnected) => return,
             Err(RecvTimeoutError::Timeout) => {
-                if !control.is_stopped() {
-                    host.runs.stop_foreign_run(&control.run_id, ended_by);
+                if control.is_stopped() {
+                    continue;
                 }
+                // Custody gives one verdict only. What it could not confirm, the runtime may say now.
+                if directory.exists() {
+                    clear_residue(&host.state_root, &host.runtime, &host.egress);
+                    if !directory.exists() {
+                        control.confirmed_gone();
+                    }
+                }
+                control.stop(ended_by);
+                // The registry lets go of what is done.
+                host.runs.stop_foreign_run(&control.run_id, ended_by);
             }
         }
     }
 }
 
 /// How often a stop that left something open is tried again.
-const STOP_RETRY: Duration = Duration::from_secs(5);
+const STOP_RETRY: Duration = Duration::from_secs(2);
 
 /// How often an idle run is looked at: its stream, its agent's stray messages and its bearer.
 const IDLE: Duration = Duration::from_millis(100);

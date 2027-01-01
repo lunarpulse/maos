@@ -191,8 +191,7 @@ impl Roots {
         if !found.is_file() {
             return Err(CODE_FILE);
         }
-        // A name taken away since the lookup is not seen here. Who could do that can read the file itself, and could have
-        // put its content into the root.
+        // A name of the file that was taken away since the lookup is not seen: a stated limit.
         if found.nlink() > 1 {
             return Err(CODE_LINKED);
         }

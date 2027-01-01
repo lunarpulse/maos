@@ -486,13 +486,25 @@ fn connect_one(
 ) -> std::io::Result<std::net::TcpStream> {
     use rustix::event::{poll, PollFd, PollFlags, Timespec};
     use rustix::io::Errno;
-    use rustix::net::{connect, socket, AddressFamily, SocketType};
+    use rustix::net::{connect, AddressFamily, SocketType};
     let family = match address {
         SocketAddr::V4(_) => AddressFamily::INET,
         SocketAddr::V6(_) => AddressFamily::INET6,
     };
-    let socket = socket(family, SocketType::STREAM, None)?;
-    rustix::io::fcntl_setfd(&socket, rustix::io::FdFlags::CLOEXEC)?;
+    // In one step where the kernel can: a program started in between would inherit the socket.
+    #[cfg(target_os = "linux")]
+    let socket = rustix::net::socket_with(
+        family,
+        SocketType::STREAM,
+        rustix::net::SocketFlags::CLOEXEC,
+        None,
+    )?;
+    #[cfg(not(target_os = "linux"))]
+    let socket = {
+        let socket = rustix::net::socket(family, SocketType::STREAM, None)?;
+        rustix::io::fcntl_setfd(&socket, rustix::io::FdFlags::CLOEXEC)?;
+        socket
+    };
     let stream = std::net::TcpStream::from(socket);
     stream.set_nonblocking(true)?;
     begin(&stream, &|| match connect(&stream, address) {

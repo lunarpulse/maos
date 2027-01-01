@@ -169,6 +169,11 @@ impl ForeignRun {
         self.child.as_ref().map(SandboxedContainerChild::terminal)
     }
 
+    /// The directory that names the run's container. It is there until the container is confirmed gone.
+    pub(super) fn directory(&self) -> PathBuf {
+        self.directory.clone()
+    }
+
     /// The agent answered `initialize`.
     pub(super) fn record_ready(&self) -> Result<(), ForeignRefusal> {
         row(
@@ -262,17 +267,23 @@ fn remove(directory: &Path) {
 /// The file of a run's directory that names its container, locked by the Host process that owns the run.
 const OWNER: &str = "owner";
 const CONTAINER_PREFIX: &str = "maos-foreign-run-";
-/// The refusal of a start whose Spirit was unloaded meanwhile.
-pub(crate) fn unloaded(container_gone: bool) -> ForeignRefusal {
-    const WHY: &str = "the Spirit was unloaded while it started";
+/// `refusal` of a start, or what matters more: that its container is not confirmed gone.
+pub(crate) fn taken_back(container_gone: bool, refusal: ForeignRefusal) -> ForeignRefusal {
     if container_gone {
-        refuse(CODE_LAUNCH, WHY)
-    } else {
-        refuse(
-            CODE_RESIDUE,
-            format!("{WHY}; its container is not confirmed gone"),
-        )
+        return refusal;
     }
+    refuse(
+        CODE_RESIDUE,
+        format!(
+            "{}: {}; its container is not confirmed gone",
+            refusal.code, refusal.detail
+        ),
+    )
+}
+
+/// The refusal of a start whose Spirit was unloaded meanwhile.
+pub(crate) fn unloaded() -> ForeignRefusal {
+    refuse(CODE_LAUNCH, "the Spirit was unloaded while it started")
 }
 
 fn container_name(run_id: &str) -> String {
@@ -304,6 +315,11 @@ fn one_start(state_root: &Path) -> Result<std::fs::File, ForeignRefusal> {
         .open(state_root.join("starting"))
         .and_then(|file| file.lock().map(|()| file))
         .map_err(|error| refuse(CODE_LAUNCH, format!("the start lock: {}", error.kind())))
+}
+
+/// Look again for what earlier runs left, outside any start: a start would do the same first.
+pub(super) fn clear_residue(state_root: &Path, runtime: &ContainerRuntime, egress: &EgressHandle) {
+    let _ = one_start(state_root).and_then(|_starting| reconcile(state_root, runtime, egress));
 }
 
 /// Remove the containers that runs of an ended Host process left in `state_root`, and their directories. The name was
@@ -623,19 +639,13 @@ pub fn launch_with(
             remove(&directory);
         } else {
             let _ = lease.retain(&container_name);
-            refusal = refuse(
-                CODE_RESIDUE,
-                format!(
-                    "{}: {}; container {container_name} is not confirmed gone",
-                    refusal.code, refusal.detail
-                ),
-            );
+            refusal = taken_back(false, refusal);
         }
         refusal
     };
 
     if deps.tie.is_unloaded() {
-        return Err(abandon(&mut lease, unloaded(true)));
+        return Err(abandon(&mut lease, unloaded()));
     }
     let mut spec = SandboxSpec::new_for_test(SandboxTier::T3);
     spec.spirit_id.clone_from(&artifact.spirit_id);
@@ -676,7 +686,7 @@ pub fn launch_with(
         let stream = loop {
             let left = by.saturating_duration_since(Instant::now());
             match stream.recv_timeout(left.min(UNLOAD_POLL)) {
-                _ if deps.tie.is_unloaded() => return Err(unloaded(true)),
+                _ if deps.tie.is_unloaded() => return Err(unloaded()),
                 Ok(stream) => break stream,
                 Err(std::sync::mpsc::RecvTimeoutError::Timeout) if Instant::now() < by => {}
                 Err(_) => return Err(refuse(CODE_HANDSHAKE, "the shim opened no frame stream")),
@@ -716,6 +726,7 @@ pub fn launch_with(
             },
         };
         let (live, terminal) = (Arc::clone(&live), Arc::clone(&terminal));
+        deps.tie.waits_on(&stream);
         let latch = lease.latch();
         // A lost stream stops the run: no request is decided or sent afterwards and the container is killed.
         Session::open(stream, &nonce, &ack, by, move || {
@@ -724,6 +735,7 @@ pub fn launch_with(
             terminal.kill(Instant::now() + Duration::from_secs(10));
         })
     })();
+    deps.tie.answered();
     let session = match started {
         Ok(session) => session,
         Err(refusal) => {
@@ -776,7 +788,11 @@ pub fn launch_with(
             "shim_sha256": hex::encode(artifact.shim_sha256),
         }),
     ) {
-        return Err(refuse(CODE_LAUNCH, "the start could not be recorded"));
+        let gone = run.stop();
+        return Err(taken_back(
+            gone,
+            refuse(CODE_LAUNCH, "the start could not be recorded"),
+        ));
     }
     Ok(run)
 }
