@@ -116,8 +116,8 @@ pub struct TaskLimits {
     /// Story 39.5 — queued and running `mcp` tasks per caller, and across the Host.
     pub mcp_caller: usize,
     pub mcp_host: usize,
-    // The per-Spirit room of `a2a` tasks is not a field: it is half of `per_spirit` (no
-    // floor), see `TaskLimits::a2a_spirit_room`, so the rest of an exposed Spirit's queue is
+    // The per-Spirit room of tasks from outside (`a2a` and `mcp` together) is not a field: it is half of `per_spirit` (no
+    // floor), see `TaskLimits::outside_spirit_room`, so the rest of an exposed Spirit's queue is
     // always the operator door's (D-23-5-22 A).
 }
 
@@ -136,12 +136,11 @@ impl Default for TaskLimits {
 }
 
 impl TaskLimits {
-    /// Queued and running `a2a` tasks one Spirit may hold: half of `per_spirit`, rounded
-    /// down, with no floor (16 under the defaults). Peers together can never take the other
-    /// half, so a full `a2a` room never makes the operator's own `ask` answer `QueueFull`.
-    /// A `per_spirit` of 0 or 1 gives a room of 0: no peer task is admitted (`QueueFull`,
-    /// scope `a2a_spirit`) and the door keeps the slot.
-    pub fn a2a_spirit_room(&self) -> usize {
+    /// Queued and running tasks of outside callers, `a2a` and `mcp` together, one Spirit may hold: half of
+    /// `per_spirit`, rounded down, with no floor (16 under the defaults). They can never take the other half, so a
+    /// full room never makes the operator's own `ask` answer `QueueFull`. A `per_spirit` of 0 or 1 gives a room of
+    /// 0: no outside task is admitted (`QueueFull`, scope `a2a_spirit` or `mcp_spirit`) and the door keeps the slot.
+    pub fn outside_spirit_room(&self) -> usize {
         self.per_spirit / 2
     }
 
@@ -155,7 +154,7 @@ impl TaskLimits {
         Limits {
             spirit_queued: count(self.per_spirit),
             host_active: count(self.host),
-            peer_spirit_active: outside.and_then(|_| count(self.a2a_spirit_room())),
+            peer_spirit_active: outside.and_then(|_| count(self.outside_spirit_room())),
             peer_active: outside.and_then(|(actor, _)| count(actor)),
             peer_host_active: outside.and_then(|(_, host)| count(host)),
         }

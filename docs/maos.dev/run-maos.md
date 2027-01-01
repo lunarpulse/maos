@@ -716,7 +716,8 @@ intents = ["mcp-task:run", "mcp-task:read"]
   acknowledged, recorded once per task (`task.<id>:caller_input_ignored`, `task.<id>:cancel_ignored`) and change nothing.
 - **Browsers.** A request with an `Origin` header is refused unless `allowed_origins` lists it (default: none).
 - **Limits** (`[host.mcp.limits]`): `connections`, `caller_in_flight`, `rate_per_sec`, `rate_burst`, `caller_queued`,
-  `host_queued`.
+  `host_queued`. MCP callers and A2A peers share half of a Spirit's queue (16 of 32 by default); the other half stays
+  yours. So two busy MCP callers can leave no room for an A2A peer.
 - A shape error refuses the boot with `host_config_mcp`.
 - **Not offered:** streams, notifications, `tasks/list`, resources, prompts, sampling, cancellation.
 
