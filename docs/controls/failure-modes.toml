@@ -197,7 +197,15 @@ codes = [
   "card_signature_invalid",
   "card_key_unknown",
   "card_header_untrusted",
+  "card_algorithm_refused",
+  "card_unsigned",
+  "card_malformed",
+  "card_too_large",
+  "card_fetch_failed",
+  "card_interface_missing",
+  "card_origin_mismatch",
   "card_version_mismatch",
+  "card_verdict_not_recorded",
   "card_change_not_recorded",
 ]
 tests = [
@@ -236,13 +244,16 @@ owner = "E39"
 [[control]]
 id = "reach_word_table"
 title = "Outside word table"
-guards = "An outside caller is told a word from one closed table (maos-reach): an ended task whose state or reason has no row is never WORKING."
+guards = "An outside caller is told a word from one closed table (maos-reach): an ended task whose state or reason has no row is never WORKING, and a pending halt is a hold only where the task waits for it (directed_task/outside.rs)."
 failure_mode = "closed"
 undecidable = "A state or reason the table does not know reads FAILED with unmapped_state or unmapped_reason."
 codes = []
 tests = [
   "crates/maos-reach/tests/words_golden.rs::every_frozen_case_reads_the_same_word",
   "crates/maos-bin/tests/reach_parity_39_1.rs::every_failure_reason_of_the_store_has_a_row",
+  "crates/maos-bin/tests/a2a_listener_23_5.rs::a_halt_is_told_only_where_the_task_waits",
+  "crates/maos-bin/tests/cross_wire_39_7.rs::every_frozen_word_reads_alike_on_both_wires",
+  "crates/maos-journey-test/tests/reach_39.rs::a_caller_beside_the_operators_halt_is_served_and_told_the_truth",
 ]
 fault_injection = []
 holds = []
@@ -314,7 +325,10 @@ title = "Outside face authority"
 guards = "A caller of an outside face is enrolled, its token names that face, and a right needs the token's scope and the operator's grant through the one consent entry; the operator door's credential header is refused by name (mcp_listener.rs, reach_authority.rs, maos-mcp-server, maos-a2a-http)."
 failure_mode = "closed"
 undecidable = "An unverifiable token is a fixed 401; a scopes claim that cannot be read grants nothing; a consent row that cannot be written refuses the call; a caller name on both faces refuses the boot."
-codes = []
+codes = [
+  "host_config_a2a",
+  "host_config_mcp",
+]
 tests = [
   "crates/maos-bin/tests/mcp_authority_39_6.rs::only_an_enrolled_token_for_this_server_is_admitted",
   "crates/maos-bin/tests/mcp_authority_39_6.rs::a_right_needs_the_scope_and_the_grant",

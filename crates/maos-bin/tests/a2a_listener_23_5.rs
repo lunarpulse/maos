@@ -13,7 +13,7 @@
 use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
@@ -25,8 +25,8 @@ use maos_bin::a2a_listener::{
     ListenerDeps, RefusalReporter, REFUSAL_REPORT_INTERVAL,
 };
 use maos_bin::directed_task::{
-    DirectedTasks, HistoryUnreadable, PeerTask, RowError, RowWrite, RunFailure, SpiritHold,
-    SpiritRunState, TaskHalt, TaskHost, TaskLimits, TaskRecord, TaskRunner,
+    DirectedTasks, HistoryUnreadable, PeerTask, RowError, RowWrite, RunFailure, SpiritRunState,
+    TaskHalt, TaskHost, TaskLimits, TaskRecord, TaskRunner,
 };
 use maos_bin::host_config::{HostConfig, HostConfigError, HostConfigKind};
 use maos_domain::frame::IacFrame;
@@ -55,7 +55,10 @@ struct FakeHost {
     decision: Mutex<Result<Option<&'static str>, ()>>,
     /// Whether the registry still holds the halt pending.
     pending: Mutex<bool>,
-    hold: Mutex<Option<SpiritHold>>,
+    /// A halt or an approval of the Spirit is open, and whether the Spirit is paused.
+    halt_open: AtomicBool,
+    approval_open: AtomicBool,
+    paused: AtomicBool,
 }
 
 impl Default for FakeHost {
@@ -66,14 +69,20 @@ impl Default for FakeHost {
             halt: Mutex::default(),
             decision: Mutex::new(Ok(None)),
             pending: Mutex::default(),
-            hold: Mutex::default(),
+            halt_open: AtomicBool::default(),
+            approval_open: AtomicBool::default(),
+            paused: AtomicBool::default(),
         }
     }
 }
 
 impl TaskHost for FakeHost {
     fn spirit_state(&self, _spirit_id: &str) -> SpiritRunState {
-        SpiritRunState::Running
+        if self.paused.load(Ordering::SeqCst) {
+            SpiritRunState::NotRunning("Paused")
+        } else {
+            SpiritRunState::Running
+        }
     }
     fn now_ns(&self) -> u64 {
         std::time::SystemTime::now()
@@ -131,8 +140,13 @@ impl TaskHost for FakeHost {
     fn halt_pending_since(&self, _halt_id: &str) -> Option<u64> {
         self.pending.lock().unwrap().then_some(3_000_000_000)
     }
-    fn spirit_hold(&self, _spirit_id: &str) -> Option<SpiritHold> {
-        *self.hold.lock().unwrap()
+    fn pending_halt(&self, _spirit_id: &str) -> Option<u64> {
+        self.halt_open
+            .load(Ordering::SeqCst)
+            .then_some(3_000_000_000)
+    }
+    fn approval_pending(&self, _spirit_id: &str) -> bool {
+        self.approval_open.load(Ordering::SeqCst)
     }
 }
 
@@ -1668,10 +1682,7 @@ async fn a_blocking_send_answers_when_a_hold_is_raised_under_it() {
         assert!(Instant::now() < until, "the turn never started");
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
-    *fx.host.hold.lock().unwrap() = Some(SpiritHold {
-        block: maos_reach::Block::Approval,
-        since_ns: None,
-    });
+    fx.host.approval_open.store(true, Ordering::SeqCst);
     // The hold wakes nobody: the send finds it at its next recheck (250 ms), long before the blocking bound (60 s).
     let held = tokio::time::timeout(Duration::from_secs(5), waiting)
         .await
@@ -1695,6 +1706,80 @@ async fn a_blocking_send_answers_when_a_hold_is_raised_under_it() {
     assert_eq!(task["metadata"][NEEDS_OPERATOR]["blockedBy"], "approval");
     assert!(task["metadata"][NEEDS_OPERATOR]["kind"].is_null());
     fx.gate.release();
+    listener.shutdown().await;
+}
+
+/// An open halt is told only where it makes the task wait. While the Spirit takes work, a caller is told that its task
+/// runs, and its blocking send waits for the answer. A task queued at a paused Spirit is told the halt. A halt that
+/// holds nothing never hides an open approval.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_halt_is_told_only_where_the_task_waits() {
+    let fx = Arc::new(Fixture::new(&Opts::default()));
+    let listener = fx.start(None, None).await.expect("start");
+    fx.ask("SendMessage", &send_params("m-1", true), None).await;
+    let until = Instant::now() + WAIT;
+    while fx.gate.runs.load(Ordering::SeqCst) == 0 {
+        assert!(Instant::now() < until, "the turn never started");
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    fx.ask("SendMessage", &send_params("m-2", true), None).await;
+    // The word of the running task and of the one queued behind it, each with what it is said to wait for.
+    let told = || async {
+        let listed = fx.ask("ListTasks", &json!({}), Some(NEEDS_OPERATOR)).await;
+        let mut words: Vec<(String, Value, Value)> = listed["result"]["tasks"]
+            .as_array()
+            .unwrap_or_else(|| panic!("{listed}"))
+            .iter()
+            .map(|task| {
+                let described = &task["metadata"][NEEDS_OPERATOR];
+                (
+                    state(task).to_owned(),
+                    described["kind"].clone(),
+                    described["blockedBy"].clone(),
+                )
+            })
+            .collect();
+        words.sort_by(|a, b| b.0.cmp(&a.0));
+        words
+    };
+    let none = Value::Null;
+    let running = ("TASK_STATE_WORKING".to_owned(), none.clone(), none.clone());
+    let queued = |blocked: &Value| {
+        (
+            "TASK_STATE_SUBMITTED".to_owned(),
+            none.clone(),
+            blocked.clone(),
+        )
+    };
+
+    fx.host.halt_open.store(true, Ordering::SeqCst);
+    assert_eq!(told().await, [running.clone(), queued(&none)]);
+
+    fx.host.paused.store(true, Ordering::SeqCst);
+    assert_eq!(told().await, [running, queued(&json!("halt"))]);
+    fx.host.paused.store(false, Ordering::SeqCst);
+
+    fx.host.approval_open.store(true, Ordering::SeqCst);
+    assert_eq!(told().await[0], queued(&json!("approval")));
+    fx.host.approval_open.store(false, Ordering::SeqCst);
+
+    // The same message again, now waiting for its answer: two rechecks (250 ms each) find no hold.
+    let waiting = {
+        let fx = Arc::clone(&fx);
+        tokio::spawn(async move {
+            fx.ask("SendMessage", &send_params("m-1", false), None)
+                .await
+        })
+    };
+    tokio::time::sleep(Duration::from_millis(700)).await;
+    assert!(!waiting.is_finished(), "a halt that holds nothing ended it");
+    fx.gate.release();
+    let served = tokio::time::timeout(WAIT, waiting).await.unwrap().unwrap();
+    assert_eq!(
+        state(&served["result"]["task"]),
+        "TASK_STATE_COMPLETED",
+        "{served}"
+    );
     listener.shutdown().await;
 }
 

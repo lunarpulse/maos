@@ -12,8 +12,8 @@ use std::time::Duration;
 
 use base64::Engine as _;
 use maos_bin::directed_task::{
-    DirectedTasks, HistoryUnreadable, PeerTask, RowError, RowWrite, RunFailure, SpiritHold,
-    SpiritRunState, TaskHalt, TaskHost, TaskLimits, TaskRecord, TaskRunner,
+    DirectedTasks, HistoryUnreadable, PeerTask, RowError, RowWrite, RunFailure, SpiritRunState,
+    TaskHalt, TaskHost, TaskLimits, TaskRecord, TaskRunner,
 };
 use maos_bin::host_config::{HostConfig, HostConfigKind};
 use maos_bin::mcp_listener::{authenticator, start, ListenerDeps, McpListener, METADATA_PATH};
@@ -81,9 +81,6 @@ impl TaskHost for Rows {
         Ok(None)
     }
     fn halt_pending_since(&self, _: &str) -> Option<u64> {
-        None
-    }
-    fn spirit_hold(&self, _: &str) -> Option<SpiritHold> {
         None
     }
 }

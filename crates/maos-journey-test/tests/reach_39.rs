@@ -26,6 +26,10 @@ const SIGNAL: &str =
     r#"{"subject":"orders-api","metric":"error_rate","observed":0.42,"baseline":0.02}"#;
 const YEAR_2100: u64 = 4_102_444_800;
 const TASKS: &str = "io.modelcontextprotocol/tasks";
+const NEEDS_OPERATOR: &str = "urn:maos:a2a:ext:needs-operator:v1";
+/// A metric Mira does not know: she halts on it, for the operator.
+const HALTING: &str =
+    r#"{"subject":"ledger-sync","metric":"queue_skew","observed":9.0,"baseline":1.0}"#;
 
 /// Two ports the Host binds a moment later, below the kernel's ephemeral range. Another process can still take one
 /// first: [`World::start`] then picks two others.
@@ -114,7 +118,10 @@ impl World {
              [host.mcp]\nbind = '127.0.0.1:{mcp}'\npublic_url = 'https://localhost:{mcp}'\n\
              tls_cert = 'server.pem'\ntls_key = 'server.key'\n\n\
              [[host.mcp.expose]]\nspirit = 'mira'\nalias = '{ALIAS}'\n\n{}{}\
-             [host.mcp.jwks]\n'{IDP}' = 'idp.jwks.json'\n",
+             [host.mcp.jwks]\n'{IDP}' = 'idp.jwks.json'\n\n\
+             # The tests poll without a pause: no word between two reads is missed.\n\
+             [host.a2a.limits]\nrate_per_sec = 5000\nrate_burst = 5000\n\n\
+             [host.mcp.limits]\nrate_per_sec = 5000\nrate_burst = 5000\n",
             peer("acme", &acme, "'a2a-task:send', 'a2a-task:read'"),
             peer("watcher", &watcher, "'a2a-task:read'"),
             client("desk", "'mcp-task:run', 'mcp-task:read'"),
@@ -148,10 +155,17 @@ impl World {
         serving
     }
 
+    /// A call of `peer` that asks to be told what holds a task.
     fn a2a(&self, peer: &Identity, method: &str, params: Value) -> Value {
         let body = rpc_body(json!(1), method, params);
+        let headers = [
+            ("Content-Type", "application/json"),
+            ("A2A-Version", "1.0"),
+            ("A2A-Extensions", NEEDS_OPERATOR),
+        ];
+        let path = format!("/a2a/{ALIAS}");
         let response = Conn::open(self.a2a, &self.server, Some(peer))
-            .exchange(&rpc_post(ALIAS, Some("1.0"), None, &body))
+            .exchange(&http_request("POST", &path, &headers, &body))
             .expect("an HTTP response");
         assert_eq!(response.status, 200, "{method}: {}", response.text());
         response.json()
@@ -230,6 +244,86 @@ impl World {
             "never {wanted}: {task}"
         );
         task
+    }
+
+    /// The operator's own task halts Mira; the id of the halt.
+    fn halted(&self) -> String {
+        let (_, task) = self.host.ask_waited(HALTING);
+        let id = task["halt"]["halt_id"].as_str();
+        let id = id.unwrap_or_else(|| panic!("Mira did not halt: {task}"));
+        assert!(self.pending_halts().contains(id), "{id}");
+        id.to_owned()
+    }
+
+    /// What waits for the operator, as `maosctl inbox` prints it. Exit 75: a source this Host does not have.
+    fn pending_halts(&self) -> String {
+        let inbox = self.host.ctl(&["inbox"]);
+        assert!(
+            matches!(inbox.status.code(), Some(0 | 75)),
+            "{}",
+            String::from_utf8_lossy(&inbox.stderr)
+        );
+        String::from_utf8(inbox.stdout).unwrap()
+    }
+
+    /// The operator's answer at the real door.
+    fn resolve(&self, halt: &str, answer: &[&str]) {
+        let mut command = vec!["halt", "resolve", halt, "--spirit", "mira", "--kind"];
+        command.extend(answer);
+        let resolved = self.host.ctl(&command);
+        assert!(resolved.status.success(), "{answer:?}: {resolved:?}");
+        let pending = self.pending_halts();
+        assert!(!pending.contains(halt), "{answer:?}: {pending}");
+    }
+
+    /// A task of another caller on each face, polled from its first answer to its end: it is served, and is told on the
+    /// way that it was accepted or runs, never that something holds it. The two tasks as they ended.
+    fn served_beside_a_halt(&self, n: usize) -> [(String, Value); 2] {
+        let by = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        let message = send_params(&format!("m-beside-{n}"), &[SIGNAL], true);
+        let mut task = self.a2a(&self.acme, "SendMessage", message)["result"]["task"].clone();
+        let a2a = task["id"].as_str().unwrap().to_owned();
+        while task["status"]["state"] != "TASK_STATE_COMPLETED" {
+            let word = task["status"]["state"].as_str().unwrap();
+            assert!(
+                ["TASK_STATE_SUBMITTED", "TASK_STATE_WORKING"].contains(&word)
+                    && task["metadata"][NEEDS_OPERATOR].is_null(),
+                "{task}"
+            );
+            assert!(std::time::Instant::now() < by, "never served: {task}");
+            task = self.a2a(&self.acme, "GetTask", json!({ "id": a2a }))["result"].clone();
+        }
+        let ended = |told: &Value| {
+            let ended = told["status"] == "completed";
+            assert!(
+                ended
+                    || told["status"] == "working"
+                        && told["_meta"]["maos.reach/needs-operator"].is_null(),
+                "{told}"
+            );
+            ended
+        };
+        let created = self.run_task("desk", SIGNAL, &format!("beside-key-{n:08}"));
+        ended(&created);
+        let mcp = created["taskId"].as_str().unwrap().to_owned();
+        let status = loop {
+            let told = self.mcp("desk", "tasks/get", json!({ "taskId": mcp }));
+            if ended(&told) {
+                break told;
+            }
+            assert!(std::time::Instant::now() < by, "never served: {told}");
+        };
+        [(a2a, task), (mcp, status)]
+    }
+
+    /// A task of `acme` or of `desk` as its caller reads it now.
+    fn told(&self, id: &str) -> Value {
+        let a2a = self.a2a(&self.acme, "GetTask", json!({ "id": id }));
+        if a2a["result"].is_object() {
+            a2a["result"].clone()
+        } else {
+            self.mcp("desk", "tasks/get", json!({ "taskId": id }))
+        }
     }
 
     fn log(&self) -> Connection {
@@ -345,6 +439,53 @@ fn a_retry_after_a_kill_names_the_one_task_on_both_faces() {
             "{id}: {dispatches:?}"
         );
     }
+}
+
+/// The halt of the operator's own task on real Mira holds nobody else. While it is pending, a caller of each face is
+/// served and told the truth; none of the operator's three answers, and no restart, changes what they were told.
+#[test]
+fn a_caller_beside_the_operators_halt_is_served_and_told_the_truth() {
+    let mut world = World::start();
+    let mut served = Vec::new();
+    let unchanged = |world: &World, served: &[(String, Value)], after: &str| {
+        for (id, told) in served {
+            assert_eq!(&world.told(id), told, "{id} after {after}");
+        }
+    };
+    for (n, answer) in [
+        &["provided-context", "--text", "the skew is a planned replay"][..],
+        &["accepted-halt"],
+        &["authorized-override", "--operator-policy", "policy-7"],
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let halt = world.halted();
+        served.extend(world.served_beside_a_halt(n));
+        assert!(
+            world.pending_halts().contains(&halt),
+            "a caller's task moved the halt"
+        );
+        world.resolve(&halt, answer);
+        unchanged(&world, &served, answer[0]);
+    }
+
+    // A killed Host carries the pending halt over: the same one is still the operator's to answer, and still nobody
+    // else's to wait for.
+    let halt = world.halted();
+    served.extend(world.served_beside_a_halt(3));
+    world.host.kill();
+    assert!(
+        world.up(),
+        "the faces never came back:\n{}",
+        world.host.stderr()
+    );
+    assert!(world.pending_halts().contains(&halt), "the halt was lost");
+    unchanged(&world, &served, "a restart");
+    served.extend(world.served_beside_a_halt(4));
+    world.resolve(&halt, &["accepted-halt"]);
+    unchanged(&world, &served, "the answer after a restart");
+    assert_eq!(served.len(), 10);
 }
 
 /// The bearer that opens the operator's door gets the bytes that noise gets, and neither leaves a row: this face never

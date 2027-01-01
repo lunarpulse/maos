@@ -48,8 +48,8 @@ engineer_decisions:             # settled here by the architect inside the spine
   durable_halt_decision_first: "the halt value is read from the durable resolution (task row column, else the halt.resolve decision row) first; the registry answers only 'pending'; absent and undecided is terminal FAILED halt_state_unknown, settled"
   pending_halt_is_needs_input_with_operator_resolver: "and no caller input releases it"
   resolved_halt_is_terminal_outside: "Terminated and the two releases are FAILED (accepted: halt_accepted; released: halt_released_task_ended); REJECTED is only for pre-dispatch reasons"
-  held_running_task_reads_needs_input: "a running task whose Spirit has a pending halt or pending approval hold reads INPUT_REQUIRED and may return to WORKING"
-  queued_behind_a_held_spirit: "an accepted task whose Spirit has a pending halt or hold reads SUBMITTED with blockedBy kind and resolver operator, and a blocking send returns there (a stated deviation from waiting for a terminal or interrupted state)"
+  held_running_task_reads_needs_input: "a running task whose Spirit has a pending approval hold reads INPUT_REQUIRED and may return to WORKING; a pending halt alone is not a hold on it (operator, 2027-01-01, R1)"
+  queued_behind_a_held_spirit: "an accepted task that waits for a pending approval hold, or for a pending halt while the dispatcher gives the Spirit no work, reads SUBMITTED with blockedBy kind and resolver operator, and a blocking send returns there (a stated deviation from waiting for a terminal or interrupted state)"
   approval_hold_is_needs_input: "unconditional (the hold read is ApprovalHold::pending, crates/maos-bin/src/approval_hold.rs:114); the keyed-by-Spirit read is an E38 ask"
   terminal_word_after_terminal_row_and_sticky: "for every terminal state, a terminal word is served only after the terminal row is logged (terminal_logged) and settled"
   no_served_rows: "v1.0.0's task.<id>:served rows are dropped: with sticky words and durable halt facts the word is recomputable from the bundle; the join recomputes it"
@@ -100,7 +100,7 @@ vocabulary:                     # C-1. Owner: story 39.1 (crate maos-reach). The
     view: "stored view: state, reason, halt_id, has_result, terminal_logged, dispatches_possible, replay_until (wt/e43:crates/maos-task-store/src/model.rs:122-150; dispatches_possible is E43's figure for 'an effect may have happened', built in 43.6 beside attempts_started)"
     settled: "the outside word already settled for the task (E43 table task_outside_word, columns task_id, word, settled_ns), or none"
     halt: {values: [none, pending, terminated, resumed, overridden, undecided_absent], order: "1 the durable resolution (E43 table task_halt_resolution, columns task_id, halt_id, resolution, resolved_ns, logged; else the halt.resolve decision row for the halt id: crates/maos-iac/src/adapter/transparency_log.rs:4185-4195); 2 the registry answers pending only (crates/maos-kernel-core/src/halt/mod.rs:440); 3 absent and undecided is undecided_absent", unreadable: "history unreadable or bounded is an error to the caller, never a word"}
-    spirit_block: {values: [none, halt, approval], source: "the registry by Spirit (halt_metadata_for_spirit, halt/mod.rs:417, then lookup_state) and ApprovalHold::pending (crates/maos-bin/src/approval_hold.rs:114)"}
+    spirit_block: {values: [none, halt, approval], rule: "only where the task waits, by the dispatcher's own condition (operator, 2027-01-01, R1): halt for an accepted task of a Spirit that is not Running, never for a running one; a halt that holds nothing does not hide an approval", source: "the registry by Spirit (halt_metadata_for_spirit, halt/mod.rs:417, then lookup_state) and ApprovalHold::pending (crates/maos-bin/src/approval_hold.rs:114)"}
     row_logged: "the stored terminal_logged flag"
   function: "outside_word(view, settled, halt, spirit_block, row_logged) -> {a2a_state, mcp: {status, is_error|error}, reason, retry, kind, resolver, caller_input, blocked_by, held_since, phrase, settle: bool}; pure; total"
   rules:
@@ -260,7 +260,7 @@ host_configuration:             # AD-15: additive keys; absent means closed
   "[host.a2a.outbound] card_version": "exact version string, enforced only where configured (39.3)"
   "[host.mcp]": "absent = no MCP listener; keys: bind, public_url, tls_cert, tls_key, audience (default <public_url>/mcp), allowed_origins (default empty), [[expose]] alias+spirit, [[client]] name+issuer+subject+intents+aliases+client_id (optional), limits as [host.a2a.limits] (39.5, 39.6)"
   "[host.reach] blocking_recheck_ms": "default 250; at least 50 (39.2)"
-  refusals: "a configured but unsupported key fails boot (host_config_a2a, host_config_mcp new; both registered in docs/errors/error-catalog.json)"
+  refusals: "a configured but unsupported key fails boot (host_config_a2a, host_config_mcp new; both in docs/controls/failure-modes.toml and the manual, not in the generated error catalogue: operator, 2027-01-01)"
 
 retry:
   a2a: "scope a2a (peer, Spirit, messageId) with the request fingerprint; same body returns the original task; changed body is InvalidParams (E43 contract a2a, line 100)"
@@ -286,7 +286,7 @@ case:                           # C-7. Owners: 39.8 (A2A cases and the join), 39
   corpus: "crates/maos-eval/fixtures/real-case-v2/ (a new version; real-case-v1 is E38's and is pinned, never edited); committed as the first commit of 39.8 after E38's freeze and 38.11; AD-12's 'before the epic's first story' is met for the epic that first moves OKR-3 (E38); E39's version is frozen before the run it grades"
   agent: "Docker Agent v1.174.0 as E38 hosts it"
   backend: "E38's deterministic local backend; no paid call; no spend in this epic"
-  halt_word_proof: "the halt word is proved on Mira in 39.2 (A2A) and 39.7 (MCP), because a foreign agent has no halt producer (E38 design D9); the real operator wait of a foreign run is the approval hold"
+  halt_word_proof: "on real Mira 39.2 (A2A) and 39.7 (MCP) prove that a caller beside the operator's halt is served and told the truth, through the three answers and a restart (operator, 2027-01-01, R1); the held word of a caller's own task is proved there with a scripted Spirit, because a peer turn never halts Mira (ADR-073) and a foreign agent has no halt producer (E38 design D9); blockedBy on real Mira is 42.4's; the real operator wait of a foreign run is the approval hold, in 39.9"
   cases:
     case_1: {protocol: A2A, caller: "a2a-sdk", shows: "card verified under an out-of-band pin; task completes; the answer hash equals the corpus's", variants: {"1a": "Host killed after the store accept commit and before any dispatch row; restarted; same-messageId retry returns the one task; each expected effect arrives once", "1b": "Host killed after a dispatch row and before the answer; restarted; the task reads FAILED interrupted_effect_unknown retry unknown (or the re-run per E43 policy); the same-key retry returns the same word; the backend's received sequence holds each expected effect at most once and the dispatch rows show no second dispatch"}}
     case_2: {protocol: MCP, caller: "the extension's TypeScript client (OD-4 A)", shows: "an operation held for approval: the caller reads input_required, a tasks/update is ignored with a row, the operator approves at the door, the caller reads working then completed with the corpus's answer"}
@@ -379,6 +379,7 @@ claims_and_boundaries:          # for RELEASE-HOLDS.md, written by 39.8 and 39.9
     - "A static key set does not read `use` (ADR-051, accepted by the operator 2026-11-26); a discovered one does. Two keys of one kid refuse both."
     - "An A2A token check that outlives its timeout is not counted against the connection limit; A2A connections are told to stop at shutdown and not waited for; the A2A rate table holds 1024 peers and refuses later ones."
     - "An alias an admitted caller names that this Host does not expose appears in the denial row."
+    - "While a network request of a running foreign turn waits at a halt (at most foreign_approval_hold_ms), its caller reads WORKING; 39.9 decides whether that wait is told."
     - "A floor file that holds a change is unreadable to v1.2.0 after a downgrade: that peer is refused until its floor is reset."
     - "A start whose store recovery failed still completes its boot: the faces bind, and the store takes no task."
 

@@ -725,6 +725,27 @@ intents = ["mcp-task:run", "mcp-task:read"]
 - A shape error refuses the boot with `host_config_mcp`.
 - **Not offered:** streams, notifications, `tasks/list`, resources, prompts, sampling, cancellation.
 
+### When a peer's Agent Card is refused
+
+Before every operation to an outbound peer (`[[host.a2a.outbound]]`), MAOS fetches the peer's Agent Card and checks it
+against the keys you pinned. A refusal sends nothing, and each verdict leaves a log row `a2a.card.<peer>:<code>`:
+
+| Code | Meaning | What to do |
+|---|---|---|
+| `card_fetch_failed`, `card_too_large` | the card cannot be read, or is over 64 KiB | check `card_url` and the peer |
+| `card_malformed`, `card_unsigned`, `card_algorithm_refused`, `card_header_untrusted` | the card is no signed Agent Card MAOS reads (ES256, no key reference in its header) | the peer must fix its card |
+| `card_key_unknown` | no pinned key signed it | get the peer's current public key over a channel you trust |
+| `card_signature_invalid` | the card was changed after signing | do not use it; ask the peer |
+| `card_key_retired` | only keys past their `retire_after` signed it | pin the peer's new key |
+| `card_interface_missing`, `card_origin_mismatch` | no JSON-RPC 1.0 interface, or one at another origin than `card_url` | check `card_url` and the peer |
+| `card_version_mismatch` | its `version` is not the `card_version` you configured | confirm the new card, then change the setting |
+| `card_rolled_back` | its epoch is older than the newest one seen | wait or reset the floor, as below |
+| `card_changed_without_epoch`, `card_epoch_malformed` | two different cards with one epoch, or an epoch that is no number | the peer must restart or fix its Host |
+| `card_floor_unreadable`, `card_floor_unwritable` | `<data root>/a2a/card-floor/<peer>.json` cannot be read or written | repair the file or its directory; `maos a2a card-floor reset <peer>` starts again |
+| `card_change_not_recorded`, `card_verdict_not_recorded` | the log did not take the row | see why the log cannot be written, then repeat the operation |
+
+`maos a2a card-floor show <peer>` prints what was seen last.
+
 ### Keep and replace the key of this Host's Agent Card
 
 A Host with `[host.a2a]` signs its Agent Cards with a key it makes at the first start, in `<data root>/a2a/`. Give every

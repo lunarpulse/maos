@@ -11,8 +11,8 @@ use std::time::{Duration, Instant};
 
 use base64::Engine as _;
 use maos_bin::directed_task::{
-    DirectedTasks, HistoryUnreadable, PeerTask, RowError, RowWrite, RunFailure, SpiritHold,
-    SpiritRunState, TaskHalt, TaskHost, TaskLimits, TaskRecord, TaskRunner,
+    DirectedTasks, HistoryUnreadable, PeerTask, RowError, RowWrite, RunFailure, SpiritRunState,
+    TaskHalt, TaskHost, TaskLimits, TaskRecord, TaskRunner,
 };
 use maos_bin::host_config::HostConfig;
 use maos_bin::mcp_listener::{authenticator, start, ListenerDeps, McpListener};
@@ -96,8 +96,9 @@ impl TaskHost for Rows {
     fn halt_pending_since(&self, _: &str) -> Option<u64> {
         self.0.pending.lock().unwrap().then_some(3_000_000_000)
     }
-    fn spirit_hold(&self, _: &str) -> Option<SpiritHold> {
-        None
+    /// The halt of any task is pending on the one Spirit, as in the kernel's registry.
+    fn pending_halt(&self, _: &str) -> Option<u64> {
+        self.0.pending.lock().unwrap().then_some(3_000_000_000)
     }
 }
 
@@ -574,6 +575,32 @@ async fn a_held_task_is_released_by_the_operator_alone() {
     assert!(*world.script.pending.lock().unwrap());
     assert_eq!(world.rows(&format!("task.{id}:caller_input_ignored")), 1);
     assert_eq!(world.rows(&format!("task.{id}:cancel_ignored")), 1);
+    // The halt of `acme`'s task holds nobody else: another caller's task runs meanwhile, and is told so.
+    let other = world
+        .run(&running, "globex", "hold", "test-key-000000002")
+        .await;
+    for _ in 0..10 {
+        let told = world
+            .get(&running, "globex", &other, tasks_capability())
+            .await;
+        assert_eq!(told["result"]["status"], "working", "{told}");
+        assert!(
+            told["result"]["_meta"]["maos.reach/needs-operator"].is_null(),
+            "{told}"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    *world.script.gate.0.lock().unwrap() = true;
+    world.script.gate.1.notify_all();
+    let until = Instant::now() + Duration::from_secs(10);
+    while world
+        .get(&running, "globex", &other, tasks_capability())
+        .await["result"]["status"]
+        != "completed"
+    {
+        assert!(Instant::now() < until, "never completed");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
     // The operator's decision is the only thing that moves it.
     *world.script.decision.lock().unwrap() = Some("terminated");
     *world.script.pending.lock().unwrap() = false;

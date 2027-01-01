@@ -26,7 +26,7 @@ mod acceptance;
 mod erasure;
 mod outside;
 mod recovery;
-pub use outside::{HistoryUnreadable, Outside, OutsideError, SpiritHold};
+pub use outside::{HistoryUnreadable, Outside, OutsideError};
 
 pub use acceptance::Reconciled;
 pub use erasure::{erase_offline, ErasureReport};
@@ -501,9 +501,13 @@ pub trait TaskHost: Send + Sync {
     fn halt_pending_since(&self, _halt_id: &str) -> Option<u64> {
         None
     }
-    /// The pending halt or approval of `spirit_id`, which its queued and running tasks wait behind.
-    fn spirit_hold(&self, _spirit_id: &str) -> Option<outside::SpiritHold> {
+    /// Since when `spirit_id` has had a pending halt. That alone makes no task wait.
+    fn pending_halt(&self, _spirit_id: &str) -> Option<u64> {
         None
+    }
+    /// Whether an operation of `spirit_id` waits for the operator's approval; its turn then waits with it.
+    fn approval_pending(&self, _spirit_id: &str) -> bool {
+        false
     }
     fn halt_decision(&self, _halt_id: &str) -> Option<&'static str> {
         None
@@ -2702,10 +2706,9 @@ impl TaskHost for KernelTaskHost {
         })
     }
 
-    fn spirit_hold(&self, spirit_id: &str) -> Option<outside::SpiritHold> {
+    fn pending_halt(&self, spirit_id: &str) -> Option<u64> {
         let pid = self.scheduler.resolve_pid(spirit_id)?;
-        let halted = self
-            .halt_registry
+        self.halt_registry
             .halt_metadata_for_spirit(pid, 0)
             .into_iter()
             .filter(|(id, _)| {
@@ -2713,24 +2716,20 @@ impl TaskHost for KernelTaskHost {
                     == Some(maos_domain::halt::HaltState::PendingResolution)
             })
             .map(|(_, metadata)| metadata.fired_ns)
-            .min();
-        if let Some(since_ns) = halted {
-            return Some(outside::SpiritHold {
-                block: maos_reach::Block::Halt,
-                since_ns: Some(since_ns),
-            });
-        }
+            .min()
+    }
+
+    fn approval_pending(&self, spirit_id: &str) -> bool {
+        let Some(approvals) = self.approvals.get() else {
+            return false;
+        };
         let target = format!("spirit:{spirit_id}");
-        let waiting = match self.approvals.get()?.pending() {
+        match approvals.pending() {
             Ok(pending) => pending.iter().any(|approval| approval.target == target),
             Err(error) => {
                 eprintln!("maos: the pending approvals could not be read ({error})");
                 false
             }
-        };
-        waiting.then_some(outside::SpiritHold {
-            block: maos_reach::Block::Approval,
-            since_ns: None,
-        })
+        }
     }
 }
