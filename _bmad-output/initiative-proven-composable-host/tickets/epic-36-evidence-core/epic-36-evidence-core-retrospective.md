@@ -109,3 +109,16 @@ The rehearsal as a whole ended `failure` on one guard, `discipline aggregate and
 - The epic was taken from the orchestrator's build order.
 - No team discussion (headless).
 - The release rehearsal was dispatched as `release.yml` with `dry_run=true` on `main` (`53b10f88`). It cannot publish.
+
+## Follow-up, 2027-01-01
+
+Actions after the verdict, on `origin/main` `6c84279b`.
+
+- **A1: partly done.** `spirit_eval_protocol_28_1` was made cheaper (PR #88); `request_plan_parity_31_4` was not changed.
+- **A2: done, and the review failed.** Two independent reviewers read `117d3843` as it stands on that commit; nothing was run.
+  - U1 (P1): an uninstall commits its `uninstall_open` rows, releases the adapter lock and only then registers its Spirit as running, so another running uninstall's forget of the same principal can delete those rows. The operator's decision between a fix in the closing change and the backlog is pending.
+  - U2, B1, B2, B3: moved to backlog entry 5.
+  - B4: the backfill cost row of `RELEASE-HOLDS.md` is renumbered `36-3.u`; it shared `36-3.k` with the downgrade row.
+- **A3: moved to the backlog** with story 37.9 (backlog entry 2).
+- **A4: done** (PR #104).
+- **A5: moved to backlog entry 4** by the operator.
