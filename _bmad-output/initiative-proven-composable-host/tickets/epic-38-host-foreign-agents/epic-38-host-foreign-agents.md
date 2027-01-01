@@ -170,3 +170,4 @@ Decided here, not operator questions: ACP baseline is wire version 1 pinned to s
 - Decision (design D10): a proxy-originated attempt is debited by the Worker meter and a Host-originated one by the guarded router driver; never both.
 - Decision (spine AD-5, `:217-221`): the same warning and refusal policy applies to foreign agents and model-import guests; foreign refusal is not unconditional.
 - Ownership (PRD `:65,266-275`; E39 and E40 epics): E39 owns outside calling and E40 owns scoring, so no E38 assertion depends on either.
+- Decided by the operator, 2027-01-01: 38.8 is built after PR #111 and the boot wiring (`pch/e38c`) are reviewed and merged, and includes its `maos-bin` side. An A2A peer's task for a foreign agent stays refused `peer_origin_unsupported`. The model a budgeted foreign Spirit is billed for is named in the Host file, not taken from its manifest; until that key exists its provider calls are refused `budget_model_unbound`.
