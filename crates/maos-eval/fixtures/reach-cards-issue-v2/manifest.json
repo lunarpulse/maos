@@ -1,0 +1,26 @@
+{
+  "schema": "maos.golden-fixture.v1",
+  "revision": "reach-cards-issue-v2",
+  "files": [
+    {
+      "path": "README.md",
+      "sha256": "ef3c779558efafc77e8cd07d4cf543ed30415d5a5993134cd4ac86f013386d37",
+      "bytes": 1546
+    },
+    {
+      "path": "card_form.json",
+      "sha256": "8022a5b46ecdee51a67a1e96305fd0985df5e1cde7388e4c61f7982c1997e854",
+      "bytes": 1698
+    },
+    {
+      "path": "generate.py",
+      "sha256": "7b5cf6822e683dd17254758c4c656c531569d228810d0d1b97c28a0c7b48617c",
+      "bytes": 11688
+    },
+    {
+      "path": "scenarios.json",
+      "sha256": "198bd08f5b1bdc4e832750ca9db51bed4beeb23e8945c64461695ea8eb5e7275",
+      "bytes": 42870
+    }
+  ]
+}

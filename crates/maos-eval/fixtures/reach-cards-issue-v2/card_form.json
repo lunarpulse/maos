@@ -1,0 +1,90 @@
+{
+  "extensions": [
+    {
+      "params_keys": [
+        "metadataKey",
+        "replyToHeldTask",
+        "resolver",
+        "states"
+      ],
+      "uri": "urn:maos:a2a:ext:needs-operator:v1"
+    },
+    {
+      "params_keys": [
+        "epoch",
+        "issuedAt"
+      ],
+      "uri": "urn:maos:a2a:ext:card-epoch:v1"
+    }
+  ],
+  "forbidden": [
+    {
+      "path": "securityRequirements",
+      "rule": "absent"
+    },
+    {
+      "path": "skills[].securityRequirements",
+      "rule": "absent"
+    },
+    {
+      "path": "capabilities.extensions[].required",
+      "rule": "absent"
+    },
+    {
+      "path": "signatures[].header",
+      "rule": "absent"
+    },
+    {
+      "path": "description",
+      "rule": "non_empty"
+    },
+    {
+      "path": "supportedInterfaces",
+      "rule": "non_empty"
+    },
+    {
+      "path": "capabilities",
+      "rule": "non_empty"
+    },
+    {
+      "path": "capabilities.extensions",
+      "rule": "non_empty"
+    },
+    {
+      "path": "capabilities.extensions[].uri",
+      "rule": "non_empty"
+    },
+    {
+      "path": "capabilities.extensions[].description",
+      "rule": "non_empty"
+    },
+    {
+      "path": "capabilities.extensions[].params",
+      "rule": "non_empty"
+    },
+    {
+      "path": "skills",
+      "rule": "non_empty"
+    },
+    {
+      "path": "skills[].tags",
+      "rule": "non_empty"
+    },
+    {
+      "path": "securitySchemes[].mtlsSecurityScheme.description",
+      "rule": "non_empty"
+    },
+    {
+      "path": "signatures",
+      "rule": "non_empty"
+    },
+    {
+      "path": "signatures[].protected",
+      "rule": "non_empty"
+    },
+    {
+      "path": "signatures[].signature",
+      "rule": "non_empty"
+    }
+  ]
+}

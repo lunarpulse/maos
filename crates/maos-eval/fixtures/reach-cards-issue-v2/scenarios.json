@@ -1,0 +1,2015 @@
+{
+  "scenarios": [
+    {
+      "id": "first-boot",
+      "steps": [
+        {
+          "cards": [
+            {
+              "alias": "alpha",
+              "description": "first description"
+            }
+          ],
+          "do": "boot",
+          "expect": {
+            "epoch": 1800000000,
+            "row": {
+              "epoch": 1800000000,
+              "kids": [
+                "K1"
+              ]
+            },
+            "signed_by": [
+              "K1"
+            ],
+            "starts": true
+          },
+          "now": 1800000000
+        }
+      ]
+    },
+    {
+      "id": "two-boots-no-change",
+      "steps": [
+        {
+          "cards": [
+            {
+              "alias": "alpha",
+              "description": "first description"
+            }
+          ],
+          "do": "boot",
+          "expect": {
+            "epoch": 1800000000,
+            "row": {
+              "epoch": 1800000000,
+              "kids": [
+                "K1"
+              ]
+            },
+            "signed_by": [
+              "K1"
+            ],
+            "starts": true
+          },
+          "now": 1800000000
+        },
+        {
+          "cards": [
+            {
+              "alias": "alpha",
+              "description": "first description"
+            }
+          ],
+          "do": "boot",
+          "expect": {
+            "epoch": 1800000100,
+            "row": {
+              "epoch": 1800000100,
+              "kids": [
+                "K1"
+              ]
+            },
+            "signed_by": [
+              "K1"
+            ],
+            "starts": true
+          },
+          "now": 1800000100
+        }
+      ]
+    },
+    {
+      "id": "no-change-clock-behind",
+      "steps": [
+        {
+          "cards": [
+            {
+              "alias": "alpha",
+              "description": "first description"
+            }
+          ],
+          "do": "boot",
+          "expect": {
+            "epoch": 1800000000,
+            "row": {
+              "epoch": 1800000000,
+              "kids": [
+                "K1"
+              ]
+            },
+            "signed_by": [
+              "K1"
+            ],
+            "starts": true
+          },
+          "now": 1800000000
+        },
+        {
+          "cards": [
+            {
+              "alias": "alpha",
+              "description": "first description"
+            }
+          ],
+          "do": "boot",
+          "expect": {
+            "epoch": 1800000001,
+            "row": {
+              "epoch": 1800000001,
+              "kids": [
+                "K1"
+              ]
+            },
+            "signed_by": [
+              "K1"
+            ],
+            "starts": true
+          },
+          "now": 1799996400
+        }
+      ]
+    },
+    {
+      "id": "changed-description",
+      "steps": [
+        {
+          "cards": [
+            {
+              "alias": "alpha",
+              "description": "first description"
+            }
+          ],
+          "do": "boot",
+          "expect": {
+            "epoch": 1800000000,
+            "row": {
+              "epoch": 1800000000,
+              "kids": [
+                "K1"
+              ]
+            },
+            "signed_by": [
+              "K1"
+            ],
+            "starts": true
+          },
+          "now": 1800000000
+        },
+        {
+          "cards": [
+            {
+              "alias": "alpha",
+              "description": "second description"
+            }
+          ],
+          "do": "boot",
+          "expect": {
+            "epoch": 1800000100,
+            "row": {
+              "epoch": 1800000100,
+              "kids": [
+                "K1"
+              ]
+            },
+            "signed_by": [
+              "K1"
+            ],
+            "starts": true
+          },
+          "now": 1800000100
+        }
+      ]
+    },
+    {
+      "id": "change-then-revert",
+      "steps": [
+        {
+          "cards": [
+            {
+              "alias": "alpha",
+              "description": "first description"
+            }
+          ],
+          "do": "boot",
+          "expect": {
+            "epoch": 1800000000,
+            "row": {
+              "epoch": 1800000000,
+              "kids": [
+                "K1"
+              ]
+            },
+            "signed_by": [
+              "K1"
+            ],
+            "starts": true
+          },
+          "now": 1800000000
+        },
+        {
+          "cards": [
+            {
+              "alias": "alpha",
+              "description": "second description"
+            }
+          ],
+          "do": "boot",
+          "expect": {
+            "epoch": 1800000100,
+            "row": {
+              "epoch": 1800000100,
+              "kids": [
+                "K1"
+              ]
+            },
+            "signed_by": [
+              "K1"
+            ],
+            "starts": true
+          },
+          "now": 1800000100
+        },
+        {
+          "cards": [
+            {
+              "alias": "alpha",
+              "description": "first description"
+            }
+          ],
+          "do": "boot",
+          "expect": {
+            "epoch": 1800000200,
+            "row": {
+              "epoch": 1800000200,
+              "kids": [
+                "K1"
+              ]
+            },
+            "signed_by": [
+              "K1"
+            ],
+            "starts": true
+          },
+          "now": 1800000200
+        }
+      ]
+    },
+    {
+      "id": "change-in-the-same-second",
+      "steps": [
+        {
+          "cards": [
+            {
+              "alias": "alpha",
+              "description": "first description"
+            }
+          ],
+          "do": "boot",
+          "expect": {
+            "epoch": 1800000000,
+            "row": {
+              "epoch": 1800000000,
+              "kids": [
+                "K1"
+              ]
+            },
+            "signed_by": [
+              "K1"
+            ],
+            "starts": true
+          },
+          "now": 1800000000
+        },
+        {
+          "cards": [
+            {
+              "alias": "alpha",
+              "description": "second description"
+            }
+          ],
+          "do": "boot",
+          "expect": {
+            "epoch": 1800000001,
+            "row": {
+              "epoch": 1800000001,
+              "kids": [
+                "K1"
+              ]
+            },
+            "signed_by": [
+              "K1"
+            ],
+            "starts": true
+          },
+          "now": 1800000000
+        }
+      ]
+    },
+    {
+      "id": "change-with-clock-behind",
+      "steps": [
+        {
+          "cards": [
+            {
+              "alias": "alpha",
+              "description": "first description"
+            }
+          ],
+          "do": "boot",
+          "expect": {
+            "epoch": 1800000000,
+            "row": {
+              "epoch": 1800000000,
+              "kids": [
+                "K1"
+              ]
+            },
+            "signed_by": [
+              "K1"
+            ],
+            "starts": true
+          },
+          "now": 1800000000
+        },
+        {
+          "cards": [
+            {
+              "alias": "alpha",
+              "description": "second description"
+            }
+          ],
+          "do": "boot",
+          "expect": {
+            "epoch": 1800000001,
+            "row": {
+              "epoch": 1800000001,
+              "kids": [
+                "K1"
+              ]
+            },
+            "signed_by": [
+              "K1"
+            ],
+            "starts": true
+          },
+          "now": 1799996400
+        },
+        {
+          "cards": [
+            {
+              "alias": "alpha",
+              "description": "third description"
+            }
+          ],
+          "do": "boot",
+          "expect": {
+            "epoch": 1800000002,
+            "row": {
+              "epoch": 1800000002,
+              "kids": [
+                "K1"
+              ]
+            },
+            "signed_by": [
+              "K1"
+            ],
+            "starts": true
+          },
+          "now": 1799996400
+        },
+        {
+          "cards": [
+            {
+              "alias": "alpha",
+              "description": "third description"
+            }
+          ],
+          "do": "boot",
+          "expect": {
+            "epoch": 1800000003,
+            "row": {
+              "epoch": 1800000003,
+              "kids": [
+                "K1"
+              ]
+            },
+            "signed_by": [
+              "K1"
+            ],
+            "starts": true
+          },
+          "now": 1799996400
+        }
+      ]
+    },
+    {
+      "id": "card-set-shares-one-epoch",
+      "steps": [
+        {
+          "cards": [
+            {
+              "alias": "alpha",
+              "description": "first description"
+            },
+            {
+              "alias": "beta",
+              "description": "beta description"
+            }
+          ],
+          "do": "boot",
+          "expect": {
+            "epoch": 1800000000,
+            "row": {
+              "epoch": 1800000000,
+              "kids": [
+                "K1"
+              ]
+            },
+            "signed_by": [
+              "K1"
+            ],
+            "starts": true
+          },
+          "now": 1800000000
+        },
+        {
+          "cards": [
+            {
+              "alias": "alpha",
+              "description": "first description"
+            },
+            {
+              "alias": "beta",
+              "description": "beta description, revised"
+            }
+          ],
+          "do": "boot",
+          "expect": {
+            "epoch": 1800000100,
+            "row": {
+              "epoch": 1800000100,
+              "kids": [
+                "K1"
+              ]
+            },
+            "signed_by": [
+              "K1"
+            ],
+            "starts": true
+          },
+          "now": 1800000100
+        },
+        {
+          "cards": [
+            {
+              "alias": "alpha",
+              "description": "first description"
+            },
+            {
+              "alias": "beta",
+              "description": "beta description, revised"
+            }
+          ],
+          "do": "boot",
+          "expect": {
+            "epoch": 1800000200,
+            "row": {
+              "epoch": 1800000200,
+              "kids": [
+                "K1"
+              ]
+            },
+            "signed_by": [
+              "K1"
+            ],
+            "starts": true
+          },
+          "now": 1800000200
+        }
+      ]
+    },
+    {
+      "id": "card-added-then-removed",
+      "steps": [
+        {
+          "cards": [
+            {
+              "alias": "alpha",
+              "description": "first description"
+            }
+          ],
+          "do": "boot",
+          "expect": {
+            "epoch": 1800000000,
+            "row": {
+              "epoch": 1800000000,
+              "kids": [
+                "K1"
+              ]
+            },
+            "signed_by": [
+              "K1"
+            ],
+            "starts": true
+          },
+          "now": 1800000000
+        },
+        {
+          "cards": [
+            {
+              "alias": "alpha",
+              "description": "first description"
+            },
+            {
+              "alias": "beta",
+              "description": "beta description"
+            }
+          ],
+          "do": "boot",
+          "expect": {
+            "epoch": 1800000100,
+            "row": {
+              "epoch": 1800000100,
+              "kids": [
+                "K1"
+              ]
+            },
+            "signed_by": [
+              "K1"
+            ],
+            "starts": true
+          },
+          "now": 1800000100
+        },
+        {
+          "cards": [
+            {
+              "alias": "alpha",
+              "description": "first description"
+            }
+          ],
+          "do": "boot",
+          "expect": {
+            "epoch": 1800000200,
+            "row": {
+              "epoch": 1800000200,
+              "kids": [
+                "K1"
+              ]
+            },
+            "signed_by": [
+              "K1"
+            ],
+            "starts": true
+          },
+          "now": 1800000200
+        }
+      ]
+    },
+    {
+      "id": "restore-then-later-clock-card-differs-from-restored",
+      "steps": [
+        {
+          "cards": [
+            {
+              "alias": "alpha",
+              "description": "first description"
+            }
+          ],
+          "do": "boot",
+          "expect": {
+            "epoch": 1800000000,
+            "row": {
+              "epoch": 1800000000,
+              "kids": [
+                "K1"
+              ]
+            },
+            "signed_by": [
+              "K1"
+            ],
+            "starts": true
+          },
+          "now": 1800000000
+        },
+        {
+          "cards": [
+            {
+              "alias": "alpha",
+              "description": "second description"
+            }
+          ],
+          "do": "boot",
+          "expect": {
+            "epoch": 1800000100,
+            "row": {
+              "epoch": 1800000100,
+              "kids": [
+                "K1"
+              ]
+            },
+            "signed_by": [
+              "K1"
+            ],
+            "starts": true
+          },
+          "now": 1800000100
+        },
+        {
+          "do": "restore_epoch_file",
+          "expect": {},
+          "to_epoch": 1800000000
+        },
+        {
+          "cards": [
+            {
+              "alias": "alpha",
+              "description": "second description"
+            }
+          ],
+          "do": "boot",
+          "expect": {
+            "epoch": 1800000200,
+            "row": {
+              "epoch": 1800000200,
+              "kids": [
+                "K1"
+              ]
+            },
+            "signed_by": [
+              "K1"
+            ],
+            "starts": true
+          },
+          "now": 1800000200
+        }
+      ]
+    },
+    {
+      "id": "restore-then-later-clock-card-equals-restored",
+      "steps": [
+        {
+          "cards": [
+            {
+              "alias": "alpha",
+              "description": "first description"
+            }
+          ],
+          "do": "boot",
+          "expect": {
+            "epoch": 1800000000,
+            "row": {
+              "epoch": 1800000000,
+              "kids": [
+                "K1"
+              ]
+            },
+            "signed_by": [
+              "K1"
+            ],
+            "starts": true
+          },
+          "now": 1800000000
+        },
+        {
+          "cards": [
+            {
+              "alias": "alpha",
+              "description": "second description"
+            }
+          ],
+          "do": "boot",
+          "expect": {
+            "epoch": 1800000100,
+            "row": {
+              "epoch": 1800000100,
+              "kids": [
+                "K1"
+              ]
+            },
+            "signed_by": [
+              "K1"
+            ],
+            "starts": true
+          },
+          "now": 1800000100
+        },
+        {
+          "do": "restore_epoch_file",
+          "expect": {},
+          "to_epoch": 1800000000
+        },
+        {
+          "cards": [
+            {
+              "alias": "alpha",
+              "description": "first description"
+            }
+          ],
+          "do": "boot",
+          "expect": {
+            "epoch": 1800000200,
+            "row": {
+              "epoch": 1800000200,
+              "kids": [
+                "K1"
+              ]
+            },
+            "signed_by": [
+              "K1"
+            ],
+            "starts": true
+          },
+          "now": 1800000200
+        }
+      ]
+    },
+    {
+      "id": "restore-then-clock-below-the-lost-epoch",
+      "steps": [
+        {
+          "cards": [
+            {
+              "alias": "alpha",
+              "description": "first description"
+            }
+          ],
+          "do": "boot",
+          "expect": {
+            "epoch": 1800000000,
+            "row": {
+              "epoch": 1800000000,
+              "kids": [
+                "K1"
+              ]
+            },
+            "signed_by": [
+              "K1"
+            ],
+            "starts": true
+          },
+          "now": 1800000000
+        },
+        {
+          "cards": [
+            {
+              "alias": "alpha",
+              "description": "second description"
+            }
+          ],
+          "do": "boot",
+          "expect": {
+            "epoch": 1800001000,
+            "row": {
+              "epoch": 1800001000,
+              "kids": [
+                "K1"
+              ]
+            },
+            "signed_by": [
+              "K1"
+            ],
+            "starts": true
+          },
+          "now": 1800001000
+        },
+        {
+          "do": "restore_epoch_file",
+          "expect": {},
+          "to_epoch": 1800000000
+        },
+        {
+          "cards": [
+            {
+              "alias": "alpha",
+              "description": "second description"
+            }
+          ],
+          "do": "boot",
+          "expect": {
+            "epoch": 1800000500,
+            "row": {
+              "epoch": 1800000500,
+              "kids": [
+                "K1"
+              ]
+            },
+            "signed_by": [
+              "K1"
+            ],
+            "starts": true
+          },
+          "now": 1800000500
+        }
+      ]
+    },
+    {
+      "id": "restore-then-clock-below-an-epoch-issued-ahead-of-it",
+      "steps": [
+        {
+          "cards": [
+            {
+              "alias": "alpha",
+              "description": "first description"
+            }
+          ],
+          "do": "boot",
+          "expect": {
+            "epoch": 1800000000,
+            "row": {
+              "epoch": 1800000000,
+              "kids": [
+                "K1"
+              ]
+            },
+            "signed_by": [
+              "K1"
+            ],
+            "starts": true
+          },
+          "now": 1800000000
+        },
+        {
+          "cards": [
+            {
+              "alias": "alpha",
+              "description": "second description"
+            }
+          ],
+          "do": "boot",
+          "expect": {
+            "epoch": 1800000001,
+            "row": {
+              "epoch": 1800000001,
+              "kids": [
+                "K1"
+              ]
+            },
+            "signed_by": [
+              "K1"
+            ],
+            "starts": true
+          },
+          "now": 1800000000
+        },
+        {
+          "cards": [
+            {
+              "alias": "alpha",
+              "description": "third description"
+            }
+          ],
+          "do": "boot",
+          "expect": {
+            "epoch": 1800000002,
+            "row": {
+              "epoch": 1800000002,
+              "kids": [
+                "K1"
+              ]
+            },
+            "signed_by": [
+              "K1"
+            ],
+            "starts": true
+          },
+          "now": 1800000000
+        },
+        {
+          "do": "restore_epoch_file",
+          "expect": {},
+          "to_epoch": 1800000000
+        },
+        {
+          "cards": [
+            {
+              "alias": "alpha",
+              "description": "third description"
+            }
+          ],
+          "do": "boot",
+          "expect": {
+            "epoch": 1800000001,
+            "row": {
+              "epoch": 1800000001,
+              "kids": [
+                "K1"
+              ]
+            },
+            "signed_by": [
+              "K1"
+            ],
+            "starts": true
+          },
+          "now": 1800000001
+        }
+      ]
+    },
+    {
+      "id": "restore-then-clock-past-an-epoch-issued-ahead-of-it",
+      "steps": [
+        {
+          "cards": [
+            {
+              "alias": "alpha",
+              "description": "first description"
+            }
+          ],
+          "do": "boot",
+          "expect": {
+            "epoch": 1800000000,
+            "row": {
+              "epoch": 1800000000,
+              "kids": [
+                "K1"
+              ]
+            },
+            "signed_by": [
+              "K1"
+            ],
+            "starts": true
+          },
+          "now": 1800000000
+        },
+        {
+          "cards": [
+            {
+              "alias": "alpha",
+              "description": "second description"
+            }
+          ],
+          "do": "boot",
+          "expect": {
+            "epoch": 1800000001,
+            "row": {
+              "epoch": 1800000001,
+              "kids": [
+                "K1"
+              ]
+            },
+            "signed_by": [
+              "K1"
+            ],
+            "starts": true
+          },
+          "now": 1800000000
+        },
+        {
+          "cards": [
+            {
+              "alias": "alpha",
+              "description": "third description"
+            }
+          ],
+          "do": "boot",
+          "expect": {
+            "epoch": 1800000002,
+            "row": {
+              "epoch": 1800000002,
+              "kids": [
+                "K1"
+              ]
+            },
+            "signed_by": [
+              "K1"
+            ],
+            "starts": true
+          },
+          "now": 1800000000
+        },
+        {
+          "do": "restore_epoch_file",
+          "expect": {},
+          "to_epoch": 1800000000
+        },
+        {
+          "cards": [
+            {
+              "alias": "alpha",
+              "description": "third description"
+            }
+          ],
+          "do": "boot",
+          "expect": {
+            "epoch": 1800000003,
+            "row": {
+              "epoch": 1800000003,
+              "kids": [
+                "K1"
+              ]
+            },
+            "signed_by": [
+              "K1"
+            ],
+            "starts": true
+          },
+          "now": 1800000003
+        }
+      ]
+    },
+    {
+      "id": "stage-then-boot",
+      "steps": [
+        {
+          "cards": [
+            {
+              "alias": "alpha",
+              "description": "first description"
+            }
+          ],
+          "do": "boot",
+          "expect": {
+            "epoch": 1800000000,
+            "row": {
+              "epoch": 1800000000,
+              "kids": [
+                "K1"
+              ]
+            },
+            "signed_by": [
+              "K1"
+            ],
+            "starts": true
+          },
+          "now": 1800000000
+        },
+        {
+          "do": "stage",
+          "expect": {
+            "ok": true
+          }
+        },
+        {
+          "cards": [
+            {
+              "alias": "alpha",
+              "description": "first description"
+            }
+          ],
+          "do": "boot",
+          "expect": {
+            "epoch": 1800000100,
+            "row": {
+              "epoch": 1800000100,
+              "kids": [
+                "K1",
+                "K2"
+              ]
+            },
+            "signed_by": [
+              "K1",
+              "K2"
+            ],
+            "starts": true
+          },
+          "now": 1800000100
+        }
+      ]
+    },
+    {
+      "id": "stage-and-change-then-boot",
+      "steps": [
+        {
+          "cards": [
+            {
+              "alias": "alpha",
+              "description": "first description"
+            }
+          ],
+          "do": "boot",
+          "expect": {
+            "epoch": 1800000000,
+            "row": {
+              "epoch": 1800000000,
+              "kids": [
+                "K1"
+              ]
+            },
+            "signed_by": [
+              "K1"
+            ],
+            "starts": true
+          },
+          "now": 1800000000
+        },
+        {
+          "do": "stage",
+          "expect": {
+            "ok": true
+          }
+        },
+        {
+          "cards": [
+            {
+              "alias": "alpha",
+              "description": "second description"
+            }
+          ],
+          "do": "boot",
+          "expect": {
+            "epoch": 1800000100,
+            "row": {
+              "epoch": 1800000100,
+              "kids": [
+                "K1",
+                "K2"
+              ]
+            },
+            "signed_by": [
+              "K1",
+              "K2"
+            ],
+            "starts": true
+          },
+          "now": 1800000100
+        }
+      ]
+    },
+    {
+      "id": "promote-then-boot",
+      "steps": [
+        {
+          "cards": [
+            {
+              "alias": "alpha",
+              "description": "first description"
+            }
+          ],
+          "do": "boot",
+          "expect": {
+            "epoch": 1800000000,
+            "row": {
+              "epoch": 1800000000,
+              "kids": [
+                "K1"
+              ]
+            },
+            "signed_by": [
+              "K1"
+            ],
+            "starts": true
+          },
+          "now": 1800000000
+        },
+        {
+          "do": "stage",
+          "expect": {
+            "ok": true
+          }
+        },
+        {
+          "cards": [
+            {
+              "alias": "alpha",
+              "description": "first description"
+            }
+          ],
+          "do": "boot",
+          "expect": {
+            "epoch": 1800000100,
+            "row": {
+              "epoch": 1800000100,
+              "kids": [
+                "K1",
+                "K2"
+              ]
+            },
+            "signed_by": [
+              "K1",
+              "K2"
+            ],
+            "starts": true
+          },
+          "now": 1800000100
+        },
+        {
+          "do": "promote",
+          "expect": {
+            "ok": true
+          }
+        },
+        {
+          "cards": [
+            {
+              "alias": "alpha",
+              "description": "first description"
+            }
+          ],
+          "do": "boot",
+          "expect": {
+            "epoch": 1800000200,
+            "row": {
+              "epoch": 1800000200,
+              "kids": [
+                "K2"
+              ]
+            },
+            "signed_by": [
+              "K2"
+            ],
+            "starts": true
+          },
+          "now": 1800000200
+        }
+      ]
+    },
+    {
+      "id": "abandon-then-boot",
+      "steps": [
+        {
+          "cards": [
+            {
+              "alias": "alpha",
+              "description": "first description"
+            }
+          ],
+          "do": "boot",
+          "expect": {
+            "epoch": 1800000000,
+            "row": {
+              "epoch": 1800000000,
+              "kids": [
+                "K1"
+              ]
+            },
+            "signed_by": [
+              "K1"
+            ],
+            "starts": true
+          },
+          "now": 1800000000
+        },
+        {
+          "do": "stage",
+          "expect": {
+            "ok": true
+          }
+        },
+        {
+          "cards": [
+            {
+              "alias": "alpha",
+              "description": "first description"
+            }
+          ],
+          "do": "boot",
+          "expect": {
+            "epoch": 1800000100,
+            "row": {
+              "epoch": 1800000100,
+              "kids": [
+                "K1",
+                "K2"
+              ]
+            },
+            "signed_by": [
+              "K1",
+              "K2"
+            ],
+            "starts": true
+          },
+          "now": 1800000100
+        },
+        {
+          "do": "abandon",
+          "expect": {
+            "ok": true
+          }
+        },
+        {
+          "cards": [
+            {
+              "alias": "alpha",
+              "description": "first description"
+            }
+          ],
+          "do": "boot",
+          "expect": {
+            "epoch": 1800000200,
+            "row": {
+              "epoch": 1800000200,
+              "kids": [
+                "K1"
+              ]
+            },
+            "signed_by": [
+              "K1"
+            ],
+            "starts": true
+          },
+          "now": 1800000200
+        }
+      ]
+    },
+    {
+      "id": "abandon-then-stage-again",
+      "steps": [
+        {
+          "cards": [
+            {
+              "alias": "alpha",
+              "description": "first description"
+            }
+          ],
+          "do": "boot",
+          "expect": {
+            "epoch": 1800000000,
+            "row": {
+              "epoch": 1800000000,
+              "kids": [
+                "K1"
+              ]
+            },
+            "signed_by": [
+              "K1"
+            ],
+            "starts": true
+          },
+          "now": 1800000000
+        },
+        {
+          "do": "stage",
+          "expect": {
+            "ok": true
+          }
+        },
+        {
+          "cards": [
+            {
+              "alias": "alpha",
+              "description": "first description"
+            }
+          ],
+          "do": "boot",
+          "expect": {
+            "epoch": 1800000100,
+            "row": {
+              "epoch": 1800000100,
+              "kids": [
+                "K1",
+                "K2"
+              ]
+            },
+            "signed_by": [
+              "K1",
+              "K2"
+            ],
+            "starts": true
+          },
+          "now": 1800000100
+        },
+        {
+          "do": "abandon",
+          "expect": {
+            "ok": true
+          }
+        },
+        {
+          "do": "stage",
+          "expect": {
+            "ok": true
+          }
+        },
+        {
+          "cards": [
+            {
+              "alias": "alpha",
+              "description": "first description"
+            }
+          ],
+          "do": "boot",
+          "expect": {
+            "epoch": 1800000200,
+            "row": {
+              "epoch": 1800000200,
+              "kids": [
+                "K1",
+                "K3"
+              ]
+            },
+            "signed_by": [
+              "K1",
+              "K3"
+            ],
+            "starts": true
+          },
+          "now": 1800000200
+        }
+      ]
+    },
+    {
+      "id": "promote-then-stage-again",
+      "steps": [
+        {
+          "cards": [
+            {
+              "alias": "alpha",
+              "description": "first description"
+            }
+          ],
+          "do": "boot",
+          "expect": {
+            "epoch": 1800000000,
+            "row": {
+              "epoch": 1800000000,
+              "kids": [
+                "K1"
+              ]
+            },
+            "signed_by": [
+              "K1"
+            ],
+            "starts": true
+          },
+          "now": 1800000000
+        },
+        {
+          "do": "stage",
+          "expect": {
+            "ok": true
+          }
+        },
+        {
+          "cards": [
+            {
+              "alias": "alpha",
+              "description": "first description"
+            }
+          ],
+          "do": "boot",
+          "expect": {
+            "epoch": 1800000100,
+            "row": {
+              "epoch": 1800000100,
+              "kids": [
+                "K1",
+                "K2"
+              ]
+            },
+            "signed_by": [
+              "K1",
+              "K2"
+            ],
+            "starts": true
+          },
+          "now": 1800000100
+        },
+        {
+          "do": "promote",
+          "expect": {
+            "ok": true
+          }
+        },
+        {
+          "do": "stage",
+          "expect": {
+            "ok": true
+          }
+        },
+        {
+          "cards": [
+            {
+              "alias": "alpha",
+              "description": "first description"
+            }
+          ],
+          "do": "boot",
+          "expect": {
+            "epoch": 1800000200,
+            "row": {
+              "epoch": 1800000200,
+              "kids": [
+                "K2",
+                "K3"
+              ]
+            },
+            "signed_by": [
+              "K2",
+              "K3"
+            ],
+            "starts": true
+          },
+          "now": 1800000200
+        }
+      ]
+    },
+    {
+      "id": "second-stage-while-staged",
+      "steps": [
+        {
+          "cards": [
+            {
+              "alias": "alpha",
+              "description": "first description"
+            }
+          ],
+          "do": "boot",
+          "expect": {
+            "epoch": 1800000000,
+            "row": {
+              "epoch": 1800000000,
+              "kids": [
+                "K1"
+              ]
+            },
+            "signed_by": [
+              "K1"
+            ],
+            "starts": true
+          },
+          "now": 1800000000
+        },
+        {
+          "do": "stage",
+          "expect": {
+            "ok": true
+          }
+        },
+        {
+          "do": "stage",
+          "expect": {
+            "ok": false
+          }
+        },
+        {
+          "cards": [
+            {
+              "alias": "alpha",
+              "description": "first description"
+            }
+          ],
+          "do": "boot",
+          "expect": {
+            "epoch": 1800000100,
+            "row": {
+              "epoch": 1800000100,
+              "kids": [
+                "K1",
+                "K2"
+              ]
+            },
+            "signed_by": [
+              "K1",
+              "K2"
+            ],
+            "starts": true
+          },
+          "now": 1800000100
+        }
+      ]
+    },
+    {
+      "id": "promote-with-nothing-staged",
+      "steps": [
+        {
+          "cards": [
+            {
+              "alias": "alpha",
+              "description": "first description"
+            }
+          ],
+          "do": "boot",
+          "expect": {
+            "epoch": 1800000000,
+            "row": {
+              "epoch": 1800000000,
+              "kids": [
+                "K1"
+              ]
+            },
+            "signed_by": [
+              "K1"
+            ],
+            "starts": true
+          },
+          "now": 1800000000
+        },
+        {
+          "do": "promote",
+          "expect": {
+            "ok": false
+          }
+        },
+        {
+          "cards": [
+            {
+              "alias": "alpha",
+              "description": "first description"
+            }
+          ],
+          "do": "boot",
+          "expect": {
+            "epoch": 1800000100,
+            "row": {
+              "epoch": 1800000100,
+              "kids": [
+                "K1"
+              ]
+            },
+            "signed_by": [
+              "K1"
+            ],
+            "starts": true
+          },
+          "now": 1800000100
+        }
+      ]
+    },
+    {
+      "id": "abandon-with-nothing-staged",
+      "steps": [
+        {
+          "cards": [
+            {
+              "alias": "alpha",
+              "description": "first description"
+            }
+          ],
+          "do": "boot",
+          "expect": {
+            "epoch": 1800000000,
+            "row": {
+              "epoch": 1800000000,
+              "kids": [
+                "K1"
+              ]
+            },
+            "signed_by": [
+              "K1"
+            ],
+            "starts": true
+          },
+          "now": 1800000000
+        },
+        {
+          "do": "abandon",
+          "expect": {
+            "ok": false
+          }
+        },
+        {
+          "cards": [
+            {
+              "alias": "alpha",
+              "description": "first description"
+            }
+          ],
+          "do": "boot",
+          "expect": {
+            "epoch": 1800000100,
+            "row": {
+              "epoch": 1800000100,
+              "kids": [
+                "K1"
+              ]
+            },
+            "signed_by": [
+              "K1"
+            ],
+            "starts": true
+          },
+          "now": 1800000100
+        }
+      ]
+    },
+    {
+      "id": "unwritable-store-changed-card-set",
+      "steps": [
+        {
+          "cards": [
+            {
+              "alias": "alpha",
+              "description": "first description"
+            }
+          ],
+          "do": "boot",
+          "expect": {
+            "epoch": 1800000000,
+            "row": {
+              "epoch": 1800000000,
+              "kids": [
+                "K1"
+              ]
+            },
+            "signed_by": [
+              "K1"
+            ],
+            "starts": true
+          },
+          "now": 1800000000
+        },
+        {
+          "do": "make_epoch_store_unwritable",
+          "expect": {}
+        },
+        {
+          "cards": [
+            {
+              "alias": "alpha",
+              "description": "second description"
+            }
+          ],
+          "do": "boot",
+          "expect": {
+            "epoch_file": "unchanged",
+            "starts": false
+          },
+          "now": 1800000100
+        }
+      ]
+    },
+    {
+      "id": "unwritable-store-unchanged-card-set",
+      "steps": [
+        {
+          "cards": [
+            {
+              "alias": "alpha",
+              "description": "first description"
+            }
+          ],
+          "do": "boot",
+          "expect": {
+            "epoch": 1800000000,
+            "row": {
+              "epoch": 1800000000,
+              "kids": [
+                "K1"
+              ]
+            },
+            "signed_by": [
+              "K1"
+            ],
+            "starts": true
+          },
+          "now": 1800000000
+        },
+        {
+          "do": "make_epoch_store_unwritable",
+          "expect": {}
+        },
+        {
+          "cards": [
+            {
+              "alias": "alpha",
+              "description": "first description"
+            }
+          ],
+          "do": "boot",
+          "expect": {
+            "epoch_file": "unchanged",
+            "starts": false
+          },
+          "now": 1800000100
+        }
+      ]
+    },
+    {
+      "id": "broken-staged-key-garbage",
+      "steps": [
+        {
+          "cards": [
+            {
+              "alias": "alpha",
+              "description": "first description"
+            }
+          ],
+          "do": "boot",
+          "expect": {
+            "epoch": 1800000000,
+            "row": {
+              "epoch": 1800000000,
+              "kids": [
+                "K1"
+              ]
+            },
+            "signed_by": [
+              "K1"
+            ],
+            "starts": true
+          },
+          "now": 1800000000
+        },
+        {
+          "do": "stage",
+          "expect": {
+            "ok": true
+          }
+        },
+        {
+          "do": "break_staged_key",
+          "expect": {},
+          "how": "garbage"
+        },
+        {
+          "cards": [
+            {
+              "alias": "alpha",
+              "description": "first description"
+            }
+          ],
+          "do": "boot",
+          "expect": {
+            "epoch_file": "unchanged",
+            "starts": false
+          },
+          "now": 1800000100
+        },
+        {
+          "do": "abandon",
+          "expect": {
+            "ok": true
+          }
+        },
+        {
+          "cards": [
+            {
+              "alias": "alpha",
+              "description": "first description"
+            }
+          ],
+          "do": "boot",
+          "expect": {
+            "epoch": 1800000200,
+            "row": {
+              "epoch": 1800000200,
+              "kids": [
+                "K1"
+              ]
+            },
+            "signed_by": [
+              "K1"
+            ],
+            "starts": true
+          },
+          "now": 1800000200
+        }
+      ]
+    },
+    {
+      "id": "broken-staged-key-loose-mode",
+      "steps": [
+        {
+          "cards": [
+            {
+              "alias": "alpha",
+              "description": "first description"
+            }
+          ],
+          "do": "boot",
+          "expect": {
+            "epoch": 1800000000,
+            "row": {
+              "epoch": 1800000000,
+              "kids": [
+                "K1"
+              ]
+            },
+            "signed_by": [
+              "K1"
+            ],
+            "starts": true
+          },
+          "now": 1800000000
+        },
+        {
+          "do": "stage",
+          "expect": {
+            "ok": true
+          }
+        },
+        {
+          "do": "break_staged_key",
+          "expect": {},
+          "how": "loose_mode"
+        },
+        {
+          "cards": [
+            {
+              "alias": "alpha",
+              "description": "first description"
+            }
+          ],
+          "do": "boot",
+          "expect": {
+            "epoch_file": "unchanged",
+            "starts": false
+          },
+          "now": 1800000100
+        },
+        {
+          "do": "abandon",
+          "expect": {
+            "ok": true
+          }
+        },
+        {
+          "cards": [
+            {
+              "alias": "alpha",
+              "description": "first description"
+            }
+          ],
+          "do": "boot",
+          "expect": {
+            "epoch": 1800000200,
+            "row": {
+              "epoch": 1800000200,
+              "kids": [
+                "K1"
+              ]
+            },
+            "signed_by": [
+              "K1"
+            ],
+            "starts": true
+          },
+          "now": 1800000200
+        }
+      ]
+    },
+    {
+      "id": "broken-staged-key-wrong-curve",
+      "steps": [
+        {
+          "cards": [
+            {
+              "alias": "alpha",
+              "description": "first description"
+            }
+          ],
+          "do": "boot",
+          "expect": {
+            "epoch": 1800000000,
+            "row": {
+              "epoch": 1800000000,
+              "kids": [
+                "K1"
+              ]
+            },
+            "signed_by": [
+              "K1"
+            ],
+            "starts": true
+          },
+          "now": 1800000000
+        },
+        {
+          "do": "stage",
+          "expect": {
+            "ok": true
+          }
+        },
+        {
+          "do": "break_staged_key",
+          "expect": {},
+          "how": "wrong_curve"
+        },
+        {
+          "cards": [
+            {
+              "alias": "alpha",
+              "description": "first description"
+            }
+          ],
+          "do": "boot",
+          "expect": {
+            "epoch_file": "unchanged",
+            "starts": false
+          },
+          "now": 1800000100
+        },
+        {
+          "do": "abandon",
+          "expect": {
+            "ok": true
+          }
+        },
+        {
+          "cards": [
+            {
+              "alias": "alpha",
+              "description": "first description"
+            }
+          ],
+          "do": "boot",
+          "expect": {
+            "epoch": 1800000200,
+            "row": {
+              "epoch": 1800000200,
+              "kids": [
+                "K1"
+              ]
+            },
+            "signed_by": [
+              "K1"
+            ],
+            "starts": true
+          },
+          "now": 1800000200
+        }
+      ]
+    }
+  ]
+}
