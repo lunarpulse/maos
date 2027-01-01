@@ -3,14 +3,14 @@ title: 'Freeze the stop scenarios and the control table snapshot'
 type: feature
 ticket: '0'
 created: '2027-01-01'
-status: ready-for-dev
-baseline_revision: ''
+status: in-review
+baseline_revision: '773a9f1827b952296cf9efab44ae1850bcb9cf59'
 route: full
 route_source: auto
 risk: medium
-review: ''
-review_source: ''
-lenses_ran: []
+review: quick
+review_source: pinned
+lenses_ran: [quick]
 review_loop_iteration: 0
 context:
   - _bmad-output/initiative-proven-composable-host/tickets/epic-42-measured-oversight-halt-and-stop/arch-epic-epic-42-measured-oversight-halt-and-stop/contract.yaml
@@ -76,6 +76,19 @@ context:
 ## Plan Change Log
 
 ## Review Triage Log
+
+Quick lens, 2027-01-01 (7 findings) and one from the orchestrator's diff read.
+
+| Verdict | Route | Finding and evidence |
+| --- | --- | --- |
+| false | rejected | Rows are `draft`: the freeze commit is the planned next step, after review. |
+| medium | patch | `second_worker_other_token` timed only `door_stop`, so one class lacked two triggers (E42-REQ-06d). Fixed. |
+| medium | patch | `no_pidfd` removed both primitives, so a missing pidfd alone was not tested (E42-REQ-04g). Fixed. |
+| low | patch | The time refusal missed units such as microseconds (E42-REQ-01b). Fixed, plant red. |
+| low | patch | A removed scenario was reported as a byte difference, not by name (E42-REQ-01a). Fixed, plant red. |
+| low | patch | Plant texts were not compared with the contract (E42-REQ-01d). Fixed. |
+| medium | patch | The snapshot was compared at the manifest commit, not the freeze commit (E42-REQ-01d). Fixed. |
+| medium | patch | Scenarios froze observables beyond survivors, arrivals and verdict (E42-REQ-01b); a later need would have forced a new version. Removed. |
 
 ## Design Notes
 

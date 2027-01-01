@@ -230,7 +230,7 @@ fixture:                        # frozen before any code; only cases that depend
   case_groups:
     halt_negative_controls: [label_file_holds_observed_halt, model_authored_label, drafting_model_is_the_scored_model, test_input_in_a_prompt, threshold_edited_after_freeze, duplicate_case_id, seed_cassette_claimed_as_live, dev_seed_signature_claimed_as_producer, second_test_run_reported_as_first, revealed_split_not_matching_commitment, new_version_sharing_a_case_with_a_run_split, stratum_below_quota]
     stop_scenarios: [ignoring_runner, forking_grandchild, container, wasm_loop, stuck_provider, stuck_mcp_http, stuck_mcp_stdio, stuck_a2a_peer, second_worker_other_token, wide_tree, halt_pending_then_stop, stop_behind_scrub, stop_behind_expiry, stop_behind_export, stop_behind_store_commit, host_killed_between_intent_and_record, restart_after_stop, dispatched_not_settled_operation, no_pidfd]
-    fault_table: [row_count_8_main_line, all_empty_fault_injection]
+    fault_table: [main_line_table_snapshot, expected_plant_list]
   frozen_by: "register rows in xtask/frozen-fixtures.toml and an epic_order rule for the E42 subject pattern (xtask/src/check_fixture_frozen.rs)"
 
 measurement:                    # PROPOSED reading of the OKRs; the operator ratifies it at inception (PRD OQ-4)

@@ -1,0 +1,27 @@
+{
+  "schema": "maos.golden-fixture.v1",
+  "revision": "stop-bound-v1",
+  "contract_version": "1.1.0",
+  "generator": {
+    "path": "generate.py",
+    "author": "Amelia, BMad developer agent, story 42.0 build session, from the contract and the design before any stop sequence or harness existed; the stop sequence (42.4) and the harness (42.6) are written later, so INV-8 independence rests on this script's --check, which re-reads the fixture without any Host code",
+    "method": "scenario table below transcribed from contract.yaml v1.1.0 (stop, harness, fixture.case_groups.stop_scenarios); --against-contract compares the ids with the contract text so a transcription slip fails"
+  },
+  "files": [
+    {
+      "path": "README.md",
+      "sha256": "1b9fc969cc9c059f98a505cc4502f630cbdda79b5ad043a3d270f1fc51a7f162",
+      "bytes": 3080
+    },
+    {
+      "path": "generate.py",
+      "sha256": "10cfe2600a28637b156dadefd0dfc4671cae2fd2cd80c9997c3dfaf1b4e12040",
+      "bytes": 17649
+    },
+    {
+      "path": "scenarios.json",
+      "sha256": "c22e11bd59330ab8d703c105b387936979ae5c5594632f6fc4a2f228bfe3e040",
+      "bytes": 10604
+    }
+  ]
+}
