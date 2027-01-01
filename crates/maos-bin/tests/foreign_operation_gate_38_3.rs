@@ -236,3 +236,54 @@ fn a_held_request_keeps_its_identity_through_a_stop() {
     assert!(last.1["operation_id"].is_string(), "{rows:?}");
     rig.stop();
 }
+
+/// A stop that arrives while the departure is being recorded: the request did not leave, and its last row is the refusal
+/// that names it, not a guess.
+#[test]
+fn a_request_stopped_as_its_departure_is_recorded_is_refused_not_ambiguous() {
+    use maos_bin::egress::worker_outbound_over;
+    use maos_domain::outbound::OutboundPolicy;
+    use maos_domain::outbound_declaration::{Declarations, Scheme};
+    use maos_egress::{Operation, OperationGate};
+    let rig = Rig::new(&Case::default());
+    let addresses = worker_outbound_over(
+        OutboundPolicy::strict().allow_loopback_http(),
+        &Declarations::parse(&format!("worker_egress=http://{}", rig.destination)).unwrap(),
+    )
+    .vet(Scheme::Http, &rig.destination.host, rig.destination.port)
+    .unwrap();
+    let stopping = std::sync::atomic::AtomicBool::new(false);
+    let operation = Operation {
+        method: "GET",
+        destination: &rig.destination,
+        scheme: "http",
+        addresses: &addresses,
+        head: b"GET /x HTTP/1.1\r\n",
+        credentialed: false,
+        body: b"",
+        path_len: 2,
+        stopping: &stopping,
+    };
+    let arrival = rig.gate.arrival();
+    let permit = rig.gate.decide(&operation, arrival).expect("decided");
+    rig.slow_departures();
+    std::thread::scope(|scope| {
+        let dispatched = scope.spawn(|| rig.gate.dispatch(&permit));
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        rig.live.store(false, std::sync::atomic::Ordering::Release);
+        assert_eq!(dispatched.join().unwrap(), Err("foreign_run_not_live"));
+    });
+    // The stop looks at what is open before the proxy has recorded the refusal.
+    assert!(rig.gate.abandon());
+    rig.gate
+        .refused(Some(permit.seq()), arrival, "foreign_run_not_live", 403)
+        .unwrap();
+    let rows = rig.rows();
+    let states: Vec<&str> = rows
+        .iter()
+        .map(|(intent, _)| intent.rsplit(':').next().unwrap())
+        .collect();
+    assert_eq!(states, ["decided", "dispatched", "refused"]);
+    assert_eq!(rows[2].1["operation_id"], rows[0].1["operation_id"]);
+    rig.stop();
+}

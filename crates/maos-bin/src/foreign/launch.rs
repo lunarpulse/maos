@@ -80,6 +80,8 @@ impl Placement {
 
 /// What the running Host gives one launch.
 pub struct LaunchDeps<'a> {
+    /// Whom the run works for from its first moment; its runner gives it to each task in turn.
+    pub task: super::operation_gate::TaskCell,
     pub egress: &'a EgressHandle,
     pub log: Arc<TransparencyLogAdapter>,
     pub policy: Arc<PolicyTable>,
@@ -509,7 +511,7 @@ pub fn launch_with(
             domain: destination.host.clone(),
         })
         .collect();
-    let task = super::operation_gate::TaskCell::default();
+    let task = deps.task;
     let sequence = Arc::<AtomicU64>::default();
     let host_gate = Arc::new(HostGate::new(RunAuthority {
         task: Arc::clone(&task),

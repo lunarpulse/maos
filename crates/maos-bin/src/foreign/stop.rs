@@ -177,7 +177,10 @@ impl RunControl {
             }
             self.gone.store(true, Ordering::Release);
         }
-        if !self.recorded.load(Ordering::Acquire) {
+        if self.recorded.load(Ordering::Acquire) {
+            // A row its own thread could not write after the run was called stopped.
+            let _ = self.gate.abandon();
+        } else {
             let recorded = (0..RECORD_TRIES).any(|attempt| {
                 if attempt > 0 {
                     std::thread::sleep(RECORD_PAUSE);

@@ -387,6 +387,8 @@ fn serve(
         }
     };
     let deps = LaunchDeps {
+        // An agent that asks for anything before its first task asks for nobody.
+        task: Arc::new(parking_lot::Mutex::new(Owner::Nobody)),
         egress: &host.egress,
         log: Arc::clone(&host.log),
         policy: Arc::clone(&host.policy),

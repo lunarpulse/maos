@@ -224,6 +224,7 @@ impl Case {
         let mut runtime = self.host.stub();
         runtime.path = self.runtime.clone();
         let deps = LaunchDeps {
+            task: Default::default(),
             egress: &self.egress,
             log: Arc::clone(&self.log),
             policy,
@@ -862,9 +863,26 @@ fn direct_files_case() {
         changed(&mut acp.host, "fenced", &|| control.fence_gate()),
         FileError::Refused(CODE_RUN_NOT_LIVE)
     );
+    // A row the run's own thread could not write once the run was called stopped is written at its last stop.
+    assert!(control.stop("operator"));
+    refuse_rows("refused");
+    let reply = acp
+        .host
+        .file(1, "fs/read_text_file", &json!({ "path": "/x" }));
+    assert!(
+        matches!(
+            reply,
+            FileReply::Done(Err(FileError::Ends(CODE_LOG_UNAVAILABLE)))
+        ),
+        "{reply:?}"
+    );
+    take_rows();
+    let before = case.rows().len();
     drop(acp);
     assert!(run.stop());
     let rows = case.rows();
+    assert_eq!(rows.len(), before + 1);
+    assert!(rows.last().unwrap().0.ends_with(":refused"));
     let at = |end: &str| rows.iter().position(|(intent, _)| intent.ends_with(end));
     assert!(at(&settled).expect("the outcome is recorded") < at(":stopped").expect("stopped"));
 }
@@ -1084,7 +1102,9 @@ case $line in
 [ -n "$late" ] && { late=; p=${OPENAI_BASE_URL#http://127.0.0.1:}; p=${p%/v1}
 exec 3<>/dev/tcp/127.0.0.1/$p; printf 'GET /v1/models HTTP/1.1\r\nHost: x\r\n\r\n' >&3; head -n 1 <&3 >/dev/null; exec 3>&-; }
 r $id '{}' ;;
-*'"method":"session/cancel"'*) r $turn '{"stopReason":"cancelled"}' ;;
+*'"method":"session/cancel"'*) [ -n "$defy" ] && { defy=; p=${OPENAI_BASE_URL#http://127.0.0.1:}; p=${p%/v1}
+exec 3<>/dev/tcp/127.0.0.1/$p; printf 'GET /v1/models HTTP/1.1\r\nHost: x\r\n\r\n' >&3; head -n 1 <&3 >/dev/null; exec 3>&-; }
+r $turn '{"stopReason":"cancelled"}' ;;
 *'"method":"session/prompt"'*) turn=$id
 case $line in
 *want-post*) p=${OPENAI_BASE_URL:-$ANTHROPIC_BASE_URL}; p=${p#http://127.0.0.1:}; p=${p%/v1}
@@ -1114,6 +1134,7 @@ r $id '{"stopReason":"end_turn"}' ;;
 *want-novel*) r $id '{"stopReason":"something_new"}' ;;
 *want-cancel*) r $id '{"stopReason":"cancelled"}' ;;
 *want-error*) printf '{"jsonrpc":"2.0","id":%s,"error":{"code":-32603,"message":"secret detail"}}\n' $id ;;
+*want-defy*) defy=1 ;;
 *want-slow*) ;;
 *want-exit*) exit 0 ;;
 *) say "INPUT_REQUIRED FAILED in s$s"; r $id '{"stopReason":"end_turn"}' ;;
@@ -1570,4 +1591,42 @@ fn family_case() {
         assert_eq!(keyed, [format!("{header}{HOST_KEY}")], "{sent}");
         runner.stop();
     }
+}
+
+/// A turn that was cancelled, or has not come, is nobody's: a request the agent makes then is never sent.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_request_after_a_cancel_or_before_the_first_task_is_nobodys() {
+    tokio::task::spawn_blocking(nobodys_case).await.unwrap();
+}
+
+fn nobodys_case() {
+    maos_kernel_core::capability::cap_tokens::init_monotonic_base();
+    let outside = |case: &Case| {
+        assert!(case.seen.lock().unwrap().is_empty(), "the request was sent");
+        let rows: Vec<String> = case
+            .rows()
+            .into_iter()
+            .filter(|(intent, _)| intent.contains(".op."))
+            .map(|(_, payload)| payload)
+            .collect();
+        assert_eq!(rows.len(), 1, "{rows:?}");
+        assert!(rows[0].contains("foreign_outside_task"), "{rows:?}");
+    };
+    let case = Case::of(TASK_AGENT);
+    let runner = case.runner(&case.foreign_host(), Duration::from_millis(300));
+    assert_eq!(attempt(&runner, "want-defy").2, Err("deadline_exceeded"));
+    outside(&case);
+    runner.stop();
+
+    let eager = TASK_AGENT.replace(
+        "*'\"method\":\"initialize\"'*) r",
+        "*'\"method\":\"initialize\"'*) p=${OPENAI_BASE_URL#http://127.0.0.1:}; p=${p%/v1}\n\
+         exec 3<>/dev/tcp/127.0.0.1/$p; printf 'GET /v1/models HTTP/1.1\\r\\nHost: x\\r\\n\\r\\n' >&3\n\
+         head -n 1 <&3 >/dev/null; exec 3>&-; r",
+    );
+    assert_ne!(eager, TASK_AGENT);
+    let case = Case::of(&eager);
+    let runner = case.runner(&case.foreign_host(), Duration::from_secs(20));
+    outside(&case);
+    runner.stop();
 }

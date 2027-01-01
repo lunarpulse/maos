@@ -628,10 +628,11 @@ impl OperationGate for HostGate {
         self.live()?;
         self.row(permit.seq(), "dispatched", decided.fields())
             .map_err(|_| CODE_LOG_UNAVAILABLE)?;
-        decided.dispatched = true;
-        // A turn, a halt or a stop that moved while the row was being written still holds the request back.
-        self.same_turn(turn)?;
-        self.live()
+        // A turn, a halt or a stop that moved while the row was being written still holds the request back: it has not
+        // left, and its refusal is its last row.
+        let moved = self.same_turn(turn).and_then(|()| self.live());
+        decided.dispatched = moved.is_ok();
+        moved
     }
 
     fn still(&self, permit: &Permit) -> Result<(), &'static str> {

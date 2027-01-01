@@ -377,8 +377,13 @@ impl AcpHost for RunHost {
     }
 
     fn invalidate_holds(&mut self) {
-        // Every hold of the run's gate belongs to a turn and dies when it moves on.
-        self.turn.fetch_add(1, Ordering::AcqRel);
+        // Every hold of the run's gate belongs to a turn and dies when it moves on. What the agent sends after that, a
+        // cancel it ignores included, is no task's.
+        super::operation_gate::hand_to(
+            &self.task,
+            &self.turn,
+            super::operation_gate::Owner::Nobody,
+        );
         self.asked.clear();
         for seq in std::mem::take(&mut self.writes).into_keys() {
             let _ = self.refused(seq, "fs_write", CODE_HOLD_INVALIDATED);

@@ -304,6 +304,19 @@ impl Rig {
         reply
     }
 
+    /// Make the log take its time with every departure row.
+    pub fn slow_departures(&self) {
+        rusqlite::Connection::open(&self.log_path)
+            .unwrap()
+            .execute_batch(
+                "CREATE VIEW slow AS WITH RECURSIVE c(x) AS
+                   (SELECT 1 UNION ALL SELECT x + 1 FROM c WHERE x < 6000000) SELECT count(*) AS n FROM c;
+                 CREATE TRIGGER slow_rows BEFORE INSERT ON transparency_log
+                 WHEN NEW.intent LIKE '%:dispatched' BEGIN SELECT n FROM slow; END;",
+            )
+            .unwrap();
+    }
+
     /// Make the log refuse every new row, or take them again.
     pub fn refuse_rows(&self, refuse: bool) {
         rusqlite::Connection::open(&self.log_path)
