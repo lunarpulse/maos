@@ -538,6 +538,9 @@ pub struct UninstallOutcome {
 /// under the D-19-2-14 C fallback).
 pub type WorkerFreezeHook =
     Arc<dyn Fn(u32, bool) -> Option<Result<(), &'static str>> + Send + Sync>;
+/// Story 38.9 — stop the foreign run of an unloaded pid: `None` when it had none, else whether its container is
+/// confirmed gone.
+pub type ForeignStop = Arc<dyn Fn(u32) -> Option<bool> + Send + Sync>;
 /// Story 19-2 (D-19-2-16 A leg 3) — stop the Worker whose binding recorded
 /// this spawn token; returns its spirit id, `None` when none did.
 pub type WorkerRevokeStopHook =
@@ -663,6 +666,8 @@ struct DoorInner {
     spirit_locks: SpiritCommandLocks,
     command_tasks: Mutex<Vec<tokio::task::JoinHandle<()>>>,
     post_unload_stop: Mutex<Option<Arc<dyn Fn(u32) + Send + Sync>>>,
+    /// Stops the foreign run of an unloaded pid: `None` when it had none, else whether its container is gone.
+    foreign_stop: std::sync::OnceLock<ForeignStop>,
     worker_freeze: Mutex<Option<WorkerFreezeHook>>,
     worker_revoke_stop: Mutex<Option<WorkerRevokeStopHook>>,
     forget_pump: Mutex<Option<std::sync::Weak<crate::hook_pump::HookPump>>>,
@@ -907,6 +912,7 @@ impl OperatorDoor {
             spirit_locks: SpiritCommandLocks::default(),
             command_tasks: Mutex::new(Vec::new()),
             post_unload_stop: Mutex::new(None),
+            foreign_stop: std::sync::OnceLock::new(),
             worker_freeze: Mutex::new(None),
             worker_revoke_stop: Mutex::new(None),
             forget_pump: Mutex::default(),
@@ -1062,6 +1068,10 @@ impl OperatorDoor {
     pub fn output_markers(&self) -> Arc<maos_kernel_core::halt::OutputMarkerRegistry> {
         Arc::clone(&self.0.output_markers)
     }
+    /// Install what stops the foreign run of an unloaded Spirit (Story 38.9): the unload answers after it.
+    pub fn set_foreign_stop(&self, stop: ForeignStop) {
+        let _ = self.0.foreign_stop.set(stop);
+    }
     /// Install the root's idempotent post-unload binding stop.
     pub fn set_post_unload_stop(&self, stop: Arc<dyn Fn(u32) + Send + Sync>) {
         *self
@@ -1105,7 +1115,8 @@ impl DoorInner {
     /// AC4.6: stop the unloaded Worker's binding through the root registry,
     /// whatever the hook did. The bounded CID teardown is blocking runtime I/O,
     /// so it runs off the async worker and completes before the response.
-    async fn stop_worker_after_unload(&self, pid: u32) {
+    /// `false`: a foreign run of the Spirit is stopped but its container is not confirmed gone.
+    async fn stop_worker_after_unload(&self, pid: u32) -> bool {
         let stop = self
             .post_unload_stop
             .lock()
@@ -1113,6 +1124,21 @@ impl DoorInner {
             .clone();
         if let Some(stop) = stop {
             let _ = tokio::task::spawn_blocking(move || stop(pid)).await;
+        }
+        match self.foreign_stop.get().cloned() {
+            Some(stop) => tokio::task::spawn_blocking(move || stop(pid))
+                .await
+                .is_ok_and(|gone| gone != Some(false)),
+            None => true,
+        }
+    }
+
+    fn foreign_unconfirmed(spirit_id: &str) -> OperatorOutcome {
+        OperatorOutcome::Failed {
+            code: "foreign_container_unconfirmed".into(),
+            detail: format!(
+                "spirit '{spirit_id}' is unloaded and may send nothing, but its container is not confirmed gone"
+            ),
         }
     }
     /// Story 19-2 (D-19-2-14 A) — the root's Worker freeze/thaw, off the
@@ -1632,8 +1658,9 @@ impl DoorInner {
                 }
             }
         }
+        let mut foreign_gone = true;
         if verb == "unload" {
-            self.stop_worker_after_unload(pid).await;
+            foreign_gone = self.stop_worker_after_unload(pid).await;
         }
         if let Err(error) = transitioned {
             return match &error {
@@ -1686,6 +1713,10 @@ impl DoorInner {
                 code: "approval_log_failed".into(),
                 detail: error.to_string(),
             };
+        }
+
+        if !foreign_gone {
+            return Self::foreign_unconfirmed(spirit_id);
         }
 
         let lifecycle_state = self
@@ -2348,7 +2379,7 @@ impl DoorInner {
             .then(|| self.private_ops.hold_hosted_sessions())
             .flatten();
         let unloaded = self.scheduler.unload(pid).await;
-        self.stop_worker_after_unload(pid).await;
+        let foreign_gone = self.stop_worker_after_unload(pid).await;
         if let Err(error) = unloaded {
             return OperatorOutcome::Failed {
                 code: "unload_failed".into(),
@@ -2356,6 +2387,9 @@ impl DoorInner {
             };
         }
         self.private_ops.forget_promotion_set(spirit_id, pid);
+        if !foreign_gone {
+            return Self::foreign_unconfirmed(spirit_id);
+        }
         let target_origin = spawned.then_some(target_origin);
         let (outcome, journal, result) = match self
             .admit_and_start(
@@ -2621,7 +2655,7 @@ impl DoorInner {
             .map(|(id, _)| id.as_str().to_owned())
             .collect();
         let transitioned = self.scheduler.unload(pid).await;
-        self.stop_worker_after_unload(pid).await;
+        let foreign_gone = self.stop_worker_after_unload(pid).await;
         if let Err(error) = transitioned {
             return OperatorOutcome::Failed {
                 code: "unload_failed".into(),
@@ -2629,6 +2663,9 @@ impl DoorInner {
             };
         }
         self.private_ops.forget_promotion_set(spirit_id, pid);
+        if !foreign_gone {
+            return Self::foreign_unconfirmed(spirit_id);
+        }
         let halts_after = self
             .halt_registry
             .halt_metadata_for_spirit(pid, 0)

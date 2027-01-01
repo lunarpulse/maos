@@ -2048,10 +2048,15 @@ async fn admit_inner(
 /// `(Loaded, Unloaded)` — before it, `scheduler.unload` on a never-started
 /// Spirit returned `InvalidStateTransition` and the SCB leaked permanently,
 /// burning the `spirit_id` for the lifetime of the daemon.
-/// A foreign Spirit has no code in this process: its pid is what the Host's grants, halts and approvals name.
-struct ForeignSpirit;
+/// A foreign Spirit has no code in this process: its pid is what the Host's grants, halts and approvals name. However
+/// it is unloaded (the operator, a revocation list, a shutdown), its run may send nothing more.
+struct ForeignSpirit(Arc<crate::foreign::stop::SpiritTie>);
 
-impl maos_spirit_abi::lifecycle::Spirit for ForeignSpirit {}
+impl maos_spirit_abi::lifecycle::Spirit for ForeignSpirit {
+    fn on_unload(&self, _ctx: &mut maos_spirit_abi::ctx::Ctx) {
+        self.0.unloaded();
+    }
+}
 
 /// Story 38.5 — give an accepted foreign member its pid. The launch gate list already judged it; nothing of its
 /// manifest reaches the in-process admission of a Spirit's sections.
@@ -2063,6 +2068,7 @@ pub(crate) async fn admit_foreign(
     spirit_id: &str,
     version: &str,
     boot_nonce: u64,
+    tie: Arc<crate::foreign::stop::SpiritTie>,
 ) -> Result<u32, AdmissionRefusal> {
     let load = |error: maos_domain::lifecycle::LifecycleError| AdmissionRefusal::Load {
         detail: error.to_string(),
@@ -2072,7 +2078,7 @@ pub(crate) async fn admit_foreign(
         .load(
             spirit_id,
             maos_kernel_core::scheduler::control_block::SpiritManifestBundle::default(),
-            ForeignSpirit,
+            ForeignSpirit(tie),
             boot_nonce,
         )
         .await

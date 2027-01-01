@@ -141,14 +141,14 @@ enum Standing {
 
 impl HostGate {
     /// At a stop: an operation that left and has not ended is `ambiguous` — it may have had its effect, it is never
-    /// sent again and nothing says it was taken back. Whatever the proxy reports afterwards is not recorded.
-    pub fn abandon(&self) {
-        let open = std::mem::take(&mut *self.open());
-        for (seq, decided) in open {
-            if decided.dispatched {
-                let _ = self.row(seq, "ambiguous", decided.fields());
-            }
-        }
+    /// sent again and nothing says it was taken back. `false`: the log refused a row; that operation stays open, so a
+    /// later call records it.
+    #[must_use]
+    pub fn abandon(&self) -> bool {
+        self.open().retain(|seq, decided| {
+            decided.dispatched && self.row(*seq, "ambiguous", decided.fields()).is_err()
+        });
+        self.open().is_empty()
     }
 
     #[must_use]
@@ -546,7 +546,12 @@ impl OperationGate for HostGate {
         if state == "refused" {
             fields["code"] = CODE_RUN_NOT_LIVE.into();
         }
-        self.row(permit.seq(), state, fields)
+        let recorded = self.row(permit.seq(), state, fields);
+        if recorded.is_err() {
+            // Its end is not in the log: the stop of the run records it as ambiguous.
+            self.open().insert(permit.seq(), decided);
+        }
+        recorded
     }
 
     fn refused(&self, seq: Option<u64>, reason: &'static str, status: u16) -> io::Result<()> {

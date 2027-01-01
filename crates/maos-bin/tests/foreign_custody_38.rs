@@ -1,0 +1,264 @@
+#![cfg(all(target_os = "linux", feature = "network"))]
+
+//! Stories 38.5, 38.9 and 38.11 — who still holds a foreign run: an unload by any route ends it, a run whose stream is
+//! lost is torn down while idle, and a container that may exist is never taken for one that does not.
+
+#[path = "support/foreign_38_2.rs"]
+mod foreign;
+#[path = "support/foreign_host_38.rs"]
+mod rig;
+#[path = "support/foreign_root_38.rs"]
+mod root;
+
+use std::os::unix::net::UnixStream;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use maos_bin::directed_task::{DirectedTasks, TaskLimits, TaskState};
+use maos_bin::foreign::boot::ForeignHost;
+use maos_bin::foreign::session::Session;
+use maos_bin::installed_spirits::InstalledSpirits;
+use maos_foreign_shim::wire::{self, Ack, Wire};
+
+use root::{finished, operator_actor, stub_spawn, task_store, Journal, Root};
+
+fn until(what: &str, within: Duration, done: impl Fn() -> bool) {
+    let by = Instant::now() + within;
+    while !done() {
+        assert!(Instant::now() < by, "{what}");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// The rows of the foreign runs whose intent ends in `:<state>`.
+fn rows(root: &Root, state: &str) -> usize {
+    root.log
+        .query_frames(Default::default())
+        .unwrap()
+        .iter()
+        .filter(|row| {
+            row.intent.starts_with("foreign.") && row.intent.ends_with(&format!(":{state}"))
+        })
+        .count()
+}
+
+struct Booted {
+    root: Root,
+    host: ForeignHost,
+    tasks: Arc<DirectedTasks>,
+    spirits: InstalledSpirits,
+    _store: tempfile::TempDir,
+}
+
+impl Booted {
+    async fn new(edit: impl FnOnce(&Root, &mut ForeignHost)) -> Self {
+        let root = Root::new();
+        let mut host = root.host(stub_spawn(&root.rig.path("")));
+        edit(&root, &mut host);
+        let (store_dir, store) = task_store();
+        let tasks = DirectedTasks::new(Arc::new(Journal::default()), store, TaskLimits::default());
+        let spirits = root.boot(&host, &tasks).await;
+        Self {
+            root,
+            host,
+            tasks,
+            spirits,
+            _store: store_dir,
+        }
+    }
+
+    fn container(&self, file: &str) -> std::path::PathBuf {
+        self.root.rig.path("container").join(file)
+    }
+
+    fn ask(&self, text: &str) -> String {
+        self.tasks
+            .accept(&operator_actor(), "agent", text, None, None)
+            .unwrap()
+            .task_id
+    }
+
+    fn ended(&self, task: &str) -> TaskState {
+        finished(&self.tasks, task).state
+    }
+
+    /// No run, container, lease or directory of the agent is left.
+    fn nothing_left(&self) {
+        assert!(!self.container("exists").exists(), "the container is gone");
+        assert!(!self.container("running").exists());
+        assert_eq!(rows(&self.root, "stopped"), 1);
+        until(
+            "the run directory is removed",
+            Duration::from_secs(5),
+            || {
+                std::fs::read_dir(self.root.state_root.path())
+                    .unwrap()
+                    .next()
+                    .is_none()
+            },
+        );
+    }
+}
+
+/// R9.02: the scheduler's own unload, which every route ends in, and the verdict the operator's unload waits for.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_unload_ends_the_run_in_the_middle_of_a_prompt() {
+    for asked_by_the_door in [false, true] {
+        let booted = Booted::new(|_, _| {}).await;
+        let pid = booted.root.world.scheduler.resolve_pid("agent").unwrap();
+        let task = booted.ask("want-slow");
+        until("the prompt is sent", Duration::from_secs(10), || {
+            rows(&booted.root, "acp.prompt_sent") == 1
+        });
+        booted.root.world.scheduler.unload(pid).await.unwrap();
+        if asked_by_the_door {
+            let runs = Arc::clone(&booted.host.runs);
+            let gone = tokio::task::spawn_blocking(move || runs.stop_pid(pid, "spirit_unloaded"))
+                .await
+                .unwrap();
+            assert_eq!(gone, Some(true));
+            assert!(
+                !booted.container("exists").exists(),
+                "gone when the unload answers"
+            );
+        }
+        tokio::task::block_in_place(|| {
+            assert_eq!(booted.ended(&task), TaskState::Failed);
+            until("the run is stopped", Duration::from_secs(10), || {
+                rows(&booted.root, "stopped") == 1
+            });
+            booted.nothing_left();
+        });
+        assert_eq!(
+            booted.host.runs.stop_pid(pid, "again"),
+            None,
+            "nothing registered"
+        );
+        booted.spirits.join().await;
+    }
+}
+
+/// A shim that dies between two tasks: the lease, the files and the container go then, not when the Host stops.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_stream_lost_while_idle_tears_the_run_down() {
+    let booted = Booted::new(|_, _| {}).await;
+    tokio::task::block_in_place(|| {
+        let first = booted.ask("say it");
+        assert_eq!(booted.ended(&first), TaskState::Completed);
+        let shim = std::fs::read_to_string(booted.container("running")).unwrap();
+        let killed = std::process::Command::new("kill")
+            .args(["-9", shim.trim()])
+            .status()
+            .unwrap();
+        assert!(killed.success());
+        until("the run is stopped", Duration::from_secs(10), || {
+            rows(&booted.root, "stopped") == 1
+        });
+        booted.nothing_left();
+        let later = booted.ask("say it");
+        assert_eq!(booted.ended(&later), TaskState::Failed);
+    });
+    booted.spirits.join().await;
+}
+
+/// `create` failed after the runtime made the container: the refusal says so, the lease stays with the Host, and the
+/// next start removes the container by the name written before it could exist.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_create_without_a_receipt_is_not_taken_for_no_container() {
+    let booted = Booted::new(|root, _| {
+        std::fs::write(root.rig.path("container/no-receipt"), "").unwrap();
+    })
+    .await;
+    assert!(booted.spirits.refusal_code("agent").is_some());
+    assert!(booted.container("exists").exists());
+    let kept: Vec<_> = std::fs::read_dir(booted.root.state_root.path())
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .collect();
+    assert_eq!(kept.len(), 1, "the directory that names it stays");
+    let name = std::fs::read_to_string(kept[0].join("owner")).unwrap();
+
+    std::fs::remove_file(booted.container("no-receipt")).unwrap();
+    let again = booted.root.boot(&booted.host, &booted.tasks).await;
+    assert_eq!(again.refusal_code("agent"), None);
+    assert!(!kept[0].exists());
+    let calls = std::fs::read_to_string(booted.container("calls")).unwrap();
+    assert!(
+        calls.contains(&format!("rm --force --volumes {name}")),
+        "{calls}"
+    );
+    again.join().await;
+    booted.spirits.join().await;
+}
+
+/// What an earlier Host process left: removed before anything new starts, and while it cannot be, nothing starts.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_container_of_an_ended_host_is_gone_before_a_new_run_starts() {
+    let leave = |root: &Root, name: &str| {
+        let left = root.state_root.path().join("left");
+        std::fs::create_dir(&left).unwrap();
+        std::fs::write(left.join("owner"), name).unwrap();
+        std::fs::write(root.rig.path("container/exists"), "").unwrap();
+    };
+    let name = "maos-foreign-run-0123456789abcdef";
+    let stuck = Booted::new(|root, _| {
+        leave(root, name);
+        std::fs::write(root.rig.path("container/rm-fails"), "").unwrap();
+    })
+    .await;
+    assert_eq!(
+        stuck.spirits.refusal_code("agent").as_deref(),
+        Some("foreign_container_residue")
+    );
+    let calls = std::fs::read_to_string(stuck.container("calls")).unwrap();
+    assert!(!calls.contains("create"), "{calls}");
+
+    std::fs::remove_file(stuck.container("rm-fails")).unwrap();
+    let clear = stuck.root.boot(&stuck.host, &stuck.tasks).await;
+    assert_eq!(clear.refusal_code("agent"), None);
+    assert!(!stuck.root.state_root.path().join("left").exists());
+    clear.join().await;
+    stuck.spirits.join().await;
+}
+
+/// The end of the stream is noticed although nobody takes the agent's messages.
+#[test]
+fn a_full_queue_does_not_hide_a_lost_stream() {
+    let (host, mut shim) = UnixStream::pair().unwrap();
+    let lost = Arc::new(AtomicBool::new(false));
+    let seen = Arc::clone(&lost);
+    let talking = std::thread::spawn(move || {
+        wire::write_frame(&mut shim, wire::HELLO, b"nonce").unwrap();
+        let _ = wire::read_frame(&mut shim).unwrap();
+        wire::write_frame(&mut shim, wire::AGENT_ERR_COUNT, &[0; 16]).unwrap();
+        for _ in 0..200 {
+            if wire::write_frame(&mut shim, wire::AGENT_OUT, b"{}").is_err() {
+                break;
+            }
+        }
+    });
+    let ack = Ack {
+        bearer: String::new(),
+        provider: String::new(),
+        listen: String::new(),
+        roots_base: String::new(),
+        roots: Vec::new(),
+        env: Vec::new(),
+        command: Vec::new(),
+        wire: Wire::Lines,
+    };
+    let _session = Session::open(
+        host,
+        "nonce",
+        &ack,
+        Instant::now() + Duration::from_secs(5),
+        move || seen.store(true, Ordering::Release),
+    )
+    .map_err(|refusal| refusal.detail)
+    .unwrap();
+    talking.join().unwrap();
+    until("the loss is noticed", Duration::from_secs(8), || {
+        lost.load(Ordering::Acquire)
+    });
+}

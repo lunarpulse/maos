@@ -376,6 +376,11 @@ impl WorkerEgress {
         Arc::new(move || retain_unconfirmed(&owner, pid))
     }
 
+    /// Keep the run's bearer good for `ttl` from now.
+    pub fn renew(&self, ttl: Duration) {
+        let _ = self.owner.table.renew(self.pid, ttl);
+    }
+
     /// Close the proxy and every connection it holds, from whoever stops the run; [`Self::finish`] still releases
     /// the lease.
     pub fn stopper(&self) -> Arc<dyn Fn() + Send + Sync> {

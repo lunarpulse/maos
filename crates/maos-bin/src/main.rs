@@ -5515,6 +5515,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     );
     // Story 38.5 — what an accepted ACP member needs to run. Its proxy is the installed root's egress.
     #[cfg(all(feature = "network", unix))]
+    let foreign_runs = Arc::<maos_bin::foreign::stop::ForeignRuns>::default();
+    // Story 38.9 — the operator's unload answers only after the run of a foreign Spirit has been stopped.
+    #[cfg(all(feature = "network", unix))]
+    if let Some(door) = operator_door_port.as_ref() {
+        let runs = Arc::clone(&foreign_runs);
+        door.set_foreign_stop(Arc::new(move |pid| runs.stop_pid(pid, "spirit_unloaded")));
+    }
+    #[cfg(all(feature = "network", unix))]
     let foreign_host = match (foreign.as_ref(), installed_supervision.as_ref()) {
         (Some(deps), Some(root)) => match (deps.runtime.as_ref(), root.egress_handle()) {
             (Some(runtime), Some(egress)) => Some(
@@ -5549,7 +5557,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                         .chain(deps.grants.protected().iter().cloned())
                         .collect(),
                     placement: maos_bin::foreign::launch::Placement::container(),
-                    runs: Arc::default(),
+                    bearer_lifetime: maos_bin::foreign::launch::BEARER_LIFETIME,
+                    runs: Arc::clone(&foreign_runs),
                     spawn: maos_bin::foreign::boot::spawn_container(),
                 }
                 .configured(

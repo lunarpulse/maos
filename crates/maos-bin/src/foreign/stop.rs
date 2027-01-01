@@ -7,7 +7,7 @@
 
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 
 use maos_kernel_core::capability::cap_policy::PolicyTable;
@@ -17,10 +17,14 @@ use maos_kernel_core::security::sandbox::t3::child::ContainerTerminal;
 use super::operation_gate::HostGate;
 
 /// The longest the kill and the teardown may each take before the run is reported unconfirmed.
-const CUSTODY_BUDGET: Duration = Duration::from_secs(10);
+pub(super) const CUSTODY_BUDGET: Duration = Duration::from_secs(10);
 /// The longest the cancel hook gives the Host's own client to write `session/cancel` before the kill. It is not a
 /// wait for the agent.
 const CANCEL_WRITE: Duration = Duration::from_millis(250);
+
+/// How often and how far apart an outcome row the log refused is tried again within one stop.
+const RECORD_TRIES: u32 = 3;
+const RECORD_PAUSE: Duration = Duration::from_millis(100);
 
 /// What the run's protocol client and its stop hooks tell each other.
 #[derive(Debug, Default)]
@@ -50,8 +54,12 @@ pub struct RunControl {
     /// Closes the run's proxy and every connection it holds.
     pub(super) stop_proxy: Arc<dyn Fn() + Send + Sync>,
     pub(super) terminal: Arc<ContainerTerminal>,
-    /// Set once custody agreed the container is gone. An unconfirmed stop is tried again by the next caller.
-    stopped: Mutex<bool>,
+    /// One stop at a time. Read nothing under it: it is held across the kill and the teardown.
+    stopping: Mutex<()>,
+    /// Custody agreed the container is gone. An unconfirmed stop is tried again by the next caller.
+    gone: AtomicBool,
+    /// Every outcome row of the stop is in the log. Until then the next caller writes what is missing, and only that.
+    recorded: AtomicBool,
 }
 
 impl RunControl {
@@ -80,7 +88,9 @@ impl RunControl {
             revoke_bearer,
             stop_proxy,
             terminal,
-            stopped: Mutex::new(false),
+            stopping: Mutex::default(),
+            gone: AtomicBool::new(false),
+            recorded: AtomicBool::new(false),
         }
     }
 
@@ -111,7 +121,8 @@ impl RunControl {
         {
             std::thread::sleep(Duration::from_millis(5));
         }
-        self.gate.abandon();
+        // An outcome the log refuses now is kept and tried again once the container is gone.
+        let _ = self.gate.abandon();
         (self.stop_proxy)();
         self.signals.effects.try_lock_for(CUSTODY_BUDGET).is_some()
     }
@@ -129,26 +140,54 @@ impl RunControl {
             .is_ok()
     }
 
+    /// The run is over: its container is gone and the log says how its operations ended. Never waits for a stop in
+    /// progress.
     #[must_use]
     pub fn is_stopped(&self) -> bool {
-        *self.stopped.lock().unwrap_or_else(PoisonError::into_inner)
+        self.gone.load(Ordering::Acquire) && self.recorded.load(Ordering::Acquire)
     }
 
     /// Run the five hooks and say whether the container is verified gone. Once it is, later callers are only told
-    /// so.
+    /// so, after another try at any outcome row the log refused before.
     pub fn stop(&self, reason: &'static str) -> bool {
-        let mut stopped = self.stopped.lock().unwrap_or_else(PoisonError::into_inner);
-        if *stopped {
-            return true;
+        let _one = self.stopping.lock().unwrap_or_else(PoisonError::into_inner);
+        if !self.gone.load(Ordering::Acquire) {
+            self.fence_gate();
+            self.revoke_run_authority();
+            // A file being written when the stop came is finished before the run is called stopped.
+            let quiet = self.cancel_inflight();
+            self.terminate_process_tree();
+            if !(self.verify_terminated() && quiet) {
+                eprintln!(
+                    "maos: foreign run {}: its container is not verified gone",
+                    self.run_id
+                );
+                return false;
+            }
+            self.gone.store(true, Ordering::Release);
         }
-        self.fence_gate();
-        self.revoke_run_authority();
-        // A file being written when the stop came is finished before the run is called stopped.
-        let quiet = self.cancel_inflight();
-        self.terminate_process_tree();
-        let gone = self.verify_terminated() && quiet;
-        if gone {
-            let _ = self.log.try_insert_kernel_event_returning_id(
+        if !self.recorded.load(Ordering::Acquire) {
+            let recorded = (0..RECORD_TRIES).any(|attempt| {
+                if attempt > 0 {
+                    std::thread::sleep(RECORD_PAUSE);
+                }
+                // The ambiguous operations first: `stopped` says that nothing of the run is unsaid.
+                self.gate.abandon() && self.record_stopped(reason)
+            });
+            self.recorded.store(recorded, Ordering::Release);
+            if !recorded {
+                eprintln!(
+                    "maos: foreign run {}: stopped, but the log refused its outcome rows",
+                    self.run_id
+                );
+            }
+        }
+        true
+    }
+
+    fn record_stopped(&self, reason: &str) -> bool {
+        self.log
+            .try_insert_kernel_event_returning_id(
                 self.spirit_pid,
                 FrameKind::TelemetryEvent,
                 None,
@@ -156,15 +195,8 @@ impl RunControl {
                 serde_json::json!({ "run_id": self.run_id, "reason": reason })
                     .to_string()
                     .as_bytes(),
-            );
-        } else {
-            eprintln!(
-                "maos: foreign run {}: its container is not verified gone",
-                self.run_id
-            );
-        }
-        *stopped = gone;
-        gone
+            )
+            .is_ok()
     }
 }
 
@@ -182,19 +214,39 @@ impl ForeignRuns {
 
     /// Stop `run_id`: `None` when no such run is registered, else whether its container is verified gone.
     pub fn stop_foreign_run(&self, run_id: &str, reason: &'static str) -> Option<bool> {
-        let control = self
-            .0
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .get(run_id)
-            .cloned()?;
+        self.stop(reason, |control| control.run_id == run_id)
+    }
+
+    /// [`Self::stop_foreign_run`] for the run of the Spirit at `pid`: what the operator's unload calls.
+    pub fn stop_pid(&self, pid: u32, reason: &'static str) -> Option<bool> {
+        self.stop(reason, |control| control.spirit_pid == pid)
+    }
+
+    fn stop(&self, reason: &'static str, named: impl Fn(&RunControl) -> bool) -> Option<bool> {
+        let runs = || self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let control = runs().values().find(|control| named(control)).cloned()?;
         let gone = control.stop(reason);
-        if gone {
-            self.0
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .remove(run_id);
+        if control.is_stopped() {
+            runs().remove(&control.run_id);
         }
         Some(gone)
+    }
+}
+
+/// What ties a foreign run to the Spirit that stands for it in the scheduler: set once the run exists.
+#[derive(Default)]
+pub struct SpiritTie(OnceLock<Arc<RunControl>>);
+
+impl SpiritTie {
+    pub fn bind(&self, control: Arc<RunControl>) {
+        let _ = self.0.set(control);
+    }
+
+    /// The Spirit was unloaded, by whatever route: nothing more is sent for its run, and the run's own thread ends
+    /// it.
+    pub fn unloaded(&self) {
+        if let Some(control) = self.0.get() {
+            control.fence_gate();
+        }
     }
 }

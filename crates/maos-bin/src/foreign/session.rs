@@ -6,7 +6,7 @@ use std::io::{self, Write};
 use std::net::Shutdown;
 use std::os::unix::net::UnixStream;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::mpsc::{sync_channel, Receiver, RecvTimeoutError};
+use std::sync::mpsc::{sync_channel, Receiver, RecvTimeoutError, SyncSender, TrySendError};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -16,7 +16,11 @@ use super::gate::{refuse as refusal, ForeignRefusal};
 use super::launch::{CODE_EXECUTABLE, CODE_HANDSHAKE};
 
 /// Messages the Host has not taken yet; past this the agent waits.
-const UNREAD: usize = 64;
+pub(super) const UNREAD: usize = 64;
+
+/// The longest the queue may stay full before the run is given up. Nobody who still serves the run leaves it so, and
+/// until it has room the end of the stream cannot be seen.
+const SATURATED: Duration = Duration::from_secs(5);
 
 /// What the shim says after the handshake.
 #[derive(Debug, PartialEq, Eq)]
@@ -58,6 +62,22 @@ impl Write for Deadline<'_> {
 
     fn flush(&mut self) -> io::Result<()> {
         Ok(())
+    }
+}
+
+/// Queue `event`, waiting at most [`SATURATED`] for room. `false`: nobody takes the events any more.
+fn queue(send: &SyncSender<Event>, mut event: Event) -> bool {
+    let by = Instant::now() + SATURATED;
+    loop {
+        event = match send.try_send(event) {
+            Ok(()) => return true,
+            Err(TrySendError::Disconnected(_)) => return false,
+            Err(TrySendError::Full(event)) => event,
+        };
+        if Instant::now() >= by {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(5));
     }
 }
 
@@ -141,13 +161,14 @@ impl Session {
                         }
                         _ => break,
                     };
-                    if send.send(event).is_err() {
+                    if !queue(&send, event) {
                         break;
                     }
                 }
                 let _ = reader.shutdown(Shutdown::Both);
                 lost();
-                let _ = send.send(Event::Lost);
+                // A full queue is read to its end and then found closed, which says the same.
+                let _ = send.try_send(Event::Lost);
             })
             .map_err(|_| failed("the stream reader could not start"))?;
         Ok(Self {

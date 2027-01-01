@@ -547,6 +547,23 @@ impl<T: Transport, H: AcpHost> Client<T, H> {
         self.record(Event::Initialized { auth_methods })
     }
 
+    /// Take one message outside any session, when there is one: `true` when there was. Nothing said between two tasks
+    /// belongs to either, so a notification is dropped and a request refused.
+    ///
+    /// # Errors
+    /// As [`Self::initialize`]; [`CODE_CLOSED`] when the stream is gone.
+    pub fn idle(&mut self) -> Result<bool, Ended> {
+        match self.read(Duration::ZERO)? {
+            None => Ok(false),
+            Some(Message::Notification(..)) => Ok(true),
+            Some(Message::Request(request, _, _)) => {
+                self.reply(&request, Err(-32601))?;
+                Ok(true)
+            }
+            Some(Message::Response(..)) => self.end(CODE_NOT_ACP),
+        }
+    }
+
     /// A new session in `/tmp`, with no MCP server and no additional directory.
     ///
     /// # Errors

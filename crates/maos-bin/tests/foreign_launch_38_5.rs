@@ -250,6 +250,7 @@ impl Case {
             },
             workspace,
             start_deadline: Duration::from_secs(20),
+            bearer_lifetime: maos_bin::foreign::launch::BEARER_LIFETIME,
         };
         launch_with(artifact, deps, |spec, image, command, mut context| {
             // The stub's container has no payload process of its own to watch.
@@ -822,6 +823,7 @@ impl Case {
                 listen: self.listen.clone(),
                 roots_base: self.roots.display().to_string(),
             },
+            bearer_lifetime: maos_bin::foreign::launch::BEARER_LIFETIME,
             runs: Arc::default(),
             spawn: Arc::new(move |spec, image, command, mut context| {
                 context.payload_pidfd = false;
@@ -1035,5 +1037,56 @@ fn left_request_case() {
     for (intent, payload) in &operation {
         assert!(payload.contains(&task), "{intent}: {payload}");
     }
+    runner.stop();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_idle_run_keeps_a_live_bearer() {
+    tokio::task::spawn_blocking(idle_bearer_case).await.unwrap();
+}
+
+/// A task after the first lifetime of the bearer still reaches the provider.
+fn idle_bearer_case() {
+    maos_kernel_core::capability::cap_tokens::init_monotonic_base();
+    let case = Case::of(TASK_AGENT);
+    let mut host = case.foreign_host();
+    host.bearer_lifetime = Duration::from_millis(600);
+    let runner = case.runner(&host, Duration::from_secs(20));
+    std::thread::sleep(Duration::from_millis(1_500));
+    attempt(&runner, "want-post").2.unwrap();
+    assert_eq!(case.seen.lock().unwrap().len(), 1);
+    runner.stop();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_slow_teardown_does_not_hold_the_registry() {
+    tokio::task::spawn_blocking(slow_teardown_case)
+        .await
+        .unwrap();
+}
+
+/// While one run is being torn down, a run registers and another is looked up at once.
+fn slow_teardown_case() {
+    maos_kernel_core::capability::cap_tokens::init_monotonic_base();
+    let case = Case::of(TASK_AGENT);
+    let host = case.foreign_host();
+    std::fs::write(case.host.path("container/rm-slow"), "").unwrap();
+    let runner = case.runner(&host, Duration::from_secs(20));
+    let (runs, run_id) = (Arc::clone(&host.runs), runner.run_id().to_owned());
+    let stopping = std::thread::spawn(move || runs.stop_foreign_run(&run_id, "slow"));
+    let by = Instant::now() + Duration::from_secs(5);
+    while !case.calls().contains("rm ") {
+        assert!(Instant::now() < by, "the teardown never began");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let began = Instant::now();
+    host.runs.register(runner.control());
+    assert_eq!(host.runs.stop_pid(u32::MAX, "nobody"), None);
+    assert!(
+        began.elapsed() < Duration::from_millis(500),
+        "{:?}",
+        began.elapsed()
+    );
+    assert_eq!(stopping.join().unwrap(), Some(true));
     runner.stop();
 }

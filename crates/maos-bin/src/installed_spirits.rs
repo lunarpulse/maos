@@ -465,9 +465,16 @@ async fn start_foreign(
             format!("the Host holds no key for the declared provider {endpoint}"),
         ));
     }
-    let pid = crate::admission::admit_foreign(deps, &spirit, &artifact.version, boot_nonce)
-        .await
-        .map_err(|refusal| (refusal.code(), refusal.to_string()))?;
+    let tie = std::sync::Arc::<crate::foreign::stop::SpiritTie>::default();
+    let pid = crate::admission::admit_foreign(
+        deps,
+        &spirit,
+        &artifact.version,
+        boot_nonce,
+        std::sync::Arc::clone(&tie),
+    )
+    .await
+    .map_err(|refusal| (refusal.code(), refusal.to_string()))?;
     // A budgeted member is booked under its own name. No grant binds a model to a foreign run, so its provider
     // calls are refused `budget_model_unbound` until one can.
     let metering = crate::egress::Metering {
@@ -482,7 +489,14 @@ async fn start_foreign(
     })
     .await;
     let refused = match started {
-        Ok(Ok(runner)) => return Ok(runner),
+        Ok(Ok(runner)) => {
+            tie.bind(runner.control());
+            // Unloaded while it started: the hook found no run to end.
+            if deps.scheduler.resolve_pid(&spirit) != Some(pid) {
+                tie.unloaded();
+            }
+            return Ok(runner);
+        }
         Ok(Err(refusal)) => (refusal.code, refusal.detail),
         Err(error) => (CODE_FOREIGN_LAUNCH, error.to_string()),
     };

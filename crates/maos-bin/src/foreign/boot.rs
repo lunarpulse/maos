@@ -6,7 +6,7 @@
 use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 use std::path::PathBuf;
 use std::sync::atomic::Ordering;
-use std::sync::mpsc::{channel, sync_channel, Receiver, Sender, SyncSender};
+use std::sync::mpsc::{channel, sync_channel, Receiver, RecvTimeoutError, Sender, SyncSender};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -25,8 +25,11 @@ use maos_kernel_core::security::sandbox::{SandboxSpec, SpawnError};
 use super::acp::{client, RunHost, RunTransport};
 use super::files::Roots;
 use super::gate::{refuse, ForeignForm, ForeignLaunchArtifact, ForeignRefusal};
-use super::launch::{launch_with, LaunchDeps, Placement, Provider, CODE_LAUNCH, START_DEADLINE};
+use super::launch::{
+    launch_with, ForeignRun, LaunchDeps, Placement, Provider, CODE_LAUNCH, START_DEADLINE,
+};
 use super::operation_gate::TaskRef;
+use super::session::UNREAD;
 use super::stop::{ForeignRuns, RunControl};
 use crate::approval_hold::ApprovalHold;
 use crate::directed_task::{RunFailure, TaskRunner};
@@ -77,6 +80,8 @@ pub struct ForeignHost {
     /// What no granted root may reach, checked again when the root is opened.
     pub protected: Vec<PathBuf>,
     pub placement: Placement,
+    /// [`super::launch::BEARER_LIFETIME`].
+    pub bearer_lifetime: Duration,
     /// The runs an operator or a shared stop can name.
     pub runs: Arc<ForeignRuns>,
     pub spawn: Spawn,
@@ -146,6 +151,12 @@ impl ForeignRunner {
     #[must_use]
     pub fn run_id(&self) -> &str {
         &self.control.run_id
+    }
+
+    /// What stops this run.
+    #[must_use]
+    pub fn control(&self) -> Arc<RunControl> {
+        Arc::clone(&self.control)
     }
 
     /// Nothing more of this run is sent from here on; [`Self::stop`] ends it.
@@ -385,6 +396,7 @@ fn serve(
         placement: host.placement.clone(),
         workspace: None,
         start_deadline: START_DEADLINE,
+        bearer_lifetime: host.bearer_lifetime,
     };
     let spawn = Arc::clone(&host.spawn);
     let run = match launch_with(artifact, deps, move |spec, image, command, context| {
@@ -414,22 +426,63 @@ fn serve(
     if ready.send(Ok(run.control())).is_err() {
         return;
     }
-    let mut open = true;
+    let ended_by = serve_tasks(&run, &mut client, artifact.turn_budget, queue);
+    drop(client);
+    // The container, the lease and the run's files go now, not when the Host does.
+    host.runs.stop_foreign_run(&run.run_id, ended_by);
+    run.stop();
     for job in queue {
-        let outcome = if open && run.live.load(Ordering::Acquire) {
-            *run.task.lock() = job.task;
-            let (outcome, still_open) = task(&mut client, &job.text, artifact.turn_budget);
-            open = still_open;
-            if !open {
-                // A run whose client gave up is not kept: its container is stopped while its rows still name
-                // the task.
-                run.control().stop("protocol_ended");
+        let _ = job.answer.send(Err(ended("the Spirit's run is over")));
+    }
+}
+
+/// How often an idle run is looked at: its stream, its agent's stray messages and its bearer.
+const IDLE: Duration = Duration::from_millis(100);
+
+/// Take tasks one at a time until the run is over or nobody can ask for one; the word its stop is recorded with.
+fn serve_tasks(
+    run: &ForeignRun,
+    client: &mut Client<RunTransport<'_>, RunHost>,
+    budget: Duration,
+    queue: &Receiver<Job>,
+) -> &'static str {
+    let mut renewed = Instant::now();
+    loop {
+        if !run.live.load(Ordering::Acquire) {
+            return "run_ended";
+        }
+        let job = match queue.recv_timeout(IDLE) {
+            Ok(job) => job,
+            Err(RecvTimeoutError::Disconnected) => return HOST_STOP,
+            Err(RecvTimeoutError::Timeout) => {
+                // Only what had arrived: an agent that never stops talking does not keep a task waiting.
+                for _ in 0..UNREAD {
+                    match client.idle() {
+                        Ok(true) => {}
+                        Ok(false) => break,
+                        Err(_) => return "protocol_ended",
+                    }
+                }
+                if renewed.elapsed() >= run.bearer_lifetime() / 2 {
+                    run.renew(Duration::ZERO);
+                    renewed = Instant::now();
+                }
+                continue;
             }
-            *run.task.lock() = None;
-            outcome
-        } else {
-            Err(ended("the Spirit's run is over"))
         };
+        // Longer by the turn: no renewal happens while it is served.
+        run.renew(budget);
+        renewed = Instant::now();
+        *run.task.lock() = job.task;
+        let (outcome, open) = task(client, &job.text, budget);
+        if !open {
+            // A run whose client gave up is not kept: its container is stopped while its rows still name the task.
+            run.control().stop("protocol_ended");
+        }
+        *run.task.lock() = None;
         let _ = job.answer.send(outcome);
+        if !open {
+            return "protocol_ended";
+        }
     }
 }
