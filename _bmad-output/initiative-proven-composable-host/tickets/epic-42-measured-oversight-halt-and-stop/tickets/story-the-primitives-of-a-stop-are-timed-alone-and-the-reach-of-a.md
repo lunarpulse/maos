@@ -17,7 +17,7 @@ risk: medium
 
 ## Description
 
-Runs the spine's SQ-1 spike first: it times each primitive of a stop alone on the quiet machine and answers whether a call scope can reach the kernel's provider call without a kernel edit. Its numbers decide the declared bound, whether 100 ms is reachable and the kernel forecast, before the stories that depend on them are built.
+Runs the spine's SQ-1 spike first: it times each primitive of a stop alone on an isolated hosted CI runner of a named class and answers whether a call scope can reach the kernel's provider call without a kernel edit. Its numbers decide the declared bound, whether 100 ms is reachable and the kernel forecast, before the stories that depend on them are built.
 
 ## Requirements
 
@@ -26,12 +26,13 @@ Runs the spine's SQ-1 spike first: it times each primitive of a stop alone on th
 - **E42-REQ-02c — 100 ms:** The page shall say whether 100 ms is reachable by the sum of the primitives.
 - **E42-REQ-02d — Probe:** The probe shall state yes or no on whether a scope can be attributed to a Spirit at the policed port and reach the kernel's synchronous provider call without an edit under `crates/maos-kernel-core/src`, naming the files touched.
 - **E42-REQ-02e — No bound:** The story shall declare no bound.
+- **E42-REQ-02g — Runner first:** Before any timing, the story shall record that the runner class offers a container kill, a delegated cgroup and a pidfd, and whether the samples of the stop harness (design D14, about 10,000 stops) fit its job time limits when split; IF one of these fails, THEN the story shall return the options to the operator.
 - **E42-REQ-02f — Clock:** IF a primitive is timed with a mismatched clock, THEN the harness shall refuse the run.
 
 ## Acceptance from the design
 
 - The probe uses a decorator of the Host's inference port and a thread-local scope read by a scoped wrapper of the policed port; providers take that port from `maos-bin` (`crates/maos-bin/src/provider_catalog.rs:160-165`).
-- The run is done once by a person on the quiet machine; its numbers are committed.
+- The run is done once on the named runner class, started by dispatch; its numbers are committed.
 
 ## Invariants & Boundaries
 
@@ -60,5 +61,5 @@ Verify: Read `docs/testing/e42-spike.md` against the committed raw samples (n at
 
 - Decision (operator, 2027-01-01): Requirements and Verification approved, on the condition that the story is first brought up to date with the main line; done on 6c84279b.
 - The spine puts this measurement first (SQ-1); v1.0.0 put it sixth.
-- The run is done by the operator on the quiet machine right after the fixes of Epics 38 and 39 are merged, with all other sessions paused (operator, 2027-01-01). The harness is ready before that.
+- Decision (operator, 2027-01-01): the run does not use the workstation, which cannot be made quiet. It runs on an isolated hosted CI runner of a named class, started by dispatch; this amends OD-2 A. The three runner facts and the job time limits are not checked yet (E42-REQ-02g).
 - Code anchors (re-read on 6c84279b): the kernel's provider call and its post-call recheck are `crates/maos-kernel-core/src/inference/mod.rs:485-491`; the kernel agent has no timeout (`crates/maos-kernel-core/src/io/mod.rs:88-90`); a cgroup exists only with limits and a delegated writable cgroup (`crates/maos-kernel-core/src/security/sandbox/linux.rs:493-523`).

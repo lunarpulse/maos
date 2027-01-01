@@ -31,12 +31,12 @@ Builds the harness that measures the time from a stop to no further effect, from
 - **E42-REQ-06h — Sample rule:** The harness shall run at least 299 stops per class, trigger and load; all within the declared bound shall be reported as P99 at or under it at 95% confidence.
 - **E42-REQ-06i — Extension:** A cell with exactly one miss in its first 299 shall extend once to 473 stops, declared before the run, and keep the claim with at most one miss in all 473; a second miss shall publish the observed P99 and the count.
 - **E42-REQ-06j — Page:** `docs/testing/e42-stop-bound.md` shall give per cell n, observed P99, maximum, the declared bound, leaks and survivors, the runner class, CPU, kernel, container runtime version and pidfd, and the declared bound shall be set after 42.2.
-- **E42-REQ-06k — Two runs:** The published figure shall be the quiet-machine run by a person, and a `stop-latency` CI job shall run per release as a labelled regression run on its runner class.
+- **E42-REQ-06k — Two runs:** The published figure shall be a run on the isolated hosted runner class that 42.2 checked, started by dispatch and named with the figure, and a `stop-latency` CI job shall run per release as a labelled regression run on its runner class.
 
 ## Acceptance from the design
 
 - Grading is by the worst class (OD-2 A); the foreign-agent class is added by 42.7.
-- The total is a planning figure of about ten thousand stops; the run needs the machine quiet for its whole duration.
+- The total is a planning figure of about ten thousand stops; the run is split across isolated runners of one class as its job time limits require.
 - The effect path of the held-writer cells is unmediated, so the cell tests the kill, not the fence.
 
 ## Invariants & Boundaries
@@ -57,7 +57,7 @@ Builds the harness that measures the time from a stop to no further effect, from
 | E42-REQ-06i | A cell with one miss | Extends once; a second miss publishes the observed P99 | Harness run |
 | E42-REQ-06b | A native class with a mediated-only effect | Refused as a class definition | Planted red |
 
-Verify: On the quiet reference machine run the harness once over every cell and read the page (n, P99, maximum, bound, leaks, survivors, runner facts); run each planted red and see the named failure.
+Verify: On the named hosted runner class run the harness once over every cell and read the page (n, P99, maximum, bound, leaks, survivors, runner facts); run each planted red and see the named failure.
 
 ## References
 

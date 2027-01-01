@@ -106,6 +106,8 @@ All six rows were **Decided by the operator, 2026-12-25** (list after the table)
 
 **Decided by the architect, not asked:** the stop steps and verdict words, the durable hold as the stop's intent, tree kill, the sample rules, the plant mechanism, the single-run claim, the model-driven stratum, the sealed test split, the fence reason set, the offline kill, the harness classes, keeping the three old corpora as regression sets, and the kernel forecast of 0.
 
+**Amended by the operator, 2027-01-01:** OD-2 A: the published stop figure comes from an isolated hosted CI runner of a named class, started by dispatch, not from a quiet-machine run by a person; 42.2 runs there too, and the runner facts and job time limits are checked first. OD-1 A and OD-5: 42.1 and 42.3 are deferred to the backlog (no second labeller), so OKR-5 reads `Not published`; sections 4 and 5 describe the deferred work.
+
 **Decided by the operator, 2026-12-25:**
 
 * **OD-1 A.** The repository's own set `halt-accuracy-v1` for Butler, labelled by the operator and by a second labeller who is blind to Butler. The second labeller can be found and is **not yet named**; the manifest records the name before the freeze, and 42.1 does not freeze without it.
@@ -207,7 +209,7 @@ Home: a new module `crates/maos-bin/src/stop_sequence.rs`; no kernel edit. Steps
 - **Behind a held writer and a dying Host:** cells where the log writer is held by a scrub, an expiry step, an export or a task-store commit when the stop arrives, and a cell where the Host is killed between `intent` and `record` (section 10).
 - **Load:** L1 idle Host; L2 eight Spirits with four calls in flight each and log appends at the E36 harness rate (planning constant).
 - **Sample rule (D14):** 299 stops per class, trigger and load; all within the declared bound supports P99 at the bound at 95% confidence. **Extension rule, declared before the run:** a cell with exactly one miss in its first 299 may be extended to 473 stops, and with at most one miss in all 473 the same claim stands ($0.99^{473}+473\cdot0.01\cdot0.99^{472}=0.0498$); otherwise the observed P99 and the count are published. The extension is not allowed after a second miss.
-- **OKR-6 is graded** by the worst class, on the quiet-machine run (OD-2 A). Runner class, CPU, kernel, container runtime version and pidfd are recorded.
+- **OKR-6 is graded** by the worst class, on the run on the isolated hosted runner class (OD-2 A as amended on 2027-01-01). Runner class, CPU, kernel, container runtime version and pidfd are recorded.
 - The harness runs **outside** the Host process (section 11).
 
 ## 9. Seam S4: what still runs after a stop was reported done

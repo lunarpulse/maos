@@ -30,7 +30,7 @@ An operator who runs a self-hosted Host for an audited team can defend what the 
 - R5 (E39; OKR-3): Another substrate can run a task on a MAOS agent over MCP or A2A. Shown by an outside caller completing a task and seeing a halt as a needs-input state, not a timeout.
 - R6 (E40; OKR-3): A Spirit can leave the Host and a cloud control plane can see it. Shown by an exported Spirit image running elsewhere and a registry quarantine stopping the agent locally.
 - R7 (E41; OKR-4): An unsigned or over-reaching skill or MCP server is stopped at admission. Shown by an unsigned skill being refused and a runtime test refusing a call outside a signed skill's manifest.
-- R8 (E42; OKR-5, OKR-6): The operator has numbers for halting and stopping. Shown by published halt precision and recall for one Spirit on a golden set declared in advance, and a measured stop bound.
+- R8 (E42; OKR-5, OKR-6): The operator has numbers for stopping. Shown by a measured stop bound. Halt precision and recall are not published (operator, 2027-01-01; backlog entries 6 and 7).
 - R9 (E43; OKR-7, OKR-1): An accepted task survives a restart. Shown by every accepted task being re-run or explicitly failed after a kill with none duplicated, and a model checker passing log-before-deliver and idempotent acceptance.
 - R10 (E44; OKR-8): An operator gets from an empty machine to a ready environment. Shown by the setup skill's scripted follower reaching, with defaults, an environment that passes its own check, with no manual step outside the skill. This gives a time floor and no OKR-8 band.
 
@@ -53,7 +53,7 @@ An operator who runs a self-hosted Host for an audited team can defend what the 
 - Every key result except OKR-8 reads Passable or better at the read point the PRD names for it, with Good as the target, each graded on a golden set committed before its epic started. OKR-8 is recorded as "not scored; scripted-follower floor T, ready" with the baseline report committed; it is not counted as met.
 - The evidence checks hold together: the named claim holes are closed in `RELEASE-HOLDS.md` and the offline control map (OKR-1), and a real-case evidence bundle verifies offline up to the latest checkpoint with an outside cosignature (OKR-2).
 - At E40's exit the operator, a user and an LLM judge have scored at least one real case of a foreign agent hosted, governed and called from outside (OKR-3). At their own epics' exits, unsigned skills and tools are refused (OKR-4) and a timed clean-machine run reaches a ready environment (OKR-8).
-- Halt precision and recall are published for one Spirit, the measured stop P99 is published against its declared bound, and the crash-injection suite shows every accepted task with an explicit outcome and no duplicate (OKR-5, OKR-6, OKR-7).
+- The measured stop P99 is published against its declared bound (OKR-5 reads `Not published`: halt precision and recall are in the backlog, operator, 2027-01-01), and the crash-injection suite shows every accepted task with an explicit outcome and no duplicate (OKR-5, OKR-6, OKR-7).
 - Each epic's kernel ledger nets to zero at its exit (spine AD-1).
 
 ## Boundaries

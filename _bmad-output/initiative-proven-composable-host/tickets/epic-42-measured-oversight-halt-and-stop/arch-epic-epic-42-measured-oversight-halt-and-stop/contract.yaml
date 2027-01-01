@@ -19,7 +19,7 @@ consumers:
 
 operator_decisions:             # all Decided by the operator, 2026-12-25; options, evidence and both recommendations are in the design, section 3
   OD-1: {question: "which benchmark carries OKR-5, which Spirit is the reference, how many cases, who labels (PRD OQ-5)", recommended: "A: new golden set halt-accuracy-v1, Butler, 120 test cases with category quotas (30 arithmetic and 30 model-driven halt-warranted; at least 40 of 60 solvable confusable), 40 dev, a train split, sealed test split by digest commitment, two human labellers with the second blind to Butler, disputes settled by amending the rule sheet before freeze; band read on the model-driven stratum; PRD OKR-5 measure sentence amended", reviewer_recommended: "A with quotas, a sealed test split and a blind second labeller", held_before_ruling: ["42.1", "42.3"], status: "Decided by the operator, 2026-12-25: A"}
-  OD-2: {question: "how OKR-5 and OKR-6 are graded, on which machine, with which declared bound (PRD OQ-4)", recommended: "A: OKR-5 on the model-driven stratum's 95% lower bound with recall and over-halting beside; OKR-6 on P99 per class, trigger and load, door-initiated, one named Linux runner class with pidfd, worst class, the published figure is the quiet-machine run by a person and the per-release CI job is a labelled regression run; the bound is declared after the spike", reviewer_recommended: "A, bound declared after the spike and both runs labelled", held_before_ruling: ["42.3 (publication)", "42.6"], status: "Decided by the operator, 2026-12-25: A"}
+  OD-2: {question: "how OKR-5 and OKR-6 are graded, on which machine, with which declared bound (PRD OQ-4)", recommended: "A: OKR-5 on the model-driven stratum's 95% lower bound with recall and over-halting beside; OKR-6 on P99 per class, trigger and load, door-initiated, one named Linux runner class with pidfd, worst class, the published figure is the quiet-machine run by a person and the per-release CI job is a labelled regression run; the bound is declared after the spike", reviewer_recommended: "A, bound declared after the spike and both runs labelled", held_before_ruling: ["42.3 (publication)", "42.6"], status: "Decided by the operator, 2026-12-25: A; amended 2027-01-01: the published figure is a run on an isolated hosted CI runner of a named class, started by dispatch; 42.1 and 42.3 deferred, OKR-5 not published"}
   OD-3: {question: "what an unresolved halt stops", recommended: "B: the Host fences the Spirit while a halt is pending through its own fence reason set, re-applied by the halt carry-over, released by halt resolve; default on with an explicit operator exception key", reviewer_recommended: "B default on (spine line 181; AD-15)", held_before_ruling: ["42.4 (the halt fence step only)"], status: "Decided by the operator, 2026-12-25: B-default-on"}
   OD-4: {question: "what counts as a further effect after a stop", recommended: "A: an outside write, a durable change or an outbound request; a withheld provider response and its spend are not effects and are printed in the verdict as calls in flight and spend_after_stop", reviewer_recommended: "A with calls in flight and spend_after_stop printed", held_before_ruling: ["42.5", "42.6"], status: "Decided by the operator, 2026-12-25: A"}
   OD-5: {question: "spend approval for the recorded halt run", recommended: "C: dev first, then the test split once, the cap covering exactly one test run", reviewer_recommended: "C with the cap covering exactly one test run", held_before_ruling: ["42.3 (the recorded run)"], status: "Decided by the operator, 2026-12-25: C-cap-USD-10-one-test-run"}
@@ -180,7 +180,7 @@ harness:
   extension_rule: "declared before the run: a cell with exactly one miss in its first 299 may be extended to 473 stops and keeps the claim with at most one miss in all 473 (0.99^473 + 473*0.01*0.99^472 = 0.0498); after a second miss the observed P99 and the count are published"
   grading: "OKR-6 by the worst class (OD-2 A); no multiplicity correction is needed because a false pass requires the failing cell itself to pass [INFERENCE]"
   records: [cpu, kernel, container_runtime_version, runner_class, pidfd, sink_time, door_time]
-  published_run: "the quiet-machine run by a person; the per-release CI stop-latency job is a labelled regression run on its runner class"
+  published_run: "a run on the isolated hosted runner class, started by dispatch (operator, 2027-01-01); the per-release CI stop-latency job is a labelled regression run on its runner class"
   spike_first: "42.2 times the primitives alone (token refusal, socket cancel, group kill, cgroup kill, container kill, the intent fsync) and runs the kernel-reach probe; both before any bound is declared (spine SQ-1)"
 
 fault_injection:
@@ -249,8 +249,9 @@ stories:
   count: 10
   ids: ["42.0", "42.1", "42.2", "42.3", "42.4", "42.5", "42.6", "42.7", "42.8", "42.9"]
   order_is_build_order: true
+  deferred_to_backlog: {"42.1": 6, "42.3": 7}   # operator, 2027-01-01
   merges_against_the_review: "the review lists twelve slices; the scorer is merged with the recorded run (42.3) and the gate with the five ruled rows (42.8) to keep to ten"
-  release_journey_waits_on: "42.3, 42.7, 42.8 and, through them, 42.0 to 42.6; and 39.2"
+  release_journey_waits_on: "42.7, 42.8 and, through them, 42.0, 42.2 and 42.4 to 42.6; and 39.2"
   held_before_ruling: {OD-1: ["42.1", "42.3"], OD-2: ["42.3", "42.6"], OD-3: ["42.4"], OD-4: ["42.5", "42.6"], OD-5: ["42.3"], OD-6: ["42.8"]}
 
 kernel_ledger:
@@ -261,7 +262,7 @@ kernel_ledger:
   measured: "not run; xtask kloc-check at each story's exit"
 
 claims_and_boundaries:          # for RELEASE-HOLDS.md, written by 42.9
-  - "The halt figure names one Spirit revision, one model and one set, is read on the model-driven stratum and is set-mix precision, not deployed precision."
+  - "No halt precision or recall figure is published (OKR-5 reads Not published)."
   - "The stop bound holds while the Host's door answers; the offline kill is a separate, untimed path."
   - "A stop is effective only on Linux with a tree-kill primitive; elsewhere it is incomplete."
   - "A descendant that left its group with setsid on a Worker with no cgroup and no container is not covered."

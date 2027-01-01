@@ -24,7 +24,7 @@ The operator has numbers for halting and stopping.
 
 ## Done when
 
-- OKR-5 reads Passable or better: halt precision and recall are published for one Spirit on a golden set declared in advance, with the over-halting rate on solvable tasks published beside them; OKR-6 reads Passable or better: the measured end-to-end stop P99 is published beside its declared bound.
+- OKR-5 reads `Not published`: no halt precision or recall is published (operator, 2027-01-01). OKR-6 reads Passable or better: the measured end-to-end stop P99 is published beside its declared bound.
 - Every control in the failure-mode table at this epic's exit has its declared failure mode proven by fault injection; a control added later is proven by the epic that adds it (spine AD-11).
 - This epic's kernel ledger nets to zero at its exit (spine AD-1).
 
@@ -47,6 +47,10 @@ The operator has numbers for halting and stopping.
   - The grandchild fix is on the main line, so 42.4 needs no kernel line for it. E38's stop hooks are there too, and 42.4 and 42.7 call them.
   - New in 42.4: while a halt is pending, queued tasks of the Spirit wait and do not fail; `halt_pending` must not lift a fence the kernel's revocation applier set; and the caller of a waiting task reads `SUBMITTED` with `blockedBy`, moved here from 39.2 and 39.7.
   - 42.2 runs on the quiet machine right after the fixes of Epics 38 and 39 are merged.
+- Decision (operator, 2027-01-01), after the approval above:
+  - 42.2 and 42.6 do not run on the workstation, which cannot be made quiet. They run on an isolated hosted CI runner of a named class, started by dispatch; this amends OD-2 A. Published figures name the runner class. Not checked yet: container kill, delegated cgroup and pidfd on that runner, and whether about 10,000 stops fit its job time limits when split (42.2 checks first; if one fails, the options go back to the operator).
+  - 42.1 and 42.3 are dropped from this epic and moved to the backlog (`_bmad-output/backlog/tickets.toml`, entries 6 and 7): there is no second labeller. The epic closes on the stop work; OKR-5 reads `Not published`. E42-REQ-03 and the halt half of E42-REQ-01 leave the epic, and the dropped entries stay in the table so their ids are not reused.
+  - Backlog entry 8: Butler learns from the user when to stop and ask.
 - Source conflict: the PRD (OKR-5 "today", line 73) and the spine (line 181) say only one Spirit can raise a halt; five Spirits carry an `[epistemic_policy]` (`spirits/butler/manifest.toml:81`, `mira` `:86`, `researcher` `:118`, `orchestrator` `:47`, `hello-spirit` `:37`), and `maos eval halt` already scores three classes on 30-row sets. The sets cannot carry OKR-5 (the Butler precision went from 0.652 to 1.0 on the same 30 rows, the Orchestrator cassette is a hand-authored seed, and the Butler result file is outside git), so the design builds a new frozen set rather than reading those figures. The PRD's "today" cell should be amended; this Note records it and does not do it.
 - Source conflict (settled in `tickets/tickets.toml`, 2026-12-25): the top-level entry gave epic 42 the dependency on epic 39 "for the benchmark: a halt visible to remote callers". The halt score does not need a remote face; only the release journey does (42.9, after 39.2). The entry now says so and also declares epic 36 (36.2B, 36.2B2 and 36.3, the operations a stop is injected behind, used by 42.6) and epic 38 (38.9, the foreign-run hooks, used by 42.7); the ticket-level `after` ids are in the stories.
 - Source conflict: the epic says "the failure-mode table at this epic's exit"; the main-line table had 8 control rows on 2026-12-25 (46 on 2027-01-01) and none listed a fault-injection test, and the checker accepts an empty list (`xtask/src/check_failure_modes.rs:75`, `:666-668`). Seven of the fifteen control families AD-11 names have no row anywhere. OD-6 asks whether this epic adds the five that no other epic owns.
