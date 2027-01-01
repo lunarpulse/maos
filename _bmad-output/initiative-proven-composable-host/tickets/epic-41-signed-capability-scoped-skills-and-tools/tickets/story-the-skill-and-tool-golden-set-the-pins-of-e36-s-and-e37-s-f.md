@@ -32,7 +32,7 @@ Commits the versioned fixture `crates/maos-eval/fixtures/skill-admission-v1/` an
 
 ## Acceptance from the design
 
-- The case list is selected for the decided answers to OD-1 to OD-7 and needs OD-11 answered before it is frozen; a different answer changes the set by a new version directory and an explicit regrade, not by an edit.
+- The case list is selected for the decided answers to OD-1 to OD-7; a different answer changes the set by a new version directory and an explicit regrade, not by an edit.
 - `tools/verify-evidence/verify.py:239-254` (`ed25519_verify`) verifies and does not sign. The vectors come from an independent generator kept with the fixture, and that routine is the second implementation that checks them.
 - `xtask check-corpus` checks JSONL files and reads no case verdicts: this story writes its own runner.
 
