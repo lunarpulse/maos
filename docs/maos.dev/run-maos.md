@@ -720,6 +720,31 @@ intents = ["mcp-task:run", "mcp-task:read"]
 - A shape error refuses the boot with `host_config_mcp`.
 - **Not offered:** streams, notifications, `tasks/list`, resources, prompts, sampling, cancellation.
 
+### Keep and replace the key of this Host's Agent Card
+
+A Host with `[host.a2a]` signs its Agent Cards with a key it makes at the first start, in `<data root>/a2a/`. Give every
+peer operator `card-signing-key.pub.jwk` over a channel you trust: a peer believes the card only under a key it pinned.
+
+Each start gives the cards a new, higher epoch (`card-epoch.json`, no lower than the clock), and a peer MAOS refuses a
+card older than the newest it has seen. So:
+
+- a restored data root needs no extra step, unless the clock was set back too: then peers answer `card_rolled_back`
+  until the clock passes the newest card they saw, or their operator runs `maos a2a card-floor reset <peer>`;
+- a start that cannot write `card-epoch.json` refuses the boot with `host_config_a2a`.
+
+Replace the key without a gap:
+
+1. `maos a2a card-key stage` makes a second key beside the first and prints its id.
+2. Restart. Every card now carries both signatures; one log row `a2a.card_key` per alias names the epoch and both keys.
+3. Send `card-signing-key.next.pub.jwk` to every peer operator, who adds it to the keys it pins for this Host. Wait until
+   all have done so, and at least as long as the `Cache-Control: max-age` the card is served with.
+4. `maos a2a card-key promote` makes the staged key the card key and keeps the old one as
+   `card-signing-key.p8.retired`. Restart. Peers may now remove the old key.
+
+`maos a2a card-key abandon` removes a staged key. If `promote` reports that the public file is not in place, the new key
+already signs: the next start writes the file. The key is a file the Host's account can read, no key service holds it,
+and there is no revocation list: after a theft every peer must remove the pin.
+
 ### Anchor an installed Spirit's publisher
 
 An installed Spirit boots only against a publisher key you anchor in the publisher pins file. The file lives

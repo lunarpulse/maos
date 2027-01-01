@@ -25,7 +25,7 @@ Rewire `a2a_view` to the table: read the stored view, the durable halt decision 
 - **E39-REQ-03b — Blocking ends early:** A blocking send shall return at an interrupted word and at a SUBMITTED task blocked by a held Spirit, re-reading every `blocking_recheck_ms` and on `peer_completed`.
 - **E39-REQ-03c — No reply, no cancel:** A message naming a task shall be `UnsupportedOperation` with the fixed text and `CancelTask` shall be `TaskNotCancelable`; neither shall reach a halt resolver.
 - **E39-REQ-03d — Settle before serve:** The first terminal word shall be settled in E43's `task_outside_word` before it is served; a failed settle shall be an error.
-- **E39-REQ-03e — Order:** The listener shall bind only when `recovery_state()` is `Pass1Done` or later and after the halt carry-over; a test shall assert the order.
+- **E39-REQ-03e — Order:** The listener shall bind only when `recovery_state()` is `BootComplete`, which the root sets after the halt carry-over; a test shall assert that no earlier state binds.
 - **E39-REQ-03f — No per-word rows:** The face shall write no row per word or per poll.
 
 ## Acceptance from the design

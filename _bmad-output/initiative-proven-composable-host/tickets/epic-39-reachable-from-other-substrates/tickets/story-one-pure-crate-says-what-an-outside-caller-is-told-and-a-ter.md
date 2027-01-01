@@ -53,5 +53,6 @@ Every case of `reach-words-v1` reproduces exactly: word, MCP class, reason, retr
 
 ## Notes
 
+- Accepted by the operator, 2027-01-01, with this limit: the sticky cases are graded on the pure table; this story has no test with a real restart. A state the table does not know reads `WORKING` until its terminal row is logged, as the rule "row before terminal" asks, and `FAILED` after.
 - Decided by the operator, 2026-12-25: OD-2 A. Runs after 43.8 because the table is built from E43's final reason set (E43 answered: one list of 22, the 21 plus `interrupted_after_reply`, added to the code in 43.8 with a contract-to-code parity test) and needs E43's answers (`task_halt_resolution`, `task_outside_word` with `settle_outside_word`, `dispatches_possible`, `recovery_state()`); if an ask is refused the table changes in this story. The words fixture is committed first in this story, so no E39 word is frozen against unbuilt behaviour.
 - Design: _bmad-output/initiative-proven-composable-host/tickets/epic-39-reachable-from-other-substrates/arch-epic-epic-39-reachable-from-other-substrates/arch-epic-epic-39-reachable-from-other-substrates.md#17-stories-and-lanes
