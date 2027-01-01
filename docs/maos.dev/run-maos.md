@@ -550,7 +550,8 @@ Both limits are fixed. A request the agent makes while no task runs is refused `
 way, over the time until the next task.
 
 The agent reads and writes files of a granted root only through the Host. Each write waits for your approval, which
-shows its size and path. A file that has a second name (a hard link) is not read (`foreign_file_linked`); a second name that is removed in the
+shows its size and path. A halt or a stop that arrives in the instant in which an approved write takes the file's name does
+not take that write back. A file that has a second name (a hard link) is not read (`foreign_file_linked`); a second name that is removed in the
 moment the file is opened is not seen.
 
 Nobody but the Host's user may be able to move what the Host writes into, or the Host refuses `foreign_directory_shared`:
