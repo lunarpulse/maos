@@ -7,6 +7,7 @@
 use std::collections::BTreeMap;
 use std::net::IpAddr;
 use std::path::PathBuf;
+use std::time::Duration;
 
 use maos_domain::host_grant::EgressDestination;
 use maos_domain::outbound_declaration::{Declarations, Endpoint, OutboundClass, Scheme};
@@ -297,6 +298,18 @@ pub struct ForeignLaunchArtifact {
     pub shim: &'static [u8],
     pub shim_sha256: [u8; 32],
     pub budget: Standing,
+    /// How long one task's turn may take: the manifest's `[budget] time_cap_seconds`, else 30 s.
+    pub turn_budget: Duration,
+}
+
+/// The turn budget an installed Spirit of this manifest would get.
+fn turn_budget(manifest_toml: &str) -> Duration {
+    let declared = toml::from_str::<toml::Value>(manifest_toml)
+        .ok()
+        .and_then(|root| root.get("budget")?.get("time_cap_seconds")?.as_integer())
+        .and_then(|seconds| u64::try_from(seconds).ok())
+        .filter(|seconds| *seconds > 0);
+    Duration::from_secs(declared.unwrap_or(30))
 }
 
 /// Judge `declared` against this Host, in the contract's order: image, capabilities, roots, tools, egress, shim.
@@ -331,6 +344,7 @@ pub fn admit(
     let shim_sha256 = shim_digest(deps.shim)?;
     Ok(ForeignLaunchArtifact {
         budget: budget.standing(&declared.spirit_id),
+        turn_budget: turn_budget(manifest_toml),
         form: declared.form,
         spirit_id: declared.spirit_id,
         version: declared.version,

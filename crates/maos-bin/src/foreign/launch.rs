@@ -49,6 +49,7 @@ pub const START_DEADLINE: Duration = Duration::from_secs(60);
 const BEARER_LIFETIME: Duration = Duration::from_secs(24 * 60 * 60);
 
 /// One provider endpoint of this Host: where it is, how it is metered, and the Host's credential for it.
+#[derive(Clone)]
 pub struct Provider {
     pub destination: EgressDestination,
     pub kind: ProviderKind,
@@ -122,6 +123,8 @@ pub struct ForeignRun {
     pub turn: Arc<AtomicU64>,
     pub client_output: Arc<ClientOutput>,
     control: Arc<RunControl>,
+    /// The task whose session is running; every operation row of the run reads it.
+    pub task: super::operation_gate::TaskCell,
     child: Option<SandboxedContainerChild>,
     lease: WorkerEgress,
     log: Arc<TransparencyLogAdapter>,
@@ -342,7 +345,9 @@ pub fn launch_with(
             domain: destination.host.clone(),
         })
         .collect();
+    let task = super::operation_gate::TaskCell::default();
     let host_gate = Arc::new(HostGate::new(RunAuthority {
+        task: Arc::clone(&task),
         run_id: run_id.clone(),
         spirit_pid: pid,
         log: Arc::clone(&deps.log),
@@ -507,6 +512,7 @@ pub fn launch_with(
         turn,
         client_output,
         control,
+        task,
         child: Some(child),
         lease,
         log: deps.log,

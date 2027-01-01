@@ -495,7 +495,7 @@ installed = "researcher"                    # a registry-installed Spirit
 `sso_audience`); a tuning knob is for discovery only. Any other combination refuses the boot with
 `host_config_setting`. A set variable counts as the key it stands for.
 
-**Grants to foreign agents.** Two tables, both absent by default, so nothing is granted:
+**Grants to foreign agents.** Three tables, all absent by default, so nothing is granted:
 
 ```toml
 [host.foreign_fs_roots]            # the names an ACP manifest lists
@@ -503,7 +503,22 @@ project = { path = "/srv/agents/project", mode = "rw" }   # or "ro"
 
 [host.foreign_tools]               # the tools a manifest may list; "free" is the only cost class
 echo = { cost = "free" }
+
+[host.foreign_providers]           # the provider endpoints a foreign run is given the Host's key for
+"api.openai.com:443" = "openai"    # or "anthropic"; the key is MAOS_OPENAI_API_KEY or MAOS_ANTHROPIC_API_KEY
 ```
+
+An agent reaches only the destinations its manifest lists and `outbound_private` or the network policy admits. A
+listed provider endpoint gets the Host's key, added by the Host: the agent never holds it. A member whose manifest
+lists a declared provider whose key is not set does not start. No grant binds a model to a foreign run yet, so a
+budgeted foreign Spirit's provider calls are refused `budget_model_unbound`.
+
+**An admitted ACP agent at boot.** With `foreign_agents = true`, a container runtime and the signed image lock, the
+Host starts the agent in T3 when it boots the cast, and the Spirit takes the operator's directed tasks. A task a peer submits over A2A
+is refused `peer_origin_unsupported`: the agent's session has no way to carry who asked. One task
+is one new session of the agent. Only `end_turn` completes a task; the turn budget is the
+manifest's `[budget] time_cap_seconds`, else 30 seconds. A run whose agent ends is not started again until the Host
+is. The `container` form is admitted and not started.
 
 A root must be an existing directory. One that equals, contains or lies inside a protected path is refused
 `host_config_foreign`: `/proc`, `/sys`, `/dev`, `/etc`, `/run`, `/var/lib/maos`, `/var/log/maos`, the credential and

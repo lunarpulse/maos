@@ -173,6 +173,8 @@ impl World {
             case.revocations,
             &compile,
             case.foreign,
+            #[cfg(all(feature = "network", unix))]
+            None,
             Some(&adapter as &dyn maos_host::SpiritHostPort),
             None,
         )

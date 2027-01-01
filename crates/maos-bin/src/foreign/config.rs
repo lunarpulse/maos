@@ -27,6 +27,19 @@ pub fn parse_acp_permission(value: &str) -> Result<maos_acp::client::Policy, &'s
     }
 }
 
+/// The running Host's permission policy.
+///
+/// # Errors
+/// A set value that is no policy.
+#[cfg(feature = "network")]
+pub fn acp_permission() -> Result<maos_acp::client::Policy, &'static str> {
+    match std::env::var(ACP_PERMISSION_ENV) {
+        Ok(value) => parse_acp_permission(&value),
+        Err(std::env::VarError::NotPresent) => Ok(maos_acp::client::Policy::Reject),
+        Err(std::env::VarError::NotUnicode(_)) => Err("is not text"),
+    }
+}
+
 /// `foreign_approval_hold_ms`: the longest a request is held. Absent: 30 s.
 pub const APPROVAL_HOLD_ENV: &str = "MAOS_FOREIGN_APPROVAL_HOLD_MS";
 /// The approval store's own window: a longer hold could never be released.

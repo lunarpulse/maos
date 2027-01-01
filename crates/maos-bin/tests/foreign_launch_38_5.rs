@@ -19,9 +19,11 @@ use std::time::{Duration, Instant};
 
 use maos_acp::client::Stop;
 use maos_bin::approval_hold::{ApprovalHold, SystemHoldClock};
+use maos_bin::directed_task::{PeerTask, TaskRunner};
 use maos_bin::egress::{worker_outbound_over, EgressHandle, Metering};
 use maos_bin::egress_usage::ProviderKind;
 use maos_bin::foreign::acp::{client, Policy};
+use maos_bin::foreign::boot::{start, ForeignHost, ForeignRunner};
 use maos_bin::foreign::files::Roots;
 use maos_bin::foreign::gate::{ForeignLaunchArtifact, SHIM};
 use maos_bin::foreign::launch::{
@@ -30,63 +32,26 @@ use maos_bin::foreign::launch::{
 };
 use maos_bin::foreign::session::Event;
 use maos_bin::foreign::stop::ForeignRuns;
+use maos_bin::task_attempt::{effect_key, AttemptContext, Effect};
 use maos_domain::approval_hold::{ApprovalGate, ApprovalVerdict};
+use maos_domain::frame::EpistemicHaltPayload;
+use maos_domain::halt::{HaltId, HaltState};
 use maos_domain::host_grant::EgressDestination;
 use maos_domain::invariants::i9::SandboxTier;
 use maos_domain::outbound::OutboundPolicy;
 use maos_domain::outbound_declaration::Declarations;
 use maos_kernel_core::capability::cap_policy::decision::TrustTier;
 use maos_kernel_core::capability::cap_policy::{PolicyTable, PolicyTableInner};
-use maos_kernel_core::halt::HaltRegistry;
+use maos_kernel_core::halt::{HaltRegistry, PendingHaltMetadata};
 use maos_kernel_core::iac::transparency_log::{FrameFilter, TransparencyLogAdapter};
 use maos_kernel_core::security::sandbox::t3::spawn::launch_t3;
 use tokio_util::sync::CancellationToken;
 
 use foreign::{acp, FS, PIN};
-use rig::{accepted, Grant, Host};
+use rig::{accepted, launch_runtime as runtime, Grant, Host};
 
 const HOST_KEY: &str = "host-provider-key-9d1c";
 const PID: u32 = 57;
-
-/// A runtime whose container is an ordinary process: `start` runs the mounted shim on the mounted socket with the
-/// environment the create client was given.
-fn runtime(dir: &Path) -> PathBuf {
-    let state = dir.join("container");
-    std::fs::create_dir_all(&state).unwrap();
-    let script = format!(
-        r#"#!/bin/sh
-s={state}
-echo "$*" >> $s/calls
-case "$1" in
-  info) echo true ;;
-  image) case "$*" in *'json .Config'*) echo '{{}}' ;; *) echo '{{}}' ;; esac ;;
-  create)
-    for a in "$@"; do
-      case "$a" in
-        --cidfile=*) cid=${{a#--cidfile=}} ;;
-        --pidfile=*) echo "${{a#--pidfile=}}" > $s/pidfile ;;
-        --volume=*:/maos/spirit:ro) v=${{a#--volume=}}; echo "${{v%:/maos/spirit:ro}}" > $s/shim ;;
-        --volume=*:/proxy/egress.sock:rw) v=${{a#--volume=}}; echo "${{v%:/proxy/egress.sock:rw}}" > $s/socket ;;
-      esac
-    done
-    printf '%s' "$FOREIGN_SHIM_SECRET" > $s/secret
-    id=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
-    printf '%s' $id > "$cid"; echo $id ;;
-  init) printf '%s' $$ > "$(cat $s/pidfile)" ;;
-  start) echo $$ > $s/running; FOREIGN_SHIM_SECRET="$(cat $s/secret)" exec "$(cat $s/shim)" "$(cat $s/socket)" ;;
-  kill) [ -f $s/running ] && kill -9 "$(cat $s/running)" 2>/dev/null; true ;;
-  rm) rm -f $s/running; true ;;
-  container) exit 1 ;;
-  *) exit 1 ;;
-esac
-"#,
-        state = state.display()
-    );
-    let path = state.join("podman");
-    std::fs::write(&path, script).unwrap();
-    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700)).unwrap();
-    path
-}
 
 /// A loopback provider that answers every request and keeps what it was sent.
 fn provider() -> (EgressDestination, Arc<Mutex<Vec<String>>>) {
@@ -321,11 +286,9 @@ impl Case {
 }
 
 fn line(run: &ForeignRun) -> String {
-    loop {
-        match run.session.recv(Duration::from_secs(20)) {
-            Some(Event::Message(message)) => return String::from_utf8(message).unwrap(),
-            other => panic!("expected a message, got {other:?}"),
-        }
+    match run.session.recv(Duration::from_secs(20)) {
+        Some(Event::Message(message)) => String::from_utf8(message).unwrap(),
+        other => panic!("expected a message, got {other:?}"),
     }
 }
 
@@ -546,10 +509,16 @@ fn files_case() {
             for verdict in [ApprovalVerdict::Approve, ApprovalVerdict::Deny] {
                 let by = Instant::now() + Duration::from_secs(20);
                 let waiting = loop {
-                    if let Some(waiting) = approvals.pending().unwrap().pop() {
+                    // The request is filed, then described: wait for both.
+                    if let Some(waiting) = approvals
+                        .pending()
+                        .unwrap()
+                        .pop()
+                        .filter(|waiting| waiting.display.is_some())
+                    {
                         break waiting;
                     }
-                    assert!(Instant::now() < by, "no write was held");
+                    assert!(Instant::now() < by, "no described write was held");
                     std::thread::sleep(Duration::from_millis(20));
                 };
                 assert_eq!(waiting.capability, "fs.write");
@@ -782,4 +751,289 @@ fn expiry_case() {
         .iter()
         .any(|(intent, payload)| intent.ends_with(".op.1:refused")
             && payload.contains("foreign_approval_expired")));
+}
+
+/// An ACP agent whose turn does what the prompt asks for.
+const TASK_AGENT: &str = r#"s=0
+while read -r line; do
+[[ $line =~ \"id\":([0-9]+) ]] && id=${BASH_REMATCH[1]}
+r() { printf '{"jsonrpc":"2.0","id":%s,"result":%s}\n' "$1" "$2"; }
+say() { printf '{"jsonrpc":"2.0","method":"session/update","params":{"update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"%s"}}}}\n' "$1"; }
+case $line in
+*'"method":"initialize"'*) r $id '{"protocolVersion":1}' ;;
+*'"method":"session/new"'*) s=$((s+1)); r $id "{\"sessionId\":\"s$s\"}" ;;
+*'"method":"session/close"'*) r $id '{}' ;;
+*'"method":"session/cancel"'*) r $turn '{"stopReason":"cancelled"}' ;;
+*'"method":"session/prompt"'*) turn=$id
+case $line in
+*want-post*) p=${OPENAI_BASE_URL#http://127.0.0.1:}; p=${p%/v1}
+exec 3<>/dev/tcp/127.0.0.1/$p
+B='{"model":"m","max_tokens":1}'
+printf 'POST /v1/chat/completions HTTP/1.1\r\nHost: x\r\nContent-Length: %s\r\n\r\n%s' ${#B} "$B" >&3
+head -n 1 <&3 >/dev/null; exec 3>&-
+say "COMPLETED in s$s"; r $id '{"stopReason":"end_turn"}' ;;
+*want-leave*) p=${OPENAI_BASE_URL#http://127.0.0.1:}; p=${p%/v1}
+exec 3<>/dev/tcp/127.0.0.1/$p
+B='{"model":"m","max_tokens":1}'
+printf 'POST /v1/chat/completions HTTP/1.1\r\nHost: x\r\nContent-Length: %s\r\n\r\n%s' ${#B} "$B" >&3
+sleep 1; r $id '{"stopReason":"end_turn"}' ;;
+*want-refusal*) r $id '{"stopReason":"refusal"}' ;;
+*want-tokens*) r $id '{"stopReason":"max_tokens"}' ;;
+*want-requests*) r $id '{"stopReason":"max_turn_requests"}' ;;
+*want-novel*) r $id '{"stopReason":"something_new"}' ;;
+*want-cancel*) r $id '{"stopReason":"cancelled"}' ;;
+*want-error*) printf '{"jsonrpc":"2.0","id":%s,"error":{"code":-32603,"message":"secret detail"}}\n' $id ;;
+*want-slow*) ;;
+*want-exit*) exit 0 ;;
+*) say "INPUT_REQUIRED FAILED in s$s"; r $id '{"stopReason":"end_turn"}' ;;
+esac ;;
+esac
+done"#;
+
+impl Case {
+    fn foreign_host(&self) -> ForeignHost {
+        let policy = Arc::new(PolicyTable::new());
+        let mut inner = PolicyTableInner::default();
+        inner
+            .trust_tier_floor
+            .insert(TrustTier::Verified, SandboxTier::T0);
+        policy.update(inner);
+        let mut runtime = self.host.stub();
+        runtime.path = self.runtime.clone();
+        let spawned = runtime.clone();
+        ForeignHost {
+            egress: self.egress.clone(),
+            log: Arc::clone(&self.log),
+            policy,
+            halts: Arc::new(HaltRegistry::new()),
+            approvals: None,
+            hold: Duration::from_millis(100),
+            permission: Policy::Reject,
+            runtime,
+            state_root: self.state_root.path().to_path_buf(),
+            providers: vec![Provider {
+                destination: self.provider.clone(),
+                kind: ProviderKind::OpenAi,
+                bearer: HOST_KEY.into(),
+            }],
+            unkeyed: Vec::new(),
+            protected: Vec::new(),
+            placement: Placement {
+                listen: self.listen.clone(),
+                roots_base: self.roots.display().to_string(),
+            },
+            runs: Arc::default(),
+            spawn: Arc::new(move |spec, image, command, mut context| {
+                context.payload_pidfd = false;
+                launch_t3(spawned.clone(), spec, image, command, context)
+            }),
+        }
+    }
+
+    /// The runner of a run of this case's agent.
+    fn runner(&self, host: &ForeignHost, turn_budget: Duration) -> Arc<ForeignRunner> {
+        let mut artifact = (*self.artifact).clone();
+        artifact.turn_budget = turn_budget;
+        start(
+            host,
+            artifact,
+            PID,
+            Metering {
+                task_ref: None,
+                models: Vec::new(),
+                subject: None,
+            },
+        )
+        .expect("a started run")
+    }
+}
+
+/// One attempt of a new task, as the pump gives it to a runner.
+fn attempt(runner: &ForeignRunner, text: &str) -> (String, String, Result<String, &'static str>) {
+    let task_id = ulid::Ulid::new().to_string();
+    let attempt = ulid::Ulid::new();
+    let class = runner.class_for("acp-worker", false, text);
+    let context = AttemptContext {
+        task_id: &task_id,
+        attempt_id: attempt.to_bytes(),
+        attempt_n: 1,
+        effect_key: effect_key(&task_id, &class.id),
+        class: &class,
+    };
+    let outcome = runner
+        .run_attempt(&context, text, None)
+        .map_err(|failure| failure.reason);
+    (task_id, attempt.to_string(), outcome)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn each_task_is_its_own_session_and_ends_by_the_stop_reason_table() {
+    tokio::task::spawn_blocking(
+        each_task_is_its_own_session_and_ends_by_the_stop_reason_table_case,
+    )
+    .await
+    .unwrap();
+}
+
+fn each_task_is_its_own_session_and_ends_by_the_stop_reason_table_case() {
+    maos_kernel_core::capability::cap_tokens::init_monotonic_base();
+    let case = Case::of(TASK_AGENT);
+    let host = case.foreign_host();
+    let runner = case.runner(&host, Duration::from_secs(20));
+    let class = runner.class_for("acp-worker", false, "anything");
+    assert_eq!(class.id, "foreign.acp-worker");
+    assert_eq!(
+        class.effect,
+        Effect::Unknown,
+        "a foreign task is never run again"
+    );
+    let peer = runner.run_peer(
+        [0; 16],
+        "say it",
+        &PeerTask {
+            peer: "west",
+            intent: "directed_task",
+        },
+    );
+    assert_eq!(peer.unwrap_err().reason, "peer_origin_unsupported");
+
+    // State words in the answer are only answer text.
+    let (_, _, first) = attempt(&runner, "say it");
+    assert_eq!(first.unwrap(), "INPUT_REQUIRED FAILED in s1");
+    let (task, id, posted) = attempt(&runner, "want-post");
+    assert_eq!(posted.unwrap(), "COMPLETED in s2");
+    for (text, reason) in [
+        ("want-refusal", "inference_refused"),
+        ("want-tokens", "no_answer"),
+        ("want-requests", "no_answer"),
+        ("want-novel", "no_answer"),
+        ("want-cancel", "session_ended"),
+        ("want-error", "no_answer"),
+    ] {
+        assert_eq!(attempt(&runner, text).2, Err(reason), "{text}");
+    }
+    // The run is still good for another task after all of them.
+    assert_eq!(
+        attempt(&runner, "again").2.unwrap(),
+        "INPUT_REQUIRED FAILED in s9"
+    );
+
+    let rows = case.rows();
+    let sessions = rows
+        .iter()
+        .filter(|(intent, _)| intent.ends_with(":acp.session_started"))
+        .count();
+    assert_eq!(sessions, 9);
+    let operation: Vec<&(String, String)> = rows
+        .iter()
+        .filter(|(intent, _)| intent.contains(".op."))
+        .collect();
+    assert_eq!(
+        operation
+            .iter()
+            .map(|(intent, _)| intent.rsplit(':').next().unwrap())
+            .collect::<Vec<_>>(),
+        ["decided", "dispatched", "settled"],
+        "{operation:?}"
+    );
+    for (intent, payload) in &operation {
+        assert!(
+            payload.contains(&task) && payload.contains(&id),
+            "{intent}: {payload}"
+        );
+    }
+    assert!(!rows.iter().any(|(_, payload)| {
+        payload.contains("INPUT_REQUIRED") || payload.contains("secret detail")
+    }));
+    runner.stop();
+    assert_eq!(attempt(&runner, "after the stop").2, Err("session_ended"));
+    assert!(case.calls().contains("rm "), "{}", case.calls());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_spent_turn_budget_and_a_gone_agent_end_their_tasks() {
+    tokio::task::spawn_blocking(a_spent_turn_budget_and_a_gone_agent_end_their_tasks_case)
+        .await
+        .unwrap();
+}
+
+fn a_spent_turn_budget_and_a_gone_agent_end_their_tasks_case() {
+    maos_kernel_core::capability::cap_tokens::init_monotonic_base();
+    let case = Case::of(TASK_AGENT);
+    let host = case.foreign_host();
+    let runner = case.runner(&host, Duration::from_secs(1));
+    // The agent answers the cancel with `cancelled`: the budget is still what ended the task.
+    assert_eq!(attempt(&runner, "want-slow").2, Err("deadline_exceeded"));
+    assert_eq!(
+        attempt(&runner, "again").2.unwrap(),
+        "INPUT_REQUIRED FAILED in s2"
+    );
+    assert_eq!(attempt(&runner, "want-exit").2, Err("session_ended"));
+    assert_eq!(attempt(&runner, "later").2, Err("session_ended"));
+    assert!(
+        case.rows()
+            .iter()
+            .any(|(intent, _)| intent.ends_with(":stopped")),
+        "a run whose agent is gone is stopped"
+    );
+    runner.stop();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_request_left_held_by_one_task_is_never_sent_afterwards() {
+    tokio::task::spawn_blocking(left_request_case)
+        .await
+        .unwrap();
+}
+
+fn left_request_case() {
+    maos_kernel_core::capability::cap_tokens::init_monotonic_base();
+    let case = Case::of(TASK_AGENT);
+    let mut host = case.foreign_host();
+    host.hold = Duration::from_secs(30);
+    let halt = HaltId::new("halt-1").unwrap();
+    host.halts
+        .insert_pending_with_metadata(
+            halt.clone(),
+            HaltState::PendingResolution,
+            PendingHaltMetadata {
+                spirit_pid: PID,
+                spirit_id: "acp-worker".into(),
+                payload: EpistemicHaltPayload {
+                    halt_id: "halt-1".into(),
+                    tag: "test".into(),
+                    value: 0.0,
+                    threshold: None,
+                    policy_id: String::new(),
+                    derived_from: String::new(),
+                },
+                fired_ns: 0,
+            },
+        )
+        .unwrap();
+    let runner = case.runner(&host, Duration::from_secs(20));
+    // The agent sends a request, which the halt holds, and ends its turn without waiting for it.
+    let (task, _, outcome) = attempt(&runner, "want-leave");
+    assert_eq!(outcome.unwrap(), "");
+    host.halts.resolve(&halt, HaltState::Resumed).unwrap();
+    attempt(&runner, "next task").2.unwrap();
+    std::thread::sleep(Duration::from_millis(500));
+
+    assert!(case.seen.lock().unwrap().is_empty(), "the request was sent");
+    let operation: Vec<(String, String)> = case
+        .rows()
+        .into_iter()
+        .filter(|(intent, _)| intent.contains(".op."))
+        .collect();
+    assert!(
+        operation
+            .iter()
+            .any(|(intent, payload)| intent.ends_with(":refused")
+                && payload.contains("foreign_hold_invalidated")),
+        "{operation:?}"
+    );
+    for (intent, payload) in &operation {
+        assert!(payload.contains(&task), "{intent}: {payload}");
+    }
+    runner.stop();
 }

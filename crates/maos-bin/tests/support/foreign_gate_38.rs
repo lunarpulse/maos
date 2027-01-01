@@ -202,6 +202,7 @@ impl Rig {
         let live = Arc::new(AtomicBool::new(case.live));
         let turn = Arc::new(AtomicU64::new(0));
         let gate = Arc::new(HostGate::new(RunAuthority {
+            task: Default::default(),
             run_id: "r1".into(),
             spirit_pid: PID,
             log,

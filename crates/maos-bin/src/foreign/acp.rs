@@ -59,6 +59,7 @@ pub struct RunHost {
     /// Numbers file operations and their tickets.
     operations: u64,
     writes: BTreeMap<u64, HeldWrite>,
+    task: super::operation_gate::TaskCell,
 }
 
 /// A write waiting for its approval.
@@ -116,9 +117,12 @@ impl RunHost {
         length: usize,
         code: Option<&str>,
     ) -> bool {
-        let fields = json!({
+        let mut fields = json!({
             "run_id": self.run_id, "seq": seq, "kind": kind, "body_len": length, "code": code,
         });
+        if let Some(task) = *self.task.lock() {
+            task.name(&mut fields);
+        }
         self.log
             .try_insert_kernel_event_returning_id(
                 self.spirit_pid,
@@ -403,6 +407,7 @@ pub fn client<'a>(
         roots,
         operations: 0,
         writes: BTreeMap::new(),
+        task: Arc::clone(&run.task),
     };
     Client::new(RunTransport(&run.session), host, policy)
         .starting_at(u32::from_le_bytes(nonce) >> 1)

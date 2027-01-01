@@ -42,6 +42,24 @@ pub const MAX_HELD: usize = 8;
 /// How often a held request looks again.
 const POLL: Duration = Duration::from_millis(50);
 
+/// The attempt a run is working on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TaskRef {
+    pub task_id: ulid::Ulid,
+    pub attempt_id: ulid::Ulid,
+}
+
+impl TaskRef {
+    /// Name the attempt on an operation row.
+    pub fn name(self, fields: &mut serde_json::Value) {
+        fields["task_id"] = self.task_id.to_string().into();
+        fields["attempt_id"] = self.attempt_id.to_string().into();
+    }
+}
+
+/// Set by the task runner for the length of one task's session.
+pub type TaskCell = Arc<parking_lot::Mutex<Option<TaskRef>>>;
+
 /// What the gate of one run reads. Every handle is the Host's own.
 pub struct RunAuthority {
     /// Host-issued, and not a bare 32-hex string, which the log would redact.
@@ -62,6 +80,8 @@ pub struct RunAuthority {
     pub scope: Vec<EgressDestination>,
     /// Declared loopback witnesses told the operation id; empty unless `foreign_operation_id_header` is on.
     pub witnesses: Vec<EgressDestination>,
+    /// The task whose session is running, which every operation row of it names.
+    pub task: TaskCell,
 }
 
 /// A decided operation that has not ended.
@@ -73,6 +93,22 @@ struct Decided {
     turn: u64,
     /// Its departure row is written: its effect may have happened.
     dispatched: bool,
+    /// The attempt it was decided in: its later rows name that one, whatever runs by then.
+    task: Option<TaskRef>,
+}
+
+impl Decided {
+    /// What every later row of this operation says.
+    fn fields(&self) -> serde_json::Value {
+        let mut fields = serde_json::json!({
+            "operation_id": operation_id_text(&self.operation_id),
+            "scope_entry": self.scope_entry,
+        });
+        if let Some(task) = self.task {
+            task.name(&mut fields);
+        }
+        fields
+    }
 }
 
 pub struct HostGate {
@@ -110,14 +146,7 @@ impl HostGate {
         let open = std::mem::take(&mut *self.open());
         for (seq, decided) in open {
             if decided.dispatched {
-                let _ = self.row(
-                    seq,
-                    "ambiguous",
-                    serde_json::json!({
-                        "operation_id": operation_id_text(&decided.operation_id),
-                        "scope_entry": decided.scope_entry,
-                    }),
-                );
+                let _ = self.row(seq, "ambiguous", decided.fields());
             }
         }
     }
@@ -222,23 +251,24 @@ impl HostGate {
     fn hold_row(
         &self,
         seq: u64,
+        task: Option<TaskRef>,
         scope_entry: usize,
         operation_id: &[u8; 16],
         waiting_for: &str,
         outcome: &str,
     ) -> Result<(), &'static str> {
-        self.row(
-            seq,
-            "decided",
-            serde_json::json!({
-                "operation_id": operation_id_text(operation_id),
-                "kind": "net_http",
-                "scope_entry": scope_entry,
-                "waiting_for": waiting_for,
-                "decision": outcome,
-            }),
-        )
-        .map_err(|_| CODE_LOG_UNAVAILABLE)
+        let mut fields = serde_json::json!({
+            "operation_id": operation_id_text(operation_id),
+            "kind": "net_http",
+            "scope_entry": scope_entry,
+            "waiting_for": waiting_for,
+            "decision": outcome,
+        });
+        if let Some(task) = task {
+            task.name(&mut fields);
+        }
+        self.row(seq, "decided", fields)
+            .map_err(|_| CODE_LOG_UNAVAILABLE)
     }
 
     /// Wait until the request may be decided `allow`, and record how a hold ended, whichever way it ended. `turn`
@@ -247,10 +277,11 @@ impl HostGate {
         &self,
         seq: u64,
         turn: u64,
+        task: Option<TaskRef>,
         operation: &Operation<'_>,
     ) -> Result<usize, &'static str> {
         let mut hold = None;
-        let ended = self.wait(seq, turn, operation, &mut hold);
+        let ended = self.wait(seq, turn, task, operation, &mut hold);
         let Some(hold) = hold else {
             return ended;
         };
@@ -270,14 +301,21 @@ impl HostGate {
                         if let Some(open) = self.open().get_mut(&seq) {
                             open.operation_id = operation_id;
                         }
-                        self.hold_row(seq, entry, &operation_id, hold.waiting_for, "deny")?;
+                        self.hold_row(seq, task, entry, &operation_id, hold.waiting_for, "deny")?;
                         return Err(code);
                     }
                 };
                 (outcome, entry)
             }
         };
-        self.hold_row(seq, entry, &hold.operation_id, hold.waiting_for, outcome)?;
+        self.hold_row(
+            seq,
+            task,
+            entry,
+            &hold.operation_id,
+            hold.waiting_for,
+            outcome,
+        )?;
         ended
     }
 
@@ -286,6 +324,7 @@ impl HostGate {
         &'a self,
         seq: u64,
         turn: u64,
+        task: Option<TaskRef>,
         operation: &Operation<'_>,
         hold: &mut Option<Hold<'a>>,
     ) -> Result<usize, &'static str> {
@@ -324,7 +363,7 @@ impl HostGate {
             };
             if hold.is_none() {
                 let opened = self.hold(reason)?;
-                self.hold_row(seq, entry, &opened.operation_id, reason, "held")?;
+                self.hold_row(seq, task, entry, &opened.operation_id, reason, "held")?;
                 self.open().insert(
                     seq,
                     Decided {
@@ -332,6 +371,7 @@ impl HostGate {
                         scope_entry: entry,
                         turn,
                         dispatched: false,
+                        task,
                     },
                 );
                 *hold = Some(opened);
@@ -416,26 +456,28 @@ impl OperationGate for HostGate {
             code,
             seq: Some(seq),
         };
+        // The attempt the request arrived in, like its turn: a wait cannot move it to another.
+        let task = *self.run.task.lock();
         let scope_entry = self
-            .wait_until_allowed(seq, turn, operation)
+            .wait_until_allowed(seq, turn, task, operation)
             .map_err(refusal)?;
         let mut operation_id = [0; 16];
         getrandom::fill(&mut operation_id).map_err(|_| refusal(CODE_LOG_UNAVAILABLE))?;
-        self.row(
-            seq,
-            "decided",
-            serde_json::json!({
-                "operation_id": operation_id_text(&operation_id),
-                "kind": "net_http",
-                "method": method_word(operation.method),
-                "authority": operation.destination.to_string(),
-                "scope_entry": scope_entry,
-                "path_len": operation.path_len,
-                "body_len": operation.body.len(),
-                "decision": "allow",
-            }),
-        )
-        .map_err(|_| refusal(CODE_LOG_UNAVAILABLE))?;
+        let mut allowed = serde_json::json!({
+            "operation_id": operation_id_text(&operation_id),
+            "kind": "net_http",
+            "method": method_word(operation.method),
+            "authority": operation.destination.to_string(),
+            "scope_entry": scope_entry,
+            "path_len": operation.path_len,
+            "body_len": operation.body.len(),
+            "decision": "allow",
+        });
+        if let Some(task) = task {
+            task.name(&mut allowed);
+        }
+        self.row(seq, "decided", allowed)
+            .map_err(|_| refusal(CODE_LOG_UNAVAILABLE))?;
         self.open().insert(
             seq,
             Decided {
@@ -443,6 +485,7 @@ impl OperationGate for HostGate {
                 scope_entry,
                 turn,
                 dispatched: false,
+                task,
             },
         );
         Ok(Permit::issue(
@@ -477,15 +520,8 @@ impl OperationGate for HostGate {
         };
         same_turn()?;
         self.live()?;
-        self.row(
-            permit.seq(),
-            "dispatched",
-            serde_json::json!({
-                "operation_id": operation_id_text(&decided.operation_id),
-                "scope_entry": decided.scope_entry,
-            }),
-        )
-        .map_err(|_| CODE_LOG_UNAVAILABLE)?;
+        self.row(permit.seq(), "dispatched", decided.fields())
+            .map_err(|_| CODE_LOG_UNAVAILABLE)?;
         decided.dispatched = true;
         // A turn, a halt or a stop that moved while the row was being written still holds the request back.
         same_turn()?;
@@ -506,10 +542,7 @@ impl OperationGate for HostGate {
         let Some(decided) = self.open().remove(&permit.seq()) else {
             return Ok(());
         };
-        let mut fields = serde_json::json!({
-            "operation_id": operation_id_text(&decided.operation_id),
-            "scope_entry": decided.scope_entry,
-        });
+        let mut fields = decided.fields();
         if state == "refused" {
             fields["code"] = CODE_RUN_NOT_LIVE.into();
         }
@@ -521,9 +554,18 @@ impl OperationGate for HostGate {
         let seq = seq.unwrap_or_else(|| self.seq());
         let decided = self.open().remove(&seq);
         let mut fields = serde_json::json!({ "code": reason, "status": status });
-        if let Some(decided) = decided {
-            fields["operation_id"] = operation_id_text(&decided.operation_id).into();
-            fields["scope_entry"] = decided.scope_entry.into();
+        match decided {
+            Some(decided) => {
+                for (key, value) in decided.fields().as_object().into_iter().flatten() {
+                    fields[key] = value.clone();
+                }
+            }
+            // Refused before the gate opened anything for it: the request is of whatever runs now.
+            None => {
+                if let Some(task) = *self.run.task.lock() {
+                    task.name(&mut fields);
+                }
+            }
         }
         self.row(seq, "refused", fields)
     }
