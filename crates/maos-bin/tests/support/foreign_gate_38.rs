@@ -218,6 +218,7 @@ impl Rig {
                 Vec::new()
             },
             witnesses: Vec::new(),
+            sequence: Default::default(),
         }));
         let kept = Arc::clone(&gate);
 
@@ -283,6 +284,37 @@ impl Rig {
             let _ = socket.read_to_string(&mut reply);
             reply
         })
+    }
+
+    /// A request with a credential that is not the run's.
+    pub fn unauthenticated(&self) -> String {
+        let mut socket = UnixStream::connect(self.proxy.socket_path()).unwrap();
+        socket
+            .set_read_timeout(Some(Duration::from_secs(10)))
+            .unwrap();
+        write!(
+            socket,
+            "GET /{}/x HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer {}\r\n\r\n",
+            self.destination,
+            "0".repeat(64)
+        )
+        .unwrap();
+        let mut reply = String::new();
+        let _ = socket.read_to_string(&mut reply);
+        reply
+    }
+
+    /// Make the log refuse every new row, or take them again.
+    pub fn refuse_rows(&self, refuse: bool) {
+        rusqlite::Connection::open(&self.log_path)
+            .unwrap()
+            .execute_batch(if refuse {
+                "CREATE TRIGGER no_rows BEFORE INSERT ON transparency_log
+                 BEGIN SELECT RAISE(ABORT, 'no'); END;"
+            } else {
+                "DROP TRIGGER no_rows;"
+            })
+            .unwrap();
     }
 
     pub fn arrived(&self) -> usize {

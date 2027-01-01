@@ -56,7 +56,9 @@ pub struct RunHost {
     asked: BTreeMap<u64, (Scope, String, Instant)>,
     halts: Arc<HaltRegistry>,
     roots: Arc<Roots>,
-    /// Numbers file operations and their tickets.
+    /// The run's one operation sequence.
+    sequence: Arc<AtomicU64>,
+    /// How many file operations this run has made.
     operations: u64,
     writes: BTreeMap<u64, HeldWrite>,
     task: super::operation_gate::TaskCell,
@@ -101,6 +103,10 @@ impl RunHost {
         u32::try_from(self.hold.as_secs().max(1)).unwrap_or(u32::MAX)
     }
 
+    fn seq(&self) -> u64 {
+        self.sequence.fetch_add(1, Ordering::Relaxed) + 1
+    }
+
     fn halted(&self) -> bool {
         self.halts
             .drain_for_spirit_dry_run(self.spirit_pid)
@@ -120,7 +126,7 @@ impl RunHost {
         let mut fields = json!({
             "run_id": self.run_id, "seq": seq, "kind": kind, "body_len": length, "code": code,
         });
-        if let Some(task) = *self.task.lock() {
+        if let Some(task) = self.task.lock().task() {
             task.name(&mut fields);
         }
         self.log
@@ -144,7 +150,7 @@ impl RunHost {
             return Err(REFUSED);
         }
         self.operations += 1;
-        let seq = self.operations;
+        let seq = self.seq();
         let named = match params
             .get("path")
             .and_then(Value::as_str)
@@ -176,7 +182,7 @@ impl RunHost {
             return FileReply::Done(Err(REFUSED));
         }
         self.operations += 1;
-        let seq = self.operations;
+        let seq = self.seq();
         let judged = params
             .get("path")
             .and_then(Value::as_str)
@@ -405,6 +411,7 @@ pub fn client<'a>(
         asked: BTreeMap::new(),
         halts,
         roots,
+        sequence: Arc::clone(&run.sequence),
         operations: 0,
         writes: BTreeMap::new(),
         task: Arc::clone(&run.task),

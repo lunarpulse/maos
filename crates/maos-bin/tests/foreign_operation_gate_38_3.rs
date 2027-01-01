@@ -6,7 +6,7 @@
 #[path = "support/foreign_gate_38.rs"]
 mod rig;
 
-use rig::{Case, Rig, MARKER};
+use rig::{until, Case, Rig, MARKER};
 
 struct Ran {
     reply: String,
@@ -148,8 +148,8 @@ fn an_operation_that_left_and_has_not_ended_is_ambiguous_at_a_stop() {
         std::thread::sleep(std::time::Duration::from_millis(10));
     }
     rig.live.store(false, std::sync::atomic::Ordering::Release);
-    rig.gate.abandon();
-    rig.gate.abandon();
+    assert!(rig.gate.abandon());
+    assert!(rig.gate.abandon());
     let states = |rows: Vec<(String, serde_json::Value)>| -> Vec<String> {
         rows.into_iter()
             .map(|(intent, _)| intent.rsplit(':').next().unwrap().to_owned())
@@ -159,4 +159,56 @@ fn an_operation_that_left_and_has_not_ended_is_ambiguous_at_a_stop() {
     assert_eq!(rig.arrived(), 1);
     rig.stop();
     let _ = reply.join();
+}
+
+/// An outcome row the log refuses is not lost: the operation stays open until a later call can record it, and nothing
+/// is sent again for it.
+#[test]
+fn an_outcome_the_log_refused_is_recorded_by_a_later_call() {
+    let rig = Rig::new(&Case {
+        silent: true,
+        ..Case::default()
+    });
+    let reply = rig.post("");
+    until(|| (rig.arrived() == 1).then_some(()));
+    rig.live.store(false, std::sync::atomic::Ordering::Release);
+    rig.refuse_rows(true);
+    assert!(!rig.gate.abandon());
+    rig.refuse_rows(false);
+    assert!(rig.gate.abandon());
+    let states: Vec<String> = rig
+        .rows()
+        .into_iter()
+        .map(|(intent, _)| intent.rsplit(':').next().unwrap().to_owned())
+        .collect();
+    assert_eq!(states, ["decided", "dispatched", "ambiguous"]);
+    assert_eq!(rig.arrived(), 1);
+    rig.stop();
+    let _ = reply.join();
+}
+
+/// An agent that makes requests it may not make fills the log up to a bound, which one terminal row names, and its run
+/// is over.
+#[test]
+fn refusals_before_any_decision_are_bounded_and_end_the_run() {
+    use maos_bin::foreign::operation_gate::MAX_REFUSALS;
+    let rig = Rig::new(&Case::default());
+    for _ in 0..MAX_REFUSALS + 40 {
+        assert!(rig.unauthenticated().starts_with("HTTP/1.1 403"));
+    }
+    let codes: Vec<String> = rig
+        .rows()
+        .into_iter()
+        .map(|(_, row)| row["code"].as_str().unwrap().to_owned())
+        .collect();
+    assert_eq!(codes.len(), MAX_REFUSALS as usize + 1);
+    assert!(codes[..codes.len() - 1]
+        .iter()
+        .all(|code| code == "foreign_unauthorized"));
+    assert_eq!(codes.last().unwrap(), "foreign_refusals_exhausted");
+    assert!(
+        !rig.live.load(std::sync::atomic::Ordering::Acquire),
+        "the run is over"
+    );
+    rig.stop();
 }

@@ -48,7 +48,7 @@ pub const TASK_AGENT: &str = r#"s=0
 while read -r line; do
 [[ $line =~ \"id\":([0-9]+) ]] && id=${BASH_REMATCH[1]}
 r() { printf '{"jsonrpc":"2.0","id":%s,"result":%s}\n' "$1" "$2"; }
-say() { printf '{"jsonrpc":"2.0","method":"session/update","params":{"update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"%s"}}}}\n' "$1"; }
+say() { printf '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s%s","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"%s"}}}}\n' "$s" "$1"; }
 case $line in
 *'"method":"initialize"'*) r $id '{"protocolVersion":1}' ;;
 *'"method":"session/new"'*) s=$((s+1)); r $id "{\"sessionId\":\"s$s\"}" ;;

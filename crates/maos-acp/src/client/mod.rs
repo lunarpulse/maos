@@ -40,6 +40,8 @@ pub const CODE_AUTH: &str = "acp_auth_required";
 pub const CODE_REPLAYED: &str = "acp_replayed_request";
 pub const CODE_IDENTIFIER: &str = "acp_identifier_too_long";
 pub const CODE_REFUSED: &str = "acp_request_refused";
+/// A session id given twice, or a message that names no session.
+pub const CODE_SESSION: &str = "acp_session_identity";
 pub const CODE_JOURNAL: &str = "acp_journal_unavailable";
 
 /// What arrived from the agent.
@@ -205,6 +207,7 @@ pub enum Event {
         thoughts: u64,
         tool_updates: u64,
         other: u64,
+        stale: u64,
     },
     Stopped {
         session: u64,
@@ -250,10 +253,11 @@ impl Event {
                 thoughts,
                 tool_updates,
                 other,
+                stale,
             } => (
                 "acp.update_counts",
                 json!({ "session": session, "messages": messages, "thoughts": thoughts,
-                        "tool_updates": tool_updates, "other": other }),
+                        "tool_updates": tool_updates, "other": other, "other_session": stale }),
             ),
             Self::Stopped {
                 session,
@@ -279,6 +283,7 @@ pub enum FileReply {
 
 /// The error a held file request is answered with when its turn is cancelled.
 const CANCELLED_REQUEST: i64 = -32800;
+const INVALID_PARAMS: i64 = -32602;
 
 /// What the client asks of the Host.
 pub trait AcpHost {
@@ -355,6 +360,8 @@ struct Counts {
     thoughts: u64,
     tool_updates: u64,
     other: u64,
+    /// Messages of another session.
+    stale: u64,
 }
 
 struct TurnState {
@@ -396,6 +403,8 @@ pub struct Client<T, H> {
     reads: bool,
     writes: bool,
     requests: HashSet<String>,
+    /// Every session id the agent has given: one given again would put a task into an earlier one's session.
+    given: HashSet<String>,
 }
 
 impl<T: Transport, H: AcpHost> Client<T, H> {
@@ -410,6 +419,7 @@ impl<T: Transport, H: AcpHost> Client<T, H> {
             reads: false,
             writes: false,
             requests: HashSet::new(),
+            given: HashSet::new(),
         }
     }
 
@@ -579,6 +589,12 @@ impl<T: Transport, H: AcpHost> Client<T, H> {
             return self.end(CODE_FIELD);
         };
         let session = session.to_owned();
+        if session.len() > MAX_ID {
+            return self.end(CODE_IDENTIFIER);
+        }
+        if !self.given.insert(session.clone()) {
+            return self.end(CODE_SESSION);
+        }
         self.sessions += 1;
         let ordinal = self.sessions;
         self.record(Event::SessionStarted { session: ordinal })?;
@@ -591,12 +607,14 @@ impl<T: Transport, H: AcpHost> Client<T, H> {
     /// Close a session that has no prompt in flight.
     ///
     /// # Errors
-    /// As [`Self::initialize`].
+    /// As [`Self::initialize`]; [`CODE_REFUSED`] when the agent keeps the session open: what it still does there
+    /// could not be told from the next task's work.
     pub fn close(&mut self, session: SessionRef) -> Result<(), Ended> {
         let id = self.call("session/close", json!({ "sessionId": session.id }))?;
-        // An agent that refuses the close keeps a session nothing will prompt again.
-        let _ = self.reply_to(id)?;
-        Ok(())
+        match self.reply_to(id)? {
+            Ok(_) => Ok(()),
+            Err(_) => self.end(CODE_REFUSED),
+        }
     }
 
     /// Send `text` as the one prompt in flight and serve the agent until the turn stops. Past `budget`, or when
@@ -645,6 +663,7 @@ impl<T: Transport, H: AcpHost> Client<T, H> {
             thoughts,
             tool_updates,
             other,
+            stale,
         } = turn.counts;
         self.record(Event::UpdateCounts {
             session: turn.session,
@@ -652,6 +671,7 @@ impl<T: Transport, H: AcpHost> Client<T, H> {
             thoughts,
             tool_updates,
             other,
+            stale,
         })?;
         self.record(Event::Stopped {
             session: turn.session,
@@ -687,7 +707,21 @@ impl<T: Transport, H: AcpHost> Client<T, H> {
             }
             self.settle_permissions(turn)?;
             self.settle_files(turn)?;
-            match self.read(POLL)? {
+            let wait = if turn.cancelling.is_some() {
+                POLL
+            } else {
+                POLL.min(by.saturating_duration_since(Instant::now()))
+            };
+            let message = self.read(wait)?;
+            // The wait may have carried the turn past its budget or a stop: what arrived in it came too late to
+            // complete the task or to have an effect.
+            deadline_passed = deadline_passed || Instant::now() >= by;
+            host_stopped = host_stopped || self.host.stopping();
+            let ended = matches!(&message, Some(Message::Response(got, _)) if *got == id);
+            if (deadline_passed || host_stopped) && turn.cancelling.is_none() && !ended {
+                self.cancel(turn)?;
+            }
+            match message {
                 Some(Message::Response(got, outcome)) if got == id => match outcome {
                     Ok(result) => match result.get("stopReason").and_then(Value::as_str) {
                         Some(word) => break Some(Stop::of(word)),
@@ -698,7 +732,11 @@ impl<T: Transport, H: AcpHost> Client<T, H> {
                 Some(Message::Response(..)) => return self.end(CODE_NOT_ACP),
                 Some(Message::Notification(method, params)) => {
                     if method == "session/update" {
-                        self.observe(turn, &params)?;
+                        if self.of_turn(turn, &params)? {
+                            self.observe(turn, &params)?;
+                        } else {
+                            turn.counts.stale += 1;
+                        }
                     }
                 }
                 Some(Message::Request(request, method, params)) => {
@@ -823,6 +861,15 @@ impl<T: Transport, H: AcpHost> Client<T, H> {
         Ok(())
     }
 
+    /// Whether a session-scoped message is of the running session: one left over from an earlier task has no effect
+    /// in this one. A message that names none ends the run.
+    fn of_turn(&mut self, turn: &TurnState, params: &Value) -> Result<bool, Ended> {
+        match params.get("sessionId").and_then(Value::as_str) {
+            Some(named) => Ok(named == turn.session_id),
+            None => self.end(CODE_SESSION),
+        }
+    }
+
     fn serve(
         &mut self,
         turn: &mut TurnState,
@@ -830,6 +877,16 @@ impl<T: Transport, H: AcpHost> Client<T, H> {
         method: &str,
         params: &Value,
     ) -> Result<(), Ended> {
+        let scoped = match method {
+            "session/request_permission" => true,
+            "fs/read_text_file" => self.reads,
+            "fs/write_text_file" => self.writes,
+            _ => false,
+        };
+        if scoped && !self.of_turn(turn, params)? {
+            turn.counts.stale += 1;
+            return self.reply(&request, Err(INVALID_PARAMS));
+        }
         match method {
             "session/request_permission" => self.permission(turn, request, params),
             "fs/read_text_file" if self.reads => self.take_file(turn, request, method, params),

@@ -51,7 +51,9 @@ pub struct RunControl {
     pub(super) policy: Arc<PolicyTable>,
     /// Revokes the proxy bearer and marks the lease the Host's to clean up.
     pub(super) revoke_bearer: Arc<dyn Fn() + Send + Sync>,
-    /// Closes the run's proxy and every connection it holds.
+    /// Shuts every connection of the run's proxy and lets no write start, without waiting.
+    pub(super) latch_proxy: Arc<dyn Fn() + Send + Sync>,
+    /// Ends the run's proxy and waits for its threads.
     pub(super) stop_proxy: Arc<dyn Fn() + Send + Sync>,
     pub(super) terminal: Arc<ContainerTerminal>,
     /// One stop at a time. Read nothing under it: it is held across the kill and the teardown.
@@ -73,6 +75,7 @@ impl RunControl {
         gate: Arc<HostGate>,
         policy: Arc<PolicyTable>,
         revoke_bearer: Arc<dyn Fn() + Send + Sync>,
+        latch_proxy: Arc<dyn Fn() + Send + Sync>,
         stop_proxy: Arc<dyn Fn() + Send + Sync>,
         terminal: Arc<ContainerTerminal>,
     ) -> Self {
@@ -86,6 +89,7 @@ impl RunControl {
             gate,
             policy,
             revoke_bearer,
+            latch_proxy,
             stop_proxy,
             terminal,
             stopping: Mutex::default(),
@@ -94,9 +98,12 @@ impl RunControl {
         }
     }
 
-    /// New, held and permitted-but-unsent operations refuse from here on.
+    /// New, held and permitted-but-unsent operations refuse from here on, and no byte of any leaves afterwards: the
+    /// send reads the liveness after its socket is registered, and the latch shuts every registered socket after the
+    /// liveness is gone.
     pub fn fence_gate(&self) {
         self.live.store(false, Ordering::Release);
+        (self.latch_proxy)();
     }
 
     /// The run's scopes and its proxy bearer are gone. A foreign run holds no capability token.

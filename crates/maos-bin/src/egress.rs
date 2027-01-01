@@ -381,6 +381,11 @@ impl WorkerEgress {
         let _ = self.owner.table.renew(self.pid, ttl);
     }
 
+    /// What keeps the run's proxy from sending anything more, without waiting for it.
+    pub fn latch(&self) -> Arc<dyn Fn() + Send + Sync> {
+        self.proxy.lock().latch()
+    }
+
     /// Close the proxy and every connection it holds, from whoever stops the run; [`Self::finish`] still releases
     /// the lease.
     pub fn stopper(&self) -> Arc<dyn Fn() + Send + Sync> {

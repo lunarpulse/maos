@@ -28,7 +28,7 @@ use super::gate::{refuse, ForeignForm, ForeignLaunchArtifact, ForeignRefusal};
 use super::launch::{
     launch_with, ForeignRun, LaunchDeps, Placement, Provider, CODE_LAUNCH, START_DEADLINE,
 };
-use super::operation_gate::TaskRef;
+use super::operation_gate::{hand_to, Owner, TaskRef};
 use super::session::UNREAD;
 use super::stop::{ForeignRuns, RunControl};
 use crate::approval_hold::ApprovalHold;
@@ -121,10 +121,10 @@ impl ForeignHost {
             };
             self.egress.bind_provider(endpoint.clone(), *kind);
             match std::env::var(name).ok().filter(|key| !key.is_empty()) {
-                Some(bearer) => self.providers.push(Provider {
+                Some(key) => self.providers.push(Provider {
                     destination: endpoint.clone(),
                     kind: *kind,
-                    bearer,
+                    key,
                 }),
                 None => self.unkeyed.push(endpoint.clone()),
             }
@@ -446,6 +446,8 @@ fn serve_tasks(
     budget: Duration,
     queue: &Receiver<Job>,
 ) -> &'static str {
+    let give = |owner| hand_to(&run.task, &run.turn, owner);
+    give(Owner::Nobody);
     let mut renewed = Instant::now();
     loop {
         if !run.live.load(Ordering::Acquire) {
@@ -473,13 +475,13 @@ fn serve_tasks(
         // Longer by the turn: no renewal happens while it is served.
         run.renew(budget);
         renewed = Instant::now();
-        *run.task.lock() = job.task;
+        give(job.task.map_or(Owner::Untracked, Owner::Task));
         let (outcome, open) = task(client, &job.text, budget);
         if !open {
             // A run whose client gave up is not kept: its container is stopped while its rows still name the task.
             run.control().stop("protocol_ended");
         }
-        *run.task.lock() = None;
+        give(Owner::Nobody);
         let _ = job.answer.send(outcome);
         if !open {
             return "protocol_ended";

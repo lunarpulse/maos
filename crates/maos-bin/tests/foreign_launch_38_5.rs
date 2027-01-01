@@ -113,9 +113,9 @@ case $line in
 *'"method":"session/new"'*) r $id '{"sessionId":"s"}' ;;
 *'"method":"session/close"'*) r $id '{}' ;;
 *'"method":"session/prompt"'*) turn=$id
-printf '{"jsonrpc":"2.0","method":"session/update","params":{"update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"MARKER-answer"}}}}\n'
+printf '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"MARKER-answer"}}}}\n'
 echo MARKER-stderr >&2
-printf '{"jsonrpc":"2.0","id":500,"method":"session/request_permission","params":{"toolCall":{"toolCallId":"MARKER-call"},"options":[{"optionId":"MARKER-no","kind":"reject_once"}]}}\n' ;;
+printf '{"jsonrpc":"2.0","id":500,"method":"session/request_permission","params":{"sessionId":"s","toolCall":{"toolCallId":"MARKER-call"},"options":[{"optionId":"MARKER-no","kind":"reject_once"}]}}\n' ;;
 *MARKER-no*) r $turn '{"stopReason":"end_turn"}' ;;
 esac
 done"#;
@@ -236,7 +236,7 @@ impl Case {
             providers: vec![Provider {
                 destination: self.provider.clone(),
                 kind: ProviderKind::OpenAi,
-                bearer: HOST_KEY.into(),
+                key: HOST_KEY.into(),
             }],
             metering: Metering {
                 task_ref: None,
@@ -470,7 +470,7 @@ f 501 read_text_file '"path":"/tmp/roots/project/in.txt","line":2,"limit":1' ;;
 f 502 write_text_file '"path":"/tmp/roots/project/out.txt","content":"approved\n"' ;;
 *'"id":502,'*|*'"id":502}'*) f 503 write_text_file '"path":"/tmp/roots/project/../escape","content":"x"' ;;
 *'"id":503,'*|*'"id":503}'*) f 504 write_text_file '"path":"/tmp/roots/project/in.txt","content":"denied"' ;;
-*'"id":504,'*|*'"id":504}'*) printf '{"jsonrpc":"2.0","method":"session/update","params":{"update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":%s}}}}\n' "\"$(printf '%s' "$got" | tr -d '"\\')\""
+*'"id":504,'*|*'"id":504}'*) printf '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":%s}}}}\n' "\"$(printf '%s' "$got" | tr -d '"\\')\""
 r $turn '{"stopReason":"end_turn"}' ;;
 esac
 done"#;
@@ -605,7 +605,7 @@ case $line in
 *'"method":"initialize"'*) r $id '{"protocolVersion":1}' ;;
 *'"method":"session/new"'*) r $id '{"sessionId":"s"}' ;;
 *'"method":"session/prompt"'*)
-printf '{"jsonrpc":"2.0","id":501,"method":"fs/write_text_file","params":{"path":"/tmp/roots/project/out.txt","content":"late"}}\n' ;;
+printf '{"jsonrpc":"2.0","id":501,"method":"fs/write_text_file","params":{"sessionId":"s","path":"/tmp/roots/project/out.txt","content":"late"}}\n' ;;
 esac
 done"#;
 
@@ -708,7 +708,7 @@ case $line in
 *'"method":"initialize"'*) r $id '{"protocolVersion":1}' ;;
 *'"method":"session/new"'*) r $id '{"sessionId":"s"}' ;;
 *'"method":"session/prompt"'*) turn=$id
-printf '{"jsonrpc":"2.0","id":501,"method":"fs/write_text_file","params":{"path":"/tmp/roots/project/out.txt","content":"x"}}\n' ;;
+printf '{"jsonrpc":"2.0","id":501,"method":"fs/write_text_file","params":{"sessionId":"s","path":"/tmp/roots/project/out.txt","content":"x"}}\n' ;;
 *'"error"'*) r $turn '{"stopReason":"end_turn"}' ;;
 esac
 done"#;
@@ -759,7 +759,7 @@ const TASK_AGENT: &str = r#"s=0
 while read -r line; do
 [[ $line =~ \"id\":([0-9]+) ]] && id=${BASH_REMATCH[1]}
 r() { printf '{"jsonrpc":"2.0","id":%s,"result":%s}\n' "$1" "$2"; }
-say() { printf '{"jsonrpc":"2.0","method":"session/update","params":{"update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"%s"}}}}\n' "$1"; }
+say() { printf '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s%s","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"%s"}}}}\n' "$s" "$1"; }
 case $line in
 *'"method":"initialize"'*) r $id '{"protocolVersion":1}' ;;
 *'"method":"session/new"'*) s=$((s+1)); r $id "{\"sessionId\":\"s$s\"}" ;;
@@ -778,6 +778,15 @@ exec 3<>/dev/tcp/127.0.0.1/$p
 B='{"model":"m","max_tokens":1}'
 printf 'POST /v1/chat/completions HTTP/1.1\r\nHost: x\r\nContent-Length: %s\r\n\r\n%s' ${#B} "$B" >&3
 sleep 1; r $id '{"stopReason":"end_turn"}' ;;
+*want-begin*) p=${OPENAI_BASE_URL#http://127.0.0.1:}; p=${p%/v1}
+exec 4<>/dev/tcp/127.0.0.1/$p
+printf 'POST /v1/chat/completions HTTP/1.1\r\nHost: x\r\nContent-Length: 30\r\n\r\n{"model":"m",' >&4
+sleep 1; r $id '{"stopReason":"end_turn"}' ;;
+*want-finish*) printf '"max_tokens":1}  ' >&4; head -n 1 <&4 >/dev/null; exec 4>&-
+r $id '{"stopReason":"end_turn"}' ;;
+*want-after*) p=${OPENAI_BASE_URL#http://127.0.0.1:}; p=${p%/v1}
+( sleep 1; exec 5<>/dev/tcp/127.0.0.1/$p; printf 'GET /v1/models HTTP/1.1\r\nHost: x\r\n\r\n' >&5; head -n 1 <&5 ) >/dev/null 2>&1 &
+r $id '{"stopReason":"end_turn"}' ;;
 *want-refusal*) r $id '{"stopReason":"refusal"}' ;;
 *want-tokens*) r $id '{"stopReason":"max_tokens"}' ;;
 *want-requests*) r $id '{"stopReason":"max_turn_requests"}' ;;
@@ -815,7 +824,7 @@ impl Case {
             providers: vec![Provider {
                 destination: self.provider.clone(),
                 kind: ProviderKind::OpenAi,
-                bearer: HOST_KEY.into(),
+                key: HOST_KEY.into(),
             }],
             unkeyed: Vec::new(),
             protected: Vec::new(),
@@ -1088,5 +1097,46 @@ fn slow_teardown_case() {
         began.elapsed()
     );
     assert_eq!(stopping.join().unwrap(), Some(true));
+    runner.stop();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_request_is_of_the_task_it_was_begun_in_or_of_none() {
+    tokio::task::spawn_blocking(begun_request_case)
+        .await
+        .unwrap();
+}
+
+fn begun_request_case() {
+    maos_kernel_core::capability::cap_tokens::init_monotonic_base();
+    let case = Case::of(TASK_AGENT);
+    let host = case.foreign_host();
+    let runner = case.runner(&host, Duration::from_secs(20));
+    let operations = || -> Vec<(String, String)> {
+        case.rows()
+            .into_iter()
+            .filter(|(intent, _)| intent.contains(".op."))
+            .collect()
+    };
+    // Begun in one task, its body finished in the next: it is the first one's, whose turn is over.
+    let (begun, _, outcome) = attempt(&runner, "want-begin");
+    outcome.unwrap();
+    attempt(&runner, "want-finish").2.unwrap();
+    assert!(case.seen.lock().unwrap().is_empty(), "the request was sent");
+    let rows = operations();
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    assert!(rows[0].1.contains("foreign_hold_invalidated"), "{rows:?}");
+    assert!(rows[0].1.contains(&begun), "{rows:?}");
+    // Begun while no task ran: nobody's.
+    attempt(&runner, "want-after").2.unwrap();
+    std::thread::sleep(Duration::from_millis(2_000));
+    assert!(case.seen.lock().unwrap().is_empty(), "the request was sent");
+    let rows = operations();
+    assert_eq!(rows.len(), 2, "{rows:?}");
+    assert!(rows[1].1.contains("foreign_outside_task"), "{rows:?}");
+    assert!(!rows[1].1.contains("task_id"), "{rows:?}");
+    // The run still serves the next task.
+    attempt(&runner, "want-post").2.unwrap();
+    assert_eq!(case.seen.lock().unwrap().len(), 1);
     runner.stop();
 }

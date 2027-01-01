@@ -9,10 +9,15 @@ use std::time::Duration;
 
 use maos_acp::client::{
     AcpHost, Client, Ended, Event, Policy, Received, Stop, ToolKind, Transport, Turn, CODE_AUTH,
-    CODE_CLOSED, CODE_FIELD, CODE_IDENTIFIER, CODE_LINE, CODE_NOT_ACP, CODE_REPLAYED, CODE_VERSION,
-    MAX_LINE,
+    CODE_CLOSED, CODE_FIELD, CODE_IDENTIFIER, CODE_LINE, CODE_NOT_ACP, CODE_REFUSED, CODE_REPLAYED,
+    CODE_SESSION, CODE_VERSION, MAX_LINE,
 };
 use serde_json::{json, Value};
+
+thread_local! {
+    /// The agent refuses `session/close`.
+    static KEEPS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
 
 /// What the agent does when the client sends a message: the lines it then produces.
 type Script = Box<dyn FnMut(&Value) -> Vec<Vec<u8>>>;
@@ -43,8 +48,17 @@ impl Transport for Agent {
     }
 
     fn receive(&self, wait: Duration) -> Received {
-        match self.lines.borrow_mut().pop_front() {
+        let next = self.lines.borrow_mut().pop_front();
+        match next {
             Some(line) if line == b"<closed>" => Received::Closed,
+            // The next line comes only as the wait ends.
+            Some(line) if line == b"<late>" => {
+                std::thread::sleep(wait);
+                match self.lines.borrow_mut().pop_front() {
+                    Some(line) => Received::Line(line),
+                    None => Received::Idle,
+                }
+            }
             Some(line) => Received::Line(line),
             None => {
                 std::thread::sleep(wait.min(Duration::from_millis(5)));
@@ -132,6 +146,11 @@ fn agent(
                 json!({ "protocolVersion": 1, "authMethods": [{ "id": "MARKER-auth" }], "extra": true }),
             )],
             Some("session/new") => vec![ok(id, json!({ "sessionId": "s" }))],
+            Some("session/close") if KEEPS.get() => {
+                vec![line(
+                    json!({ "jsonrpc": "2.0", "id": id, "error": { "code": -32000, "message": "busy" } }),
+                )]
+            }
             Some("session/close") => vec![ok(id, json!({}))],
             Some("session/prompt") => {
                 prompt_id = id.clone();
@@ -315,7 +334,7 @@ fn what_is_not_the_protocol_ends_the_run_with_its_code_and_no_effect() {
             vec![request(
                 3,
                 "session/request_permission",
-                json!({ "options": [] }),
+                json!({ "sessionId": "s", "options": [] }),
             )],
             CODE_FIELD,
         ),
@@ -464,4 +483,113 @@ fn an_approval_answers_the_held_request_and_a_host_stop_cancels() {
     client.host.stop = true;
     let turn = run(&mut client, SECOND).expect("turn");
     assert!(turn.host_stopped && !turn.deadline_passed);
+}
+
+/// What another session says has no effect in this one: not its text, not its requests. A message that names no
+/// session ends the run.
+#[test]
+fn a_message_of_another_session_has_no_effect_in_this_one() {
+    let stale = |value: &[u8]| {
+        line(
+            serde_json::from_str::<Value>(
+                &String::from_utf8_lossy(value)
+                    .replace("\"sessionId\":\"s\"", "\"sessionId\":\"old\""),
+            )
+            .unwrap(),
+        )
+    };
+    let text = |word: &str| {
+        update(
+            json!({ "sessionUpdate": "agent_message_chunk", "content": { "type": "text", "text": word } }),
+        )
+    };
+    let (mut client, sent, _) = agent(Policy::AllowOnce, move |prompt, message| {
+        if message["method"] != "session/prompt" {
+            return Vec::new();
+        }
+        vec![
+            stale(&text("of the last task")),
+            stale(&ask(7, "call", &[("yes", "allow_once")])),
+            stale(&request(
+                8,
+                "fs/read_text_file",
+                json!({ "sessionId": "s", "path": "/tmp/x" }),
+            )),
+            text("mine"),
+            ok(prompt, json!({ "stopReason": "end_turn" })),
+        ]
+    });
+    let turn = run(&mut client, SECOND).expect("the session");
+    assert_eq!(turn.answer, "mine");
+    for id in [7, 8] {
+        let sent = sent.borrow();
+        let reply = sent.iter().find(|m| m["id"] == id).expect("answered");
+        assert_eq!(reply["error"]["code"], -32602, "{reply}");
+    }
+    let counts = &client
+        .host
+        .rows
+        .iter()
+        .find(|(n, _)| *n == "acp.update_counts")
+        .unwrap()
+        .1;
+    assert_eq!(counts["other_session"], 3);
+
+    let (mut client, _, _) = agent(Policy::Reject, |_, message| {
+        if message["method"] != "session/prompt" {
+            return Vec::new();
+        }
+        vec![line(
+            json!({ "jsonrpc": "2.0", "method": "session/update", "params": { "update": {} } }),
+        )]
+    });
+    assert_eq!(run(&mut client, SECOND).unwrap_err(), Ended(CODE_SESSION));
+}
+
+/// An id given twice, or a session the agent will not close, would mix two tasks.
+#[test]
+fn a_reused_session_and_a_refused_close_end_the_run() {
+    let (mut client, _, _) = agent(Policy::Reject, |_, _| Vec::new());
+    client.initialize(false, false).unwrap();
+    let first = client.new_session().unwrap();
+    client.close(first).unwrap();
+    assert_eq!(client.new_session().unwrap_err(), Ended(CODE_SESSION));
+
+    let (mut client, _, _) = agent(Policy::Reject, |_, _| Vec::new());
+    client.initialize(false, false).unwrap();
+    let session = client.new_session().unwrap();
+    KEEPS.set(true);
+    let kept = client.close(session).unwrap_err();
+    KEEPS.set(false);
+    assert_eq!(kept, Ended(CODE_REFUSED));
+}
+
+/// An answer that arrives as the budget runs out is late, and a request that does gets no effect.
+#[test]
+fn what_arrives_as_the_budget_ends_is_late() {
+    let (mut client, _, _) = agent(Policy::Reject, |prompt, message| {
+        if message["method"] != "session/prompt" {
+            return Vec::new();
+        }
+        vec![
+            b"<late>".to_vec(),
+            ok(prompt, json!({ "stopReason": "end_turn" })),
+        ]
+    });
+    let turn = run(&mut client, Duration::from_millis(30)).expect("the turn");
+    assert!(turn.deadline_passed);
+
+    let (mut client, sent, _) = agent(Policy::AllowOnce, |prompt, message| {
+        match message["method"].as_str() {
+            Some("session/prompt") => {
+                vec![b"<late>".to_vec(), ask(7, "call", &[("yes", "allow_once")])]
+            }
+            Some("session/cancel") => vec![ok(prompt, json!({ "stopReason": "cancelled" }))],
+            _ => Vec::new(),
+        }
+    });
+    run(&mut client, Duration::from_millis(30)).expect("the turn");
+    let sent = sent.borrow();
+    let reply = sent.iter().find(|m| m["id"] == 7).expect("answered");
+    assert_eq!(reply["result"]["outcome"]["outcome"], "cancelled");
 }

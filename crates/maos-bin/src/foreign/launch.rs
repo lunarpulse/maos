@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 use maos_domain::host_grant::EgressDestination;
 use maos_domain::invariants::i1::Scope;
 use maos_domain::invariants::i9::SandboxTier;
-use maos_egress::{ForeignProfile, FrameRoute, OperationGate};
+use maos_egress::{Credential, ForeignProfile, FrameRoute, OperationGate};
 use maos_foreign_shim::wire::{Ack, Wire};
 use maos_kernel_core::capability::cap_policy::decision::TrustTier;
 use maos_kernel_core::capability::cap_policy::{ManifestCapabilityScope, PolicyTable};
@@ -55,7 +55,8 @@ pub const BEARER_LIFETIME: Duration = Duration::from_secs(24 * 60 * 60);
 pub struct Provider {
     pub destination: EgressDestination,
     pub kind: ProviderKind,
-    pub bearer: String,
+    /// The Host's key, sent in the header this family reads it from.
+    pub key: String,
 }
 
 /// Where things are inside the run's container.
@@ -129,6 +130,8 @@ pub struct ForeignRun {
     control: Arc<RunControl>,
     /// The task whose session is running; every operation row of the run reads it.
     pub task: super::operation_gate::TaskCell,
+    /// Numbers the run's operations, the gate's and the file host's.
+    pub(super) sequence: Arc<AtomicU64>,
     child: Option<SandboxedContainerChild>,
     lease: WorkerEgress,
     log: Arc<TransparencyLogAdapter>,
@@ -479,6 +482,7 @@ pub fn launch_with(
         })
         .collect();
     let task = super::operation_gate::TaskCell::default();
+    let sequence = Arc::<AtomicU64>::default();
     let host_gate = Arc::new(HostGate::new(RunAuthority {
         task: Arc::clone(&task),
         run_id: run_id.clone(),
@@ -492,12 +496,20 @@ pub fn launch_with(
         hold: deps.hold,
         scope: artifact.egress.clone(),
         witnesses: deps.witnesses,
+        sequence: Arc::clone(&sequence),
     }));
     let gate: Arc<dyn OperationGate> = Arc::clone(&host_gate) as _;
     let (route, stream) = FrameRoute::new(&secret, nonce.clone());
     let credentials = providers
         .iter()
-        .map(|p| (p.destination.clone(), p.bearer.clone()))
+        .map(|p| {
+            let key = p.key.clone();
+            let credential = match p.kind {
+                ProviderKind::OpenAi => Credential::Bearer(key),
+                ProviderKind::Anthropic => Credential::ApiKey(key),
+            };
+            (p.destination.clone(), credential)
+        })
         .collect();
     deps.policy.mutate(|next| {
         next.manifest_scopes.insert(
@@ -647,6 +659,7 @@ pub fn launch_with(
         host_gate,
         deps.policy,
         lease.revoker(),
+        lease.latch(),
         lease.stopper(),
         Arc::clone(&terminal),
     ));
@@ -658,6 +671,7 @@ pub fn launch_with(
         client_output,
         control,
         task,
+        sequence,
         child: Some(child),
         lease,
         log: deps.log,
