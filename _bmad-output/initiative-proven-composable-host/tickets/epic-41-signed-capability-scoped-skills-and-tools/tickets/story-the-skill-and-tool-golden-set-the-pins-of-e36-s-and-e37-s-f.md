@@ -8,7 +8,7 @@ okrs: [OKR-4]
 invariants: [INV-4, INV-8, INV-10]
 context: [_bmad-output/initiative-proven-composable-host/tickets/epic-41-signed-capability-scoped-skills-and-tools/arch-epic-epic-41-signed-capability-scoped-skills-and-tools/contract.yaml, _bmad-output/initiative-proven-composable-host/tickets/epic-37-anchor-algorithms-and-evidence-tail/arch-epic-epic-37-anchor-algorithms-and-evidence-tail/contract.yaml, crates/maos-eval/fixtures, tools/verify-evidence/verify.py, xtask/src/check_fixture_frozen.rs, xtask/src/check_corpus.rs]
 after: ["37.0"]
-refined: false
+refined: true
 hitl: true
 risk: high
 ---

@@ -8,7 +8,7 @@ okrs: [OKR-4]
 invariants: [INV-2, INV-3]
 context: [_bmad-output/initiative-proven-composable-host/tickets/epic-41-signed-capability-scoped-skills-and-tools/arch-epic-epic-41-signed-capability-scoped-skills-and-tools/arch-epic-epic-41-signed-capability-scoped-skills-and-tools.md, crates/maos-bin/src/worker_spawn.rs, crates/maos-bin/src/worker_cli.rs, crates/maos-kernel-core/src/lifecycle/cli_wrapper/runtime.rs]
 after: [2]
-refined: false
+refined: true
 hitl: true
 risk: medium
 ---

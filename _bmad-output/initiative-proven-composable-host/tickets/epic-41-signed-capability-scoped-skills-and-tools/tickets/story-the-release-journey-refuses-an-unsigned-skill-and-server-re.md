@@ -8,7 +8,7 @@ okrs: [OKR-4]
 invariants: [INV-2, INV-4, INV-6, INV-9]
 context: [_bmad-output/initiative-proven-composable-host/tickets/epic-41-signed-capability-scoped-skills-and-tools/arch-epic-epic-41-signed-capability-scoped-skills-and-tools/contract.yaml, crates/maos-journey-test, RELEASE-HOLDS.md, xtask/kernel-core-baseline.toml, xtask/kloc.toml]
 after: [4, 6]
-refined: false
+refined: true
 hitl: false
 risk: medium
 ---

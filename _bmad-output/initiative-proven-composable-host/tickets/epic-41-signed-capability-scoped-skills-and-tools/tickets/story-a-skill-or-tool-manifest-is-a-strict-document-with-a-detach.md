@@ -8,7 +8,7 @@ okrs: [OKR-4]
 invariants: [INV-4, INV-10]
 context: [_bmad-output/initiative-proven-composable-host/tickets/epic-41-signed-capability-scoped-skills-and-tools/arch-epic-epic-41-signed-capability-scoped-skills-and-tools/contract.yaml, crates/maos-audit/src/signature.rs, crates/maos-skill/src/schema.rs, crates/maos-domain/src/publisher_trust.rs, crates/maos-bin/src/publisher_trust.rs, crates/maos-cli/src/subcommands.rs, docs/errors/error-catalog.json]
 after: [0, "37.2"]
-refined: false
+refined: true
 hitl: false
 risk: high
 ---

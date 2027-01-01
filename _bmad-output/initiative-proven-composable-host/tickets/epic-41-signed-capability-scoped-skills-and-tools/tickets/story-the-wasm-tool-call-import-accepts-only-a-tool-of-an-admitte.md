@@ -8,7 +8,7 @@ okrs: [OKR-4]
 invariants: [INV-2, INV-3]
 context: [_bmad-output/initiative-proven-composable-host/tickets/epic-41-signed-capability-scoped-skills-and-tools/arch-epic-epic-41-signed-capability-scoped-skills-and-tools/contract.yaml, _bmad-output/initiative-proven-composable-host/tickets/epic-38-host-foreign-agents/arch-epic-epic-38-host-foreign-agents/contract.yaml, crates/maos-wasm-host/src/host_state.rs, wit/spirit.wit, docs/controls/failure-modes.toml]
 after: [4, "38.8"]
-refined: false
+refined: true
 hitl: false
 risk: medium
 ---
