@@ -24,6 +24,20 @@ const ALIAS: &str = "front";
 const SIGNAL: &str =
     r#"{"subject":"orders-api","metric":"error_rate","observed":0.42,"baseline":0.02}"#;
 
+/// A loopback port the Host binds again after each kill. It lies below the kernel's ephemeral range, where no `bind`
+/// to port 0 and no outgoing connection can take it in between, and each call starts from an offset of its own.
+fn free_port() -> u16 {
+    static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let nth = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let seed = (std::process::id() as usize)
+        .wrapping_mul(613)
+        .wrapping_add(nth.wrapping_mul(7_919));
+    (0..4_096)
+        .map(|step| 20_480 + ((seed + step) % 12_288) as u16)
+        .find(|port| TcpListener::bind(("127.0.0.1", *port)).is_ok())
+        .expect("a free loopback port below the ephemeral range")
+}
+
 struct Peer {
     host: Host,
     server: Identity,
@@ -40,10 +54,7 @@ impl Peer {
         });
         let server = Identity::new(&["localhost", "127.0.0.1"]);
         let client = Identity::new(&["acme"]);
-        let port = TcpListener::bind("127.0.0.1:0")
-            .and_then(|listener| listener.local_addr())
-            .expect("a free port")
-            .port();
+        let port = free_port();
         let dir = host.config.parent().expect("the Host file's directory");
         std::fs::write(dir.join("server.pem"), &server.cert_pem).unwrap();
         std::fs::write(dir.join("server.key"), &server.key_pem).unwrap();
