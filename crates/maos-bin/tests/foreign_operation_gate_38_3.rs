@@ -132,3 +132,31 @@ fn an_unwritable_log_sends_nothing() {
     );
     assert!(ran.rows.is_empty(), "{:?}", ran.rows);
 }
+
+/// Story 38.9 — at a stop, what had left and not ended is `ambiguous`: not retried, and never reported as taken
+/// back, whatever the proxy says of the broken connection afterwards.
+#[test]
+fn an_operation_that_left_and_has_not_ended_is_ambiguous_at_a_stop() {
+    let rig = Rig::new(&Case {
+        silent: true,
+        ..Case::default()
+    });
+    let reply = rig.post("");
+    let by = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while rig.arrived() == 0 {
+        assert!(std::time::Instant::now() < by, "nothing arrived");
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    rig.live.store(false, std::sync::atomic::Ordering::Release);
+    rig.gate.abandon();
+    rig.gate.abandon();
+    let states = |rows: Vec<(String, serde_json::Value)>| -> Vec<String> {
+        rows.into_iter()
+            .map(|(intent, _)| intent.rsplit(':').next().unwrap().to_owned())
+            .collect()
+    };
+    assert_eq!(states(rig.rows()), ["decided", "dispatched", "ambiguous"]);
+    assert_eq!(rig.arrived(), 1);
+    rig.stop();
+    let _ = reply.join();
+}

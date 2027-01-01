@@ -1,0 +1,785 @@
+#![cfg(all(target_os = "linux", feature = "network"))]
+
+//! Story 38.5 — the launch path against a stub container runtime whose `start` runs the real embedded shim: an
+//! admitted artifact, the Host's egress root, the run's gated proxy, the handshake, the agent's messages, one
+//! provider request, the refusals and the stop. What only a real container shows (its mounts and posture) is not
+//! shown here.
+
+#[path = "support/foreign_38_2.rs"]
+mod foreign;
+#[path = "support/foreign_host_38.rs"]
+mod rig;
+
+use std::io::{Read, Write};
+use std::net::TcpListener;
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use maos_acp::client::Stop;
+use maos_bin::approval_hold::{ApprovalHold, SystemHoldClock};
+use maos_bin::egress::{worker_outbound_over, EgressHandle, Metering};
+use maos_bin::egress_usage::ProviderKind;
+use maos_bin::foreign::acp::{client, Policy};
+use maos_bin::foreign::files::Roots;
+use maos_bin::foreign::gate::{ForeignLaunchArtifact, SHIM};
+use maos_bin::foreign::launch::{
+    launch_with, ForeignRun, LaunchDeps, Placement, Provider, CODE_EXECUTABLE, CODE_SHIM_DIGEST,
+    CODE_WORKSPACE,
+};
+use maos_bin::foreign::session::Event;
+use maos_bin::foreign::stop::ForeignRuns;
+use maos_domain::approval_hold::{ApprovalGate, ApprovalVerdict};
+use maos_domain::host_grant::EgressDestination;
+use maos_domain::invariants::i9::SandboxTier;
+use maos_domain::outbound::OutboundPolicy;
+use maos_domain::outbound_declaration::Declarations;
+use maos_kernel_core::capability::cap_policy::decision::TrustTier;
+use maos_kernel_core::capability::cap_policy::{PolicyTable, PolicyTableInner};
+use maos_kernel_core::halt::HaltRegistry;
+use maos_kernel_core::iac::transparency_log::{FrameFilter, TransparencyLogAdapter};
+use maos_kernel_core::security::sandbox::t3::spawn::launch_t3;
+use tokio_util::sync::CancellationToken;
+
+use foreign::{acp, FS, PIN};
+use rig::{accepted, Grant, Host};
+
+const HOST_KEY: &str = "host-provider-key-9d1c";
+const PID: u32 = 57;
+
+/// A runtime whose container is an ordinary process: `start` runs the mounted shim on the mounted socket with the
+/// environment the create client was given.
+fn runtime(dir: &Path) -> PathBuf {
+    let state = dir.join("container");
+    std::fs::create_dir_all(&state).unwrap();
+    let script = format!(
+        r#"#!/bin/sh
+s={state}
+echo "$*" >> $s/calls
+case "$1" in
+  info) echo true ;;
+  image) case "$*" in *'json .Config'*) echo '{{}}' ;; *) echo '{{}}' ;; esac ;;
+  create)
+    for a in "$@"; do
+      case "$a" in
+        --cidfile=*) cid=${{a#--cidfile=}} ;;
+        --pidfile=*) echo "${{a#--pidfile=}}" > $s/pidfile ;;
+        --volume=*:/maos/spirit:ro) v=${{a#--volume=}}; echo "${{v%:/maos/spirit:ro}}" > $s/shim ;;
+        --volume=*:/proxy/egress.sock:rw) v=${{a#--volume=}}; echo "${{v%:/proxy/egress.sock:rw}}" > $s/socket ;;
+      esac
+    done
+    printf '%s' "$FOREIGN_SHIM_SECRET" > $s/secret
+    id=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+    printf '%s' $id > "$cid"; echo $id ;;
+  init) printf '%s' $$ > "$(cat $s/pidfile)" ;;
+  start) echo $$ > $s/running; FOREIGN_SHIM_SECRET="$(cat $s/secret)" exec "$(cat $s/shim)" "$(cat $s/socket)" ;;
+  kill) [ -f $s/running ] && kill -9 "$(cat $s/running)" 2>/dev/null; true ;;
+  rm) rm -f $s/running; true ;;
+  container) exit 1 ;;
+  *) exit 1 ;;
+esac
+"#,
+        state = state.display()
+    );
+    let path = state.join("podman");
+    std::fs::write(&path, script).unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700)).unwrap();
+    path
+}
+
+/// A loopback provider that answers every request and keeps what it was sent.
+fn provider() -> (EgressDestination, Arc<Mutex<Vec<String>>>) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let seen: Arc<Mutex<Vec<String>>> = Arc::default();
+    let record = Arc::clone(&seen);
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut stream) = stream else { break };
+            stream
+                .set_read_timeout(Some(Duration::from_secs(5)))
+                .unwrap();
+            let mut request = Vec::new();
+            let mut chunk = [0; 4096];
+            while let Ok(read @ 1..) = stream.read(&mut chunk) {
+                request.extend_from_slice(&chunk[..read]);
+                let text = String::from_utf8_lossy(&request).into_owned();
+                if let Some((head, body)) = text.split_once("\r\n\r\n") {
+                    let length = head
+                        .lines()
+                        .find_map(|line| line.strip_prefix("Content-Length: "))
+                        .and_then(|value| value.parse::<usize>().ok())
+                        .unwrap_or(0);
+                    if body.len() >= length {
+                        break;
+                    }
+                }
+            }
+            record
+                .lock()
+                .unwrap()
+                .push(String::from_utf8_lossy(&request).into_owned());
+            let _ = stream.write_all(
+                b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}",
+            );
+        }
+    });
+    (format!("127.0.0.1:{port}").try_into().unwrap(), seen)
+}
+
+/// The agent: a shell that answers the Host's lines. `post` sends one provider request with a header of its own.
+const AGENT: &str = r#"read -r a; echo "got $a"
+read -r b; echo "home=$HOME base=$OPENAI_BASE_URL mine=$AGENT_FLAG"; ls -1 ROOTS
+read -r c; p=${OPENAI_BASE_URL#http://127.0.0.1:}; p=${p%/v1}
+exec 3<>/dev/tcp/127.0.0.1/$p
+B='{"model":"m","max_tokens":1}'
+printf 'POST /v1/chat/completions HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer agent-own\r\nContent-Length: %s\r\n\r\n%s' ${#B} "$B" >&3
+head -n 1 <&3 | tr -d '\r'
+read -r d"#;
+
+/// An agent that speaks ACP: it answers each call with the id it was given, asks one permission during the turn
+/// and puts a marker into everything it says.
+const ACP_AGENT: &str = r#"while read -r line; do
+[[ $line =~ \"id\":([0-9]+) ]] && id=${BASH_REMATCH[1]}
+r() { printf '{"jsonrpc":"2.0","id":%s,"result":%s}\n' "$1" "$2"; }
+case $line in
+*'"method":"initialize"'*) r $id '{"protocolVersion":1}' ;;
+*'"method":"session/new"'*) r $id '{"sessionId":"s"}' ;;
+*'"method":"session/close"'*) r $id '{}' ;;
+*'"method":"session/prompt"'*) turn=$id
+printf '{"jsonrpc":"2.0","method":"session/update","params":{"update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"MARKER-answer"}}}}\n'
+echo MARKER-stderr >&2
+printf '{"jsonrpc":"2.0","id":500,"method":"session/request_permission","params":{"toolCall":{"toolCallId":"MARKER-call"},"options":[{"optionId":"MARKER-no","kind":"reject_once"}]}}\n' ;;
+*MARKER-no*) r $turn '{"stopReason":"end_turn"}' ;;
+esac
+done"#;
+
+struct Case {
+    host: Host,
+    artifact: Box<ForeignLaunchArtifact>,
+    provider: EgressDestination,
+    seen: Arc<Mutex<Vec<String>>>,
+    egress: EgressHandle,
+    log: Arc<TransparencyLogAdapter>,
+    log_path: PathBuf,
+    state_root: tempfile::TempDir,
+    listen: String,
+    roots: PathBuf,
+    runtime: PathBuf,
+    _root: CancellationToken,
+}
+
+impl Case {
+    fn new() -> Self {
+        Self::of(AGENT)
+    }
+
+    fn of(script_text: &str) -> Self {
+        let mut host = Host::new();
+        let (destination, seen) = provider();
+        let roots = host.path("roots");
+        let agent = script_text.replace("ROOTS", &roots.display().to_string());
+        // The script is a file the fixture agent is told to read: an argument may be at most 256 bytes.
+        let script = host.path("agent.sh");
+        std::fs::write(&script, agent).unwrap();
+        let manifest = acp(PIN, FS)
+            .replace("command = \"bin/docker-agent\"", "command = \"bin/bash\"")
+            .replace(
+                "argv_prefix = [\"serve\", \"acp\", \"agent.yaml\"]",
+                &format!("argv_prefix = [{:?}]", script.display().to_string()),
+            )
+            .replace(
+                "protocol = \"acp\"\n",
+                &format!("protocol = \"acp\"\negress = [\"{destination}\"]\n"),
+            )
+            .replace(
+                "[cli_wrapper.acp.fs]",
+                "[cli_wrapper.acp.env]\nAGENT_FLAG = \"on\"\n\n[cli_wrapper.acp.fs]",
+            );
+        let declarations = format!("worker_egress=http://{destination}");
+        let grant = Grant {
+            declared: Some(declarations.clone()),
+            shim: SHIM,
+            ..host.granted()
+        };
+        let package = host.package(1, &manifest, true);
+        let artifact = accepted(host.judge(&grant, &package));
+
+        let state_root = tempfile::tempdir().unwrap();
+        std::fs::set_permissions(state_root.path(), std::fs::Permissions::from_mode(0o700))
+            .unwrap();
+        let log_path = host.path("audit.sqlite");
+        let log = Arc::new(TransparencyLogAdapter::open(&log_path, 0).unwrap());
+        let cancel = CancellationToken::new();
+        let (egress, _task) = EgressHandle::start(
+            host.path("home/.maos"),
+            Arc::clone(&log),
+            cancel.clone(),
+            worker_outbound_over(
+                OutboundPolicy::strict().allow_loopback_http(),
+                &Declarations::parse(&declarations).unwrap(),
+            ),
+        )
+        .unwrap();
+        egress.bind_provider(destination.clone(), ProviderKind::OpenAi);
+        let port = TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port();
+        let runtime = runtime(&host.path(""));
+        Self {
+            host,
+            artifact,
+            provider: destination,
+            seen,
+            egress,
+            log,
+            log_path,
+            state_root,
+            listen: format!("127.0.0.1:{port}"),
+            roots,
+            runtime,
+            _root: cancel,
+        }
+    }
+
+    fn launch(
+        &self,
+        artifact: &ForeignLaunchArtifact,
+        workspace: Option<&Path>,
+    ) -> Result<ForeignRun, maos_bin::foreign::gate::ForeignRefusal> {
+        let policy = Arc::new(PolicyTable::new());
+        let mut inner = PolicyTableInner::default();
+        inner
+            .trust_tier_floor
+            .insert(TrustTier::Verified, SandboxTier::T0);
+        policy.update(inner);
+        let mut runtime = self.host.stub();
+        runtime.path = self.runtime.clone();
+        let deps = LaunchDeps {
+            egress: &self.egress,
+            log: Arc::clone(&self.log),
+            policy,
+            halts: Arc::new(HaltRegistry::new()),
+            approvals: None,
+            hold: Duration::from_millis(100),
+            witnesses: vec![self.provider.clone()],
+            runtime: runtime.clone(),
+            spirit_pid: PID,
+            providers: vec![Provider {
+                destination: self.provider.clone(),
+                kind: ProviderKind::OpenAi,
+                bearer: HOST_KEY.into(),
+            }],
+            metering: Metering {
+                task_ref: None,
+                models: Vec::new(),
+                subject: None,
+            },
+            state_root: self.state_root.path(),
+            placement: Placement {
+                listen: self.listen.clone(),
+                roots_base: self.roots.display().to_string(),
+            },
+            workspace,
+            start_deadline: Duration::from_secs(20),
+        };
+        launch_with(artifact, deps, |spec, image, command, mut context| {
+            // The stub's container has no payload process of its own to watch.
+            context.payload_pidfd = false;
+            launch_t3(runtime, spec, image, command, context)
+        })
+    }
+
+    fn rows(&self) -> Vec<(String, String)> {
+        TransparencyLogAdapter::open_read_only(&self.log_path)
+            .unwrap()
+            .query_frames(FrameFilter::default())
+            .unwrap()
+            .into_iter()
+            .map(|row| {
+                (
+                    row.intent,
+                    String::from_utf8_lossy(&row.payload_redacted).into_owned(),
+                )
+            })
+            .collect()
+    }
+
+    fn calls(&self) -> String {
+        std::fs::read_to_string(self.host.path("container/calls")).unwrap_or_default()
+    }
+
+    fn left_over(&self) -> Vec<PathBuf> {
+        std::fs::read_dir(self.state_root.path())
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .collect()
+    }
+}
+
+fn line(run: &ForeignRun) -> String {
+    loop {
+        match run.session.recv(Duration::from_secs(20)) {
+            Some(Event::Message(message)) => return String::from_utf8(message).unwrap(),
+            other => panic!("expected a message, got {other:?}"),
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_admitted_agent_starts_answers_and_reaches_its_provider_through_the_gate() {
+    tokio::task::spawn_blocking(run_case).await.unwrap();
+}
+
+fn run_case() {
+    maos_kernel_core::capability::cap_tokens::init_monotonic_base();
+    let case = Case::new();
+
+    // Each refusal leaves no container running, no lease and no file.
+    let refusal = case
+        .launch(&case.artifact, Some(Path::new("/tmp")))
+        .err()
+        .expect("a workspace is refused");
+    assert_eq!(refusal.code, CODE_WORKSPACE);
+    let mut tampered = (*case.artifact).clone();
+    tampered.shim_sha256[0] ^= 1;
+    let refusal = case
+        .launch(&tampered, None)
+        .err()
+        .expect("another shim is refused");
+    assert_eq!(refusal.code, CODE_SHIM_DIGEST);
+    assert!(!case.calls().contains("create"), "{}", case.calls());
+    let mut absent = (*case.artifact).clone();
+    absent.executable = "no/such/program".into();
+    let refusal = case
+        .launch(&absent, None)
+        .err()
+        .expect("a missing program is refused");
+    assert_eq!(refusal.code, CODE_EXECUTABLE, "{}", refusal.detail);
+    assert!(case.calls().contains("rm "), "{}", case.calls());
+    assert_eq!(case.left_over(), Vec::<PathBuf>::new());
+
+    let run = case.launch(&case.artifact, None).expect("the run starts");
+    run.session.send(b"nonce-4471").unwrap();
+    assert_eq!(line(&run), "got nonce-4471");
+    run.session.send(b"env").unwrap();
+    assert_eq!(
+        line(&run),
+        format!("home=/tmp base=http://{}/v1 mine=on", case.listen)
+    );
+    assert_eq!(line(&run), "project");
+    run.session.send(b"post").unwrap();
+    assert_eq!(line(&run), "HTTP/1.1 200 OK");
+
+    let sent = case.seen.lock().unwrap().clone();
+    assert_eq!(sent.len(), 1, "{sent:?}");
+    let head = sent[0].split("\r\n\r\n").next().unwrap().to_owned();
+    assert!(
+        head.starts_with("POST /v1/chat/completions HTTP/1.1\r\n"),
+        "{head}"
+    );
+    assert_eq!(
+        head.lines()
+            .filter(|line| line.to_ascii_lowercase().starts_with("authorization"))
+            .collect::<Vec<_>>(),
+        [format!("Authorization: Bearer {HOST_KEY}")]
+    );
+    let operation = head
+        .lines()
+        .find_map(|line| line.strip_prefix("X-Maos-Operation-Id: "))
+        .expect("the witness is told the operation id")
+        .to_owned();
+    // The operation settles after the reply is relayed, which the agent's first line does not wait for.
+    let by = Instant::now() + Duration::from_secs(10);
+    let rows = loop {
+        let rows = case.rows();
+        let states: Vec<&str> = rows
+            .iter()
+            .filter(|(intent, payload)| intent.contains(".op.") && payload.contains(&operation))
+            .map(|(intent, _)| intent.rsplit(':').next().unwrap())
+            .collect();
+        if states.len() >= 3 || Instant::now() >= by {
+            assert_eq!(states, ["decided", "dispatched", "settled"]);
+            break rows;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    assert!(rows
+        .iter()
+        .any(|(intent, _)| intent == &format!("foreign.{}:started", run.run_id)));
+    assert!(rows
+        .iter()
+        .any(|(intent, _)| intent.ends_with(":unbudgeted")));
+    for (intent, payload) in &rows {
+        for secret in [HOST_KEY, "agent-own"] {
+            assert!(!payload.contains(secret), "{intent}");
+        }
+    }
+
+    // A lost stream stops the run: the container's process is killed from outside here.
+    let shim = std::fs::read_to_string(case.host.path("container/running")).unwrap();
+    assert!(std::process::Command::new("kill")
+        .args(["-9", shim.trim()])
+        .status()
+        .unwrap()
+        .success());
+    let by = Instant::now() + Duration::from_secs(20);
+    loop {
+        match run.session.recv(Duration::from_millis(200)) {
+            Some(Event::Lost) => break,
+            _ => assert!(Instant::now() < by, "the stream stayed open"),
+        }
+    }
+    assert!(!run.live.load(std::sync::atomic::Ordering::Acquire));
+    let run_id = run.run_id.clone();
+    run.stop();
+    assert_eq!(case.left_over(), Vec::<PathBuf>::new());
+    assert!(case
+        .rows()
+        .iter()
+        .any(|(intent, _)| intent == &format!("foreign.{run_id}:stopped")));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_launched_agent_holds_a_protocol_session_and_only_closed_values_are_journaled() {
+    tokio::task::spawn_blocking(session_case).await.unwrap();
+}
+
+fn session_case() {
+    maos_kernel_core::capability::cap_tokens::init_monotonic_base();
+    let case = Case::of(ACP_AGENT);
+    let run = case.launch(&case.artifact, None).expect("the run starts");
+    let mut client = client(
+        &run,
+        Policy::default(),
+        None,
+        Arc::new(HaltRegistry::new()),
+        Arc::new(Roots::open(&case.artifact.fs_roots, Vec::new()).expect("roots")),
+        Duration::from_secs(5),
+    );
+    client.initialize(true, true).expect("initialize");
+    let session = client.new_session().expect("session");
+    let turn = client
+        .prompt(&session, "a task", Duration::from_secs(20))
+        .expect("turn");
+    assert_eq!(turn.stop, Some(Stop::EndTurn));
+    assert_eq!(turn.answer, "MARKER-answer");
+    client.close(session).expect("close");
+
+    let rows = case.rows();
+    let nouns: Vec<&str> = rows
+        .iter()
+        .filter_map(|(intent, _)| intent.strip_prefix(&format!("foreign.{}:", run.run_id)))
+        .filter(|noun| noun.starts_with("acp."))
+        .collect();
+    assert_eq!(
+        nouns,
+        [
+            "acp.initialized",
+            "acp.session_started",
+            "acp.prompt_sent",
+            "acp.permission",
+            "acp.update_counts",
+            "acp.stop_reason",
+        ]
+    );
+    for (intent, payload) in &rows {
+        assert!(!payload.contains("MARKER"), "{intent}: {payload}");
+    }
+    assert!(run.stop());
+}
+
+/// An agent that reads a granted file, writes one, tries to leave its root and writes again.
+const FILE_AGENT: &str = r#"while read -r line; do
+[[ $line =~ \"id\":([0-9]+) ]] && id=${BASH_REMATCH[1]}
+r() { printf '{"jsonrpc":"2.0","id":%s,"result":%s}\n' "$1" "$2"; }
+f() { printf '{"jsonrpc":"2.0","id":%s,"method":"fs/%s","params":{"sessionId":"s",%s}}\n' "$1" "$2" "$3"; }
+case $line in
+*'"method":"initialize"'*) r $id '{"protocolVersion":1}' ;;
+*'"method":"session/new"'*) r $id '{"sessionId":"s"}' ;;
+*'"method":"session/prompt"'*) turn=$id
+f 501 read_text_file '"path":"/tmp/roots/project/in.txt","line":2,"limit":1' ;;
+*'"id":501,'*|*'"id":501}'*) got=$line
+f 502 write_text_file '"path":"/tmp/roots/project/out.txt","content":"approved\n"' ;;
+*'"id":502,'*|*'"id":502}'*) f 503 write_text_file '"path":"/tmp/roots/project/../escape","content":"x"' ;;
+*'"id":503,'*|*'"id":503}'*) f 504 write_text_file '"path":"/tmp/roots/project/in.txt","content":"denied"' ;;
+*'"id":504,'*|*'"id":504}'*) printf '{"jsonrpc":"2.0","method":"session/update","params":{"update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":%s}}}}\n' "\"$(printf '%s' "$got" | tr -d '"\\')\""
+r $turn '{"stopReason":"end_turn"}' ;;
+esac
+done"#;
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_file_is_read_and_written_only_through_the_host_and_a_write_only_when_approved() {
+    tokio::task::spawn_blocking(files_case).await.unwrap();
+}
+
+fn files_case() {
+    maos_kernel_core::capability::cap_tokens::init_monotonic_base();
+    let case = Case::of(FILE_AGENT);
+    let project = case.host.path("project");
+    std::fs::write(project.join("in.txt"), "one\ntwo\nthree\n").unwrap();
+    let approvals = ApprovalHold::open(
+        Arc::clone(&case.log),
+        Arc::new(SystemHoldClock),
+        1,
+        Box::new(|pid| (pid == PID).then(|| ("agent".to_owned(), 1, 1))),
+    )
+    .unwrap();
+    let run = case.launch(&case.artifact, None).expect("the run starts");
+    let roots = Arc::new(Roots::open(&case.artifact.fs_roots, Vec::new()).expect("roots"));
+    let mut client = client(
+        &run,
+        Policy::Reject,
+        Some(Arc::clone(&approvals)),
+        Arc::new(HaltRegistry::new()),
+        Arc::clone(&roots),
+        Duration::from_secs(20),
+    );
+    // A human approves the first write asked for and denies the second.
+    let human = {
+        let approvals = Arc::clone(&approvals);
+        let project = project.clone();
+        std::thread::spawn(move || {
+            for verdict in [ApprovalVerdict::Approve, ApprovalVerdict::Deny] {
+                let by = Instant::now() + Duration::from_secs(20);
+                let waiting = loop {
+                    if let Some(waiting) = approvals.pending().unwrap().pop() {
+                        break waiting;
+                    }
+                    assert!(Instant::now() < by, "no write was held");
+                    std::thread::sleep(Duration::from_millis(20));
+                };
+                assert_eq!(waiting.capability, "fs.write");
+                // The operator is shown which file and how much.
+                let shown = waiting.display.clone().expect("a described write");
+                assert!(
+                    shown.starts_with("write ") && shown.contains("/project/"),
+                    "{shown}"
+                );
+                assert!(
+                    waiting.approval_class.contains(":foreign-write:"),
+                    "{}",
+                    waiting.approval_class
+                );
+                assert!(!project.join("out.txt").exists() || verdict == ApprovalVerdict::Deny);
+                approvals
+                    .decide(&waiting.id, verdict, "operator", "review")
+                    .unwrap();
+            }
+        })
+    };
+    client
+        .initialize(roots.readable(), roots.writable())
+        .expect("initialize");
+    let session = client.new_session().expect("session");
+    let turn = client
+        .prompt(&session, "a task", Duration::from_secs(40))
+        .expect("turn");
+    human.join().unwrap();
+    assert_eq!(turn.stop, Some(Stop::EndTurn));
+    // The second line, and only it.
+    assert!(turn.answer.contains("content:twon"), "{}", turn.answer);
+    let written = std::fs::read_to_string(project.join("out.txt"))
+        .unwrap_or_else(|_| panic!("turn {turn:?}; rows {:#?}", case.rows()));
+    assert_eq!(written, "approved\n");
+    assert_eq!(
+        std::fs::read_to_string(project.join("in.txt")).unwrap(),
+        "one\ntwo\nthree\n"
+    );
+    assert!(!case.host.path("escape").exists());
+
+    // The path reaches the operator and no log row.
+    for (intent, payload) in case.rows() {
+        assert!(!payload.contains("out.txt"), "{intent}: {payload}");
+    }
+
+    let operations: Vec<(String, String)> = case
+        .rows()
+        .into_iter()
+        .filter_map(|(intent, payload)| {
+            let tail = intent.strip_prefix(&format!("foreign.{}.op.", run.run_id))?;
+            assert!(
+                !payload.contains("out.txt") && !payload.contains("approved"),
+                "{payload}"
+            );
+            Some((tail.to_owned(), payload))
+        })
+        .collect();
+    let states: Vec<&str> = operations.iter().map(|(tail, _)| tail.as_str()).collect();
+    assert_eq!(
+        states,
+        [
+            "1:decided",
+            "1:settled",
+            "2:decided",
+            "2:dispatched",
+            "2:settled",
+            "3:refused",
+            "4:decided",
+            "4:refused",
+        ]
+    );
+    drop(client);
+    assert!(run.stop());
+}
+
+/// An agent that asks for a write and then answers nothing, a cancel included.
+const DEAF_AGENT: &str = r#"trap '' TERM
+while read -r line; do
+[[ $line =~ \"id\":([0-9]+) ]] && id=${BASH_REMATCH[1]}
+r() { printf '{"jsonrpc":"2.0","id":%s,"result":%s}\n' "$1" "$2"; }
+case $line in
+*'"method":"initialize"'*) r $id '{"protocolVersion":1}' ;;
+*'"method":"session/new"'*) r $id '{"sessionId":"s"}' ;;
+*'"method":"session/prompt"'*)
+printf '{"jsonrpc":"2.0","id":501,"method":"fs/write_text_file","params":{"path":"/tmp/roots/project/out.txt","content":"late"}}\n' ;;
+esac
+done"#;
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stop_refuses_what_waits_and_ends_an_agent_that_ignores_the_cancel() {
+    tokio::task::spawn_blocking(stop_case).await.unwrap();
+}
+
+fn stop_case() {
+    maos_kernel_core::capability::cap_tokens::init_monotonic_base();
+    let case = Case::of(DEAF_AGENT);
+    let project = case.host.path("project");
+    let approvals = ApprovalHold::open(
+        Arc::clone(&case.log),
+        Arc::new(SystemHoldClock),
+        1,
+        Box::new(|pid| (pid == PID).then(|| ("agent".to_owned(), 1, 1))),
+    )
+    .unwrap();
+    let run = case.launch(&case.artifact, None).expect("the run starts");
+    let runs = Arc::new(ForeignRuns::default());
+    runs.register(run.control());
+    let shim = std::fs::read_to_string(case.host.path("container/running")).unwrap();
+    let roots = Arc::new(Roots::open(&case.artifact.fs_roots, Vec::new()).expect("roots"));
+    let mut client = client(
+        &run,
+        Policy::Reject,
+        Some(Arc::clone(&approvals)),
+        Arc::new(HaltRegistry::new()),
+        Arc::clone(&roots),
+        Duration::from_secs(20),
+    );
+    client.initialize(true, true).expect("initialize");
+    let session = client.new_session().expect("session");
+    // The operator revokes the run while its write waits.
+    let operator = {
+        let (approvals, runs, run_id) = (
+            Arc::clone(&approvals),
+            Arc::clone(&runs),
+            run.run_id.clone(),
+        );
+        std::thread::spawn(move || {
+            let by = Instant::now() + Duration::from_secs(20);
+            let waiting = loop {
+                if let Some(waiting) = approvals.pending().unwrap().pop() {
+                    break waiting;
+                }
+                assert!(Instant::now() < by, "no write was held");
+                std::thread::sleep(Duration::from_millis(20));
+            };
+            let started = Instant::now();
+            assert_eq!(runs.stop_foreign_run(&run_id, "revoked"), Some(true));
+            assert!(started.elapsed() < Duration::from_secs(10));
+            // The approval arrives after the stop.
+            let _ = approvals.decide(&waiting.id, ApprovalVerdict::Approve, "operator", "late");
+            assert_eq!(runs.stop_foreign_run(&run_id, "revoked"), None);
+        })
+    };
+    let ended = client.prompt(&session, "a task", Duration::from_secs(40));
+    operator.join().unwrap();
+    assert!(
+        ended.map_or(true, |turn| turn.host_stopped),
+        "the turn ran on"
+    );
+    assert!(!project.join("out.txt").exists());
+    assert!(
+        !std::process::Command::new("kill")
+            .args(["-0", shim.trim()])
+            .status()
+            .unwrap()
+            .success()
+            || std::fs::read_to_string(format!("/proc/{}/stat", shim.trim()))
+                .is_ok_and(|stat| stat.contains(") Z ")),
+        "the container's process is still running"
+    );
+    let stopped = |rows: Vec<(String, String)>| {
+        rows.into_iter()
+            .filter(|(intent, _)| intent == &format!("foreign.{}:stopped", run.run_id))
+            .count()
+    };
+    assert_eq!(stopped(case.rows()), 1);
+    drop(client);
+    let run_id = run.run_id.clone();
+    assert!(run.stop());
+    assert_eq!(
+        case.rows()
+            .iter()
+            .filter(|(intent, _)| intent == &format!("foreign.{run_id}:stopped"))
+            .count(),
+        1
+    );
+    assert_eq!(case.left_over(), Vec::<PathBuf>::new());
+}
+
+/// An agent that asks for one write and ends its turn on whatever answer it gets.
+const PATIENT_AGENT: &str = r#"while read -r line; do
+[[ $line =~ \"id\":([0-9]+) ]] && id=${BASH_REMATCH[1]}
+r() { printf '{"jsonrpc":"2.0","id":%s,"result":%s}\n' "$1" "$2"; }
+case $line in
+*'"method":"initialize"'*) r $id '{"protocolVersion":1}' ;;
+*'"method":"session/new"'*) r $id '{"sessionId":"s"}' ;;
+*'"method":"session/prompt"'*) turn=$id
+printf '{"jsonrpc":"2.0","id":501,"method":"fs/write_text_file","params":{"path":"/tmp/roots/project/out.txt","content":"x"}}\n' ;;
+*'"error"'*) r $turn '{"stopReason":"end_turn"}' ;;
+esac
+done"#;
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_write_nobody_answers_gives_up_at_the_hold_bound() {
+    tokio::task::spawn_blocking(expiry_case).await.unwrap();
+}
+
+fn expiry_case() {
+    maos_kernel_core::capability::cap_tokens::init_monotonic_base();
+    let case = Case::of(PATIENT_AGENT);
+    let approvals = ApprovalHold::open(
+        Arc::clone(&case.log),
+        Arc::new(SystemHoldClock),
+        1,
+        Box::new(|pid| (pid == PID).then(|| ("agent".to_owned(), 1, 1))),
+    )
+    .unwrap();
+    let run = case.launch(&case.artifact, None).expect("the run starts");
+    let roots = Arc::new(Roots::open(&case.artifact.fs_roots, Vec::new()).expect("roots"));
+    let mut client = client(
+        &run,
+        Policy::Reject,
+        Some(approvals),
+        Arc::new(HaltRegistry::new()),
+        roots,
+        Duration::from_millis(600),
+    );
+    client.initialize(true, true).expect("initialize");
+    let session = client.new_session().expect("session");
+    let began = Instant::now();
+    let turn = client
+        .prompt(&session, "a task", Duration::from_secs(30))
+        .expect("turn");
+    assert_eq!(turn.stop, Some(Stop::EndTurn));
+    assert!(!turn.deadline_passed && began.elapsed() < Duration::from_secs(15));
+    assert!(!case.host.path("project").join("out.txt").exists());
+    assert!(case
+        .rows()
+        .iter()
+        .any(|(intent, payload)| intent.ends_with(".op.1:refused")
+            && payload.contains("foreign_approval_expired")));
+}

@@ -1,6 +1,6 @@
 //! Per-spawn HTTP/1.1 reverse proxy. This is a transport, not Worker isolation.
 
-use crate::foreign::{ForeignProfile, Operation, OperationGate, Permit};
+use crate::foreign::{ForeignProfile, FrameRoute, Operation, OperationGate, Permit};
 use crate::{
     bearer::BearerTable,
     upstream::{Connection, Response},
@@ -529,14 +529,19 @@ fn serve(listener: UnixListener, served: Arc<Served>, shared: Arc<Shared>) {
                     .name("maos-egress-request".into())
                     .spawn(move || {
                         let _registration = registration;
+                        let mut handed_over = false;
                         handle_connection(
                             &mut socket,
                             accepted,
                             &worker_config,
                             &worker_shared,
                             id,
+                            &mut handed_over,
                         );
-                        let _ = socket.shutdown(Shutdown::Both);
+                        // A frame stream is the Host's now: shutting it down here would close its copy too.
+                        if !handed_over {
+                            let _ = socket.shutdown(Shutdown::Both);
+                        }
                     }) {
                     Ok(handle) => workers.push(handle),
                     Err(_) => shared.fail("proxy worker start failed"),
@@ -563,6 +568,40 @@ fn serve(listener: UnixListener, served: Arc<Served>, shared: Arc<Shared>) {
             shared.fail("proxy worker panicked");
         }
     }
+}
+
+const FRAME_REQUEST_LINE: &[u8] = b"POST /maos/frames/v1 HTTP/1.1\r\n";
+
+/// Answer `101` with the run's nonce and give the Host the stream, when the request presents the run's secret and no
+/// stream was given before. The shim sends nothing until it has the answer.
+fn hand_over(socket: &mut UnixStream, head: &[u8], prefix: &[u8], frames: &FrameRoute) -> bool {
+    use maos_foreign_shim::wire;
+    let Ok(head) = std::str::from_utf8(head) else {
+        return false;
+    };
+    let header = |wanted: &str| {
+        head.split("\r\n").skip(1).find_map(|line| {
+            let (name, value) = line.split_once(':')?;
+            name.eq_ignore_ascii_case(wanted).then(|| value.trim())
+        })
+    };
+    if !prefix.is_empty() || header("upgrade") != Some(wire::UPGRADE_PROTOCOL) {
+        return false;
+    }
+    let Some(deliver) = header(wire::SECRET_HEADER).and_then(|s| frames.claim(s.as_bytes())) else {
+        return false;
+    };
+    let answered = write!(
+        socket,
+        "HTTP/1.1 101 Switching Protocols\r\nUpgrade: {}\r\nConnection: Upgrade\r\n{}: {}\r\n\r\n",
+        wire::UPGRADE_PROTOCOL,
+        wire::NONCE_HEADER,
+        frames.nonce,
+    );
+    answered
+        .and_then(|()| socket.set_read_timeout(None))
+        .and_then(|()| socket.try_clone())
+        .is_ok_and(|stream| deliver.send(stream).is_ok())
 }
 
 fn invalid(reason: &'static str) -> io::Error {
@@ -921,6 +960,7 @@ fn handle_connection(
     served: &Served,
     shared: &Shared,
     id: u64,
+    handed_over: &mut bool,
 ) {
     let config = &served.config;
     let mut refuser = Refuser {
@@ -936,6 +976,17 @@ fn handle_connection(
             return;
         }
     };
+    // The frame stream of a foreign run has its own route, ahead of the request parser. It opens no upstream
+    // connection, and the parser keeps refusing every `Upgrade` it is shown.
+    if let Some(frames) = served.foreign.as_ref().and_then(|p| p.frames.as_ref()) {
+        if bytes.starts_with(FRAME_REQUEST_LINE) {
+            *handed_over = hand_over(socket, &bytes, &prefix, frames);
+            if !*handed_over {
+                refuser.refuse(socket, None, "frame-upgrade-refused", 403);
+            }
+            return;
+        }
+    }
     let head = match parse_head(&bytes, &config.limits) {
         Ok(head) => head,
         Err(_) => {

@@ -3300,14 +3300,18 @@ fn pending_approvals<S: SandboxReportSource>(routes: &Routes<'_, S>) -> Response
             if row.can_deny {
                 links.insert("deny".into(), format!("/v1/approvals/{id}/deny").into());
             }
-            serde_json::json!({
+            let mut listed = serde_json::json!({
                 "id": id,
                 "target": row.approval.target,
                 "capability": row.approval.capability,
                 "approval_class": row.approval.approval_class,
                 "expires_at": row.approval.expires_at_secs,
                 "links": links,
-            })
+            });
+            if let Some(display) = &row.approval.display {
+                listed["display"] = display.as_str().into();
+            }
+            listed
         })
         .collect();
     Response::value(200, serde_json::json!({ "pending": rows }))

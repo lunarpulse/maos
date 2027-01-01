@@ -1,7 +1,7 @@
 ---
 title: "Admit a foreign package through the shared launch gate and carry one verified artifact to launch"
 ticket: 2
-status: built
+status: done
 ---
 
 ## Decisions

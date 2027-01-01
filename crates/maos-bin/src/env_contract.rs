@@ -997,6 +997,11 @@ pub const MAOS_ENV_REGISTRY: &[EnvVar] = &[
         stability: EnvStability::UserFacing,
     },
     EnvVar {
+        name: "MAOS_FOREIGN_ACP_PERMISSION",
+        purpose: "daemon: how a foreign ACP agent's permission requests are answered: reject, allow_once or ask (a native approval); unset means reject. It grants nothing outside the agent's sandbox (Story 38.6)",
+        stability: EnvStability::UserFacing,
+    },
+    EnvVar {
         name: "MAOS_FOREIGN_APPROVAL_HOLD_MS",
         purpose: "daemon: the longest a foreign agent's request is held for an approval or an active halt, 1 to 300000 ms; unset means 30000 (Story 38.4)",
         stability: EnvStability::UserFacing,

@@ -9,6 +9,24 @@ use serde::Deserialize;
 /// `foreign_agents`: whether the two foreign forms are admitted at all. Absent: they are refused.
 pub const AGENTS_ENV: &str = "MAOS_FOREIGN_AGENTS";
 
+/// `foreign_acp_permission`: how a foreign agent's permission requests are answered. Absent: `reject`.
+pub const ACP_PERMISSION_ENV: &str = "MAOS_FOREIGN_ACP_PERMISSION";
+
+/// The key's value.
+///
+/// # Errors
+/// Anything but `reject`, `allow_once` or `ask`.
+#[cfg(all(feature = "network", unix))]
+pub fn parse_acp_permission(value: &str) -> Result<maos_acp::client::Policy, &'static str> {
+    use maos_acp::client::Policy;
+    match value {
+        "reject" => Ok(Policy::Reject),
+        "allow_once" => Ok(Policy::AllowOnce),
+        "ask" => Ok(Policy::Ask),
+        _ => Err("takes reject, allow_once or ask"),
+    }
+}
+
 /// `foreign_approval_hold_ms`: the longest a request is held. Absent: 30 s.
 pub const APPROVAL_HOLD_ENV: &str = "MAOS_FOREIGN_APPROVAL_HOLD_MS";
 /// The approval store's own window: a longer hold could never be released.

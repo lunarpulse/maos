@@ -6,7 +6,7 @@
 // maos-control: foreign_admission
 use std::collections::BTreeMap;
 use std::net::IpAddr;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use maos_domain::host_grant::EgressDestination;
 use maos_domain::outbound_declaration::{Declarations, Endpoint, OutboundClass, Scheme};
@@ -18,8 +18,9 @@ use sha2::{Digest, Sha256};
 use super::config::{resolve_root, ForeignGrants};
 use crate::budget_gate::{BudgetGate, Standing};
 
-/// The file name of the Host-supplied shim, installed beside the `maos` binary.
-pub const SHIM_BINARY: &str = "maos-foreign-shim";
+/// The shim this Host mounts into a foreign container, built statically by the build script. Empty when the Host was
+/// built where it cannot be.
+pub const SHIM: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/maos-foreign-shim"));
 
 pub const CODE_AGENTS_OFF: &str = "foreign_agents_off";
 pub const CODE_MANIFEST: &str = "foreign_manifest";
@@ -49,8 +50,8 @@ pub struct ForeignDeps<'a> {
     /// The signed image lock and the key that signs it, when the Host names them.
     pub lock: Option<PathBuf>,
     pub anchor: Option<[u8; 32]>,
-    /// Where the Host-supplied shim is installed.
-    pub shim: PathBuf,
+    /// The Host-supplied shim.
+    pub shim: &'static [u8],
 }
 
 impl<'a> ForeignDeps<'a> {
@@ -67,12 +68,7 @@ impl<'a> ForeignDeps<'a> {
                 runtime: runtime_detect::detect_container_runtime().ok(),
                 lock: std::env::var_os("MAOS_T3_IMAGE_LOCK_PATH").map(PathBuf::from),
                 anchor: image_verify::read_trust_anchor_pub().ok(),
-                // Beside this executable, as the WASM runner is. An unreadable own path leaves a bare name, which
-                // the gate reports as absent.
-                shim: std::env::current_exe().map_or_else(
-                    |_| PathBuf::from(SHIM_BINARY),
-                    |exe| exe.with_file_name(SHIM_BINARY),
-                ),
+                shim: SHIM,
             })
     }
 }
@@ -110,7 +106,7 @@ pub struct ForeignRefusal {
     pub detail: String,
 }
 
-fn refuse(code: &'static str, detail: impl Into<String>) -> ForeignRefusal {
+pub(super) fn refuse(code: &'static str, detail: impl Into<String>) -> ForeignRefusal {
     ForeignRefusal {
         code,
         detail: detail.into(),
@@ -297,7 +293,8 @@ pub struct ForeignLaunchArtifact {
     pub fs_roots: Vec<GrantedRoot>,
     pub tools: Vec<String>,
     pub models: Vec<String>,
-    pub shim: PathBuf,
+    /// The shim to mount and the digest the mounted file must have.
+    pub shim: &'static [u8],
     pub shim_sha256: [u8; 32],
     pub budget: Standing,
 }
@@ -331,7 +328,7 @@ pub fn admit(
         }
     }
     check_egress(&declared.egress, deps.declarations)?;
-    let shim_sha256 = shim_digest(&deps.shim)?;
+    let shim_sha256 = shim_digest(deps.shim)?;
     Ok(ForeignLaunchArtifact {
         budget: budget.standing(&declared.spirit_id),
         form: declared.form,
@@ -350,7 +347,7 @@ pub fn admit(
         fs_roots,
         tools: declared.tools,
         models: declared.models,
-        shim: deps.shim.clone(),
+        shim: deps.shim,
         shim_sha256,
     })
 }
@@ -655,13 +652,12 @@ fn check_egress(
 }
 
 /// The digest of the shim the launch mounts.
-fn shim_digest(path: &Path) -> Result<[u8; 32], ForeignRefusal> {
-    const MOST: u64 = 64 * 1024 * 1024;
-    let absent = |why: String| refuse(CODE_SHIM, format!("{}: {why}", path.display()));
-    let metadata = std::fs::metadata(path).map_err(|error| absent(error.kind().to_string()))?;
-    if !metadata.is_file() || metadata.len() > MOST {
-        return Err(absent("not a regular file of at most 64 MiB".into()));
+fn shim_digest(shim: &[u8]) -> Result<[u8; 32], ForeignRefusal> {
+    if shim.is_empty() {
+        return Err(refuse(
+            CODE_SHIM,
+            "this Host was built without the foreign shim (it needs a static libc on Linux)",
+        ));
     }
-    let bytes = std::fs::read(path).map_err(|error| absent(error.kind().to_string()))?;
-    Ok(Sha256::digest(&bytes).into())
+    Ok(Sha256::digest(shim).into())
 }

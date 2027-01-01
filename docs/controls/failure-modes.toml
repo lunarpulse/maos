@@ -434,6 +434,29 @@ holds = []
 owner = "E38"
 
 [[control]]
+id = "foreign_launch"
+title = "Foreign container start"
+guards = "A foreign agent (maos-bin/foreign/launch.rs, maos-foreign-shim, E38 38.5) starts in T3 with no workspace: the shim and the proxy socket are its only host paths. The shim is embedded in the Host and the mounted copy is compared with the admitted digest; the image configuration is judged again before create; one upgrade holding the run's one-time secret gets the frame stream; the proxy bearer reaches the shim only. A lost stream stops the run."
+failure_mode = "closed"
+undecidable = "A start that cannot be completed or recorded is refused and leaves no container, lease or file."
+codes = [
+  "executable_missing",
+  "foreign_launch_failed",
+  "handshake_failed",
+  "shim_digest_mismatch",
+  "unrootless_runtime",
+  "workspace_requested",
+]
+tests = [
+  "crates/maos-bin/tests/foreign_launch_38_5.rs::an_admitted_agent_starts_answers_and_reaches_its_provider_through_the_gate",
+  "crates/maos-egress/tests/foreign_gate_38_3.rs::the_frame_stream_goes_to_the_first_holder_of_the_secret_only",
+  "crates/maos-foreign-shim/tests/shim_38_5.rs::the_agent_gets_the_roots_the_environment_and_three_descriptors",
+]
+fault_injection = []
+holds = []
+owner = "E38"
+
+[[control]]
 id = "launch_preflight"
 title = "Launch gate list"
 guards = "Installed-Spirit launch (launch_preflight.rs, AD-23): one ordered gate list, each gate the function boot calls, evaluated without a side effect and returning one disposition (accepted, held or refused) to installed boot and to maos preflight."
@@ -1258,3 +1281,69 @@ fault_injection = [
 ]
 holds = []
 owner = "E43"
+
+[[control]]
+id = "foreign_acp_stream"
+title = "Foreign agent protocol stream"
+guards = "Everything a foreign ACP agent sends (maos-acp/src/client, E38 38.6) is size-checked and parsed in memory, and only closed enumerations, counts and lengths are journaled. Session updates are observations: nothing is done because of one. A permission request is answered by the option's kind, never an id or name, and never with a remembered grant."
+failure_mode = "closed"
+undecidable = "A line that is not the protocol, too long, missing a required field, a second use of a request id, another protocol version, a login demand or a journal that cannot append ends the run with a typed code and no effect."
+codes = [
+  "acp_auth_required",
+  "acp_identifier_too_long",
+  "acp_journal_unavailable",
+  "acp_line_too_long",
+  "acp_missing_field",
+  "acp_no_reply",
+  "acp_not_acp",
+  "acp_protocol_version",
+  "acp_replayed_request",
+  "acp_request_refused",
+  "acp_stream_closed",
+]
+tests = [
+  "crates/maos-acp/tests/client_38_6.rs::what_is_not_the_protocol_ends_the_run_with_its_code_and_no_effect",
+  "crates/maos-acp/tests/client_38_6.rs::a_session_runs_to_end_turn_and_only_closed_values_reach_the_journal",
+  "crates/maos-acp/tests/client_38_6.rs::an_option_is_chosen_by_its_kind_and_a_remembered_grant_never",
+]
+fault_injection = []
+holds = []
+owner = "E38"
+
+[[control]]
+id = "foreign_durable_ops"
+title = "Foreign agent file operations"
+guards = "A foreign ACP agent's file reads and writes (maos-bin/foreign/files.rs and acp.rs, E38 38.7) are the run's only durable file effect. A path is /tmp/roots/<name>/<relative> of a granted root and is reached from a directory handle held since start, following no link; the root is judged again at use. A read is logged before the file is opened. A write waits for a native approval bound to run, session, turn, request, path, length and content, and is judged again as it is performed."
+failure_mode = "closed"
+undecidable = "A path, root or size that cannot be judged, a missing approval store, a dead or halted run, or a turn that has moved on refuses and leaves every file as it was."
+codes = [
+  "foreign_file_too_large",
+  "foreign_file_unavailable",
+  "foreign_path_refused",
+  "foreign_root_read_only",
+  "foreign_root_refused",
+]
+tests = [
+  "crates/maos-bin/tests/foreign_files_38_7.rs::a_link_is_never_followed_out_of_a_root",
+  "crates/maos-bin/tests/foreign_files_38_7.rs::a_directory_swapped_after_the_file_was_named_cannot_redirect_the_write",
+  "crates/maos-bin/tests/foreign_launch_38_5.rs::a_file_is_read_and_written_only_through_the_host_and_a_write_only_when_approved",
+]
+fault_injection = []
+holds = []
+owner = "E38"
+
+[[control]]
+id = "foreign_stop_hooks"
+title = "Foreign run stop"
+guards = "Stopping a foreign run (maos-bin/foreign/stop.rs, E38 38.9) fences its gate, removes its scopes and proxy bearer, cancels its turn and holds, records a departed operation as ambiguous, closes its proxy and kills its container through custody. No step waits on a signal handler or on the agent."
+failure_mode = "closed"
+undecidable = "A container that custody cannot verify gone gets no stopped row."
+codes = [
+  "foreign_run_not_live",
+]
+tests = [
+  "crates/maos-bin/tests/foreign_launch_38_5.rs::a_stop_refuses_what_waits_and_ends_an_agent_that_ignores_the_cancel",
+]
+fault_injection = []
+holds = []
+owner = "E38"

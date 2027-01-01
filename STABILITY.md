@@ -27,7 +27,7 @@ promise (see `SecurityManagerAdapter::admit_spirit`).
 | supported schema window | `1..=10` |
 | `[cli_wrapper]` `manifest_schema_version` (current; absent means 1) | `3` |
 | supported `[cli_wrapper]` window | `1..=3` |
-| workspace crates | `66` |
+| workspace crates | `67` |
 
 | Manifest schema | Kernel behavior |
 |---|---|

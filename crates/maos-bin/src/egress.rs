@@ -6,7 +6,8 @@ use crate::egress_usage::{default_providers, ProviderKind, WorkerMeter};
 use maos_domain::outbound::StreamPolicy;
 use maos_domain::{host_grant::EgressDestination, invariants::i3::FrameOrigin};
 use maos_egress::{
-    Allowlist, BearerTable, Credential, Limits, ProxyConfig, ProxyGuard, Refusal, RefusalSink,
+    Allowlist, BearerTable, Credential, ForeignConfig, ForeignProfile, Limits, ProxyConfig,
+    ProxyGuard, Refusal, RefusalSink, UsageSink,
 };
 use maos_kernel_core::iac::transparency_log::{FrameKind, TransparencyLogAdapter};
 use parking_lot::Mutex;
@@ -207,13 +208,89 @@ impl EgressHandle {
         models: Vec<(ProviderKind, String)>,
         subject: Option<String>,
     ) -> io::Result<WorkerEgress> {
+        let metering = Metering {
+            task_ref,
+            models,
+            subject,
+        };
+        let policy = Allowlist::intersect(requested, granted);
+        self.lease(
+            pid,
+            spirit_id,
+            policy,
+            ttl,
+            metering,
+            |run_dir, table, usage| {
+                ProxyGuard::bind(
+                    run_dir,
+                    ProxyConfig {
+                        spirit_pid: pid,
+                        spirit_id: spirit_id.to_owned(),
+                        table,
+                        credential,
+                        sink: self.0.sink.clone(),
+                        usage: Some(usage),
+                        limits: Limits::default(),
+                        outbound: self.0.outbound.clone(),
+                    },
+                )
+            },
+        )
+    }
+
+    /// The proxy of a foreign agent's run (Story 38.5): every request is decided by the profile's gate, and the
+    /// run's frame stream is served on the same socket. Metered and owned as a Worker's proxy is. A run with no
+    /// declared egress still gets one.
+    pub fn spawn_foreign(
+        &self,
+        pid: u32,
+        spirit_id: &str,
+        egress: &[EgressDestination],
+        profile: ForeignProfile,
+        ttl: Duration,
+        metering: Metering,
+    ) -> io::Result<WorkerEgress> {
+        let policy = Allowlist::intersect(egress, egress);
+        self.lease(
+            pid,
+            spirit_id,
+            policy,
+            ttl,
+            metering,
+            |run_dir, table, usage| {
+                ProxyGuard::bind_foreign(
+                    run_dir,
+                    ForeignConfig {
+                        spirit_pid: pid,
+                        spirit_id: spirit_id.to_owned(),
+                        table,
+                        usage: Some(usage),
+                        limits: Limits::default(),
+                        outbound: self.0.outbound.clone(),
+                    },
+                    profile,
+                )
+            },
+        )
+    }
+
+    /// Mint `pid`'s bearer over `policy`, start its proxy with `bind` and record the lease.
+    fn lease(
+        &self,
+        pid: u32,
+        spirit_id: &str,
+        policy: Allowlist,
+        ttl: Duration,
+        metering: Metering,
+        bind: impl FnOnce(&Path, Arc<BearerTable>, Arc<dyn UsageSink>) -> io::Result<ProxyGuard>,
+    ) -> io::Result<WorkerEgress> {
         let mut state = self.0.state.lock();
         if state.closed || self.0.cancel.is_cancelled() {
             return Err(io::Error::other("egress root is stopped"));
         }
         // A budgeted Worker (`subject`, the class name the daemon bound) must have a controller to
         // be held to: otherwise its spend would be unenforceable, so it never starts.
-        let binding = match subject {
+        let binding = match metering.subject {
             None => None,
             Some(subject) => Some(Binding {
                 subject,
@@ -228,36 +305,22 @@ impl EgressHandle {
                 "Worker egress is already bound",
             ));
         }
-        let policy = Arc::new(Allowlist::intersect(requested, granted));
-        let bearer = self.0.table.mint(pid, spirit_id, policy, ttl)?;
-        let guard = match ProxyGuard::bind(
-            &self.0.run_dir,
-            ProxyConfig {
-                spirit_pid: pid,
-                spirit_id: spirit_id.to_owned(),
-                table: Arc::clone(&self.0.table),
-                credential,
-                sink: self.0.sink.clone(),
-                // Bound to this Worker's PID, task and daemon-bound models here; neither the
-                // request nor the reply selects an actor or a model.
-                usage: Some(Arc::new({
-                    let meter = WorkerMeter::new(
-                        Arc::clone(&self.0.sink.0),
-                        pid,
-                        task_ref,
-                        self.0.providers.lock().clone(),
-                        models,
-                        self.0.root,
-                    );
-                    match binding {
-                        Some(binding) => meter.with_budget(binding),
-                        None => meter,
-                    }
-                })),
-                limits: Limits::default(),
-                outbound: self.0.outbound.clone(),
-            },
-        ) {
+        let bearer = self.0.table.mint(pid, spirit_id, Arc::new(policy), ttl)?;
+        // Bound to this Worker's PID, task and daemon-bound models here; neither the request nor
+        // the reply selects an actor or a model.
+        let meter = WorkerMeter::new(
+            Arc::clone(&self.0.sink.0),
+            pid,
+            metering.task_ref,
+            self.0.providers.lock().clone(),
+            metering.models,
+            self.0.root,
+        );
+        let usage: Arc<dyn UsageSink> = Arc::new(match binding {
+            Some(binding) => meter.with_budget(binding),
+            None => meter,
+        });
+        let guard = match bind(&self.0.run_dir, Arc::clone(&self.0.table), usage) {
             Ok(guard) => guard,
             Err(error) => {
                 self.0.table.revoke(pid);
@@ -276,6 +339,15 @@ impl EgressHandle {
             finished: false,
         })
     }
+}
+
+/// Who one lease's spend is booked on.
+pub struct Metering {
+    pub task_ref: Option<String>,
+    /// The daemon-bound model of each provider kind.
+    pub models: Vec<(ProviderKind, String)>,
+    /// The budget subject, when the daemon has an entry for it.
+    pub subject: Option<String>,
 }
 
 /// The binding's secret lease. No Debug/Display or serialization implementation.
@@ -302,6 +374,17 @@ impl WorkerEgress {
     pub fn revoker(&self) -> Arc<dyn Fn() + Send + Sync> {
         let (owner, pid) = (Arc::clone(&self.owner), self.pid);
         Arc::new(move || retain_unconfirmed(&owner, pid))
+    }
+
+    /// Close the proxy and every connection it holds, from whoever stops the run; [`Self::finish`] still releases
+    /// the lease.
+    pub fn stopper(&self) -> Arc<dyn Fn() + Send + Sync> {
+        let proxy = Arc::clone(&self.proxy);
+        Arc::new(move || {
+            if let Err(error) = proxy.lock().stop_and_join() {
+                eprintln!("maos: proxy cleanup failed: {error}");
+            }
+        })
     }
 
     pub fn finish(&mut self, termination_confirmed: bool) -> io::Result<()> {
@@ -457,6 +540,14 @@ pub fn create_worker_state_root() -> io::Result<PathBuf> {
 pub fn create_worker_state_dir(root: &Path) -> io::Result<PathBuf> {
     validate_private_dir(root)?;
     create_private_child_dir(root, false)
+}
+
+/// Create the private child `name` of a fresh state directory.
+pub fn create_worker_state_dir_named(parent: &Path, name: &str) -> io::Result<PathBuf> {
+    validate_private_dir(parent)?;
+    let child = parent.join(name);
+    std::fs::DirBuilder::new().mode(0o700).create(&child)?;
+    Ok(child)
 }
 
 /// Create a private root below `parent`, then allocate its fresh process-owned

@@ -2683,6 +2683,7 @@ dependencies = [
  "maos-egress",
  "maos-escape-detector",
  "maos-eval",
+ "maos-foreign-shim",
  "maos-frame-codec",
  "maos-host",
  "maos-iac",
@@ -2920,6 +2921,7 @@ dependencies = [
  "hex",
  "log",
  "maos-domain",
+ "maos-foreign-shim",
  "parking_lot",
  "rustls",
  "sha2 0.10.9",
@@ -2981,6 +2983,13 @@ dependencies = [
  "serde_json",
  "tempfile",
  "toml 0.8.23",
+]
+
+[[package]]
+name = "maos-foreign-shim"
+version = "1.2.0"
+dependencies = [
+ "tempfile",
 ]
 
 [[package]]

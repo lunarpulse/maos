@@ -13,9 +13,10 @@ review_status: machine
 
 | 버전 | 상태 | 설명 |
 |---------|--------|-------------|
-| [v9](./v9) | **최신 비준 버전** | `[consent]` 스키마 하한과 수신자 명단 검사(Story 22-9). |
+| [v10](./v10) | **최신 비준 버전** | `container` 클래스 form과 두 개의 모델 capability table(Story 38.1). |
+| [v9](./v9) | 지원(N-1) | `[consent]` 스키마 하한과 수신자 명단 검사(Story 22-9). |
 | [v8](./v8) | 지원 | 명시적 텔레메트리 구독(Story 21-9). |
-| [v7](./v7) | 지원(N-1) | FR8 manifest 선언(Story 20-8). |
+| [v7](./v7) | 지원 | FR8 manifest 선언(Story 20-8). |
 | [v6](./v6) | 지원 | Native `skill.author.self` 선언(Story 18-7). |
 | [v5](./v5) | 지원 | `wasm-component`와 `[class].artifact` 추가(Story 17-3b). |
 | [v4](./v4) | 지원 | `[capabilities.required.loom]` 추가(Story 13.5d). |
@@ -25,9 +26,9 @@ review_status: machine
 
 ## 버전 정책
 
-스키마 9 kernel은 설정된 지원 범위 안에서 스키마 버전을 검사합니다.
+스키마 10 kernel은 설정된 지원 범위 안에서 스키마 버전을 검사합니다.
 
-- **지원 범위:** `MIN_SUPPORTED_MANIFEST_SCHEMA_VERSION..=MAX_SUPPORTED_MANIFEST_SCHEMA_VERSION`, 현재 `1..=9`.
+- **지원 범위:** `MIN_SUPPORTED_MANIFEST_SCHEMA_VERSION..=MAX_SUPPORTED_MANIFEST_SCHEMA_VERSION`, 현재 `1..=10`.
 - **`MIN_SUPPORTED_MANIFEST_SCHEMA_VERSION` 미만:** 어드미션 시점에 `EAbiTooOld`로 거부됩니다.
 - **`MAX_SUPPORTED_MANIFEST_SCHEMA_VERSION` 초과:** 어드미션 시점에 `EAbiTooNew`로 거부됩니다.
 
@@ -38,7 +39,7 @@ review_status: machine
 권위 있는 버전 상수는 `crates/maos-spirit-abi/src/lib.rs`에 있습니다:
 
 ```rust
-pub const MANIFEST_SCHEMA_VERSION: u32 = 9;
+pub const MANIFEST_SCHEMA_VERSION: u32 = 10;
 pub const MIN_SUPPORTED_MANIFEST_SCHEMA_VERSION: u32 = 1;
 pub const MAX_SUPPORTED_MANIFEST_SCHEMA_VERSION: u32 = MANIFEST_SCHEMA_VERSION;
 ```
@@ -47,4 +48,4 @@ pub const MAX_SUPPORTED_MANIFEST_SCHEMA_VERSION: u32 = MANIFEST_SCHEMA_VERSION;
 
 ## 최신
 
-최신 비준 스키마는 **[v9](./v9)**입니다(Story 22-9, 2026-11-26 비준). 스키마 1–8은 계속 로드되지만 스키마 9 미만의 `[consent]` table은 거부됩니다. 적용하기 전에 대상 kernel 버전을 확인하세요.
+최신 비준 스키마는 **[v10](./v10)**입니다(Story 38.1, 2026-12-31 비준). 스키마 1–9는 계속 로드되지만 스키마 9 미만의 `[consent]` table은 거부됩니다. 적용하기 전에 대상 kernel 버전을 확인하세요.

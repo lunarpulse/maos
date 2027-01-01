@@ -423,7 +423,6 @@ async fn a_foreign_package_meets_the_same_gates_at_boot_and_is_never_started() {
     let dir = tempfile::tempdir().unwrap();
     foreign::stub_runtime(dir.path(), &foreign::Answers::default());
     foreign::write_lock(dir.path(), false);
-    std::fs::write(dir.path().join("shim"), b"shim").unwrap();
     let grants = ForeignGrants::default();
     let declarations = maos_domain::outbound_declaration::Declarations::default();
     let on = ForeignDeps {
@@ -433,7 +432,7 @@ async fn a_foreign_package_meets_the_same_gates_at_boot_and_is_never_started() {
         runtime: Some(foreign::stub(dir.path())),
         lock: Some(dir.path().join("image.lock")),
         anchor: Some(foreign::anchor()),
-        shim: dir.path().join("shim"),
+        shim: b"shim",
     };
     for (index, manifest) in [
         foreign::container(foreign::PIN, "", ""),
