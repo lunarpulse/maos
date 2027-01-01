@@ -149,7 +149,7 @@ fn the_agent_gets_the_roots_the_environment_and_three_descriptors() {
     let mut shim = host.start();
     let roots = host.dir.path().join("roots").display().to_string();
     let script = format!(
-        "ls -1 {roots}; env | grep -v '^PWD=\\|^SHLVL=\\|^_=' | sort; for n in {{0..200}}; do [ -e /proc/$$/fd/$n ] && echo fd=$n; done; \
+        "ls -1 {roots}; echo cwd=$(readlink /proc/self/cwd); env | grep -v '^PWD=\\|^SHLVL=\\|^_=' | sort; for n in {{0..200}}; do [ -e /proc/$$/fd/$n ] && echo fd=$n; done; \
          if [ $(id -u) != 0 ]; then cat /proc/$PPID/environ >/dev/null 2>&1; echo environ=$?; fi; \
          echo one >&2; echo two >&2; read line; echo got=$line; exit 7"
     );
@@ -161,6 +161,8 @@ fn the_agent_gets_the_roots_the_environment_and_three_descriptors() {
     let mut expected = vec![
         "notes",
         "work",
+        // Not where the shim, or an image's `WORKDIR`, is.
+        "cwd=/tmp",
         "TELEMETRY_ENABLED=false",
         "fd=0",
         "fd=1",

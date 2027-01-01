@@ -33,7 +33,7 @@ use maos_bin::foreign::launch::{
 use maos_bin::foreign::session::Event;
 use maos_bin::foreign::stop::ForeignRuns;
 use maos_bin::task_attempt::{effect_key, AttemptContext, Effect};
-use maos_domain::approval_hold::{ApprovalGate, ApprovalVerdict};
+use maos_domain::approval_hold::ApprovalVerdict;
 use maos_domain::frame::EpistemicHaltPayload;
 use maos_domain::halt::{HaltId, HaltState};
 use maos_domain::host_grant::EgressDestination;
@@ -469,7 +469,8 @@ f 501 read_text_file '"path":"/tmp/roots/project/in.txt","line":2,"limit":1' ;;
 *'"id":501,'*|*'"id":501}'*) got=$line
 f 502 write_text_file '"path":"/tmp/roots/project/out.txt","content":"approved\n"' ;;
 *'"id":502,'*|*'"id":502}'*) f 503 write_text_file '"path":"/tmp/roots/project/../escape","content":"x"' ;;
-*'"id":503,'*|*'"id":503}'*) f 504 write_text_file '"path":"/tmp/roots/project/in.txt","content":"denied"' ;;
+*'"id":503,'*|*'"id":503}'*) got=$got$line
+f 504 write_text_file '"path":"/tmp/roots/project/in.txt","content":"denied"' ;;
 *'"id":504,'*|*'"id":504}'*) printf '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":%s}}}}\n' "\"$(printf '%s' "$got" | tr -d '"\\')\""
 r $turn '{"stopReason":"end_turn"}' ;;
 esac
@@ -510,13 +511,7 @@ fn files_case() {
             for verdict in [ApprovalVerdict::Approve, ApprovalVerdict::Deny] {
                 let by = Instant::now() + Duration::from_secs(20);
                 let waiting = loop {
-                    // The request is filed, then described: wait for both.
-                    if let Some(waiting) = approvals
-                        .pending()
-                        .unwrap()
-                        .pop()
-                        .filter(|waiting| waiting.display.is_some())
-                    {
+                    if let Some(waiting) = approvals.pending().unwrap().pop() {
                         break waiting;
                     }
                     assert!(Instant::now() < by, "no described write was held");
@@ -552,6 +547,12 @@ fn files_case() {
     assert_eq!(turn.stop, Some(Stop::EndTurn));
     // The second line, and only it.
     assert!(turn.answer.contains("content:twon"), "{}", turn.answer);
+    // A refusal says which rule it was: the agent's model reads it.
+    assert!(
+        turn.answer.contains("code:-32602") && turn.answer.contains("message:foreign_path_refused"),
+        "{}",
+        turn.answer
+    );
     let written = std::fs::read_to_string(project.join("out.txt"))
         .unwrap_or_else(|_| panic!("turn {turn:?}; rows {:#?}", case.rows()));
     assert_eq!(written, "approved\n");
@@ -593,6 +594,252 @@ fn files_case() {
         ]
     );
     drop(client);
+    assert!(run.stop());
+}
+
+/// A halt of the test's Spirit, unresolved.
+fn halt(halts: &HaltRegistry) -> HaltId {
+    let halt = HaltId::new("halt-1").unwrap();
+    halts
+        .insert_pending_with_metadata(
+            halt.clone(),
+            HaltState::PendingResolution,
+            PendingHaltMetadata {
+                spirit_pid: PID,
+                spirit_id: "acp-worker".into(),
+                payload: EpistemicHaltPayload {
+                    halt_id: "halt-1".into(),
+                    tag: "test".into(),
+                    value: 0.0,
+                    threshold: None,
+                    policy_id: String::new(),
+                    derived_from: String::new(),
+                },
+                fired_ns: 0,
+            },
+        )
+        .unwrap();
+    halt
+}
+
+/// The Host's side of the file operations, asked directly.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_file_operation_is_logged_before_it_looks_and_judged_again_as_it_takes_effect() {
+    tokio::task::spawn_blocking(direct_files_case)
+        .await
+        .unwrap();
+}
+
+fn direct_files_case() {
+    use maos_acp::client::{AcpHost, FileError, FileReply};
+    use maos_bin::foreign::operation_gate::{
+        CODE_APPROVAL_EXPIRED, CODE_APPROVAL_REQUIRED, CODE_HALT_ACTIVE, CODE_LOG_UNAVAILABLE,
+        CODE_RUN_NOT_LIVE,
+    };
+    use serde_json::json;
+    maos_kernel_core::capability::cap_tokens::init_monotonic_base();
+    let case = Case::of(TASK_AGENT);
+    let project = case.host.path("project");
+    std::fs::write(project.join("in.txt"), "one\ntwo\n").unwrap();
+    let approvals = ApprovalHold::open(
+        Arc::clone(&case.log),
+        Arc::new(SystemHoldClock),
+        1,
+        Box::new(|pid| (pid == PID).then(|| ("agent".to_owned(), 1, 1))),
+    )
+    .unwrap();
+    let run = case.launch(&case.artifact, None).expect("the run starts");
+    let roots = Arc::new(Roots::open(&case.artifact.fs_roots, Vec::new()).unwrap());
+    let halts = Arc::new(HaltRegistry::new());
+    let with = |hold| {
+        client(
+            &run,
+            Policy::Reject,
+            Some(Arc::clone(&approvals)),
+            Arc::clone(&halts),
+            Arc::clone(&roots),
+            hold,
+        )
+    };
+    let mut acp = with(Duration::from_secs(20));
+    // A task that makes one request of its own, then one file operation: one sequence numbers both.
+    acp.initialize(true, true).unwrap();
+    let session = acp.new_session().unwrap();
+    acp.prompt(&session, "want-post", Duration::from_secs(20))
+        .unwrap();
+    assert_eq!(case.seen.lock().unwrap().len(), 1);
+    let host = &mut acp.host;
+    let read = |extra: serde_json::Value| {
+        let mut params = json!({ "path": "/tmp/roots/project/in.txt" });
+        params
+            .as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        params
+    };
+    let FileReply::Done(Ok(content)) = host.file(1, "fs/read_text_file", &read(json!({}))) else {
+        panic!("the read was refused");
+    };
+    assert_eq!(content["content"], "one\ntwo\n");
+    let decided: Vec<String> = case
+        .rows()
+        .into_iter()
+        .filter_map(|(intent, _)| Some(intent.split_once(".op.")?.1.to_owned()))
+        .filter(|tail| tail.ends_with(":decided"))
+        .collect();
+    assert_eq!(decided, ["1:decided", "2:decided"]);
+
+    // A window that is not one reads nothing.
+    for bad in [
+        json!({ "limit": -1 }),
+        json!({ "limit": "1" }),
+        json!({ "line": 1.5 }),
+    ] {
+        let reply = host.file(1, "fs/read_text_file", &read(bad));
+        assert!(
+            matches!(
+                reply,
+                FileReply::Done(Err(FileError::Refused("foreign_read_window_invalid")))
+            ),
+            "{reply:?}"
+        );
+    }
+
+    let write =
+        |path: &str| json!({ "path": format!("/tmp/roots/project/{path}"), "content": "new" });
+    let refuse_rows = |state: &str| {
+        rusqlite::Connection::open(&case.log_path)
+            .unwrap()
+            .execute_batch(&format!(
+                "CREATE TRIGGER no_rows BEFORE INSERT ON transparency_log
+                 WHEN NEW.intent LIKE '%:{state}'
+                 BEGIN SELECT RAISE(ABORT, 'no'); END;"
+            ))
+            .unwrap();
+    };
+    let take_rows = || {
+        rusqlite::Connection::open(&case.log_path)
+            .unwrap()
+            .execute_batch("DROP TRIGGER no_rows;")
+            .unwrap();
+    };
+    // Without a decision row the directory is not looked for: the refusal is the log's, not the path's.
+    refuse_rows("decided");
+    let reply = host.file(1, "fs/write_text_file", &write("missing/x"));
+    assert!(
+        matches!(
+            reply,
+            FileReply::Done(Err(FileError::Refused(CODE_LOG_UNAVAILABLE)))
+        ),
+        "{reply:?}"
+    );
+    take_rows();
+    let reply = host.file(1, "fs/write_text_file", &write("missing/x"));
+    assert!(
+        matches!(
+            reply,
+            FileReply::Done(Err(FileError::Refused("foreign_path_refused")))
+        ),
+        "{reply:?}"
+    );
+
+    // Four writes may wait. A fifth is refused, and its row says so.
+    let tickets: Vec<u64> = (0..4)
+        .map(
+            |n| match host.file(1, "fs/write_text_file", &write(&format!("w{n}"))) {
+                FileReply::Held(ticket) => ticket,
+                other => panic!("{other:?}"),
+            },
+        )
+        .collect();
+    let before = case.rows().len();
+    let reply = host.file(1, "fs/write_text_file", &write("w4"));
+    assert!(
+        matches!(
+            reply,
+            FileReply::Done(Err(FileError::Refused(CODE_APPROVAL_REQUIRED)))
+        ),
+        "{reply:?}"
+    );
+    let rows = case.rows();
+    assert_eq!(rows.len(), before + 1);
+    assert!(rows.last().unwrap().0.ends_with(":refused"), "{rows:?}");
+
+    let approve = || {
+        for waiting in approvals.pending().unwrap() {
+            // Never decidable without the text that says what it is.
+            assert!(waiting.display.is_some(), "{waiting:?}");
+            approvals
+                .decide(&waiting.id, ApprovalVerdict::Approve, "operator", "review")
+                .unwrap();
+        }
+    };
+    approve();
+    // The file is written and the log does not take the outcome: no success is told, the run ends, and a later row
+    // says the outcome is not confirmed.
+    refuse_rows("settled");
+    let done = host.file_done(tickets[0]).unwrap();
+    assert_eq!(done, Err(FileError::Ends(CODE_LOG_UNAVAILABLE)));
+    assert_eq!(std::fs::read_to_string(project.join("w0")).unwrap(), "new");
+    take_rows();
+    host.invalidate_holds();
+    let ambiguous = format!(".op.{}:ambiguous", tickets[0]);
+    assert!(case
+        .rows()
+        .iter()
+        .any(|(intent, _)| intent.ends_with(&ambiguous)));
+
+    // What changes while the bytes are staged decides: the approval was good when staging began.
+    let signals = Arc::clone(&run.control().signals);
+    let control = run.control();
+    let staged = || {
+        std::fs::read_dir(&project).unwrap().any(|entry| {
+            let name = entry.unwrap().file_name();
+            name.to_string_lossy().starts_with(".maos-write-")
+        })
+    };
+    let changed =
+        |host: &mut maos_bin::foreign::acp::RunHost, name: &str, change: &(dyn Fn() + Sync)| {
+            let FileReply::Held(ticket) = host.file(1, "fs/write_text_file", &write(name)) else {
+                panic!("the write was not held");
+            };
+            approve();
+            let (held, holds) = std::sync::mpsc::channel();
+            let result = std::thread::scope(|scope| {
+                scope.spawn(|| {
+                    let _effect = signals.effects.lock();
+                    held.send(()).unwrap();
+                    let by = Instant::now() + Duration::from_secs(10);
+                    while !staged() && Instant::now() < by {
+                        std::thread::sleep(Duration::from_millis(5));
+                    }
+                    change();
+                });
+                holds.recv().unwrap();
+                host.file_done(ticket).expect("decided")
+            });
+            assert!(!project.join(name).exists(), "{name} was written");
+            assert!(!staged());
+            result.unwrap_err()
+        };
+    let mut brief = with(Duration::from_millis(1_500));
+    assert_eq!(
+        changed(&mut brief.host, "late", &|| std::thread::sleep(
+            Duration::from_secs(2)
+        )),
+        FileError::Refused(CODE_APPROVAL_EXPIRED)
+    );
+    drop(brief);
+    assert_eq!(
+        changed(&mut acp.host, "halted", &|| drop(halt(&halts))),
+        FileError::Refused(CODE_HALT_ACTIVE)
+    );
+    halts.drain_for_spirit(PID);
+    assert_eq!(
+        changed(&mut acp.host, "fenced", &|| control.fence_gate()),
+        FileError::Refused(CODE_RUN_NOT_LIVE)
+    );
+    drop(acp);
     assert!(run.stop());
 }
 
@@ -763,7 +1010,7 @@ say() { printf '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId"
 case $line in
 *'"method":"initialize"'*) r $id '{"protocolVersion":1}' ;;
 *'"method":"session/new"'*) s=$((s+1)); r $id "{\"sessionId\":\"s$s\"}" ;;
-*'"method":"session/close"'*) r $id '{}' ;;
+*'"method":"session/close"'*) echo "s$s" >>ROOTS.closed; r $id '{}' ;;
 *'"method":"session/cancel"'*) r $turn '{"stopReason":"cancelled"}' ;;
 *'"method":"session/prompt"'*) turn=$id
 case $line in
@@ -819,6 +1066,7 @@ impl Case {
             approvals: None,
             hold: Duration::from_millis(100),
             permission: Policy::Reject,
+            operation_id_header: false,
             runtime,
             state_root: self.state_root.path().to_path_buf(),
             providers: vec![Provider {
@@ -935,6 +1183,10 @@ fn each_task_is_its_own_session_and_ends_by_the_stop_reason_table_case() {
         .filter(|(intent, _)| intent.ends_with(":acp.session_started"))
         .count();
     assert_eq!(sessions, 9);
+    // Each was closed at the agent before the next began, the last one too.
+    let closed = std::fs::read_to_string(case.host.path("roots.closed")).unwrap();
+    let expected: Vec<String> = (1..=9).map(|n| format!("s{n}")).collect();
+    assert_eq!(closed.lines().collect::<Vec<_>>(), expected);
     let operation: Vec<&(String, String)> = rows
         .iter()
         .filter(|(intent, _)| intent.contains(".op."))
@@ -1002,26 +1254,7 @@ fn left_request_case() {
     let case = Case::of(TASK_AGENT);
     let mut host = case.foreign_host();
     host.hold = Duration::from_secs(30);
-    let halt = HaltId::new("halt-1").unwrap();
-    host.halts
-        .insert_pending_with_metadata(
-            halt.clone(),
-            HaltState::PendingResolution,
-            PendingHaltMetadata {
-                spirit_pid: PID,
-                spirit_id: "acp-worker".into(),
-                payload: EpistemicHaltPayload {
-                    halt_id: "halt-1".into(),
-                    tag: "test".into(),
-                    value: 0.0,
-                    threshold: None,
-                    policy_id: String::new(),
-                    derived_from: String::new(),
-                },
-                fired_ns: 0,
-            },
-        )
-        .unwrap();
+    let halt = halt(&host.halts);
     let runner = case.runner(&host, Duration::from_secs(20));
     // The agent sends a request, which the halt holds, and ends its turn without waiting for it.
     let (task, _, outcome) = attempt(&runner, "want-leave");
@@ -1083,7 +1316,8 @@ fn slow_teardown_case() {
     let runner = case.runner(&host, Duration::from_secs(20));
     let (runs, run_id) = (Arc::clone(&host.runs), runner.run_id().to_owned());
     let stopping = std::thread::spawn(move || runs.stop_foreign_run(&run_id, "slow"));
-    let by = Instant::now() + Duration::from_secs(5);
+    let begun = Instant::now();
+    let by = begun + Duration::from_secs(20);
     while !case.calls().contains("rm ") {
         assert!(Instant::now() < by, "the teardown never began");
         std::thread::sleep(Duration::from_millis(10));
@@ -1139,4 +1373,70 @@ fn begun_request_case() {
     attempt(&runner, "want-post").2.unwrap();
     assert_eq!(case.seen.lock().unwrap().len(), 1);
     runner.stop();
+}
+
+/// The states of `rows` that say how far a run came.
+fn run_states(case: &Case) -> Vec<String> {
+    case.rows()
+        .into_iter()
+        .filter_map(|(intent, _)| {
+            let state = intent
+                .strip_prefix("foreign.")?
+                .split_once(':')?
+                .1
+                .to_owned();
+            matches!(state.as_str(), "started" | "ready" | "stopped").then_some(state)
+        })
+        .collect()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn only_an_agent_that_initialized_is_recorded_ready() {
+    tokio::task::spawn_blocking(ready_case).await.unwrap();
+}
+
+fn ready_case() {
+    maos_kernel_core::capability::cap_tokens::init_monotonic_base();
+    let case = Case::of(&TASK_AGENT.replace("{\"protocolVersion\":1}", "{\"protocolVersion\":2}"));
+    let metering = Metering {
+        task_ref: None,
+        models: Vec::new(),
+        subject: None,
+    };
+    let host = case.foreign_host();
+    let refusal = start(&host, (*case.artifact).clone(), PID, metering)
+        .err()
+        .expect("another protocol version is refused");
+    assert_eq!(refusal.code, maos_acp::client::CODE_VERSION);
+    let by = Instant::now() + Duration::from_secs(20);
+    while run_states(&case).last().map(String::as_str) != Some("stopped") {
+        assert!(Instant::now() < by, "{:?}", run_states(&case));
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert_eq!(run_states(&case), ["started", "stopped"]);
+
+    let case = Case::of(TASK_AGENT);
+    case.runner(&case.foreign_host(), Duration::from_secs(20))
+        .stop();
+    assert_eq!(run_states(&case), ["started", "ready", "stopped"]);
+}
+
+/// The operator's switch, and nothing else, has a run tell its loopback witness the operation id.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_witness_is_told_the_operation_only_when_the_operator_says_so() {
+    tokio::task::spawn_blocking(witness_case).await.unwrap();
+}
+
+fn witness_case() {
+    maos_kernel_core::capability::cap_tokens::init_monotonic_base();
+    for told in [false, true] {
+        let case = Case::of(TASK_AGENT);
+        let mut host = case.foreign_host();
+        host.operation_id_header = told;
+        let runner = case.runner(&host, Duration::from_secs(20));
+        attempt(&runner, "want-post").2.unwrap();
+        let sent = case.seen.lock().unwrap().remove(0);
+        assert_eq!(sent.contains("X-Maos-Operation-Id: "), told, "{sent}");
+        runner.stop();
+    }
 }

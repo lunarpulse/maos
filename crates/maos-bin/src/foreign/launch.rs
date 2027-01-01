@@ -162,6 +162,19 @@ impl ForeignRun {
         self.child.as_ref().map(SandboxedContainerChild::terminal)
     }
 
+    /// The agent answered `initialize`.
+    pub(super) fn record_ready(&self) -> Result<(), ForeignRefusal> {
+        row(
+            &self.log,
+            self.spirit_pid(),
+            &self.run_id,
+            "ready",
+            serde_json::json!({}),
+        )
+        .then_some(())
+        .ok_or_else(|| refuse(CODE_LAUNCH, "the start could not be recorded"))
+    }
+
     /// Keep the run's bearer good for its lifetime from now, and for `task` more.
     pub(super) fn renew(&self, task: Duration) {
         self.lease.renew(self.bearer_lifetime.saturating_add(task));

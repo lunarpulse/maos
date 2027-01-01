@@ -5288,7 +5288,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     };
     #[allow(unused_mut)]
     let mut installed_supervision: Option<maos_bin::supervision::RootSupervision> = None;
-    #[cfg(feature = "wasm-host")]
+    // A foreign agent needs no component engine: its members are supervised and metered in a build without one too.
+    #[cfg(any(feature = "wasm-host", all(feature = "network", unix)))]
     if !installed_manifests.is_empty() {
         installed_supervision = Some(maos_bin::supervision::RootSupervision::arm_declared(
             Arc::clone(&scheduler),
@@ -5546,6 +5547,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                             maos_bin::foreign::config::ACP_PERMISSION_ENV
                         ))
                     }),
+                    operation_id_header: maos_bin::foreign::config::operation_id_header()
+                        .unwrap_or_else(|why| {
+                            foreign_refused(&format!(
+                                "{}: {why}",
+                                maos_bin::foreign::config::OPERATION_ID_HEADER_ENV
+                            ))
+                        }),
                     runtime: runtime.clone(),
                     state_root: std::path::PathBuf::new(),
                     providers: Vec::new(),

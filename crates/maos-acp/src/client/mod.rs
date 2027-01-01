@@ -272,18 +272,32 @@ impl Event {
     }
 }
 
+/// Why a file request has no result.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FileError {
+    /// The method was not offered.
+    Unsupported,
+    /// Refused: the agent is told this closed reason as invalid params.
+    Refused(&'static str),
+    /// The run is over: the request gets no answer.
+    Ends(&'static str),
+}
+
 /// How the Host takes a file request.
 #[derive(Debug)]
 pub enum FileReply {
-    /// The result, or a JSON-RPC error code.
-    Done(Result<Value, i64>),
+    Done(Result<Value, FileError>),
     /// Waiting for a human; [`AcpHost::file_done`] has the result under this ticket.
     Held(u64),
 }
 
 /// The error a held file request is answered with when its turn is cancelled.
-const CANCELLED_REQUEST: i64 = -32800;
-const INVALID_PARAMS: i64 = -32602;
+const CANCELLED_REQUEST: Error = (-32800, "cancelled");
+const UNSUPPORTED: Error = (-32601, "not supported");
+const OTHER_SESSION: Error = (-32602, CODE_SESSION);
+
+/// A JSON-RPC error's code and message: closed words of the client or the Host.
+type Error = (i64, &'static str);
 
 /// What the client asks of the Host.
 pub trait AcpHost {
@@ -318,13 +332,13 @@ pub trait AcpHost {
     /// Take `fs/read_text_file` or `fs/write_text_file` (Story 38.7), when the capability was advertised.
     fn file(&mut self, session: u64, method: &str, params: &Value) -> FileReply {
         let _ = (session, method, params);
-        FileReply::Done(Err(-32601))
+        FileReply::Done(Err(FileError::Unsupported))
     }
 
     /// The result of a held file request, once there is one.
-    fn file_done(&mut self, ticket: u64) -> Option<Result<Value, i64>> {
+    fn file_done(&mut self, ticket: u64) -> Option<Result<Value, FileError>> {
         let _ = ticket;
-        Some(Err(-32601))
+        Some(Err(FileError::Unsupported))
     }
 }
 
@@ -458,11 +472,11 @@ impl<T: Transport, H: AcpHost> Client<T, H> {
         Ok(id)
     }
 
-    fn reply(&mut self, id: &Value, result: Result<Value, i64>) -> Result<(), Ended> {
+    fn reply(&mut self, id: &Value, result: Result<Value, Error>) -> Result<(), Ended> {
         let message = match result {
             Ok(result) => json!({ "jsonrpc": "2.0", "id": id, "result": result }),
-            Err(code) => {
-                json!({ "jsonrpc": "2.0", "id": id, "error": { "code": code, "message": "refused" } })
+            Err((code, message)) => {
+                json!({ "jsonrpc": "2.0", "id": id, "error": { "code": code, "message": message } })
             }
         };
         self.write(&message)
@@ -522,7 +536,7 @@ impl<T: Transport, H: AcpHost> Client<T, H> {
             match self.read(POLL)? {
                 Some(Message::Response(got, outcome)) if got == id => return Ok(outcome),
                 Some(Message::Response(..)) => return self.end(CODE_NOT_ACP),
-                Some(Message::Request(request, _, _)) => self.reply(&request, Err(-32601))?,
+                Some(Message::Request(request, _, _)) => self.reply(&request, Err(UNSUPPORTED))?,
                 Some(Message::Notification(..)) | None => {}
             }
         }
@@ -567,7 +581,7 @@ impl<T: Transport, H: AcpHost> Client<T, H> {
             None => Ok(false),
             Some(Message::Notification(..)) => Ok(true),
             Some(Message::Request(request, _, _)) => {
-                self.reply(&request, Err(-32601))?;
+                self.reply(&request, Err(UNSUPPORTED))?;
                 Ok(true)
             }
             Some(Message::Response(..)) => self.end(CODE_NOT_ACP),
@@ -780,9 +794,23 @@ impl<T: Transport, H: AcpHost> Client<T, H> {
                 continue;
             };
             let (_, request) = turn.files.remove(index);
-            self.reply(&request, result)?;
+            self.reply_file(&request, result)?;
         }
         Ok(())
+    }
+
+    fn reply_file(
+        &mut self,
+        request: &Value,
+        result: Result<Value, FileError>,
+    ) -> Result<(), Ended> {
+        let result = match result {
+            Ok(value) => Ok(value),
+            Err(FileError::Unsupported) => Err(UNSUPPORTED),
+            Err(FileError::Refused(reason)) => Err((-32602, reason)),
+            Err(FileError::Ends(code)) => return self.end(code),
+        };
+        self.reply(request, result)
     }
 
     fn take_file(
@@ -796,7 +824,7 @@ impl<T: Transport, H: AcpHost> Client<T, H> {
             return self.reply(&request, Err(CANCELLED_REQUEST));
         }
         match self.host.file(turn.session, method, params) {
-            FileReply::Done(result) => self.reply(&request, result),
+            FileReply::Done(result) => self.reply_file(&request, result),
             FileReply::Held(_) if turn.files.len() >= MAX_REQUESTS => self.end(CODE_REFUSED),
             FileReply::Held(ticket) => {
                 turn.files.push((ticket, request));
@@ -885,13 +913,13 @@ impl<T: Transport, H: AcpHost> Client<T, H> {
         };
         if scoped && !self.of_turn(turn, params)? {
             turn.counts.stale += 1;
-            return self.reply(&request, Err(INVALID_PARAMS));
+            return self.reply(&request, Err(OTHER_SESSION));
         }
         match method {
             "session/request_permission" => self.permission(turn, request, params),
             "fs/read_text_file" if self.reads => self.take_file(turn, request, method, params),
             "fs/write_text_file" if self.writes => self.take_file(turn, request, method, params),
-            _ => self.reply(&request, Err(-32601)),
+            _ => self.reply(&request, Err(UNSUPPORTED)),
         }
     }
 

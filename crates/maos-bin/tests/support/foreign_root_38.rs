@@ -294,6 +294,7 @@ impl Root {
             approvals: None,
             hold: Duration::from_millis(100),
             permission: Policy::Reject,
+            operation_id_header: false,
             runtime,
             state_root: self.state_root.path().to_path_buf(),
             providers: Vec::new(),
@@ -352,7 +353,9 @@ impl Root {
             &NoRunner,
             Some(&deps),
             Some(host),
+            #[cfg(feature = "wasm-host")]
             None,
+            #[cfg(feature = "wasm-host")]
             None,
         )
         .await

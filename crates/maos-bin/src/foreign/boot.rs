@@ -70,6 +70,8 @@ pub struct ForeignHost {
     pub hold: Duration,
     /// `foreign_acp_permission`.
     pub permission: Policy,
+    /// `foreign_operation_id_header`.
+    pub operation_id_header: bool,
     pub runtime: ContainerRuntime,
     /// A private directory of this Host for container state.
     pub state_root: PathBuf,
@@ -387,7 +389,12 @@ fn serve(
         halts: Arc::clone(&host.halts),
         approvals: host.approvals.clone(),
         hold: host.hold,
-        witnesses: Vec::new(),
+        // The gate tells a loopback one of them only.
+        witnesses: if host.operation_id_header {
+            artifact.egress.clone()
+        } else {
+            Vec::new()
+        },
         runtime: host.runtime.clone(),
         spirit_pid,
         providers: host.providers.clone(),
@@ -420,6 +427,11 @@ fn serve(
     let writes = artifact.fs_roots.iter().any(|root| root.write);
     if let Err(end) = client.initialize(reads, writes) {
         let _ = ready.send(Err(refuse(end.0, "the agent did not initialize")));
+        return;
+    }
+    // `started` says that the container runs; only this row says that its agent takes tasks.
+    if let Err(refusal) = run.record_ready() {
+        let _ = ready.send(Err(refusal));
         return;
     }
     host.runs.register(run.control());

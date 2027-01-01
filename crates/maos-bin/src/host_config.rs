@@ -69,6 +69,7 @@ const ENV_PUBLISHER_PINS_FILE: &str = crate::publisher_trust::FILE_ENV;
 const ENV_OUTBOUND_PRIVATE: &str = crate::outbound_io::DECLARATIONS_ENV;
 const ENV_FOREIGN_AGENTS: &str = crate::foreign::config::AGENTS_ENV;
 const ENV_FOREIGN_APPROVAL_HOLD: &str = crate::foreign::config::APPROVAL_HOLD_ENV;
+const ENV_FOREIGN_OPERATION_ID_HEADER: &str = crate::foreign::config::OPERATION_ID_HEADER_ENV;
 const ENV_FOREIGN_ACP_PERMISSION: &str = crate::foreign::config::ACP_PERMISSION_ENV;
 const ENV_SSO_ISSUERS: &str = "MAOS_SSO_ISSUERS";
 const ENV_SSO_AUDIENCE: &str = "MAOS_SSO_AUDIENCE";
@@ -193,6 +194,12 @@ pub const HOST_SETTINGS: &[(&str, &str, Absent)] = &[
         "foreign_acp_permission",
         ENV_FOREIGN_ACP_PERMISSION,
         Absent::Default("reject"),
+    ),
+    // E38 38.3: absent, no destination is told the Host's operation id.
+    (
+        "foreign_operation_id_header",
+        ENV_FOREIGN_OPERATION_ID_HEADER,
+        Absent::Closed,
     ),
     ("sso_issuers", ENV_SSO_ISSUERS, Absent::Closed),
     ("sso_audience", ENV_SSO_AUDIENCE, Absent::Closed),
@@ -320,6 +327,7 @@ struct HostSection {
     foreign_agents: Option<bool>,
     foreign_approval_hold_ms: Option<SettingValue>,
     foreign_acp_permission: Option<String>,
+    foreign_operation_id_header: Option<bool>,
     /// Story 38.2 — `[host.foreign_fs_roots]` and `[host.foreign_tools]`, the operator's grants to foreign agents
     /// ([`crate::foreign::config::ForeignGrants`]). Tables carry no `MAOS_*` name. Absent: nothing granted.
     #[serde(default)]
@@ -404,7 +412,7 @@ pub struct HostConfig {
     foreign: crate::foreign::config::ForeignGrants,
     foreign_providers: Vec<(
         maos_domain::host_grant::EgressDestination,
-        crate::egress_usage::ProviderKind,
+        crate::provider_kind::ProviderKind,
     )>,
     tasks: crate::host_tasks::TasksSettings,
     #[cfg(feature = "online-adapters")]
@@ -447,6 +455,7 @@ const SETTING_CLASS: &[(&str, bool)] = &[
     ("foreign_approval_hold_ms", false),
     // `allow_once` and `ask` let an agent use tools inside its sandbox.
     ("foreign_acp_permission", true),
+    ("foreign_operation_id_header", true),
     ("sso_issuers", true),
     ("sso_audience", true),
     ("sso_jwks_file", true),
@@ -888,7 +897,7 @@ impl HostConfig {
         &self,
     ) -> &[(
         maos_domain::host_grant::EgressDestination,
-        crate::egress_usage::ProviderKind,
+        crate::provider_kind::ProviderKind,
     )] {
         &self.foreign_providers
     }
@@ -1147,6 +1156,9 @@ fn setting(
         "foreign_agents" => Ok(section.foreign_agents.map(|on| on.to_string())),
         "foreign_approval_hold_ms" => scalar(&section.foreign_approval_hold_ms),
         "foreign_acp_permission" => Ok(section.foreign_acp_permission.clone()),
+        "foreign_operation_id_header" => {
+            Ok(section.foreign_operation_id_header.map(|on| on.to_string()))
+        }
         "sso_issuers" => list(&section.sso_issuers),
         "sso_audience" => Ok(section.sso_audience.clone()),
         "sso_jwks_file" => path(&section.sso_jwks_file)?
@@ -1209,42 +1221,38 @@ fn foreign_grants(
     .map_err(|why| refuse(HostConfigKind::Foreign, why))
 }
 
-/// `[host.foreign_providers]`, each endpoint and its wire family.
+/// `[host.foreign_providers]`, each endpoint and its wire family. An endpoint is named once, however it is spelled.
 fn foreign_providers(
     section: &HostSection,
 ) -> Result<
     Vec<(
         maos_domain::host_grant::EgressDestination,
-        crate::egress_usage::ProviderKind,
+        crate::provider_kind::ProviderKind,
     )>,
     HostConfigError,
 > {
-    let bad = |why: String| refuse(HostConfigKind::Foreign, why);
-    section
-        .foreign_providers
-        .iter()
-        .flatten()
-        .map(|(destination, family)| {
-            let endpoint = maos_domain::host_grant::EgressDestination::try_from(
-                destination.clone(),
-            )
-            .map_err(|_| {
-                bad(format!(
-                    "[host.foreign_providers] {destination:?} is not host:port"
-                ))
-            })?;
-            let family = match family.as_str() {
-                "openai" => crate::egress_usage::ProviderKind::OpenAi,
-                "anthropic" => crate::egress_usage::ProviderKind::Anthropic,
-                _ => {
-                    return Err(bad(format!(
-                        "[host.foreign_providers] {destination:?} takes \"openai\" or \"anthropic\""
-                    )))
-                }
-            };
-            Ok((endpoint, family))
-        })
-        .collect()
+    let bad = |destination: &str, why: &str| {
+        Err(refuse(
+            HostConfigKind::Foreign,
+            format!("[host.foreign_providers] {destination:?} {why}"),
+        ))
+    };
+    let mut providers = Vec::new();
+    for (destination, family) in section.foreign_providers.iter().flatten() {
+        let Ok(endpoint) =
+            maos_domain::host_grant::EgressDestination::try_from(destination.clone())
+        else {
+            return bad(destination, "is not host:port");
+        };
+        let Some(family) = crate::provider_kind::ProviderKind::parse(family) else {
+            return bad(destination, "takes \"openai\" or \"anthropic\"");
+        };
+        if providers.iter().any(|(known, _)| *known == endpoint) {
+            return bad(destination, "names an endpoint the table already has");
+        }
+        providers.push((endpoint, family));
+    }
+    Ok(providers)
 }
 
 /// The JSON a `sso_jwks_file` holds: at most 64 KiB, UTF-8, and it must parse as JSON. The
@@ -1387,6 +1395,9 @@ fn validate_setting(key: &str, value: &str) -> Result<(), HostConfigError> {
             .map_err(|why| bad(why)),
         "foreign_acp_permission" if !matches!(value, "reject" | "allow_once" | "ask") => {
             Err(bad("takes reject, allow_once or ask"))
+        }
+        "foreign_operation_id_header" if value != "true" => {
+            Err(bad("takes only true; leave it out to tell nobody"))
         }
         "foreign_agents" if value != "true" => Err(bad(
             "takes only true; leave it out to refuse foreign agents",
@@ -1588,6 +1599,7 @@ mod tests {
         ("foreign_agents", Absent::Closed),
         ("foreign_approval_hold_ms", Absent::Default("30000")),
         ("foreign_acp_permission", Absent::Default("reject")),
+        ("foreign_operation_id_header", Absent::Closed),
         ("sso_issuers", Absent::Closed),
         ("sso_audience", Absent::Closed),
         ("sso_jwks_file", Absent::Closed),

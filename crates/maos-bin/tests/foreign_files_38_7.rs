@@ -3,11 +3,12 @@
 //! Story 38.7 — the paths a foreign agent may name and what the Host reaches for them: the form of a path, links,
 //! a directory swapped after it was named, protected roots, sizes and the read window.
 
-use std::os::unix::fs::symlink;
-use std::path::{Path, PathBuf};
+use std::os::unix::fs::{symlink, PermissionsExt};
+use std::path::PathBuf;
 
 use maos_bin::foreign::files::{
-    Roots, CODE_FILE, CODE_PATH, CODE_READ_ONLY, CODE_ROOT, CODE_SIZE, MAX_CONTENT,
+    Roots, CODE_FILE, CODE_LINKED, CODE_PATH, CODE_READ_ONLY, CODE_ROOT, CODE_SHARED, CODE_SIZE,
+    MAX_CONTENT,
 };
 use maos_bin::foreign::gate::GrantedRoot;
 
@@ -45,6 +46,15 @@ impl Tree {
         Roots::open(&self.granted(), Vec::new()).unwrap()
     }
 
+    /// What a write left behind in `sub`.
+    fn staged(&self, sub: &str) -> Vec<String> {
+        std::fs::read_dir(self.path(sub))
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .filter(|name| name.starts_with(".maos-write-"))
+            .collect()
+    }
+
     fn secret_untouched(&self) {
         assert_eq!(
             std::fs::read_to_string(self.path("outside/secret")).unwrap(),
@@ -58,7 +68,8 @@ fn read(roots: &Roots, path: &str) -> Result<String, &'static str> {
 }
 
 fn write(roots: &Roots, path: &str, content: &str) -> Result<(), &'static str> {
-    roots.write(&roots.name(path)?, content)
+    let named = roots.name(path)?;
+    roots.publish(&named, roots.stage(&named, content)?)
 }
 
 #[test]
@@ -100,15 +111,27 @@ fn a_directory_swapped_after_the_file_was_named_cannot_redirect_the_write() {
     let tree = Tree::new();
     let roots = tree.roots();
     let named = roots.name("/tmp/roots/work/sub/secret").unwrap();
-    roots.may_write(&named, "x").unwrap();
+    let staged = roots.stage(&named, "x").unwrap();
     std::fs::rename(tree.path("rw/sub"), tree.path("rw/sub.old")).unwrap();
     symlink(tree.path("outside"), tree.path("rw/sub")).unwrap();
-    assert_eq!(roots.write(&named, "x"), Err(CODE_PATH));
+    assert_eq!(roots.publish(&named, staged), Err(CODE_PATH));
+    assert_eq!(roots.stage(&named, "x").err(), Some(CODE_PATH));
     tree.secret_untouched();
+    // Another real directory under the name is not the one the bytes were staged beside.
+    std::fs::remove_file(tree.path("rw/sub")).unwrap();
+    std::fs::rename(tree.path("rw/sub.old"), tree.path("rw/sub")).unwrap();
+    let staged = roots.stage(&named, "x").unwrap();
+    std::fs::rename(tree.path("rw/sub"), tree.path("rw/sub.old")).unwrap();
+    std::fs::create_dir(tree.path("rw/sub")).unwrap();
+    assert_eq!(roots.publish(&named, staged), Err(CODE_PATH));
+    for sub in ["rw/sub", "rw/sub.old"] {
+        assert!(!tree.path(sub).join("secret").exists());
+        assert!(tree.staged(sub).is_empty(), "{sub}");
+    }
     // The root itself replaced: the held directory is no longer what the name reaches.
     std::fs::rename(tree.path("rw"), tree.path("rw.old")).unwrap();
     std::fs::create_dir_all(tree.path("rw/sub")).unwrap();
-    assert_eq!(roots.write(&named, "x"), Err(CODE_ROOT));
+    assert_eq!(roots.stage(&named, "x").err(), Some(CODE_ROOT));
     assert!(!tree.path("rw/sub/secret").exists());
     tree.secret_untouched();
 }
@@ -124,11 +147,17 @@ fn a_root_that_reaches_a_protected_path_is_refused_at_open_and_at_use() {
             protected.display()
         );
     }
-    // A protected path that appears beneath a root after it was opened.
+    // A protected path that does not exist yet counts as much.
     let later = tree.path("rw/later");
-    let roots = Roots::open(&tree.granted(), vec![later.clone()]);
+    let roots = Roots::open(&tree.granted(), vec![later]);
     assert_eq!(roots.err(), Some(CODE_ROOT));
-    assert!(!Path::new(&later).exists());
+    // At use: the root's name now leads into a protected path.
+    let roots = Roots::open(&tree.granted(), vec![tree.path("outside")]).unwrap();
+    std::fs::rename(tree.path("rw"), tree.path("rw.old")).unwrap();
+    symlink(tree.path("outside"), tree.path("rw")).unwrap();
+    assert_eq!(read(&roots, "/tmp/roots/work/secret"), Err(CODE_ROOT));
+    assert_eq!(write(&roots, "/tmp/roots/work/secret", "x"), Err(CODE_ROOT));
+    tree.secret_untouched();
 }
 
 #[test]
@@ -187,26 +216,91 @@ fn a_write_replaces_the_file_and_leaves_its_other_names_alone() {
     let tree = Tree::new();
     std::fs::hard_link(tree.path("outside/secret"), tree.path("rw/linked")).unwrap();
     let roots = tree.roots();
+    // The same name cannot be read: what it holds lies outside the grant too.
+    assert_eq!(read(&roots, "/tmp/roots/work/linked"), Err(CODE_LINKED));
     write(&roots, "/tmp/roots/work/linked", "new").unwrap();
+    assert_eq!(read(&roots, "/tmp/roots/work/linked").unwrap(), "new");
     assert_eq!(
         std::fs::read_to_string(tree.path("rw/linked")).unwrap(),
         "new"
     );
     tree.secret_untouched();
-    let left: Vec<_> = std::fs::read_dir(tree.path("rw"))
-        .unwrap()
-        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
-        .filter(|name| name.starts_with(".maos-write-"))
-        .collect();
-    assert!(left.is_empty(), "{left:?}");
+    assert!(tree.staged("rw").is_empty());
 }
 
 #[test]
 fn a_path_that_could_mislead_who_reads_it_is_refused() {
     let tree = Tree::new();
     let roots = tree.roots();
-    for name in ["a\nb", "a\u{202e}txt.sh", "a\u{200b}b", "a\u{7}"] {
+    for name in [
+        "a\nb",
+        "a\u{202e}txt.sh",
+        "a\u{200b}b",
+        "a\u{7}",
+        "a\u{2028}b",
+        "a\u{2029}b",
+    ] {
         let path = format!("/tmp/roots/work/{name}");
         assert_eq!(roots.name(&path).err(), Some(CODE_PATH), "{name:?}");
     }
+}
+
+/// The bytes wait where only this user can go, so no other writer can put different ones under the name.
+#[test]
+fn staged_bytes_are_private_and_gone_when_not_published() {
+    let tree = Tree::new();
+    let roots = tree.roots();
+    let named = roots.name("/tmp/roots/work/sub/new").unwrap();
+    let staged = roots.stage(&named, "x").unwrap();
+    let left = tree.staged("rw/sub");
+    assert_eq!(left.len(), 1);
+    let found = std::fs::symlink_metadata(tree.path("rw/sub").join(&left[0])).unwrap();
+    assert!(found.is_dir());
+    assert_eq!(found.permissions().mode() & 0o777, 0o700);
+    assert!(!tree.path("rw/sub/new").exists());
+    drop(staged);
+    assert!(tree.staged("rw/sub").is_empty());
+}
+
+/// A directory another user may rename could carry the write away: nothing is written into it.
+#[test]
+fn a_directory_others_may_change_takes_no_write() {
+    let tree = Tree::new();
+    let roots = tree.roots();
+    let mode = |sub: &str, mode| {
+        std::fs::set_permissions(tree.path(sub), std::fs::Permissions::from_mode(mode)).unwrap();
+    };
+    for shared in ["rw", "rw/sub"] {
+        mode(shared, 0o777);
+        let refused = write(&roots, "/tmp/roots/work/sub/a.txt", "x");
+        assert_eq!(refused, Err(CODE_SHARED), "{shared}");
+        mode(shared, 0o755);
+    }
+    write(&roots, "/tmp/roots/work/sub/a.txt", "x").unwrap();
+}
+
+/// The operator reads one line in which two paths never look alike, and no longer than a path may be.
+#[test]
+fn what_is_shown_of_a_write_is_one_bounded_unambiguous_line() {
+    let tree = Tree::new();
+    let roots = tree.roots();
+    let long = "n".repeat(256);
+    let deep = ["d".repeat(250).as_str(); 5].join("/");
+    for path in [long, deep] {
+        let path = format!("/tmp/roots/work/{path}");
+        assert_eq!(roots.name(&path).err(), Some(CODE_PATH));
+    }
+    let shown = |name: &str| {
+        let named = roots.name(&format!("/tmp/roots/work/{name}")).unwrap();
+        roots.shown(&named, 5)
+    };
+    let plain = shown("a\"b\\c");
+    assert!(plain.starts_with("write 5 bytes to \"/"), "{plain}");
+    assert!(plain.ends_with("/rw/a\\\"b\\\\c\""), "{plain}");
+    // The same look, composed and decomposed.
+    let (one, two) = (shown("\u{e9}"), shown("e\u{301}"));
+    assert!(
+        one.contains("\\u{e9}") && two.contains("e\\u{301}"),
+        "{one} {two}"
+    );
 }
