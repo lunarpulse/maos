@@ -17,13 +17,13 @@ risk: medium
 
 ## Description
 
-Droppable: the release path and Good do not wait on it, because the WASM runtime test lives in 41.4. After 38.8 builds E38's `tool-call` import, this story gates it on an admitted `tool_server` manifest. E38's tool is a flat name from `foreign_tools` and E41's is a server plus a tool, so no mapping exists today; the plan defines it.
+Droppable: the release path and Good do not wait on it, because the WASM runtime test lives in 41.4. After 38.8 builds the `tool-call` import, this story gates it on an admitted `tool_server` manifest. The operator ruled on 2026-12-31 that the call runs on the Host's MCP client, that a `[host.foreign_tools]` entry also names the server and the tool, and that 38.8 is built after Epic 44. So this story is not in the E41 release; OD-10 (open) decides whether it moves to the backlog.
 
 ## Requirements
 
-- **E41-REQ-06a — Mapping:** The plan shall define how a flat `foreign_tools` name maps to a server and a tool of an admitted manifest (for example the name equals `<server>.<tool>`) and record the choice.
+- **E41-REQ-06a — Mapping:** The gate shall take the server and the tool that the `foreign_tools` entry names (38.8 adds the two fields) and require an admitted manifest of that server that lists the tool.
 - **E41-REQ-06b — Gate:** A call for a tool absent from every admitted manifest, for a suspended server, or with arguments that fail the declared schema shall be refused before the Host runs anything.
-- **E41-REQ-06c — Unsigned until built:** Until this story lands, every `foreign_tools` name shall be counted unsigned by the inventory (41.6).
+- **E41-REQ-06c — Unsigned until built:** Until this story lands, the inventory (41.6) shall treat `foreign_tools` names as OD-11 rules.
 - **E41-REQ-06d — No new scope:** The story shall add no `Scope` variant and no WIT change (world `spirit` is untouched, AD-6).
 
 ## Acceptance from the design
@@ -41,7 +41,7 @@ Droppable: the release path and Good do not wait on it, because the WASM runtime
 | --- | --- | --- | --- |
 | E41-REQ-06b | A tool of no admitted manifest; a suspended server; bad arguments | Refused, no effect at the stub | Fixture guest and loopback stub |
 | E41-REQ-06b | An admitted tool with fitting arguments | Reaches the stub once after its decided row | Same |
-| E41-REQ-06c | A `foreign_tools` name with no manifest | Counted unsigned | Inventory test |
+| E41-REQ-06c | A `foreign_tools` name before this story lands | As OD-11 rules | Inventory test |
 | Planted red | Gate on the Spirit manifest's table alone | The unadmitted tool passes and the test fails | Planted red |
 
 Verify: Run the import tests (pass), apply the planted edit (the unadmitted case fails), revert.
@@ -53,4 +53,4 @@ Verify: Run the import tests (pass), apply the planted edit (the unadmitted case
 
 ## Notes
 
-- The mapping is unconfirmed until 38.8 is built (E38 contract lines for `tool_call` and `foreign_tools`). If 38.8 slips, this story waits.
+- The WIT defines `tool-call` and the Host refuses a component that imports it (`crates/maos-wasm-host/src/compile.rs:98-110`). The parser of `foreign_tools` takes `cost` alone today (`crates/maos-bin/src/foreign/config.rs:113-130`).
