@@ -63,7 +63,7 @@ Implement the `inference` and `tool-call` imports of `spirit-agent` in `maos-was
 - Must not change: one debit owner for each Host-originated attempt, which is never a run's proxy.
 - Must not change: no tool is billable in this epic.
 - Must not change: the real agent plays no part; witnesses are WASM guests, a local stub provider and a local stub tool.
-- Must not change: files outside `maos-wasm-host` and the router guard.
+- Boundary, decided by the operator 2027-01-01 (replaces "no file outside `maos-wasm-host` and the router guard"): the Host side of both imports and the Host-file configuration live in `maos-bin` and are part of this story.
 
 ## Verification
 

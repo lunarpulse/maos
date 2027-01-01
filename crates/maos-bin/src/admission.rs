@@ -2048,6 +2048,66 @@ async fn admit_inner(
 /// `(Loaded, Unloaded)` — before it, `scheduler.unload` on a never-started
 /// Spirit returned `InvalidStateTransition` and the SCB leaked permanently,
 /// burning the `spirit_id` for the lifetime of the daemon.
+/// A foreign Spirit has no code in this process: its pid is what the Host's grants, halts and approvals name.
+struct ForeignSpirit;
+
+impl maos_spirit_abi::lifecycle::Spirit for ForeignSpirit {}
+
+/// Story 38.5 — give an accepted foreign member its pid. The launch gate list already judged it; nothing of its
+/// manifest reaches the in-process admission of a Spirit's sections.
+///
+/// # Errors
+/// The scheduler refused the load or the start; nothing stays registered.
+pub(crate) async fn admit_foreign(
+    deps: &AdmissionDeps<'_>,
+    spirit_id: &str,
+    version: &str,
+    boot_nonce: u64,
+) -> Result<u32, AdmissionRefusal> {
+    let load = |error: maos_domain::lifecycle::LifecycleError| AdmissionRefusal::Load {
+        detail: error.to_string(),
+    };
+    let pid = deps
+        .scheduler
+        .load(
+            spirit_id,
+            maos_kernel_core::scheduler::control_block::SpiritManifestBundle::default(),
+            ForeignSpirit,
+            boot_nonce,
+        )
+        .await
+        .map_err(load)?;
+    crate::operator_door::record_form(pid, "container");
+    if let Some(gate) = deps.quarantine {
+        gate.reapply(pid, spirit_id, version);
+    }
+    deps.pid_by_spirit_id
+        .write()
+        .unwrap_or_else(|error| {
+            eprintln!("CRITICAL: pid_by_spirit_id RwLock poisoned (admission insert)");
+            error.into_inner()
+        })
+        .insert(spirit_id.to_owned(), pid);
+    if let Err(error) = deps.scheduler.start(pid).await {
+        rollback(deps, pid, spirit_id).await;
+        return Err(load(error));
+    }
+    emit_vetter_key_event(
+        deps.transparency_log,
+        spirit_id,
+        version,
+        true,
+        "T3",
+        "admission granted",
+    );
+    Ok(pid)
+}
+
+/// Take back the pid of a foreign member whose run did not start.
+pub(crate) async fn withdraw_foreign(deps: &AdmissionDeps<'_>, pid: u32, spirit_id: &str) {
+    rollback(deps, pid, spirit_id).await;
+}
+
 async fn rollback(deps: &AdmissionDeps<'_>, pid: u32, spirit_id: &str) {
     if let Err(error) = deps.scheduler.unload(pid).await {
         eprintln!(

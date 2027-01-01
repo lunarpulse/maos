@@ -2,6 +2,7 @@
 //! tests of Story 38.5 admit with it too.
 #![allow(dead_code)]
 
+use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -203,4 +204,44 @@ pub fn accepted(evaluation: Evaluation) -> Box<ForeignLaunchArtifact> {
     evaluation
         .foreign
         .expect("an admitted package has its artifact")
+}
+
+/// A runtime whose container is an ordinary process: `start` runs the mounted shim on the mounted socket with the
+/// environment the create client was given.
+pub fn launch_runtime(dir: &std::path::Path) -> PathBuf {
+    let state = dir.join("container");
+    std::fs::create_dir_all(&state).unwrap();
+    let script = format!(
+        r#"#!/bin/sh
+s={state}
+echo "$*" >> $s/calls
+case "$1" in
+  info) echo true ;;
+  image) case "$*" in *'json .Config'*) echo '{{}}' ;; *) echo '{{}}' ;; esac ;;
+  create)
+    for a in "$@"; do
+      case "$a" in
+        --cidfile=*) cid=${{a#--cidfile=}} ;;
+        --pidfile=*) echo "${{a#--pidfile=}}" > $s/pidfile ;;
+        --volume=*:/maos/spirit:ro) v=${{a#--volume=}}; echo "${{v%:/maos/spirit:ro}}" > $s/shim ;;
+        --volume=*:/proxy/egress.sock:rw) v=${{a#--volume=}}; echo "${{v%:/proxy/egress.sock:rw}}" > $s/socket ;;
+      esac
+    done
+    printf '%s' "$FOREIGN_SHIM_SECRET" > $s/secret
+    id=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+    printf '%s' $id > "$cid"; echo $id ;;
+  init) printf '%s' $$ > "$(cat $s/pidfile)" ;;
+  start) echo $$ > $s/running; FOREIGN_SHIM_SECRET="$(cat $s/secret)" exec "$(cat $s/shim)" "$(cat $s/socket)" ;;
+  kill) [ -f $s/running ] && kill -9 "$(cat $s/running)" 2>/dev/null; true ;;
+  rm) rm -f $s/running; true ;;
+  container) exit 1 ;;
+  *) exit 1 ;;
+esac
+"#,
+        state = state.display()
+    );
+    let path = state.join("podman");
+    std::fs::write(&path, script).unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700)).unwrap();
+    path
 }

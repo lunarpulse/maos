@@ -55,6 +55,7 @@
 
 use crate::topology::TopologyEntry;
 use serde::Deserialize;
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 const ENV_HOME: &str = "MAOS_HOME";
@@ -325,6 +326,10 @@ struct HostSection {
     foreign_fs_roots: Option<toml::Value>,
     #[serde(default)]
     foreign_tools: Option<toml::Value>,
+    /// Story 38.5 — `[host.foreign_providers]`: `"host:port" = "openai" | "anthropic"`, the provider endpoints a
+    /// foreign run may be sent to with the Host's own key. Absent: no foreign request carries one.
+    #[serde(default)]
+    foreign_providers: Option<BTreeMap<String, String>>,
     sso_issuers: Option<SettingValue>,
     sso_audience: Option<String>,
     sso_jwks_file: Option<String>,
@@ -397,6 +402,10 @@ pub struct HostConfig {
     cast: Vec<CastSpirit>,
     a2a: Option<crate::host_a2a::A2aHostConfig>,
     foreign: crate::foreign::config::ForeignGrants,
+    foreign_providers: Vec<(
+        maos_domain::host_grant::EgressDestination,
+        crate::egress_usage::ProviderKind,
+    )>,
     tasks: crate::host_tasks::TasksSettings,
     #[cfg(feature = "online-adapters")]
     remote_door: Option<crate::host_remote_door::RemoteDoorHostConfig>,
@@ -474,6 +483,7 @@ impl HostFileExposure {
 pub const HOST_TABLES: &[(&str, Absent)] = &[
     ("host.a2a", Absent::Closed),
     ("host.foreign_fs_roots", Absent::Closed),
+    ("host.foreign_providers", Absent::Closed),
     ("host.foreign_tools", Absent::Closed),
     ("host.mcp", Absent::Closed),
     ("host.remote_door", Absent::Closed),
@@ -708,6 +718,7 @@ impl HostConfig {
             a2a
         });
         let foreign = foreign_grants(&section, &settings, path, env)?;
+        let foreign_providers = foreign_providers(&section)?;
         let tasks = section
             .tasks
             .clone()
@@ -772,6 +783,7 @@ impl HostConfig {
             cast,
             a2a,
             foreign,
+            foreign_providers,
             tasks,
             #[cfg(feature = "online-adapters")]
             remote_door,
@@ -822,6 +834,9 @@ impl HostConfig {
         if self.section.foreign_fs_roots.is_some() {
             keys.push("host.foreign_fs_roots");
         }
+        if self.section.foreign_providers.is_some() {
+            keys.push("host.foreign_providers");
+        }
         if self.section.foreign_tools.is_some() {
             keys.push("host.foreign_tools");
         }
@@ -866,6 +881,16 @@ impl HostConfig {
     /// The operator's `[host.foreign_fs_roots]` and `[host.foreign_tools]`.
     pub fn foreign_grants(&self) -> &crate::foreign::config::ForeignGrants {
         &self.foreign
+    }
+
+    /// The operator's `[host.foreign_providers]`.
+    pub fn foreign_providers(
+        &self,
+    ) -> &[(
+        maos_domain::host_grant::EgressDestination,
+        crate::egress_usage::ProviderKind,
+    )] {
+        &self.foreign_providers
     }
 
     pub fn tasks(&self) -> &crate::host_tasks::TasksSettings {
@@ -1184,6 +1209,44 @@ fn foreign_grants(
     .map_err(|why| refuse(HostConfigKind::Foreign, why))
 }
 
+/// `[host.foreign_providers]`, each endpoint and its wire family.
+fn foreign_providers(
+    section: &HostSection,
+) -> Result<
+    Vec<(
+        maos_domain::host_grant::EgressDestination,
+        crate::egress_usage::ProviderKind,
+    )>,
+    HostConfigError,
+> {
+    let bad = |why: String| refuse(HostConfigKind::Foreign, why);
+    section
+        .foreign_providers
+        .iter()
+        .flatten()
+        .map(|(destination, family)| {
+            let endpoint = maos_domain::host_grant::EgressDestination::try_from(
+                destination.clone(),
+            )
+            .map_err(|_| {
+                bad(format!(
+                    "[host.foreign_providers] {destination:?} is not host:port"
+                ))
+            })?;
+            let family = match family.as_str() {
+                "openai" => crate::egress_usage::ProviderKind::OpenAi,
+                "anthropic" => crate::egress_usage::ProviderKind::Anthropic,
+                _ => {
+                    return Err(bad(format!(
+                        "[host.foreign_providers] {destination:?} takes \"openai\" or \"anthropic\""
+                    )))
+                }
+            };
+            Ok((endpoint, family))
+        })
+        .collect()
+}
+
 /// The JSON a `sso_jwks_file` holds: at most 64 KiB, UTF-8, and it must parse as JSON. The
 /// verifier's own rules (`from_static_jwks`) stay the authority on what the key set may contain.
 fn read_jwks(key: &str, file: &str) -> Result<String, HostConfigError> {
@@ -1464,6 +1527,7 @@ mod tests {
             &[
                 ("host.a2a", Absent::Closed),
                 ("host.foreign_fs_roots", Absent::Closed),
+                ("host.foreign_providers", Absent::Closed),
                 ("host.foreign_tools", Absent::Closed),
                 ("host.mcp", Absent::Closed),
                 ("host.remote_door", Absent::Closed),

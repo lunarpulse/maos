@@ -457,6 +457,23 @@ holds = []
 owner = "E38"
 
 [[control]]
+id = "foreign_task_runner"
+title = "Foreign directed task"
+guards = "A directed task of an admitted ACP Spirit (maos-bin/foreign/boot.rs, E38 38.5 and 38.11): installed boot gives it a pid and starts its run, one task is one fresh ACP session, and a closed table of stop reasons ends it; only end_turn completes a task, the elapsed turn budget wins over the agent's own answer, and the answer goes to the sealed artifact after redaction. Every operation row of a task names its task and attempt, and a foreign class is never run again."
+failure_mode = "closed"
+undecidable = "A run that cannot start refuses the member and leaves no pid; a run whose agent or protocol is gone ends its tasks session_ended and is stopped, never restarted; an unknown stop reason is no_answer."
+codes = []
+tests = [
+  "crates/maos-bin/tests/foreign_boot_38_11.rs::a_run_that_cannot_start_refuses_the_member_and_leaves_no_pid",
+  "crates/maos-bin/tests/foreign_boot_38_11.rs::boot_starts_an_accepted_agent_and_a_directed_task_completes_on_it",
+  "crates/maos-bin/tests/foreign_launch_38_5.rs::a_spent_turn_budget_and_a_gone_agent_end_their_tasks",
+  "crates/maos-bin/tests/foreign_launch_38_5.rs::each_task_is_its_own_session_and_ends_by_the_stop_reason_table",
+]
+fault_injection = []
+holds = []
+owner = "E38"
+
+[[control]]
 id = "launch_preflight"
 title = "Launch gate list"
 guards = "Installed-Spirit launch (launch_preflight.rs, AD-23): one ordered gate list, each gate the function boot calls, evaluated without a side effect and returning one disposition (accepted, held or refused) to installed boot and to maos preflight."
