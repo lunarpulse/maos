@@ -305,6 +305,10 @@ impl Tasks {
 
 #[async_trait::async_trait]
 impl Backend for Tasks {
+    fn may_run(&self, caller: &str) -> bool {
+        self.client(caller).is_ok_and(McpClient::may_run)
+    }
+
     async fn run_task(
         &self,
         caller: &str,
@@ -333,6 +337,13 @@ impl Backend for Tasks {
             // the answer carries nothing about what holds it or why it ended, which need the read rights.
             let mut task = view(&tasks, &accepted.task_id, retention_ms)?;
             task.meta.remove(META_NEEDS_OPERATOR);
+            task.status_message = match task.status {
+                McpStatus::Working => "accepted",
+                McpStatus::InputRequired => "held",
+                McpStatus::Completed { .. } => "ended",
+                McpStatus::Failed { .. } => "not performed",
+            };
+            (task.answer, task.reason, task.retry) = (None, None, None);
             Ok(task)
         })
         .await

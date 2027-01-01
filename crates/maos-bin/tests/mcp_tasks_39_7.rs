@@ -235,7 +235,7 @@ impl Running {
     }
 }
 
-/// `acme` and `globex` may run and read on `writer`; `blind` may run but not read.
+/// `acme` and `globex` may run and read on `writer`; `blind` may run but not read, `watcher` read but not run.
 fn host_file(port: u16) -> String {
     let client = |name: &str, intents: &str| {
         format!(
@@ -246,12 +246,13 @@ fn host_file(port: u16) -> String {
     format!(
         "[host.mcp]\nbind = \"127.0.0.1:{port}\"\npublic_url = \"https://localhost:{port}\"\n\
          tls_cert = \"server.pem\"\ntls_key = \"server.key\"\n\n\
-         [[host.mcp.expose]]\nalias = \"writer\"\nspirit = \"writer-spirit\"\n\n{}{}{}\
+         [[host.mcp.expose]]\nalias = \"writer\"\nspirit = \"writer-spirit\"\n\n{}{}{}{}\
          [host.mcp.jwks]\n\"{ISSUER}\" = \"acme.jwks.json\"\n\n\
          [host.mcp.limits]\nrate_per_sec = 1000\nrate_burst = 1000\ncaller_queued = 16\n",
         client("acme", "\"mcp-task:run\", \"mcp-task:read\""),
         client("globex", "\"mcp-task:run\", \"mcp-task:read\""),
         client("blind", "\"mcp-task:run\""),
+        client("watcher", "\"mcp-task:read\""),
     )
 }
 
@@ -718,6 +719,25 @@ async fn only_the_owner_with_a_read_grant_reads_a_task() {
         absent
     );
     assert_eq!(*world.ruptures.0.lock().unwrap(), 1);
+    // The tool is offered only to a caller that may use it.
+    for (caller, offered) in [("blind", 1), ("watcher", 0)] {
+        let (_, body) = world
+            .call(
+                &running,
+                caller,
+                "tools/list",
+                json!({}),
+                tasks_capability(),
+            )
+            .await;
+        let tools = body["result"]["tools"].as_array().unwrap();
+        assert_eq!(tools.len(), offered, "{caller}: {body}");
+    }
+    assert_eq!(
+        *world.ruptures.0.lock().unwrap(),
+        1,
+        "asking for the list denies nothing"
+    );
     // A retry of the call answers where the task stands, and nothing about what holds it.
     let held = world
         .run(&running, "blind", "halt", "test-key-000000007")
@@ -739,6 +759,25 @@ async fn only_the_owner_with_a_read_grant_reads_a_task() {
         again["_meta"].get("maos.reach/needs-operator").is_none(),
         "{again}"
     );
+    assert_eq!(again["statusMessage"], "held", "no word on what holds it");
+    // Nor how the operator decided, nor why a task ended or was refused.
+    *world.script.decision.lock().unwrap() = Some("terminated");
+    *world.script.pending.lock().unwrap() = false;
+    for (text, key, status, message) in [
+        ("halt", "test-key-000000007", "completed", "ended"),
+        ("abnormal", "test-key-000000008", "completed", "ended"),
+        ("refuse", "test-key-000000009", "failed", "not performed"),
+    ] {
+        world.run(&running, "blind", text, key).await;
+        world
+            .reads_status(&running, "blind", text, key, status)
+            .await;
+        let told = world.called(&running, "blind", text, key).await;
+        assert_eq!(told["statusMessage"], message, "{told}");
+        for member in ["result", "error"] {
+            assert!(told.get(member).is_none(), "{told}");
+        }
+    }
     running.stop().await;
 }
 

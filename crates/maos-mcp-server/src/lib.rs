@@ -102,6 +102,9 @@ pub enum Refusal {
 /// Where tasks live. A task returned here is already committed: `tasks/get` for it resolves.
 #[async_trait]
 pub trait Backend: Send + Sync {
+    /// Whether the operator granted `caller` to run a task on any agent of this Host.
+    fn may_run(&self, caller: &str) -> bool;
+
     async fn run_task(
         &self,
         caller: &str,

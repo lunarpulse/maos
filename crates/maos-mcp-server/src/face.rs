@@ -65,7 +65,7 @@ pub struct Face {
     door_credentials: AtomicU64,
 }
 
-/// The names `tools/list` answers.
+/// The names `tools/list` answers to a caller that may run a task.
 #[must_use]
 pub fn tool_names() -> Vec<String> {
     tools()
@@ -458,8 +458,9 @@ impl Face {
         else {
             return Some(invalid(&Value::Null));
         };
+        let notification = message.get("id").is_none();
         let id = match message.get("id") {
-            None => return None,
+            None => Value::Null,
             Some(id @ (Value::String(_) | Value::Number(_))) => id.clone(),
             Some(_) => return Some(invalid(&Value::Null)),
         };
@@ -479,11 +480,20 @@ impl Face {
             ))
         };
         let version = meta.get(META_PREFIX_PROTOCOL).and_then(Value::as_str);
-        let Some(version) = version.filter(|v| single(headers, "mcp-protocol-version") == Some(*v))
-        else {
+        let told = single(headers, "mcp-protocol-version");
+        // Every POST names the version in its header. What else a notification carries the pinned revision leaves
+        // open: there, a member or header that is present must agree.
+        let agreed = if notification {
+            told.filter(|told| version.is_none_or(|version| version == *told))
+        } else {
+            version.filter(|version| told == Some(*version))
+        };
+        let Some(version) = agreed else {
             return mismatch();
         };
-        if single(headers, "mcp-method") != Some(method) {
+        if single(headers, "mcp-method") != Some(method)
+            && !(notification && !headers.contains_key("mcp-method"))
+        {
             return mismatch();
         }
         let named = match method {
@@ -505,6 +515,10 @@ impl Face {
                 "unsupported protocol version",
                 Some(json!({ "supported": [PROTOCOL_VERSION], "requested": version })),
             ));
+        }
+        if notification {
+            // Accepted and not acted on: no notification from a client is defined for this transport.
+            return None;
         }
         let Some(capabilities) = meta
             .get(META_PREFIX_CAPABILITIES)
@@ -529,10 +543,17 @@ impl Face {
                     "cacheScope": "private",
                 }),
             ),
-            "tools/list" => result(
-                &id,
-                json!({ "resultType": "complete", "tools": tools(), "ttlMs": 0, "cacheScope": "private" }),
-            ),
+            "tools/list" => {
+                let tools = if self.backend.may_run(&caller.name) {
+                    tools()
+                } else {
+                    json!([])
+                };
+                result(
+                    &id,
+                    json!({ "resultType": "complete", "tools": tools, "ttlMs": 0, "cacheScope": "private" }),
+                )
+            }
             "tools/call" => {
                 // The scope comes first: without it nothing about tools or arguments is answered.
                 if !caller.scopes.iter().any(|scope| scope == SCOPE_RUN) {

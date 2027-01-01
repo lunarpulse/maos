@@ -39,6 +39,10 @@ struct Recording {
 
 #[async_trait]
 impl Backend for Recording {
+    fn may_run(&self, _caller: &str) -> bool {
+        !self.granted.is_empty()
+    }
+
     async fn run_task(
         &self,
         _caller: &str,
@@ -194,6 +198,58 @@ async fn every_frozen_wire_case_of_this_story_answers_as_recorded() {
         wrong.len(),
         names.len()
     );
+}
+
+/// A caller the operator granted nothing to run is offered no tool.
+#[tokio::test]
+async fn a_caller_with_nothing_to_run_is_offered_no_tool() {
+    let mut case = json(&fixtures().join("wire/mcp/tools_list_granted_caller.json"));
+    case["caller"]["grants"] = serde_json::json!([]);
+    let (status, _, body, _) = run(&case).await;
+    assert_eq!(status, 200);
+    assert_eq!(body["result"]["tools"], serde_json::json!([]), "{body}");
+}
+
+/// A notification names the protocol version as every POST does; a header that contradicts its body is refused, and
+/// a header the pinned revision does not require of it may be absent.
+#[tokio::test]
+async fn a_notification_whose_headers_contradict_it_is_refused() {
+    let notification = || {
+        let mut case = json(&fixtures().join("wire/mcp/tools_list_granted_caller.json"));
+        let body = case["request"]["body"].as_object_mut().unwrap();
+        body.remove("id");
+        body.insert("method".into(), "notifications/example".into());
+        case["request"]["headers"]["Mcp-Method"] = "notifications/example".into();
+        case
+    };
+    let (status, _, body, _) = run(&notification()).await;
+    assert_eq!((status, body), (202, Value::Null));
+
+    let mut bare = notification();
+    let headers = bare["request"]["headers"].as_object_mut().unwrap();
+    headers.remove("Mcp-Method");
+    bare["request"]["body"]["params"] = serde_json::json!({});
+    assert_eq!(run(&bare).await.0, 202, "no method header, no _meta");
+
+    for (header, value, code) in [
+        ("Mcp-Method", Some("tools/list"), -32020),
+        ("MCP-Protocol-Version", Some("2025-06-18"), -32020),
+        ("MCP-Protocol-Version", None, -32020),
+    ] {
+        let mut case = notification();
+        let headers = case["request"]["headers"].as_object_mut().unwrap();
+        match value {
+            Some(value) => headers.insert(header.to_owned(), value.into()),
+            None => headers.remove(header),
+        };
+        let (status, _, body, _) = run(&case).await;
+        assert_eq!(status, 400, "{header} {value:?}");
+        assert_eq!(body["error"]["code"], code, "{header} {value:?}");
+    }
+    let mut old = bare;
+    old["request"]["headers"]["MCP-Protocol-Version"] = "2025-06-18".into();
+    let (status, _, body, _) = run(&old).await;
+    assert_eq!((status, &body["error"]["code"]), (400, &(-32022).into()));
 }
 
 /// The key is read from `_meta` only: the same words as a tool argument make no task.
