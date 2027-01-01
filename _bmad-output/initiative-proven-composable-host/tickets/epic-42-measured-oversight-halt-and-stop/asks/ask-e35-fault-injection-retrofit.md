@@ -1,5 +1,7 @@
 # Ask of Epic 35 (for the E35 owner), from Epic 42 design v1.1.0
 
+> Settled, 2027-01-01: story 42.8 proves the eight rows of Epic 35 itself (operator).
+
 Written text only; no E35 file is edited by E42's design. Source of the need: review finding 9 of FableAnchor. Counted 2026-12-25 in `docs/controls/failure-modes.toml` on the main line: **8 control rows, all with `fault_injection = []`** (lines 54, 96, 108, 148, 173, 185, 219, 262). The gate `xtask check-failure-modes` accepts an empty list and runs no test (`xtask/src/check_failure_modes.rs:75`, `:478-500`, `:666-668`).
 
 ## What E42 needs from E35

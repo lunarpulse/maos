@@ -8,7 +8,7 @@ okrs: [OKR-6]
 invariants: [INV-5, INV-9]
 context: [_bmad-output/initiative-proven-composable-host/tickets/epic-42-measured-oversight-halt-and-stop/arch-epic-epic-42-measured-oversight-halt-and-stop/contract.yaml, crates/maos-bench, crates/maos-kernel-core/src/inference/mod.rs, crates/maos-bin/src/provider_catalog.rs, crates/maos-domain/src/ports/mcp.rs, crates/maos-bin/src/quarantine.rs, crates/maos-kernel-core/src/security/sandbox/linux.rs, docs/testing]
 after: [0]
-refined: false
+refined: true
 hitl: true
 risk: medium
 ---
@@ -58,5 +58,7 @@ Verify: Read `docs/testing/e42-spike.md` against the committed raw samples (n at
 
 ## Notes
 
+- Decision (operator, 2027-01-01): Requirements and Verification approved, on the condition that the story is first brought up to date with the main line; done on 6c84279b.
 - The spine puts this measurement first (SQ-1); v1.0.0 put it sixth.
-- Code anchors: the kernel's provider call and its post-call recheck are `crates/maos-kernel-core/src/inference/mod.rs:485-491`; the kernel agent has no timeout (`crates/maos-kernel-core/src/io/mod.rs:88-90`); a cgroup exists only with limits and a delegated writable cgroup (`crates/maos-kernel-core/src/security/sandbox/linux.rs:493-523`).
+- The run is done by the operator on the quiet machine right after the fixes of Epics 38 and 39 are merged, with all other sessions paused (operator, 2027-01-01). The harness is ready before that.
+- Code anchors (re-read on 6c84279b): the kernel's provider call and its post-call recheck are `crates/maos-kernel-core/src/inference/mod.rs:485-491`; the kernel agent has no timeout (`crates/maos-kernel-core/src/io/mod.rs:88-90`); a cgroup exists only with limits and a delegated writable cgroup (`crates/maos-kernel-core/src/security/sandbox/linux.rs:493-523`).

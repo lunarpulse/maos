@@ -8,7 +8,7 @@ okrs: [OKR-5]
 invariants: [INV-8, INV-10]
 context: [_bmad-output/initiative-proven-composable-host/tickets/epic-42-measured-oversight-halt-and-stop/arch-epic-epic-42-measured-oversight-halt-and-stop/contract.yaml, xtask/frozen-fixtures.toml, xtask/src/check_fixture_frozen.rs, spirits/butler/manifest.toml, spirits/butler/tests/fixtures/calendar-comms-v0.3.jsonl, spirits/butler/tests/fixtures/calendar-comms-v0.3.train.jsonl, docs/research/spirit-evaluation-protocol.md]
 after: ['35.1']
-refined: false
+refined: true
 hitl: true
 risk: high
 ---
@@ -65,6 +65,7 @@ Verify: Run `cargo xtask check-fixture-frozen` (passes), then each planted red i
 
 ## Notes
 
+- Decision (operator, 2027-01-01): Requirements and Verification approved, on the condition that the story is first brought up to date with the main line; done on 6c84279b.
 - Decided by the operator, 2026-12-25: OD-1 A holds this story no longer, with one open fact: the second labeller (blind to Butler's prompt and rules) can be found and is not yet named. The manifest records both labellers before the freeze, and the freeze does not happen without the second one; naming them is a person's task, not a decision.
 - A commitment instead of plaintext keeps AD-12's commit order (the commit precedes the first story that scores) and hides the cases from whoever edits the prompt; the plaintext is committed with the recorded run (42.3). The new checks are part of this story.
 - The PRD OKR-5 measure sentence ("on a public benchmark", PRD line 73) needs amending under OD-1 A; this file does not do it. The proposed text is in the design, section 3, under OD-1.

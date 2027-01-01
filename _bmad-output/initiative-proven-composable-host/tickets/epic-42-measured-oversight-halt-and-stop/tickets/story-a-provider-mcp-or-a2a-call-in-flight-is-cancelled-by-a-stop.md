@@ -8,7 +8,7 @@ okrs: [OKR-6]
 invariants: [INV-5, INV-3, INV-9]
 context: [_bmad-output/initiative-proven-composable-host/tickets/epic-42-measured-oversight-halt-and-stop/arch-epic-epic-42-measured-oversight-halt-and-stop/contract.yaml, crates/maos-bin/src/outbound_io.rs, crates/maos-bin/src/provider_catalog.rs, crates/maos-bin/src/mcp_live.rs, crates/maos-bin/src/a2a_outbound.rs, crates/maos-bin/src/butler_lanes.rs, crates/maos-mcp/src/transport/stdio.rs, crates/maos-domain/src/ports/mcp.rs, crates/maos-kernel-core/src/inference/mod.rs]
 after: [4]
-refined: false
+refined: true
 hitl: false
 risk: high
 ---
@@ -63,6 +63,8 @@ Verify: Start a provider stub that never answers, stop the Spirit and see the ca
 
 ## Notes
 
+- Decision (operator, 2027-01-01): Requirements and Verification approved, on the condition that the story is first brought up to date with the main line; done on 6c84279b.
 - Decided by the operator, 2026-12-25: OD-4 A. A withheld response is not an effect; the verdict prints calls in flight and `spend_after_stop`.
-- Evidence: the kernel agent has no timeout (`crates/maos-kernel-core/src/io/mod.rs:88-90`); the provider objects take the port from `maos-bin` (`provider_catalog.rs:160-165`); the live MCP path is on `Inner::Kernel` (`mcp_live.rs:117`); the outbound A2A call runs on `Inner::TimedHttp` with the default 5 s overall timeout and no scope (`a2a_outbound.rs:285-294`, `crates/maos-secrets/src/timed_http.rs:56-62`); the stdio read timeout is 30 s with a 1 s exit grace (`stdio.rs:25-27`).
+- Evidence: the kernel agent has no timeout (`crates/maos-kernel-core/src/io/mod.rs:88-90`); the provider objects take the port from `maos-bin` (`provider_catalog.rs:160-165`); the live MCP path is on `Inner::Kernel` (`mcp_live.rs:117`); the outbound A2A call runs on `Inner::TimedHttp` with the default 5 s overall timeout and no scope (`a2a_outbound.rs:330`, `crates/maos-secrets/src/timed_http.rs:56-62`); the stdio read timeout is 30 s with a 1 s exit grace (`stdio.rs:25-27`).
+- Anchors re-read on 6c84279b: only the A2A line had moved.
 - Unconfirmed: which MCP paths already run on the scoped adapter (only `butler_lanes.rs:703` and `:716` found).

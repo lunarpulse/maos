@@ -8,7 +8,7 @@ okrs: [OKR-6, OKR-1]
 invariants: [INV-5, INV-6, INV-8]
 context: [_bmad-output/initiative-proven-composable-host/tickets/epic-42-measured-oversight-halt-and-stop/arch-epic-epic-42-measured-oversight-halt-and-stop/contract.yaml, crates/maos-bench, crates/maos-bin/src/stop_sequence.rs, crates/maos-tlog/src/scrub.rs, crates/maos-tlog/src/expiry.rs, crates/maos-iac/src/adapter/transparency_log/export.rs, .github/workflows/perf.yml, docs/testing]
 after: [4, 5, '36.2B', '36.2B2', '36.3', '43.2']
-refined: false
+refined: true
 hitl: true
 risk: high
 ---
@@ -69,6 +69,7 @@ Verify: On the quiet reference machine run the harness once over every cell and 
 
 ## Notes
 
+- Decision (operator, 2027-01-01): Requirements and Verification approved, on the condition that the story is first brought up to date with the main line; done on 6c84279b.
 - Decided by the operator, 2026-12-25: OD-2 A and OD-4 A; neither holds this story.
 - Arithmetic: 299 stops all within the bound give $0.99^{299}=0.0495$; one miss in 473 gives $0.99^{473}+473\cdot0.01\cdot0.99^{472}=0.0498$ (my arithmetic); a smaller n supports nothing about P99.
 - Existing latency evidence is not an answer: `crates/maos-kernel-core/tests/nfr_rel_9_revoke_latency.rs:23` budgets 5 s for an in-memory ring verify after 1,000 revocations.

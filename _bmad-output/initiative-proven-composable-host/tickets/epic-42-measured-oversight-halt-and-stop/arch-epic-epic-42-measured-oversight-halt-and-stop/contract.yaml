@@ -23,13 +23,13 @@ operator_decisions:             # all Decided by the operator, 2026-12-25; optio
   OD-3: {question: "what an unresolved halt stops", recommended: "B: the Host fences the Spirit while a halt is pending through its own fence reason set, re-applied by the halt carry-over, released by halt resolve; default on with an explicit operator exception key", reviewer_recommended: "B default on (spine line 181; AD-15)", held_before_ruling: ["42.4 (the halt fence step only)"], status: "Decided by the operator, 2026-12-25: B-default-on"}
   OD-4: {question: "what counts as a further effect after a stop", recommended: "A: an outside write, a durable change or an outbound request; a withheld provider response and its spend are not effects and are printed in the verdict as calls in flight and spend_after_stop", reviewer_recommended: "A with calls in flight and spend_after_stop printed", held_before_ruling: ["42.5", "42.6"], status: "Decided by the operator, 2026-12-25: A"}
   OD-5: {question: "spend approval for the recorded halt run", recommended: "C: dev first, then the test split once, the cap covering exactly one test run", reviewer_recommended: "C with the cap covering exactly one test run", held_before_ruling: ["42.3 (the recorded run)"], status: "Decided by the operator, 2026-12-25: C-cap-USD-10-one-test-run"}
-  OD-6: {question: "scope of 'every control proven by fault injection'", recommended: "B: rows halt, stop_sequence, inflight_cancel plus pdp, approval_hold, log_write, kms, consent, one test per condition and a plant per row; E35's eight rows retrofitted by E35 through a counted retrofit_pending list that must be empty at the journey", reviewer_recommended: "B with per-condition tests and the retrofit of E35's rows returned to E35", held_before_ruling: ["42.8 (the five rows only)"], status: "Decided by the operator, 2026-12-25: B"}
+  OD-6: {question: "scope of 'every control proven by fault injection'", recommended: "B: rows halt, stop_sequence, inflight_cancel plus pdp, approval_hold, log_write, kms, consent, one test per condition and a plant per row; E35's eight rows retrofitted by 42.8 (operator, 2027-01-01) through a counted retrofit_pending list that must be empty at the journey", reviewer_recommended: "B with per-condition tests and the retrofit of E35's rows returned to E35", held_before_ruling: ["42.8 (the five rows only)"], status: "Decided by the operator, 2026-12-25: B"}
 
 ruling_details:                 # Decided by the operator, 2026-12-25; details the one-line rows cannot carry
   OD-1: {labellers: "the operator (labeller A) and a second labeller blind to Butler's prompt and rules", second_labeller: "can be found; not yet named; the manifest records the name before the freeze", prd_amendment: "proposed text in the design, section 3 (OD-1); the PRD is not edited here"}
   OD-3: {breaking_change: true, owed_by: "42.4 (E42-REQ-04q)", ledger: "BREAKING.md dated entry with a **Migration:** line, enforced by check-breaking-md", migration: "resolve the halt with halt resolve, or set the explicit exception key halt_fence = off (journaled at boot)"}
   OD-5: {cap_usd: 10, covers: "exactly one test run", order: "dev first, then the test split once", gate: "the run starts only on the operator's go and a named model; the ruling does not authorise it by itself"}
-  bug_ask: {fix_branch: "pch/skill-gate", state_read_2026_12_25: "tip b9e60903 holds no process-group change yet", consumer: "42.4 (E42-REQ-04d, E42-REQ-04e)"}
+  bug_ask: {state_read_2027_01_01: "landed on the main line (runtime.rs:742, security/sandbox/mod.rs:275-310)", consumer: "42.4 (E42-REQ-04d, E42-REQ-04e)"}
 engineer_decisions:             # settled here inside the spine; reasons in the design, section 2
   D1: "one new frozen set halt-accuracy-v1 with train, dev and test splits and category quotas; only a pre-declared single run of the test split, once per candidate, carries a claim"
   D2: "the three existing class corpora stay as regression sets and always publish claim false"
@@ -47,7 +47,7 @@ engineer_decisions:             # settled here inside the spine; reasons in the 
   D14: "299 stops per cell all within the bound supports P99 at 95%; a pre-declared extension to 473 stops with at most one miss gives the same confidence"
   D15: "native and container harness classes use unmediated effects; trees include a forking grandchild and a wide tree; door, budget denial and quarantine triggers are each timed"
   D16: "the fault-injection gate counts conditions: undecidable becomes a list, one test per condition; plants are nightly and in CI for touched rows"
-  D17: "a Host-side fence reason set owns set_quarantined: reasons quarantine_hold, stopped, halt_pending; the director's pause is untouched"
+  D17: "a Host-side fence reason set owns set_quarantined in maos-bin: reasons quarantine_hold, stopped, halt_pending; halt_pending alone holds the queue and ends no task (operator, 2027-01-01); a fence set by the kernel's revocation applier outlives the last Host reason; the director's pause is untouched"
   D18: "an offline kill reads a durable spawn record and kills survivors without the daemon"
 
 halt_accuracy:
@@ -185,7 +185,7 @@ harness:
 
 fault_injection:
   table_at_inception:           # counted 2026-12-25 with grep on the rows
-    main_line: {controls: 8, with_fault_injection: 0, holes: 7, open_holes: [6, 7], path: "docs/controls/failure-modes.toml"}
+    main_line: {read: "6c84279b, 2027-01-01", controls: 46, with_fault_injection: 21, empty: {E35: 8, E38: 7, E39: 10}, holes: 7, open_holes: [], path: "docs/controls/failure-modes.toml"}
     evidence_worktree_36_6: {controls: 11, with_fault_injection: 3}
     task_store_worktree_e43: {controls: 14, with_fault_injection: 6}
   families_named_by_ad_11: 15
@@ -200,7 +200,7 @@ fault_injection:
     plant: {path: "docs/controls/plants/<id>.diff", must: "git apply --check on the tree and touch a file with the row's '// maos-control: <id>' marker"}
     proof: "plants nightly on every row, and in CI for any row whose marker file a change touches; each plant must turn at least one listed test red"
     publishes: [proven_n_of_m_conditions, default_state_of_each_switch, open_holes]
-    retrofit_pending: "a counted list in the xtask register of the rows still without fault injection; the gate passes with it; it must be empty at the release journey; E35's eight rows are in it at inception (ask to E35)"
+    retrofit_pending: "a counted list in the xtask register of the rows still without fault injection; the gate passes with it; it must be empty at the release journey; every row that is empty at inception is in it, and the owner proves it: E42 the eight of E35, E38 its own, E39 its own"
   what_counts: "a test that makes the condition true and asserts the guarded action did not happen and a typed refusal appeared"
   new_rows: [halt, stop_sequence, inflight_cancel]
   new_rows_if_od6_b: [pdp, approval_hold, log_write, kms, consent]
@@ -255,7 +255,7 @@ stories:
 
 kernel_ledger:
   forecast_tokei_delta: 0
-  except: "42.4: making the Worker child a process-group leader is one edit in base_command (crates/maos-kernel-core/src/lifecycle/cli_wrapper/runtime.rs:724-732), forecast +2 lines, offset by removal in the same story with the rejected non-kernel alternative (a setpgid wrapper) named; or the story stops"
+  except: "none: the Worker child already leads its process group (runtime.rs:742, read on 6c84279b), so 42.4 needs no kernel edit"
   not_edited: ["crates/maos-kernel-core/src/security/sandbox/t3/child.rs:30 TEARDOWN_BUDGET", "crates/maos-kernel-core/src/halt/mod.rs:571 the collision panic", "crates/maos-kernel-core/src/io/mod.rs:88-90 the provider agent"]
   if_wrong: "42.5 stops and carries a ledger entry with the non-kernel alternative it rejected (AD-1)"
   measured: "not run; xtask kloc-check at each story's exit"

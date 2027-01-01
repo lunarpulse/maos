@@ -8,7 +8,7 @@ okrs: [OKR-5, OKR-6, OKR-1]
 invariants: [INV-3, INV-4, INV-5, INV-9]
 context: [_bmad-output/initiative-proven-composable-host/tickets/epic-42-measured-oversight-halt-and-stop/arch-epic-epic-42-measured-oversight-halt-and-stop/contract.yaml, crates/maos-journey-test, crates/maos-bin/src/stop_sequence.rs, docs/testing, xtask/src/check_failure_modes.rs]
 after: [3, 7, 8, '39.2']
-refined: false
+refined: true
 hitl: true
 risk: medium
 ---
@@ -64,5 +64,6 @@ Verify: On a clean runner run the journey end to end (passes), read the release 
 
 ## Notes
 
+- Decision (operator, 2027-01-01): Requirements and Verification approved, on the condition that the story is first brought up to date with the main line; done on 6c84279b.
 - The remote-caller leg uses E39's A2A face (39.2); the A2A real case is not required. The offline kill is tested once against a stopped Host and is not timed.
 - A halt does not call the stop sequence (design section 7); under OD-3 B a pending halt only adds its fence reason.
