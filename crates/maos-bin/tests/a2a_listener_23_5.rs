@@ -505,12 +505,13 @@ impl Fixture {
             ),
         );
         let gate = Arc::new(Gate::default());
-        // The face binds only after boot recovery (E39).
+        // The face binds only after the boot is complete (E39).
         tasks.recover(&Default::default(), false).expect("recover");
         tasks.register(
             "mira-spirit",
             Arc::new(GatedRunner(Arc::clone(&gate), Arc::clone(&log))),
         );
+        tasks.boot_complete(false);
         Self {
             dir,
             port,
@@ -1156,8 +1157,9 @@ async fn a_send_is_acknowledged_after_its_commit_and_a_retry_is_a_replay() {
     assert_eq!(
         events,
         [
-            // The rig's boot recovery, which the face waits for.
+            // The rig's boot, which the face waits for.
             "boot",
+            "boot_complete",
             "client_request",
             "store_commit",
             "acceptance_append",
@@ -1670,9 +1672,10 @@ async fn a_blocking_send_answers_when_a_hold_is_raised_under_it() {
         block: maos_reach::Block::Approval,
         since_ns: None,
     });
-    let held = tokio::time::timeout(WAIT, waiting)
+    // The hold wakes nobody: the send finds it at its next recheck (250 ms), long before the blocking bound (60 s).
+    let held = tokio::time::timeout(Duration::from_secs(5), waiting)
         .await
-        .expect("answered")
+        .expect("answered at a recheck")
         .unwrap();
     assert_eq!(
         state(&held["result"]["task"]),
@@ -1695,7 +1698,8 @@ async fn a_blocking_send_answers_when_a_hold_is_raised_under_it() {
     listener.shutdown().await;
 }
 
-/// No word is told before boot recovery: the face does not bind.
+/// No word is told before boot recovery and the halt carry-over, which ends with `boot_complete`: the face does not
+/// bind.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_face_is_not_bound_before_recovery() {
     let mut fx = Fixture::new(&Opts::default());
@@ -1709,8 +1713,15 @@ async fn the_face_is_not_bound_before_recovery() {
         "mira-spirit",
         Arc::new(GatedRunner(Arc::clone(&fx.gate), Arc::clone(&fx.log))),
     );
-    let refused = fx.start(None, None).await.err().expect("refused");
-    assert!(refused.detail.contains("recovery"), "{}", refused.detail);
+    for recovered in [false, true] {
+        if recovered {
+            fx.tasks.recover(&Default::default(), false).unwrap();
+        }
+        let refused = fx.start(None, None).await.err().expect("refused");
+        assert!(refused.detail.contains("recovery"), "{}", refused.detail);
+    }
+    fx.tasks.boot_complete(false);
+    fx.start(None, None).await.expect("start").shutdown().await;
 }
 
 /// Every start journals what it signed each card with, before it serves one.
@@ -1736,6 +1747,39 @@ async fn each_start_journals_the_card_it_signed() {
     let digest = rows[0]["card_sha256"].as_str().unwrap();
     assert_eq!(digest.len(), 43, "{digest}");
     assert!(!digest.contains("REDACTED"), "{digest}");
+
+    // With a staged key the row names both, and its epoch and digest are the served card's.
+    let staged = maos_bin::a2a_card_issue::stage(&fx.key_dir()).unwrap();
+    let listener = fx.start(None, None).await.expect("start");
+    let (_, body) = raw(
+        fx.addr(),
+        &fx.server,
+        None,
+        request("GET", "/.well-known/agent-card.json", None, ""),
+    )
+    .await;
+    listener.shutdown().await;
+    let card: Value = serde_json::from_str(&body).unwrap();
+    let last: Vec<u8> = conn
+        .query_row(
+            "SELECT payload_redacted FROM transparency_log WHERE intent = 'a2a.card_key' \
+             ORDER BY rowid DESC LIMIT 1",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    let last: Value = serde_json::from_slice(&last).unwrap();
+    assert_eq!(last["kids"], json!([rows[0]["kids"][0], staged]));
+    let extensions = card["capabilities"]["extensions"].as_array().unwrap();
+    let epoch = extensions
+        .iter()
+        .find_map(|entry| entry["params"].get("epoch"))
+        .unwrap();
+    assert_eq!(&last["epoch"], epoch);
+    assert!(last["epoch"].as_u64() > rows[0]["epoch"].as_u64());
+    let signed = maos_a2a_http::signing_payload(&card).unwrap();
+    let digest = ring::digest::digest(&ring::digest::SHA256, &signed);
+    assert_eq!(last["card_sha256"], b64(digest.as_ref()).as_str());
 }
 
 /// Story 39.6 — the frozen `door_assertion_header_a2a`: the operator door's credential header is refused by name,

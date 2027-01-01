@@ -102,6 +102,8 @@ struct Fetch {
     verdicts: Vec<A2aCardVerdict>,
     /// The digest of each `a2a.card_change` row.
     changes: Vec<String>,
+    /// The floor on disk when the verdict was written.
+    floor_told: Value,
     posts: usize,
 }
 
@@ -118,9 +120,9 @@ fn fetch_when(
     change_writes: bool,
 ) -> Fetch {
     let mock = Mock::new(Ok(card), accepted());
-    let rows = Arc::new(Mutex::new((Vec::new(), Vec::new())));
+    let rows = Arc::new(Mutex::new((Vec::new(), Vec::new(), Value::Null)));
     let seen = Arc::clone(&rows);
-    let floor_file = floors.join("partner.json");
+    let floor_dir = floors.to_owned();
     let sink: A2aVerdictSink = Arc::new(move |row: &A2aCardRow| {
         let mut seen = seen.lock().unwrap();
         match row {
@@ -131,9 +133,8 @@ fn fetch_when(
                 change_writes
             }
             A2aCardRow::Verdict(verdict) => {
-                // The floor is on disk before the row that says the card was believed.
-                assert!(verdict.verdict != "verified" || floor_file.is_file());
                 seen.0.push(verdict.clone());
+                seen.2 = stored(&floor_dir);
                 true
             }
         }
@@ -148,7 +149,13 @@ fn fetch_when(
     .with_clock(move || now);
     let outcome = client.send("partner", "hi");
     let posts = mock.posts();
-    let (verdicts, changes) = rows.lock().unwrap().clone();
+    // Nothing but the configured card was fetched: no key from its header, no second look at it.
+    let gets = mock.gets.lock().unwrap().clone();
+    assert!(
+        matches!(&gets[..], [url] if url.ends_with("/.well-known/agent-card.json")),
+        "{gets:?}"
+    );
+    let (verdicts, changes, floor_told) = rows.lock().unwrap().clone();
     if posts == 0 {
         assert!(
             matches!(outcome, OperatorOutcome::Conflict { .. }),
@@ -158,6 +165,7 @@ fn fetch_when(
     Fetch {
         verdicts,
         changes,
+        floor_told,
         posts,
     }
 }
@@ -239,6 +247,12 @@ fn run(case: &Value) -> Value {
         case["case"]
     );
     let verdict = &got.verdicts[0];
+    assert_eq!(
+        got.floor_told,
+        stored(floors),
+        "{}: the floor is on disk before the verdict row",
+        case["case"]
+    );
     assert_eq!(
         got.posts,
         usize::from(verdict.verdict == "verified"),

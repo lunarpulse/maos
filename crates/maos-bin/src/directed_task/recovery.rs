@@ -82,7 +82,8 @@ pub(super) fn rerun_refusal(
     })
 }
 
-/// Where boot recovery is. A face takes requests only after `Booting`.
+/// Where boot recovery is. A face to outside callers binds only at `BootComplete`: the root carries the halts an
+/// earlier process left over before it says so, and a word read earlier could call such a halt undecided.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RecoveryState {
     Booting,

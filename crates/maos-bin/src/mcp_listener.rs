@@ -433,8 +433,9 @@ pub async fn start(deps: ListenerDeps) -> Result<McpListener, HostConfigError> {
         retention_ms,
     } = deps;
     let refuse_mcp = |detail: String| refuse(HostConfigKind::Mcp, detail);
-    // As the A2A face: no outside word is told before boot recovery has classified what an earlier process left.
-    if tasks.recovery_state() == RecoveryState::Booting {
+    // As the A2A face: no outside word is told before the boot has classified what an earlier process left and
+    // carried its halts over.
+    if tasks.recovery_state() != RecoveryState::BootComplete {
         return Err(refuse_mcp(
             "the task store has not finished its recovery: the face does not bind".to_owned(),
         ));

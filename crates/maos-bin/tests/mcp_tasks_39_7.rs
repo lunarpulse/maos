@@ -306,6 +306,7 @@ impl World {
         );
         tasks.recover(&Default::default(), false).expect("recover");
         tasks.register("writer-spirit", Arc::new(Turns(Arc::clone(&self.script))));
+        tasks.boot_complete(false);
         let listener = start(ListenerDeps {
             authenticator: authenticator(&config, None, &Default::default()).expect("verifiers"),
             config: Arc::clone(&config),

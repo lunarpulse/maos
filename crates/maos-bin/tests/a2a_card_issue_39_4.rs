@@ -299,9 +299,19 @@ fn a_card_with_a_staged_key_verifies_under_either_key() {
         .map(|name| serde_json::from_slice(&std::fs::read(world.path(name)).unwrap()).unwrap())
         .collect();
     assert_eq!(issued.kids.len(), 2);
+    // The epoch is inside the signed bytes: a card served with another one verifies under neither key.
+    let mut raised = card.clone();
+    let epoch = raised["capabilities"]["extensions"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find_map(|entry| entry["params"].get_mut("epoch"))
+        .unwrap();
+    *epoch = json!(issued.epoch + 1);
     for (pin, kid) in pins.iter().zip(&issued.kids) {
         let key = TrustedKey::from_jwk(pin).unwrap();
-        assert_eq!(&verify_card(card, &[key]).unwrap(), kid);
+        assert_eq!(&verify_card(card, std::slice::from_ref(&key)).unwrap(), kid);
+        assert!(verify_card(&raised, &[key]).is_err());
     }
     if let Some(out) = std::env::var_os("REACH_CARD_OUT") {
         let out = std::path::PathBuf::from(out);

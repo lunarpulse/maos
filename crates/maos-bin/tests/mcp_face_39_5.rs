@@ -254,6 +254,7 @@ caller_queued = 1
         tasks.recover(&Default::default(), false).expect("recover");
         tasks.register("writer-spirit", Arc::new(Answers));
         tasks.register("reader-spirit", Arc::new(Answers));
+        tasks.boot_complete(false);
         let listener = start(ListenerDeps {
             config: Arc::clone(&self.config),
             tasks: Arc::clone(&tasks),

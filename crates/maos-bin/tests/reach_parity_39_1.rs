@@ -4,7 +4,10 @@
 use std::collections::BTreeSet;
 
 use maos_reach::{outside_word, Halt, Stored, REASONS};
-use maos_task_store::{is_settled_word, StoredState, FAILURE_REASONS};
+use maos_task_store::{
+    is_settled_word, StoredState, FAILED_WORD_REASONS, FAILURE_REASONS, REJECTED_WORD_REASONS,
+    UNMAPPED_WORDS,
+};
 
 /// An added state does not compile until it is listed here, and `ALL` must then hold it.
 fn ordinal(state: StoredState) -> usize {
@@ -46,7 +49,7 @@ fn every_state_has_a_word_and_every_word_the_store_may_be_asked_to_settle_is_acc
         Halt::UndecidedAbsent,
     ];
     let reasons = FAILURE_REASONS.into_iter().map(Some).chain([None]);
-    let mut settled = 0_usize;
+    let mut settled = BTreeSet::new();
     for state in ALL {
         for reason in reasons.clone() {
             for halt in halts {
@@ -82,10 +85,17 @@ fn every_state_has_a_word_and_every_word_the_store_may_be_asked_to_settle_is_acc
                         "{code}"
                     );
                     assert!(!again.settle);
-                    settled += 1;
+                    settled.insert(code.to_owned());
                 }
             }
         }
     }
-    assert!(settled > 0);
+    // The other way: the store accepts no code the table never asks it to settle.
+    settled.extend(UNMAPPED_WORDS.map(str::to_owned));
+    let accepted: BTreeSet<String> = std::iter::once("completed".to_owned())
+        .chain(REJECTED_WORD_REASONS.map(|reason| format!("rejected:{reason}")))
+        .chain(FAILED_WORD_REASONS.map(|reason| format!("failed:{reason}")))
+        .chain(UNMAPPED_WORDS.map(str::to_owned))
+        .collect();
+    assert_eq!(settled, accepted);
 }
