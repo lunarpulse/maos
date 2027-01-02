@@ -19,6 +19,64 @@ use crate::mcp_oauth::{
     STATIC_ALLOW_PRIVATE_INVALID, STATIC_URI_REFUSED,
 };
 
+/// The server `[host.foreign_tools]` calls `name`.
+#[must_use]
+pub fn server_named(name: &str) -> Option<McpServer> {
+    Some(match name {
+        "calendar" => McpServer::Calendar,
+        "slack" => McpServer::Slack,
+        "linear" => McpServer::Linear,
+        "figma" => McpServer::Figma,
+        "web" => McpServer::Web,
+        "arxiv" => McpServer::Arxiv,
+        "github" => McpServer::Github,
+        "citation-graph" => McpServer::CitationGraph,
+        _ => return None,
+    })
+}
+
+/// The clients of `servers` (Story 38.8), each at its `MAOS_MCP_<SERVER>_URI`. A server with no address is left out:
+/// its tools answer `tool_unserved`.
+///
+/// # Errors
+/// As [`live_mcp_client`].
+pub fn tool_clients(
+    servers: &std::collections::BTreeSet<&str>,
+    declarations: &Declarations,
+    secrets: &dyn SecretStore,
+    oauth_secrets: &[SecretEnv; 8],
+    read_env: &dyn Fn(&str) -> Option<std::ffi::OsString>,
+) -> Result<
+    std::collections::BTreeMap<String, Arc<dyn maos_mcp::McpClient + Send + Sync>>,
+    LiveMcpError,
+> {
+    let mut clients: std::collections::BTreeMap<
+        String,
+        Arc<dyn maos_mcp::McpClient + Send + Sync>,
+    > = std::collections::BTreeMap::new();
+    for name in servers {
+        let Some(server) = server_named(name) else {
+            continue;
+        };
+        let variable = format!("MAOS_MCP_{}_URI", name.to_uppercase().replace('-', "_"));
+        let uri = read_env(&variable)
+            .and_then(|uri| uri.into_string().ok())
+            .unwrap_or_default();
+        let wired = live_mcp_client(
+            declarations,
+            secrets,
+            server,
+            uri,
+            oauth_secrets[server as usize],
+            read_env,
+        )?;
+        if let Some((client, _policy)) = wired {
+            clients.insert((*name).to_owned(), Arc::new(client));
+        }
+    }
+    Ok(clients)
+}
+
 /// Why [`live_mcp_client`] built nothing usable: the client failed to build, or the server's
 /// outbound configuration is refused (a static server's policy, `MAOS_MCP_<S>_ALLOW_PRIVATE` or
 /// an `mcp` declaration; Story 35.2).

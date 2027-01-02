@@ -32,6 +32,7 @@ pub mod compile;
 pub mod config;
 pub mod frame_bridge;
 pub mod host_state;
+pub mod import_wire;
 pub mod lifecycle_wire;
 pub mod recall_wire;
 pub mod wit_guest;

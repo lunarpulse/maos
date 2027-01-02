@@ -131,6 +131,7 @@ impl Case<'_> {
                 revocations: &self.crl,
                 compile: &self.compile,
                 foreign: None,
+                grants: &maos_bin::foreign::config::ForeignGrants::default(),
             },
         )
     }

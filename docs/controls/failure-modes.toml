@@ -65,25 +65,26 @@ ruling = "operator SQ-4, 2026-12-18: v1.2.0 ships one release of warning; the re
 switch = { key = "budget_refusal", absent = "warn", ruling = "operator SQ-4, 2026-12-18: absent means warn in v1.2.0 only; the release after v1.2.0 makes the absent class closed" }
 codes = [
   "budget_absent",
-  "budget_zero",
-  "budget_unavailable",
-  "budget_window_regressed",
-  "budget_price_book",
-  "budget_subject_mismatch",
-  "budget_unpriced",
-  "budget_model_unbound",
-  "budget_route_unpriced",
-  "budget_liability",
-  "budget_halted",
-  "budget_epoch_closed",
   "budget_admissions",
-  "budget_outstanding",
   "budget_enforcement_pending",
+  "budget_epoch_closed",
+  "budget_exhausted",
   "budget_halt_not_found",
   "budget_halt_resolved",
-  "budget_version_stale",
+  "budget_halted",
+  "budget_liability",
+  "budget_model_unbound",
   "budget_not_a_raise",
+  "budget_outstanding",
+  "budget_price_book",
+  "budget_route_unpriced",
+  "budget_subject_mismatch",
+  "budget_unavailable",
   "budget_uncertain",
+  "budget_unpriced",
+  "budget_version_stale",
+  "budget_window_regressed",
+  "budget_zero",
 ]
 tests = [
   "crates/maos-bin/tests/operator_plane_24/budgets_24_6.rs::ac1_a_priced_breach_denies_mints_and_dispatch_and_opens_one_halt",
@@ -508,6 +509,42 @@ tests = [
   "crates/maos-bin/tests/foreign_boot_38_11.rs::boot_starts_an_accepted_agent_and_a_directed_task_completes_on_it",
   "crates/maos-bin/tests/foreign_launch_38_5.rs::a_spent_turn_budget_and_a_gone_agent_end_their_tasks",
   "crates/maos-bin/tests/foreign_launch_38_5.rs::each_task_is_its_own_session_and_ends_by_the_stop_reason_table",
+]
+fault_injection = []
+holds = []
+owner = "E38"
+
+[[control]]
+id = "foreign_wasm_imports"
+title = "WASM model and tool imports"
+guards = "A WASM Spirit's inference and tool-call imports (maos-bin/guest_imports.rs, E38 38.8): the runner serves an import only when the manifest declares its table, and the Host checks the declared model or tool, the request bounds, price or free cost, policy, halt and approval before a call leaves. Each inference reserves its worst case within what is left of the budget through the guarded driver; the decided and dispatched rows are written before the send and the outcome row before the guest hears of it. Every spawned admission judges the declared tools, a hot swap takes no model or tool its predecessor did not declare, one export asks at most 64 times and the Host waits for at most 64 calls."
+failure_mode = "closed"
+undecidable = "A row that cannot be written stops the call before it leaves, or withholds its result; a call that left and whose outcome is unknown is ambiguous, stays charged at its reservation and is never sent again."
+codes = [
+  "tool_unserved",
+]
+tests = [
+  "crates/maos-bin/tests/guest_imports_38_8.rs::a_call_outside_its_declaration_or_bounds_reaches_nothing",
+  "crates/maos-bin/tests/guest_imports_38_8.rs::a_guest_reaches_a_declared_model_and_a_free_tool_once_each_after_the_decided_row",
+  "crates/maos-bin/tests/guest_imports_38_8.rs::a_policy_halt_or_approval_refusal_dispatches_nothing",
+  "crates/maos-bin/tests/guest_imports_38_8.rs::a_session_that_ends_leaves_its_call_ambiguous",
+  "crates/maos-bin/tests/guest_imports_38_8.rs::a_zero_or_spent_budget_refuses_the_call",
+  "crates/maos-bin/tests/guest_imports_38_8.rs::a_component_that_imports_without_the_table_does_not_instantiate",
+  "crates/maos-bin/tests/guest_imports_38_8.rs::a_guest_gets_no_driver_under_a_cassette_that_is_only_present",
+  "crates/maos-bin/tests/guest_imports_38_8.rs::a_halt_raised_before_the_departure_stops_the_call",
+  "crates/maos-bin/tests/guest_imports_38_8.rs::a_request_the_driver_refuses_is_not_recorded_as_sent",
+  "crates/maos-bin/tests/guest_imports_38_8.rs::admission_judges_the_declared_tools_and_serves_only_declared_imports",
+  "crates/maos-bin/tests/guest_imports_38_8.rs::an_answer_too_large_to_deliver_is_logged_as_failed",
+  "crates/maos-bin/tests/guest_imports_38_8.rs::an_export_that_asks_without_end_ends_its_session",
+  "crates/maos-bin/tests/guest_imports_38_8.rs::an_unbudgeted_guest_is_refused_or_started_with_one_warning",
+  "crates/maos-bin/tests/guest_imports_38_8.rs::an_unbudgeted_guest_starts_only_under_the_default_switch",
+  "crates/maos-bin/tests/guest_imports_38_8.rs::an_unknown_outcome_is_ambiguous_and_sent_once",
+  "crates/maos-bin/tests/guest_imports_38_8.rs::an_unload_ends_a_session_that_waits_for_a_provider",
+  "crates/maos-bin/tests/guest_imports_38_8.rs::concurrent_calls_cannot_overspend",
+  "crates/maos-bin/tests/guest_imports_38_8.rs::the_calls_that_have_not_returned_are_bounded",
+  "crates/maos-bin/tests/guest_imports_38_8.rs::turns_cannot_be_forged_by_their_content",
+  "crates/maos-bin/tests/spawned_swap_20_9.rs::a_hot_swap_cannot_take_a_model_the_predecessor_did_not_declare",
+  "crates/maos-bin/tests/spawned_swap_20_9.rs::a_spawned_admission_refuses_a_tool_the_host_does_not_offer",
 ]
 fault_injection = []
 holds = []

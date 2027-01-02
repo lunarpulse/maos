@@ -199,12 +199,37 @@ pub struct SwapContext {
     /// The publisher key verified when this incarnation was launched from a signed package
     /// (or restored from one that was); `None` for a local source.
     pub verified_publisher: Option<[u8; 32]>,
+    /// Story 38.8 — the models and tools this incarnation may ask for. A provider's scope covers all its models, so
+    /// a swap that keeps or narrows scopes is judged on these too.
+    pub models: maos_manifest::ModelCapabilities,
 }
 
 impl SwapContext {
     pub fn declared(&self) -> &[Scope] {
         &self.sandbox.declared_scopes
     }
+}
+
+/// The first model or tool `asked` names that `held` does not.
+fn model_or_tool_not_held(
+    held: &maos_manifest::ModelCapabilities,
+    asked: &maos_manifest::ModelCapabilities,
+) -> Option<String> {
+    let models = |of: &maos_manifest::ModelCapabilities| {
+        of.inference
+            .iter()
+            .flat_map(|table| table.models.clone())
+            .collect::<Vec<_>>()
+    };
+    let tools = |of: &maos_manifest::ModelCapabilities| {
+        of.tool_call
+            .iter()
+            .flat_map(|table| table.tools.clone())
+            .collect::<Vec<_>>()
+    };
+    let missing =
+        |held: Vec<String>, asked: Vec<String>| asked.into_iter().find(|name| !held.contains(name));
+    missing(models(held), models(asked)).or_else(|| missing(tools(held), tools(asked)))
 }
 
 /// A launched, `Ready`, lifecycle-probed successor child.
@@ -217,6 +242,8 @@ pub struct Prewarm {
     pub turn_budget: Duration,
     pub context_window: maos_kernel_core::capability::context_budget::ContextWindow,
     pub scopes: Vec<Scope>,
+    /// Story 38.8 — the models and tools the successor may ask for.
+    pub models: maos_manifest::ModelCapabilities,
     /// The authority this successor was launched under: the predecessor's admitted sandbox
     /// narrowed to exactly the successor's own declared scopes (each entitled by a scope the
     /// predecessor held). The session's sends, recall and skill authority derive from it
@@ -1051,6 +1078,17 @@ impl SwapHandles {
                 .ok_or(AdmissionRefusal::SpawnedSurfaceUnsupported {
                     surface: "operator door",
                 })?;
+        // Every spawned admission judges the guest's tools and declares the scopes of its imports, whoever gated it.
+        let mut gated = gated.clone();
+        let no_grants = crate::foreign::config::ForeignGrants::default();
+        let session = (self.session)(Arc::clone(&supervisor));
+        gated.bind_guest_imports(
+            session
+                .imports
+                .as_ref()
+                .map_or(&no_grants, |imports| &imports.grants),
+        )?;
+        let gated = &gated;
         let launch = crate::spirit_session::manifest_launch_held(
             &*self.host,
             gated,
@@ -1093,7 +1131,6 @@ impl SwapHandles {
         // started version unrecorded. A component that never starts has it withdrawn again.
         let archive_root = self.archive_root.as_path();
         let provisional = crate::admission::archive_provisional(archive_root, gated);
-        let session = (self.session)(Arc::clone(&supervisor));
         let (id, hold) = (gated.spirit_id.clone(), self.hosted.hold());
         let (started, link, budget) = (
             admitted.clone(),
@@ -1199,8 +1236,18 @@ pub fn spawned_successor(
         )
     })?;
     let path = staged.ok_or("spawned_swap_unsupported: the successor manifest is not staged")?;
-    let gated =
+    let mut gated =
         gate_manifest(&read_manifest(&path).map_err(refused)?, &|_| false).map_err(refused)?;
+    let session = (handles.session)(Arc::clone(&supervisor));
+    let no_grants = crate::foreign::config::ForeignGrants::default();
+    gated
+        .bind_guest_imports(
+            session
+                .imports
+                .as_ref()
+                .map_or(&no_grants, |imports| &imports.grants),
+        )
+        .map_err(refused)?;
     // The launch's skills gate, before any effect: a successor that lists a skill the operator
     // has not admitted (or that asks for more than it declares) is refused with the launch's code.
     crate::admission::check_declared_skills(&gated, tl).map_err(refused)?;
@@ -1239,11 +1286,15 @@ pub fn spawned_successor(
             successor_scopes.push(scope);
         }
     }
+    if let Some(name) = model_or_tool_not_held(&context.models, &gated.models) {
+        return Err(format!(
+            "swap_capability_widened: the successor declares '{name}', which this pid was not admitted for"
+        ));
+    }
     let mut effective = context.sandbox.clone();
     effective.declared_scopes = successor_scopes;
     // Story 21-7: a swap keeps or narrows consent; the successor's declaration replaces the
     // predecessor's only at the committed handover.
-    let session = (handles.session)(Arc::clone(&supervisor));
     crate::admission::check_consent_recipients(&gated, &|id| {
         crate::admission::host_knows(id, &|loaded| {
             supervisor.spawned_target(loaded).is_some()
@@ -1302,6 +1353,7 @@ pub fn spawned_successor(
         turn_budget: launch.turn_budget,
         context_window: launch.context_window,
         scopes: launch.scopes,
+        models: launch.models,
         sandbox: effective.clone(),
         deadline: began + ATTEMPT_WALL,
         log: PrewarmLog {
@@ -1325,6 +1377,7 @@ pub fn spawned_successor(
         .map_err(|error| format!("spawned_swap_launch_failed: {error}"))?;
     let tl = Arc::clone(tl);
     core.lifecycle().set_swap_context(SwapContext {
+        models: gated.models.clone(),
         sandbox: effective,
         origin: launch_origin,
         artifact_sha256: Some(artifact_sha256),

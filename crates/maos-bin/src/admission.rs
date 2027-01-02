@@ -347,6 +347,8 @@ pub enum AdmissionRefusal {
     /// Story 35.4 (AD-19) — `budget_refusal = "refuse"` and the policy has no entry for this
     /// subject (a Spirit id).
     BudgetAbsent { subject: String },
+    /// Story 38.8 — a WASM guest declares a tool this Host cannot offer it.
+    GuestTool { tool: String, code: &'static str },
     /// The scheduler already holds this `spirit_id`; this is a state conflict,
     /// not a generic loader failure.
     AlreadyLoaded { spirit_id: String },
@@ -426,6 +428,7 @@ impl AdmissionRefusal {
             Self::SectionParse { .. } => "manifest_section_invalid",
             Self::ModelProvenance { .. } => "model_provenance_refused",
             Self::BudgetAbsent { .. } => crate::budget_gate::CODE_ABSENT,
+            Self::GuestTool { code, .. } => code,
             Self::AlreadyLoaded { .. } => "already_loaded",
             Self::ClassBuild { .. } => "class_build_failed",
             Self::EpistemicPortRequired { .. } => "epistemic_port_required",
@@ -532,6 +535,11 @@ impl std::fmt::Display for AdmissionRefusal {
                 "{}: '{}' has no budget entry and budget_refusal is refuse",
                 crate::budget_gate::CODE_ABSENT,
                 echoed(subject)
+            ),
+            Self::GuestTool { tool, code } => write!(
+                f,
+                "{code}: [host.foreign_tools] does not offer the declared tool '{}'",
+                echoed(tool)
             ),
             Self::AlreadyLoaded { spirit_id } => write!(f, "spirit already loaded: {spirit_id}"),
             Self::ClassBuild { detail } => write!(f, "Spirit class construction failed: {detail}"),
@@ -676,6 +684,9 @@ compiled_in_classes! {
     Observer => "observer",
 }
 
+/// A declared free tool has no MCP server behind it.
+pub const CODE_TOOL_UNSERVED: &str = "tool_unserved";
+
 /// Every manifest section the admission triple needs, parsed and gate-checked.
 #[derive(Debug, Clone)]
 pub struct GatedManifest {
@@ -711,6 +722,8 @@ pub struct GatedManifest {
     /// Story 21-7 — the `[consent.recall]` grants this Spirit declares to local recipients.
     pub consent: Option<maos_manifest::ConsentSection>,
     pub publisher: Option<[u8; 32]>,
+    /// Story 38.8 — the models and tools a WASM guest may ask the Host for.
+    pub models: maos_manifest::ModelCapabilities,
     /// The raw text, kept for the model-provenance gate, which parses its own
     /// section out of the whole document, and for the FR11 archive record.
     pub manifest_toml: String,
@@ -719,6 +732,53 @@ pub struct GatedManifest {
 }
 
 impl GatedManifest {
+    /// Story 38.8 — judge what a WASM guest declares it will ask for against the operator's `[host.foreign_tools]`,
+    /// and declare the capability scopes those calls are made under: the provider of each model and the MCP tool
+    /// behind each tool. A launch that skips this leaves the guest without those scopes, so its calls are denied.
+    ///
+    /// # Errors
+    /// [`AdmissionRefusal::GuestTool`]: a tool that is not classified free, or that no MCP server serves.
+    pub fn bind_guest_imports(
+        &mut self,
+        grants: &crate::foreign::config::ForeignGrants,
+    ) -> Result<(), AdmissionRefusal> {
+        if self.class_section.forms != ["wasm-component"] {
+            return Ok(());
+        }
+        let refused = |tool: &str, code| AdmissionRefusal::GuestTool {
+            tool: tool.to_owned(),
+            code,
+        };
+        for tool in self.models.tool_call.iter().flat_map(|table| &table.tools) {
+            if !grants.is_free_tool(tool) {
+                return Err(refused(tool, crate::foreign::gate::CODE_TOOL_UNPRICED));
+            }
+            let route = grants
+                .tool_route(tool)
+                .ok_or_else(|| refused(tool, CODE_TOOL_UNSERVED))?;
+            let entry = maos_manifest::McpCapabilityServerEntry {
+                name: route.server.clone(),
+                allowed_tools: vec![route.tool.clone()],
+            };
+            // A caller that already bound these imports binds nothing twice.
+            let servers = &mut self.caps_required.mcp.servers;
+            if !servers.contains(&entry) {
+                servers.push(entry);
+            }
+        }
+        for model in self.models.inference.iter().flat_map(|table| &table.models) {
+            let provider = model.split('/').next().unwrap_or(model);
+            let complete = &mut self.caps_required.provider.complete;
+            let declared = complete
+                .iter()
+                .any(|entry| maos_manifest::split_provider_pin(entry).0 == provider);
+            if !declared {
+                complete.push(provider.to_owned());
+            }
+        }
+        Ok(())
+    }
+
     pub fn bind_registry_publisher(&mut self, publisher: &[u8; 32]) {
         self.storage_identity =
             maos_registry::install::publisher_storage_identity(&self.spirit_id, publisher);
@@ -966,7 +1026,7 @@ pub fn gate_manifest(
         |error: maos_manifest::ManifestError| parse_err("capabilities.required")(error.to_string());
     maos_manifest::ContainerSection::of(&root, &class_section.forms)
         .map_err(|error| parse_err("container")(error.to_string()))?;
-    maos_manifest::ModelCapabilities::of(&root, class_section.manifest_schema_version)
+    let models = maos_manifest::ModelCapabilities::of(&root, class_section.manifest_schema_version)
         .map_err(model_tables_refused)?;
     if class_section.forms == ["container"] {
         return Err(AdmissionRefusal::ContainerUnsupported);
@@ -1153,6 +1213,7 @@ pub fn gate_manifest(
     Ok(GatedManifest {
         spirit_id: class_section.name.clone(),
         storage_identity: class_section.name.clone(),
+        models,
         class_section,
         sandbox_cfg,
         resource_caps,

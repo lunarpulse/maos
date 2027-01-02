@@ -14,6 +14,45 @@ use wasmtime::{Config, Engine};
 /// validation/compilation), so this is the dedicated guard for that window.
 pub const COMPILE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(360);
 
+/// What a refused component is told.
+pub const SERVED: &str = "this runner implements maos:spirit@2.5.0, and inference or tool-call only for a manifest that declares it";
+
+/// Which of the two model imports the launching manifest declares (Story 38.8). A component importing one that is
+/// not served is refused before anything of it runs.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ServedImports {
+    pub inference: bool,
+    pub tool_call: bool,
+}
+
+/// The runner flag naming one served import.
+pub const IMPORT_FLAG: &str = "--import";
+
+impl ServedImports {
+    /// The runner arguments that say this.
+    #[must_use]
+    pub fn argv(self) -> Vec<String> {
+        [(self.inference, "inference"), (self.tool_call, "tool-call")]
+            .into_iter()
+            .filter(|(served, _)| *served)
+            .flat_map(|(_, name)| [IMPORT_FLAG.to_owned(), name.to_owned()])
+            .collect()
+    }
+
+    /// Serve the import `name` too.
+    ///
+    /// # Errors
+    /// A name that is neither import.
+    pub fn serve(&mut self, name: &str) -> Result<(), String> {
+        match name {
+            "inference" => self.inference = true,
+            "tool-call" => self.tool_call = true,
+            other => return Err(format!("unknown {IMPORT_FLAG} '{other}'")),
+        }
+        Ok(())
+    }
+}
+
 /// Why a component was refused at compile time.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CompileFailure {
@@ -32,10 +71,9 @@ impl std::fmt::Display for CompileFailure {
         match self {
             CompileFailure::Engine(e) => write!(f, "wasmtime engine init: {e}"),
             CompileFailure::Compile(e) => f.write_str(e),
-            CompileFailure::IncompatibleWorld(import) => write!(
-                f,
-                "component imports {import}; this runner implements maos:spirit@2.5.0 without inference or tool-call"
-            ),
+            CompileFailure::IncompatibleWorld(import) => {
+                write!(f, "component imports {import}; {SERVED}")
+            }
             CompileFailure::TimedOut => write!(
                 f,
                 "component compile exceeded {COMPILE_TIMEOUT:?} — treating as a compile-bomb"
@@ -95,17 +133,22 @@ pub fn compile_with_timeout(engine: &Engine, bytes: Vec<u8>) -> Result<Component
 }
 
 /// Reject a Spirit interface this runner does not serve: an unsupported major of a host interface or of the
-/// `lifecycle` export, and (Story 38.1) any import of `inference` or `tool-call`, which are defined in 2.5.0 and
-/// not served yet, so a component built for `spirit-agent` is refused before anything of it runs. Imports of an
-/// earlier 2.x minor resolve against the 2.5 definitions.
-pub fn incompatible_spirit_import(component: &Component, engine: &Engine) -> Option<String> {
+/// `lifecycle` export, and an import of `inference` or `tool-call` that is not in `served`, so a component that
+/// asks for what its manifest does not declare is refused before anything of it runs. Imports of an earlier 2.x
+/// minor resolve against the 2.5 definitions.
+pub fn incompatible_spirit_import(
+    component: &Component,
+    engine: &Engine,
+    served: ServedImports,
+) -> Option<String> {
     let ty = component.component_type();
     let major_is_not_2 = |name: &str, version: &str| -> Option<String> {
         let major = version.split('.').next()?.parse::<u64>().ok()?;
         (major != 2).then(|| name.to_owned())
     };
     let import = ty.imports(engine).find_map(|(name, _)| {
-        if name.starts_with("maos:spirit/inference@") || name.starts_with("maos:spirit/tool-call@")
+        if (name.starts_with("maos:spirit/inference@") && !served.inference)
+            || (name.starts_with("maos:spirit/tool-call@") && !served.tool_call)
         {
             return Some(name.to_owned());
         }
@@ -113,7 +156,9 @@ pub fn incompatible_spirit_import(component: &Component, engine: &Engine) -> Opt
             .strip_prefix("maos:spirit/frames@")
             .or_else(|| name.strip_prefix("maos:spirit/recall@"))
             .or_else(|| name.strip_prefix("maos:spirit/context@"))
-            .or_else(|| name.strip_prefix("maos:spirit/skills@"))?;
+            .or_else(|| name.strip_prefix("maos:spirit/skills@"))
+            .or_else(|| name.strip_prefix("maos:spirit/inference@"))
+            .or_else(|| name.strip_prefix("maos:spirit/tool-call@"))?;
         major_is_not_2(name, version)
     });
     import.or_else(|| {
@@ -126,10 +171,10 @@ pub fn incompatible_spirit_import(component: &Component, engine: &Engine) -> Opt
 /// Would the runner accept these bytes at compile time? Runs both late refusals the runner
 /// applies before instantiation: `Component::new` under [`engine_config`] and the incompatible
 /// `maos:spirit` major check. Compiles and discards; nothing is instantiated.
-pub fn compile_check(bytes: Vec<u8>) -> Result<(), CompileFailure> {
+pub fn compile_check(bytes: Vec<u8>, served: ServedImports) -> Result<(), CompileFailure> {
     let engine = engine()?;
     let component = compile_with_timeout(&engine, bytes)?;
-    match incompatible_spirit_import(&component, &engine) {
+    match incompatible_spirit_import(&component, &engine, served) {
         Some(import) => Err(CompileFailure::IncompatibleWorld(import)),
         None => Ok(()),
     }

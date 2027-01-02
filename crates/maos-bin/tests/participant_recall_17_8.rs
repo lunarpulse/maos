@@ -276,6 +276,7 @@ impl World {
             enterprise: None,
             pdp: None,
             skill: None,
+            imports: None,
         }
     }
     fn native(&self) -> MediatedLogRecall {
@@ -433,6 +434,7 @@ fn launch(frame: IacFrame) -> SessionLaunch {
         once: false,
         context_window: Default::default(),
         scopes: Vec::new(),
+        models: Default::default(),
         origin: std::path::PathBuf::new(),
         initial_frame: Some(frame),
     }

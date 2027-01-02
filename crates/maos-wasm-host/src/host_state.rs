@@ -11,7 +11,9 @@
 
 use std::io::{BufReader, BufWriter};
 
+use crate::import_wire::{self, ImportError, ImportReply, ImportRequest, WireMessage, WireRole};
 use crate::recall_wire::{self as wire, RecallReply, RecallRequest, WireBytes, WireError};
+use crate::wit_guest::agent::maos::spirit::{inference, tool_call};
 use crate::wit_guest::maos::spirit::context as ctx;
 use crate::wit_guest::maos::spirit::recall as wit;
 use crate::wit_guest::maos::spirit::skills as sk;
@@ -64,17 +66,55 @@ impl HostState {
             return Err(wit::RecallError::Unavailable);
         }
         let body = wire::encode_request(&request).map_err(|_| wit::RecallError::Unavailable)?;
-        if maos_frame_codec::write_frame(&mut self.writer, &body).is_err() {
-            return Err(self.desync());
+        match self.record(&body) {
+            Some(body) => wire::decode_reply(&body).map_err(|_| self.desync()),
+            None => Err(wit::RecallError::Unavailable),
+        }
+    }
+
+    /// Send one record and read its reply; `None` once the stream is closed or broken.
+    fn record(&mut self, body: &[u8]) -> Option<Vec<u8>> {
+        if maos_frame_codec::write_frame(&mut self.writer, body).is_err() {
+            self.recall_broken = true;
+            return None;
         }
         match maos_frame_codec::read_frame(&mut self.reader) {
+            Ok(Some(body)) => Some(body),
             Ok(None) => {
                 self.recall_closed = true;
-                Err(wit::RecallError::Unavailable)
+                None
             }
-            Ok(Some(body)) => wire::decode_reply(&body).map_err(|_| self.desync()),
-            Err(_) => Err(self.desync()),
+            Err(_) => {
+                self.recall_broken = true;
+                None
+            }
         }
+    }
+
+    /// One `inference` or `tool-call` record. Outside an export, and once the stream is gone, the call is `stopped`:
+    /// the Host never saw it, or is gone.
+    fn import(&mut self, request: &ImportRequest) -> Result<ImportReply, ImportError> {
+        if !self.in_export || self.recall_broken || self.recall_closed {
+            return Err(ImportError::Stopped);
+        }
+        let body = import_wire::encode_request(request)
+            .map_err(|_| ImportError::Invalid("the request is too large".into()))?;
+        // The request may have left: what became of it is not known here.
+        let reply = self.record(&body).ok_or(ImportError::Ambiguous)?;
+        match import_wire::decode_reply(&reply) {
+            Ok(ImportReply::Refused(error)) => Err(error),
+            Ok(reply) => Ok(reply),
+            Err(_) => {
+                self.recall_broken = true;
+                Err(ImportError::Ambiguous)
+            }
+        }
+    }
+
+    /// A reply of the other import's shape.
+    fn mismatched(&mut self) -> ImportError {
+        self.recall_broken = true;
+        ImportError::Ambiguous
     }
 
     fn desync(&mut self) -> wit::RecallError {
@@ -241,6 +281,101 @@ impl sk::Host for HostState {
             target_version,
             diff,
         })
+    }
+}
+
+impl inference::Host for HostState {
+    fn infer(
+        &mut self,
+        req: inference::InferRequest,
+    ) -> Result<inference::InferResponse, inference::InferError> {
+        let request = ImportRequest::Infer {
+            request_id: req.request_id,
+            provider: req.model.provider,
+            model: req.model.model,
+            messages: req
+                .messages
+                .into_iter()
+                .map(|message| WireMessage {
+                    role: match message.role {
+                        inference::ChatRole::System => WireRole::System,
+                        inference::ChatRole::User => WireRole::User,
+                        inference::ChatRole::Assistant => WireRole::Assistant,
+                    },
+                    content: message.content,
+                })
+                .collect(),
+            max_output_tokens: req.max_output_tokens,
+        };
+        match self.import(&request) {
+            Ok(ImportReply::Inferred {
+                text,
+                input_tokens,
+                output_tokens,
+            }) => Ok(inference::InferResponse {
+                text,
+                input_tokens,
+                output_tokens,
+            }),
+            Ok(_) => Err(self.mismatched().into()),
+            Err(error) => Err(error.into()),
+        }
+    }
+}
+
+impl From<ImportError> for inference::InferError {
+    fn from(error: ImportError) -> Self {
+        match error {
+            ImportError::CapabilityDenied => Self::CapabilityDenied,
+            ImportError::NotDeclared => Self::ModelNotDeclared,
+            ImportError::Invalid(detail) => Self::InvalidRequest(detail),
+            ImportError::BudgetRefused(code) => Self::BudgetRefused(code),
+            ImportError::Unpriced => Self::Unpriced,
+            ImportError::ApprovalDenied => Self::ApprovalDenied,
+            ImportError::Halted => Self::Halted,
+            ImportError::Stopped => Self::Stopped,
+            ImportError::LogUnavailable => Self::LogUnavailable,
+            ImportError::Failed(code) => Self::ProviderFailed(code),
+            ImportError::Ambiguous => Self::Ambiguous,
+        }
+    }
+}
+
+impl tool_call::Host for HostState {
+    fn call(
+        &mut self,
+        req: tool_call::ToolRequest,
+    ) -> Result<tool_call::ToolResponse, tool_call::ToolError> {
+        let request = ImportRequest::ToolCall {
+            request_id: req.request_id,
+            tool: req.tool,
+            arguments: req.arguments,
+        };
+        match self.import(&request) {
+            Ok(ImportReply::ToolResult { content, is_error }) => {
+                Ok(tool_call::ToolResponse { content, is_error })
+            }
+            Ok(_) => Err(self.mismatched().into()),
+            Err(error) => Err(error.into()),
+        }
+    }
+}
+
+impl From<ImportError> for tool_call::ToolError {
+    fn from(error: ImportError) -> Self {
+        match error {
+            ImportError::CapabilityDenied => Self::CapabilityDenied,
+            ImportError::NotDeclared => Self::ToolNotDeclared,
+            ImportError::Invalid(detail) => Self::InvalidArguments(detail),
+            ImportError::Unpriced => Self::Unpriced,
+            ImportError::ApprovalDenied => Self::ApprovalDenied,
+            ImportError::Halted => Self::Halted,
+            ImportError::Stopped => Self::Stopped,
+            ImportError::LogUnavailable => Self::LogUnavailable,
+            // No tool is billable, so the Host never answers a tool call with a budget code.
+            ImportError::BudgetRefused(code) | ImportError::Failed(code) => Self::ToolFailed(code),
+            ImportError::Ambiguous => Self::Ambiguous,
+        }
     }
 }
 

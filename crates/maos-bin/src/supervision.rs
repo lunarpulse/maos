@@ -951,6 +951,11 @@ mod worker {
             }
         }
 
+        /// Neither a stop nor an exit has been observed.
+        pub fn is_running(&self) -> bool {
+            self.phase() == BindingPhase::Running
+        }
+
         /// The current phase.
         pub fn phase(&self) -> BindingPhase {
             self.lock().phase

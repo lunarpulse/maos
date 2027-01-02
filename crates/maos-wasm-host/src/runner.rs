@@ -13,6 +13,9 @@
 //! maos-wasm-runner --compile-check <either source form> # compile and judge, then exit
 //! ```
 //!
+//! `--import inference` and `--import tool-call` (story 38.8) serve that import; the Host passes one only when the
+//! manifest declares its table. Without it a component importing the interface is `IncompatibleWorld`.
+//!
 //! The first form is the governed launch: the kernel's dedicated WASM/T2 spawn keeps the
 //! verified read-only component file open on the descriptor number it already holds, in this
 //! child only, and appends the flags; no path is given or reopened. The second form is a
@@ -213,8 +216,8 @@ fn main() -> ExitCode {
         Ok(()) => ExitCode::from(RunnerExit::Ok as u8),
         Err(RunError::IncompatibleWorld(import)) => {
             eprintln!(
-                "maos-wasm-runner: IncompatibleWorld: component imports {import}; \
-                 this runner implements maos:spirit@2.5.0 without inference or tool-call"
+                "maos-wasm-runner: IncompatibleWorld: component imports {import}; {}",
+                compile::SERVED
             );
             ExitCode::from(RunnerExit::IncompatibleWorld as u8)
         }
@@ -263,6 +266,8 @@ struct RunnerArgs {
     fuel: u64,
     /// `--compile-check`: compile and judge the component, then exit (no frames, no stdio).
     compile_check: bool,
+    /// The model imports the launching manifest declares.
+    served: compile::ServedImports,
     #[cfg(all(feature = "runner-fault-inject", debug_assertions, target_os = "linux"))]
     forbidden_syscall_after_ready: bool,
 }
@@ -302,6 +307,7 @@ fn parse_args() -> Result<RunnerArgs, String> {
     let mut held_sha256 = None;
     let mut fuel = 10_000_000u64;
     let mut compile_check = false;
+    let mut served = compile::ServedImports::default();
     #[cfg(all(feature = "runner-fault-inject", debug_assertions, target_os = "linux"))]
     let mut forbidden_syscall_after_ready = false;
     let mut iter = std::env::args().skip(1);
@@ -336,6 +342,7 @@ fn parse_args() -> Result<RunnerArgs, String> {
             }
             "--fuel" => fuel = parsed(&mut iter, &arg)?,
             "--compile-check" => compile_check = true,
+            compile::IMPORT_FLAG => served.serve(&parsed::<String>(&mut iter, &arg)?)?,
             #[cfg(all(feature = "runner-fault-inject", debug_assertions, target_os = "linux"))]
             "--test-forbidden-syscall-after-ready" => forbidden_syscall_after_ready = true,
             other => return Err(format!("unknown argument: {other}")),
@@ -375,6 +382,7 @@ fn parse_args() -> Result<RunnerArgs, String> {
         source,
         fuel,
         compile_check,
+        served,
         #[cfg(all(feature = "runner-fault-inject", debug_assertions, target_os = "linux"))]
         forbidden_syscall_after_ready,
     })
@@ -552,7 +560,7 @@ fn run(args: RunnerArgs) -> Result<(), RunError> {
         // (GenericError, which the launch gate reads as unavailable, never as a verdict).
         #[cfg(unix)]
         apply_compile_check_limits().map_err(RunError::Other)?;
-        return compile::compile_check(wasm_bytes).map_err(RunError::from);
+        return compile::compile_check(wasm_bytes, args.served).map_err(RunError::from);
     }
 
     let engine = compile::engine()?;
@@ -562,7 +570,7 @@ fn run(args: RunnerArgs) -> Result<(), RunError> {
     // this phase).
     let component = compile::compile_with_timeout(&engine, wasm_bytes)?;
 
-    if let Some(import) = compile::incompatible_spirit_import(&component, &engine) {
+    if let Some(import) = compile::incompatible_spirit_import(&component, &engine, args.served) {
         return Err(RunError::IncompatibleWorld(import));
     }
 
@@ -593,6 +601,20 @@ fn run(args: RunnerArgs) -> Result<(), RunError> {
         wasmtime::component::HasSelf<HostState>,
     >(&mut linker, |state| state)
     .map_err(|e| RunError::Other(format!("skills linker setup: {e}")))?;
+    if args.served.inference {
+        wit_guest::agent::maos::spirit::inference::add_to_linker::<
+            _,
+            wasmtime::component::HasSelf<HostState>,
+        >(&mut linker, |state| state)
+        .map_err(|e| RunError::Other(format!("inference linker setup: {e}")))?;
+    }
+    if args.served.tool_call {
+        wit_guest::agent::maos::spirit::tool_call::add_to_linker::<
+            _,
+            wasmtime::component::HasSelf<HostState>,
+        >(&mut linker, |state| state)
+        .map_err(|e| RunError::Other(format!("tool-call linker setup: {e}")))?;
+    }
     // 2.0/2.1 have the same export schema, but its input enums are closed:
     // select their bindings before instantiation rather than widening them.
     macro_rules! run_guest {

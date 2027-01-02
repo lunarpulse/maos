@@ -134,6 +134,9 @@ pub mod foreign;
 /// governance chain runs in the cohort admission guard and never waits on key discovery.
 #[cfg(feature = "network")]
 pub mod governed_digest_read;
+/// Story 38.8 — the Host side of the WASM `inference` and `tool-call` imports.
+#[cfg(all(feature = "network", feature = "wasm-host"))]
+pub mod guest_imports;
 /// Story 22-8 — an unresolved halt survives a restart of the standing cast: the boot-time
 /// carry-over scan, the `halt.carried` row and the re-admission.
 pub mod halt_carry;

@@ -4,7 +4,7 @@
 //! component with the runner's own engine configuration and its two late refusals.
 #![cfg(target_os = "linux")]
 
-use maos_wasm_host::compile::{compile_check, CompileFailure};
+use maos_wasm_host::compile::{compile_check, CompileFailure, ServedImports};
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
 
@@ -32,12 +32,12 @@ fn frames_v3_component() -> Vec<u8> {
 
 #[test]
 fn echo_fixture_compiles() {
-    assert_eq!(compile_check(echo()), Ok(()));
+    assert_eq!(compile_check(echo(), ServedImports::default()), Ok(()));
 }
 
 #[test]
 fn a_component_the_engine_refuses_is_a_compile_failure() {
-    match compile_check(shared_memory_component()) {
+    match compile_check(shared_memory_component(), ServedImports::default()) {
         Err(CompileFailure::Compile(message)) => {
             assert!(message.contains("component compile failed"), "{message}");
         }
@@ -48,7 +48,7 @@ fn a_component_the_engine_refuses_is_a_compile_failure() {
 #[test]
 fn garbage_bytes_are_a_compile_failure() {
     assert!(matches!(
-        compile_check(b"not a component".to_vec()),
+        compile_check(b"not a component".to_vec(), ServedImports::default()),
         Err(CompileFailure::Compile(_))
     ));
 }
@@ -56,15 +56,15 @@ fn garbage_bytes_are_a_compile_failure() {
 #[test]
 fn an_unsupported_spirit_major_is_an_incompatible_world() {
     assert_eq!(
-        compile_check(frames_v3_component()),
+        compile_check(frames_v3_component(), ServedImports::default()),
         Err(CompileFailure::IncompatibleWorld(
             "maos:spirit/frames@3.0.0".into()
         ))
     );
 }
 
-/// Story 38.1 — the two model interfaces are defined in 2.5.0 and not served yet: a component that imports either,
-/// at any version, is refused by the compile check and by the runner before anything of it runs.
+/// Stories 38.1 and 38.8 — the two model interfaces: a component that imports one its manifest does not declare, or
+/// at another major, is refused by the compile check and by the runner before anything of it runs.
 #[test]
 fn a_component_importing_a_model_interface_is_an_incompatible_world() {
     for name in [
@@ -74,12 +74,32 @@ fn a_component_importing_a_model_interface_is_an_incompatible_world() {
     ] {
         let bytes = format!(r#"(component (import "{name}" (instance)))"#).into_bytes();
         assert_eq!(
-            compile_check(bytes.clone()),
+            compile_check(bytes.clone(), ServedImports::default()),
             Err(CompileFailure::IncompatibleWorld(name.into()))
         );
         let (code, stderr) = runner_exit(&bytes);
         assert_eq!(code, 2, "{stderr}");
         assert!(stderr.contains(name), "{stderr}");
+    }
+    // Declared, each is served on its own; the other one and another major still are not.
+    let served = |inference, tool_call| ServedImports {
+        inference,
+        tool_call,
+    };
+    let component =
+        |name: &str| format!(r#"(component (import "{name}" (instance)))"#).into_bytes();
+    for (name, served, accepted) in [
+        ("maos:spirit/inference@2.5.0", served(true, false), true),
+        ("maos:spirit/tool-call@2.5.0", served(false, true), true),
+        ("maos:spirit/inference@2.5.0", served(false, true), false),
+        ("maos:spirit/tool-call@2.5.0", served(true, false), false),
+        ("maos:spirit/inference@3.0.0", served(true, true), false),
+    ] {
+        assert_eq!(
+            compile_check(component(name), served).is_ok(),
+            accepted,
+            "{name}"
+        );
     }
     // The interfaces 2.4.0 guests import stay admitted at the new minor.
     for name in [
@@ -88,7 +108,11 @@ fn a_component_importing_a_model_interface_is_an_incompatible_world() {
         "maos:spirit/skills@2.5.0",
     ] {
         let bytes = format!(r#"(component (import "{name}" (instance)))"#).into_bytes();
-        assert_eq!(compile_check(bytes), Ok(()), "{name}");
+        assert_eq!(
+            compile_check(bytes, ServedImports::default()),
+            Ok(()),
+            "{name}"
+        );
     }
 }
 

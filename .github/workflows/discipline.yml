@@ -2041,7 +2041,7 @@ jobs:
         run: |
           set -euo pipefail
           cargo build --locked -p maos-bin --bin maos
-          cargo run --locked -p xtask -- build-test-fixtures --only forbidden-syscall-probe,escape-forbidden-syscall-probe,maos-wasm-runner,maos-wasm-runner-fault-inject,echo_spirit.wasm,routed_relay.wasm,recall_probe.wasm,lifecycle_probe.wasm,compat_echo_2_0.wasm,equiv-native-twin,maosctl,worker-cli-fixture,maos-spirit
+          cargo run --locked -p xtask -- build-test-fixtures --only forbidden-syscall-probe,escape-forbidden-syscall-probe,maos-wasm-runner,maos-wasm-runner-fault-inject,echo_spirit.wasm,routed_relay.wasm,recall_probe.wasm,lifecycle_probe.wasm,agent_probe.wasm,compat_echo_2_0.wasm,equiv-native-twin,maosctl,worker-cli-fixture,maos-spirit
           mkdir -p target/tmp
           rustc --edition=2021 -C opt-level=1 --crate-name cgroup_ceiling_fixture \
             crates/maos-kernel-core/tests/fixtures/native/cgroup_ceiling.rs \
@@ -4998,7 +4998,7 @@ jobs:
         with:
           tool: wasm-tools@1.259.0
       - name: Build every fixture for the maos-bin whole-package leg
-        run: cargo run --locked -p xtask -- build-test-fixtures --only maosctl,maos-registry-server,maos-spirit,worker-cli-fixture,maos-crypto-recording,forbidden-syscall-probe,escape-forbidden-syscall-probe,maos-wasm-runner,maos-wasm-runner-fault-inject,echo_spirit.wasm,routed_relay.wasm,recall_probe.wasm,lifecycle_probe.wasm,compat_echo_2_0.wasm,equiv-native-twin
+        run: cargo run --locked -p xtask -- build-test-fixtures --only maosctl,maos-registry-server,maos-spirit,worker-cli-fixture,maos-crypto-recording,forbidden-syscall-probe,escape-forbidden-syscall-probe,maos-wasm-runner,maos-wasm-runner-fault-inject,echo_spirit.wasm,routed_relay.wasm,recall_probe.wasm,lifecycle_probe.wasm,agent_probe.wasm,compat_echo_2_0.wasm,equiv-native-twin
       # Operator ruling 2026-09-24: the DEDICATED CI-only evidence audit key.
       # Without it the required `reza-three-team-three-region-journey` leg is
       # ABSENT (xtask/src/check_multi_tenant_loom.rs:192) and this gate — and

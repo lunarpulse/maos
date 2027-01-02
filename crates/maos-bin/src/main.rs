@@ -4828,6 +4828,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     // Story 24.6 — EVERY driver sits behind the budget gate (an unguarded driver would be a
     // billable path outside the bound).
+    // Story 38.8 — a WASM guest's inference is guarded per attempt, over the same drivers.
+    #[cfg(feature = "wasm-host")]
+    let import_drivers = maos_bin::guest_imports::import_drivers(&inference_mode, &providers_map);
     if let Some(control) = &budget_control {
         maos_bin::budget_control::guard_providers(&mut providers_map, control);
     }
@@ -5251,6 +5254,39 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 .map(|entry| std::path::PathBuf::from(entry.manifest)),
         );
     }
+    // Story 38.8 — what serves the model imports of every WASM Spirit this root runs. Only a Host file names tools;
+    // a boot without one offers none.
+    #[cfg(feature = "wasm-host")]
+    let guest_imports = {
+        let grants = host_boot
+            .as_ref()
+            .map(|(config, _)| config.foreign_grants().clone())
+            .unwrap_or_default();
+        let tools = maos_bin::mcp_live::tool_clients(
+            &grants.tool_servers(),
+            &outbound_declarations,
+            secret_store.as_ref(),
+            &oauth_secrets,
+            &|name| std::env::var_os(name),
+        )
+        .map_err(|error| format!("[host.foreign_tools]: {error}"))?;
+        Arc::new(maos_bin::guest_imports::HostImports {
+            drivers: import_drivers,
+            control: budget_control.clone(),
+            rate_limiter: inference_mode
+                .uses_rate_limiter()
+                .then(|| Arc::clone(&rate_limiter)),
+            grants,
+            tools,
+            capability: Arc::downgrade(&capability),
+            security: Arc::downgrade(&security),
+            halts: Arc::clone(&halt_registry),
+            log: Arc::clone(&transparency_log),
+            telemetry: Arc::clone(&telemetry),
+            in_flight: Default::default(),
+            seq: std::sync::atomic::AtomicU64::new(1),
+        })
+    };
     // Story 20-9 — builds what a spawned session's dependencies hang on, for every root that
     // arms swap handles. It only borrows: the handles that keep the result are owned by the
     // supervisor, so no composition-root local outlives the audit drain through it.
@@ -5272,6 +5308,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             enterprise_pdp_runtime.clone(),
             wasm_skill.clone(),
         );
+        let imports = Arc::clone(&guest_imports);
         Arc::new(move |supervisor| maos_bin::spirit_session::SessionDeps {
             supervisor,
             capability: Arc::clone(&capability),
@@ -5284,6 +5321,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             enterprise: enterprise.clone(),
             pdp: pdp.clone(),
             skill: skill.clone(),
+            imports: Some(Arc::clone(&imports)),
         })
     };
     #[allow(unused_mut)]
@@ -5626,6 +5664,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                     enterprise: enterprise_runtime.clone(),
                     pdp: enterprise_pdp_runtime.clone(),
                     skill: wasm_skill.clone(),
+                    imports: Some(Arc::clone(&guest_imports)),
                 }),
         )
         .await,
@@ -8126,6 +8165,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             maos_bin::admission::check_gated_pins(&gated, provider_catalog.get())
                 .map_err(|refusal| refusal.to_string())?;
             let wasm = gated.class_section.forms == ["wasm-component"];
+            #[cfg(feature = "wasm-host")]
+            gated
+                .bind_guest_imports(&guest_imports.grants)
+                .map_err(|refusal| format!("maos run: {refusal}"))?;
             if !wasm {
                 gated.require_in_process("standalone native manifest without a launch binding")?;
             }
@@ -8630,6 +8673,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                                 enterprise: enterprise_runtime.clone(),
                                 pdp: enterprise_pdp_runtime.clone(),
                                 skill: wasm_skill.clone(),
+                                imports: Some(Arc::clone(&guest_imports)),
                             },
                             admitted,
                             core,

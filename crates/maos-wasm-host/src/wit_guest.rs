@@ -26,6 +26,21 @@ pub mod lifecycle {
     });
 }
 
+/// The two interfaces only `spirit-agent` imports (Story 38.8). Its exports are those of `spirit`, so the guest is
+/// driven through the first world's bindings and only the import types come from here.
+pub mod agent {
+    wasmtime::component::bindgen!({
+        path: "../../wit/spirit.wit",
+        world: "spirit-agent",
+        with: {
+            "maos:spirit/frames": super::maos::spirit::frames,
+            "maos:spirit/recall": super::maos::spirit::recall,
+            "maos:spirit/context": super::maos::spirit::context,
+            "maos:spirit/skills": super::maos::spirit::skills,
+        },
+    });
+}
+
 /// The 2.0/2.1 export schema has closed enums predating ADR-016. Import semver
 /// compatibility alone cannot widen those guest-consumed export parameters.
 pub mod legacy {

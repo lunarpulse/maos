@@ -414,6 +414,12 @@ impl BudgetControl {
     /// A retriable `503` refusal carrying a stable code; the driver must not be called.
     #[cfg(feature = "network")]
     pub fn reserve(&self, prepared: Prepared) -> Result<Attempt, ProviderError> {
+        self.reserve_within(prepared, false)
+    }
+
+    /// [`Self::reserve`]; `within` also refuses a reservation that what is spent and reserved leaves no room for.
+    #[cfg(feature = "network")]
+    fn reserve_within(&self, prepared: Prepared, within: bool) -> Result<Attempt, ProviderError> {
         let Prepared {
             pid,
             spirit,
@@ -423,7 +429,7 @@ impl BudgetControl {
             liability,
         } = prepared;
         let id = self
-            .admit_locked(&spirit, pid, initial, liability, attempt_id)
+            .admit_locked(&spirit, pid, initial, liability, within, attempt_id)
             .map_err(refused)?;
         Ok(Attempt {
             id,
@@ -446,6 +452,7 @@ impl BudgetControl {
         pid: u32,
         initial: u64,
         liability: u64,
+        within: bool,
         mint: impl FnOnce() -> Result<String, &'static str>,
     ) -> Result<String, &'static str> {
         let mut core = self.lock();
@@ -466,9 +473,20 @@ impl BudgetControl {
         if epoch.outstanding >= self.policy.max_outstanding {
             return Err("budget_outstanding");
         }
-        self.log
+        let (limit, _) = self
+            .log
             .budget_limit(spirit, &window, initial)
             .map_err(|_| "budget_unavailable")?;
+        if within {
+            // Every other reservation of the subject is made under the same lock.
+            let spend = self
+                .log
+                .budget_spend(spirit, &window)
+                .map_err(|_| "budget_unavailable")?;
+            if spend + u128::from(liability) > u128::from(limit) * 1_000 {
+                return Err("budget_exhausted");
+            }
+        }
         let id = mint()?;
         self.log
             .budget_reserve(&id, spirit, &window, pid, self.boot_id, liability)
@@ -502,7 +520,14 @@ impl BudgetControl {
         if initial == 0 {
             return Err(CODE_ZERO);
         }
-        self.admit_locked(subject, pid, initial, liability, || Ok(id.to_owned()))?;
+        self.admit_locked(
+            subject,
+            pid,
+            initial,
+            liability,
+            false,
+            || Ok(id.to_owned()),
+        )?;
         Ok(EgressReservation {
             id: id.to_owned(),
             subject: subject.to_owned(),
@@ -564,6 +589,18 @@ impl BudgetControl {
     pub fn settle(&self, attempt: Attempt, result: &Result<InferenceResponse, ProviderError>) {
         let usage = result.as_ref().ok().map(|resp| &resp.usage);
         self.settle_usage(attempt, usage);
+    }
+
+    /// Settle an attempt that never left at nothing.
+    #[cfg(feature = "network")]
+    fn release(&self, attempt: Attempt) {
+        self.settle_usage(
+            attempt,
+            Some(&maos_domain::ports::inference::TokenUsage {
+                input_tokens: 0,
+                output_tokens: 0,
+            }),
+        );
     }
 
     /// Settle an attempt at the usage of a validated reply (`None`: the reservation stays charged).
@@ -784,13 +821,41 @@ pub struct GuardedProvider {
     id: String,
     inner: Arc<dyn Provider>,
     control: Arc<BudgetControl>,
+    /// Set on a guest import's driver (Story 38.8).
+    import: Option<ImportRefusal>,
 }
 
+/// Where the guard leaves the code of an import attempt it refused: the error type it answers with cannot be told
+/// from a provider's own 503.
 #[cfg(feature = "network")]
-impl Provider for GuardedProvider {
-    fn complete(&self, req: &InferenceRequest) -> Result<InferenceResponse, ProviderError> {
+pub type ImportRefusal = Arc<OnceLock<String>>;
+
+#[cfg(feature = "network")]
+impl GuardedProvider {
+    /// The driver of ONE guest import attempt. Beyond the router's rules it refuses `budget_exhausted` when the
+    /// reservation does not fit in what is left, so concurrent imports cannot overspend.
+    #[must_use]
+    pub fn for_import(
+        id: &str,
+        inner: Arc<dyn Provider>,
+        control: Arc<BudgetControl>,
+        refusal: ImportRefusal,
+    ) -> Self {
+        Self {
+            id: id.to_owned(),
+            inner,
+            control,
+            import: Some(refusal),
+        }
+    }
+
+    /// Everything before the driver; `None` when the attempt is not metered.
+    fn admit(
+        &self,
+        req: &InferenceRequest,
+    ) -> Result<Option<(Attempt, InferenceRequest, String)>, ProviderError> {
         let Some(resolved) = self.control.resolve(&self.id, req)? else {
-            return self.inner.complete(req);
+            return Ok(None);
         };
         // The driver is called with the model the attempt will be priced as.
         let mut pinned = req.clone();
@@ -808,8 +873,29 @@ impl Provider for GuardedProvider {
             self.inner.check_intent(&pinned)?;
             prepared
         };
-        let attempt = self.control.reserve(prepared)?;
+        let attempt = self
+            .control
+            .reserve_within(prepared, self.import.is_some())?;
         self.control.before_dispatch(&attempt)?;
+        Ok(Some((attempt, pinned, resolved_model)))
+    }
+}
+
+#[cfg(feature = "network")]
+impl Provider for GuardedProvider {
+    fn complete(&self, req: &InferenceRequest) -> Result<InferenceResponse, ProviderError> {
+        let (attempt, mut pinned, resolved_model) = match self.admit(req) {
+            Ok(Some(admitted)) => admitted,
+            Ok(None) => return self.inner.complete(req),
+            Err(error) => {
+                if let (Some(refusal), ProviderError::ProviderRejected { body, .. }) =
+                    (&self.import, &error)
+                {
+                    let _ = refusal.set(body.clone());
+                }
+                return Err(error);
+            }
+        };
         // A caller that asked for the observation gets a private slot for THIS dispatch, so
         // what is settled is what this attempt's reply published and never an earlier
         // exchange's receipt left in a shared slot. The caller's slot is filled afterwards.
@@ -828,6 +914,10 @@ impl Provider for GuardedProvider {
         // its reservation.
         let priced = resolved_model.as_str();
         match seen {
+            // An import's call that never left: the driver that says `Unconfigured` sent nothing.
+            None if self.import.is_some() && matches!(result, Err(ProviderError::Unconfigured)) => {
+                self.control.release(attempt);
+            }
             Some(seen)
                 if seen.requested_model != priced
                     || seen.returned_model.as_deref() != Some(priced) =>
@@ -874,6 +964,7 @@ pub fn guard_providers(
             id: id.clone(),
             inner: Arc::clone(driver),
             control: Arc::clone(control),
+            import: None,
         });
     }
 }

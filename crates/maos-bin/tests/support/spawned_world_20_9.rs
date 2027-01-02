@@ -204,6 +204,8 @@ pub struct World {
     pub staged: SuccessorManifestSlot,
     pub collector: maos_iac::adapter::mailbox::SpiritMailboxHandle,
     pub cancel: CancellationToken,
+    /// What serves the model imports of sessions started after it is set (Story 38.8).
+    pub imports: Arc<std::sync::OnceLock<Arc<maos_bin::guest_imports::HostImports>>>,
     seen: usize,
     root: Option<maos_bin::supervision::RootSupervision>,
     consolidation: Option<ConsolidationWatchdog>,
@@ -342,6 +344,8 @@ impl World {
             .spawn(cancel.child_token());
             ConsolidationWatchdog::spawn(&pump, ConsolidationCadence::from_env())
         });
+        let imports: Arc<std::sync::OnceLock<Arc<maos_bin::guest_imports::HostImports>>> =
+            Arc::default();
         let session: Arc<
             dyn Fn(Arc<maos_bin::supervision::WorkerSupervisor>) -> SessionDeps + Send + Sync,
         > = {
@@ -352,6 +356,7 @@ impl World {
             );
             let (tl, journal, lookup) =
                 (Arc::clone(&tl), Arc::clone(&journal), Arc::clone(&lookup));
+            let imports = Arc::clone(&imports);
             Arc::new(move |supervisor| SessionDeps {
                 supervisor,
                 capability: Arc::clone(&capability),
@@ -366,6 +371,7 @@ impl World {
                 enterprise: None,
                 pdp: None,
                 skill: None,
+                imports: imports.get().cloned(),
             })
         };
         let handles = Arc::new(SwapHandles {
@@ -474,6 +480,7 @@ impl World {
             staged,
             collector,
             cancel,
+            imports,
             seen: 0,
             root: Some(root),
             consolidation,
@@ -538,7 +545,10 @@ impl World {
         wait_ready: bool,
     ) -> Running {
         let text = std::fs::read_to_string(manifest_path).unwrap();
-        let gated = gate_manifest(&text, &|_| false).unwrap();
+        let mut gated = gate_manifest(&text, &|_| false).unwrap();
+        if let Some(imports) = self.imports.get() {
+            gated.bind_guest_imports(&imports.grants).unwrap();
+        }
         let mut launch =
             manifest_launch(&*self.handles.host, &gated, manifest_path, false).unwrap();
         if let Some(turn_budget) = turn_budget {

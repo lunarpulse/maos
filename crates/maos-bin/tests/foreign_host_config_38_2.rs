@@ -185,7 +185,15 @@ fn a_bad_name_mode_key_or_cost_is_refused() {
             "[host.foreign_tools]\necho = { cost = \"cheap\" }\n".to_owned(),
             "host.foreign_tools",
         ),
-        ("[host.foreign_tools]\necho = {}\n".to_owned(), "cost"),
+        (
+            "[host.foreign_tools]\necho = { cost = \"free\", server = \"web\" }\n".to_owned(),
+            "server and tool are given together",
+        ),
+        (
+            "[host.foreign_tools]\necho = { cost = \"free\", server = \"mine\", tool = \"echo\" }\n"
+                .to_owned(),
+            "server is one of",
+        ),
     ] {
         refused(host.load(&body), "host_config_foreign", says);
     }

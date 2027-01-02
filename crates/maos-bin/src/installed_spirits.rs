@@ -98,6 +98,14 @@ impl InstalledSpirits {
         #[cfg(not(feature = "wasm-host"))]
         let _ = (shell, directed);
         let mut result = Self::default();
+        let no_grants = crate::foreign::config::ForeignGrants::default();
+        #[cfg(feature = "wasm-host")]
+        let grants = session_deps
+            .as_ref()
+            .and_then(|deps| deps.imports.as_ref())
+            .map_or(&no_grants, |imports| &imports.grants);
+        #[cfg(not(feature = "wasm-host"))]
+        let grants = &no_grants;
         let archive_root = maos_audit::default_archive_dir();
         let holds = GateHolds(deps.quarantine);
         let yanks = LogYanks::read(deps.transparency_log);
@@ -123,6 +131,7 @@ impl InstalledSpirits {
             revocations,
             compile,
             foreign,
+            grants,
         };
         for (name, path) in manifests {
             let member = Member {

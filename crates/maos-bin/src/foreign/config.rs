@@ -136,7 +136,22 @@ pub struct ForeignGrants {
     roots: BTreeMap<String, FsRoot>,
     /// The protected paths the roots were judged against at load, the Host file among them.
     protected: Vec<PathBuf>,
-    free_tools: BTreeSet<String>,
+    tools: BTreeMap<String, ToolGrant>,
+}
+
+/// One entry of `[host.foreign_tools]`.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ToolGrant {
+    /// `cost = "free"`. An entry without a cost classifies nothing: its tool is refused as unpriced.
+    pub free: bool,
+    /// The Host's MCP server and its tool that serve a WASM guest's call of this name (Story 38.8).
+    pub route: Option<ToolRoute>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ToolRoute {
+    pub server: String,
+    pub tool: String,
 }
 
 #[derive(Deserialize)]
@@ -156,7 +171,12 @@ enum Mode {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ToolEntry {
-    cost: Cost,
+    #[serde(default)]
+    cost: Option<Cost>,
+    #[serde(default)]
+    server: Option<String>,
+    #[serde(default)]
+    tool: Option<String>,
 }
 
 /// The one class this epic can prove: a tool that costs nothing.
@@ -165,6 +185,18 @@ struct ToolEntry {
 enum Cost {
     Free,
 }
+
+/// The MCP servers a Host can be configured for (`MAOS_MCP_<SERVER>_URI`).
+pub const MCP_SERVERS: [&str; 8] = [
+    "calendar",
+    "slack",
+    "linear",
+    "figma",
+    "web",
+    "arxiv",
+    "github",
+    "citation-graph",
+];
 
 /// Every path a root may not equal, contain or lie inside: the system paths, the credential locations of the
 /// user's home and `held`, the directories and files this Host keeps its own state in.
@@ -307,10 +339,32 @@ impl ForeignGrants {
             if !maos_manifest::is_tool_name(&name) {
                 return Err(format!("{key}: a tool name is [a-z0-9_.-]{{1,64}}"));
             }
-            let ToolEntry { cost: Cost::Free } = table
+            let ToolEntry { cost, server, tool } = table
                 .try_into()
                 .map_err(|error| format!("{key}: {}", crate::toml_reason::value(&error)))?;
-            grants.free_tools.insert(name);
+            let route = match (server, tool) {
+                (None, None) => None,
+                (Some(server), Some(tool)) => {
+                    if !MCP_SERVERS.contains(&server.as_str()) {
+                        return Err(format!(
+                            "{key}: server is one of {}",
+                            MCP_SERVERS.join(", ")
+                        ));
+                    }
+                    if tool.trim().is_empty() || tool.chars().any(char::is_control) {
+                        return Err(format!("{key}: tool names the server's own tool"));
+                    }
+                    Some(ToolRoute { server, tool })
+                }
+                _ => return Err(format!("{key}: server and tool are given together")),
+            };
+            grants.tools.insert(
+                name,
+                ToolGrant {
+                    free: matches!(cost, Some(Cost::Free)),
+                    route,
+                },
+            );
         }
         Ok(grants)
     }
@@ -330,7 +384,24 @@ impl ForeignGrants {
     /// Whether the operator classified `name` as costing nothing.
     #[must_use]
     pub fn is_free_tool(&self, name: &str) -> bool {
-        self.free_tools.contains(name)
+        self.tools.get(name).is_some_and(|grant| grant.free)
+    }
+
+    /// The MCP server and tool behind `name`, when the operator named them.
+    #[must_use]
+    pub fn tool_route(&self, name: &str) -> Option<&ToolRoute> {
+        self.tools.get(name)?.route.as_ref()
+    }
+
+    /// Every server a free tool is served by.
+    #[must_use]
+    pub fn tool_servers(&self) -> BTreeSet<&str> {
+        self.tools
+            .values()
+            .filter(|grant| grant.free)
+            .filter_map(|grant| grant.route.as_ref())
+            .map(|route| route.server.as_str())
+            .collect()
     }
 }
 

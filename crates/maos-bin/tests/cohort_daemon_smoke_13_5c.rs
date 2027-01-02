@@ -959,7 +959,7 @@ fn composition_root_does_not_seed_manifest_scopes() {
     // Epic 35 — 83 → 99: sixteen new files join the roster (listed at its end).
     // Story 43.9 — 107 → 108: `verify_intake.rs` joins it (the hole 6 and 7 claim legs).
     // Ring the doorbell, do not widen the wall.
-    const SCANNED_SOURCE_FILES: [(&str, &str); 116] = [
+    const SCANNED_SOURCE_FILES: [(&str, &str); 117] = [
         ("main.rs", include_str!("../src/main.rs")),
         ("verify_intake.rs", include_str!("../src/verify_intake.rs")),
         ("workflow.rs", include_str!("../src/workflow.rs")),
@@ -1321,6 +1321,8 @@ fn composition_root_does_not_seed_manifest_scopes() {
             include_str!("../src/provider_catalog.rs"),
         ),
         ("provider_kind.rs", include_str!("../src/provider_kind.rs")),
+        // Story 38.8; holds no `manifest_scopes`.
+        ("guest_imports.rs", include_str!("../src/guest_imports.rs")),
         (
             "publisher_trust.rs",
             include_str!("../src/publisher_trust.rs"),
