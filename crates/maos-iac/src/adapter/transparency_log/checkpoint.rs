@@ -231,6 +231,8 @@ pub(super) struct CheckpointRuntime {
     write_probe: Mutex<Vec<(u64, u64)>>,
     /// The export-ask queue of each witness worker (story 37.4).
     pub(super) witnesses: Mutex<Vec<super::witness::Mailbox>>,
+    /// The witnesses this process is configured with, and the verifier of their lines (story 37.12).
+    pub(super) witness_config: Mutex<Option<Arc<super::witness::WitnessConfig>>>,
 }
 
 /// What the cycle's writes cost the appenders: for each window's write, how long it waited for

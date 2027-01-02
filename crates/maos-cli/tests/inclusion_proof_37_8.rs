@@ -102,6 +102,10 @@ fn a_row_proves_into_a_signed_head_and_into_a_witnessed_one() {
         url: "https://w.example/log".to_owned(),
         interval_secs: 300,
     };
+    rig.tl.set_witnesses(
+        vec![config.clone()],
+        std::sync::Arc::new(maos_audit::cosignature::CosignatureVerifier),
+    );
     let request = rig.tl.witness_request(NAME, None).expect("request");
     let note = &request[request.find("\n\n").expect("blank") + 2..];
     let seen = checkpoint_of(note).expect("note");

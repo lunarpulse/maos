@@ -16,7 +16,7 @@ use maos_audit::cosignature::CosignatureVerifier;
 use maos_audit::host_signer::{pins_from_state, HostEvidenceSigner};
 use maos_audit::signature::SignaturePolicy;
 use maos_audit::trust_file::TrustFile;
-use maos_bin::witness_host::{refuse_self, refuse_urls};
+use maos_bin::witness_host::refuse_urls;
 use maos_cli::audit_rotation::DaemonSealer;
 use maos_domain::invariants::i3::FrameOrigin;
 use maos_domain::outbound_declaration::Declarations;
@@ -24,7 +24,7 @@ use maos_iac::adapter::transparency_log::{
     EvidenceMode, EvidenceStart, ExportError, ExportOutcome, ExportRequest, ExportedWitness,
     FrameKind, Stop, TransparencyLogAdapter,
 };
-use maos_tlog::exchange::{NoReply, Reply, Transport, Witness};
+use maos_tlog::exchange::{refuse_self, NoReply, Reply, Transport, Witness};
 use maos_tlog::signer::Signer;
 use maos_tlog::witness::{
     checkpoint_of, ed25519_message, CosignatureType, SignatureLine, WitnessKey,
@@ -39,6 +39,8 @@ struct Rig {
     db: PathBuf,
     tl: Arc<TransparencyLogAdapter>,
     signer: Arc<HostEvidenceSigner>,
+    /// The witnesses the Host is configured with.
+    witnesses: std::cell::RefCell<Vec<Witness>>,
 }
 
 impl Rig {
@@ -63,7 +65,15 @@ impl Rig {
             db,
             tl,
             signer,
+            witnesses: std::cell::RefCell::new(Vec::new()),
         }
+    }
+
+    /// The configuration the Host keeps: what counts as a witness in status, export and inclusion proof.
+    fn configure(&self, witnesses: Vec<Witness>) {
+        self.tl
+            .set_witnesses(witnesses.clone(), Arc::new(CosignatureVerifier));
+        *self.witnesses.borrow_mut() = witnesses;
     }
 
     /// `count` rows, the frame ids returned.
@@ -168,6 +178,8 @@ struct Cosigner {
     name: String,
     delay: Duration,
     posts: Arc<AtomicUsize>,
+    /// Runs when a POST arrives, before it is answered.
+    on_post: Option<Box<dyn Fn(usize) + Send>>,
 }
 
 fn key_of(name: &str) -> (SigningKey, WitnessKey) {
@@ -182,7 +194,10 @@ fn key_of(name: &str) -> (SigningKey, WitnessKey) {
 
 impl Transport for Cosigner {
     fn post(&mut self, _url: &str, body: &[u8]) -> Result<Reply, NoReply> {
-        self.posts.fetch_add(1, Ordering::SeqCst);
+        let nth = self.posts.fetch_add(1, Ordering::SeqCst) + 1;
+        if let Some(hook) = &self.on_post {
+            hook(nth);
+        }
         std::thread::sleep(self.delay);
         let body = std::str::from_utf8(body).expect("utf-8");
         let note = &body[body.find("\n\n").expect("the blank line") + 2..];
@@ -214,6 +229,17 @@ fn worker(
     export_wait: Duration,
     shutdown: &Arc<AtomicBool>,
 ) -> Arc<AtomicUsize> {
+    worker_with(rig, name, delay, export_wait, shutdown, None)
+}
+
+fn worker_with(
+    rig: &Rig,
+    name: &str,
+    delay: Duration,
+    export_wait: Duration,
+    shutdown: &Arc<AtomicBool>,
+    on_post: Option<Box<dyn Fn(usize) + Send>>,
+) -> Arc<AtomicUsize> {
     let posts = Arc::new(AtomicUsize::new(0));
     let (key, public) = key_of(name);
     let config = Witness {
@@ -227,7 +253,11 @@ fn worker(
         name: name.to_owned(),
         delay,
         posts: Arc::clone(&posts),
+        on_post,
     };
+    let mut all = rig.witnesses.borrow().clone();
+    all.push(config.clone());
+    rig.configure(all);
     let asks = rig.tl.witness_mailbox(name, export_wait);
     let (tl, shutdown) = (Arc::clone(&rig.tl), Arc::clone(shutdown));
     std::thread::spawn(move || {
@@ -419,4 +449,283 @@ fn a_witness_that_is_this_host_is_refused() {
         Some(&origin)
     )
     .is_ok());
+}
+
+/// The newest stored head's note.
+fn newest_note(rig: &Rig) -> String {
+    let conn = open_log_connection(&rig.db, LogRole::ReadOnly).expect("reader");
+    conn.query_row(
+        "SELECT note FROM tlog_checkpoint ORDER BY size DESC LIMIT 1",
+        [],
+        |r| r.get(0),
+    )
+    .expect("a head")
+}
+
+#[test]
+fn an_export_reports_cosigned_only_for_the_head_that_was_posted() {
+    let rig = Rig::new();
+    rig.start();
+    rig.settle();
+    rig.append(5);
+    rig.settle();
+    let shutdown = Arc::new(AtomicBool::new(false));
+    let posts = worker(
+        &rig,
+        "w.example/slow",
+        Duration::from_secs(2),
+        Duration::from_secs(20),
+        &shutdown,
+    );
+    until("the first request", || posts.load(Ordering::SeqCst) == 1);
+    // A new head is signed while that POST is out.
+    rig.append(5);
+    rig.settle();
+    let outcome = rig
+        .export_checked(&rig.dir.path().join("bundle"), &rig.signer)
+        .expect("export");
+    let slow = named(&outcome, "w.example/slow");
+    // Whatever the label says is true of the exported head: its note carries the line, and the witness was
+    // asked for that head within the wait.
+    assert_eq!(
+        (slow.on_head, slow.answer.as_deref()),
+        (true, Some("cosigned"))
+    );
+    assert_eq!(
+        posts.load(Ordering::SeqCst),
+        2,
+        "the old head, then the new"
+    );
+    assert!(newest_note(&rig).contains("w.example/slow"));
+    shutdown.store(true, Ordering::SeqCst);
+}
+
+#[test]
+fn a_witness_that_answers_after_the_wait_is_not_reported_cosigned() {
+    let rig = Rig::new();
+    rig.start();
+    rig.settle();
+    rig.append(5);
+    rig.settle();
+    let shutdown = Arc::new(AtomicBool::new(false));
+    // Each POST takes 2 s and the export waits 1 s: the first request, for an earlier head, is out when the
+    // export asks, and the head the export carries is not posted in time.
+    let posts = worker(
+        &rig,
+        "w.example/late",
+        Duration::from_secs(2),
+        Duration::from_secs(1),
+        &shutdown,
+    );
+    until("the first request", || posts.load(Ordering::SeqCst) == 1);
+    rig.append(5);
+    rig.settle();
+    let outcome = rig
+        .export_checked(&rig.dir.path().join("bundle"), &rig.signer)
+        .expect("export");
+    let late = named(&outcome, "w.example/late");
+    assert_eq!(
+        (late.on_head, late.answer.as_deref()),
+        (false, Some("no answer"))
+    );
+    assert_eq!(
+        maos_cli::evidence::export_report(&outcome)["witness"],
+        "not externally witnessed"
+    );
+    shutdown.store(true, Ordering::SeqCst);
+}
+
+#[test]
+fn a_line_nobody_verified_is_not_a_witness_and_a_removed_witness_is_not_current() {
+    let rig = Rig::new();
+    rig.start();
+    rig.settle();
+    rig.append(5);
+    rig.settle();
+    let name = "w.example/w1";
+    let (_, public) = key_of(name);
+    let config = Witness {
+        name: name.to_owned(),
+        keys: vec![public.clone()],
+        url: "http://127.0.0.1:1".to_owned(),
+        interval_secs: 3600,
+    };
+    rig.configure(vec![config]);
+    // What a resume from an operator's note stores: a line under the witness's name with a made-up signature.
+    let mut payload = public.key_id().to_vec();
+    payload.extend_from_slice(&1u64.to_be_bytes());
+    payload.extend_from_slice(&[0x55; 64]);
+    let forged = SignatureLine {
+        name: name.to_owned(),
+        payload,
+    }
+    .encode();
+    let writer = open_log_connection(&rig.db, LogRole::Segment).expect("writer");
+    writer
+        .execute(
+            "UPDATE tlog_checkpoint SET note = note || ?1 WHERE size = (SELECT max(size) FROM tlog_checkpoint)",
+            [&forged],
+        )
+        .expect("note");
+    let (status, _) = rig.tl.witness_status().expect("status");
+    assert_eq!(status["witness_status"], "not externally witnessed");
+    assert_eq!(status["witnesses"][0]["on_newest_head"], false);
+    let outcome = rig
+        .export_checked(&rig.dir.path().join("bundle"), &rig.signer)
+        .expect("export");
+    assert!(outcome.witnesses.iter().all(|w| !w.on_head));
+    assert_eq!(
+        maos_cli::evidence::export_report(&outcome)["witness"],
+        "not externally witnessed"
+    );
+    let proof = rig
+        .tl
+        .inclusion_proof(maos_iac::adapter::transparency_log::RowSelector::InsertionId(1))
+        .expect("proof");
+    assert!(!proof.witnessed);
+
+    // The store still holds a row of the witness; the last one is removed from the configuration: nothing of it
+    // is current.
+    writer
+        .execute_batch(maos_tlog::witness_state::WITNESS_TABLE_SQL)
+        .expect("table");
+    maos_tlog::witness_state::register(&writer, name, &rig.witnesses.borrow()[0].vkeys(), 0)
+        .expect("row");
+    rig.configure(Vec::new());
+    let (status, lines) = rig.tl.witness_status().expect("status");
+    assert_eq!(status["witness_status"], "none_configured");
+    assert!(status["witnesses"].as_array().expect("list").is_empty());
+    assert!(lines.is_empty());
+    let outcome = rig
+        .export_checked(&rig.dir.path().join("bundle-2"), &rig.signer)
+        .expect("export");
+    assert!(outcome.witnesses.is_empty());
+}
+
+#[test]
+fn a_head_that_moves_after_the_refresh_is_posted_again_within_the_export_wait() {
+    let rig = Rig::new();
+    rig.start();
+    rig.settle();
+    rig.append(5);
+    rig.settle();
+    let shutdown = Arc::new(AtomicBool::new(false));
+    // The POST that the export's own ask causes (the second) signs a new head before it is answered: the head
+    // the export then reads is not the head that answer is about.
+    let tl = Arc::clone(&rig.tl);
+    let on_post = Box::new(move |nth: usize| {
+        if nth != 2 {
+            return;
+        }
+        for n in 0..5 {
+            let _ = tl.insert_frame_event(
+                FrameKind::TelemetryEvent,
+                7,
+                None,
+                "test.row",
+                format!("moved {n}").as_bytes(),
+                FrameOrigin::Kernel,
+            );
+        }
+        for _ in 0..20 {
+            tl.run_cycle(&|| false).expect("cycle");
+        }
+    });
+    let posts = worker_with(
+        &rig,
+        "w.example/moving",
+        Duration::ZERO,
+        Duration::from_secs(20),
+        &shutdown,
+        Some(on_post),
+    );
+    // The first attempt is finished, not only started: its line is stored. Then the worker is idle, and the
+    // export's ask (the second POST) cannot be answered by the attempt that was out.
+    until("the first attempt to finish", || {
+        let (status, _) = rig.tl.witness_status().expect("status");
+        !status["witnesses"][0]["cosigned_size"].is_null()
+    });
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(posts.load(Ordering::SeqCst), 1);
+    let started = Instant::now();
+    let outcome = rig
+        .export_checked(&rig.dir.path().join("bundle"), &rig.signer)
+        .expect("export");
+    assert!(started.elapsed() < Duration::from_secs(20));
+    let moving = named(&outcome, "w.example/moving");
+    assert_eq!(
+        (moving.on_head, moving.answer.as_deref()),
+        (true, Some("cosigned"))
+    );
+    assert_eq!(
+        posts.load(Ordering::SeqCst),
+        3,
+        "the old head, the ask, the new head"
+    );
+    assert!(newest_note(&rig).contains("w.example/moving"));
+    shutdown.store(true, Ordering::SeqCst);
+}
+
+fn configured_witness(name: &str) -> (SigningKey, Witness) {
+    let (key, public) = key_of(name);
+    let config = Witness {
+        name: name.to_owned(),
+        keys: vec![public],
+        url: "http://127.0.0.1:1".to_owned(),
+        interval_secs: 3600,
+    };
+    (key, config)
+}
+
+#[test]
+fn a_verified_line_with_no_row_counts_for_the_witness_in_status_and_export() {
+    let rig = Rig::new();
+    rig.start();
+    rig.settle();
+    rig.append(5);
+    rig.settle();
+    let name = "w.example/restored";
+    let (key, config) = configured_witness(name);
+    rig.configure(vec![config.clone()]);
+    // What `resume` leaves: the operator's note with a genuine line, and no `tlog_witness` row.
+    let note = newest_note(&rig);
+    let text = checkpoint_of(&note).expect("a note").text.to_owned();
+    let time = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .expect("clock")
+        .as_secs();
+    let mut payload = config.keys[0].key_id().to_vec();
+    payload.extend_from_slice(&time.to_be_bytes());
+    payload.extend_from_slice(&key.sign(&ed25519_message(time, &text)).to_bytes());
+    let line = SignatureLine {
+        name: name.to_owned(),
+        payload,
+    }
+    .encode();
+    let writer = open_log_connection(&rig.db, LogRole::Segment).expect("writer");
+    writer
+        .execute(
+            "UPDATE tlog_checkpoint SET note = note || ?1 WHERE size = (SELECT max(size) FROM tlog_checkpoint)",
+            [&line],
+        )
+        .expect("note");
+    let (status, _) = rig.tl.witness_status().expect("status");
+    assert_eq!(status["witness_status"], "externally witnessed");
+    assert_eq!(status["witnesses"][0]["witness"], name);
+    assert_eq!(status["witnesses"][0]["on_newest_head"], true);
+    let outcome = rig
+        .export_checked(&rig.dir.path().join("bundle"), &rig.signer)
+        .expect("export");
+    assert!(named(&outcome, name).on_head);
+}
+
+#[test]
+fn a_witness_on_a_log_that_was_never_activated_is_reported_never() {
+    let rig = Rig::new();
+    let (_, config) = configured_witness("w.example/early");
+    rig.configure(vec![config]);
+    let (status, _) = rig.tl.witness_status().expect("status");
+    assert_eq!(status["witness_status"], "not externally witnessed");
+    assert_eq!(status["witnesses"][0]["state"], "never");
+    assert_eq!(status["witnesses"][0]["on_newest_head"], false);
 }

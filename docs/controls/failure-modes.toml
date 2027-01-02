@@ -1233,6 +1233,9 @@ tests = [
 ]
 fault_injection = [
   "crates/maos-tlog/src/tests/witness.rs::resume_refuses_to_abandon_a_witnessed_head",
+  "crates/maos-tlog/src/tests/witness.rs::an_import_that_lands_while_resume_signs_is_not_abandoned",
+  "crates/maos-tlog/src/tests/witness.rs::a_smaller_cosignature_moves_neither_note_nor_pointer",
+  "crates/maos-tlog/src/tests/witness.rs::the_worker_and_the_import_attaching_at_once_leave_the_larger_head",
 ]
 holds = []
 owner = "E37"
@@ -1251,6 +1254,10 @@ tests = [
 ]
 fault_injection = [
   "crates/maos-tlog/tests/witness_scenarios.rs::the_frozen_scenarios_of_one_worker",
+  "crates/maos-bin/tests/witness_host_37_4.rs::a_line_nobody_verified_is_not_a_witness_and_a_removed_witness_is_not_current",
+  "crates/maos-bin/tests/witness_host_37_4.rs::an_export_reports_cosigned_only_for_the_head_that_was_posted",
+  "crates/maos-bin/tests/witness_host_37_4.rs::a_witness_that_answers_after_the_wait_is_not_reported_cosigned",
+  "crates/maos-bin/tests/witness_host_37_4.rs::a_head_that_moves_after_the_refresh_is_posted_again_within_the_export_wait",
 ]
 holds = []
 owner = "E37"
@@ -1302,6 +1309,14 @@ tests = [
 ]
 fault_injection = [
   "crates/maos-tlog/tests/witness_scenarios.rs::the_frozen_offline_scenarios",
+  "crates/maos-tlog/src/tests/witness.rs::a_line_imported_twice_is_stored_once_and_an_older_one_not_at_all",
+  "crates/maos-tlog/src/tests/witness.rs::a_line_that_does_not_verify_never_displaces_one_that_does",
+  "crates/maos-tlog/src/tests/witness.rs::a_refused_import_leaves_the_database_as_it_was",
+  "crates/maos-tlog/src/tests/witness.rs::a_head_the_store_does_not_hold_writes_nothing",
+  "crates/maos-tlog/src/tests/witness.rs::an_import_that_adds_nothing_leaves_the_state_of_the_worker_alone",
+  "crates/maos-cli/tests/witness_offline_37_5.rs::a_witness_keyed_with_the_host_key_is_refused_by_export_request_and_import",
+  "crates/maos-cli/tests/witness_offline_37_5.rs::a_witness_named_like_the_origin_is_refused_by_every_verb",
+  "crates/maos-cli/tests/witness_offline_37_5.rs::an_answer_imported_twice_adds_nothing_the_second_time_and_a_smaller_head_is_stale",
 ]
 holds = []
 owner = "E37"

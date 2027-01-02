@@ -5,7 +5,7 @@
 use rusqlite::{Connection, OptionalExtension};
 
 use crate::error::CycleError;
-use crate::exchange::{attach, Witness, Write};
+use crate::exchange::{store_cosigned, Stored, Witness, Write};
 use crate::note::origin_of;
 use crate::since::{advertised_head, StoredCheckpoint};
 use crate::state::read_state;
@@ -15,9 +15,7 @@ use crate::witness::{
     checkpoint_of, parse_answer, request_body, verify_cosignature, Answer, SignatureLine,
     SignatureVerifier, MAX_PROOF_LINES,
 };
-use crate::witness_state::{
-    proof_from, record_cosigned, register, witness, ProofFrom, WITNESS_TABLE_SQL,
-};
+use crate::witness_state::{proof_from, witness, ProofFrom};
 
 /// Why a file could not be written or an answer was not imported. Nothing was changed.
 #[derive(Debug)]
@@ -157,7 +155,9 @@ fn checkpoint_at(conn: &Connection, size: u64) -> Result<Option<StoredCheckpoint
 }
 
 /// Import the body of an answer of `config`: the lines that verify over the stored note are attached and the
-/// pointer moves as after a 200. Returns the lines that were added (none when they were there already).
+/// pointer moves as after a 200, through the same write as the worker's. Returns the lines that were stored
+/// by this import: none when they were there already or when the note holds a newer line of the key. An
+/// answer that is refused changes nothing.
 pub fn import(
     reader: &Connection,
     write: &mut Write<'_>,
@@ -167,8 +167,8 @@ pub fn import(
     verifier: &dyn SignatureVerifier,
     now_ns: i64,
 ) -> Result<Vec<String>, OfflineError> {
-    let size = match of {
-        AnswerFor::Size(size) => size,
+    let (size, request_root) = match of {
+        AnswerFor::Size(size) => (size, None),
         AnswerFor::Request(text) => {
             let note = text
                 .find("\n\n")
@@ -178,7 +178,7 @@ pub fn import(
             if note.origin != origin_of(&state.log_id) {
                 return Err(OfflineError::Origin);
             }
-            note.size
+            (note.size, Some(note.root))
         }
     };
     // A 409 body is one decimal size; anything else must be signature lines.
@@ -194,7 +194,9 @@ pub fn import(
         Ok(Answer::Cosigned(lines)) => lines,
         _ => return Err(OfflineError::NoValidLine),
     };
-    let head = checkpoint_at(reader, size)?.ok_or(OfflineError::UnknownSize(size))?;
+    let head = checkpoint_at(reader, size)?
+        .filter(|head| request_root.is_none_or(|root| head.root == root))
+        .ok_or(OfflineError::UnknownSize(size))?;
     if let Some((cosigned, _)) = witness(reader, &config.name)?.and_then(|row| row.cosigned) {
         if cosigned > size {
             return Err(OfflineError::Stale { size, cosigned });
@@ -211,37 +213,22 @@ pub fn import(
             Some((key, time, line))
         })
         .collect();
-    let Some(latest) = good.iter().map(|(_, time, _)| *time).max() else {
+    if good.is_empty() {
         return Err(OfflineError::NoValidLine);
-    };
-    let added: Vec<String> = good
-        .iter()
-        .map(|(_, _, line)| line.encode())
-        .filter(|encoded| !head.note.contains(encoded))
-        .collect();
-    let unix = i64::try_from(latest).unwrap_or(i64::MAX);
-    let mut attached = false;
+    }
+    // The pointer and the note are read again inside the write: another writer may have moved either.
+    let mut stored = None;
     write(&mut |conn| {
-        conn.execute_batch(WITNESS_TABLE_SQL)?;
-        register(conn, &config.name, &config.vkeys(), now_ns)?;
-        attached = attach(conn, head.size, &head.root, sent.text, &good)?;
-        if attached {
-            record_cosigned(
-                conn,
-                &config.name,
-                head.size,
-                &head.root,
-                unix,
-                None,
-                now_ns,
-            )?;
-        }
+        stored = Some(store_cosigned(
+            conn, config, verifier, &head, &sent, &good, None, true, now_ns,
+        )?);
         Ok(())
     })?;
-    if !attached {
-        return Err(OfflineError::UnknownSize(size));
+    match stored {
+        Some(Stored::Attached { added, .. }) => Ok(added),
+        Some(Stored::Stale { cosigned }) => Err(OfflineError::Stale { size, cosigned }),
+        _ => Err(OfflineError::UnknownSize(size)),
     }
-    Ok(added)
 }
 
 /// The signature lines of a note, for reading what an import added.

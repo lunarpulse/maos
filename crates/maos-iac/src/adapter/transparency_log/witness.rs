@@ -6,11 +6,15 @@
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{sync_channel, Receiver, RecvTimeoutError, SyncSender};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use maos_tlog::exchange::{attempt, next_wake, Ask, Attempt, Exchange, Transport, Witness};
+use maos_tlog::exchange::{
+    attempt, has_verified_line, next_wake, Ask, Attempt, Exchange, Transport, Witness,
+};
 use maos_tlog::offline::{self, AnswerFor, OfflineError};
 use maos_tlog::since::advertised_head;
+use maos_tlog::tree::Hash;
 use maos_tlog::witness::SignatureVerifier;
 use maos_tlog::witness_state::{register, witness, witnesses, WITNESS_TABLE_SQL};
 use maos_tlog::{read_state, CycleError, CycleHost, StoreLeaves};
@@ -40,13 +44,27 @@ pub(super) struct Mailbox {
     export_wait: Duration,
 }
 
-/// Whether `note` carries a signature line under `name`. Only verified witness lines are ever attached.
-pub(super) fn has_line(note: &str, name: &str) -> bool {
-    note.lines().any(|line| {
-        line.strip_prefix("\u{2014} ")
-            .and_then(|rest| rest.split_once(' '))
-            .is_some_and(|(signer, _)| signer == name)
-    })
+/// The witnesses this process is configured with, and the check of their lines. Whether a head is externally
+/// witnessed is decided here and nowhere else: a line counts when it verifies under a configured key over the
+/// head's own text. A signer name on a line counts for nothing.
+pub(super) struct WitnessConfig {
+    witnesses: Vec<Witness>,
+    verifier: Arc<dyn SignatureVerifier + Send + Sync>,
+}
+
+impl WitnessConfig {
+    fn carries(&self, note: &str, name: &str) -> bool {
+        self.witnesses
+            .iter()
+            .filter(|witness| witness.name == name)
+            .any(|witness| has_verified_line(note, witness, &*self.verifier))
+    }
+
+    fn carries_any(&self, note: &str) -> bool {
+        self.witnesses
+            .iter()
+            .any(|witness| has_verified_line(note, witness, &*self.verifier))
+    }
 }
 
 /// What an export learned from one witness within its wait.
@@ -57,10 +75,19 @@ pub struct WitnessRefresh {
     pub attempt: Option<Attempt>,
 }
 
+impl WitnessRefresh {
+    /// Whether the answer is about `head`: the head its last POST carried.
+    #[must_use]
+    pub fn is_for(&self, head: (u64, Hash)) -> bool {
+        self.attempt
+            .as_ref()
+            .is_some_and(|attempt| attempt.posted == Some(head))
+    }
+}
+
 /// The last attempt of a worker: an ask that arrived while it was out takes its answer.
 struct Done {
     finished: Instant,
-    head: Option<(u64, [u8; 32])>,
     attempt: Attempt,
 }
 
@@ -76,12 +103,67 @@ impl TransparencyLogAdapter {
         receive
     }
 
+    /// The witnesses this process holds: the ones a head can be externally witnessed by. Nothing else counts, in
+    /// the status, an export summary or an inclusion proof. Set at the Host's start and by an offline command.
+    pub fn set_witnesses(
+        &self,
+        witnesses: Vec<Witness>,
+        verifier: Arc<dyn SignatureVerifier + Send + Sync>,
+    ) {
+        *lock(&self.checkpoint_rt.witness_config) = Some(Arc::new(WitnessConfig {
+            witnesses,
+            verifier,
+        }));
+    }
+
+    fn witness_config(&self) -> Option<Arc<WitnessConfig>> {
+        lock(&self.checkpoint_rt.witness_config).clone()
+    }
+
+    /// The configured witnesses by name.
+    pub(super) fn configured_witnesses(&self) -> Vec<String> {
+        self.witness_config().map_or_else(Vec::new, |config| {
+            config.witnesses.iter().map(|w| w.name.clone()).collect()
+        })
+    }
+
+    /// Whether `note` carries a verified line of the configured witness `name`.
+    pub(super) fn carries_line_of(&self, note: &str, name: &str) -> bool {
+        self.witness_config()
+            .is_some_and(|config| config.carries(note, name))
+    }
+
+    /// Whether `note` carries a verified line of any configured witness.
+    pub(super) fn is_witnessed(&self, note: &str) -> bool {
+        self.witness_config()
+            .is_some_and(|config| config.carries_any(note))
+    }
+
+    /// The longest export wait of the workers.
+    pub(super) fn export_wait(&self) -> Duration {
+        lock(&self.checkpoint_rt.witnesses)
+            .iter()
+            .map(|worker| worker.export_wait)
+            .max()
+            .unwrap_or(Duration::ZERO)
+    }
+
     /// Ask every witness once and wait at most the configured export wait for all of them together.
     pub fn refresh_witnesses(&self) -> Vec<WitnessRefresh> {
+        self.ask_workers(None, None)
+    }
+
+    /// Ask the named witnesses again, and wait at most `wait` for them together.
+    pub(super) fn refresh_named(&self, names: &[String], wait: Duration) -> Vec<WitnessRefresh> {
+        self.ask_workers(Some(names), Some(wait))
+    }
+
+    fn ask_workers(&self, only: Option<&[String]>, cap: Option<Duration>) -> Vec<WitnessRefresh> {
         let asked = Instant::now();
         let mut wait = Duration::ZERO;
         let replies: Vec<(String, Option<Receiver<Attempt>>)> = lock(&self.checkpoint_rt.witnesses)
             .iter()
+            .filter(|worker| only.is_none_or(|names| names.contains(&worker.name)))
             .map(|worker| {
                 wait = wait.max(worker.export_wait);
                 let (reply, receive) = sync_channel(1);
@@ -89,6 +171,7 @@ impl TransparencyLogAdapter {
                 (worker.name.clone(), sent.then_some(receive))
             })
             .collect();
+        let wait = cap.map_or(wait, |cap| wait.min(cap));
         replies
             .into_iter()
             .map(|(name, reply)| {
@@ -104,49 +187,68 @@ impl TransparencyLogAdapter {
     /// What `maosctl audit status` says of the witnesses: the block and its plain-words lines. A cosigned size
     /// is one the Host verified; a claimed size is only what a 409 said. Read-only.
     pub fn witness_status(&self) -> Result<(serde_json::Value, Vec<String>), CycleError> {
-        let conn = open_log_connection(&self.live_path()?, LogRole::ReadOnly)?;
-        let rows = witnesses(&conn)?;
-        if rows.is_empty() {
+        let names = self.configured_witnesses();
+        if names.is_empty() {
             return Ok((
                 serde_json::json!({ "witness_status": "none_configured", "witnesses": [] }),
                 Vec::new(),
             ));
         }
-        let head = advertised_head(&conn)?;
-        let on_head = |name: &str| head.as_ref().is_some_and(|h| has_line(&h.note, name));
-        let witnessed = rows.iter().any(|row| on_head(&row.name));
+        let conn = open_log_connection(&self.live_path()?, LogRole::ReadOnly)?;
+        let mut rows = witnesses(&conn)?;
+        rows.retain(|row| names.contains(&row.name));
+        // A log that was never activated has no head; a store that is active and cannot be read is an error.
+        let head = if read_state(&conn)?.is_some() {
+            advertised_head(&conn)?
+        } else {
+            None
+        };
+        let on_head = |name: &str| {
+            head.as_ref()
+                .is_some_and(|h| self.carries_line_of(&h.note, name))
+        };
+        let witnessed = names.iter().any(|name| on_head(name));
         let mut lines = Vec::new();
         if !witnessed {
             lines.push("the newest head is not externally witnessed".to_owned());
         }
-        let list: Vec<serde_json::Value> = rows
-            .iter()
-            .map(|row| {
-                let cosigned = row.cosigned.map(|(size, _)| size);
-                lines.push(format!(
-                    "witness {}: {}{}; cosigned size {}{}",
-                    row.name,
-                    row.state.as_str(),
-                    row.last_code
-                        .as_ref()
-                        .map_or_else(String::new, |c| format!(" ({c})")),
-                    cosigned.map_or_else(|| "none".to_owned(), |s| s.to_string()),
-                    row.claimed_size
-                        .map_or_else(String::new, |s| format!("; the witness claims size {s}")),
-                ));
-                serde_json::json!({
-                    "witness": row.name,
-                    "state": row.state.as_str(),
-                    "code": row.last_code,
-                    "since_unix": row.state_since_ns / SECOND_NS,
-                    "cosigned_size": cosigned,
-                    "cosigned_unix": row.cosigned_unix,
-                    "claimed_size": row.claimed_size,
-                    "claimed_size_is": row.claimed_size.map(|_| "the witness's claim"),
-                    "on_newest_head": on_head(&row.name),
-                })
-            })
-            .collect();
+        let mut list: Vec<serde_json::Value> = Vec::new();
+        for name in &names {
+            let Some(row) = rows.iter().find(|row| &row.name == name) else {
+                // Configured and never asked or imported.
+                lines.push(format!("witness {name}: never; cosigned size none"));
+                list.push(serde_json::json!({
+                    "witness": name,
+                    "state": "never",
+                    "on_newest_head": on_head(name),
+                }));
+                continue;
+            };
+            let cosigned = row.cosigned.map(|(size, _)| size);
+            lines.push(format!(
+                "witness {}: {}{}; cosigned size {}{}",
+                row.name,
+                row.state.as_str(),
+                row.last_code
+                    .as_ref()
+                    .map_or_else(String::new, |c| format!(" ({c})")),
+                cosigned.map_or_else(|| "none".to_owned(), |s| s.to_string()),
+                row.claimed_size
+                    .map_or_else(String::new, |s| format!("; the witness claims size {s}")),
+            ));
+            list.push(serde_json::json!({
+                "witness": row.name,
+                "state": row.state.as_str(),
+                "code": row.last_code,
+                "since_unix": row.state_since_ns / SECOND_NS,
+                "cosigned_size": cosigned,
+                "cosigned_unix": row.cosigned_unix,
+                "claimed_size": row.claimed_size,
+                "claimed_size_is": row.claimed_size.map(|_| "the witness's claim"),
+                "on_newest_head": on_head(&row.name),
+            }));
+        }
+        list.sort_by(|a, b| a["witness"].as_str().cmp(&b["witness"].as_str()));
         Ok((
             serde_json::json!({
                 "witness_status": if witnessed { "externally witnessed" } else { "not externally witnessed" },
@@ -212,11 +314,12 @@ impl TransparencyLogAdapter {
             // maos-control: witness_refresh
             // An ask made while the last attempt was out is answered by it: one POST, not two.
             if let (Some(ask), Some(done)) = (&ask, &last) {
-                let same_head = reader
+                let current = reader
                     .as_ref()
                     .and_then(|conn| advertised_head(conn).ok().flatten())
-                    .map(|head| (head.size, head.root))
-                    == done.head;
+                    .map(|head| (head.size, head.root));
+                // The head its POST carried, not the head advertised after it.
+                let same_head = current.is_some() && current == done.attempt.posted;
                 if ask.asked <= done.finished && same_head {
                     let _ = ask.reply.try_send(done.attempt.clone());
                     continue;
@@ -307,7 +410,6 @@ impl TransparencyLogAdapter {
         Ok(Some((
             Done {
                 finished: Instant::now(),
-                head: advertised_head(reader)?.map(|head| (head.size, head.root)),
                 attempt: done,
             },
             Duration::from_nanos(u64::try_from(next.saturating_sub(after)).unwrap_or(0)),

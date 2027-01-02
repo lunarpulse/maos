@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use maos_domain::outbound_declaration::{Declarations, OutboundClass};
 use maos_iac::adapter::transparency_log::TransparencyLogAdapter;
-use maos_tlog::exchange::Witness;
+use maos_tlog::exchange::{refuse_self, Witness};
 
 pub const ENV_WITNESSES: &str = "MAOS_AUDIT_WITNESSES";
 pub const ENV_WITNESS_INTERVAL_SECS: &str = "MAOS_AUDIT_WITNESS_INTERVAL_SECS";
@@ -74,34 +74,6 @@ pub fn parse_export_wait(value: Option<&str>) -> Result<u64, String> {
         DEFAULT_EXPORT_WAIT_SECS,
         0..=120,
     )
-}
-
-/// A witness that is the Host is no witness: refused when a witness key is the Host's own evidence or
-/// manifest public key, or a witness is named like the origin.
-pub fn refuse_self(
-    witnesses: &[Witness],
-    host_keys: &[Vec<u8>],
-    origin: Option<&str>,
-) -> Result<(), String> {
-    for witness in witnesses {
-        if origin == Some(witness.name.as_str()) {
-            return Err(format!(
-                "witness `{}` is named like this Host's own origin",
-                witness.name
-            ));
-        }
-        if witness
-            .keys
-            .iter()
-            .any(|key| host_keys.contains(&key.public_key))
-        {
-            return Err(format!(
-                "witness `{}` uses a key of this Host: a Host cannot witness itself",
-                witness.name
-            ));
-        }
-    }
-    Ok(())
 }
 
 /// A submission URL is https, or plain http to a literal loopback address the operator declared for the class.
@@ -261,6 +233,11 @@ pub fn start(
         _ => None,
     };
     refuse_self(&settings.witnesses, &host_keys, origin.as_deref())?;
+    // What an export, a status and an inclusion proof count as a witness.
+    tl.set_witnesses(
+        settings.witnesses.clone(),
+        Arc::new(maos_audit::cosignature::CosignatureVerifier),
+    );
     spawn_workers(
         tl,
         &settings,

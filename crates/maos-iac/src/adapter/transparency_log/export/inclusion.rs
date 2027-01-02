@@ -3,12 +3,10 @@
 //! Read-only. It is an inclusion proof, not a receipt: it says that the row is in the tree the head signs.
 
 use maos_tlog::witness::tlog_proof;
-use maos_tlog::witness_state::witnesses;
 use maos_tlog::{inclusion_proof, ExpiredNodes, StoreLeaves};
 
 use super::*;
 use crate::adapter::transparency_log::checkpoint::AdapterRows;
-use crate::adapter::transparency_log::witness::has_line;
 
 /// The row to prove.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -136,7 +134,6 @@ impl TransparencyLogAdapter {
             ));
         }
         // The newest head a witness saw that still covers the row, else the newest head.
-        let names: Vec<String> = witnesses(&reader)?.into_iter().map(|w| w.name).collect();
         let witnessed_size: Option<i64> = {
             let mut statement = reader.prepare(
                 "SELECT size, note FROM tlog_checkpoint WHERE size > ?1 ORDER BY size DESC",
@@ -145,7 +142,7 @@ impl TransparencyLogAdapter {
             let mut chosen = None;
             while let Some(row) = found.next()? {
                 let note: String = row.get(1)?;
-                if names.iter().any(|name| has_line(&note, name)) {
+                if self.is_witnessed(&note) {
                     chosen = Some(row.get(0)?);
                     break;
                 }
