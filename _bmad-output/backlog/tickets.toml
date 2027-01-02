@@ -39,3 +39,29 @@ references = ["architecture — _bmad-output/initiative-proven-composable-host/t
 notes = ["Found on 2027-01-01 by the other-family review of 39.6; the operator allowed the ticket on the same day. `covers` names the requirement in E39's architecture document, section 17. Until it is built, the manual tells operators to give every client a name of its own.", "Open for the plan: what the identity of a caller is (an A2A certificate fingerprint, or issuer, subject and client id of a token), and how the operator says that a replaced certificate is the same peer.", "The task store belongs to Epic 43: its owner reviews the change of the schema and of the scoped key.", "No release waits for it."]
 refine = true
 plan_checkpoint = true
+
+[[entry]]
+id = 4
+type = "story"
+title = "The Transparency Log adapter is split into modules with no change in behavior"
+description = "Split `crates/maos-iac/src/adapter/transparency_log.rs` (5,062 lines) by concern, moving code only. The public paths, the schema, the append path and the row bytes stay as they are."
+verify = "The `maos-iac` tests and both evidence fixtures give the same verdicts before and after the move, the diff is code movement and visibility changes only, and no module file is larger than the gate that measures file size allows."
+hitl = false
+risk = "medium"
+references = ["retrospective — _bmad-output/initiative-proven-composable-host/tickets/epic-36-evidence-core/epic-36-evidence-core-retrospective.md (F8, action A5)"]
+notes = ["Moved from Epic 36 (retrospective action A5) on 2027-01-01 by the operator, to close the epic. No release waits for it.", "E37 changed the file after the action was filed without splitting it; schedule it when no open story edits the file (37.12 to 37.14 may)."]
+refine = true
+plan_checkpoint = true
+
+[[entry]]
+id = 5
+type = "story"
+title = "A forget and the audit-cost comparator behave as ruled at the edges the second review of Epic 36 found"
+description = "Four findings of the A2 review. U2: a forget keeps the `uninstall_open` rows of every running uninstall, not only of the one that asked, so an erased principal's id can stay until the other uninstall ends; decide the rule and make the code do it. B1: a median paired throughput loss of exactly 15% is refused by floating-point rounding. B2: a missing or zero sample can pass under the 30% backfill bound, because values are not validated before the medians; a NaN sorts last in `median`. B3: the bound tests check `floor_for`, not the verdict that uses it."
+verify = "A comparator test gives backfill and steady the same +20% P99 input and only backfill passes; exactly 15% throughput loss passes and more fails; a missing or zero sample fails the load. The forget rule has a test with two uninstalls running at once."
+hitl = false
+risk = "high"
+references = ["retrospective — _bmad-output/initiative-proven-composable-host/tickets/epic-36-evidence-core/epic-36-evidence-core-retrospective.md (F3, action A2)", "plan — _bmad-output/planning-artifacts/decisions-2027-01-01-epic-closure.md#6-epic-36-closure"]
+notes = ["From the A2 review of 2027-01-01, by reading only.", "B2 must be fixed before the next measurement with that harness (backlog entry 2)."]
+refine = true
+plan_checkpoint = true

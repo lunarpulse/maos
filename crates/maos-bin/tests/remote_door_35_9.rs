@@ -919,9 +919,18 @@ fn a_stalled_handshake_is_dropped_at_the_deadline_while_a_second_client_is_serve
         started.elapsed() < Duration::from_secs(8),
         "within a bounded time"
     );
-    // Its slot is free again: both slots serve.
-    let (a, b) = (world.tls(), world.tls());
-    drop((a, b));
+    // Its slot is free again: both slots serve. The Host closes a socket before it releases the permit, so a
+    // reconnect right after that close, or after an answered request, can still be refused as over-cap.
+    let until = Instant::now() + Duration::from_secs(5);
+    let reconnect = || loop {
+        match try_connect(world.door, world.identity.client_config(BOTH)) {
+            Ok(tls) => break tls,
+            Err(error) => assert!(Instant::now() < until, "a freed slot serves: {error}"),
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    let both = (reconnect(), reconnect());
+    drop(both);
     assert!(
         world.stderr_text().contains("handshake_timeout="),
         "{}",
