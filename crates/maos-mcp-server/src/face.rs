@@ -65,7 +65,7 @@ pub struct Face {
     door_credentials: AtomicU64,
 }
 
-/// The names `tools/list` answers.
+/// The names `tools/list` answers to a caller that may run a task.
 #[must_use]
 pub fn tool_names() -> Vec<String> {
     tools()
@@ -341,6 +341,17 @@ impl Face {
         B: Body,
         B::Error: Into<Box<dyn std::error::Error + Send + Sync>>,
     {
+        let headers = request.headers();
+        // The door's credential is refused by its header name, unread, on every path: saying more about a token
+        // would let this face confirm a door token.
+        // maos-control: reach_authority
+        if headers.contains_key(DOOR_ASSERTION_HEADER) {
+            self.door_credentials.fetch_add(1, Ordering::Relaxed);
+            return reply(
+                StatusCode::FORBIDDEN,
+                br#"{"code":"door_credential_on_reach_face"}"#.to_vec(),
+            );
+        }
         let metadata = self
             .config
             .metadata
@@ -357,7 +368,6 @@ impl Face {
         if request.method() != wanted {
             return bare(StatusCode::METHOD_NOT_ALLOWED);
         }
-        let headers = request.headers();
         // A browser page on another origin must not drive the Host (DNS rebinding).
         // maos-control: reach_origin
         if headers.contains_key(header::ORIGIN)
@@ -365,16 +375,6 @@ impl Face {
                 .is_some_and(|origin| self.config.allowed_origins.iter().any(|a| a == origin))
         {
             return bare(StatusCode::FORBIDDEN);
-        }
-        // The door's credential is refused by its header name, unread: saying more about a token would let this
-        // face confirm a door token.
-        // maos-control: reach_authority
-        if headers.contains_key(DOOR_ASSERTION_HEADER) {
-            self.door_credentials.fetch_add(1, Ordering::Relaxed);
-            return reply(
-                StatusCode::FORBIDDEN,
-                br#"{"code":"door_credential_on_reach_face"}"#.to_vec(),
-            );
         }
         if let Some(metadata) = metadata {
             return reply(StatusCode::OK, metadata.document.to_string().into_bytes());
@@ -450,7 +450,7 @@ impl Face {
 
     async fn dispatch(&self, caller: &Caller, headers: &HeaderMap, body: &[u8]) -> Option<Answer> {
         let bad = StatusCode::BAD_REQUEST;
-        let Ok(message) = serde_json::from_slice::<Value>(body) else {
+        let Ok(message) = crate::strict::parse(body) else {
             return Some(error(bad, &Value::Null, PARSE_ERROR, "parse error", None));
         };
         let invalid = |id: &Value| error(bad, id, INVALID_REQUEST, "invalid request", None);
@@ -458,8 +458,9 @@ impl Face {
         else {
             return Some(invalid(&Value::Null));
         };
+        let notification = message.get("id").is_none();
         let id = match message.get("id") {
-            None => return None,
+            None => Value::Null,
             Some(id @ (Value::String(_) | Value::Number(_))) => id.clone(),
             Some(_) => return Some(invalid(&Value::Null)),
         };
@@ -478,12 +479,23 @@ impl Face {
                 None,
             ))
         };
-        let version = meta.get(META_PREFIX_PROTOCOL).and_then(Value::as_str);
-        let Some(version) = version.filter(|v| single(headers, "mcp-protocol-version") == Some(*v))
-        else {
+        let stated = meta.get(META_PREFIX_PROTOCOL);
+        let told = single(headers, "mcp-protocol-version");
+        // Every POST names the version in its header. What else a notification carries the pinned revision leaves
+        // open: there, a member or header that is present must agree.
+        let agreed = if notification {
+            told.filter(|told| stated.is_none_or(|stated| stated.as_str() == Some(*told)))
+        } else {
+            stated
+                .and_then(Value::as_str)
+                .filter(|stated| told == Some(*stated))
+        };
+        let Some(version) = agreed else {
             return mismatch();
         };
-        if single(headers, "mcp-method") != Some(method) {
+        if single(headers, "mcp-method") != Some(method)
+            && !(notification && !headers.contains_key("mcp-method"))
+        {
             return mismatch();
         }
         let named = match method {
@@ -505,6 +517,10 @@ impl Face {
                 "unsupported protocol version",
                 Some(json!({ "supported": [PROTOCOL_VERSION], "requested": version })),
             ));
+        }
+        if notification {
+            // Accepted and not acted on: no notification from a client is defined for this transport.
+            return None;
         }
         let Some(capabilities) = meta
             .get(META_PREFIX_CAPABILITIES)
@@ -529,10 +545,19 @@ impl Face {
                     "cacheScope": "private",
                 }),
             ),
-            "tools/list" => result(
-                &id,
-                json!({ "resultType": "complete", "tools": tools(), "ttlMs": 0, "cacheScope": "private" }),
-            ),
+            "tools/list" => {
+                // Offered to whoever may call it: the token's scope and the operator's grant.
+                let scoped = caller.scopes.iter().any(|scope| scope == SCOPE_RUN);
+                let tools = if scoped && self.backend.may_run(&caller.name) {
+                    tools()
+                } else {
+                    json!([])
+                };
+                result(
+                    &id,
+                    json!({ "resultType": "complete", "tools": tools, "ttlMs": 0, "cacheScope": "private" }),
+                )
+            }
             "tools/call" => {
                 // The scope comes first: without it nothing about tools or arguments is answered.
                 if !caller.scopes.iter().any(|scope| scope == SCOPE_RUN) {

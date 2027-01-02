@@ -93,6 +93,12 @@ pub struct McpClient {
 }
 
 impl McpClient {
+    /// Whether the operator granted this caller to run a task on any of its aliases.
+    #[must_use]
+    pub fn may_run(&self) -> bool {
+        !self.aliases.is_empty() && self.intents.contains(INTENT_RUN)
+    }
+
     /// What the operator accepts from this caller on `alias`: nothing for an alias it was not given.
     #[must_use]
     pub fn allowlists_for(&self, alias: &str) -> maos_a2a_core::ConsentAllowlists {

@@ -56,5 +56,10 @@ The runner prints every case id of the manifest and the pinned commits; `cargo x
 
 ## Notes
 
+- Accepted by the operator, 2027-01-01, with these limits:
+  - there is no record that the authors of the golden set took no part in the implementation (E39-REQ-01f);
+  - the agreement of `a2a-sdk` with the card corpus was checked once and is no repeatable check; the SDK gate of 39.4 covers the Host's own card only;
+  - `check.py` refuses a citation it knows to be wrong; it does not show that every cited clause exists;
+  - the readers print what differs, not every case id with its pins.
 - Decided by the operator, 2026-12-25: OD-1 A (the pins). A correction after the freeze is a new version directory and an explicit regrade. AD-12 is read as binding the set that grades OKR-3; E38's real-case-v1 is that set and E39's real-case-v2 is frozen before the run it grades (39.8), not before 39.0, because it names E38 and E43 behaviour that does not exist yet. This is a reading of the spine, not an amendment.
 - Design: _bmad-output/initiative-proven-composable-host/tickets/epic-39-reachable-from-other-substrates/arch-epic-epic-39-reachable-from-other-substrates/arch-epic-epic-39-reachable-from-other-substrates.md#17-stories-and-lanes

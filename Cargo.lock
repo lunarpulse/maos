@@ -3175,6 +3175,7 @@ dependencies = [
  "hyper",
  "hyper-util",
  "maos-reach",
+ "serde",
  "serde_json",
  "tokio",
 ]

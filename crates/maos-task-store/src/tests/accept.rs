@@ -301,6 +301,66 @@ fn quotas_are_counted_from_non_terminal_rows_inside_the_transaction() {
     );
 }
 
+/// Callers of both outside faces share one room in a Spirit's queue, and never take the operator door's part. What is
+/// counted per caller and across the Host stays apart: the same name on the other face is another caller.
+#[test]
+fn both_outside_origins_share_the_room_of_a_spirit_and_leave_the_door_its_own() {
+    let fixture = Fixture::new();
+    let store = fixture.open();
+    let from = |origin: &'static str, spirit_id: &'static str| AcceptRequest {
+        origin,
+        actor: "acme",
+        spirit_id,
+        limits: Limits {
+            peer_spirit_active: Some(2),
+            peer_active: Some(2),
+            peer_host_active: Some(3),
+            ..Limits::default()
+        },
+        ..request("p", None)
+    };
+    let refused = |origin, spirit_id| match store.accept(&from(origin, spirit_id)) {
+        Err(StoreError::QuotaExceeded { scope, limit }) => (scope, limit),
+        other => panic!("{origin} on {spirit_id}: {other:?}"),
+    };
+    store.accept(&from("a2a", "worker")).expect("half the room");
+    store
+        .accept(&from("mcp", "worker"))
+        .expect("the other half");
+    assert_eq!(refused("mcp", "worker"), ("mcp_spirit", 2));
+    assert_eq!(refused("a2a", "worker"), ("a2a_spirit", 2));
+    store
+        .accept(&request("the door's own", None))
+        .expect("the door is not in the room");
+
+    store
+        .accept(&from("mcp", "analyst"))
+        .expect("one task each on A2A and MCP so far");
+    assert_eq!(refused("mcp", "analyst"), ("mcp_peer", 2));
+    store
+        .accept(&from("a2a", "analyst"))
+        .expect("the same name on A2A has its own count");
+    let other = AcceptRequest {
+        actor: "other",
+        ..from("mcp", "third")
+    };
+    store.accept(&other).expect("third MCP task of the Host");
+    let full = store.accept(&AcceptRequest {
+        actor: "another",
+        ..from("mcp", "third")
+    });
+    assert!(
+        matches!(
+            full,
+            Err(StoreError::QuotaExceeded {
+                scope: "mcp_host",
+                limit: 3
+            })
+        ),
+        "{full:?}"
+    );
+}
+
 #[test]
 fn an_erased_key_is_refused_until_its_tombstone_expires() {
     let fixture = Fixture::new();

@@ -10,8 +10,8 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use maos_bin::directed_task::{
-    DirectedTasks, HistoryUnreadable, PeerTask, RowError, RowWrite, RunFailure, SpiritHold,
-    SpiritRunState, TaskHalt, TaskHost, TaskLimits, TaskRecord, TaskRunner,
+    DirectedTasks, HistoryUnreadable, PeerTask, RowError, RowWrite, RunFailure, SpiritRunState,
+    TaskHalt, TaskHost, TaskLimits, TaskRecord, TaskRunner,
 };
 use maos_bin::host_config::HostConfig;
 use maos_bin::mcp_listener::{start, ListenerDeps, McpListener};
@@ -85,9 +85,6 @@ impl TaskHost for Rows {
         Ok(None)
     }
     fn halt_pending_since(&self, _: &str) -> Option<u64> {
-        None
-    }
-    fn spirit_hold(&self, _: &str) -> Option<SpiritHold> {
         None
     }
 }
@@ -254,6 +251,7 @@ caller_queued = 1
         tasks.recover(&Default::default(), false).expect("recover");
         tasks.register("writer-spirit", Arc::new(Answers));
         tasks.register("reader-spirit", Arc::new(Answers));
+        tasks.boot_complete(false);
         let listener = start(ListenerDeps {
             config: Arc::clone(&self.config),
             tasks: Arc::clone(&tasks),

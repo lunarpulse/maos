@@ -48,8 +48,8 @@ engineer_decisions:             # settled here by the architect inside the spine
   durable_halt_decision_first: "the halt value is read from the durable resolution (task row column, else the halt.resolve decision row) first; the registry answers only 'pending'; absent and undecided is terminal FAILED halt_state_unknown, settled"
   pending_halt_is_needs_input_with_operator_resolver: "and no caller input releases it"
   resolved_halt_is_terminal_outside: "Terminated and the two releases are FAILED (accepted: halt_accepted; released: halt_released_task_ended); REJECTED is only for pre-dispatch reasons"
-  held_running_task_reads_needs_input: "a running task whose Spirit has a pending halt or pending approval hold reads INPUT_REQUIRED and may return to WORKING"
-  queued_behind_a_held_spirit: "an accepted task whose Spirit has a pending halt or hold reads SUBMITTED with blockedBy kind and resolver operator, and a blocking send returns there (a stated deviation from waiting for a terminal or interrupted state)"
+  held_running_task_reads_needs_input: "a running task whose Spirit has a pending approval hold reads INPUT_REQUIRED and may return to WORKING; a pending halt alone is not a hold on it (operator, 2027-01-01, R1)"
+  queued_behind_a_held_spirit: "an accepted task that waits for a pending approval hold, or for a pending halt while the dispatcher gives the Spirit no work, reads SUBMITTED with blockedBy kind and resolver operator, and a blocking send returns there (a stated deviation from waiting for a terminal or interrupted state)"
   approval_hold_is_needs_input: "unconditional (the hold read is ApprovalHold::pending, crates/maos-bin/src/approval_hold.rs:114); the keyed-by-Spirit read is an E38 ask"
   terminal_word_after_terminal_row_and_sticky: "for every terminal state, a terminal word is served only after the terminal row is logged (terminal_logged) and settled"
   no_served_rows: "v1.0.0's task.<id>:served rows are dropped: with sticky words and durable halt facts the word is recomputable from the bundle; the join recomputes it"
@@ -68,7 +68,7 @@ engineer_decisions:             # settled here by the architect inside the spine
   faces_refuse_door_credentials_by_header_name_only: "X-Maos-Operator-Assertion at a reach face is refused before authentication; the door bearer is never recognised (recognising it would verify it: an oracle)"
   card_trust_is_a_pin_set_plus_an_epoch: "keys (1 to 3, optional retire_after); a key with retire_after verifies but cannot raise the floor; order enforced only for cards carrying the MAOS epoch; any other card change is journaled; an exact card_version is enforced only where configured; unsigned HTTP metadata never decides"
   card_form: "no empty value and no default plain field is emitted; verification applies the specification's procedure only (ruled by the operator, 2026-12-29); the SDK rule agrees on the cards the Host emits"
-  own_card_epoch: "epoch = max(stored + 1, unix seconds at the increment); a restore of the data root cannot lower it below any peer's floor"
+  own_card_epoch: "epoch = max(stored + 1, unix seconds now) at every start of the listener (operator, 2027-01-01; before, only when the card set changed); after a restore of the data root it is above every peer's floor once the clock has passed the highest epoch a peer saw (starts within one second take epochs ahead of the clock; a clock set back delays it further)"
   own_card_rotation: "stage, restart, peers add the key, promote; every build journals kids and epoch"
   extension_uri_form: "URN, required false; a2a-protocol.org prefix is the project's"
   foreign_runner_moved: "39.7 of v1.0.0 is E38's 38.11, taken by E38; E39 depends on it (39.8 after 38.11)"
@@ -100,7 +100,7 @@ vocabulary:                     # C-1. Owner: story 39.1 (crate maos-reach). The
     view: "stored view: state, reason, halt_id, has_result, terminal_logged, dispatches_possible, replay_until (wt/e43:crates/maos-task-store/src/model.rs:122-150; dispatches_possible is E43's figure for 'an effect may have happened', built in 43.6 beside attempts_started)"
     settled: "the outside word already settled for the task (E43 table task_outside_word, columns task_id, word, settled_ns), or none"
     halt: {values: [none, pending, terminated, resumed, overridden, undecided_absent], order: "1 the durable resolution (E43 table task_halt_resolution, columns task_id, halt_id, resolution, resolved_ns, logged; else the halt.resolve decision row for the halt id: crates/maos-iac/src/adapter/transparency_log.rs:4185-4195); 2 the registry answers pending only (crates/maos-kernel-core/src/halt/mod.rs:440); 3 absent and undecided is undecided_absent", unreadable: "history unreadable or bounded is an error to the caller, never a word"}
-    spirit_block: {values: [none, halt, approval], source: "the registry by Spirit (halt_metadata_for_spirit, halt/mod.rs:417, then lookup_state) and ApprovalHold::pending (crates/maos-bin/src/approval_hold.rs:114)"}
+    spirit_block: {values: [none, halt, approval], rule: "only where the task waits, by the dispatcher's own condition (operator, 2027-01-01, R1): halt for an accepted task of a Spirit that is not Running, never for a running one; a halt that holds nothing does not hide an approval", source: "the registry by Spirit (halt_metadata_for_spirit, halt/mod.rs:417, then lookup_state) and ApprovalHold::pending (crates/maos-bin/src/approval_hold.rs:114)"}
     row_logged: "the stored terminal_logged flag"
   function: "outside_word(view, settled, halt, spirit_block, row_logged) -> {a2a_state, mcp: {status, is_error|error}, reason, retry, kind, resolver, caller_input, blocked_by, held_since, phrase, settle: bool}; pure; total"
   rules:
@@ -148,8 +148,8 @@ e43_answers:                    # E43's answers to asks/ask-e43.md, read in wt/e
   annotations_are_not_state: "halted stays terminal; no annotation is read by terminalize, fail_unstarted or the precedence function (planted red in 43.6)"
   safe_figure: "dispatches_possible (beside attempts_started: an attempt abandoned before its marker is begun but caused no effect) is the figure E39 reads for the 'safe' word"
   reasons: "one list of 22: the 21 of FAILURE_REASONS plus interrupted_after_reply, added to the code in 43.8 with a contract-to-code parity test; E39's parity test compares with it"
-  scope_mcp: "taken: Scope::Mcp with the same keyed rule over (scope, caller name, Spirit, key) and its own digest namespace, with mcp_* limits beside a2a_* (names unchanged); E39 lands it in 39.5 under the review of 43.3's owner"
-  recovery: "pass 1 returns a RecoveryReport (pass_1_complete = true) and sets DirectedTasks::recovery_state() to Pass1Done; the states are Booting, Pass1Done, BootComplete; a face that binds while Booting is refused; 39.2 and 39.5 bind on Pass1Done or later, after the halt carry-over"
+  scope_mcp: "taken: Scope::Mcp with the same keyed rule over (scope, caller name, Spirit, key) and its own digest namespace, with one set of peer_* limits for both faces (39.5 renamed the a2a_* fields: one bound now covers every outside origin; the crate is used only inside this workspace); E39 lands it in 39.5 under the review of 43.3's owner"
+  recovery: "pass 1 returns a RecoveryReport (pass_1_complete = true) and sets DirectedTasks::recovery_state() to Pass1Done; the states are Booting, Pass1Done, BootComplete; 39.2 and 39.5 bind only at BootComplete, which the root sets after the halt carry-over"
   terminal_logged: "confirmed set on every terminal path"
   limits_disclosed_by_e43: ["task_outside_word has no log copy: a store restored to before a served word can serve a different word (a disclosed limit of the same kind as the paired restore, not a detected case)", "a halt resolution whose halt.resolve decision row has expired from the log cannot be repaired at boot"]
 
@@ -212,9 +212,9 @@ card:                           # C-3 (verify side, 39.3) and C-4 (issue side, 3
       - "interface origin equals the configured origin (crates/maos-bin/src/a2a_outbound.rs:384)"
       - "epoch check, only for a card carrying the MAOS epoch extension, against the floor; a card verified only by keys that have retire_after does not raise the floor"
       - "exact card_version check only where configured"
-      - "journal any card change that is not a floor rise (digest changed): one row"
+      - "journal a card that differs from the last one seen and is not a floor rise: one row per change, a return to the floor's card included. The change is noted in the floor file before its row and marked after it: a file that cannot be written leaves no row, a row that fails refuses the operation with card_change_not_recorded and is written by the next fetch, and only a crash or a failed write right after the row repeats it"
       - "raise the floor durably before the verdict row says verified; one verdict row; no row, no send (a2a_outbound.rs:331-345)"
-    verdict_codes_new: [card_key_retired, card_rolled_back, card_changed_without_epoch, card_version_mismatch, card_epoch_malformed, card_floor_unreadable, card_floor_unwritable]
+    verdict_codes_new: [card_key_retired, card_rolled_back, card_changed_without_epoch, card_version_mismatch, card_epoch_malformed, card_floor_unreadable, card_floor_unwritable, card_change_not_recorded]
     verdict_codes_existing: "the jws_code mapping at crates/maos-bin/src/a2a_outbound.rs:248-258 and the origin and size codes; unchanged"
     never_inputs: [ETag, Last-Modified, Age, Cache-Control, jku, "any key from the network"]
     no_card_cache: "fetched on every operation (today's behaviour); at most four in flight (a2a_outbound.rs:53)"
@@ -223,15 +223,15 @@ card:                           # C-3 (verify side, 39.3) and C-4 (issue side, 3
     card_version: "optional exact version string, enforced only where configured"
   order_rules:
     with_epoch: "epoch is an integer 0..2^53-1; lower than the floor is card_rolled_back; equal with different canonical bytes is card_changed_without_epoch; higher raises the floor (unless only retiring keys verified it)"
-    without_epoch: "no floor; a changed digest is journaled (a2a.card_change), not refused; this is the stated limit for non-MAOS peers"
+    without_epoch: "no floor; a changed digest is journaled (a2a.card_change), not refused; this is the stated limit for non-MAOS peers. A card first seen under a retiring key only is remembered the same way, with no floor"
     first_sight: "sets the floor; the stated limit"
-  floor_file: {path: "<data root>/a2a/card-floor/<peer>.json", mode: "0600", write: "same-directory temp, sync_all, rename, parent sync (crates/maos-persistence/src/lib.rs:1-26)", schema: "maos.a2a-card-floor.v1", fields: [schema, peer, kid, epoch, card_sha256, first_seen_unix, last_seen_unix], survives: "key rotation", lost_by: "restore of the data root (stated)"}
+  floor_file: {path: "<data root>/a2a/card-floor/<peer>.json", mode: "0600", write: "same-directory temp, sync_all, rename, parent sync (crates/maos-persistence/src/lib.rs:1-26)", schema: "maos.a2a-card-floor.v1", fields: [schema, peer, kid, epoch, card_sha256, "change {card_sha256, journaled} (the last card seen, while it is not the floor's or its row is owed)", first_seen_unix, last_seen_unix], survives: "key rotation", lost_by: "restore of the data root (stated)"}
   operator_verbs: {show: "prints the floor", reset: "clears the floor; writes a row"}
   issue:
     emission: "no empty value and no default plain field; extension entries carry a non-empty description and no required member; skills carry at least one tag; mtlsSecurityScheme carries a description; securityRequirements omitted (OD-3 B)"
     extensions: [{uri: "urn:maos:a2a:ext:needs-operator:v1", description: "a task held for the Host's operator reads TASK_STATE_INPUT_REQUIRED; a reply cannot release it", params: {states: ["TASK_STATE_INPUT_REQUIRED"], resolver: operator, replyToHeldTask: unsupported, metadataKey: "urn:maos:a2a:ext:needs-operator:v1"}}, {uri: "urn:maos:a2a:ext:card-epoch:v1", description: "monotone card epoch", params: {epoch: "integer", issuedAt: "ISO 8601 UTC"}}]
     capabilities_unchanged: {streaming: false, pushNotifications: false, extendedAgentCard: false}
-    epoch_file: {path: "<data root>/a2a/card-epoch.json", mode: "0600", fields: [epoch, card_set_sha256], rule: "when the canonical card set without the epoch differs from the stored hash, epoch = max(stored + 1, unix seconds now), stored before serving; an unwritable store refuses the listener's start (host_config_a2a)"}
+    epoch_file: {path: "<data root>/a2a/card-epoch.json", mode: "0600", fields: [epoch, card_set_sha256], rule: "at every start epoch = max(stored + 1, unix seconds now), stored before serving; the hash is kept for a v1.2.0 Host that reads the file; an unwritable store refuses every start of the listener (host_config_a2a)"}
     rotation: {stage: "writes card-signing-key.next.p8 (0600, create-by-link) and its public JWK", boot: "two signatures when next is present and valid; unreadable, loose or not P-256 PKCS#8 refuses the listener's start", promote: "next becomes current, the old file is renamed .retired", abandon: "removes next", max_signatures: "4 (crates/maos-a2a-http/src/jws.rs:24)", cache_wait: "step 3 waits at least the served Cache-Control max-age (crates/maos-a2a-http/src/server.rs:531)"}
     boot_row: {name: "a2a.card_key", fields: [alias, epoch, card_sha256, kids], once_per: "boot"}
   independent_verifier: {path: "tools/verify-agent-card/verify_card.py", language: "Python standard library only", does: "ES256 verify by big-integer arithmetic, JCS for the card subset, both canonical rules, the pin file, the same verdict codes", author_rule: "not the author of 39.3 or 39.4", sdk_gate: "39.4 also passes the a2a-sdk verifier on the Host's own card (OD-4 A)"}
@@ -260,7 +260,7 @@ host_configuration:             # AD-15: additive keys; absent means closed
   "[host.a2a.outbound] card_version": "exact version string, enforced only where configured (39.3)"
   "[host.mcp]": "absent = no MCP listener; keys: bind, public_url, tls_cert, tls_key, audience (default <public_url>/mcp), allowed_origins (default empty), [[expose]] alias+spirit, [[client]] name+issuer+subject+intents+aliases+client_id (optional), limits as [host.a2a.limits] (39.5, 39.6)"
   "[host.reach] blocking_recheck_ms": "default 250; at least 50 (39.2)"
-  refusals: "a configured but unsupported key fails boot (host_config_a2a, host_config_mcp new; both registered in docs/errors/error-catalog.json)"
+  refusals: "a configured but unsupported key fails boot (host_config_a2a, host_config_mcp new; both in docs/controls/failure-modes.toml and the manual, not in the generated error catalogue: operator, 2027-01-01)"
 
 retry:
   a2a: "scope a2a (peer, Spirit, messageId) with the request fingerprint; same body returns the original task; changed body is InvalidParams (E43 contract a2a, line 100)"
@@ -272,7 +272,7 @@ log_rows:                       # codes only (INV-11). v1.0.0's served rows are 
   caller_input_ignored: {name: "task.<id>:caller_input_ignored", fields: [face, actor], once_per: task}
   cancel_ignored: {name: "task.<id>:cancel_ignored", fields: [face, actor], once_per: task}
   card_key: {name: "a2a.card_key", fields: [alias, epoch, card_sha256, kids], once_per: boot}
-  card_change: {name: "a2a.card_change", fields: [peer, kid, card_sha256], when: "a verified card whose digest differs from the stored one and does not raise the floor"}
+  card_change: {name: "a2a.card_change", fields: [peer, kid, card_sha256], when: "a verified card that is not the last one seen and does not raise the floor"}
   card_floor: {name: "a2a.card_floor", fields: [peer, action, kid, epoch], when: "reset only"}
   needed_from_e43: ["task.<id>:halt_resolved (resolution code only) written when the resolution is recorded", "the terminal row already carries state, reason and halt id (E43 contract line 115)"]
   existing_unchanged: ["a2a.send.blocking_bound (crates/maos-bin/src/a2a_listener.rs:815-833)", "the outbound card verdict row (a2a_outbound.rs:331-345)", "task.<id>:accepted and the terminal row (E43)"]
@@ -286,7 +286,7 @@ case:                           # C-7. Owners: 39.8 (A2A cases and the join), 39
   corpus: "crates/maos-eval/fixtures/real-case-v2/ (a new version; real-case-v1 is E38's and is pinned, never edited); committed as the first commit of 39.8 after E38's freeze and 38.11; AD-12's 'before the epic's first story' is met for the epic that first moves OKR-3 (E38); E39's version is frozen before the run it grades"
   agent: "Docker Agent v1.174.0 as E38 hosts it"
   backend: "E38's deterministic local backend; no paid call; no spend in this epic"
-  halt_word_proof: "the halt word is proved on Mira in 39.2 (A2A) and 39.7 (MCP), because a foreign agent has no halt producer (E38 design D9); the real operator wait of a foreign run is the approval hold"
+  halt_word_proof: "on real Mira 39.2 (A2A) and 39.7 (MCP) prove that a caller beside the operator's halt is served and told the truth, through the three answers and a restart (operator, 2027-01-01, R1); the held word of a caller's own task is proved there with a scripted Spirit, because a peer turn never halts Mira (ADR-073) and a foreign agent has no halt producer (E38 design D9); blockedBy on real Mira is 42.4's; the real operator wait of a foreign run is the approval hold, in 39.9"
   cases:
     case_1: {protocol: A2A, caller: "a2a-sdk", shows: "card verified under an out-of-band pin; task completes; the answer hash equals the corpus's", variants: {"1a": "Host killed after the store accept commit and before any dispatch row; restarted; same-messageId retry returns the one task; each expected effect arrives once", "1b": "Host killed after a dispatch row and before the answer; restarted; the task reads FAILED interrupted_effect_unknown retry unknown (or the re-run per E43 policy); the same-key retry returns the same word; the backend's received sequence holds each expected effect at most once and the dispatch rows show no second dispatch"}}
     case_2: {protocol: MCP, caller: "the extension's TypeScript client (OD-4 A)", shows: "an operation held for approval: the caller reads input_required, a tasks/update is ignored with a row, the operator approves at the door, the caller reads working then completed with the corpus's answer"}
@@ -336,7 +336,7 @@ measurement:                    # PROPOSED; the operator ratifies at inception (
 fixture:                        # fixtures are frozen in stages so none depends on unbuilt E38 or E43 behaviour or an open OD
   stage_1_story_39_0: {path: "crates/maos-eval/fixtures/reach-v1/", groups: {cards_verify: "pinned, unpinned, retired, retiring key raising the floor, dual-signed, tampered, duplicate members, jku, jwk, x5c, crit, unprotected header, five signatures, a card signed over the spec form and over the SDK form, empty extensions array, rolled-back epoch, same epoch different bytes, a non-epoch card with a changed digest (journaled, not refused), ETag change only", mcp_wire: "discover, tools/list per caller, run_task with and without the extension, without or with a short key, bad Origin, mismatched protocol header, Mcp-Name mismatch, unknown method, the task methods' error shapes, empty inputRequests without elicitation", authority: "the operator assertion header, a caller name on both faces, a scoped token without the intent, an array scp, a tool named resolve_halt, a door type in the crate closure", conformance: "the specification's own worked example (specification.md:2030-2056 at the tag)"}, depends_on_open_od: "OD-1 only (the pins); card-issue cases wait for OD-3"}
   stage_2_story_39_1: {path: "crates/maos-eval/fixtures/reach-words-v1/", groups: {words: "every stored state x durable decision x registry value x spirit block x row flag x settled; every reason of E43's final set; the sticky cases (a restart revives a halt; a Spirit stop drains it); table.json for the join"}, committed: "as the first commit of 39.1, after 43.8 and the E43 asks it needs, and after OD-2"}
-  stage_3_story_39_4: {path: "crates/maos-eval/fixtures/reach-cards-issue-v1/", groups: {cards_issue: "epoch change-only, max(stored+1, now) after a restore, stage, dual signature, promote, abandon, unreadable staged key, unwritable epoch store, the boot row, the SDK verifier"}, committed: "as the first commit of 39.4, after OD-3"}
+  stage_3_story_39_4: {path: "crates/maos-eval/fixtures/reach-cards-issue-v2/", replaces: "reach-cards-issue-v1 (frozen; its epoch moved only with the card set)", groups: {cards_issue: "epoch at every start, max(stored+1, now) after a restore, stage, dual signature, promote, abandon, unreadable staged key, unwritable epoch store, the boot row, the SDK verifier"}, committed: "as the first commit of 39.4, after OD-3"}
   stage_4_story_39_8: {path: "crates/maos-eval/fixtures/real-case-v2/", groups: {case: "Case 1 with 1a and 1b, Case 3; Case 2 added as a new version by 39.9"}, pin_of_e38: "tree sha256 of real-case-v1 at its freeze commit", committed: "as the first commit of 39.8, after E38's freeze and 38.11"}
   manifest: "maos.golden-fixture.v1"
   second_implementation: "tools/verify-agent-card for the card cases; a2a-sdk (A2A wire and card verification) and the MCP clients of OD-4 for the wire cases"
@@ -373,6 +373,15 @@ claims_and_boundaries:          # for RELEASE-HOLDS.md, written by 39.8 and 39.9
     - "The artifact text is untrusted data for the caller."
     - "The settled outside word has no log copy: a store restored to before a word was served can serve a different word (E43's disclosed limit); a halt resolution whose decision row has expired from the log cannot be repaired at boot."
     - "The caller's transcript is a witness; the join checks consistency, not honesty."
+    - "A task belongs to the enrolled name of its caller: a name given to another identity inherits the kept tasks of the old one."
+    - "A configured MCP audience is the operator's word that it names this server; the Host does not check it against public_url."
+    - "An A2A task list reads and opens every kept result of the peer before it cuts the page; rate and queue limits do not bound that."
+    - "A static key set does not read `use` (ADR-051, accepted by the operator 2026-11-26); a discovered one does. Two keys of one kid refuse both."
+    - "An A2A token check that outlives its timeout is not counted against the connection limit; A2A connections are told to stop at shutdown and not waited for; the A2A rate table holds 1024 peers and refuses later ones."
+    - "An alias an admitted caller names that this Host does not expose appears in the denial row."
+    - "While a network request of a running foreign turn waits at a halt (at most foreign_approval_hold_ms), its caller reads WORKING; 39.9 decides whether that wait is told."
+    - "A floor file that holds a change is unreadable to v1.2.0 after a downgrade: that peer is refused until its floor is reset."
+    - "A start whose store recovery failed still completes its boot: the faces bind, and the store takes no task."
 
 unconfirmed:                    # facts the architect could not confirm; each names where it is checked
   - {fact: "E43 builds what it answered (task_halt_resolution and task_outside_word and their operations in 43.6, dispatches_possible in 43.6, the 22-reason parity and recovery_state() in 43.8); until built they are read from its contract, not from code", checked_in: "39.1 and 39.2 read 43.6 and 43.8 as built"}
