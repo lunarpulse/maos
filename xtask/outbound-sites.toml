@@ -286,7 +286,7 @@ kind = "vetted_client"
 reason = "Worker egress upstream TLS over the stream `VettedAddrs::connect_std` opened"
 
 [[site]]
-path = "crates/maos-foreign-shim/src/main.rs"
+path = "crates/maos-foreign-shim/src/agent.rs"
 function = "run"
 api = "TcpListener::bind"
 kind = "listener"

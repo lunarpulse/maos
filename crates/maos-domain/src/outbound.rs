@@ -456,7 +456,7 @@ impl StreamPolicy {
 ///
 /// A value comes only from [`Allowance::vet_host_port`] (or [`StreamPolicy::vet`]); it exposes no
 /// address, so no consumer can dial anything else, and it connects only through
-/// [`Self::connect_std`] and, behind the `tokio` feature, [`Self::connect_tokio`]. These two
+/// [`Self::connect_std`], on Unix [`Self::connect_begun`] and, behind the `tokio` feature, [`Self::connect_tokio`]. These
 /// methods hold the only raw stream connects of the Host's network crates. All attempts share one
 /// deadline; a deadline that passes before or during an attempt ends in
 /// [`std::io::ErrorKind::TimedOut`], any other failure in the last attempt's error.
@@ -478,6 +478,64 @@ fn timed_out() -> std::io::Error {
     std::io::Error::new(std::io::ErrorKind::TimedOut, "connect deadline exceeded")
 }
 
+#[cfg(unix)]
+fn connect_one(
+    address: &SocketAddr,
+    deadline: Instant,
+    begin: &impl Fn(&std::net::TcpStream, &dyn Fn() -> std::io::Result<()>) -> std::io::Result<()>,
+) -> std::io::Result<std::net::TcpStream> {
+    use rustix::event::{poll, PollFd, PollFlags, Timespec};
+    use rustix::io::Errno;
+    use rustix::net::{connect, AddressFamily, SocketType};
+    let family = match address {
+        SocketAddr::V4(_) => AddressFamily::INET,
+        SocketAddr::V6(_) => AddressFamily::INET6,
+    };
+    // In one step where the kernel can: a program started in between would inherit the socket.
+    #[cfg(target_os = "linux")]
+    let socket = rustix::net::socket_with(
+        family,
+        SocketType::STREAM,
+        rustix::net::SocketFlags::CLOEXEC,
+        None,
+    )?;
+    #[cfg(not(target_os = "linux"))]
+    let socket = {
+        let socket = rustix::net::socket(family, SocketType::STREAM, None)?;
+        rustix::io::fcntl_setfd(&socket, rustix::io::FdFlags::CLOEXEC)?;
+        socket
+    };
+    let stream = std::net::TcpStream::from(socket);
+    stream.set_nonblocking(true)?;
+    begin(&stream, &|| match connect(&stream, address) {
+        Ok(()) | Err(Errno::INPROGRESS) => Ok(()),
+        // A signal leaves the attempt going on by itself, as does one already begun.
+        Err(Errno::INTR | Errno::ALREADY) => Ok(()),
+        Err(error) => Err(error.into()),
+    })?;
+    loop {
+        let remaining = deadline
+            .checked_duration_since(Instant::now())
+            .filter(|remaining| *remaining > Duration::ZERO)
+            .ok_or_else(timed_out)?;
+        let wait = Timespec::try_from(remaining).map_err(|_| timed_out())?;
+        let mut ready = [PollFd::new(&stream, PollFlags::OUT)];
+        match poll(&mut ready, Some(&wait)) {
+            Ok(0) => return Err(timed_out()),
+            Ok(_) => break,
+            Err(Errno::INTR) => {}
+            Err(error) => return Err(error.into()),
+        }
+    }
+    if let Some(error) = stream.take_error()? {
+        return Err(error);
+    }
+    // Shut down while it connected: ready, without an error and without a peer.
+    stream.peer_addr()?;
+    stream.set_nonblocking(false)?;
+    Ok(stream)
+}
+
 impl VettedAddrs {
     /// Connect to the first vetted address that answers before `deadline`.
     ///
@@ -493,6 +551,33 @@ impl VettedAddrs {
                 .ok_or_else(timed_out)?;
             match std::net::TcpStream::connect_timeout(address, remaining) {
                 Ok(stream) => return Ok(stream),
+                Err(error) => last = Some(error),
+            }
+        }
+        Err(last.unwrap_or_else(timed_out))
+    }
+
+    /// [`Self::connect_std`] with the start of every attempt given to `begin`: the attempt's socket, not yet
+    /// connected, and what makes the kernel start connecting it, which does not wait. A caller that must not contact an
+    /// endpoint after some moment starts the attempt under the lock that decides the moment, and can shut the socket
+    /// down while it connects.
+    ///
+    /// # Errors
+    /// As [`Self::connect_std`]; an [`std::io::ErrorKind::Interrupted`] of `begin` ends all attempts.
+    #[cfg(unix)]
+    pub fn connect_begun(
+        &self,
+        deadline: Instant,
+        begin: impl Fn(&std::net::TcpStream, &dyn Fn() -> std::io::Result<()>) -> std::io::Result<()>,
+    ) -> std::io::Result<std::net::TcpStream> {
+        let mut last = None;
+        for address in &self.addrs {
+            if deadline <= Instant::now() {
+                return Err(timed_out());
+            }
+            match connect_one(address, deadline, &begin) {
+                Ok(stream) => return Ok(stream),
+                Err(error) if error.kind() == std::io::ErrorKind::Interrupted => return Err(error),
                 Err(error) => last = Some(error),
             }
         }

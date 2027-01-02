@@ -18,11 +18,12 @@ use maos_domain::host_grant::EgressDestination;
 use maos_domain::outbound::VettedAddrs;
 use maos_domain::outbound_declaration::Scheme;
 use maos_egress::{
-    Allowlist, Attempt, BearerTable, BeginOutcome, ForeignConfig, ForeignProfile, FrameRoute,
-    GateRefusal, JournalError, Limits, Operation, OperationGate, Permit, ProxyGuard, StreamEnd,
-    UsageSink,
+    Allowlist, Arrival, Attempt, BearerTable, BeginOutcome, Credential, ForeignConfig,
+    ForeignProfile, FrameRoute, GateRefusal, JournalError, Limits, Operation, OperationGate,
+    Permit, ProxyGuard, StreamEnd, UsageSink,
 };
 use parking_lot::Mutex;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 /// A loopback upstream: one entry per connection, holding what arrived on it.
 struct Stub {
@@ -89,6 +90,8 @@ struct Told {
     decided: Vec<(String, u64)>,
     dispatched: Vec<u64>,
     ended: Vec<(u64, StreamEnd)>,
+    /// Why each request that was authorized and not sent was not.
+    unsent: Vec<Option<&'static str>>,
     refused: Vec<(Option<u64>, &'static str, u16)>,
 }
 
@@ -97,10 +100,20 @@ struct Gate {
     told: Mutex<Told>,
     /// Refuse every decision with this code.
     deny: Option<&'static str>,
-    /// Let the decision pass and refuse at the instant of sending.
-    halt_before_send: Option<&'static str>,
-    /// Refuse before the destination is contacted.
+    /// Let the decision pass and refuse the last authorization, before the destination is contacted.
     halt_before_connect: Option<&'static str>,
+    /// Refuse once connected, before the first byte.
+    halt_before_send: Option<&'static str>,
+    /// Called once the departure is recorded: what a stop does before the destination is contacted.
+    departed: Mutex<Option<Box<dyn FnOnce() + Send>>>,
+    /// The threads that asked whose a request is.
+    askers: Mutex<Vec<std::thread::ThreadId>>,
+    /// Called once connected: what a stop does meanwhile.
+    connected: Mutex<Option<Box<dyn FnOnce() + Send>>>,
+    /// The turn the run is in.
+    turn: AtomicU64,
+    /// The turn each judged request arrived in.
+    arrivals: Mutex<Vec<u64>>,
     witness: bool,
 }
 
@@ -109,7 +122,17 @@ impl OperationGate for Gate {
         "run-1"
     }
 
-    fn decide(&self, operation: &Operation<'_>) -> Result<Permit, GateRefusal> {
+    fn arrival(&self) -> Arrival {
+        self.askers.lock().push(std::thread::current().id());
+        Arrival {
+            turn: self.turn.load(Ordering::SeqCst),
+            attempt: None,
+            unowned: false,
+        }
+    }
+
+    fn decide(&self, operation: &Operation<'_>, arrival: Arrival) -> Result<Permit, GateRefusal> {
+        self.arrivals.lock().push(arrival.turn);
         let mut told = self.told.lock();
         let seq = told.decided.len() as u64 + 1;
         if let Some(code) = self.deny {
@@ -127,26 +150,47 @@ impl OperationGate for Gate {
         ))
     }
 
-    fn live(&self) -> Result<(), &'static str> {
-        self.halt_before_connect.map_or(Ok(()), Err)
+    fn still(&self, _: &Permit) -> Result<(), &'static str> {
+        if let Some(connected) = self.connected.lock().take() {
+            connected();
+        }
+        self.halt_before_send.map_or(Ok(()), Err)
     }
 
     fn dispatch(&self, permit: &Permit) -> Result<(), &'static str> {
-        match self.halt_before_send {
+        match self.halt_before_connect {
             Some(code) => Err(code),
             None => {
                 self.told.lock().dispatched.push(permit.seq());
+                if let Some(departed) = self.departed.lock().take() {
+                    departed();
+                }
                 Ok(())
             }
         }
     }
 
-    fn ended(&self, permit: &Permit, end: StreamEnd) -> io::Result<()> {
+    fn ended(
+        &self,
+        permit: &Permit,
+        end: StreamEnd,
+        reason: Option<&'static str>,
+    ) -> io::Result<()> {
+        if end == StreamEnd::NotSent {
+            self.told.lock().unsent.push(reason);
+        }
         self.told.lock().ended.push((permit.seq(), end));
         Ok(())
     }
 
-    fn refused(&self, seq: Option<u64>, reason: &'static str, status: u16) -> io::Result<()> {
+    fn refused(
+        &self,
+        seq: Option<u64>,
+        arrival: Arrival,
+        reason: &'static str,
+        status: u16,
+    ) -> io::Result<()> {
+        self.arrivals.lock().push(arrival.turn);
         self.told.lock().refused.push((seq, reason, status));
         Ok(())
     }
@@ -174,16 +218,16 @@ impl Run {
     fn new(
         gate: &Arc<Gate>,
         scope: &[&Stub],
-        bearers: Vec<(EgressDestination, String)>,
+        credentials: Vec<(EgressDestination, Credential)>,
         usage: Option<Arc<dyn UsageSink>>,
     ) -> Self {
-        Self::framed(gate, scope, bearers, usage, None)
+        Self::framed(gate, scope, credentials, usage, None)
     }
 
     fn framed(
         gate: &Arc<Gate>,
         scope: &[&Stub],
-        bearers: Vec<(EgressDestination, String)>,
+        credentials: Vec<(EgressDestination, Credential)>,
         usage: Option<Arc<dyn UsageSink>>,
         frames: Option<FrameRoute>,
     ) -> Self {
@@ -212,7 +256,7 @@ impl Run {
             },
             {
                 let profile =
-                    ForeignProfile::new(Arc::clone(gate) as Arc<dyn OperationGate>, bearers);
+                    ForeignProfile::new(Arc::clone(gate) as Arc<dyn OperationGate>, credentials);
                 match frames {
                     Some(frames) => profile.with_frames(frames),
                     None => profile,
@@ -277,7 +321,7 @@ fn each_request_is_decided_then_sent_once_with_its_own_authoritys_credential_onl
         &[&provider, &tool],
         vec![(
             provider.destination.clone(),
-            "synthetic-provider-key".to_owned(),
+            Credential::Bearer("synthetic-provider-key".to_owned()),
         )],
         None,
     );
@@ -360,14 +404,12 @@ fn a_halt_raised_after_the_permit_sends_no_byte() {
         "{reply}"
     );
     run.stop();
-    assert!(
-        stub.requests().iter().all(String::is_empty),
-        "{:?}",
-        stub.requests()
-    );
+    assert!(stub.requests().iter().all(String::is_empty));
     let told = gate.told.lock();
-    assert!(told.dispatched.is_empty() && told.ended.is_empty());
-    assert_eq!(told.refused, [(Some(1), "foreign_run_not_live", 403)]);
+    assert_eq!(told.dispatched, [1]);
+    assert_eq!(told.ended, [(1, StreamEnd::NotSent)]);
+    assert_eq!(told.unsent, [Some("foreign_run_not_live")]);
+    assert!(told.refused.is_empty());
 }
 
 #[test]
@@ -518,7 +560,7 @@ fn a_refusal_names_what_it_was_and_contacts_nothing_it_need_not() {
     run.stop();
     assert!(stub.requests().is_empty(), "{:?}", stub.requests());
 
-    // Nothing listens: the connection fails before departure.
+    // Nothing listens: authorized, and nothing of it was sent.
     let closed: EgressDestination = {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         format!("127.0.0.1:{}", listener.local_addr().unwrap().port())
@@ -535,8 +577,69 @@ fn a_refusal_names_what_it_was_and_contacts_nothing_it_need_not() {
     assert!(reply.starts_with("HTTP/1.1 502"), "{reply}");
     run.stop();
     let told = gate.told.lock();
-    assert!(told.dispatched.is_empty() && told.ended.is_empty());
-    assert_eq!(told.refused, [(Some(1), "upstream-transport-failed", 502)]);
+    assert_eq!(told.ended, [(1, StreamEnd::NotSent)]);
+    assert_eq!(told.unsent, [Some("upstream-transport-failed")]);
+    assert!(told.refused.is_empty());
+}
+
+/// An Anthropic endpoint reads its key from `x-api-key`.
+#[test]
+fn each_provider_family_gets_its_key_in_its_own_header() {
+    let stub = Stub::new();
+    let gate = Arc::new(Gate::default());
+    let key = Credential::ApiKey("synthetic-key".into());
+    let run = Run::new(&gate, &[&stub], vec![(stub.destination.clone(), key)], None);
+    run.send("POST", &stub, "/v1/messages", "", "{}");
+    run.stop();
+    let sent = stub.requests().remove(0).to_ascii_lowercase();
+    assert!(sent.contains("x-api-key: synthetic-key\r\n"), "{sent}");
+    assert!(!sent.contains("authorization"), "{sent}");
+}
+
+/// A request is of the turn in which its connection was accepted, however late its body ends or it is refused.
+#[test]
+fn a_request_belongs_to_the_turn_it_arrived_in() {
+    let stub = Stub::new();
+    let gate = Arc::new(Gate::default());
+    let run = Run::new(&gate, &[&stub], Vec::new(), None);
+    for (authorization, last) in [(run.bearer.as_str(), "}"), ("wrong", "")] {
+        let turn = gate.turn.load(Ordering::SeqCst);
+        let mut socket = UnixStream::connect(run.proxy.socket_path()).unwrap();
+        socket
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        write!(
+            socket,
+            "POST /{}/x HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer {authorization}\r\n",
+            stub.destination
+        )
+        .unwrap();
+        std::thread::sleep(Duration::from_millis(200));
+        // The next turn begins while this request is still arriving.
+        gate.turn.fetch_add(1, Ordering::SeqCst);
+        write!(socket, "Content-Length: {}\r\n\r\n{last}", last.len()).unwrap();
+        let _ = socket.read_to_string(&mut String::new());
+        assert_eq!(gate.arrivals.lock().pop(), Some(turn), "{authorization}");
+    }
+    run.stop();
+}
+
+/// The fence of a run latches its proxy: a request that was connected and already allowed leaves no byte behind it.
+#[test]
+fn a_latched_proxy_sends_no_byte_of_a_request_it_had_connected() {
+    let stub = Stub::new();
+    let gate = Arc::new(Gate::default());
+    let run = Run::new(&gate, &[&stub], Vec::new(), None);
+    let latch = run.proxy.latch();
+    *gate.connected.lock() = Some(Box::new(move || latch()));
+    run.send("POST", &stub, "/v1/chat/completions", "", "{}");
+    run.stop();
+    assert!(
+        stub.requests().iter().all(String::is_empty),
+        "{:?}",
+        stub.requests()
+    );
+    assert_eq!(gate.told.lock().ended, [(1, StreamEnd::NotSent)]);
 }
 
 /// The answer to one upgrade request on the run's socket, and the connection.
@@ -629,4 +732,38 @@ fn a_run_without_a_frame_route_refuses_the_upgrade() {
     );
     assert!(answer.starts_with("HTTP/1.1 403"), "{answer}");
     run.stop();
+}
+
+/// A run that is fenced between the record of a departure and the dial contacts nobody (R9.07).
+#[test]
+fn a_latch_before_the_dial_opens_no_connection() {
+    let stub = Stub::new();
+    let gate = Arc::new(Gate::default());
+    let run = Run::new(&gate, &[&stub], Vec::new(), None);
+    let latch = run.proxy.latch();
+    *gate.departed.lock() = Some(Box::new(move || latch()));
+    run.send("POST", &stub, "/v1/chat/completions", "", "{}");
+    run.stop();
+    // A connection that was made would be on its way to the stub's thread.
+    std::thread::sleep(Duration::from_millis(200));
+    assert!(stub.requests().is_empty(), "{:?}", stub.requests());
+    let told = gate.told.lock();
+    assert_eq!(told.dispatched, [1]);
+    assert_eq!(told.ended, [(1, StreamEnd::NotSent)]);
+}
+
+/// Whose a request is is asked where the connection is accepted: a worker thread may start only when the run has moved on
+/// to another task.
+#[test]
+fn whose_a_request_is_is_asked_by_the_thread_that_accepts() {
+    let stub = Stub::new();
+    let gate = Arc::new(Gate::default());
+    let run = Run::new(&gate, &[&stub], Vec::new(), None);
+    for _ in 0..3 {
+        run.send("GET", &stub, "/x", "", "");
+    }
+    run.stop();
+    let askers = gate.askers.lock();
+    assert_eq!(askers.len(), 3, "once for each connection");
+    assert!(askers.iter().all(|asker| *asker == askers[0]), "{askers:?}");
 }

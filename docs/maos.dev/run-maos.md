@@ -482,6 +482,7 @@ installed = "researcher"                    # a registry-installed Spirit
 | `foreign_agents` | `MAOS_FOREIGN_AGENTS` | Only `true`. Absent: the `container` form and the ACP Worker are refused admission. |
 | `foreign_approval_hold_ms` | `MAOS_FOREIGN_APPROVAL_HOLD_MS` | 1 to 300000; absent 30000. The longest a foreign agent's request is held for an approval or an active halt. |
 | `foreign_acp_permission` | `MAOS_FOREIGN_ACP_PERMISSION` | `reject`, `allow_once` or `ask` (a native approval); absent `reject`. How a foreign ACP agent's permission requests are answered; it grants the agent nothing outside its sandbox. |
+| `foreign_operation_id_header` | `MAOS_FOREIGN_OPERATION_ID_HEADER` | Only `true`. Absent: nobody is told. With it, a foreign agent's request to a declared loopback endpoint carries the Host's operation id in `X-Maos-Operation-Id`, so a witness there can be matched with the log. |
 | `sso_issuers` | `MAOS_SSO_ISSUERS` | A TOML array of issuer URLs; joined with `,` into the name. An element containing `,` refuses the boot. |
 | `sso_audience` | `MAOS_SSO_AUDIENCE` | The audience the operator door expects in an assertion. |
 | `sso_jwks_file` | `MAOS_SSO_JWKS` | Path of a JWKS file (relative to this file), at most 64 KiB and valid JSON; its JSON is placed in `MAOS_SSO_JWKS`. A set `MAOS_SSO_JWKS` wins. |
@@ -495,7 +496,7 @@ installed = "researcher"                    # a registry-installed Spirit
 `sso_audience`); a tuning knob is for discovery only. Any other combination refuses the boot with
 `host_config_setting`. A set variable counts as the key it stands for.
 
-**Grants to foreign agents.** Two tables, both absent by default, so nothing is granted:
+**Grants to foreign agents.** Three tables, all absent by default, so nothing is granted:
 
 ```toml
 [host.foreign_fs_roots]            # the names an ACP manifest lists
@@ -503,7 +504,67 @@ project = { path = "/srv/agents/project", mode = "rw" }   # or "ro"
 
 [host.foreign_tools]               # the tools a manifest may list; "free" is the only cost class
 echo = { cost = "free" }
+
+[host.foreign_providers]           # the provider endpoints a foreign run is given the Host's key for
+"api.openai.com:443" = "openai"    # or "anthropic"; each endpoint once; the key is MAOS_OPENAI_API_KEY or MAOS_ANTHROPIC_API_KEY
 ```
+
+An agent reaches only the destinations its manifest lists and `outbound_private` or the network policy admits. A
+listed provider endpoint gets the Host's key, added by the Host: the agent never holds it. A member whose manifest
+lists a declared provider whose key is not set does not start. No grant binds a model to a foreign run yet, so a
+budgeted foreign Spirit's provider calls are refused `budget_model_unbound`.
+
+**An admitted ACP agent at boot.** With `foreign_agents = true`, a container runtime and the signed image lock, the
+Host starts the agent in T3 when it boots the cast, and the Spirit takes the operator's directed tasks. A task a peer submits over A2A
+is refused `peer_origin_unsupported`: the agent's session has no way to carry who asked. One task
+is one new session of the agent. Only `end_turn` completes a task; the turn budget is the
+manifest's `[budget] time_cap_seconds`, else 30 seconds. A run whose agent ends is not started again until the Host
+is. The `container` form is admitted and not started.
+
+In the log, `foreign.<run>:started` says that the container runs and `foreign.<run>:ready` that its agent takes tasks.
+Unloading the Spirit stops the run, also while it is still being started, and the unload answers only after that:
+`foreign_container_unconfirmed` means that the run may send nothing more but the runtime did not confirm its container
+gone. A container that an ended Host left behind is removed before the next start; while that cannot be confirmed the
+agent is refused `foreign_container_residue`. One that the runtime was still creating when its Host died can appear after
+that look and is then not found: look for `maos-foreign-run-` containers after a Host was killed during a start.
+
+**When a run ends by itself.** Its Spirit is unloaded with it, so a task for it is refused instead of waiting, and it is
+not started again until the Host is. The reason is in the `foreign.<run>:stopped` row and in one line on the Host's error
+output. A task that was running usually ends `session_ended`; one that had already ended keeps its outcome, and one whose time
+was up ends `deadline_exceeded`. The row says why the run ended:
+
+| `reason` of `foreign.<run>:stopped` | What happened |
+|---|---|
+| `foreign_refusals_exhausted` | More than 256 requests of one task got no answer: they were refused, before or after their decision, not sent, or cut off. |
+| `foreign_operations_exhausted` | The agent asked for more than 1024 file reads and writes in one task. |
+| `protocol_ended` | The agent broke the protocol; the `acp.protocol_error` row has the code. |
+| `run_ended` | The agent or its container went away. |
+| `bearer_lost` | The Host could not renew the run's own credential in time. |
+| `spirit_unloaded` | The Spirit was unloaded. |
+
+**During a halt of the Spirit** a new task still starts and its prompt goes to the agent. The network requests of the turn
+wait for the halt to be resolved, at most `foreign_approval_hold_ms`: a request is judged again when the halt is
+resolved, and may then be sent, and is refused when the time is over. File reads and writes are refused at once. Holding the whole queue during a halt comes with story 42.4.
+
+Both limits are fixed. A request the agent makes while no task runs is refused `foreign_outside_task` and counts the same
+way, over the time until the next task.
+
+The agent reads and writes files of a granted root only through the Host. Each write waits for your approval, which
+shows its size and path. A halt or a stop that arrives in the instant in which an approved write takes the file's name does
+not take that write back. A file that has a second name (a hard link) is not read (`foreign_file_linked`); a second name that is removed in the
+moment the file is opened is not seen.
+
+Nobody but the Host's user may be able to move what the Host writes into, or the Host refuses `foreign_directory_shared`:
+
+- **The granted directory and every directory inside it on the way to the file**, for a write: each belongs to the Host's
+  user or root and neither its group nor others may write it. A checkout made with umask 002 is group-writable and needs
+  `chmod g-w` on those directories.
+- **Every directory above the granted one**, up to `/`, for the run to start and for each read and write: each belongs to
+  the Host's user or root and is not writable by group or others, unless it is sticky, as `/tmp` is. The granted
+  directory itself must belong to the Host's user or root then too.
+
+Reads do not check the directories inside the root. The Host cannot guard against another process of its own user, which
+can move a directory or a file name in the moment a file is written.
 
 A root must be an existing directory. One that equals, contains or lies inside a protected path is refused
 `host_config_foreign`: `/proc`, `/sys`, `/dev`, `/etc`, `/run`, `/var/lib/maos`, `/var/log/maos`, the credential and
@@ -512,8 +573,8 @@ pins file. The directory `maos` runs from and the image lock are protected too, 
 root, and a root that later resolves elsewhere is refused at admission. `HOME` must be set.
 
 **What an absent key means.** Each key has one class in `host_config::HOST_SETTINGS`: `closed` (absent leaves the
-guarded capability off or refusing: `door_bind`, `budget_policy_file`, `publisher_pins_file`, `outbound_private`, `foreign_agents`, `sso_issuers`, `sso_audience`,
-`sso_jwks_file`, `sso_discovery_issuer`), `default` (a documented default that opens no control: the rest) or
+guarded capability off or refusing: `door_bind`, `budget_policy_file`, `publisher_pins_file`, `outbound_private`, `foreign_agents`,
+`foreign_operation_id_header`, `sso_issuers`, `sso_audience`, `sso_jwks_file`, `sso_discovery_issuer`), `default` (a documented default that opens no control: the rest) or
 `warn` (only `budget_refusal`: absent, an unbudgeted Spirit starts with a logged warning; v1.2.0 only).
 
 `maos verify --offline --config <host.toml>` resolves the same settings the way `maos serve` does (a set variable

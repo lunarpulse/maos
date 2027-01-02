@@ -125,6 +125,8 @@ pub mod evidence_cycle;
 /// Story 26.1 — `--parallel` slot and readiness bookkeeping for the `--epic` fan-out.
 #[cfg(feature = "network")]
 pub mod fleet;
+#[cfg(feature = "network")]
+pub mod provider_kind;
 // Story 38.2 — hosting foreign agents (the `container` form and the ACP Worker).
 #[cfg(feature = "network")]
 pub mod foreign;

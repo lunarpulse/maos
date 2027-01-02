@@ -16,7 +16,9 @@ mod upstream;
 #[cfg(feature = "daemon")]
 pub use bearer::{Allowlist, BearerTable};
 #[cfg(all(unix, feature = "daemon"))]
-pub use foreign::{ForeignProfile, FrameRoute, GateRefusal, Operation, OperationGate, Permit};
+pub use foreign::{
+    Arrival, ForeignProfile, FrameRoute, GateRefusal, Operation, OperationGate, Permit,
+};
 #[cfg(unix)]
 pub use forwarder::Forwarder;
 #[cfg(all(unix, feature = "daemon"))]

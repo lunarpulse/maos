@@ -73,24 +73,27 @@ pub(crate) struct Connection {
 
 impl Connection {
     /// The caller has already vetted every address. No DNS or proxy discovery
-    /// occurs here, and all connect attempts share one absolute deadline.
+    /// occurs here, and all connect attempts share one absolute deadline. `begin` starts each of them.
     pub(crate) fn connect(
         host: &str,
         tls: bool,
         addresses: &VettedAddrs,
         io_timeout: Duration,
-        register: impl FnOnce(&TcpStream) -> io::Result<()>,
+        begin: impl Fn(&TcpStream, &dyn Fn() -> io::Result<()>) -> io::Result<()>,
     ) -> io::Result<Self> {
         let deadline = Instant::now().checked_add(io_timeout).ok_or_else(timeout)?;
-        let socket = addresses.connect_std(deadline).map_err(|error| {
-            if error.kind() == io::ErrorKind::TimedOut {
-                timeout()
-            } else {
-                io::Error::new(io::ErrorKind::ConnectionRefused, "upstream connect failed")
-            }
-        })?;
+        let socket =
+            addresses
+                .connect_begun(deadline, begin)
+                .map_err(|error| match error.kind() {
+                    io::ErrorKind::TimedOut => timeout(),
+                    // The proxy stopped first: nothing was contacted.
+                    io::ErrorKind::Interrupted => error,
+                    _ => {
+                        io::Error::new(io::ErrorKind::ConnectionRefused, "upstream connect failed")
+                    }
+                })?;
         socket.set_nodelay(true)?;
-        register(&socket)?;
         let mut socket = TimedSocket {
             socket,
             io_timeout,

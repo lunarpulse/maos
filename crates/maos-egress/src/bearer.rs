@@ -96,6 +96,22 @@ impl BearerTable {
         Ok(bearer)
     }
 
+    /// Keep the live credential of `pid` good for `ttl` from now, when that is longer. One that expired or was revoked
+    /// stays so. `false`: there was nothing to renew.
+    pub fn renew(&self, pid: u32, ttl: Duration) -> bool {
+        let now = Instant::now();
+        let mut grants = self.grants.lock();
+        match grants.get_mut(&pid) {
+            Some(grant) if grant.expires_at > now => {
+                if let Some(until) = now.checked_add(ttl) {
+                    grant.expires_at = grant.expires_at.max(until);
+                }
+                true
+            }
+            _ => false,
+        }
+    }
+
     /// Authorize only the current, live credential and its exact spawn scope.
     pub fn verify(
         &self,

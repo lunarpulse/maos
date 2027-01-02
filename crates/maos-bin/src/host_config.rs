@@ -55,6 +55,7 @@
 
 use crate::topology::TopologyEntry;
 use serde::Deserialize;
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 const ENV_HOME: &str = "MAOS_HOME";
@@ -68,6 +69,7 @@ const ENV_PUBLISHER_PINS_FILE: &str = crate::publisher_trust::FILE_ENV;
 const ENV_OUTBOUND_PRIVATE: &str = crate::outbound_io::DECLARATIONS_ENV;
 const ENV_FOREIGN_AGENTS: &str = crate::foreign::config::AGENTS_ENV;
 const ENV_FOREIGN_APPROVAL_HOLD: &str = crate::foreign::config::APPROVAL_HOLD_ENV;
+const ENV_FOREIGN_OPERATION_ID_HEADER: &str = crate::foreign::config::OPERATION_ID_HEADER_ENV;
 const ENV_FOREIGN_ACP_PERMISSION: &str = crate::foreign::config::ACP_PERMISSION_ENV;
 const ENV_SSO_ISSUERS: &str = "MAOS_SSO_ISSUERS";
 const ENV_SSO_AUDIENCE: &str = "MAOS_SSO_AUDIENCE";
@@ -192,6 +194,12 @@ pub const HOST_SETTINGS: &[(&str, &str, Absent)] = &[
         "foreign_acp_permission",
         ENV_FOREIGN_ACP_PERMISSION,
         Absent::Default("reject"),
+    ),
+    // E38 38.3: absent, no destination is told the Host's operation id.
+    (
+        "foreign_operation_id_header",
+        ENV_FOREIGN_OPERATION_ID_HEADER,
+        Absent::Closed,
     ),
     ("sso_issuers", ENV_SSO_ISSUERS, Absent::Closed),
     ("sso_audience", ENV_SSO_AUDIENCE, Absent::Closed),
@@ -319,12 +327,17 @@ struct HostSection {
     foreign_agents: Option<bool>,
     foreign_approval_hold_ms: Option<SettingValue>,
     foreign_acp_permission: Option<String>,
+    foreign_operation_id_header: Option<bool>,
     /// Story 38.2 — `[host.foreign_fs_roots]` and `[host.foreign_tools]`, the operator's grants to foreign agents
     /// ([`crate::foreign::config::ForeignGrants`]). Tables carry no `MAOS_*` name. Absent: nothing granted.
     #[serde(default)]
     foreign_fs_roots: Option<toml::Value>,
     #[serde(default)]
     foreign_tools: Option<toml::Value>,
+    /// Story 38.5 — `[host.foreign_providers]`: `"host:port" = "openai" | "anthropic"`, the provider endpoints a
+    /// foreign run may be sent to with the Host's own key. Absent: no foreign request carries one.
+    #[serde(default)]
+    foreign_providers: Option<BTreeMap<String, String>>,
     sso_issuers: Option<SettingValue>,
     sso_audience: Option<String>,
     sso_jwks_file: Option<String>,
@@ -397,6 +410,10 @@ pub struct HostConfig {
     cast: Vec<CastSpirit>,
     a2a: Option<crate::host_a2a::A2aHostConfig>,
     foreign: crate::foreign::config::ForeignGrants,
+    foreign_providers: Vec<(
+        maos_domain::host_grant::EgressDestination,
+        crate::provider_kind::ProviderKind,
+    )>,
     tasks: crate::host_tasks::TasksSettings,
     #[cfg(feature = "online-adapters")]
     remote_door: Option<crate::host_remote_door::RemoteDoorHostConfig>,
@@ -438,6 +455,7 @@ const SETTING_CLASS: &[(&str, bool)] = &[
     ("foreign_approval_hold_ms", false),
     // `allow_once` and `ask` let an agent use tools inside its sandbox.
     ("foreign_acp_permission", true),
+    ("foreign_operation_id_header", true),
     ("sso_issuers", true),
     ("sso_audience", true),
     ("sso_jwks_file", true),
@@ -474,6 +492,7 @@ impl HostFileExposure {
 pub const HOST_TABLES: &[(&str, Absent)] = &[
     ("host.a2a", Absent::Closed),
     ("host.foreign_fs_roots", Absent::Closed),
+    ("host.foreign_providers", Absent::Closed),
     ("host.foreign_tools", Absent::Closed),
     ("host.mcp", Absent::Closed),
     ("host.remote_door", Absent::Closed),
@@ -708,6 +727,7 @@ impl HostConfig {
             a2a
         });
         let foreign = foreign_grants(&section, &settings, path, env)?;
+        let foreign_providers = foreign_providers(&section)?;
         let tasks = section
             .tasks
             .clone()
@@ -772,6 +792,7 @@ impl HostConfig {
             cast,
             a2a,
             foreign,
+            foreign_providers,
             tasks,
             #[cfg(feature = "online-adapters")]
             remote_door,
@@ -822,6 +843,9 @@ impl HostConfig {
         if self.section.foreign_fs_roots.is_some() {
             keys.push("host.foreign_fs_roots");
         }
+        if self.section.foreign_providers.is_some() {
+            keys.push("host.foreign_providers");
+        }
         if self.section.foreign_tools.is_some() {
             keys.push("host.foreign_tools");
         }
@@ -866,6 +890,16 @@ impl HostConfig {
     /// The operator's `[host.foreign_fs_roots]` and `[host.foreign_tools]`.
     pub fn foreign_grants(&self) -> &crate::foreign::config::ForeignGrants {
         &self.foreign
+    }
+
+    /// The operator's `[host.foreign_providers]`.
+    pub fn foreign_providers(
+        &self,
+    ) -> &[(
+        maos_domain::host_grant::EgressDestination,
+        crate::provider_kind::ProviderKind,
+    )] {
+        &self.foreign_providers
     }
 
     pub fn tasks(&self) -> &crate::host_tasks::TasksSettings {
@@ -1122,6 +1156,9 @@ fn setting(
         "foreign_agents" => Ok(section.foreign_agents.map(|on| on.to_string())),
         "foreign_approval_hold_ms" => scalar(&section.foreign_approval_hold_ms),
         "foreign_acp_permission" => Ok(section.foreign_acp_permission.clone()),
+        "foreign_operation_id_header" => {
+            Ok(section.foreign_operation_id_header.map(|on| on.to_string()))
+        }
         "sso_issuers" => list(&section.sso_issuers),
         "sso_audience" => Ok(section.sso_audience.clone()),
         "sso_jwks_file" => path(&section.sso_jwks_file)?
@@ -1182,6 +1219,40 @@ fn foreign_grants(
         &protected,
     )
     .map_err(|why| refuse(HostConfigKind::Foreign, why))
+}
+
+/// `[host.foreign_providers]`, each endpoint and its wire family. An endpoint is named once, however it is spelled.
+fn foreign_providers(
+    section: &HostSection,
+) -> Result<
+    Vec<(
+        maos_domain::host_grant::EgressDestination,
+        crate::provider_kind::ProviderKind,
+    )>,
+    HostConfigError,
+> {
+    let bad = |destination: &str, why: &str| {
+        Err(refuse(
+            HostConfigKind::Foreign,
+            format!("[host.foreign_providers] {destination:?} {why}"),
+        ))
+    };
+    let mut providers = Vec::new();
+    for (destination, family) in section.foreign_providers.iter().flatten() {
+        let Ok(endpoint) =
+            maos_domain::host_grant::EgressDestination::try_from(destination.clone())
+        else {
+            return bad(destination, "is not host:port");
+        };
+        let Some(family) = crate::provider_kind::ProviderKind::parse(family) else {
+            return bad(destination, "takes \"openai\" or \"anthropic\"");
+        };
+        if providers.iter().any(|(known, _)| *known == endpoint) {
+            return bad(destination, "names an endpoint the table already has");
+        }
+        providers.push((endpoint, family));
+    }
+    Ok(providers)
 }
 
 /// The JSON a `sso_jwks_file` holds: at most 64 KiB, UTF-8, and it must parse as JSON. The
@@ -1325,6 +1396,9 @@ fn validate_setting(key: &str, value: &str) -> Result<(), HostConfigError> {
         "foreign_acp_permission" if !matches!(value, "reject" | "allow_once" | "ask") => {
             Err(bad("takes reject, allow_once or ask"))
         }
+        "foreign_operation_id_header" if value != "true" => {
+            Err(bad("takes only true; leave it out to tell nobody"))
+        }
         "foreign_agents" if value != "true" => Err(bad(
             "takes only true; leave it out to refuse foreign agents",
         )),
@@ -1464,6 +1538,7 @@ mod tests {
             &[
                 ("host.a2a", Absent::Closed),
                 ("host.foreign_fs_roots", Absent::Closed),
+                ("host.foreign_providers", Absent::Closed),
                 ("host.foreign_tools", Absent::Closed),
                 ("host.mcp", Absent::Closed),
                 ("host.remote_door", Absent::Closed),
@@ -1524,6 +1599,7 @@ mod tests {
         ("foreign_agents", Absent::Closed),
         ("foreign_approval_hold_ms", Absent::Default("30000")),
         ("foreign_acp_permission", Absent::Default("reject")),
+        ("foreign_operation_id_header", Absent::Closed),
         ("sso_issuers", Absent::Closed),
         ("sso_audience", Absent::Closed),
         ("sso_jwks_file", Absent::Closed),
