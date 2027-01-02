@@ -1,0 +1,105 @@
+name: e42-spike
+
+# Story 42.2 (E42-REQ-02) — the one run whose numbers the page `docs/testing/e42-spike.md` publishes.
+#
+# It times seven primitives of a stop, each alone, on an isolated GitHub-hosted runner of one named class
+# (`ubuntu-24.04`, x86_64), and uploads the raw samples and the page built from them. Nothing measured on a
+# workstation counts (operator, 2027-01-01). No bound is declared here.
+#
+# Runner first (E42-REQ-02g): the harness tries a container kill, a delegated cgroup and a pidfd for real before
+# any timing; a missing one fails the run without a sample file and prints the options for the operator. The
+# job runs the harness inside `sudo systemd-run --scope -p Delegate=yes`, the scope handed to the runner user:
+# a plain job step has no delegated cgroup (measured 2027-01-02, run 53160191742).
+#
+# After a green run, download the artifact `e42-spike` and commit `e42-spike-samples.jsonl` and `e42-spike.md`
+# under `docs/testing/`; `python3 scripts/e42-spike-report.py --check docs/testing/e42-spike-samples.jsonl`
+# must then pass (it also compares the committed page with what the samples render).
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - 'pch/42.2-*'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: e42-spike
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: never
+  CARGO_NET_RETRY: "10"
+
+jobs:
+  spike:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@v1
+        with:
+          toolchain: stable
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Planted reds of the report (refusals by name)
+        run: python3 scripts/e42-spike-report.py --self-test
+
+      - name: Build the harness
+        id: build
+        run: |
+          set -euo pipefail
+          exe="$(cargo test --locked -p maos-bin --test stop_primitives_42_2 --no-run --message-format=json \
+            | jq -r 'select(.executable != null and .target.name == "stop_primitives_42_2") | .executable' | tail -n 1)"
+          test -x "$exe"
+          echo "exe=$exe" >> "$GITHUB_OUTPUT"
+
+      - name: Pull the container image
+        run: docker pull docker.io/library/alpine:3.20
+
+      - name: Planted red of the harness (a sink on another clock is refused)
+        env:
+          EXE: ${{ steps.build.outputs.exe }}
+        run: |
+          set -uo pipefail
+          plant="$RUNNER_TEMP/e42-plant.jsonl"
+          if E42_SPIKE_PLANT=wrong-clock E42_SPIKE_SMOKE=1 E42_SPIKE_SAMPLES=2 \
+             E42_SPIKE_SKIP=container_kill,cgroup_kill E42_SPIKE_OUT="$plant" \
+             "$EXE" the_primitives_of_a_stop_are_timed_alone --exact --ignored --nocapture > "$RUNNER_TEMP/e42-plant.log" 2>&1; then
+            echo "the planted wrong clock was not refused"; cat "$RUNNER_TEMP/e42-plant.log"; exit 1
+          fi
+          grep -q 'clock_mismatch' "$RUNNER_TEMP/e42-plant.log"
+          test ! -e "$plant"
+          "$EXE" a_sink_on_another_clock_is_refused
+
+      - name: Time the primitives (delegated cgroup scope)
+        env:
+          EXE: ${{ steps.build.outputs.exe }}
+          E42_SPIKE_OUT: ${{ runner.temp }}/e42-spike-samples.jsonl
+          E42_SPIKE_SAMPLES: "300"
+        run: |
+          set -euo pipefail
+          # The scope is created by root and its cgroup handed to the runner user, who then runs the harness.
+          sudo -E systemd-run --scope --quiet --collect -p Delegate=yes --unit=e42-spike \
+            bash -c 'cg="/sys/fs/cgroup$(cut -d: -f3 /proc/self/cgroup)"; chown -R "$0" "$cg"; exec sudo -u "$0" -E env "PATH=$PATH" "$1" the_primitives_of_a_stop_are_timed_alone --exact --ignored --nocapture' \
+            "$(id -un)" "$EXE"
+          test -s "$E42_SPIKE_OUT"
+
+      - name: Check the samples and build the page
+        run: |
+          set -euo pipefail
+          python3 scripts/e42-spike-report.py --check "$RUNNER_TEMP/e42-spike-samples.jsonl" \
+            --patch docs/testing/e42-spike-probe.patch --write-page "$RUNNER_TEMP/e42-spike.md"
+          cat "$RUNNER_TEMP/e42-spike.md" >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: e42-spike
+          path: |
+            ${{ runner.temp }}/e42-spike-samples.jsonl
+            ${{ runner.temp }}/e42-spike.md
+          if-no-files-found: warn

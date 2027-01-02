@@ -1,0 +1,556 @@
+# e42-probe-result: yes
+# e42-probe-note: Yes. A scope can be attributed to a Spirit at the policed port and reach the kernel's synchronous provider call, with no edit under crates/maos-kernel-core/src: a decorator of the Host's InferencePort (ScopedInference) opens a CallScope for the request's spirit_pid, registers it by pid and sets it as the calling thread's scope; the provider class's PolicedPort is built over ThreadScopedPort, which reads that thread-local on every call and runs it on TimedHttp::scoped(scope), so the socket registers with the scope and CallScope::cancel closes it.
+# e42-probe-note: It works because the kernel calls the driver, and the driver the policed port, on the calling thread (InferencePortAdapter::complete -> router.dispatch -> driver.complete, crates/maos-kernel-core/src/inference/mod.rs:485-491; maos-providers spawns no thread) and because providers take their port from maos-bin (crates/maos-bin/src/provider_catalog.rs:160-170).
+# e42-probe-note: Tried (crates/maos-bin/tests/call_scope_probe_42_2.rs, real InferencePortAdapter, a provider over the policed port, a loopback server that never answers): two Spirits each held one call on the wire; cancelling one Spirit's scope returned its call as a typed ProviderTransport error and left the other Spirit's call on the wire until that one was cancelled too. The socket timeouts of the probe were 300 s, so the end came from the scope. An answered call passes through unchanged and leaves no scope behind.
+# e42-probe-note: Limits of the probe: only calls through the decorated port are attributed (the Host would wrap the port_builder at crates/maos-bin/src/main.rs:4932 and the shared port at :4905); a driver that hops threads would lose the scope; the scope's wall is set by the caller (the design adds no deadline, D13); MCP and A2A senders need their own decorators; the call id is a constant here. Story 42.5 stops and records an AD-1 ledger entry only if it cannot take this route.
+# Tried in a throwaway worktree on e4a9ab64 and compiled there: cargo test -p maos-bin --test call_scope_probe_42_2 (1 passed). The patch is never merged.
+diff --git a/crates/maos-bin/src/call_scope.rs b/crates/maos-bin/src/call_scope.rs
+new file mode 100644
+index 00000000..6423dcdb
+--- /dev/null
++++ b/crates/maos-bin/src/call_scope.rs
+@@ -0,0 +1,218 @@
++//! PROBE (story 42.2, E42-REQ-02d) — never merged.
++//!
++//! Can a call scope be attributed to a Spirit at the policed port and reach the kernel's
++//! synchronous provider call without an edit under `crates/maos-kernel-core/src`?
++//!
++//! Three pieces, all in `maos-bin`:
++//! - [`ScopedInference`], a decorator of the Host's `InferencePort` (the same shape as
++//!   `model_attribution::ModelAttributionPort`): it opens a [`CallScope`] for the request's
++//!   `spirit_pid`, registers it in the [`InflightRegistry`] and sets it as the calling thread's
++//!   scope for the length of `complete`.
++//! - a thread-local holding that scope (the kernel calls the driver, and the driver the policed
++//!   port, on the calling thread: `InferencePortAdapter::complete` -> `router.dispatch` ->
++//!   `driver.complete` -> `PolicedPort`, no thread hop).
++//! - [`ThreadScopedPort`], the inner port of the provider class's `PolicedPort`: each call reads
++//!   the thread's scope and, when one is set, runs on a `TimedHttp` view scoped to it, so the
++//!   call's socket registers with the scope and `CallScope::cancel` closes it.
++use maos_domain::ports::inference::{
++    InferenceError, InferenceRequest, InferenceResponse, InferencePort,
++};
++use maos_domain::ports::io_subsystem::{HttpExchange, IoError};
++use maos_domain::ports::mcp::{CallId, CallScope, Channel};
++use maos_domain::ports::IoSubsystemPort;
++use std::cell::RefCell;
++use std::collections::HashMap;
++use std::sync::{Arc, Mutex};
++use std::time::{Duration, Instant};
++
++std::thread_local! {
++    static CURRENT: RefCell<Option<CallScope>> = const { RefCell::new(None) };
++}
++
++/// The calling thread's scope, if a decorator set one.
++#[must_use]
++pub fn current() -> Option<CallScope> {
++    CURRENT.with(|slot| slot.borrow().clone())
++}
++
++/// Clears the thread's scope on drop, so a panicking call cannot leak it to the next.
++struct Installed;
++
++impl Installed {
++    fn set(scope: CallScope) -> Self {
++        CURRENT.with(|slot| *slot.borrow_mut() = Some(scope));
++        Self
++    }
++}
++
++impl Drop for Installed {
++    fn drop(&mut self) {
++        CURRENT.with(|slot| *slot.borrow_mut() = None);
++    }
++}
++
++/// The scopes in flight, keyed by the Spirit's pid.
++#[derive(Default)]
++pub struct InflightRegistry {
++    by_pid: Mutex<HashMap<u32, Vec<CallScope>>>,
++}
++
++impl InflightRegistry {
++    fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<u32, Vec<CallScope>>> {
++        self.by_pid.lock().unwrap_or_else(|e| e.into_inner())
++    }
++
++    fn add(&self, pid: u32, scope: CallScope) {
++        self.lock().entry(pid).or_default().push(scope);
++    }
++
++    fn remove(&self, pid: u32, scope: &CallScope) {
++        let mut map = self.lock();
++        if let Some(scopes) = map.get_mut(&pid) {
++            scopes.retain(|s| s.id() != scope.id());
++            if scopes.is_empty() {
++                map.remove(&pid);
++            }
++        }
++    }
++
++    /// Cancels every call in flight for `pid`; returns how many. Never blocks on a call.
++    pub fn cancel_pid(&self, pid: u32) -> usize {
++        let scopes = self.lock().get(&pid).cloned().unwrap_or_default();
++        for scope in &scopes {
++            scope.cancel();
++        }
++        scopes.len()
++    }
++
++    /// Calls in flight for `pid`.
++    pub fn in_flight(&self, pid: u32) -> usize {
++        self.lock().get(&pid).map_or(0, Vec::len)
++    }
++}
++
++/// The decorator of the Host's inference port.
++pub struct ScopedInference<P> {
++    inner: P,
++    registry: Arc<InflightRegistry>,
++    wall: Duration,
++}
++
++impl<P: InferencePort> ScopedInference<P> {
++    /// `wall` is the scope's absolute deadline; the design adds none (D13), so callers pass an
++    /// upper bound far above any provider call.
++    pub fn new(inner: P, registry: Arc<InflightRegistry>, wall: Duration) -> Self {
++        Self {
++            inner,
++            registry,
++            wall,
++        }
++    }
++}
++
++impl<P: InferencePort> InferencePort for ScopedInference<P> {
++    fn complete(&self, req: InferenceRequest) -> Result<InferenceResponse, InferenceError> {
++        let call_id = CallId::parse("01ARZ3NDEKTSV4RRFFQ69G5FAV")
++            .map_err(|_| InferenceError::ProviderTransport("inflight_scope_refused".into()))?;
++        let scope = CallScope::new(Instant::now() + self.wall, false, call_id);
++        let pid = req.spirit_pid;
++        self.registry.add(pid, scope.clone());
++        let installed = Installed::set(scope.clone());
++        let result = self.inner.complete(req);
++        drop(installed);
++        self.registry.remove(pid, &scope);
++        result
++    }
++}
++
++/// The inner port of the provider class's `PolicedPort`.
++pub struct ThreadScopedPort {
++    kernel: maos_kernel_core::api::IoSubsystemAdapter,
++    timeouts: maos_secrets::timed_http::Timeouts,
++    max_response: usize,
++    channel: Channel,
++}
++
++impl ThreadScopedPort {
++    #[must_use]
++    pub fn new(
++        timeouts: maos_secrets::timed_http::Timeouts,
++        max_response: usize,
++        channel: Channel,
++    ) -> Self {
++        Self {
++            kernel: maos_kernel_core::api::IoSubsystemAdapter::new(),
++            timeouts,
++            max_response,
++            channel,
++        }
++    }
++
++    /// The port this call runs on: the thread's scope's view, else the kernel adapter.
++    fn port(&self) -> Box<dyn IoSubsystemPort> {
++        match current() {
++            Some(scope) => Box::new(
++                maos_secrets::timed_http::TimedHttp::for_oauth(self.timeouts).scoped(
++                    scope,
++                    self.max_response,
++                    self.channel,
++                ),
++            ),
++            None => Box::new(self.kernel.clone()),
++        }
++    }
++}
++
++impl IoSubsystemPort for ThreadScopedPort {
++    fn never_follows_redirects(&self) -> bool {
++        true
++    }
++
++    fn bind(
++        &self,
++        vetted: &maos_domain::outbound::VettedUrl,
++    ) -> Result<Box<dyn IoSubsystemPort>, IoError> {
++        self.port().bind(vetted)
++    }
++
++    fn http_get(&self, url: &str) -> Result<Vec<u8>, IoError> {
++        self.port().http_get(url)
++    }
++
++    fn http_post(
++        &self,
++        url: &str,
++        body: &[u8],
++        headers: &[(&str, &str)],
++    ) -> Result<Vec<u8>, IoError> {
++        self.port().http_post(url, body, headers)
++    }
++
++    fn http_post_exchange(
++        &self,
++        url: &str,
++        body: &[u8],
++        headers: &[(&str, &str)],
++        response_header: &str,
++    ) -> Result<HttpExchange, IoError> {
++        self.port()
++            .http_post_exchange(url, body, headers, response_header)
++    }
++
++    fn http_post_exchange_with_forbidden_header(
++        &self,
++        url: &str,
++        body: &[u8],
++        headers: &[(&str, &str)],
++        response_header: &str,
++        forbidden_header: &str,
++    ) -> Result<HttpExchange, IoError> {
++        self.port().http_post_exchange_with_forbidden_header(
++            url,
++            body,
++            headers,
++            response_header,
++            forbidden_header,
++        )
++    }
++}
+diff --git a/crates/maos-bin/src/lib.rs b/crates/maos-bin/src/lib.rs
+index a822ef20..e2f3053d 100644
+--- a/crates/maos-bin/src/lib.rs
++++ b/crates/maos-bin/src/lib.rs
+@@ -212,6 +212,8 @@ pub mod operator_wiring;
+ /// pending-halt check and the per-section distillate at the Worker's pid.
+ #[cfg(feature = "network")]
+ pub mod orchestrator_root;
++#[cfg(feature = "network")]
++pub mod call_scope; // PROBE (story 42.2) — the thread-local call scope, its registry and the inference decorator
+ pub mod outbound_io; // Story 35.2 — the Host's outbound endpoint declarations and, next, its one HTTP factory (AD-18)
+ pub mod policy_cmd; // Story 43.13 — `maos policy approve`: the local offline analysis-and-approval command (R14)
+ /// Story 24.4 — policy-driven containment: rules, trusted observation intake, reconciler.
+diff --git a/crates/maos-bin/src/outbound_io.rs b/crates/maos-bin/src/outbound_io.rs
+index ee4263cb..f3fedc30 100644
+--- a/crates/maos-bin/src/outbound_io.rs
++++ b/crates/maos-bin/src/outbound_io.rs
+@@ -172,6 +172,13 @@ pub enum Inner {
+         max_response: usize,
+         channel: maos_domain::ports::mcp::Channel,
+     },
++    /// PROBE (story 42.2): as `TimedHttpScoped`, but the scope is the calling thread's, read at the
++    /// moment of each call (`crate::call_scope::current`); with none set, the kernel adapter.
++    ThreadScoped {
++        timeouts: maos_secrets::timed_http::Timeouts,
++        max_response: usize,
++        channel: maos_domain::ports::mcp::Channel,
++    },
+ }
+ 
+ /// The one place an inner HTTP adapter is built and wrapped in the outbound policy: `flags` is
+@@ -232,6 +239,18 @@ pub fn for_class(
+             )
+             .expect("a scoped TimedHttp never follows a redirect"),
+         ),
++        Inner::ThreadScoped {
++            timeouts,
++            max_response,
++            channel,
++        } => PolicedPort::new(
++            PolicedIo::new(
++                crate::call_scope::ThreadScopedPort::new(timeouts, max_response, channel),
++                resolver,
++                allowance,
++            )
++            .expect("the thread-scoped port never follows a redirect"),
++        ),
+     }
+ }
+ 
+diff --git a/crates/maos-bin/tests/call_scope_probe_42_2.rs b/crates/maos-bin/tests/call_scope_probe_42_2.rs
+new file mode 100644
+index 00000000..dc86ee95
+--- /dev/null
++++ b/crates/maos-bin/tests/call_scope_probe_42_2.rs
+@@ -0,0 +1,270 @@
++#![cfg(all(target_os = "linux", feature = "network"))]
++#![forbid(unsafe_code)]
++
++//! PROBE (story 42.2, E42-REQ-02d) — never merged. The real kernel `InferencePortAdapter` over a
++//! provider that calls the policed port; the port's inner is `ThreadScopedPort` and the Host's
++//! inference port is wrapped by `ScopedInference`. A server that never answers holds two calls of
++//! two Spirits on the wire; cancelling one Spirit's scopes ends that call alone, and nothing under
++//! `crates/maos-kernel-core/src` is edited.
++
++use std::io::{Read, Write};
++use std::net::TcpListener;
++use std::sync::mpsc;
++use std::sync::{Arc, Mutex};
++use std::time::{Duration, Instant};
++
++use maos_bin::call_scope::{current, InflightRegistry, ScopedInference};
++use maos_bin::outbound_io::{for_class, Inner};
++use maos_domain::invariants::i1::{IntentClass, Scope};
++use maos_domain::invariants::i9::SandboxTier;
++use maos_domain::outbound::OutboundPolicy;
++use maos_domain::outbound_declaration::{Declarations, OutboundClass};
++use maos_domain::ports::inference::{
++    InferenceError, InferenceOptions, InferenceRequest, InferenceResponse, ProviderAttribution,
++    StopReason, TokenUsage,
++};
++use maos_domain::ports::mcp::Channel;
++use maos_domain::ports::{InferencePort, IoSubsystemPort};
++use maos_kernel_core::capability::cap_audit;
++use maos_kernel_core::capability::cap_policy::decision::TrustTier;
++use maos_kernel_core::capability::cap_policy::{
++    ManifestCapabilityScope, PolicyTable, PolicyTableInner,
++};
++use maos_kernel_core::capability::cap_quota::CapQuotaTracker;
++use maos_kernel_core::capability::cap_tokens::{init_monotonic_base, Ed25519SigningKey};
++use maos_kernel_core::capability::{CapabilityRegistryAdapter, WorkingMemoryStore};
++use maos_kernel_core::iac::TransparencyLogAdapter;
++use maos_kernel_core::inference::router::MultiProviderRouter;
++use maos_kernel_core::inference::InferencePortAdapter;
++use maos_kernel_core::telemetry::iac_rt::IacRtMetrics;
++use maos_kernel_core::telemetry::TelemetryStreamAdapter;
++use maos_providers::provider::{Provider, ProviderError};
++
++const PROVIDER: &str = "probe";
++const SPIRIT_A: u32 = 11;
++const SPIRIT_B: u32 = 12;
++
++/// A provider whose wire is the policed port, as the Host's are (`provider_catalog::build`).
++struct PolicedProvider {
++    port: maos_domain::outbound::PolicedPort,
++    url: Mutex<String>,
++}
++
++impl Provider for PolicedProvider {
++    fn complete(&self, _req: &InferenceRequest) -> Result<InferenceResponse, ProviderError> {
++        let url = self.url.lock().unwrap().clone();
++        let exchange = self
++            .port
++            .http_post_exchange(&url, b"{}", &[("content-type", "application/json")], "")
++            .map_err(|e| ProviderError::Transport(e.to_string()))?;
++        Ok(InferenceResponse {
++            text: String::from_utf8_lossy(&exchange.body).into_owned(),
++            stop_reason: StopReason::StopSequence,
++            usage: TokenUsage {
++                input_tokens: 1,
++                output_tokens: 1,
++            },
++            provider_attribution: ProviderAttribution {
++                provider_id: PROVIDER.into(),
++                endpoint_url: url,
++                model_id: None,
++            },
++        })
++    }
++}
++
++/// Accepts connections, reads each request's head and tells the test; answers only when `answer`.
++fn server(answer: bool) -> (String, mpsc::Receiver<()>) {
++    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
++    let url = format!("http://{}/v1/complete", listener.local_addr().unwrap());
++    let (seen_tx, seen_rx) = mpsc::channel();
++    std::thread::spawn(move || {
++        let mut held = Vec::new();
++        for stream in listener.incoming() {
++            let Ok(mut stream) = stream else { return };
++            let mut buf = [0u8; 4096];
++            let mut head = Vec::new();
++            while !head.windows(4).any(|w| w == b"\r\n\r\n") {
++                match stream.read(&mut buf) {
++                    Ok(0) | Err(_) => break,
++                    Ok(n) => head.extend_from_slice(&buf[..n]),
++                }
++            }
++            let _ = seen_tx.send(());
++            if answer {
++                let _ = stream.write_all(
++                    b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok",
++                );
++            } else {
++                held.push(stream); // never answers, never closes
++            }
++        }
++    });
++    (url, seen_rx)
++}
++
++struct Host {
++    registry: Arc<InflightRegistry>,
++    port: Arc<ScopedInference<InferencePortAdapter>>,
++    capability: Arc<CapabilityRegistryAdapter>,
++    url: Arc<Mutex<String>>,
++}
++
++fn host() -> Host {
++    init_monotonic_base();
++    let policy = Arc::new(PolicyTable::new());
++    let mut inner = PolicyTableInner::default();
++    for pid in [SPIRIT_A, SPIRIT_B] {
++        inner.manifest_scopes.insert(
++            pid,
++            ManifestCapabilityScope {
++                scopes: vec![Scope::ProviderInfer {
++                    provider: PROVIDER.into(),
++                }],
++                declared_tier: SandboxTier(0),
++                trust_tier: TrustTier::Verified,
++            },
++        );
++    }
++    policy.update(inner);
++    let (audit_tx, mut audit_rx) = cap_audit::channel();
++    std::thread::spawn(move || while audit_rx.blocking_recv().is_some() {});
++    let capability = Arc::new(CapabilityRegistryAdapter::new(
++        Arc::new(maos_kernel_core::api::RingCryptoProvider),
++        Ed25519SigningKey::new([0u8; 32]),
++        0x4202,
++        policy,
++        audit_tx,
++        CapQuotaTracker::new(),
++        Arc::new(WorkingMemoryStore::new()),
++        Arc::new(TelemetryStreamAdapter::default()),
++    ));
++    // The provider class's policed port, built by the one factory, over the thread-scoped inner.
++    let port = for_class(
++        OutboundClass::Provider,
++        &Declarations::default(),
++        maos_bin::bounded_resolver::system(),
++        OutboundPolicy::strict().allow_loopback_http(),
++        Inner::ThreadScoped {
++            // Generous socket timeouts: an ended call below was ended by the scope, not by these.
++            timeouts: maos_secrets::timed_http::Timeouts {
++                connect: Duration::from_secs(5),
++                io: Duration::from_secs(300),
++                overall: Duration::from_secs(300),
++                probe: Duration::from_secs(5),
++            },
++            max_response: 10 * 1024 * 1024,
++            channel: Channel::Resource,
++        },
++    );
++    let url = Arc::new(Mutex::new(String::new()));
++    struct Shared(PolicedProvider, Arc<Mutex<String>>);
++    impl Provider for Shared {
++        fn complete(&self, req: &InferenceRequest) -> Result<InferenceResponse, ProviderError> {
++            *self.0.url.lock().unwrap() = self.1.lock().unwrap().clone();
++            self.0.complete(req)
++        }
++    }
++    let provider: Arc<dyn Provider> = Arc::new(Shared(
++        PolicedProvider {
++            port,
++            url: Mutex::new(String::new()),
++        },
++        Arc::clone(&url),
++    ));
++    let router = Arc::new(MultiProviderRouter::new(
++        [(PROVIDER.to_owned(), provider)].into_iter().collect(),
++        Some(PROVIDER.into()),
++    ));
++    let adapter = InferencePortAdapter::new(
++        router,
++        Arc::clone(&capability),
++        Arc::new(TransparencyLogAdapter::open_in_memory(0x4202)),
++        Arc::new(IacRtMetrics::new()),
++    );
++    let registry = Arc::new(InflightRegistry::default());
++    Host {
++        port: Arc::new(ScopedInference::new(
++            adapter,
++            Arc::clone(&registry),
++            Duration::from_secs(3600),
++        )),
++        registry,
++        capability,
++        url,
++    }
++}
++
++impl Host {
++    fn call(&self, pid: u32) -> std::thread::JoinHandle<(Result<InferenceResponse, InferenceError>, Instant)> {
++        let token = self
++            .capability
++            .issue_with_mediation(
++                pid,
++                Scope::ProviderInfer {
++                    provider: PROVIDER.into(),
++                },
++                60,
++                [0; 32],
++                IntentClass::Standard,
++            )
++            .expect("the declared provider scope mints");
++        let request = InferenceRequest::new(
++            pid,
++            token,
++            "hello".into(),
++            InferenceOptions::default(),
++            Some(PROVIDER.into()),
++            Vec::new(),
++        );
++        let port = Arc::clone(&self.port);
++        std::thread::spawn(move || {
++            let result = port.complete(request);
++            (result, Instant::now())
++        })
++    }
++}
++
++#[test]
++fn a_scope_attributed_to_a_spirit_ends_its_provider_call_on_the_wire_and_no_other() {
++    let host = host();
++
++    // Control: an answered call passes through the decorator, the kernel and the scoped port.
++    let (fast, fast_seen) = server(true);
++    *host.url.lock().unwrap() = fast;
++    let (answered, _) = host.call(SPIRIT_A).join().unwrap();
++    fast_seen.recv_timeout(Duration::from_secs(5)).unwrap();
++    assert_eq!(answered.expect("an answered call returns").text, "ok");
++    assert_eq!(host.registry.in_flight(SPIRIT_A), 0, "the scope is released");
++    assert!(current().is_none(), "no scope leaks onto the test thread");
++
++    // Two Spirits, two calls on a wire that never answers.
++    let (silent, seen) = server(false);
++    *host.url.lock().unwrap() = silent;
++    let a = host.call(SPIRIT_A);
++    let b = host.call(SPIRIT_B);
++    seen.recv_timeout(Duration::from_secs(5)).expect("first request on the wire");
++    seen.recv_timeout(Duration::from_secs(5)).expect("second request on the wire");
++    assert_eq!(host.registry.in_flight(SPIRIT_A), 1);
++    assert_eq!(host.registry.in_flight(SPIRIT_B), 1);
++
++    let started = Instant::now();
++    assert_eq!(host.registry.cancel_pid(SPIRIT_A), 1);
++    let (result_a, ended_a) = a.join().unwrap();
++    let took = ended_a.saturating_duration_since(started);
++    eprintln!("probe: cancel of one Spirit's scope -> its provider call returned in {took:?}");
++    assert!(
++        matches!(result_a, Err(InferenceError::ProviderTransport(_))),
++        "a cancelled call is a typed transport error: {result_a:?}"
++    );
++    assert!(took < Duration::from_secs(5), "ended by the scope, not the 300 s socket timeout");
++
++    std::thread::sleep(Duration::from_millis(200));
++    assert!(!b.is_finished(), "the other Spirit's call is untouched");
++    assert_eq!(host.registry.in_flight(SPIRIT_B), 1);
++
++    assert_eq!(host.registry.cancel_pid(SPIRIT_B), 1);
++    let (result_b, _) = b.join().unwrap();
++    assert!(matches!(result_b, Err(InferenceError::ProviderTransport(_))));
++    assert_eq!(host.registry.in_flight(SPIRIT_A) + host.registry.in_flight(SPIRIT_B), 0);
++}

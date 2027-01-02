@@ -3,8 +3,8 @@ title: 'The primitives of a stop are timed alone and the reach of a call scope i
 type: feature
 ticket: '2'
 created: '2027-01-02'
-status: ready-for-dev
-baseline_revision: ''
+status: in-progress
+baseline_revision: 'e4a9ab64acdb2a319d490add5c8927669363fa48'
 route: full
 route_source: auto
 risk: medium
