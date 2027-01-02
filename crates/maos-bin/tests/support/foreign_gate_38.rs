@@ -65,6 +65,8 @@ pub struct Case {
     pub hold: Duration,
     /// The upstream takes the request and never answers.
     pub silent: bool,
+    /// Nothing listens at the destination.
+    pub closed: bool,
 }
 
 impl Default for Case {
@@ -79,6 +81,7 @@ impl Default for Case {
             store: true,
             hold: Duration::from_millis(400),
             silent: false,
+            closed: false,
         }
     }
 }
@@ -150,7 +153,11 @@ impl Rig {
             )
             .unwrap()
         });
-        let (destination, arrived) = upstream(case.silent);
+        let (mut destination, arrived) = upstream(case.silent);
+        if case.closed {
+            let free = TcpListener::bind("127.0.0.1:0").unwrap();
+            destination.port = free.local_addr().unwrap().port();
+        }
 
         let policy = Arc::new(PolicyTable::new());
         let mut inner = PolicyTableInner::default();
@@ -202,6 +209,7 @@ impl Rig {
         let live = Arc::new(AtomicBool::new(case.live));
         let turn = Arc::new(AtomicU64::new(0));
         let gate = Arc::new(HostGate::new(RunAuthority {
+            task: Default::default(),
             run_id: "r1".into(),
             spirit_pid: PID,
             log,
@@ -217,6 +225,7 @@ impl Rig {
                 Vec::new()
             },
             witnesses: Vec::new(),
+            sequence: Default::default(),
         }));
         let kept = Arc::clone(&gate);
 
@@ -282,6 +291,50 @@ impl Rig {
             let _ = socket.read_to_string(&mut reply);
             reply
         })
+    }
+
+    /// A request with a credential that is not the run's.
+    pub fn unauthenticated(&self) -> String {
+        let mut socket = UnixStream::connect(self.proxy.socket_path()).unwrap();
+        socket
+            .set_read_timeout(Some(Duration::from_secs(10)))
+            .unwrap();
+        write!(
+            socket,
+            "GET /{}/x HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer {}\r\n\r\n",
+            self.destination,
+            "0".repeat(64)
+        )
+        .unwrap();
+        let mut reply = String::new();
+        let _ = socket.read_to_string(&mut reply);
+        reply
+    }
+
+    /// Make the log take its time with every departure row.
+    pub fn slow_departures(&self) {
+        rusqlite::Connection::open(&self.log_path)
+            .unwrap()
+            .execute_batch(
+                "CREATE VIEW slow AS WITH RECURSIVE c(x) AS
+                   (SELECT 1 UNION ALL SELECT x + 1 FROM c WHERE x < 6000000) SELECT count(*) AS n FROM c;
+                 CREATE TRIGGER slow_rows BEFORE INSERT ON transparency_log
+                 WHEN NEW.intent LIKE '%:dispatched' BEGIN SELECT n FROM slow; END;",
+            )
+            .unwrap();
+    }
+
+    /// Make the log refuse every new row, or take them again.
+    pub fn refuse_rows(&self, refuse: bool) {
+        rusqlite::Connection::open(&self.log_path)
+            .unwrap()
+            .execute_batch(if refuse {
+                "CREATE TRIGGER no_rows BEFORE INSERT ON transparency_log
+                 BEGIN SELECT RAISE(ABORT, 'no'); END;"
+            } else {
+                "DROP TRIGGER no_rows;"
+            })
+            .unwrap();
     }
 
     pub fn arrived(&self) -> usize {

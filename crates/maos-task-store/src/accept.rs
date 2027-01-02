@@ -25,8 +25,6 @@ use crate::model::{AcceptRequest, Acceptance, Limits, ScopedKey, StoredState};
 use crate::seal::{Kind, SealKeys, SEAL_VERSION};
 use crate::store::StoreConfig;
 
-/// The `origin` the Host gives a task an A2A peer submitted; the `a2a_*` limits count rows with it.
-
 pub(crate) struct Context<'a> {
     pub fence: &'a Fence,
     pub keys: Option<&'a SealKeys>,

@@ -581,6 +581,14 @@ This is a claim boundary, not a new release gate. Source: [Epic 25 retrospective
 | shell-mint.a | **The interactive shell's per-turn inference token is minted outside the governed seam.** `ShellHost::issue_turn_token` (`crates/maos-bin/src/shell_host.rs`) calls `issue_with_mediation` for `provider.infer` directly, so the kernel policy applies, and the enterprise PDP and SSO assertion checks of `issue_enterprise_governed_capability` do not. Routing it is not a small change: the trait method returns `CapError` and has no variant for a PDP denial or a missing `MAOS_SSO_ASSERTION`; `ShellHost` holds no enterprise or PDP runtime; and an SSO-configured Host would start refusing shell turns that have no assertion in the environment, an operator-visible behaviour change that needs its own ruling. | That every capability token the Host mints passes the enterprise policy and SSO checks, or that an enterprise PDP can deny a `maos shell` turn. | An E35 story: give `ShellHost` the enterprise and PDP runtimes, map `GovernedMintError` into the shell's refusal, and state how a shell session supplies its assertion. |
 
 
+## Upgrade note — static key files with a repeated `kid` (Epic 39, 2027-01-01)
+
+> Source: review of story 39.6. For the release after v1.2.0. The row is one line of the release notes.
+
+| # | Change | What the release may NOT claim | Successor |
+|---|---|---|---|
+| 39-6.a | **A static JWKS in which two RSA or EC keys have the same `kid` is now refused.** Before, the last one silently replaced the first. This covers `sso_jwks_file` (the operator door and the assertions of the Host) and the `jwks` tables of `[host.a2a]` and `[host.mcp]`. Such a Host accepts no operator assertion after the upgrade, or refuses the boot if the file belongs to an outside face, until the file holds each `kid` once. Check every static key file before the upgrade. | That every key file v1.2.0 accepted still loads | None. |
+
 ## Claim boundaries — Worker process groups and the registry feed (2026-12-25)
 
 > Source: operator ruling 2026-12-25 ("fix now") on a Worker's grandchild surviving a kill, and on the registry client's head and replay holes. Each row is one line of the release notes.

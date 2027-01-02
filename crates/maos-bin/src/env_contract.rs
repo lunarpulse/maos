@@ -1002,6 +1002,11 @@ pub const MAOS_ENV_REGISTRY: &[EnvVar] = &[
         stability: EnvStability::UserFacing,
     },
     EnvVar {
+        name: "MAOS_FOREIGN_OPERATION_ID_HEADER",
+        purpose: "daemon: true sends the Host's operation id in X-Maos-Operation-Id with a foreign agent's requests to the declared loopback endpoints it may reach, for a witness to match with the log; absent, nobody is told; any other value refuses the boot (Story 38.3)",
+        stability: EnvStability::UserFacing,
+    },
+    EnvVar {
         name: "MAOS_FOREIGN_APPROVAL_HOLD_MS",
         purpose: "daemon: the longest a foreign agent's request is held for an approval or an active halt, 1 to 300000 ms; unset means 30000 (Story 38.4)",
         stability: EnvStability::UserFacing,

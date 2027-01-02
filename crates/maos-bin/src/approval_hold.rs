@@ -107,15 +107,28 @@ impl ApprovalHold {
             .hold_decide(&self.authority, id, verdict, actor, intent)
     }
 
-    /// Say what the pending `request` is about, for whoever decides it. Without the text the request still stands.
-    ///
-    /// # Errors
-    /// The store cannot be written.
-    pub fn describe(&self, request: &ApprovalRequest<'_>, display: &str) -> Result<(), AuditError> {
-        let Some((binding, _)) = self.bind(request) else {
-            return Ok(());
-        };
-        self.log.hold_describe(&binding, display)
+    /// File `request` as pending with the text `display` for whoever decides it. `false`: nothing was filed.
+    #[must_use]
+    pub fn file(&self, request: &ApprovalRequest<'_>, display: Option<&str>) -> bool {
+        self.observe(request, display).is_some()
+    }
+
+    fn observe(
+        &self,
+        request: &ApprovalRequest<'_>,
+        display: Option<&str>,
+    ) -> Option<HoldObservation> {
+        let (binding, target) = self.bind(request)?;
+        self.log
+            .hold_observe(
+                &self.authority,
+                &binding,
+                &target,
+                request.capability(),
+                request.approval_class,
+                display,
+            )
+            .ok()
     }
 
     /// Live pending generations (empty is `Ok(vec![])`; unreadable is `Err`).
@@ -129,19 +142,7 @@ impl ApprovalHold {
 
 impl ApprovalGate for ApprovalHold {
     fn approved(&self, request: &ApprovalRequest<'_>) -> bool {
-        let Some((binding, target)) = self.bind(request) else {
-            return false;
-        };
-        matches!(
-            self.log.hold_observe(
-                &self.authority,
-                &binding,
-                &target,
-                request.capability(),
-                request.approval_class,
-            ),
-            Ok(HoldObservation::Approved)
-        )
+        self.observe(request, None) == Some(HoldObservation::Approved)
     }
 
     fn consume(&self, request: &ApprovalRequest<'_>) -> bool {

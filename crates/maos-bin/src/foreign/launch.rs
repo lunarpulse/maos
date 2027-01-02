@@ -13,12 +13,13 @@ use std::time::{Duration, Instant};
 use maos_domain::host_grant::EgressDestination;
 use maos_domain::invariants::i1::Scope;
 use maos_domain::invariants::i9::SandboxTier;
-use maos_egress::{ForeignProfile, FrameRoute, OperationGate};
+use maos_egress::{Credential, ForeignProfile, FrameRoute, OperationGate};
 use maos_foreign_shim::wire::{Ack, Wire};
 use maos_kernel_core::capability::cap_policy::decision::TrustTier;
 use maos_kernel_core::capability::cap_policy::{ManifestCapabilityScope, PolicyTable};
 use maos_kernel_core::halt::HaltRegistry;
 use maos_kernel_core::iac::transparency_log::{FrameKind, TransparencyLogAdapter};
+use maos_kernel_core::lifecycle::cli_wrapper::ContainerLaunchCustody;
 use maos_kernel_core::security::sandbox::t3::child::{ContainerTerminal, SandboxedContainerChild};
 use maos_kernel_core::security::sandbox::t3::image_lock::VerifiedImageAttestation;
 use maos_kernel_core::security::sandbox::t3::runtime_detect::ContainerRuntime;
@@ -32,7 +33,7 @@ use super::gate::{
 };
 use super::operation_gate::{HostGate, RunAuthority};
 use super::session::Session;
-use super::stop::RunControl;
+use super::stop::{RunControl, CUSTODY_BUDGET};
 use crate::egress::{EgressHandle, Metering, WorkerEgress};
 use crate::egress_usage::ProviderKind;
 
@@ -43,16 +44,22 @@ pub const CODE_EXECUTABLE: &str = "executable_missing";
 pub const CODE_UNROOTLESS: &str = "unrootless_runtime";
 pub const CODE_LAUNCH: &str = "foreign_launch_failed";
 
+/// How often a start that waits for its container looks whether the Spirit is still loaded.
+const UNLOAD_POLL: Duration = Duration::from_millis(50);
+
 /// The longest the shim may take from `start` to a running agent.
 pub const START_DEADLINE: Duration = Duration::from_secs(60);
-/// A run's bearer outlives any run; stopping the run revokes it.
-const BEARER_LIFETIME: Duration = Duration::from_secs(24 * 60 * 60);
+/// How long a run's bearer is good for without a renewal. The run's thread renews it for as long as the run lives, and
+/// stopping the run revokes it.
+pub const BEARER_LIFETIME: Duration = Duration::from_secs(24 * 60 * 60);
 
 /// One provider endpoint of this Host: where it is, how it is metered, and the Host's credential for it.
+#[derive(Clone)]
 pub struct Provider {
     pub destination: EgressDestination,
     pub kind: ProviderKind,
-    pub bearer: String,
+    /// The Host's key, sent in the header this family reads it from.
+    pub key: String,
 }
 
 /// Where things are inside the run's container.
@@ -76,6 +83,8 @@ impl Placement {
 
 /// What the running Host gives one launch.
 pub struct LaunchDeps<'a> {
+    /// Whom the run works for from its first moment; its runner gives it to each task in turn.
+    pub task: super::operation_gate::TaskCell,
     pub egress: &'a EgressHandle,
     pub log: Arc<TransparencyLogAdapter>,
     pub policy: Arc<PolicyTable>,
@@ -89,6 +98,8 @@ pub struct LaunchDeps<'a> {
     pub runtime: ContainerRuntime,
     /// The run's process identity in the Host.
     pub spirit_pid: u32,
+    /// The Spirit the run stands behind: unloaded, the start goes no further.
+    pub tie: Arc<super::stop::SpiritTie>,
     pub providers: Vec<Provider>,
     /// Who the provider spend is booked on.
     pub metering: Metering,
@@ -98,6 +109,8 @@ pub struct LaunchDeps<'a> {
     /// A host directory asked for as a workspace. A foreign run has none: any is refused.
     pub workspace: Option<&'a Path>,
     pub start_deadline: Duration,
+    /// [`BEARER_LIFETIME`]; a test shortens it.
+    pub bearer_lifetime: Duration,
 }
 
 /// What is read from the runtime client, counted and never journaled.
@@ -122,10 +135,17 @@ pub struct ForeignRun {
     pub turn: Arc<AtomicU64>,
     pub client_output: Arc<ClientOutput>,
     control: Arc<RunControl>,
+    /// The task whose session is running; every operation row of the run reads it.
+    pub task: super::operation_gate::TaskCell,
+    /// Numbers the run's operations, the gate's and the file host's.
+    pub(super) sequence: Arc<AtomicU64>,
     child: Option<SandboxedContainerChild>,
     lease: WorkerEgress,
     log: Arc<TransparencyLogAdapter>,
     directory: PathBuf,
+    /// Held while this process owns the run: a later Host finds the directory unowned and clears up after it.
+    _owner: std::fs::File,
+    bearer_lifetime: Duration,
 }
 
 impl ForeignRun {
@@ -149,6 +169,31 @@ impl ForeignRun {
         self.child.as_ref().map(SandboxedContainerChild::terminal)
     }
 
+    /// The agent answered `initialize`.
+    pub(super) fn record_ready(&self) -> Result<(), ForeignRefusal> {
+        row(
+            &self.log,
+            self.spirit_pid(),
+            &self.run_id,
+            "ready",
+            serde_json::json!({}),
+        )
+        .then_some(())
+        .ok_or_else(|| refuse(CODE_LAUNCH, "the start could not be recorded"))
+    }
+
+    /// Keep the run's bearer good for its lifetime from now, and for `task` more.
+    /// `false`: it had run out or was revoked, and the agent can reach nothing any more.
+    #[must_use]
+    pub(super) fn renew(&self, task: Duration) -> bool {
+        self.lease.renew(self.bearer_lifetime.saturating_add(task))
+    }
+
+    /// How long a renewed bearer may go without another.
+    pub(super) fn bearer_lifetime(&self) -> Duration {
+        self.bearer_lifetime
+    }
+
     /// Stop the run: nothing more is sent for it, the container is removed and its lease released. Returns whether
     /// the container's termination was confirmed.
     pub fn stop(mut self) -> bool {
@@ -163,13 +208,21 @@ impl ForeignRun {
         self.session.cut();
         // The child's drop joins the teardown's verdict.
         drop(child);
-        if let Err(error) = self.lease.finish(confirmed) {
+        let released = if confirmed {
+            self.lease.finish(true)
+        } else {
+            self.lease.retain(&container_name(&self.run_id))
+        };
+        if let Err(error) = released {
             eprintln!(
                 "maos: foreign run {}: proxy cleanup failed: {error}",
                 self.run_id
             );
         }
-        remove(&self.directory);
+        // What may still have a container keeps the directory that names it.
+        if confirmed {
+            remove(&self.directory);
+        }
         confirmed
     }
 }
@@ -201,8 +254,178 @@ fn row(
 /// Remove a run's own directory: the shim copy and the state directory the container custody has emptied.
 fn remove(directory: &Path) {
     let _ = std::fs::remove_file(directory.join("shim"));
+    let _ = std::fs::remove_file(directory.join(OWNER));
     let _ = std::fs::remove_dir(directory.join("state"));
     let _ = std::fs::remove_dir(directory);
+}
+
+/// The file of a run's directory that names its container, locked by the Host process that owns the run.
+const OWNER: &str = "owner";
+const CONTAINER_PREFIX: &str = "maos-foreign-run-";
+/// `refusal` of a start, or what matters more: that its container is not confirmed gone.
+pub(crate) fn taken_back(container_gone: bool, refusal: ForeignRefusal) -> ForeignRefusal {
+    if container_gone {
+        return refusal;
+    }
+    refuse(
+        CODE_RESIDUE,
+        format!(
+            "{}: {}; its container is not confirmed gone",
+            refusal.code, refusal.detail
+        ),
+    )
+}
+
+/// The refusal of a start whose Spirit was unloaded meanwhile.
+pub(crate) fn unloaded() -> ForeignRefusal {
+    refuse(CODE_LAUNCH, "the Spirit was unloaded while it started")
+}
+
+fn container_name(run_id: &str) -> String {
+    format!("maos-foreign-{run_id}")
+}
+
+pub const CODE_RESIDUE: &str = "foreign_container_residue";
+
+fn own(directory: &Path, container: &str) -> std::io::Result<std::fs::File> {
+    use std::io::Write;
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(directory.join(OWNER))?;
+    file.try_lock().map_err(std::io::Error::other)?;
+    file.write_all(container.as_bytes())?;
+    file.sync_all()?;
+    Ok(file)
+}
+
+fn start_lock(state_root: &Path) -> std::io::Result<std::fs::File> {
+    std::fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .mode(0o600)
+        .open(state_root.join("starting"))
+}
+
+/// Hold `state_root` for one start, among the runs of this process and of any other.
+fn one_start(state_root: &Path) -> Result<std::fs::File, ForeignRefusal> {
+    start_lock(state_root)
+        .and_then(|file| file.lock().map(|()| file))
+        .map_err(|error| refuse(CODE_LAUNCH, format!("the start lock: {}", error.kind())))
+}
+
+/// Look again for the container of the ended run `run_id` and remove it; whether the runtime says that it is gone. Its
+/// lease then goes too, whoever removed it. Never waits for a start in progress: that one looks itself.
+pub(super) fn clear_residue(
+    run_id: &str,
+    state_root: &Path,
+    runtime: &ContainerRuntime,
+    egress: &EgressHandle,
+) -> bool {
+    if let Ok(starting) = start_lock(state_root) {
+        if starting.try_lock().is_ok() {
+            let _ = reconcile(state_root, runtime, egress);
+        }
+    }
+    let name = container_name(run_id);
+    let gone = absent(runtime, &name);
+    if gone {
+        egress.release_residue(&name);
+    }
+    gone
+}
+
+/// Whether the runtime says that there is no container `name`. No answer is not that.
+fn absent(runtime: &ContainerRuntime, name: &str) -> bool {
+    use maos_kernel_core::security::sandbox::t3::spawn::{
+        invoke_bounded, Invocation, CLIENT_DEADLINE,
+    };
+    matches!(
+        invoke_bounded(
+            &runtime.path,
+            &["container", "exists", name],
+            &[],
+            Instant::now() + CLIENT_DEADLINE,
+        ),
+        Invocation::Exited { status, .. } if status.code() == Some(1)
+    )
+}
+
+/// Remove the containers that runs of an ended Host process left in `state_root`, and their directories. The name was
+/// written before the container could exist, so a directory without one never had a container.
+///
+/// # Errors
+/// [`CODE_RESIDUE`]: a container is not confirmed gone. Its directory stays, so the next start looks again.
+pub fn reconcile(
+    state_root: &Path,
+    runtime: &ContainerRuntime,
+    egress: &EgressHandle,
+) -> Result<(), ForeignRefusal> {
+    use maos_kernel_core::security::sandbox::t3::spawn::{invoke_bounded, CLIENT_DEADLINE};
+    let unreadable = |error: std::io::Error| {
+        refuse(
+            CODE_RESIDUE,
+            format!("{}: {}", state_root.display(), error.kind()),
+        )
+    };
+    for entry in std::fs::read_dir(state_root).map_err(unreadable)? {
+        let entry = entry.map_err(unreadable)?;
+        if !entry.file_type().map_err(unreadable)?.is_dir() {
+            continue;
+        }
+        let directory = entry.path();
+        let owner = match std::fs::File::open(directory.join(OWNER)) {
+            Ok(owner) => owner,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                remove(&directory);
+                continue;
+            }
+            Err(error) => return Err(unreadable(error)),
+        };
+        match owner.try_lock() {
+            Ok(()) => {}
+            // A run of this process, or of another Host that is alive.
+            Err(std::fs::TryLockError::WouldBlock) => continue,
+            Err(std::fs::TryLockError::Error(error)) => return Err(unreadable(error)),
+        }
+        let mut name = String::new();
+        (&owner)
+            .take(128)
+            .read_to_string(&mut name)
+            .map_err(unreadable)?;
+        if name.is_empty() {
+            remove(&directory);
+            continue;
+        }
+        let ours = name
+            .strip_prefix(CONTAINER_PREFIX)
+            .is_some_and(|id| id.len() == 16 && id.bytes().all(|byte| byte.is_ascii_hexdigit()));
+        if !ours {
+            return Err(refuse(
+                CODE_RESIDUE,
+                format!("{}: not a run of this Host", directory.display()),
+            ));
+        }
+        if !absent(runtime, &name) {
+            let _ = invoke_bounded(
+                &runtime.path,
+                &["rm", "--force", "--volumes", &name],
+                &[],
+                Instant::now() + CLIENT_DEADLINE,
+            );
+            if !absent(runtime, &name) {
+                return Err(refuse(
+                    CODE_RESIDUE,
+                    format!("container {name} of an earlier Host is not confirmed gone"),
+                ));
+            }
+        }
+        std::fs::remove_dir_all(&directory).map_err(unreadable)?;
+        egress.release_residue(&name);
+    }
+    Ok(())
 }
 
 fn random<const N: usize>() -> Result<String, ForeignRefusal> {
@@ -326,7 +549,23 @@ pub fn launch_with(
     let pid = deps.spirit_pid;
     // Judged again just before create: the argv overrides neither a volume nor a health check.
     check_image_config(&deps.runtime, &artifact.image_reference)?;
+    // Before anything of this run exists: what an ended Host left behind may still be running.
+    // One start at a time: the directory of a run that has no owner yet is not taken for one left behind.
+    let starting = one_start(deps.state_root)?;
+    reconcile(deps.state_root, &deps.runtime, deps.egress)?;
     let directory = stage_shim(artifact, deps.state_root)?;
+    let container_name = container_name(&run_id);
+    let owner = match own(&directory, &container_name) {
+        Ok(owner) => owner,
+        Err(error) => {
+            remove(&directory);
+            return Err(refuse(
+                CODE_LAUNCH,
+                format!("the run's owner file: {}", error.kind()),
+            ));
+        }
+    };
+    drop(starting);
 
     let providers: Vec<&Provider> = deps
         .providers
@@ -342,7 +581,10 @@ pub fn launch_with(
             domain: destination.host.clone(),
         })
         .collect();
+    let task = deps.task;
+    let sequence = Arc::<AtomicU64>::default();
     let host_gate = Arc::new(HostGate::new(RunAuthority {
+        task: Arc::clone(&task),
         run_id: run_id.clone(),
         spirit_pid: pid,
         log: Arc::clone(&deps.log),
@@ -354,12 +596,20 @@ pub fn launch_with(
         hold: deps.hold,
         scope: artifact.egress.clone(),
         witnesses: deps.witnesses,
+        sequence: Arc::clone(&sequence),
     }));
     let gate: Arc<dyn OperationGate> = Arc::clone(&host_gate) as _;
     let (route, stream) = FrameRoute::new(&secret, nonce.clone());
     let credentials = providers
         .iter()
-        .map(|p| (p.destination.clone(), p.bearer.clone()))
+        .map(|p| {
+            let key = p.key.clone();
+            let credential = match p.kind {
+                ProviderKind::OpenAi => Credential::Bearer(key),
+                ProviderKind::Anthropic => Credential::ApiKey(key),
+            };
+            (p.destination.clone(), credential)
+        })
         .collect();
     deps.policy.mutate(|next| {
         next.manifest_scopes.insert(
@@ -375,32 +625,49 @@ pub fn launch_with(
         deps.policy.mutate(|next| {
             next.manifest_scopes.remove(&pid);
         });
-        remove(&directory);
     };
     let mut lease = match deps.egress.spawn_foreign(
         pid,
         &artifact.spirit_id,
         &artifact.egress,
         ForeignProfile::new(gate, credentials).with_frames(route),
-        BEARER_LIFETIME,
+        deps.bearer_lifetime,
         deps.metering,
     ) {
         Ok(lease) => lease,
         Err(error) => {
             withdraw();
+            remove(&directory);
             return Err(refuse(CODE_LAUNCH, format!("the run's proxy: {error}")));
         }
     };
-    // Every later refusal releases the lease; no container was left running for it.
-    let abandon = |lease: &mut WorkerEgress, confirmed: bool| {
-        let _ = lease.finish(confirmed);
+    let state = directory.join("state");
+    // What the runtime was asked to create is known to the custody from before the request, so a create that may
+    // have happened without a receipt is not taken for one that did not.
+    let custody = ContainerLaunchCustody::new(state.clone(), |_| {});
+    // Every later refusal ends here: the lease is released only once custody says that no container is left. An
+    // unconfirmed one keeps its lease with the egress root, and its directory for `reconcile`.
+    let abandon = |lease: &mut WorkerEgress, mut refusal: ForeignRefusal| {
+        let gone = custody
+            .cancel_and_teardown(Instant::now() + CUSTODY_BUDGET)
+            .is_ok();
         withdraw();
+        if gone {
+            let _ = lease.finish(true);
+            remove(&directory);
+        } else {
+            let _ = lease.retain(&container_name);
+            refusal = taken_back(false, refusal);
+        }
+        refusal
     };
 
+    if deps.tie.is_unloaded() {
+        return Err(abandon(&mut lease, unloaded()));
+    }
     let mut spec = SandboxSpec::new_for_test(SandboxTier::T3);
     spec.spirit_id.clone_from(&artifact.spirit_id);
     spec.declared_scopes.clone_from(&scopes);
-    let state = directory.join("state");
     let shim = directory.join("shim");
     let environment = [(maos_foreign_shim::wire::SECRET_ENV.to_owned(), secret)];
     let boot_nonce = maos_kernel_core::capability::cap_tokens::monotonic_now_ns();
@@ -412,21 +679,18 @@ pub fn launch_with(
         T3SpawnContext {
             spirit_binary_path: &shim,
             boot_nonce,
-            container_name: format!("maos-foreign-{run_id}"),
+            container_name: container_name.clone(),
             egress_socket: Some(&socket),
             state_dir: &state,
             payload_pidfd: true,
-            launch_custody: None,
+            launch_custody: Some(&custody),
             env: &environment,
             workspace: None,
         },
     );
     let mut child = match spawned {
         Ok(child) => child,
-        Err(error) => {
-            abandon(&mut lease, true);
-            return Err(refused_spawn(error));
-        }
+        Err(error) => return Err(abandon(&mut lease, refused_spawn(error))),
     };
     let client_output = Arc::new(ClientOutput::default());
     if let Some(client) = child.child.as_mut() {
@@ -437,9 +701,15 @@ pub fn launch_with(
     let terminal = Arc::clone(child.terminal());
     let started = (|| {
         let by = Instant::now() + deps.start_deadline;
-        let stream = stream
-            .recv_timeout(deps.start_deadline)
-            .map_err(|_| refuse(CODE_HANDSHAKE, "the shim opened no frame stream"))?;
+        let stream = loop {
+            let left = by.saturating_duration_since(Instant::now());
+            match stream.recv_timeout(left.min(UNLOAD_POLL)) {
+                _ if deps.tie.is_unloaded() => return Err(unloaded()),
+                Ok(stream) => break stream,
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) if Instant::now() < by => {}
+                Err(_) => return Err(refuse(CODE_HANDSHAKE, "the shim opened no frame stream")),
+            }
+        };
         let provider = providers.first();
         let mut env: Vec<(String, String)> = artifact
             .env
@@ -474,18 +744,21 @@ pub fn launch_with(
             },
         };
         let (live, terminal) = (Arc::clone(&live), Arc::clone(&terminal));
-        // A lost stream stops the run: no request is decided afterwards and the container is killed.
+        deps.tie.waits_on(&stream);
+        let latch = lease.latch();
+        // A lost stream stops the run: no request is decided or sent afterwards and the container is killed.
         Session::open(stream, &nonce, &ack, by, move || {
             live.store(false, Ordering::Release);
+            latch();
             terminal.kill(Instant::now() + Duration::from_secs(10));
         })
     })();
+    deps.tie.answered();
     let session = match started {
         Ok(session) => session,
         Err(refusal) => {
             drop(child);
-            abandon(&mut lease, terminal.termination_confirmed());
-            return Err(refusal);
+            return Err(abandon(&mut lease, refusal));
         }
     };
     let control = Arc::new(RunControl::new(
@@ -497,9 +770,12 @@ pub fn launch_with(
         host_gate,
         deps.policy,
         lease.revoker(),
+        lease.latch(),
         lease.stopper(),
         Arc::clone(&terminal),
     ));
+    // From here on an unload finds the run; one that came before is found here.
+    deps.tie.bind(Arc::clone(&control));
     let run = ForeignRun {
         run_id,
         session,
@@ -507,10 +783,14 @@ pub fn launch_with(
         turn,
         client_output,
         control,
+        task,
+        sequence,
         child: Some(child),
         lease,
         log: deps.log,
         directory,
+        _owner: owner,
+        bearer_lifetime: deps.bearer_lifetime,
     };
     if artifact.budget == crate::budget_gate::Standing::Unbudgeted {
         crate::budget_gate::warn_unbudgeted(&run.log, &artifact.spirit_id);
@@ -526,7 +806,11 @@ pub fn launch_with(
             "shim_sha256": hex::encode(artifact.shim_sha256),
         }),
     ) {
-        return Err(refuse(CODE_LAUNCH, "the start could not be recorded"));
+        let gone = run.stop();
+        return Err(taken_back(
+            gone,
+            refuse(CODE_LAUNCH, "the start could not be recorded"),
+        ));
     }
     Ok(run)
 }

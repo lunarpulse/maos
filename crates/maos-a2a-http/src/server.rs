@@ -607,10 +607,18 @@ async fn authenticate(
     Ok(peer)
 }
 
+/// The value of a header that is there once; a repeated one has no value this face and a proxy would agree on.
+fn single<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
+    let mut values = headers.get_all(name).iter();
+    let value = values.next()?;
+    if values.next().is_some() {
+        return None;
+    }
+    value.to_str().ok()
+}
+
 fn is_json(headers: &HeaderMap) -> bool {
-    headers
-        .get(header::CONTENT_TYPE)
-        .and_then(|v| v.to_str().ok())
+    single(headers, header::CONTENT_TYPE.as_str())
         .and_then(|v| v.split(';').next())
         .is_some_and(|t| t.trim().eq_ignore_ascii_case("application/json"))
 }
@@ -742,10 +750,7 @@ async fn handle(
             //    decision for an alias that is not exposed, so the denial of
             //    an admitted peer can leave its audit row (AC2 c, AC8).
             Counters::bump(&inner.counters.rpc_requests);
-            let version = parts
-                .headers
-                .get(VERSION_HEADER)
-                .and_then(|v| v.to_str().ok());
+            let version = single(&parts.headers, VERSION_HEADER);
             let extensions = parts
                 .headers
                 .get_all(EXTENSIONS_HEADER)

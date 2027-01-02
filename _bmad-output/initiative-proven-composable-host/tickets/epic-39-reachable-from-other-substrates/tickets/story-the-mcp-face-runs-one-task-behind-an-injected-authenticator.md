@@ -17,7 +17,7 @@ risk: high
 
 ## Description
 
-Add the crate `crates/maos-mcp-server` (hyper, hyper-util, http-body-util, tokio, tokio-rustls, serde_json, `maos-reach`; no other `maos-*` crate) behind a new `[host.mcp]` table (absent means no listener), mounted on the shared async TLS driver as `Face::Mounted("MCP face")`: Streamable HTTP of 2026-07-28 (one POST per message, JSON answers only, protocol and method headers, `Mcp-Name`, `Origin` validated with an empty default allow-list), `server/discover`, `tools/list` per caller, and `tools/call` for the one tool `maos.run_task` whose `agent` and `text` are arguments and whose idempotency key is required in `params._meta['maos.reach/idempotency-key']` (16 to 128 characters), which needs the Tasks extension (else `MissingRequiredClientCapability`) and answers a `CreateTaskResult` only after the store commit. The credential check is an injected `Authenticator` trait (as in `maos-a2a-http`), so this story is testable before 39.6 gives it a real one. Add `Scope::Mcp` and peer-generic limits to the E43 store (an additive edit under E43's review, asks/ask-e43.md). Add the allow-list site to `xtask/outbound-sites.toml`, `host_config_mcp` to the error catalog, and the control rows `reach_idempotency` and `reach_origin`.
+Add the crate `crates/maos-mcp-server` (hyper, hyper-util, http-body-util, tokio, tokio-rustls, serde_json, `maos-reach`; no other `maos-*` crate) behind a new `[host.mcp]` table (absent means no listener), mounted on the shared async TLS driver as `Face::Mounted("MCP face")`: Streamable HTTP of 2026-07-28 (one POST per message, JSON answers only, protocol and method headers, `Mcp-Name`, `Origin` validated with an empty default allow-list), `server/discover`, `tools/list` per caller, and `tools/call` for the one tool `maos.run_task` whose `agent` and `text` are arguments and whose idempotency key is required in `params._meta['maos.reach/idempotency-key']` (16 to 128 characters), which needs the Tasks extension (else `MissingRequiredClientCapability`) and answers a `CreateTaskResult` only after the store commit. The credential check is an injected `Authenticator` trait (as in `maos-a2a-http`), so this story is testable before 39.6 gives it a real one. Add `Scope::Mcp` and peer-generic limits to the E43 store (an additive edit under E43's review, asks/ask-e43.md). Add the allow-list site to `xtask/outbound-sites.toml`, `host_config_mcp` to the controls table and the manual, and the control rows `reach_idempotency` and `reach_origin`.
 
 ## Requirements
 
@@ -32,7 +32,7 @@ Add the crate `crates/maos-mcp-server` (hyper, hyper-util, http-body-util, tokio
 ## Acceptance from the design
 
 - A fake authenticator is enough to prove every case; the real one is 39.6.
-- The allow-list site for the MCP listener is added to `xtask/outbound-sites.toml`; `host_config_mcp` is registered in the error catalog.
+- The allow-list site for the MCP listener is added to `xtask/outbound-sites.toml`; `host_config_mcp` is in the controls table and the manual.
 - Control rows `reach_idempotency` and `reach_origin` are added, closed.
 
 ## Invariants & Boundaries
@@ -55,5 +55,8 @@ Over a real TLS connection with an in-repo client and a fake authenticator: disc
 
 ## Notes
 
+- Review of the task-store limits for the owner of 43.3 (commit `1e63b35a`, by the session that owns the Epic 43 fixes, 3441132, 2027-01-01, by reading): no objection to the behaviour. One room per Spirit for both outside faces keeps the operator door its half; the cost is that the two faces compete for it. The missing test for the shared room was added.
+- Notification headers (2027-01-01). The pinned revision says "Every POST request to the MCP endpoint **MUST** include an `MCP-Protocol-Version` header" and, of a notification, "header requirements for notification POSTs are not defined by this revision" (`basic/transports/streamable-http.mdx`, MCP 2026-07-28). So a notification without the version header, or with a header that contradicts its body, is refused 400, and one that only lacks `Mcp-Method` is accepted.
+- Ruled by the operator, 2027-01-01: `host_config_mcp` and the card codes are listed in `docs/controls/failure-modes.toml` and the manual, not in `docs/errors/error-catalog.json`, which is generated from the `E*` items of the source and holds no code of this kind.
 - Decided by the operator, 2026-12-25: OD-1 A, OD-4 A (the server is hand-built; `rmcp` is not used). The review split the old 39.5 at authorization; this is the transport and tool half. The key is read from `_meta`, written by client code, because a tool argument is written by the caller's model and changes when the model retries (review, OD-8).
 - Design: _bmad-output/initiative-proven-composable-host/tickets/epic-39-reachable-from-other-substrates/arch-epic-epic-39-reachable-from-other-substrates/arch-epic-epic-39-reachable-from-other-substrates.md#17-stories-and-lanes

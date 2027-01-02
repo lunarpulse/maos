@@ -130,7 +130,8 @@ impl TransparencyLogAdapter {
 
     /// The first-observation step: report the live generation of `binding` (approved or held),
     /// or record a fresh pending one with the fixed deadline. Repetition never extends a
-    /// deadline; an expired generation is retired and a NEW one opened, never revived.
+    /// deadline; an expired generation is retired and a NEW one opened, never revived. `display` is
+    /// what whoever decides a fresh generation is shown; no decision row and no log row holds it.
     ///
     /// # Errors
     /// [`AuditError`] when the transaction fails (nothing is recorded).
@@ -141,6 +142,7 @@ impl TransparencyLogAdapter {
         target: &str,
         capability: &str,
         approval_class: &str,
+        display: Option<&str>,
     ) -> Result<HoldObservation, AuditError> {
         let inner = self.inner.lock();
         let boot = authority.boot_id as i64;
@@ -179,8 +181,8 @@ impl TransparencyLogAdapter {
                 .execute(
                     "INSERT INTO approval_hold
                         (approval_id, binding, target, capability, approval_class, state,
-                         boot_id, created_ns, expires_wall_ns, deadline_mono_ns)
-                     VALUES (?1, ?2, ?3, ?4, ?5, 'pending', ?6, ?7, ?8, ?9)",
+                         boot_id, created_ns, expires_wall_ns, deadline_mono_ns, display)
+                     VALUES (?1, ?2, ?3, ?4, ?5, 'pending', ?6, ?7, ?8, ?9, ?10)",
                     rusqlite::params![
                         opaque_id()?,
                         binding,
@@ -191,6 +193,7 @@ impl TransparencyLogAdapter {
                         authority.clock.wall_ns() as i64,
                         (authority.clock.wall_ns() + window) as i64,
                         (now + window) as i64,
+                        display,
                     ],
                 )
                 .map_err(store_error)?;
@@ -337,23 +340,6 @@ impl TransparencyLogAdapter {
             TxError::Begin(_) => HoldRefusal::Storage,
             TxError::Commit => HoldRefusal::Uncertain,
         })
-    }
-
-    /// Say what the pending request of `binding` is about, for whoever decides it. The text is shown with the
-    /// pending approval and nowhere else: no decision row and no log row holds it.
-    ///
-    /// # Errors
-    /// [`AuditError`] when the update fails.
-    pub fn hold_describe(&self, binding: &str, display: &str) -> Result<(), AuditError> {
-        let inner = self.inner.lock();
-        inner
-            .conn
-            .execute(
-                "UPDATE approval_hold SET display = ?2 WHERE binding = ?1 AND state = 'pending'",
-                rusqlite::params![binding, display],
-            )
-            .map(drop)
-            .map_err(store_error)
     }
 
     /// Every live, same-boot, unexpired pending generation, oldest first.

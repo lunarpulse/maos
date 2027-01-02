@@ -628,7 +628,7 @@ fn admit_limits(entry: &LimitsEntry) -> Result<A2aLimits, HostConfigError> {
     // any registry exists, and the composition root always builds the registry from
     // `TaskLimits::default()` as the base (`task_limits` only overlays the `a2a` quotas), so
     // the default room is the room the Host applies.
-    let room = crate::directed_task::TaskLimits::default().a2a_spirit_room();
+    let room = crate::directed_task::TaskLimits::default().outside_spirit_room();
     if limits.peer_queued as usize > room {
         return Err(refuse_a2a(format!(
             "limits.peer_queued = {} exceeds {room}: the a2a origin may hold at most half of one \

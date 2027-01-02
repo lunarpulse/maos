@@ -51,8 +51,7 @@ pub fn stub_runtime(dir: &Path, answers: &Answers) {
         arch = if cfg!(target_arch = "aarch64") { "arm64" } else { "amd64" },
     );
     let path = dir.join("podman");
-    std::fs::write(&path, script).unwrap();
-    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700)).unwrap();
+    executable(&path, &script);
 }
 
 pub fn stub(dir: &Path) -> ContainerRuntime {
@@ -100,6 +99,19 @@ pub fn write_lock(dir: &Path, tamper: bool) {
         serde_json::to_vec(&vec![lock]).unwrap(),
     )
     .unwrap();
+}
+
+/// Make `path` a program holding `text`. A child process writes it: this one never has it open for writing, so no child
+/// another test thread is starting can hold it and have it refused as busy.
+pub fn executable(path: &Path, text: &str) {
+    let source = path.with_extension("source");
+    std::fs::write(&source, text).unwrap();
+    std::fs::set_permissions(&source, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let copied = std::process::Command::new("cp")
+        .arg(&source)
+        .arg(path)
+        .status();
+    assert!(copied.unwrap().success());
 }
 
 /// A package of `manifest` signed by the publisher `[seed; 32]`, built under `work`.

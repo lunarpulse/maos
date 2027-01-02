@@ -70,6 +70,7 @@ impl Store {
                 "spirit:s1",
                 "fs.write",
                 "Mutating",
+                None,
             )
             .unwrap()
     }
@@ -345,7 +346,7 @@ fn unknown_ids_are_not_found_and_a_restart_voids_every_live_generation() {
     );
     assert_eq!(
         reopened
-            .hold_observe(&boot2, BINDING, "spirit:s1", "fs.write", "Mutating")
+            .hold_observe(&boot2, BINDING, "spirit:s1", "fs.write", "Mutating", None)
             .unwrap(),
         HoldObservation::Held,
         "the request needs a brand-new decision"

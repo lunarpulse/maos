@@ -255,6 +255,53 @@ fn request_header_and_body_bounds_are_enforced() {
     running.proxy.stop_and_join().unwrap();
 }
 
+/// A head that ends just inside its limit, read together with the start of its body: every byte of the body counts.
+#[test]
+fn body_bytes_read_with_a_head_at_its_limit_are_kept() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let route = format!("127.0.0.1:{}", listener.local_addr().unwrap().port());
+    let upstream = thread::spawn(move || {
+        let mut socket = accept(&listener);
+        let _ = upstream_head(&mut socket);
+        let _ = socket.write_all(
+            b"HTTP/1.1 204 No Content\r\nX-Maos-Operation-Id: echoed\r\nX-Other: kept\r\n\r\n",
+        );
+    });
+    let bearer = "0".repeat(64);
+    let head = |padding: usize| {
+        request(
+            &route,
+            &bearer,
+            &format!(
+                "Content-Length: 8\r\nX-Padding: {}\r\n",
+                "z".repeat(padding)
+            ),
+        )
+    };
+    let limits = Limits {
+        header_bytes: 512,
+        io_timeout: Duration::from_millis(500),
+        ..Limits::default()
+    };
+    let wire = head(512 - 2 - head(0).len());
+    assert_eq!(wire.len(), 510);
+    let mut running = start(&[destination(&route)], Credential::None, limits);
+    let wire = format!("{}12345678", wire.replace(&bearer, &running.bearer));
+    let response = exchange(&running.proxy, &wire);
+    assert!(response.starts_with("HTTP/1.1 204"), "{response}");
+    // The Host's own names are not given back to the agent by whoever was told them.
+    assert!(
+        response.to_ascii_lowercase().contains("x-other: kept"),
+        "{response}"
+    );
+    assert!(
+        !response.to_ascii_lowercase().contains("x-maos-"),
+        "{response}"
+    );
+    upstream.join().unwrap();
+    running.proxy.stop_and_join().unwrap();
+}
+
 #[test]
 fn header_deadline_is_absolute_despite_regular_slowloris_bytes() {
     let limits = Limits {

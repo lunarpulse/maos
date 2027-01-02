@@ -218,6 +218,14 @@ pub async fn await_audit_drain(
     }
 }
 
+/// Whether a boot with installed members arms the installed root: its supervision, its egress journal and its threads. A
+/// component engine needs it for every member; without one only a Host that admits foreign agents does, and any other
+/// starts nothing it did not start before.
+#[must_use]
+pub fn installed_root_needed(installed: bool, engine: bool, foreign_agents: bool) -> bool {
+    installed && (engine || foreign_agents)
+}
+
 /// Finish the serving root after the door and other watchdogs have drained.
 ///
 /// Both hook callers must join before supervision stops and before any Spirit's

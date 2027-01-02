@@ -2008,6 +2008,13 @@ fn air_gap_platform_binary_name() -> Result<&'static str, String> {
     }
 }
 
+/// A Host whose foreign-agent settings cannot be used does not start.
+#[cfg(all(feature = "network", unix))]
+fn foreign_refused(why: &str) -> ! {
+    eprintln!("maos: foreign agents: {why}");
+    std::process::exit(78);
+}
+
 #[cfg(feature = "network")]
 #[tokio::main(flavor = "multi_thread")]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -5281,8 +5288,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     };
     #[allow(unused_mut)]
     let mut installed_supervision: Option<maos_bin::supervision::RootSupervision> = None;
-    #[cfg(feature = "wasm-host")]
-    if !installed_manifests.is_empty() {
+    #[cfg(any(feature = "wasm-host", all(feature = "network", unix)))]
+    if maos_bin::supervision::installed_root_needed(
+        !installed_manifests.is_empty(),
+        cfg!(feature = "wasm-host"),
+        maos_bin::foreign::config::agents_on(),
+    ) {
         installed_supervision = Some(maos_bin::supervision::RootSupervision::arm_declared(
             Arc::clone(&scheduler),
             Arc::clone(&crash_detector),
@@ -5506,6 +5517,72 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             .map_or(&no_grants, |(config, _)| config.foreign_grants()),
         &outbound_declarations,
     );
+    // Story 38.5 — what an accepted ACP member needs to run. Its proxy is the installed root's egress.
+    #[cfg(all(feature = "network", unix))]
+    let foreign_runs = Arc::<maos_bin::foreign::stop::ForeignRuns>::default();
+    // Story 38.9 — the operator's unload answers only after the run of a foreign Spirit has been stopped.
+    #[cfg(all(feature = "network", unix))]
+    if let Some(door) = operator_door_port.as_ref() {
+        let runs = Arc::clone(&foreign_runs);
+        door.set_foreign_stop(Arc::new(move |pid| runs.stop_pid(pid, "spirit_unloaded")));
+    }
+    #[cfg(all(feature = "network", unix))]
+    let foreign_host = match (foreign.as_ref(), installed_supervision.as_ref()) {
+        (Some(deps), Some(root)) => match (deps.runtime.as_ref(), root.egress_handle()) {
+            (Some(runtime), Some(egress)) => Some(
+                maos_bin::foreign::boot::ForeignHost {
+                    egress: egress.clone(),
+                    log: Arc::clone(&transparency_log),
+                    policy: Arc::clone(security.policy()),
+                    halts: Arc::clone(&halt_registry),
+                    approvals: operator_door_port
+                        .as_ref()
+                        .and_then(|door| door.approval_hold()),
+                    hold: maos_bin::foreign::config::approval_hold().unwrap_or_else(|why| {
+                        foreign_refused(&format!(
+                            "{}: {why}",
+                            maos_bin::foreign::config::APPROVAL_HOLD_ENV
+                        ))
+                    }),
+                    permission: maos_bin::foreign::config::acp_permission().unwrap_or_else(|why| {
+                        foreign_refused(&format!(
+                            "{}: {why}",
+                            maos_bin::foreign::config::ACP_PERMISSION_ENV
+                        ))
+                    }),
+                    operation_id_header: maos_bin::foreign::config::operation_id_header()
+                        .unwrap_or_else(|why| {
+                            foreign_refused(&format!(
+                                "{}: {why}",
+                                maos_bin::foreign::config::OPERATION_ID_HEADER_ENV
+                            ))
+                        }),
+                    runtime: runtime.clone(),
+                    state_root: std::path::PathBuf::new(),
+                    providers: Vec::new(),
+                    unkeyed: Vec::new(),
+                    protected: deps
+                        .protected
+                        .iter()
+                        .cloned()
+                        .chain(deps.grants.protected().iter().cloned())
+                        .collect(),
+                    placement: maos_bin::foreign::launch::Placement::container(),
+                    bearer_lifetime: maos_bin::foreign::launch::BEARER_LIFETIME,
+                    runs: Arc::clone(&foreign_runs),
+                    spawn: maos_bin::foreign::boot::spawn_container(),
+                }
+                .configured(
+                    host_boot
+                        .as_ref()
+                        .map_or(&[][..], |(config, _)| config.foreign_providers()),
+                )
+                .unwrap_or_else(|why| foreign_refused(&why)),
+            ),
+            _ => None,
+        },
+        _ => None,
+    };
     let installed_spirits = Arc::new(
         maos_bin::installed_spirits::InstalledSpirits::boot(
             installed_manifests,
@@ -5530,6 +5607,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             &launch_revocations,
             &*launch_compile,
             foreign.as_ref(),
+            #[cfg(all(feature = "network", unix))]
+            foreign_host.as_ref(),
             #[cfg(feature = "wasm-host")]
             spirit_host.as_deref(),
             #[cfg(feature = "wasm-host")]
@@ -5554,6 +5633,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     if let Some((host, _)) = host_boot.as_ref() {
         if let Err(error) = host.installed_refusal(&|name| installed_spirits.refusal_code(name)) {
             eprintln!("maos serve: {error}");
+            installed_spirits.stop_foreign().await;
             std::process::exit(78);
         }
     }
@@ -5840,6 +5920,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         // Story 17-4 (AC2.6) — the hook pump is joined before the unload.
         hook_pump.shutdown().await;
         yank_poller_task.shutdown().await;
+        // Before the root closes the egress a run sends through.
+        installed_spirits.stop_foreign().await;
         if let Some(root) = installed_supervision.take() {
             root.stop_and_join().await;
         }
@@ -12015,6 +12097,8 @@ description = "smoke test spirit successor"
     // Story 17-4 (AC2.6, AC3.1) — the shared serving teardown joins both
     // hook callers without a detaching timeout, stops supervision, then unloads.
     // A hook within its own budget must finish before unload and audit drain.
+    // A foreign run sends through the root's egress, and a task waiting on it holds a pump: stop the runs first.
+    installed_spirits.stop_foreign().await;
     let unload_report = maos_bin::supervision::finish_serving_shutdown(
         &consolidation_watchdog,
         &hook_pump,

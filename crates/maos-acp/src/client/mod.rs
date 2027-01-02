@@ -40,6 +40,8 @@ pub const CODE_AUTH: &str = "acp_auth_required";
 pub const CODE_REPLAYED: &str = "acp_replayed_request";
 pub const CODE_IDENTIFIER: &str = "acp_identifier_too_long";
 pub const CODE_REFUSED: &str = "acp_request_refused";
+/// A session id given twice, or a message that names no session.
+pub const CODE_SESSION: &str = "acp_session_identity";
 pub const CODE_JOURNAL: &str = "acp_journal_unavailable";
 
 /// What arrived from the agent.
@@ -205,6 +207,7 @@ pub enum Event {
         thoughts: u64,
         tool_updates: u64,
         other: u64,
+        stale: u64,
     },
     Stopped {
         session: u64,
@@ -250,10 +253,11 @@ impl Event {
                 thoughts,
                 tool_updates,
                 other,
+                stale,
             } => (
                 "acp.update_counts",
                 json!({ "session": session, "messages": messages, "thoughts": thoughts,
-                        "tool_updates": tool_updates, "other": other }),
+                        "tool_updates": tool_updates, "other": other, "other_session": stale }),
             ),
             Self::Stopped {
                 session,
@@ -268,17 +272,32 @@ impl Event {
     }
 }
 
+/// Why a file request has no result.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FileError {
+    /// The method was not offered.
+    Unsupported,
+    /// Refused: the agent is told this closed reason as invalid params.
+    Refused(&'static str),
+    /// The run is over: the request gets no answer.
+    Ends(&'static str),
+}
+
 /// How the Host takes a file request.
 #[derive(Debug)]
 pub enum FileReply {
-    /// The result, or a JSON-RPC error code.
-    Done(Result<Value, i64>),
+    Done(Result<Value, FileError>),
     /// Waiting for a human; [`AcpHost::file_done`] has the result under this ticket.
     Held(u64),
 }
 
 /// The error a held file request is answered with when its turn is cancelled.
-const CANCELLED_REQUEST: i64 = -32800;
+const CANCELLED_REQUEST: Error = (-32800, "cancelled");
+const UNSUPPORTED: Error = (-32601, "not supported");
+const OTHER_SESSION: Error = (-32602, CODE_SESSION);
+
+/// A JSON-RPC error's code and message: closed words of the client or the Host.
+type Error = (i64, &'static str);
 
 /// What the client asks of the Host.
 pub trait AcpHost {
@@ -311,15 +330,16 @@ pub trait AcpHost {
     }
 
     /// Take `fs/read_text_file` or `fs/write_text_file` (Story 38.7), when the capability was advertised.
-    fn file(&mut self, session: u64, method: &str, params: &Value) -> FileReply {
-        let _ = (session, method, params);
-        FileReply::Done(Err(-32601))
+    /// Nothing of it may take effect from `by` on, when the turn's budget is spent.
+    fn file(&mut self, session: u64, method: &str, params: &Value, by: Instant) -> FileReply {
+        let _ = (session, method, params, by);
+        FileReply::Done(Err(FileError::Unsupported))
     }
 
     /// The result of a held file request, once there is one.
-    fn file_done(&mut self, ticket: u64) -> Option<Result<Value, i64>> {
+    fn file_done(&mut self, ticket: u64) -> Option<Result<Value, FileError>> {
         let _ = ticket;
-        Some(Err(-32601))
+        Some(Err(FileError::Unsupported))
     }
 }
 
@@ -355,10 +375,14 @@ struct Counts {
     thoughts: u64,
     tool_updates: u64,
     other: u64,
+    /// Messages of another session.
+    stale: u64,
 }
 
 struct TurnState {
     session: u64,
+    /// When the turn's budget is spent.
+    by: Instant,
     session_id: String,
     answer: String,
     counts: Counts,
@@ -396,6 +420,8 @@ pub struct Client<T, H> {
     reads: bool,
     writes: bool,
     requests: HashSet<String>,
+    /// Every session id the agent has given: one given again would put a task into an earlier one's session.
+    given: HashSet<String>,
 }
 
 impl<T: Transport, H: AcpHost> Client<T, H> {
@@ -410,6 +436,7 @@ impl<T: Transport, H: AcpHost> Client<T, H> {
             reads: false,
             writes: false,
             requests: HashSet::new(),
+            given: HashSet::new(),
         }
     }
 
@@ -448,11 +475,11 @@ impl<T: Transport, H: AcpHost> Client<T, H> {
         Ok(id)
     }
 
-    fn reply(&mut self, id: &Value, result: Result<Value, i64>) -> Result<(), Ended> {
+    fn reply(&mut self, id: &Value, result: Result<Value, Error>) -> Result<(), Ended> {
         let message = match result {
             Ok(result) => json!({ "jsonrpc": "2.0", "id": id, "result": result }),
-            Err(code) => {
-                json!({ "jsonrpc": "2.0", "id": id, "error": { "code": code, "message": "refused" } })
+            Err((code, message)) => {
+                json!({ "jsonrpc": "2.0", "id": id, "error": { "code": code, "message": message } })
             }
         };
         self.write(&message)
@@ -512,7 +539,7 @@ impl<T: Transport, H: AcpHost> Client<T, H> {
             match self.read(POLL)? {
                 Some(Message::Response(got, outcome)) if got == id => return Ok(outcome),
                 Some(Message::Response(..)) => return self.end(CODE_NOT_ACP),
-                Some(Message::Request(request, _, _)) => self.reply(&request, Err(-32601))?,
+                Some(Message::Request(request, _, _)) => self.reply(&request, Err(UNSUPPORTED))?,
                 Some(Message::Notification(..)) | None => {}
             }
         }
@@ -547,6 +574,23 @@ impl<T: Transport, H: AcpHost> Client<T, H> {
         self.record(Event::Initialized { auth_methods })
     }
 
+    /// Take one message outside any session, when there is one: `true` when there was. Nothing said between two tasks
+    /// belongs to either, so a notification is dropped and a request refused.
+    ///
+    /// # Errors
+    /// As [`Self::initialize`]; [`CODE_CLOSED`] when the stream is gone.
+    pub fn idle(&mut self) -> Result<bool, Ended> {
+        match self.read(Duration::ZERO)? {
+            None => Ok(false),
+            Some(Message::Notification(..)) => Ok(true),
+            Some(Message::Request(request, _, _)) => {
+                self.reply(&request, Err(UNSUPPORTED))?;
+                Ok(true)
+            }
+            Some(Message::Response(..)) => self.end(CODE_NOT_ACP),
+        }
+    }
+
     /// A new session in `/tmp`, with no MCP server and no additional directory.
     ///
     /// # Errors
@@ -562,6 +606,12 @@ impl<T: Transport, H: AcpHost> Client<T, H> {
             return self.end(CODE_FIELD);
         };
         let session = session.to_owned();
+        if session.len() > MAX_ID {
+            return self.end(CODE_IDENTIFIER);
+        }
+        if !self.given.insert(session.clone()) {
+            return self.end(CODE_SESSION);
+        }
         self.sessions += 1;
         let ordinal = self.sessions;
         self.record(Event::SessionStarted { session: ordinal })?;
@@ -574,12 +624,14 @@ impl<T: Transport, H: AcpHost> Client<T, H> {
     /// Close a session that has no prompt in flight.
     ///
     /// # Errors
-    /// As [`Self::initialize`].
+    /// As [`Self::initialize`]; [`CODE_REFUSED`] when the agent keeps the session open: what it still does there
+    /// could not be told from the next task's work.
     pub fn close(&mut self, session: SessionRef) -> Result<(), Ended> {
         let id = self.call("session/close", json!({ "sessionId": session.id }))?;
-        // An agent that refuses the close keeps a session nothing will prompt again.
-        let _ = self.reply_to(id)?;
-        Ok(())
+        match self.reply_to(id)? {
+            Ok(_) => Ok(()),
+            Err(_) => self.end(CODE_REFUSED),
+        }
     }
 
     /// Send `text` as the one prompt in flight and serve the agent until the turn stops. Past `budget`, or when
@@ -604,6 +656,7 @@ impl<T: Transport, H: AcpHost> Client<T, H> {
         })?;
         let mut turn = TurnState {
             session: session.ordinal,
+            by,
             session_id: session.id.clone(),
             answer: String::new(),
             counts: Counts::default(),
@@ -612,7 +665,7 @@ impl<T: Transport, H: AcpHost> Client<T, H> {
             files: Vec::new(),
             cancelling: None,
         };
-        let turn_end = self.serve_turn(id, by, &mut turn);
+        let turn_end = self.serve_turn(id, &mut turn);
         if turn_end.is_err() {
             // The run is over: nothing that waits may still happen.
             self.host.invalidate_holds();
@@ -628,6 +681,7 @@ impl<T: Transport, H: AcpHost> Client<T, H> {
             thoughts,
             tool_updates,
             other,
+            stale,
         } = turn.counts;
         self.record(Event::UpdateCounts {
             session: turn.session,
@@ -635,6 +689,7 @@ impl<T: Transport, H: AcpHost> Client<T, H> {
             thoughts,
             tool_updates,
             other,
+            stale,
         })?;
         self.record(Event::Stopped {
             session: turn.session,
@@ -654,9 +709,9 @@ impl<T: Transport, H: AcpHost> Client<T, H> {
     fn serve_turn(
         &mut self,
         id: u64,
-        by: Instant,
         turn: &mut TurnState,
     ) -> Result<(Option<Stop>, bool, bool), Ended> {
+        let by = turn.by;
         let (mut deadline_passed, mut host_stopped) = (false, false);
         let stop = loop {
             deadline_passed = deadline_passed || Instant::now() >= by;
@@ -670,7 +725,21 @@ impl<T: Transport, H: AcpHost> Client<T, H> {
             }
             self.settle_permissions(turn)?;
             self.settle_files(turn)?;
-            match self.read(POLL)? {
+            let wait = if turn.cancelling.is_some() {
+                POLL
+            } else {
+                POLL.min(by.saturating_duration_since(Instant::now()))
+            };
+            let message = self.read(wait)?;
+            // The wait may have carried the turn past its budget or a stop: what arrived in it came too late to
+            // complete the task or to have an effect.
+            deadline_passed = deadline_passed || Instant::now() >= by;
+            host_stopped = host_stopped || self.host.stopping();
+            let ended = matches!(&message, Some(Message::Response(got, _)) if *got == id);
+            if (deadline_passed || host_stopped) && turn.cancelling.is_none() && !ended {
+                self.cancel(turn)?;
+            }
+            match message {
                 Some(Message::Response(got, outcome)) if got == id => match outcome {
                     Ok(result) => match result.get("stopReason").and_then(Value::as_str) {
                         Some(word) => break Some(Stop::of(word)),
@@ -681,7 +750,11 @@ impl<T: Transport, H: AcpHost> Client<T, H> {
                 Some(Message::Response(..)) => return self.end(CODE_NOT_ACP),
                 Some(Message::Notification(method, params)) => {
                     if method == "session/update" {
-                        self.observe(turn, &params)?;
+                        if self.of_turn(turn, &params)? {
+                            self.observe(turn, &params)?;
+                        } else {
+                            turn.counts.stale += 1;
+                        }
                     }
                 }
                 Some(Message::Request(request, method, params)) => {
@@ -709,7 +782,7 @@ impl<T: Transport, H: AcpHost> Client<T, H> {
 
     fn cancel_pending(&mut self, turn: &mut TurnState) -> Result<(), Ended> {
         for pending in std::mem::take(&mut turn.pending) {
-            self.answer(turn.session, &pending, Answer::Cancelled)?;
+            self.answer(turn, &pending, Answer::Cancelled)?;
         }
         for (_, request) in std::mem::take(&mut turn.files) {
             self.reply(&request, Err(CANCELLED_REQUEST))?;
@@ -725,9 +798,23 @@ impl<T: Transport, H: AcpHost> Client<T, H> {
                 continue;
             };
             let (_, request) = turn.files.remove(index);
-            self.reply(&request, result)?;
+            self.reply_file(&request, result)?;
         }
         Ok(())
+    }
+
+    fn reply_file(
+        &mut self,
+        request: &Value,
+        result: Result<Value, FileError>,
+    ) -> Result<(), Ended> {
+        let result = match result {
+            Ok(value) => Ok(value),
+            Err(FileError::Unsupported) => Err(UNSUPPORTED),
+            Err(FileError::Refused(reason)) => Err((-32602, reason)),
+            Err(FileError::Ends(code)) => return self.end(code),
+        };
+        self.reply(request, result)
     }
 
     fn take_file(
@@ -740,8 +827,8 @@ impl<T: Transport, H: AcpHost> Client<T, H> {
         if turn.cancelling.is_some() {
             return self.reply(&request, Err(CANCELLED_REQUEST));
         }
-        match self.host.file(turn.session, method, params) {
-            FileReply::Done(result) => self.reply(&request, result),
+        match self.host.file(turn.session, method, params, turn.by) {
+            FileReply::Done(result) => self.reply_file(&request, result),
             FileReply::Held(_) if turn.files.len() >= MAX_REQUESTS => self.end(CODE_REFUSED),
             FileReply::Held(ticket) => {
                 turn.files.push((ticket, request));
@@ -750,7 +837,9 @@ impl<T: Transport, H: AcpHost> Client<T, H> {
         }
     }
 
-    fn answer(&mut self, session: u64, pending: &Pending, answer: Answer) -> Result<(), Ended> {
+    /// Say in the log what the agent is told, then tell it. A yes that the log held up past the budget or a stop is
+    /// taken back: a second row says that the request was cancelled, and that is what is sent.
+    fn answer(&mut self, turn: &TurnState, pending: &Pending, answer: Answer) -> Result<(), Ended> {
         let option = match answer {
             Answer::AllowOnce => pending.allow.as_deref(),
             Answer::RejectOnce => pending.reject.as_deref(),
@@ -761,12 +850,19 @@ impl<T: Transport, H: AcpHost> Client<T, H> {
         } else {
             Answer::Cancelled
         };
-        self.record(Event::Permission {
-            session,
+        let row = |answer| Event::Permission {
+            session: turn.session,
             kind: pending.kind,
             options: pending.options,
             answer,
-        })?;
+        };
+        self.record(row(answer))?;
+        let late =
+            answer == Answer::AllowOnce && (self.host.stopping() || Instant::now() >= turn.by);
+        if late {
+            self.record(row(Answer::Cancelled))?;
+        }
+        let option = option.filter(|_| !late);
         let outcome = option.map_or_else(
             || json!({ "outcome": { "outcome": "cancelled" } }),
             |id| json!({ "outcome": { "outcome": "selected", "optionId": id } }),
@@ -781,6 +877,11 @@ impl<T: Transport, H: AcpHost> Client<T, H> {
                 index += 1;
                 continue;
             };
+            // Asking may have taken a while. A yes that comes back after the budget or a stop allows nothing: the
+            // caller cancels the turn, and the request with it.
+            if turn.cancelling.is_none() && (Instant::now() >= turn.by || self.host.stopping()) {
+                return Ok(());
+            }
             let pending = turn.pending.remove(index);
             let answer = if allowed {
                 Answer::AllowOnce
@@ -799,11 +900,20 @@ impl<T: Transport, H: AcpHost> Client<T, H> {
         pending: &Pending,
         answer: Answer,
     ) -> Result<(), Ended> {
-        self.answer(turn.session, pending, answer)?;
+        self.answer(turn, pending, answer)?;
         if answer == Answer::RejectOnce && pending.reject.is_none() && turn.cancelling.is_none() {
             self.cancel(turn)?;
         }
         Ok(())
+    }
+
+    /// Whether a session-scoped message is of the running session: one left over from an earlier task has no effect
+    /// in this one. A message that names none ends the run.
+    fn of_turn(&mut self, turn: &TurnState, params: &Value) -> Result<bool, Ended> {
+        match params.get("sessionId").and_then(Value::as_str) {
+            Some(named) => Ok(named == turn.session_id),
+            None => self.end(CODE_SESSION),
+        }
     }
 
     fn serve(
@@ -813,11 +923,21 @@ impl<T: Transport, H: AcpHost> Client<T, H> {
         method: &str,
         params: &Value,
     ) -> Result<(), Ended> {
+        let scoped = match method {
+            "session/request_permission" => true,
+            "fs/read_text_file" => self.reads,
+            "fs/write_text_file" => self.writes,
+            _ => false,
+        };
+        if scoped && !self.of_turn(turn, params)? {
+            turn.counts.stale += 1;
+            return self.reply(&request, Err(OTHER_SESSION));
+        }
         match method {
             "session/request_permission" => self.permission(turn, request, params),
             "fs/read_text_file" if self.reads => self.take_file(turn, request, method, params),
             "fs/write_text_file" if self.writes => self.take_file(turn, request, method, params),
-            _ => self.reply(&request, Err(-32601)),
+            _ => self.reply(&request, Err(UNSUPPORTED)),
         }
     }
 
@@ -874,7 +994,7 @@ impl<T: Transport, H: AcpHost> Client<T, H> {
             options: options.len(),
         };
         if turn.cancelling.is_some() {
-            return self.answer(turn.session, &pending, Answer::Cancelled);
+            return self.answer(turn, &pending, Answer::Cancelled);
         }
         match self.policy {
             Policy::Reject => self.decide(turn, &pending, Answer::RejectOnce),

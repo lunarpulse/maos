@@ -7,15 +7,21 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use maos_acp::client::{AcpHost, Client, Event, FileReply, Received, ToolKind, Transport};
+use maos_acp::client::{
+    AcpHost, Client, Event, FileError, FileReply, Received, ToolKind, Transport,
+};
 use maos_domain::halt::HaltState;
 use maos_domain::invariants::i1::Scope;
 use maos_kernel_core::halt::HaltRegistry;
 use maos_kernel_core::iac::transparency_log::{FrameKind, TransparencyLogAdapter};
 use serde_json::{json, Value};
 
-use super::files::{self, Named, Roots, CODE_PATH};
+use super::files::{self, Named, Roots, CODE_PATH, CODE_WINDOW};
 use super::launch::ForeignRun;
+use super::operation_gate::{
+    CODE_APPROVAL_DENIED, CODE_APPROVAL_EXPIRED, CODE_APPROVAL_REQUIRED, CODE_HALT_ACTIVE,
+    CODE_HOLD_INVALIDATED, CODE_LOG_UNAVAILABLE, CODE_RUN_NOT_LIVE,
+};
 use super::session::{Event as Frame, Session};
 use super::stop::TurnSignals;
 use crate::approval_hold::ApprovalHold;
@@ -56,9 +62,16 @@ pub struct RunHost {
     asked: BTreeMap<u64, (Scope, String, Instant)>,
     halts: Arc<HaltRegistry>,
     roots: Arc<Roots>,
-    /// Numbers file operations and their tickets.
+    /// The run's one operation sequence.
+    sequence: Arc<AtomicU64>,
+    /// How many file operations this task has made.
     operations: u64,
     writes: BTreeMap<u64, HeldWrite>,
+    task: super::operation_gate::TaskCell,
+    /// The attempt of the prompt in flight: its rows name that one, also once the run is no longer given to it.
+    attempt: Option<super::operation_gate::TaskRef>,
+    /// Writes the rows of the run's operations.
+    gate: Arc<super::operation_gate::HostGate>,
 }
 
 /// A write waiting for its approval.
@@ -68,16 +81,17 @@ struct HeldWrite {
     label: String,
     /// The turn it was asked in.
     turn: u64,
-    /// When it gives up (`foreign_approval_hold_ms`).
+    /// When it gives up: after `foreign_approval_hold_ms`, or with the turn's budget.
     by: Instant,
 }
 
-/// The JSON-RPC error of a refused file operation: the code, and nothing the Host read.
-const REFUSED: i64 = -32000;
+type FileResult = Result<Value, FileError>;
+
 /// The most writes waiting for a human at once.
 const MAX_HELD_WRITES: usize = 4;
-/// The most file operations one run may make: each leaves rows.
-const MAX_OPERATIONS: u64 = 4096;
+/// The most file operations one task may make: each leaves rows. The next one ends the run.
+pub const MAX_OPERATIONS: u64 = 1024;
+pub const CODE_OPERATIONS_EXHAUSTED: &str = "foreign_operations_exhausted";
 
 /// What a permission prompt is shown as: the kind of the call, in the Host's own scope words. The agent's strings
 /// are not part of it.
@@ -100,6 +114,10 @@ impl RunHost {
         u32::try_from(self.hold.as_secs().max(1)).unwrap_or(u32::MAX)
     }
 
+    fn seq(&self) -> u64 {
+        self.sequence.fetch_add(1, Ordering::Relaxed) + 1
+    }
+
     fn halted(&self) -> bool {
         self.halts
             .drain_for_spirit_dry_run(self.spirit_pid)
@@ -107,157 +125,172 @@ impl RunHost {
             .any(|(_, state)| *state == HaltState::PendingResolution)
     }
 
-    /// One row of a file operation. It holds no path and no content.
-    fn operation(
-        &self,
-        seq: u64,
-        kind: &str,
-        state: &str,
-        length: usize,
-        code: Option<&str>,
-    ) -> bool {
-        let fields = json!({
-            "run_id": self.run_id, "seq": seq, "kind": kind, "body_len": length, "code": code,
-        });
-        self.log
-            .try_insert_kernel_event_returning_id(
-                self.spirit_pid,
-                FrameKind::TelemetryEvent,
-                None,
-                &format!("foreign.{}.op.{seq}:{state}", self.run_id),
-                fields.to_string().as_bytes(),
-            )
-            .is_ok()
-    }
-
-    fn refused(&self, seq: u64, kind: &str, code: &'static str) -> Result<Value, i64> {
-        self.operation(seq, kind, "refused", 0, Some(code));
-        Err(REFUSED)
-    }
-
-    fn read(&mut self, params: &Value) -> Result<Value, i64> {
-        if self.operations >= MAX_OPERATIONS {
-            return Err(REFUSED);
+    /// What a row of a file operation says: no path and no content.
+    fn fields(&self, kind: &str, length: usize, code: Option<&str>) -> Value {
+        let mut fields = json!({ "kind": kind, "body_len": length, "code": code });
+        if let Some(attempt) = self.attempt {
+            attempt.name(&mut fields);
         }
-        self.operations += 1;
-        let seq = self.operations;
-        let named = match params
-            .get("path")
-            .and_then(Value::as_str)
-            .ok_or(CODE_PATH)
-            .and_then(|path| self.roots.name(path))
+        fields
+    }
+
+    /// Record the refusal. A refusal the log did not take ends the run; the row is written before the run is stopped.
+    fn refused(&self, seq: u64, kind: &str, code: &'static str) -> FileError {
+        match self
+            .gate
+            .say(seq, "refused", self.fields(kind, 0, Some(code)))
         {
-            Ok(named) => named,
-            Err(code) => return self.refused(seq, "fs_read", code),
-        };
-        if !self.live.load(Ordering::Acquire) || self.halted() {
-            return self.refused(seq, "fs_read", super::operation_gate::CODE_HALT_ACTIVE);
-        }
-        // Decided and logged before the file is opened.
-        if !self.operation(seq, "fs_read", "decided", 0, None) {
-            return Err(REFUSED);
-        }
-        let number = |name: &str| params.get(name).and_then(Value::as_u64);
-        match self.roots.read(&named, number("line"), number("limit")) {
-            Ok(content) => {
-                self.operation(seq, "fs_read", "settled", content.len(), None);
-                Ok(json!({ "content": content }))
-            }
-            Err(code) => self.refused(seq, "fs_read", code),
+            Ok(()) => FileError::Refused(code),
+            Err(_) => FileError::Ends(CODE_LOG_UNAVAILABLE),
         }
     }
 
-    fn write(&mut self, session: u64, params: &Value) -> FileReply {
-        if self.operations >= MAX_OPERATIONS || self.writes.len() >= MAX_HELD_WRITES {
-            return FileReply::Done(Err(REFUSED));
-        }
+    /// Record how far the operation came: `decided` before anything of the host's files is looked at, `dispatched`
+    /// before they are changed. Unrecorded, it goes no further.
+    fn reached(&self, seq: u64, state: &str, kind: &str, length: usize) -> Result<(), FileError> {
+        self.gate
+            .row(seq, state, self.fields(kind, length, None))
+            .map_err(|_| self.refused(seq, kind, CODE_LOG_UNAVAILABLE))
+    }
+
+    /// Record what took effect. Unrecorded, the agent is told nothing and the run ends; the row is written before the
+    /// run is stopped.
+    fn settled(&self, seq: u64, kind: &str, length: usize) -> Result<(), FileError> {
+        self.gate
+            .say(seq, "settled", self.fields(kind, length, None))
+            .map_err(|_| FileError::Ends(CODE_LOG_UNAVAILABLE))
+    }
+
+    /// The sequence of one more file operation.
+    fn next(&mut self, kind: &str) -> Result<u64, FileError> {
+        let seq = self.seq();
         self.operations += 1;
-        let seq = self.operations;
-        let judged = params
-            .get("path")
-            .and_then(Value::as_str)
-            .zip(params.get("content").and_then(Value::as_str))
-            .ok_or(CODE_PATH)
-            .and_then(|(path, content)| {
-                let named = self.roots.name(path)?;
-                self.roots.may_write(&named, content)?;
-                Ok((named, content.to_owned()))
-            });
-        let (named, content) = match judged {
-            Ok(judged) => judged,
-            Err(code) => return FileReply::Done(self.refused(seq, "fs_write", code)),
-        };
-        let Some(approvals) = &self.approvals else {
-            return FileReply::Done(self.refused(
-                seq,
-                "fs_write",
-                super::operation_gate::CODE_APPROVAL_REQUIRED,
-            ));
-        };
-        if !self.operation(seq, "fs_write", "decided", content.len(), None) {
-            return FileReply::Done(Err(REFUSED));
+        if self.operations > MAX_OPERATIONS {
+            let _ = self.refused(seq, kind, CODE_OPERATIONS_EXHAUSTED);
+            self.gate.end(CODE_OPERATIONS_EXHAUSTED);
+            return Err(FileError::Ends(CODE_OPERATIONS_EXHAUSTED));
         }
+        Ok(seq)
+    }
+
+    /// Whether the run may act on the host's files now.
+    fn may_act(&self) -> Result<(), &'static str> {
+        // The halt first: looking it up takes locks, and the run may end meanwhile.
+        let halted = self.halted();
+        if !self.live.load(Ordering::Acquire) || self.signals.stop.load(Ordering::Acquire) {
+            Err(CODE_RUN_NOT_LIVE)
+        } else if halted {
+            Err(CODE_HALT_ACTIVE)
+        } else {
+            Ok(())
+        }
+    }
+
+    fn read(&mut self, params: &Value) -> FileResult {
+        const KIND: &str = "fs_read";
+        let seq = self.next(KIND)?;
+        let refuse = |code| self.refused(seq, KIND, code);
+        let named = text(params, "path")
+            .and_then(|path| self.roots.name(path))
+            .map_err(refuse)?;
+        let line = window(params, "line").map_err(refuse)?;
+        let limit = window(params, "limit").map_err(refuse)?;
+        self.may_act().map_err(refuse)?;
+        self.reached(seq, "decided", KIND, 0)?;
+        let content = self.roots.read(&named, line, limit).map_err(refuse)?;
+        self.settled(seq, KIND, content.len())?;
+        Ok(json!({ "content": content }))
+    }
+
+    /// Hold a write for a human; its ticket is its sequence.
+    fn write(&mut self, session: u64, params: &Value, by: Instant) -> Result<u64, FileError> {
+        const KIND: &str = "fs_write";
+        let seq = self.next(KIND)?;
+        let refuse = |code| self.refused(seq, KIND, code);
+        let named = text(params, "path")
+            .and_then(|path| self.roots.name(path))
+            .map_err(refuse)?;
+        let content = text(params, "content").map_err(refuse)?;
+        self.roots.grants_write(&named, content).map_err(refuse)?;
+        let Some(approvals) = &self.approvals else {
+            return Err(refuse(CODE_APPROVAL_REQUIRED));
+        };
+        if self.writes.len() >= MAX_HELD_WRITES {
+            return Err(refuse(CODE_APPROVAL_REQUIRED));
+        }
+        self.may_act().map_err(refuse)?;
+        self.reached(seq, "decided", KIND, content.len())?;
+        self.roots.reaches(&named).map_err(refuse)?;
         let turn = self.turn.load(Ordering::Acquire);
-        let label = files::write_label(&self.run_id, session, turn, seq, &named, &content);
-        // Asking is what files the prompt; a new label has no earlier approval to spend. The prompt says `fs.write`;
-        // the path is bound into what is approved.
+        let label = files::write_label(&self.run_id, session, turn, seq, &named, content);
+        // The prompt says `fs.write`; the path is bound into what is approved.
         let scope = Scope::FsWrite {
             subtree: self.roots.host_path(&named),
         };
-        let _ = files::approval(approvals, self.spirit_pid, self.ttl(), &scope, &label);
-        files::describe(
-            approvals,
-            self.spirit_pid,
-            self.ttl(),
-            &scope,
-            &label,
-            &format!(
-                "write {} bytes to {}",
-                content.len(),
-                self.roots.host_path(&named)
-            ),
-        );
-        self.writes.insert(
-            seq,
-            HeldWrite {
-                named,
-                content,
-                label,
-                turn,
-                by: Instant::now() + self.hold,
-            },
-        );
-        FileReply::Held(seq)
+        let shown = self.roots.shown(&named, content.len());
+        let (pid, ttl) = (self.spirit_pid, self.ttl());
+        files::file_approval(approvals, pid, ttl, &scope, &label, Some(&shown)).map_err(refuse)?;
+        let held = HeldWrite {
+            content: content.to_owned(),
+            named,
+            label,
+            turn,
+            by: by.min(Instant::now() + self.hold),
+        };
+        self.writes.insert(seq, held);
+        Ok(seq)
     }
 
-    /// Judge the hold, the run and the root again, then write exactly the approved bytes once.
-    fn perform(&mut self, seq: u64, held: &HeldWrite) -> Result<Value, i64> {
-        // A stop waits for this before it calls the run stopped.
-        let signals = Arc::clone(&self.signals);
-        let _effect = signals.effects.lock();
+    /// Whether the approved write still stands: its turn, its deadline, the run and no halt.
+    fn stands(&self, held: &HeldWrite) -> Result<(), &'static str> {
+        // Looking up the halt takes locks; the clock is read after everything that may wait.
+        let may_act = self.may_act();
         if self.turn.load(Ordering::Acquire) != held.turn {
-            return self.refused(
-                seq,
-                "fs_write",
-                super::operation_gate::CODE_HOLD_INVALIDATED,
-            );
+            return Err(CODE_HOLD_INVALIDATED);
         }
-        if !self.live.load(Ordering::Acquire) || self.signals.stop.load(Ordering::Acquire) {
-            return self.refused(seq, "fs_write", super::operation_gate::CODE_RUN_NOT_LIVE);
+        may_act?;
+        if Instant::now() >= held.by {
+            return Err(CODE_APPROVAL_EXPIRED);
         }
-        if self.halted() {
-            return self.refused(seq, "fs_write", super::operation_gate::CODE_HALT_ACTIVE);
-        }
-        if !self.operation(seq, "fs_write", "dispatched", held.content.len(), None) {
-            return Err(REFUSED);
-        }
-        match self.roots.write(&held.named, &held.content) {
-            Ok(()) => {
-                self.operation(seq, "fs_write", "settled", held.content.len(), None);
-                Ok(json!({}))
-            }
-            Err(code) => self.refused(seq, "fs_write", code),
-        }
+        Ok(())
+    }
+
+    /// Stage exactly the approved bytes, then judge the hold, the run and the root again and give them the file's
+    /// name, once.
+    fn perform(&self, seq: u64, held: &HeldWrite) -> FileResult {
+        const KIND: &str = "fs_write";
+        let length = held.content.len();
+        let refuse = |code| self.refused(seq, KIND, code);
+        // A stop waits for this before it calls the run stopped.
+        let _effect = self.signals.effects.lock();
+        self.stands(held).map_err(refuse)?;
+        let staged = self
+            .roots
+            .stage(&held.named, &held.content)
+            .map_err(refuse)?;
+        self.reached(seq, "dispatched", KIND, length)?;
+        // Staging, the row and the walk to the file may have taken a while: judged once more right before the rename.
+        self.roots
+            .publish(&held.named, staged, || self.stands(held))
+            .map_err(refuse)?;
+        self.settled(seq, KIND, length)?;
+        Ok(json!({}))
+    }
+}
+
+/// A string the request has to carry.
+fn text<'a>(params: &'a Value, name: &str) -> Result<&'a str, &'static str> {
+    params.get(name).and_then(Value::as_str).ok_or(CODE_PATH)
+}
+
+/// An optional count of lines. The protocol has it absent, `null` or a whole number from 0; line 0 reads from the first.
+fn window(params: &Value, name: &str) -> Result<Option<u64>, &'static str> {
+    match params.get(name) {
+        None | Some(Value::Null) => Ok(None),
+        Some(value) => match value.as_u64() {
+            Some(count) if u32::try_from(count).is_ok() => Ok(Some(count)),
+            _ => Err(CODE_WINDOW),
+        },
     }
 }
 
@@ -265,6 +298,8 @@ impl AcpHost for RunHost {
     fn record(&mut self, event: Event) -> std::io::Result<()> {
         match event {
             Event::PromptSent { .. } => {
+                self.operations = 0;
+                self.attempt = self.task.lock().task();
                 self.signals.cancel_sent.store(false, Ordering::Release);
                 self.signals.in_turn.store(true, Ordering::Release);
             }
@@ -295,8 +330,9 @@ impl AcpHost for RunHost {
         );
         let scope = asked_scope(kind);
         if let Some(approvals) = &self.approvals {
-            // Asking is what files the prompt.
-            let _ = files::approval(approvals, self.spirit_pid, self.ttl(), &scope, &label);
+            // A prompt that could not be filed is never answered yes.
+            let (pid, ttl) = (self.spirit_pid, self.ttl());
+            let _ = files::file_approval(approvals, pid, ttl, &scope, &label, None);
         }
         self.asked
             .insert(ticket, (scope, label, Instant::now() + self.hold));
@@ -314,56 +350,49 @@ impl AcpHost for RunHost {
         files::approval(approvals, self.spirit_pid, self.ttl(), scope, label)
     }
 
-    fn file(&mut self, session: u64, method: &str, params: &Value) -> FileReply {
+    fn file(&mut self, session: u64, method: &str, params: &Value, by: Instant) -> FileReply {
         match method {
             "fs/read_text_file" => FileReply::Done(self.read(params)),
-            "fs/write_text_file" => self.write(session, params),
-            _ => FileReply::Done(Err(-32601)),
+            "fs/write_text_file" => match self.write(session, params, by) {
+                Ok(ticket) => FileReply::Held(ticket),
+                Err(error) => FileReply::Done(Err(error)),
+            },
+            _ => FileReply::Done(Err(FileError::Unsupported)),
         }
     }
 
-    fn file_done(&mut self, ticket: u64) -> Option<Result<Value, i64>> {
+    fn file_done(&mut self, ticket: u64) -> Option<FileResult> {
         let Some(held) = self.writes.get(&ticket) else {
-            return Some(Err(REFUSED));
+            return Some(Err(FileError::Refused(CODE_HOLD_INVALIDATED)));
         };
-        let approvals = self.approvals.as_ref()?;
-        if Instant::now() >= held.by {
-            self.writes.remove(&ticket);
-            return Some(self.refused(
-                ticket,
-                "fs_write",
-                super::operation_gate::CODE_APPROVAL_EXPIRED,
-            ));
-        }
-        let scope = Scope::FsWrite {
-            subtree: self.roots.host_path(&held.named),
-        };
-        let approved =
-            files::approval(approvals, self.spirit_pid, self.ttl(), &scope, &held.label)?;
-        let held = self.writes.remove(&ticket)?;
-        Some(if approved {
-            self.perform(ticket, &held)
+        let refusal = if Instant::now() >= held.by {
+            CODE_APPROVAL_EXPIRED
         } else {
-            self.refused(
-                ticket,
-                "fs_write",
-                super::operation_gate::CODE_APPROVAL_DENIED,
-            )
-        })
+            let approvals = self.approvals.as_ref()?;
+            let scope = Scope::FsWrite {
+                subtree: self.roots.host_path(&held.named),
+            };
+            if files::approval(approvals, self.spirit_pid, self.ttl(), &scope, &held.label)? {
+                let held = self.writes.remove(&ticket)?;
+                return Some(self.perform(ticket, &held));
+            }
+            CODE_APPROVAL_DENIED
+        };
+        self.writes.remove(&ticket);
+        Some(Err(self.refused(ticket, "fs_write", refusal)))
     }
 
     fn invalidate_holds(&mut self) {
-        // Every hold of the run's gate belongs to a turn and dies when it moves on.
-        self.turn.fetch_add(1, Ordering::AcqRel);
+        // Every hold of the run's gate belongs to a turn and dies when it moves on. What the agent sends after that, a
+        // cancel it ignores included, is no task's.
+        super::operation_gate::hand_to(
+            &self.task,
+            &self.turn,
+            super::operation_gate::Owner::Nobody,
+        );
         self.asked.clear();
         for seq in std::mem::take(&mut self.writes).into_keys() {
-            self.operation(
-                seq,
-                "fs_write",
-                "refused",
-                0,
-                Some(super::operation_gate::CODE_HOLD_INVALIDATED),
-            );
+            let _ = self.refused(seq, "fs_write", CODE_HOLD_INVALIDATED);
         }
     }
 
@@ -401,8 +430,12 @@ pub fn client<'a>(
         asked: BTreeMap::new(),
         halts,
         roots,
+        sequence: Arc::clone(&run.sequence),
         operations: 0,
         writes: BTreeMap::new(),
+        task: Arc::clone(&run.task),
+        attempt: None,
+        gate: run.control().gate(),
     };
     Client::new(RunTransport(&run.session), host, policy)
         .starting_at(u32::from_le_bytes(nonce) >> 1)
