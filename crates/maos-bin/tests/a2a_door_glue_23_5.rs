@@ -17,7 +17,7 @@ mod shell_world;
 
 use maos_a2a_http::CardSigner;
 use maos_bin::a2a_outbound::{outbound_port, A2aOutbound, OutboundPeer};
-use maos_bin::operator_door::{A2aCardVerdict, A2aOutboundPort, OperatorDoor};
+use maos_bin::operator_door::{A2aCardRow, A2aCardVerdict, A2aOutboundPort, OperatorDoor};
 use maos_control::{
     OperatorCommandPort, OperatorHttpConfig, OperatorHttpServer, SandboxReportSource,
 };
@@ -660,12 +660,11 @@ fn a_failing_journal_refuses_the_send_and_posts_nothing() {
 fn the_verdict_sink_reports_false_when_the_journal_write_fails() {
     let rig = Rig::new(None);
     let sink = rig.door.a2a_verdict_sink();
-    let verdict = A2aCardVerdict {
-        changed_card_sha256: None,
+    let verdict = A2aCardRow::Verdict(A2aCardVerdict {
         peer: "partner".into(),
         kid: Some("kid-1".into()),
         verdict: "verified",
-    };
+    });
     assert!(sink(&verdict), "a healthy log records the verdict");
     let rows = rig.rows_with("a2a.card.");
     assert_eq!(rows.len(), 1);
@@ -674,12 +673,11 @@ fn the_verdict_sink_reports_false_when_the_journal_write_fails() {
 
     rig.break_card_journal();
     assert!(!sink(&verdict), "a failed write must report false");
-    assert!(!sink(&A2aCardVerdict {
-        changed_card_sha256: None,
+    assert!(!sink(&A2aCardRow::Verdict(A2aCardVerdict {
         peer: "partner".into(),
         kid: None,
         verdict: "card_signature_invalid",
-    }));
+    })));
     assert_eq!(
         rig.rows_with("a2a.card.").len(),
         1,
@@ -687,23 +685,21 @@ fn the_verdict_sink_reports_false_when_the_journal_write_fails() {
     );
 }
 
-/// Story 39.3 — a changed card writes `a2a.card_change` before its verdict row; if it cannot be written there is no
-/// verdict, so nothing is sent.
+/// Story 39.3 — the sink writes a changed card as `a2a.card_change` and says when it could not.
 #[test]
-fn a_changed_card_is_journaled_before_its_verdict() {
+fn a_changed_card_has_a_row_of_its_own() {
     let rig = Rig::new(None);
     let sink = rig.door.a2a_verdict_sink();
-    let changed = A2aCardVerdict {
+    let changed = A2aCardRow::Change {
         peer: "partner".into(),
-        kid: Some("kid-1".into()),
-        verdict: "verified",
-        changed_card_sha256: Some("n4bQgYhMfWWaL-qgxVrQFaO_TxsrC4Is0V1sFbDwCgg".into()),
+        kid: "kid-1".into(),
+        card_sha256: "n4bQgYhMfWWaL-qgxVrQFaO_TxsrC4Is0V1sFbDwCgg".into(),
     };
     assert!(sink(&changed));
     let rows = rig.rows_with("a2a.card");
     assert_eq!(
         rows.iter().map(|row| row.0.as_str()).collect::<Vec<_>>(),
-        ["a2a.card_change", "a2a.card.partner:verified"]
+        ["a2a.card_change"]
     );
     assert_eq!(
         payload(&rows[0])["card_sha256"],
@@ -720,5 +716,5 @@ fn a_changed_card_is_journaled_before_its_verdict() {
     )
     .unwrap();
     assert!(!sink(&changed));
-    assert_eq!(rig.rows_with("a2a.card").len(), 2, "no verdict either");
+    assert_eq!(rig.rows_with("a2a.card").len(), 1);
 }

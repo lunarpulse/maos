@@ -301,6 +301,13 @@ impl Host {
         let _ = child.wait();
     }
 
+    /// SIGKILL `maos serve`: nothing it held in memory is written.
+    pub fn kill(&mut self) {
+        let mut child = self.child.take().expect("a running host");
+        child.kill().unwrap();
+        let _ = child.wait();
+    }
+
     /// The Transparency Log's SQLite file; open it read-only.
     pub fn journal_path(&self) -> PathBuf {
         self.home.join("audit/transparency.sqlite")

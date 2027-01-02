@@ -444,6 +444,21 @@ async fn body_and_alias_checks_come_after_authentication() {
     assert!(status(&r).contains("415"), "{r}");
 }
 
+/// A header that decides how a request is read is there once: two of them, even equal ones, name no value.
+#[tokio::test]
+async fn a_repeated_content_type_or_version_is_refused() {
+    let fx = start(ServerLimits::default(), &["mira"]).await;
+    let with = |extra: &str| rpc(Some(&format!("Bearer good{extra}")));
+    let r = send(&fx, false, &with("")).await;
+    assert!(r.contains("TASK_STATE"), "{r}");
+    let calls = fx.calls.lock().unwrap().len();
+    let r = send(&fx, false, &with("\r\nContent-Type: application/json")).await;
+    assert!(status(&r).contains("415"), "{r}");
+    let r = send(&fx, false, &with("\r\nA2A-Version: 1.0")).await;
+    assert!(r.contains("-32009"), "{r}");
+    assert_eq!(fx.calls.lock().unwrap().len(), calls);
+}
+
 #[tokio::test]
 async fn authenticated_alias_outside_the_card_set_reaches_the_backend() {
     // `hidden` has an interface audience (the authenticator admits the

@@ -62,7 +62,8 @@ pub use intake::{decide, Ended, Evidence, Imported, LegacyTask, Proposal, Sealed
 pub use keys::Scope;
 pub use model::{
     is_failure_reason, is_settled_word, AcceptRequest, Acceptance, LedgerRow, Limits, ScopedKey,
-    StoredState, TaskView, FAILURE_REASONS, HALT_RESOLUTIONS,
+    StoredState, TaskView, FAILED_WORD_REASONS, FAILURE_REASONS, HALT_RESOLUTIONS,
+    REJECTED_WORD_REASONS, UNMAPPED_WORDS,
 };
 pub use seal::{Kind, SealKeys, SEAL_VERSION};
 pub use store::{StoreConfig, TaskStore, DB_FILE};

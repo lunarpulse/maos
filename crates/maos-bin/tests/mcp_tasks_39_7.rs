@@ -11,8 +11,8 @@ use std::time::{Duration, Instant};
 
 use base64::Engine as _;
 use maos_bin::directed_task::{
-    DirectedTasks, HistoryUnreadable, PeerTask, RowError, RowWrite, RunFailure, SpiritHold,
-    SpiritRunState, TaskHalt, TaskHost, TaskLimits, TaskRecord, TaskRunner,
+    DirectedTasks, HistoryUnreadable, PeerTask, RowError, RowWrite, RunFailure, SpiritRunState,
+    TaskHalt, TaskHost, TaskLimits, TaskRecord, TaskRunner,
 };
 use maos_bin::host_config::HostConfig;
 use maos_bin::mcp_listener::{authenticator, start, ListenerDeps, McpListener};
@@ -96,8 +96,9 @@ impl TaskHost for Rows {
     fn halt_pending_since(&self, _: &str) -> Option<u64> {
         self.0.pending.lock().unwrap().then_some(3_000_000_000)
     }
-    fn spirit_hold(&self, _: &str) -> Option<SpiritHold> {
-        None
+    /// The halt of any task is pending on the one Spirit, as in the kernel's registry.
+    fn pending_halt(&self, _: &str) -> Option<u64> {
+        self.0.pending.lock().unwrap().then_some(3_000_000_000)
     }
 }
 
@@ -235,7 +236,7 @@ impl Running {
     }
 }
 
-/// `acme` and `globex` may run and read on `writer`; `blind` may run but not read.
+/// `acme` and `globex` may run and read on `writer`; `blind` may run but not read, `watcher` read but not run.
 fn host_file(port: u16) -> String {
     let client = |name: &str, intents: &str| {
         format!(
@@ -246,12 +247,13 @@ fn host_file(port: u16) -> String {
     format!(
         "[host.mcp]\nbind = \"127.0.0.1:{port}\"\npublic_url = \"https://localhost:{port}\"\n\
          tls_cert = \"server.pem\"\ntls_key = \"server.key\"\n\n\
-         [[host.mcp.expose]]\nalias = \"writer\"\nspirit = \"writer-spirit\"\n\n{}{}{}\
+         [[host.mcp.expose]]\nalias = \"writer\"\nspirit = \"writer-spirit\"\n\n{}{}{}{}\
          [host.mcp.jwks]\n\"{ISSUER}\" = \"acme.jwks.json\"\n\n\
          [host.mcp.limits]\nrate_per_sec = 1000\nrate_burst = 1000\ncaller_queued = 16\n",
         client("acme", "\"mcp-task:run\", \"mcp-task:read\""),
         client("globex", "\"mcp-task:run\", \"mcp-task:read\""),
         client("blind", "\"mcp-task:run\""),
+        client("watcher", "\"mcp-task:read\""),
     )
 }
 
@@ -305,6 +307,7 @@ impl World {
         );
         tasks.recover(&Default::default(), false).expect("recover");
         tasks.register("writer-spirit", Arc::new(Turns(Arc::clone(&self.script))));
+        tasks.boot_complete(false);
         let listener = start(ListenerDeps {
             authenticator: authenticator(&config, None, &Default::default()).expect("verifiers"),
             config: Arc::clone(&config),
@@ -572,6 +575,32 @@ async fn a_held_task_is_released_by_the_operator_alone() {
     assert!(*world.script.pending.lock().unwrap());
     assert_eq!(world.rows(&format!("task.{id}:caller_input_ignored")), 1);
     assert_eq!(world.rows(&format!("task.{id}:cancel_ignored")), 1);
+    // The halt of `acme`'s task holds nobody else: another caller's task runs meanwhile, and is told so.
+    let other = world
+        .run(&running, "globex", "hold", "test-key-000000002")
+        .await;
+    for _ in 0..10 {
+        let told = world
+            .get(&running, "globex", &other, tasks_capability())
+            .await;
+        assert_eq!(told["result"]["status"], "working", "{told}");
+        assert!(
+            told["result"]["_meta"]["maos.reach/needs-operator"].is_null(),
+            "{told}"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    *world.script.gate.0.lock().unwrap() = true;
+    world.script.gate.1.notify_all();
+    let until = Instant::now() + Duration::from_secs(10);
+    while world
+        .get(&running, "globex", &other, tasks_capability())
+        .await["result"]["status"]
+        != "completed"
+    {
+        assert!(Instant::now() < until, "never completed");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
     // The operator's decision is the only thing that moves it.
     *world.script.decision.lock().unwrap() = Some("terminated");
     *world.script.pending.lock().unwrap() = false;
@@ -695,6 +724,38 @@ async fn only_the_owner_with_a_read_grant_reads_a_task() {
             .await,
         absent
     );
+    // A result that does not open is the owner's trouble alone: to anyone else the task still is not there.
+    let sealed = rusqlite::Connection::open(
+        world
+            .dir
+            .path()
+            .join("tasks")
+            .join(maos_task_store::DB_FILE),
+    )
+    .unwrap();
+    let broken = world
+        .run(&running, "acme", "answer", "test-key-broken-0001")
+        .await;
+    world.reads(&running, &broken, "completed").await;
+    let spoiled = sealed
+        .execute(
+            "UPDATE task SET sealed_result = X'00' WHERE task_id = ?1",
+            [&broken],
+        )
+        .unwrap();
+    assert_eq!(spoiled, 1);
+    assert_eq!(
+        world
+            .get(&running, "globex", &broken, tasks_capability())
+            .await,
+        absent
+    );
+    assert_ne!(
+        world
+            .get(&running, "acme", &broken, tasks_capability())
+            .await,
+        absent
+    );
     for method in ["tasks/update", "tasks/cancel"] {
         let (_, body) = world
             .call(
@@ -718,6 +779,25 @@ async fn only_the_owner_with_a_read_grant_reads_a_task() {
         absent
     );
     assert_eq!(*world.ruptures.0.lock().unwrap(), 1);
+    // The tool is offered only to a caller that may use it.
+    for (caller, offered) in [("blind", 1), ("watcher", 0)] {
+        let (_, body) = world
+            .call(
+                &running,
+                caller,
+                "tools/list",
+                json!({}),
+                tasks_capability(),
+            )
+            .await;
+        let tools = body["result"]["tools"].as_array().unwrap();
+        assert_eq!(tools.len(), offered, "{caller}: {body}");
+    }
+    assert_eq!(
+        *world.ruptures.0.lock().unwrap(),
+        1,
+        "asking for the list denies nothing"
+    );
     // A retry of the call answers where the task stands, and nothing about what holds it.
     let held = world
         .run(&running, "blind", "halt", "test-key-000000007")
@@ -739,6 +819,25 @@ async fn only_the_owner_with_a_read_grant_reads_a_task() {
         again["_meta"].get("maos.reach/needs-operator").is_none(),
         "{again}"
     );
+    assert_eq!(again["statusMessage"], "held", "no word on what holds it");
+    // Nor how the operator decided, nor why a task ended or was refused.
+    *world.script.decision.lock().unwrap() = Some("terminated");
+    *world.script.pending.lock().unwrap() = false;
+    for (text, key, status, message) in [
+        ("halt", "test-key-000000007", "completed", "ended"),
+        ("abnormal", "test-key-000000008", "completed", "ended"),
+        ("refuse", "test-key-000000009", "failed", "not performed"),
+    ] {
+        world.run(&running, "blind", text, key).await;
+        world
+            .reads_status(&running, "blind", text, key, status)
+            .await;
+        let told = world.called(&running, "blind", text, key).await;
+        assert_eq!(told["statusMessage"], message, "{told}");
+        for member in ["result", "error"] {
+            assert!(told.get(member).is_none(), "{told}");
+        }
+    }
     running.stop().await;
 }
 

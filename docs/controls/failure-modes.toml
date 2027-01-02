@@ -191,17 +191,30 @@ id = "a2a_card_admit"
 title = "Peer Agent Card admission"
 guards = "No A2A operation is sent to an outbound peer unless its card is verified by a pinned key that has not retired (a2a_outbound.rs), over the specification's signed form, at the configured origin and, where configured, the exact card_version."
 failure_mode = "closed"
-undecidable = "A card that cannot be parsed, verified or recorded refuses the operation with its code; an unrecorded verdict is card_verdict_not_recorded and nothing is sent."
+undecidable = "A card that cannot be parsed, verified or recorded refuses the operation with its code; an unrecorded verdict is card_verdict_not_recorded, an unrecorded card change card_change_not_recorded, and nothing is sent."
 codes = [
   "card_key_retired",
   "card_signature_invalid",
   "card_key_unknown",
   "card_header_untrusted",
+  "card_algorithm_refused",
+  "card_unsigned",
+  "card_malformed",
+  "card_too_large",
+  "card_fetch_failed",
+  "card_interface_missing",
+  "card_origin_mismatch",
   "card_version_mismatch",
+  "card_verdict_not_recorded",
+  "card_change_not_recorded",
 ]
 tests = [
   "crates/maos-bin/tests/a2a_card_39_3.rs::every_frozen_card_case_is_judged_as_recorded",
   "crates/maos-bin/tests/a2a_card_39_3.rs::a_member_the_table_does_not_know_is_signed",
+  "crates/maos-bin/tests/a2a_card_39_3.rs::a_card_beside_the_floor_is_journaled_once",
+  "crates/maos-bin/tests/a2a_card_39_3.rs::a_change_that_could_not_be_journaled_is_journaled_by_the_next_fetch",
+  "crates/maos-bin/tests/a2a_card_39_3.rs::a_change_that_cannot_be_noted_leaves_no_row",
+  "crates/maos-bin/tests/a2a_card_39_3.rs::a_first_card_under_a_retiring_key_is_remembered_without_a_floor",
 ]
 fault_injection = []
 holds = []
@@ -231,13 +244,16 @@ owner = "E39"
 [[control]]
 id = "reach_word_table"
 title = "Outside word table"
-guards = "An outside caller is told a word from one closed table (maos-reach): a state or reason without a row is never WORKING."
+guards = "An outside caller is told a word from one closed table (maos-reach): an ended task whose state or reason has no row is never WORKING, and a pending halt is a hold only where the task waits for it (directed_task/outside.rs)."
 failure_mode = "closed"
 undecidable = "A state or reason the table does not know reads FAILED with unmapped_state or unmapped_reason."
 codes = []
 tests = [
   "crates/maos-reach/tests/words_golden.rs::every_frozen_case_reads_the_same_word",
   "crates/maos-bin/tests/reach_parity_39_1.rs::every_failure_reason_of_the_store_has_a_row",
+  "crates/maos-bin/tests/a2a_listener_23_5.rs::a_halt_is_told_only_where_the_task_waits",
+  "crates/maos-bin/tests/cross_wire_39_7.rs::every_frozen_word_reads_alike_on_both_wires",
+  "crates/maos-journey-test/tests/reach_39.rs::a_caller_beside_the_operators_halt_is_served_and_told_the_truth",
 ]
 fault_injection = []
 holds = []
@@ -274,12 +290,13 @@ owner = "E39"
 [[control]]
 id = "reach_caller_input"
 title = "Caller input on a held task"
-guards = "A follow-up message naming a task is refused with a fixed text and a cancel is refused; neither reaches a resolver (maos-a2a-http/src/wire.rs)."
+guards = "A caller cannot release a held task. A2A refuses a follow-up message naming a task and a cancel with fixed texts (maos-a2a-http/src/wire.rs). MCP acknowledges tasks/update and tasks/cancel as its extension requires, changes nothing and writes one row per task (mcp_listener.rs). Neither reaches a resolver."
 failure_mode = "closed"
-undecidable = "Any contextId or taskId is refused before the request reaches the Host."
+undecidable = "On A2A any contextId or taskId is refused before the request reaches the Host; on MCP an input whose row cannot be written is not acknowledged."
 codes = []
 tests = [
   "crates/maos-bin/tests/a2a_listener_23_5.rs::a_halted_task_needs_the_operator_and_its_terminal_word_is_settled",
+  "crates/maos-bin/tests/mcp_tasks_39_7.rs::a_held_task_is_released_by_the_operator_alone",
 ]
 fault_injection = []
 holds = []
@@ -288,12 +305,14 @@ owner = "E39"
 [[control]]
 id = "a2a_card_issue"
 title = "Own Agent Card issuing"
-guards = "The Host serves only a card it signed in the form both canonical rules agree on, at a stored epoch no lower than the clock when the set changed, with every key recorded in the boot row (a2a_card_issue.rs, a2a_listener.rs)."
+guards = "The Host serves only a card it signed in the form both canonical rules agree on, at a stored epoch that rises at every start and is no lower than the clock, with every key recorded in the boot row (a2a_card_issue.rs, a2a_listener.rs)."
 failure_mode = "closed"
 undecidable = "An unreadable, loose or malformed key or epoch file, an epoch that cannot be stored or a boot row that cannot be written refuses the listener's start. No KMS holds the card key."
 codes = []
 tests = [
   "crates/maos-bin/tests/a2a_card_issue_39_4.rs::every_frozen_issuing_scenario_runs_as_recorded",
+  "crates/maos-bin/tests/a2a_card_issue_39_4.rs::promote_leaves_the_promoted_keys_public_file_or_fails",
+  "crates/maos-bin/tests/a2a_card_issue_39_4.rs::both_canonical_forms_of_an_issued_card_are_the_same_bytes",
   "crates/maos-bin/tests/a2a_listener_23_5.rs::each_start_journals_the_card_it_signed",
 ]
 fault_injection = []
@@ -306,12 +325,17 @@ title = "Outside face authority"
 guards = "A caller of an outside face is enrolled, its token names that face, and a right needs the token's scope and the operator's grant through the one consent entry; the operator door's credential header is refused by name (mcp_listener.rs, reach_authority.rs, maos-mcp-server, maos-a2a-http)."
 failure_mode = "closed"
 undecidable = "An unverifiable token is a fixed 401; a scopes claim that cannot be read grants nothing; a consent row that cannot be written refuses the call; a caller name on both faces refuses the boot."
-codes = []
+codes = [
+  "host_config_a2a",
+  "host_config_mcp",
+]
 tests = [
   "crates/maos-bin/tests/mcp_authority_39_6.rs::only_an_enrolled_token_for_this_server_is_admitted",
   "crates/maos-bin/tests/mcp_authority_39_6.rs::a_right_needs_the_scope_and_the_grant",
   "crates/maos-bin/tests/a2a_listener_23_5.rs::the_door_assertion_header_is_refused_by_name_and_counted",
   "crates/maos-mcp-server/tests/closure_39_5.rs::the_closure_holds_no_operator_door_kernel_or_control_crate",
+  "crates/maos-journey-test/tests/reach_39.rs::the_door_bearer_is_noise_to_the_mcp_face",
+  "crates/maos-journey-test/tests/reach_39.rs::a_denial_leaves_the_same_row_on_both_faces",
 ]
 fault_injection = []
 holds = []
@@ -327,6 +351,7 @@ codes = []
 tests = [
   "crates/maos-mcp-server/tests/wire_39_5.rs::every_frozen_wire_case_of_this_story_answers_as_recorded",
   "crates/maos-mcp-server/tests/wire_39_5.rs::a_key_given_as_a_tool_argument_is_no_key",
+  "crates/maos-journey-test/tests/reach_39.rs::a_retry_after_a_kill_names_the_one_task_on_both_faces",
 ]
 fault_injection = []
 holds = []

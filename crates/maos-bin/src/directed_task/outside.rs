@@ -5,25 +5,17 @@
 use maos_reach::{outside_word, Block, Halt, OutsideWord, Stored};
 use maos_task_store::{Annotated, StoreError, StoredState};
 
-use super::DirectedTasks;
-use super::TaskRecord;
+use super::{DirectedTasks, SpiritRunState, TaskRecord};
 
 /// The history of a halt could not be read: an error to the caller, never a word.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct HistoryUnreadable;
 
-/// What holds a Spirit, and since when (nanoseconds since the UNIX epoch, the Host clock) where that is known.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct SpiritHold {
-    pub block: Block,
-    pub since_ns: Option<u64>,
-}
-
 /// A task's word and the facts served beside it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Outside {
     pub word: OutsideWord,
-    /// Since when the task has been held, for a held word.
+    /// Since when the task has been held (nanoseconds since the UNIX epoch, the Host clock), for a held word.
     pub held_since_ns: Option<u64>,
 }
 
@@ -85,9 +77,9 @@ impl DirectedTasks {
             _ => (Halt::None, None),
         };
         let hold = matches!(view.state, StoredState::Accepted | StoredState::Running)
-            .then(|| self.host.spirit_hold(&view.spirit_id))
+            .then(|| self.hold(&view.spirit_id, view.state == StoredState::Accepted))
             .flatten();
-        let mut word = outside_word(stored, None, halt, hold.map(|hold| hold.block));
+        let mut word = outside_word(stored, None, halt, hold.map(|(block, _)| block));
         // maos-control: reach_word_settled
         if word.settle {
             if let Some(code) = word.settled_code.clone() {
@@ -99,11 +91,31 @@ impl DirectedTasks {
         }
         let held_since_ns = word
             .kind
-            .and_then(|_| halted_since.or(hold.and_then(|hold| hold.since_ns)));
+            .and_then(|_| halted_since.or(hold.and_then(|(_, since)| since)));
         Ok(Some(Outside {
             word,
             held_since_ns,
         }))
+    }
+
+    /// What a live task of `spirit_id` waits behind, and since when where that is known.
+    ///
+    /// A pending halt is told only where it makes the task wait, by the pump's own condition: it hands work to a
+    /// Spirit that runs, whatever halt is open on it, so a halt holds a `queued` task while the Spirit does not run.
+    fn hold(&self, spirit_id: &str, queued: bool) -> Option<(Block, Option<u64>)> {
+        let waits = queued
+            && matches!(
+                self.host.spirit_state(spirit_id),
+                SpiritRunState::NotRunning(_)
+            );
+        let halted = waits.then(|| self.host.pending_halt(spirit_id)).flatten();
+        match halted {
+            Some(since) => Some((Block::Halt, Some(since))),
+            None => self
+                .host
+                .approval_pending(spirit_id)
+                .then_some((Block::Approval, None)),
+        }
     }
 
     /// The stored resolution, else the decision row, else the registry for "pending" alone.

@@ -41,7 +41,7 @@ Then Epic 40:
 2. 42.0, 42.2, 42.4, 42.5, 42.6 and 42.7.
 3. 40.3 (needs 38.9 and 42.4) and 40.5 (needs 38.10, 42.7 and 40.1 to 40.4).
 
-Epic 40 cannot close without step 2.
+Epic 40 cannot close without step 2. 42.1 and 42.3 are deferred to the backlog (operator, 2027-01-01).
 
 ## 3. Epic closure steps
 
@@ -63,7 +63,7 @@ Each of Epics 37, 38 and 39 closes the same way. An epic is not closed because i
 
 - One cargo session on the host at a time; sessions agree before they start a run.
 - A merge to `main` needs the operator's approval.
-- The 42.2 measurement needs a quiet machine with all sessions paused: right after the E38 and E39 fix PRs merge, before 38.8 resumes.
+- The 42.2 measurement runs on a hosted runner (operator, 2027-01-01); no session pauses for it.
 - The Epic 36 closing PR merges after the E39 PR: both append to `_bmad-output/backlog/tickets.toml` at the same place (entry 3 there, 4 and 5 here).
 - The 42.x stories that Epic 40 needs: agent 3441132 (`bmad`). Epic 40: `Plan` assigns it later.
 - 38.5, 38.6, 38.10, 39.8 and 39.9 are `hitl` tickets: they need the operator during the work.

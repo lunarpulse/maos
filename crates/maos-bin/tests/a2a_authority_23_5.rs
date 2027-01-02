@@ -624,17 +624,17 @@ async fn the_a2a_quotas_leave_the_door_its_room() {
 fn the_a2a_room_of_one_spirit_is_half_of_its_queue_never_a_free_field() {
     let defaults = TaskLimits::default();
     assert_eq!((defaults.a2a_peer, defaults.a2a_host), (8, 128));
-    assert_eq!(defaults.a2a_spirit_room(), 16);
+    assert_eq!(defaults.outside_spirit_room(), 16);
     let small = |per_spirit| TaskLimits {
         per_spirit,
         ..TaskLimits::default()
     };
-    assert_eq!(small(6).a2a_spirit_room(), 3);
-    assert_eq!(small(7).a2a_spirit_room(), 3);
-    assert_eq!(small(2).a2a_spirit_room(), 1);
+    assert_eq!(small(6).outside_spirit_room(), 3);
+    assert_eq!(small(7).outside_spirit_room(), 3);
+    assert_eq!(small(2).outside_spirit_room(), 1);
     // No floor: a queue of one (or none) has no room for peers, so the door keeps its slot.
-    assert_eq!(small(1).a2a_spirit_room(), 0);
-    assert_eq!(small(0).a2a_spirit_room(), 0);
+    assert_eq!(small(1).outside_spirit_room(), 0);
+    assert_eq!(small(0).outside_spirit_room(), 0);
 }
 
 /// Guards R6: with `per_spirit = 1` the room is 0. A floor of 1 gives a peer the Spirit's only
@@ -679,7 +679,7 @@ async fn a_queue_of_one_admits_no_peer_task_and_keeps_its_slot_for_the_door() {
 #[tokio::test]
 async fn peers_filling_the_a2a_room_under_the_default_limits_never_refuse_the_door() {
     let w = world(limits(), true).await;
-    let room = TaskLimits::default().a2a_spirit_room();
+    let room = TaskLimits::default().outside_spirit_room();
     assert_eq!(room, 16);
     let mut accepted = 0;
     let mut refused = None;
