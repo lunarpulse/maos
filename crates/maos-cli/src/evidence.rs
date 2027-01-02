@@ -536,10 +536,11 @@ pub(crate) fn inclusion_proof(
     out: Option<&Path>,
 ) -> ExitCode {
     let offline = || {
-        let (tl, _) = match open_log("inclusion-proof") {
+        let (tl, dir) = match open_log("inclusion-proof") {
             Ok(opened) => opened,
             Err(code) => return code,
         };
+        crate::witness_cli::configure_for_reading(&tl, &dir, None, "inclusion-proof");
         match inclusion_proof_on(&tl, frame_id, insertion_id) {
             Ok(body) => deliver_proof(&body, out),
             Err(error) => fail("inclusion-proof", format!("{}: {error}", error.code()), 1),
@@ -572,6 +573,7 @@ fn export_offline(out: &Path, audit_bundle: Option<&Path>, since: Option<&Path>)
         Ok(opened) => opened,
         Err(code) => return code,
     };
+    crate::witness_cli::configure_for_reading(&tl, &dir, None, "export-evidence");
     let signer = match signer_for("export-evidence", &dir) {
         Ok(signer) => signer,
         Err(code) => return code,

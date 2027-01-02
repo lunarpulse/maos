@@ -3,6 +3,7 @@
 
 use std::path::Path;
 use std::process::ExitCode;
+use std::sync::Arc;
 
 use maos_audit::cosignature::CosignatureVerifier;
 use maos_iac::adapter::transparency_log::{AnswerFor, OfflineError, TransparencyLogAdapter};
@@ -41,21 +42,71 @@ fn configured(config: Option<&Path>) -> Result<Vec<Witness>, String> {
     Witness::parse_list(&list, 300).map_err(|why| format!("audit_witnesses: {why}"))
 }
 
-fn one(config: Option<&Path>, name: &str) -> Result<Witness, ExitCode> {
-    configured(config)
-        .map_err(|why| fail(why, 2))?
-        .into_iter()
-        .find(|w| w.name == name)
-        .ok_or_else(|| {
-            fail(
-                format!("no witness `{name}` is configured ({ENV_WITNESSES} or --config)"),
-                2,
-            )
-        })
+/// Set what counts as a witness in this process: the configured list, none of them the Host. `Err` says why the
+/// list is not usable; nothing is set then.
+pub(crate) fn configure(
+    tl: &TransparencyLogAdapter,
+    dir: &Path,
+    config: Option<&Path>,
+) -> Result<Vec<Witness>, String> {
+    let list = configured(config)?;
+    if !list.is_empty() {
+        // The Host's keys: the ones its signer state records (every key it ever signed with), and the ones the
+        // audit key derives now. A state file that is torn or unreadable refuses: the check cannot be made.
+        let mut host_keys: Vec<Vec<u8>> = Vec::new();
+        let mut origin = None;
+        match maos_tlog::signer_state::read(dir) {
+            maos_tlog::signer_state::ReadOutcome::State(state) => {
+                origin = Some(maos_tlog::origin_of(&state.log_id));
+                host_keys.extend(state.keys.iter().map(|key| key.public_key.to_vec()));
+            }
+            maos_tlog::signer_state::ReadOutcome::Absent => {}
+            maos_tlog::signer_state::ReadOutcome::Torn(why)
+            | maos_tlog::signer_state::ReadOutcome::Corrupt(why) => {
+                return Err(format!(
+                    "the signer state cannot be read ({why}), so no witness can be checked against this Host's keys"
+                ));
+            }
+        }
+        if let Ok(keys) =
+            crate::evidence::host_evidence_signer(dir).and_then(|signer| signer.current_keys())
+        {
+            host_keys.extend(keys.iter().map(|key| key.public_key.to_vec()));
+        }
+        maos_tlog::exchange::refuse_self(&list, &host_keys, origin.as_deref())?;
+    }
+    tl.set_witnesses(list.clone(), Arc::new(CosignatureVerifier));
+    Ok(list)
 }
 
-fn log() -> Result<TransparencyLogAdapter, ExitCode> {
-    crate::evidence::open_log("witness").map(|(tl, _)| tl)
+/// A read command: a witness list that cannot be used is warned of and nothing counts as witnessed.
+pub(crate) fn configure_for_reading(
+    tl: &TransparencyLogAdapter,
+    dir: &Path,
+    config: Option<&Path>,
+    command: &str,
+) {
+    if let Err(why) = configure(tl, dir, config) {
+        eprintln!(
+            "maosctl: audit {command} — warning: {why}; no head is counted as externally witnessed"
+        );
+    }
+}
+
+/// The adapter and the witnesses of a witness verb. Exit 2 when the list is not usable.
+fn open(config: Option<&Path>) -> Result<(TransparencyLogAdapter, Vec<Witness>), ExitCode> {
+    let (tl, dir) = crate::evidence::open_log("witness")?;
+    let list = configure(&tl, &dir, config).map_err(|why| fail(why, 2))?;
+    Ok((tl, list))
+}
+
+fn one(list: Vec<Witness>, name: &str) -> Result<Witness, ExitCode> {
+    list.into_iter().find(|w| w.name == name).ok_or_else(|| {
+        fail(
+            format!("no witness `{name}` is configured ({ENV_WITNESSES} or --config)"),
+            2,
+        )
+    })
 }
 
 fn refused(error: &OfflineError) -> ExitCode {
@@ -82,8 +133,9 @@ fn run_op(op: &AuditWitnessOp) -> Result<(), ExitCode> {
             out,
             config,
         } => {
-            let witness = one(config.as_deref(), witness)?;
-            let body = log()?
+            let (tl, list) = open(config.as_deref())?;
+            let witness = one(list, witness)?;
+            let body = tl
                 .witness_request(&witness.name, *old)
                 .map_err(|e| refused(&e))?;
             match out {
@@ -110,7 +162,8 @@ fn run_op(op: &AuditWitnessOp) -> Result<(), ExitCode> {
             size,
             config,
         } => {
-            let witness = one(config.as_deref(), witness)?;
+            let (tl, list) = open(config.as_deref())?;
+            let witness = one(list, witness)?;
             let read = |path: &Path| {
                 std::fs::read(path).map_err(|error| fail(format!("{}: {error}", path.display()), 2))
             };
@@ -127,7 +180,7 @@ fn run_op(op: &AuditWitnessOp) -> Result<(), ExitCode> {
                 (None, Some(size)) => AnswerFor::Size(*size),
                 (None, None) => return Err(fail("--request or --size is needed", 2)),
             };
-            let added = log()?
+            let added = tl
                 .witness_import(&witness, &answer, of, &CosignatureVerifier)
                 .map_err(|e| refused(&e))?;
             println!(
@@ -136,21 +189,8 @@ fn run_op(op: &AuditWitnessOp) -> Result<(), ExitCode> {
             );
         }
         AuditWitnessOp::Status { config } => {
-            let named = configured(config.as_deref()).map_err(|why| fail(why, 2))?;
-            let (mut status, lines) = log()?.witness_status().map_err(|error| fail(error, 2))?;
-            // A configured witness the store has no row for has never been asked or imported.
-            if let Some(list) = status["witnesses"].as_array_mut() {
-                let known: Vec<String> = list
-                    .iter()
-                    .filter_map(|w| w["witness"].as_str().map(str::to_owned))
-                    .collect();
-                for witness in named.iter().filter(|w| !known.contains(&w.name)) {
-                    list.push(serde_json::json!({ "witness": witness.name, "state": "never" }));
-                }
-            }
-            if !named.is_empty() && status["witness_status"] == "none_configured" {
-                status["witness_status"] = "not externally witnessed".into();
-            }
+            let (tl, _) = open(config.as_deref())?;
+            let (status, lines) = tl.witness_status().map_err(|error| fail(error, 2))?;
             println!("{status}");
             for line in lines {
                 eprintln!("maosctl: audit witness — {line}");

@@ -13,12 +13,12 @@ use crate::since::{advertised_head, StoredCheckpoint};
 use crate::store::LeafSource;
 use crate::tree::Hash;
 use crate::witness::{
-    checkpoint_of, parse_answer, request_body, verify_cosignature, Answer, CosignatureType,
-    SignatureLine, SignatureVerifier, WitnessKey, MAX_PROOF_LINES,
+    checkpoint_of, parse_answer, request_body, verify_cosignature, Answer, Checkpoint,
+    CosignatureType, SignatureLine, SignatureVerifier, WitnessKey, MAX_PROOF_LINES,
 };
 use crate::witness_state::{
     append_note_lines, proof_from, record_claim, record_cosigned, record_outcome, record_sent,
-    witness, ProofFrom, WitnessRow, WitnessState,
+    register, witness, ProofFrom, WitnessRow, WitnessState, WITNESS_TABLE_SQL,
 };
 
 /// A line whose time is further ahead of the Host clock than this is kept and reported.
@@ -223,6 +223,9 @@ pub struct Attempt {
     /// Why not, when a line was asked for and none was stored.
     pub code: Option<&'static str>,
     pub journal: Vec<JournalRow>,
+    /// The head the last POST of this attempt carried: what `cosigned` and `code` are about. `None` when nothing
+    /// was sent.
+    pub posted: Option<(u64, Hash)>,
 }
 
 /// How an attempt that stored nothing ended.
@@ -330,6 +333,7 @@ fn exchange(
             .map_err(|e| CycleError::Corrupt(format!("the stored head note: {e}")))?;
         (ctx.write)(&mut |conn| record_sent(conn, &config.name, head.size))?;
         out.posts += 1;
+        out.posted = Some((head.size, head.root));
         let reply = match ctx.transport.post(&url, body.as_bytes()) {
             Ok(reply) => reply,
             Err(NoReply::Unreachable) => {
@@ -435,13 +439,9 @@ fn store(
         let Ok(Some(time)) = verify_cosignature(ctx.verifier, key, &line, &sent) else {
             continue;
         };
-        match good.iter_mut().find(|(held, ..)| *held == key) {
-            Some(held) if held.1 < time => (held.1, held.2) = (time, line),
-            Some(_) => {}
-            None => good.push((key, time, line)),
-        }
+        good.push((key, time, line));
     }
-    let Some(latest) = good.iter().map(|(_, time, _)| *time).max() else {
+    if good.is_empty() {
         return fail(
             config,
             row,
@@ -450,93 +450,279 @@ fn store(
             ctx,
             out,
         );
-    };
-    let now_secs = u64::try_from(now_ns / SECOND_NS).unwrap_or(0);
-    let skew = (latest > now_secs.saturating_add(CLOCK_SKEW_SECS)).then_some("witness_clock_skew");
-    let unix = i64::try_from(latest).unwrap_or(i64::MAX);
-    let mut attached = false;
+    }
+    let verifier = ctx.verifier;
+    let mut stored = None;
     (ctx.write)(&mut |conn| {
-        attached = attach(conn, head.size, &head.root, sent.text, &good)?;
-        if attached {
-            record_cosigned(
-                conn,
-                &config.name,
-                head.size,
-                &head.root,
-                unix,
-                skew,
-                now_ns,
-            )?;
-        }
+        stored = Some(store_cosigned(
+            conn,
+            config,
+            verifier,
+            head,
+            &sent,
+            &good,
+            Some(now_ns),
+            false,
+            now_ns,
+        )?);
         Ok(())
     })?;
-    // A head that was cut off or rewritten while the request was out gets no line.
-    if !attached {
+    // A head that was cut off or rewritten while the request was out gets no line, and a witness that has
+    // cosigned a larger tree since keeps its pointer.
+    let Some(Stored::Attached { skewed, .. }) = stored else {
         return Ok(());
-    }
+    };
     out.cosigned = true;
     if row.state == WitnessState::Unreachable {
         out.journal.push(JournalRow::Recovered);
     }
-    if skew.is_some() && row.last_code.as_deref() != skew {
+    if skewed && row.last_code.as_deref() != Some(CLOCK_SKEW_CODE) {
         out.journal.push(JournalRow::ClockSkew);
     }
     Ok(())
 }
 
-/// Add the verified lines to the note now stored for `size` and `root`. Another witness may have added its own
-/// meanwhile, so the note is read again; the signed text must be the one that was sent. A line of a key already
-/// there is replaced only by a later one.
-pub(crate) fn attach(
+const CLOCK_SKEW_CODE: &str = "witness_clock_skew";
+
+/// What [`store_cosigned`] did.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Stored {
+    /// The lines are on the head and the pointer is there. `added` is what was stored by this call.
+    Attached {
+        added: Vec<String>,
+        /// A line is further ahead of the Host clock than [`CLOCK_SKEW_SECS`].
+        skewed: bool,
+    },
+    /// The witness has cosigned a larger tree. Nothing was written.
+    Stale { cosigned: u64 },
+    /// The store holds no such head, or holds it with another text. Nothing was written.
+    Gone,
+}
+
+/// The one writer of a witness's cosignature, for the worker and for an import. Inside the caller's write
+/// transaction: the pointer is compared, the lines attached, the witness registered and the pointer moved.
+/// On a refusal nothing is written. `good` are lines that verified over `sent`; `skew_now_ns` is the clock
+/// to compare their time with, where that is asked. An `import` that adds nothing to a pointer that already
+/// stands on this head writes nothing either: the worker's own state (a request out, a claim, its backoff) is
+/// not the import's to clear.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn store_cosigned(
     conn: &Connection,
-    size: u64,
-    root: &Hash,
-    text: &str,
+    config: &Witness,
+    verifier: &dyn SignatureVerifier,
+    head: &StoredCheckpoint,
+    sent: &Checkpoint<'_>,
     good: &[(&WitnessKey, u64, SignatureLine)],
-) -> Result<bool, CycleError> {
-    let at = i64::try_from(size).map_err(|e| CycleError::Corrupt(e.to_string()))?;
+    skew_now_ns: Option<i64>,
+    import: bool,
+    now_ns: i64,
+) -> Result<Stored, CycleError> {
+    let pointer = witness(conn, &config.name)?.and_then(|row| row.cosigned);
+    if let Some((cosigned, _)) = pointer {
+        if cosigned > head.size {
+            return Ok(Stored::Stale { cosigned });
+        }
+    }
+    let Some(plan) = plan_attach(conn, config, verifier, head, sent, good)? else {
+        return Ok(Stored::Gone);
+    };
+    if import && plan.note == plan.held && pointer == Some((head.size, head.root)) {
+        return Ok(Stored::Attached {
+            added: Vec::new(),
+            skewed: false,
+        });
+    }
+    conn.execute_batch(WITNESS_TABLE_SQL)?;
+    register(conn, &config.name, &config.vkeys(), now_ns)?;
+    if plan.note != plan.held
+        && !append_note_lines(conn, head.size, &head.root, &plan.held, &plan.note)?
+    {
+        return Err(CycleError::Corrupt(
+            "the checkpoint note changed inside the write transaction".into(),
+        ));
+    }
+    let skewed = skew_now_ns.is_some_and(|now| {
+        let now_secs = u64::try_from(now / SECOND_NS).unwrap_or(0);
+        plan.latest > now_secs.saturating_add(CLOCK_SKEW_SECS)
+    });
+    record_cosigned(
+        conn,
+        &config.name,
+        head.size,
+        &head.root,
+        i64::try_from(plan.latest).unwrap_or(i64::MAX),
+        skewed.then_some(CLOCK_SKEW_CODE),
+        now_ns,
+    )?;
+    Ok(Stored::Attached {
+        added: plan.added,
+        skewed,
+    })
+}
+
+/// The key of the witness that a stored line claims, and its time when it verifies.
+type Owner = Option<(usize, Option<u64>)>;
+
+/// The note as it would be after the attach, read and computed without a write.
+struct Plan {
+    held: String,
+    note: String,
+    /// The newest verified line of this witness on the head, stored before or by this call.
+    latest: u64,
+    added: Vec<String>,
+}
+
+/// What the note now stored for the head would become with `good` added. Another witness may have added its own
+/// meanwhile, so the note is read here; the signed text must be the one that was sent. Per key of the witness
+/// the newest verified line stays, and a line that does not verify never displaces one that does: when a key
+/// has a verified line, its other lines are dropped; when it has none, they stay. `None` when the store holds
+/// no such head or another text.
+fn plan_attach(
+    conn: &Connection,
+    config: &Witness,
+    verifier: &dyn SignatureVerifier,
+    head: &StoredCheckpoint,
+    sent: &Checkpoint<'_>,
+    good: &[(&WitnessKey, u64, SignatureLine)],
+) -> Result<Option<Plan>, CycleError> {
+    let at = i64::try_from(head.size).map_err(|e| CycleError::Corrupt(e.to_string()))?;
     let held: Option<String> = conn
         .query_row(
             "SELECT note FROM tlog_checkpoint WHERE size = ?1 AND root = ?2",
-            rusqlite::params![at, &root[..]],
+            rusqlite::params![at, &head.root[..]],
             |r| r.get(0),
         )
         .optional()?;
     let Some(held) = held else {
-        return Ok(false);
+        return Ok(None);
     };
     let Some(signatures) = held
-        .strip_prefix(text)
+        .strip_prefix(sent.text)
         .and_then(|rest| rest.strip_prefix('\n'))
     else {
-        return Ok(false);
+        return Ok(None);
     };
-    let mut fresh: Vec<bool> = vec![true; good.len()];
-    let mut kept = String::new();
-    for raw in signatures.split_inclusive('\n') {
-        let line = SignatureLine::parse(raw.trim_end_matches('\n')).ok();
-        let same = line.as_ref().and_then(|line| {
-            good.iter()
-                .position(|(key, ..)| key.claims(line))
-                .map(|i| (i, line))
+    // Each stored line: its text, the key of the witness that it claims, and its time when it verifies.
+    let stored: Vec<(&str, Owner)> = signatures
+        .split_inclusive('\n')
+        .map(|raw| {
+            let owner = SignatureLine::parse(raw.trim_end_matches('\n'))
+                .ok()
+                .and_then(|line| {
+                    let at = config.keys.iter().position(|key| key.claims(&line))?;
+                    let time = verify_cosignature(verifier, &config.keys[at], &line, sent)
+                        .ok()
+                        .flatten();
+                    Some((at, time))
+                });
+            (raw, owner)
+        })
+        .collect();
+    #[derive(Clone, Copy)]
+    enum Winner {
+        Stored(usize),
+        Fresh(usize),
+    }
+    let mut winners: Vec<Option<(Winner, u64)>> = Vec::with_capacity(config.keys.len());
+    for (at, key) in config.keys.iter().enumerate() {
+        let old = stored
+            .iter()
+            .enumerate()
+            .filter_map(|(i, (_, owner))| match owner {
+                Some((k, Some(time))) if *k == at => Some((i, *time)),
+                _ => None,
+            })
+            .max_by_key(|(_, time)| *time);
+        let fresh = good
+            .iter()
+            .enumerate()
+            .filter(|(_, (held, ..))| *held == key)
+            .max_by_key(|(_, (_, time, _))| *time)
+            .map(|(i, (_, time, _))| (i, *time));
+        winners.push(match (old, fresh) {
+            (Some((i, old)), Some((_, time))) if old >= time => Some((Winner::Stored(i), old)),
+            (_, Some((i, time))) => Some((Winner::Fresh(i), time)),
+            (Some((i, old)), None) => Some((Winner::Stored(i), old)),
+            (None, None) => None,
         });
-        match same {
-            Some((i, line)) => {
-                let old = line.cosignature(good[i].0.kind).map(|(time, _)| time);
-                if old.is_ok_and(|old| old >= good[i].1) {
-                    fresh[i] = false;
-                    kept.push_str(raw);
-                }
-            }
-            None => kept.push_str(raw),
+    }
+    let mut note = format!("{}\n", sent.text);
+    for (i, (raw, owner)) in stored.iter().enumerate() {
+        let keep = match owner {
+            None => true,
+            Some((at, _)) => match winners[*at] {
+                None => true,
+                Some((Winner::Stored(kept), _)) => kept == i,
+                Some((Winner::Fresh(_), _)) => false,
+            },
+        };
+        if keep {
+            note.push_str(raw);
         }
     }
-    let mut note = format!("{text}\n{kept}");
-    for (_, _, line) in good.iter().zip(&fresh).filter_map(|(g, f)| f.then_some(g)) {
-        note.push_str(&line.encode());
+    let mut added = Vec::new();
+    for winner in winners.iter().flatten() {
+        if let (Winner::Fresh(i), _) = winner {
+            let encoded = good[*i].2.encode();
+            note.push_str(&encoded);
+            added.push(encoded);
+        }
     }
-    if note == held {
-        return Ok(true);
+    let Some(latest) = winners.iter().flatten().map(|(_, time)| *time).max() else {
+        return Ok(None);
+    };
+    Ok(Some(Plan {
+        held,
+        note,
+        latest,
+        added,
+    }))
+}
+
+/// Whether `note` carries a line of one of the keys of `config` that verifies over the note's own head text.
+/// The only reading of "this head carries a witness": a signer name on a line proves nothing.
+#[must_use]
+pub fn has_verified_line(note: &str, config: &Witness, verifier: &dyn SignatureVerifier) -> bool {
+    let Ok(sent) = checkpoint_of(note) else {
+        return false;
+    };
+    note.lines()
+        .filter_map(|line| SignatureLine::parse(line).ok())
+        .any(|line| {
+            config
+                .keys
+                .iter()
+                .find(|key| key.claims(&line))
+                .is_some_and(|key| {
+                    matches!(verify_cosignature(verifier, key, &line, &sent), Ok(Some(_)))
+                })
+        })
+}
+
+/// A witness that is the Host is no witness: refused when a witness key is the Host's own evidence or
+/// manifest public key, or a witness is named like the origin.
+pub fn refuse_self(
+    witnesses: &[Witness],
+    host_keys: &[Vec<u8>],
+    origin: Option<&str>,
+) -> Result<(), String> {
+    for witness in witnesses {
+        if origin == Some(witness.name.as_str()) {
+            return Err(format!(
+                "witness `{}` is named like this Host's own origin",
+                witness.name
+            ));
+        }
+        if witness
+            .keys
+            .iter()
+            .any(|key| host_keys.contains(&key.public_key))
+        {
+            return Err(format!(
+                "witness `{}` uses a key of this Host: a Host cannot witness itself",
+                witness.name
+            ));
+        }
     }
-    append_note_lines(conn, size, root, &held, &note)
+    Ok(())
 }

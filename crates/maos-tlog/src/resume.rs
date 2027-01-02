@@ -192,15 +192,6 @@ pub fn resume(
             });
         }
     }
-    // maos-control: witnessed_tail
-    let witnessed = witnessed_above(conn, head.size)?;
-    if let Some((witness, cosigned)) = witnessed.as_ref().filter(|_| !abandon.witnessed) {
-        return Err(ResumeError::WouldAbandonWitnessed {
-            resumed: head.size,
-            witness: witness.clone(),
-            cosigned: *cosigned,
-        });
-    }
     let size_i = i64::try_from(head.size).map_err(|e| CycleError::Corrupt(e.to_string()))?;
     let last_in_database: Option<(u64, Hash)> = conn
         .query_row(
@@ -254,6 +245,16 @@ pub fn resume(
 
     let frontier_bytes = frontier.to_bytes();
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    // maos-control: witnessed_tail
+    // Inside the write transaction: an import that lands while the receipt is signed is seen here.
+    let witnessed = witnessed_above(&tx, head.size)?;
+    if let Some((witness, cosigned)) = witnessed.as_ref().filter(|_| !abandon.witnessed) {
+        return Err(ResumeError::WouldAbandonWitnessed {
+            resumed: head.size,
+            witness: witness.clone(),
+            cosigned: *cosigned,
+        });
+    }
     rewind_on(&tx, head.size, &frontier, through_id)?;
     tx.execute(
         "UPDATE tlog_state SET signed_size = ?1, signed_root = ?2, signed_frontier = ?3

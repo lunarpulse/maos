@@ -47,7 +47,7 @@ use maos_tlog::receipt::{body_of_line, key_id, unhex};
 use maos_tlog::since::{advertised_head, StoredCheckpoint};
 use maos_tlog::witness_state::{witnesses, WitnessRow};
 
-use super::witness::{has_line, WitnessRefresh};
+use super::witness::WitnessRefresh;
 
 mod inclusion;
 pub use inclusion::{InclusionProof, RowSelector};
@@ -89,6 +89,8 @@ const INDEX_MEMBER: &str = "evidence.json";
 const INDEX_SIGNATURE_MEMBER: &str = "evidence.json.sig";
 const BATCH_ROWS: i64 = 1024;
 const COVER_TRIES: u32 = 5;
+/// How often an export asks a worker again because the head moved under its POST.
+const REASKS: u32 = 3;
 const POLL: Duration = Duration::from_millis(250);
 
 /// The container the bundle is written as.
@@ -194,7 +196,7 @@ pub struct ExportOutcome {
     pub members: usize,
     /// 1, or 2 when the first attempt raced an erasure.
     pub attempts: u32,
-    /// Every witness the store knows: whether the exported head carries its line (story 37.4).
+    /// Every witness this process is configured with: whether the exported head carries a verified line of it.
     pub witnesses: Vec<ExportedWitness>,
 }
 
@@ -209,32 +211,61 @@ pub struct ExportedWitness {
     pub answer: Option<String>,
 }
 
-/// The newest head below `head` that a witness cosigned: shipped as `earlier.note` when the exported head has
-/// no witness line, so an auditor still has a witnessed point. An old line keeps its old time.
-fn witnessed_earlier(
+/// The stored head of `size` and `root`, as it is now.
+fn stored_head(
     reader: &Connection,
-    head: &StoredCheckpoint,
-    rows: &[WitnessRow],
-) -> Result<Option<Vec<u8>>, ExportError> {
-    if rows.iter().any(|row| has_line(&head.note, &row.name)) {
-        return Ok(None);
-    }
-    let Some(size) = rows
-        .iter()
-        .filter_map(|row| row.cosigned.map(|(size, _)| size))
-        .filter(|size| *size < head.size)
-        .max()
-    else {
-        return Ok(None);
-    };
-    let note: Option<String> = reader
+    size: u64,
+    root: &[u8; 32],
+) -> Result<Option<StoredCheckpoint>, ExportError> {
+    let found: Option<(String, i64)> = reader
         .query_row(
-            "SELECT note FROM tlog_checkpoint WHERE size = ?1",
-            [i64::try_from(size).unwrap_or(i64::MAX)],
-            |r| r.get(0),
+            "SELECT note, signed_at_ns FROM tlog_checkpoint WHERE size = ?1 AND root = ?2",
+            rusqlite::params![i64::try_from(size).unwrap_or(i64::MAX), &root[..]],
+            |r| Ok((r.get(0)?, r.get(1)?)),
         )
         .optional()?;
-    Ok(note.map(String::into_bytes))
+    Ok(found.map(|(note, signed_at_ns)| StoredCheckpoint {
+        size,
+        root: *root,
+        note,
+        signed_at_ns,
+    }))
+}
+
+impl TransparencyLogAdapter {
+    /// The newest head below `head` that a configured witness cosigned: shipped as `earlier.note` when the
+    /// exported head has no verified witness line, so an auditor still has a witnessed point. An old line keeps
+    /// its old time. The earlier note counts only if it carries a verified line of that witness.
+    fn witnessed_earlier(
+        &self,
+        reader: &Connection,
+        head: &StoredCheckpoint,
+        rows: &[WitnessRow],
+    ) -> Result<Option<Vec<u8>>, ExportError> {
+        if self.is_witnessed(&head.note) {
+            return Ok(None);
+        }
+        let mut newest: Option<(u64, String)> = None;
+        for row in rows {
+            let Some((size, _)) = row.cosigned.filter(|(size, _)| *size < head.size) else {
+                continue;
+            };
+            if newest.as_ref().is_some_and(|(held, _)| *held >= size) {
+                continue;
+            }
+            let note: Option<String> = reader
+                .query_row(
+                    "SELECT note FROM tlog_checkpoint WHERE size = ?1",
+                    [i64::try_from(size).unwrap_or(i64::MAX)],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            if let Some(note) = note.filter(|note| self.carries_line_of(note, &row.name)) {
+                newest = Some((size, note));
+            }
+        }
+        Ok(newest.map(|(_, note)| note.into_bytes()))
+    }
 }
 
 /// Why an export refused. Each variant has the code an operator sees ([`ExportError::code`]); no
@@ -1289,6 +1320,7 @@ impl TransparencyLogAdapter {
         reader: &Connection,
         captured: &Captured,
     ) -> Result<(StoredCheckpoint, TreeState, Vec<WitnessRefresh>), ExportError> {
+        let started = Instant::now();
         let mut last = String::from("no attempt");
         let mut refreshed = None;
         for _ in 0..COVER_TRIES {
@@ -1303,7 +1335,16 @@ impl TransparencyLogAdapter {
             })?;
             let head = head.ok_or(ExportError::NoHead)?;
             if head.size == state.leaf_count && state.leafed_through_id >= captured.target {
-                return Ok((head, state, refreshed.unwrap_or_default()));
+                let (head, state, refreshed) = self.reask_for(
+                    reader,
+                    captured,
+                    (head, state),
+                    refreshed.unwrap_or_default(),
+                    started,
+                )?;
+                // A line attached by a re-ask is in the stored note, not in the one read before it.
+                let head = stored_head(reader, head.size, &head.root)?.unwrap_or(head);
+                return Ok((head, state, refreshed));
             }
             last = format!(
                 "the head has {} leaves, the tree {} (through id {}), the target is id {}",
@@ -1313,6 +1354,57 @@ impl TransparencyLogAdapter {
         Err(ExportError::StoreUnreadable(format!(
             "no head covers the rows committed at the start of the export: {last}"
         )))
+    }
+
+    /// A worker whose answer is about an earlier head (the head moved while its POST was out) is asked again,
+    /// while the export wait that began with the cover lasts, so that the head exported is the head posted.
+    /// When the head moved on before the worker took the ask, and the answer is for the newest head, and that
+    /// head covers the captured rows too (read together with its tree state), that head is exported instead.
+    fn reask_for(
+        &self,
+        reader: &Connection,
+        captured: &Captured,
+        mut chosen: (StoredCheckpoint, TreeState),
+        mut refreshed: Vec<WitnessRefresh>,
+        started: Instant,
+    ) -> Result<(StoredCheckpoint, TreeState, Vec<WitnessRefresh>), ExportError> {
+        let wait = self.export_wait();
+        for _ in 0..REASKS {
+            let at = (chosen.0.size, chosen.0.root);
+            let behind: Vec<String> = refreshed
+                .iter()
+                .filter(|r| {
+                    r.attempt
+                        .as_ref()
+                        .is_some_and(|a| a.posted.is_some() && !r.is_for(at))
+                })
+                .map(|r| r.name.clone())
+                .collect();
+            let left = wait.saturating_sub(started.elapsed());
+            if behind.is_empty() || left.is_zero() {
+                break;
+            }
+            for again in self.refresh_named(&behind, left) {
+                if let Some(slot) = refreshed.iter_mut().find(|r| r.name == again.name) {
+                    *slot = again;
+                }
+            }
+            let (newest, state) = in_read(reader, || {
+                let state = read_state(reader)?.ok_or(CycleError::StateAbsent)?;
+                Ok((advertised_head(reader)?, state))
+            })?;
+            if let Some(newest) = newest.filter(|n| (n.size, n.root) != at) {
+                let covers =
+                    newest.size == state.leaf_count && state.leafed_through_id >= captured.target;
+                let posted = refreshed
+                    .iter()
+                    .any(|r| r.is_for((newest.size, newest.root)));
+                if covers && posted {
+                    chosen = (newest, state);
+                }
+            }
+        }
+        Ok((chosen.0, chosen.1, refreshed))
     }
 
     /// The tree tables and the sealed files, read once under the rotation gate in one short
@@ -1390,16 +1482,21 @@ impl TransparencyLogAdapter {
         let signer = self.started_signer()?;
         let origin = maos_tlog::origin_of(&state.log_id);
         // Before anything is written: an earlier head that cannot be answered leaves no file.
-        let rows = witnesses(reader)?;
+        // Only the witnesses this process is configured with: a removed one is not current.
+        let configured = self.configured_witnesses();
+        let mut rows = witnesses(reader)?;
+        rows.retain(|row| configured.contains(&row.name));
         let since = match &request.since {
             Some(note) => {
                 Some(self.since_members(reader, request.check_head, note, &origin, head)?)
             }
             // A witnessed point of our own that cannot be proven any more is left out, not an error.
-            None => witnessed_earlier(reader, head, &rows)?.and_then(|note| {
-                self.since_members(reader, request.check_head, &note, &origin, head)
-                    .ok()
-            }),
+            None => self
+                .witnessed_earlier(reader, head, &rows)?
+                .and_then(|note| {
+                    self.since_members(reader, request.check_head, &note, &origin, head)
+                        .ok()
+                }),
         };
         let snapshot = self.snapshot(reader, captured, head.size)?;
         let mut work = Work::create(dir, &request.out, request.form)?;
@@ -1514,16 +1611,27 @@ impl TransparencyLogAdapter {
             head_root: head.root,
             members: spool.members.len(),
             attempts: attempt,
-            witnesses: rows
+            witnesses: configured
                 .iter()
-                .map(|row| ExportedWitness {
-                    name: row.name.clone(),
-                    on_head: has_line(&head.note, &row.name),
-                    answer: refreshed.iter().find(|r| r.name == row.name).map(|r| {
+                .map(|name| ExportedWitness {
+                    name: name.clone(),
+                    on_head: self.carries_line_of(&head.note, name),
+                    answer: refreshed.iter().find(|r| r.name == *name).map(|r| {
+                        // The answer is about the head its POST carried. An answer about another head says
+                        // nothing of this one.
                         match &r.attempt {
                             None => "no answer".to_owned(),
-                            Some(a) if a.cosigned => "cosigned".to_owned(),
-                            Some(a) => a.code.unwrap_or("nothing new").to_owned(),
+                            Some(a) if a.posted == Some((head.size, head.root)) => {
+                                if a.cosigned {
+                                    "cosigned".to_owned()
+                                } else {
+                                    a.code.unwrap_or("nothing new").to_owned()
+                                }
+                            }
+                            Some(a) if a.posted.is_none() => {
+                                a.code.unwrap_or("nothing new").to_owned()
+                            }
+                            Some(_) => "no answer".to_owned(),
                         }
                     }),
                 })

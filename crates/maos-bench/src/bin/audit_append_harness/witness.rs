@@ -240,13 +240,17 @@ pub fn start(
         }
     };
     let count = links.len();
-    for (i, link) in links.into_iter().enumerate() {
-        let config = Witness {
+    let configs: Vec<Witness> = (0..count)
+        .map(|i| Witness {
             name: name_of(i + 1),
             keys: vec![key_of(i + 1).1],
             url: "http://127.0.0.1".to_owned(),
             interval_secs,
-        };
+        })
+        .collect();
+    // The status counts only the witnesses the process is configured with.
+    tl.set_witnesses(configs.clone(), Arc::new(CosignatureVerifier));
+    for (link, config) in links.into_iter().zip(configs) {
         let mut transport = Loopback {
             link,
             posts: Arc::clone(&posts),

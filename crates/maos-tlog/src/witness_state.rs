@@ -223,7 +223,8 @@ pub fn record_sent(conn: &Connection, name: &str, head_size: u64) -> Result<(), 
 }
 
 /// A 200 whose line verified over the stored note of `head_size` and `root`: the only writer of the pointer.
-/// The caller has checked the signature.
+/// The caller has checked the signature; the pointer never moves to a smaller size, and a write that would
+/// move it is an error.
 pub fn record_cosigned(
     conn: &Connection,
     name: &str,
@@ -238,7 +239,7 @@ pub fn record_cosigned(
              sent_size = NULL, claimed_size = NULL, last_code = ?5, failures = 0, next_try_ns = NULL,
              state_since_ns = CASE state WHEN 'witnessing' THEN state_since_ns ELSE ?6 END,
              state = 'witnessing'
-         WHERE name = ?1",
+         WHERE name = ?1 AND (cosigned_size IS NULL OR cosigned_size <= ?2)",
         params![name, db(head_size)?, &root[..], unix, code, now_ns],
     )?)
 }

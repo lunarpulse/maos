@@ -221,6 +221,9 @@ fn offline(config: Option<&Path>) -> ExitCode {
         Ok(tl) => tl,
         Err(error) => return fail(format!("cannot open {}: {error}", path.display())),
     };
+    if let Some(dir) = path.parent() {
+        crate::witness_cli::configure_for_reading(&tl, dir, config, "status");
+    }
     let source = config.map_or(PolicySource::Unknown, PolicySource::HostFile);
     let inputs = status_inputs(holds_offline(), None, source);
     if inputs.key.is_ok() {
