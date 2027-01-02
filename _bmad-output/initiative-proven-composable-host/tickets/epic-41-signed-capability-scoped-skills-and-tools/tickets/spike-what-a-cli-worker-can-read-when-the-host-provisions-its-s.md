@@ -8,7 +8,7 @@ okrs: [OKR-4]
 invariants: [INV-2, INV-3]
 context: [_bmad-output/initiative-proven-composable-host/tickets/epic-41-signed-capability-scoped-skills-and-tools/arch-epic-epic-41-signed-capability-scoped-skills-and-tools/arch-epic-epic-41-signed-capability-scoped-skills-and-tools.md, crates/maos-bin/src/worker_spawn.rs, crates/maos-bin/src/worker_cli.rs, crates/maos-kernel-core/src/lifecycle/cli_wrapper/runtime.rs]
 after: [2]
-refined: false
+refined: true
 hitl: true
 risk: medium
 ---
@@ -21,14 +21,14 @@ Deferrable and off the release path. The operator decided OD-4 A on 2026-12-25: 
 
 ## Requirements
 
-- **E41-REQ-08a — Control and provisioned runs:** With the fixture Worker CLI and then each supported CLI (`crates/maos-bin/src/worker_cli.rs:943`), a planted ambient skill, plugin and MCP server shall be visible in a control run and shall be recorded as read or not read in a run whose home is a per-run directory the Host owns and provisions from the store with `maos_skill::verified::load`.
+- **E41-REQ-08a — Control and provisioned runs:** With the fixture Worker CLI and then each supported CLI (`crates/maos-bin/src/worker_cli.rs:943`), a planted ambient skill, plugin and MCP server shall be visible in a control run and shall be recorded, for a process Worker and for a container (T3) Worker separately, as read or not read in a run whose home is a per-run directory the Host owns and provisions from the store with `maos_skill::verified::load`.
 - **E41-REQ-08b — Settings:** For each ambient source still read, the note shall name the setting, flag or sandbox that removes it and the command that showed it.
 - **E41-REQ-08c — Change and execution:** The note shall record whether the provisioned skill can change under the CLI and whether a `!` line or an `allowed-tools` field in a provisioned body is acted on; it specifies, and builds only if provisioning is sufficient, the refusal of a skill whose entry frontmatter carries `allowed-tools`, `hooks` or `shell`.
 - **E41-REQ-08d — One sentence:** The note shall end in one sentence: provisioning is or is not sufficient for the supported CLIs.
 
 ## Acceptance from the design
 
-- The fixture leg is a repeatable test; a live run with a real CLI is paid, local and opt-in (`MAOS_LIVE_AGENT`, `worker_spawn.rs:1451-1456`) and needs the operator. A scratch home is used; the operator's own is never edited. The Worker's `HOME` is the Host's own today (`worker_spawn.rs:1469-1474`).
+- The fixture leg is a repeatable test; a live run with a real CLI is paid, local and opt-in (`MAOS_LIVE_AGENT`, `worker_spawn.rs:1462-1467`) and needs the operator. A scratch home is used; the operator's own is never edited. A process Worker's `HOME` is the Host's own today (`worker_spawn.rs:1485`); a T3 payload gets only the environment and mounts the launch names (`crates/maos-kernel-core/src/lifecycle/cli_wrapper/runtime.rs:695-715`).
 
 ## Verification
 

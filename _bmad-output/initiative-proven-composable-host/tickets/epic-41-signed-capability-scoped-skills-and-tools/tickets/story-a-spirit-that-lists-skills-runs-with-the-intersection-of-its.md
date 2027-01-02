@@ -8,7 +8,7 @@ okrs: [OKR-4]
 invariants: [INV-2, INV-3, INV-6]
 context: [_bmad-output/initiative-proven-composable-host/tickets/epic-41-signed-capability-scoped-skills-and-tools/arch-epic-epic-41-signed-capability-scoped-skills-and-tools/contract.yaml, crates/maos-bin/src/admission.rs, crates/maos-bin/src/spawned_lifecycle.rs, crates/maos-bin/src/operator_door.rs, crates/maos-kernel-core/src/capability/cap_policy/mod.rs, crates/maos-kernel-core/src/capability/mod.rs, crates/maos-kernel-core/src/scheduler/schedule_watchdog.rs, crates/maos-kernel-core/src/hot_swap/coordinator.rs, crates/maos-wasm-host/guests, crates/maos-bin/src/skill_authoring.rs, docs/controls/failure-modes.toml]
 after: [2, 3]
-refined: false
+refined: true
 hitl: false
 risk: high
 ---
@@ -23,7 +23,7 @@ The narrowing of the Good band. After admission is granted and before `scheduler
 
 - **E41-REQ-05a — Effective set:** WHEN a Spirit that lists skills is admitted, the Host shall install through `security.policy().mutate` the declared scopes whose kind is not `mcp.call`, `log.recall`, `log.fetch` or `skill.author.self` unchanged, plus the declared scopes of those four kinds that some used skill's capability equals or is entitled by.
 - **E41-REQ-05b — Escalation by selector:** IF a skill capability is entitled by no declared scope, THEN the launch shall be refused `skill_escalation`.
-- **E41-REQ-05c — Before start:** The effective set shall be installed after admission is granted and before the first mint; the plan confirms the order for every admission route.
+- **E41-REQ-05c — Before start:** The effective set shall be installed after admission is granted and before the first mint, on every route that registers a pid: spawned and installed-component admission, the shell hello Spirit, the first-party control pid and the foreign launch.
 - **E41-REQ-05d — Four kinds only:** A Spirit that lists a skill shall keep `provider.infer`, `fs.*`, `net.https` and `iac.send` as declared; a Spirit that lists no skill shall be unchanged.
 - **E41-REQ-05e — Every mint path:** A scope outside the set shall be refused at the schedule watchdog's mint and at the governed mint alike.
 - **E41-REQ-05f — Older tokens:** A token minted before the narrowing, or before a revocation, shall fail `verify_and_audit`; the recompute on revocation shall be wired here.
@@ -35,8 +35,9 @@ The narrowing of the Good band. After admission is granted and before `scheduler
 ## Acceptance from the design
 
 - Kernel forecast 0. `PolicyTable::mutate` is `pub` (`crates/maos-kernel-core/src/capability/cap_policy/mod.rs:295`); `verify_entitled` is `capability/mod.rs:417-433`; the watchdog's mint is `schedule_watchdog.rs:462-486`.
-- The operator dry run `precheck` (`hot_swap/coordinator.rs:714`, called at `operator_door.rs:2500`) compares the manifest's full declared scopes with the narrowed policy. The plan tests it with the real swap; if the two cannot agree without a kernel line the story **stops, names the deletion (AD-1) and asks**. OD-8 B holds that no deletion is needed unless this happens.
-- The two fixes outside the epic are on `pch/skill-gate` (`/mnt/build/wt/skill-gate`, HEAD 984fbc5d, wip and not compiled): the swap gate (`spawned_lifecycle.rs:1206`, `admission.rs:1563-1580`, `main.rs:3843-3857`) and the session hole (`spirit_session.rs:1344-1346`). This story treats them as landed and keeps their red cases: a successor without `skill.author.self` cannot author.
+- The operator dry run `precheck` (`hot_swap/coordinator.rs:714`, called at `operator_door.rs:2541`) compares the manifest's full declared scopes with the narrowed policy. The plan tests it with the real swap; if the two cannot agree without a kernel line the story **stops, names the deletion (AD-1) and asks**. OD-8 B holds that no deletion is needed unless this happens.
+- The swap gate and the session hole are fixed on main (PR #82: `spawned_lifecycle.rs:1204-1206`, `admission.rs:1584-1608`, `main.rs:3867-3878`, `spirit_session.rs:1339-1354`). This story keeps and extends their red cases: a successor without `skill.author.self` cannot author. The shell's direct `provider.infer` mint is not routed (hold `shell-mint.a`) and is outside the four kinds.
+- A foreign launch writes its own policy entry with `NetHttps` scopes only (`foreign/launch.rs:335-379`), so a foreign package that lists a skill with a capability is refused `skill_escalation`.
 
 ## Invariants & Boundaries
 
@@ -69,6 +70,6 @@ Verify: Run both runtime tests and the swap tests (all pass), apply each group o
 
 ## Notes
 
-- Code anchors (main tree, HEAD 0ebb5961): the admission chokepoint grants admission and registers the pid before `scheduler.start(pid)` at `crates/maos-bin/src/admission.rs:1905-1936`, with `deps.security` in `AdmissionDeps` (`:1453`); the successor's scopes are built at `crates/maos-bin/src/spawned_lifecycle.rs:1228-1240`; the kernel's swap preflight is `hot_swap/coordinator.rs:666-690`, install at `:523`.
+- Code anchors (main `6c84279b`): the admission chokepoint grants admission and registers the pid before `scheduler.start(pid)` at `crates/maos-bin/src/admission.rs:1956-1987` (installed components enter through `admit_launched`, `:1650-1684`; the two direct callers of `security.admit_spirit` are at `main.rs:5668-5707` and `:14815-14865`), with `deps.security` in `AdmissionDeps` (`:1473`); the successor's scopes are built at `crates/maos-bin/src/spawned_lifecycle.rs:1231-1243`; the kernel's swap preflight is `hot_swap/coordinator.rs:666-690`, install at `:523`.
 - Decided by the operator, 2026-12-25, and shaping this story: OD-4 A (Good is claimed, shown by these two tests; Excellent unclaimed), OD-8 B.
 - Only four capability kinds are narrowed and the claim says so. The plan also confirms the pid's policy entry is present and mutable between admission and start on every admission route.

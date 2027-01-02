@@ -8,7 +8,7 @@ okrs: [OKR-4]
 invariants: [INV-4, INV-10]
 context: [_bmad-output/initiative-proven-composable-host/tickets/epic-41-signed-capability-scoped-skills-and-tools/arch-epic-epic-41-signed-capability-scoped-skills-and-tools/contract.yaml, crates/maos-audit/src/signature.rs, crates/maos-skill/src/schema.rs, crates/maos-domain/src/publisher_trust.rs, crates/maos-bin/src/publisher_trust.rs, crates/maos-cli/src/subcommands.rs, docs/errors/error-catalog.json]
 after: [0, "37.2"]
-refined: false
+refined: true
 hitl: false
 risk: high
 ---
@@ -28,12 +28,13 @@ The pure core of the epic: the `maos.skill-manifest.v1` codec, the new signature
 - **E41-REQ-02e — Pin kinds:** The pins file shall accept kinds `skill` and `tool` at version 1, and an unknown kind shall stay `publisher_pins_invalid`.
 - **E41-REQ-02f — Offline commands:** `maosctl skills keygen` (which records the key id in `skill-local-keys.json`), `sign` and `verify` shall open no socket, exist in every build and run the same verification function as boot.
 - **E41-REQ-02g — Trust file untouched:** `KeyUse::Skill` shall not be returned by `KeyUse::parse`; E36's trust file and `verify.py` shall still refuse the word.
+- **E41-REQ-02h — No other signer or algorithm:** `EvidenceKey::sign_raw` and `EvidenceKey::sign` shall refuse `KeyUse::Skill`, and an ML-DSA entry shall never verify for it.
 
 ## Acceptance from the design
 
 - The signed message is built from the shipped bytes; the codec re-serialises nothing.
-- The evidence key never signs a manifest: no purpose is added to `EvidenceKey` (`36.6:crates/maos-audit/src/signature.rs:423-424`).
-- Waits for 37.2 for merge order only: both edit `signature.rs`. This story uses a fixed `[Ed25519]` list and reads no 37.2 policy, so an audit policy of ML-DSA only does not refuse a manifest.
+- The evidence key never signs a skill manifest. Both of its signing functions refuse `KeyUse::Manifest` and nothing else today (`crates/maos-audit/src/evidence_key.rs:92`, `:110`), so a new `KeyUse::Skill` would pass until this story refuses it.
+- 37.2 is done: `signature.rs` verifies ML-DSA-44 and matches on `KeyUse` for its context (`:536-539`). This story uses a fixed `[Ed25519]` list and reads no 37.2 policy, so an audit policy of ML-DSA only does not refuse a manifest.
 
 ## Invariants & Boundaries
 
@@ -52,6 +53,7 @@ The pure core of the epic: the `maos.skill-manifest.v1` codec, the new signature
 | E41-REQ-02e | A pins file with `skill` and `tool`; one with `agent` | Parses; `publisher_pins_invalid` | Automated test |
 | E41-REQ-02f | `keygen`, `sign`, `verify` in a sandbox with no network | Verifies; opens no socket | Test that fails on a socket |
 | E41-REQ-02g | A trust file with use `skill` | `verify.py` and the Rust reader refuse it | E36 tests |
+| E41-REQ-02h | Signing a skill purpose with the evidence key through each function; an ML-DSA entry | Refused | Automated test |
 | Planted reds | Sign with the segment-manifest prefix; verify against the keys of every entry; keep the last of a duplicate key; accept zero required signatures | Each fails a named vector | Planted red |
 
 Verify: Run the vector tests in `maos-skill` and `maos-audit` (all pass), apply each of the four planted edits in turn (each fails a named vector), revert, and run the E36 note tests and `cargo xtask check-fixture-frozen` (pass).
@@ -65,6 +67,6 @@ Verify: Run the vector tests in `maos-skill` and `maos-audit` (all pass), apply 
 
 ## Notes
 
-- Code anchors: `Purpose` and `KeyUse` at `36.6:crates/maos-audit/src/signature.rs:86-186`; the index purpose, the shipped-bytes precedent, at `:169-174`; `SignatureList::verify_one` at `:543-565`; `PinKind` at `crates/maos-domain/src/publisher_trust.rs:8-21`; the pins parser at `crates/maos-bin/src/publisher_trust.rs:146-198`; the skill id charset and semver rule at `crates/maos-skill/src/schema.rs:175-191`.
+- Code anchors: `Purpose` and `KeyUse` at `crates/maos-audit/src/signature.rs:94-194`; the index purpose, the shipped-bytes precedent, at `:178-183`; `SignatureList::verify_one` at `:645-670`; `PinKind` at `crates/maos-domain/src/publisher_trust.rs:8-21`; the pins parser at `crates/maos-bin/src/publisher_trust.rs:146-198`; the skill id charset and semver rule at `crates/maos-skill/src/schema.rs:175-191`.
 - Decided by the operator, 2026-12-25: OD-1 C holds the local-keys record here and the two-figure report in 41.6. The ambient-authority frontmatter check moved to 41.7 and the `revocation` document kind is dropped (OD-6 C).
 - No new `Scope` variant and no `iac.send` or `tool.call` kind: both are refused `capability_not_enforceable`.
