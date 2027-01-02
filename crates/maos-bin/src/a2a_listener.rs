@@ -305,7 +305,7 @@ async fn start_inner(
     }
     // E39: no outside word is told before boot recovery has classified the tasks an earlier process left, so the
     // face is not bound while it runs.
-    if tasks.recovery_state() == RecoveryState::Booting {
+    if tasks.recovery_state() != RecoveryState::BootComplete {
         return Err(refuse_a2a(
             "the task store has not finished its recovery: the face does not bind",
         ));

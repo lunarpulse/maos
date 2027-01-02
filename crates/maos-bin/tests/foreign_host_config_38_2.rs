@@ -93,6 +93,24 @@ fn the_switch_takes_only_true() {
         "host_config_setting",
         "takes only true",
     );
+    refused(
+        host().load("foreign_operation_id_header = false\n"),
+        "host_config_setting",
+        "takes only true",
+    );
+    host().load("foreign_operation_id_header = true\n").unwrap();
+}
+
+#[test]
+fn a_provider_endpoint_is_declared_once_however_it_is_spelled() {
+    let table = |entries: &str| host().load(&format!("[host.foreign_providers]\n{entries}"));
+    let one = table("\"api.example:443\" = \"anthropic\"\n").unwrap();
+    assert_eq!(one.foreign_providers().len(), 1);
+    refused(
+        table("\"api.example:443\" = \"anthropic\"\n\"api.example:0443\" = \"openai\"\n"),
+        "host_config_foreign",
+        "the table already has",
+    );
 }
 
 #[test]

@@ -250,12 +250,19 @@ impl OidcVerifier {
 
         let jwks: Jwks = serde_json::from_str(jwks_json)
             .map_err(|e| OidcVerifierError::MalformedJwks(e.to_string()))?;
-        let keys: HashMap<String, Jwk> = jwks
-            .keys
-            .into_iter()
-            .filter(|key| key.kty == "RSA" || key.kty == "EC")
-            .map(|key| (key.kid.clone(), key))
-            .collect();
+        let mut keys: HashMap<String, Jwk> = HashMap::new();
+        for key in jwks.keys {
+            if key.kty != "RSA" && key.kty != "EC" {
+                continue;
+            }
+            // Two keys of one `kid`: which is meant cannot be told, so the set is refused, as discovery does.
+            if let Some(first) = keys.insert(key.kid.clone(), key) {
+                return Err(OidcVerifierError::MalformedJwks(format!(
+                    "two keys have the kid {:?}",
+                    first.kid
+                )));
+            }
+        }
         if keys.is_empty() {
             return Err(OidcVerifierError::NoKeys);
         }

@@ -18,8 +18,8 @@
 //!   not listed for it, or a listed dependent no longer does;
 //! - an entry's kind does not fit its place (`adapter_factory` outside `outbound_io.rs`, `vetted_connector`
 //!   outside `maos-domain`'s `outbound.rs`), or a `vetted_client` entry sits in a file that calls neither
-//!   `VettedAddrs::connect_std` nor `connect_tokio` (a client session or pool is listed only beside the
-//!   vetted connect that feeds it). A `.connect_std(..)`/`.connect_tokio(..)` counts only when its
+//!   `VettedAddrs::connect_std` nor `connect_begun` nor `connect_tokio` (a client session or pool is listed only beside the
+//!   vetted connect that feeds it). A `.connect_std(..)`/`.connect_begun(..)`/`.connect_tokio(..)` counts only when its
 //!   receiver is knowably a `VettedAddrs`: it names the type or a `vet*` call, or it is a name bound in the
 //!   same function from a parameter typed `VettedAddrs` or a `let` typed or built from one; a call in a
 //!   macro body, on a field, or on a value of unknown type does not count.
@@ -130,7 +130,7 @@ enum Class {
     AdapterCtor,
     /// The `maos_domain::outbound::fixture` helper: never listable in production code.
     Fixture,
-    /// A `.connect_std(..)` or `.connect_tokio(..)` call: the vetted connect, never listed.
+    /// A `.connect_std(..)`, `.connect_begun(..)` or `.connect_tokio(..)` call: the vetted connect, never listed.
     VettedUse,
 }
 
@@ -163,7 +163,7 @@ const CLIENT_ROOTS: &[&str] = &[
 ];
 const METHOD_APIS: &[&str] = &["to_socket_addrs", "create_pool"];
 /// The only two ways a `VettedAddrs` connects; a call marks its file as a vetted-connector user.
-const VETTED_METHODS: &[&str] = &["connect_std", "connect_tokio"];
+const VETTED_METHODS: &[&str] = &["connect_std", "connect_begun", "connect_tokio"];
 
 /// Whether a syntax tree names `VettedAddrs` or calls a `vet*` function or method.
 struct VettedMention(bool);
@@ -1163,7 +1163,7 @@ pub fn audit(root: &Path) -> Vec<Finding> {
                 &mut out,
                 "vetted-client-without-connector",
                 site_at(&key.0, &key.1, &key.2),
-                "`vetted_client` belongs only in a file that calls `VettedAddrs::connect_std` or `connect_tokio`",
+                "`vetted_client` belongs only in a file that calls `VettedAddrs::connect_std`, `connect_begun` or `connect_tokio`",
             );
         }
     }

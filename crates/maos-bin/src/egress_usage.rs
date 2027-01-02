@@ -38,6 +38,7 @@ use std::{collections::BTreeMap, fmt, io, sync::Arc};
 
 use crate::budget_control::{BudgetControl, EgressReservation};
 use crate::egress_budget::{self, Binding};
+pub use crate::provider_kind::ProviderKind;
 
 /// The bound on one buffered JSON document, one SSE line, or the whitespace before either. A
 /// larger reply is unknown, not partial.
@@ -50,15 +51,6 @@ pub const UNAVAILABLE_MODEL: &str = "unavailable";
 /// The longest daemon-configured model identifier.
 pub const MAX_MODEL_LEN: usize = 128;
 
-/// A provider API family a configured endpoint speaks.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ProviderKind {
-    /// Anthropic: `/v1/messages` and its OpenAI-compatible `/v1/chat/completions`.
-    Anthropic,
-    /// OpenAI: `/v1/chat/completions` and `/v1/responses`.
-    OpenAi,
-}
-
 /// The inference route a request addresses, which fixes the schema its usage is read in.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Route {
@@ -68,19 +60,6 @@ pub(crate) enum Route {
 }
 
 impl ProviderKind {
-    pub(crate) fn name(self) -> &'static str {
-        match self {
-            Self::Anthropic => "anthropic",
-            Self::OpenAi => "openai",
-        }
-    }
-
-    fn parse(name: &str) -> Option<Self> {
-        [Self::Anthropic, Self::OpenAi]
-            .into_iter()
-            .find(|kind| kind.name() == name)
-    }
-
     /// The route only if this provider serves it for inference; token counting and the rest are
     /// not inference attempts.
     pub(crate) fn route(self, path: &str) -> Option<Route> {

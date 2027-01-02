@@ -64,6 +64,9 @@ pub struct InstalledSpirits {
     /// Each loaded Spirit's session-owned shell port: readiness, turn binding and turn end.
     #[cfg(feature = "wasm-host")]
     ports: BTreeMap<String, std::sync::Arc<crate::spirit_session::ShellPort>>,
+    /// The running foreign members.
+    #[cfg(all(feature = "network", unix))]
+    foreign: Vec<std::sync::Arc<crate::foreign::boot::ForeignRunner>>,
 }
 impl InstalledSpirits {
     /// Boot installed roots; a `shell` boot, or a boot under a door that serves directed tasks
@@ -86,6 +89,9 @@ impl InstalledSpirits {
         revocations: &dyn RevocationReader,
         compile: &dyn CompileCheck,
         foreign: Option<&crate::foreign::gate::ForeignDeps<'_>>,
+        #[cfg(all(feature = "network", unix))] foreign_host: Option<
+            &crate::foreign::boot::ForeignHost,
+        >,
         #[cfg(feature = "wasm-host")] host: Option<&dyn maos_host::SpiritHostPort>,
         #[cfg(feature = "wasm-host")] session_deps: Option<crate::spirit_session::SessionDeps>,
     ) -> Self {
@@ -134,8 +140,35 @@ impl InstalledSpirits {
                 result.refusals.insert(name, first.code);
                 continue;
             }
-            // Story 38.2 admits a foreign package and builds its artifact; the path that launches it is 38.5's.
-            // Only a foreign member passes the list without a `launch`: accepted, or held by the operator.
+            // Only a foreign member passes the list without a `launch`: accepted, or held by the operator. An
+            // accepted ACP member starts when this Host can run it and serves directed tasks (38.5, 38.11).
+            #[cfg(all(feature = "network", unix))]
+            if let (Some(host), Some(directed), Some(artifact)) =
+                (foreign_host, directed, evaluation.foreign.as_deref())
+            {
+                if artifact.form == crate::foreign::gate::ForeignForm::AcpWorker {
+                    let disposition = &evaluation.disposition;
+                    match start_foreign(deps, host, artifact.clone(), boot_nonce).await {
+                        Ok(runner) => {
+                            directed.register(&name, runner.clone());
+                            result.foreign.push(runner);
+                            result.settle(deps, &name, MemberOutcome::of(disposition));
+                            result.loaded.insert(name);
+                        }
+                        Err((code, detail)) => {
+                            eprintln!(
+                                "maos: installed spirit '{name}' refused at boot: {code} ({detail})"
+                            );
+                            let mut outcome = MemberOutcome::of(disposition);
+                            outcome.outcome = crate::launch_preflight::Outcome::Refused;
+                            outcome.code = Some(code);
+                            result.settle(deps, &name, outcome);
+                            result.refusals.insert(name, code);
+                        }
+                    }
+                    continue;
+                }
+            }
             if evaluation.launch.is_none() {
                 let code = evaluation.disposition.code.unwrap_or(CODE_FOREIGN_LAUNCH);
                 eprintln!(
@@ -381,12 +414,122 @@ impl InstalledSpirits {
             }
         })
     }
+    /// Stop every foreign run, so that a task waiting on one ends. The root calls it before it closes the egress
+    /// the runs send through; calling it again does nothing.
+    pub async fn stop_foreign(&self) {
+        #[cfg(all(feature = "network", unix))]
+        {
+            // Fence all first: no run keeps sending while another is being torn down.
+            for runner in &self.foreign {
+                runner.fence();
+            }
+            let stops: Vec<_> = self
+                .foreign
+                .iter()
+                .map(|runner| {
+                    let runner = std::sync::Arc::clone(runner);
+                    tokio::task::spawn_blocking(move || runner.stop())
+                })
+                .collect();
+            for stop in stops {
+                let _ = stop.await;
+            }
+        }
+    }
     pub async fn join(self) {
+        self.stop_foreign().await;
         #[cfg(feature = "wasm-host")]
         for session in self.sessions {
             let _ = session.await;
         }
     }
+}
+
+/// One accepted ACP member: a pid, then its run. A refused start leaves neither.
+#[cfg(all(feature = "network", unix))]
+async fn start_foreign(
+    deps: &AdmissionDeps<'_>,
+    host: &crate::foreign::boot::ForeignHost,
+    artifact: crate::foreign::gate::ForeignLaunchArtifact,
+    boot_nonce: u64,
+) -> Result<std::sync::Arc<crate::foreign::boot::ForeignRunner>, (&'static str, String)> {
+    let spirit = artifact.spirit_id.clone();
+    // Every provider the run may reach must be one the Host can authenticate to.
+    let unkeyed = host
+        .unkeyed
+        .iter()
+        .find(|endpoint| artifact.egress.contains(endpoint));
+    if let Some(endpoint) = unkeyed {
+        return Err((
+            CODE_FOREIGN_LAUNCH,
+            format!("the Host holds no key for the declared provider {endpoint}"),
+        ));
+    }
+    let tie = std::sync::Arc::<crate::foreign::stop::SpiritTie>::default();
+    // From before there is a pid to unload until the start is over: an unload meanwhile waits for the outcome.
+    let runs = std::sync::Arc::clone(&host.runs);
+    let guard = runs.begin(std::sync::Arc::clone(&tie));
+    let pid = crate::admission::admit_foreign(
+        deps,
+        &spirit,
+        &artifact.version,
+        boot_nonce,
+        std::sync::Arc::clone(&tie),
+    )
+    .await
+    .map_err(|refusal| {
+        guard.settle(true);
+        (refusal.code(), refusal.to_string())
+    })?;
+    guard.admitted(pid);
+    // A budgeted member is booked under its own name. No grant binds a model to a foreign run, so its provider
+    // calls are refused `budget_model_unbound` until one can.
+    let metering = crate::egress::Metering {
+        task_ref: None,
+        models: Vec::new(),
+        subject: (artifact.budget == crate::budget_gate::Standing::Budgeted)
+            .then(|| spirit.clone()),
+    };
+    let host = host.clone();
+    let started = tokio::task::spawn_blocking({
+        let tie = std::sync::Arc::clone(&tie);
+        move || {
+            let runner = crate::foreign::boot::start(&host, artifact, pid, tie.clone(), metering)?;
+            if tie.is_unloaded() {
+                // The unload won: what had started is taken back and nothing is published.
+                let gone = runner.control().stop("spirit_unloaded");
+                runner.stop();
+                return Err(crate::foreign::launch::taken_back(
+                    gone,
+                    crate::foreign::launch::unloaded(),
+                ));
+            }
+            Ok(runner)
+        }
+    })
+    .await;
+    let withdrawal = crate::admission::withdrawal(deps, pid, &spirit);
+    let refused = match started {
+        Ok(Ok(runner)) => {
+            guard.settle(true);
+            // A run that ends by itself takes its pid along: what looks loaded can take a task.
+            if let Some(ended) = runner.ended() {
+                tokio::spawn(async move {
+                    if ended.await.is_ok() {
+                        withdrawal.await;
+                    }
+                });
+            }
+            return Ok(runner);
+        }
+        Ok(Err(refusal)) => {
+            guard.settle(refusal.code != crate::foreign::launch::CODE_RESIDUE);
+            (refusal.code, refusal.detail)
+        }
+        Err(error) => (CODE_FOREIGN_LAUNCH, error.to_string()),
+    };
+    withdrawal.await;
+    Err(refused)
 }
 
 /// Journal the first refusal of a member the list refused, as boot journaled it before the list

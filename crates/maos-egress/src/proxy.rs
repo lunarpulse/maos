@@ -1,6 +1,6 @@
 //! Per-spawn HTTP/1.1 reverse proxy. This is a transport, not Worker isolation.
 
-use crate::foreign::{ForeignProfile, FrameRoute, Operation, OperationGate, Permit};
+use crate::foreign::{Arrival, ForeignProfile, FrameRoute, Operation, OperationGate, Permit};
 use crate::{
     bearer::BearerTable,
     upstream::{Connection, Response},
@@ -183,6 +183,8 @@ struct Metered<'a> {
     observer: Option<Box<dyn UsageObserver>>,
     /// A foreign operation that left its gate and whose end is still to be recorded.
     gated: Option<(&'a dyn OperationGate, Permit)>,
+    /// Why nothing of it was sent, when that is how it ends.
+    reason: Option<&'static str>,
     shared: &'a Shared,
 }
 
@@ -204,7 +206,7 @@ impl Metered<'_> {
     fn finish(&mut self, end: StreamEnd) {
         self.finish_usage(end);
         if let Some((gate, permit)) = self.gated.take() {
-            if gate.ended(&permit, end).is_err() {
+            if gate.ended(&permit, end, self.reason).is_err() {
                 self.shared
                     .fail("egress operation journal confirmation failed");
             }
@@ -254,13 +256,20 @@ impl Shared {
         Ok(())
     }
 
-    fn register_upstream(&self, id: u64, socket: &TcpStream) -> io::Result<()> {
+    /// Start connecting `socket` under the lock that latches: no endpoint is contacted after a latch, and a connect in
+    /// progress is shut by it.
+    fn dial(
+        &self,
+        id: u64,
+        socket: &TcpStream,
+        start: &dyn Fn() -> io::Result<()>,
+    ) -> io::Result<()> {
         let registered = socket.try_clone()?;
         let mut active = self.active.lock();
         if self.stop.load(Ordering::Acquire) {
-            let _ = socket.shutdown(Shutdown::Both);
             return Err(io::Error::new(io::ErrorKind::Interrupted, "proxy stopped"));
         }
+        start()?;
         active.upstream.insert(id, registered);
         Ok(())
     }
@@ -409,6 +418,17 @@ impl ProxyGuard {
         &self.socket_path
     }
 
+    /// What makes this proxy send nothing more, at once and without waiting for a request in progress: every
+    /// connection it holds is shut and no write starts afterwards. [`Self::stop_and_join`] still has to end it.
+    #[must_use]
+    pub fn latch(&self) -> Arc<dyn Fn() + Send + Sync> {
+        let shared = Arc::clone(&self.shared);
+        Arc::new(move || {
+            shared.stop.store(true, Ordering::Release);
+            shared.close_connections();
+        })
+    }
+
     /// Revokes first, interrupts clients, joins every worker, then removes custody files.
     /// Upstream calls retain their configured connect/read/write timeouts.
     pub fn stop_and_join(&mut self) -> io::Result<()> {
@@ -500,6 +520,8 @@ fn serve(listener: UnixListener, served: Arc<Served>, shared: Arc<Shared>) {
         match listener.accept() {
             Ok((mut socket, _)) => {
                 let accepted = Instant::now();
+                // Here and not in the worker, which may start only when the run has moved on to another task.
+                let arrival = served.foreign.as_ref().map(|p| p.gate.arrival());
                 if shared.stop.load(Ordering::Acquire) {
                     break;
                 }
@@ -532,7 +554,7 @@ fn serve(listener: UnixListener, served: Arc<Served>, shared: Arc<Shared>) {
                         let mut handed_over = false;
                         handle_connection(
                             &mut socket,
-                            accepted,
+                            (accepted, arrival),
                             &worker_config,
                             &worker_shared,
                             id,
@@ -846,12 +868,9 @@ fn read_head(
             ));
         }
         let scan_from = bytes.len().saturating_sub(3);
-        // Accumulate at most header_bytes: copy only the bytes still within
-        // the limit. A terminator completed inside the allowed region is
-        // still found below; one that would end past the limit is not, and
-        // the trailing size check rejects the request.
-        let allowed = limits.header_bytes.saturating_sub(bytes.len()).min(count);
-        bytes.extend_from_slice(&buffer[..allowed]);
+        // The whole read is kept: what follows the terminator is the start of the body. The limit is on where the
+        // headers end, checked below, so at most one buffer is held past it.
+        bytes.extend_from_slice(&buffer[..count]);
         if let Some(relative) = bytes[scan_from..]
             .windows(4)
             .position(|window| window == b"\r\n\r\n")
@@ -877,6 +896,8 @@ struct Refuser<'a> {
     seq: Option<u64>,
     /// The operation left its gate: the gate records how it ended.
     departed: bool,
+    /// What a foreign run was doing when the connection was accepted.
+    arrival: Option<Arrival>,
 }
 
 impl Refuser<'_> {
@@ -943,7 +964,10 @@ impl Refuser<'_> {
     ) -> io::Result<()> {
         match &self.served.foreign {
             Some(_) if self.departed => Ok(()),
-            Some(profile) => profile.gate.refused(self.seq, reason, status),
+            Some(profile) => {
+                let arrival = self.arrival.unwrap_or_else(|| profile.gate.arrival());
+                profile.gate.refused(self.seq, arrival, reason, status)
+            }
             None => self.served.config.sink.confirm(&Refusal {
                 spirit_pid: self.served.config.spirit_pid,
                 spirit_id: &self.served.config.spirit_id,
@@ -956,7 +980,7 @@ impl Refuser<'_> {
 
 fn handle_connection(
     socket: &mut UnixStream,
-    accepted: Instant,
+    (accepted, arrival): (Instant, Option<Arrival>),
     served: &Served,
     shared: &Shared,
     id: u64,
@@ -968,6 +992,7 @@ fn handle_connection(
         shared,
         seq: None,
         departed: false,
+        arrival,
     };
     let (bytes, prefix) = match read_head(socket, accepted, &config.limits) {
         Ok(value) => value,
@@ -1134,7 +1159,10 @@ fn handle_connection(
             path_len: head.path.len(),
             stopping: &shared.stop,
         };
-        let permit = match profile.gate.decide(&operation) {
+        let permit = match profile.gate.decide(
+            &operation,
+            refuser.arrival.unwrap_or_else(|| profile.gate.arrival()),
+        ) {
             Ok(permit) => permit,
             Err(refusal) => {
                 refuser.seq = refusal.seq;
@@ -1164,6 +1192,7 @@ fn handle_connection(
     let mut metered = Metered {
         observer: None,
         gated: None,
+        reason: None,
         shared,
     };
     if let Some(usage) = config.usage.as_ref() {
@@ -1191,42 +1220,29 @@ fn handle_connection(
     }
     let unjournaled = std::cell::Cell::new(false);
     let dispatched = std::cell::Cell::new(false);
-    // Halt and stop are read before the destination is even contacted, and again at departure.
-    if let Some((profile, _, _)) = &gated {
-        if let Err(code) = profile.gate.live() {
-            metered.finish(StreamEnd::NotSent);
-            refuser.refuse(socket, destination, code, 403);
-            return;
-        }
-    }
     let denied = std::cell::Cell::new(None);
     let left_gate = std::cell::Cell::new(false);
-    let response = Connection::connect(
-        &head.destination.host,
-        scheme == "https",
-        &addresses,
-        config.limits.io_timeout,
-        |socket| shared.register_upstream(id, socket),
-    )
-    .and_then(|mut connection| {
-        shared.admit()?;
-        // Armed before the write and confirmed durably first: from the first byte the provider
-        // may bill it, so a failure mid-send (or a crash) is still one outcome. A record that
-        // cannot be confirmed dispatches nothing: the request is refused with a closed reason and
-        // the next one asks the journal again.
-        if let Some(observer) = metered.observer.as_mut() {
-            if observer.dispatch().is_err() {
-                unjournaled.set(true);
-                return Err(io::Error::other("usage journal write failed"));
-            }
-        }
-        // The confirmation may have waited: a latch set meanwhile still forbids the first write, and
-        // an attempt stopped here sent nothing (`NotSent`), whatever was journaled.
-        shared.admit()?;
-        // Story 38.3 — the last step before the first byte: the permit is consumed against what is about to be
-        // written, and halt and stop are read again as the departure is recorded.
-        if let Some((profile, permit, operation)) = &gated {
+    // The meter's confirmation: from the first byte the provider may bill, so a failure mid-send (or a crash) is
+    // still one outcome. A record that cannot be confirmed dispatches nothing: the request is refused with a closed
+    // reason and the next one asks the journal again.
+    let confirm = |metered: &mut Metered<'_>| {
+        let Some(observer) = metered.observer.as_mut() else {
+            return Ok(());
+        };
+        observer.dispatch().map_err(|_| {
+            unjournaled.set(true);
+            io::Error::other("usage journal write failed")
+        })
+    };
+    // Story 38.3 — a foreign run's request is fully authorized before its destination is contacted: a refusal opens
+    // no connection, and an endpoint learns of no request the Host refused. The permit is consumed against the very
+    // buffers that will be written; they do not change afterwards.
+    let authorized = gated
+        .as_ref()
+        .map_or(Ok(()), |(profile, permit, operation)| {
             let gate = &profile.gate;
+            shared.admit()?;
+            confirm(&mut metered)?;
             let writing = Operation {
                 head: &outgoing[..decided_lines.len()],
                 body: &body,
@@ -1237,14 +1253,39 @@ fn handle_connection(
                 .and_then(|()| gate.dispatch(permit))
             {
                 denied.set(Some(code));
-                return Err(io::Error::other("the operation may no longer be sent"));
+                return Err(io::Error::other("the operation may not be sent"));
             }
             left_gate.set(true);
+            Ok(())
+        });
+    let response = authorized.and_then(|()| {
+        Connection::connect(
+            &head.destination.host,
+            scheme == "https",
+            &addresses,
+            config.limits.io_timeout,
+            |socket, start| shared.dial(id, socket, start),
+        )
+        .and_then(|mut connection| {
             shared.admit()?;
-        }
-        dispatched.set(true);
-        connection.send(&outgoing, &body)?;
-        connection.response(head.method, &config.limits)
+            // A CLI Worker's attempt is confirmed here, armed before the write and durable first.
+            if gated.is_none() {
+                confirm(&mut metered)?;
+            }
+            // Connecting or the confirmation may have waited. Whoever fences a foreign run clears its liveness first and
+            // then latches this proxy, which shuts every registered upstream: a send that reads the run as live here is
+            // on a socket the latch closes, and one that reads later is refused.
+            if let Some((profile, permit, _)) = &gated {
+                if let Err(code) = profile.gate.still(permit) {
+                    denied.set(Some(code));
+                    return Err(io::Error::other("the operation may no longer be sent"));
+                }
+            }
+            shared.admit()?;
+            dispatched.set(true);
+            connection.send(&outgoing, &body)?;
+            connection.response(head.method, &config.limits)
+        })
     });
     if left_gate.get() {
         metered.gated = gated.map(|(profile, permit, _)| (&*profile.gate, permit));
@@ -1265,6 +1306,7 @@ fn handle_connection(
             };
             // Until the first write was admitted nothing was sent; from there the provider may
             // have billed it.
+            metered.reason = Some(reason);
             metered.finish(if dispatched.get() {
                 StreamEnd::NotDelivered
             } else {
@@ -1382,6 +1424,7 @@ fn success_head(response: &Response, limits: &Limits) -> io::Result<Vec<u8>> {
     // Decode chunk framing only. Content-Encoding remains intact for the client.
     for (name, value) in &response.headers {
         if hop_header(name)
+            || name.starts_with("x-maos-")
             || matches_critical(name)
             || connection_options
                 .iter()

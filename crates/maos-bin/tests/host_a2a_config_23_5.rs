@@ -97,7 +97,7 @@ fn a_valid_table_is_admitted_with_default_deny_shapes() {
 #[cfg(feature = "online-adapters")]
 #[test]
 fn a_peer_cap_above_the_per_spirit_a2a_room_is_refused() {
-    let room = maos_bin::directed_task::TaskLimits::default().a2a_spirit_room();
+    let room = maos_bin::directed_task::TaskLimits::default().outside_spirit_room();
     assert_eq!(room, 16);
     let detail = refused(|s| format!("{s}\n[host.a2a.limits]\npeer_queued = {}\n", room + 1));
     assert!(

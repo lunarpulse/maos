@@ -13,7 +13,7 @@
 use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
@@ -25,8 +25,8 @@ use maos_bin::a2a_listener::{
     ListenerDeps, RefusalReporter, REFUSAL_REPORT_INTERVAL,
 };
 use maos_bin::directed_task::{
-    DirectedTasks, HistoryUnreadable, PeerTask, RowError, RowWrite, RunFailure, SpiritHold,
-    SpiritRunState, TaskHalt, TaskHost, TaskLimits, TaskRecord, TaskRunner,
+    DirectedTasks, HistoryUnreadable, PeerTask, RowError, RowWrite, RunFailure, SpiritRunState,
+    TaskHalt, TaskHost, TaskLimits, TaskRecord, TaskRunner,
 };
 use maos_bin::host_config::{HostConfig, HostConfigError, HostConfigKind};
 use maos_domain::frame::IacFrame;
@@ -55,7 +55,10 @@ struct FakeHost {
     decision: Mutex<Result<Option<&'static str>, ()>>,
     /// Whether the registry still holds the halt pending.
     pending: Mutex<bool>,
-    hold: Mutex<Option<SpiritHold>>,
+    /// A halt or an approval of the Spirit is open, and whether the Spirit is paused.
+    halt_open: AtomicBool,
+    approval_open: AtomicBool,
+    paused: AtomicBool,
 }
 
 impl Default for FakeHost {
@@ -66,14 +69,20 @@ impl Default for FakeHost {
             halt: Mutex::default(),
             decision: Mutex::new(Ok(None)),
             pending: Mutex::default(),
-            hold: Mutex::default(),
+            halt_open: AtomicBool::default(),
+            approval_open: AtomicBool::default(),
+            paused: AtomicBool::default(),
         }
     }
 }
 
 impl TaskHost for FakeHost {
     fn spirit_state(&self, _spirit_id: &str) -> SpiritRunState {
-        SpiritRunState::Running
+        if self.paused.load(Ordering::SeqCst) {
+            SpiritRunState::NotRunning("Paused")
+        } else {
+            SpiritRunState::Running
+        }
     }
     fn now_ns(&self) -> u64 {
         std::time::SystemTime::now()
@@ -131,8 +140,13 @@ impl TaskHost for FakeHost {
     fn halt_pending_since(&self, _halt_id: &str) -> Option<u64> {
         self.pending.lock().unwrap().then_some(3_000_000_000)
     }
-    fn spirit_hold(&self, _spirit_id: &str) -> Option<SpiritHold> {
-        *self.hold.lock().unwrap()
+    fn pending_halt(&self, _spirit_id: &str) -> Option<u64> {
+        self.halt_open
+            .load(Ordering::SeqCst)
+            .then_some(3_000_000_000)
+    }
+    fn approval_pending(&self, _spirit_id: &str) -> bool {
+        self.approval_open.load(Ordering::SeqCst)
     }
 }
 
@@ -505,12 +519,13 @@ impl Fixture {
             ),
         );
         let gate = Arc::new(Gate::default());
-        // The face binds only after boot recovery (E39).
+        // The face binds only after the boot is complete (E39).
         tasks.recover(&Default::default(), false).expect("recover");
         tasks.register(
             "mira-spirit",
             Arc::new(GatedRunner(Arc::clone(&gate), Arc::clone(&log))),
         );
+        tasks.boot_complete(false);
         Self {
             dir,
             port,
@@ -1156,8 +1171,9 @@ async fn a_send_is_acknowledged_after_its_commit_and_a_retry_is_a_replay() {
     assert_eq!(
         events,
         [
-            // The rig's boot recovery, which the face waits for.
+            // The rig's boot, which the face waits for.
             "boot",
+            "boot_complete",
             "client_request",
             "store_commit",
             "acceptance_append",
@@ -1666,13 +1682,11 @@ async fn a_blocking_send_answers_when_a_hold_is_raised_under_it() {
         assert!(Instant::now() < until, "the turn never started");
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
-    *fx.host.hold.lock().unwrap() = Some(SpiritHold {
-        block: maos_reach::Block::Approval,
-        since_ns: None,
-    });
-    let held = tokio::time::timeout(WAIT, waiting)
+    fx.host.approval_open.store(true, Ordering::SeqCst);
+    // The hold wakes nobody: the send finds it at its next recheck (250 ms), long before the blocking bound (60 s).
+    let held = tokio::time::timeout(Duration::from_secs(5), waiting)
         .await
-        .expect("answered")
+        .expect("answered at a recheck")
         .unwrap();
     assert_eq!(
         state(&held["result"]["task"]),
@@ -1695,7 +1709,82 @@ async fn a_blocking_send_answers_when_a_hold_is_raised_under_it() {
     listener.shutdown().await;
 }
 
-/// No word is told before boot recovery: the face does not bind.
+/// An open halt is told only where it makes the task wait. While the Spirit takes work, a caller is told that its task
+/// runs, and its blocking send waits for the answer. A task queued at a paused Spirit is told the halt. A halt that
+/// holds nothing never hides an open approval.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_halt_is_told_only_where_the_task_waits() {
+    let fx = Arc::new(Fixture::new(&Opts::default()));
+    let listener = fx.start(None, None).await.expect("start");
+    fx.ask("SendMessage", &send_params("m-1", true), None).await;
+    let until = Instant::now() + WAIT;
+    while fx.gate.runs.load(Ordering::SeqCst) == 0 {
+        assert!(Instant::now() < until, "the turn never started");
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    fx.ask("SendMessage", &send_params("m-2", true), None).await;
+    // The word of the running task and of the one queued behind it, each with what it is said to wait for.
+    let told = || async {
+        let listed = fx.ask("ListTasks", &json!({}), Some(NEEDS_OPERATOR)).await;
+        let mut words: Vec<(String, Value, Value)> = listed["result"]["tasks"]
+            .as_array()
+            .unwrap_or_else(|| panic!("{listed}"))
+            .iter()
+            .map(|task| {
+                let described = &task["metadata"][NEEDS_OPERATOR];
+                (
+                    state(task).to_owned(),
+                    described["kind"].clone(),
+                    described["blockedBy"].clone(),
+                )
+            })
+            .collect();
+        words.sort_by(|a, b| b.0.cmp(&a.0));
+        words
+    };
+    let none = Value::Null;
+    let running = ("TASK_STATE_WORKING".to_owned(), none.clone(), none.clone());
+    let queued = |blocked: &Value| {
+        (
+            "TASK_STATE_SUBMITTED".to_owned(),
+            none.clone(),
+            blocked.clone(),
+        )
+    };
+
+    fx.host.halt_open.store(true, Ordering::SeqCst);
+    assert_eq!(told().await, [running.clone(), queued(&none)]);
+
+    fx.host.paused.store(true, Ordering::SeqCst);
+    assert_eq!(told().await, [running, queued(&json!("halt"))]);
+    fx.host.paused.store(false, Ordering::SeqCst);
+
+    fx.host.approval_open.store(true, Ordering::SeqCst);
+    assert_eq!(told().await[0], queued(&json!("approval")));
+    fx.host.approval_open.store(false, Ordering::SeqCst);
+
+    // The same message again, now waiting for its answer: two rechecks (250 ms each) find no hold.
+    let waiting = {
+        let fx = Arc::clone(&fx);
+        tokio::spawn(async move {
+            fx.ask("SendMessage", &send_params("m-1", false), None)
+                .await
+        })
+    };
+    tokio::time::sleep(Duration::from_millis(700)).await;
+    assert!(!waiting.is_finished(), "a halt that holds nothing ended it");
+    fx.gate.release();
+    let served = tokio::time::timeout(WAIT, waiting).await.unwrap().unwrap();
+    assert_eq!(
+        state(&served["result"]["task"]),
+        "TASK_STATE_COMPLETED",
+        "{served}"
+    );
+    listener.shutdown().await;
+}
+
+/// No word is told before boot recovery and the halt carry-over, which ends with `boot_complete`: the face does not
+/// bind.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_face_is_not_bound_before_recovery() {
     let mut fx = Fixture::new(&Opts::default());
@@ -1709,8 +1798,15 @@ async fn the_face_is_not_bound_before_recovery() {
         "mira-spirit",
         Arc::new(GatedRunner(Arc::clone(&fx.gate), Arc::clone(&fx.log))),
     );
-    let refused = fx.start(None, None).await.err().expect("refused");
-    assert!(refused.detail.contains("recovery"), "{}", refused.detail);
+    for recovered in [false, true] {
+        if recovered {
+            fx.tasks.recover(&Default::default(), false).unwrap();
+        }
+        let refused = fx.start(None, None).await.err().expect("refused");
+        assert!(refused.detail.contains("recovery"), "{}", refused.detail);
+    }
+    fx.tasks.boot_complete(false);
+    fx.start(None, None).await.expect("start").shutdown().await;
 }
 
 /// Every start journals what it signed each card with, before it serves one.
@@ -1736,6 +1832,39 @@ async fn each_start_journals_the_card_it_signed() {
     let digest = rows[0]["card_sha256"].as_str().unwrap();
     assert_eq!(digest.len(), 43, "{digest}");
     assert!(!digest.contains("REDACTED"), "{digest}");
+
+    // With a staged key the row names both, and its epoch and digest are the served card's.
+    let staged = maos_bin::a2a_card_issue::stage(&fx.key_dir()).unwrap();
+    let listener = fx.start(None, None).await.expect("start");
+    let (_, body) = raw(
+        fx.addr(),
+        &fx.server,
+        None,
+        request("GET", "/.well-known/agent-card.json", None, ""),
+    )
+    .await;
+    listener.shutdown().await;
+    let card: Value = serde_json::from_str(&body).unwrap();
+    let last: Vec<u8> = conn
+        .query_row(
+            "SELECT payload_redacted FROM transparency_log WHERE intent = 'a2a.card_key' \
+             ORDER BY rowid DESC LIMIT 1",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    let last: Value = serde_json::from_slice(&last).unwrap();
+    assert_eq!(last["kids"], json!([rows[0]["kids"][0], staged]));
+    let extensions = card["capabilities"]["extensions"].as_array().unwrap();
+    let epoch = extensions
+        .iter()
+        .find_map(|entry| entry["params"].get("epoch"))
+        .unwrap();
+    assert_eq!(&last["epoch"], epoch);
+    assert!(last["epoch"].as_u64() > rows[0]["epoch"].as_u64());
+    let signed = maos_a2a_http::signing_payload(&card).unwrap();
+    let digest = ring::digest::digest(&ring::digest::SHA256, &signed);
+    assert_eq!(last["card_sha256"], b64(digest.as_ref()).as_str());
 }
 
 /// Story 39.6 — the frozen `door_assertion_header_a2a`: the operator door's credential header is refused by name,

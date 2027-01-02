@@ -7,6 +7,7 @@
 use std::collections::BTreeMap;
 use std::net::IpAddr;
 use std::path::PathBuf;
+use std::time::Duration;
 
 use maos_domain::host_grant::EgressDestination;
 use maos_domain::outbound_declaration::{Declarations, Endpoint, OutboundClass, Scheme};
@@ -59,17 +60,15 @@ impl<'a> ForeignDeps<'a> {
     #[must_use]
     pub fn of_host(grants: &'a ForeignGrants, declarations: &'a Declarations) -> Option<Self> {
         use maos_kernel_core::security::sandbox::t3::{image_verify, runtime_detect};
-        std::env::var(super::config::AGENTS_ENV)
-            .is_ok_and(|value| value == "true")
-            .then(|| Self {
-                grants,
-                protected: super::config::host_protected_roots(),
-                declarations,
-                runtime: runtime_detect::detect_container_runtime().ok(),
-                lock: std::env::var_os("MAOS_T3_IMAGE_LOCK_PATH").map(PathBuf::from),
-                anchor: image_verify::read_trust_anchor_pub().ok(),
-                shim: SHIM,
-            })
+        super::config::agents_on().then(|| Self {
+            grants,
+            protected: super::config::host_protected_roots(),
+            declarations,
+            runtime: runtime_detect::detect_container_runtime().ok(),
+            lock: std::env::var_os("MAOS_T3_IMAGE_LOCK_PATH").map(PathBuf::from),
+            anchor: image_verify::read_trust_anchor_pub().ok(),
+            shim: SHIM,
+        })
     }
 }
 
@@ -128,6 +127,8 @@ pub struct Declared {
     pub write_roots: Vec<String>,
     pub tools: Vec<String>,
     pub models: Vec<String>,
+    /// `[budget] time_cap_seconds`, else 30 s.
+    pub turn_budget: Duration,
 }
 
 /// # Errors
@@ -135,6 +136,7 @@ pub struct Declared {
 pub fn declare(root: &toml::Value, form: ForeignForm) -> Result<Declared, ForeignRefusal> {
     let bad = |detail: String| refuse(CODE_MANIFEST, detail);
     closed_sections(root, form)?;
+    let turn_budget = turn_budget(root)?;
     crate::admission::caps_required_or_empty(root).map_err(|error| bad(error.to_string()))?;
     match form {
         ForeignForm::Container => declare_container(root),
@@ -149,6 +151,7 @@ pub fn declare(root: &toml::Value, form: ForeignForm) -> Result<Declared, Foreig
         let capabilities = maos_manifest::ModelCapabilities::of(root, schema)
             .map_err(|error| bad(error.to_string()))?;
         declared.tools = capabilities.tool_call.map(|t| t.tools).unwrap_or_default();
+        declared.turn_budget = turn_budget;
         declared.models = capabilities.inference.map(|i| i.models).unwrap_or_default();
         Ok(declared)
     })
@@ -161,8 +164,9 @@ fn closed_sections(root: &toml::Value, form: ForeignForm) -> Result<(), ForeignR
         ForeignForm::Container => &["class", "container"],
         ForeignForm::AcpWorker => &["cli_wrapper"],
     };
-    const SHARED: [&str; 6] = [
+    const SHARED: [&str; 7] = [
         "author",
+        "budget",
         "capabilities",
         "output_shape",
         "posture",
@@ -226,6 +230,7 @@ fn declare_container(root: &toml::Value) -> Result<Declared, ForeignRefusal> {
         write_roots: Vec::new(),
         tools: Vec::new(),
         models: Vec::new(),
+        turn_budget: DEFAULT_TURN,
     })
 }
 
@@ -260,6 +265,7 @@ fn declare_acp(root: &toml::Value) -> Result<Declared, ForeignRefusal> {
         write_roots: acp.fs.write_roots,
         tools: Vec::new(),
         models: Vec::new(),
+        turn_budget: DEFAULT_TURN,
     })
 }
 
@@ -297,6 +303,31 @@ pub struct ForeignLaunchArtifact {
     pub shim: &'static [u8],
     pub shim_sha256: [u8; 32],
     pub budget: Standing,
+    /// How long one task's turn may take: the manifest's `[budget] time_cap_seconds`, else 30 s.
+    pub turn_budget: Duration,
+}
+
+/// The turn of a manifest that names no budget.
+const DEFAULT_TURN: Duration = Duration::from_secs(30);
+
+/// `[budget]` of a foreign manifest: how long a task's turn may take, and nothing else. Every other word of the section
+/// speaks of a context window the Host does not see.
+fn turn_budget(root: &toml::Value) -> Result<Duration, ForeignRefusal> {
+    let Some(budget) = root.get("budget") else {
+        return Ok(DEFAULT_TURN);
+    };
+    let only = budget
+        .as_table()
+        .filter(|table| table.len() == 1)
+        .and_then(|table| table.get("time_cap_seconds")?.as_integer())
+        .and_then(|seconds| u64::try_from(seconds).ok())
+        .filter(|seconds| (1..=86_400).contains(seconds));
+    only.map(Duration::from_secs).ok_or_else(|| {
+        refuse(
+            CODE_MANIFEST,
+            "[budget] of a foreign agent takes time_cap_seconds alone, from 1 to 86400",
+        )
+    })
 }
 
 /// Judge `declared` against this Host, in the contract's order: image, capabilities, roots, tools, egress, shim.
@@ -331,6 +362,7 @@ pub fn admit(
     let shim_sha256 = shim_digest(deps.shim)?;
     Ok(ForeignLaunchArtifact {
         budget: budget.standing(&declared.spirit_id),
+        turn_budget: declared.turn_budget,
         form: declared.form,
         spirit_id: declared.spirit_id,
         version: declared.version,
@@ -365,7 +397,7 @@ fn locked_image(
     deps: &ForeignDeps<'_>,
     crypto: &dyn CryptoProvider,
 ) -> Result<LockedImage, ForeignRefusal> {
-    use maos_kernel_core::security::sandbox::t3::{image_lock, image_verify};
+    use maos_kernel_core::security::sandbox::t3::image_verify;
     let unverified = |detail: String| refuse(CODE_LOCK_UNVERIFIED, detail);
     let path = deps
         .lock
@@ -374,15 +406,9 @@ fn locked_image(
     let anchor = deps.anchor.ok_or_else(|| {
         unverified("MAOS_T3_IMAGE_TRUST_ANCHOR_PUB_HEX holds no trust anchor".into())
     })?;
-    let read = || std::fs::read(path).map_err(|error| unverified(error.kind().to_string()));
-    let bytes = read()?;
-    let lock = image_lock::load_and_verify_lock_at(path, &anchor, crypto)
-        .map_err(|error| unverified(error.to_string()))?;
-    if read()? != bytes {
-        return Err(unverified(
-            "the image lock changed while it was read".into(),
-        ));
-    }
+    // The file is read once. What verifies, what is launched and the digest named for it all come from these bytes.
+    let bytes = std::fs::read(path).map_err(|error| unverified(error.kind().to_string()))?;
+    let lock = verified_lock(&bytes, &anchor, crypto).map_err(unverified)?;
     let attestation = lock
         .resolve_pin(pin)
         .map_err(|_| refuse(CODE_PIN_UNLISTED, format!("the lock lists no {pin:?}")))?;
@@ -407,6 +433,35 @@ fn locked_image(
         reference: format!("{repository}@sha256:{}", hex::encode(entry.image_sha256)),
         attestation,
     })
+}
+
+/// Verify the lock in `bytes`. The verifier takes a file: it gets one in memory that holds just these bytes.
+#[cfg(target_os = "linux")]
+fn verified_lock(
+    bytes: &[u8],
+    anchor: &[u8; 32],
+    crypto: &dyn CryptoProvider,
+) -> Result<maos_kernel_core::security::sandbox::t3::image_lock::VerifiedImageLock, String> {
+    use std::io::Write;
+    use std::os::fd::AsRawFd;
+    let held = rustix::fs::memfd_create("maos-image-lock", rustix::fs::MemfdFlags::CLOEXEC)
+        .map_err(|error| error.to_string())?;
+    let mut held = std::fs::File::from(held);
+    held.write_all(bytes).map_err(|error| error.to_string())?;
+    let path = PathBuf::from(format!("/proc/self/fd/{}", held.as_raw_fd()));
+    maos_kernel_core::security::sandbox::t3::image_lock::load_and_verify_lock_at(
+        &path, anchor, crypto,
+    )
+    .map_err(|error| error.to_string())
+}
+
+#[cfg(not(target_os = "linux"))]
+fn verified_lock(
+    _: &[u8],
+    _: &[u8; 32],
+    _: &dyn CryptoProvider,
+) -> Result<maos_kernel_core::security::sandbox::t3::image_lock::VerifiedImageLock, String> {
+    Err("foreign agents run on Linux only".into())
 }
 
 /// A rootless runtime holds the pinned digest, built for this architecture.

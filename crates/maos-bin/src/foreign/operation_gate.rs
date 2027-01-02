@@ -13,7 +13,7 @@
 use std::collections::BTreeMap;
 use std::io;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 
 use maos_domain::approval_hold::{ApprovalGate, ApprovalRequest};
@@ -21,7 +21,7 @@ use maos_domain::halt::HaltState;
 use maos_domain::host_grant::EgressDestination;
 use maos_domain::invariants::i1::{IntentClass, Scope};
 use maos_egress::foreign::operation_id_text;
-use maos_egress::{GateRefusal, Operation, OperationGate, Permit, StreamEnd};
+use maos_egress::{Arrival, GateRefusal, Operation, OperationGate, Permit, StreamEnd};
 use maos_kernel_core::capability::cap_policy::decision::{Capability, Intent, PolicyDecision};
 use maos_kernel_core::capability::cap_policy::PolicyTable;
 use maos_kernel_core::halt::HaltRegistry;
@@ -36,11 +36,68 @@ pub const CODE_APPROVAL_DENIED: &str = "foreign_approval_denied";
 pub const CODE_APPROVAL_EXPIRED: &str = "foreign_approval_expired";
 pub const CODE_HALT_HOLD_EXPIRED: &str = "foreign_halt_hold_expired";
 pub const CODE_HOLD_INVALIDATED: &str = "foreign_hold_invalidated";
+pub const CODE_OUTSIDE_TASK: &str = "foreign_outside_task";
+pub const CODE_REFUSALS_EXHAUSTED: &str = "foreign_refusals_exhausted";
+
+/// The most requests of one turn that got no answer: refused before or after their decision, not sent, or cut off. Each
+/// leaves rows. One more ends the run: an agent cannot fill the Host's log with requests that cost it nothing.
+pub const MAX_REFUSALS: u32 = 256;
 
 /// The most requests of one run held at once; the next one is refused with the reason it would have been held for.
 pub const MAX_HELD: usize = 8;
 /// How often a held request looks again.
 const POLL: Duration = Duration::from_millis(50);
+
+/// The attempt a run is working on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TaskRef {
+    pub task_id: ulid::Ulid,
+    pub attempt_id: ulid::Ulid,
+}
+
+impl TaskRef {
+    /// Name the attempt on an operation row.
+    pub fn name(self, fields: &mut serde_json::Value) {
+        fields["task_id"] = self.task_id.to_string().into();
+        fields["attempt_id"] = self.attempt_id.to_string().into();
+    }
+}
+
+/// Whose work the run is doing.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Owner {
+    /// The run is not driven by directed tasks: nothing names one.
+    #[default]
+    Untracked,
+    /// Between two tasks: what the agent starts now belongs to neither.
+    Nobody,
+    Task(TaskRef),
+}
+
+impl Owner {
+    #[must_use]
+    pub fn task(self) -> Option<TaskRef> {
+        match self {
+            Self::Task(task) => Some(task),
+            Self::Untracked | Self::Nobody => None,
+        }
+    }
+}
+
+/// Written by the task runner only.
+pub type TaskCell = Arc<parking_lot::Mutex<Owner>>;
+
+/// Give the run to `owner`. The turn moves with it, under the cell's own lock, so a request that arrived before can
+/// never be taken for one of the new owner.
+pub fn hand_to(cell: &TaskCell, turn: &AtomicU64, owner: Owner) {
+    let mut held = cell.lock();
+    // Nobody's stays nobody's: no hold is open, and what was counted in the turn goes on being counted.
+    if *held == Owner::Nobody && owner == Owner::Nobody {
+        return;
+    }
+    turn.fetch_add(1, Ordering::AcqRel);
+    *held = owner;
+}
 
 /// What the gate of one run reads. Every handle is the Host's own.
 pub struct RunAuthority {
@@ -62,6 +119,10 @@ pub struct RunAuthority {
     pub scope: Vec<EgressDestination>,
     /// Declared loopback witnesses told the operation id; empty unless `foreign_operation_id_header` is on.
     pub witnesses: Vec<EgressDestination>,
+    /// The task whose session is running, which every operation row of it names.
+    pub task: TaskCell,
+    /// Numbers every operation of the run, on the network and on files: one sequence, so no two rows share a number.
+    pub sequence: Arc<AtomicU64>,
 }
 
 /// A decided operation that has not ended.
@@ -73,12 +134,33 @@ struct Decided {
     turn: u64,
     /// Its departure row is written: its effect may have happened.
     dispatched: bool,
+    /// The attempt it was decided in: its later rows name that one, whatever runs by then.
+    task: Option<TaskRef>,
+}
+
+impl Decided {
+    /// What every later row of this operation says.
+    fn fields(&self) -> serde_json::Value {
+        let mut fields = serde_json::json!({
+            "operation_id": operation_id_text(&self.operation_id),
+            "scope_entry": self.scope_entry,
+        });
+        if let Some(task) = self.task {
+            task.name(&mut fields);
+        }
+        fields
+    }
 }
 
 pub struct HostGate {
     run: RunAuthority,
-    next: AtomicU64,
+    /// The turn whose operations without an answer are being counted, and how many it has had.
+    unanswered: Mutex<(u64, u32)>,
+    /// Why the gate ended the run.
+    cause: OnceLock<&'static str>,
     open: Mutex<BTreeMap<u64, Decided>>,
+    /// Last rows of operations that the log refused: each is written before the run is called stopped.
+    unsaid: Mutex<Vec<(u64, &'static str, serde_json::Value)>>,
     held: AtomicUsize,
 }
 
@@ -97,6 +179,15 @@ impl Drop for Hold<'_> {
     }
 }
 
+/// What [`HostGate::charge`] says of one more operation without an answer.
+#[derive(PartialEq, Eq)]
+enum Allowance {
+    Within,
+    /// The one that ends the run.
+    Last,
+    Spent,
+}
+
 /// What the run, the scope and the policy say of one destination, before halt and approval.
 enum Standing {
     Allowed,
@@ -105,39 +196,119 @@ enum Standing {
 
 impl HostGate {
     /// At a stop: an operation that left and has not ended is `ambiguous` — it may have had its effect, it is never
-    /// sent again and nothing says it was taken back. Whatever the proxy reports afterwards is not recorded.
-    pub fn abandon(&self) {
-        let open = std::mem::take(&mut *self.open());
-        for (seq, decided) in open {
+    /// sent again and nothing says it was taken back. One that has not left is closed by whoever waits with it.
+    /// `false`: the log refused a last row, which a later call writes.
+    #[must_use]
+    pub fn abandon(&self) -> bool {
+        self.open().retain(|seq, decided| {
             if decided.dispatched {
-                let _ = self.row(
-                    seq,
-                    "ambiguous",
-                    serde_json::json!({
-                        "operation_id": operation_id_text(&decided.operation_id),
-                        "scope_entry": decided.scope_entry,
-                    }),
-                );
+                let _ = self.say(*seq, "ambiguous", decided.fields());
             }
+            !decided.dispatched
+        });
+        let mut unsaid = self.unsaid();
+        unsaid.retain(|(seq, state, fields)| self.row(*seq, state, fields.clone()).is_err());
+        unsaid.is_empty()
+    }
+
+    /// Write the last row of an operation now or, when the log refuses it, at a later [`Self::abandon`].
+    pub(super) fn say(
+        &self,
+        seq: u64,
+        state: &'static str,
+        fields: serde_json::Value,
+    ) -> io::Result<()> {
+        let written = self.row(seq, state, fields.clone());
+        if written.is_err() {
+            self.unsaid().push((seq, state, fields));
         }
+        written
+    }
+
+    fn unsaid(&self) -> std::sync::MutexGuard<'_, Vec<(u64, &'static str, serde_json::Value)>> {
+        self.unsaid.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     #[must_use]
     pub fn new(run: RunAuthority) -> Self {
         Self {
             run,
-            next: AtomicU64::new(1),
+            unanswered: Mutex::default(),
+            cause: OnceLock::new(),
             open: Mutex::default(),
+            unsaid: Mutex::default(),
             held: AtomicUsize::new(0),
         }
     }
 
     fn seq(&self) -> u64 {
-        self.next.fetch_add(1, Ordering::Relaxed)
+        self.run.sequence.fetch_add(1, Ordering::Relaxed) + 1
     }
 
     fn open(&self) -> std::sync::MutexGuard<'_, BTreeMap<u64, Decided>> {
         self.open.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn live(&self) -> Result<(), &'static str> {
+        if !self.run.live.load(Ordering::Acquire) {
+            Err(CODE_RUN_NOT_LIVE)
+        } else if self.halted() {
+            Err(CODE_HALT_ACTIVE)
+        } else {
+            Ok(())
+        }
+    }
+
+    fn same_turn(&self, turn: u64) -> Result<(), &'static str> {
+        if self.run.turn.load(Ordering::Acquire) == turn {
+            Ok(())
+        } else {
+            Err(CODE_HOLD_INVALIDATED)
+        }
+    }
+
+    /// Count an operation of `turn` that got no answer: refused, before or after its decision, not sent, or cut off.
+    /// Each leaves rows in the log all runs share, and costs the agent nothing. The one past the bound ends the run.
+    fn charge(&self, turn: u64) -> Allowance {
+        let mut counted = self
+            .unanswered
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        match turn.cmp(&counted.0) {
+            // Late from a turn that is over: it takes nothing from the one that runs, and no more of them can come
+            // than connections were open.
+            std::cmp::Ordering::Less => return Allowance::Within,
+            std::cmp::Ordering::Greater => *counted = (turn, 0),
+            std::cmp::Ordering::Equal => {}
+        }
+        counted.1 = counted.1.saturating_add(1);
+        match counted.1.cmp(&(MAX_REFUSALS + 1)) {
+            std::cmp::Ordering::Less => Allowance::Within,
+            std::cmp::Ordering::Equal => {
+                self.end(CODE_REFUSALS_EXHAUSTED);
+                Allowance::Last
+            }
+            std::cmp::Ordering::Greater => Allowance::Spent,
+        }
+    }
+
+    /// The run is over for `cause`: nothing more is sent, its own thread ends it, and its `stopped` row says why.
+    pub(super) fn end(&self, cause: &'static str) {
+        let _ = self.cause.set(cause);
+        self.run.live.store(false, Ordering::Release);
+    }
+
+    pub(super) fn cause(&self) -> Option<&'static str> {
+        self.cause.get().copied()
+    }
+
+    /// The row that says the bound was passed, for an operation whose own rows are written.
+    fn say_exhausted(&self, task: Option<TaskRef>) -> io::Result<()> {
+        let mut fields = serde_json::json!({ "code": CODE_REFUSALS_EXHAUSTED });
+        if let Some(task) = task {
+            task.name(&mut fields);
+        }
+        self.say(self.seq(), "refused", fields)
     }
 
     fn halted(&self) -> bool {
@@ -148,7 +319,12 @@ impl HostGate {
             .any(|(_, state)| *state == HaltState::PendingResolution)
     }
 
-    fn row(&self, seq: u64, state: &str, mut fields: serde_json::Value) -> io::Result<()> {
+    pub(super) fn row(
+        &self,
+        seq: u64,
+        state: &str,
+        mut fields: serde_json::Value,
+    ) -> io::Result<()> {
         fields["run_id"] = self.run.run_id.as_str().into();
         fields["seq"] = seq.into();
         // The writer that reports a failed append: the plain one halts the Host.
@@ -222,23 +398,24 @@ impl HostGate {
     fn hold_row(
         &self,
         seq: u64,
+        task: Option<TaskRef>,
         scope_entry: usize,
         operation_id: &[u8; 16],
         waiting_for: &str,
         outcome: &str,
     ) -> Result<(), &'static str> {
-        self.row(
-            seq,
-            "decided",
-            serde_json::json!({
-                "operation_id": operation_id_text(operation_id),
-                "kind": "net_http",
-                "scope_entry": scope_entry,
-                "waiting_for": waiting_for,
-                "decision": outcome,
-            }),
-        )
-        .map_err(|_| CODE_LOG_UNAVAILABLE)
+        let mut fields = serde_json::json!({
+            "operation_id": operation_id_text(operation_id),
+            "kind": "net_http",
+            "scope_entry": scope_entry,
+            "waiting_for": waiting_for,
+            "decision": outcome,
+        });
+        if let Some(task) = task {
+            task.name(&mut fields);
+        }
+        self.row(seq, "decided", fields)
+            .map_err(|_| CODE_LOG_UNAVAILABLE)
     }
 
     /// Wait until the request may be decided `allow`, and record how a hold ended, whichever way it ended. `turn`
@@ -247,10 +424,11 @@ impl HostGate {
         &self,
         seq: u64,
         turn: u64,
+        task: Option<TaskRef>,
         operation: &Operation<'_>,
     ) -> Result<usize, &'static str> {
         let mut hold = None;
-        let ended = self.wait(seq, turn, operation, &mut hold);
+        let ended = self.wait(seq, turn, task, operation, &mut hold);
         let Some(hold) = hold else {
             return ended;
         };
@@ -270,14 +448,21 @@ impl HostGate {
                         if let Some(open) = self.open().get_mut(&seq) {
                             open.operation_id = operation_id;
                         }
-                        self.hold_row(seq, entry, &operation_id, hold.waiting_for, "deny")?;
+                        self.hold_row(seq, task, entry, &operation_id, hold.waiting_for, "deny")?;
                         return Err(code);
                     }
                 };
                 (outcome, entry)
             }
         };
-        self.hold_row(seq, entry, &hold.operation_id, hold.waiting_for, outcome)?;
+        self.hold_row(
+            seq,
+            task,
+            entry,
+            &hold.operation_id,
+            hold.waiting_for,
+            outcome,
+        )?;
         ended
     }
 
@@ -286,6 +471,7 @@ impl HostGate {
         &'a self,
         seq: u64,
         turn: u64,
+        task: Option<TaskRef>,
         operation: &Operation<'_>,
         hold: &mut Option<Hold<'a>>,
     ) -> Result<usize, &'static str> {
@@ -324,7 +510,7 @@ impl HostGate {
             };
             if hold.is_none() {
                 let opened = self.hold(reason)?;
-                self.hold_row(seq, entry, &opened.operation_id, reason, "held")?;
+                self.hold_row(seq, task, entry, &opened.operation_id, reason, "held")?;
                 self.open().insert(
                     seq,
                     Decided {
@@ -332,6 +518,7 @@ impl HostGate {
                         scope_entry: entry,
                         turn,
                         dispatched: false,
+                        task,
                     },
                 );
                 *hold = Some(opened);
@@ -395,6 +582,14 @@ impl HostGate {
     }
 }
 
+/// The attempt a request arrived in, as a row names it.
+fn attempt_of(arrival: Arrival) -> Option<TaskRef> {
+    arrival.attempt.map(|(task, attempt)| TaskRef {
+        task_id: ulid::Ulid::from_bytes(task),
+        attempt_id: ulid::Ulid::from_bytes(attempt),
+    })
+}
+
 /// The method as a closed word: a row holds no text the agent chose.
 fn method_word(method: &str) -> &'static str {
     ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"]
@@ -408,34 +603,49 @@ impl OperationGate for HostGate {
         &self.run.run_id
     }
 
-    fn decide(&self, operation: &Operation<'_>) -> Result<Permit, GateRefusal> {
-        // Read first: a turn that ends while the request is judged invalidates it.
-        let turn = self.run.turn.load(Ordering::Acquire);
+    fn arrival(&self) -> Arrival {
+        // The turn is read under the lock its owner changes with.
+        let owner = self.run.task.lock();
+        Arrival {
+            turn: self.run.turn.load(Ordering::Acquire),
+            attempt: owner
+                .task()
+                .map(|task| (task.task_id.to_bytes(), task.attempt_id.to_bytes())),
+            unowned: *owner == Owner::Nobody,
+        }
+    }
+
+    fn decide(&self, operation: &Operation<'_>, arrival: Arrival) -> Result<Permit, GateRefusal> {
         let seq = self.seq();
         let refusal = |code| GateRefusal {
             code,
             seq: Some(seq),
         };
+        if arrival.unowned {
+            return Err(refusal(CODE_OUTSIDE_TASK));
+        }
+        // The turn and the attempt the request arrived in: neither its body nor a wait can move it to another.
+        let (turn, task) = (arrival.turn, attempt_of(arrival));
         let scope_entry = self
-            .wait_until_allowed(seq, turn, operation)
+            .wait_until_allowed(seq, turn, task, operation)
             .map_err(refusal)?;
         let mut operation_id = [0; 16];
         getrandom::fill(&mut operation_id).map_err(|_| refusal(CODE_LOG_UNAVAILABLE))?;
-        self.row(
-            seq,
-            "decided",
-            serde_json::json!({
-                "operation_id": operation_id_text(&operation_id),
-                "kind": "net_http",
-                "method": method_word(operation.method),
-                "authority": operation.destination.to_string(),
-                "scope_entry": scope_entry,
-                "path_len": operation.path_len,
-                "body_len": operation.body.len(),
-                "decision": "allow",
-            }),
-        )
-        .map_err(|_| refusal(CODE_LOG_UNAVAILABLE))?;
+        let mut allowed = serde_json::json!({
+            "operation_id": operation_id_text(&operation_id),
+            "kind": "net_http",
+            "method": method_word(operation.method),
+            "authority": operation.destination.to_string(),
+            "scope_entry": scope_entry,
+            "path_len": operation.path_len,
+            "body_len": operation.body.len(),
+            "decision": "allow",
+        });
+        if let Some(task) = task {
+            task.name(&mut allowed);
+        }
+        self.row(seq, "decided", allowed)
+            .map_err(|_| refusal(CODE_LOG_UNAVAILABLE))?;
         self.open().insert(
             seq,
             Decided {
@@ -443,6 +653,7 @@ impl OperationGate for HostGate {
                 scope_entry,
                 turn,
                 dispatched: false,
+                task,
             },
         );
         Ok(Permit::issue(
@@ -453,50 +664,42 @@ impl OperationGate for HostGate {
         ))
     }
 
-    fn live(&self) -> Result<(), &'static str> {
-        if !self.run.live.load(Ordering::Acquire) {
-            Err(CODE_RUN_NOT_LIVE)
-        } else if self.halted() {
-            Err(CODE_HALT_ACTIVE)
-        } else {
-            Ok(())
-        }
-    }
-
     fn dispatch(&self, permit: &Permit) -> Result<(), &'static str> {
         // One lock over the re-read and the row: two departures cannot interleave with it.
         let mut open = self.open();
         let decided = open.get_mut(&permit.seq()).ok_or(CODE_RUN_NOT_LIVE)?;
         let turn = decided.turn;
-        let same_turn = || {
-            if self.run.turn.load(Ordering::Acquire) == turn {
-                Ok(())
-            } else {
-                Err(CODE_HOLD_INVALIDATED)
-            }
-        };
-        same_turn()?;
+        self.same_turn(turn)?;
         self.live()?;
-        self.row(
-            permit.seq(),
-            "dispatched",
-            serde_json::json!({
-                "operation_id": operation_id_text(&decided.operation_id),
-                "scope_entry": decided.scope_entry,
-            }),
-        )
-        .map_err(|_| CODE_LOG_UNAVAILABLE)?;
-        decided.dispatched = true;
-        // A turn, a halt or a stop that moved while the row was being written still holds the request back.
-        same_turn()?;
+        self.row(permit.seq(), "dispatched", decided.fields())
+            .map_err(|_| CODE_LOG_UNAVAILABLE)?;
+        // A turn, a halt or a stop that moved while the row was being written still holds the request back: it has not
+        // left, and its refusal is its last row.
+        let moved = self.same_turn(turn).and_then(|()| self.live());
+        decided.dispatched = moved.is_ok();
+        moved
+    }
+
+    fn still(&self, permit: &Permit) -> Result<(), &'static str> {
+        let turn = self
+            .open()
+            .get(&permit.seq())
+            .map(|decided| decided.turn)
+            .ok_or(CODE_RUN_NOT_LIVE)?;
+        self.same_turn(turn)?;
         self.live()
     }
 
-    fn ended(&self, permit: &Permit, end: StreamEnd) -> io::Result<()> {
+    fn ended(
+        &self,
+        permit: &Permit,
+        end: StreamEnd,
+        reason: Option<&'static str>,
+    ) -> io::Result<()> {
         // Only a complete reply settles; after a dispatch anything else may or may not have had its effect.
         let state = match end {
             StreamEnd::Complete => "settled",
-            // Stopped between the departure row and the first byte: nothing was sent.
+            // Stopped or not connected between the departure row and the first byte: nothing was sent.
             StreamEnd::NotSent => "refused",
             StreamEnd::Encoded
             | StreamEnd::Interrupted
@@ -506,26 +709,49 @@ impl OperationGate for HostGate {
         let Some(decided) = self.open().remove(&permit.seq()) else {
             return Ok(());
         };
-        let mut fields = serde_json::json!({
-            "operation_id": operation_id_text(&decided.operation_id),
-            "scope_entry": decided.scope_entry,
-        });
+        let mut fields = decided.fields();
         if state == "refused" {
-            fields["code"] = CODE_RUN_NOT_LIVE.into();
+            fields["code"] = reason.unwrap_or(CODE_RUN_NOT_LIVE).into();
         }
-        self.row(permit.seq(), state, fields)
+        let said = self.say(permit.seq(), state, fields);
+        // A reply that came whole, in a form the meter cannot read, is an answer too.
+        let answered = matches!(end, StreamEnd::Complete | StreamEnd::Encoded);
+        if !answered && self.charge(decided.turn) == Allowance::Last {
+            self.say_exhausted(decided.task)?;
+        }
+        said
     }
 
-    fn refused(&self, seq: Option<u64>, reason: &'static str, status: u16) -> io::Result<()> {
+    fn refused(
+        &self,
+        seq: Option<u64>,
+        arrival: Arrival,
+        reason: &'static str,
+        status: u16,
+    ) -> io::Result<()> {
         // A refusal before the gate still gets a Host sequence of its own.
         let seq = seq.unwrap_or_else(|| self.seq());
-        let decided = self.open().remove(&seq);
-        let mut fields = serde_json::json!({ "code": reason, "status": status });
-        if let Some(decided) = decided {
-            fields["operation_id"] = operation_id_text(&decided.operation_id).into();
-            fields["scope_entry"] = decided.scope_entry.into();
+        let Some(decided) = self.open().remove(&seq) else {
+            // Refused before the gate opened anything for it: a row only within the bound.
+            let reason = match self.charge(arrival.turn) {
+                Allowance::Within => reason,
+                Allowance::Last => CODE_REFUSALS_EXHAUSTED,
+                Allowance::Spent => return Ok(()),
+            };
+            let mut fields = serde_json::json!({ "code": reason, "status": status });
+            if let Some(task) = attempt_of(arrival) {
+                task.name(&mut fields);
+            }
+            return self.say(seq, "refused", fields);
+        };
+        let mut fields = decided.fields();
+        fields["code"] = reason.into();
+        fields["status"] = status.into();
+        let said = self.say(seq, "refused", fields);
+        if self.charge(decided.turn) == Allowance::Last {
+            self.say_exhausted(decided.task)?;
         }
-        self.row(seq, "refused", fields)
+        said
     }
 
     fn names_operation_to(&self, destination: &EgressDestination) -> bool {

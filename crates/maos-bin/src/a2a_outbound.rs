@@ -32,7 +32,7 @@
 //! bearer_file = "partner.token"                        # optional credential for SendMessage
 //! ```
 
-use crate::operator_door::{A2aCardVerdict, A2aOutboundPort, A2aVerdictSink};
+use crate::operator_door::{A2aCardRow, A2aCardVerdict, A2aOutboundPort, A2aVerdictSink};
 use maos_a2a_http::{
     parse_strict_json, signature_entries, signing_payload, valid_id as peer_valid_id,
     verify_card_by, JwsError, TaskState, TrustedKey,
@@ -385,17 +385,15 @@ impl A2aOutbound {
     /// Returns the interface URL and the verifying `kid`.
     // maos-control: a2a_card_admit
     fn verified_interface(&self, peer: &OutboundPeer) -> Result<(String, String), Refusal> {
-        let record = |kid: Option<String>, code: &'static str, changed: Option<String>| {
-            (self.sink)(&A2aCardVerdict {
+        let verdict = |kid: Option<String>, code: &'static str| {
+            (self.sink)(&A2aCardRow::Verdict(A2aCardVerdict {
                 peer: peer.name.clone(),
                 kid,
                 verdict: code,
-                changed_card_sha256: changed,
-            })
+            }))
             .then_some(())
             .ok_or(Refusal::Card("card_verdict_not_recorded"))
         };
-        let verdict = |kid: Option<String>, code: &'static str| record(kid, code, None);
         let refused = |kid: Option<String>, code: &'static str| match verdict(kid, code) {
             Ok(()) => Refusal::Card(code),
             Err(not_recorded) => not_recorded,
@@ -460,7 +458,7 @@ impl A2aOutbound {
             return Err(refused(Some(kid), "card_origin_mismatch"));
         }
         // The floor is raised durably here, before the row that says `verified`.
-        let changed = match admit(
+        let admitted = admit(
             &self.floors,
             &Verified {
                 peer: &peer.name,
@@ -471,11 +469,18 @@ impl A2aOutbound {
                 card_version: peer.card_version.as_deref(),
             },
             now,
-        ) {
-            Ok(changed) => changed,
-            Err(code) => return Err(refused(Some(kid), code)),
-        };
-        record(Some(kid.clone()), "verified", changed)?;
+            |card_sha256| {
+                (self.sink)(&A2aCardRow::Change {
+                    peer: peer.name.clone(),
+                    kid: kid.clone(),
+                    card_sha256,
+                })
+            },
+        );
+        if let Err(code) = admitted {
+            return Err(refused(Some(kid), code));
+        }
+        verdict(Some(kid.clone()), "verified")?;
         Ok((interface.to_owned(), kid))
     }
 
