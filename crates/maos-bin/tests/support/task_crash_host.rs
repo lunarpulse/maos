@@ -72,6 +72,33 @@ pub(crate) struct Cast {
     pub(crate) native: bool,
 }
 
+/// The signal masks of `pid` and, per thread, its name, state and kernel wait channel; empty without `/proc`.
+fn thread_states(pid: u32) -> String {
+    let read = |path: String| std::fs::read_to_string(path).unwrap_or_default();
+    let mut lines: Vec<String> = read(format!("/proc/{pid}/status"))
+        .lines()
+        .filter(|line| line.starts_with("Sig") || line.starts_with("ShdPnd"))
+        .map(str::to_owned)
+        .collect();
+    if let Ok(tasks) = std::fs::read_dir(format!("/proc/{pid}/task")) {
+        for task in tasks.flatten() {
+            let tid = task.file_name().to_string_lossy().into_owned();
+            let at = format!("/proc/{pid}/task/{tid}");
+            let stat = read(format!("{at}/stat"));
+            let state = stat
+                .rsplit_once(") ")
+                .and_then(|(_, rest)| rest.split(' ').next())
+                .unwrap_or("?");
+            lines.push(format!(
+                "thread {tid} {} {state} wchan={}",
+                read(format!("{at}/comm")).trim_end(),
+                read(format!("{at}/wchan")),
+            ));
+        }
+    }
+    lines.join("\n")
+}
+
 pub(crate) fn cast_text(pins: &std::path::Path, cast: Cast) -> String {
     let mut text = format!(
         "[host]\ninference_mode = 'replay'\npublisher_pins_file = '{}'\n",
@@ -428,13 +455,27 @@ impl Host {
         }
     }
 
+    /// Send `signal` and wait for the Host to exit. A Host still running after [`WAIT`] is killed and reported with
+    /// what its threads were doing, so a shutdown hang fails its case instead of running into the CI job limit.
     pub(crate) fn stop(&mut self, signal: &str) {
         let mut child = self.child.take().expect("a running host");
         Command::new("kill")
             .args([signal, &child.id().to_string()])
             .status()
             .unwrap();
-        let _ = child.wait();
+        let until = Instant::now() + WAIT;
+        while child.try_wait().expect("the host's status").is_none() {
+            if Instant::now() >= until {
+                let threads = thread_states(child.id());
+                let _ = child.kill();
+                let _ = child.wait();
+                panic!(
+                    "maos serve did not exit within {WAIT:?} of {signal}\n{threads}\n{}",
+                    self.stderr()
+                );
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
     }
 
     /// The host's descendant `maos-wasm-runner` processes (the Spirit sessions).
