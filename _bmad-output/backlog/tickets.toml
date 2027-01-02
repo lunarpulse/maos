@@ -65,3 +65,16 @@ references = ["retrospective — _bmad-output/initiative-proven-composable-host/
 notes = ["From the A2 review of 2027-01-01, by reading only.", "B2 must be fixed before the next measurement with that harness (backlog entry 2)."]
 refine = true
 plan_checkpoint = true
+
+[[entry]]
+id = 10
+type = "story"
+title = "The guest import paths found by the review of Story 38.8 send once, end with the Host and agree with preflight"
+description = "Found by the independent review of PR #125 and not fixed in it. (1) The MCP streamable transport sends `tools/call` again after a protocol 400 or 404, a rule meant for the read path. (2) A call a turn gave up keeps the audit sender, so a hung provider or tool delays the shutdown drain to its 5 s bound. (3) `maos preflight` does not apply the `ALLOW_PRIVATE` endpoint policy that boot applies to `[host.foreign_tools]` servers. Older behaviour the same review met: every import token stays in the capability registry because the expiry sweep has no production caller; one MCP session per server is shared by all Spirits; the kernel's `InferenceCall` and `McpCall` rows carry the prompt and the arguments."
+verify = "A stub MCP server that answers 404 to a `tools/call` receives it once. A Host stopped while a provider is hung drains the audit log inside the bound without the timeout line. `maos preflight` and boot refuse the same tool server endpoint. For each older behaviour, a recorded decision or its own entry."
+hitl = false
+risk = "high"
+references = ["story — _bmad-output/initiative-proven-composable-host/tickets/epic-38-host-foreign-agents/tickets/story-give-wasm-guests-mediated-inference-and-free-tool-imports-wi.md"]
+notes = ["From the independent read-only review of 2027-01-02, by reading only: none of the points was run."]
+refine = true
+plan_checkpoint = true

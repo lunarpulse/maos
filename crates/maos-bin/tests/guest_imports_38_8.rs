@@ -54,13 +54,27 @@ impl Arrivals {
 
 type Log = Arc<maos_kernel_core::iac::TransparencyLogAdapter>;
 
+type AtCheck = Arc<std::sync::OnceLock<Box<dyn Fn() + Send + Sync>>>;
+
 struct StubProvider {
+    /// Runs when the driver is asked to judge a request, which is before it leaves.
+    at_check: AtCheck,
     log: Log,
     seen: Arc<Arrivals>,
     answer: Answer,
 }
 
 impl Provider for StubProvider {
+    fn check_intent(&self, req: &InferenceRequest) -> Result<(), ProviderError> {
+        if let Some(run) = self.at_check.get() {
+            run();
+        }
+        match req.options.model_id.as_deref() {
+            Some("pinned-away") => Err(ProviderError::ModelPinRefused),
+            _ => Ok(()),
+        }
+    }
+
     fn complete(&self, req: &InferenceRequest) -> Result<InferenceResponse, ProviderError> {
         self.seen.0.lock().unwrap().push(states(&self.log));
         match self.answer {
@@ -192,7 +206,7 @@ send = ["spirit:peer"]
 }
 
 const BOTH: &str = r#"[capabilities.required.inference]
-models = ["stub/m", "stub/free-of-price"]
+models = ["stub/m", "stub/free-of-price", "stub/pinned-away"]
 [capabilities.required.tool_call]
 tools = ["echo"]
 "#;
@@ -218,6 +232,7 @@ fn policy(limit: Option<u64>) -> Arc<BudgetPolicy> {
 }
 
 struct Rig {
+    at_check: AtCheck,
     world: World,
     imports: Arc<HostImports>,
     provider: Arc<Arrivals>,
@@ -253,10 +268,12 @@ impl Rig {
             control
         });
         let (provider, tool) = (Arc::<Arrivals>::default(), Arc::<Arrivals>::default());
+        let at_check = AtCheck::default();
         let imports = Arc::new(HostImports {
             drivers: BTreeMap::from([(
                 "stub".to_owned(),
                 Arc::new(StubProvider {
+                    at_check: Arc::clone(&at_check),
                     log: Arc::clone(&world.tl),
                     seen: Arc::clone(&provider),
                     answer,
@@ -286,6 +303,7 @@ impl Rig {
         let path = world.write("agent.toml", &text);
         let session = world.start(&path).await;
         Self {
+            at_check,
             declared: gate_manifest(&text, &|_| false).unwrap().models,
             pid: session.pid,
             session,
@@ -969,4 +987,105 @@ async fn an_unbudgeted_guest_starts_only_under_the_default_switch() {
         }
         world.finish().await;
     }
+}
+
+/// A halt raised after the call was allowed and before it left still wins, and the reservation is given back.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_halt_raised_before_the_departure_stops_the_call() {
+    use maos_domain::frame::EpistemicHaltPayload;
+    use maos_domain::halt::{HaltId, HaltState};
+    let rig = Rig::new(Some(policy(Some(1_000))), Answer::Reply).await;
+    let (halts, pid) = (Arc::clone(&rig.world.halt), rig.pid);
+    assert!(rig
+        .at_check
+        .set(Box::new(move || {
+            // Asked more than once for one call: one halt.
+            let _ = halts.insert_pending_with_metadata(
+                HaltId::new("halt-late").unwrap(),
+                HaltState::PendingResolution,
+                maos_kernel_core::halt::PendingHaltMetadata {
+                    spirit_pid: pid,
+                    spirit_id: GUEST.into(),
+                    payload: EpistemicHaltPayload {
+                        halt_id: "halt-late".into(),
+                        tag: "test".into(),
+                        value: 0.0,
+                        threshold: None,
+                        policy_id: String::new(),
+                        derived_from: String::new(),
+                    },
+                    fired_ns: 0,
+                },
+            );
+        }))
+        .is_ok());
+    assert_eq!(rig.ask(&infer("m", 1000)), Err(ImportError::Halted));
+    assert_eq!(rig.arrived(), 0);
+    assert_eq!(states(&rig.world.tl), ["decided", "refused"]);
+    assert_eq!(rig.attempts(), [("settled".to_owned(), 0)]);
+    rig.finish().await;
+}
+
+/// What the driver refuses by itself is not logged as sent.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_request_the_driver_refuses_is_not_recorded_as_sent() {
+    // With a budget policy the guard asks the driver before it reserves, so this is the unmetered path.
+    let rig = Rig::new(None, Answer::Reply).await;
+    assert_eq!(
+        rig.ask(&infer("pinned-away", 5)),
+        Err(ImportError::Failed("model_pin_refused".into()))
+    );
+    assert_eq!(states(&rig.world.tl), ["decided", "refused"]);
+    assert_eq!(rig.arrived(), 0);
+    rig.finish().await;
+}
+
+/// An unload does not wait for a provider that takes its time.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_unload_ends_a_session_that_waits_for_a_provider() {
+    let mut rig = Rig::new(None, Answer::Slow(8_000)).await;
+    rig.world.send(GUEST, "infer a stub m 5 hi").await;
+    let until = std::time::Instant::now() + Duration::from_secs(20);
+    while rig.provider.count() == 0 {
+        assert!(std::time::Instant::now() < until, "the call never left");
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    rig.world.supervisor.stop_binding(rig.pid);
+    tokio::time::timeout(Duration::from_secs(4), &mut rig.session.session)
+        .await
+        .expect("the session ends while the provider is still busy")
+        .unwrap()
+        .ok();
+    assert_eq!(states(&rig.world.tl).last().unwrap(), "ambiguous");
+    rig.world.finish().await;
+}
+
+/// A cassette that is only present leaves the router's drivers live: a guest gets none of them.
+#[test]
+fn a_guest_gets_no_driver_under_a_cassette_that_is_only_present() {
+    use maos_bin::inference_mode::ResolvedInferenceMode as Mode;
+    let dir = tempfile::tempdir().unwrap();
+    let log = maos_kernel_core::iac::TransparencyLogAdapter::open(&dir.path().join("t.sqlite"), 1)
+        .unwrap();
+    let drivers = BTreeMap::from([(
+        "stub".to_owned(),
+        Arc::new(StubProvider {
+            at_check: AtCheck::default(),
+            log: Arc::new(log),
+            seen: Arc::default(),
+            answer: Answer::Reply,
+        }) as Arc<dyn Provider>,
+    )]);
+    let offered = |explicit| {
+        maos_bin::guest_imports::import_drivers(
+            &Mode::Replay {
+                cassette: "c.json".into(),
+                strict: false,
+                explicit,
+            },
+            &drivers,
+        )
+        .len()
+    };
+    assert_eq!((offered(false), offered(true)), (0, 1));
 }

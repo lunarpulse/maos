@@ -45,6 +45,7 @@ use crate::budget_control::{BudgetControl, GuardedProvider, ImportRefusal};
 use crate::enterprise_identity::EnterpriseRuntime;
 use crate::enterprise_pdp_runtime::EnterprisePdpRuntime;
 use crate::foreign::config::ForeignGrants;
+use crate::inference_mode::ResolvedInferenceMode;
 use crate::recall_mediation::ProtocolViolation;
 use crate::worker_spawn::issue_enterprise_governed_capability;
 
@@ -82,6 +83,21 @@ pub struct HostImports {
     pub seq: AtomicU64,
     /// Calls that have not returned.
     pub in_flight: Arc<AtomicUsize>,
+}
+
+/// The drivers a guest's inference may use: those the Host routes to, and none when it only has a replay cassette by
+/// its presence (no mode named, no `--live`), where the router's drivers are still the live ones.
+#[must_use]
+pub fn import_drivers(
+    mode: &ResolvedInferenceMode,
+    drivers: &BTreeMap<String, Arc<dyn Provider>>,
+) -> BTreeMap<String, Arc<dyn Provider>> {
+    match mode {
+        ResolvedInferenceMode::Replay {
+            explicit: false, ..
+        } => BTreeMap::new(),
+        _ => drivers.clone(),
+    }
 }
 
 /// The session a call arrived in.
@@ -126,10 +142,11 @@ impl Operation {
     }
 }
 
-/// The moment a call leaves: once, after its row is written, and never after the session gave it up.
+/// The moment a call leaves: once, after its row is written, never after the session gave it up and never past a halt.
 struct Departure {
     operation: Operation,
     state: AtomicU8,
+    halts: Arc<HaltRegistry>,
 }
 
 const WAITING: u8 = 0;
@@ -138,12 +155,15 @@ const UNLOGGED: u8 = 2;
 const GIVEN_UP: u8 = 3;
 /// Its `dispatched` row is being written: it is neither waiting nor gone.
 const LEAVING: u8 = 4;
+/// A halt was raised before it left.
+const HALTED: u8 = 5;
 
 impl Departure {
-    fn of(operation: &Operation) -> Arc<Self> {
+    fn of(operation: &Operation, halts: &Arc<HaltRegistry>) -> Arc<Self> {
         Arc::new(Self {
             operation: operation.clone(),
             state: AtomicU8::new(WAITING),
+            halts: Arc::clone(halts),
         })
     }
 
@@ -155,6 +175,11 @@ impl Departure {
 
     fn leave(&self) -> bool {
         if !self.step(LEAVING) {
+            return false;
+        }
+        // Judged again here: the approval, the rows and the reservation take time.
+        if halted(&self.halts, self.operation.pid) {
+            self.state.store(HALTED, Ordering::Release);
             return false;
         }
         let logged = self
@@ -186,6 +211,8 @@ impl Provider for Departing<dyn Provider> {
         &self,
         req: &InferenceRequest,
     ) -> Result<maos_domain::ports::inference::InferenceResponse, ProviderError> {
+        // What the driver refuses by itself never leaves, so nothing may say that it did.
+        self.inner.check_intent(req)?;
         if !self.departure.leave() {
             return Err(ProviderError::Unconfigured);
         }
@@ -305,7 +332,7 @@ impl HostImports {
                         )
                     });
                 let token = decide(&operation, decided, judged)?;
-                let departure = Departure::of(&operation);
+                let departure = Departure::of(&operation, &self.halts);
                 let work = self.inference(
                     token.clone(),
                     provider,
@@ -335,7 +362,7 @@ impl HostImports {
                         self.authorize(caller, scope).map(|token| (ready, token))
                     });
                 let (ready, token) = decide(&operation, decided, judged)?;
-                let departure = Departure::of(&operation);
+                let departure = Departure::of(&operation, &self.halts);
                 let work = self.tool(token.clone(), ready, Arc::clone(&departure))?;
                 self.perform(caller, &operation, &departure, &token, work)
             }
@@ -458,12 +485,7 @@ impl HostImports {
         if decision == PolicyDecision::Deny {
             return Err(ImportError::CapabilityDenied);
         }
-        let halted = self
-            .halts
-            .drain_for_spirit_dry_run(caller.pid)
-            .iter()
-            .any(|(_, state)| *state == HaltState::PendingResolution);
-        if halted {
+        if halted(&self.halts, caller.pid) {
             return Err(ImportError::Halted);
         }
         issue_enterprise_governed_capability(
@@ -542,6 +564,9 @@ impl HostImports {
             // The guard prices the attempt against the model that answered.
             .with_model_observation(Arc::default());
             let result = port.complete(request);
+            if departure.is(HALTED) {
+                return Ended::Refused(ImportError::Halted);
+            }
             if departure.is(UNLOGGED) {
                 return Ended::Refused(ImportError::LogUnavailable);
             }
@@ -614,6 +639,9 @@ impl HostImports {
         );
         Ok(Box::new(move || {
             let result = adapter.call(&token, &ready.server, &ready.tool, ready.arguments);
+            if departure.is(HALTED) {
+                return Ended::Refused(ImportError::Halted);
+            }
             if departure.is(UNLOGGED) {
                 return Ended::Refused(ImportError::LogUnavailable);
             }
@@ -690,6 +718,8 @@ impl HostImports {
                     Err(RecvTimeoutError::Disconnected) => {
                         break if departure.give_up() {
                             Ended::Refused(ImportError::Stopped)
+                        } else if departure.is(HALTED) {
+                            Ended::Refused(ImportError::Halted)
                         } else if departure.is(UNLOGGED) {
                             Ended::Refused(ImportError::LogUnavailable)
                         } else {
@@ -736,6 +766,13 @@ impl HostImports {
             }
         }
     }
+}
+
+fn halted(halts: &HaltRegistry, pid: u32) -> bool {
+    halts
+        .drain_for_spirit_dry_run(pid)
+        .iter()
+        .any(|(_, state)| *state == HaltState::PendingResolution)
 }
 
 type Work = Box<dyn FnOnce() -> Ended + Send>;

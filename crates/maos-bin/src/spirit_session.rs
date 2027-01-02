@@ -2308,6 +2308,8 @@ async fn run_session(
                                 let wall = wall_of(deadline, &pending);
                                 serve_import(&deps, admitted.pid, &import_run, &models, &bytes, &|| {
                                     deps.supervisor.is_stopping()
+                                        // An unload, or any other stop of this binding.
+                                        || !live.binding.core().is_running()
                                         || wall.is_some_and(|wall| Instant::now() >= wall)
                                 })
                                 }

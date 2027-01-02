@@ -583,7 +583,8 @@ An inference request names its output limit. With a budget policy loaded, a mode
 `unpriced`, and a budgeted Spirit is refused `budget_exhausted` when the call's worst-case cost does not fit in what is
 left. With no budget policy the calls are unmetered. A tool that is not classified free refuses the Spirit at admission
 (`tool_unpriced`), as does one with no server (`tool_unserved`). `maos run` reads no Host file, so it offers no tools.
-Where policy asks for approval the call answers `approval-denied`, and the Spirit may ask once more after a yes. A call
+Where policy asks for approval the call answers `approval-denied`, and the Spirit may ask once more after a yes. A yes
+covers the next call of that tool, or to that provider, whatever its prompt or arguments. A call
 that left and whose outcome is unknown answers `ambiguous` and is never sent again.
 
 The limits are fixed:
@@ -595,6 +596,8 @@ The limits are fixed:
   counts until the provider or tool returns, and the provider transport sets no time limit of its own.
 - The providers take one text. A single user message is sent as it is; a longer exchange is sent as a JSON array of
   `role` and `content`.
+- A Host that holds a replay cassette only by its presence (`MAOS_REPLAY_CASSETTE` with no inference mode and no
+  `--live`) serves no guest inference (`provider_unconfigured`).
 
 A hot swap is refused `swap_capability_widened` when the successor lists a model or tool that the running Spirit does
 not.

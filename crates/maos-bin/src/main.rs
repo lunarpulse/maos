@@ -4830,7 +4830,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // billable path outside the bound).
     // Story 38.8 — a WASM guest's inference is guarded per attempt, over the same drivers.
     #[cfg(feature = "wasm-host")]
-    let import_drivers = providers_map.clone();
+    let import_drivers = maos_bin::guest_imports::import_drivers(&inference_mode, &providers_map);
     if let Some(control) = &budget_control {
         maos_bin::budget_control::guard_providers(&mut providers_map, control);
     }
