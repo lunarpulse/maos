@@ -9,14 +9,33 @@ use serde::Deserialize;
 /// `foreign_agents`: whether the two foreign forms are admitted at all. Absent: they are refused.
 pub const AGENTS_ENV: &str = "MAOS_FOREIGN_AGENTS";
 
+/// Whether the running Host admits foreign agents.
+#[must_use]
+pub fn agents_on() -> bool {
+    std::env::var(AGENTS_ENV).is_ok_and(|value| value == "true")
+}
+
 /// `foreign_acp_permission`: how a foreign agent's permission requests are answered. Absent: `reject`.
 pub const ACP_PERMISSION_ENV: &str = "MAOS_FOREIGN_ACP_PERMISSION";
+
+/// `foreign_operation_id_header`: whether a declared loopback endpoint is told the Host's operation id. Absent: no.
+pub const OPERATION_ID_HEADER_ENV: &str = "MAOS_FOREIGN_OPERATION_ID_HEADER";
+
+/// # Errors
+/// A set value other than `true`.
+pub fn operation_id_header() -> Result<bool, &'static str> {
+    match std::env::var_os(OPERATION_ID_HEADER_ENV) {
+        None => Ok(false),
+        Some(value) if value == "true" => Ok(true),
+        Some(_) => Err("takes only true"),
+    }
+}
 
 /// The key's value.
 ///
 /// # Errors
 /// Anything but `reject`, `allow_once` or `ask`.
-#[cfg(all(feature = "network", unix))]
+#[cfg(feature = "network")]
 pub fn parse_acp_permission(value: &str) -> Result<maos_acp::client::Policy, &'static str> {
     use maos_acp::client::Policy;
     match value {
@@ -24,6 +43,19 @@ pub fn parse_acp_permission(value: &str) -> Result<maos_acp::client::Policy, &'s
         "allow_once" => Ok(Policy::AllowOnce),
         "ask" => Ok(Policy::Ask),
         _ => Err("takes reject, allow_once or ask"),
+    }
+}
+
+/// The running Host's permission policy.
+///
+/// # Errors
+/// A set value that is no policy.
+#[cfg(feature = "network")]
+pub fn acp_permission() -> Result<maos_acp::client::Policy, &'static str> {
+    match std::env::var(ACP_PERMISSION_ENV) {
+        Ok(value) => parse_acp_permission(&value),
+        Err(std::env::VarError::NotPresent) => Ok(maos_acp::client::Policy::Reject),
+        Err(std::env::VarError::NotUnicode(_)) => Err("is not text"),
     }
 }
 

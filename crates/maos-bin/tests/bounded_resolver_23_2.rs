@@ -15,7 +15,9 @@ use maos_bin::bounded_resolver::{
 };
 use maos_domain::outbound::{ResolveFailed, ResolveHost};
 
-const DEADLINE: Duration = Duration::from_millis(50);
+/// Long enough for the worker thread to pick a job up on a loaded runner. A job that is not started within the
+/// deadline is skipped, so a shorter one lets the hung-lookup tests wait for a lookup that never begins.
+const DEADLINE: Duration = Duration::from_secs(1);
 const GATE_SAFETY: Duration = Duration::from_secs(30);
 
 fn ip(index: usize) -> IpAddr {

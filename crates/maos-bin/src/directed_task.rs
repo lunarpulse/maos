@@ -26,7 +26,7 @@ mod acceptance;
 mod erasure;
 mod outside;
 mod recovery;
-pub use outside::{HistoryUnreadable, Outside, OutsideError, SpiritHold};
+pub use outside::{HistoryUnreadable, Outside, OutsideError};
 
 pub use acceptance::Reconciled;
 pub use erasure::{erase_offline, ErasureReport};
@@ -116,8 +116,8 @@ pub struct TaskLimits {
     /// Story 39.5 — queued and running `mcp` tasks per caller, and across the Host.
     pub mcp_caller: usize,
     pub mcp_host: usize,
-    // The per-Spirit room of `a2a` tasks is not a field: it is half of `per_spirit` (no
-    // floor), see `TaskLimits::a2a_spirit_room`, so the rest of an exposed Spirit's queue is
+    // The per-Spirit room of tasks from outside (`a2a` and `mcp` together) is not a field: it is half of `per_spirit` (no
+    // floor), see `TaskLimits::outside_spirit_room`, so the rest of an exposed Spirit's queue is
     // always the operator door's (D-23-5-22 A).
 }
 
@@ -136,12 +136,11 @@ impl Default for TaskLimits {
 }
 
 impl TaskLimits {
-    /// Queued and running `a2a` tasks one Spirit may hold: half of `per_spirit`, rounded
-    /// down, with no floor (16 under the defaults). Peers together can never take the other
-    /// half, so a full `a2a` room never makes the operator's own `ask` answer `QueueFull`.
-    /// A `per_spirit` of 0 or 1 gives a room of 0: no peer task is admitted (`QueueFull`,
-    /// scope `a2a_spirit`) and the door keeps the slot.
-    pub fn a2a_spirit_room(&self) -> usize {
+    /// Queued and running tasks of outside callers, `a2a` and `mcp` together, one Spirit may hold: half of
+    /// `per_spirit`, rounded down, with no floor (16 under the defaults). They can never take the other half, so a
+    /// full room never makes the operator's own `ask` answer `QueueFull`. A `per_spirit` of 0 or 1 gives a room of
+    /// 0: no outside task is admitted (`QueueFull`, scope `a2a_spirit` or `mcp_spirit`) and the door keeps the slot.
+    pub fn outside_spirit_room(&self) -> usize {
         self.per_spirit / 2
     }
 
@@ -155,7 +154,7 @@ impl TaskLimits {
         Limits {
             spirit_queued: count(self.per_spirit),
             host_active: count(self.host),
-            peer_spirit_active: outside.and_then(|_| count(self.a2a_spirit_room())),
+            peer_spirit_active: outside.and_then(|_| count(self.outside_spirit_room())),
             peer_active: outside.and_then(|(actor, _)| count(actor)),
             peer_host_active: outside.and_then(|(_, host)| count(host)),
         }
@@ -502,9 +501,13 @@ pub trait TaskHost: Send + Sync {
     fn halt_pending_since(&self, _halt_id: &str) -> Option<u64> {
         None
     }
-    /// The pending halt or approval of `spirit_id`, which its queued and running tasks wait behind.
-    fn spirit_hold(&self, _spirit_id: &str) -> Option<outside::SpiritHold> {
+    /// Since when `spirit_id` has had a pending halt. That alone makes no task wait.
+    fn pending_halt(&self, _spirit_id: &str) -> Option<u64> {
         None
+    }
+    /// Whether an operation of `spirit_id` waits for the operator's approval; its turn then waits with it.
+    fn approval_pending(&self, _spirit_id: &str) -> bool {
+        false
     }
     fn halt_decision(&self, _halt_id: &str) -> Option<&'static str> {
         None
@@ -1442,9 +1445,7 @@ impl DirectedTasks {
         peer: &str,
         task_id: &str,
     ) -> Result<Option<TaskRecord>, StoreError> {
-        Ok(self
-            .get(task_id)?
-            .filter(|record| record.origin == ORIGIN_A2A && record.actor == peer))
+        self.get_owned(ORIGIN_A2A, peer, task_id)
     }
 
     /// Story 39.7 — one task, only if it is an `mcp` task of `caller`, read by (origin, actor) as
@@ -1457,9 +1458,23 @@ impl DirectedTasks {
         caller: &str,
         task_id: &str,
     ) -> Result<Option<TaskRecord>, StoreError> {
-        Ok(self
-            .get(task_id)?
-            .filter(|record| record.origin == ORIGIN_MCP && record.actor == caller))
+        self.get_owned(ORIGIN_MCP, caller, task_id)
+    }
+
+    /// The owner is checked before the result is opened: a stranger's task whose result does not open answers as one
+    /// that was never there.
+    fn get_owned(
+        &self,
+        origin: &str,
+        actor: &str,
+        task_id: &str,
+    ) -> Result<Option<TaskRecord>, StoreError> {
+        let store = self.store()?;
+        store
+            .task(task_id)?
+            .filter(|view| view.origin == origin && view.actor == actor)
+            .map(|view| self.record(store, &view))
+            .transpose()
     }
 
     /// `peer`'s own `a2a` tasks, newest first (end time, else accept time, then id).
@@ -2691,10 +2706,9 @@ impl TaskHost for KernelTaskHost {
         })
     }
 
-    fn spirit_hold(&self, spirit_id: &str) -> Option<outside::SpiritHold> {
+    fn pending_halt(&self, spirit_id: &str) -> Option<u64> {
         let pid = self.scheduler.resolve_pid(spirit_id)?;
-        let halted = self
-            .halt_registry
+        self.halt_registry
             .halt_metadata_for_spirit(pid, 0)
             .into_iter()
             .filter(|(id, _)| {
@@ -2702,24 +2716,20 @@ impl TaskHost for KernelTaskHost {
                     == Some(maos_domain::halt::HaltState::PendingResolution)
             })
             .map(|(_, metadata)| metadata.fired_ns)
-            .min();
-        if let Some(since_ns) = halted {
-            return Some(outside::SpiritHold {
-                block: maos_reach::Block::Halt,
-                since_ns: Some(since_ns),
-            });
-        }
+            .min()
+    }
+
+    fn approval_pending(&self, spirit_id: &str) -> bool {
+        let Some(approvals) = self.approvals.get() else {
+            return false;
+        };
         let target = format!("spirit:{spirit_id}");
-        let waiting = match self.approvals.get()?.pending() {
+        match approvals.pending() {
             Ok(pending) => pending.iter().any(|approval| approval.target == target),
             Err(error) => {
                 eprintln!("maos: the pending approvals could not be read ({error})");
                 false
             }
-        };
-        waiting.then_some(outside::SpiritHold {
-            block: maos_reach::Block::Approval,
-            since_ns: None,
-        })
+        }
     }
 }

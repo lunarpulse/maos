@@ -538,6 +538,9 @@ pub struct UninstallOutcome {
 /// under the D-19-2-14 C fallback).
 pub type WorkerFreezeHook =
     Arc<dyn Fn(u32, bool) -> Option<Result<(), &'static str>> + Send + Sync>;
+/// Story 38.9 — stop the foreign run of an unloaded pid: `None` when it had none, else whether its container is
+/// confirmed gone.
+pub type ForeignStop = Arc<dyn Fn(u32) -> Option<bool> + Send + Sync>;
 /// Story 19-2 (D-19-2-16 A leg 3) — stop the Worker whose binding recorded
 /// this spawn token; returns its spirit id, `None` when none did.
 pub type WorkerRevokeStopHook =
@@ -663,6 +666,8 @@ struct DoorInner {
     spirit_locks: SpiritCommandLocks,
     command_tasks: Mutex<Vec<tokio::task::JoinHandle<()>>>,
     post_unload_stop: Mutex<Option<Arc<dyn Fn(u32) + Send + Sync>>>,
+    /// Stops the foreign run of an unloaded pid: `None` when it had none, else whether its container is gone.
+    foreign_stop: std::sync::OnceLock<ForeignStop>,
     worker_freeze: Mutex<Option<WorkerFreezeHook>>,
     worker_revoke_stop: Mutex<Option<WorkerRevokeStopHook>>,
     forget_pump: Mutex<Option<std::sync::Weak<crate::hook_pump::HookPump>>>,
@@ -907,6 +912,7 @@ impl OperatorDoor {
             spirit_locks: SpiritCommandLocks::default(),
             command_tasks: Mutex::new(Vec::new()),
             post_unload_stop: Mutex::new(None),
+            foreign_stop: std::sync::OnceLock::new(),
             worker_freeze: Mutex::new(None),
             worker_revoke_stop: Mutex::new(None),
             forget_pump: Mutex::default(),
@@ -1062,6 +1068,10 @@ impl OperatorDoor {
     pub fn output_markers(&self) -> Arc<maos_kernel_core::halt::OutputMarkerRegistry> {
         Arc::clone(&self.0.output_markers)
     }
+    /// Install what stops the foreign run of an unloaded Spirit (Story 38.9): the unload answers after it.
+    pub fn set_foreign_stop(&self, stop: ForeignStop) {
+        let _ = self.0.foreign_stop.set(stop);
+    }
     /// Install the root's idempotent post-unload binding stop.
     pub fn set_post_unload_stop(&self, stop: Arc<dyn Fn(u32) + Send + Sync>) {
         *self
@@ -1105,7 +1115,8 @@ impl DoorInner {
     /// AC4.6: stop the unloaded Worker's binding through the root registry,
     /// whatever the hook did. The bounded CID teardown is blocking runtime I/O,
     /// so it runs off the async worker and completes before the response.
-    async fn stop_worker_after_unload(&self, pid: u32) {
+    /// `false`: a foreign run of the Spirit is stopped but its container is not confirmed gone.
+    async fn stop_worker_after_unload(&self, pid: u32) -> bool {
         let stop = self
             .post_unload_stop
             .lock()
@@ -1113,6 +1124,21 @@ impl DoorInner {
             .clone();
         if let Some(stop) = stop {
             let _ = tokio::task::spawn_blocking(move || stop(pid)).await;
+        }
+        match self.foreign_stop.get().cloned() {
+            Some(stop) => tokio::task::spawn_blocking(move || stop(pid))
+                .await
+                .is_ok_and(|gone| gone != Some(false)),
+            None => true,
+        }
+    }
+
+    fn foreign_unconfirmed(spirit_id: &str) -> OperatorOutcome {
+        OperatorOutcome::Failed {
+            code: "foreign_container_unconfirmed".into(),
+            detail: format!(
+                "spirit '{spirit_id}' is unloaded and may send nothing, but its container is not confirmed gone"
+            ),
         }
     }
     /// Story 19-2 (D-19-2-14 A) — the root's Worker freeze/thaw, off the
@@ -1632,8 +1658,9 @@ impl DoorInner {
                 }
             }
         }
+        let mut foreign_gone = true;
         if verb == "unload" {
-            self.stop_worker_after_unload(pid).await;
+            foreign_gone = self.stop_worker_after_unload(pid).await;
         }
         if let Err(error) = transitioned {
             return match &error {
@@ -1686,6 +1713,10 @@ impl DoorInner {
                 code: "approval_log_failed".into(),
                 detail: error.to_string(),
             };
+        }
+
+        if !foreign_gone {
+            return Self::foreign_unconfirmed(spirit_id);
         }
 
         let lifecycle_state = self
@@ -2348,7 +2379,7 @@ impl DoorInner {
             .then(|| self.private_ops.hold_hosted_sessions())
             .flatten();
         let unloaded = self.scheduler.unload(pid).await;
-        self.stop_worker_after_unload(pid).await;
+        let foreign_gone = self.stop_worker_after_unload(pid).await;
         if let Err(error) = unloaded {
             return OperatorOutcome::Failed {
                 code: "unload_failed".into(),
@@ -2356,6 +2387,9 @@ impl DoorInner {
             };
         }
         self.private_ops.forget_promotion_set(spirit_id, pid);
+        if !foreign_gone {
+            return Self::foreign_unconfirmed(spirit_id);
+        }
         let target_origin = spawned.then_some(target_origin);
         let (outcome, journal, result) = match self
             .admit_and_start(
@@ -2621,7 +2655,7 @@ impl DoorInner {
             .map(|(id, _)| id.as_str().to_owned())
             .collect();
         let transitioned = self.scheduler.unload(pid).await;
-        self.stop_worker_after_unload(pid).await;
+        let foreign_gone = self.stop_worker_after_unload(pid).await;
         if let Err(error) = transitioned {
             return OperatorOutcome::Failed {
                 code: "unload_failed".into(),
@@ -2629,6 +2663,9 @@ impl DoorInner {
             };
         }
         self.private_ops.forget_promotion_set(spirit_id, pid);
+        if !foreign_gone {
+            return Self::foreign_unconfirmed(spirit_id);
+        }
         let halts_after = self
             .halt_registry
             .halt_metadata_for_spirit(pid, 0)
@@ -4818,12 +4855,23 @@ pub struct A2aCardVerdict {
     pub kid: Option<String>,
     /// A stable `[a-z0-9_]` code (`verified`, `card_signature_invalid`, ...).
     pub verdict: &'static str,
-    /// The digest of a verified card that differs from the stored one and did not raise the floor.
-    pub changed_card_sha256: Option<String>,
 }
 
-/// Where the outbound client reports one verdict per card fetch.
-pub type A2aVerdictSink = Arc<dyn Fn(&A2aCardVerdict) -> bool + Send + Sync>;
+/// One row of an outbound card fetch.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum A2aCardRow {
+    /// A verified card that is not the last one seen and did not raise the floor, by its digest.
+    Change {
+        peer: String,
+        kid: String,
+        card_sha256: String,
+    },
+    Verdict(A2aCardVerdict),
+}
+
+/// Where the outbound client writes its rows: one verdict per card fetch, and a change before it. `false` when the
+/// row could not be written.
+pub type A2aVerdictSink = Arc<dyn Fn(&A2aCardRow) -> bool + Send + Sync>;
 
 impl OperatorDoor {
     /// Story 23-5 — install the outbound A2A client (the `a2a/send` verb and its poll).
@@ -4925,24 +4973,26 @@ impl OperatorDoor {
     /// verdict codes are operator-configured or fixed; no card byte is journaled.
     pub fn a2a_verdict_sink(&self) -> A2aVerdictSink {
         let log = Arc::clone(&self.0.transparency_log);
-        Arc::new(move |verdict: &A2aCardVerdict| {
-            if let Some(card_sha256) = &verdict.changed_card_sha256 {
-                let change = serde_json::json!({
-                    "peer": verdict.peer,
-                    "kid": verdict.kid,
-                    "card_sha256": card_sha256,
-                });
-                if log
-                    .try_append_telemetry_event(
-                        "a2a.card_change",
-                        None,
-                        change.to_string().as_bytes(),
-                    )
-                    .is_err()
-                {
-                    return false;
+        Arc::new(move |row: &A2aCardRow| {
+            let verdict = match row {
+                A2aCardRow::Change {
+                    peer,
+                    kid,
+                    card_sha256,
+                } => {
+                    let change = serde_json::json!({
+                        "peer": peer, "kid": kid, "card_sha256": card_sha256,
+                    });
+                    return log
+                        .try_append_telemetry_event(
+                            "a2a.card_change",
+                            None,
+                            change.to_string().as_bytes(),
+                        )
+                        .is_ok();
                 }
-            }
+                A2aCardRow::Verdict(verdict) => verdict,
+            };
             #[derive(serde::Serialize)]
             struct Receipt<'a> {
                 peer: &'a str,

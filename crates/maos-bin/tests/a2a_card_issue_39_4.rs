@@ -1,6 +1,6 @@
 #![cfg(feature = "online-adapters")]
 
-//! Story 39.4 — every scenario of the frozen `reach-cards-issue-v1` against the Host's own card issuing: the form,
+//! Story 39.4 — every scenario of the frozen `reach-cards-issue-v2` against the Host's own card issuing: the form,
 //! the epoch and its store, and the staged key rotation. Each signed card also verifies under the pinned client.
 
 use std::collections::HashMap;
@@ -12,7 +12,7 @@ use serde_json::{json, Value};
 
 fn fixture(name: &str) -> Value {
     let path = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../maos-eval/fixtures/reach-cards-issue-v1")
+        .join("../maos-eval/fixtures/reach-cards-issue-v2")
         .join(name);
     serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap()
 }
@@ -299,9 +299,19 @@ fn a_card_with_a_staged_key_verifies_under_either_key() {
         .map(|name| serde_json::from_slice(&std::fs::read(world.path(name)).unwrap()).unwrap())
         .collect();
     assert_eq!(issued.kids.len(), 2);
+    // The epoch is inside the signed bytes: a card served with another one verifies under neither key.
+    let mut raised = card.clone();
+    let epoch = raised["capabilities"]["extensions"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find_map(|entry| entry["params"].get_mut("epoch"))
+        .unwrap();
+    *epoch = json!(issued.epoch + 1);
     for (pin, kid) in pins.iter().zip(&issued.kids) {
         let key = TrustedKey::from_jwk(pin).unwrap();
-        assert_eq!(&verify_card(card, &[key]).unwrap(), kid);
+        assert_eq!(&verify_card(card, std::slice::from_ref(&key)).unwrap(), kid);
+        assert!(verify_card(&raised, &[key]).is_err());
     }
     if let Some(out) = std::env::var_os("REACH_CARD_OUT") {
         let out = std::path::PathBuf::from(out);
@@ -309,6 +319,94 @@ fn a_card_with_a_staged_key_verifies_under_either_key() {
         std::fs::write(out.join("card.json"), serde_json::to_vec(card).unwrap()).unwrap();
         std::fs::write(out.join("pins.json"), serde_json::to_vec(&pins).unwrap()).unwrap();
     }
+}
+
+/// The card as `a2a-sdk` canonicalizes it: every empty string, list and map is left out, at any depth.
+fn without_empty(value: &Value) -> Option<Value> {
+    match value {
+        Value::Null => None,
+        Value::String(text) if text.is_empty() => None,
+        Value::Array(items) => {
+            let kept: Vec<Value> = items.iter().filter_map(without_empty).collect();
+            (!kept.is_empty()).then(|| kept.into())
+        }
+        Value::Object(members) => {
+            let kept: serde_json::Map<String, Value> = members
+                .iter()
+                .filter_map(|(name, value)| Some((name.clone(), without_empty(value)?)))
+                .collect();
+            (!kept.is_empty()).then(|| kept.into())
+        }
+        other => Some(other.clone()),
+    }
+}
+
+/// The specification's rule and the SDK's give the same bytes for every form of card this Host issues, so one signature
+/// serves a reader of either.
+#[test]
+fn both_canonical_forms_of_an_issued_card_are_the_same_bytes() {
+    let mut compared = 0;
+    for (bearer, mtls) in [(true, false), (false, true), (true, true)] {
+        let world = World::new();
+        for (staged, now) in [(false, 1_800_000_000), (true, 1_800_000_100)] {
+            if staged {
+                stage(world.dir.path()).unwrap();
+            }
+            let card = build_card(&PublicCardInput {
+                alias: "mira",
+                description: "a scripted Spirit, \u{e9}t\u{e9} \u{1f6f0}",
+                version: "1.0.0",
+                public_url: "https://host.example",
+                bearer,
+                mtls,
+            })
+            .unwrap();
+            let issued = issue(world.dir.path(), vec![("mira".to_owned(), card)], now).unwrap();
+            let card = &issued.cards[0].card;
+            assert_eq!(issued.kids.len(), 1 + usize::from(staged));
+            let mut unsigned = card.clone();
+            unsigned.as_object_mut().unwrap().remove("signatures");
+            let sdk = maos_a2a_http::jcs::canonicalize(&without_empty(&unsigned).unwrap()).unwrap();
+            let specification = maos_a2a_http::jws::signing_payload(card).unwrap();
+            assert_eq!(
+                String::from_utf8(specification).unwrap(),
+                String::from_utf8(sdk).unwrap(),
+                "bearer {bearer}, mtls {mtls}, staged {staged}"
+            );
+            compared += 1;
+        }
+    }
+    assert_eq!(compared, 6);
+}
+
+fn public_kid(path: &Path) -> String {
+    let jwk = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+    TrustedKey::from_jwk(&jwk).unwrap().kid().to_owned()
+}
+
+/// What `promote` hands the operator is the promoted key's public file, and a promotion that cannot write it says so.
+#[test]
+fn promote_leaves_the_promoted_keys_public_file_or_fails() {
+    let world = World::new();
+    let cards = json!([{ "alias": "mira", "description": "a scripted Spirit" }]);
+    let public = world.path("card-signing-key.pub.jwk");
+    let kid = || public_kid(&public);
+    issue(world.dir.path(), unsigned(&cards), 1_800_000_000).unwrap();
+    let staged = stage(world.dir.path()).unwrap();
+    std::fs::remove_file(world.path("card-signing-key.next.pub.jwk")).unwrap();
+    assert_eq!(promote(world.dir.path()).unwrap(), staged);
+    assert_eq!(kid(), staged);
+
+    let staged = stage(world.dir.path()).unwrap();
+    std::fs::remove_file(&public).unwrap();
+    std::fs::create_dir(&public).unwrap();
+    let error = promote(world.dir.path()).unwrap_err();
+    assert!(error.contains(&staged), "{error}");
+    // The next start signs with the promoted key and writes its file.
+    std::fs::remove_dir(&public).unwrap();
+    let issued = issue(world.dir.path(), unsigned(&cards), 1_800_000_100).unwrap();
+    assert_eq!(issued.kids, [staged.clone()]);
+    assert_eq!(kid(), staged);
 }
 
 /// `maos a2a card-key stage|promote|abandon` on the real binary.
@@ -338,7 +436,10 @@ fn the_card_key_verbs_rotate_the_key_of_the_data_root() {
     let after = issue(&dir, unsigned(&cards), 1_800_000_200).unwrap();
     assert_eq!(after.kids.len(), 1);
     assert_ne!(after.kids, first.kids);
-    assert_eq!(after.epoch, first.epoch, "a rotation is no card change");
+    assert_eq!(
+        public_kid(&dir.join("card-signing-key.pub.jwk")),
+        after.kids[0]
+    );
     assert!(dir.join("card-signing-key.p8.retired").is_file());
     assert_eq!(maos("shred"), Some(2), "not a verb");
 }

@@ -421,3 +421,62 @@ fn a_root_that_moved_after_it_was_granted_is_refused() {
         "fs_root_protected",
     );
 }
+
+/// The manifest may say how long a turn takes, and nothing else of a budget.
+#[test]
+fn a_turn_budget_is_the_manifests_to_name_within_a_day() {
+    let mut host = Host::new();
+    let package = host.package(7, &acp(PIN, FS), true);
+    let artifact = accepted(host.judge(&host.granted(), &package));
+    assert_eq!(artifact.turn_budget.as_secs(), 30);
+    let with = |budget: &str| format!("{}\n[budget]\n{budget}\n", acp(PIN, FS));
+    let package = host.package(7, &with("time_cap_seconds = 45"), true);
+    let artifact = accepted(host.judge(&host.granted(), &package));
+    assert_eq!(artifact.turn_budget.as_secs(), 45);
+    for bad in [
+        "time_cap_seconds = 0",
+        "time_cap_seconds = 86401",
+        "time_cap_seconds = \"45\"",
+        "time_cap_seconds = 45\ncontext_window_size = 8192",
+        "",
+    ] {
+        let package = host.package(7, &with(bad), true);
+        let evaluation = host.judge(&host.granted(), &package);
+        assert_eq!(
+            evaluation.disposition.code,
+            Some("foreign_manifest"),
+            "{bad:?}"
+        );
+    }
+}
+
+/// A lock that changes while it is judged cannot give the artifact one image and the launch another: it is read once.
+#[test]
+fn the_image_lock_is_read_once() {
+    let mut host = Host::new();
+    let package = host.package(7, &acp(PIN, FS), true);
+    let path = host.path("image.lock");
+    let signed = std::fs::read(&path).unwrap();
+    std::fs::remove_file(&path).unwrap();
+    assert!(Command::new("mkfifo")
+        .arg(&path)
+        .status()
+        .unwrap()
+        .success());
+    // Each opening of the pipe is given the whole lock once; a second reader is told so by the count.
+    let reads = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let (counted, pipe) = (Arc::clone(&reads), path.clone());
+    std::thread::spawn(move || loop {
+        let Ok(mut writer) = std::fs::OpenOptions::new().write(true).open(&pipe) else {
+            return;
+        };
+        counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        let _ = std::io::Write::write_all(&mut writer, &signed);
+        drop(writer);
+        // The reader sees the end before the pipe is opened again.
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    });
+    let artifact = accepted(host.judge(&host.granted(), &package));
+    assert_eq!(artifact.image_sha256, DIGEST);
+    assert_eq!(reads.load(std::sync::atomic::Ordering::SeqCst), 1);
+}

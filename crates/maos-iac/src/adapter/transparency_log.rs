@@ -3146,7 +3146,8 @@ impl TransparencyLogAdapter {
         }
         tx.commit().map_err(AuditError::SqliteWriteFatal)?;
         inner.last_frame_id = frame_id;
-        drop(inner);
+        // Registered while `inner` is held (same lock order as `complete_forget_intent`), so no
+        // other uninstall's forget sees the committed rows without their running spirit.
         self.uninstall_runs
             .lock()
             .unwrap_or_else(|e| e.into_inner())

@@ -7,7 +7,7 @@
 
 use maos_a2a_http::CardSigner;
 use maos_bin::a2a_outbound::{outbound_port, A2aOutbound, OutboundConfigError, OutboundPeer};
-use maos_bin::operator_door::{A2aCardVerdict, A2aOutboundPort, A2aVerdictSink};
+use maos_bin::operator_door::{A2aCardRow, A2aCardVerdict, A2aOutboundPort, A2aVerdictSink};
 use maos_control::OperatorOutcome;
 use maos_domain::outbound::fixture::policed;
 use maos_domain::outbound::{OutboundPolicy, PolicedIo, PolicedPort, ResolveFailed, ResolveHost};
@@ -149,8 +149,10 @@ struct Rig {
 fn rig(io: PolicedPort, pinned: &CardSigner, card_url: &str, bearer: Option<&str>) -> Rig {
     let verdicts = Arc::new(Mutex::new(Vec::new()));
     let sink_log = Arc::clone(&verdicts);
-    let sink: A2aVerdictSink = Arc::new(move |v: &A2aCardVerdict| {
-        sink_log.lock().unwrap().push(v.clone());
+    let sink: A2aVerdictSink = Arc::new(move |row: &A2aCardRow| {
+        if let A2aCardRow::Verdict(verdict) = row {
+            sink_log.lock().unwrap().push(verdict.clone());
+        }
         true
     });
     let peer = OutboundPeer::new(
@@ -1072,7 +1074,7 @@ fn a_verdict_sink_that_cannot_record_refuses_and_sends_nothing() {
     );
     let calls = Arc::new(Mutex::new(0usize));
     let seen = Arc::clone(&calls);
-    let sink: A2aVerdictSink = Arc::new(move |_: &A2aCardVerdict| {
+    let sink: A2aVerdictSink = Arc::new(move |_: &A2aCardRow| {
         *seen.lock().unwrap() += 1;
         false
     });

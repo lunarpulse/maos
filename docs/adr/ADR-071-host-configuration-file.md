@@ -384,3 +384,9 @@ the same change as the code it governs.
 
 - **`foreign_approval_hold_ms`** (whole number, default 30000) → `MAOS_FOREIGN_APPROVAL_HOLD_MS`. 1 to 300000, the
   approval store's own window; anything else refuses the boot.
+
+## Amendment — Epic 38, story 38.3 (`foreign_operation_id_header`)
+
+- **`foreign_operation_id_header`** (boolean, `closed`) → `MAOS_FOREIGN_OPERATION_ID_HEADER`. Only `true` is accepted.
+  Absent: no request carries the Host's operation id. With it, only a declared loopback endpoint is told.
+- **`[host.foreign_providers]`** names an endpoint once: two spellings of one endpoint are refused `host_config_foreign`.

@@ -86,16 +86,16 @@ Epic 36's retrospective.
 
 ## Action items
 
-A1 to A4 are conditions of the v1.2.0 tag (operator, 2026-12-30; A4 added 2026-12-31). A1 is done (PR #95). A2 and A3 are in PR #99, A4 is in the PR after it. A5 to A7 are proposed.
+A1 to A4 are conditions of the v1.2.0 tag (operator, 2026-12-30; A4 added 2026-12-31). All four are done and in v1.2.0: A1 in PR #95, A2 and A3 in PR #99, A4 in PR #104. A6 is done: rehearsal run 53123221894 and the tag run 53132340059 built the report and ran `sign-and-publish` (2027-01-01). A5 and A7 are proposed.
 
 | # | Action | Findings | Owner |
 |---|---|---|---|
 | A1 (done, PR #95) | Skip the Host's own acceptance rows in the legacy import, and check the ledger before inserting. Test: accept, finish, pass retention, restart; with the task newest and not newest | F1 | dev |
-| A2 | Refuse to start over a task store that is older than what the log knows of it (operator, 2026-12-30). Refuse a log put back alone to before a terminal row too (operator, 2026-12-31) | F2, F3, F4 | dev |
-| A3 | Check the replay rule at dispatch; make release independent of a second read; run owed work on its own timer; one completion path that always wakes; order the last halt check with the commit | F5 to F8 | dev |
-| A4 | Restore the verified signer sidecar; check for an existing backup before the marker; compare resolved paths; report a missing store with a marker as pending | F9, F10 | dev |
+| A2 (done, PR #99) | Refuse to start over a task store that is older than what the log knows of it (operator, 2026-12-30). Refuse a log put back alone to before a terminal row too (operator, 2026-12-31) | F2, F3, F4 | dev |
+| A3 (done, PR #99) | Check the replay rule at dispatch; make release independent of a second read; run owed work on its own timer; one completion path that always wakes; order the last halt check with the commit | F5 to F8 | dev |
+| A4 (done, PR #104) | Restore the verified signer sidecar; check for an existing backup before the marker; compare resolved paths; report a missing store with a marker as pending | F9, F10 | dev |
 | A5 | Make the suite measure what it names, run the seven legs in the journey, tie the report to its inputs, read the scanner's list from the manifest. Then run the journey again and correct its record | F12 to F20 | dev, operator (new acceptance) |
-| A6 | One complete release rehearsal with `okr-report` and `sign-and-publish` before the tag | F21 | operator |
+| A6 (done) | One complete release rehearsal with `okr-report` and `sign-and-publish` before the tag | F21 | operator |
 | A7 | Split `directed_task.rs` when A3 changes it | F22 | dev |
 | P1 | Give each epic with stored state one story that owns lifetimes across stories: past every retention, two restarts, one side restored | F24 | operator, story author |
 | P2 | Before recommending an acceptance, check for each headline number which line of code measures it | F25 | main agent |

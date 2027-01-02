@@ -31,7 +31,7 @@ tokio = { version = "1", default-features = false, features = ["net", "time"], o
 tokio = ["dep:tokio"]
 
 [target.'cfg(unix)'.dependencies]
-rustix = { version = "1.1", features = ["fs", "process"] }
+rustix = { version = "1.1", features = ["event", "fs", "net", "process"] }
 
 [dev-dependencies]
 tempfile = "3"

@@ -2,6 +2,7 @@
 //! tests of Story 38.5 admit with it too.
 #![allow(dead_code)]
 
+use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -54,6 +55,8 @@ impl Host {
         for sub in ["home/.maos/audit", "stub", "project"] {
             std::fs::create_dir_all(dir.path().join(sub)).unwrap();
         }
+        let mode = std::os::unix::fs::PermissionsExt::from_mode(0o755);
+        std::fs::set_permissions(dir.path().join("project"), mode).unwrap();
         let host = Self {
             dir,
             pins: String::new(),
@@ -203,4 +206,52 @@ pub fn accepted(evaluation: Evaluation) -> Box<ForeignLaunchArtifact> {
     evaluation
         .foreign
         .expect("an admitted package has its artifact")
+}
+
+/// A runtime whose container is an ordinary process: `start` runs the mounted shim on the mounted socket with the
+/// environment the create client was given. The container exists from `create` until an `rm` that worked. Files beside
+/// it change what it does, and `inspect` says whether that process still runs: `no-receipt` (create fails after the container was made), `rm-fails`, `rm-slow`, `create-slow`.
+pub fn launch_runtime(dir: &std::path::Path) -> PathBuf {
+    let state = dir.join("container");
+    std::fs::create_dir_all(&state).unwrap();
+    let script = format!(
+        r#"#!/bin/sh
+s={state}
+echo "$*" >> $s/calls
+case "$1" in
+  info) echo true ;;
+  image) case "$*" in *'json .Config'*) echo '{{}}' ;; *) echo '{{}}' ;; esac ;;
+  create)
+    for a in "$@"; do
+      case "$a" in
+        --cidfile=*) cid=${{a#--cidfile=}} ;;
+        --pidfile=*) echo "${{a#--pidfile=}}" > $s/pidfile ;;
+        --volume=*:/maos/spirit:ro) v=${{a#--volume=}}; echo "${{v%:/maos/spirit:ro}}" > $s/shim ;;
+        --volume=*:/proxy/egress.sock:rw) v=${{a#--volume=}}; echo "${{v%:/proxy/egress.sock:rw}}" > $s/socket ;;
+      esac
+    done
+    printf '%s' "$FOREIGN_SHIM_SECRET" > $s/secret
+    id=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+    echo 1 > $s/exists
+    [ -f $s/create-slow ] && sleep 1
+    [ -f $s/no-receipt ] && exit 1
+    printf '%s' $id > "$cid"; echo $id ;;
+  init) printf '%s' $$ > "$(cat $s/pidfile)" ;;
+  start) echo $$ > $s/running; FOREIGN_SHIM_SECRET="$(cat $s/secret)" exec "$(cat $s/shim)" "$(cat $s/socket)" ;;
+  inspect) p=$(cat $s/running 2>/dev/null); at=2027-01-01T00:00:00Z
+    case "$(sed 's/.*) //' /proc/$p/stat 2>/dev/null)" in ''|Z*) is=exited ;; *) is=running ;; esac
+    echo "{{\"Status\":\"$is\",\"ExitCode\":137,\"OOMKilled\":false,\"Error\":\"\",\"StartedAt\":\"$at\",\"FinishedAt\":\"$at\"}}" ;;
+  kill) [ -f $s/running ] && kill -9 "$(cat $s/running)" 2>/dev/null; true ;;
+  rm) [ -f $s/rm-slow ] && sleep 2
+    [ -f $s/rm-fails ] && exit 1
+    rm -f $s/running $s/exists; true ;;
+  container) [ -f $s/exists ] && exit 0; exit 1 ;;
+  *) exit 1 ;;
+esac
+"#,
+        state = state.display()
+    );
+    let path = state.join("podman");
+    foreign::executable(&path, &script);
+    path
 }

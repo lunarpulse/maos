@@ -169,6 +169,18 @@ pub fn operation_id_text(id: &[u8; 16]) -> String {
     )
 }
 
+/// What a run was doing when a request of it arrived. Taken once, when the connection is accepted, and given back with
+/// everything the gate is asked about that request: what runs by the time it is judged is not what it belongs to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Arrival {
+    /// The turn counter of the run.
+    pub turn: u64,
+    /// The task and the attempt whose session was running, by their ids.
+    pub attempt: Option<([u8; 16], [u8; 16])>,
+    /// It came between two tasks: it belongs to none and is never sent.
+    pub unowned: bool,
+}
+
 /// A refusal of the gate: its closed code and, when the request had already been numbered, its sequence.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct GateRefusal {
@@ -181,36 +193,50 @@ pub trait OperationGate: Send + Sync {
     /// The run every permit of this gate is bound to.
     fn run_id(&self) -> &str;
 
-    /// Decide `operation`. A permit exists only after the decision is durably recorded.
+    /// What the run is doing now.
+    fn arrival(&self) -> Arrival;
+
+    /// Decide `operation`, which arrived at `arrival`. A permit exists only after the decision is durably recorded.
     ///
     /// # Errors
     /// The refusal; the proxy records it through [`Self::refused`].
-    fn decide(&self, operation: &Operation<'_>) -> Result<Permit, GateRefusal>;
+    fn decide(&self, operation: &Operation<'_>, arrival: Arrival) -> Result<Permit, GateRefusal>;
 
-    /// Whether the run may still send: live, not stopping, not halted. Read before a destination is contacted.
+    /// The last authorization, before the destination is contacted at all: read the run's liveness, stop and halt state
+    /// again and, in the same step, record that the request is leaving.
     ///
     /// # Errors
-    /// The code.
-    fn live(&self) -> Result<(), &'static str>;
+    /// The code; nothing is contacted.
+    fn dispatch(&self, permit: &Permit) -> Result<(), &'static str>;
 
-    /// At the instant of sending: read the run's liveness, stop and halt state again and, in the same step, record
-    /// that the request is leaving.
+    /// Connected, and the next thing is the first byte: whether the request may still be sent. Nothing is recorded.
     ///
     /// # Errors
     /// The code; nothing is sent.
-    fn dispatch(&self, permit: &Permit) -> Result<(), &'static str>;
+    fn still(&self, permit: &Permit) -> Result<(), &'static str>;
 
-    /// How a dispatched request ended.
+    /// How a dispatched request ended; `reason` is why, when nothing of it was sent.
     ///
     /// # Errors
     /// The record could not be confirmed.
-    fn ended(&self, permit: &Permit, end: StreamEnd) -> io::Result<()>;
+    fn ended(
+        &self,
+        permit: &Permit,
+        end: StreamEnd,
+        reason: Option<&'static str>,
+    ) -> io::Result<()>;
 
     /// Record a refusal. It takes no destination, path, header or other text the agent chose.
     ///
     /// # Errors
     /// The record could not be confirmed.
-    fn refused(&self, seq: Option<u64>, reason: &'static str, status: u16) -> io::Result<()>;
+    fn refused(
+        &self,
+        seq: Option<u64>,
+        arrival: Arrival,
+        reason: &'static str,
+        status: u16,
+    ) -> io::Result<()>;
 
     /// Whether requests to `destination` carry their operation id (a declared loopback witness).
     fn names_operation_to(&self, destination: &EgressDestination) -> bool;
@@ -257,13 +283,12 @@ pub struct ForeignProfile {
 }
 
 impl ForeignProfile {
-    /// `bearers` are sent as `Authorization: Bearer`, each to its own authority only.
+    /// Each credential is attached to requests to its own authority only, in the header its kind names.
     #[must_use]
-    pub fn new(gate: Arc<dyn OperationGate>, bearers: Vec<(EgressDestination, String)>) -> Self {
-        let credentials = bearers
-            .into_iter()
-            .map(|(authority, key)| (authority, Credential::Bearer(key)))
-            .collect();
+    pub fn new(
+        gate: Arc<dyn OperationGate>,
+        credentials: Vec<(EgressDestination, Credential)>,
+    ) -> Self {
         Self {
             gate,
             credentials,

@@ -78,8 +78,20 @@ pub struct Floor {
     pub kid: String,
     pub epoch: Option<u64>,
     pub card_sha256: String,
+    /// The last card seen, while it is another one than the floor's or its row is still owed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub change: Option<Change>,
     pub first_seen_unix: i64,
     pub last_seen_unix: i64,
+}
+
+/// A card that differs from the one seen before it. It is noted before its row is written, so a file that cannot be
+/// written never repeats a row.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Change {
+    pub card_sha256: String,
+    pub journaled: bool,
 }
 
 /// The floor files of all peers. [`Self::lock`] serialises one read, decision and write.
@@ -203,8 +215,10 @@ pub(crate) struct Verified<'a> {
     pub card_version: Option<&'a str>,
 }
 
-/// Judge `verified` against the stored floor and write the floor when it must rise, before anything is told. Returns
-/// the digest to journal as a change: a card that differs from the stored one and did not raise the floor.
+/// Judge `verified` against the stored floor and write the floor when it must rise, before anything is told. A card
+/// that differs from the last one seen and does not raise the floor goes to `journal_change` once, as its digest. The
+/// change is noted first and marked after its row, so a row that fails is asked for again; only a crash or a failed
+/// write right after the row repeats it.
 ///
 /// # Errors
 /// The verdict code of the refusal; the stored floor is then unchanged.
@@ -213,7 +227,9 @@ pub(crate) fn admit(
     floors: &Floors,
     verified: &Verified<'_>,
     now: i64,
-) -> Result<Option<String>, &'static str> {
+    journal_change: impl FnOnce(String) -> bool,
+) -> Result<(), &'static str> {
+    const UNWRITABLE: &str = "card_floor_unwritable";
     let digest = sha256_hex(verified.payload);
     let epoch = epoch(verified.card)?;
     let _serial = floors.lock();
@@ -222,16 +238,14 @@ pub(crate) fn admit(
     let differs = stored
         .as_ref()
         .is_some_and(|floor| floor.card_sha256 != digest);
-    let write = match (epoch, floor_epoch) {
+    let sets_floor = match (epoch, floor_epoch) {
         (Some(epoch), Some(floor)) if epoch < floor => return Err("card_rolled_back"),
         (Some(epoch), Some(floor)) if epoch == floor && differs => {
             return Err("card_changed_without_epoch")
         }
         // A key on its way out may be a leaked one: it verifies, and never raises the floor.
         (Some(epoch), floor) => floor.is_none_or(|floor| epoch > floor) && !verified.only_retiring,
-        // A peer without the epoch: the digest of its last card is kept, to journal the next change.
-        (None, None) => stored.is_none() || differs,
-        (None, Some(_)) => false,
+        (None, _) => stored.is_none(),
     };
     if verified
         .card_version
@@ -239,21 +253,57 @@ pub(crate) fn admit(
     {
         return Err("card_version_mismatch");
     }
-    let raised = epoch.is_some() && write;
-    if write {
-        floors
-            .write(&Floor {
-                schema: SCHEMA.to_owned(),
-                peer: verified.peer.to_owned(),
-                kid: verified.kid.to_owned(),
-                epoch,
+    let next = if sets_floor || stored.is_none() {
+        Floor {
+            schema: SCHEMA.to_owned(),
+            peer: verified.peer.to_owned(),
+            kid: verified.kid.to_owned(),
+            // A card seen first under a key on its way out is remembered, and sets no epoch.
+            epoch: epoch.filter(|_| sets_floor),
+            card_sha256: digest,
+            change: None,
+            first_seen_unix: stored.as_ref().map_or(now, |floor| floor.first_seen_unix),
+            last_seen_unix: now,
+        }
+    } else {
+        let Some(mut floor) = stored else {
+            return Ok(());
+        };
+        let (last, journaled) = floor
+            .change
+            .as_ref()
+            .map_or((&floor.card_sha256, true), |change| {
+                (&change.card_sha256, change.journaled)
+            });
+        let noted = last == &digest;
+        if noted && journaled {
+            return Ok(());
+        }
+        floor.last_seen_unix = now;
+        if !noted {
+            floor.change = Some(Change {
                 card_sha256: digest.clone(),
-                first_seen_unix: stored.as_ref().map_or(now, |floor| floor.first_seen_unix),
-                last_seen_unix: now,
-            })
-            .map_err(|_| "card_floor_unwritable")?;
-    }
-    Ok((differs && !raised).then(|| row_digest(verified.payload)))
+                journaled: false,
+            });
+            floors.write(&floor).map_err(|_| UNWRITABLE)?;
+        }
+        if !journal_change(row_digest(verified.payload)) {
+            return Err("card_change_not_recorded");
+        }
+        if floor.epoch.is_none() {
+            // A peer without the epoch: its last card is all the file holds.
+            floor.kid = verified.kid.to_owned();
+            floor.card_sha256 = digest;
+            floor.change = None;
+        } else {
+            floor.change = differs.then_some(Change {
+                card_sha256: digest,
+                journaled: true,
+            });
+        }
+        floor
+    };
+    floors.write(&next).map_err(|_| UNWRITABLE)
 }
 
 fn sha256_hex(bytes: &[u8]) -> String {
