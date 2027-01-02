@@ -8,7 +8,7 @@ okrs: [OKR-6, OKR-1]
 invariants: [INV-8, INV-10]
 context: [_bmad-output/initiative-proven-composable-host/tickets/epic-42-measured-oversight-halt-and-stop/arch-epic-epic-42-measured-oversight-halt-and-stop/contract.yaml, xtask/frozen-fixtures.toml, xtask/src/check_fixture_frozen.rs, docs/controls/failure-modes.toml]
 after: ['35.1']
-refined: false
+refined: true
 hitl: false
 risk: medium
 ---
@@ -31,7 +31,7 @@ Freezes, before any code that is graded against them, the table of stop scenario
 ## Acceptance from the design
 
 - The scenario groups are those of `contract.yaml` section `fixture.case_groups.stop_scenarios`; the harness (42.6) and the stop sequence (42.4) are graded against them.
-- The snapshot says 8 control rows and all with an empty list at the main-line commit that freezes it.
+- The snapshot is taken from the table at the freeze commit, whatever its counts are then. On 6c84279b (2027-01-01) it has 46 control rows, 25 of them with an empty `fault_injection` list: E35 8, E38 7, E39 10.
 
 ## Invariants & Boundaries
 
@@ -58,6 +58,7 @@ Verify: From a clean checkout run `cargo xtask check-fixture-frozen` (passes), e
 
 ## Notes
 
+- Decision (operator, 2027-01-01): Requirements and Verification approved, on the condition that the story is first brought up to date with the main line; done on 6c84279b.
 - Waits on no operator decision.
-- Code anchors (main line): the gate is `xtask/src/check_fixture_frozen.rs` (header `:1-26`, `MANIFEST_SCHEMA` `:37`); the table snapshot is read from `docs/controls/failure-modes.toml` (8 control rows, `fault_injection = []` at lines 54, 96, 108, 148, 173, 185, 219, 262).
+- Code anchors (main line): the gate is `xtask/src/check_fixture_frozen.rs` (header `:1-26`, `MANIFEST_SCHEMA` `:37`); the table snapshot is read from `docs/controls/failure-modes.toml`.
 - No latency is frozen because nothing to measure is built (AD-12).

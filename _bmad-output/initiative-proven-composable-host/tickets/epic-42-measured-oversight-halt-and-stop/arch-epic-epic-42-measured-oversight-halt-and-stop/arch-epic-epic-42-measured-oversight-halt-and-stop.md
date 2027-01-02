@@ -88,7 +88,7 @@ Each is the architect's, inside the spine; none is an operator ruling.
 | D14 | The declared bound is the sum of step budgets; OKR-6 reads the measured P99 only. 299 stops per cell all within the bound support P99 at the bound at 95%; a pre-declared extension to 473 stops with at most one miss gives the same confidence. | $0.99^{299}=0.0495$; $0.99^{473}+473\cdot0.01\cdot0.99^{472}=0.0498$. |
 | D15 | The harness's effects for native and container classes are **unmediated** (the process connects to the sink itself), so only the process's death stops them; mediated effects are a separate class. Trees include a wide tree and a forking grandchild. All three triggers (door, budget denial, quarantine) are timed. | Finding 7. |
 | D16 | The fault-injection gate counts **conditions**, not rows: `undecidable` becomes a list, one test per condition; the plan publishes "proven n of m conditions", the default state of each switch and the open holes. Plants are proven nightly and, for the rows a change touches, in CI. | Finding 9. |
-| D17 | A Host-side **fence reason set** owns `set_quarantined`: reasons are `quarantine_hold`, `stopped` (same hold store) and `halt_pending`; release of one reason recomputes the flag. The director's pause is untouched. | Finding 10: `set_paused` is the scheduler's, and `quarantine-release` must not lift a halt fence. |
+| D17 | A Host-side **fence reason set** owns `set_quarantined`: reasons are `quarantine_hold`, `stopped` (same hold store) and `halt_pending`; release of one reason recomputes the flag. `halt_pending` alone holds the Spirit's queue and ends no task, and a fence the kernel's revocation applier set outlives the last Host reason (operator, 2027-01-01; 42.4). The director's pause is untouched. | Finding 10: `set_paused` is the scheduler's, and `quarantine-release` must not lift a halt fence. |
 | D18 | An **offline kill** path exists: `maosctl stop --offline` kills by recorded pids and by container label without the daemon; Workers record `(pid, start time, pgid, container id)` durably at spawn. | Finding 11; no `PDEATHSIG` exists. |
 
 ## 3. Operator decisions
@@ -105,6 +105,8 @@ All six rows were **Decided by the operator, 2026-12-25** (list after the table)
 | **OD-6** | Scope of "every control proven by fault injection". | **A.** The rows at exit plus `halt`, `stop_sequence`, `inflight_cancel`, with one test per listed condition and a plant per row. **B.** A, plus rows for PDP, approval hold, log write, KMS and consent. The retrofit of E35's eight rows is E35's (ask `asks/ask-e35-fault-injection-retrofit.md`); the gate carries them as a counted `retrofit_pending` list that must be empty at the release journey. | Section 1: 8 rows, none proven on the main line; seven of fifteen families have no row. PDP and KMS fault tests exist outside the table. B means five new closed-failure statements (AD-11: any other mode needs a ruling). | Architect **B**. Reviewer **B** with per-condition tests and the E35 retrofit returned to E35. Same. | 42.8 (the five rows only) |
 
 **Decided by the architect, not asked:** the stop steps and verdict words, the durable hold as the stop's intent, tree kill, the sample rules, the plant mechanism, the single-run claim, the model-driven stratum, the sealed test split, the fence reason set, the offline kill, the harness classes, keeping the three old corpora as regression sets, and the kernel forecast of 0.
+
+**Amended by the operator, 2027-01-01:** OD-2 A: the published stop figure comes from an isolated hosted CI runner of a named class, started by dispatch, not from a quiet-machine run by a person; 42.2 runs there too, and the runner facts and job time limits are checked first. OD-1 A and OD-5: 42.1 and 42.3 are deferred to the backlog (no second labeller), so OKR-5 reads `Not published`; sections 4 and 5 describe the deferred work.
 
 **Decided by the operator, 2026-12-25:**
 
@@ -207,7 +209,7 @@ Home: a new module `crates/maos-bin/src/stop_sequence.rs`; no kernel edit. Steps
 - **Behind a held writer and a dying Host:** cells where the log writer is held by a scrub, an expiry step, an export or a task-store commit when the stop arrives, and a cell where the Host is killed between `intent` and `record` (section 10).
 - **Load:** L1 idle Host; L2 eight Spirits with four calls in flight each and log appends at the E36 harness rate (planning constant).
 - **Sample rule (D14):** 299 stops per class, trigger and load; all within the declared bound supports P99 at the bound at 95% confidence. **Extension rule, declared before the run:** a cell with exactly one miss in its first 299 may be extended to 473 stops, and with at most one miss in all 473 the same claim stands ($0.99^{473}+473\cdot0.01\cdot0.99^{472}=0.0498$); otherwise the observed P99 and the count are published. The extension is not allowed after a second miss.
-- **OKR-6 is graded** by the worst class, on the quiet-machine run (OD-2 A). Runner class, CPU, kernel, container runtime version and pidfd are recorded.
+- **OKR-6 is graded** by the worst class, on the run on the isolated hosted runner class (OD-2 A as amended on 2027-01-01). Runner class, CPU, kernel, container runtime version and pidfd are recorded.
 - The harness runs **outside** the Host process (section 11).
 
 ## 9. Seam S4: what still runs after a stop was reported done
@@ -220,7 +222,7 @@ The review found that the scrub, expiry and export run in the Host and the kill 
 
 - The kill steps take no lock a long operation holds (D10); the `intent` write is a file fsync, not a log write.
 - The `record` step is the only writer. It runs after the actions and waits for the log writer within a stated bound; if the wait ends, the verdict is `effective` with `record_pending` and the request is kept in the hold file's cause until a retry on the next boot writes it (cell: stop behind a held writer, 42.6).
-- If the Host dies between `intent` and `record`, the hold is already durable, so the restart finds the stop: admission re-applies it and the boot records `stop.<id>:recovered` (cell: Host killed mid-stop, 42.6). This replaces v1.0.0's claim that a restart "finds the stop request", which could not hold when nothing durable was written first.
+- If the Host dies between `intent` and `record`, the hold is already durable, so the restart finds the stop: admission re-applies it and the boot kills the recorded survivors (operator, 2027-01-01; section 11 record) and then records `stop.<id>:recovered` (cell: Host killed mid-stop, 42.6). This replaces v1.0.0's claim that a restart "finds the stop request", which could not hold when nothing durable was written first.
 - E36's expiry resumes after a kill at every step (E36 fault list, `a_kill_at_every_step_resumes_without_a_broken_range_and_one_journal_row`, in `/mnt/build/wt/36.6/docs/controls/failure-modes.toml`) and E43 names kill points at its write boundaries (E43 `contract.yaml:181-201`); the cells inject a **stop**, not a new kill model.
 
 ## 11. Seam S6: oversight that depends on the process it oversees

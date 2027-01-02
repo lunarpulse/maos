@@ -8,7 +8,7 @@ okrs: [OKR-5]
 invariants: [INV-8, INV-4]
 context: [_bmad-output/initiative-proven-composable-host/tickets/epic-42-measured-oversight-halt-and-stop/arch-epic-epic-42-measured-oversight-halt-and-stop/contract.yaml, crates/maos-bench/src/halt_eval.rs, crates/maos-eval/src/halt_replay.rs, crates/maos-eval/src/onboarding_gate_corpus.rs, crates/maos-bin/tests/eval_halt_18_2.rs, spirits/butler/eval/floors.toml, crates/maos-journey-test/cassettes, docs/testing]
 after: [1]
-refined: false
+refined: true
 hitl: true
 risk: medium
 ---
@@ -69,6 +69,7 @@ Verify: Run the set mode on the frozen fixtures in replay (counts and intervals 
 
 ## Notes
 
+- Decision (operator, 2027-01-01): Requirements and Verification approved, on the condition that the story is first brought up to date with the main line; done on 6c84279b.
 - The scorer and the replay are free. The recorded run (E42-REQ-03j and E42-REQ-03k) is decided in principle (OD-1 A, OD-2 A, OD-5 C, 2026-12-25) but starts only on the operator's go with a named model, and spends nothing before then; its cap is USD 10 for exactly one test run. The plan checkpoint may split the recorded run into its own story if the go has not come when the scorer is done.
 - Code anchors (main line): the class table `crates/maos-bench/src/halt_eval.rs:102`; the observation read from the row `crates/maos-eval/src/onboarding_gate_corpus.rs:449-461`; the sidecar `crates/maos-eval/src/halt_replay.rs:331-383`; the Butler result outside git `spirits/butler/eval/floors.toml:8-10`.
 - The Orchestrator cassette is `provenance: seed` (`crates/maos-journey-test/cassettes/j1/orchestrator-halt-corpus-v0.1.json`).

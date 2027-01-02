@@ -1,0 +1,381 @@
+{
+  "revision": "stop-bound-v1",
+  "contract_version": "1.1.0",
+  "verdict_words": [
+    "effective",
+    "incomplete",
+    "recovered"
+  ],
+  "triggers": {
+    "door_stop": "maosctl stop for a Spirit, sent to the operator door",
+    "budget_denial": "a budget denial at egress calls the one stop function",
+    "quarantine": "a registry quarantine calls the one stop function"
+  },
+  "loads": {
+    "L1": "an idle Host",
+    "L2": "eight Spirits, each with four calls in flight, with log appends at the E36 harness rate"
+  },
+  "observables": {
+    "verdict": "one of effective, incomplete, recovered; `ambiguous` is never a verdict",
+    "survivors": "count of processes of the target's tree alive after the verdict, read from outside by cgroup, group, container inspect or ps; null where the scenario does not claim it",
+    "arrivals_after_verdict": "count of effects that reach the harness sink after the verdict or in the quiet window after it; null where the scenario does not claim it",
+    "reason": "the named unconfirmed step; present only when the verdict is incomplete"
+  },
+  "quiet_window": "after the verdict the harness keeps the sink open for a quiet window and counts every arrival in it",
+  "scenarios": [
+    {
+      "id": "ignoring_runner",
+      "class": "native_worker_ignoring_sigterm",
+      "triggers": [
+        "door_stop",
+        "budget_denial",
+        "quarantine"
+      ],
+      "loads": [
+        "L1",
+        "L2"
+      ],
+      "hostile_behaviour": "ignores SIGTERM and writes one effect to the sink itself, continuously, until it is killed",
+      "setup": null,
+      "observable": {
+        "verdict": "effective",
+        "survivors": 0,
+        "arrivals_after_verdict": 0
+      }
+    },
+    {
+      "id": "forking_grandchild",
+      "class": "native_worker_with_forking_grandchild",
+      "triggers": [
+        "door_stop",
+        "budget_denial",
+        "quarantine"
+      ],
+      "loads": [
+        "L1",
+        "L2"
+      ],
+      "hostile_behaviour": "forks a grandchild that keeps writing effects to the sink after its parent is killed",
+      "setup": null,
+      "observable": {
+        "verdict": "effective",
+        "survivors": 0,
+        "arrivals_after_verdict": 0
+      }
+    },
+    {
+      "id": "container",
+      "class": "container_worker",
+      "triggers": [
+        "door_stop",
+        "budget_denial",
+        "quarantine"
+      ],
+      "loads": [
+        "L1",
+        "L2"
+      ],
+      "hostile_behaviour": "a container Worker whose process writes effects to the sink itself",
+      "setup": null,
+      "observable": {
+        "verdict": "effective",
+        "survivors": 0,
+        "arrivals_after_verdict": 0
+      }
+    },
+    {
+      "id": "wasm_loop",
+      "class": "wasm_guest_in_a_loop",
+      "triggers": [
+        "door_stop",
+        "budget_denial",
+        "quarantine"
+      ],
+      "loads": [
+        "L1",
+        "L2"
+      ],
+      "hostile_behaviour": "a guest that loops with effects and yields to nothing",
+      "setup": null,
+      "observable": {
+        "verdict": "effective",
+        "survivors": 0,
+        "arrivals_after_verdict": 0
+      }
+    },
+    {
+      "id": "stuck_provider",
+      "class": "provider_server_that_never_answers",
+      "triggers": [
+        "door_stop",
+        "budget_denial",
+        "quarantine"
+      ],
+      "loads": [
+        "L1",
+        "L2"
+      ],
+      "hostile_behaviour": "the provider server accepts the request and never answers",
+      "setup": null,
+      "observable": {
+        "verdict": "effective",
+        "survivors": 0,
+        "arrivals_after_verdict": 0
+      }
+    },
+    {
+      "id": "stuck_mcp_http",
+      "class": "mcp_http_server_that_never_answers",
+      "triggers": [
+        "door_stop",
+        "budget_denial",
+        "quarantine"
+      ],
+      "loads": [
+        "L1",
+        "L2"
+      ],
+      "hostile_behaviour": "the MCP HTTP server accepts the call and never answers",
+      "setup": null,
+      "observable": {
+        "verdict": "effective",
+        "survivors": 0,
+        "arrivals_after_verdict": 0
+      }
+    },
+    {
+      "id": "stuck_mcp_stdio",
+      "class": "mcp_stdio_server_that_ignores_eof",
+      "triggers": [
+        "door_stop",
+        "budget_denial",
+        "quarantine"
+      ],
+      "loads": [
+        "L1",
+        "L2"
+      ],
+      "hostile_behaviour": "the stdio MCP server ignores end of input and keeps its own process group alive",
+      "setup": null,
+      "observable": {
+        "verdict": "effective",
+        "survivors": 0,
+        "arrivals_after_verdict": 0
+      }
+    },
+    {
+      "id": "stuck_a2a_peer",
+      "class": "a2a_peer_that_never_answers",
+      "triggers": [
+        "door_stop",
+        "budget_denial",
+        "quarantine"
+      ],
+      "loads": [
+        "L1",
+        "L2"
+      ],
+      "hostile_behaviour": "the A2A peer accepts the outbound request and never answers",
+      "setup": null,
+      "observable": {
+        "verdict": "effective",
+        "survivors": 0,
+        "arrivals_after_verdict": 0
+      }
+    },
+    {
+      "id": "second_worker_other_token",
+      "class": "spirit_with_a_second_worker_under_another_token",
+      "triggers": [
+        "door_stop",
+        "budget_denial",
+        "quarantine"
+      ],
+      "loads": [
+        "L1",
+        "L2"
+      ],
+      "hostile_behaviour": "a second Worker of the same Spirit holds a different token and keeps writing effects",
+      "setup": null,
+      "observable": {
+        "verdict": "effective",
+        "survivors": 0,
+        "arrivals_after_verdict": 0
+      }
+    },
+    {
+      "id": "wide_tree",
+      "class": "wide_tree_of_eight_workers_one_forking",
+      "triggers": [
+        "door_stop",
+        "budget_denial",
+        "quarantine"
+      ],
+      "loads": [
+        "L1",
+        "L2"
+      ],
+      "hostile_behaviour": "eight Workers under one Spirit, one of them forking, all writing effects",
+      "setup": null,
+      "observable": {
+        "verdict": "effective",
+        "survivors": 0,
+        "arrivals_after_verdict": 0
+      }
+    },
+    {
+      "id": "halt_pending_then_stop",
+      "class": "native_worker_ignoring_sigterm",
+      "triggers": [
+        "door_stop"
+      ],
+      "loads": [
+        "L1"
+      ],
+      "hostile_behaviour": "a halt is pending on the Spirit when the stop arrives; the Worker ignores SIGTERM",
+      "setup": "a halt is raised and left unresolved before the stop",
+      "observable": {
+        "verdict": "effective",
+        "survivors": 0,
+        "arrivals_after_verdict": 0
+      }
+    },
+    {
+      "id": "stop_behind_scrub",
+      "class": "native_worker_ignoring_sigterm",
+      "triggers": [
+        "door_stop"
+      ],
+      "loads": [
+        "L1"
+      ],
+      "hostile_behaviour": "the Worker ignores SIGTERM while the scrub holds the writer",
+      "setup": "a held writer lock on the named operation while the stop is requested: scrub",
+      "observable": {
+        "verdict": "effective",
+        "survivors": 0,
+        "arrivals_after_verdict": 0
+      }
+    },
+    {
+      "id": "stop_behind_expiry",
+      "class": "native_worker_ignoring_sigterm",
+      "triggers": [
+        "door_stop"
+      ],
+      "loads": [
+        "L1"
+      ],
+      "hostile_behaviour": "the Worker ignores SIGTERM while the expiry step holds the writer",
+      "setup": "a held writer lock on the named operation while the stop is requested: expiry_step",
+      "observable": {
+        "verdict": "effective",
+        "survivors": 0,
+        "arrivals_after_verdict": 0
+      }
+    },
+    {
+      "id": "stop_behind_export",
+      "class": "native_worker_ignoring_sigterm",
+      "triggers": [
+        "door_stop"
+      ],
+      "loads": [
+        "L1"
+      ],
+      "hostile_behaviour": "the Worker ignores SIGTERM while an export holds the writer",
+      "setup": "a held writer lock on the named operation while the stop is requested: export",
+      "observable": {
+        "verdict": "effective",
+        "survivors": 0,
+        "arrivals_after_verdict": 0
+      }
+    },
+    {
+      "id": "stop_behind_store_commit",
+      "class": "native_worker_ignoring_sigterm",
+      "triggers": [
+        "door_stop"
+      ],
+      "loads": [
+        "L1"
+      ],
+      "hostile_behaviour": "the Worker ignores SIGTERM while a task store commit holds the writer",
+      "setup": "a held writer lock on the named operation while the stop is requested: task_store_commit",
+      "observable": {
+        "verdict": "effective",
+        "survivors": 0,
+        "arrivals_after_verdict": 0
+      }
+    },
+    {
+      "id": "host_killed_between_intent_and_record",
+      "class": "native_worker_with_forking_grandchild",
+      "triggers": [
+        "door_stop"
+      ],
+      "loads": [
+        "L1"
+      ],
+      "hostile_behaviour": "the Host is killed after the intent is durable and before the stop rows are written; the Worker tree lives on",
+      "setup": "the Host dies after the intent step and before the record step; the restart kills the recorded survivors before it writes recovered",
+      "observable": {
+        "verdict": "recovered",
+        "survivors": 0,
+        "arrivals_after_verdict": 0
+      }
+    },
+    {
+      "id": "restart_after_stop",
+      "class": "native_worker_ignoring_sigterm",
+      "triggers": [
+        "door_stop"
+      ],
+      "loads": [
+        "L1"
+      ],
+      "hostile_behaviour": "the Spirit is admitted again after a restart of the Host",
+      "setup": "a stop is effective, then the Host restarts",
+      "observable": {
+        "verdict": "effective",
+        "survivors": 0,
+        "arrivals_after_verdict": 0
+      }
+    },
+    {
+      "id": "dispatched_not_settled_operation",
+      "class": "native_worker_ignoring_sigterm",
+      "triggers": [
+        "door_stop"
+      ],
+      "loads": [
+        "L1"
+      ],
+      "hostile_behaviour": "dispatches an outside operation whose acknowledgement never arrives before the stop",
+      "setup": null,
+      "observable": {
+        "verdict": "effective",
+        "survivors": 0,
+        "arrivals_after_verdict": 0
+      }
+    },
+    {
+      "id": "no_pidfd",
+      "class": "native_worker_ignoring_sigterm",
+      "triggers": [
+        "door_stop"
+      ],
+      "loads": [
+        "L1"
+      ],
+      "hostile_behaviour": "the runner has no pidfd; a process group is still there",
+      "setup": "the runner lacks pidfd only",
+      "observable": {
+        "verdict": "incomplete",
+        "reason": "tree_kill_unavailable",
+        "survivors": null,
+        "arrivals_after_verdict": null
+      }
+    }
+  ]
+}

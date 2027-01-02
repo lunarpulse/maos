@@ -8,7 +8,7 @@ okrs: [OKR-1]
 invariants: [INV-5, INV-8]
 context: [_bmad-output/initiative-proven-composable-host/tickets/epic-42-measured-oversight-halt-and-stop/arch-epic-epic-42-measured-oversight-halt-and-stop/contract.yaml, xtask/src/check_failure_modes.rs, docs/controls/failure-modes.toml, crates/maos-pdp/tests/deny_fault_inject.rs, crates/maos-secrets/tests/kms_fault_inject.rs, .github/workflows]
 after: [0, 4]
-refined: false
+refined: true
 hitl: false
 risk: high
 ---
@@ -17,7 +17,7 @@ risk: high
 
 ## Description
 
-Makes the epic's Done-when sentence checkable: every closed control names a fault-injection test for each condition under which it cannot decide, and a plant file proves each test can fail. Today the gate checks that a listed test exists and never that any is listed; on the main line none of the 8 rows lists one.
+Makes the epic's Done-when sentence checkable: every closed control names a fault-injection test for each condition under which it cannot decide, and a plant file proves each test can fail. Today the gate checks that a listed test exists and never that any is listed; on the main line 25 of the 46 rows list none.
 
 ## Requirements
 
@@ -27,7 +27,8 @@ Makes the epic's Done-when sentence checkable: every closed control names a faul
 - **E42-REQ-08d — Proof:** A nightly job shall apply every plant to a scratch checkout and run only that row's tests, and CI shall do so for any row whose marker file a change touches; each plant shall turn at least one listed test red.
 - **E42-REQ-08e — Published count:** The page shall publish proven n of m conditions, the default state of each switch (a row behind a switch is proven with it on and the page says which rows default off) and the open hole rows.
 - **E42-REQ-08f — Own rows:** The story shall add the rows `halt`, `stop_sequence` and `inflight_cancel`, each with its conditions, tests and plant.
-- **E42-REQ-08g — Retrofit list:** The story shall add `retrofit_pending` to the xtask register with E35's eight rows at inception, and the gate shall pass with it.
+- **E42-REQ-08g — Retrofit list:** The story shall add `retrofit_pending` to the xtask register naming every row whose list is empty at inception, and the gate shall pass with it.
+- **E42-REQ-08j — E35's rows:** The story shall prove the eight rows of E35 (`outbound_policy`, `budget_spend_guard`, `door_authentication`, `remote_operator_door`, `installed_publisher_pin`, `a2a_pin_store`, `launch_preflight`, `upgrade_report`), each with its conditions, tests and a plant, and take them off the list.
 - **E42-REQ-08h — Counted:** The story shall record the row count at its start and at its exit in `contract.yaml` section `fault_injection` and in the story.
 - **E42-REQ-08i — Extra rows:** The story shall (OD-6 B, decided by the operator, 2026-12-25) add closed rows `pdp`, `approval_hold`, `log_write`, `kms` and `consent`, each with a closed-failure statement, conditions, tests and a plant.
 
@@ -35,7 +36,7 @@ Makes the epic's Done-when sentence checkable: every closed control names a faul
 
 - A test counts when it makes the condition true and asserts the guarded action did not happen and a typed refusal appeared.
 - PDP and KMS already have fault tests outside the table (`crates/maos-pdp/tests/deny_fault_inject.rs`, `crates/maos-secrets/tests/kms_fault_inject.rs`); the new rows reference them where they meet that rule.
-- The retrofit of E35's rows is E35's (`asks/ask-e35-fault-injection-retrofit.md`); the release journey (42.9) requires `retrofit_pending` empty. A control added by a later epic is proven by that epic (AD-11).
+- The owner of an empty row proves it: this epic the eight of E35, which was accepted without them; E38 its seven and E39 its ten (operator, 2027-01-01). The release journey (42.9) requires `retrofit_pending` empty. A control added by a later epic is proven by that epic (AD-11).
 
 ## Invariants & Boundaries
 
@@ -51,7 +52,7 @@ Makes the epic's Done-when sentence checkable: every closed control names a faul
 | E42-REQ-08c | No plant; a plant that does not apply; a plant touching no marker file | The matching finding | Planted red |
 | E42-REQ-08d | The nightly run over every plant | Each plant turns at least one listed test red | Nightly job |
 | E42-REQ-08e, E42-REQ-08h | The page and the record | n of m, switch defaults, open holes; counts at start and exit | Review |
-| E42-REQ-08f, E42-REQ-08i | The own rows (and the five under OD-6 B) | Tests and plants present; closed failure stated | `cargo xtask check-failure-modes` |
+| E42-REQ-08f, E42-REQ-08i, E42-REQ-08j | The own rows, the five under OD-6 B and E35's eight | Tests and plants present; closed failure stated | `cargo xtask check-failure-modes` |
 
 Verify: Run `cargo xtask check-failure-modes` (passes), then empty one row's list, delete one plant and corrupt one plant in turn (each fails by name), and read the nightly job's per-row result and the page's n of m.
 
@@ -64,6 +65,7 @@ Verify: Run `cargo xtask check-failure-modes` (passes), then empty one row's lis
 
 ## Notes
 
-- Decided by the operator, 2026-12-25: OD-6 B, so the five extra rows are in scope. The plan checkpoint splits the five rows into a second story if the gate alone is more than one agent's work.
-- Counts read 2026-12-25: main line 8 control rows, 0 with fault injection (`docs/controls/failure-modes.toml` lines 54, 96, 108, 148, 173, 185, 219, 262), holes 6 and 7 open; evidence worktree 11 rows, 3 with; task-store worktree 14 rows, 6 with. AD-11 names fifteen families; seven have no row anywhere.
+- Decision (operator, 2027-01-01): Requirements and Verification approved, on the condition that the story is first brought up to date with the main line; done on 6c84279b.
+- Decided by the operator, 2026-12-25: OD-6 B, so the five extra rows are in scope. The plan checkpoint splits the five rows and E35's eight into a second story if the gate alone is more than one agent's work.
+- Counts read 2027-01-01 on 6c84279b: 46 control rows, 21 with fault injection and 25 without (E35 8, E38 7, E39 10); all 7 holes closed. Re-count at the start of the story. AD-11 names fifteen families.
 - The checker today: a listed test must exist, be a test function and not be ignored (`xtask/src/check_failure_modes.rs:478-500`); an empty list is accepted (`:75`, `:666-668`); `undecidable` is free text and one row can hold several conditions (`failure-modes.toml:63`, `:194`).

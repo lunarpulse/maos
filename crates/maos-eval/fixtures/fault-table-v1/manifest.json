@@ -1,0 +1,27 @@
+{
+  "schema": "maos.golden-fixture.v1",
+  "revision": "fault-table-v1",
+  "contract_version": "1.1.0",
+  "generator": {
+    "path": "generate.py",
+    "author": "Amelia, BMad developer agent, story 42.0 build session, from the contract and the failure-modes table of the main line before the control gate existed; the gate (42.8) is written later, so INV-8 independence rests on this script's --check, which re-reads the table at the freeze commit without any gate code",
+    "method": "snapshot transcribed from docs/controls/failure-modes.toml at 6c84279b by the listing below; --check re-reads the file at the freeze commit; --against-contract compares the counts and the plant list with contract.yaml"
+  },
+  "files": [
+    {
+      "path": "README.md",
+      "sha256": "ace5e101555defed4dfd849ceb89800f47087c7268449be92fdc1fe1ddf7de77",
+      "bytes": 2228
+    },
+    {
+      "path": "generate.py",
+      "sha256": "2065af6e88465c5197a137a77b47dfec006d07d04bad1e3bd20ba807fb146f78",
+      "bytes": 18592
+    },
+    {
+      "path": "table.json",
+      "sha256": "245bf0fa246d3479ba527bf8a0c69bd792980087a7a4a76c82e78963efb18d1f",
+      "bytes": 9601
+    }
+  ]
+}

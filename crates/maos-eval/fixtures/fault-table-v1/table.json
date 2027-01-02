@@ -1,0 +1,413 @@
+{
+  "revision": "fault-table-v1",
+  "contract_version": "1.1.0",
+  "read_on": "6c84279b, 2027-01-01",
+  "table": "docs/controls/failure-modes.toml",
+  "cases": [
+    "main_line_table_snapshot",
+    "expected_plant_list"
+  ],
+  "snapshot": {
+    "controls": [
+      {
+        "id": "outbound_policy",
+        "failure_mode": "closed",
+        "owner": "E35",
+        "fault_injection": 0
+      },
+      {
+        "id": "budget_spend_guard",
+        "failure_mode": "closed",
+        "owner": "E35",
+        "fault_injection": 0
+      },
+      {
+        "id": "door_authentication",
+        "failure_mode": "closed",
+        "owner": "E35",
+        "fault_injection": 0
+      },
+      {
+        "id": "remote_operator_door",
+        "failure_mode": "closed",
+        "owner": "E35",
+        "fault_injection": 0
+      },
+      {
+        "id": "installed_publisher_pin",
+        "failure_mode": "closed",
+        "owner": "E35",
+        "fault_injection": 0
+      },
+      {
+        "id": "a2a_pin_store",
+        "failure_mode": "closed",
+        "owner": "E35",
+        "fault_injection": 0
+      },
+      {
+        "id": "a2a_card_admit",
+        "failure_mode": "closed",
+        "owner": "E39",
+        "fault_injection": 0
+      },
+      {
+        "id": "a2a_card_floor",
+        "failure_mode": "closed",
+        "owner": "E39",
+        "fault_injection": 0
+      },
+      {
+        "id": "reach_word_table",
+        "failure_mode": "closed",
+        "owner": "E39",
+        "fault_injection": 0
+      },
+      {
+        "id": "reach_word_settled",
+        "failure_mode": "closed",
+        "owner": "E39",
+        "fault_injection": 0
+      },
+      {
+        "id": "reach_halt_decision_first",
+        "failure_mode": "closed",
+        "owner": "E39",
+        "fault_injection": 0
+      },
+      {
+        "id": "reach_caller_input",
+        "failure_mode": "closed",
+        "owner": "E39",
+        "fault_injection": 0
+      },
+      {
+        "id": "a2a_card_issue",
+        "failure_mode": "closed",
+        "owner": "E39",
+        "fault_injection": 0
+      },
+      {
+        "id": "reach_authority",
+        "failure_mode": "closed",
+        "owner": "E39",
+        "fault_injection": 0
+      },
+      {
+        "id": "reach_idempotency",
+        "failure_mode": "closed",
+        "owner": "E39",
+        "fault_injection": 0
+      },
+      {
+        "id": "reach_origin",
+        "failure_mode": "closed",
+        "owner": "E39",
+        "fault_injection": 0
+      },
+      {
+        "id": "foreign_admission",
+        "failure_mode": "closed",
+        "owner": "E38",
+        "fault_injection": 0
+      },
+      {
+        "id": "foreign_operation_gate",
+        "failure_mode": "closed",
+        "owner": "E38",
+        "fault_injection": 0
+      },
+      {
+        "id": "foreign_hold",
+        "failure_mode": "closed",
+        "owner": "E38",
+        "fault_injection": 0
+      },
+      {
+        "id": "foreign_launch",
+        "failure_mode": "closed",
+        "owner": "E38",
+        "fault_injection": 0
+      },
+      {
+        "id": "launch_preflight",
+        "failure_mode": "closed",
+        "owner": "E35",
+        "fault_injection": 0
+      },
+      {
+        "id": "upgrade_report",
+        "failure_mode": "closed",
+        "owner": "E35",
+        "fault_injection": 0
+      },
+      {
+        "id": "task_store_write",
+        "failure_mode": "closed",
+        "owner": "E43",
+        "fault_injection": 1
+      },
+      {
+        "id": "task_seal",
+        "failure_mode": "closed",
+        "owner": "E43",
+        "fault_injection": 1
+      },
+      {
+        "id": "task_idempotency",
+        "failure_mode": "closed",
+        "owner": "E43",
+        "fault_injection": 1
+      },
+      {
+        "id": "task_acceptance_log",
+        "failure_mode": "closed",
+        "owner": "E43",
+        "fault_injection": 2
+      },
+      {
+        "id": "task_claim_retirement",
+        "failure_mode": "closed",
+        "owner": "E43",
+        "fault_injection": 1
+      },
+      {
+        "id": "task_attempt",
+        "failure_mode": "closed",
+        "owner": "E43",
+        "fault_injection": 1
+      },
+      {
+        "id": "audit_retention",
+        "failure_mode": "closed",
+        "owner": "E36",
+        "fault_injection": 18
+      },
+      {
+        "id": "checkpoint_coverage",
+        "failure_mode": "closed",
+        "owner": "E36",
+        "fault_injection": 46
+      },
+      {
+        "id": "replay_verification",
+        "failure_mode": "closed",
+        "owner": "E36",
+        "fault_injection": 17
+      },
+      {
+        "id": "operator_policy_analysis",
+        "failure_mode": "closed",
+        "owner": "E43",
+        "fault_injection": 1
+      },
+      {
+        "id": "task_terminal",
+        "failure_mode": "closed",
+        "owner": "E43",
+        "fault_injection": 1
+      },
+      {
+        "id": "task_audit_projection",
+        "failure_mode": "closed",
+        "owner": "E43",
+        "fault_injection": 1
+      },
+      {
+        "id": "task_recovery",
+        "failure_mode": "closed",
+        "owner": "E43",
+        "fault_injection": 1
+      },
+      {
+        "id": "task_restore_check",
+        "failure_mode": "closed",
+        "owner": "E43",
+        "fault_injection": 1
+      },
+      {
+        "id": "witnessed_tail",
+        "failure_mode": "closed",
+        "owner": "E37",
+        "fault_injection": 1
+      },
+      {
+        "id": "witness",
+        "failure_mode": "unwitnessed_continue",
+        "owner": "E37",
+        "fault_injection": 1
+      },
+      {
+        "id": "witness_isolation",
+        "failure_mode": "closed",
+        "owner": "E37",
+        "fault_injection": 1
+      },
+      {
+        "id": "witness_refresh",
+        "failure_mode": "closed",
+        "owner": "E37",
+        "fault_injection": 1
+      },
+      {
+        "id": "witness_import",
+        "failure_mode": "closed",
+        "owner": "E37",
+        "fault_injection": 1
+      },
+      {
+        "id": "task_erasure",
+        "failure_mode": "closed",
+        "owner": "E43",
+        "fault_injection": 1
+      },
+      {
+        "id": "task_assertion_gate",
+        "failure_mode": "closed",
+        "owner": "E43",
+        "fault_injection": 1
+      },
+      {
+        "id": "foreign_acp_stream",
+        "failure_mode": "closed",
+        "owner": "E38",
+        "fault_injection": 0
+      },
+      {
+        "id": "foreign_durable_ops",
+        "failure_mode": "closed",
+        "owner": "E38",
+        "fault_injection": 0
+      },
+      {
+        "id": "foreign_stop_hooks",
+        "failure_mode": "closed",
+        "owner": "E38",
+        "fault_injection": 0
+      }
+    ],
+    "holes": [
+      {
+        "id": 1,
+        "status": "closed"
+      },
+      {
+        "id": 2,
+        "status": "closed"
+      },
+      {
+        "id": 3,
+        "status": "closed"
+      },
+      {
+        "id": 4,
+        "status": "closed"
+      },
+      {
+        "id": 5,
+        "status": "closed"
+      },
+      {
+        "id": 6,
+        "status": "closed"
+      },
+      {
+        "id": 7,
+        "status": "closed"
+      }
+    ],
+    "totals": {
+      "controls": 46,
+      "with_fault_injection": 21,
+      "empty": 25,
+      "empty_by_owner": {
+        "E35": 8,
+        "E38": 7,
+        "E39": 10
+      },
+      "holes": 7
+    }
+  },
+  "expected_plants": {
+    "plants": [
+      {
+        "id": "halt",
+        "slice": "42.8",
+        "kind": "runtime_row",
+        "file": "docs/controls/plants/halt.diff",
+        "plant": "policy evaluator treats NaN as below threshold; the NaN case halts nothing"
+      },
+      {
+        "id": "stop_sequence",
+        "slice": "42.4",
+        "kind": "runtime_row",
+        "file": "docs/controls/plants/stop_sequence.diff",
+        "plant": "verify_tree returns confirmed unconditionally; the grandchild case reports effective with a survivor"
+      },
+      {
+        "id": "inflight_cancel",
+        "slice": "42.5",
+        "kind": "runtime_row",
+        "file": "docs/controls/plants/inflight_cancel.diff",
+        "plant": "registration dropped; the stuck-provider case outlasts the bound"
+      },
+      {
+        "id": "pdp",
+        "slice": "42.8",
+        "kind": "runtime_row",
+        "file": "docs/controls/plants/pdp.diff",
+        "plant": null
+      },
+      {
+        "id": "approval_hold",
+        "slice": "42.8",
+        "kind": "runtime_row",
+        "file": "docs/controls/plants/approval_hold.diff",
+        "plant": null
+      },
+      {
+        "id": "log_write",
+        "slice": "42.8",
+        "kind": "runtime_row",
+        "file": "docs/controls/plants/log_write.diff",
+        "plant": null
+      },
+      {
+        "id": "kms",
+        "slice": "42.8",
+        "kind": "runtime_row",
+        "file": "docs/controls/plants/kms.diff",
+        "plant": null
+      },
+      {
+        "id": "consent",
+        "slice": "42.8",
+        "kind": "runtime_row",
+        "file": "docs/controls/plants/consent.diff",
+        "plant": null
+      },
+      {
+        "id": "halt_claim",
+        "slice": "42.3",
+        "kind": "publication_gate",
+        "file": null,
+        "plant": "a test-split run counted twice"
+      }
+    ],
+    "plant_rule": "docs/controls/plants/<id>.diff must git apply --check on the tree, touch a file with the row's '// maos-control: <id>' marker, and turn at least one listed test red",
+    "retrofit_pending_at_inception": {
+      "E35": {
+        "rows": 8,
+        "owner": "42.8"
+      },
+      "E38": {
+        "rows": 7,
+        "owner": "E38"
+      },
+      "E39": {
+        "rows": 10,
+        "owner": "E39"
+      }
+    }
+  }
+}
