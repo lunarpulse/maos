@@ -2461,7 +2461,7 @@ impl crate::launch_preflight::CompileCheck for Hole5Compile {
                 detail: "the leg holds no bytes for this artifact".into(),
             });
         };
-        compile_check(bytes.clone()).map_err(|failure| CompileRefusal {
+        compile_check(bytes.clone(), artifact.served_imports()).map_err(|failure| CompileRefusal {
             code: match failure {
                 CompileFailure::Engine(_) => CODE_GATE_UNAVAILABLE,
                 _ => CODE_COMPILE_FAILED,
@@ -2583,6 +2583,7 @@ fn hole5(base: &Path, _: &EffectiveSettings) -> Produced {
     let yanks = LogYanks::read(&kernel.transparency_log);
     let holds = FileHolds::read(None);
     let known = |id: &str| crate::admission::host_knows(id, &|_| false);
+    let grants = crate::foreign::config::ForeignGrants::default();
     let launch_deps = Deps {
         crypto: &crypto,
         pins: &pins,
@@ -2598,6 +2599,7 @@ fn hole5(base: &Path, _: &EffectiveSettings) -> Produced {
         revocations: &crl,
         compile: &compile,
         foreign: None,
+        grants: &grants,
     };
     let list: Vec<Hole5Verdict> = manifests
         .iter()

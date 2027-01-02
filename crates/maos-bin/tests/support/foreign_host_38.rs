@@ -177,6 +177,7 @@ impl Host {
                 revocations: &revocations,
                 compile: &NoRunner,
                 foreign: grant.agents_on.then_some(&foreign),
+                grants: &maos_bin::foreign::config::ForeignGrants::default(),
             },
         );
         let calls = self.calls();

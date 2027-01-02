@@ -390,3 +390,11 @@ the same change as the code it governs.
 - **`foreign_operation_id_header`** (boolean, `closed`) → `MAOS_FOREIGN_OPERATION_ID_HEADER`. Only `true` is accepted.
   Absent: no request carries the Host's operation id. With it, only a declared loopback endpoint is told.
 - **`[host.foreign_providers]`** names an endpoint once: two spellings of one endpoint are refused `host_config_foreign`.
+
+## Amendment — Epic 38, story 38.8 (`[host.foreign_tools]` routes)
+
+- An entry may also carry `server` and `tool`, given together: the MCP server (`calendar`, `slack`, `linear`, `figma`,
+  `web`, `arxiv`, `github` or `citation-graph`, at its `MAOS_MCP_<SERVER>_URI`) and that server's own tool name. They
+  serve the `tool-call` import of a WASM Spirit. Any other server, or one of the two alone, is refused
+  `host_config_foreign`.
+- `cost` may be absent. Such an entry classifies nothing: a manifest that lists its tool is refused `tool_unpriced`.

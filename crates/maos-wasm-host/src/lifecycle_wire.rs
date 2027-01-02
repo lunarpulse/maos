@@ -64,7 +64,7 @@ pub enum LifecycleReply {
 }
 
 /// Dispatch on the CBOR tag header (`0xD9` + the two tag bytes) without decoding the body.
-fn has_tag(body: &[u8], tag: u64) -> bool {
+pub(crate) fn has_tag(body: &[u8], tag: u64) -> bool {
     let [0xD9, high, low, ..] = body else {
         return false;
     };

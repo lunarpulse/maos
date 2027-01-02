@@ -239,6 +239,7 @@ impl World {
             enterprise: None,
             pdp: None,
             skill: None,
+            imports: None,
         }
     }
     async fn drain(self) -> Arc<TransparencyLogAdapter> {
@@ -402,6 +403,7 @@ fn launch_with_fixture(
         once,
         context_window: Default::default(),
         scopes: Vec::new(),
+        models: Default::default(),
         origin: std::path::PathBuf::new(),
         initial_frame: Some(frame),
     }

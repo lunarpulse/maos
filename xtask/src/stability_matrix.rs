@@ -215,7 +215,7 @@ release, without the deprecation timeline below and without a new major version.
 
 | Surface | State | Covered from |
 |---|---|---|
-| `maos:spirit@2.5.0` interfaces `inference` and `tool-call`, their `infer-error` and `tool-error` variants included | defined, not served: a component that imports either is refused | Story 38.8 (`RELEASE-HOLDS.md` row 38-1.a) |
+| `maos:spirit@2.5.0` interfaces `inference` and `tool-call`, their `infer-error` and `tool-error` variants included | served to a component whose manifest declares the table; shown only against local stub endpoints | not yet decided (`RELEASE-HOLDS.md` row 38-1.a) |
 | outside witnessing of the Transparency Log (`audit_witnesses`) and the label `externally witnessed` | works, with known defects | Stories 37.12 and 37.13 (`RELEASE-HOLDS.md` row 37.m) |
 
 ## Deprecations

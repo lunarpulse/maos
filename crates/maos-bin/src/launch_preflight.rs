@@ -239,6 +239,8 @@ pub struct Deps<'a> {
     pub compile: &'a dyn CompileCheck,
     /// What a foreign package needs; `None` while `foreign_agents` is off.
     pub foreign: Option<&'a ForeignDeps<'a>>,
+    /// The operator's `[host.foreign_tools]`, which a WASM guest's declared tools are judged by.
+    pub grants: &'a crate::foreign::config::ForeignGrants,
 }
 
 /// What a member leaves for boot to continue with: the gated manifest and the held component.
@@ -396,6 +398,9 @@ pub fn evaluate(member: &Member, deps: &Deps<'_>) -> Evaluation {
         }
     };
     gated.bind_registry_publisher(&publisher);
+    if let Err(refusal) = gated.bind_guest_imports(deps.grants) {
+        run.refuse(Gate::GateManifest, &refusal);
+    }
 
     // Gate 4 — the launch artifact: the installed name is the signed manifest's, the Host has an
     // engine, and the held component matches the signed receipt.

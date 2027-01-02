@@ -417,6 +417,7 @@ fn with_host<T>(
         revocations: &revocations,
         compile: &*compile,
         foreign: foreign.as_ref(),
+        grants: resolved.config.foreign_grants(),
     };
     f(&HostRun {
         resolved: &resolved,

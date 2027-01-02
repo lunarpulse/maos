@@ -289,6 +289,7 @@ author_self = {granted}
             turn_budget: Duration::from_secs(30),
             context_window: Default::default(),
             once: true,
+            models: Default::default(),
             initial_frame: Some(seed(script)),
             scopes,
             origin: std::path::PathBuf::new(),
@@ -307,6 +308,7 @@ author_self = {granted}
             enterprise: None,
             pdp: None,
             skill: Some(binder),
+            imports: None,
         };
         run_admitted_session(deps, admitted, core, launch)
             .await

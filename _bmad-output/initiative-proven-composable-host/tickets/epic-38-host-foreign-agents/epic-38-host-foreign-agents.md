@@ -155,7 +155,8 @@ Decided here, not operator questions: ACP baseline is wire version 1 pinned to s
     it is not written to any log row. Until it exists the operator sees only `fs.write`.
   - **What 38.8's `tool-call` runs:** the Host's MCP client. A `[host.foreign_tools]` entry also names the server and
     tool.
-  - **Order:** Epic 44 is brought forward; these three are built after it.
+  - **Order:** Epic 44 is brought forward; these three are built after it. (Superseded for 38.8 by the 2027-01-01 ruling
+    below: 38.8 is built after PR #111 and the boot wiring are merged, and does not wait for Epic 44.)
 - Operator, 2026-12-31: the 38.1 ABI bump is ratified, the model tables stay at `[capabilities.required.inference]`
   and `[capabilities.required.tool_call]`, and one condition holds the v1.2.0 tag: story 38.8 exercises
   `maos:spirit@2.5.0`'s `inference` and `tool-call` with a real guest first (`RELEASE-HOLDS.md` row 38-1.a).
@@ -171,3 +172,4 @@ Decided here, not operator questions: ACP baseline is wire version 1 pinned to s
 - Decision (spine AD-5, `:217-221`): the same warning and refusal policy applies to foreign agents and model-import guests; foreign refusal is not unconditional.
 - Ownership (PRD `:65,266-275`; E39 and E40 epics): E39 owns outside calling and E40 owns scoring, so no E38 assertion depends on either.
 - Decided by the operator, 2027-01-01: 38.8 is built after PR #111 and the boot wiring (`pch/e38c`) are reviewed and merged, and includes its `maos-bin` side. An A2A peer's task for a foreign agent stays refused `peer_origin_unsupported`. The model a budgeted foreign Spirit is billed for is named in the Host file, not taken from its manifest; until that key exists its provider calls are refused `budget_model_unbound`.
+- Built 38.8 (2027-01-01), two readings recorded for review. R8.07 `unpriced` needs a price list: with a budget policy loaded any unlisted model is refused, and with none loaded an unbudgeted guest's calls are unmetered, as R8.29 lets it start. R8.14 approval follows the kernel's rule for a Spirit (refused, then one retry after a yes), not 38.4's held connection, because the guest and its session wait inside one export. The router guard only bounds overshoot, so an import attempt also refuses `budget_exhausted` when its reservation does not fit; router and Worker attempts are unchanged.

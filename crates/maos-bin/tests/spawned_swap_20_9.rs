@@ -1542,3 +1542,96 @@ async fn a_hot_swap_of_a_still_starting_component_waits_for_readiness() {
     assert_eq!(World::count(&report, "swap-in"), 7, "{report}");
     settle(world, running).await;
 }
+
+/// Story 38.8 — a provider's scope covers all its models, so a hot swap is judged on the model names too.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_hot_swap_cannot_take_a_model_the_predecessor_did_not_declare() {
+    let mut world = World::new().await;
+    let tables = |version: &str, file: &str, model: &str| {
+        let text = manifest(
+            ID,
+            version,
+            "lifecycle_probe.wasm",
+            &ALL_HOOKS,
+            &format!(
+                "[capabilities.required.provider]\ncomplete = [\"openai\"]\n\
+                 [capabilities.required.inference]\nmodels = [\"{model}\"]\n"
+            ),
+        )
+        .replace(
+            "manifest_schema_version = 8",
+            "manifest_schema_version = 10",
+        );
+        world.write(file, &text)
+    };
+    let cheap = tables("1.0.0", "cheap.toml", "openai/cheap");
+    let dear = tables("2.0.0", "dear.toml", "openai/dear");
+    let same = tables("2.0.0", "same.toml", "openai/cheap");
+    let running = world.start(&cheap).await;
+    let error = world
+        .upgrade(&dear, UpgradePolicy::HotSwap)
+        .await
+        .expect_err("a model it was not admitted for");
+    assert!(
+        error.contains("swap_capability_widened") && error.contains("openai/dear"),
+        "{error}"
+    );
+    world
+        .upgrade(&same, UpgradePolicy::HotSwap)
+        .await
+        .expect("the same models swap");
+    world.turn(ID, "").await;
+    settle(world, running).await;
+}
+
+/// Story 38.8, R8.11 — every spawned admission judges the declared tools, the operator door's too.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_spawned_admission_refuses_a_tool_the_host_does_not_offer() {
+    let world = World::new().await;
+    let text = manifest(
+        ID,
+        "1.0.0",
+        "lifecycle_probe.wasm",
+        &ALL_HOOKS,
+        "[capabilities.required.tool_call]\ntools = [\"echo\"]\n",
+    )
+    .replace(
+        "manifest_schema_version = 8",
+        "manifest_schema_version = 10",
+    );
+    let path = world.write("tools.toml", &text);
+    let gated = maos_bin::admission::gate_manifest(&text, &|_| false).unwrap();
+    let artifact = maos_bin::spirit_session::LaunchArtifact::acquire_local(
+        world.dir.path(),
+        "lifecycle_probe.wasm",
+        None,
+    )
+    .unwrap();
+    let refusal = world
+        .handles
+        .admit_spawned(
+            &maos_bin::admission::AdmissionDeps {
+                budget: &maos_bin::budget_gate::UNCONFIGURED,
+                providers: None,
+                iac: Some(&world.iac),
+                quarantine: None,
+                scheduler: &world.scheduler,
+                security: &world.security,
+                transparency_log: &world.tl,
+                journal: &world.journal,
+                memory: &world.memory,
+                pid_by_spirit_id: &world.lookup,
+                hooks: Some(&world.pump),
+            },
+            world::NONCE,
+            &gated,
+            &path,
+            world.dir.path(),
+            artifact,
+        )
+        .await
+        .expect_err("no [host.foreign_tools] offers it");
+    assert_eq!(refusal.code(), "tool_unpriced");
+    assert_eq!(world.scheduler.resolve_pid(ID), None);
+    world.finish().await;
+}

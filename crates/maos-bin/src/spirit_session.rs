@@ -47,6 +47,8 @@ use maos_wasm_host::lifecycle_wire::{self, LifecycleReply, LifecycleRequest};
 pub const MAX_FRAMES_PER_TURN: usize = 64;
 /// Recall requests one active export may issue before the channel is closed.
 pub const MAX_RECALLS_PER_TURN: usize = 64;
+/// Story 38.8 — `inference` and `tool-call` records one export may send; each writes rows, so the next ends the session.
+pub const MAX_IMPORTS_PER_TURN: usize = 64;
 /// `TaskAssign` scopes one guest frame may request; more is a journaled denial.
 pub const MAX_SCOPES_PER_FRAME: usize = 16;
 /// Guest stderr rows journaled per session; the rest are dropped and counted.
@@ -72,6 +74,8 @@ pub struct SessionDeps {
     pub enterprise: Option<Arc<EnterpriseRuntime>>,
     pub pdp: Option<EnterprisePdpRuntime>,
     pub skill: Option<crate::skill_authoring::SkillBuilder>,
+    /// Story 38.8 — what serves `inference` and `tool-call`; `None` denies every such call.
+    pub imports: Option<Arc<crate::guest_imports::HostImports>>,
 }
 
 pub struct SessionLaunch {
@@ -85,6 +89,8 @@ pub struct SessionLaunch {
     pub once: bool,
     pub initial_frame: Option<IacFrame>,
     pub scopes: Vec<maos_domain::invariants::i1::Scope>,
+    /// Story 38.8 — the models and tools the manifest lets the guest ask for.
+    pub models: maos_manifest::ModelCapabilities,
     /// The directory the manifest's relative `artifact` resolves against. A swap or cold swap
     /// of this Spirit launches its successor, and restores it, relative to the same place
     /// (Story 20-9): the door holds manifest bytes, not the operator's directory.
@@ -824,6 +830,19 @@ pub struct LaunchArtifact {
     /// launch gate list can hand the compile-only runner child its own held copy
     /// ([`Self::compile_check_handoff`]) while this artifact stays whole for the launch.
     check_copy: Option<std::fs::File>,
+    /// The model imports the verified manifest declares, which the compile check judges the component by.
+    served: maos_wasm_host::compile::ServedImports,
+}
+
+/// The imports the runner serves a guest of these tables.
+#[must_use]
+pub fn served_imports(
+    models: &maos_manifest::ModelCapabilities,
+) -> maos_wasm_host::compile::ServedImports {
+    maos_wasm_host::compile::ServedImports {
+        inference: models.inference.is_some(),
+        tool_call: models.tool_call.is_some(),
+    }
 }
 
 const MAX_ARTIFACT_BYTES: u64 = 64 * 1024 * 1024;
@@ -845,6 +864,12 @@ impl LaunchArtifact {
     /// SHA-256 of the exact bytes the runner will compile (it re-hashes its compile buffer).
     pub fn sha256(&self) -> [u8; 32] {
         self.sha256
+    }
+
+    /// The model imports the component may have.
+    #[must_use]
+    pub fn served_imports(&self) -> maos_wasm_host::compile::ServedImports {
+        self.served
     }
 
     /// Acquire the plain local component `artifact` names under the trusted `origin`, once.
@@ -908,6 +933,7 @@ impl LaunchArtifact {
             sha256,
             publisher,
             check_copy: Some(check_copy),
+            served: served_imports(&gated.models),
         })
     }
 
@@ -994,6 +1020,7 @@ impl LaunchArtifact {
             sha256,
             publisher: None,
             check_copy: None,
+            served: Default::default(),
         })
     }
 }
@@ -1175,13 +1202,14 @@ pub fn manifest_launch_held(
     artifact: LaunchArtifact,
 ) -> Result<SessionLaunch, SessionError> {
     let declared = declared_artifact(gated)?.to_owned();
-    let plan = host
+    let mut plan = host
         .resolve_launch(&maos_host::SpiritLaunchRequest {
             form: maos_host::SpiritForm::WasmComponent,
             artifact: declared,
             form_config: Vec::new(),
         })
         .map_err(|error| SessionError::Bridge(error.to_string()))?;
+    plan.argv.extend(served_imports(&gated.models).argv());
     let initial_frame = once.then(|| IacFrame {
         frame_id: ulid::Ulid::new().to_bytes(),
         timestamp_ns: maos_kernel_core::capability::cap_tokens::monotonic_now_ns(),
@@ -1222,6 +1250,7 @@ pub fn manifest_launch_held(
         once,
         initial_frame,
         scopes: maos_manifest::capabilities_required_to_scopes(&gated.caps_required),
+        models: gated.models.clone(),
         origin: origin.to_path_buf(),
     })
 }
@@ -1403,6 +1432,7 @@ struct TurnState {
     inbound_clock: u64,
     frames: usize,
     recalls: usize,
+    imports: usize,
     clock: u64,
 }
 
@@ -1455,6 +1485,34 @@ pub(crate) fn spawn_runner(
     // child, so a missing handle can never surface after a predecessor was retired.
     let stop = bridge.take_child_stop_handle()?;
     Ok((bridge, stop))
+}
+
+/// Serve one `inference` or `tool-call` record (Story 38.8). The guest waits in its export meanwhile, and the
+/// session thread with it, so `interrupted` is what ends the wait when the turn or the Host does.
+fn serve_import(
+    deps: &SessionDeps,
+    pid: u32,
+    run_id: &str,
+    declared: &maos_manifest::ModelCapabilities,
+    body: &[u8],
+    interrupted: &dyn Fn() -> bool,
+) -> Result<Vec<u8>, crate::recall_mediation::ProtocolViolation> {
+    use maos_wasm_host::import_wire::{self as wire, ImportError, ImportReply};
+    match &deps.imports {
+        Some(imports) => imports.serve(
+            &crate::guest_imports::Caller {
+                pid,
+                run_id,
+                declared,
+                enterprise: deps.enterprise.as_deref(),
+                pdp: deps.pdp.as_ref(),
+                interrupted,
+            },
+            body,
+        ),
+        None => wire::encode_reply(&ImportReply::Refused(ImportError::CapabilityDenied))
+            .map_err(|_| crate::recall_mediation::ProtocolViolation("unencodable import reply")),
+    }
 }
 
 /// A committed swap retires the predecessor child at a planned stop. Its pid, tokens and
@@ -1847,6 +1905,7 @@ async fn run_session(
         link.attach_session(launch.turn_budget);
         link.set_swap_context(SwapContext {
             sandbox: swap_sandbox,
+            models: launch.models.clone(),
             origin: launch.origin.clone(),
             artifact_sha256,
             verified_publisher,
@@ -1900,6 +1959,8 @@ async fn run_session(
                 Ok(())
             };
             bind_recall(&mut recall, launch.context_window, &launch.scopes)?;
+            let mut models = launch.models;
+            let import_run = format!("wasm-{}", ulid::Ulid::new());
             let mut deadline = Some((Instant::now() + launch.turn_budget, "startup"));
             let runtime = tokio::runtime::Handle::current();
             // Observed expiry of the current stage deadline or of the pending call's firing
@@ -1987,6 +2048,7 @@ async fn run_session(
                         link.set_supported(true);
                         turn_budget = prewarm.turn_budget;
                         bind_recall(&mut recall, prewarm.context_window, &prewarm.scopes)?;
+                        models = prewarm.models;
                         report.child_pid = live.bridge.child_pid();
                         swapped_at = Some(Instant::now());
                         generation += 1;
@@ -2044,6 +2106,7 @@ async fn run_session(
                                     turn.inbound_clock = frame.logical_clock;
                                     turn.frames = 0;
                                     turn.recalls = 0;
+                                    turn.imports = 0;
                                     // One absolute shell turn deadline clips the active export.
                                     let mut until = Instant::now() + turn_budget;
                                     if let Some(shell_turn) = &bound {
@@ -2069,6 +2132,7 @@ async fn run_session(
                             let body = lifecycle_wire::encode_request(&call.request)
                                 .map_err(SessionError::Codec)?;
                             turn.recalls = 0;
+                            turn.imports = 0;
                             // A kernel firing ends at the one absolute wall it captured before
                             // queuing; only an export without one is bounded by the turn budget.
                             let export_wall = call.state.firing()
@@ -2236,6 +2300,17 @@ async fn run_session(
                                 || pending.as_ref().is_some_and(|p| p.request.imports_allowed());
                             let reply = if !ready || !in_export {
                                 Err(crate::recall_mediation::ProtocolViolation("recall outside an active export"))
+                            } else if maos_wasm_host::import_wire::is_request(&bytes) {
+                                turn.imports += 1;
+                                if turn.imports > MAX_IMPORTS_PER_TURN {
+                                    Err(crate::recall_mediation::ProtocolViolation("import budget exceeded"))
+                                } else {
+                                let wall = wall_of(deadline, &pending);
+                                serve_import(&deps, admitted.pid, &import_run, &models, &bytes, &|| {
+                                    deps.supervisor.is_stopping()
+                                        || wall.is_some_and(|wall| Instant::now() >= wall)
+                                })
+                                }
                             } else if turn.recalls >= MAX_RECALLS_PER_TURN {
                                 Err(crate::recall_mediation::ProtocolViolation("recall budget exceeded"))
                             } else if let Some(denied) = authority.recall_denial(&bytes) {

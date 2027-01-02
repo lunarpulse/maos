@@ -79,7 +79,8 @@ impl CompileCheck for RunnerCompile {
         let held = artifact
             .compile_check_handoff()
             .map_err(|error| unavailable(format!("compile check: {error}")))?;
-        let argv = vec!["--compile-check".to_owned()];
+        let mut argv = vec!["--compile-check".to_owned()];
+        argv.extend(artifact.served_imports().argv());
         let spec = BridgeSpawnSpec {
             program: self.runner.to_string_lossy().into_owned(),
             sandbox: SandboxSpec {

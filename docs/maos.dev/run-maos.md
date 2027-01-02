@@ -504,6 +504,8 @@ project = { path = "/srv/agents/project", mode = "rw" }   # or "ro"
 
 [host.foreign_tools]               # the tools a manifest may list; "free" is the only cost class
 echo = { cost = "free" }
+# server and tool, together, let a WASM Spirit call it: an MCP server of this Host and the tool's name there
+lookup = { cost = "free", server = "web", tool = "search" }
 
 [host.foreign_providers]           # the provider endpoints a foreign run is given the Host's key for
 "api.openai.com:443" = "openai"    # or "anthropic"; each endpoint once; the key is MAOS_OPENAI_API_KEY or MAOS_ANTHROPIC_API_KEY
@@ -565,6 +567,37 @@ Nobody but the Host's user may be able to move what the Host writes into, or the
 
 Reads do not check the directories inside the root. The Host cannot guard against another process of its own user, which
 can move a directory or a file name in the moment a file is written.
+
+**Models and tools for a WASM Spirit.** A component built for the `spirit-agent` world asks the Host for inference and
+tool calls. Its schema 10 manifest lists what it may ask for; importing an interface without its table is refused
+before the component runs:
+
+```toml
+[capabilities.required.inference]
+models = ["openai/gpt-5-mini"]     # provider/model
+[capabilities.required.tool_call]
+tools = ["lookup"]                 # each classified free, with a server, in [host.foreign_tools]
+```
+
+An inference request names its output limit. With a budget policy loaded, a model the policy does not price is refused
+`unpriced`, and a budgeted Spirit is refused `budget_exhausted` when the call's worst-case cost does not fit in what is
+left. With no budget policy the calls are unmetered. A tool that is not classified free refuses the Spirit at admission
+(`tool_unpriced`), as does one with no server (`tool_unserved`). `maos run` reads no Host file, so it offers no tools.
+Where policy asks for approval the call answers `approval-denied`, and the Spirit may ask once more after a yes. A call
+that left and whose outcome is unknown answers `ambiguous` and is never sent again.
+
+The limits are fixed:
+
+- One export asks at most 64 times; the next request ends the session (`import budget exceeded`).
+- A request carries at most 64 messages of 256 KiB in all, or 64 KiB of tool arguments. An answer or a tool result over
+  256 KiB is not delivered (`result_too_large`); an inference is still charged.
+- The Host waits for at most 64 calls at a time and refuses the next `host_busy`. A call that a turn gave up still
+  counts until the provider or tool returns, and the provider transport sets no time limit of its own.
+- The providers take one text. A single user message is sent as it is; a longer exchange is sent as a JSON array of
+  `role` and `content`.
+
+A hot swap is refused `swap_capability_widened` when the successor lists a model or tool that the running Spirit does
+not.
 
 A root must be an existing directory. One that equals, contains or lies inside a protected path is refused
 `host_config_foreign`: `/proc`, `/sys`, `/dev`, `/etc`, `/run`, `/var/lib/maos`, `/var/log/maos`, the credential and
