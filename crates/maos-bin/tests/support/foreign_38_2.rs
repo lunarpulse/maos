@@ -74,9 +74,14 @@ pub fn anchor() -> [u8; 32] {
 
 /// Write `dir/image.lock`: the default entry and the agent's, signed by the test key.
 pub fn write_lock(dir: &Path, tamper: bool) {
+    write_lock_for(dir, tamper, PIN, DIGEST);
+}
+
+/// [`write_lock`] with the agent's image named.
+pub fn write_lock_for(dir: &Path, tamper: bool, pin: &str, digest: [u8; 32]) {
     let entries = vec![
         T3ImageEntry::new(DEFAULT_PIN, [0x11; 32], "default", true).unwrap(),
-        T3ImageEntry::new(PIN, DIGEST, "agent", false).unwrap(),
+        T3ImageEntry::new(pin, digest, "agent", false).unwrap(),
     ];
     let mut signature: [u8; 64] = Ed25519KeyPair::from_seed_unchecked(&SEED)
         .unwrap()

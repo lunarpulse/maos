@@ -8,6 +8,7 @@ on:
     paths:
       - crates/maos-eval/fixtures/real-case-v1/**
       - tools/real-case-probe/**
+      - crates/maos-journey-test/tests/foreign_hosting_38.rs
       - .github/workflows/real-case-image.yml
 
 permissions:
@@ -62,6 +63,19 @@ jobs:
       - uses: actions/checkout@v4
       - name: Run it with no network
         run: bash tools/real-case-probe/run.sh
+
+  host:
+    name: the real agent under the Host (story 38.10)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Build the image from the pinned asset
+        run: bash crates/maos-eval/fixtures/real-case-v1/image/build.sh
+      - name: Run the real agent under the Host
+        run: cargo test --locked -p maos-journey-test --test foreign_hosting_38 -- --ignored --nocapture
 
   build-operator-version:
     name: real-case image (podman 5.4.2, the operator machine's version)

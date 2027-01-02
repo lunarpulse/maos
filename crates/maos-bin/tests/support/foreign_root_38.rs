@@ -34,6 +34,7 @@ use maos_kernel_core::memory::{
     MemoryManagerAdapter, PrincipalNamespaceIndex, PrivateMemoryStore, SharedMemoryStore,
 };
 use maos_kernel_core::scheduler::SpiritSchedulerAdapter;
+use maos_kernel_core::security::sandbox::t3::runtime_detect::ContainerRuntime;
 use maos_kernel_core::security::sandbox::t3::spawn::launch_t3;
 use maos_kernel_core::security::sandbox::SpawnError;
 use maos_kernel_core::security::RingCryptoProvider;
@@ -235,6 +236,8 @@ pub fn operator_actor() -> maos_domain::ports::OperatorPrincipal {
 pub struct Root {
     pub world: World,
     pub rig: Host,
+    /// The runtime admission asks about the image; the stub's unless a caller replaces it.
+    pub runtime: ContainerRuntime,
     pub member: std::path::PathBuf,
     pub log: Arc<TransparencyLogAdapter>,
     pub egress: EgressHandle,
@@ -244,8 +247,7 @@ pub struct Root {
 
 impl Root {
     pub fn new() -> Self {
-        let world = world();
-        let mut rig = Host::new();
+        let rig = Host::new();
         let script = rig.path("agent.sh");
         std::fs::write(&script, TASK_AGENT).unwrap();
         let manifest = acp(PIN, "")
@@ -254,7 +256,13 @@ impl Root {
                 "argv_prefix = [\"serve\", \"acp\", \"agent.yaml\"]",
                 &format!("argv_prefix = [{:?}]", script.display().to_string()),
             );
-        let package = rig.package(1, &manifest, true);
+        Self::with(rig, &manifest, &Declarations::default())
+    }
+
+    /// An installed root whose one member is `manifest`, with an egress root that knows `declarations`.
+    pub fn with(mut rig: Host, manifest: &str, declarations: &Declarations) -> Self {
+        let world = world();
+        let package = rig.package(1, manifest, true);
         let member = rig.installed(&package).manifest;
         let log = Arc::clone(&world.tl);
         let cancel = CancellationToken::new();
@@ -262,7 +270,7 @@ impl Root {
             rig.path("home/.maos"),
             Arc::clone(&log),
             cancel.clone(),
-            worker_outbound_over(OutboundPolicy::strict(), &Declarations::default()),
+            worker_outbound_over(OutboundPolicy::strict(), declarations),
         )
         .unwrap();
         let state_root = tempfile::tempdir().unwrap();
@@ -271,7 +279,9 @@ impl Root {
             std::os::unix::fs::PermissionsExt::from_mode(0o700),
         )
         .unwrap();
+        let runtime = rig.stub();
         Self {
+            runtime,
             world,
             rig,
             member,
@@ -311,13 +321,22 @@ impl Root {
     }
 
     pub async fn boot(&self, host: &ForeignHost, tasks: &Arc<DirectedTasks>) -> InstalledSpirits {
+        self.boot_with(host, tasks, &Declarations::default()).await
+    }
+
+    /// [`Self::boot`] by a Host that declares `declarations`.
+    pub async fn boot_with(
+        &self,
+        host: &ForeignHost,
+        tasks: &Arc<DirectedTasks>,
+        declarations: &Declarations,
+    ) -> InstalledSpirits {
         let grants = ForeignGrants::default();
-        let declarations = Declarations::default();
         let deps = ForeignDeps {
             grants: &grants,
             protected: Vec::new(),
-            declarations: &declarations,
-            runtime: Some(self.rig.stub()),
+            declarations,
+            runtime: Some(self.runtime.clone()),
             lock: Some(self.rig.path("image.lock")),
             anchor: Some(foreign::anchor()),
             shim: SHIM,
